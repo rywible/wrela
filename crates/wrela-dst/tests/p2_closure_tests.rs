@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_dst::*;
 use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::{ElfMode, encode_program_bytes};
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_gate::policy::{CompositionStyle, DominanceVerdict, classify_rv64_niche};
 use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
 
@@ -226,17 +226,19 @@ fn admit_binary(
     checked: &CheckedSpec,
     spec_bytes: &[u8],
     words: &[u32],
-    kid: KernelId,
+    kid: CoreKernelId,
 ) {
     let bin_bytes = encode_program_bytes(words);
     let rep_cost = static_rv64_cost(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
@@ -512,7 +514,7 @@ fn p2_cluster_dst_cas_spec_topology_validation_unverified_bin_rejection_and_effe
     let dir = temp_dir("cluster_spec_effects");
     let cas = CasStore::new(dir.join(".cas"));
     let root = repo_root();
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     // 1. Raw unverified `--bin` MUST be rejected without `--allow-unverified-bin`!
     let ledger_spec = r#"
@@ -1081,7 +1083,7 @@ fn p2_extern_sim_real_3_handler_rmq_pg_worker_from_cas_spec_and_adversarial_muta
     let dir = temp_dir("extern_sim_3h");
     let cas = CasStore::new(dir.join(".cas"));
     let root = repo_root();
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     let spec_path = root.join("specs/v3/rmq_pg_worker.wrela");
     let spec_bytes = fs::read(&spec_path).unwrap();
@@ -1303,7 +1305,7 @@ fn p2_compare_specs_preconditions_handlers_state_width_array_x10_and_cost_units(
     let dir = temp_dir("compare_p2");
     let cas = CasStore::new(dir.join(".cas"));
     let root = repo_root();
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     // --- 1. Pure `require` preconditions (`specs/v2/binary_search.wrela`) ---
     let bs_bytes = fs::read(root.join("specs/v2/binary_search.wrela")).unwrap();
@@ -1617,7 +1619,7 @@ fn p2_compare_specs_preconditions_handlers_state_width_array_x10_and_cost_units(
 fn p2_run_dst_no_bogus_bal_sum_conservation_and_no_hardcoded_gateway_price_10() {
     let dir = temp_dir("run_dst_p2");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"p2_run_dst_kid"));
+    let kid = CoreKernelId::new(sha256(b"p2_run_dst_kid"));
 
     // --- 1. Deposit/withdraw machine with durable field named `bal`! ---
     // `sum(bal)` legitimately changes on every deposit/withdraw; only `bal[i] <= 1000` is an invariant.

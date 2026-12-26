@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_dst::*;
 use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::{encode_program_bytes, read_program_file};
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_gate::policy::{CompositionStyle, DominanceVerdict, classify_rv64_niche};
 use wrela_spec::{CheckedSpec, CostBound, check_bytes, sha256};
 
@@ -88,17 +88,19 @@ fn admit_test_binary(
     checked: &CheckedSpec,
     spec_bytes: &[u8],
     words: &[u32],
-    kid: KernelId,
+    kid: CoreKernelId,
 ) {
     let bin_bytes = encode_program_bytes(words);
     let rep_cost = static_rv64_cost(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
@@ -408,7 +410,7 @@ fn compare_specs_identical_and_diverging_tie_policy_with_costvec_comparison() {
     let dir = temp_dir("compare_pure");
     let cas = CasStore::new(dir.join(".cas"));
     let root = repo_root();
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     let spec_smallest = r#"
         spec argmin_small {
@@ -1616,7 +1618,7 @@ fn audit_f_h6_l4_compare_consistent_fallback_and_both_sides_init_state_validatio
     let dir = temp_dir("compare_both_init_state");
     let cas = CasStore::new(dir.join(".cas"));
     let root = repo_root();
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     let spec_wide = r#"
         machine cap_wide {

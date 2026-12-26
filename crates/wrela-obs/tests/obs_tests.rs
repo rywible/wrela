@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::{EffectRecord, encode_program_bytes};
 use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_gate::zstd_codec::is_zstd_bytes;
 use wrela_obs::{
@@ -230,17 +230,19 @@ fn admit_binary(
     checked: &CheckedSpec,
     spec_bytes: &[u8],
     words: &[u32],
-    kid: KernelId,
+    kid: CoreKernelId,
     rep_cost: CostVec,
 ) -> wrela_spec::Digest {
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
@@ -1173,7 +1175,7 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
     let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
 
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     // Check & admit BOTH real RV64IM verified binaries:
     //   - vault_v1 (production binary with strict `<` off-by-one bug)
@@ -1841,7 +1843,7 @@ fn audit_f_c1_singular_wrela_serve_replay_slice_and_secret_redacted_overrides() 
     let tel_dir = dir.join("telemetry");
     let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     let checked = check_bytes(SECRET_VAULT_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = secret_vault_words();
@@ -3040,7 +3042,7 @@ fn audit_f_m6_stream_mismatch_latency_truncation_domain_validation_and_steps_cap
     let tel_dir = dir.join("telemetry");
     let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
     let sv_checked = check_bytes(SECRET_VAULT_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -3144,7 +3146,7 @@ fn audit_f_end_to_end_live_wrela_serve_to_wrela_obs_pipeline() {
     let cas = CasStore::new(&cas_root);
     let tel_dir = dir.join("telemetry");
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
     let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -3285,7 +3287,7 @@ fn p0_live_diff_shadow_never_leaks_secret_words_and_no_1bit_oracle() {
     let cas_root = dir.join(".cas");
     let cas = CasStore::new(&cas_root);
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     // Primary declares `vault_secret : U64 secret = 0`; Shadow declares same with mutated state/reply!
     const PRIMARY_SECRET_SPEC: &str = r#"
@@ -3605,7 +3607,7 @@ fn obs_feed_ephemeral_json_includes_bundle_derived_procgen_seeds_and_secret_word
     let tel_dir = dir.join("telemetry");
     let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     // 1. Default ephemeral `--out: None` export cleans `.scratch/` on exit AND returns the
     //    complete serialized `"bundle"` directly in `FeedExportReport::to_json()`!
@@ -3948,7 +3950,7 @@ fn obs_replay_dst_replay_verified_unified_retention_tmp_prune_and_entropy_seed()
     let tel_dir = dir.join("telemetry");
     let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
     let _ = admit_binary(
@@ -4158,7 +4160,7 @@ fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_di
     let cas_root = dir.join(".cas");
     let cas = CasStore::new(&cas_root);
     let repo_root = workspace_root();
-    let kid = kernel_identity_digest(&repo_root).unwrap();
+    let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
     let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();

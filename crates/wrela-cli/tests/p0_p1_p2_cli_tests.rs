@@ -11,7 +11,7 @@ use wrela_gate::cas::{
 use wrela_gate::comparator::verify_stdlib_module;
 use wrela_gate::elf::encode_program_bytes;
 use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_gate::policy::{CompositionStyle, MdlReport, classify_rv64_niche};
 use wrela_spec::{CostBound, CostVec, Digest, check_bytes, sha256};
 
@@ -298,7 +298,7 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     let repo = make_fake_tcb_repo("cli_p1_p2");
     let cas_dir = repo.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&repo).unwrap();
+    let kid = core_kernel_identity_digest(&repo).unwrap();
     let defaults = fs::read(repo.join("wrela/defaults.wrela")).unwrap();
 
     // 1. v2 spec with unverified v3 deploy resource clauses (`within` / `jitter` / `erased_bits`)
@@ -355,21 +355,23 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     // 2. `wrela admit --checker <k1>` rejects conflicting `--solution-lean` and `--stdlib`!
     let k1_bytes = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
     let k1_dig = sha256(&k1_bytes);
-    let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-    let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
+    let k1_ch = b"{\"in\":1}\n";
+    let k1_pf = b"{\"in\":2}\n";
     let k1_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::CheckerAdmission,
             behavior_id: None,
             deploy_id: None,
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".into(),
             sandboxed: true,
             spec_digest: None,
             bin_digest: k1_dig,
-            challenge_export_digest: Some(sha256(&k1_ch)),
-            proof_export_digest: Some(sha256(&k1_pf)),
+            challenge_export_digest: Some(sha256(k1_ch)),
+            proof_export_digest: Some(sha256(k1_pf)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::zero(),
@@ -385,7 +387,7 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_checker(&k1_rcpt, &[&k1_bytes, &k1_ch, &k1_pf])
+    cas.admit_verified_checker(&k1_rcpt, &[&k1_bytes, k1_ch, k1_pf])
         .unwrap();
 
     let clean_spec = repo.join("clean.wrela");
@@ -420,20 +422,22 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     // 3. `wrela promote --critic-eval <eval.json>`: rejects Goodharted/small-n eval, accepts genuine gain!
     let b1 = encode_program_bytes(&[0x0010_0513, 0x0000_8067]);
     let b2 = encode_program_bytes(&[0x0020_0513, 0x0000_8067]);
-    let mk_app = |k: KernelId, words: &[u32], bin: &[u8], alu: u64| {
+    let mk_app = |k: CoreKernelId, words: &[u32], bin: &[u8], alu: u64| {
         AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 2,
+                schema_version: 3,
                 kind: ReceiptKind::AppAdmission,
                 behavior_id: Some(clean_checked.behavior_id),
                 deploy_id: Some(clean_checked.deploy_id),
-                kernel_id: k,
+                core_kernel_id: k,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
                 checker_mode: "root".into(),
                 sandboxed: true,
                 spec_digest: Some(sha256(clean_spec_bytes)),
                 bin_digest: sha256(bin),
-                challenge_export_digest: Some(sha256(&k1_ch)),
-                proof_export_digest: Some(sha256(&k1_pf)),
+                challenge_export_digest: Some(sha256(k1_ch)),
+                proof_export_digest: Some(sha256(k1_pf)),
                 solution_source_digest: None,
                 stdlib_digest: None,
                 cost_bound: CostBound::from_linear(0, alu, 0, 1, 0, 1, 0, 0),
@@ -452,9 +456,9 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     };
     let r_base = mk_app(kid, &[0x0010_0513, 0x0000_8067], &b1, 20);
     let r_better = mk_app(kid, &[0x0020_0513, 0x0000_8067], &b2, 10);
-    cas.admit_verified_app(&r_base, &[clean_spec_bytes, &b1, &k1_ch, &k1_pf], false, false)
+    cas.admit_verified_app(&r_base, &[clean_spec_bytes, &b1, k1_ch, k1_pf], false, false)
         .unwrap();
-    cas.admit_verified_app(&r_better, &[clean_spec_bytes, &b2, &k1_ch, &k1_pf], false, false)
+    cas.admit_verified_app(&r_better, &[clean_spec_bytes, &b2, k1_ch, k1_pf], false, false)
         .unwrap();
 
     let bad_eval_file = repo.join("bad_eval.json");
@@ -512,22 +516,24 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     let lift_spec_bytes = b"spec lifted_spec {\n  input xs: Array<U64>[1..8]\n  output res: U64\n  ensure res == sum(xs)\n  budget steps <= 20 * len(xs) + 32\n}\n";
     fs::write(&lift_spec_p, lift_spec_bytes).unwrap();
     let lift_checked = check_bytes(lift_spec_bytes, &defaults).unwrap();
-    let prior_kid = KernelId::new(sha256(b"prior_epoch_for_lift_run"));
+    let prior_kid = CoreKernelId::new(sha256(b"prior_epoch_for_lift_run"));
     let ret42_words = [0x02a0_0513u32, 0x0000_8067u32]; // li a0, 42; ret
     let ret42_bytes = encode_program_bytes(&ret42_words);
     let src_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(lift_checked.behavior_id),
             deploy_id: Some(lift_checked.deploy_id),
-            kernel_id: prior_kid,
+            core_kernel_id: prior_kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".into(),
             sandboxed: true,
             spec_digest: Some(sha256(lift_spec_bytes)),
             bin_digest: sha256(&ret42_bytes),
-            challenge_export_digest: Some(sha256(&k1_ch)),
-            proof_export_digest: Some(sha256(&k1_pf)),
+            challenge_export_digest: Some(sha256(k1_ch)),
+            proof_export_digest: Some(sha256(k1_pf)),
             solution_source_digest: None,
             stdlib_digest: None,
             cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
@@ -543,34 +549,38 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(&src_rcpt, &[lift_spec_bytes, &ret42_bytes, &k1_ch, &k1_pf], false, false)
+    cas.admit_verified_app(&src_rcpt, &[lift_spec_bytes, &ret42_bytes, k1_ch, k1_pf], false, false)
         .unwrap();
     let lift_sol_src = b"-- lift solution\n";
     let lift_man = LiftReceipt {
-        schema_version: 1,
+        schema_version: 2,
         behavior_id: lift_checked.behavior_id,
         source_receipt_id: src_rcpt.receipt_id,
-        source_kernel_id: prior_kid,
-        target_kernel_id: kid,
+        source_core_kernel_id: prior_kid,
+        source_target_cone_id: TargetConeId::empty(),
+        target_core_kernel_id: kid,
+        target_cone_id: TargetConeId::empty(),
         bin_digest: sha256(&ret42_bytes),
         cost_bound: src_rcpt.body.cost_bound,
-        lift_challenge_export_digest: sha256(&k1_ch),
-        lift_proof_export_digest: sha256(&k1_pf),
+        lift_challenge_export_digest: sha256(k1_ch),
+        lift_proof_export_digest: sha256(k1_pf),
         lift_solution_source_digest: sha256(lift_sol_src),
     };
     let lift_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::LiftAdmission,
             behavior_id: Some(lift_checked.behavior_id),
             deploy_id: Some(lift_checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".into(),
             sandboxed: true,
             spec_digest: Some(sha256(lift_spec_bytes)),
             bin_digest: sha256(&ret42_bytes),
-            challenge_export_digest: Some(sha256(&k1_ch)),
-            proof_export_digest: Some(sha256(&k1_pf)),
+            challenge_export_digest: Some(sha256(k1_ch)),
+            proof_export_digest: Some(sha256(k1_pf)),
             solution_source_digest: Some(lift_man.digest()),
             stdlib_digest: None,
             cost_bound: src_rcpt.body.cost_bound,
@@ -586,7 +596,7 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_lift(&lift_rcpt, &lift_man, &[&k1_ch, &k1_pf, lift_sol_src], "test lift")
+    cas.admit_verified_lift(&lift_rcpt, &lift_man, &[k1_ch, k1_pf, lift_sol_src], "test lift")
         .unwrap();
 
     // `wrela run` executes the lifted binary seamlessly on QEMU!
@@ -679,7 +689,7 @@ fn cli_p1_try_proof_autoloads_active_verified_cas_stdlib() {
     let tmp = fresh_temp_dir("try_proof_stdlib");
     let cas_dir = tmp.join(".cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     // Verify a small helper stdlib module across all 6 kernels and install into `.cas/heads/stdlib`.
     let lib_src = "namespace AutoStdlib\ntheorem trivial_rfl {α : Type} (x : α) : x = x := rfl\nend AutoStdlib\n";
@@ -707,6 +717,9 @@ fn cli_p1_try_proof_autoloads_active_verified_cas_stdlib() {
         &mdl,
         art.verdict.kernel_details.iter().map(|k| k.name.clone()).collect(),
         kid,
+        art.target_cone_id,
+        art.target_modules,
+        Some(&root),
         false,
         None,
     )

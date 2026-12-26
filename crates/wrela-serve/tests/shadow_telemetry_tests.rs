@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::encode_program_bytes;
 use wrela_gate::json::parse_json;
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_gate::zstd_codec::{is_zstd_bytes, maybe_decompress_zstd};
 use wrela_serve::*;
@@ -79,18 +79,20 @@ fn admit_machine_with_cost(
     checked: &CheckedSpec,
     spec_bytes: &[u8],
     words: &[u32],
-    kid: KernelId,
+    kid: CoreKernelId,
     cost_bound: CostBound,
     rep_cost: CostVec,
 ) -> Digest {
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
@@ -326,7 +328,7 @@ fn collect_all_files_recursively(root: &Path, out: &mut Vec<PathBuf>) {
 fn live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_semantic_diffs() {
     let dir = temp_dir("primary_two_shadows");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"shadow_two_kid"));
+    let kid = CoreKernelId::new(sha256(b"shadow_two_kid"));
 
     let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let shadow1_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -607,7 +609,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
 
     let dir = temp_dir("secret_scrub");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"secret_scrub_kid"));
+    let kid = CoreKernelId::new(sha256(b"secret_scrub_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     // Primary keeps `vault_key` unchanged; Shadow mutates `vault_key` by +7 so a `state_diff`
@@ -872,7 +874,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
 fn telemetry_bounds_enforces_hard_max_size_bytes_and_retention_secs_pruning() {
     let dir = temp_dir("telemetry_bounds");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"tel_bounds_kid"));
+    let kid = CoreKernelId::new(sha256(b"tel_bounds_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -989,7 +991,7 @@ fn telemetry_bounds_enforces_hard_max_size_bytes_and_retention_secs_pruning() {
 fn extern_postgres_and_rabbitmq_adapters_exact_commit_before_ack_and_capability_rollback() {
     let dir = temp_dir("pg_rmq_adapters");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"pg_rmq_kid"));
+    let kid = CoreKernelId::new(sha256(b"pg_rmq_kid"));
 
     let checked = check_bytes(RMQ_PG_WORKER_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_rmq_pg_worker_words();
@@ -1165,7 +1167,7 @@ fn extern_postgres_and_rabbitmq_adapters_exact_commit_before_ack_and_capability_
 fn telemetry_dir_and_sinks_inside_cas_rejected_and_topology_binding_validated() {
     let dir = temp_dir("cas_reject_and_topology");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"topo_cas_kid"));
+    let kid = CoreKernelId::new(sha256(b"topo_cas_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -1331,7 +1333,7 @@ fn telemetry_dir_and_sinks_inside_cas_rejected_and_topology_binding_validated() 
 fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
     let dir = temp_dir("tcp_adapter_and_compose_secret");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"tcp_adapter_kid"));
+    let kid = CoreKernelId::new(sha256(b"tcp_adapter_kid"));
 
     // 1. Non-loopback endpoint rejected by LoopbackTcpAdapter!
     assert!(LoopbackTcpAdapter::new("10.0.0.5:9000").is_err());
@@ -1489,7 +1491,7 @@ fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
 fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
     let dir = temp_dir("c1_c2_c3_wire_align");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"c1_c2_c3_kid"));
+    let kid = CoreKernelId::new(sha256(b"c1_c2_c3_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -1671,7 +1673,7 @@ fn c4_symlinked_replays_to_cas_objects_fails_closed_without_touching_cas() {
 
     let dir = temp_dir("c4_symlink_cas_escape");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"c4_symlink_kid"));
+    let kid = CoreKernelId::new(sha256(b"c4_symlink_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -1869,7 +1871,7 @@ fn c5_hostile_unterminated_utf8_in_scrub_never_panics() {
 fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     let dir = temp_dir("h1_m4_secret_bypasses");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"h1_m4_kid"));
+    let kid = CoreKernelId::new(sha256(b"h1_m4_kid"));
 
     // 1. `async compose` + `expose on` + multi-line `state` + multi-line `on` + reordered `arg_map`!
     let compose_base = r#"
@@ -2257,7 +2259,7 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
 fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     let dir = temp_dir("h3_no_resurrection_and_ttl");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"h3_kid"));
+    let kid = CoreKernelId::new(sha256(b"h3_kid"));
 
     let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let shadow_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -2499,7 +2501,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
 fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
     let dir = temp_dir("m3_l3_hardening");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"m3_l3_kid"));
+    let kid = CoreKernelId::new(sha256(b"m3_l3_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -2735,7 +2737,7 @@ fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
 fn async_shadows_restart_sync_capability_denied_replay_digest_and_dedup() {
     let dir = temp_dir("async_shadow_sync_dedup");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"async_shadow_kid"));
+    let kid = CoreKernelId::new(sha256(b"async_shadow_kid"));
 
     let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let shadow_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -2988,7 +2990,7 @@ fn secret_scrubbing_completeness_zero_1bit_oracle_and_topology_preservation() {
 
     let dir = temp_dir("secret_oracle_and_taint");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"secret_oracle_kid"));
+    let kid = CoreKernelId::new(sha256(b"secret_oracle_kid"));
 
     // 1. Zero 1-bit secret equality oracle in `state_diff`:
     //    Equal secret words vs unequal secret words MUST produce byte-for-byte identical
@@ -3227,7 +3229,7 @@ machine tainted_vault {
 fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topology() {
     let dir = temp_dir("cardinality_batch_otlp_adapters");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"card_batch_kid"));
+    let kid = CoreKernelId::new(sha256(b"card_batch_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -3512,7 +3514,7 @@ fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topo
 fn audit_j2_h2_secret_args_do_not_leak_into_entropy_seed() {
     let dir = temp_dir("audit_j2_h2_secret_seed");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"audit_j2_h2_kid"));
+    let kid = CoreKernelId::new(sha256(b"audit_j2_h2_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -3615,7 +3617,7 @@ fn audit_j2_m2_tcp_blank_line_slowloris_and_outbox_fifo_committed_status() {
 
     let dir = temp_dir("audit_j2_m2_tcp_outbox");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"audit_j2_m2_kid"));
+    let kid = CoreKernelId::new(sha256(b"audit_j2_m2_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);

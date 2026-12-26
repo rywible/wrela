@@ -16,9 +16,10 @@ use wrela_gate::comparator::{
     check_stdlib_source_forbidden_constructs, compile_lean_module_sandboxed,
     ensure_regular_non_symlink, export_lean_module_sandboxed, export_references_any_const,
     export_references_any_const_from_roots, hmac_sha256, inspect_stdlib_module_sandboxed,
-    read_regular_non_symlink, record_trusted_olean_manifest, resolve_trusted_lean_env,
-    run_try_proof, stage_stdlib_mounts, sync_trusted_wrela_oleans, verify_export_axioms_permitted,
-    wait_with_timeout_bounded, wrela_oleans_fresh,
+    purge_unverified_oleans_before_build, read_regular_non_symlink, record_trusted_olean_manifest,
+    resolve_trusted_lean_env, run_try_proof, stage_stdlib_mounts, sync_trusted_wrela_oleans,
+    sync_trusted_wrela_target_oleans, verify_export_axioms_permitted, wait_with_timeout_bounded,
+    wrela_oleans_fresh, wrela_target_oleans_fresh,
 };
 use wrela_gate::elf::{
     ElfMode, HALT_ADDR, QEMU_RISCV64_CPU_FLAGS, QEMU_RISCV64_CPU_FLAGS_NO_ZKR,
@@ -28,7 +29,9 @@ use wrela_gate::elf::{
     run_pure_qemu_with_zkr, select_qemu_cpu_flags, stub_addi,
 };
 use wrela_gate::json::{JsonValue, MAX_JSON_INPUT_BYTES, MAX_NESTING_DEPTH, parse_json};
-use wrela_gate::kernel_id::{KernelId, KernelIdError, compute_kernel_identity};
+use wrela_gate::kernel_id::{
+    CoreKernelId, KernelIdError, TargetConeId, compute_core_kernel_identity,
+};
 use wrela_gate::policy::{
     CompositionStyle, ConfidenceLevel, DominanceVerdict, IsaProfile, MdlReport,
     OptimizationDirection, ScalarMetricSample, StatisticalGateConfig, classify_rv64_niche,
@@ -351,7 +354,7 @@ fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mt
     }
 
     assert!(!wrela_oleans_fresh(&repo));
-    record_trusted_olean_manifest(&repo, OleanTarget::Wrela).unwrap();
+    record_trusted_olean_manifest(&repo, &OleanTarget::Wrela).unwrap();
     let manifest_p = OleanTarget::Wrela.manifest_path(&repo);
     assert!(
         !manifest_p.starts_with(repo.join(".lake")),
@@ -483,14 +486,14 @@ fn p0_1_5_kernel_id_rejects_build_rs_and_hashes_nested_tests_dirs_and_isa_profil
         fs::write(p, body).unwrap();
     }
 
-    let base = compute_kernel_identity(&dir).unwrap();
+    let base = compute_core_kernel_identity(&dir).unwrap();
 
-    // Nested `/tests/` inside `src/` or `Wrela/` MUST BE HASHED (no wildcard `/tests/` blind spot!).
+    // Nested `/tests/` inside `src/` or `lean/core/` MUST BE HASHED (no wildcard `/tests/` blind spot!).
     let nested_rs = dir.join("crates/wrela-gate/src/tests/evil.rs");
     fs::create_dir_all(nested_rs.parent().unwrap()).unwrap();
     fs::write(&nested_rs, "pub fn hidden() {}\n").unwrap();
-    let after_nested_rs = compute_kernel_identity(&dir).unwrap();
-    assert_ne!(base.kernel_id, after_nested_rs.kernel_id);
+    let after_nested_rs = compute_core_kernel_identity(&dir).unwrap();
+    assert_ne!(base.core_kernel_id, after_nested_rs.core_kernel_id);
     assert!(
         after_nested_rs
             .files
@@ -501,17 +504,17 @@ fn p0_1_5_kernel_id_rejects_build_rs_and_hashes_nested_tests_dirs_and_isa_profil
     let nested_lean = dir.join("lean/core/WrelaCore/Sub/tests/evil.lean");
     fs::create_dir_all(nested_lean.parent().unwrap()).unwrap();
     fs::write(&nested_lean, "axiom bad : False\n").unwrap();
-    let after_nested_lean = compute_kernel_identity(&dir).unwrap();
-    assert_ne!(after_nested_rs.kernel_id, after_nested_lean.kernel_id);
+    let after_nested_lean = compute_core_kernel_identity(&dir).unwrap();
+    assert_ne!(after_nested_rs.core_kernel_id, after_nested_lean.core_kernel_id);
 
     // Adding a stray `build.rs` in ANY crate (even non-TCB `wrela-dst`) MUST FAIL CLOSED!
     let stray_build = dir.join("crates/wrela-dst/build.rs");
     fs::write(&stray_build, "fn main() {}\n").unwrap();
-    let err = compute_kernel_identity(&dir)
+    let err = compute_core_kernel_identity(&dir)
         .expect_err("unexpected build.rs under crates/ MUST fail closed");
     assert!(matches!(err, KernelIdError::UnexpectedBuildScript { .. }));
     fs::remove_file(&stray_build).unwrap();
-    assert!(compute_kernel_identity(&dir).is_ok());
+    assert!(compute_core_kernel_identity(&dir).is_ok());
 
     // RV64A and Zkr ISA profiles classified accurately (never misclassified as Rv64I!).
     let amo_word: u32 = 0x0000_302f; // opcode 0x2f (AMO)
@@ -736,22 +739,24 @@ fn p1_5_3_graph_reachability_duplicate_ndjson_ids_and_scanner_hardening() {
 fn p1_p2_cas_concurrency_checker_lineage_orphan_guards_and_app_validation() {
     let dir = fresh_temp_dir("cas_conc");
     let cas = Arc::new(CasStore::new(&dir));
-    let kid1 = KernelId::new(sha256(b"conc_kid_1"));
-    let kid2 = KernelId::new(sha256(b"conc_kid_2"));
+    let kid1 = CoreKernelId::new(sha256(b"conc_kid_1"));
+    let kid2 = CoreKernelId::new(sha256(b"conc_kid_2"));
     let bid = BehaviorId::new(sha256(b"conc_bid"));
 
-    let mk_valid_app = |k: KernelId, alu: u64, words: &[u32]| {
+    let mk_valid_app = |k: CoreKernelId, alu: u64, words: &[u32]| {
         let bin = encode_program_bytes(words);
         let spec = b"spec s {}".to_vec();
-        let ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-        let pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
+        let ch = b"{\"in\":1}\n".to_vec();
+        let pf = b"{\"in\":2}\n".to_vec();
         let rcpt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 2,
+                schema_version: 3,
                 kind: ReceiptKind::AppAdmission,
                 behavior_id: Some(bid),
                 deploy_id: Some(DeployId::new(sha256(b"d"))),
-                kernel_id: k,
+                core_kernel_id: k,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
                 checker_mode: "root".into(),
                 sandboxed: true,
                 spec_digest: Some(sha256(&spec)),
@@ -802,7 +807,7 @@ fn p1_p2_cas_concurrency_checker_lineage_orphan_guards_and_app_validation() {
                     .check_recovery_invariant()
                     .expect("concurrent check_recovery_invariant must never spuriously fail");
                 cas_r
-                    .resolve_verified_app_binary(bid, None, kid1)
+                    .resolve_verified_app_binary(bid, None, kid1, None)
                     .expect("concurrent resolve_verified_app_binary must never spuriously fail");
                 let _ = cas_r.list_verified_heads().unwrap();
                 iters += 1;
@@ -834,16 +839,18 @@ fn p1_p2_cas_concurrency_checker_lineage_orphan_guards_and_app_validation() {
     // Checker multi-epoch lineage + required export verification + orphan-head guard!
     let k1_bin = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
     let k1_dig = sha256(&k1_bin);
-    let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-    let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
-    let mk_checker = |k: KernelId, ch_d: Option<_>, pf_d: Option<_>| {
+    let k1_ch = b"{\"in\":1}\n";
+    let k1_pf = b"{\"in\":2}\n";
+    let mk_checker = |k: CoreKernelId, ch_d: Option<_>, pf_d: Option<_>| {
         AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 2,
+                schema_version: 3,
                 kind: ReceiptKind::CheckerAdmission,
                 behavior_id: None,
                 deploy_id: None,
-                kernel_id: k,
+                core_kernel_id: k,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
                 checker_mode: "root".into(),
                 sandboxed: true,
                 spec_digest: None,
@@ -870,11 +877,11 @@ fn p1_p2_cas_concurrency_checker_lineage_orphan_guards_and_app_validation() {
     let bad_chk = mk_checker(kid1, None, None);
     assert!(cas.admit_verified_checker(&bad_chk, &[&k1_bin]).is_err());
 
-    let chk1 = mk_checker(kid1, Some(sha256(&k1_ch)), Some(sha256(&k1_pf)));
-    let chk2 = mk_checker(kid2, Some(sha256(&k1_ch)), Some(sha256(&k1_pf)));
-    cas.admit_verified_checker(&chk1, &[&k1_bin, &k1_ch, &k1_pf])
+    let chk1 = mk_checker(kid1, Some(sha256(k1_ch)), Some(sha256(k1_pf)));
+    let chk2 = mk_checker(kid2, Some(sha256(k1_ch)), Some(sha256(k1_pf)));
+    cas.admit_verified_checker(&chk1, &[&k1_bin, k1_ch, k1_pf])
         .unwrap();
-    cas.admit_verified_checker(&chk2, &[&k1_bin, &k1_ch, &k1_pf])
+    cas.admit_verified_checker(&chk2, &[&k1_bin, k1_ch, k1_pf])
         .unwrap();
     // Both kid1 (prior epoch in lineage) and kid2 (head) verify cleanly!
     assert!(cas.verify_checker_head(k1_dig, kid1).is_ok());
@@ -887,7 +894,7 @@ fn p1_p2_cas_concurrency_checker_lineage_orphan_guards_and_app_validation() {
         Err(CasError::RecoveryRequired { .. })
     ));
     assert!(matches!(
-        cas.admit_verified_checker(&chk2, &[&k1_bin, &k1_ch, &k1_pf]),
+        cas.admit_verified_checker(&chk2, &[&k1_bin, k1_ch, k1_pf]),
         Err(CasError::RecoveryRequired { .. })
     ));
 
@@ -914,6 +921,9 @@ fn p1_p2_cas_concurrency_checker_lineage_orphan_guards_and_app_validation() {
         &mdl,
         six_kernels(),
         kid1,
+        TargetConeId::empty(),
+        Vec::new(),
+        None,
         false,
         None,
     )
@@ -934,6 +944,9 @@ fn p1_p2_cas_concurrency_checker_lineage_orphan_guards_and_app_validation() {
             &mdl,
             six_kernels(),
             kid1,
+            TargetConeId::empty(),
+            Vec::new(),
+            None,
             false,
             None,
         ),
@@ -1079,14 +1092,47 @@ fn p2_cost_bound_o1_popoviciu_critic_eval_procgen_v2_and_json_hardening() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn audit_j2_c2_no_tcb_imports_from_excluded_policy_module() {
+fn audit_j2_c2_tcb_policy_eviction_and_soundness_isolation() {
     let root = repo_root();
-    let scan_dirs = [
-        ("crates/wrela-gate/src", true),
-        ("crates/wrela-cli/src", false),
-        ("crates/wrela-serve/src", false),
-        ("crates/wrela-spec/src", false),
+
+    // 1. `tcb_policy.rs` MUST remain tiny (pure zero-heuristic receipt structs only).
+    let tcb_policy_src =
+        fs::read_to_string(root.join("crates/wrela-gate/src/tcb_policy.rs")).unwrap();
+    let tcb_policy_loc = tcb_policy_src.lines().count();
+    assert!(
+        tcb_policy_loc <= 500,
+        "PR-2A: tcb_policy.rs must remain tiny pure receipt data structs (<= 500 LOC, found {tcb_policy_loc})"
+    );
+    for forbidden_heuristic in [
+        "fn compare_runtime_cost",
+        "fn compare_cost_bound_range_with_rep",
+        "fn compare_5d_cost_bound_range",
+        "fn pareto_frontier",
+        "fn classify_rv64_niche",
+        "fn check_mdl_distill",
+        "fn wilson_interval_ppm",
+        "fn hoeffding_interval",
+        "fn empirical_bernstein_interval",
+        "fn wald_sprt_bernoulli",
+        "fn evaluate_critic_eval_json",
+    ] {
+        assert!(
+            !tcb_policy_src.contains(forbidden_heuristic),
+            "PR-2A VIOLATION: heuristic '{forbidden_heuristic}' must live in excluded policy.rs, not tcb_policy.rs"
+        );
+    }
+
+    // 2. Soundness/runtime TCB files (`kernel_id.rs`, `comparator/`, `elf.rs`, `cas/records.rs`,
+    //    `tcb_policy.rs`, `wrela-spec/src/`, `wrela-serve/src/`) MUST NEVER import from excluded `policy::`.
+    let soundness_files = [
+        "crates/wrela-gate/src/kernel_id.rs",
+        "crates/wrela-gate/src/tcb_policy.rs",
+        "crates/wrela-gate/src/elf.rs",
+        "crates/wrela-gate/src/cas/records.rs",
+        "crates/wrela-gate/src/comparator/mod.rs",
+        "crates/wrela-gate/src/comparator/inspect.rs",
     ];
+    let soundness_dirs = ["crates/wrela-spec/src", "crates/wrela-serve/src"];
 
     fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -1102,43 +1148,166 @@ fn audit_j2_c2_no_tcb_imports_from_excluded_policy_module() {
         }
     }
 
-    let mut violations = Vec::new();
-    for (rel_dir, skip_gate_root_shims) in scan_dirs {
-        let mut files = Vec::new();
+    let mut files: Vec<PathBuf> = soundness_files.iter().map(|r| root.join(r)).collect();
+    for rel_dir in soundness_dirs {
         walk_rs(&root.join(rel_dir), &mut files);
-        files.sort();
-        for f in files {
-            let rel = f
-                .strip_prefix(&root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            if skip_gate_root_shims
-                && (rel == "crates/wrela-gate/src/policy.rs"
-                    || rel == "crates/wrela-gate/src/lib.rs")
+    }
+    files.sort();
+
+    let mut violations = Vec::new();
+    for f in files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let src = fs::read_to_string(&f).unwrap();
+        for (idx, line) in src.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let trimmed = code.trim();
+            if trimmed.contains("crate::policy::")
+                || trimmed.contains("wrela_gate::policy::")
+                || trimmed.contains("super::policy::")
+                || trimmed.contains("use crate::policy;")
+                || trimmed.contains("use wrela_gate::policy;")
             {
-                continue;
-            }
-            let src = fs::read_to_string(&f).unwrap();
-            for (idx, line) in src.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                let trimmed = code.trim();
-                if trimmed.contains("crate::policy::")
-                    || trimmed.contains("wrela_gate::policy::")
-                    || trimmed.contains("super::policy::")
-                    || trimmed.contains("use crate::policy;")
-                    || trimmed.contains("use wrela_gate::policy;")
-                {
-                    violations.push(format!("{rel}:{}: {trimmed}", idx + 1));
-                }
+                violations.push(format!("{rel}:{}: {trimmed}", idx + 1));
             }
         }
     }
 
     assert!(
         violations.is_empty(),
-        "C-2 VIOLATION: TCB source files must NEVER import from excluded `policy::`:\n{}",
+        "PR-2A VIOLATION: soundness/runtime modules must NEVER import from excluded `policy::`:\n{}",
         violations.join("\n")
+    );
+}
+
+#[test]
+fn pr2a_target_olean_hmac_rejects_1byte_tamper_purges_and_rebuilds() {
+    // 1. Synthetic target cone HMAC verification: 1-byte flip in transitive `.olean` OR `.ilean`
+    //    sidecar fails verification, and `purge_unverified_oleans_before_build` deletes tampered
+    //    target `.olean` + sidecars while preserving verified `WrelaCore` `.olean`s!
+    let repo = fresh_temp_dir("target_olean_hmac");
+    let olean_root = repo.join(".lake/build/lib/lean");
+    fs::create_dir_all(repo.join("lean/core/WrelaCore/Isa")).unwrap();
+    fs::create_dir_all(repo.join("lean/targets/WrelaTargets/Domains")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaCore/Isa")).unwrap();
+    fs::create_dir_all(olean_root.join("WrelaTargets/Domains")).unwrap();
+
+    fs::write(repo.join("lakefile.toml"), "name = \"wrela\"\n").unwrap();
+    fs::write(repo.join("lean-toolchain"), "leanprover/lean4:v4.37.1\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore.lean"), "import WrelaCore.Isa.Rv64\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore/Isa/Rv64.lean"), "-- rv64\n").unwrap();
+    fs::write(
+        repo.join("lean/targets/WrelaTargets/Domains/Physics.lean"),
+        "import WrelaCore.Isa.Rv64\n-- physics\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("lean/targets/WrelaTargets/Domains/PhysicsBridge.lean"),
+        "import WrelaTargets.Domains.Physics\n-- bridge\n",
+    )
+    .unwrap();
+
+    for rel in [
+        "WrelaCore.olean",
+        "WrelaCore/Isa/Rv64.olean",
+        "WrelaTargets/Domains/Physics.olean",
+        "WrelaTargets/Domains/PhysicsBridge.olean",
+    ] {
+        fs::write(olean_root.join(rel), b"TRUSTED_OLEAN").unwrap();
+    }
+    fs::write(
+        olean_root.join("WrelaTargets/Domains/Physics.ilean"),
+        b"TRUSTED_ILEAN",
+    )
+    .unwrap();
+    fs::write(
+        olean_root.join("WrelaTargets/Domains/Physics.hash"),
+        b"TRUSTED_HASH",
+    )
+    .unwrap();
+
+    record_trusted_olean_manifest(&repo, &OleanTarget::Wrela).unwrap();
+    let cone_mods = vec!["WrelaTargets.Domains.PhysicsBridge".to_string()];
+    let cone_target = OleanTarget::target_cone(&cone_mods).unwrap();
+    assert!(!wrela_target_oleans_fresh(&repo, &cone_mods));
+    record_trusted_olean_manifest(&repo, &cone_target).unwrap();
+    assert!(wrela_target_oleans_fresh(&repo, &cone_mods));
+
+    // Flip 1 byte in transitive dependency `Physics.ilean` -> MUST fail HMAC check!
+    let ilean_p = olean_root.join("WrelaTargets/Domains/Physics.ilean");
+    let mut bad_ilean = fs::read(&ilean_p).unwrap();
+    bad_ilean[0] ^= 0x01;
+    fs::write(&ilean_p, &bad_ilean).unwrap();
+    assert!(
+        !wrela_target_oleans_fresh(&repo, &cone_mods),
+        "1-byte flip in transitive target .ilean MUST fail HMAC freshness"
+    );
+    fs::write(&ilean_p, b"TRUSTED_ILEAN").unwrap();
+    assert!(wrela_target_oleans_fresh(&repo, &cone_mods));
+
+    // Flip 1 byte in transitive `Physics.olean` -> MUST fail HMAC check & purge target cone while keeping WrelaCore!
+    let phys_olean = olean_root.join("WrelaTargets/Domains/Physics.olean");
+    let mut bad_olean = fs::read(&phys_olean).unwrap();
+    bad_olean[0] ^= 0x01;
+    fs::write(&phys_olean, &bad_olean).unwrap();
+    assert!(
+        !wrela_target_oleans_fresh(&repo, &cone_mods),
+        "1-byte flip in transitive target .olean MUST fail HMAC freshness"
+    );
+
+    purge_unverified_oleans_before_build(&repo, &cone_target);
+    assert!(!phys_olean.exists(), "tampered Physics.olean MUST be purged");
+    assert!(!ilean_p.exists(), "Physics.ilean sidecar MUST be purged");
+    assert!(
+        !olean_root.join("WrelaTargets/Domains/Physics.hash").exists(),
+        "Physics.hash sidecar MUST be purged"
+    );
+    assert!(
+        !olean_root.join("WrelaTargets/Domains/PhysicsBridge.olean").exists(),
+        "dependent PhysicsBridge.olean MUST be purged"
+    );
+    assert!(
+        olean_root.join("WrelaCore/Isa/Rv64.olean").exists(),
+        "already HMAC-authenticated WrelaCore .olean must be preserved"
+    );
+    let _ = fs::remove_file(cone_target.manifest_path(&repo));
+    let _ = fs::remove_file(OleanTarget::Wrela.manifest_path(&repo));
+    let _ = fs::remove_dir_all(&repo);
+
+    // 2. LIVE real-repo test: sync `WrelaTargets.Isa.Quantum`, flip 1 byte in cached
+    //    `Quantum.olean`, verify HMAC rejection, and confirm `sync_trusted_wrela_target_oleans`
+    //    purges the tampered file and triggers a clean `lake build` restoring freshness!
+    let real_root = repo_root();
+    let q_mods = vec!["WrelaTargets.Isa.Quantum".to_string()];
+    sync_trusted_wrela_target_oleans(&real_root, &q_mods)
+        .expect("initial sync of WrelaTargets.Isa.Quantum must succeed");
+    assert!(wrela_target_oleans_fresh(&real_root, &q_mods));
+
+    let q_olean = real_root.join(".lake/build/lib/lean/WrelaTargets/Isa/Quantum.olean");
+    let orig_bytes = fs::read(&q_olean).expect("Quantum.olean must exist after sync");
+    let mut tampered = orig_bytes.clone();
+    tampered[0] ^= 0x01;
+    fs::write(&q_olean, &tampered).unwrap();
+
+    assert!(
+        !wrela_target_oleans_fresh(&real_root, &q_mods),
+        "1-byte flip in live cached Quantum.olean MUST fail HMAC verification"
+    );
+
+    // Re-syncing MUST purge the tampered Quantum.olean and cleanly rebuild it via lake!
+    sync_trusted_wrela_target_oleans(&real_root, &q_mods)
+        .expect("sync_trusted_wrela_target_oleans must purge tampered .olean and cleanly rebuild");
+    assert!(
+        wrela_target_oleans_fresh(&real_root, &q_mods),
+        "Quantum.olean must be fresh again after clean rebuild"
+    );
+    let rebuilt_bytes = fs::read(&q_olean).unwrap();
+    assert_ne!(
+        rebuilt_bytes, tampered,
+        "rebuilt Quantum.olean must replace the 1-byte-tampered artifact"
     );
 }
 

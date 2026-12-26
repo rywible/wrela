@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_dst::*;
 use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::encode_program_bytes;
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_serve::validate_state_domain;
 use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
@@ -145,16 +145,18 @@ fn admit_binary(
     checked: &CheckedSpec,
     spec_bytes: &[u8],
     words: &[u32],
-    kid: KernelId,
+    kid: CoreKernelId,
 ) {
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
@@ -201,7 +203,7 @@ fn admit_binary(
 fn dst_reproducible_seeded_replay_with_faults_and_crash_recovery() {
     let dir = temp_dir("replay");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"dst_test_kid"));
+    let kid = CoreKernelId::new(sha256(b"dst_test_kid"));
     let checked = check_bytes(ECHO_LEDGER_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = echo_ledger_words();
     admit_binary(&cas, &checked, ECHO_LEDGER_SPEC.as_bytes(), &words, kid);
@@ -261,7 +263,7 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
 
     let dir = temp_dir("audit_m7_invariants");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"dst_m7_kid"));
+    let kid = CoreKernelId::new(sha256(b"dst_m7_kid"));
 
     let eph_bal_spec = r#"
             machine eph_bal_limiter {

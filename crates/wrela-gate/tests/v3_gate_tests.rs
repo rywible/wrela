@@ -27,8 +27,8 @@ use wrela_gate::intent::{
 };
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{
-    EXCLUDED_INTENT_PATH, KernelId, compute_kernel_identity, is_excluded_non_tcb_path,
-    kernel_identity_digest,
+    CoreKernelId, EXCLUDED_INTENT_PATH, TargetConeId, compute_core_kernel_identity,
+    core_kernel_identity_digest, is_excluded_non_tcb_path,
 };
 use wrela_gate::policy::{
     BinomialEvalSample, CompositionStyle, ConfidenceLevel, IsaProfile, OptimizationDirection,
@@ -508,7 +508,7 @@ fn policy_statistical_gate_accepts_genuine_held_out_and_rejects_goodharting() {
 fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability() {
     let dir = fresh_temp_dir("cas_refute");
     let store = CasStore::new(&dir);
-    let kid = KernelId::new(sha256(b"kernel_v3_refute"));
+    let kid = CoreKernelId::new(sha256(b"kernel_v3_refute"));
     let bid = BehaviorId::new(sha256(b"impossible_pigeonhole_bid"));
 
     let slot = HeadSlot::Refutation(bid);
@@ -522,22 +522,22 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
     let spec_bytes = b"spec impossible_pigeonhole { require limit == 2 }".to_vec();
     let ch_raw = b"{\"challenge\":\"SpecImpossible\"}\n".to_vec();
     let sol_raw = b"{\"solution\":\"SpecImpossible_proof\"}\n".to_vec();
-    let ch_zst = CasStore::encode_export_for_storage(&ch_raw).unwrap();
-    let sol_zst = CasStore::encode_export_for_storage(&sol_raw).unwrap();
     let sol_src = b"import WrelaCore.Constitution.Lift\ntheorem spec_impossible : True := trivial\n".to_vec();
 
     let spec_digest = sha256(&spec_bytes);
-    let ch_digest = sha256(&ch_zst);
-    let sol_digest = sha256(&sol_zst);
+    let ch_digest = sha256(&ch_raw);
+    let sol_digest = sha256(&sol_raw);
     let sol_src_digest = sha256(&sol_src);
 
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::RefutationAdmission,
             behavior_id: Some(bid),
             deploy_id: None,
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(spec_digest),
@@ -570,7 +570,7 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
     let out = store
         .admit_verified_refutation(
             &receipt,
-            &[&spec_bytes, &ch_zst, &sol_zst, &sol_src],
+            &[&spec_bytes, &ch_raw, &sol_raw, &sol_src],
             "admit impossible_pigeonhole refutation",
         )
         .expect("refutation admission must succeed");
@@ -582,7 +582,7 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
     assert!(heads.iter().any(|(s, _)| s == &slot));
 
     let verified = store
-        .verify_refutation_head(bid, Some(kid))
+        .verify_refutation_head(bid, Some(kid), None)
         .expect("verify_refutation_head must succeed");
     assert_eq!(verified.receipt.receipt_id, receipt.receipt_id);
     assert_eq!(verified.lineage_len, 1);
@@ -591,11 +591,11 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
     assert_eq!(verified.proof_export.as_deref(), Some(sol_raw.as_slice()));
     assert_eq!(verified.solution_source.as_deref(), Some(sol_src.as_slice()));
 
-    // Wrong kernel_id fails closed
-    let other_kid = KernelId::new(sha256(b"different_kernel"));
+    // Wrong core_kernel_id fails closed
+    let other_kid = CoreKernelId::new(sha256(b"different_kernel"));
     assert!(matches!(
-        store.verify_refutation_head(bid, Some(other_kid)),
-        Err(CasError::KernelIdMismatch { .. })
+        store.verify_refutation_head(bid, Some(other_kid), None),
+        Err(CasError::CoreKernelIdMismatch { .. })
     ));
 
     // GC reachability: deletes unreferenced orphan blob while NEVER deleting refutation objects/receipt!
@@ -607,14 +607,14 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
         store.get_verified_object(garbage),
         Err(CasError::NotFound { .. })
     ));
-    assert!(store.verify_refutation_head(bid, Some(kid)).is_ok());
+    assert!(store.verify_refutation_head(bid, Some(kid), None).is_ok());
 
     // Tamper detection #1: corrupt proof export object -> CorruptObject
     let sol_path = store.object_path(sol_digest);
     let orig_sol = fs::read(&sol_path).unwrap();
     fs::write(&sol_path, b"CORRUPTED_PROOF").unwrap();
     assert!(matches!(
-        store.verify_refutation_head(bid, Some(kid)),
+        store.verify_refutation_head(bid, Some(kid), None),
         Err(CasError::CorruptObject { .. })
     ));
     fs::write(&sol_path, &orig_sol).unwrap();
@@ -632,7 +632,7 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
     )
     .unwrap();
     assert!(matches!(
-        store.verify_refutation_head(bid, Some(kid)),
+        store.verify_refutation_head(bid, Some(kid), None),
         Err(CasError::CorruptHead { .. })
     ));
     fs::write(&head_path, &orig_head).unwrap();
@@ -642,7 +642,7 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
     let orig_rcpt = fs::read(&rcpt_path).unwrap();
     fs::write(&rcpt_path, b"{}").unwrap();
     assert!(matches!(
-        store.verify_refutation_head(bid, Some(kid)),
+        store.verify_refutation_head(bid, Some(kid), None),
         Err(CasError::CorruptReceipt { .. })
     ));
     fs::write(&rcpt_path, &orig_rcpt).unwrap();
@@ -654,15 +654,15 @@ fn cas_refutation_head_persistence_tamper_detection_recovery_and_gc_reachability
         Err(CasError::RecoveryRequired { .. })
     ));
     assert!(matches!(
-        store.verify_refutation_head(bid, Some(kid)),
+        store.verify_refutation_head(bid, Some(kid), None),
         Err(CasError::RecoveryRequired { .. })
     ));
 
     // Operator recovery restores refutation head cleanly!
     store
-        .recover_refutation_head(bid, receipt.receipt_id, kid, "recover refutation", false)
+        .recover_refutation_head(bid, receipt.receipt_id, kid, None, "recover refutation", false)
         .expect("recover_refutation_head must succeed");
-    assert!(store.verify_refutation_head(bid, Some(kid)).is_ok());
+    assert!(store.verify_refutation_head(bid, Some(kid), None).is_ok());
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -679,7 +679,7 @@ fn intent_bridge_live_probe_imply_lint_and_zero_scratch_leftovers_and_tcb_exclus
     // 4a. Confirm `crates/wrela-gate/src/intent.rs` is strictly excluded from TCB `kernel_id`!
     assert_eq!(EXCLUDED_INTENT_PATH, "crates/wrela-gate/src/intent.rs");
     assert!(is_excluded_non_tcb_path(EXCLUDED_INTENT_PATH));
-    let real_kid = compute_kernel_identity(&root).expect("compute real repo kernel_id");
+    let real_kid = compute_core_kernel_identity(&root).expect("compute real repo core_kernel_id");
     assert!(
         !real_kid
             .files
@@ -906,10 +906,10 @@ theorem spec_impossible :\n\
     // 5b. Positive live 6/6 kernel verification + atomic CAS admission into `.cas/heads/refutation/<bid>`!
     let cas_dir = fresh_temp_dir("live_refute_cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
-    // H-1: Stale expected_kernel_id aborts BEFORE any `.cas/` mutation!
-    let stale_kid = KernelId::new(sha256(b"stale_expected_kid_h1"));
+    // H-1: Stale expected_core_kernel_id aborts BEFORE any `.cas/` mutation!
+    let stale_kid = CoreKernelId::new(sha256(b"stale_expected_kid_h1"));
     assert!(
         verify_and_admit_refutation(
             &root,
@@ -967,7 +967,7 @@ theorem spec_impossible :\n\
     );
 
     let verified = cas
-        .verify_refutation_head(bid, Some(kid))
+        .verify_refutation_head(bid, Some(kid), Some(&root))
         .expect("admitted refutation head must verify");
     assert_eq!(verified.receipt.receipt_id, admitted.outcome.receipt_id);
     assert!(verified.proof_export.is_some());
@@ -978,7 +978,7 @@ theorem spec_impossible :\n\
     assert_eq!(gc.deleted_objects, 1);
     assert_eq!(gc.deleted_receipts, 0);
     assert!(cas.get_verified_object(orphan).is_err());
-    assert!(cas.verify_refutation_head(bid, Some(kid)).is_ok());
+    assert!(cas.verify_refutation_head(bid, Some(kid), Some(&root)).is_ok());
 
     let _ = fs::remove_dir_all(&cas_dir);
 }
@@ -1008,8 +1008,8 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     // Seed a simulated prior-epoch v2 verified AppAdmission receipt in `.cas/`
     let cas_dir = fresh_temp_dir("live_lift_cas");
     let cas = CasStore::new(&cas_dir);
-    let prior_epoch_kid = KernelId::new(sha256(b"prior_epoch_v2_kernel_id"));
-    let current_kid = kernel_identity_digest(&root).unwrap();
+    let prior_epoch_kid = CoreKernelId::new(sha256(b"prior_epoch_v2_kernel_id"));
+    let current_kid = core_kernel_identity_digest(&root).unwrap();
     assert_ne!(prior_epoch_kid, current_kid);
 
     let spec_bytes = spec_src.as_bytes();
@@ -1017,11 +1017,13 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     let fake_v2_proof = b"{\"v2_proof_export\":1}";
     let v2_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(DeployId::new(checked.deploy_id.digest())),
-            kernel_id: prior_epoch_kid,
+            core_kernel_id: prior_epoch_kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
@@ -1058,10 +1060,10 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     )
     .expect("seed prior-epoch v2 receipt");
 
-    // Prior-epoch app head fails current kernel_id resolution until lifted!
+    // Prior-epoch app head fails current core_kernel_id resolution until lifted!
     assert!(matches!(
-        cas.resolve_verified_app_binary(checked.behavior_id, None, current_kid),
-        Err(CasError::KernelIdMismatch { .. })
+        cas.resolve_verified_app_binary(checked.behavior_id, None, current_kid, Some(&root)),
+        Err(CasError::CoreKernelIdMismatch { .. })
     ));
 
     // Audit-G C1: `verify_and_lift_receipt` MUST reject untrusted/unattested prior_epoch_kid!
@@ -1126,18 +1128,18 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     assert_eq!(lifted.verdict.kernels_total, 6);
     assert_eq!(lifted.receipt.body.kind, ReceiptKind::LiftAdmission);
     assert_eq!(lifted.lift_manifest.source_receipt_id, v2_receipt.receipt_id);
-    assert_eq!(lifted.lift_manifest.source_kernel_id, prior_epoch_kid);
-    assert_eq!(lifted.lift_manifest.target_kernel_id, current_kid);
+    assert_eq!(lifted.lift_manifest.source_core_kernel_id, prior_epoch_kid);
+    assert_eq!(lifted.lift_manifest.target_core_kernel_id, current_kid);
 
     // Verify full lifted chain & resolve executable bound to current_kid!
     let verified_lift = cas
-        .verify_lift_head(checked.behavior_id, Some(current_kid))
+        .verify_lift_head(checked.behavior_id, Some(current_kid), Some(&root))
         .expect("verify_lift_head must succeed");
     assert_eq!(verified_lift.source_receipt.receipt_id, v2_receipt.receipt_id);
     assert_eq!(verified_lift.words, words);
 
     let exec = cas
-        .resolve_verified_lifted_binary(checked.behavior_id, current_kid)
+        .resolve_verified_lifted_binary(checked.behavior_id, current_kid, Some(&root))
         .expect("resolve_verified_lifted_binary must succeed");
     // Execute the lifted binary live on qemu-riscv64!
     let argmin_idx =
@@ -1150,7 +1152,10 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
     assert_eq!(gc.deleted_objects, 1);
     assert_eq!(gc.deleted_receipts, 0);
     assert!(cas.get_verified_object(orphan).is_err());
-    assert!(cas.verify_lift_head(checked.behavior_id, Some(current_kid)).is_ok());
+    assert!(
+        cas.verify_lift_head(checked.behavior_id, Some(current_kid), Some(&root))
+            .is_ok()
+    );
 
     // Audit-G H4: Losing `.cas/heads/lift/<bid>` triggers RecoveryRequired and `recover_lift_head` restores it!
     assert!(
@@ -1158,6 +1163,7 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
             checked.behavior_id,
             lifted.outcome.receipt_id,
             current_kid,
+            Some(&root),
             "should refuse healthy overwrite",
             false,
         )
@@ -1171,18 +1177,22 @@ fn live_six_kernel_prior_epoch_receipt_lifting_into_cas_and_qemu_exec() {
         Err(CasError::RecoveryRequired { .. })
     ));
     assert!(matches!(
-        cas.verify_lift_head(checked.behavior_id, Some(current_kid)),
+        cas.verify_lift_head(checked.behavior_id, Some(current_kid), Some(&root)),
         Err(CasError::RecoveryRequired { .. })
     ));
     cas.recover_lift_head(
         checked.behavior_id,
         lifted.outcome.receipt_id,
         current_kid,
+        Some(&root),
         "operator recover lift head",
         false,
     )
     .expect("recover_lift_head must restore missing lift head");
-    assert!(cas.verify_lift_head(checked.behavior_id, Some(current_kid)).is_ok());
+    assert!(
+        cas.verify_lift_head(checked.behavior_id, Some(current_kid), Some(&root))
+            .is_ok()
+    );
     assert!(cas.gc(false).is_ok());
 
     // Sanity check TempDirGuard leaves nothing behind
@@ -1322,7 +1332,7 @@ fn audit_g_c2_refutation_rejects_mismatched_spec_bytes_behavior_id_and_lowered_s
 
     let cas_dir = fresh_temp_dir("c2_refute_binding");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     // Attack 1: Attempt to refute `search_argmin` using `impossible_pigeonhole`'s LoweredSpec!
     let err_spec_swap = verify_and_admit_refutation(
@@ -1439,17 +1449,15 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
         "con-ron".into(),
     ];
 
-    let src_kid = KernelId::new(sha256(b"trusted_v2_epoch"));
-    let dst_kid = kernel_identity_digest(&root).unwrap();
+    let src_kid = CoreKernelId::new(sha256(b"trusted_v2_epoch"));
+    let dst_kid = core_kernel_identity_digest(&root).unwrap();
     let v2_ch = b"{\"v2_ch\":1}";
     let v2_pf = b"{\"v2_pf\":1}";
     let lift_ch_raw = b"{\"lift_ch\":1}";
     let lift_pf_raw = b"{\"lift_pf\":1}";
-    let lift_ch_zst = CasStore::encode_export_for_storage(lift_ch_raw).unwrap();
-    let lift_pf_zst = CasStore::encode_export_for_storage(lift_pf_raw).unwrap();
     let lift_sol_src = b"import WrelaCore.Constitution.Lift\n";
 
-    let mk_app_receipt = |kid: KernelId,
+    let mk_app_receipt = |kid: CoreKernelId,
                           checker_mode: &str,
                           spec_d: Option<wrela_spec::Digest>,
                           ch_d: Option<wrela_spec::Digest>,
@@ -1458,11 +1466,13 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                           cb: CostBound| {
         AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 2,
+                schema_version: 3,
                 kind: ReceiptKind::AppAdmission,
                 behavior_id: Some(checked.behavior_id),
                 deploy_id,
-                kernel_id: kid,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
                 checker_mode: checker_mode.to_string(),
                 sandboxed: true,
                 spec_digest: spec_d,
@@ -1493,24 +1503,28 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                         override_ch: Option<Option<wrela_spec::Digest>>,
                         override_pf: Option<Option<wrela_spec::Digest>>| {
         let manifest = LiftReceipt {
-            schema_version: 1,
+            schema_version: 2,
             behavior_id: checked.behavior_id,
             source_receipt_id: src.receipt_id,
-            source_kernel_id: src.body.kernel_id,
-            target_kernel_id: dst_kid,
+            source_core_kernel_id: src.body.core_kernel_id,
+            source_target_cone_id: src.body.target_cone_id,
+            target_core_kernel_id: dst_kid,
+            target_cone_id: TargetConeId::empty(),
             bin_digest: src.body.bin_digest,
             cost_bound: src.body.cost_bound,
-            lift_challenge_export_digest: sha256(&lift_ch_zst),
-            lift_proof_export_digest: sha256(&lift_pf_zst),
+            lift_challenge_export_digest: sha256(lift_ch_raw),
+            lift_proof_export_digest: sha256(lift_pf_raw),
             lift_solution_source_digest: sha256(lift_sol_src),
         };
         let lift_rcpt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 2,
+                schema_version: 3,
                 kind: ReceiptKind::LiftAdmission,
                 behavior_id: Some(checked.behavior_id),
                 deploy_id: override_deploy.unwrap_or(src.body.deploy_id),
-                kernel_id: dst_kid,
+                core_kernel_id: dst_kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
                 checker_mode: override_checker
                     .unwrap_or(&src.body.checker_mode)
                     .to_string(),
@@ -1573,7 +1587,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
             cas.admit_verified_lift(
                 &lift_rcpt,
                 &manifest,
-                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                 "unanchored attack",
             )
             .is_err(),
@@ -1627,7 +1641,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
             cas.admit_verified_lift(
                 &lift_rcpt,
                 &manifest,
-                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                 "missing digest attack",
             )
             .is_err()
@@ -1740,21 +1754,23 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
         // Admit a verified Stage-2 K1 checker bound to `src_kid`.
         let k1_bin = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
         let k1_digest = sha256(&k1_bin);
-        let k1_ch = CasStore::encode_export_for_storage(b"{\"in\":1}\n").unwrap();
-        let k1_pf = CasStore::encode_export_for_storage(b"{\"in\":2}\n").unwrap();
+        let k1_ch = b"{\"in\":1}\n";
+        let k1_pf = b"{\"in\":2}\n";
         let k1_rcpt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 2,
+                schema_version: 3,
                 kind: ReceiptKind::CheckerAdmission,
                 behavior_id: None,
                 deploy_id: None,
-                kernel_id: src_kid,
+                core_kernel_id: src_kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
                 checker_mode: "root".to_string(),
                 sandboxed: true,
                 spec_digest: None,
                 bin_digest: k1_digest,
-                challenge_export_digest: Some(sha256(&k1_ch)),
-                proof_export_digest: Some(sha256(&k1_pf)),
+                challenge_export_digest: Some(sha256(k1_ch)),
+                proof_export_digest: Some(sha256(k1_pf)),
                 solution_source_digest: None,
                 stdlib_digest: None,
                 cost_bound: CostBound::zero(),
@@ -1770,7 +1786,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
             },
             ReceiptTelemetry::now(1),
         );
-        cas.admit_verified_checker(&k1_rcpt, &[&k1_bin, &k1_ch, &k1_pf])
+        cas.admit_verified_checker(&k1_rcpt, &[&k1_bin, k1_ch, k1_pf])
             .unwrap();
 
         let k1_mode = format!("k1:{k1_digest}");
@@ -1793,7 +1809,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
             cas.admit_verified_lift(
                 &laundered_rcpt,
                 &laundered_man,
-                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                 "launder k1 to root",
             )
             .is_err(),
@@ -1819,7 +1835,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 cas.admit_verified_lift(
                     &rcpt_bad,
                     &man_bad,
-                    &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                    &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                     "divergent lift metadata",
                 )
                 .is_err()
@@ -1832,11 +1848,13 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
             .admit_verified_lift(
                 &good_lift_rcpt,
                 &good_man,
-                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                 "valid k1 lift",
             )
             .expect("valid k1-preserving lift admission must succeed");
-        let verified = cas.verify_lift_head(checked.behavior_id, Some(dst_kid)).unwrap();
+        let verified = cas
+            .verify_lift_head(checked.behavior_id, Some(dst_kid), None)
+            .unwrap();
         assert_eq!(verified.receipt.body.checker_mode, k1_mode);
 
         // Corrupting a source referenced blob (v2 proof export) fails verify_lift_head & recover_lift_head!
@@ -1844,7 +1862,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
         let orig_pf = fs::read(&pf_path).unwrap();
         fs::write(&pf_path, b"TAMPERED_V2_PROOF").unwrap();
         assert!(matches!(
-            cas.verify_lift_head(checked.behavior_id, Some(dst_kid)),
+            cas.verify_lift_head(checked.behavior_id, Some(dst_kid), None),
             Err(CasError::CorruptObject { .. })
         ));
         fs::write(&pf_path, &orig_pf).unwrap();
@@ -1862,7 +1880,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 cas.admit_verified_lift(
                     &noncanon_rcpt,
                     &good_man,
-                    &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                    &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                     "noncanon manifest",
                 )
                 .is_err(),
@@ -1895,7 +1913,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                     .admit_verified_lift(
                         &bad_lift,
                         &bad_man,
-                        &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                        &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                         "unverified k1 checker",
                     )
                     .is_err()
@@ -1911,7 +1929,7 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
             cas.admit_verified_lift(
                 &good_lift_rcpt,
                 &good_man,
-                &[&lift_ch_zst, &lift_pf_zst, lift_sol_src],
+                &[lift_ch_raw, lift_pf_raw, lift_sol_src],
                 "chain onto corrupt prev",
             )
             .is_err(),
@@ -1931,11 +1949,13 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
         let mk_ref = |spec_d, ch_d, pf_d, std_d| {
             AdmissionReceipt::new(
                 ReceiptBody {
-                    schema_version: 2,
+                    schema_version: 3,
                     kind: ReceiptKind::RefutationAdmission,
                     behavior_id: Some(bid),
                     deploy_id: None,
-                    kernel_id: dst_kid,
+                    core_kernel_id: dst_kid,
+                    target_cone_id: TargetConeId::empty(),
+                    target_modules: Vec::new(),
                     checker_mode: "root".to_string(),
                     sandboxed: true,
                     spec_digest: spec_d,
@@ -1958,11 +1978,11 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
                 ReceiptTelemetry::now(1),
             )
         };
-        let blobs: [&[u8]; 4] = [spec_bytes, &lift_ch_zst, &lift_pf_zst, stdlib_blob];
+        let blobs: [&[u8]; 4] = [spec_bytes, lift_ch_raw, lift_pf_raw, stdlib_blob];
         for bad_ref in [
-            mk_ref(None, Some(sha256(&lift_ch_zst)), Some(sha256(&lift_pf_zst)), None),
-            mk_ref(Some(sha256(spec_bytes)), None, Some(sha256(&lift_pf_zst)), None),
-            mk_ref(Some(sha256(spec_bytes)), Some(sha256(&lift_ch_zst)), None, None),
+            mk_ref(None, Some(sha256(lift_ch_raw)), Some(sha256(lift_pf_raw)), None),
+            mk_ref(Some(sha256(spec_bytes)), None, Some(sha256(lift_pf_raw)), None),
+            mk_ref(Some(sha256(spec_bytes)), Some(sha256(lift_ch_raw)), None, None),
         ] {
             assert!(
                 cas.admit_verified_refutation(&bad_ref, &blobs, "missing required refutation digest")
@@ -1972,21 +1992,21 @@ fn audit_g_c1_h4_l1_lift_and_refutation_cas_hardening() {
 
         let good_ref = mk_ref(
             Some(sha256(spec_bytes)),
-            Some(sha256(&lift_ch_zst)),
-            Some(sha256(&lift_pf_zst)),
+            Some(sha256(lift_ch_raw)),
+            Some(sha256(lift_pf_raw)),
             Some(sha256(stdlib_blob)),
         );
         let out = cas
             .admit_verified_refutation(&good_ref, &blobs, "valid refutation with stdlib")
             .unwrap();
-        assert!(cas.verify_refutation_head(bid, Some(dst_kid)).is_ok());
+        assert!(cas.verify_refutation_head(bid, Some(dst_kid), None).is_ok());
 
         // Corrupting `stdlib_digest` object MUST be detected by `verify_refutation_head`!
         let std_path = cas.object_path(sha256(stdlib_blob));
         let orig_std = fs::read(&std_path).unwrap();
         fs::write(&std_path, b"CORRUPT_STDLIB").unwrap();
         assert!(matches!(
-            cas.verify_refutation_head(bid, Some(dst_kid)),
+            cas.verify_refutation_head(bid, Some(dst_kid), None),
             Err(CasError::CorruptObject { .. })
         ));
         fs::write(&std_path, &orig_std).unwrap();
@@ -2042,7 +2062,7 @@ fn audit_g_m4_wrela_lift_oleans_fresh_walks_all_sources_excluding_diff_runner() 
     }
     // Without cryptographic SHA-256 manifest -> NOT fresh!
     assert!(!wrela_lift_oleans_fresh(&dir));
-    record_trusted_olean_manifest(&dir, OleanTarget::Lift).unwrap();
+    record_trusted_olean_manifest(&dir, &OleanTarget::Lift).unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
 
     // Touching excluded `lean/ci/WrelaCI/DiffRunner.lean` or unimported target `Quantum.lean` MUST NOT invalidate freshness!
@@ -2060,7 +2080,7 @@ fn audit_g_m4_wrela_lift_oleans_fresh_walks_all_sources_excluding_diff_runner() 
     // Re-recording trusted manifest after rebuild restores freshness.
     fs::write(olean_root.join("WrelaCore/Core/DataAndStreams.olean"), b"olean2").unwrap();
     fs::write(olean_root.join("WrelaCore/Constitution/Lift.olean"), b"olean2").unwrap();
-    record_trusted_olean_manifest(&dir, OleanTarget::Lift).unwrap();
+    record_trusted_olean_manifest(&dir, &OleanTarget::Lift).unwrap();
     assert!(wrela_lift_oleans_fresh(&dir));
 
     // P0 §1.4: Poisoning `Lift.olean` (even with newer mtime!) MUST invalidate freshness!
@@ -2507,7 +2527,7 @@ fn bridge3_wrela_v3_semantics_oleans_fresh_walks_all_sources_excluding_diff_runn
         !wrela_v3_semantics_oleans_fresh(&dir),
         "unmanifested .olean files must not report fresh"
     );
-    record_trusted_olean_manifest(&dir, OleanTarget::V3Semantics).unwrap();
+    record_trusted_olean_manifest(&dir, &OleanTarget::V3Semantics).unwrap();
     assert!(wrela_v3_semantics_oleans_fresh(&dir));
 
     // Touching excluded `lean/ci/WrelaCI/DiffRunner.lean` MUST NOT invalidate freshness!
@@ -2528,7 +2548,7 @@ fn bridge3_wrela_v3_semantics_oleans_fresh_walks_all_sources_excluding_diff_runn
         b"olean2",
     )
     .unwrap();
-    record_trusted_olean_manifest(&dir, OleanTarget::V3Semantics).unwrap();
+    record_trusted_olean_manifest(&dir, &OleanTarget::V3Semantics).unwrap();
     assert!(wrela_v3_semantics_oleans_fresh(&dir));
 
     // Modifying `lakefile.toml` invalidates freshness.
@@ -2544,7 +2564,7 @@ fn bridge3_live_six_kernel_native_v3_refutation_and_vocab_fail_closed() {
     let defaults_bytes = fs::read(root.join("wrela/defaults.wrela")).expect("read defaults.wrela");
     let cas_dir = fresh_temp_dir("bridge3_v3_refute_cas");
     let cas = CasStore::new(&cas_dir);
-    let kid = kernel_identity_digest(&root).unwrap();
+    let kid = core_kernel_identity_digest(&root).unwrap();
 
     // 13a. Vocab-only library (`specs/v3/vocab_postgres.wrela`) MUST fail closed with ZERO CAS mutation!
     let vocab_bytes = fs::read(root.join("specs/v3/vocab_postgres.wrela")).unwrap();
@@ -2655,7 +2675,7 @@ theorem spec_impossible :
     assert_eq!(admitted.receipt.body.kind, ReceiptKind::RefutationAdmission);
 
     let verified = cas
-        .verify_refutation_head(checked.behavior_id, Some(kid))
+        .verify_refutation_head(checked.behavior_id, Some(kid), Some(&root))
         .expect("admitted v3 refutation head must verify");
     assert_eq!(verified.receipt.receipt_id, admitted.outcome.receipt_id);
     assert!(verified.proof_export.is_some());
@@ -2666,7 +2686,10 @@ theorem spec_impossible :
     assert_eq!(gc.deleted_objects, 1);
     assert_eq!(gc.deleted_receipts, 0);
     assert!(cas.get_verified_object(orphan).is_err());
-    assert!(cas.verify_refutation_head(checked.behavior_id, Some(kid)).is_ok());
+    assert!(
+        cas.verify_refutation_head(checked.behavior_id, Some(kid), Some(&root))
+            .is_ok()
+    );
 
     let _ = fs::remove_dir_all(&cas_dir);
 }

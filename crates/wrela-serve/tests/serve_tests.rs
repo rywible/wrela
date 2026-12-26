@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::encode_program_bytes;
 use wrela_gate::json::parse_json;
-use wrela_gate::kernel_id::KernelId;
+use wrela_gate::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_serve::*;
 use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
@@ -70,16 +70,18 @@ fn admit_test_machine(
     checked: &CheckedSpec,
     spec_bytes: &[u8],
     words: &[u32],
-    kid: KernelId,
+    kid: CoreKernelId,
 ) {
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 2,
+            schema_version: 3,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(checked.behavior_id),
             deploy_id: Some(checked.deploy_id),
-            kernel_id: kid,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
             spec_digest: Some(sha256(spec_bytes)),
@@ -251,7 +253,7 @@ fn capability_manifest_validation_and_loopback_enforcement() {
 fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
     let dir = temp_dir("durable_caps");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"serve_test_kid"));
+    let kid = CoreKernelId::new(sha256(b"serve_test_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
@@ -376,7 +378,7 @@ fn serve_durable_on_ack_restart_capability_denial_and_reject_rollback() {
 fn serve_real_loopback_tcp_roundtrip_and_max_events_shutdown() {
     let dir = temp_dir("tcp_roundtrip");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"serve_tcp_kid"));
+    let kid = CoreKernelId::new(sha256(b"serve_tcp_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
@@ -471,7 +473,7 @@ fn serve_real_loopback_tcp_roundtrip_and_max_events_shutdown() {
 fn audit_h1_tcp_bind_oversized_line_bad_utf8_and_reset_resilience() {
     let dir = temp_dir("audit_h1_tcp");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"audit_h1_kid"));
+    let kid = CoreKernelId::new(sha256(b"audit_h1_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
@@ -681,7 +683,7 @@ fn audit_h2_state_domain_evaluator_state_file_hardening_and_seq_overflow() {
 
     let dir = temp_dir("audit_h2_serve");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"audit_h2_kid"));
+    let kid = CoreKernelId::new(sha256(b"audit_h2_kid"));
     let bounded_spec = r#"
             machine bounded_cnt {
               state durable count : U64 = 10
@@ -812,7 +814,7 @@ fn audit_h3_serve_bare_relative_subprocess_entry() {
     }
     let cas_path = PathBuf::from(std::env::var("WRELA_SERVE_BARE_REL_CAS").unwrap());
     let cas = CasStore::new(&cas_path);
-    let kid = KernelId::new(sha256(b"audit_h3_bare_rel_kid"));
+    let kid = CoreKernelId::new(sha256(b"audit_h3_bare_rel_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let manifest = CapabilityManifest::from_json(
         &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
@@ -850,7 +852,7 @@ fn audit_h3_symlinks_cas_overlap_telemetry_dir_preopen_and_bare_relative_state()
 
     let dir = temp_dir("audit_h3_paths");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"audit_h3_bare_rel_kid"));
+    let kid = CoreKernelId::new(sha256(b"audit_h3_bare_rel_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
@@ -1076,7 +1078,7 @@ fn audit_h3_symlinks_cas_overlap_telemetry_dir_preopen_and_bare_relative_state()
 fn audit_l10_unknown_effect_tag_not_masked_by_earlier_capability_denial() {
     let dir = temp_dir("audit_l10_eff_order");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"audit_l10_kid"));
+    let kid = CoreKernelId::new(sha256(b"audit_l10_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
 
     let words = vec![
@@ -1129,7 +1131,7 @@ fn audit_l10_unknown_effect_tag_not_masked_by_earlier_capability_denial() {
 fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
     let dir = temp_dir("outbox_lock_tel_isolation");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"outbox_lock_kid"));
+    let kid = CoreKernelId::new(sha256(b"outbox_lock_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
@@ -1375,7 +1377,7 @@ fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
 fn slowloris_tcp_dos_mitigation_streaming_events_and_allow_tcp_send_uniform() {
     let dir = temp_dir("slowloris_allow_tcp");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = KernelId::new(sha256(b"slowloris_kid"));
+    let kid = CoreKernelId::new(sha256(b"slowloris_kid"));
     let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = durable_service_words();
     admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
