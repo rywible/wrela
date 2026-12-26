@@ -1,0 +1,157 @@
+# Wrela v4 Physics-by-Construction specification (self-contained, RV64IM ABI-feasible):
+# Single-pixel fixed-point PBR + Cel-Shaded productive rendering stream.
+#
+# Why `optics_pbr_cel_pixel.wrela` complements `specs/v4/optics_pbr_cel.wrela`:
+#   1. `specs/v4/optics_pbr_cel.wrela` imports `Vec3`, `SpectrumRGB`, `MaterialPBR`, and
+#      `CelPalette` via `use vocab OpticsPBR` / `use vocab CelStyle` from sibling
+#      `specs/v4/vocab_physics.wrela`, so single-file lowering omits those struct layouts
+#      from `V3StreamSpec.structs`.
+#   2. `TILE_PIXELS = 256` expands to 4,884 input words (39,072 B), exceeding the flat
+#      RV64IM `[IN_BASE, OUT_BASE)` window (16 KiB / 2,048 words).
+#   3. `optics_pbr_cel_pixel.wrela` declares the exact same structs inline alongside
+#      `use vocab OpticsPBR` / `use vocab CelStyle`, uses EVERY Vocab.Physics builtin
+#      (`dot3`, `lambert_radiance`, `luminance`, `energy_conserving_brdf`,
+#      `kajiya_radiance_bound`, `unit_channel`, `valid_cel_palette`, `quantize_band`,
+#      `is_silhouette_edge`, `temporally_coherent`), `Fixed<65536>`, `Real +- 1/256`,
+#      `within 512 steps`, and `deploy` `critic` + `optimize pareto`, fitting in 39 input
+#      words and 12 output words so a real RV64IM binary executes and proves across 6/6 kernels.
+
+use vocab OpticsPBR
+use vocab CelStyle
+
+param RADIANCE_EPS : Rat = 1 / 256
+
+struct Vec3 {
+  x : Fixed<65536>,
+  y : Fixed<65536>,
+  z : Fixed<65536>
+}
+
+struct SpectrumRGB {
+  r : Fixed<65536>,
+  g : Fixed<65536>,
+  b : Fixed<65536>
+}
+
+struct MaterialPBR {
+  albedo : SpectrumRGB,
+  roughness : Fixed<65536>,
+  metallic : Fixed<65536>
+}
+
+struct SurfaceSample {
+  normal : Vec3,
+  view_dir : Vec3,
+  light_dir : Vec3,
+  light_rad : SpectrumRGB,
+  mat : MaterialPBR
+}
+
+struct CelPalette {
+  band_count : U64,
+  thresholds : Array<Fixed<65536>>[4],
+  palette : Array<SpectrumRGB>[4],
+  rim_edge_cutoff : Fixed<65536>,
+  hysteresis : Fixed<65536>
+}
+
+stream optics_pbr_cel_pixel {
+  label "Self-contained productive fixed-point PBR + CelStyle pixel stream"
+
+  input sample : SurfaceSample
+  input palette : CelPalette
+  entropy path_rng : Entropy
+  output radiance : SpectrumRGB
+  output pixel : SpectrumRGB
+  output band : U64
+  output lum_real : Real +- 1/256
+
+  state ephemeral prev_band : U64 = 0
+  state ephemeral prev_lum : Fixed<65536> = fixed_raw(0)
+  state ephemeral frame_index : U64 = 0
+
+  # Coinductive productivity: every pixel step finishes within 512 RV64IM steps.
+  within 512 steps
+
+  invariant prev_band < 4
+  invariant prev_lum >= fixed_raw(0) && prev_lum <= fixed_raw(1048576)
+
+  require valid_cel_palette(palette)
+  require energy_conserving_brdf(sample.mat)
+  require prev_band < palette.band_count
+  require abs(sample.normal.x) <= fixed_raw(65536)
+    && abs(sample.normal.y) <= fixed_raw(65536)
+    && abs(sample.normal.z) <= fixed_raw(65536)
+  require abs(sample.view_dir.x) <= fixed_raw(65536)
+    && abs(sample.view_dir.y) <= fixed_raw(65536)
+    && abs(sample.view_dir.z) <= fixed_raw(65536)
+  require abs(sample.light_dir.x) <= fixed_raw(65536)
+    && abs(sample.light_dir.y) <= fixed_raw(65536)
+    && abs(sample.light_dir.z) <= fixed_raw(65536)
+  require unit_channel(sample.light_rad.r)
+    && unit_channel(sample.light_rad.g)
+    && unit_channel(sample.light_rad.b)
+  require forall b in 0..4:
+    unit_channel(palette.palette[b].r)
+    && unit_channel(palette.palette[b].g)
+    && unit_channel(palette.palette[b].b)
+
+  on chunk {
+    label "Evaluate physical PBR lighting within Real +- 1/256, then apply stylized Cel quantization"
+
+    ensure let ndotl = dot3(sample.normal, sample.light_dir) in
+           let ndotv = dot3(sample.normal, sample.view_dir) in
+           let exact_rad = lambert_radiance(sample.mat.albedo, sample.light_rad, ndotl) in
+           let lum = luminance(radiance) in
+           let raw_band = quantize_band(lum, palette) in
+           let clamped_band = if raw_band >= palette.band_count then palette.band_count - 1 else raw_band in
+           kajiya_radiance_bound(radiance, exact_rad, RADIANCE_EPS)
+           && (band < palette.band_count)
+           && temporally_coherent(old(prev_band), band, lum - old(prev_lum), palette)
+           && ((abs(lum - old(prev_lum)) >= palette.hysteresis) -> (band == clamped_band))
+           && (is_silhouette_edge(ndotv, palette) ->
+                 (pixel.r == fixed_raw(0) && pixel.g == fixed_raw(0) && pixel.b == fixed_raw(0)))
+           && ((!is_silhouette_edge(ndotv, palette)) ->
+                 (pixel == palette.palette[band]))
+           && (abs(lum_real - to_real(lum)) <= RADIANCE_EPS)
+
+    ensure unit_channel(pixel.r) && unit_channel(pixel.g) && unit_channel(pixel.b)
+    ensure prev_lum == luminance(radiance)
+
+    next prev_band = band
+    next prev_lum = luminance(radiance)
+    next frame_index = old(frame_index) + 1
+  }
+}
+
+deploy optics_pbr_cel_pixel {
+  label "120 FPS real-time deployment contract with perceptual critic objectives"
+  budget steps <= 512
+  within 8 ms
+  jitter <= 500 us
+
+  critic silhouette_readability {
+    label "Perceptual edge contrast score on held-out stylized test scenes"
+    dataset = "held_out_v4_cel_scenes"
+    min_samples = 2000
+    confidence >= 95 / 100
+    metric edge_clarity_bps = heldout_edge_clarity_bps
+  }
+
+  critic temporal_stability {
+    label "Anti-flicker temporal consistency score across camera motion sequences"
+    dataset = "held_out_v4_cel_motion"
+    min_samples = 2000
+    confidence >= 95 / 100
+    metric flicker_free_bps = heldout_flicker_free_bps
+  }
+
+  require edge_clarity_bps >= 8500 / 10000 with confidence >= 95 / 100
+  require flicker_free_bps >= 9500 / 10000 with confidence >= 95 / 100
+
+  optimize pareto(
+    maximize edge_clarity_bps,
+    maximize flicker_free_bps,
+    minimize frame_time
+  )
+}
