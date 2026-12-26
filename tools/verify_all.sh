@@ -2554,7 +2554,7 @@ PY
   python3 - "$cand_dir/prog.bin" "$cand_dir/prog_tampered.bin" <<'PY'
 import sys
 b = bytearray(open(sys.argv[1], "rb").read())
-b[0] ^= 0x01
+b[3] ^= 0x01
 open(sys.argv[2], "wb").write(b)
 PY
   assert_fails_matching "K1.bin rejects 1-byte tampered candidate" "REJECTED|returned x10=1|failed" \
