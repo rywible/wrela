@@ -376,55 +376,84 @@ fn check_machine_internal(
         };
 
         let (init_words, has_explicit_init) = if let Some(ref init_expr) = st.init {
-            let init_ty = match ty {
-                Type::ArrayU64 { .. } => {
-                    check_assignable_expr(init_expr, Type::U64, &mut param_only_env)?;
-                    Type::U64
+            if let (Type::ArrayU64 { .. }, Expr::ArrayLit(elems)) = (ty, &init_expr.node) {
+                if elems.len() != word_count {
+                    return Err(SpecError::InvalidDomain {
+                        span: init_expr.span,
+                        message: format!(
+                            "state array '{}' initializer has {} element(s), expected {}",
+                            st.name.node,
+                            elems.len(),
+                            word_count
+                        ),
+                    });
                 }
-                other => {
-                    check_assignable_expr(init_expr, other, &mut param_only_env)?;
-                    other
-                }
-            };
-            let word = match init_ty {
-                Type::Bool => {
-                    let b = eval_const_bool(&init_expr.node, &param_only_env).ok_or_else(|| {
+                let mut words = Vec::with_capacity(word_count);
+                for elem in elems {
+                    check_assignable_expr(elem, Type::U64, &mut param_only_env)?;
+                    let v = eval_const_u64(&elem.node, &param_only_env).ok_or_else(|| {
                         SpecError::InvalidDomain {
-                            span: init_expr.span,
+                            span: elem.span,
                             message: format!(
-                                "state '{}' initializer must be a compile-time constant",
+                                "state '{}' initializer element must be a compile-time constant",
                                 st.name.node
                             ),
                         }
                     })?;
-                    u64::from(b)
+                    words.push(v);
                 }
-                _ => {
-                    let v = eval_const_u64(&init_expr.node, &param_only_env).ok_or_else(|| {
-                        SpecError::InvalidDomain {
-                            span: init_expr.span,
-                            message: format!(
-                                "state '{}' initializer must be a compile-time constant",
-                                st.name.node
-                            ),
-                        }
-                    })?;
-                    if let Type::Bitset { width } = ty
-                        && width < 64
-                        && (v >> width) != 0
-                    {
-                        return Err(SpecError::InvalidDomain {
-                            span: init_expr.span,
-                            message: format!(
-                                "initial bitset value 0x{v:x} for '{}' sets bits >= width {width}",
-                                st.name.node
-                            ),
-                        });
+                (words, true)
+            } else {
+                let init_ty = match ty {
+                    Type::ArrayU64 { .. } => {
+                        check_assignable_expr(init_expr, Type::U64, &mut param_only_env)?;
+                        Type::U64
                     }
-                    v
-                }
-            };
-            (vec![word; word_count], true)
+                    other => {
+                        check_assignable_expr(init_expr, other, &mut param_only_env)?;
+                        other
+                    }
+                };
+                let word = match init_ty {
+                    Type::Bool => {
+                        let b = eval_const_bool(&init_expr.node, &param_only_env).ok_or_else(|| {
+                            SpecError::InvalidDomain {
+                                span: init_expr.span,
+                                message: format!(
+                                    "state '{}' initializer must be a compile-time constant",
+                                    st.name.node
+                                ),
+                            }
+                        })?;
+                        u64::from(b)
+                    }
+                    _ => {
+                        let v = eval_const_u64(&init_expr.node, &param_only_env).ok_or_else(|| {
+                            SpecError::InvalidDomain {
+                                span: init_expr.span,
+                                message: format!(
+                                    "state '{}' initializer must be a compile-time constant",
+                                    st.name.node
+                                ),
+                            }
+                        })?;
+                        if let Type::Bitset { width } = ty
+                            && width < 64
+                            && (v >> width) != 0
+                        {
+                            return Err(SpecError::InvalidDomain {
+                                span: init_expr.span,
+                                message: format!(
+                                    "initial bitset value 0x{v:x} for '{}' sets bits >= width {width}",
+                                    st.name.node
+                                ),
+                            });
+                        }
+                        v
+                    }
+                };
+                (vec![word; word_count], true)
+            }
         } else {
             (vec![0u64; word_count], false)
         };

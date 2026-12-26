@@ -1,8 +1,7 @@
-# Wrela v3 hardened counterpart to frozen v2 `specs/v2/payment_gateway.wrela`.
-# NOTE: Legacy v2 specs (`specs/v2/payment_gateway.wrela`, `specs/ledger.wrela`,
-# `specs/v2/echo_ledger.wrela`) stay frozen verbatim to preserve byte-exact v2 ABI layouts
-# and backward-compatible v2 `.cas/` receipts (`cas_seed/payment_gateway`, `cas_seed/compiler_v1`).
-# This hardened v3 spec closes ALL three v2 spec findings:
+# Wrela v3 buyer-ownership + supply-conservation counterpart to v2 `specs/v2/payment_gateway.wrela`.
+# NOTE: `specs/v2/echo_ledger.wrela` and `specs/v2/payment_gateway.wrela` include explicit non-zero
+# initial balances so they satisfy hardened `specNonVacuousInit` while keeping exact v2 ABI layouts
+# (`cas_seed/compiler_v1`, `cas_seed/payment_gateway`). This v3 counterpart adds:
 #   1. Explicit per-seat buyer ownership (`seat_owner : Array<U64>[64]`): `cancel(s, buyer)`
 #      strictly requires `seat_owner[s] == buyer` (prevents unauthorized cancellation & refund theft).
 #   2. Non-tautological value conservation (`sum(bal) == INITIAL_SUPPLY`) initialized at `init`.

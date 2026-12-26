@@ -1816,3 +1816,126 @@ fn audit_finding_12_non_truncating_compose_english_audit() {
     assert!(full.english_audit.contains(&comp.child_behavior_ids[0].1.to_hex()));
     assert!(full.english_audit.contains(&comp.child_behavior_ids[1].1.to_hex()));
 }
+
+// -----------------------------------------------------------------------
+// Pure-v2 Array<U64>[N] element-wise array-literal initializers
+// -----------------------------------------------------------------------
+
+#[test]
+fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
+    let base_src = r#"
+            machine init_ledger {
+              param accounts : U64 = 4
+              state durable bal : Array<U64>[4] = [100, 50, 0, 0]
+
+              on transfer(src : U64, dst : U64, amt : U64) -> Result<U64, Reject> {
+                require src < accounts
+                require dst < accounts
+                require src != dst
+                require amt > 0
+                require amt <= bal[src]
+                require bal[dst] + amt >= bal[dst]
+                next bal[src] = bal[src] - amt
+                next bal[dst] = bal[dst] + amt
+                reply ok(bal[dst])
+              }
+
+              budget steps <= 256
+            }
+        "#;
+    let checked = check_source(base_src, DEFAULTS)
+        .expect("pure-v2 Array<U64>[4] = [100, 50, 0, 0] should check");
+    assert!(
+        !checked.v3_meta.has_v3_plus_behavior,
+        "constant v2 array-literal state initializer must keep has_v3_plus_behavior == false"
+    );
+    assert!(!checked.v3_meta.is_v3_plus);
+    assert_eq!(checked.state_fields().len(), 1);
+    assert!(checked.state_fields()[0].has_explicit_init);
+    assert_eq!(checked.state_fields()[0].init_words, vec![100, 50, 0, 0]);
+
+    let lean_spec = checked.emit_wrela_spec_lean();
+    assert!(
+        lean_spec.contains("initWords := some [100#64, 50#64, 0#64, 0#64]"),
+        "expected per-element initWords in Lean spec, got: {lean_spec}"
+    );
+
+    let cost = CostBound::from_linear(2, 17, 2, 12, 1, 8, 0, 0);
+    let chal = checked
+        .emit_challenge_lean(&[0x0000_8067], &cost)
+        .expect("Challenge.lean should emit for pure-v2 array-literal init");
+    assert!(chal.contains("initWords := some [100#64, 50#64, 0#64, 0#64]"));
+
+    // Wire encoding must encode explicit init words [1, 4, 100, 50, 0, 0].
+    let wire = encode_spec_wire(&checked.lowered);
+    assert!(
+        wire.windows(6).any(|w| w == [1, 4, 100, 50, 0, 0]),
+        "expected explicit initWords [1, 4, 100, 50, 0, 0] in spec wire"
+    );
+
+    // Changing any single element MUST change BehaviorId and emitted Challenge.lean.
+    let tweaked_src = base_src.replace("[100, 50, 0, 0]", "[100, 51, 0, 0]");
+    let tweaked = check_source(&tweaked_src, DEFAULTS)
+        .expect("tweaked pure-v2 array-literal initializer should check");
+    assert!(!tweaked.v3_meta.has_v3_plus_behavior);
+    assert_ne!(
+        checked.behavior_id, tweaked.behavior_id,
+        "changing an init element from 50 to 51 must change BehaviorId"
+    );
+    let tweaked_chal = tweaked
+        .emit_challenge_lean(&[0x0000_8067], &cost)
+        .expect("Challenge.lean should emit");
+    assert!(tweaked_chal.contains("initWords := some [100#64, 51#64, 0#64, 0#64]"));
+
+    // Existing scalar broadcast (`= 100`) must continue to stay pure v2 and broadcast.
+    let broadcast_src = base_src.replace("[100, 50, 0, 0]", "100");
+    let broadcast = check_source(&broadcast_src, DEFAULTS)
+        .expect("scalar broadcast initializer on Array<U64>[4] should still check");
+    assert!(!broadcast.v3_meta.has_v3_plus_behavior);
+    assert!(broadcast.state_fields()[0].has_explicit_init);
+    assert_eq!(broadcast.state_fields()[0].init_words, vec![100, 100, 100, 100]);
+    assert!(
+        broadcast
+            .emit_wrela_spec_lean()
+            .contains("initWords := some [100#64, 100#64, 100#64, 100#64]")
+    );
+
+    // Wrong-length array literals must be rejected with SpecError::InvalidDomain.
+    let short_src = base_src.replace("[100, 50, 0, 0]", "[1, 2]");
+    assert!(matches!(
+        check_source(&short_src, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
+    let long_src = base_src.replace("[100, 50, 0, 0]", "[1, 2, 3, 4, 5]");
+    assert!(matches!(
+        check_source(&long_src, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
+
+    // Non-U64 element type must be rejected with SpecError::Type.
+    let bad_elem_src = base_src.replace("[100, 50, 0, 0]", "[100, true, 0, 0]");
+    assert!(matches!(
+        check_source(&bad_elem_src, DEFAULTS),
+        Err(SpecError::Type { .. })
+    ));
+
+    // Both repo v2 specs (`echo_ledger.wrela`, `payment_gateway.wrela`) stay pure v2 with non-zero init.
+    let echo = check_source(include_str!("../../../specs/v2/echo_ledger.wrela"), DEFAULTS)
+        .expect("specs/v2/echo_ledger.wrela should check");
+    assert!(!echo.v3_meta.has_v3_plus_behavior);
+    assert_eq!(echo.state_fields()[0].init_words, vec![100, 50, 0, 0]);
+    assert!(
+        echo.emit_wrela_spec_lean()
+            .contains("initWords := some [100#64, 50#64, 0#64, 0#64]")
+    );
+
+    let pg = check_source(include_str!("../../../specs/v2/payment_gateway.wrela"), DEFAULTS)
+        .expect("specs/v2/payment_gateway.wrela should check");
+    assert!(!pg.v3_meta.has_v3_plus_behavior);
+    assert_eq!(pg.state_fields()[0].init_words, vec![0]);
+    assert_eq!(pg.state_fields()[1].init_words, vec![100, 0, 0, 0]);
+    assert!(
+        pg.emit_wrela_spec_lean()
+            .contains("initWords := some [100#64, 0#64, 0#64, 0#64]")
+    );
+}

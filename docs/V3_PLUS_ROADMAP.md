@@ -292,7 +292,7 @@ The table below reconciles the roadmap phases above against exact landed modules
 | **Adversarial Hardening Cheat Suite** | **Landed & Verified (`bwrap`-sandboxed)** | `cas_seed/cheats/audit_hardening/verify_hardening_cheats.py` — 18/18 adversarial cheats (all 14 hardening attack classes + all 4 v4/v5 semantic cheat specs) verified inside `bwrap` |
 | **Stage-2 Native `K1.bin` & `C.bin`** | **Landed (Seed Scope)** | `cas_seed/stage2/` (`CheckerSound` / `CompilerSound` verified prototypes; broader self-hosting coverage ongoing) |
 | **Bare-Metal Sv39/VirtIO OS & Ising P-bit** | **Landed (Prototype / Research)** | `Wrela/Isa/Rv64Priv.lean`, `cas_seed/baremetal/`, `tools/verify_baremetal_qemu.py`, `Wrela/Isa/IsingPbit.lean`, `tools/run_ising_pbit.py`, `Wrela/Isa/{Simt,Dataflow,CheriRv64,HybridOde,Spiking,Quantum}.lean` |
-| **Legacy v2 Frozen Specs vs. v3 Counterparts** | **Frozen / Superseded** | `specs/ledger.wrela`, `specs/v2/echo_ledger.wrela`, `specs/v2/payment_gateway.wrela` stay frozen for v2 binary receipt compatibility; hardened v3 buyer-owned counterpart lives at [docs/specs/payment_gateway_owned.wrela](specs/payment_gateway_owned.wrela) |
+| **Legacy v2 Specs vs. v3 Counterparts** | **Initialized / Hardened** | `specs/v2/echo_ledger.wrela` and `specs/v2/payment_gateway.wrela` include explicit non-zero initial balances so they satisfy hardened `specNonVacuousInit` while preserving v2 ABI layout (`specs/ledger.wrela` stays v2-compatible); the v3 buyer-ownership + supply-conservation counterpart lives at [docs/specs/payment_gateway_owned.wrela](specs/payment_gateway_owned.wrela) |
 
 ---
 

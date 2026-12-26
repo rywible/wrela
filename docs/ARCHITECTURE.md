@@ -41,7 +41,7 @@ Every read from `.cas/` still verifies SHA-256 content digests, `InstallRecord` 
 
 ## Frozen v2 Specs vs. Hardened v3+ Specs
 
-Legacy v2 `.wrela` specs (`specs/ledger.wrela`, `specs/v2/echo_ledger.wrela`, `specs/v2/payment_gateway.wrela`) stay frozen verbatim so pre-existing v2 binary receipts (`cas_seed/compiler_v1/`, `cas_seed/payment_gateway/`) and exact v2 state layouts remain 100% backward-compatible. Hardened v3+ replacements (such as [docs/specs/payment_gateway_owned.wrela](specs/payment_gateway_owned.wrela), adding `seat_owner` ownership enforcement on `cancel` and non-tautological `sum(bal) == INITIAL_SUPPLY`) live alongside the v3/v4/v5 specification suite (`specs/v3/`, `specs/v4/`, `specs/v5/`), and v2 receipts lift conservatively via `Wrela/Constitution/Lift.lean`.
+Legacy v2 `.wrela` specs (`specs/ledger.wrela`, `specs/v2/echo_ledger.wrela`, `specs/v2/payment_gateway.wrela`) preserve exact v2 state layouts and ABI compatibility (`cas_seed/compiler_v1/`, `cas_seed/payment_gateway/`); `specs/v2/echo_ledger.wrela` and `specs/v2/payment_gateway.wrela` include explicit non-zero initial balances so they satisfy hardened `specNonVacuousInit`. Hardened v3+ replacements (such as [docs/specs/payment_gateway_owned.wrela](specs/payment_gateway_owned.wrela), adding `seat_owner` ownership enforcement on `cancel` and non-tautological `sum(bal) == INITIAL_SUPPLY`) live alongside the v3/v4/v5 specification suite (`specs/v3/`, `specs/v4/`, `specs/v5/`), and v2 receipts lift conservatively via `Wrela/Constitution/Lift.lean`.
 
 ## Verification and host execution pipeline
 

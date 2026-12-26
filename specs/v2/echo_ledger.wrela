@@ -5,7 +5,7 @@ machine echo_ledger {
   label "Conservative 4-account ledger emitting ordered TCP and timer effects"
   param accounts : U64 = 4
 
-  state durable bal : Array<U64>[4]
+  state durable bal : Array<U64>[4] = [100, 50, 0, 0]
 
   effect tcp_send(conn : U64, payload : U64)
   effect set_timer(delay_ms : U64, token : U64)

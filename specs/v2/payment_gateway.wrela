@@ -33,7 +33,7 @@ machine gw_ledger {
   label "Treasury ledger settling buyer charges and refunds against account 1"
   param accounts : U64 = 4
 
-  state durable bal : Array<U64>[4]
+  state durable bal : Array<U64>[4] = [100, 0, 0, 0]
 
   effect receipt(acct : U64, new_bal : U64)
 

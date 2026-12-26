@@ -656,10 +656,7 @@ impl MachineSpec {
             || !self.recovers.is_empty()
             || !self.hypers.is_empty()
             || self.params.iter().any(|p| !p.is_v2_u64_lit())
-            || self
-                .states
-                .iter()
-                .any(|s| !s.ty.node.is_v2_type() || s.init.as_ref().is_some_and(|e| !e.node.is_v2_expr()))
+            || self.states.iter().any(|s| !s.is_v2_state())
             || self
                 .effects
                 .iter()
@@ -1215,6 +1212,30 @@ pub struct StateDecl {
     pub ty: Spanned<TypeExpr>,
     pub init: Option<Spanned<Expr>>,
     pub span: Span,
+}
+
+impl StateDecl {
+    /// Returns `true` if this state declaration stays within pure Wrela v2 behavior.
+    /// Fixed-size `Array<U64>[N]` fields accept either a scalar v2 broadcast initializer
+    /// (`= 0`) or a constant v2 element-wise `Expr::ArrayLit` (`= [100, 50, 0, 0]`).
+    pub fn is_v2_state(&self) -> bool {
+        if !self.ty.node.is_v2_type() {
+            return false;
+        }
+        let Some(ref init) = self.init else {
+            return true;
+        };
+        if init.node.is_v2_expr() {
+            return true;
+        }
+        matches!(
+            self.ty.node.strip_grade(),
+            TypeExpr::ArrayU64 { .. } | TypeExpr::Array { .. }
+        ) && matches!(
+            &init.node,
+            Expr::ArrayLit(elems) if elems.iter().all(|e| e.node.is_v2_expr())
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

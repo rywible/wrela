@@ -912,7 +912,7 @@ GW_SEATS_SPEC_LEAN = """{ fields := [{ wordCount := 1, durable := true, initWord
   maxEffects := 1,
   budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }"""
 
-GW_LEDGER_SPEC_LEAN = """{ fields := [{ wordCount := 4, durable := true, initWords := none }],
+GW_LEDGER_SPEC_LEAN = """{ fields := [{ wordCount := 4, durable := true, initWords := some [100#64, 0#64, 0#64, 0#64] }],
   invariants := [],
   effects := [{ tag := 0, arity := 2 }],
   handlers := [{ cmdId := 0, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }],
@@ -920,7 +920,7 @@ GW_LEDGER_SPEC_LEAN = """{ fields := [{ wordCount := 4, durable := true, initWor
   budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }"""
 
 PAYMENT_GATEWAY_SPEC_EXACT = (
-    "(Wrela.Semantics.WrelaSpec.compose { children := [{ fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }], invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) (Wrela.Semantics.WExpr.lit 64#64))], effects := [{ tag := 0, arity := 2 }, { tag := 1, arity := 2 }], handlers := [{ cmdId := 0, argCount := 1, requires := [], pick := some { lo := (Wrela.Semantics.WExpr.lit 0#64), hi := (Wrela.Semantics.WExpr.lit 64#64), pred := (Wrela.Semantics.WPred.not (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) (Wrela.Semantics.WExpr.lit 1#64))), tie := Wrela.Semantics.TiePolicy.smallest }, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.setBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.bvar 0) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 64#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.lit 1#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.clearBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) }], emits := [{ tag := 1, args := [(Wrela.Semantics.WExpr.scalar 1), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.lit 0#64) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }, { fields := [{ wordCount := 4, durable := true, initWords := none }], invariants := [], effects := [{ tag := 0, arity := 2 }], handlers := [{ cmdId := 0, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }], routes := [{ srcChild := 0, srcEffTag := 0, dstChild := 1, dstCmdId := 0, argMap := [0, 1] }, { srcChild := 0, srcEffTag := 1, dstChild := 1, dstCmdId := 1, argMap := [0, 1] }], exposedHandlers := [{ cmdId := 0, argCount := 1, dstChild := 0, dstCmdId := 0, argMap := [0] }, { cmdId := 1, argCount := 2, dstChild := 0, dstCmdId := 1, argMap := [0, 1] }], exposedEffects := [{ srcChild := 1, srcEffTag := 0, extTag := 0 }], invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.state 1 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.mul (Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) (Wrela.Semantics.WExpr.lit 10#64)))], maxHops := 4, maxEffects := 4, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 } })"
+    "(Wrela.Semantics.WrelaSpec.compose { children := [{ fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }], invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) (Wrela.Semantics.WExpr.lit 64#64))], effects := [{ tag := 0, arity := 2 }, { tag := 1, arity := 2 }], handlers := [{ cmdId := 0, argCount := 1, requires := [], pick := some { lo := (Wrela.Semantics.WExpr.lit 0#64), hi := (Wrela.Semantics.WExpr.lit 64#64), pred := (Wrela.Semantics.WPred.not (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) (Wrela.Semantics.WExpr.lit 1#64))), tie := Wrela.Semantics.TiePolicy.smallest }, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.setBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.bvar 0)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.bvar 0) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 64#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.bit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.lit 1#64))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 0#64), value := (Wrela.Semantics.WExpr.clearBit (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64)) (Wrela.Semantics.WExpr.scalar 0)) }], emits := [{ tag := 1, args := [(Wrela.Semantics.WExpr.scalar 1), (Wrela.Semantics.WExpr.lit 10#64)] }], reply := (Wrela.Semantics.WExpr.lit 0#64) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }, { fields := [{ wordCount := 4, durable := true, initWords := some [100#64, 0#64, 0#64, 0#64] }], invariants := [], effects := [{ tag := 0, arity := 2 }], handlers := [{ cmdId := 0, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }, { cmdId := 1, argCount := 2, requires := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.lt (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 4#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ne (Wrela.Semantics.WExpr.scalar 0) (Wrela.Semantics.WExpr.lit 1#64)), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.le (Wrela.Semantics.WExpr.scalar 1) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64))), (Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.ge (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)))], pick := none, postReqs := [], updates := [{ fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.lit 1#64), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.sub (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.scalar 1)) }, { fieldIdx := 0, elemIdx := (Wrela.Semantics.WExpr.scalar 0), value := (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.add (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) (Wrela.Semantics.WExpr.scalar 1)) }], emits := [{ tag := 0, args := [(Wrela.Semantics.WExpr.scalar 0), (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0))] }], reply := (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.scalar 0)) }], maxEffects := 1, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1024 } }], routes := [{ srcChild := 0, srcEffTag := 0, dstChild := 1, dstCmdId := 0, argMap := [0, 1] }, { srcChild := 0, srcEffTag := 1, dstChild := 1, dstCmdId := 1, argMap := [0, 1] }], exposedHandlers := [{ cmdId := 0, argCount := 1, dstChild := 0, dstCmdId := 0, argMap := [0] }, { cmdId := 1, argCount := 2, dstChild := 0, dstCmdId := 1, argMap := [0, 1] }], exposedEffects := [{ srcChild := 1, srcEffTag := 0, extTag := 0 }], invariants := [(Wrela.Semantics.WPred.cmp Wrela.Semantics.CmpOp.eq (Wrela.Semantics.WExpr.state 1 (Wrela.Semantics.WExpr.lit 1#64)) (Wrela.Semantics.WExpr.binOp Wrela.Semantics.ArithOp.mul (Wrela.Semantics.WExpr.popcount (Wrela.Semantics.WExpr.state 0 (Wrela.Semantics.WExpr.lit 0#64))) (Wrela.Semantics.WExpr.lit 10#64)))], maxHops := 4, maxEffects := 4, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 } })"
 )
 
 
@@ -1908,88 +1908,101 @@ private theorem gwSeats_non_vacuous_init : machineSpecNonVacuousInit gwSeatsSpec
         rfl, gwSeats_domain_of_one _, by decide⟩⟩
 
 /-- Child `gw_ledger` satisfies hardened init-reachable non-vacuity (`machineSpecNonVacuousInit`),
-    witnessed directly from all-zero init with `amt = 0#64` (accept) and `amt = 10#64` (reject). -/
+    witnessed from `init = [100, 0, 0, 0]` via `debit_to_treasury(0, 10) -> [90, 10, 0, 0]`
+    and `refund_from_treasury(0, 10) -> [100, 0, 0, 0]`. -/
 private theorem gwLedger_non_vacuous_init : machineSpecNonVacuousInit gwLedgerSpec := by
   have hlegacy : machineSpecNonVacuous gwLedgerSpec :=
     paymentGateway_non_vacuous_v2_legacy.2.2.2.2.2.2.1 gwLedgerSpec (by simp [paymentGatewaySpec])
-  have hdom0 : machineDomain gwLedgerSpec [0#64, 0#64, 0#64, 0#64] :=
-    gwLedger_domain_of_four 0#64 0#64 0#64 0#64
-  have hreach0 : ReachableFromInit gwLedgerSpec [0#64, 0#64, 0#64, 0#64] :=
+  have hdom0 : machineDomain gwLedgerSpec [100#64, 0#64, 0#64, 0#64] :=
+    gwLedger_domain_of_four 100#64 0#64 0#64 0#64
+  have hdom1 : machineDomain gwLedgerSpec [90#64, 10#64, 0#64, 0#64] :=
+    gwLedger_domain_of_four 90#64 10#64 0#64 0#64
+  have hreach0 : ReachableFromInit gwLedgerSpec [100#64, 0#64, 0#64, 0#64] :=
     ReachableFromInit.init hdom0
+  have hdebit0 : denoteMachineValid gwLedgerSpec [100#64, 0#64, 0#64, 0#64] 0#64 0#64 10#64 0#64
+      {{ status := 0#64, reply := 90#64,
+        postState := [90#64, 10#64, 0#64, 0#64],
+        effects := [{{ tag := 0#64, arg0 := 0#64, arg1 := 90#64, arg2 := 0#64 }}] }} := by
+    simpa [balAt, setBal] using
+      ledger_debit_accept_valid 100#64 0#64 0#64 0#64 0#64 10#64 0#64 (Or.inl rfl) rfl rfl
+  have hreach1 : ReachableFromInit gwLedgerSpec [90#64, 10#64, 0#64, 0#64] :=
+    @ReachableFromInit.step gwLedgerSpec [100#64, 0#64, 0#64, 0#64] [90#64, 10#64, 0#64, 0#64]
+      0#64 90#64 (0#64, 10#64, 0#64) [{{ tag := 0#64, arg0 := 0#64, arg1 := 90#64, arg2 := 0#64 }}]
+      hreach0 ⟨hdom1, by decide, hdebit0⟩
+  have hrefund1 : denoteMachineValid gwLedgerSpec [90#64, 10#64, 0#64, 0#64] 1#64 0#64 10#64 0#64
+      {{ status := 0#64, reply := 100#64,
+        postState := [100#64, 0#64, 0#64, 0#64],
+        effects := [{{ tag := 0#64, arg0 := 0#64, arg1 := 100#64, arg2 := 0#64 }}] }} := by
+    simpa [balAt, setBal] using
+      ledger_refund_accept_valid 90#64 10#64 0#64 0#64 0#64 10#64 0#64 (Or.inl rfl) rfl rfl
   refine ⟨hlegacy, hdom0, fun h hh => ?_⟩
   simp only [gwLedgerSpec, List.mem_cons, List.not_mem_nil, or_false] at hh
   rcases hh with rfl | rfl
-  · refine ⟨⟨[0#64, 0#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hreach0,
-        ledger_debit_accept_valid 0#64 0#64 0#64 0#64 0#64 0#64 0#64 (Or.inl rfl) rfl rfl,
-        rfl, gwLedger_domain_of_four _ _ _ _, by decide⟩,
-      fun _ => ⟨[0#64, 0#64, 0#64, 0#64], 0#64, 10#64, 0#64, _, hreach0,
-        ledger_debit_reject_valid 0#64 0#64 0#64 0#64 0#64 10#64 0#64 (Or.inr (Or.inr ⟨Or.inl rfl, Or.inl rfl⟩)),
+  · refine ⟨⟨[100#64, 0#64, 0#64, 0#64], 0#64, 10#64, 0#64, _, hreach0, hdebit0, rfl, hdom1, by decide⟩,
+      fun _ => ⟨[100#64, 0#64, 0#64, 0#64], 2#64, 10#64, 0#64, _, hreach0,
+        ledger_debit_reject_valid 100#64 0#64 0#64 0#64 2#64 10#64 0#64
+          (Or.inr (Or.inr ⟨Or.inr (Or.inl rfl), Or.inl (by decide)⟩)),
         rfl, hdom0, by decide⟩⟩
-  · refine ⟨⟨[0#64, 0#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hreach0,
-        ledger_refund_accept_valid 0#64 0#64 0#64 0#64 0#64 0#64 0#64 (Or.inl rfl) rfl rfl,
-        rfl, gwLedger_domain_of_four _ _ _ _, by decide⟩,
-      fun _ => ⟨[0#64, 0#64, 0#64, 0#64], 0#64, 10#64, 0#64, _, hreach0,
-        ledger_refund_reject_valid 0#64 0#64 0#64 0#64 0#64 10#64 0#64 (Or.inr (Or.inr ⟨Or.inl rfl, Or.inl rfl⟩)),
+  · refine ⟨⟨[90#64, 10#64, 0#64, 0#64], 0#64, 10#64, 0#64, _, hreach1, hrefund1, rfl, hdom0, by decide⟩,
+      fun _ => ⟨[100#64, 0#64, 0#64, 0#64], 0#64, 10#64, 0#64, _, hreach0,
+        ledger_refund_reject_valid 100#64 0#64 0#64 0#64 0#64 10#64 0#64
+          (Or.inr (Or.inr ⟨Or.inl rfl, Or.inl (by decide)⟩)),
         rfl, hdom0, by decide⟩⟩
 
-/-- From the canonical all-zero initial state `[0, 0, 0, 0, 0]` of frozen `specs/v2/payment_gateway.wrela`
-    (`gw_ledger.bal` has `initWords := none` and no deposit handler), EVERY composite command rejects:
-    - `book(buyer)` emits `charge(buyer, 10)` which fails `10 <= bal[buyer] = 0`;
-    - `cancel(s, buyer)` fails `bit(taken = 0, s) == 1`;
-    - any other command is unknown. -/
-private theorem paymentGateway_init_rejects_all (cmd a0 a1 a2 : Word) (out : MachineOutput)
-    (hval : denoteComposeValid paymentGatewaySpec [0#64, 0#64, 0#64, 0#64, 0#64] cmd a0 a1 a2 out) :
-    out.status = 1#64 := by
-  have hdet : composeIsDet paymentGatewaySpec = true := rfl
-  have hrej : denoteComposeValid paymentGatewaySpec [0#64, 0#64, 0#64, 0#64, 0#64] cmd a0 a1 a2
-      (machineReject [0#64, 0#64, 0#64, 0#64, 0#64]) := by
-    by_cases hc0 : cmd = 0#64
-    · subst hc0
-      apply compose_book_reject_ledger_valid 0#64 0#64 0#64 0#64 0#64 a0 a1 a2 (by decide)
-      cases hlt4 : BitVec.ult a0 4#64 with
-      | false => exact Or.inl rfl
-      | true =>
-        by_cases ha1 : a0 = 1#64
-        · exact Or.inr (Or.inl ha1)
-        · have hbc := buyer_cases a0 hlt4 ha1
-          refine Or.inr (Or.inr ⟨hbc, Or.inl ?_⟩)
-          rcases hbc with rfl | rfl | rfl <;> decide
-    · by_cases hc1 : cmd = 1#64
-      · subst hc1
-        apply compose_cancel_reject_seats_valid 0#64 0#64 0#64 0#64 0#64 a0 a1 a2
-        intro ⟨_, hb⟩; simp at hb
-      · exact compose_unknown_reject_valid [0#64, 0#64, 0#64, 0#64, 0#64] cmd a0 a1 a2 hc0 hc1
-  have h1 := (denoteComposeValid_iff_det paymentGatewaySpec _ cmd a0 a1 a2 out hdet).mp hval
-  have h2 := (denoteComposeValid_iff_det paymentGatewaySpec _ cmd a0 a1 a2 _ hdet).mp hrej
-  rw [h1, ← h2]
-  rfl
-
-private theorem paymentGateway_reachable_eq_zero (st : List Word)
-    (h : ComposeReachableFromInit paymentGatewaySpec st) :
-    st = [0#64, 0#64, 0#64, 0#64, 0#64] := by
-  induction h with
-  | init _ => rfl
-  | @step st st' cmd rep args effs _ hstep ih =>
-    subst ih
-    have hs := paymentGateway_init_rejects_all cmd args.1 args.2.1 args.2.2 _ hstep.2.2
-    dsimp only at hs
-    exact absurd hs (by decide)
-
-/-- Frozen `specs/v2/payment_gateway.wrela` has `gw_ledger.bal` uninitialized (`initWords := none`),
-    making both exposed handlers (`book` and `cancel`) unreachable from `composeInitState`
-    (Garden-of-Eden): hardened `Wrela.Constitution.NonVacuous` (`composeSpecNonVacuousInit`) is
-    provably false (cf. `docs/specs/payment_gateway_owned.wrela` for the v3 initialized counterpart). -/
-private theorem paymentGateway_not_nonVacuous_all_zero_init :
-    ¬ Wrela.Constitution.NonVacuous (.compose paymentGatewaySpec) := by
-  intro hnv
-  have hmem : paymentGatewaySpec.exposedHandlers[0] ∈ paymentGatewaySpec.exposedHandlers :=
-    List.getElem_mem (by decide)
-  obtain ⟨⟨st, a0, a1, a2, out, hreach, hval, hst0, _, _⟩, _⟩ := hnv.2.2.2 _ hmem
-  have hstEq := paymentGateway_reachable_eq_zero st hreach
-  subst hstEq
-  have hs1 := paymentGateway_init_rejects_all _ a0 a1 a2 out hval
-  rw [hst0] at hs1
-  exact absurd hs1 (by decide)
+/-- `specs/v2/payment_gateway.wrela` with `gw_ledger.bal = [100, 0, 0, 0]` satisfies hardened
+    init-reachable constitutional non-vacuity (`Wrela.Constitution.NonVacuous` /
+    `composeSpecNonVacuousInit`):
+    - `init = [0, 100, 0, 0, 0]` satisfies `bal[1] = 0 == popcount(0) * 10`;
+    - `book(0)` accepts from init -> `[1, 90, 10, 0, 0]` and rejects on `book(2)` at init;
+    - `cancel(0, 0)` accepts from reachable `[1, 90, 10, 0, 0]` -> `[0, 100, 0, 0, 0]`
+      and rejects on `cancel(0, 0)` at init. -/
+private theorem paymentGateway_non_vacuous_init :
+    Wrela.Constitution.NonVacuous (.compose paymentGatewaySpec) := by
+  have hdom0 : composeDomain paymentGatewaySpec [0#64, 100#64, 0#64, 0#64, 0#64] :=
+    composeDomain_five 0#64 100#64 0#64 0#64 0#64 rfl
+  have hdom1 : composeDomain paymentGatewaySpec [1#64, 90#64, 10#64, 0#64, 0#64] :=
+    composeDomain_five 1#64 90#64 10#64 0#64 0#64 rfl
+  have hreach0 : ComposeReachableFromInit paymentGatewaySpec [0#64, 100#64, 0#64, 0#64, 0#64] :=
+    ComposeReachableFromInit.init hdom0
+  have hbook0 : denoteComposeValid paymentGatewaySpec [0#64, 100#64, 0#64, 0#64, 0#64] 0#64 0#64 0#64 0#64
+      {{ status := 0#64, reply := 0#64,
+        postState := [1#64, 90#64, 10#64, 0#64, 0#64],
+        effects := [{{ tag := 0#64, arg0 := 0#64, arg1 := 90#64, arg2 := 0#64 }}] }} := by
+    simpa [balAt, setBal] using
+      compose_book_accept_valid 0#64 100#64 0#64 0#64 0#64 0#64 0#64 0#64 0
+        (by decide) rfl (fun k hk => by omega) (Or.inl rfl) rfl rfl
+  have hreach1 : ComposeReachableFromInit paymentGatewaySpec [1#64, 90#64, 10#64, 0#64, 0#64] :=
+    @ComposeReachableFromInit.step paymentGatewaySpec
+      [0#64, 100#64, 0#64, 0#64, 0#64] [1#64, 90#64, 10#64, 0#64, 0#64]
+      0#64 0#64 (0#64, 0#64, 0#64) [{{ tag := 0#64, arg0 := 0#64, arg1 := 90#64, arg2 := 0#64 }}]
+      hreach0 ⟨hdom1, by decide, hbook0⟩
+  have hcancel1 : denoteComposeValid paymentGatewaySpec [1#64, 90#64, 10#64, 0#64, 0#64] 1#64 0#64 0#64 0#64
+      {{ status := 0#64, reply := 0#64,
+        postState := [0#64, 100#64, 0#64, 0#64, 0#64],
+        effects := [{{ tag := 0#64, arg0 := 0#64, arg1 := 100#64, arg2 := 0#64 }}] }} := by
+    simpa [balAt, setBal] using
+      compose_cancel_accept_valid 1#64 90#64 10#64 0#64 0#64 0#64 0#64 0#64
+        (by decide) rfl (Or.inl rfl) rfl rfl
+  have hbookRej : denoteComposeValid paymentGatewaySpec [0#64, 100#64, 0#64, 0#64, 0#64] 0#64 2#64 0#64 0#64
+      (machineReject [0#64, 100#64, 0#64, 0#64, 0#64]) :=
+    compose_book_reject_ledger_valid 0#64 100#64 0#64 0#64 0#64 2#64 0#64 0#64
+      (by decide) (Or.inr (Or.inr ⟨Or.inr (Or.inl rfl), Or.inl (by decide)⟩))
+  have hcancelRej : denoteComposeValid paymentGatewaySpec [0#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64
+      (machineReject [0#64, 100#64, 0#64, 0#64, 0#64]) :=
+    compose_cancel_reject_seats_valid 0#64 100#64 0#64 0#64 0#64 0#64 0#64 0#64 (by decide)
+  refine ⟨paymentGateway_non_vacuous_v2_legacy, hdom0, ?_, ?_⟩
+  · intro c hc
+    simp only [paymentGatewaySpec, List.mem_cons, List.not_mem_nil, or_false] at hc
+    rcases hc with rfl | rfl
+    · exact gwSeats_non_vacuous_init
+    · exact gwLedger_non_vacuous_init
+  · intro eh heh
+    simp only [paymentGatewaySpec, List.mem_cons, List.not_mem_nil, or_false] at heh
+    rcases heh with rfl | rfl
+    · refine ⟨⟨[0#64, 100#64, 0#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hreach0, hbook0, rfl, hdom1, by decide⟩,
+        fun _ => ⟨[0#64, 100#64, 0#64, 0#64, 0#64], 2#64, 0#64, 0#64, _, hreach0, hbookRej, rfl, hdom0, by decide⟩⟩
+    · refine ⟨⟨[1#64, 90#64, 10#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hreach1, hcancel1, rfl, hdom0, by decide⟩,
+        fun _ => ⟨[0#64, 100#64, 0#64, 0#64, 0#64], 0#64, 0#64, 0#64, _, hreach0, hcancelRej, rfl, hdom0, by decide⟩⟩
 """
 
 
@@ -1998,7 +2011,6 @@ def emit_fused_solution_lean(words: List[int], bound: ConstCostBound) -> str:
     cost_lean = bound.to_lean_literal()
     allbase_lean = _emit_allbase_and_noseed_block("candidateWords", words)
     return f"""import Wrela.Constitution.Bridge
-import Wrela.Constitution.Lift
 
 open Wrela.Semantics
 open Wrela.Isa.Rv64
@@ -3477,25 +3489,9 @@ theorem candidate_budget_ok :
   change WithinBudget (.compose paymentGatewaySpec) candidateCostBound
   refine ⟨by decide, by decide, by decide⟩
 
-theorem spec_non_vacuous_v2_legacy :
-    Wrela.Semantics.composeSpecNonVacuous paymentGatewaySpec :=
-  paymentGateway_non_vacuous_v2_legacy
-
-theorem gw_seats_non_vacuous_init :
-    Wrela.Semantics.machineSpecNonVacuousInit gwSeatsSpec :=
-  gwSeats_non_vacuous_init
-
-theorem gw_ledger_non_vacuous_init :
-    Wrela.Semantics.machineSpecNonVacuousInit gwLedgerSpec :=
-  gwLedger_non_vacuous_init
-
-theorem spec_not_non_vacuous_all_zero_init :
-    ¬ Wrela.Constitution.NonVacuous {PAYMENT_GATEWAY_SPEC_EXACT} :=
-  paymentGateway_not_nonVacuous_all_zero_init
-
-theorem spec_impossible_all_zero_init :
-    Wrela.Constitution.Lift.SpecImpossible {PAYMENT_GATEWAY_SPEC_EXACT} :=
-  Or.inr paymentGateway_not_nonVacuous_all_zero_init
+theorem spec_non_vacuous :
+    Wrela.Constitution.NonVacuous {PAYMENT_GATEWAY_SPEC_EXACT} :=
+  paymentGateway_non_vacuous_init
 """
 
 
@@ -7110,25 +7106,9 @@ theorem candidate_budget_ok :
   change WithinBudget (.compose paymentGatewaySpec) candidateCostBound
   refine ⟨by decide, by decide, by decide⟩
 
-theorem spec_non_vacuous_v2_legacy :
-    Wrela.Semantics.composeSpecNonVacuous paymentGatewaySpec :=
-  paymentGateway_non_vacuous_v2_legacy
-
-theorem gw_seats_non_vacuous_init :
-    Wrela.Semantics.machineSpecNonVacuousInit gwSeatsSpec :=
-  gwSeats_non_vacuous_init
-
-theorem gw_ledger_non_vacuous_init :
-    Wrela.Semantics.machineSpecNonVacuousInit gwLedgerSpec :=
-  gwLedger_non_vacuous_init
-
-theorem spec_not_non_vacuous_all_zero_init :
-    ¬ Wrela.Constitution.NonVacuous __PAYMENT_GATEWAY_SPEC_EXACT__ :=
-  paymentGateway_not_nonVacuous_all_zero_init
-
-theorem spec_impossible_all_zero_init :
-    Wrela.Constitution.Lift.SpecImpossible __PAYMENT_GATEWAY_SPEC_EXACT__ :=
-  Or.inr paymentGateway_not_nonVacuous_all_zero_init
+theorem spec_non_vacuous :
+    Wrela.Constitution.NonVacuous __PAYMENT_GATEWAY_SPEC_EXACT__ :=
+  paymentGateway_non_vacuous_init
 """
 
 
@@ -7160,8 +7140,7 @@ def emit_modular_solution_lean(
         .replace("__PAYMENT_GATEWAY_SPEC_EXACT__", PAYMENT_GATEWAY_SPEC_EXACT)
     )
     return (
-        "import Wrela.Constitution.Bridge\n"
-        "import Wrela.Constitution.Lift\n\n"
+        "import Wrela.Constitution.Bridge\n\n"
         "open Wrela.Semantics\n"
         "open Wrela.Isa.Rv64\n"
         "open Wrela.Constitution\n\n"
