@@ -449,7 +449,7 @@ pub fn verify_kernel_id_unchanged(root: &Path, expected: CoreKernelId) -> Result
     Ok(())
 }
 
-/// Fails closed when a v3+ behavioral spec has no lossless executable `LoweredSpecV3` /
+/// Fails closed when a v3+ behavioral spec has no lossless executable `LoweredExtendedSpec` /
 /// `DeployBudgetV3Spec` lowering (e.g., vocab-only library specs such as `vocab_postgres.wrela`).
 /// Pure v2 specs, v2 specs with v3 `deploy` blocks, and executable v3/v4/v5 specs pass cleanly.
 pub fn reject_unlowered_v3_behavior(checked: &CheckedSpec, subcommand: &str) -> Result<(), String> {
@@ -458,7 +458,7 @@ pub fn reject_unlowered_v3_behavior(checked: &CheckedSpec, subcommand: &str) -> 
     {
         return Err(format!(
             "`wrela {subcommand}` cannot verify unlowered/vocab-only v3+ behavioral specification '{}' (kind={}): \
-             specification has no executable LoweredSpecV3 / DeployBudgetV3Spec lowering",
+             specification has no executable LoweredExtendedSpec / DeployBudgetV3Spec lowering",
             checked.name(),
             crate::cmd_lifecycle::extended_spec_kind_str(checked.v3_meta.spec_kind)
         ));

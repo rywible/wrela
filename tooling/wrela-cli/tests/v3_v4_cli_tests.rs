@@ -2878,7 +2878,7 @@ theorem spec_impossible :
     .unwrap();
     assert!(matches!(
         v4_compose_checked.lowered_v3,
-        Some(wrela_spec::LoweredSpecV3::Compose(_))
+        Some(wrela_spec::LoweredExtendedSpec::Compose(_))
     ));
     assert_eq!(
         wrela_cli::resolve_composition_style_for_checked(&v4_compose_checked, None).unwrap(),

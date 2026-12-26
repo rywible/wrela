@@ -2,7 +2,7 @@
 //! - 6-kernel CAS Refutation Proofs (`refute` -> `.cas/heads/refutation/<behavior_id>`)
 //! - 6-kernel Prior-Epoch Receipt Lifting (`lift-receipt` -> `.cas/heads/lift/<behavior_id>`)
 //! - 6-kernel Stage-2 Verified Compiler Admission (`admit-compiler` -> `.cas/heads/compiler`)
-//! - Structured `SpecV3Metadata` JSON serialization for `check-spec`.
+//! - Structured `ExtendedSpecMeta` JSON serialization for `check-spec`.
 
 use std::fs;
 use std::path::Path;
@@ -15,9 +15,9 @@ use wrela_policy::challenge::{
     emit_lift_challenge_lean, emit_lift_solution_lean, emit_refute_challenge_lean,
 };
 use wrela_policy::scratch::TempDirGuard;
-use wrela_spec::{CostBound, Digest, ExtendedSpecKind, SpecV3Metadata};
+use wrela_spec::{CostBound, Digest, ExtendedSpecKind, ExtendedSpecMeta};
 
-use crate::admit_exec::{push_stdlib_mount_args, run_wrela_admit_json};
+use crate::admit_exec::{push_spec_tlv_args, push_stdlib_mount_args, run_wrela_admit_json};
 use crate::cli::{
     ParsedFlags, load_and_check_spec, reject_unlowered_v3_behavior,
     reject_v3_behavior_for_v2_only_path, resolve_cas_store, resolve_repo_root,
@@ -42,8 +42,8 @@ pub const fn extended_spec_kind_str(kind: ExtendedSpecKind) -> &'static str {
     }
 }
 
-/// Serializes `SpecV3Metadata` cleanly into structured JSON for `wrela check-spec --json`.
-pub fn spec_v3_meta_to_json(meta: &SpecV3Metadata) -> JsonValue {
+/// Serializes `ExtendedSpecMeta` cleanly into structured JSON for `wrela check-spec --json`.
+pub fn spec_v3_meta_to_json(meta: &ExtendedSpecMeta) -> JsonValue {
     let opt_u64 = |v: Option<u64>| v.map_or(JsonValue::Null, JsonValue::Uint);
     let opt_str = |v: Option<&str>| v.map_or(JsonValue::Null, JsonValue::from);
 
@@ -204,6 +204,7 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
         root.display().to_string(),
         "--json".to_string(),
     ];
+    push_spec_tlv_args(&mut admit_args, tmp.path(), &checked)?;
     if let Some(p) = f.flag_str("--solution-lean") {
         admit_args.push("--solution-lean".to_string());
         admit_args.push(p.to_string());
@@ -316,6 +317,8 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
         "lift".to_string(),
         "--v2-receipt".to_string(),
         source_receipt_id.to_hex(),
+        "--spec".to_string(),
+        spec_arg.to_string(),
         "--behavior-id".to_string(),
         checked.behavior_id.to_hex(),
         "--deploy-id".to_string(),
@@ -330,6 +333,7 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
         root.display().to_string(),
         "--json".to_string(),
     ];
+    push_spec_tlv_args(&mut admit_args, tmp.path(), &checked)?;
     if raw_trusted.is_empty() {
         admit_args.push("--trusted-source-kernel-id".to_string());
         admit_args.push(kernel_id.to_hex());

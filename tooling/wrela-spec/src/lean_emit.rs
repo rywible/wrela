@@ -5,7 +5,7 @@ use crate::ast::SpecError;
 use crate::checker::{
     ArithOp, BudgetExpr, CmpOp, DeployBudgetV3Spec, LoweredComposeSpec, LoweredEmitDef,
     LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec,
-    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredSpecV3,
+    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredExtendedSpec,
     LoweredStateUpdate, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule, LoweredV3CrnSpec,
     LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl, LoweredV3EnumDecl,
     LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort, LoweredV3HandlerDef,
@@ -1580,7 +1580,7 @@ use crate::ast::{
     SpecFile, StateDecl, StreamSpec, StructDecl, TargetOptValue, TopItem, TypeExpr, UseVocabDecl,
     VarDecl, VocabBlock, VocabItem, WithinStepsBound,
 };
-use crate::checker::{ExtendedSpecKind, SpecV3Metadata, target_wire_id};
+use crate::checker::{ExtendedSpecKind, ExtendedSpecMeta, target_wire_id};
 use crate::sha256::{BehaviorId, sha256};
 
 /// Pushes all 4 little-endian `u64` words of a full 256-bit SHA-256 digest (zero truncation!).
@@ -2989,9 +2989,21 @@ fn encode_hyperproperty_wire(out: &mut Vec<u64>, hp: &HyperpropertyBlock) {
 /// fields so `BehaviorId` and Core #8 `Spec<L>` are structurally invariant under deployment edits.
 pub fn encode_behavior_wire_tlv(
     file: &SpecFile,
-    v3_meta: &SpecV3Metadata,
+    v3_meta: &ExtendedSpecMeta,
     child_bids: &[(String, BehaviorId)],
     effective_max_hops: Option<u64>,
+) -> Vec<u64> {
+    encode_behavior_wire_tlv_with_vocabs(file, v3_meta, child_bids, effective_max_hops, &[])
+}
+
+/// Real structural TLV behavioral wire encoder including expanded external `VocabBlock`s as
+/// trailing tag-`105` items (100% compatible with Lean's `ExtendedSpec.decodeBehaviorTlv`).
+pub fn encode_behavior_wire_tlv_with_vocabs(
+    file: &SpecFile,
+    v3_meta: &ExtendedSpecMeta,
+    child_bids: &[(String, BehaviorId)],
+    effective_max_hops: Option<u64>,
+    external_vocabs: &[VocabBlock],
 ) -> Vec<u64> {
     let mut out = Vec::new();
     let tag: u64 = match v3_meta.spec_kind {
@@ -3127,6 +3139,13 @@ pub fn encode_behavior_wire_tlv(
         items_payload.push(buf);
     }
 
+    for vb in external_vocabs {
+        let mut buf = Vec::new();
+        buf.push(105);
+        encode_vocab_wire(&mut buf, vb);
+        items_payload.push(buf);
+    }
+
     out.push(items_payload.len() as u64);
     for item_words in items_payload {
         out.push(item_words.len() as u64);
@@ -3137,7 +3156,7 @@ pub fn encode_behavior_wire_tlv(
 
 /// Legacy string-based behavioral wire helper retained for API compatibility (upgraded to full
 /// 256-bit SHA-256 digests). Prefer [`encode_behavior_wire_tlv`] or [`CheckedSpec::encode_behavior_wire`].
-pub fn encode_behavior_wire(canonical_behavior: &str, v3_meta: &SpecV3Metadata) -> Vec<u64> {
+pub fn encode_behavior_wire(canonical_behavior: &str, v3_meta: &ExtendedSpecMeta) -> Vec<u64> {
     let mut out = Vec::new();
     let tag: u64 = match v3_meta.spec_kind {
         ExtendedSpecKind::Pure => 3,
@@ -3281,7 +3300,7 @@ fn encode_target_name_wire(out: &mut Vec<u64>, name: &str) {
 pub fn encode_deploy_wire(
     file: &SpecFile,
     lowered: &LoweredSpec,
-    v3_meta: &SpecV3Metadata,
+    v3_meta: &ExtendedSpecMeta,
 ) -> Vec<u64> {
     let mut out = Vec::new();
 
@@ -4631,34 +4650,34 @@ fn emit_v3_crn_spec(out: &mut String, crn: &LoweredV3CrnSpec) {
 
 /// Emits the canonical lossless `WrelaCore.Constitution.ExtendedSpec.ExtSpec` Lean 4 term
 /// containing strictly behavioral semantics (ZERO deploy-only fields).
-pub fn emit_v3_spec_lean(spec: &LoweredSpecV3) -> String {
+pub fn emit_v3_spec_lean(spec: &LoweredExtendedSpec) -> String {
     let mut out = String::new();
     match spec {
-        LoweredSpecV3::Pure(p) => {
+        LoweredExtendedSpec::Pure(p) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.pure ");
             emit_v3_pure_spec(&mut out, p);
         }
-        LoweredSpecV3::Machine(m) => {
+        LoweredExtendedSpec::Machine(m) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.machine ");
             emit_v3_machine_spec(&mut out, m);
         }
-        LoweredSpecV3::Stream(s) => {
+        LoweredExtendedSpec::Stream(s) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.stream ");
             emit_v3_stream_spec(&mut out, s);
         }
-        LoweredSpecV3::Relate(r) => {
+        LoweredExtendedSpec::Relate(r) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.relate ");
             emit_v3_relate_spec(&mut out, r);
         }
-        LoweredSpecV3::Protocol(p) => {
+        LoweredExtendedSpec::Protocol(p) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.protocol ");
             emit_v3_protocol_spec(&mut out, p);
         }
-        LoweredSpecV3::Compose(c) => {
+        LoweredExtendedSpec::Compose(c) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.compose ");
             emit_v3_compose_spec(&mut out, c);
         }
-        LoweredSpecV3::Crn(crn) => {
+        LoweredExtendedSpec::Crn(crn) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.crn ");
             emit_v3_crn_spec(&mut out, crn);
         }
@@ -4827,17 +4846,17 @@ fn machine_uses_builtin(m: &LoweredV3MachineSpec, pred: &dyn Fn(&str) -> bool) -
             .any(|h| h.stmts.iter().any(|s| stmt_uses_builtin(s, pred)))
 }
 
-fn spec_uses_builtin(spec: &LoweredSpecV3, pred: &dyn Fn(&str) -> bool) -> bool {
+fn spec_uses_builtin(spec: &LoweredExtendedSpec, pred: &dyn Fn(&str) -> bool) -> bool {
     match spec {
-        LoweredSpecV3::Pure(p) => {
+        LoweredExtendedSpec::Pure(p) => {
             p.params.iter().any(|x| expr_uses_builtin(&x.val, pred))
                 || p.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
                 || p.requires.iter().any(|e| expr_uses_builtin(e, pred))
                 || p.ensures.iter().any(|e| expr_uses_builtin(e, pred))
                 || p.hypers.iter().any(|h| expr_uses_builtin(&h.body, pred))
         }
-        LoweredSpecV3::Machine(m) => machine_uses_builtin(m, pred),
-        LoweredSpecV3::Stream(s) => {
+        LoweredExtendedSpec::Machine(m) => machine_uses_builtin(m, pred),
+        LoweredExtendedSpec::Stream(s) => {
             s.params.iter().any(|x| expr_uses_builtin(&x.val, pred))
                 || s.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
                 || s.states
@@ -4849,7 +4868,7 @@ fn spec_uses_builtin(spec: &LoweredSpecV3, pred: &dyn Fn(&str) -> bool) -> bool 
                 || s.ensures.iter().any(|e| expr_uses_builtin(e, pred))
                 || s.hypers.iter().any(|h| expr_uses_builtin(&h.body, pred))
         }
-        LoweredSpecV3::Relate(r) => {
+        LoweredExtendedSpec::Relate(r) => {
             r.params.iter().any(|x| expr_uses_builtin(&x.val, pred))
                 || r.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
                 || r.requires.iter().any(|e| expr_uses_builtin(e, pred))
@@ -4858,7 +4877,7 @@ fn spec_uses_builtin(spec: &LoweredSpecV3, pred: &dyn Fn(&str) -> bool) -> bool 
                     .iter()
                     .any(|rt| expr_uses_builtin(&rt.body, pred))
         }
-        LoweredSpecV3::Protocol(p) => {
+        LoweredExtendedSpec::Protocol(p) => {
             p.params.iter().any(|x| expr_uses_builtin(&x.val, pred))
                 || p.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
                 || p.states
@@ -4869,7 +4888,7 @@ fn spec_uses_builtin(spec: &LoweredSpecV3, pred: &dyn Fn(&str) -> bool) -> bool 
                     .iter()
                     .any(|h| h.stmts.iter().any(|s| stmt_uses_builtin(s, pred)))
         }
-        LoweredSpecV3::Compose(c) => {
+        LoweredExtendedSpec::Compose(c) => {
             c.params.iter().any(|x| expr_uses_builtin(&x.val, pred))
                 || c.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
                 || c.children
@@ -4881,7 +4900,7 @@ fn spec_uses_builtin(spec: &LoweredSpecV3, pred: &dyn Fn(&str) -> bool) -> bool 
                 || c.invariants.iter().any(|e| expr_uses_builtin(e, pred))
                 || c.ensures.iter().any(|e| expr_uses_builtin(e, pred))
         }
-        LoweredSpecV3::Crn(crn) => {
+        LoweredExtendedSpec::Crn(crn) => {
             crn.params.iter().any(|x| expr_uses_builtin(&x.val, pred))
                 || crn.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
                 || crn.states
@@ -4897,21 +4916,21 @@ fn spec_uses_builtin(spec: &LoweredSpecV3, pred: &dyn Fn(&str) -> bool) -> bool 
     }
 }
 
-fn spec_has_physics_vocab(spec: &LoweredSpecV3) -> bool {
+fn spec_has_physics_vocab(spec: &LoweredExtendedSpec) -> bool {
     let has_any = |vs: &[String]| {
         vs.iter()
             .any(|v| PHYSICS_VOCAB_NAMES.contains(&v.as_str()))
     };
     match spec {
-        LoweredSpecV3::Pure(s) => has_any(&s.vocabs),
-        LoweredSpecV3::Machine(s) => has_any(&s.vocabs),
-        LoweredSpecV3::Stream(s) => has_any(&s.vocabs),
-        LoweredSpecV3::Relate(s) => has_any(&s.vocabs),
-        LoweredSpecV3::Protocol(s) => has_any(&s.vocabs),
-        LoweredSpecV3::Compose(s) => {
+        LoweredExtendedSpec::Pure(s) => has_any(&s.vocabs),
+        LoweredExtendedSpec::Machine(s) => has_any(&s.vocabs),
+        LoweredExtendedSpec::Stream(s) => has_any(&s.vocabs),
+        LoweredExtendedSpec::Relate(s) => has_any(&s.vocabs),
+        LoweredExtendedSpec::Protocol(s) => has_any(&s.vocabs),
+        LoweredExtendedSpec::Compose(s) => {
             has_any(&s.vocabs) || s.children.iter().any(|(_, ch)| has_any(&ch.vocabs))
         }
-        LoweredSpecV3::Crn(s) => has_any(&s.vocabs),
+        LoweredExtendedSpec::Crn(s) => has_any(&s.vocabs),
     }
 }
 
@@ -4919,10 +4938,10 @@ fn spec_has_physics_vocab(spec: &LoweredSpecV3) -> bool {
 /// so core specs depend ONLY on `WrelaCore.Constitution.ExtendedSpec`, while Physics and CRN
 /// specs wire `WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks` and/or
 /// `WrelaTargets.Domains.PopulationCrn.crnDomainHooks` live into emitted challenges.
-fn spec_domain_hooks_emit(spec: &LoweredSpecV3) -> (&'static str, &'static str) {
+fn spec_domain_hooks_emit(spec: &LoweredExtendedSpec) -> (&'static str, &'static str) {
     let needs_physics = spec_has_physics_vocab(spec)
         || spec_uses_builtin(spec, &|name| PHYSICS_BUILTIN_NAMES.contains(&name));
-    let needs_crn = matches!(spec, LoweredSpecV3::Crn(_))
+    let needs_crn = matches!(spec, LoweredExtendedSpec::Crn(_))
         || spec_uses_builtin(spec, &|name| name == "crn_step");
     match (needs_physics, needs_crn) {
         (false, false) => ("import WrelaCore.Constitution.ExtendedSpec\n", ""),
@@ -4945,7 +4964,7 @@ fn spec_domain_hooks_emit(spec: &LoweredSpecV3) -> (&'static str, &'static str) 
 /// binding `candidate_words` and `cost` against strictly separated `ExtSpec` and
 /// `DeployBudgetExtSpec` and wiring live `WrelaTargets` `DomainHooks` for Physics / CRN specs.
 pub fn emit_v3_challenge_lean(
-    spec: &LoweredSpecV3,
+    spec: &LoweredExtendedSpec,
     deploy: &DeployBudgetV3Spec,
     candidate_words: &[u32],
     cost: &CostBound,
@@ -5012,7 +5031,7 @@ theorem spec_non_vacuous :\n\
 
 /// Emits a lossless v3/v4/v5 refutation `Challenge.lean` targeting
 /// `WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt`.
-pub fn emit_v3_refute_challenge_lean(spec: &LoweredSpecV3) -> String {
+pub fn emit_v3_refute_challenge_lean(spec: &LoweredExtendedSpec) -> String {
     let (imports, hooks_arg) = spec_domain_hooks_emit(spec);
     let spec_term = emit_v3_spec_lean(spec);
     format!(

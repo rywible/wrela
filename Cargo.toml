@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "tcb/wrela-admit",
-    "crates/wrela-spec",
+    "tooling/wrela-spec",
     "crates/wrela-serve",
     "tooling/wrela-policy",
     "tooling/wrela-dst",

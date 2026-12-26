@@ -437,7 +437,7 @@ fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Typed SpecV3Metadata, Secret Scrubbing Indices, and Deploy Configs
+// 5. Typed ExtendedSpecMeta, Secret Scrubbing Indices, and Deploy Configs
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1800,7 +1800,7 @@ fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Lossless v3/v4/v5 Behavioral Lowering (`LoweredSpecV3` + `DeployBudgetV3Spec`)
+// 8. Lossless v3/v4/v5 Behavioral Lowering (`LoweredExtendedSpec` + `DeployBudgetV3Spec`)
 //    and `Wrela.Constitution.V3Semantics` Lean 4 Emission
 // ---------------------------------------------------------------------------
 
@@ -1904,20 +1904,20 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         assert_eq!(v3.name(), checked.name());
 
         match v3 {
-            LoweredSpecV3::Pure(p) => {
+            LoweredExtendedSpec::Pure(p) => {
                 seen_kinds[0] = true;
                 assert!(!p.inputs.is_empty(), "{rel_str}: empty inputs");
                 assert!(!p.outputs.is_empty(), "{rel_str}: empty outputs");
                 assert!(!p.ensures.is_empty(), "{rel_str}: empty ensures stub!");
             }
-            LoweredSpecV3::Machine(m) => {
+            LoweredExtendedSpec::Machine(m) => {
                 seen_kinds[1] = true;
                 assert!(!m.handlers.is_empty(), "{rel_str}: empty handlers stub!");
                 for h in &m.handlers {
                     assert!(!h.stmts.is_empty(), "{rel_str}: handler '{}' has empty stmts!", h.name);
                 }
             }
-            LoweredSpecV3::Stream(s) => {
+            LoweredExtendedSpec::Stream(s) => {
                 seen_kinds[2] = true;
                 assert!(s.productive, "{rel_str}: stream must be productive");
                 assert!(!s.outputs.is_empty(), "{rel_str}: stream empty outputs");
@@ -1930,18 +1930,18 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
                     "{rel_str}: stream deploy budget must record streamWithinSteps"
                 );
             }
-            LoweredSpecV3::Relate(r) => {
+            LoweredExtendedSpec::Relate(r) => {
                 seen_kinds[3] = true;
                 assert!(!r.ensures.is_empty(), "{rel_str}: relate empty ensures");
                 assert!(!r.roundtrips.is_empty(), "{rel_str}: relate empty roundtrips");
             }
-            LoweredSpecV3::Protocol(pr) => {
+            LoweredExtendedSpec::Protocol(pr) => {
                 seen_kinds[4] = true;
                 assert!(!pr.roles.is_empty(), "{rel_str}: protocol empty roles");
                 assert!(!pr.steps.is_empty(), "{rel_str}: protocol empty steps");
                 assert!(!pr.invariants.is_empty(), "{rel_str}: protocol empty invariants");
             }
-            LoweredSpecV3::Compose(c) => {
+            LoweredExtendedSpec::Compose(c) => {
                 seen_kinds[5] = true;
                 assert!(
                     !c.children.is_empty() || !c.spawns.is_empty(),
@@ -1956,7 +1956,7 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
                 assert!(!c.invariants.is_empty(), "{rel_str}: compose empty invariants");
                 assert!(!c.exposed_handlers.is_empty(), "{rel_str}: compose empty exposed_handlers");
             }
-            LoweredSpecV3::Crn(crn) => {
+            LoweredExtendedSpec::Crn(crn) => {
                 seen_kinds[6] = true;
                 assert!(!crn.populations.is_empty(), "{rel_str}: crn empty populations");
                 assert!(!crn.rules.is_empty(), "{rel_str}: crn empty rules");
@@ -2089,7 +2089,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Pure(ref cp) = *causal.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref cp) = *causal.lowered_v3.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(cp.inputs.len(), 4);
@@ -2108,7 +2108,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Machine(ref am) = *auction.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref am) = *auction.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(am.states.len(), 3);
@@ -2127,7 +2127,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Machine(ref em) = *enclave.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref em) = *enclave.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(em.hypers.len(), 1);
@@ -2142,7 +2142,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Machine(ref om) = *os.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref om) = *os.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(om.extern_ports.len(), 1);
@@ -2160,7 +2160,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Machine(ref sm) = *stab.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref sm) = *stab.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(sm.recovers.len(), 1);
@@ -2174,7 +2174,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Pure(ref gp) = *gsp.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref gp) = *gsp.lowered_v3.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(gp.defs.len(), 1);
@@ -2188,7 +2188,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Relate(ref rr) = *rle.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Relate(ref rr) = *rle.lowered_v3.as_ref().unwrap() else {
         panic!("expected Relate");
     };
     assert_eq!(rr.ensures.len(), 3);
@@ -2216,7 +2216,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
         panic!("expected Compose");
     };
     assert!(bc.is_async);
@@ -2234,7 +2234,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
         panic!("expected Crn");
     };
     assert_eq!(cs.populations.len(), 1);
@@ -2252,7 +2252,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Protocol(ref ep) = *escrow.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Protocol(ref ep) = *escrow.lowered_v3.as_ref().unwrap() else {
         panic!("expected Protocol");
     };
     assert_eq!(ep.roles, vec!["Buyer", "Seller", "Escrow"]);
@@ -2269,7 +2269,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Pure(ref zp) = *zk.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref zp) = *zk.lowered_v3.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(zp.defs.len(), 6);
@@ -2432,7 +2432,7 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
     };
     let valid_cost = CostBound::from_linear(1, 8, 0, 4, 0, 2, 0, 0);
 
-    let hollow_pure = LoweredSpecV3::Pure(LoweredV3PureSpec {
+    let hollow_pure = LoweredExtendedSpec::Pure(LoweredV3PureSpec {
         name: "hollow".to_string(),
         params: Vec::new(),
         structs: Vec::new(),
@@ -2458,7 +2458,7 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
         Err(SpecError::VacuousSpec { .. })
     ));
 
-    let hollow_machine = LoweredSpecV3::Machine(LoweredV3MachineSpec {
+    let hollow_machine = LoweredExtendedSpec::Machine(LoweredV3MachineSpec {
         name: "hollow_m".to_string(),
         params: Vec::new(),
         structs: Vec::new(),
@@ -2587,7 +2587,7 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
         ),
     ] {
         let checked = check_source(src, DEFAULTS).unwrap();
-        let LoweredSpecV3::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+        let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
             panic!("expected Pure for {label}");
         };
         assert_eq!(p.entropies.len(), 1, "{label}: expected 1 entropy decl");
@@ -2602,7 +2602,7 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
         panic!("expected Crn");
     };
     let interact = cs
@@ -2624,7 +2624,7 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
 fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
     let bft_src = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
     let bft = check_source(bft_src, DEFAULTS).unwrap();
-    let LoweredSpecV3::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
         panic!("expected Compose");
     };
 
@@ -2720,7 +2720,7 @@ fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
         }
     "#;
     let rc = check_source(reordered_compose, DEFAULTS).unwrap();
-    let LoweredSpecV3::Compose(ref rc_v3) = *rc.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Compose(ref rc_v3) = *rc.lowered_v3.as_ref().unwrap() else {
         panic!("expected Compose");
     };
     assert_eq!(rc_v3.routes.len(), 1);
@@ -2739,7 +2739,7 @@ fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Machine(ref wm) = *worker.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref wm) = *worker.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     let expected_effects = [
@@ -2792,7 +2792,7 @@ fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
         }
     "#;
     let vm_checked = check_source(vocab_machine, DEFAULTS).unwrap();
-    let LoweredSpecV3::Machine(ref vm) = *vm_checked.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref vm) = *vm_checked.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(vm.effects.len(), 1);
@@ -2826,7 +2826,7 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Machine(ref tm) = *thermo.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref tm) = *thermo.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     let max_cool = tm
@@ -2868,7 +2868,7 @@ deploy inline_rat_require {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Machine(ref itm) = *inline_thermo.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref itm) = *inline_thermo.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     let handler = &itm.handlers[0];
@@ -2921,7 +2921,7 @@ deploy inline_rat_require {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Pure(ref fp) = *fsqrt.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref fp) = *fsqrt.lowered_v3.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert!(fp.requires.iter().any(|r| {
@@ -2941,7 +2941,7 @@ deploy inline_rat_require {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredSpecV3::Pure(ref qp) = *qbdj.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref qp) = *qbdj.lowered_v3.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert!(qp.ensures.iter().any(|e| {
@@ -2970,7 +2970,7 @@ fn audit_j1_m2_constant_time_hyper_desugars_to_explicit_two_run_formula() {
         }
     "#;
     let checked = check_source(ct_src, DEFAULTS).unwrap();
-    let LoweredSpecV3::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(p.hypers.len(), 1);
@@ -3023,7 +3023,7 @@ fn audit_j1_m3_balanced_inductive_lowering_and_depth_caps() {
          }}\n"
     );
     let checked = check_source(&ind_src, DEFAULTS).unwrap();
-    let LoweredSpecV3::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(p.defs.len(), 1);
@@ -3147,7 +3147,7 @@ fn audit_j1_m5_h4_expected_step_budget_crn_species_and_state_word_parity() {
         }
     "#;
     let me = check_source(multi_enum_crn, DEFAULTS).unwrap();
-    let LoweredSpecV3::Crn(ref me_crn) = *me.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Crn(ref me_crn) = *me.lowered_v3.as_ref().unwrap() else {
         panic!("expected Crn");
     };
     assert_eq!(

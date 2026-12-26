@@ -13,7 +13,7 @@ name = "wrela"
 path = "src/main.rs"
 
 [dependencies]
-wrela-spec = { path = "../../crates/wrela-spec" }
+wrela-spec = { path = "../wrela-spec" }
 wrela-admit = { path = "../../tcb/wrela-admit" }
 wrela-policy = { path = "../wrela-policy" }
 wrela-serve = { path = "../../crates/wrela-serve" }

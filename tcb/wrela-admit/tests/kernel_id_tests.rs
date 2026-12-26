@@ -22,12 +22,12 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("lean/core/WrelaCore.lean", "import WrelaCore.Constitution.Bridge\n"),
         (
             "Cargo.toml",
-            "[workspace]\nmembers = [\"tcb/wrela-admit\", \"crates/wrela-spec\", \"crates/wrela-serve\", \"tooling/wrela-policy\", \"tooling/wrela-dst\", \"tooling/wrela-obs\", \"tooling/wrela-cli\"]\n",
+            "[workspace]\nmembers = [\"tcb/wrela-admit\", \"tooling/wrela-spec\", \"crates/wrela-serve\", \"tooling/wrela-policy\", \"tooling/wrela-dst\", \"tooling/wrela-obs\", \"tooling/wrela-cli\"]\n",
         ),
         ("Cargo.lock", "version = 4\n"),
         (".cargo/config.toml", "[build]\n"),
         ("tcb/wrela-admit/Cargo.toml", "[package]\nname = \"wrela-admit\"\n"),
-        ("crates/wrela-spec/Cargo.toml", "[package]\nname = \"wrela-spec\"\n"),
+        ("tooling/wrela-spec/Cargo.toml", "[package]\nname = \"wrela-spec\"\n"),
         ("crates/wrela-serve/Cargo.toml", "[package]\nname = \"wrela-serve\"\n"),
         ("tooling/wrela-policy/Cargo.toml", "[package]\nname = \"wrela-policy\"\n"),
         ("tooling/wrela-dst/Cargo.toml", "[package]\nname = \"wrela-dst\"\n"),
@@ -57,11 +57,12 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("tcb/wrela-admit/src/comparator/mod.rs", "pub struct B;\n"),
         ("tcb/wrela-admit/src/comparator/inspect.rs", "pub fn ins() {}\n"),
         ("tcb/wrela-admit/tests/cas_tests.rs", "#[test] fn ct() {}\n"),
-        ("crates/wrela-spec/src/lib.rs", "pub fn spec() {}\n"),
-        ("crates/wrela-spec/src/checker/mod.rs", "pub struct Chk;\n"),
-        ("crates/wrela-spec/src/checker/validate.rs", "pub fn val() {}\n"),
-        ("crates/wrela-spec/src/checker/lower.rs", "pub fn low() {}\n"),
-        ("crates/wrela-spec/tests/spec_tests.rs", "#[test] fn t() {}\n"),
+        ("tooling/wrela-spec/src/lib.rs", "pub fn spec() {}\n"),
+        ("tooling/wrela-spec/src/parser.rs", "pub fn parse() {}\n"),
+        ("tooling/wrela-spec/src/checker/mod.rs", "pub struct Chk;\n"),
+        ("tooling/wrela-spec/src/checker/validate.rs", "pub fn val() {}\n"),
+        ("tooling/wrela-spec/src/checker/lower.rs", "pub fn low() {}\n"),
+        ("tooling/wrela-spec/tests/spec_tests.rs", "#[test] fn t() {}\n"),
         ("crates/wrela-serve/src/lib.rs", "pub struct S;\n"),
         ("crates/wrela-serve/src/telemetry.rs", "pub struct Tel;\n"),
         ("crates/wrela-serve/tests/serve_tests.rs", "#[test] fn st() {}\n"),
@@ -101,6 +102,7 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
 
     for excluded_prefix in [
         EXCLUDED_SERVE_CRATE_PREFIX,
+        EXCLUDED_SPEC_CRATE_PREFIX,
         EXCLUDED_CLI_CRATE_PREFIX,
         EXCLUDED_POLICY_CRATE_PREFIX,
         EXCLUDED_DST_CRATE_PREFIX,
@@ -118,6 +120,7 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
         "tcb/wrela-admit/Cargo.toml",
         "tcb/wrela-admit/src/main.rs",
         "tcb/wrela-admit/src/comparator/mod.rs",
+        "tooling/wrela-spec/Cargo.toml",
         "tooling/wrela-cli/Cargo.toml",
         "tooling/wrela-policy/Cargo.toml",
         "tooling/wrela-dst/Cargo.toml",
@@ -145,11 +148,13 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
     )
     .expect("initial sechw cone");
 
-    // Editing Quantum.lean, wrela-serve/src, wrela-cli/src, wrela-policy/src,
+    // Editing Quantum.lean, wrela-serve/src, wrela-spec/src, wrela-cli/src, wrela-policy/src,
     // wrela-dst/src, and wrela-obs/src MUST preserve CoreKernelId bit-for-bit!
     for (rel, body) in [
         ("lean/targets/WrelaTargets/Isa/Quantum.lean", "-- quantum target edited\n"),
         ("crates/wrela-serve/src/telemetry.rs", "pub struct TelV2;\n"),
+        ("tooling/wrela-spec/src/parser.rs", "pub fn parse_v2() {}\n"),
+        ("tooling/wrela-spec/src/lib.rs", "pub fn spec_v2() {}\n"),
         ("tooling/wrela-cli/src/cli.rs", "pub struct CliV2;\n"),
         ("tooling/wrela-cli/src/cmd_intent.rs", "pub fn intent_v2() {}\n"),
         ("tooling/wrela-policy/src/policy.rs", "pub fn policy_v2() {}\n"),
@@ -297,7 +302,7 @@ fn build_rs_rejection_test_exclusion_and_nested_tests_src_inclusion() {
     // Modifying tests/ in all 7 workspace crates preserves CoreKernelId.
     for test_rel in [
         "tcb/wrela-admit/tests/cas_tests.rs",
-        "crates/wrela-spec/tests/spec_tests.rs",
+        "tooling/wrela-spec/tests/spec_tests.rs",
         "crates/wrela-serve/tests/serve_tests.rs",
         "tooling/wrela-policy/tests/policy_tests.rs",
         "tooling/wrela-dst/tests/dst_tests.rs",
@@ -319,7 +324,7 @@ fn build_rs_rejection_test_exclusion_and_nested_tests_src_inclusion() {
     // Planting build.rs in ANY workspace crate fails closed!
     for crate_dir in [
         "tcb/wrela-admit",
-        "crates/wrela-spec",
+        "tooling/wrela-spec",
         "crates/wrela-serve",
         "tooling/wrela-cli",
     ] {
@@ -364,7 +369,7 @@ fn real_repo_computes_core_target_and_runtime_identities_cleanly() {
         "tcb/wrela-admit/src/elf.rs",
         "tcb/wrela-admit/src/json.rs",
         "tcb/wrela-admit/src/kernel_id.rs",
-        "crates/wrela-spec/src/lib.rs",
+        "tooling/wrela-spec/Cargo.toml",
     ] {
         assert!(
             id.files.iter().any(|f| f.rel_path == required),
@@ -375,6 +380,8 @@ fn real_repo_computes_core_target_and_runtime_identities_cleanly() {
         "lean/targets/",
         "lean/ci/",
         "crates/wrela-serve/src/",
+        "crates/wrela-spec/",
+        "tooling/wrela-spec/src/",
         "tooling/wrela-cli/src/",
         "tooling/wrela-policy/src/",
         "tooling/wrela-dst/src/",

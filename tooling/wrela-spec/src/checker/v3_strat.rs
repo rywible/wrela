@@ -4,8 +4,8 @@ use crate::ast::{
     Expr, HandlerStmt, HyperBody, LValue, LValueSegment, ReplyKind, SpecError, Spanned, TypeExpr,
 };
 
-use super::SpecV3Metadata;
-use super::v3::{V3Context, eval_const_u64_expr, validate_type_expr_v3, visit_child_exprs};
+use super::ExtendedSpecMeta;
+use super::extended::{V3Context, eval_const_u64_expr, validate_type_expr_v3, visit_child_exprs};
 
 // ---------------------------------------------------------------------------
 // Core #8 Stratification Checker (Hardened: ALL 3 §3.4 Bypasses Closed)
@@ -238,7 +238,7 @@ pub(super) fn scan_handler_meta_and_strat(
     params: &HashMap<String, u64>,
     var_types: &mut BTreeMap<String, TypeExpr>,
     ctx: &V3Context<'_>,
-    meta: &mut SpecV3Metadata,
+    meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     for stmt in stmts {
         match stmt {
