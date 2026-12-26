@@ -242,6 +242,7 @@ cleanup() {
 trap cleanup EXIT
 
 WRELA="$REPO_ROOT/target/release/wrela"
+WRELA_ADMIT="$REPO_ROOT/target/release/wrela-admit"
 COMPILER_V1="$REPO_ROOT/cas_seed/compiler_v1/wrela_compiler_v1.py"
 PAYMENT_GEN="$REPO_ROOT/cas_seed/payment_gateway/gen_payment_gateway.py"
 CHEAT_LUT="$REPO_ROOT/cas_seed/compiler_cheat_lut/cheat_lut.py"
@@ -530,7 +531,7 @@ run_machine_check() {
 }
 
 wrela_bin_needs_rebuild() {
-  if [[ ! -x "$WRELA" ]]; then
+  if [[ ! -x "$WRELA" || ! -x "$WRELA_ADMIT" ]]; then
     return 0
   fi
   local -a watch_files=()
@@ -541,7 +542,7 @@ wrela_bin_needs_rebuild() {
     fi
   done
   if (( ${#watch_files[@]} > 0 )); then
-    if [[ -n "$(find "${watch_files[@]}" -type f -newer "$WRELA" -print -quit)" ]]; then
+    if [[ -n "$(find "${watch_files[@]}" -type f \( -newer "$WRELA" -o -newer "$WRELA_ADMIT" \) -print -quit)" ]]; then
       return 0
     fi
   fi
@@ -553,7 +554,7 @@ wrela_bin_needs_rebuild() {
     fi
   done
   if (( ${#roots[@]} > 0 )); then
-    if [[ -n "$(find "${roots[@]}" -path '*/target' -prune -o -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$WRELA" -print -quit)" ]]; then
+    if [[ -n "$(find "${roots[@]}" -path '*/target' -prune -o -type f \( -name '*.rs' -o -name 'Cargo.toml' \) \( -newer "$WRELA" -o -newer "$WRELA_ADMIT" \) -print -quit)" ]]; then
       return 0
     fi
   fi
@@ -562,8 +563,8 @@ wrela_bin_needs_rebuild() {
 
 ensure_wrela_built() {
   if [[ "$WRELA_BUILT" -eq 0 ]] || wrela_bin_needs_rebuild; then
-    echo "  Building/refreshing release wrela binary via scripts/run_guarded.sh..."
-    bash "$GUARD" cargo build --release --bin wrela
+    echo "  Building/refreshing release wrela and wrela-admit binaries via scripts/run_guarded.sh..."
+    bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
     WRELA_BUILT=1
   fi
 }
@@ -601,7 +602,7 @@ if should_run_pillar 1; then
   if (( NEED_RELEASE_WRELA == 1 && JOBS >= 2 )); then
     banner "PILLAR 1/14: lake build WrelaCore rv64_diff_runner || cargo build --release (+ clippy/test-prep) (guarded)"
     run_p1_rust_prep() {
-      bash "$GUARD" cargo build --release --bin wrela
+      bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
       if should_run_pillar 3; then
         bash "$GUARD" cargo clippy --workspace --all-targets -- -D warnings
         bash "$GUARD" cargo test --workspace --no-run
@@ -619,7 +620,7 @@ if should_run_pillar 1; then
     bash "$GUARD" lake build WrelaCore rv64_diff_runner
     WRELA_CORE_BUILT=1
     if (( NEED_RELEASE_WRELA == 1 )); then
-      bash "$GUARD" cargo build --release --bin wrela
+      bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
       WRELA_BUILT=1
     fi
   fi
@@ -775,7 +776,7 @@ run_p3_rust_tests_job() {
     touch "$STAGE/p3_clippy_done"
   fi
   if [[ "$WRELA_BUILT" -eq 0 ]] || wrela_bin_needs_rebuild; then
-    bash "$GUARD" cargo build --release --bin wrela
+    bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
   fi
   local dt=$(( $(date +%s) - t0 ))
   echo "$dt" > "$STAGE/p3_done"
@@ -2319,7 +2320,8 @@ if should_run_pillar "v3-5"; then
   RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-serve --test shadow_telemetry_tests
   RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-obs   --test obs_tests
   RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-dst   --test v3_v4_dst_tests
-  RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-gate  --test v3_gate_tests
+  RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-admit -p wrela-policy
+  bash "$GUARD" cargo build --bin wrela-admit
   RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-cli   --test v3_v4_cli_tests
 
   # Direct release `wrela` CLI smoke checks for `serve --shadow`, `diff-shadow`, `obs top|diffs|replay|feed`
