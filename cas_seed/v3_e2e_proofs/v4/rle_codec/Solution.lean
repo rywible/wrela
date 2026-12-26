@@ -7,19 +7,84 @@ open Wrela.Constitution.V3Semantics
 open Wrela.Core.DataAndStreams
 open Wrela.Core.RelationsAndOwnership
 
-def candidateWords : List (BitVec 32) := [0x08061463#32, 0x00053283#32, 0x00029863#32, 0x00083023#32, 0x00000513#32, 0x00008067#32, 0x00850393#32, 0x005385b3#32, 0x0003c303#32, 0x00100e13#32, 0x00138393#32, 0x00880e93#32, 0x00000f13#32, 0x0ff00f93#32, 0x02b3fc63#32, 0x0003c683#32, 0x00669863#32, 0x01fe0663#32, 0x001e0e13#32, 0x01c0006f#32, 0x01ceb023#32, 0x006eb423#32, 0x010e8e93#32, 0x001f0f13#32, 0x00068313#32, 0x00100e13#32, 0x00138393#32, 0xfcb3e8e3#32, 0x01ceb023#32, 0x006eb423#32, 0x001f0f13#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32, 0x00053283#32, 0x00429593#32, 0x00850393#32, 0x00b385b3#32, 0x00880e93#32, 0x00000f13#32, 0x02b3f663#32, 0x0003be03#32, 0x0083b303#32, 0x01038393#32, 0x000e0c63#32, 0x006e8023#32, 0x001e8e93#32, 0x001f0f13#32, 0xfffe0e13#32, 0xfe0e18e3#32, 0xfcb3eee3#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32]
+def candidateWords : List (BitVec 32) := [0x08061463#32, 0x00053283#32, 0x00029863#32, 0x00083023#32, 0x00000513#32, 0x00008067#32, 0x00850393#32, 0x005385b3#32, 0x0003c303#32, 0x00100e13#32, 0x00138393#32, 0x00880e93#32, 0x00000f13#32, 0x0ff00f93#32, 0x02b3fc63#32, 0x0003c683#32, 0x00669863#32, 0x01fe0663#32, 0x001e0e13#32, 0x01c0006f#32, 0x01ceb023#32, 0x006eb423#32, 0x010e8e93#32, 0x001f0f13#32, 0x00068313#32, 0x00100e13#32, 0x00138393#32, 0xfcb3e8e3#32, 0x01ceb023#32, 0x006eb423#32, 0x001f0f13#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32, 0x00053283#32, 0x00429593#32, 0x00850393#32, 0x00b385b3#32, 0x00000f13#32, 0x06b3f463#32, 0x10000613#32, 0x00000693#32, 0x0ff00713#32, 0x1ff00793#32, 0x0003be03#32, 0x0083b303#32, 0x040e0c63#32, 0x01cf0f33#32, 0x05e7e863#32, 0x00c31463#32, 0x04e69463#32, 0x000e0693#32, 0x00030613#32, 0x01038393#32, 0xfcb3ece3#32, 0x00850393#32, 0x00880e93#32, 0x0003be03#32, 0x0083b303#32, 0x01038393#32, 0x006e8023#32, 0x001e8e93#32, 0xfffe0e13#32, 0xfe0e1ae3#32, 0xfeb3e2e3#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32, 0x00100513#32, 0x00008067#32]
 
-def candidateCostBound : Wrela.Constitution.CostBound := { alu := { linNum := 5, linDen := 1, logMul := 0, quadMul := 0, constVal := 6 }, mem := { linNum := 3, linDen := 1, logMul := 0, quadMul := 0, constVal := 2 }, branch := { linNum := 4, linDen := 1, logMul := 0, quadMul := 0, constVal := 3 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
+def candidateCostBound : Wrela.Constitution.CostBound := { alu := { linNum := 7, linDen := 1, logMul := 0, quadMul := 0, constVal := 11 }, mem := { linNum := 5, linDen := 1, logMul := 0, quadMul := 0, constVal := 2 }, branch := { linNum := 7, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
 
 theorem candidate_words_exact :
-    candidateWords = [0x08061463#32, 0x00053283#32, 0x00029863#32, 0x00083023#32, 0x00000513#32, 0x00008067#32, 0x00850393#32, 0x005385b3#32, 0x0003c303#32, 0x00100e13#32, 0x00138393#32, 0x00880e93#32, 0x00000f13#32, 0x0ff00f93#32, 0x02b3fc63#32, 0x0003c683#32, 0x00669863#32, 0x01fe0663#32, 0x001e0e13#32, 0x01c0006f#32, 0x01ceb023#32, 0x006eb423#32, 0x010e8e93#32, 0x001f0f13#32, 0x00068313#32, 0x00100e13#32, 0x00138393#32, 0xfcb3e8e3#32, 0x01ceb023#32, 0x006eb423#32, 0x001f0f13#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32, 0x00053283#32, 0x00429593#32, 0x00850393#32, 0x00b385b3#32, 0x00880e93#32, 0x00000f13#32, 0x02b3f663#32, 0x0003be03#32, 0x0083b303#32, 0x01038393#32, 0x000e0c63#32, 0x006e8023#32, 0x001e8e93#32, 0x001f0f13#32, 0xfffe0e13#32, 0xfe0e18e3#32, 0xfcb3eee3#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32] := rfl
+    candidateWords = [0x08061463#32, 0x00053283#32, 0x00029863#32, 0x00083023#32, 0x00000513#32, 0x00008067#32, 0x00850393#32, 0x005385b3#32, 0x0003c303#32, 0x00100e13#32, 0x00138393#32, 0x00880e93#32, 0x00000f13#32, 0x0ff00f93#32, 0x02b3fc63#32, 0x0003c683#32, 0x00669863#32, 0x01fe0663#32, 0x001e0e13#32, 0x01c0006f#32, 0x01ceb023#32, 0x006eb423#32, 0x010e8e93#32, 0x001f0f13#32, 0x00068313#32, 0x00100e13#32, 0x00138393#32, 0xfcb3e8e3#32, 0x01ceb023#32, 0x006eb423#32, 0x001f0f13#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32, 0x00053283#32, 0x00429593#32, 0x00850393#32, 0x00b385b3#32, 0x00000f13#32, 0x06b3f463#32, 0x10000613#32, 0x00000693#32, 0x0ff00713#32, 0x1ff00793#32, 0x0003be03#32, 0x0083b303#32, 0x040e0c63#32, 0x01cf0f33#32, 0x05e7e863#32, 0x00c31463#32, 0x04e69463#32, 0x000e0693#32, 0x00030613#32, 0x01038393#32, 0xfcb3ece3#32, 0x00850393#32, 0x00880e93#32, 0x0003be03#32, 0x0083b303#32, 0x01038393#32, 0x006e8023#32, 0x001e8e93#32, 0xfffe0e13#32, 0xfe0e1ae3#32, 0xfeb3e2e3#32, 0x01e83023#32, 0x00000513#32, 0x00008067#32, 0x00100513#32, 0x00008067#32] := rfl
 
 theorem candidate_cost_exact :
-    candidateCostBound = { alu := { linNum := 5, linDen := 1, logMul := 0, quadMul := 0, constVal := 6 }, mem := { linNum := 3, linDen := 1, logMul := 0, quadMul := 0, constVal := 2 }, branch := { linNum := 4, linDen := 1, logMul := 0, quadMul := 0, constVal := 3 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } } := rfl
+    candidateCostBound = { alu := { linNum := 7, linDen := 1, logMul := 0, quadMul := 0, constVal := 11 }, mem := { linNum := 5, linDen := 1, logMul := 0, quadMul := 0, constVal := 2 }, branch := { linNum := 7, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } } := rfl
 
-private def rleRelateSpec : V3RelateSpec := { name := "rle_codec", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }
+private def rleRelateSpec : V3RelateSpec := { name := "rle_codec_exact", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 511#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }
 
-private def rleDeploy : DeployBudgetV3Spec := { stepBudget := { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), decodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), expectedStepsNum := none, expectedStepsDen := none }
+private def rleDeploy : DeployBudgetV3Spec := { stepBudget := { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), decodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }
+
+private theorem if_t {α : Type} {p : Prop} [Decidable p] {a b : α} (h : p) :
+    (if p then a else b) = a := by
+  simp [h]
+
+private theorem if_f {α : Type} {p : Prop} [Decidable p] {a b : α} (h : ¬ p) :
+    (if p then a else b) = b := by
+  simp [h]
+
+private theorem decodeExt_ne_seed (w : InstWord) (rd : Reg)
+    (h57 : (w.toNat % 128 == 0x57) = false)
+    (h07 : (w.toNat % 128 == 0x07) = false)
+    (h27 : (w.toNat % 128 == 0x27) = false)
+    (h2f : (w.toNat % 128 == 0x2f) = false)
+    (h0f : (w.toNat % 128 == 0x0f) = false)
+    (h73 : (w.toNat % 128 == 0x73) = false) :
+    decodeExt w ≠ some (.seed rd) := by
+  unfold decodeExt
+  have h7 : (w.extractLsb' 0 7).toNat = w.toNat % 128 := by simp [BitVec.extractLsb'_toNat]
+  dsimp only; rw [h7]
+  intro h
+  simp only [h57, h07, h27, h2f, h0f, h73, Bool.false_eq_true, ↓reduceIte] at h
+  split at h
+  · split at h
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · split at h <;> cases h
+    · cases h
+  · split at h
+    · split at h
+      · split at h
+        · cases h
+        · split at h <;> cases h
+      · cases h
+    · cases h
+
+private theorem isSeedWord_of_base_op (w : InstWord)
+    (h57 : (w.toNat % 128 == 0x57) = false)
+    (h07 : (w.toNat % 128 == 0x07) = false)
+    (h27 : (w.toNat % 128 == 0x27) = false)
+    (h2f : (w.toNat % 128 == 0x2f) = false)
+    (h0f : (w.toNat % 128 == 0x0f) = false)
+    (h73 : (w.toNat % 128 == 0x73) = false) :
+    isSeedWord w = false := by
+  unfold isSeedWord
+  cases decode w with
+  | some _ => rfl
+  | none =>
+    cases hx : decodeExt w with
+    | none => rfl
+    | some e =>
+      cases e with
+      | seed rd => exact absurd hx (decodeExt_ne_seed w rd h57 h07 h27 h2f h0f h73)
+      | _ => rfl
+
+private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by
+  have hall : candidateWords.all (fun w =>
+      !(w.toNat % 128 == 0x57) && !(w.toNat % 128 == 0x07) && !(w.toNat % 128 == 0x27) &&
+      !(w.toNat % 128 == 0x2f) && !(w.toNat % 128 == 0x0f) && !(w.toNat % 128 == 0x73)) = true := by decide
+  intro w hw
+  have h1 := List.all_eq_true.mp hall w hw
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
+  exact isSeedWord_of_base_op w h1.1.1.1.1.1 h1.1.1.1.1.2 h1.1.1.1.2 h1.1.1.2 h1.1.2 h1.2
 
 /-! ## 1. Pure Capped-255 RLE Algebra & Uniqueness -/
 
@@ -259,7 +324,7 @@ private theorem rleEncode255_expandRuns (runs : List (Nat × UInt8))
     simp
 
 private theorem expandRuns_getElem? (runs : List (Nat × UInt8)) :
-    ∀ i (hi : i < runs.length) k (hk : k < (runs[i]'hi).1),
+    ∀ i (hi : i < runs.length) k (_hk : k < (runs[i]'hi).1),
       (expandRuns runs)[expandedLen (runs.take i) + k]? = some (runs[i]'hi).2 := by
   induction runs with
   | nil => intro i hi; cases hi
@@ -284,7 +349,7 @@ private theorem expandRuns_getElem? (runs : List (Nat × UInt8)) :
 private theorem expandRuns_eq_of_spans (runs : List (Nat × UInt8)) :
     ∀ (bs : List UInt8),
       bs.length = expandedLen runs →
-      (∀ i (hi : i < runs.length) k (hk : k < (runs[i]'hi).1),
+      (∀ i (hi : i < runs.length) k (_hk : k < (runs[i]'hi).1),
         bs[expandedLen (runs.take i) + k]? = some (runs[i]'hi).2) →
       expandRuns runs = bs := by
   induction runs with
@@ -317,6 +382,181 @@ private theorem expandRuns_eq_of_spans (runs : List (Nat × UInt8)) :
         exact hsp
     unfold expandRuns
     rw [htake, hdrop, ← hsplit]
+
+private theorem expandRuns_append (xs ys : List (Nat × UInt8)) :
+    expandRuns (xs ++ ys) = expandRuns xs ++ expandRuns ys := by
+  induction xs with
+  | nil => simp [expandRuns]
+  | cons hd tl ih => rcases hd with ⟨n, b⟩; simp [expandRuns, ih, List.append_assoc]
+
+private theorem canonicalRuns255_append_inc (acc : List (Nat × UInt8)) (c : Nat) (v : UInt8)
+    (hc : canonicalRuns255 (acc ++ [(c, v)])) (hlt : c < 255) :
+    canonicalRuns255 (acc ++ [(c + 1, v)]) := by
+  apply canonicalRuns255_of_index
+  · intro i hi
+    simp only [List.length_append, List.length_singleton] at hi
+    by_cases hltA : i < acc.length
+    · have hb := canonicalRuns255_all_bounds (acc ++ [(c, v)]) hc i (by simp; omega)
+      simpa [List.getElem_append_left hltA] using hb
+    · have hieq : i = acc.length := by omega
+      subst hieq; simp only [List.getElem_append_right (Nat.le_refl _), Nat.sub_self, List.getElem_cons_zero]
+      omega
+  · intro i hi
+    simp only [List.length_append, List.length_singleton] at hi
+    have ha := canonicalRuns255_adj (acc ++ [(c, v)]) hc i (by simp; omega)
+    by_cases hltA : i + 1 < acc.length
+    · simpa [List.getElem_append_left (by omega : i < acc.length), List.getElem_append_left hltA] using ha
+    · have hieq : i + 1 = acc.length := by omega
+      have hiA : i < acc.length := by omega
+      simp only [List.getElem_append_left hiA, List.getElem_append_right (by omega : acc.length ≤ i + 1)] at ha ⊢
+      have hsub : i + 1 - acc.length = 0 := by omega
+      simpa [hsub] using ha
+
+private theorem canonicalRuns255_append_new (xs : List (Nat × UInt8)) (c : Nat) (v b : UInt8)
+    (hc : canonicalRuns255 (xs ++ [(c, v)])) (hsep : b ≠ v ∨ c = 255) :
+    canonicalRuns255 ((xs ++ [(c, v)]) ++ [(1, b)]) := by
+  apply canonicalRuns255_of_index
+  · intro i hi
+    simp only [List.length_append, List.length_singleton] at hi
+    by_cases hlt : i < (xs ++ [(c, v)]).length
+    · have hb := canonicalRuns255_all_bounds (xs ++ [(c, v)]) hc i hlt
+      rw [List.getElem_append_left hlt]; exact hb
+    · have hieq : i = (xs ++ [(c, v)]).length := by simp at hlt ⊢; omega
+      subst hieq; simp only [List.getElem_append_right (Nat.le_refl _), Nat.sub_self, List.getElem_cons_zero]
+      omega
+  · intro i hi
+    simp only [List.length_append, List.length_singleton] at hi
+    by_cases hlt : i + 1 < (xs ++ [(c, v)]).length
+    · have ha := canonicalRuns255_adj (xs ++ [(c, v)]) hc i hlt
+      rw [List.getElem_append_left (by omega : i < (xs ++ [(c, v)]).length), List.getElem_append_left hlt]; exact ha
+    · have hieq : i = xs.length := by simp at hlt ⊢; omega
+      subst hieq
+      have h1 : ((xs ++ [(c, v)]) ++ [(1, b)])[xs.length]'(by simp) = (c, v) := by
+        rw [List.getElem_append_left (by simp)]; simp
+      have h2 : ((xs ++ [(c, v)]) ++ [(1, b)])[xs.length + 1]'(by simp) = (1, b) := by
+        rw [List.getElem_append_right (by simp)]; simp
+      rw [h1, h2]
+      rcases hsep with hne | h255
+      · exact Or.inl hne.symm
+      · exact Or.inr h255
+
+private theorem rleEncode255Loop_canonical_and_expand (rem : List UInt8) :
+    ∀ (curVal : UInt8) (curCnt : Nat) (acc : List (Nat × UInt8)),
+      1 ≤ curCnt → curCnt ≤ 255 →
+      canonicalRuns255 (acc ++ [(curCnt, curVal)]) →
+      canonicalRuns255 (rleEncode255Loop curVal curCnt acc rem) ∧
+      expandRuns (rleEncode255Loop curVal curCnt acc rem) =
+        expandRuns (acc ++ [(curCnt, curVal)]) ++ rem := by
+  induction rem with
+  | nil =>
+    intro curVal curCnt acc _ _ hc
+    exact ⟨hc, by simp [rleEncode255Loop]⟩
+  | cons b rest ih =>
+    intro curVal curCnt acc hc1 hc255 hc
+    unfold rleEncode255Loop
+    by_cases hcond : (b == curVal && decide (curCnt < 255)) = true
+    · simp only [hcond, ↓reduceIte]
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
+      obtain ⟨rfl, hlt⟩ := hcond
+      have hc' := canonicalRuns255_append_inc acc curCnt b hc hlt
+      obtain ⟨hcan, hexp⟩ := ih b (curCnt + 1) acc (by omega) (by omega) hc'
+      refine ⟨hcan, ?_⟩
+      rw [hexp, expandRuns_append, expandRuns_append]
+      simp only [expandRuns, List.append_nil, List.replicate_succ', List.append_assoc, List.singleton_append]
+    · have hcondF : (b == curVal && decide (curCnt < 255)) = false := Bool.eq_false_iff.mpr hcond
+      simp only [hcondF, Bool.false_eq_true, ↓reduceIte]
+      have hsep : b ≠ curVal ∨ curCnt = 255 := by
+        by_cases hbc : b = curVal
+        · subst hbc
+          simp only [beq_self_eq_true, Bool.true_and, decide_eq_false_iff_not] at hcondF
+          exact Or.inr (by omega)
+        · exact Or.inl hbc
+      have hc' := canonicalRuns255_append_new acc curCnt curVal b hc hsep
+      obtain ⟨hcan, hexp⟩ := ih b 1 (acc ++ [(curCnt, curVal)]) (by decide) (by decide) hc'
+      refine ⟨hcan, ?_⟩
+      rw [hexp, expandRuns_append]
+      simp only [expandRuns, List.replicate_one, List.append_nil, List.append_assoc, List.singleton_append]
+
+private theorem rleEncode255_canonical_and_expand (bs : List UInt8) :
+    canonicalRuns255 (rleEncode255 bs) ∧
+    expandRuns (rleEncode255 bs) = bs ∧
+    (rleEncode255 bs).length ≤ bs.length := by
+  cases bs with
+  | nil => exact ⟨trivial, rfl, Nat.le_refl 0⟩
+  | cons b rest =>
+    obtain ⟨hcan, hexp⟩ := rleEncode255Loop_canonical_and_expand rest b 1 [] (by decide) (by decide) (by simp [canonicalRuns255])
+    have hexp' : expandRuns (rleEncode255 (b :: rest)) = b :: rest := by
+      simpa [rleEncode255, expandRuns] using hexp
+    have hlen : (rleEncode255 (b :: rest)).length ≤ (b :: rest).length := by
+      have h1 : (rleEncode255 (b :: rest)).length ≤ (expandRuns (rleEncode255 (b :: rest))).length := by
+        rw [expandRuns_length]; exact canonicalRuns255_length_le_expandedLen _ hcan
+      rw [hexp'] at h1; exact h1
+    exact ⟨hcan, hexp', hlen⟩
+
+private def validTail (prevVal prevCnt totalOut : Nat) : List (Nat × UInt8) → Bool
+  | [] => true
+  | (cnt, val) :: rest =>
+    decide (1 ≤ cnt) &&
+    decide (totalOut + cnt ≤ 511) &&
+    decide (val.toNat ≠ prevVal ∨ prevCnt = 255) &&
+    validTail val.toNat cnt (totalOut + cnt) rest
+
+private theorem validTail_iff (runs : List (Nat × UInt8)) (hrb : ∀ r ∈ runs, r.1 < 256) :
+    ∀ (prevVal prevCnt totalOut : Nat), totalOut ≤ 511 →
+      (validTail prevVal prevCnt totalOut runs = true ↔
+        canonicalRuns255 runs ∧ totalOut + expandedLen runs ≤ 511 ∧
+        ∀ n0 b0 rest, runs = (n0, b0) :: rest → b0.toNat ≠ prevVal ∨ prevCnt = 255) := by
+  induction runs with
+  | nil =>
+    intro prevVal prevCnt totalOut htot
+    simp [validTail, canonicalRuns255, expandedLen, htot]
+  | cons hd tl ih =>
+    rcases hd with ⟨cnt, val⟩
+    intro prevVal prevCnt totalOut _
+    have hcnt256 : cnt < 256 := hrb (cnt, val) (by simp)
+    have htlRb : ∀ r ∈ tl, r.1 < 256 := fun r hr => hrb r (by simp [hr])
+    unfold validTail
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    constructor
+    · rintro ⟨⟨⟨hc1, hsum⟩, hsep⟩, hrec⟩
+      obtain ⟨hcanTl, hsumTl, hsepTl⟩ := (ih htlRb val.toNat cnt (totalOut + cnt) hsum).mp hrec
+      refine ⟨?_, ?_, ?_⟩
+      · cases tl with
+        | nil => exact ⟨hc1, by omega⟩
+        | cons hd2 tl2 =>
+          rcases hd2 with ⟨cnt2, val2⟩
+          have hs := hsepTl cnt2 val2 tl2 rfl
+          refine ⟨⟨hc1, by omega⟩, ?_, hcanTl⟩
+          rcases hs with hne | h255
+          · exact Or.inl (fun h => hne (by rw [h]))
+          · exact Or.inr h255
+      · unfold expandedLen; omega
+      · intro n0 b0 rest heq
+        obtain ⟨_, hb⟩ := Prod.mk.inj (List.cons.inj heq).1
+        subst hb; exact hsep
+    · rintro ⟨hcan, hsumAll, hsepAll⟩
+      have hcB : 1 ≤ cnt ∧ cnt ≤ 255 := canonicalRuns255_all_bounds ((cnt, val) :: tl) hcan 0 (by simp)
+      have hsum : totalOut + cnt ≤ 511 := by unfold expandedLen at hsumAll; omega
+      have hsep : val.toNat ≠ prevVal ∨ prevCnt = 255 := hsepAll cnt val tl rfl
+      have hcanTl : canonicalRuns255 tl := by
+        cases tl with | nil => trivial | cons _ _ => exact hcan.2.2
+      have hsepTl : ∀ n0 b0 rest, tl = (n0, b0) :: rest → b0.toNat ≠ val.toNat ∨ cnt = 255 := by
+        intro n0 b0 rest htlEq
+        subst htlEq
+        rcases hcan.2.1 with hne | h255
+        · exact Or.inl (fun h => hne (UInt8.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq h.symm)))
+        · exact Or.inr h255
+      have hrec := (ih htlRb val.toNat cnt (totalOut + cnt) hsum).mpr
+        ⟨hcanTl, by unfold expandedLen at hsumAll; omega, hsepTl⟩
+      exact ⟨⟨⟨hcB.1, hsum⟩, hsep⟩, hrec⟩
+
+private theorem validTail_init_iff (runs : List (Nat × UInt8)) (hrb : ∀ r ∈ runs, r.1 < 256) :
+    validTail 256 0 0 runs = true ↔ canonicalRuns255 runs ∧ expandedLen runs ≤ 511 := by
+  rw [validTail_iff runs hrb 256 0 0 (by decide)]
+  constructor
+  · rintro ⟨hcan, hsum, _⟩; exact ⟨hcan, by omega⟩
+  · rintro ⟨hcan, hsum⟩
+    refine ⟨hcan, by omega, fun _ b0 _ _ => Or.inl (by have := b0.toNat_lt; omega)⟩
 
 /-! ## 2. Exact Characterization of `v3RelateHolds rleRelateSpec` & `RoundTripSound` -/
 
@@ -421,9 +661,9 @@ private theorem hasType_rleRun_iff (v : V3Val) :
     simp [allZip2, V3Val.hasTypeBool, hn, hb]
 
 private theorem hasType_rleRuns_iff (b : V3Val) :
-    V3Val.hasType rleRelateSpec.structs [] b (.array (.named "RleRun") 0 512) ↔
+    V3Val.hasType rleRelateSpec.structs [] b (.array (.named "RleRun") 0 511) ↔
       ∃ runs : List (Nat × UInt8),
-        b = runsToV3Val runs ∧ runs.length ≤ 512 ∧ ∀ r ∈ runs, r.1 < 256 := by
+        b = runsToV3Val runs ∧ runs.length ≤ 511 ∧ ∀ r ∈ runs, r.1 < 256 := by
   constructor
   · intro ht
     unfold V3Val.hasType V3_TYPE_FUEL at ht
@@ -459,8 +699,8 @@ private theorem hasType_rleRuns_iff (b : V3Val) :
     exact (hasType_rleRun_iff _).mpr ⟨r.1, r.2, hrb r hr, rfl⟩
 
 private theorem hasType_rleBytes_iff (a : V3Val) :
-    V3Val.hasType rleRelateSpec.structs [] a (.bytes 0 1024) ↔
-      ∃ bs : List UInt8, a = .bytes bs ∧ bs.length ≤ 1024 := by
+    V3Val.hasType rleRelateSpec.structs [] a (.bytes 0 511) ↔
+      ∃ bs : List UInt8, a = .bytes bs ∧ bs.length ≤ 511 := by
   constructor
   · intro ht
     unfold V3Val.hasType V3_TYPE_FUEL at ht
@@ -475,9 +715,9 @@ private theorem hasType_rleBytes_iff (a : V3Val) :
     simp [hle]
 
 private theorem coerce_runsToV3Val (runs : List (Nat × UInt8)) :
-    coerceV3ValToType rleRelateSpec.structs [] 8 (runsToV3Val runs) (.array (.named "RleRun") 0 512) =
+    coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511) =
       runsToV3Val runs := by
-  unfold runsToV3Val coerceV3ValToType
+  unfold runsToV3Val V3_TYPE_FUEL coerceV3ValToType
   congr 1
   rw [List.map_map]
   apply List.map_congr_left
@@ -617,17 +857,17 @@ private theorem eval_sumRange_u8 (fuel : Nat) (env : V3Env)
 
 private theorem eval_rle_field_run_len (fuel : Nat) (env : V3Env)
     (varName : String) (hne : varName ≠ "runs") (runs : List (Nat × UInt8))
-    (hbind : lookupStr env.vars "runs" = some (runsToV3Val runs))
+    (hbind : env.lookup "runs" = some (runsToV3Val runs))
     (j : Nat) (hj : j < runs.length) (h2 : runs.length < 2 ^ 64) :
     evalV3Expr (fuel + 3) (env.bind varName (.u64 (BitVec.ofNat 64 j)))
       (.field (.index (.var "runs") (.var varName)) "run_len") =
       .u8 (runs[j]'hj).1 := by
-  have hvar : lookupStr ((env.bind varName (.u64 (BitVec.ofNat 64 j))).vars) varName =
-      some (.u64 (BitVec.ofNat 64 j)) := by simp [V3Env.bind, lookupStr]
-  have hruns : lookupStr ((env.bind varName (.u64 (BitVec.ofNat 64 j))).vars) "runs" =
+  have hvar : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup varName =
+      some (.u64 (BitVec.ofNat 64 j)) := by simp [V3Env.bind, V3Env.lookup, lookupStr]
+  have hruns : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup "runs" =
       some (runsToV3Val runs) := by
     have hb : (varName == "runs") = false := beq_false_of_ne hne
-    simpa [V3Env.bind, lookupStr, List.find?_cons, hb] using hbind
+    simpa [V3Env.bind, V3Env.lookup, lookupStr, List.find?_cons, hb] using hbind
   have hjN : (BitVec.ofNat 64 j).toNat = j := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have hget : (runs.map rleRunVal)[j]? = some (rleRunVal (runs[j]'hj)) := by
@@ -646,17 +886,17 @@ private theorem eval_rle_field_run_len (fuel : Nat) (env : V3Env)
 
 private theorem eval_rle_field_value (fuel : Nat) (env : V3Env)
     (varName : String) (hne : varName ≠ "runs") (runs : List (Nat × UInt8))
-    (hbind : lookupStr env.vars "runs" = some (runsToV3Val runs))
+    (hbind : env.lookup "runs" = some (runsToV3Val runs))
     (j : Nat) (hj : j < runs.length) (h2 : runs.length < 2 ^ 64) :
     evalV3Expr (fuel + 3) (env.bind varName (.u64 (BitVec.ofNat 64 j)))
       (.field (.index (.var "runs") (.var varName)) "value") =
       .u8 (runs[j]'hj).2.toNat := by
-  have hvar : lookupStr ((env.bind varName (.u64 (BitVec.ofNat 64 j))).vars) varName =
-      some (.u64 (BitVec.ofNat 64 j)) := by simp [V3Env.bind, lookupStr]
-  have hruns : lookupStr ((env.bind varName (.u64 (BitVec.ofNat 64 j))).vars) "runs" =
+  have hvar : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup varName =
+      some (.u64 (BitVec.ofNat 64 j)) := by simp [V3Env.bind, V3Env.lookup, lookupStr]
+  have hruns : (env.bind varName (.u64 (BitVec.ofNat 64 j))).lookup "runs" =
       some (runsToV3Val runs) := by
     have hb : (varName == "runs") = false := beq_false_of_ne hne
-    simpa [V3Env.bind, lookupStr, List.find?_cons, hb] using hbind
+    simpa [V3Env.bind, V3Env.lookup, lookupStr, List.find?_cons, hb] using hbind
   have hjN : (BitVec.ofNat 64 j).toNat = j := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have hget : (runs.map rleRunVal)[j]? = some (rleRunVal (runs[j]'hj)) := by
@@ -670,8 +910,7 @@ private theorem eval_rle_field_value (fuel : Nat) (env : V3Env)
   have heVar : evalV3Expr (fuel + 1) (env.bind varName (.u64 (BitVec.ofNat 64 j))) (.var varName) =
       .u64 (BitVec.ofNat 64 j) := by unfold evalV3Expr; rw [hvar]
   rw [heRuns, heVar]
-  simp only [runsToV3Val, v3ValToNat?, hjN, hget, rleRunVal, lookupStr, List.find?_cons,
-             Option.map_some, Option.getD_some]
+  simp only [runsToV3Val, v3ValToNat?, hjN, hget, rleRunVal, lookupStr, List.find?_cons]
   rfl
 
 private theorem eval_expanded_len_call (fuel : Nat) (env : V3Env)
@@ -680,24 +919,29 @@ private theorem eval_expanded_len_call (fuel : Nat) (env : V3Env)
     (hstructs : env.structs = rleRelateSpec.structs)
     (henums : env.enums = [])
     (harg : evalV3Expr (fuel + 5) env argE = runsToV3Val runs)
-    (hrlen : runs.length ≤ 512) (hrb : ∀ r ∈ runs, r.1 < 256) :
+    (hrlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256) :
     evalV3Expr (fuel + 6) env (.call "expanded_len" [argE]) =
       .u64 (BitVec.ofNat 64 (expandedLen runs)) := by
+  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  let env : V3Env := { locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
+                        structs := rleRelateSpec.structs, enums := [], traceEffects := ete,
+                        crnRules := ecr, relateFwd := erf, relateInv := eri }
   change evalV3Expr ((fuel + 5) + 1) env (.call "expanded_len" [argE]) = _
   have hfind : rleRelateSpec.defs.find? (fun d => d.name == "expanded_len") =
       some { name := "expanded_len",
-              params := [("runs", .array (.named "RleRun") 0 512)],
+              params := [("runs", .array (.named "RleRun") 0 511)],
               retTy := .u64,
               body := .sumRange "i" (.u64Lit 0#64) (.len (.var "runs"))
                         (.field (.index (.var "runs") (.var "i")) "run_len") } := rfl
   have hres :
-      evalV3Expr (fuel + 5) (env.bindMany [("runs", coerceV3ValToType rleRelateSpec.structs [] 8 (runsToV3Val runs) (.array (.named "RleRun") 0 512))])
+      evalV3Expr (fuel + 5) { env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] }
         (.sumRange "i" (.u64Lit 0#64) (.len (.var "runs")) (.field (.index (.var "runs") (.var "i")) "run_len")) =
       .u64 (BitVec.ofNat 64 (expandedLen runs)) := by
     rw [coerce_runsToV3Val]
-    let env' := env.bindMany [("runs", runsToV3Val runs)]
-    have hbind : lookupStr env'.vars "runs" = some (runsToV3Val runs) := by
-      simp [env', V3Env.bindMany, lookupStr]
+    let env' := { env with locals := [("runs", runsToV3Val runs)] }
+    have hbind : env'.lookup "runs" = some (runsToV3Val runs) := by
+      simp [env', V3Env.lookup, lookupStr]
     have hlo : v3ValToNat? (evalV3Expr (fuel + 4) env' (.u64Lit 0#64)) = some 0 := rfl
     have hhi : v3ValToNat? (evalV3Expr (fuel + 4) env' (.len (.var "runs"))) = some runs.length := by
       change v3ValToNat? (evalV3Expr ((fuel + 3) + 1) env' (.len (.var "runs"))) = _
@@ -737,12 +981,12 @@ private theorem eval_expanded_len_call (fuel : Nat) (env : V3Env)
   dsimp only [runsToV3Val]
   conv => lhs; arg 2; whnf
   dsimp only
-  simp only [hdefs, hstructs, henums]
+  dsimp only [env]
   rw [hfind]
   simp only [List.length_singleton, beq_self_eq_true, ↓reduceIte,
              List.zipWith_cons_cons, List.zipWith_nil_left]
-  change coerceV3ValToType rleRelateSpec.structs [] 8
-    (evalV3Expr (fuel + 5) (env.bindMany [("runs", coerceV3ValToType rleRelateSpec.structs [] 8 (runsToV3Val runs) (.array (.named "RleRun") 0 512))]) _) .u64 = _
+  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL
+    (evalV3Expr (fuel + 5) { env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] } _) .u64 = _
   rw [hres]
   rfl
 
@@ -753,28 +997,33 @@ private theorem eval_run_offset_call (fuel : Nat) (env : V3Env)
     (henums : env.enums = [])
     (hrunsE : evalV3Expr (fuel + 5) env runsE = runsToV3Val runs)
     (hidxE : evalV3Expr (fuel + 5) env idxE = .u64 (BitVec.ofNat 64 idx))
-    (hrlen : runs.length ≤ 512) (hidx : idx ≤ runs.length) (hrb : ∀ r ∈ runs, r.1 < 256) :
+    (hrlen : runs.length ≤ 511) (hidx : idx ≤ runs.length) (hrb : ∀ r ∈ runs, r.1 < 256) :
     evalV3Expr (fuel + 6) env (.call "run_offset" [runsE, idxE]) =
       .u64 (BitVec.ofNat 64 (expandedLen (runs.take idx))) := by
+  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  let env : V3Env := { locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
+                        structs := rleRelateSpec.structs, enums := [], traceEffects := ete,
+                        crnRules := ecr, relateFwd := erf, relateInv := eri }
   change evalV3Expr ((fuel + 5) + 1) env (.call "run_offset" [runsE, idxE]) = _
   have hfind : rleRelateSpec.defs.find? (fun d => d.name == "run_offset") =
       some { name := "run_offset",
-              params := [("runs", .array (.named "RleRun") 0 512), ("idx", .u64)],
+              params := [("runs", .array (.named "RleRun") 0 511), ("idx", .u64)],
               retTy := .u64,
               body := .sumRange "j" (.u64Lit 0#64) (.var "idx")
                         (.field (.index (.var "runs") (.var "j")) "run_len") } := rfl
   have hres :
       evalV3Expr (fuel + 5)
-        (env.bindMany [("runs", coerceV3ValToType rleRelateSpec.structs [] 8 (runsToV3Val runs) (.array (.named "RleRun") 0 512)),
-                       ("idx", .u64 (BitVec.ofNat 64 idx))])
+        { env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511)),
+                               ("idx", .u64 (BitVec.ofNat 64 idx))] }
         (.sumRange "j" (.u64Lit 0#64) (.var "idx") (.field (.index (.var "runs") (.var "j")) "run_len")) =
       .u64 (BitVec.ofNat 64 (expandedLen (runs.take idx))) := by
     rw [coerce_runsToV3Val]
-    let env' := env.bindMany [("runs", runsToV3Val runs), ("idx", .u64 (BitVec.ofNat 64 idx))]
-    have hbind : lookupStr env'.vars "runs" = some (runsToV3Val runs) := by
-      simp [env', V3Env.bindMany, lookupStr]
-    have hidxB : lookupStr env'.vars "idx" = some (.u64 (BitVec.ofNat 64 idx)) := by
-      simp [env', V3Env.bindMany, lookupStr]
+    let env' := { env with locals := [("runs", runsToV3Val runs), ("idx", .u64 (BitVec.ofNat 64 idx))] }
+    have hbind : env'.lookup "runs" = some (runsToV3Val runs) := by
+      simp [env', V3Env.lookup, lookupStr]
+    have hidxB : env'.lookup "idx" = some (.u64 (BitVec.ofNat 64 idx)) := by
+      simp [env', V3Env.lookup, lookupStr]
     have hlo : v3ValToNat? (evalV3Expr (fuel + 4) env' (.u64Lit 0#64)) = some 0 := rfl
     have hhi : v3ValToNat? (evalV3Expr (fuel + 4) env' (.var "idx")) = some idx := by
       change v3ValToNat? (evalV3Expr ((fuel + 3) + 1) env' (.var "idx")) = _
@@ -787,7 +1036,7 @@ private theorem eval_run_offset_call (fuel : Nat) (env : V3Env)
       rw [hsumEq]
       have hrbTake : ∀ r ∈ runs.take idx, r.1 < 256 := fun r hr => hrb r (List.mem_of_mem_take hr)
       have hle := expandedLen_le_of_lt256 (runs.take idx) hrbTake
-      have hlenTake : (runs.take idx).length ≤ 512 := by simp; omega
+      have hlenTake : (runs.take idx).length ≤ 511 := by simp; omega
       omega
     have hf256 : ∀ j, j < idx → (runs.getD j (0, 0)).1 < 256 := by
       intro j hj
@@ -818,13 +1067,13 @@ private theorem eval_run_offset_call (fuel : Nat) (env : V3Env)
   dsimp only
   conv => lhs; arg 2; whnf
   dsimp only
-  simp only [hdefs, hstructs, henums]
+  dsimp only [env]
   rw [hfind]
   simp only [List.length_cons, List.length_nil, beq_self_eq_true, ↓reduceIte,
-             List.zipWith_cons_cons, List.zipWith_nil_left, coerceV3ValToType]
-  change coerceV3ValToType rleRelateSpec.structs [] 8
-    (evalV3Expr (fuel + 5) (env.bindMany [("runs", coerceV3ValToType rleRelateSpec.structs [] 8 (runsToV3Val runs) (.array (.named "RleRun") 0 512)),
-                                          ("idx", .u64 (BitVec.ofNat 64 idx))]) _) .u64 = _
+             List.zipWith_cons_cons, List.zipWith_nil_left]
+  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL
+    (evalV3Expr (fuel + 5) { env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511)),
+                                                   ("idx", .u64 (BitVec.ofNat 64 idx))] } _) .u64 = _
   rw [hres]
   rfl
 
@@ -834,13 +1083,18 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
     (hstructs : env.structs = rleRelateSpec.structs)
     (henums : env.enums = [])
     (harg : evalV3Expr (fuel + 10) env argE = runsToV3Val runs)
-    (hrlen : runs.length ≤ 512) (hrb : ∀ r ∈ runs, r.1 < 256) :
+    (hrlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256) :
     evalV3Expr (fuel + 11) env (.call "canonical_runs" [argE]) =
       .bool (canonicalRuns255Bool runs) := by
+  rcases env with ⟨elocs, evs, eovs, eds, ess, ees, ete, ecr, erf, eri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  let env : V3Env := { locals := elocs, vars := evs, oldVars := eovs, defs := rleRelateSpec.defs,
+                        structs := rleRelateSpec.structs, enums := [], traceEffects := ete,
+                        crnRules := ecr, relateFwd := erf, relateInv := eri }
   change evalV3Expr ((fuel + 10) + 1) env (.call "canonical_runs" [argE]) = _
   have hfind : rleRelateSpec.defs.find? (fun d => d.name == "canonical_runs") =
       some { name := "canonical_runs",
-              params := [("runs", .array (.named "RleRun") 0 512)],
+              params := [("runs", .array (.named "RleRun") 0 511)],
               retTy := .bool,
               body := .binOp .and
                 (.forallRange "i" (.u64Lit 0#64) (.len (.var "runs"))
@@ -855,9 +1109,9 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
                         (.field (.index (.var "runs") (.var "i")) "value")
                         (.field (.index (.var "runs") (.binOp .add (.var "i") (.u64Lit 1#64))) "value"))
                       (.binOp .eq (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 255#64))))) } := rfl
-  let env' := env.bindMany [("runs", runsToV3Val runs)]
-  have hbind : lookupStr env'.vars "runs" = some (runsToV3Val runs) := by
-    simp [env', V3Env.bindMany, lookupStr]
+  let env' := { env with locals := [("runs", runsToV3Val runs)] }
+  have hbind : env'.lookup "runs" = some (runsToV3Val runs) := by
+    simp [env', V3Env.lookup, lookupStr]
   have hhi : ∀ f', v3ValToNat? (evalV3Expr (f' + 2) env' (.len (.var "runs"))) = some runs.length := by
     intro f'
     change v3ValToNat? (evalV3Expr ((f' + 1) + 1) env' (.len (.var "runs"))) = _
@@ -891,7 +1145,7 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
       change evalV3Expr ((fuel + 6) + 1) _ _ = _
       unfold evalV3Expr; rw [hfld]
       have h1 : evalV3Expr (fuel + 6) (env'.bind "i" (.u64 (BitVec.ofNat 64 j))) (.u64Lit 1#64) = .u64 1#64 := rfl
-      rw [h1]; unfold v3ValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_coe]
+      rw [h1]; unfold v3ValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
       apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
     have hle2 : evalV3Expr (fuel + 7) (env'.bind "i" (.u64 (BitVec.ofNat 64 j)))
         (.binOp .le (.field (.index (.var "runs") (.var "i")) "run_len") (.u64Lit 255#64)) =
@@ -899,7 +1153,7 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
       change evalV3Expr ((fuel + 6) + 1) _ _ = _
       unfold evalV3Expr; rw [hfld]
       have h255 : evalV3Expr (fuel + 6) (env'.bind "i" (.u64 (BitVec.ofNat 64 j))) (.u64Lit 255#64) = .u64 255#64 := rfl
-      rw [h255]; unfold v3ValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_coe]
+      rw [h255]; unfold v3ValOrd; dsimp only; simp only [hlt256, ↓reduceIte, BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
       apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
     rw [hge, hle2]; simp only [P1, hgetD]
     by_cases h1 : 1 ≤ (runs[j]'hjr).1 <;> by_cases h2 : (runs[j]'hjr).1 ≤ 255 <;> simp [h1, h2]
@@ -923,9 +1177,9 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
     intro j _ hj
     have hjr : j < runs.length := by omega
     let envJ := env'.bind "i" (.u64 (BitVec.ofNat 64 j))
-    have hvarJ : lookupStr envJ.vars "i" = some (.u64 (BitVec.ofNat 64 j)) := by simp [envJ, V3Env.bind, lookupStr]
-    have hrunsJ : lookupStr envJ.vars "runs" = some (runsToV3Val runs) := by
-      simpa [envJ, V3Env.bind, lookupStr, List.find?_cons] using hbind
+    have hvarJ : envJ.lookup "i" = some (.u64 (BitVec.ofNat 64 j)) := by simp [envJ, V3Env.bind, V3Env.lookup, lookupStr]
+    have hrunsJ : envJ.lookup "runs" = some (runsToV3Val runs) := by
+      simpa [envJ, V3Env.bind, V3Env.lookup, lookupStr, List.find?_cons] using hbind
     have hj1Add : ∀ f', evalV3Expr (f' + 2) envJ (.binOp .add (.var "i") (.u64Lit 1#64)) =
         .u64 (BitVec.ofNat 64 (j + 1)) := by
       intro f'
@@ -946,7 +1200,7 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
       change evalV3Expr ((fuel + 6) + 1) envJ _ = _
       unfold evalV3Expr
       rw [hj1Add (fuel + 4), hlenJ (fuel + 4)]
-      unfold v3ValOrd; dsimp only; simp only [BitVec.toNat_ofNat, Int.ofNat_eq_coe]
+      unfold v3ValOrd; dsimp only; simp only [BitVec.toNat_ofNat, Int.ofNat_eq_natCast]
       rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
       apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
     change evalV3Expr ((fuel + 7) + 1) envJ (.binOp .implies _ _) = _
@@ -969,8 +1223,7 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
           rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         have hget : (runs.map rleRunVal)[j + 1]? = some (rleRunVal (runs[j + 1]'hnext)) := by
           rw [List.getElem?_eq_getElem (by simp [hnext])]; simp
-        simp only [runsToV3Val, v3ValToNat?, hj1N, hget, rleRunVal, lookupStr, List.find?_cons,
-                   Option.map_some, Option.getD_some]; rfl
+        simp only [runsToV3Val, v3ValToNat?, hj1N, hget, rleRunVal, lookupStr, List.find?_cons]; rfl
       have hneEval : evalV3Expr (fuel + 6) envJ
           (.binOp .ne (.field (.index (.var "runs") (.var "i")) "value")
                       (.field (.index (.var "runs") (.binOp .add (.var "i") (.u64Lit 1#64))) "value")) =
@@ -1079,14 +1332,14 @@ private theorem eval_canonical_runs_call (fuel : Nat) (env : V3Env)
   dsimp only [runsToV3Val]
   conv => lhs; arg 2; whnf
   dsimp only
-  simp only [hdefs, hstructs, henums]
+  dsimp only [env]
   rw [hfind]
   simp only [List.length_singleton, beq_self_eq_true, ↓reduceIte,
              List.zipWith_cons_cons, List.zipWith_nil_left]
-  change coerceV3ValToType rleRelateSpec.structs [] 8
-    (evalV3Expr (fuel + 10) (env.bindMany [("runs", coerceV3ValToType rleRelateSpec.structs [] 8 (runsToV3Val runs) (.array (.named "RleRun") 0 512))]) _) .bool = _
+  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL
+    (evalV3Expr (fuel + 10) { env with locals := [("runs", coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (runsToV3Val runs) (.array (.named "RleRun") 0 511))] } _) .bool = _
   rw [coerce_runsToV3Val]
-  change coerceV3ValToType rleRelateSpec.structs [] 8 (evalV3Expr (fuel + 10) env' _) .bool = _
+  change coerceV3ValToType rleRelateSpec.structs [] V3_TYPE_FUEL (evalV3Expr (fuel + 10) env' _) .bool = _
   rw [hbodyEval]
   rfl
 
@@ -1094,7 +1347,7 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
     v3RelateHolds rleRelateSpec a b ↔
       ∃ (bs : List UInt8) (runs : List (Nat × UInt8)),
         a = .bytes bs ∧ b = runsToV3Val runs ∧
-        bs.length ≤ 1024 ∧ runs.length ≤ 512 ∧
+        bs.length ≤ 511 ∧ runs.length ≤ 511 ∧
         canonicalRuns255 runs ∧ expandRuns runs = bs := by
   constructor
   · intro h
@@ -1107,22 +1360,20 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
          defs := rleRelateSpec.defs, structs := rleRelateSpec.structs, enums := [] }
     -- Ensure 0: canonical_runs(encoded)
     have he0 : evalV3Pred env (rleRelateSpec.ensures[0]) := hens _ (by simp [rleRelateSpec])
-    unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at he0
-    have hnq0 : v3ExprHasTypedQuant (rleRelateSpec.ensures[0]) = false := rfl
-    simp only [hnq0, Bool.not_false, ↓reduceIte] at he0
-    have hcCall := eval_canonical_runs_call 29 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb
-    change evalV3Expr 40 env (.call "canonical_runs" [.var "encoded"]) = .bool true at he0
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at he0
+    simp only [↓reduceIte] at he0
+    have hcCall := eval_canonical_runs_call 245 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb
+    change evalV3Expr 256 env (.call "canonical_runs" [.var "encoded"]) = .bool true at he0
     rw [hcCall] at he0
     have hcanon : canonicalRuns255 runs := (canonicalRuns255Bool_iff runs).mp (V3Val.bool.inj he0)
     -- Ensure 1: len(raw) == expanded_len(encoded)
     have he1 : evalV3Pred env (rleRelateSpec.ensures[1]) := hens _ (by simp [rleRelateSpec])
-    unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at he1
-    have hnq1 : v3ExprHasTypedQuant (rleRelateSpec.ensures[1]) = false := rfl
-    simp only [hnq1, Bool.not_false, ↓reduceIte] at he1
-    change evalV3Expr 40 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true at he1
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at he1
+    simp only [↓reduceIte] at he1
+    change evalV3Expr 256 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true at he1
     unfold evalV3Expr at he1
-    have hlenRaw : evalV3Expr 39 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
-    have hexpCall := eval_expanded_len_call 33 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb
+    have hlenRaw : evalV3Expr 255 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
+    have hexpCall := eval_expanded_len_call 249 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb
     rw [hlenRaw, hexpCall] at he1
     have hlenEq : bs.length = expandedLen runs := by
       unfold v3ValEqAux at he1
@@ -1134,41 +1385,40 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
       exact hnat
     -- Ensure 2: byte spans match
     have he2 : evalV3Pred env (rleRelateSpec.ensures[2]) := hens _ (by simp [rleRelateSpec])
-    unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at he2
-    have hnq2 : v3ExprHasTypedQuant (rleRelateSpec.ensures[2]) = false := rfl
-    simp only [hnq2, Bool.not_false, ↓reduceIte] at he2
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at he2
+    simp only [↓reduceIte] at he2
     let Q : Nat → Bool := fun i =>
       allRange 0 (runs.getD i (0, 0)).1 (fun k =>
         decide (bs[expandedLen (runs.take i) + k]? = some (runs.getD i (0, 0)).2))
-    have hlo2 : v3ValToNat? (evalV3Expr 39 env (.u64Lit 0#64)) = some 0 := rfl
-    have hhi2 : v3ValToNat? (evalV3Expr 39 env (.len (.var "encoded"))) = some runs.length := by
+    have hlo2 : v3ValToNat? (evalV3Expr 255 env (.u64Lit 0#64)) = some 0 := rfl
+    have hhi2 : v3ValToNat? (evalV3Expr 255 env (.len (.var "encoded"))) = some runs.length := by
       change v3ValToNat? (.u64 (BitVec.ofNat 64 (runs.map rleRunVal).length)) = _
       simp only [List.length_map, v3ValToNat?, BitVec.toNat_ofNat]
       congr 1; exact Nat.mod_eq_of_lt (by omega)
-    have houter : evalV3Expr 40 env (rleRelateSpec.ensures[2]) =
+    have houter : evalV3Expr 256 env (rleRelateSpec.ensures[2]) =
         .bool (allRange 0 runs.length Q) := by
-      apply eval_forallRange_bool 39 env "i" _ _ _ 0 runs.length Q hlo2 (by simpa [Nat.zero_add] using hhi2)
+      apply eval_forallRange_bool 255 env "i" _ _ _ 0 runs.length Q hlo2 (by simpa [Nat.zero_add] using hhi2)
       intro i _ hi
       have hir : i < runs.length := by omega
       let envI := env.bind "i" (.u64 (BitVec.ofNat 64 i))
-      have hro := eval_run_offset_call 32 envI runs (.var "encoded") (.var "i") i rfl rfl rfl rfl rfl
+      have hro := eval_run_offset_call 248 envI runs (.var "encoded") (.var "i") i rfl rfl rfl rfl rfl
         hrunsLen (by omega) hrb
-      change evalV3Expr 39 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
+      change evalV3Expr 255 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
       unfold evalV3Expr
       rw [hro]
       dsimp only
       let envB := envI.bind "base" (.u64 (BitVec.ofNat 64 (expandedLen (runs.take i))))
-      have hhiK : v3ValToNat? (evalV3Expr 37 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
+      have hhiK : v3ValToNat? (evalV3Expr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
           some (runs[i]'hir).1 := by
-        have henc : evalV3Expr 35 envB (.var "encoded") = runsToV3Val runs := rfl
-        have hiV : evalV3Expr 35 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+        have henc : evalV3Expr 251 envB (.var "encoded") = runsToV3Val runs := rfl
+        have hiV : evalV3Expr 251 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
         have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
           rw [List.getElem?_eq_getElem (by simp [hir])]; simp
         have hlt256 : (runs[i]'hir).1 < 256 := hrb (runs[i]'hir) (List.getElem_mem hir)
-        change v3ValToNat? (evalV3Expr 37 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) = _
+        change v3ValToNat? (evalV3Expr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) = _
         unfold evalV3Expr; dsimp only
-        change v3ValToNat? (match evalV3Expr 36 envB (.index (.var "encoded") (.var "i")) with
+        change v3ValToNat? (match evalV3Expr 252 envB (.index (.var "encoded") (.var "i")) with
           | .structVal _ fs => (lookupStr fs "run_len").getD .err | _ => .err) = _
         unfold evalV3Expr; rw [henc, hiV]
         simp only [runsToV3Val, v3ValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons,
@@ -1179,43 +1429,43 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
         have hsp : expandedLen runs = expandedLen (runs.take i ++ (runs[i]'hir) :: runs.drop (i + 1)) :=
           congrArg expandedLen (by rw [← List.drop_eq_getElem_cons hir, List.take_append_drop])
         rw [hsp, expandedLen_append]; unfold expandedLen; omega
-      have hinner : evalV3Expr 38 envB
+      have hinner : evalV3Expr 254 envB
           (.forallRange "k" (.u64Lit 0#64) (.field (.index (.var "encoded") (.var "i")) "run_len")
             (.binOp .eq
               (.index (.var "raw") (.binOp .add (.var "base") (.var "k")))
               (.field (.index (.var "encoded") (.var "i")) "value"))) =
           .bool (allRange 0 (runs[i]'hir).1
             (fun k => decide (bs[expandedLen (runs.take i) + k]? = some (runs[i]'hir).2))) := by
-        apply eval_forallRange_bool 37 envB "k" _ _ _ 0 (runs[i]'hir).1
+        apply eval_forallRange_bool 253 envB "k" _ _ _ 0 (runs[i]'hir).1
           (fun k => decide (bs[expandedLen (runs.take i) + k]? = some (runs[i]'hir).2))
           rfl (by simpa [Nat.zero_add] using hhiK)
         intro k _ hk
         let envK := envB.bind "k" (.u64 (BitVec.ofNat 64 k))
         have hidxK : expandedLen (runs.take i) + k < bs.length := by omega
-        have haddK : evalV3Expr 35 envK (.binOp .add (.var "base") (.var "k")) =
+        have haddK : evalV3Expr 251 envK (.binOp .add (.var "base") (.var "k")) =
             .u64 (BitVec.ofNat 64 (expandedLen (runs.take i) + k)) := by
-          change evalV3Expr 35 envK _ = _
+          change evalV3Expr 251 envK _ = _
           unfold evalV3Expr
-          have h1 : evalV3Expr 34 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
-          have h2 : evalV3Expr 34 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
+          have h1 : evalV3Expr 250 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
+          have h2 : evalV3Expr 250 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
           rw [h1, h2]; simp only [v3EvalArithBit, evalArith]; congr 1
           apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-        have hlhsK : evalV3Expr 36 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
+        have hlhsK : evalV3Expr 252 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
             .u8 (bs[expandedLen (runs.take i) + k]'hidxK).toNat := by
           unfold evalV3Expr; rw [haddK]
-          have hraw : evalV3Expr 35 envK (.var "raw") = .bytes bs := rfl
+          have hraw : evalV3Expr 251 envK (.var "raw") = .bytes bs := rfl
           rw [hraw]
           have htoN : (BitVec.ofNat 64 (expandedLen (runs.take i) + k)).toNat = expandedLen (runs.take i) + k := by
             rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
           simp only [v3ValToNat?, htoN, List.getElem?_eq_getElem hidxK]
-        have hrhsK : evalV3Expr 36 envK (.field (.index (.var "encoded") (.var "i")) "value") =
+        have hrhsK : evalV3Expr 252 envK (.field (.index (.var "encoded") (.var "i")) "value") =
             .u8 (runs[i]'hir).2.toNat := by
           unfold evalV3Expr; dsimp only
-          change (match evalV3Expr 35 envK (.index (.var "encoded") (.var "i")) with
+          change (match evalV3Expr 251 envK (.index (.var "encoded") (.var "i")) with
             | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
           unfold evalV3Expr
-          have henc : evalV3Expr 34 envK (.var "encoded") = runsToV3Val runs := rfl
-          have hiV : evalV3Expr 34 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+          have henc : evalV3Expr 250 envK (.var "encoded") = runsToV3Val runs := rfl
+          have hiV : evalV3Expr 250 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
           have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
           have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
             rw [List.getElem?_eq_getElem (by simp [hir])]; simp
@@ -1234,7 +1484,7 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
           simp [heq, beq_false_of_ne hneN]
       rw [hinner]
       simp only [Q, hgetDi]
-    change evalV3Expr 40 env (rleRelateSpec.ensures[2]) = .bool true at he2
+    change evalV3Expr 256 env (rleRelateSpec.ensures[2]) = .bool true at he2
     rw [houter] at he2
     have hspans := (allRange_eq_true_iff 0 runs.length Q).mp (V3Val.bool.inj he2)
     have hexpEq : expandRuns runs = bs := by
@@ -1265,53 +1515,50 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
     change evalV3Pred env ens
     simp only [rleRelateSpec, List.mem_cons, List.not_mem_nil, or_false] at hens
     rcases hens with rfl | rfl | rfl
-    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      have hnq : v3ExprHasTypedQuant (.call "canonical_runs" [.var "encoded"]) = false := rfl
-      simp only [hnq, Bool.not_false, ↓reduceIte]
-      change evalV3Expr 40 env (.call "canonical_runs" [.var "encoded"]) = .bool true
-      rw [eval_canonical_runs_call 29 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb]
+    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+      simp only [↓reduceIte]
+      change evalV3Expr 256 env (.call "canonical_runs" [.var "encoded"]) = .bool true
+      rw [eval_canonical_runs_call 245 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb]
       rw [(canonicalRuns255Bool_iff runs).mpr hcanon]
-    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      have hnq : v3ExprHasTypedQuant (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = false := rfl
-      simp only [hnq, Bool.not_false, ↓reduceIte]
-      change evalV3Expr 40 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true
+    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+      change evalV3Expr 256 env (.binOp .eq (.len (.var "raw")) (.call "expanded_len" [.var "encoded"])) = .bool true
       unfold evalV3Expr
-      have hlenRaw : evalV3Expr 39 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
-      rw [hlenRaw, eval_expanded_len_call 33 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb, hlenEq]
+      have hlenRaw : evalV3Expr 255 env (.len (.var "raw")) = .u64 (BitVec.ofNat 64 bs.length) := rfl
+      rw [hlenRaw, eval_expanded_len_call 249 env runs (.var "encoded") rfl rfl rfl rfl hrunsLen hrb, hlenEq]
       unfold v3ValEqAux; simp
-    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      have hnq : v3ExprHasTypedQuant (rleRelateSpec.ensures[2]) = false := rfl
-      change (if !v3ExprHasTypedQuant (rleRelateSpec.ensures[2]) then evalV3Expr 40 env (rleRelateSpec.ensures[2]) = .bool true else _)
+    · unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+      have hnq : v3ExprHasTypedQuantIn rleRelateSpec.defs V3_QUANT_SCAN_FUEL (rleRelateSpec.ensures[2]) = false := rfl
+      change (if !v3ExprHasTypedQuantIn rleRelateSpec.defs V3_QUANT_SCAN_FUEL (rleRelateSpec.ensures[2]) then evalV3Expr 256 env (rleRelateSpec.ensures[2]) = .bool true else _)
       simp only [hnq, Bool.not_false, ↓reduceIte]
       let Q : Nat → Bool := fun i =>
         allRange 0 (runs.getD i (0, 0)).1 (fun k =>
           decide (bs[expandedLen (runs.take i) + k]? = some (runs.getD i (0, 0)).2))
-      have hlo2 : v3ValToNat? (evalV3Expr 39 env (.u64Lit 0#64)) = some 0 := rfl
-      have hhi2 : v3ValToNat? (evalV3Expr 39 env (.len (.var "encoded"))) = some runs.length := by
+      have hlo2 : v3ValToNat? (evalV3Expr 255 env (.u64Lit 0#64)) = some 0 := rfl
+      have hhi2 : v3ValToNat? (evalV3Expr 255 env (.len (.var "encoded"))) = some runs.length := by
         change v3ValToNat? (.u64 (BitVec.ofNat 64 (runs.map rleRunVal).length)) = _
         simp only [List.length_map, v3ValToNat?, BitVec.toNat_ofNat]
         congr 1; exact Nat.mod_eq_of_lt (by omega)
-      have houter : evalV3Expr 40 env (rleRelateSpec.ensures[2]) =
+      have houter : evalV3Expr 256 env (rleRelateSpec.ensures[2]) =
           .bool (allRange 0 runs.length Q) := by
-        apply eval_forallRange_bool 39 env "i" _ _ _ 0 runs.length Q hlo2 (by simpa [Nat.zero_add] using hhi2)
+        apply eval_forallRange_bool 255 env "i" _ _ _ 0 runs.length Q hlo2 (by simpa [Nat.zero_add] using hhi2)
         intro i _ hi
         have hir : i < runs.length := by omega
         let envI := env.bind "i" (.u64 (BitVec.ofNat 64 i))
-        have hro := eval_run_offset_call 32 envI runs (.var "encoded") (.var "i") i rfl rfl rfl rfl rfl
+        have hro := eval_run_offset_call 248 envI runs (.var "encoded") (.var "i") i rfl rfl rfl rfl rfl
           hrunsLen (by omega) hrb
-        change evalV3Expr 39 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
+        change evalV3Expr 255 envI (.letIn "base" (.call "run_offset" [.var "encoded", .var "i"]) _) = _
         unfold evalV3Expr; rw [hro]; dsimp only
         let envB := envI.bind "base" (.u64 (BitVec.ofNat 64 (expandedLen (runs.take i))))
-        have hhiK : v3ValToNat? (evalV3Expr 37 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
+        have hhiK : v3ValToNat? (evalV3Expr 253 envB (.field (.index (.var "encoded") (.var "i")) "run_len")) =
             some (runs[i]'hir).1 := by
-          have henc : evalV3Expr 35 envB (.var "encoded") = runsToV3Val runs := rfl
-          have hiV : evalV3Expr 35 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+          have henc : evalV3Expr 251 envB (.var "encoded") = runsToV3Val runs := rfl
+          have hiV : evalV3Expr 251 envB (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
           have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
           have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
             rw [List.getElem?_eq_getElem (by simp [hir])]; simp
           have hlt256 : (runs[i]'hir).1 < 256 := hrb (runs[i]'hir) (List.getElem_mem hir)
           unfold evalV3Expr; dsimp only
-          change v3ValToNat? (match evalV3Expr 36 envB (.index (.var "encoded") (.var "i")) with
+          change v3ValToNat? (match evalV3Expr 252 envB (.index (.var "encoded") (.var "i")) with
             | .structVal _ fs => (lookupStr fs "run_len").getD .err | _ => .err) = _
           unfold evalV3Expr; rw [henc, hiV]
           simp only [runsToV3Val, v3ValToNat?, hiN, hget, rleRunVal, lookupStr, List.find?_cons,
@@ -1322,42 +1569,42 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
           have hsp : expandedLen runs = expandedLen (runs.take i ++ (runs[i]'hir) :: runs.drop (i + 1)) :=
             congrArg expandedLen (by rw [← List.drop_eq_getElem_cons hir, List.take_append_drop])
           rw [hsp, expandedLen_append]; unfold expandedLen; omega
-        have hinner : evalV3Expr 38 envB
+        have hinner : evalV3Expr 254 envB
             (.forallRange "k" (.u64Lit 0#64) (.field (.index (.var "encoded") (.var "i")) "run_len")
               (.binOp .eq
                 (.index (.var "raw") (.binOp .add (.var "base") (.var "k")))
                 (.field (.index (.var "encoded") (.var "i")) "value"))) =
             .bool (allRange 0 (runs[i]'hir).1
               (fun k => decide (bs[expandedLen (runs.take i) + k]? = some (runs[i]'hir).2))) := by
-          apply eval_forallRange_bool 37 envB "k" _ _ _ 0 (runs[i]'hir).1
+          apply eval_forallRange_bool 253 envB "k" _ _ _ 0 (runs[i]'hir).1
             (fun k => decide (bs[expandedLen (runs.take i) + k]? = some (runs[i]'hir).2))
             rfl (by simpa [Nat.zero_add] using hhiK)
           intro k _ hk
           let envK := envB.bind "k" (.u64 (BitVec.ofNat 64 k))
           have hidxK : expandedLen (runs.take i) + k < bs.length := by omega
-          have haddK : evalV3Expr 35 envK (.binOp .add (.var "base") (.var "k")) =
+          have haddK : evalV3Expr 251 envK (.binOp .add (.var "base") (.var "k")) =
               .u64 (BitVec.ofNat 64 (expandedLen (runs.take i) + k)) := by
             unfold evalV3Expr
-            have h1 : evalV3Expr 34 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
-            have h2 : evalV3Expr 34 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
+            have h1 : evalV3Expr 250 envK (.var "base") = .u64 (BitVec.ofNat 64 (expandedLen (runs.take i))) := rfl
+            have h2 : evalV3Expr 250 envK (.var "k") = .u64 (BitVec.ofNat 64 k) := rfl
             rw [h1, h2]; simp only [v3EvalArithBit, evalArith]; congr 1
             apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-          have hlhsK : evalV3Expr 36 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
+          have hlhsK : evalV3Expr 252 envK (.index (.var "raw") (.binOp .add (.var "base") (.var "k"))) =
               .u8 (bs[expandedLen (runs.take i) + k]'hidxK).toNat := by
             unfold evalV3Expr; rw [haddK]
-            have hraw : evalV3Expr 35 envK (.var "raw") = .bytes bs := rfl
+            have hraw : evalV3Expr 251 envK (.var "raw") = .bytes bs := rfl
             rw [hraw]
             have htoN : (BitVec.ofNat 64 (expandedLen (runs.take i) + k)).toNat = expandedLen (runs.take i) + k := by
               rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
             simp only [v3ValToNat?, htoN, List.getElem?_eq_getElem hidxK]
-          have hrhsK : evalV3Expr 36 envK (.field (.index (.var "encoded") (.var "i")) "value") =
+          have hrhsK : evalV3Expr 252 envK (.field (.index (.var "encoded") (.var "i")) "value") =
               .u8 (runs[i]'hir).2.toNat := by
             unfold evalV3Expr; dsimp only
-            change (match evalV3Expr 35 envK (.index (.var "encoded") (.var "i")) with
+            change (match evalV3Expr 251 envK (.index (.var "encoded") (.var "i")) with
               | .structVal _ fs => (lookupStr fs "value").getD .err | _ => .err) = _
             unfold evalV3Expr
-            have henc : evalV3Expr 34 envK (.var "encoded") = runsToV3Val runs := rfl
-            have hiV : evalV3Expr 34 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
+            have henc : evalV3Expr 250 envK (.var "encoded") = runsToV3Val runs := rfl
+            have hiV : evalV3Expr 250 envK (.var "i") = .u64 (BitVec.ofNat 64 i) := rfl
             have hiN : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
             have hget : (runs.map rleRunVal)[i]? = some (rleRunVal (runs[i]'hir)) := by
               rw [List.getElem?_eq_getElem (by simp [hir])]; simp
@@ -1388,9 +1635,8 @@ private theorem v3RelateHolds_rle_iff (a b : V3Val) :
 
 private def rleFwd : V3Val → Option V3Val
   | .bytes bs =>
-    if bs.length ≤ 1024 then
-      let runs := rleEncode255 bs
-      if runs.length ≤ 512 then some (runsToV3Val runs) else none
+    if bs.length ≤ 511 then
+      some (runsToV3Val (rleEncode255 bs))
     else none
   | _ => none
 
@@ -1398,7 +1644,7 @@ private def rleInv (b : V3Val) : Option V3Val :=
   match v3ValToRuns? b with
   | none => none
   | some runs =>
-    if runs.length ≤ 512 && canonicalRuns255Bool runs && expandedLen runs ≤ 1024 then
+    if runs.length ≤ 511 && canonicalRuns255Bool runs && expandedLen runs ≤ 511 then
       some (.bytes (expandRuns runs))
     else none
 
@@ -1414,9 +1660,9 @@ private theorem rle_roundTripSound :
       intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
       have := canonicalRuns255_all_bounds runs hcanon i hi; omega
     have henc : rleEncode255 bs = runs := by rw [← hexp]; exact rleEncode255_expandRuns runs hcanon
-    have hlenExp : expandedLen runs ≤ 1024 := by rw [← expandRuns_length, hexp]; exact hbsLen
+    have hlenExp : expandedLen runs ≤ 511 := by rw [← expandRuns_length, hexp]; exact hbsLen
     constructor
-    · simp only [rleFwd, hbsLen, ↓reduceIte, henc, hrunsLen]
+    · simp only [rleFwd, hbsLen, ↓reduceIte, henc]
     · simp only [rleInv, v3ValToRuns?, runsToV3Val, v3ValToRunsAux_runs runs hrb,
                  hrunsLen, (canonicalRuns255Bool_iff runs).mpr hcanon, hlenExp,
                  decide_true, Bool.and_self, ↓reduceIte, hexp]
@@ -1426,7 +1672,7 @@ private theorem rle_roundTripSound :
     | none => rw [htr] at hinv; cases hinv
     | some runs =>
       rw [htr] at hinv
-      by_cases hcond : (decide (runs.length ≤ 512) && canonicalRuns255Bool runs && decide (expandedLen runs ≤ 1024)) = true
+      by_cases hcond : (decide (runs.length ≤ 511) && canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511)) = true
       · simp only [hcond, ↓reduceIte, Option.some.injEq] at hinv
         subst hinv
         simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
@@ -1437,7 +1683,7 @@ private theorem rle_roundTripSound :
                   (canonicalRuns255Bool_iff runs).mp hcond.1.2, rfl⟩
           rw [expandRuns_length]; exact hcond.2
         | _ => simp [v3ValToRuns?] at htr
-      · have hcondF : (decide (runs.length ≤ 512) && canonicalRuns255Bool runs && decide (expandedLen runs ≤ 1024)) = false :=
+      · have hcondF : (decide (runs.length ≤ 511) && canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511)) = false :=
           Bool.eq_false_iff.mpr hcond
         simp only [hcondF, Bool.false_eq_true, ↓reduceIte] at hinv
         cases hinv
@@ -1449,14 +1695,14 @@ private theorem step_LBU (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
     (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 1 = true) :
     step s = some (((s.setReg rd (BitVec.zeroExtend 64 (readByte s.mem (s.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
   rw [step_encode s (.LBU rd rs1 imm) h trivial]
-  simp [execInstr, instrCost, haddr]
+  simp [execInstr, instrCost, isValidAlignedAddr_implies_in haddr]
 
 private theorem step_SB (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.SB rs1 rs2 imm)))
     (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 1 = true) :
     step s = some (((s.setMem (writeByte s.mem (s.getReg rs1 + BitVec.signExtend 64 imm) (BitVec.setWidth 8 (s.getReg rs2)))).setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
   rw [step_encode s (.SB rs1 rs2 imm) h trivial]
-  simp [execInstr, instrCost, haddr]
+  simp [execInstr, instrCost, isValidAlignedAddr_implies_in haddr]
 
 private inductive StepReg (s : MachineState) (rd : Reg) (v pc' : Word) (c : CostVec) : Prop where
   | mk (s' : MachineState)
@@ -1512,7 +1758,7 @@ private theorem add_imm_zero (x : Word) : x + BitVec.signExtend 64 0#12 = x := b
   have h0 : BitVec.signExtend 64 0#12 = 0#64 := rfl
   rw [h0, BitVec.add_zero]
 
-private theorem pc_inc (m : Nat) (hm : 4 * (m + 1) < 2 ^ 64) :
+private theorem pc_inc (m : Nat) (_hm : 4 * (m + 1) < 2 ^ 64) :
     (CODE_BASE + BitVec.ofNat 64 (4 * m)) + 4#64 = CODE_BASE + BitVec.ofNat 64 (4 * (m + 1)) := by
   rw [BitVec.add_assoc]; congr 1
   apply BitVec.eq_of_toNat_eq
@@ -1524,7 +1770,7 @@ private theorem out_valid_dword (off : Nat) (hoff : off ≤ 1024) :
   have hr : RAM_BASE.toNat = 0x40000000 := rfl
   have he : RAM_END.toNat = 0x40010000 := rfl
   have ho : OUT_BASE.toNat = 0x40004000 := rfl
-  simp only [BitVec.ule_iff_toNat_le, BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, ho,
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, ho,
              Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
   omega
 
@@ -1534,7 +1780,7 @@ private theorem in_valid_dword (off : Nat) (hoff : off ≤ 1024) :
   have hr : RAM_BASE.toNat = 0x40000000 := rfl
   have he : RAM_END.toNat = 0x40010000 := rfl
   have hi : IN_BASE.toNat = 0x40000000 := rfl
-  simp only [BitVec.ule_iff_toNat_le, BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, hi,
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, hi,
              Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
   omega
 
@@ -1544,7 +1790,7 @@ private theorem in_valid_byte (off : Nat) (hoff : off < 16384) :
   have hr : RAM_BASE.toNat = 0x40000000 := rfl
   have he : RAM_END.toNat = 0x40010000 := rfl
   have hi : IN_BASE.toNat = 0x40000000 := rfl
-  simp only [BitVec.ule_iff_toNat_le, BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, hi,
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, hi,
              Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
   omega
 
@@ -1554,7 +1800,7 @@ private theorem out_valid_byte (off : Nat) (hoff : off < 8192) :
   have hr : RAM_BASE.toNat = 0x40000000 := rfl
   have he : RAM_END.toNat = 0x40010000 := rfl
   have ho : OUT_BASE.toNat = 0x40004000 := rfl
-  simp only [BitVec.ule_iff_toNat_le, BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, ho,
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hr, he, ho,
              Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
   omega
 
@@ -1720,70 +1966,211 @@ private theorem unpackWordLE_readDword_getElem (m : Word → BitVec 8) (a : Word
   | 6 => simp only [List.getElem_cons_succ, List.getElem_cons_zero]; congr 1; omega
   | 7 => simp only [List.getElem_cons_succ, List.getElem_cons_zero]; congr 1; omega
 
-private theorem decodeV3ValFromMemAux_bytes (base : Word) (m : Word → BitVec 8)
-    (bs : List UInt8) (hlen : bs.length ≤ 1024)
-    (h0 : readDword m base = BitVec.ofNat 64 bs.length)
-    (hbytes : ∀ k (hk : k < bs.length), readByte m (base + BitVec.ofNat 64 (8 + k)) = (bs[k]'hk).toBitVec) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] base m V3_TYPE_FUEL (.bytes 0 1024) 0 =
+private theorem packChunksLE_len (xs : List UInt8) :
+    (packChunksLE xs).length = (xs.length + 7) / 8 := by
+  match xs with
+  | [] => rfl | [_] => simp [packChunksLE] | [_, _] => simp [packChunksLE]
+  | [_, _, _] => simp [packChunksLE] | [_, _, _, _] => simp [packChunksLE]
+  | [_, _, _, _, _] => simp [packChunksLE] | [_, _, _, _, _, _] => simp [packChunksLE]
+  | [_, _, _, _, _, _, _] => simp [packChunksLE]
+  | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: rest =>
+    unfold packChunksLE
+    have ih := packChunksLE_len rest
+    simp only [List.length_cons, ih]; omega
+
+private theorem packWordLE_toNat_eq (bs : List UInt8) :
+    (packWordLE bs).toNat =
+      pack8Nat (byteNatAt bs 0) (byteNatAt bs 1) (byteNatAt bs 2) (byteNatAt bs 3)
+               (byteNatAt bs 4) (byteNatAt bs 5) (byteNatAt bs 6) (byteNatAt bs 7) := by
+  unfold packWordLE
+  rw [BitVec.toNat_ofNat]
+  apply Nat.mod_eq_of_lt
+  unfold pack8Nat byteNatAt
+  have h0 := (bs.getD 0 0).toNat_lt; have h1 := (bs.getD 1 0).toNat_lt
+  have h2 := (bs.getD 2 0).toNat_lt; have h3 := (bs.getD 3 0).toNat_lt
+  have h4 := (bs.getD 4 0).toNat_lt; have h5 := (bs.getD 5 0).toNat_lt
+  have h6 := (bs.getD 6 0).toNat_lt; have h7 := (bs.getD 7 0).toNat_lt
+  omega
+
+private theorem packChunksLE_getElem_toNat (bs : List UInt8) (q : Nat) (hq : q < (bs.length + 7) / 8) :
+    ((packChunksLE bs)[q]'(by rw [packChunksLE_len]; exact hq)).toNat =
+      pack8Nat (byteNatAt bs (8 * q)) (byteNatAt bs (8 * q + 1))
+               (byteNatAt bs (8 * q + 2)) (byteNatAt bs (8 * q + 3))
+               (byteNatAt bs (8 * q + 4)) (byteNatAt bs (8 * q + 5))
+               (byteNatAt bs (8 * q + 6)) (byteNatAt bs (8 * q + 7)) := by
+  match bs with
+  | [] => simp at hq
+  | [b0] =>
+    have hq0 : q = 0 := by simp at hq; omega
+    subst hq0; exact packWordLE_toNat_eq [b0]
+  | [b0, b1] =>
+    have hq0 : q = 0 := by simp at hq; omega
+    subst hq0; exact packWordLE_toNat_eq [b0, b1]
+  | [b0, b1, b2] =>
+    have hq0 : q = 0 := by simp at hq; omega
+    subst hq0; exact packWordLE_toNat_eq [b0, b1, b2]
+  | [b0, b1, b2, b3] =>
+    have hq0 : q = 0 := by simp at hq; omega
+    subst hq0; exact packWordLE_toNat_eq [b0, b1, b2, b3]
+  | [b0, b1, b2, b3, b4] =>
+    have hq0 : q = 0 := by simp at hq; omega
+    subst hq0; exact packWordLE_toNat_eq [b0, b1, b2, b3, b4]
+  | [b0, b1, b2, b3, b4, b5] =>
+    have hq0 : q = 0 := by simp at hq; omega
+    subst hq0; exact packWordLE_toNat_eq [b0, b1, b2, b3, b4, b5]
+  | [b0, b1, b2, b3, b4, b5, b6] =>
+    have hq0 : q = 0 := by simp at hq; omega
+    subst hq0; exact packWordLE_toNat_eq [b0, b1, b2, b3, b4, b5, b6]
+  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: rest =>
+    cases q with
+    | zero =>
+      simpa [packChunksLE, byteNatAt] using packWordLE_toNat_eq [b0, b1, b2, b3, b4, b5, b6, b7]
+    | succ q' =>
+      have hq' : q' < (rest.length + 7) / 8 := by simp at hq; omega
+      have ih := packChunksLE_getElem_toNat rest q' hq'
+      have hshift : ∀ r, byteNatAt (b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: rest) (8 * (q' + 1) + r) =
+          byteNatAt rest (8 * q' + r) := by
+        intro r
+        have heq : 8 * (q' + 1) + r = (8 * q' + r) + 8 := by omega
+        rw [heq]; rfl
+      have hsh0 : byteNatAt (b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: rest) (8 * (q' + 1)) =
+          byteNatAt rest (8 * q') := by simpa using hshift 0
+      unfold packChunksLE
+      simp only [List.getElem_cons_succ, ih, hsh0, hshift 1, hshift 2, hshift 3,
+                 hshift 4, hshift 5, hshift 6, hshift 7]
+
+private theorem decodeV3ValFromMemAux_bytes (m : Word → BitVec 8)
+    (bs : List UInt8) (hlen : bs.length ≤ 511)
+    (h0 : readDword m OUT_BASE = BitVec.ofNat 64 bs.length)
+    (hbytes : ∀ k (hk : k < bs.length), readByte m (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (bs[k]'hk).toBitVec)
+    (hpad : ∀ k, bs.length ≤ k → k < 8 * ((bs.length + 7) / 8) → readByte m (OUT_BASE + BitVec.ofNat 64 (8 + k)) = 0#8) :
+    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL (.bytes 0 511) 0 =
       some (.bytes bs, 1 + (bs.length + 7) / 8) := by
   unfold V3_TYPE_FUEL decodeV3ValFromMemAux
   dsimp only
-  have hb0 : base + BitVec.ofNat 64 (8 * 0) = base := by simp
+  have hreg : (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) &&
+      decide (0 < V3_OUT_MAX_WORDS)) = true := by decide
+  change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) &&
+              decide (0 < V3_OUT_MAX_WORDS)) = true then _ else none) = _
+  rw [hreg]; simp only [↓reduceIte]
+  have hb0 : OUT_BASE + BitVec.ofNat 64 (8 * 0) = OUT_BASE := by simp
   rw [hb0, h0]
   have htoN : (BitVec.ofNat 64 bs.length).toNat = bs.length := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   rw [htoN]
-  simp only [Nat.zero_le, hlen, decide_true, Bool.and_self, ↓reduceIte, Nat.zero_add]
-  congr 1; congr 1; congr 1
-  unfold unpackU64ToBytes
-  dsimp only
-  rw [htoN]
+  have hchunksLt : 0 + 1 + (bs.length + 7) / 8 ≤ V3_OUT_MAX_WORDS := by
+    have h1024 : V3_OUT_MAX_WORDS = 1024 := rfl; omega
+  simp only [Nat.zero_le, hlen, hchunksLt, decide_true, Bool.and_self, ↓reduceIte, Nat.zero_add]
   let chunks := (bs.length + 7) / 8
-  let chunkWs := (List.range chunks).map (fun q => readDword m (base + BitVec.ofNat 64 (8 * (1 + q))))
+  let chunkWs := (List.range chunks).map (fun q => readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q))))
   have hclen : chunkWs.length = chunks := by simp [chunkWs]
-  apply List.ext_getElem
-  · rw [List.length_take, unpackChunksLE_length, hclen]; omega
-  · intro k hk1 hk2
-    rw [List.getElem_take]
-    have hk8 : k < 8 * chunkWs.length := by rw [hclen]; omega
-    rw [unpackChunksLE_getElem chunkWs k hk8]
-    have hqlt : k / 8 < chunks := by omega
-    have hcw : chunkWs[k / 8]'(by rw [hclen]; exact hqlt) =
-        readDword m (base + BitVec.ofNat 64 (8 * (1 + k / 8))) := by
-      simp [chunkWs, hqlt]
-    rw [hcw, unpackWordLE_readDword_getElem m _ (k % 8) (by omega)]
-    have haddr : base + BitVec.ofNat 64 (8 * (1 + k / 8)) + BitVec.ofNat 64 (k % 8) =
-        base + BitVec.ofNat 64 (8 + k) := by
-      rw [BitVec.add_assoc]; congr 1
-      apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-    rw [haddr]
-    have hbk := hbytes k hk2
-    unfold readByte at hbk
-    rw [hbk]
-    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; simp
+  have hunpack : unpackU64ToBytes (BitVec.ofNat 64 bs.length :: chunkWs) = bs := by
+    unfold unpackU64ToBytes; dsimp only; rw [htoN]
+    apply List.ext_getElem
+    · rw [List.length_take, unpackChunksLE_length, hclen]; omega
+    · intro k hk1 hk2
+      rw [List.getElem_take]
+      have hk8 : k < 8 * chunkWs.length := by rw [hclen]; omega
+      rw [unpackChunksLE_getElem chunkWs k hk8]
+      have hqlt : k / 8 < chunks := by omega
+      have hcw : chunkWs[k / 8]'(by rw [hclen]; exact hqlt) =
+          readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + k / 8))) := by
+        simp [chunkWs]
+      rw [hcw, unpackWordLE_readDword_getElem m _ (k % 8) (by omega)]
+      have haddr : OUT_BASE + BitVec.ofNat 64 (8 * (1 + k / 8)) + BitVec.ofNat 64 (k % 8) =
+          OUT_BASE + BitVec.ofNat 64 (8 + k) := by
+        rw [BitVec.add_assoc]; congr 1
+        apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+      rw [haddr]
+      have hbk := hbytes k hk2
+      unfold readByte at hbk; rw [hbk]
+      apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; simp
+  have hpackEq : packChunksLE bs = chunkWs := by
+    apply List.ext_getElem
+    · rw [packChunksLE_len, hclen]
+    · intro q hq1 hq2
+      have hq : q < chunks := by rw [hclen] at hq2; exact hq2
+      have hcw : chunkWs[q]'hq2 = readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q))) := by
+        simp [chunkWs]
+      rw [hcw]
+      apply BitVec.eq_of_toNat_eq
+      rw [packChunksLE_getElem_toNat bs q hq]
+      have hbyteAt : ∀ r : Nat, r < 8 →
+          (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + BitVec.ofNat 64 r)).toNat =
+            byteNatAt bs (8 * q + r) := by
+        intro r hr
+        have haddr : OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + BitVec.ofNat 64 r =
+            OUT_BASE + BitVec.ofNat 64 (8 + (8 * q + r)) := by
+          rw [BitVec.add_assoc]; congr 1
+          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [haddr]
+        by_cases hlt : 8 * q + r < bs.length
+        · have hb := hbytes (8 * q + r) hlt
+          unfold readByte at hb; rw [hb]
+          unfold byteNatAt; simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt]
+        · have hb := hpad (8 * q + r) (by omega) (by omega)
+          unfold readByte at hb; rw [hb]
+          unfold byteNatAt; simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega : bs.length ≤ 8 * q + r)]
+      have h0a : OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) =
+          OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + BitVec.ofNat 64 0 := by simp
+      have h0b := hbyteAt 0 (by decide); rw [← h0a, Nat.add_zero] at h0b
+      have h1b := hbyteAt 1 (by decide); have h2b := hbyteAt 2 (by decide)
+      have h3b := hbyteAt 3 (by decide); have h4b := hbyteAt 4 (by decide)
+      have h5b := hbyteAt 5 (by decide); have h6b := hbyteAt 6 (by decide)
+      have h7b := hbyteAt 7 (by decide)
+      have hrd : (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)))).toNat =
+          pack8Nat (byteNatAt bs (8 * q)) (byteNatAt bs (8 * q + 1))
+                   (byteNatAt bs (8 * q + 2)) (byteNatAt bs (8 * q + 3))
+                   (byteNatAt bs (8 * q + 4)) (byteNatAt bs (8 * q + 5))
+                   (byteNatAt bs (8 * q + 6)) (byteNatAt bs (8 * q + 7)) := by
+        unfold readDword pack8Nat
+        have m0 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)))).isLt
+        have m1 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + 1#64)).isLt
+        have m2 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + 2#64)).isLt
+        have m3 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + 3#64)).isLt
+        have m4 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + 4#64)).isLt
+        have m5 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + 5#64)).isLt
+        have m6 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + 6#64)).isLt
+        have m7 := (m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + q)) + 7#64)).isLt
+        rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+        rw [h0b, h1b, h2b, h3b, h4b, h5b, h6b, h7b]
+        omega
+      exact hrd.symm
+  change (if (packChunksLE (unpackU64ToBytes (BitVec.ofNat 64 bs.length :: chunkWs)) == chunkWs) = true
+          then some (V3Val.bytes (unpackU64ToBytes (BitVec.ofNat 64 bs.length :: chunkWs)), 1 + chunks)
+          else none) = _
+  rw [hunpack, hpackEq, beq_self_eq_true, if_t rfl]
 
-private theorem decMem_rleRun_gen (fuel : Nat) (base : Word) (m : Word → BitVec 8) (off : Nat) (r : Nat × UInt8)
+private theorem decMem_rleRun_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat) (r : Nat × UInt8)
+    (hoff : off + 1 < V3_OUT_MAX_WORDS)
     (hr : r.1 < 256)
-    (h1 : readDword m (base + BitVec.ofNat 64 (8 * off)) = BitVec.ofNat 64 r.1)
-    (h2 : readDword m (base + BitVec.ofNat 64 (8 * (off + 1))) = BitVec.ofNat 64 r.2.toNat) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] base m (fuel + 2) (.named "RleRun") off =
+    (h1 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)) = BitVec.ofNat 64 r.1)
+    (h2 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1))) = BitVec.ofNat 64 r.2.toNat) :
+    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") off =
       some (rleRunVal r, off + 2) := by
-  change decodeV3ValFromMemAux rleRelateSpec.structs [] base m ((fuel + 1) + 1) (.named "RleRun") off = _
+  change decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS ((fuel + 1) + 1) (.named "RleRun") off = _
   unfold decodeV3ValFromMemAux
+  have hreg : decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) = true := by decide
   have hfind : rleRelateSpec.structs.find? (fun s => s.name == "RleRun") =
       some { name := "RleRun", isLinear := false, fields := [("run_len", .u8), ("value", .u8)] } := rfl
+  change (if !decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) then none else _) = _
+  rw [hreg]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rw [hfind]; dsimp only [rleRunVal]
   have h1n : (BitVec.ofNat 64 r.1).toNat = r.1 := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have h2b : r.2.toNat < 256 := r.2.toNat_lt
   have h2n : (BitVec.ofNat 64 r.2.toNat).toNat = r.2.toNat := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-  have d1 : decodeV3ValFromMemAux rleRelateSpec.structs [] base m (fuel + 1) .u8 off = some (.u8 r.1, off + 1) := by
-    unfold decodeV3ValFromMemAux; dsimp only; rw [h1, h1n]; simp [hr]
-  have d2 : decodeV3ValFromMemAux rleRelateSpec.structs [] base m (fuel + 1) .u8 (off + 1) = some (.u8 r.2.toNat, off + 2) := by
-    unfold decodeV3ValFromMemAux; dsimp only; rw [h2, h2n]; simp [h2b]
+  have d1 : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 1) .u8 off = some (.u8 r.1, off + 1) := by
+    unfold decodeV3ValFromMemAux; dsimp only
+    change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) && decide (off < V3_OUT_MAX_WORDS)) = true then _ else none) = _
+    rw [hreg, h1, h1n]; simp [show off < V3_OUT_MAX_WORDS by omega, hr]
+  have d2 : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 1) .u8 (off + 1) = some (.u8 r.2.toNat, off + 2) := by
+    unfold decodeV3ValFromMemAux; dsimp only
+    change (if (decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) && decide (off + 1 < V3_OUT_MAX_WORDS)) = true then _ else none) = _
+    rw [hreg, h2, h2n]; simp [hoff, h2b]
   apply Option.map_eq_some_iff.mpr
   refine ⟨([("run_len", .u8 r.1), ("value", .u8 r.2.toNat)], off + 2), ?_, rfl⟩
-  clear hfind h1n h2b h2n h1 h2 hr
-  generalize decodeV3ValFromMemAux rleRelateSpec.structs [] base m (fuel + 1) = f at d1 d2 ⊢
+  clear hfind h1n h2b h2n h1 h2 hr hoff hreg
+  generalize decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 1) = f at d1 d2 ⊢
   revert f d1 d2
   refine (fun h => h) (by
     intro f d1 d2
@@ -1800,43 +2187,49 @@ private theorem decMem_rleRun_gen (fuel : Nat) (base : Word) (m : Word → BitVe
       cases heq
       rfl)
 
-private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (base : Word) (m : Word → BitVec 8)
-    (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 512) (hrb : ∀ r ∈ runs, r.1 < 256)
-    (h0 : readDword m base = BitVec.ofNat 64 runs.length)
+private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec 8)
+    (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256)
+    (h0 : readDword m OUT_BASE = BitVec.ofNat 64 runs.length)
     (hruns : ∀ j (hj : j < runs.length),
-      readDword m (base + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
-      readDword m (base + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] base m (fuel + 3) (.array (.named "RleRun") 0 512) 0 =
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
+    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 3) (.array (.named "RleRun") 0 511) 0 =
       some (runsToV3Val runs, 1 + 2 * runs.length) := by
-  change decodeV3ValFromMemAux rleRelateSpec.structs [] base m ((fuel + 2) + 1) (.array (.named "RleRun") 0 512) 0 = _
+  change decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS ((fuel + 2) + 1) (.array (.named "RleRun") 0 511) 0 = _
   unfold decodeV3ValFromMemAux
   dsimp only
-  have hb0 : base + BitVec.ofNat 64 (8 * 0) = base := by simp
+  have hreg : decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) = true := by decide
+  change (if !decide (RAM_BASE.toNat ≤ OUT_BASE.toNat ∧ OUT_BASE.toNat + 8 * V3_OUT_MAX_WORDS ≤ SpecBridge.V3_RAM_END.toNat) then none else _) = _
+  rw [hreg]; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  have hb0 : OUT_BASE + BitVec.ofNat 64 (8 * 0) = OUT_BASE := by simp
   rw [hb0, h0]
   have htoN : (BitVec.ofNat 64 runs.length).toNat = runs.length := by
     rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   rw [htoN]
-  simp only [Nat.zero_le, hlen, decide_true, Bool.and_self, ↓reduceIte, Nat.zero_add]
+  have h0lt : 0 < V3_OUT_MAX_WORDS := by decide
+  simp only [h0lt, Nat.zero_le, hlen, decide_true, Bool.and_self, ↓reduceIte, Nat.zero_add]
   apply Option.map_eq_some_iff.mpr
   refine ⟨(runs.map rleRunVal, 1 + 2 * runs.length), ?_, rfl⟩
-  clear h0 hlen htoN hb0
+  have hoff0 : 1 + 2 * runs.length ≤ V3_OUT_MAX_WORDS := by
+    have h1024 : V3_OUT_MAX_WORDS = 1024 := rfl; omega
+  clear h0 hlen htoN hb0 hreg h0lt
   have hinit : ∀ j (hj : j < runs.length),
-      readDword m (base + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
-      readDword m (base + BitVec.ofNat 64 (8 * Nat.succ (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat := by
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * Nat.succ (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat := by
     intro j hj
     have heq : Nat.succ (1 + 2 * j) = 2 + 2 * j := by omega
     rw [heq]; exact hruns j hj
   clear hruns
-  have hstepAll : ∀ (r : Nat × UInt8) (o : Nat), r.1 < 256 →
-      readDword m (base + BitVec.ofNat 64 (8 * o)) = BitVec.ofNat 64 r.1 →
-      readDword m (base + BitVec.ofNat 64 (8 * Nat.succ o)) = BitVec.ofNat 64 r.2.toNat →
-      decodeV3ValFromMemAux rleRelateSpec.structs [] base m (fuel + 2) (.named "RleRun") o = some (rleRunVal r, o + 2) :=
-    fun r o hr h1 h2 => decMem_rleRun_gen fuel base m o r hr h1 h2
-  generalize decodeV3ValFromMemAux rleRelateSpec.structs [] base m (fuel + 2) (.named "RleRun") = f at hstepAll ⊢
+  have hstepAll : ∀ (r : Nat × UInt8) (o : Nat), o + 1 < V3_OUT_MAX_WORDS → r.1 < 256 →
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * o)) = BitVec.ofNat 64 r.1 →
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * Nat.succ o)) = BitVec.ofNat 64 r.2.toNat →
+      decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") o = some (rleRunVal r, o + 2) :=
+    fun r o ho hr h1 h2 => decMem_rleRun_gen fuel m o r ho hr h1 h2
+  generalize decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS (fuel + 2) (.named "RleRun") = f at hstepAll ⊢
   revert f hstepAll
   refine (fun h => h) (by
     intro f hstepAll
-    generalize (1 : Nat) = off at hinit ⊢
+    generalize (1 : Nat) = off at hinit hoff0 ⊢
     induction runs generalizing off with
     | nil => rfl
     | cons r rest ih =>
@@ -1844,51 +2237,58 @@ private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (base : Word) (m : W
       conv => lhs; whnf
       have hr0 := hinit 0 (by simp)
       simp only [Nat.mul_zero, Nat.add_zero, List.getElem_cons_zero] at hr0
-      rw [hstepAll r off (hrb r (by simp)) hr0.1 hr0.2]
+      have hoffLt : off + 1 < V3_OUT_MAX_WORDS := by simp only [List.length_cons] at hoff0; omega
+      rw [hstepAll r off hoffLt (hrb r (by simp)) hr0.1 hr0.2]
       dsimp only
       have hrest : ∀ j (hj : j < rest.length),
-          readDword m (base + BitVec.ofNat 64 (8 * (off + 2 + 2 * j))) = BitVec.ofNat 64 (rest[j]'hj).1 ∧
-          readDword m (base + BitVec.ofNat 64 (8 * Nat.succ (off + 2 + 2 * j))) = BitVec.ofNat 64 (rest[j]'hj).2.toNat := by
+          readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 2 + 2 * j))) = BitVec.ofNat 64 (rest[j]'hj).1 ∧
+          readDword m (OUT_BASE + BitVec.ofNat 64 (8 * Nat.succ (off + 2 + 2 * j))) = BitVec.ofNat 64 (rest[j]'hj).2.toNat := by
         intro j hj
         have hrj := hinit (j + 1) (by simp; omega)
         have e1 : off + 2 + 2 * j = off + 2 * (j + 1) := by omega
         rw [e1]
         simpa [List.getElem_cons_succ] using hrj
-      rw [ih (fun x hx => hrb x (by simp [hx])) (off + 2) hrest]
+      rw [ih (fun x hx => hrb x (by simp [hx])) (off + 2) hrest (by simp only [List.length_cons] at hoff0; omega)]
       dsimp only
       congr 1; congr 1; omega)
 
-private theorem decodeV3ValFromMemAux_runs (base : Word) (m : Word → BitVec 8)
-    (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 512) (hrb : ∀ r ∈ runs, r.1 < 256)
-    (h0 : readDword m base = BitVec.ofNat 64 runs.length)
+private theorem decodeV3ValFromMemAux_runs (m : Word → BitVec 8)
+    (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256)
+    (h0 : readDword m OUT_BASE = BitVec.ofNat 64 runs.length)
     (hruns : ∀ j (hj : j < runs.length),
-      readDword m (base + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
-      readDword m (base + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
-    decodeV3ValFromMemAux rleRelateSpec.structs [] base m V3_TYPE_FUEL (.array (.named "RleRun") 0 512) 0 =
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (1 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
+    decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE m V3_OUT_MAX_WORDS V3_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
       some (runsToV3Val runs, 1 + 2 * runs.length) :=
-  decodeV3ValFromMemAux_runs_gen 29 base m runs hlen hrb h0 hruns
+  decodeV3ValFromMemAux_runs_gen 29 m runs hlen hrb h0 hruns
 
 private theorem decodeV3RelateOut_rle_enc (s' : MachineState) (runs : List (Nat × UInt8))
     (hx10 : s'.getReg .x10 = 0#64)
-    (hd : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL (.array (.named "RleRun") 0 512) 0 =
+    (hd : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
           some (runsToV3Val runs, 1 + 2 * runs.length)) :
     decodeV3RelateOut rleRelateSpec false s' = some (0#64, some (runsToV3Val runs)) := by
   unfold decodeV3RelateOut
   have he : rleRelateSpec.enums = [] := rfl
-  have ht : rleRelateSpec.rhs.ty = .array (.named "RleRun") 0 512 := rfl
+  have ht : rleRelateSpec.rhs.ty = .array (.named "RleRun") 0 511 := rfl
   simp only [hx10, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true, he, ht]
   rw [hd]; rfl
 
 private theorem decodeV3RelateOut_rle_dec (s' : MachineState) (bs : List UInt8)
     (hx10 : s'.getReg .x10 = 0#64)
-    (hd : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL (.bytes 0 1024) 0 =
+    (hd : decodeV3ValFromMemAux rleRelateSpec.structs [] OUT_BASE s'.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL (.bytes 0 511) 0 =
           some (.bytes bs, 1 + (bs.length + 7) / 8)) :
     decodeV3RelateOut rleRelateSpec true s' = some (0#64, some (.bytes bs)) := by
   unfold decodeV3RelateOut
   have he : rleRelateSpec.enums = [] := rfl
-  have ht : rleRelateSpec.lhs.ty = .bytes 0 1024 := rfl
+  have ht : rleRelateSpec.lhs.ty = .bytes 0 511 := rfl
   simp only [hx10, beq_self_eq_true, ↓reduceIte, he, ht]
   rw [hd]; rfl
+
+private theorem decodeV3RelateOut_rle_rej (s' : MachineState) (isInv : Bool)
+    (hx10 : s'.getReg .x10 = 1#64) :
+    decodeV3RelateOut rleRelateSpec isInv s' = some (1#64, none) := by
+  unfold decodeV3RelateOut
+  rw [hx10]; rfl
 
 private def flattenRunsWords : List (Nat × UInt8) → List Word
   | [] => []
@@ -1912,15 +2312,14 @@ private theorem flattenRunsWords_getElem (runs : List (Nat × UInt8)) (j : Nat) 
     | succ j' =>
       have hj' : j' < tl.length := by simp at hj; omega
       have e1 : 2 * (j' + 1) = (2 * j') + 2 := by omega
-      have e2 : 2 * (j' + 1) + 1 = (2 * j' + 1) + 2 := by omega
-      simp only [flattenRunsWords, List.getElem_cons_succ, e1, e2]
+      simp only [flattenRunsWords, List.getElem_cons_succ, e1]
       exact ih j' hj'
 
 private theorem encode_runs_eq (runs : List (Nat × UInt8)) :
-    encodeV3Val rleRelateSpec.structs [] (.array (.named "RleRun") 0 512) (runsToV3Val runs) =
+    encodeV3Val rleRelateSpec.structs [] (.array (.named "RleRun") 0 511) (runsToV3Val runs) =
       BitVec.ofNat 64 runs.length :: flattenRunsWords runs := by
   unfold encodeV3Val V3_TYPE_FUEL runsToV3Val encodeV3ValAux
-  have hne : ((0 : Nat) == 512) = false := rfl
+  have hne : ((0 : Nat) == 511) = false := rfl
   simp only [List.length_map, hne, Bool.false_eq_true, ↓reduceIte]
   congr 1
   induction runs with
@@ -1933,27 +2332,15 @@ private theorem encode_runs_eq (runs : List (Nat × UInt8)) :
 /-! ## 4. RV64IM Execution Proofs: Encode (`cmd = 0`) & Decode (`cmd = 1`) -/
 
 private theorem candidateCostBound_eval (n : Nat) :
-    candidateCostBound.eval n = { alu := 5 * n + 6, mem := 3 * n + 2, branch := 4 * n + 3, mulDiv := 0 } := by
+    candidateCostBound.eval n = { alu := 7 * n + 11, mem := 5 * n + 2, branch := 7 * n + 4, mulDiv := 0 } := by
   unfold CostBound.eval AxisBound.eval candidateCostBound ceilDiv
   have h10 : ((1 : Nat) == 0) = false := rfl
   simp only [h10, Bool.false_eq_true, ↓reduceIte, Nat.add_sub_cancel, Nat.div_one,
              Nat.zero_mul, Nat.add_zero, Nat.zero_add, Nat.sub_self]
 
-private theorem packChunksLE_len (xs : List UInt8) :
-    (packChunksLE xs).length = (xs.length + 7) / 8 := by
-  match xs with
-  | [] => rfl | [_] => simp [packChunksLE] | [_, _] => simp [packChunksLE]
-  | [_, _, _] => simp [packChunksLE] | [_, _, _, _] => simp [packChunksLE]
-  | [_, _, _, _, _] => simp [packChunksLE] | [_, _, _, _, _, _] => simp [packChunksLE]
-  | [_, _, _, _, _, _, _] => simp [packChunksLE]
-  | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: rest =>
-    unfold packChunksLE
-    have ih := packChunksLE_len rest
-    simp only [List.length_cons, ih]; omega
-
-private theorem rv64_enc_flush (bs : List UInt8)
+private theorem rv64_enc_flush (_bs : List UInt8)
     (curVal : UInt8) (curCnt : Nat) (acc : List (Nat × UInt8)) (s : MachineState)
-    (haccLen : acc.length < 512)
+    (haccLen : acc.length < 511)
     (hcode : s.code = loadWords CODE_BASE candidateWords)
     (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 28))
     (hx1 : s.getReg .x1 = HALT_ADDR)
@@ -2014,9 +2401,9 @@ private theorem rv64_enc_flush (bs : List UInt8)
       (CODE_BASE + BitVec.ofNat 64 (4 * 32)) { mem := 1 } := by
     apply mk_step_mem
     have hx16_3 : s3.getReg .x16 = OUT_BASE := by
-      rw [hreg3, if_neg (by decide), hreg2, hreg1, hx16]
+      rw [hreg3, if_f (by decide), hreg2, hreg1, hx16]
     have hx30_3 : s3.getReg .x30 = BitVec.ofNat 64 (acc.length + 1) := by
-      rw [hreg3, if_pos rfl]
+      rw [hreg3, if_t rfl]
     have hs := step_SD s3 .x16 .x30 0#12 (fetch_at s3 31 (.SD .x16 .x30 0#12) (hcode3.trans (hcode2.trans (hcode1.trans hcode))) hpc3 rfl (by decide))
       (by rw [hx16_3, add_imm_zero]; simpa using out_valid_dword 0 (by omega))
     rw [hx16_3, add_imm_zero, hx30_3, hpc3, pc_inc 31 (by decide)] at hs; exact hs
@@ -2031,7 +2418,7 @@ private theorem rv64_enc_flush (bs : List UInt8)
   have h33 : StepPC s5 HALT_ADDR { branch := 1 } := by
     apply mk_step_pc
     have hx1_5 : s5.getReg .x1 = HALT_ADDR := by
-      rw [hreg5, if_neg (by decide), hreg4, hreg3, if_neg (by decide), hreg2, hreg1, hx1]
+      rw [hreg5, if_f (by decide), hreg4, hreg3, if_f (by decide), hreg2, hreg1, hx1]
     have hs := step_JALR s5 .x0 .x1 0#12
       (fetch_at s5 33 (.JALR .x0 .x1 0#12) (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode))))) hpc5 rfl (by decide))
       (by rw [hx1_5, add_imm_zero]; decide)
@@ -2043,8 +2430,7 @@ private theorem rv64_enc_flush (bs : List UInt8)
         stepN_cons _ _ _ hs4, stepN_cons _ _ _ hs5, stepN_one, hs6]
   have hcost : s6.cost = s.cost + { alu := 2, mem := 3, branch := 1, mulDiv := 0 } := by
     rw [hcost6, hcost5, hcost4, hcost3, hcost2, hcost1]
-    cases s.cost; simp only [HAdd.hAdd, Add.add, CostVec.add, CostVec.mk.injEq]
-    try exact ⟨by omega, by omega, by omega, by omega⟩
+    cases s.cost; simp only [HAdd.hAdd, Add.add, CostVec.add]
   have hmemEq : s6.mem = writeDword (writeDword (writeDword s.mem
       (OUT_BASE + BitVec.ofNat 64 (8 * (1 + 2 * acc.length))) (BitVec.ofNat 64 curCnt))
       (OUT_BASE + BitVec.ofNat 64 (8 * (2 + 2 * acc.length))) (BitVec.ofNat 64 curVal.toNat))
@@ -2062,7 +2448,7 @@ private theorem rv64_enc_flush (bs : List UInt8)
     by_cases h : a < b
     · left; omega
     · right; omega
-  refine ⟨s6, hrun, hpc6, by rw [hreg6, hreg5, if_pos rfl], hcost, ?_, ?_⟩
+  refine ⟨s6, hrun, hpc6, by rw [hreg6, hreg5, if_t rfl], hcost, ?_, ?_⟩
   · simp only [List.length_append, List.length_singleton, hmemEq, readDword_writeDword_same]
   · intro j hj
     simp only [List.length_append, List.length_singleton] at hj
@@ -2119,7 +2505,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
       bs.drop idx = rem →
       1 ≤ idx → idx < bs.length →
       1 ≤ curCnt → curCnt ≤ 255 →
-      (rleEncode255Loop curVal curCnt acc rem).length ≤ 512 →
+      (rleEncode255Loop curVal curCnt acc rem).length ≤ 511 →
       s.code = loadWords CODE_BASE candidateWords →
       s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 15) →
       s.getReg .x1 = HALT_ADDR →
@@ -2168,13 +2554,13 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
         (by rw [hx7, add_imm_zero]; exact in_valid_byte (8 + idx) (by omega))
       rw [hx7, add_imm_zero, hinMem idx hidxLt, hbEq, hpc, pc_inc 15 (by decide)] at hs
       have hze : BitVec.zeroExtend 64 b.toBitVec = BitVec.ofNat 64 b.toNat := by
-        apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by have := b.toNat_lt; omega)]
+        apply BitVec.eq_of_toNat_eq; simp
       rw [hze] at hs; exact hs
     rcases h15 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
     -- Common helper: finish from PC 26 (`enc_next`)
     have finish_from_26 : ∀ (sN : MachineState) (curVal' : UInt8) (curCnt' : Nat) (acc' : List (Nat × UInt8)),
         1 ≤ curCnt' → curCnt' ≤ 255 →
-        (rleEncode255Loop curVal' curCnt' acc' rest).length ≤ 512 →
+        (rleEncode255Loop curVal' curCnt' acc' rest).length ≤ 511 →
         rleEncode255Loop curVal curCnt acc (b :: rest) = rleEncode255Loop curVal' curCnt' acc' rest →
         sN.code = loadWords CODE_BASE candidateWords →
         sN.pc = CODE_BASE + BitVec.ofNat 64 (4 * 26) →
@@ -2213,8 +2599,8 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
         rw [hv] at hs; exact hs
       rcases h26 with ⟨sA, hsA, hpcA, hcodeA, hmemA, hcostA, hregA⟩
       -- 27: BLTU x7, x11, enc_loop(15) -> delta = -48
-      have hx7A : sA.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + (idx + 1)) := by rw [hregA, if_pos rfl]
-      have hx11A : sA.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + bs.length) := by rw [hregA, if_neg (by decide), hx11N]
+      have hx7A : sA.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + (idx + 1)) := by rw [hregA, if_t rfl]
+      have hx11A : sA.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + bs.length) := by rw [hregA, if_f (by decide), hx11N]
       have hult : BitVec.ult (IN_BASE + BitVec.ofNat 64 (8 + (idx + 1))) (IN_BASE + BitVec.ofNat 64 (8 + bs.length)) =
           decide (idx + 1 < bs.length) := by
         unfold BitVec.ult
@@ -2227,7 +2613,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
           have hs := step_BLTU sA .x7 .x11 (BitVec.ofInt 13 (-48))
             (fetch_at sA 27 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-48))) (hcodeA.trans hcodeN) hpcA rfl (by decide))
             (by decide) (fun _ => by rw [hpcA]; decide)
-          rw [hx7A, hx11A, hult, if_pos (by simp [hmore]), hpcA] at hs
+          rw [hx7A, hx11A, hult, if_t (by simp [hmore]), hpcA] at hs
           have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 27) + BitVec.signExtend 64 (BitVec.ofInt 13 (-48)) =
               CODE_BASE + BitVec.ofNat 64 (4 * 15) := by decide
           rw [hdst] at hs; exact hs
@@ -2235,15 +2621,15 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
         obtain ⟨kSub, sFin, hrunSub, hpcFin, hx10Fin, hcostSub, hlenFin, hrunsFin⟩ :=
           ih (idx + 1) curVal' curCnt' acc' sB hdropRest (by omega) hmore hc1' hc255' hfl'
             (hcodeB.trans (hcodeA.trans hcodeN)) hpcB
-            (by rw [hregB, hregA, if_neg (by decide), hx1N])
-            (by rw [hregB, hregA, if_neg (by decide), hx16N])
+            (by rw [hregB, hregA, if_f (by decide), hx1N])
+            (by rw [hregB, hregA, if_f (by decide), hx16N])
             (by rw [hregB, hx7A])
             (by rw [hregB, hx11A])
-            (by rw [hregB, hregA, if_neg (by decide), hx6N])
-            (by rw [hregB, hregA, if_neg (by decide), hx28N])
-            (by rw [hregB, hregA, if_neg (by decide), hx29N])
-            (by rw [hregB, hregA, if_neg (by decide), hx30N])
-            (by rw [hregB, hregA, if_neg (by decide), hx31N])
+            (by rw [hregB, hregA, if_f (by decide), hx6N])
+            (by rw [hregB, hregA, if_f (by decide), hx28N])
+            (by rw [hregB, hregA, if_f (by decide), hx29N])
+            (by rw [hregB, hregA, if_f (by decide), hx30N])
+            (by rw [hregB, hregA, if_f (by decide), hx31N])
             (by rw [hmemB, hmemA]; exact hinN)
             (by rw [hmemB, hmemA]; exact houtN)
         refine ⟨kSub + 2, sFin, ?_, hpcFin, hx10Fin, ?_, ?_, ?_⟩
@@ -2263,20 +2649,20 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
           have hs := step_BLTU sA .x7 .x11 (BitVec.ofInt 13 (-48))
             (fetch_at sA 27 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-48))) (hcodeA.trans hcodeN) hpcA rfl (by decide))
             (by decide) (fun h => by rw [hx7A, hx11A, hult] at h; simp [hmore] at h)
-          rw [hx7A, hx11A, hult, if_neg (by simp [hmore]), hpcA, pc_inc 27 (by decide)] at hs
+          rw [hx7A, hx11A, hult, if_f (by simp [hmore]), hpcA, pc_inc 27 (by decide)] at hs
           exact hs
         rcases h27 with ⟨sB, hsB, hpcB, hcodeB, hmemB, hcostB, hregB⟩
-        have haccLt : acc'.length < 512 := by
+        have haccLt : acc'.length < 511 := by
           simp only [rleEncode255Loop, List.length_append, List.length_singleton] at hfl'; omega
         obtain ⟨sFin, hrunF, hpcFin, hx10Fin, hcostF, hlenFin, hrunsFin⟩ :=
           rv64_enc_flush bs curVal' curCnt' acc' sB haccLt
             (hcodeB.trans (hcodeA.trans hcodeN)) hpcB
-            (by rw [hregB, hregA, if_neg (by decide), hx1N])
-            (by rw [hregB, hregA, if_neg (by decide), hx16N])
-            (by rw [hregB, hregA, if_neg (by decide), hx6N])
-            (by rw [hregB, hregA, if_neg (by decide), hx28N])
-            (by rw [hregB, hregA, if_neg (by decide), hx29N])
-            (by rw [hregB, hregA, if_neg (by decide), hx30N])
+            (by rw [hregB, hregA, if_f (by decide), hx1N])
+            (by rw [hregB, hregA, if_f (by decide), hx16N])
+            (by rw [hregB, hregA, if_f (by decide), hx6N])
+            (by rw [hregB, hregA, if_f (by decide), hx28N])
+            (by rw [hregB, hregA, if_f (by decide), hx29N])
+            (by rw [hregB, hregA, if_f (by decide), hx30N])
             (by rw [hmemB, hmemA]; exact houtN)
         refine ⟨8, sFin, ?_, hpcFin, hx10Fin, ?_, ?_, ?_⟩
         · rw [show (8 : Nat) = 7 + 1 by rfl, stepN_cons _ _ _ hsA, stepN_cons _ _ _ hsB]; exact hrunF
@@ -2318,7 +2704,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
         else
           rleEncode255Loop b 1 (acc ++ [(curCnt, curVal)]) rest) = _
         simp [hcondF]
-      have haccLt : acc.length < 512 := by
+      have haccLt : acc.length < 511 := by
         have h1 := rleEncode255Loop_length_ge b 1 (acc ++ [(curCnt, curVal)]) rest
         rw [← hloopStep] at h1; simp only [List.length_append, List.length_singleton] at h1; omega
       have ha0 : OUT_BASE + BitVec.ofNat 64 (8 + 16 * acc.length) + BitVec.signExtend 64 0#12 =
@@ -2360,7 +2746,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
       have h23 : StepReg e3 .x30 (BitVec.ofNat 64 (acc.length + 1)) (CODE_BASE + BitVec.ofNat 64 (4 * 24)) { alu := 1 } := by
         apply mk_step_reg (by decide)
         have hs := step_ADDI e3 .x30 .x30 1#12 (fetch_at e3 23 (.ADDI .x30 .x30 1#12) (hcodee3.trans (hcodee2.trans (hcodee1.trans hcodeE))) hpce3 rfl (by decide))
-        rw [hrege3, if_neg (by decide), hrege2, hrege1, hx30E, hpce3, pc_inc 23 (by decide)] at hs
+        rw [hrege3, if_f (by decide), hrege2, hrege1, hx30E, hpce3, pc_inc 23 (by decide)] at hs
         have hv : BitVec.ofNat 64 acc.length + BitVec.signExtend 64 1#12 = BitVec.ofNat 64 (acc.length + 1) := by
           have h1 : BitVec.signExtend 64 1#12 = 1#64 := rfl
           rw [h1]; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
@@ -2370,7 +2756,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
       have h24 : StepReg e4 .x6 (BitVec.ofNat 64 b.toNat) (CODE_BASE + BitVec.ofNat 64 (4 * 25)) { alu := 1 } := by
         apply mk_step_reg (by decide)
         have hs := step_ADDI e4 .x6 .x13 0#12 (fetch_at e4 24 (.ADDI .x6 .x13 0#12) (hcodee4.trans (hcodee3.trans (hcodee2.trans (hcodee1.trans hcodeE)))) hpce4 rfl (by decide))
-        rw [hrege4, if_neg (by decide), hrege3, if_neg (by decide), hrege2, hrege1, hx13E, add_imm_zero, hpce4, pc_inc 24 (by decide)] at hs
+        rw [hrege4, if_f (by decide), hrege3, if_f (by decide), hrege2, hrege1, hx13E, add_imm_zero, hpce4, pc_inc 24 (by decide)] at hs
         exact hs
       rcases h24 with ⟨e5, he5, hpce5, hcodee5, hmeme5, hcoste5, hrege5⟩
       -- 25: ADDI x28, x0, 1
@@ -2450,15 +2836,15 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
           (by rw [← hloopStep]; exact hfinalLe) hloopStep
           (hcodee6.trans (hcodee5.trans (hcodee4.trans (hcodee3.trans (hcodee2.trans (hcodee1.trans hcodeE))))))
           hpce6
-          (by rw [hrege6, if_neg (by decide), hrege5, if_neg (by decide), hrege4, if_neg (by decide), hrege3, if_neg (by decide), hrege2, hrege1, hx1E])
-          (by rw [hrege6, if_neg (by decide), hrege5, if_neg (by decide), hrege4, if_neg (by decide), hrege3, if_neg (by decide), hrege2, hrege1, hx16E])
-          (by rw [hrege6, if_neg (by decide), hrege5, if_neg (by decide), hrege4, if_neg (by decide), hrege3, if_neg (by decide), hrege2, hrege1, hx7E])
-          (by rw [hrege6, if_neg (by decide), hrege5, if_neg (by decide), hrege4, if_neg (by decide), hrege3, if_neg (by decide), hrege2, hrege1, hx11E])
-          (by rw [hrege6, if_neg (by decide), hrege5, if_pos rfl])
-          (by rw [hrege6, if_pos rfl])
-          (by rw [hrege6, if_neg (by decide), hrege5, if_neg (by decide), hrege4, if_neg (by decide), hrege3, if_pos rfl]; simp)
-          (by rw [hrege6, if_neg (by decide), hrege5, if_neg (by decide), hrege4, if_pos rfl]; simp)
-          (by rw [hrege6, if_neg (by decide), hrege5, if_neg (by decide), hrege4, if_neg (by decide), hrege3, if_neg (by decide), hrege2, hrege1, hx31E])
+          (by rw [hrege6, if_f (by decide), hrege5, if_f (by decide), hrege4, if_f (by decide), hrege3, if_f (by decide), hrege2, hrege1, hx1E])
+          (by rw [hrege6, if_f (by decide), hrege5, if_f (by decide), hrege4, if_f (by decide), hrege3, if_f (by decide), hrege2, hrege1, hx16E])
+          (by rw [hrege6, if_f (by decide), hrege5, if_f (by decide), hrege4, if_f (by decide), hrege3, if_f (by decide), hrege2, hrege1, hx7E])
+          (by rw [hrege6, if_f (by decide), hrege5, if_f (by decide), hrege4, if_f (by decide), hrege3, if_f (by decide), hrege2, hrege1, hx11E])
+          (by rw [hrege6, if_f (by decide), hrege5, if_t rfl])
+          (by rw [hrege6, if_t rfl])
+          (by rw [hrege6, if_f (by decide), hrege5, if_f (by decide), hrege4, if_f (by decide), hrege3, if_t rfl]; simp)
+          (by rw [hrege6, if_f (by decide), hrege5, if_f (by decide), hrege4, if_t rfl]; simp)
+          (by rw [hrege6, if_f (by decide), hrege5, if_f (by decide), hrege4, if_f (by decide), hrege3, if_f (by decide), hrege2, hrege1, hx31E])
           hinE6 houtE6
       refine ⟨kN + 6, sFin, ?_, hpcFin, hx10Fin, ?_, hlenFin, hrunsFin⟩
       · rw [show kN + 6 = (((((kN + 1) + 1) + 1) + 1) + 1) + 1 by omega,
@@ -2471,8 +2857,8 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
                 by have := hcostN.2.2.1; simp at this ⊢; omega,
                 by have := hcostN.2.2.2; simp at this ⊢; omega⟩
     -- 16: BNE x13, x6, enc_emit(20) (delta = +16)
-    have hx13_1 : s1.getReg .x13 = BitVec.ofNat 64 b.toNat := by rw [hreg1, if_pos rfl]
-    have hx6_1 : s1.getReg .x6 = BitVec.ofNat 64 curVal.toNat := by rw [hreg1, if_neg (by decide), hx6]
+    have hx13_1 : s1.getReg .x13 = BitVec.ofNat 64 b.toNat := by rw [hreg1, if_t rfl]
+    have hx6_1 : s1.getReg .x6 = BitVec.ofNat 64 curVal.toNat := by rw [hreg1, if_f (by decide), hx6]
     by_cases hbeq : b = curVal
     · subst hbeq
       have h16 : StepPC s1 (CODE_BASE + BitVec.ofNat 64 (4 * 17)) { branch := 1 } := by
@@ -2480,12 +2866,12 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
         have hs := step_BNE s1 .x13 .x6 16#13
           (fetch_at s1 16 (.BNE .x13 .x6 16#13) (hcode1.trans hcode) hpc1 rfl (by decide))
           (by decide) (fun h => by rw [hx13_1, hx6_1] at h; simp at h)
-        rw [hx13_1, hx6_1, bne_self_eq_false, if_neg (by decide), hpc1, pc_inc 16 (by decide)] at hs
+        rw [hx13_1, hx6_1, bne_self_eq_false, if_f (by decide), hpc1, pc_inc 16 (by decide)] at hs
         exact hs
       rcases h16 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
       -- 17: BEQ x28, x31, enc_emit(20) (delta = +12)
-      have hx28_2 : s2.getReg .x28 = BitVec.ofNat 64 curCnt := by rw [hreg2, hreg1, if_neg (by decide), hx28]
-      have hx31_2 : s2.getReg .x31 = 255#64 := by rw [hreg2, hreg1, if_neg (by decide), hx31]
+      have hx28_2 : s2.getReg .x28 = BitVec.ofNat 64 curCnt := by rw [hreg2, hreg1, if_f (by decide), hx28]
+      have hx31_2 : s2.getReg .x31 = 255#64 := by rw [hreg2, hreg1, if_f (by decide), hx31]
       by_cases hfull : curCnt = 255
       · have h17 : StepPC s2 (CODE_BASE + BitVec.ofNat 64 (4 * 20)) { branch := 1 } := by
           apply mk_step_pc
@@ -2494,7 +2880,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
             (by decide) (fun _ => by rw [hpc2]; decide)
           rw [hx28_2, hx31_2, hfull] at hs
           have heq255 : (BitVec.ofNat 64 255 == 255#64) = true := rfl
-          rw [heq255, if_pos rfl, hpc2] at hs
+          rw [heq255, if_t rfl, hpc2] at hs
           have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 17) + BitVec.signExtend 64 12#13 =
               CODE_BASE + BitVec.ofNat 64 (4 * 20) := by decide
           rw [hdst] at hs; exact hs
@@ -2502,15 +2888,15 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
         obtain ⟨kE, sFin, hrunE, hpcFin, hx10Fin, hcostE, hlenFin, hrunsFin⟩ :=
           run_emit_20 s3 (by simp [hfull]) (hcode3.trans (hcode2.trans (hcode1.trans hcode))) hpc3
             (hmem3.trans (hmem2.trans hmem1))
-            (by rw [hreg3, hreg2, hreg1, if_neg (by decide), hx1])
-            (by rw [hreg3, hreg2, hreg1, if_neg (by decide), hx16])
-            (by rw [hreg3, hreg2, hreg1, if_neg (by decide), hx7])
-            (by rw [hreg3, hreg2, hreg1, if_neg (by decide), hx11])
+            (by rw [hreg3, hreg2, hreg1, if_f (by decide), hx1])
+            (by rw [hreg3, hreg2, hreg1, if_f (by decide), hx16])
+            (by rw [hreg3, hreg2, hreg1, if_f (by decide), hx7])
+            (by rw [hreg3, hreg2, hreg1, if_f (by decide), hx11])
             (by rw [hreg3, hreg2, hx6_1])
             (by rw [hreg3, hreg2, hx13_1])
             (by rw [hreg3, hx28_2])
-            (by rw [hreg3, hreg2, hreg1, if_neg (by decide), hx29])
-            (by rw [hreg3, hreg2, hreg1, if_neg (by decide), hx30])
+            (by rw [hreg3, hreg2, hreg1, if_f (by decide), hx29])
+            (by rw [hreg3, hreg2, hreg1, if_f (by decide), hx30])
             (by rw [hreg3, hx31_2])
         refine ⟨kE + 3, sFin, ?_, hpcFin, hx10Fin, ?_, hlenFin, hrunsFin⟩
         · rw [show kE + 3 = ((kE + 1) + 1) + 1 by omega, stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3]
@@ -2531,7 +2917,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
           have hs := step_BEQ s2 .x28 .x31 12#13
             (fetch_at s2 17 (.BEQ .x28 .x31 12#13) (hcode2.trans (hcode1.trans hcode)) hpc2 rfl (by decide))
             (by decide) (fun h => by rw [hx28_2, hx31_2, hne255] at h; cases h)
-          rw [hx28_2, hx31_2, hne255, if_neg (by decide), hpc2, pc_inc 17 (by decide)] at hs
+          rw [hx28_2, hx31_2, hne255, if_f (by decide), hpc2, pc_inc 17 (by decide)] at hs
           exact hs
         rcases h17 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
         -- 18: ADDI x28, x28, 1
@@ -2566,15 +2952,15 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
           finish_from_26 s5 b (curCnt + 1) acc (by omega) (by omega)
             (by rw [← hloopStep]; exact hfinalLe) hloopStep
             (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode))))) hpc5
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hreg2, hreg1, if_neg (by decide), hx1])
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hreg2, hreg1, if_neg (by decide), hx16])
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hreg2, hreg1, if_neg (by decide), hx7])
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hreg2, hreg1, if_neg (by decide), hx11])
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hreg2, hx6_1])
-            (by rw [hreg5, hreg4, if_pos rfl])
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hreg2, hreg1, if_neg (by decide), hx29])
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hreg2, hreg1, if_neg (by decide), hx30])
-            (by rw [hreg5, hreg4, if_neg (by decide), hreg3, hx31_2])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, hreg1, if_f (by decide), hx1])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, hreg1, if_f (by decide), hx16])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, hreg1, if_f (by decide), hx7])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, hreg1, if_f (by decide), hx11])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, hx6_1])
+            (by rw [hreg5, hreg4, if_t rfl])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, hreg1, if_f (by decide), hx29])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, hreg1, if_f (by decide), hx30])
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hx31_2])
             (by rw [hmem5, hmem4, hmem3, hmem2, hmem1]; exact hinMem)
             (by rw [hmem5, hmem4, hmem3, hmem2, hmem1]; exact houtMem)
         refine ⟨kN + 5, sFin, ?_, hpcFin, hx10Fin, ?_, hlenFin, hrunsFin⟩
@@ -2602,7 +2988,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
         have hs := step_BNE s1 .x13 .x6 16#13
           (fetch_at s1 16 (.BNE .x13 .x6 16#13) (hcode1.trans hcode) hpc1 rfl (by decide))
           (by decide) (fun _ => by rw [hpc1]; decide)
-        rw [hx13_1, hx6_1, hneW, if_pos rfl, hpc1] at hs
+        rw [hx13_1, hx6_1, hneW, if_t rfl, hpc1] at hs
         have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 16) + BitVec.signExtend 64 16#13 =
             CODE_BASE + BitVec.ofNat 64 (4 * 20) := by decide
         rw [hdst] at hs; exact hs
@@ -2611,16 +2997,16 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
       obtain ⟨kE, sFin, hrunE, hpcFin, hx10Fin, hcostE, hlenFin, hrunsFin⟩ :=
         run_emit_20 s2 (by simp [hbqF]) (hcode2.trans (hcode1.trans hcode)) hpc2
           (hmem2.trans hmem1)
-          (by rw [hreg2, hreg1, if_neg (by decide), hx1])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx16])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx7])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx11])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx6])
-          (by rw [hreg2, hreg1, if_pos rfl])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx28])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx29])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx30])
-          (by rw [hreg2, hreg1, if_neg (by decide), hx31])
+          (by rw [hreg2, hreg1, if_f (by decide), hx1])
+          (by rw [hreg2, hreg1, if_f (by decide), hx16])
+          (by rw [hreg2, hreg1, if_f (by decide), hx7])
+          (by rw [hreg2, hreg1, if_f (by decide), hx11])
+          (by rw [hreg2, hreg1, if_f (by decide), hx6])
+          (by rw [hreg2, hreg1, if_t rfl])
+          (by rw [hreg2, hreg1, if_f (by decide), hx28])
+          (by rw [hreg2, hreg1, if_f (by decide), hx29])
+          (by rw [hreg2, hreg1, if_f (by decide), hx30])
+          (by rw [hreg2, hreg1, if_f (by decide), hx31])
       refine ⟨kE + 2, sFin, ?_, hpcFin, hx10Fin, ?_, hlenFin, hrunsFin⟩
       · rw [show kE + 2 = (kE + 1) + 1 by omega, stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2]
         exact hrunE
@@ -2632,7 +3018,7 @@ private theorem rv64_enc_loop (bs : List UInt8) (hlen : bs.length ≤ 1024)
                 by have := hcostE.2.2.2; simp at this ⊢; omega⟩
 
 private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
-    (hlen : bs.length ≤ 1024) (hrunsLen : runs.length ≤ 512)
+    (hlen : bs.length ≤ 511) (hrunsLen : runs.length ≤ 511)
     (hrb : ∀ r ∈ runs, r.1 < 256) (henc : rleEncode255 bs = runs) :
     ∃ steps s',
       stepN steps (initV3RelateState rleRelateSpec candidateWords false (.bytes bs)) = some s' ∧
@@ -2648,7 +3034,6 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
   have hx16_0 : s0.getReg .x16 = OUT_BASE := rfl
   have hmem0 : s0.mem = initMemWords IN_BASE (packBytesToU64 bs) := rfl
   have hcost0 : s0.cost = CostVec.zero := rfl
-  have hszGe : bs.length ≤ max bs.length runs.length := Nat.le_max_left _ _
   have hlenRd : readDword s0.mem IN_BASE = BitVec.ofNat 64 bs.length := by
     rw [hmem0]
     have h0 := readDword_initMemWords IN_BASE (packBytesToU64 bs) 0 (by simp [packBytesToU64]) (by
@@ -2660,7 +3045,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have hs := step_BNE s0 .x12 .x0 136#13
       (fetch_at s0 0 (.BNE .x12 .x0 136#13) hcode0 hpc0 rfl (by decide))
       (by decide) (fun h => by rw [hx12_0, MachineState.getReg_x0] at h; simp at h)
-    rw [hx12_0, MachineState.getReg_x0, bne_self_eq_false, if_neg (by decide), hpc0, pc_inc 0 (by decide)] at hs
+    rw [hx12_0, MachineState.getReg_x0, bne_self_eq_false, if_f (by decide), hpc0, pc_inc 0 (by decide)] at hs
     exact hs
   rcases h0 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
   -- 1: LD x5, x10, 0
@@ -2680,18 +3065,18 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
       apply mk_step_pc
       have hs := step_BNE s2 .x5 .x0 16#13
         (fetch_at s2 2 (.BNE .x5 .x0 16#13) (hcode2.trans (hcode1.trans hcode0)) hpc2 rfl (by decide))
-        (by decide) (fun h => by rw [hreg2, if_pos rfl, MachineState.getReg_x0] at h; simp at h)
-      rw [hreg2, if_pos rfl, MachineState.getReg_x0] at hs
+        (by decide) (fun h => by rw [hreg2, if_t rfl, MachineState.getReg_x0] at h; simp at h)
+      rw [hreg2, if_t rfl, MachineState.getReg_x0] at hs
       have hb0 : (BitVec.ofNat 64 ([] : List UInt8).length != 0#64) = false := rfl
-      rw [hb0, if_neg (by decide), hpc2, pc_inc 2 (by decide)] at hs; exact hs
+      rw [hb0, if_f (by decide), hpc2, pc_inc 2 (by decide)] at hs; exact hs
     rcases h2 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
     -- 3: SD x16, x0, 0
     have h3 : StepMem s3 (writeDword s3.mem OUT_BASE 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 4)) { mem := 1 } := by
       apply mk_step_mem
       have hs := step_SD s3 .x16 .x0 0#12
         (fetch_at s3 3 (.SD .x16 .x0 0#12) (hcode3.trans (hcode2.trans (hcode1.trans hcode0))) hpc3 rfl (by decide))
-        (by rw [hreg3, hreg2, if_neg (by decide), hreg1, hx16_0, add_imm_zero]; simpa using out_valid_dword 0 (by omega))
-      rw [hreg3, hreg2, if_neg (by decide), hreg1, hx16_0, add_imm_zero, MachineState.getReg_x0, hpc3, pc_inc 3 (by decide)] at hs
+        (by rw [hreg3, hreg2, if_f (by decide), hreg1, hx16_0, add_imm_zero]; simpa using out_valid_dword 0 (by omega))
+      rw [hreg3, hreg2, if_f (by decide), hreg1, hx16_0, add_imm_zero, MachineState.getReg_x0, hpc3, pc_inc 3 (by decide)] at hs
       exact hs
     rcases h3 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
     -- 4: ADDI x10, x0, 0
@@ -2705,7 +3090,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have h5 : StepPC s5 HALT_ADDR { branch := 1 } := by
       apply mk_step_pc
       have hx1_5 : s5.getReg .x1 = HALT_ADDR := by
-        rw [hreg5, if_neg (by decide), hreg4, hreg3, hreg2, if_neg (by decide), hreg1, hx1_0]
+        rw [hreg5, if_f (by decide), hreg4, hreg3, hreg2, if_f (by decide), hreg1, hx1_0]
       have hs := step_JALR s5 .x0 .x1 0#12
         (fetch_at s5 5 (.JALR .x0 .x1 0#12) (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0))))) hpc5 rfl (by decide))
         (by rw [hx1_5, add_imm_zero]; decide)
@@ -2717,8 +3102,8 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
           stepN_cons _ _ _ hs4, stepN_cons _ _ _ hs5, stepN_one, hs6]
     · rw [hcost6, hcost5, hcost4, hcost3, hcost2, hcost1, hcost0, candidateCostBound_eval]
       simp [CostVec.le]
-    · exact decodeV3RelateOut_rle_enc s6 [] (by rw [hreg6, hreg5, if_pos rfl])
-        (decodeV3ValFromMemAux_runs OUT_BASE s6.mem [] (by decide) (fun _ h => by cases h)
+    · exact decodeV3RelateOut_rle_enc s6 [] (by rw [hreg6, hreg5, if_t rfl])
+        (decodeV3ValFromMemAux_runs s6.mem [] (by decide) (fun _ h => by cases h)
           (by rw [hmem6, hmem5, hmem4, readDword_writeDword_same]; rfl) (fun _ hj => by cases hj))
   | cons b0 rest0 =>
     have hne0 : (BitVec.ofNat 64 (b0 :: rest0).length != 0#64) = true := by
@@ -2731,7 +3116,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
       have hs := step_BNE s2 .x5 .x0 16#13
         (fetch_at s2 2 (.BNE .x5 .x0 16#13) (hcode2.trans (hcode1.trans hcode0)) hpc2 rfl (by decide))
         (by decide) (fun _ => by rw [hpc2]; decide)
-      rw [hreg2, if_pos rfl, MachineState.getReg_x0, hne0, if_pos rfl, hpc2] at hs
+      rw [hreg2, if_t rfl, MachineState.getReg_x0, hne0, if_t rfl, hpc2] at hs
       have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 2) + BitVec.signExtend 64 16#13 =
           CODE_BASE + BitVec.ofNat 64 (4 * 6) := by decide
       rw [hdst] at hs; exact hs
@@ -2740,7 +3125,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have h6 : StepReg s3 .x7 (IN_BASE + BitVec.ofNat 64 8) (CODE_BASE + BitVec.ofNat 64 (4 * 7)) { alu := 1 } := by
       apply mk_step_reg (by decide)
       have hs := step_ADDI s3 .x7 .x10 8#12 (fetch_at s3 6 (.ADDI .x7 .x10 8#12) (hcode3.trans (hcode2.trans (hcode1.trans hcode0))) hpc3 rfl (by decide))
-      rw [hreg3, hreg2, if_neg (by decide), hreg1, hx10_0, hpc3, pc_inc 6 (by decide)] at hs
+      rw [hreg3, hreg2, if_f (by decide), hreg1, hx10_0, hpc3, pc_inc 6 (by decide)] at hs
       have h8 : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 8 := rfl
       rw [h8] at hs; exact hs
     rcases h6 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
@@ -2748,7 +3133,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have h7 : StepReg s4 .x11 (IN_BASE + BitVec.ofNat 64 (8 + (b0 :: rest0).length)) (CODE_BASE + BitVec.ofNat 64 (4 * 8)) { alu := 1 } := by
       apply mk_step_reg (by decide)
       have hs := step_ADD s4 .x11 .x7 .x5 (fetch_at s4 7 (.ADD .x11 .x7 .x5) (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0)))) hpc4 rfl (by decide))
-      rw [hreg4, if_pos rfl, hreg4, if_neg (by decide), hreg3, hreg2, if_pos rfl, hpc4, pc_inc 7 (by decide)] at hs
+      rw [hreg4, if_t rfl, hreg4, if_f (by decide), hreg3, hreg2, if_t rfl, hpc4, pc_inc 7 (by decide)] at hs
       have hv : IN_BASE + BitVec.ofNat 64 8 + BitVec.ofNat 64 (b0 :: rest0).length =
           IN_BASE + BitVec.ofNat 64 (8 + (b0 :: rest0).length) := by
         rw [BitVec.add_assoc]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
@@ -2758,13 +3143,13 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have h8 : StepReg s5 .x6 (BitVec.ofNat 64 b0.toNat) (CODE_BASE + BitVec.ofNat 64 (4 * 9)) { mem := 1 } := by
       apply mk_step_reg (by decide)
       have hs := step_LBU s5 .x6 .x7 0#12 (fetch_at s5 8 (.LBU .x6 .x7 0#12) (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0))))) hpc5 rfl (by decide))
-        (by rw [hreg5, if_neg (by decide), hreg4, if_pos rfl, add_imm_zero]; exact in_valid_byte 8 (by decide))
-      rw [hreg5, if_neg (by decide), hreg4, if_pos rfl, add_imm_zero, hmem5, hmem4, hmem3, hmem2, hmem1, hmem0,
+        (by rw [hreg5, if_f (by decide), hreg4, if_t rfl, add_imm_zero]; exact in_valid_byte 8 (by decide))
+      rw [hreg5, if_f (by decide), hreg4, if_t rfl, add_imm_zero, hmem5, hmem4, hmem3, hmem2, hmem1, hmem0,
           show IN_BASE + BitVec.ofNat 64 8 = IN_BASE + BitVec.ofNat 64 (8 + 0) by rfl,
-          readByte_initMemWords_packBytesToU64 (b0 :: rest0) hlen 0 (by simp), hpc5, pc_inc 8 (by decide)] at hs
+          readByte_initMemWords_packBytesToU64 (b0 :: rest0) (by omega) 0 (by simp), hpc5, pc_inc 8 (by decide)] at hs
       simp only [List.getElem_cons_zero] at hs
       have hze : BitVec.zeroExtend 64 b0.toBitVec = BitVec.ofNat 64 b0.toNat := by
-        apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by have := b0.toNat_lt; omega)]
+        apply BitVec.eq_of_toNat_eq; simp
       rw [hze] at hs; exact hs
     rcases h8 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
     -- 9: ADDI x28, x0, 1
@@ -2779,7 +3164,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have h10 : StepReg s7 .x7 (IN_BASE + BitVec.ofNat 64 (8 + 1)) (CODE_BASE + BitVec.ofNat 64 (4 * 11)) { alu := 1 } := by
       apply mk_step_reg (by decide)
       have hs := step_ADDI s7 .x7 .x7 1#12 (fetch_at s7 10 (.ADDI .x7 .x7 1#12) (hcode7.trans (hcode6.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0))))))) hpc7 rfl (by decide))
-      rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_pos rfl, hpc7, pc_inc 10 (by decide)] at hs
+      rw [hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_t rfl, hpc7, pc_inc 10 (by decide)] at hs
       have h9v : IN_BASE + BitVec.ofNat 64 8 + BitVec.signExtend 64 1#12 = IN_BASE + BitVec.ofNat 64 (8 + 1) := by decide
       rw [h9v] at hs; exact hs
     rcases h10 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
@@ -2787,8 +3172,8 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have h11 : StepReg s8 .x29 (OUT_BASE + BitVec.ofNat 64 (8 + 16 * 0)) (CODE_BASE + BitVec.ofNat 64 (4 * 12)) { alu := 1 } := by
       apply mk_step_reg (by decide)
       have hs := step_ADDI s8 .x29 .x16 8#12 (fetch_at s8 11 (.ADDI .x29 .x16 8#12) (hcode8.trans (hcode7.trans (hcode6.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0)))))))) hpc8 rfl (by decide))
-      rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide),
-          hreg4, if_neg (by decide), hreg3, hreg2, if_neg (by decide), hreg1, hx16_0, hpc8, pc_inc 11 (by decide)] at hs
+      rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide),
+          hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, hx16_0, hpc8, pc_inc 11 (by decide)] at hs
       have h8v : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 (8 + 16 * 0) := rfl
       rw [h8v] at hs; exact hs
     rcases h11 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
@@ -2817,10 +3202,10 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
       unfold BitVec.ult; have hi : IN_BASE.toNat = 0x40000000 := rfl
       simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hi]; apply decide_eq_decide.mpr; omega
     have hx7_11 : s11.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + 1) := by
-      rw [hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_pos rfl]
+      rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_t rfl]
     have hx11_11 : s11.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + (b0 :: rest0).length) := by
-      rw [hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide),
-          hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_pos rfl]
+      rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide),
+          hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_t rfl]
     -- 14: BGEU x7, x11, enc_flush(28) (delta = +56)
     cases rest0 with
     | nil =>
@@ -2837,12 +3222,12 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
       rcases h14 with ⟨s12, hs12, hpc12, hcode12, _, hcost12, hreg12⟩
       obtain ⟨sFin, hrunF, hpcFin, hx10Fin, hcostF, hlenFin, hrunsFin⟩ :=
         rv64_enc_flush [b0] b0 1 [] s12 (by decide) (hcode12.trans hcode11_eq) hpc12
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, hreg2, if_neg (by decide), hreg1, hx1_0])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, hreg2, if_neg (by decide), hreg1, hx16_0])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_pos rfl])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_pos rfl])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_pos rfl]; rfl)
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_pos rfl]; rfl)
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, hx1_0])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, hx16_0])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_t rfl])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_t rfl])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_t rfl]; rfl)
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_t rfl]; rfl)
           (fun _ hj => by cases hj)
       have hrunsEq : [(1, b0)] = runs := by simpa [rleEncode255, rleEncode255Loop] using henc
       refine ⟨18, sFin, ?_, hpcFin, ?_, ?_⟩
@@ -2857,7 +3242,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
         refine ⟨by omega, by omega, by omega, by omega⟩
       · rw [List.nil_append, hrunsEq] at hlenFin hrunsFin
         exact decodeV3RelateOut_rle_enc sFin runs hx10Fin
-          (decodeV3ValFromMemAux_runs OUT_BASE sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
+          (decodeV3ValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
             have e1 : 8 * (1 + 2 * j) = 8 + 16 * j := by omega
             have e2 : 8 * (2 + 2 * j) = 16 + 16 * j := by omega
             rw [e1, e2]; exact hrunsFin j hj))
@@ -2874,19 +3259,19 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
       rcases h14 with ⟨s12, hs12, hpc12, hcode12, hmem12, hcost12, hreg12⟩
       have hloopRuns : rleEncode255Loop b0 1 [] (b1 :: rest1) = runs := henc
       obtain ⟨kL, sFin, hrunL, hpcFin, hx10Fin, hcostL, hlenFin, hrunsFin⟩ :=
-        rv64_enc_loop (b0 :: b1 :: rest1) hlen (b1 :: rest1) 1 b0 1 [] s12 rfl (by decide) (by simp)
+        rv64_enc_loop (b0 :: b1 :: rest1) (by omega) (b1 :: rest1) 1 b0 1 [] s12 rfl (by decide) (by simp)
           (by decide) (by decide) (by rw [hloopRuns]; exact hrunsLen)
           (hcode12.trans hcode11_eq) hpc12
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, hreg2, if_neg (by decide), hreg1, hx1_0])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, hreg2, if_neg (by decide), hreg1, hx16_0])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, hx1_0])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, hx16_0])
           (by rw [hreg12, hx7_11])
           (by rw [hreg12, hx11_11])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_pos rfl])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_pos rfl])
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_pos rfl]; rfl)
-          (by rw [hreg12, hreg11, if_neg (by decide), hreg10, if_pos rfl]; rfl)
-          (by rw [hreg12, hreg11, if_pos rfl])
-          (by rw [hmem12, hmem11_eq]; exact readByte_initMemWords_packBytesToU64 (b0 :: b1 :: rest1) hlen)
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_t rfl])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_t rfl])
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_t rfl]; rfl)
+          (by rw [hreg12, hreg11, if_f (by decide), hreg10, if_t rfl]; rfl)
+          (by rw [hreg12, hreg11, if_t rfl])
+          (by rw [hmem12, hmem11_eq]; exact readByte_initMemWords_packBytesToU64 (b0 :: b1 :: rest1) (by omega))
           (fun _ hj => by cases hj)
       refine ⟨kL + 12, sFin, ?_, hpcFin, ?_, ?_⟩
       · rw [show kL + 12 = (((((((((((kL + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1 by omega,
@@ -2905,171 +3290,47 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
                 by have := hcostL.2.2.2; omega⟩
       · rw [hloopRuns] at hlenFin hrunsFin
         exact decodeV3RelateOut_rle_enc sFin runs hx10Fin
-          (decodeV3ValFromMemAux_runs OUT_BASE sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
+          (decodeV3ValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
             have e1 : 8 * (1 + 2 * j) = 8 + 16 * j := by omega
             have e2 : 8 * (2 + 2 * j) = 16 + 16 * j := by omega
             rw [e1, e2]; exact hrunsFin j hj))
 
--- Decode inner loop (PC 45..49 -> PC 50)
-private theorem rv64_dec_inner (val : UInt8) (cnt : Nat) :
-    ∀ (pos : Nat) (s : MachineState),
-      1 ≤ cnt → pos + cnt ≤ 1024 →
-      s.code = loadWords CODE_BASE candidateWords →
-      s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 45) →
-      s.getReg .x6 = BitVec.ofNat 64 val.toNat →
-      s.getReg .x28 = BitVec.ofNat 64 cnt →
-      s.getReg .x29 = OUT_BASE + BitVec.ofNat 64 (8 + pos) →
-      s.getReg .x30 = BitVec.ofNat 64 pos →
-      ∃ s',
-        stepN (5 * cnt) s = some s' ∧
-        s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * 50) ∧
-        s'.code = s.code ∧
-        s'.cost = s.cost + { alu := 3 * cnt, mem := cnt, branch := cnt, mulDiv := 0 } ∧
-        s'.getReg .x28 = 0#64 ∧
-        s'.getReg .x29 = OUT_BASE + BitVec.ofNat 64 (8 + pos + cnt) ∧
-        s'.getReg .x30 = BitVec.ofNat 64 (pos + cnt) ∧
-        (∀ r, r ≠ .x28 → r ≠ .x29 → r ≠ .x30 → s'.getReg r = s.getReg r) ∧
-        (∀ a : Word, (∀ k : Nat, k < cnt → a ≠ OUT_BASE + BitVec.ofNat 64 (8 + pos + k)) → s'.mem a = s.mem a) ∧
-        (∀ k : Nat, k < cnt → readByte s'.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos + k)) = val.toBitVec) := by
-  induction cnt with
-  | zero => intro _ _ h1; omega
-  | succ k ih =>
-    intro pos s _ hpos hcode hpc hx6 hx28 hx29 hx30
-    -- 45: SB x29, x6, 0
-    have h45 : StepMem s (writeByte s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) val.toBitVec)
-        (CODE_BASE + BitVec.ofNat 64 (4 * 46)) { mem := 1 } := by
-      apply mk_step_mem
-      have hs := step_SB s .x29 .x6 0#12 (fetch_at s 45 (.SB .x29 .x6 0#12) hcode hpc rfl (by decide))
-        (by rw [hx29, add_imm_zero]; exact out_valid_byte (8 + pos) (by omega))
-      rw [hx29, hx6, add_imm_zero, hpc, pc_inc 45 (by decide)] at hs
-      have hsw : BitVec.setWidth 8 (BitVec.ofNat 64 val.toNat) = val.toBitVec := by
-        apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by have := val.toNat_lt; omega)]
-      rw [hsw] at hs; exact hs
-    rcases h45 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
-    -- 46: ADDI x29, x29, 1
-    have h46 : StepReg s1 .x29 (OUT_BASE + BitVec.ofNat 64 (8 + (pos + 1))) (CODE_BASE + BitVec.ofNat 64 (4 * 47)) { alu := 1 } := by
-      apply mk_step_reg (by decide)
-      have hs := step_ADDI s1 .x29 .x29 1#12 (fetch_at s1 46 (.ADDI .x29 .x29 1#12) (hcode1.trans hcode) hpc1 rfl (by decide))
-      rw [hreg1, hx29, hpc1, pc_inc 46 (by decide)] at hs
-      have hv : OUT_BASE + BitVec.ofNat 64 (8 + pos) + BitVec.signExtend 64 1#12 = OUT_BASE + BitVec.ofNat 64 (8 + (pos + 1)) := by
-        have h1 : BitVec.signExtend 64 1#12 = 1#64 := rfl
-        rw [h1, BitVec.add_assoc]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-      rw [hv] at hs; exact hs
-    rcases h46 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
-    -- 47: ADDI x30, x30, 1
-    have h47 : StepReg s2 .x30 (BitVec.ofNat 64 (pos + 1)) (CODE_BASE + BitVec.ofNat 64 (4 * 48)) { alu := 1 } := by
-      apply mk_step_reg (by decide)
-      have hs := step_ADDI s2 .x30 .x30 1#12 (fetch_at s2 47 (.ADDI .x30 .x30 1#12) (hcode2.trans (hcode1.trans hcode)) hpc2 rfl (by decide))
-      rw [hreg2, if_neg (by decide), hreg1, hx30, hpc2, pc_inc 47 (by decide)] at hs
-      have hv : BitVec.ofNat 64 pos + BitVec.signExtend 64 1#12 = BitVec.ofNat 64 (pos + 1) := by
-        have h1 : BitVec.signExtend 64 1#12 = 1#64 := rfl
-        rw [h1]; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-      rw [hv] at hs; exact hs
-    rcases h47 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
-    -- 48: ADDI x28, x28, -1
-    have h48 : StepReg s3 .x28 (BitVec.ofNat 64 k) (CODE_BASE + BitVec.ofNat 64 (4 * 49)) { alu := 1 } := by
-      apply mk_step_reg (by decide)
-      have hs := step_ADDI s3 .x28 .x28 (BitVec.ofInt 12 (-1))
-        (fetch_at s3 48 (.ADDI .x28 .x28 (BitVec.ofInt 12 (-1))) (hcode3.trans (hcode2.trans (hcode1.trans hcode))) hpc3 rfl (by decide))
-      rw [hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx28, hpc3, pc_inc 48 (by decide)] at hs
-      have hv : BitVec.ofNat 64 (k + 1) + BitVec.signExtend 64 (BitVec.ofInt 12 (-1)) = BitVec.ofNat 64 k := by
-        have hm1 : BitVec.signExtend 64 (BitVec.ofInt 12 (-1)) = -(1#64) := by decide
-        rw [hm1]
-        have h1 : BitVec.ofNat 64 (k + 1) = BitVec.ofNat 64 k + 1#64 := by
-          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-        have hcancel : (1#64 : Word) + -(1#64) = 0#64 := rfl
-        rw [h1, BitVec.add_assoc, hcancel, BitVec.add_zero]
-      rw [hv] at hs; exact hs
-    rcases h48 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
-    -- 49: BNE x28, x0, dec_inner(45) (delta = -16)
-    cases k with
-    | zero =>
-      have h49 : StepPC s4 (CODE_BASE + BitVec.ofNat 64 (4 * 50)) { branch := 1 } := by
-        apply mk_step_pc
-        have hs := step_BNE s4 .x28 .x0 (BitVec.ofInt 13 (-16))
-          (fetch_at s4 49 (.BNE .x28 .x0 (BitVec.ofInt 13 (-16))) (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode)))) hpc4 rfl (by decide))
-          (by decide) (fun h => by rw [hreg4, if_pos rfl, MachineState.getReg_x0] at h; simp at h)
-        rw [hreg4, if_pos rfl, MachineState.getReg_x0] at hs
-        have hb0 : (BitVec.ofNat 64 0 != 0#64) = false := rfl
-        rw [hb0, if_neg (by decide), hpc4, pc_inc 49 (by decide)] at hs; exact hs
-      rcases h49 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
-      refine ⟨s5, ?_, hpc5, hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans hcode1))), ?_,
-              by rw [hreg5, hreg4, if_pos rfl],
-              by rw [hreg5, hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_pos rfl]; rfl,
-              by rw [hreg5, hreg4, if_neg (by decide), hreg3, if_pos rfl],
-              fun r h1 h2 h3 => by rw [hreg5, hreg4, if_neg h1, hreg3, if_neg h3, hreg2, if_neg h2, hreg1],
-              ?_, ?_⟩
-      · rw [show 5 * 1 = 4 + 1 by rfl, stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2,
-            stepN_cons _ _ _ hs3, stepN_cons _ _ _ hs4, stepN_one, hs5]
-      · rw [hcost5, hcost4, hcost3, hcost2, hcost1]
-        cases s.cost; simp only [HAdd.hAdd, Add.add, CostVec.add, CostVec.mk.injEq]
-      · intro a ha
-        rw [hmem5, hmem4, hmem3, hmem2, hmem1]
-        exact writeByte_ne s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) a val.toBitVec (by simpa using ha 0 (by decide))
-      · intro j hj
-        have hj0 : j = 0 := by omega
-        subst hj0
-        rw [hmem5, hmem4, hmem3, hmem2, hmem1]
-        simp [readByte]
-    | succ k' =>
-      have hne0 : (BitVec.ofNat 64 (k' + 1) != 0#64) = true := by
-        simp only [bne_iff_ne]; intro h
-        have hn := congrArg BitVec.toNat h; simp only [BitVec.toNat_ofNat] at hn; omega
-      have h49 : StepPC s4 (CODE_BASE + BitVec.ofNat 64 (4 * 45)) { branch := 1 } := by
-        apply mk_step_pc
-        have hs := step_BNE s4 .x28 .x0 (BitVec.ofInt 13 (-16))
-          (fetch_at s4 49 (.BNE .x28 .x0 (BitVec.ofInt 13 (-16))) (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode)))) hpc4 rfl (by decide))
-          (by decide) (fun _ => by rw [hpc4]; decide)
-        rw [hreg4, if_pos rfl, MachineState.getReg_x0, hne0, if_pos rfl, hpc4] at hs
-        have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 49) + BitVec.signExtend 64 (BitVec.ofInt 13 (-16)) =
-            CODE_BASE + BitVec.ofNat 64 (4 * 45) := by decide
-        rw [hdst] at hs; exact hs
-      rcases h49 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
-      have hcode5_eq : s5.code = loadWords CODE_BASE candidateWords :=
-        hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode))))
-      obtain ⟨sFin, hrunSub, hpcFin, hcodeFin, hcostSub, hx28Fin, hx29Fin, hx30Fin, hregFin, hpresFin, hwrFin⟩ :=
-        ih (pos + 1) s5 (by omega) (by omega) hcode5_eq hpc5
-          (by rw [hreg5, hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx6])
-          (by rw [hreg5, hreg4, if_pos rfl])
-          (by rw [hreg5, hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_pos rfl])
-          (by rw [hreg5, hreg4, if_neg (by decide), hreg3, if_pos rfl])
-      have hmem5_eq : s5.mem = writeByte s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) val.toBitVec := by
-        rw [hmem5, hmem4, hmem3, hmem2, hmem1]
-      refine ⟨sFin, ?_, hpcFin, hcodeFin.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans hcode1)))), ?_,
-              hx28Fin, ?_, ?_, ?_, ?_, ?_⟩
-      · rw [show 5 * (k' + 1 + 1) = (((((5 * (k' + 1)) + 1) + 1) + 1) + 1) + 1 by omega,
-            stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3,
-            stepN_cons _ _ _ hs4, stepN_cons _ _ _ hs5]
-        exact hrunSub
-      · rw [hcostSub, hcost5, hcost4, hcost3, hcost2, hcost1]
-        have hca : ∀ x y : CostVec, x + y = ⟨x.alu + y.alu, x.mem + y.mem, x.branch + y.branch, x.mulDiv + y.mulDiv⟩ := fun _ _ => rfl
-        simp only [hca]; congr 1 <;> omega
-      · rw [hx29Fin]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_ofNat]; omega
-      · rw [hx30Fin]; congr 1; omega
-      · intro r h1 h2 h3
-        rw [hregFin r h1 h2 h3, hreg5, hreg4, if_neg h1, hreg3, if_neg h3, hreg2, if_neg h2, hreg1]
-      · intro a ha
-        rw [hpresFin a (fun j hj => by
-          have heq : 8 + (pos + 1) + j = 8 + pos + (j + 1) := by omega
-          rw [heq]; exact ha (j + 1) (by omega)), hmem5_eq]
-        exact writeByte_ne s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) a val.toBitVec (by simpa using ha 0 (by omega))
-      · intro j hj
-        cases j with
-        | zero =>
-          have hne : ∀ t, t < k' + 1 → OUT_BASE + BitVec.ofNat 64 (8 + pos + 0) ≠ OUT_BASE + BitVec.ofNat 64 (8 + (pos + 1) + t) := by
-            intro t ht heq
-            have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
-            simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega
-          unfold readByte
-          rw [hpresFin _ hne, hmem5_eq]
-          simp
-        | succ j' =>
-          have heq : 8 + pos + (j' + 1) = 8 + (pos + 1) + j' := by omega
-          rw [heq]; exact hwrFin j' (by omega)
+-- Decode reject epilogue (PC 68..69 -> HALT_ADDR)
+private theorem rv64_dec_reject (s : MachineState)
+    (hcode : s.code = loadWords CODE_BASE candidateWords)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 68))
+    (hx1 : s.getReg .x1 = HALT_ADDR) :
+    ∃ s',
+      stepN 2 s = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 1#64 ∧
+      s'.cost = s.cost + { alu := 1, mem := 0, branch := 1, mulDiv := 0 } := by
+  -- 68: ADDI x10, x0, 1
+  have h68 : StepReg s .x10 1#64 (CODE_BASE + BitVec.ofNat 64 (4 * 69)) { alu := 1 } := by
+    apply mk_step_reg (by decide)
+    have hs := step_ADDI s .x10 .x0 1#12 (fetch_at s 68 (.ADDI .x10 .x0 1#12) hcode hpc rfl (by decide))
+    rw [MachineState.getReg_x0, hpc, pc_inc 68 (by decide)] at hs
+    have h1 : (0#64 : Word) + BitVec.signExtend 64 1#12 = 1#64 := rfl
+    rw [h1] at hs; exact hs
+  rcases h68 with ⟨s1, hs1, hpc1, hcode1, _, hcost1, hreg1⟩
+  -- 69: JALR x0, x1, 0
+  have h69 : StepPC s1 HALT_ADDR { branch := 1 } := by
+    apply mk_step_pc
+    have hx1_1 : s1.getReg .x1 = HALT_ADDR := by rw [hreg1, if_f (by decide), hx1]
+    have hs := step_JALR s1 .x0 .x1 0#12 (fetch_at s1 69 (.JALR .x0 .x1 0#12) (hcode1.trans hcode) hpc1 rfl (by decide))
+      (by rw [hx1_1, add_imm_zero]; decide)
+    have hh : HALT_ADDR &&& 0xfffffffffffffffe#64 = HALT_ADDR := by decide
+    rw [hx1_1, add_imm_zero, hh, MachineState.setReg_x0] at hs; exact hs
+  rcases h69 with ⟨s2, hs2, hpc2, _, _, hcost2, hreg2⟩
+  refine ⟨s2, ?_, hpc2, by rw [hreg2, hreg1, if_t rfl], ?_⟩
+  · rw [stepN_cons _ _ _ hs1, stepN_one, hs2]
+  · rw [hcost2, hcost1]
+    cases s.cost; simp only [HAdd.hAdd, Add.add, CostVec.add]
 
+-- Decode done epilogue (PC 65..67 -> HALT_ADDR)
 private theorem rv64_dec_done (totalOut : Nat) (s : MachineState)
     (hcode : s.code = loadWords CODE_BASE candidateWords)
-    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 51))
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 65))
     (hx1 : s.getReg .x1 = HALT_ADDR)
     (hx16 : s.getReg .x16 = OUT_BASE)
     (hx30 : s.getReg .x30 = BitVec.ofNat 64 totalOut) :
@@ -3079,65 +3340,596 @@ private theorem rv64_dec_done (totalOut : Nat) (s : MachineState)
       s'.getReg .x10 = 0#64 ∧
       s'.cost = s.cost + { alu := 1, mem := 1, branch := 1, mulDiv := 0 } ∧
       s'.mem = writeDword s.mem OUT_BASE (BitVec.ofNat 64 totalOut) := by
-  -- 51: SD x16, x30, 0
-  have h51 : StepMem s (writeDword s.mem OUT_BASE (BitVec.ofNat 64 totalOut))
-      (CODE_BASE + BitVec.ofNat 64 (4 * 52)) { mem := 1 } := by
+  -- 65: SD x16, x30, 0
+  have h65 : StepMem s (writeDword s.mem OUT_BASE (BitVec.ofNat 64 totalOut))
+      (CODE_BASE + BitVec.ofNat 64 (4 * 66)) { mem := 1 } := by
     apply mk_step_mem
-    have hs := step_SD s .x16 .x30 0#12 (fetch_at s 51 (.SD .x16 .x30 0#12) hcode hpc rfl (by decide))
+    have hs := step_SD s .x16 .x30 0#12 (fetch_at s 65 (.SD .x16 .x30 0#12) hcode hpc rfl (by decide))
       (by rw [hx16, add_imm_zero]; simpa using out_valid_dword 0 (by omega))
-    rw [hx16, hx30, add_imm_zero, hpc, pc_inc 51 (by decide)] at hs; exact hs
-  rcases h51 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
-  -- 52: ADDI x10, x0, 0
-  have h52 : StepReg s1 .x10 0#64 (CODE_BASE + BitVec.ofNat 64 (4 * 53)) { alu := 1 } := by
+    rw [hx16, hx30, add_imm_zero, hpc, pc_inc 65 (by decide)] at hs; exact hs
+  rcases h65 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
+  -- 66: ADDI x10, x0, 0
+  have h66 : StepReg s1 .x10 0#64 (CODE_BASE + BitVec.ofNat 64 (4 * 67)) { alu := 1 } := by
     apply mk_step_reg (by decide)
-    have hs := step_ADDI s1 .x10 .x0 0#12 (fetch_at s1 52 (.ADDI .x10 .x0 0#12) (hcode1.trans hcode) hpc1 rfl (by decide))
-    rw [MachineState.getReg_x0, add_imm_zero, hpc1, pc_inc 52 (by decide)] at hs; exact hs
-  rcases h52 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
-  -- 53: JALR x0, x1, 0
-  have h53 : StepPC s2 HALT_ADDR { branch := 1 } := by
+    have hs := step_ADDI s1 .x10 .x0 0#12 (fetch_at s1 66 (.ADDI .x10 .x0 0#12) (hcode1.trans hcode) hpc1 rfl (by decide))
+    rw [MachineState.getReg_x0, add_imm_zero, hpc1, pc_inc 66 (by decide)] at hs; exact hs
+  rcases h66 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
+  -- 67: JALR x0, x1, 0
+  have h67 : StepPC s2 HALT_ADDR { branch := 1 } := by
     apply mk_step_pc
-    have hx1_2 : s2.getReg .x1 = HALT_ADDR := by rw [hreg2, if_neg (by decide), hreg1, hx1]
-    have hs := step_JALR s2 .x0 .x1 0#12 (fetch_at s2 53 (.JALR .x0 .x1 0#12) (hcode2.trans (hcode1.trans hcode)) hpc2 rfl (by decide))
+    have hx1_2 : s2.getReg .x1 = HALT_ADDR := by rw [hreg2, if_f (by decide), hreg1, hx1]
+    have hs := step_JALR s2 .x0 .x1 0#12 (fetch_at s2 67 (.JALR .x0 .x1 0#12) (hcode2.trans (hcode1.trans hcode)) hpc2 rfl (by decide))
       (by rw [hx1_2, add_imm_zero]; decide)
     have hh : HALT_ADDR &&& 0xfffffffffffffffe#64 = HALT_ADDR := by decide
     rw [hx1_2, add_imm_zero, hh, MachineState.setReg_x0] at hs; exact hs
-  rcases h53 with ⟨s3, hs3, hpc3, _, hmem3, hcost3, hreg3⟩
-  refine ⟨s3, ?_, hpc3, by rw [hreg3, hreg2, if_pos rfl], ?_, by rw [hmem3, hmem2, hmem1]⟩
+  rcases h67 with ⟨s3, hs3, hpc3, _, hmem3, hcost3, hreg3⟩
+  refine ⟨s3, ?_, hpc3, by rw [hreg3, hreg2, if_t rfl], ?_, by rw [hmem3, hmem2, hmem1]⟩
   · rw [stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_one, hs3]
   · rw [hcost3, hcost2, hcost1]
-    cases s.cost; simp only [HAdd.hAdd, Add.add, CostVec.add, CostVec.mk.injEq]
-    try exact ⟨by omega, by omega, by omega, by omega⟩
+    cases s.cost; simp only [HAdd.hAdd, Add.add, CostVec.add]
 
-private theorem rv64_dec_outer (runs : List (Nat × UInt8)) (hrunsLen : runs.length ≤ 512)
+-- Decode Pass 1 validation loop (PC 44..54 -> PC 55 if valid, else HALT_ADDR with x10 = 1)
+private theorem rv64_dec_val_loop (runs : List (Nat × UInt8)) (hrunsLen : runs.length ≤ 511)
+    (hrb : ∀ r ∈ runs, r.1 < 256) (rem : List (Nat × UInt8)) :
+    ∀ (idx prevVal prevCnt totalOut : Nat) (s : MachineState),
+      runs.drop idx = rem →
+      idx < runs.length →
+      prevVal ≤ 256 → prevCnt ≤ 255 → totalOut ≤ 511 →
+      s.code = loadWords CODE_BASE candidateWords →
+      s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 44) →
+      s.getReg .x1 = HALT_ADDR →
+      s.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + 16 * idx) →
+      s.getReg .x10 = IN_BASE →
+      s.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) →
+      s.getReg .x12 = BitVec.ofNat 64 prevVal →
+      s.getReg .x13 = BitVec.ofNat 64 prevCnt →
+      s.getReg .x14 = 255#64 →
+      s.getReg .x15 = 511#64 →
+      s.getReg .x16 = OUT_BASE →
+      s.getReg .x30 = BitVec.ofNat 64 totalOut →
+      (∀ j (hj : j < runs.length),
+        readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
+        readDword s.mem (IN_BASE + BitVec.ofNat 64 (16 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) →
+      if validTail prevVal prevCnt totalOut rem = true then
+        ∃ steps s',
+          stepN steps s = some s' ∧
+          s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * 55) ∧
+          s'.code = s.code ∧
+          s'.mem = s.mem ∧
+          s'.cost.le (s.cost + { alu := 4 * rem.length, mem := 2 * rem.length, branch := 5 * rem.length, mulDiv := 0 }) ∧
+          s'.getReg .x1 = HALT_ADDR ∧
+          s'.getReg .x10 = IN_BASE ∧
+          s'.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) ∧
+          s'.getReg .x16 = OUT_BASE ∧
+          s'.getReg .x30 = BitVec.ofNat 64 (totalOut + expandedLen rem)
+      else
+        ∃ steps s',
+          stepN steps s = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          s'.getReg .x10 = 1#64 ∧
+          s'.cost.le (s.cost + { alu := 4 * rem.length, mem := 2 * rem.length, branch := 5 * rem.length, mulDiv := 0 }) := by
+  induction rem with
+  | nil =>
+    intro idx _ _ _ _ hdrop hlt
+    have hlen0 : (runs.drop idx).length = 0 := by rw [hdrop]; rfl
+    simp only [List.length_drop] at hlen0; omega
+  | cons hd tl ih =>
+    rcases hd with ⟨cnt, val⟩
+    intro idx prevVal prevCnt totalOut s hdrop hidxLt hpv hpcnt htot hcode hpc hx1 hx7 hx10 hx11 hx12 hx13 hx14 hx15 hx16 hx30 hinMem
+    have hhdEq : runs[idx]'hidxLt = (cnt, val) := by
+      have h1 : runs.drop idx = (runs[idx]'hidxLt) :: runs.drop (idx + 1) := List.drop_eq_getElem_cons hidxLt
+      rw [h1] at hdrop; exact (List.cons.inj hdrop).1
+    have hdropTl : runs.drop (idx + 1) = tl := by
+      have h1 : runs.drop idx = (runs[idx]'hidxLt) :: runs.drop (idx + 1) := List.drop_eq_getElem_cons hidxLt
+      rw [h1] at hdrop; exact (List.cons.inj hdrop).2
+    have hcnt256 : cnt < 256 := by
+      have hm : runs[idx]'hidxLt ∈ runs := List.getElem_mem hidxLt
+      rw [hhdEq] at hm; exact hrb (cnt, val) hm
+    have hval256 : val.toNat < 256 := val.toNat_lt
+    have ha0 : IN_BASE + BitVec.ofNat 64 (8 + 16 * idx) + BitVec.signExtend 64 0#12 =
+        IN_BASE + BitVec.ofNat 64 (8 + 16 * idx) := add_imm_zero _
+    have ha1 : IN_BASE + BitVec.ofNat 64 (8 + 16 * idx) + BitVec.signExtend 64 8#12 =
+        IN_BASE + BitVec.ofNat 64 (16 + 16 * idx) := by
+      have h8 : BitVec.signExtend 64 8#12 = 8#64 := rfl
+      rw [h8, BitVec.add_assoc]; congr 1
+      apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    -- 44: LD x28, x7, 0
+    have h44 : StepReg s .x28 (BitVec.ofNat 64 cnt) (CODE_BASE + BitVec.ofNat 64 (4 * 45)) { mem := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_LD s .x28 .x7 0#12 (fetch_at s 44 (.LD .x28 .x7 0#12) hcode hpc rfl (by decide))
+        (by rw [hx7, ha0]; simpa [show 8 * (1 + 2 * idx) = 8 + 16 * idx by omega] using in_valid_dword (1 + 2 * idx) (by omega))
+      rw [hx7, ha0, (hinMem idx hidxLt).1, hhdEq, hpc, pc_inc 44 (by decide)] at hs; exact hs
+    rcases h44 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
+    -- 45: LD x6, x7, 8
+    have h45 : StepReg s1 .x6 (BitVec.ofNat 64 val.toNat) (CODE_BASE + BitVec.ofNat 64 (4 * 46)) { mem := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_LD s1 .x6 .x7 8#12 (fetch_at s1 45 (.LD .x6 .x7 8#12) (hcode1.trans hcode) hpc1 rfl (by decide))
+        (by rw [hreg1, if_f (by decide), hx7, ha1]; simpa [show 8 * (2 + 2 * idx) = 16 + 16 * idx by omega] using in_valid_dword (2 + 2 * idx) (by omega))
+      rw [hreg1, if_f (by decide), hx7, ha1, hmem1, (hinMem idx hidxLt).2, hhdEq, hpc1, pc_inc 45 (by decide)] at hs; exact hs
+    rcases h45 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
+    have hcode2_eq : s2.code = loadWords CODE_BASE candidateWords := hcode2.trans (hcode1.trans hcode)
+    have hmem2_eq : s2.mem = s.mem := hmem2.trans hmem1
+    have hx28_2 : s2.getReg .x28 = BitVec.ofNat 64 cnt := by rw [hreg2, if_f (by decide), hreg1, if_t rfl]
+    have hx6_2 : s2.getReg .x6 = BitVec.ofNat 64 val.toNat := by rw [hreg2, if_t rfl]
+    -- 46: BEQ x28, x0, dec_reject(68) (delta = +88)
+    by_cases hcnt0 : cnt = 0
+    · subst hcnt0
+      have hvtF : validTail prevVal prevCnt totalOut ((0, val) :: tl) = false := by
+        simp [validTail]
+      rw [hvtF]; simp only [Bool.false_eq_true, ↓reduceIte]
+      have h46 : StepPC s2 (CODE_BASE + BitVec.ofNat 64 (4 * 68)) { branch := 1 } := by
+        apply mk_step_pc
+        have hs := step_BEQ s2 .x28 .x0 88#13 (fetch_at s2 46 (.BEQ .x28 .x0 88#13) hcode2_eq hpc2 rfl (by decide))
+          (by decide) (fun _ => by rw [hpc2]; decide)
+        rw [hx28_2, MachineState.getReg_x0] at hs
+        have h00 : (BitVec.ofNat 64 0 == 0#64) = true := rfl
+        rw [h00, if_t rfl, hpc2] at hs
+        have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 46) + BitVec.signExtend 64 88#13 =
+            CODE_BASE + BitVec.ofNat 64 (4 * 68) := by decide
+        rw [hdst] at hs; exact hs
+      rcases h46 with ⟨s3, hs3, hpc3, hcode3, _, hcost3, hreg3⟩
+      obtain ⟨sFin, hrunRej, hpcFin, hx10Fin, hcostRej⟩ :=
+        rv64_dec_reject s3 (hcode3.trans hcode2_eq) hpc3
+          (by rw [hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx1])
+      refine ⟨5, sFin, ?_, hpcFin, hx10Fin, ?_⟩
+      · rw [show (5 : Nat) = ((2 + 1) + 1) + 1 by rfl,
+            stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3]
+        exact hrunRej
+      · rw [hcostRej, hcost3, hcost2, hcost1]
+        simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv, List.length_cons]
+        exact ⟨by omega, by omega, by omega, by omega⟩
+    · have hcnt1 : 1 ≤ cnt := by omega
+      have hne0 : (BitVec.ofNat 64 cnt == 0#64) = false := by
+        apply beq_false_of_ne; intro h
+        have hn := congrArg BitVec.toNat h; simp only [BitVec.toNat_ofNat] at hn; omega
+      have h46 : StepPC s2 (CODE_BASE + BitVec.ofNat 64 (4 * 47)) { branch := 1 } := by
+        apply mk_step_pc
+        have hs := step_BEQ s2 .x28 .x0 88#13 (fetch_at s2 46 (.BEQ .x28 .x0 88#13) hcode2_eq hpc2 rfl (by decide))
+          (by decide) (fun h => by rw [hx28_2, MachineState.getReg_x0, hne0] at h; cases h)
+        rw [hx28_2, MachineState.getReg_x0, hne0, if_f (by decide), hpc2, pc_inc 46 (by decide)] at hs; exact hs
+      rcases h46 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
+      -- 47: ADD x30, x30, x28
+      have h47 : StepReg s3 .x30 (BitVec.ofNat 64 (totalOut + cnt)) (CODE_BASE + BitVec.ofNat 64 (4 * 48)) { alu := 1 } := by
+        apply mk_step_reg (by decide)
+        have hs := step_ADD s3 .x30 .x30 .x28 (fetch_at s3 47 (.ADD .x30 .x30 .x28) (hcode3.trans hcode2_eq) hpc3 rfl (by decide))
+        rw [hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx30, hreg3, hx28_2, hpc3, pc_inc 47 (by decide)] at hs
+        have hv : BitVec.ofNat 64 totalOut + BitVec.ofNat 64 cnt = BitVec.ofNat 64 (totalOut + cnt) := by
+          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [hv] at hs; exact hs
+      rcases h47 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
+      have hcode4_eq : s4.code = loadWords CODE_BASE candidateWords := hcode4.trans (hcode3.trans hcode2_eq)
+      have hmem4_eq : s4.mem = s.mem := hmem4.trans (hmem3.trans hmem2_eq)
+      have hx15_4 : s4.getReg .x15 = 511#64 := by
+        rw [hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx15]
+      have hx30_4 : s4.getReg .x30 = BitVec.ofNat 64 (totalOut + cnt) := by rw [hreg4, if_t rfl]
+      have hult48 : BitVec.ult (511#64 : Word) (BitVec.ofNat 64 (totalOut + cnt)) =
+          decide (511 < totalOut + cnt) := by
+        unfold BitVec.ult; simp only [BitVec.toNat_ofNat]
+        apply decide_eq_decide.mpr; omega
+      -- 48: BLTU x15, x30, dec_reject(68) (delta = +80)
+      by_cases hovf : 511 < totalOut + cnt
+      · have hvtF : validTail prevVal prevCnt totalOut ((cnt, val) :: tl) = false := by
+          unfold validTail; simp only [show ¬ (totalOut + cnt ≤ 511) by omega, decide_false, Bool.and_false, Bool.false_and]
+        rw [hvtF]; simp only [Bool.false_eq_true, ↓reduceIte]
+        have h48 : StepPC s4 (CODE_BASE + BitVec.ofNat 64 (4 * 68)) { branch := 1 } := by
+          apply mk_step_pc
+          have hs := step_BLTU s4 .x15 .x30 80#13 (fetch_at s4 48 (.BLTU .x15 .x30 80#13) hcode4_eq hpc4 rfl (by decide))
+            (by decide) (fun _ => by rw [hpc4]; decide)
+          rw [hx15_4, hx30_4, hult48, if_t (by simp [hovf]), hpc4] at hs
+          have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 48) + BitVec.signExtend 64 80#13 =
+              CODE_BASE + BitVec.ofNat 64 (4 * 68) := by decide
+          rw [hdst] at hs; exact hs
+        rcases h48 with ⟨s5, hs5, hpc5, hcode5, _, hcost5, hreg5⟩
+        obtain ⟨sFin, hrunRej, hpcFin, hx10Fin, hcostRej⟩ :=
+          rv64_dec_reject s5 (hcode5.trans hcode4_eq) hpc5
+            (by rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx1])
+        refine ⟨7, sFin, ?_, hpcFin, hx10Fin, ?_⟩
+        · rw [show (7 : Nat) = ((((2 + 1) + 1) + 1) + 1) + 1 by rfl,
+              stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3,
+              stepN_cons _ _ _ hs4, stepN_cons _ _ _ hs5]
+          exact hrunRej
+        · rw [hcostRej, hcost5, hcost4, hcost3, hcost2, hcost1]
+          simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv, List.length_cons]
+          exact ⟨by omega, by omega, by omega, by omega⟩
+      · have htotNext : totalOut + cnt ≤ 511 := by omega
+        have h48 : StepPC s4 (CODE_BASE + BitVec.ofNat 64 (4 * 49)) { branch := 1 } := by
+          apply mk_step_pc
+          have hs := step_BLTU s4 .x15 .x30 80#13 (fetch_at s4 48 (.BLTU .x15 .x30 80#13) hcode4_eq hpc4 rfl (by decide))
+            (by decide) (fun h => by rw [hx15_4, hx30_4, hult48] at h; simp [hovf] at h)
+          rw [hx15_4, hx30_4, hult48, if_f (by simp [hovf]), hpc4, pc_inc 48 (by decide)] at hs; exact hs
+        rcases h48 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
+        have hcode5_eq : s5.code = loadWords CODE_BASE candidateWords := hcode5.trans hcode4_eq
+        have hmem5_eq : s5.mem = s.mem := hmem5.trans hmem4_eq
+        have hx6_5 : s5.getReg .x6 = BitVec.ofNat 64 val.toNat := by
+          rw [hreg5, hreg4, if_f (by decide), hreg3, hx6_2]
+        have hx12_5 : s5.getReg .x12 = BitVec.ofNat 64 prevVal := by
+          rw [hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx12]
+        have hneVal : (BitVec.ofNat 64 val.toNat != BitVec.ofNat 64 prevVal) = decide (val.toNat ≠ prevVal) := by
+          by_cases heq : val.toNat = prevVal
+          · simp [heq]
+          · simp only [heq, ne_eq, not_false_eq_true, decide_true, bne_iff_ne]
+            intro h; have hn := congrArg BitVec.toNat h; simp only [BitVec.toNat_ofNat] at hn; omega
+        -- 49: BNE x6, x12, dec_val_ok(51) (delta = +8); 50: BNE x13, x14, dec_reject(68) (delta = +72)
+        by_cases hsep : val.toNat ≠ prevVal ∨ prevCnt = 255
+        · have hvtStep : validTail prevVal prevCnt totalOut ((cnt, val) :: tl) =
+              validTail val.toNat cnt (totalOut + cnt) tl := by
+            simp [validTail, hcnt1, htotNext, hsep]
+          rw [hvtStep]
+          have h51reach : ∃ kPre sOk,
+              stepN kPre s5 = some sOk ∧
+              sOk.pc = CODE_BASE + BitVec.ofNat 64 (4 * 51) ∧
+              sOk.code = s5.code ∧
+              sOk.mem = s5.mem ∧
+              sOk.cost.le (s5.cost + { alu := 0, mem := 0, branch := 2, mulDiv := 0 }) ∧
+              (∀ r, sOk.getReg r = s5.getReg r) := by
+            by_cases hdiff : val.toNat ≠ prevVal
+            · have h49 : StepPC s5 (CODE_BASE + BitVec.ofNat 64 (4 * 51)) { branch := 1 } := by
+                apply mk_step_pc
+                have hs := step_BNE s5 .x6 .x12 8#13 (fetch_at s5 49 (.BNE .x6 .x12 8#13) hcode5_eq hpc5 rfl (by decide))
+                  (by decide) (fun _ => by rw [hpc5]; decide)
+                rw [hx6_5, hx12_5, hneVal, if_t (by simp [hdiff]), hpc5] at hs
+                have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 49) + BitVec.signExtend 64 8#13 =
+                    CODE_BASE + BitVec.ofNat 64 (4 * 51) := by decide
+                rw [hdst] at hs; exact hs
+              rcases h49 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
+              refine ⟨1, s6, by rw [stepN_one, hs6], hpc6, hcode6, hmem6, ?_, hreg6⟩
+              rw [hcost6]
+              simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv]
+              exact ⟨by omega, by omega, by omega, by omega⟩
+            · have hp255 : prevCnt = 255 := by rcases hsep with h | h; exact absurd h hdiff; exact h
+              have h49 : StepPC s5 (CODE_BASE + BitVec.ofNat 64 (4 * 50)) { branch := 1 } := by
+                apply mk_step_pc
+                have hs := step_BNE s5 .x6 .x12 8#13 (fetch_at s5 49 (.BNE .x6 .x12 8#13) hcode5_eq hpc5 rfl (by decide))
+                  (by decide) (fun h => by rw [hx6_5, hx12_5, hneVal] at h; simp [hdiff] at h)
+                rw [hx6_5, hx12_5, hneVal, if_f (by simp [hdiff]), hpc5, pc_inc 49 (by decide)] at hs; exact hs
+              rcases h49 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
+              have hx13_6 : s6.getReg .x13 = 255#64 := by
+                rw [hreg6, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx13, hp255]
+              have hx14_6 : s6.getReg .x14 = 255#64 := by
+                rw [hreg6, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx14]
+              have h50 : StepPC s6 (CODE_BASE + BitVec.ofNat 64 (4 * 51)) { branch := 1 } := by
+                apply mk_step_pc
+                have hs := step_BNE s6 .x13 .x14 72#13 (fetch_at s6 50 (.BNE .x13 .x14 72#13) (hcode6.trans hcode5_eq) hpc6 rfl (by decide))
+                  (by decide) (fun h => by rw [hx13_6, hx14_6] at h; simp at h)
+                rw [hx13_6, hx14_6] at hs
+                have hff : ((255#64 : Word) != 255#64) = false := rfl
+                rw [hff, if_f (by decide), hpc6, pc_inc 50 (by decide)] at hs; exact hs
+              rcases h50 with ⟨s7, hs7, hpc7, hcode7, hmem7, hcost7, hreg7⟩
+              refine ⟨2, s7, by rw [stepN_cons _ _ _ hs6, stepN_one, hs7], hpc7, hcode7.trans hcode6, hmem7.trans hmem6, ?_, fun r => by rw [hreg7, hreg6]⟩
+              rw [hcost7, hcost6]
+              simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv]
+              exact ⟨by omega, by omega, by omega, by omega⟩
+          rcases h51reach with ⟨kPre, sOk, hrunOk, hpcOk, hcodeOk, hmemOk, hcostOk, hregOk⟩
+          have hcodeOk_eq : sOk.code = loadWords CODE_BASE candidateWords := hcodeOk.trans hcode5_eq
+          -- 51: ADDI x13, x28, 0
+          have h51 : StepReg sOk .x13 (BitVec.ofNat 64 cnt) (CODE_BASE + BitVec.ofNat 64 (4 * 52)) { alu := 1 } := by
+            apply mk_step_reg (by decide)
+            have hs := step_ADDI sOk .x13 .x28 0#12 (fetch_at sOk 51 (.ADDI .x13 .x28 0#12) hcodeOk_eq hpcOk rfl (by decide))
+            rw [hregOk, hreg5, hreg4, if_f (by decide), hreg3, hx28_2, add_imm_zero, hpcOk, pc_inc 51 (by decide)] at hs; exact hs
+          rcases h51 with ⟨sA, hsA, hpcA, hcodeA, hmemA, hcostA, hregA⟩
+          -- 52: ADDI x12, x6, 0
+          have h52 : StepReg sA .x12 (BitVec.ofNat 64 val.toNat) (CODE_BASE + BitVec.ofNat 64 (4 * 53)) { alu := 1 } := by
+            apply mk_step_reg (by decide)
+            have hs := step_ADDI sA .x12 .x6 0#12 (fetch_at sA 52 (.ADDI .x12 .x6 0#12) (hcodeA.trans hcodeOk_eq) hpcA rfl (by decide))
+            rw [hregA, if_f (by decide), hregOk, hx6_5, add_imm_zero, hpcA, pc_inc 52 (by decide)] at hs; exact hs
+          rcases h52 with ⟨sB, hsB, hpcB, hcodeB, hmemB, hcostB, hregB⟩
+          -- 53: ADDI x7, x7, 16
+          have h53 : StepReg sB .x7 (IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1))) (CODE_BASE + BitVec.ofNat 64 (4 * 54)) { alu := 1 } := by
+            apply mk_step_reg (by decide)
+            have hs := step_ADDI sB .x7 .x7 16#12 (fetch_at sB 53 (.ADDI .x7 .x7 16#12) (hcodeB.trans (hcodeA.trans hcodeOk_eq)) hpcB rfl (by decide))
+            rw [hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide),
+                hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx7, hpcB, pc_inc 53 (by decide)] at hs
+            have hv : IN_BASE + BitVec.ofNat 64 (8 + 16 * idx) + BitVec.signExtend 64 16#12 =
+                IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1)) := by
+              have h16 : BitVec.signExtend 64 16#12 = 16#64 := rfl
+              rw [h16, BitVec.add_assoc]; congr 1
+              apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+            rw [hv] at hs; exact hs
+          rcases h53 with ⟨sC, hsC, hpcC, hcodeC, hmemC, hcostC, hregC⟩
+          have hcodeC_eq : sC.code = loadWords CODE_BASE candidateWords := hcodeC.trans (hcodeB.trans (hcodeA.trans hcodeOk_eq))
+          have hmemC_eq : sC.mem = s.mem := hmemC.trans (hmemB.trans (hmemA.trans (hmemOk.trans hmem5_eq)))
+          have hx7_C : sC.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1)) := by rw [hregC, if_t rfl]
+          have hx11_C : sC.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) := by
+            rw [hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide),
+                hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx11]
+          have hult54 : BitVec.ult (IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1))) (IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length)) =
+              decide (idx + 1 < runs.length) := by
+            unfold BitVec.ult; have hi : IN_BASE.toNat = 0x40000000 := rfl
+            simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hi]; apply decide_eq_decide.mpr; omega
+          have htlLen : tl.length = runs.length - (idx + 1) := by rw [← hdropTl, List.length_drop]
+          have hpreStep : stepN ((5 + kPre) + 3) s = some sC := by
+            have h5s : stepN 5 s = some s5 := by
+              rw [stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3, stepN_cons _ _ _ hs4, stepN_one, hs5]
+            have h3s : stepN 3 sOk = some sC := by
+              rw [stepN_cons _ _ _ hsA, stepN_cons _ _ _ hsB, stepN_one, hsC]
+            exact stepN_trans (stepN_trans h5s hrunOk) h3s
+          -- 54: BLTU x7, x11, dec_val_loop(44) (delta = -40)
+          by_cases hmore : idx + 1 < runs.length
+          · have h54 : StepPC sC (CODE_BASE + BitVec.ofNat 64 (4 * 44)) { branch := 1 } := by
+              apply mk_step_pc
+              have hs := step_BLTU sC .x7 .x11 (BitVec.ofInt 13 (-40))
+                (fetch_at sC 54 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-40))) hcodeC_eq hpcC rfl (by decide))
+                (by decide) (fun _ => by rw [hpcC]; decide)
+              rw [hx7_C, hx11_C, hult54, if_t (by simp [hmore]), hpcC] at hs
+              have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 54) + BitVec.signExtend 64 (BitVec.ofInt 13 (-40)) =
+                  CODE_BASE + BitVec.ofNat 64 (4 * 44) := by decide
+              rw [hdst] at hs; exact hs
+            rcases h54 with ⟨sD, hsD, hpcD, hcodeD, hmemD, hcostD, hregD⟩
+            have hcostD_le : sD.cost.le (s.cost + { alu := 4, mem := 2, branch := 5, mulDiv := 0 }) := by
+              rw [hcostD, hcostC, hcostB, hcostA]
+              rw [hcost5, hcost4, hcost3, hcost2, hcost1] at hcostOk
+              simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at hcostOk ⊢
+              exact ⟨by omega, by omega, by omega, by omega⟩
+            have hsub := ih (idx + 1) val.toNat cnt (totalOut + cnt) sD hdropTl hmore (by omega) (by omega) htotNext
+              (hcodeD.trans hcodeC_eq) hpcD
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx1])
+              (by rw [hregD, hx7_C])
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx10])
+              (by rw [hregD, hx11_C])
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_t rfl])
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_t rfl])
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx14])
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx15])
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx16])
+              (by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hx30_4])
+              (by rw [hmemD, hmemC_eq]; exact hinMem)
+            have htoD : stepN (((5 + kPre) + 3) + 1) s = some sD := stepN_trans hpreStep (by rw [stepN_one, hsD])
+            by_cases hvtTl : validTail val.toNat cnt (totalOut + cnt) tl = true
+            · simp only [hvtTl, ↓reduceIte] at hsub ⊢
+              obtain ⟨kSub, sFin, hrunSub, hpcFin, hcodeFin, hmemFin, hcostSub, hx1F, hx10F, hx11F, hx16F, hx30F⟩ := hsub
+              refine ⟨(((5 + kPre) + 3) + 1) + kSub, sFin, stepN_trans htoD hrunSub, hpcFin,
+                      hcodeFin.trans (hcodeD.trans (hcodeC.trans (hcodeB.trans (hcodeA.trans (hcodeOk.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans hcode1))))))))),
+                      hmemFin.trans (hmemD.trans hmemC_eq), ?_, hx1F, hx10F, hx11F, hx16F, ?_⟩
+              · simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv, List.length_cons] at hcostSub hcostD_le ⊢
+                exact ⟨by omega, by omega, by omega, by omega⟩
+              · rw [hx30F]; simp only [expandedLen]; congr 1; omega
+            · have hvtTlF : validTail val.toNat cnt (totalOut + cnt) tl = false := Bool.eq_false_iff.mpr hvtTl
+              simp only [hvtTlF, Bool.false_eq_true, ↓reduceIte] at hsub ⊢
+              obtain ⟨kSub, sFin, hrunSub, hpcFin, hx10F, hcostSub⟩ := hsub
+              refine ⟨(((5 + kPre) + 3) + 1) + kSub, sFin, stepN_trans htoD hrunSub, hpcFin, hx10F, ?_⟩
+              simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv, List.length_cons] at hcostSub hcostD_le ⊢
+              exact ⟨by omega, by omega, by omega, by omega⟩
+          · have htlNil : tl = [] := List.eq_nil_of_length_eq_zero (by omega)
+            subst htlNil
+            simp only [validTail, ↓reduceIte]
+            have h54 : StepPC sC (CODE_BASE + BitVec.ofNat 64 (4 * 55)) { branch := 1 } := by
+              apply mk_step_pc
+              have hs := step_BLTU sC .x7 .x11 (BitVec.ofInt 13 (-40))
+                (fetch_at sC 54 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-40))) hcodeC_eq hpcC rfl (by decide))
+                (by decide) (fun h => by rw [hx7_C, hx11_C, hult54] at h; simp [hmore] at h)
+              rw [hx7_C, hx11_C, hult54, if_f (by simp [hmore]), hpcC, pc_inc 54 (by decide)] at hs; exact hs
+            rcases h54 with ⟨sD, hsD, hpcD, hcodeD, hmemD, hcostD, hregD⟩
+            refine ⟨(((5 + kPre) + 3) + 1), sD, stepN_trans hpreStep (by rw [stepN_one, hsD]), hpcD,
+                    hcodeD.trans (hcodeC.trans (hcodeB.trans (hcodeA.trans (hcodeOk.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans hcode1)))))))),
+                    hmemD.trans hmemC_eq, ?_,
+                    by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx1],
+                    by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx10],
+                    by rw [hregD, hx11_C],
+                    by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx16],
+                    by rw [hregD, hregC, if_f (by decide), hregB, if_f (by decide), hregA, if_f (by decide), hregOk, hreg5, hx30_4]; simp only [expandedLen, Nat.add_zero]⟩
+            rw [hcostD, hcostC, hcostB, hcostA]
+            rw [hcost5, hcost4, hcost3, hcost2, hcost1] at hcostOk
+            simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv, List.length_singleton] at hcostOk ⊢
+            exact ⟨by omega, by omega, by omega, by omega⟩
+        · -- val.toNat = prevVal ∧ prevCnt ≠ 255 -> reject at PC 50
+          have hvtF : validTail prevVal prevCnt totalOut ((cnt, val) :: tl) = false := by
+            unfold validTail; simp only [hsep, decide_false, Bool.and_false, Bool.false_and]
+          rw [hvtF]; simp only [Bool.false_eq_true, ↓reduceIte]
+          have hvalEq : val.toNat = prevVal := by
+            by_cases h : val.toNat = prevVal
+            · exact h
+            · exact absurd (Or.inl h) hsep
+          have hpNe255 : prevCnt ≠ 255 := fun h => hsep (Or.inr h)
+          have h49 : StepPC s5 (CODE_BASE + BitVec.ofNat 64 (4 * 50)) { branch := 1 } := by
+            apply mk_step_pc
+            have hs := step_BNE s5 .x6 .x12 8#13 (fetch_at s5 49 (.BNE .x6 .x12 8#13) hcode5_eq hpc5 rfl (by decide))
+              (by decide) (fun h => by rw [hx6_5, hx12_5, hneVal] at h; simp [hvalEq] at h)
+            rw [hx6_5, hx12_5, hneVal, if_f (by simp [hvalEq]), hpc5, pc_inc 49 (by decide)] at hs; exact hs
+          rcases h49 with ⟨s6, hs6, hpc6, hcode6, _, hcost6, hreg6⟩
+          have hx13_6 : s6.getReg .x13 = BitVec.ofNat 64 prevCnt := by
+            rw [hreg6, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx13]
+          have hx14_6 : s6.getReg .x14 = 255#64 := by
+            rw [hreg6, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx14]
+          have hne255 : (BitVec.ofNat 64 prevCnt != (255#64 : Word)) = true := by
+            simp only [bne_iff_ne]; intro h
+            have hn := congrArg BitVec.toNat h; simp only [BitVec.toNat_ofNat] at hn; omega
+          have h50 : StepPC s6 (CODE_BASE + BitVec.ofNat 64 (4 * 68)) { branch := 1 } := by
+            apply mk_step_pc
+            have hs := step_BNE s6 .x13 .x14 72#13 (fetch_at s6 50 (.BNE .x13 .x14 72#13) (hcode6.trans hcode5_eq) hpc6 rfl (by decide))
+              (by decide) (fun _ => by rw [hpc6]; decide)
+            rw [hx13_6, hx14_6, hne255, if_t rfl, hpc6] at hs
+            have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 50) + BitVec.signExtend 64 72#13 =
+                CODE_BASE + BitVec.ofNat 64 (4 * 68) := by decide
+            rw [hdst] at hs; exact hs
+          rcases h50 with ⟨s7, hs7, hpc7, hcode7, _, hcost7, hreg7⟩
+          obtain ⟨sFin, hrunRej, hpcFin, hx10Fin, hcostRej⟩ :=
+            rv64_dec_reject s7 (hcode7.trans (hcode6.trans hcode5_eq)) hpc7
+              (by rw [hreg7, hreg6, hreg5, hreg4, if_f (by decide), hreg3, hreg2, if_f (by decide), hreg1, if_f (by decide), hx1])
+          refine ⟨9, sFin, ?_, hpcFin, hx10Fin, ?_⟩
+          · rw [show (9 : Nat) = ((((((2 + 1) + 1) + 1) + 1) + 1) + 1) + 1 by rfl,
+                stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3,
+                stepN_cons _ _ _ hs4, stepN_cons _ _ _ hs5, stepN_cons _ _ _ hs6, stepN_cons _ _ _ hs7]
+            exact hrunRej
+          · rw [hcostRej, hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1]
+            simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv, List.length_cons]
+            exact ⟨by omega, by omega, by omega, by omega⟩
+
+-- Decode Pass 2 inner loop (PC 60..63 -> PC 64)
+private theorem rv64_dec_inner (val : UInt8) (cnt : Nat) :
+    ∀ (pos : Nat) (s : MachineState),
+      1 ≤ cnt → pos + cnt ≤ 511 →
+      s.code = loadWords CODE_BASE candidateWords →
+      s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 60) →
+      s.getReg .x6 = BitVec.ofNat 64 val.toNat →
+      s.getReg .x28 = BitVec.ofNat 64 cnt →
+      s.getReg .x29 = OUT_BASE + BitVec.ofNat 64 (8 + pos) →
+      ∃ s',
+        stepN (4 * cnt) s = some s' ∧
+        s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * 64) ∧
+        s'.code = s.code ∧
+        s'.cost = s.cost + { alu := 2 * cnt, mem := cnt, branch := cnt, mulDiv := 0 } ∧
+        s'.getReg .x28 = 0#64 ∧
+        s'.getReg .x29 = OUT_BASE + BitVec.ofNat 64 (8 + pos + cnt) ∧
+        (∀ r, r ≠ .x28 → r ≠ .x29 → s'.getReg r = s.getReg r) ∧
+        (∀ a : Word, (∀ k : Nat, k < cnt → a ≠ OUT_BASE + BitVec.ofNat 64 (8 + pos + k)) → s'.mem a = s.mem a) ∧
+        (∀ k : Nat, k < cnt → readByte s'.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos + k)) = val.toBitVec) := by
+  induction cnt with
+  | zero => intro _ _ h1; omega
+  | succ k ih =>
+    intro pos s _ hpos hcode hpc hx6 hx28 hx29
+    -- 60: SB x29, x6, 0
+    have h60 : StepMem s (writeByte s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) val.toBitVec)
+        (CODE_BASE + BitVec.ofNat 64 (4 * 61)) { mem := 1 } := by
+      apply mk_step_mem
+      have hs := step_SB s .x29 .x6 0#12 (fetch_at s 60 (.SB .x29 .x6 0#12) hcode hpc rfl (by decide))
+        (by rw [hx29, add_imm_zero]; exact out_valid_byte (8 + pos) (by omega))
+      rw [hx29, hx6, add_imm_zero, hpc, pc_inc 60 (by decide)] at hs
+      have hsw : BitVec.setWidth 8 (BitVec.ofNat 64 val.toNat) = val.toBitVec := by
+        apply BitVec.eq_of_toNat_eq; simp
+      rw [hsw] at hs; exact hs
+    rcases h60 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
+    -- 61: ADDI x29, x29, 1
+    have h61 : StepReg s1 .x29 (OUT_BASE + BitVec.ofNat 64 (8 + (pos + 1))) (CODE_BASE + BitVec.ofNat 64 (4 * 62)) { alu := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_ADDI s1 .x29 .x29 1#12 (fetch_at s1 61 (.ADDI .x29 .x29 1#12) (hcode1.trans hcode) hpc1 rfl (by decide))
+      rw [hreg1, hx29, hpc1, pc_inc 61 (by decide)] at hs
+      have hv : OUT_BASE + BitVec.ofNat 64 (8 + pos) + BitVec.signExtend 64 1#12 = OUT_BASE + BitVec.ofNat 64 (8 + (pos + 1)) := by
+        have h1 : BitVec.signExtend 64 1#12 = 1#64 := rfl
+        rw [h1, BitVec.add_assoc]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+      rw [hv] at hs; exact hs
+    rcases h61 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
+    -- 62: ADDI x28, x28, -1
+    have h62 : StepReg s2 .x28 (BitVec.ofNat 64 k) (CODE_BASE + BitVec.ofNat 64 (4 * 63)) { alu := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_ADDI s2 .x28 .x28 (BitVec.ofInt 12 (-1))
+        (fetch_at s2 62 (.ADDI .x28 .x28 (BitVec.ofInt 12 (-1))) (hcode2.trans (hcode1.trans hcode)) hpc2 rfl (by decide))
+      rw [hreg2, if_f (by decide), hreg1, hx28, hpc2, pc_inc 62 (by decide)] at hs
+      have hv : BitVec.ofNat 64 (k + 1) + BitVec.signExtend 64 (BitVec.ofInt 12 (-1)) = BitVec.ofNat 64 k := by
+        have hm1 : BitVec.signExtend 64 (BitVec.ofInt 12 (-1)) = -(1#64) := by decide
+        rw [hm1]
+        have h1 : BitVec.ofNat 64 (k + 1) = BitVec.ofNat 64 k + 1#64 := by
+          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        have hcancel : (1#64 : Word) + -(1#64) = 0#64 := rfl
+        rw [h1, BitVec.add_assoc, hcancel, BitVec.add_zero]
+      rw [hv] at hs; exact hs
+    rcases h62 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
+    -- 63: BNE x28, x0, dec_inner(60) (delta = -12)
+    cases k with
+    | zero =>
+      have h63 : StepPC s3 (CODE_BASE + BitVec.ofNat 64 (4 * 64)) { branch := 1 } := by
+        apply mk_step_pc
+        have hs := step_BNE s3 .x28 .x0 (BitVec.ofInt 13 (-12))
+          (fetch_at s3 63 (.BNE .x28 .x0 (BitVec.ofInt 13 (-12))) (hcode3.trans (hcode2.trans (hcode1.trans hcode))) hpc3 rfl (by decide))
+          (by decide) (fun h => by rw [hreg3, if_t rfl, MachineState.getReg_x0] at h; simp at h)
+        rw [hreg3, if_t rfl, MachineState.getReg_x0] at hs
+        have hb0 : (BitVec.ofNat 64 0 != 0#64) = false := rfl
+        rw [hb0, if_f (by decide), hpc3, pc_inc 63 (by decide)] at hs; exact hs
+      rcases h63 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
+      refine ⟨s4, ?_, hpc4, hcode4.trans (hcode3.trans (hcode2.trans hcode1)), ?_,
+              by rw [hreg4, hreg3, if_t rfl],
+              by rw [hreg4, hreg3, if_f (by decide), hreg2, if_t rfl]; rfl,
+              fun r h1 h2 => by rw [hreg4, hreg3, if_f h1, hreg2, if_f h2, hreg1],
+              ?_, ?_⟩
+      · rw [show 4 * 1 = 3 + 1 by rfl, stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3, stepN_one, hs4]
+      · rw [hcost4, hcost3, hcost2, hcost1]
+        cases s.cost; simp only [HAdd.hAdd, Add.add, CostVec.add]
+      · intro a ha
+        rw [hmem4, hmem3, hmem2, hmem1]
+        exact writeByte_ne s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) a val.toBitVec (by simpa using ha 0 (by decide))
+      · intro j hj
+        have hj0 : j = 0 := by omega
+        subst hj0
+        rw [hmem4, hmem3, hmem2, hmem1]
+        simp [readByte]
+    | succ k' =>
+      have hne0 : (BitVec.ofNat 64 (k' + 1) != 0#64) = true := by
+        simp only [bne_iff_ne]; intro h
+        have hn := congrArg BitVec.toNat h; simp only [BitVec.toNat_ofNat] at hn; omega
+      have h63 : StepPC s3 (CODE_BASE + BitVec.ofNat 64 (4 * 60)) { branch := 1 } := by
+        apply mk_step_pc
+        have hs := step_BNE s3 .x28 .x0 (BitVec.ofInt 13 (-12))
+          (fetch_at s3 63 (.BNE .x28 .x0 (BitVec.ofInt 13 (-12))) (hcode3.trans (hcode2.trans (hcode1.trans hcode))) hpc3 rfl (by decide))
+          (by decide) (fun _ => by rw [hpc3]; decide)
+        rw [hreg3, if_t rfl, MachineState.getReg_x0, hne0, if_t rfl, hpc3] at hs
+        have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 63) + BitVec.signExtend 64 (BitVec.ofInt 13 (-12)) =
+            CODE_BASE + BitVec.ofNat 64 (4 * 60) := by decide
+        rw [hdst] at hs; exact hs
+      rcases h63 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
+      have hcode4_eq : s4.code = loadWords CODE_BASE candidateWords :=
+        hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode)))
+      obtain ⟨sFin, hrunSub, hpcFin, hcodeFin, hcostSub, hx28Fin, hx29Fin, hregFin, hpresFin, hwrFin⟩ :=
+        ih (pos + 1) s4 (by omega) (by omega) hcode4_eq hpc4
+          (by rw [hreg4, hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, hx6])
+          (by rw [hreg4, hreg3, if_t rfl])
+          (by rw [hreg4, hreg3, if_f (by decide), hreg2, if_t rfl])
+      have hmem4_eq : s4.mem = writeByte s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) val.toBitVec := by
+        rw [hmem4, hmem3, hmem2, hmem1]
+      refine ⟨sFin, ?_, hpcFin, hcodeFin.trans (hcode4.trans (hcode3.trans (hcode2.trans hcode1))), ?_,
+              hx28Fin, ?_, ?_, ?_, ?_⟩
+      · rw [show 4 * (k' + 1 + 1) = ((((4 * (k' + 1)) + 1) + 1) + 1) + 1 by omega,
+            stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3, stepN_cons _ _ _ hs4]
+        exact hrunSub
+      · rw [hcostSub, hcost4, hcost3, hcost2, hcost1]
+        have hca : ∀ a b : CostVec, a + b = ⟨a.alu + b.alu, a.mem + b.mem, a.branch + b.branch, a.mulDiv + b.mulDiv⟩ := fun _ _ => rfl
+        cases s.cost
+        simp only [hca, CostVec.mk.injEq]
+        exact ⟨by omega, by omega, by omega, trivial⟩
+      · rw [hx29Fin]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_ofNat]; omega
+      · intro r h1 h2
+        rw [hregFin r h1 h2, hreg4, hreg3, if_f h1, hreg2, if_f h2, hreg1]
+      · intro a ha
+        rw [hpresFin a (fun j hj => by
+          have heq : 8 + (pos + 1) + j = 8 + pos + (j + 1) := by omega
+          rw [heq]; exact ha (j + 1) (by omega)), hmem4_eq]
+        exact writeByte_ne s.mem (OUT_BASE + BitVec.ofNat 64 (8 + pos)) a val.toBitVec (by simpa using ha 0 (by omega))
+      · intro j hj
+        cases j with
+        | zero =>
+          have hne : ∀ t, t < k' + 1 → OUT_BASE + BitVec.ofNat 64 (8 + pos + 0) ≠ OUT_BASE + BitVec.ofNat 64 (8 + (pos + 1) + t) := by
+            intro t ht heq
+            have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
+            simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega
+          unfold readByte
+          rw [hpresFin _ hne, hmem4_eq]
+          simp
+        | succ j' =>
+          have heq : 8 + pos + (j' + 1) = 8 + (pos + 1) + j' := by omega
+          rw [heq]; exact hwrFin j' (by omega)
+
+-- Decode Pass 2 outer loop (PC 57..64 -> dec_done PC 65..67 -> HALT_ADDR)
+private theorem rv64_dec_outer (runs : List (Nat × UInt8)) (hrunsLen : runs.length ≤ 511)
     (rem : List (Nat × UInt8)) :
     ∀ (idx : Nat) (pref : List UInt8) (s : MachineState),
       runs.drop idx = rem →
       idx < runs.length →
       canonicalRuns255 rem →
-      pref.length + expandedLen rem ≤ 1024 →
+      pref.length + expandedLen rem ≤ 511 →
       s.code = loadWords CODE_BASE candidateWords →
-      s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 41) →
+      s.pc = CODE_BASE + BitVec.ofNat 64 (4 * 57) →
       s.getReg .x1 = HALT_ADDR →
       s.getReg .x16 = OUT_BASE →
       s.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + 16 * idx) →
       s.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) →
       s.getReg .x29 = OUT_BASE + BitVec.ofNat 64 (8 + pref.length) →
-      s.getReg .x30 = BitVec.ofNat 64 pref.length →
+      s.getReg .x30 = BitVec.ofNat 64 (pref.length + expandedLen rem) →
       (∀ j (hj : j < runs.length),
         readDword s.mem (IN_BASE + BitVec.ofNat 64 (8 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
         readDword s.mem (IN_BASE + BitVec.ofNat 64 (16 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) →
       (∀ k (hk : k < pref.length), readByte s.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (pref[k]'hk).toBitVec) →
+      (∀ k, pref.length ≤ k → k < 520 → readByte s.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = 0#8) →
       ∃ steps s',
         stepN steps s = some s' ∧
         s'.pc = HALT_ADDR ∧
         s'.getReg .x10 = 0#64 ∧
-        s'.cost.le (s.cost + { alu := 3 * expandedLen rem + rem.length + 1,
+        s'.cost.le (s.cost + { alu := 2 * expandedLen rem + rem.length + 1,
                                mem := expandedLen rem + 2 * rem.length + 1,
-                               branch := expandedLen rem + 2 * rem.length + 1, mulDiv := 0 }) ∧
+                               branch := expandedLen rem + rem.length + 1, mulDiv := 0 }) ∧
         let fullBs := pref ++ expandRuns rem
         readDword s'.mem OUT_BASE = BitVec.ofNat 64 fullBs.length ∧
-        ∀ k (hk : k < fullBs.length),
-          readByte s'.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (fullBs[k]'hk).toBitVec := by
+        (∀ k (hk : k < fullBs.length),
+          readByte s'.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (fullBs[k]'hk).toBitVec) ∧
+        (∀ k, fullBs.length ≤ k → k < 520 →
+          readByte s'.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = 0#8) := by
   induction rem with
   | nil =>
     intro idx _ _ hdrop hlt
@@ -3145,7 +3937,7 @@ private theorem rv64_dec_outer (runs : List (Nat × UInt8)) (hrunsLen : runs.len
     simp only [List.length_drop] at hlen0; omega
   | cons hd tl ih =>
     rcases hd with ⟨cnt, val⟩
-    intro idx pref s hdrop hidxLt hcanon hcap hcode hpc hx1 hx16 hx7 hx11 hx29 hx30 hinMem houtMem
+    intro idx pref s hdrop hidxLt hcanon hcap hcode hpc hx1 hx16 hx7 hx11 hx29 hx30 hinMem houtMem hpadMem
     have hhdEq : runs[idx]'hidxLt = (cnt, val) := by
       have h1 : runs.drop idx = (runs[idx]'hidxLt) :: runs.drop (idx + 1) := List.drop_eq_getElem_cons hidxLt
       rw [h1] at hdrop; exact (List.cons.inj hdrop).1
@@ -3162,72 +3954,56 @@ private theorem rv64_dec_outer (runs : List (Nat × UInt8)) (hrunsLen : runs.len
       have h8 : BitVec.signExtend 64 8#12 = 8#64 := rfl
       rw [h8, BitVec.add_assoc]; congr 1
       apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-    -- 41: LD x28, x7, 0
-    have h41 : StepReg s .x28 (BitVec.ofNat 64 cnt) (CODE_BASE + BitVec.ofNat 64 (4 * 42)) { mem := 1 } := by
+    -- 57: LD x28, x7, 0
+    have h57 : StepReg s .x28 (BitVec.ofNat 64 cnt) (CODE_BASE + BitVec.ofNat 64 (4 * 58)) { mem := 1 } := by
       apply mk_step_reg (by decide)
-      have hs := step_LD s .x28 .x7 0#12 (fetch_at s 41 (.LD .x28 .x7 0#12) hcode hpc rfl (by decide))
+      have hs := step_LD s .x28 .x7 0#12 (fetch_at s 57 (.LD .x28 .x7 0#12) hcode hpc rfl (by decide))
         (by rw [hx7, ha0]; simpa [show 8 * (1 + 2 * idx) = 8 + 16 * idx by omega] using in_valid_dword (1 + 2 * idx) (by omega))
-      rw [hx7, ha0, (hinMem idx hidxLt).1, hhdEq, hpc, pc_inc 41 (by decide)] at hs; exact hs
-    rcases h41 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
-    -- 42: LD x6, x7, 8
-    have h42 : StepReg s1 .x6 (BitVec.ofNat 64 val.toNat) (CODE_BASE + BitVec.ofNat 64 (4 * 43)) { mem := 1 } := by
+      rw [hx7, ha0, (hinMem idx hidxLt).1, hhdEq, hpc, pc_inc 57 (by decide)] at hs; exact hs
+    rcases h57 with ⟨s1, hs1, hpc1, hcode1, hmem1, hcost1, hreg1⟩
+    -- 58: LD x6, x7, 8
+    have h58 : StepReg s1 .x6 (BitVec.ofNat 64 val.toNat) (CODE_BASE + BitVec.ofNat 64 (4 * 59)) { mem := 1 } := by
       apply mk_step_reg (by decide)
-      have hs := step_LD s1 .x6 .x7 8#12 (fetch_at s1 42 (.LD .x6 .x7 8#12) (hcode1.trans hcode) hpc1 rfl (by decide))
-        (by rw [hreg1, if_neg (by decide), hx7, ha1]; simpa [show 8 * (2 + 2 * idx) = 16 + 16 * idx by omega] using in_valid_dword (2 + 2 * idx) (by omega))
-      rw [hreg1, if_neg (by decide), hx7, ha1, hmem1, (hinMem idx hidxLt).2, hhdEq, hpc1, pc_inc 42 (by decide)] at hs; exact hs
-    rcases h42 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
-    -- 43: ADDI x7, x7, 16
-    have h43 : StepReg s2 .x7 (IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1))) (CODE_BASE + BitVec.ofNat 64 (4 * 44)) { alu := 1 } := by
+      have hs := step_LD s1 .x6 .x7 8#12 (fetch_at s1 58 (.LD .x6 .x7 8#12) (hcode1.trans hcode) hpc1 rfl (by decide))
+        (by rw [hreg1, if_f (by decide), hx7, ha1]; simpa [show 8 * (2 + 2 * idx) = 16 + 16 * idx by omega] using in_valid_dword (2 + 2 * idx) (by omega))
+      rw [hreg1, if_f (by decide), hx7, ha1, hmem1, (hinMem idx hidxLt).2, hhdEq, hpc1, pc_inc 58 (by decide)] at hs; exact hs
+    rcases h58 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
+    -- 59: ADDI x7, x7, 16
+    have h59 : StepReg s2 .x7 (IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1))) (CODE_BASE + BitVec.ofNat 64 (4 * 60)) { alu := 1 } := by
       apply mk_step_reg (by decide)
-      have hs := step_ADDI s2 .x7 .x7 16#12 (fetch_at s2 43 (.ADDI .x7 .x7 16#12) (hcode2.trans (hcode1.trans hcode)) hpc2 rfl (by decide))
-      rw [hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx7, hpc2, pc_inc 43 (by decide)] at hs
+      have hs := step_ADDI s2 .x7 .x7 16#12 (fetch_at s2 59 (.ADDI .x7 .x7 16#12) (hcode2.trans (hcode1.trans hcode)) hpc2 rfl (by decide))
+      rw [hreg2, if_f (by decide), hreg1, if_f (by decide), hx7, hpc2, pc_inc 59 (by decide)] at hs
       have hv : IN_BASE + BitVec.ofNat 64 (8 + 16 * idx) + BitVec.signExtend 64 16#12 =
           IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1)) := by
         have h16 : BitVec.signExtend 64 16#12 = 16#64 := rfl
         rw [h16, BitVec.add_assoc]; congr 1
         apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
       rw [hv] at hs; exact hs
-    rcases h43 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
-    -- 44: BEQ x28, x0, dec_outer_chk(50) -> not taken since cnt >= 1
-    have hx28_3 : s3.getReg .x28 = BitVec.ofNat 64 cnt := by
-      rw [hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_pos rfl]
-    have hne0 : (BitVec.ofNat 64 cnt == 0#64) = false := by
-      apply beq_false_of_ne; intro h
-      have hn := congrArg BitVec.toNat h; simp only [BitVec.toNat_ofNat] at hn; omega
-    have h44 : StepPC s3 (CODE_BASE + BitVec.ofNat 64 (4 * 45)) { branch := 1 } := by
-      apply mk_step_pc
-      have hs := step_BEQ s3 .x28 .x0 24#13
-        (fetch_at s3 44 (.BEQ .x28 .x0 24#13) (hcode3.trans (hcode2.trans (hcode1.trans hcode))) hpc3 rfl (by decide))
-        (by decide) (fun h => by rw [hx28_3, MachineState.getReg_x0, hne0] at h; cases h)
-      rw [hx28_3, MachineState.getReg_x0, hne0, if_neg (by decide), hpc3, pc_inc 44 (by decide)] at hs
-      exact hs
-    rcases h44 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
-    -- Inner loop 45..49 -> PC 50
-    have hcode4_eq : s4.code = loadWords CODE_BASE candidateWords :=
-      hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode)))
-    have hmem4_eq : s4.mem = s.mem := hmem4.trans (hmem3.trans (hmem2.trans hmem1))
-    obtain ⟨s5, hrunIn, hpc5, hcode5, hcost5, _, hx29_5, hx30_5, hreg5, hpres5, hwr5⟩ :=
-      rv64_dec_inner val cnt pref.length s4 hcntBounds.1 (by simp only [expandedLen] at hcap; omega)
-        hcode4_eq hpc4
-        (by rw [hreg4, hreg3, if_neg (by decide), hreg2, if_pos rfl])
-        (by rw [hreg4, hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_pos rfl])
-        (by rw [hreg4, hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx29])
-        (by rw [hreg4, hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx30])
-    have hin5 : ∀ j (hj : j < runs.length),
-        readDword s5.mem (IN_BASE + BitVec.ofNat 64 (8 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
-        readDword s5.mem (IN_BASE + BitVec.ofNat 64 (16 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).2.toNat := by
-      have hdisjByte : ∀ (a : Word), a.toNat < OUT_BASE.toNat → s5.mem a = s.mem a := by
+    rcases h59 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
+    have hcode3_eq : s3.code = loadWords CODE_BASE candidateWords := hcode3.trans (hcode2.trans (hcode1.trans hcode))
+    have hmem3_eq : s3.mem = s.mem := hmem3.trans (hmem2.trans hmem1)
+    -- Inner loop 60..63 -> PC 64
+    obtain ⟨s4, hrunIn, hpc4, hcode4, hcost4, _, hx29_4, hreg4, hpres4, hwr4⟩ :=
+      rv64_dec_inner val cnt pref.length s3 hcntBounds.1 (by simp only [expandedLen] at hcap; omega)
+        hcode3_eq hpc3
+        (by rw [hreg3, if_f (by decide), hreg2, if_t rfl])
+        (by rw [hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_t rfl])
+        (by rw [hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx29])
+    have hin4 : ∀ j (hj : j < runs.length),
+        readDword s4.mem (IN_BASE + BitVec.ofNat 64 (8 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).1 ∧
+        readDword s4.mem (IN_BASE + BitVec.ofNat 64 (16 + 16 * j)) = BitVec.ofNat 64 (runs[j]'hj).2.toNat := by
+      have hdisjByte : ∀ (a : Word), a.toNat < OUT_BASE.toNat → s4.mem a = s.mem a := by
         intro a ha
-        rw [hpres5 a (fun k hk heq => by
+        rw [hpres4 a (fun k hk heq => by
           have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
-          simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega), hmem4_eq]
-      have hdisjDw : ∀ (off : Nat), off ≤ 8200 → readDword s5.mem (IN_BASE + BitVec.ofNat 64 off) = readDword s.mem (IN_BASE + BitVec.ofNat 64 off) := by
+          simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega), hmem3_eq]
+      have hdisjDw : ∀ (off : Nat), off ≤ 8200 → readDword s4.mem (IN_BASE + BitVec.ofNat 64 off) = readDword s.mem (IN_BASE + BitVec.ofNat 64 off) := by
         intro off hoff
-        have hb : ∀ t : Nat, t < 8 → s5.mem (IN_BASE + BitVec.ofNat 64 off + BitVec.ofNat 64 t) = s.mem (IN_BASE + BitVec.ofNat 64 off + BitVec.ofNat 64 t) := by
+        have hb : ∀ t : Nat, t < 8 → s4.mem (IN_BASE + BitVec.ofNat 64 off + BitVec.ofNat 64 t) = s.mem (IN_BASE + BitVec.ofNat 64 off + BitVec.ofNat 64 t) := by
           intro t ht; apply hdisjByte
           have hi : IN_BASE.toNat = 0x40000000 := rfl; have ho : OUT_BASE.toNat = 0x40004000 := rfl
           simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hi, ho]; omega
-        have hb0 : s5.mem (IN_BASE + BitVec.ofNat 64 off) = s.mem (IN_BASE + BitVec.ofNat 64 off) := by
+        have hb0 : s4.mem (IN_BASE + BitVec.ofNat 64 off) = s.mem (IN_BASE + BitVec.ofNat 64 off) := by
           apply hdisjByte; have hi : IN_BASE.toNat = 0x40000000 := rfl; have ho : OUT_BASE.toNat = 0x40004000 := rfl
           simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hi, ho]; omega
         unfold readDword
@@ -3237,8 +4013,8 @@ private theorem rv64_dec_outer (runs : List (Nat × UInt8)) (hrunsLen : runs.len
       exact hinMem j hj
     let pref' := pref ++ List.replicate cnt val
     have hprefLen : pref'.length = pref.length + cnt := by simp [pref']
-    have hout5 : ∀ k (hk : k < pref'.length),
-        readByte s5.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (pref'[k]'hk).toBitVec := by
+    have hout4 : ∀ k (hk : k < pref'.length),
+        readByte s4.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (pref'[k]'hk).toBitVec := by
       intro k hk
       by_cases hkP : k < pref.length
       · have hne : ∀ t, t < cnt → OUT_BASE + BitVec.ofNat 64 (8 + k) ≠ OUT_BASE + BitVec.ofNat 64 (8 + pref.length + t) := by
@@ -3246,117 +4022,151 @@ private theorem rv64_dec_outer (runs : List (Nat × UInt8)) (hrunsLen : runs.len
           have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
           simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega
         unfold readByte
-        rw [hpres5 _ hne, hmem4_eq]
+        rw [hpres4 _ hne, hmem3_eq]
         have hget : pref'[k]'hk = pref[k]'hkP := List.getElem_append_left hkP
         rw [hget]; exact houtMem k hkP
       · have hkT : k - pref.length < cnt := by rw [hprefLen] at hk; omega
         have heq : 8 + k = 8 + pref.length + (k - pref.length) := by omega
-        rw [heq, hwr5 (k - pref.length) hkT]
+        rw [heq, hwr4 (k - pref.length) hkT]
         have hget : pref'[k]'hk = val := by
           simp only [pref', List.getElem_append_right (by omega : pref.length ≤ k), List.getElem_replicate]
         rw [hget]
-    have hx7_5 : s5.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1)) := by
-      rw [hreg5 .x7 (by decide) (by decide) (by decide), hreg4, hreg3, if_pos rfl]
-    have hx11_5 : s5.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) := by
-      rw [hreg5 .x11 (by decide) (by decide) (by decide), hreg4, hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx11]
-    have hx1_5 : s5.getReg .x1 = HALT_ADDR := by
-      rw [hreg5 .x1 (by decide) (by decide) (by decide), hreg4, hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx1]
-    have hx16_5 : s5.getReg .x16 = OUT_BASE := by
-      rw [hreg5 .x16 (by decide) (by decide) (by decide), hreg4, hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx16]
-    -- 50: BLTU x7, x11, dec_outer(41) (delta = -36)
-    have hult50 : BitVec.ult (IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1))) (IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length)) =
+    have hpad4 : ∀ k, pref'.length ≤ k → k < 520 →
+        readByte s4.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = 0#8 := by
+      intro k hk1 hk2
+      have hne : ∀ t, t < cnt → OUT_BASE + BitVec.ofNat 64 (8 + k) ≠ OUT_BASE + BitVec.ofNat 64 (8 + pref.length + t) := by
+        intro t ht heq
+        have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
+        simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; rw [hprefLen] at hk1; omega
+      unfold readByte
+      rw [hpres4 _ hne, hmem3_eq]
+      exact hpadMem k (by rw [hprefLen] at hk1; omega) hk2
+    have hx7_4 : s4.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1)) := by
+      rw [hreg4 .x7 (by decide) (by decide), hreg3, if_t rfl]
+    have hx11_4 : s4.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) := by
+      rw [hreg4 .x11 (by decide) (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx11]
+    have hx1_4 : s4.getReg .x1 = HALT_ADDR := by
+      rw [hreg4 .x1 (by decide) (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx1]
+    have hx16_4 : s4.getReg .x16 = OUT_BASE := by
+      rw [hreg4 .x16 (by decide) (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx16]
+    have hx30_4 : s4.getReg .x30 = BitVec.ofNat 64 (pref.length + expandedLen ((cnt, val) :: tl)) := by
+      rw [hreg4 .x30 (by decide) (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx30]
+    -- 64: BLTU x7, x11, dec_outer(57) (delta = -28)
+    have hult64 : BitVec.ult (IN_BASE + BitVec.ofNat 64 (8 + 16 * (idx + 1))) (IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length)) =
         decide (idx + 1 < runs.length) := by
       unfold BitVec.ult; have hi : IN_BASE.toNat = 0x40000000 := rfl
       simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hi]; apply decide_eq_decide.mpr; omega
     have htlLen : tl.length = runs.length - (idx + 1) := by rw [← hdropTl, List.length_drop]
     by_cases hmore : idx + 1 < runs.length
-    · have h50 : StepPC s5 (CODE_BASE + BitVec.ofNat 64 (4 * 41)) { branch := 1 } := by
+    · have h64 : StepPC s4 (CODE_BASE + BitVec.ofNat 64 (4 * 57)) { branch := 1 } := by
         apply mk_step_pc
-        have hs := step_BLTU s5 .x7 .x11 (BitVec.ofInt 13 (-36))
-          (fetch_at s5 50 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-36))) (hcode5.trans hcode4_eq) hpc5 rfl (by decide))
-          (by decide) (fun _ => by rw [hpc5]; decide)
-        rw [hx7_5, hx11_5, hult50, if_pos (by simp [hmore]), hpc5] at hs
-        have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 50) + BitVec.signExtend 64 (BitVec.ofInt 13 (-36)) =
-            CODE_BASE + BitVec.ofNat 64 (4 * 41) := by decide
+        have hs := step_BLTU s4 .x7 .x11 (BitVec.ofInt 13 (-28))
+          (fetch_at s4 64 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-28))) (hcode4.trans hcode3_eq) hpc4 rfl (by decide))
+          (by decide) (fun _ => by rw [hpc4]; decide)
+        rw [hx7_4, hx11_4, hult64, if_t (by simp [hmore]), hpc4] at hs
+        have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 64) + BitVec.signExtend 64 (BitVec.ofInt 13 (-28)) =
+            CODE_BASE + BitVec.ofNat 64 (4 * 57) := by decide
         rw [hdst] at hs; exact hs
-      rcases h50 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
-      obtain ⟨kSub, sFin, hrunSub, hpcFin, hx10Fin, hcostSub, hlenFin, hbytesFin⟩ :=
-        ih (idx + 1) pref' s6 hdropTl hmore htlCanon (by rw [hprefLen]; simp only [expandedLen] at hcap; omega)
-          (hcode6.trans (hcode5.trans hcode4_eq)) hpc6
-          (by rw [hreg6, hx1_5]) (by rw [hreg6, hx16_5]) (by rw [hreg6, hx7_5]) (by rw [hreg6, hx11_5])
-          (by rw [hreg6, hx29_5, hprefLen]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_ofNat]; omega)
-          (by rw [hreg6, hx30_5, hprefLen])
-          (by rw [hmem6]; exact hin5) (by rw [hmem6]; exact hout5)
+      rcases h64 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
+      obtain ⟨kSub, sFin, hrunSub, hpcFin, hx10Fin, hcostSub, hlenFin, hbytesFin, hpadFin⟩ :=
+        ih (idx + 1) pref' s5 hdropTl hmore htlCanon (by rw [hprefLen]; simp only [expandedLen] at hcap; omega)
+          (hcode5.trans (hcode4.trans hcode3_eq)) hpc5
+          (by rw [hreg5, hx1_4]) (by rw [hreg5, hx16_4]) (by rw [hreg5, hx7_4]) (by rw [hreg5, hx11_4])
+          (by rw [hreg5, hx29_4, hprefLen]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_ofNat]; omega)
+          (by rw [hreg5, hx30_4, hprefLen]; simp only [expandedLen]; congr 1; omega)
+          (by rw [hmem5]; exact hin4) (by rw [hmem5]; exact hout4) (by rw [hmem5]; exact hpad4)
       have hfullEq : pref ++ expandRuns ((cnt, val) :: tl) = pref' ++ expandRuns tl := by
         simp [pref', expandRuns, List.append_assoc]
-      refine ⟨(4 + 5 * cnt) + (kSub + 1), sFin, ?_, hpcFin, hx10Fin, ?_, ?_, ?_⟩
-      · have hpre4 : stepN 4 s = some s4 := by
-          rw [stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3, stepN_one, hs4]
-        have hpre : stepN (4 + 5 * cnt) s = some s5 := stepN_trans hpre4 hrunIn
-        have hpost : stepN (kSub + 1) s5 = some sFin := by rw [stepN_cons _ _ _ hs6]; exact hrunSub
+      refine ⟨(3 + 4 * cnt) + (kSub + 1), sFin, ?_, hpcFin, hx10Fin, ?_, ?_, ?_, ?_⟩
+      · have hpre3 : stepN 3 s = some s3 := by
+          rw [stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_one, hs3]
+        have hpre : stepN (3 + 4 * cnt) s = some s4 := stepN_trans hpre3 hrunIn
+        have hpost : stepN (kSub + 1) s4 = some sFin := by rw [stepN_cons _ _ _ hs5]; exact hrunSub
         exact stepN_trans hpre hpost
-      · rw [hcost6, hcost5, hcost4, hcost3, hcost2, hcost1] at hcostSub
-        simp only [expandedLen, List.length_cons]
-        refine ⟨by have := hcostSub.1; simp at this ⊢; omega,
-                by have := hcostSub.2.1; simp at this ⊢; omega,
-                by have := hcostSub.2.2.1; simp at this ⊢; omega,
-                by have := hcostSub.2.2.2; simp at this ⊢; omega⟩
+      · rw [hcost5, hcost4, hcost3, hcost2, hcost1] at hcostSub
+        simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv,
+                   expandedLen, List.length_cons] at hcostSub ⊢
+        exact ⟨by omega, by omega, by omega, by omega⟩
       · rw [hfullEq]; exact hlenFin
       · intro k hk
         have hk' : k < (pref' ++ expandRuns tl).length := by rw [← hfullEq]; exact hk
         have hge : (pref ++ expandRuns ((cnt, val) :: tl))[k]'hk = (pref' ++ expandRuns tl)[k]'hk' := by
           simp only [hfullEq]
         rw [hge]; exact hbytesFin k hk'
-    · -- tl = [] -> PC 51 (dec_done)
+      · intro k hk1 hk2
+        rw [hfullEq] at hk1
+        exact hpadFin k hk1 hk2
+    · -- tl = [] -> PC 65 (dec_done)
       have htlNil : tl = [] := List.eq_nil_of_length_eq_zero (by omega)
       subst htlNil
-      have h50 : StepPC s5 (CODE_BASE + BitVec.ofNat 64 (4 * 51)) { branch := 1 } := by
+      have h64 : StepPC s4 (CODE_BASE + BitVec.ofNat 64 (4 * 65)) { branch := 1 } := by
         apply mk_step_pc
-        have hs := step_BLTU s5 .x7 .x11 (BitVec.ofInt 13 (-36))
-          (fetch_at s5 50 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-36))) (hcode5.trans hcode4_eq) hpc5 rfl (by decide))
-          (by decide) (fun h => by rw [hx7_5, hx11_5, hult50] at h; simp [hmore] at h)
-        rw [hx7_5, hx11_5, hult50, if_neg (by simp [hmore]), hpc5, pc_inc 50 (by decide)] at hs; exact hs
-      rcases h50 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
+        have hs := step_BLTU s4 .x7 .x11 (BitVec.ofInt 13 (-28))
+          (fetch_at s4 64 (.BLTU .x7 .x11 (BitVec.ofInt 13 (-28))) (hcode4.trans hcode3_eq) hpc4 rfl (by decide))
+          (by decide) (fun h => by rw [hx7_4, hx11_4, hult64] at h; simp [hmore] at h)
+        rw [hx7_4, hx11_4, hult64, if_f (by simp [hmore]), hpc4, pc_inc 64 (by decide)] at hs; exact hs
+      rcases h64 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
       obtain ⟨sFin, hrunDone, hpcFin, hx10Fin, hcostDone, hmemDone⟩ :=
-        rv64_dec_done pref'.length s6 (hcode6.trans (hcode5.trans hcode4_eq)) hpc6
-          (by rw [hreg6, hx1_5]) (by rw [hreg6, hx16_5]) (by rw [hreg6, hx30_5, hprefLen])
+        rv64_dec_done pref'.length s5 (hcode5.trans (hcode4.trans hcode3_eq)) hpc5
+          (by rw [hreg5, hx1_4]) (by rw [hreg5, hx16_4])
+          (by rw [hreg5, hx30_4, hprefLen]; simp only [expandedLen, Nat.add_zero])
       have hfullEq : pref ++ expandRuns [(cnt, val)] = pref' := by simp [pref', expandRuns]
-      refine ⟨(4 + 5 * cnt) + 4, sFin, ?_, hpcFin, hx10Fin, ?_, ?_, ?_⟩
-      · have hpre4 : stepN 4 s = some s4 := by
-          rw [stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3, stepN_one, hs4]
-        have hpre : stepN (4 + 5 * cnt) s = some s5 := stepN_trans hpre4 hrunIn
-        have hpost : stepN 4 s5 = some sFin := by rw [stepN_cons _ _ _ hs6]; exact hrunDone
+      have hneHdr : ∀ k < 520, ∀ t < 8, OUT_BASE + BitVec.ofNat 64 (8 + k) ≠ OUT_BASE + BitVec.ofNat 64 t := by
+        intro k hk t ht heq
+        have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
+        simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega
+      have hneHdr0 : ∀ k < 520, OUT_BASE + BitVec.ofNat 64 (8 + k) ≠ OUT_BASE := by
+        intro k hk heq
+        have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
+        simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega
+      refine ⟨(3 + 4 * cnt) + 4, sFin, ?_, hpcFin, hx10Fin, ?_, ?_, ?_, ?_⟩
+      · have hpre3 : stepN 3 s = some s3 := by
+          rw [stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_one, hs3]
+        have hpre : stepN (3 + 4 * cnt) s = some s4 := stepN_trans hpre3 hrunIn
+        have hpost : stepN 4 s4 = some sFin := by rw [stepN_cons _ _ _ hs5]; exact hrunDone
         exact stepN_trans hpre hpost
-      · rw [hcostDone, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1]
+      · rw [hcostDone, hcost5, hcost4, hcost3, hcost2, hcost1]
         simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv,
                    expandedLen, List.length_singleton]
-        refine ⟨by omega, by omega, by omega, by omega⟩
+        exact ⟨by omega, by omega, by omega, by omega⟩
       · rw [hfullEq, hmemDone, readDword_writeDword_same]
       · intro k hk
         have hk' : k < pref'.length := by rw [← hfullEq]; exact hk
+        have hk520 : k < 520 := by rw [hprefLen] at hk'; simp only [expandedLen] at hcap; omega
         have hge : (pref ++ expandRuns [(cnt, val)])[k]'hk = pref'[k]'hk' := by
           simp only [hfullEq]
-        rw [hge, hmemDone, hmem6]
+        rw [hge, hmemDone, hmem5]
         unfold readByte
-        have hne : ∀ t : Nat, t < 8 → OUT_BASE + BitVec.ofNat 64 (8 + k) ≠ OUT_BASE + BitVec.ofNat 64 t := by
-          intro t ht heq
-          have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
-          simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega
-        have h0 : OUT_BASE + BitVec.ofNat 64 (8 + k) ≠ OUT_BASE := by
-          intro heq; have hn := congrArg BitVec.toNat heq; have ho : OUT_BASE.toNat = 0x40004000 := rfl
-          simp only [BitVec.toNat_add, BitVec.toNat_ofNat, ho] at hn; omega
-        simp only [writeDword, writeByte, h0, hne 1 (by omega), hne 2 (by omega), hne 3 (by omega),
-                   hne 4 (by omega), hne 5 (by omega), hne 6 (by omega), hne 7 (by omega), ↓reduceIte]
-        exact hout5 k hk'
+        simp only [writeDword, writeByte, hneHdr0 k hk520,
+                   hneHdr k hk520 1 (by omega), hneHdr k hk520 2 (by omega), hneHdr k hk520 3 (by omega),
+                   hneHdr k hk520 4 (by omega), hneHdr k hk520 5 (by omega), hneHdr k hk520 6 (by omega),
+                   hneHdr k hk520 7 (by omega), ↓reduceIte]
+        exact hout4 k hk'
+      · intro k hk1 hk2
+        rw [hfullEq] at hk1
+        rw [hmemDone, hmem5]
+        unfold readByte
+        simp only [writeDword, writeByte, hneHdr0 k hk2,
+                   hneHdr k hk2 1 (by omega), hneHdr k hk2 2 (by omega), hneHdr k hk2 3 (by omega),
+                   hneHdr k hk2 4 (by omega), hneHdr k hk2 5 (by omega), hneHdr k hk2 6 (by omega),
+                   hneHdr k hk2 7 (by omega), ↓reduceIte]
+        exact hpad4 k hk1 hk2
 
-private theorem rv64_decode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
-    (hlen : bs.length ≤ 1024) (hrunsLen : runs.length ≤ 512)
-    (hcanon : canonicalRuns255 runs) (hexp : expandRuns runs = bs) :
-    ∃ steps s',
-      stepN steps (initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)) = some s' ∧
-      s'.pc = HALT_ADDR ∧
-      s'.cost.le (candidateCostBound.eval (max bs.length runs.length)) ∧
-      decodeV3RelateOut rleRelateSpec true s' = some (0#64, some (.bytes bs)) := by
+-- Unified decode execution for ANY well-typed run list (valid -> accept, invalid -> reject)
+private theorem rv64_decode_all (runs : List (Nat × UInt8))
+    (hrunsLen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256) :
+    if validTail 256 0 0 runs = true then
+      ∃ steps s',
+        stepN steps (initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        s'.cost.le (candidateCostBound.eval (max (expandRuns runs).length runs.length)) ∧
+        decodeV3RelateOut rleRelateSpec true s' = some (0#64, some (.bytes (expandRuns runs)))
+    else
+      ∃ steps s',
+        stepN steps (initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        s'.cost.le (candidateCostBound.eval runs.length) ∧
+        decodeV3RelateOut rleRelateSpec true s' = some (1#64, none) := by
   let s0 := initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)
   have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := by change CODE_BASE = CODE_BASE + 0#64; simp
@@ -3366,7 +4176,7 @@ private theorem rv64_decode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
   have hx16_0 : s0.getReg .x16 = OUT_BASE := rfl
   have hcost0 : s0.cost = CostVec.zero := rfl
   have hmem0 : s0.mem = initMemWords IN_BASE (BitVec.ofNat 64 runs.length :: flattenRunsWords runs) := by
-    change initMemWords IN_BASE (encodeV3Val rleRelateSpec.structs [] (.array (.named "RleRun") 0 512) (runsToV3Val runs)) = _
+    change initMemWords IN_BASE (encodeV3Val rleRelateSpec.structs [] (.array (.named "RleRun") 0 511) (runsToV3Val runs)) = _
     rw [encode_runs_eq]
   have hinLen : (BitVec.ofNat 64 runs.length :: flattenRunsWords runs).length = 1 + 2 * runs.length := by
     simp [flattenRunsWords_length]; omega
@@ -3391,6 +4201,16 @@ private theorem rv64_decode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     have e2i : 2 + 2 * j = (2 * j + 1) + 1 := by omega
     simp only [e1i, e2i, List.getElem_cons_succ] at h1 h2
     exact ⟨h1.trans g.1, h2.trans g.2⟩
+  have hpad0 : ∀ k, k < 520 → readByte s0.mem (OUT_BASE + BitVec.ofNat 64 (8 + k)) = 0#8 := by
+    intro k hk
+    rw [hmem0]; unfold readByte initMemWords
+    have hsub : (OUT_BASE + BitVec.ofNat 64 (8 + k) - IN_BASE).toNat = 16392 + k := by
+      have hi : IN_BASE.toNat = 0x40000000 := rfl; have ho : OUT_BASE.toNat = 0x40004000 := rfl
+      simp only [BitVec.toNat_sub, BitVec.toNat_add, BitVec.toNat_ofNat, hi, ho]; omega
+    rw [hsub]; dsimp only
+    have hnone : (BitVec.ofNat 64 runs.length :: flattenRunsWords runs)[(16392 + k) / 8]? = none :=
+      List.getElem?_eq_none (by rw [hinLen]; omega)
+    rw [hnone]
   -- 0: BNE x12, x0, decode_entry(34) -> taken (x12 == 1)
   have h0 : StepPC s0 (CODE_BASE + BitVec.ofNat 64 (4 * 34)) { branch := 1 } := by
     apply mk_step_pc
@@ -3399,7 +4219,7 @@ private theorem rv64_decode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
       (by decide) (fun _ => by rw [hpc0]; decide)
     rw [hx12_0, MachineState.getReg_x0] at hs
     have h10 : (1#64 != 0#64) = true := rfl
-    rw [h10, if_pos rfl, hpc0] at hs
+    rw [h10, if_t rfl, hpc0] at hs
     have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 0) + BitVec.signExtend 64 136#13 =
         CODE_BASE + BitVec.ofNat 64 (4 * 34) := by decide
     rw [hdst] at hs; exact hs
@@ -3415,7 +4235,7 @@ private theorem rv64_decode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
   have h35 : StepReg s2 .x11 (BitVec.ofNat 64 (16 * runs.length)) (CODE_BASE + BitVec.ofNat 64 (4 * 36)) { alu := 1 } := by
     apply mk_step_reg (by decide)
     have hs := step_SLLI s2 .x11 .x5 4#6 (fetch_at s2 35 (.SLLI .x11 .x5 4#6) (hcode2.trans (hcode1.trans hcode0)) hpc2 rfl (by decide))
-    rw [hreg2, if_pos rfl, hpc2, pc_inc 35 (by decide)] at hs
+    rw [hreg2, if_t rfl, hpc2, pc_inc 35 (by decide)] at hs
     have hv : BitVec.ofNat 64 runs.length <<< (4#6 : BitVec 6).toNat = BitVec.ofNat 64 (16 * runs.length) := by
       apply BitVec.eq_of_toNat_eq
       simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
@@ -3427,7 +4247,7 @@ private theorem rv64_decode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
   have h36 : StepReg s3 .x7 (IN_BASE + BitVec.ofNat 64 8) (CODE_BASE + BitVec.ofNat 64 (4 * 37)) { alu := 1 } := by
     apply mk_step_reg (by decide)
     have hs := step_ADDI s3 .x7 .x10 8#12 (fetch_at s3 36 (.ADDI .x7 .x10 8#12) (hcode3.trans (hcode2.trans (hcode1.trans hcode0))) hpc3 rfl (by decide))
-    rw [hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx10_0, hpc3, pc_inc 36 (by decide)] at hs
+    rw [hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, hx10_0, hpc3, pc_inc 36 (by decide)] at hs
     have h8 : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 8 := rfl
     rw [h8] at hs; exact hs
   rcases h36 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
@@ -3435,133 +4255,509 @@ private theorem rv64_decode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
   have h37 : StepReg s4 .x11 (IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length)) (CODE_BASE + BitVec.ofNat 64 (4 * 38)) { alu := 1 } := by
     apply mk_step_reg (by decide)
     have hs := step_ADD s4 .x11 .x7 .x11 (fetch_at s4 37 (.ADD .x11 .x7 .x11) (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0)))) hpc4 rfl (by decide))
-    rw [hreg4, if_pos rfl, hreg4, if_neg (by decide), hreg3, if_pos rfl, hpc4, pc_inc 37 (by decide)] at hs
+    rw [hreg4, if_t rfl, hreg4, if_f (by decide), hreg3, if_t rfl, hpc4, pc_inc 37 (by decide)] at hs
     have hv : IN_BASE + BitVec.ofNat 64 8 + BitVec.ofNat 64 (16 * runs.length) =
         IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) := by
       rw [BitVec.add_assoc]; congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
     rw [hv] at hs; exact hs
   rcases h37 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
-  -- 38: ADDI x29, x16, 8
-  have h38 : StepReg s5 .x29 (OUT_BASE + BitVec.ofNat 64 8) (CODE_BASE + BitVec.ofNat 64 (4 * 39)) { alu := 1 } := by
+  -- 38: ADDI x30, x0, 0
+  have h38 : StepReg s5 .x30 (BitVec.ofNat 64 0) (CODE_BASE + BitVec.ofNat 64 (4 * 39)) { alu := 1 } := by
     apply mk_step_reg (by decide)
-    have hs := step_ADDI s5 .x29 .x16 8#12 (fetch_at s5 38 (.ADDI .x29 .x16 8#12) (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0))))) hpc5 rfl (by decide))
-    rw [hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx16_0, hpc5, pc_inc 38 (by decide)] at hs
-    have h8 : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 8 := rfl
-    rw [h8] at hs; exact hs
+    have hs := step_ADDI s5 .x30 .x0 0#12 (fetch_at s5 38 (.ADDI .x30 .x0 0#12) (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0))))) hpc5 rfl (by decide))
+    rw [MachineState.getReg_x0, add_imm_zero, hpc5, pc_inc 38 (by decide)] at hs; exact hs
   rcases h38 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
-  -- 39: ADDI x30, x0, 0
-  have h39 : StepReg s6 .x30 (BitVec.ofNat 64 0) (CODE_BASE + BitVec.ofNat 64 (4 * 40)) { alu := 1 } := by
-    apply mk_step_reg (by decide)
-    have hs := step_ADDI s6 .x30 .x0 0#12 (fetch_at s6 39 (.ADDI .x30 .x0 0#12) (hcode6.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0)))))) hpc6 rfl (by decide))
-    rw [MachineState.getReg_x0, add_imm_zero, hpc6, pc_inc 39 (by decide)] at hs; exact hs
-  rcases h39 with ⟨s7, hs7, hpc7, hcode7, hmem7, hcost7, hreg7⟩
-  have hcode7_eq : s7.code = loadWords CODE_BASE candidateWords :=
-    hcode7.trans (hcode6.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0))))))
-  have hmem7_eq : s7.mem = s0.mem :=
-    hmem7.trans (hmem6.trans (hmem5.trans (hmem4.trans (hmem3.trans (hmem2.trans hmem1)))))
-  have hcost7_eq : s7.cost = { alu := 5, mem := 1, branch := 1, mulDiv := 0 } := by
-    rw [hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1, hcost0]; rfl
-  have hult40 : BitVec.ult (IN_BASE + BitVec.ofNat 64 8) (IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length)) =
+  have hcode6_eq : s6.code = loadWords CODE_BASE candidateWords :=
+    hcode6.trans (hcode5.trans (hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0)))))
+  have hmem6_eq : s6.mem = s0.mem :=
+    hmem6.trans (hmem5.trans (hmem4.trans (hmem3.trans (hmem2.trans hmem1))))
+  have hcost6_eq : s6.cost = { alu := 4, mem := 1, branch := 1, mulDiv := 0 } := by
+    rw [hcost6, hcost5, hcost4, hcost3, hcost2, hcost1, hcost0]; rfl
+  have hult39 : BitVec.ult (IN_BASE + BitVec.ofNat 64 8) (IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length)) =
       decide (0 < runs.length) := by
     unfold BitVec.ult; have hi : IN_BASE.toNat = 0x40000000 := rfl
     simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hi]; apply decide_eq_decide.mpr; omega
-  have hx7_7 : s7.getReg .x7 = IN_BASE + BitVec.ofNat 64 8 := by
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_pos rfl]
-  have hx11_7 : s7.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) := by
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_pos rfl]
-  -- 40: BGEU x7, x11, dec_done(51) (delta = +44)
+  have hx7_6 : s6.getReg .x7 = IN_BASE + BitVec.ofNat 64 8 := by
+    rw [hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_t rfl]
+  have hx11_6 : s6.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 + 16 * runs.length) := by
+    rw [hreg6, if_f (by decide), hreg5, if_t rfl]
+  -- 39: BGEU x7, x11, dec_done(65) (delta = +104)
   cases runs with
   | nil =>
-    have hbsNil : bs = [] := by simpa [expandRuns] using hexp.symm
-    subst hbsNil
-    have h40 : StepPC s7 (CODE_BASE + BitVec.ofNat 64 (4 * 51)) { branch := 1 } := by
+    simp only [validTail, ↓reduceIte]
+    have h39 : StepPC s6 (CODE_BASE + BitVec.ofNat 64 (4 * 65)) { branch := 1 } := by
       apply mk_step_pc
-      have hs := step_BGEU s7 .x7 .x11 44#13 (fetch_at s7 40 (.BGEU .x7 .x11 44#13) hcode7_eq hpc7 rfl (by decide))
-        (by decide) (fun _ => by rw [hpc7]; decide)
-      rw [hx7_7, hx11_7, hult40] at hs
-      simp only [List.length_nil, Nat.lt_irrefl, decide_false, Bool.not_false, ↓reduceIte, hpc7] at hs
-      have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 40) + BitVec.signExtend 64 44#13 =
-          CODE_BASE + BitVec.ofNat 64 (4 * 51) := by decide
+      have hs := step_BGEU s6 .x7 .x11 104#13 (fetch_at s6 39 (.BGEU .x7 .x11 104#13) hcode6_eq hpc6 rfl (by decide))
+        (by decide) (fun _ => by rw [hpc6]; decide)
+      rw [hx7_6, hx11_6, hult39] at hs
+      simp only [List.length_nil, Nat.lt_irrefl, decide_false, Bool.not_false, ↓reduceIte, hpc6] at hs
+      have hdst : CODE_BASE + BitVec.ofNat 64 (4 * 39) + BitVec.signExtend 64 104#13 =
+          CODE_BASE + BitVec.ofNat 64 (4 * 65) := by decide
       rw [hdst] at hs; exact hs
-    rcases h40 with ⟨s8, hs8, hpc8, hcode8, _, hcost8, hreg8⟩
+    rcases h39 with ⟨s7, hs7, hpc7, hcode7, _, hcost7, hreg7⟩
     obtain ⟨sFin, hrunD, hpcFin, hx10Fin, hcostD, hmemD⟩ :=
-      rv64_dec_done 0 s8 (hcode8.trans hcode7_eq) hpc8
-        (by rw [hreg8, hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx1_0])
-        (by rw [hreg8, hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx16_0])
-        (by rw [hreg8, hreg7, if_pos rfl])
-    refine ⟨11, sFin, ?_, hpcFin, ?_, ?_⟩
-    · rw [show (11 : Nat) = (((((((3 + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1 by rfl,
+      rv64_dec_done 0 s7 (hcode7.trans hcode6_eq) hpc7
+        (by rw [hreg7, hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, hx1_0])
+        (by rw [hreg7, hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, hx16_0])
+        (by rw [hreg7, hreg6, if_t rfl])
+    refine ⟨10, sFin, ?_, hpcFin, ?_, ?_⟩
+    · rw [show (10 : Nat) = ((((((3 + 1) + 1) + 1) + 1) + 1) + 1) + 1 by rfl,
           stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3, stepN_cons _ _ _ hs4,
-          stepN_cons _ _ _ hs5, stepN_cons _ _ _ hs6, stepN_cons _ _ _ hs7, stepN_cons _ _ _ hs8]
+          stepN_cons _ _ _ hs5, stepN_cons _ _ _ hs6, stepN_cons _ _ _ hs7]
       exact hrunD
-    · rw [hcostD, hcost8, hcost7_eq, candidateCostBound_eval]
+    · rw [hcostD, hcost7, hcost6_eq, candidateCostBound_eval]
       simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv]
-      refine ⟨by omega, by omega, by omega, by omega⟩
+      exact ⟨by omega, by omega, by omega, by omega⟩
     · exact decodeV3RelateOut_rle_dec sFin [] hx10Fin
-        (decodeV3ValFromMemAux_bytes OUT_BASE sFin.mem [] (by decide)
-          (by rw [hmemD, readDword_writeDword_same]; rfl) (fun _ hk => by cases hk))
+        (decodeV3ValFromMemAux_bytes sFin.mem [] (by decide)
+          (by rw [hmemD, readDword_writeDword_same]; rfl) (fun _ hk => by cases hk) (fun _ _ hk => by simp at hk))
   | cons hd tl =>
-    have h40 : StepPC s7 (CODE_BASE + BitVec.ofNat 64 (4 * 41)) { branch := 1 } := by
+    have h39 : StepPC s6 (CODE_BASE + BitVec.ofNat 64 (4 * 40)) { branch := 1 } := by
       apply mk_step_pc
-      have hs := step_BGEU s7 .x7 .x11 44#13 (fetch_at s7 40 (.BGEU .x7 .x11 44#13) hcode7_eq hpc7 rfl (by decide))
-        (by decide) (fun h => by rw [hx7_7, hx11_7, hult40] at h; simp at h)
-      rw [hx7_7, hx11_7, hult40] at hs
+      have hs := step_BGEU s6 .x7 .x11 104#13 (fetch_at s6 39 (.BGEU .x7 .x11 104#13) hcode6_eq hpc6 rfl (by decide))
+        (by decide) (fun h => by rw [hx7_6, hx11_6, hult39] at h; simp at h)
+      rw [hx7_6, hx11_6, hult39] at hs
       have hpos : 0 < (hd :: tl).length := by simp
-      simp only [hpos, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpc7, pc_inc 40 (by decide)] at hs
+      simp only [hpos, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hpc6, pc_inc 39 (by decide)] at hs
       exact hs
+    rcases h39 with ⟨s7, hs7, hpc7, hcode7, hmem7, hcost7, hreg7⟩
+    -- 40: ADDI x12, x0, 256
+    have h40 : StepReg s7 .x12 (BitVec.ofNat 64 256) (CODE_BASE + BitVec.ofNat 64 (4 * 41)) { alu := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_ADDI s7 .x12 .x0 256#12 (fetch_at s7 40 (.ADDI .x12 .x0 256#12) (hcode7.trans hcode6_eq) hpc7 rfl (by decide))
+      rw [MachineState.getReg_x0, hpc7, pc_inc 40 (by decide)] at hs
+      have hv : (0#64 : Word) + BitVec.signExtend 64 256#12 = BitVec.ofNat 64 256 := rfl
+      rw [hv] at hs; exact hs
     rcases h40 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
-    have hexpLen : expandedLen (hd :: tl) = bs.length := by rw [← hexp, expandRuns_length]
-    obtain ⟨kOut, sFin, hrunOut, hpcFin, hx10Fin, hcostOut, hlenFin, hbytesFin⟩ :=
-      rv64_dec_outer (hd :: tl) hrunsLen (hd :: tl) 0 [] s8 rfl (by simp) hcanon
-        (by simp [hexpLen]; exact hlen) (hcode8.trans hcode7_eq) hpc8
-        (by rw [hreg8, hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx1_0])
-        (by rw [hreg8, hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, hx16_0])
-        (by rw [hreg8, hx7_7])
-        (by rw [hreg8, hx11_7])
-        (by rw [hreg8, hreg7, if_neg (by decide), hreg6, if_pos rfl]; rfl)
-        (by rw [hreg8, hreg7, if_pos rfl]; rfl)
-        (by rw [hmem8, hmem7_eq]; exact hinRuns)
-        (fun _ hk => by cases hk)
-    refine ⟨kOut + 8, sFin, ?_, hpcFin, ?_, ?_⟩
-    · rw [show kOut + 8 = (((((((kOut + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1 by omega,
+    -- 41: ADDI x13, x0, 0
+    have h41 : StepReg s8 .x13 (BitVec.ofNat 64 0) (CODE_BASE + BitVec.ofNat 64 (4 * 42)) { alu := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_ADDI s8 .x13 .x0 0#12 (fetch_at s8 41 (.ADDI .x13 .x0 0#12) (hcode8.trans (hcode7.trans hcode6_eq)) hpc8 rfl (by decide))
+      rw [MachineState.getReg_x0, add_imm_zero, hpc8, pc_inc 41 (by decide)] at hs; exact hs
+    rcases h41 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
+    -- 42: ADDI x14, x0, 255
+    have h42 : StepReg s9 .x14 255#64 (CODE_BASE + BitVec.ofNat 64 (4 * 43)) { alu := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_ADDI s9 .x14 .x0 255#12 (fetch_at s9 42 (.ADDI .x14 .x0 255#12) (hcode9.trans (hcode8.trans (hcode7.trans hcode6_eq))) hpc9 rfl (by decide))
+      rw [MachineState.getReg_x0, hpc9, pc_inc 42 (by decide)] at hs
+      have hv : (0#64 : Word) + BitVec.signExtend 64 255#12 = 255#64 := rfl
+      rw [hv] at hs; exact hs
+    rcases h42 with ⟨s10, hs10, hpc10, hcode10, hmem10, hcost10, hreg10⟩
+    -- 43: ADDI x15, x0, 511
+    have h43 : StepReg s10 .x15 511#64 (CODE_BASE + BitVec.ofNat 64 (4 * 44)) { alu := 1 } := by
+      apply mk_step_reg (by decide)
+      have hs := step_ADDI s10 .x15 .x0 511#12 (fetch_at s10 43 (.ADDI .x15 .x0 511#12) (hcode10.trans (hcode9.trans (hcode8.trans (hcode7.trans hcode6_eq)))) hpc10 rfl (by decide))
+      rw [MachineState.getReg_x0, hpc10, pc_inc 43 (by decide)] at hs
+      have hv : (0#64 : Word) + BitVec.signExtend 64 511#12 = 511#64 := rfl
+      rw [hv] at hs; exact hs
+    rcases h43 with ⟨s11, hs11, hpc11, hcode11, hmem11, hcost11, hreg11⟩
+    have hcode11_eq : s11.code = loadWords CODE_BASE candidateWords :=
+      hcode11.trans (hcode10.trans (hcode9.trans (hcode8.trans (hcode7.trans hcode6_eq))))
+    have hmem11_eq : s11.mem = s0.mem :=
+      hmem11.trans (hmem10.trans (hmem9.trans (hmem8.trans (hmem7.trans hmem6_eq))))
+    have hcost11_eq : s11.cost = { alu := 8, mem := 1, branch := 2, mulDiv := 0 } := by
+      rw [hcost11, hcost10, hcost9, hcost8, hcost7, hcost6_eq]; rfl
+    have hpre11 : stepN 11 s0 = some s11 := by
+      rw [show (11 : Nat) = ((((((((((0 + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1 by rfl,
           stepN_cons _ _ _ hs1, stepN_cons _ _ _ hs2, stepN_cons _ _ _ hs3, stepN_cons _ _ _ hs4,
-          stepN_cons _ _ _ hs5, stepN_cons _ _ _ hs6, stepN_cons _ _ _ hs7, stepN_cons _ _ _ hs8]
-      exact hrunOut
-    · rw [hcost8, hcost7_eq] at hcostOut
-      have hmlen : (hd :: tl).length ≤ bs.length := by
-        rw [← hexpLen]; exact canonicalRuns255_length_le_expandedLen (hd :: tl) hcanon
-      have hsz : bs.length ≤ max bs.length (hd :: tl).length := Nat.le_max_left _ _
+          stepN_cons _ _ _ hs5, stepN_cons _ _ _ hs6, stepN_cons _ _ _ hs7, stepN_cons _ _ _ hs8,
+          stepN_cons _ _ _ hs9, stepN_cons _ _ _ hs10, stepN_one, hs11]
+    have hval := rv64_dec_val_loop (hd :: tl) hrunsLen hrb (hd :: tl) 0 256 0 0 s11 rfl (by simp)
+      (by decide) (by decide) (by decide) hcode11_eq hpc11
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, hx1_0])
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, hx7_6])
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, hx10_0])
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, hx11_6])
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_t rfl])
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_t rfl])
+      (by rw [hreg11, if_f (by decide), hreg10, if_t rfl])
+      (by rw [hreg11, if_t rfl])
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, hx16_0])
+      (by rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, hreg6, if_t rfl])
+      (by rw [hmem11_eq]; exact hinRuns)
+    by_cases hvt : validTail 256 0 0 (hd :: tl) = true
+    · simp only [hvt, ↓reduceIte] at hval ⊢
+      obtain ⟨hcanon, hexpLe⟩ := (validTail_init_iff (hd :: tl) hrb).mp hvt
+      obtain ⟨kVal, sVal, hrunVal, hpcVal, hcodeVal, hmemVal, hcostVal, hx1V, hx10V, hx11V, hx16V, hx30V⟩ := hval
+      have hcodeVal_eq : sVal.code = loadWords CODE_BASE candidateWords := hcodeVal.trans hcode11_eq
+      have hmemVal_eq : sVal.mem = s0.mem := hmemVal.trans hmem11_eq
+      -- 55: ADDI x7, x10, 8
+      have h55 : StepReg sVal .x7 (IN_BASE + BitVec.ofNat 64 8) (CODE_BASE + BitVec.ofNat 64 (4 * 56)) { alu := 1 } := by
+        apply mk_step_reg (by decide)
+        have hs := step_ADDI sVal .x7 .x10 8#12 (fetch_at sVal 55 (.ADDI .x7 .x10 8#12) hcodeVal_eq hpcVal rfl (by decide))
+        rw [hx10V, hpcVal, pc_inc 55 (by decide)] at hs
+        have h8 : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 8 := rfl
+        rw [h8] at hs; exact hs
+      rcases h55 with ⟨sP1, hsP1, hpcP1, hcodeP1, hmemP1, hcostP1, hregP1⟩
+      -- 56: ADDI x29, x16, 8
+      have h56 : StepReg sP1 .x29 (OUT_BASE + BitVec.ofNat 64 8) (CODE_BASE + BitVec.ofNat 64 (4 * 57)) { alu := 1 } := by
+        apply mk_step_reg (by decide)
+        have hs := step_ADDI sP1 .x29 .x16 8#12 (fetch_at sP1 56 (.ADDI .x29 .x16 8#12) (hcodeP1.trans hcodeVal_eq) hpcP1 rfl (by decide))
+        rw [hregP1, if_f (by decide), hx16V, hpcP1, pc_inc 56 (by decide)] at hs
+        have h8 : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 8 := rfl
+        rw [h8] at hs; exact hs
+      rcases h56 with ⟨sP2, hsP2, hpcP2, hcodeP2, hmemP2, hcostP2, hregP2⟩
+      obtain ⟨kOut, sFin, hrunOut, hpcFin, hx10Fin, hcostOut, hlenFin, hbytesFin, hpadFin⟩ :=
+        rv64_dec_outer (hd :: tl) hrunsLen (hd :: tl) 0 [] sP2 rfl (by simp) hcanon
+          (by simpa using hexpLe) (hcodeP2.trans (hcodeP1.trans hcodeVal_eq)) hpcP2
+          (by rw [hregP2, if_f (by decide), hregP1, if_f (by decide), hx1V])
+          (by rw [hregP2, if_f (by decide), hregP1, if_f (by decide), hx16V])
+          (by rw [hregP2, if_f (by decide), hregP1, if_t rfl])
+          (by rw [hregP2, if_f (by decide), hregP1, if_f (by decide), hx11V])
+          (by rw [hregP2, if_t rfl]; rfl)
+          (by rw [hregP2, if_f (by decide), hregP1, if_f (by decide), hx30V]; simp)
+          (by rw [hmemP2, hmemP1, hmemVal_eq]; exact hinRuns)
+          (fun _ hk => by cases hk)
+          (fun k _ hk => by rw [hmemP2, hmemP1, hmemVal_eq]; exact hpad0 k hk)
+      refine ⟨((11 + kVal) + 2) + kOut, sFin, ?_, hpcFin, ?_, ?_⟩
+      · have h2p : stepN 2 sVal = some sP2 := by rw [stepN_cons _ _ _ hsP1, stepN_one, hsP2]
+        exact stepN_trans (stepN_trans (stepN_trans hpre11 hrunVal) h2p) hrunOut
+      · rw [hcostP2, hcostP1] at hcostOut
+        rw [hcost11_eq] at hcostVal
+        have hmlen : (hd :: tl).length ≤ expandedLen (hd :: tl) :=
+          canonicalRuns255_length_le_expandedLen (hd :: tl) hcanon
+        have hsz : expandedLen (hd :: tl) ≤ max (expandRuns (hd :: tl)).length (hd :: tl).length := by
+          rw [expandRuns_length]; exact Nat.le_max_left _ _
+        rw [candidateCostBound_eval]
+        simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at hcostVal hcostOut ⊢
+        exact ⟨by omega, by omega, by omega, by omega⟩
+      · simp only [List.nil_append] at hlenFin hbytesFin hpadFin
+        have hlenBs : (expandRuns (hd :: tl)).length ≤ 511 := by rw [expandRuns_length]; exact hexpLe
+        exact decodeV3RelateOut_rle_dec sFin (expandRuns (hd :: tl)) hx10Fin
+          (decodeV3ValFromMemAux_bytes sFin.mem (expandRuns (hd :: tl)) hlenBs hlenFin hbytesFin
+            (fun k hk1 hk2 => hpadFin k hk1 (by omega)))
+    · have hvtF : validTail 256 0 0 (hd :: tl) = false := Bool.eq_false_iff.mpr hvt
+      simp only [hvtF, Bool.false_eq_true, ↓reduceIte] at hval ⊢
+      obtain ⟨kVal, sFin, hrunVal, hpcFin, hx10Fin, hcostVal⟩ := hval
+      refine ⟨11 + kVal, sFin, stepN_trans hpre11 hrunVal, hpcFin, ?_, decodeV3RelateOut_rle_rej sFin true hx10Fin⟩
+      rw [hcost11_eq] at hcostVal
       rw [candidateCostBound_eval]
-      simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at hcostOut ⊢
-      refine ⟨by have := hcostOut.1; rw [hexpLen] at this; omega,
-              by have := hcostOut.2.1; rw [hexpLen] at this; omega,
-              by have := hcostOut.2.2.1; rw [hexpLen] at this; omega,
-              by have := hcostOut.2.2.2; omega⟩
-    · simp only [List.nil_append, hexp] at hlenFin hbytesFin
-      exact decodeV3RelateOut_rle_dec sFin bs hx10Fin
-        (decodeV3ValFromMemAux_bytes OUT_BASE sFin.mem bs hlen hlenFin hbytesFin)
+      simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at hcostVal ⊢
+      exact ⟨by omega, by omega, by omega, by omega⟩
 
-/-! ## 5. Exact Top-Level Challenge Theorems -/
+/-! ## 5. Binary-Backed `v3RelateRunBin` Equivalence & Exact Top-Level Challenge Theorems -/
+
+private theorem runUntilHaltAux_of_stepN (k budget : Nat) :
+    ∀ (s s' : MachineState),
+      k ≤ budget →
+      s.code HALT_ADDR = none →
+      stepN k s = some s' →
+      s'.pc = HALT_ADDR →
+      runUntilHaltAux budget s = some s' := by
+  induction k generalizing budget with
+  | zero =>
+    intro s s' _ _ hstep hpc
+    simp only [stepN_zero, Option.some.injEq] at hstep
+    subst hstep
+    cases budget with
+    | zero => simp [runUntilHaltAux, hpc]
+    | succ b => simp [runUntilHaltAux, hpc]
+  | succ m ih =>
+    intro s s' hle hcode hstep hpc
+    cases budget with
+    | zero => omega
+    | succ b =>
+      unfold stepN at hstep
+      cases hs : step s with
+      | none => rw [hs] at hstep; cases hstep
+      | some s1 =>
+        rw [hs] at hstep; dsimp only at hstep
+        have hne : s.pc ≠ HALT_ADDR := by
+          intro heq
+          have hnone : step s = none := by unfold step; rw [heq, hcode]
+          rw [hnone] at hs; cases hs
+        have hbq : (s.pc == HALT_ADDR) = false := beq_false_of_ne hne
+        unfold runUntilHaltAux
+        rw [hbq]; simp only [Bool.false_eq_true, ↓reduceIte, hs]
+        have hcode1 : s1.code HALT_ADDR = none := by rw [step_code hs]; exact hcode
+        exact ih b s1 s' (by omega) hcode1 hstep hpc
+
+private theorem candidateCostBound_totalSteps_le (n m : Nat) (h : n ≤ m) :
+    candidateCostBound.totalSteps n ≤ candidateCostBound.totalSteps m := by
+  unfold CostBound.totalSteps
+  rw [candidateCostBound_eval, candidateCostBound_eval]
+  unfold CostVec.total; dsimp only
+  omega
+
+private theorem stepN_le_maxSteps {s s' : MachineState} {k sz maxSz : Nat}
+    (hcost0 : s.cost = CostVec.zero)
+    (hstep : stepN k s = some s')
+    (hle : s'.cost.le (candidateCostBound.eval sz))
+    (hsz : sz ≤ maxSz) :
+    k ≤ candidateCostBound.totalSteps maxSz := by
+  have htot := stepN_cost_total hstep
+  rw [hcost0] at htot
+  have hz : CostVec.zero.total = 0 := rfl
+  rw [hz, Nat.zero_add] at htot
+  have hleT : s'.cost.total ≤ candidateCostBound.totalSteps sz := by
+    unfold CostBound.totalSteps CostVec.total
+    have := hle.1; have := hle.2.1; have := hle.2.2.1; have := hle.2.2.2
+    omega
+  have hmono := candidateCostBound_totalSteps_le sz maxSz hsz
+  omega
+
+private theorem v3RelateRunBin_fwd_eq :
+    (fun v => v3RelateRunBin rleRelateSpec candidateWords candidateCostBound false v) = rleFwd := by
+  funext v
+  unfold v3RelateRunBin
+  dsimp only
+  by_cases hty : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.lhs.ty = true
+  · simp only [hty, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have htyP : V3Val.hasType rleRelateSpec.structs [] v (.bytes 0 511) := hty
+    obtain ⟨bs, rfl, hbsLen⟩ := (hasType_rleBytes_iff v).mp htyP
+    obtain ⟨hcan, hexp, hrunsLen'⟩ := rleEncode255_canonical_and_expand bs
+    let runs := rleEncode255 bs
+    have hrunsLen : runs.length ≤ 511 := by dsimp only [runs]; omega
+    have hrb : ∀ r ∈ runs, r.1 < 256 := by
+      intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
+      have := canonicalRuns255_all_bounds runs hcan i hi; omega
+    obtain ⟨k, s', hstep, hpc, hcost, hdec⟩ := rv64_encode_exec bs runs hbsLen hrunsLen hrb rfl
+    have hcodeNone : (initV3RelateState rleRelateSpec candidateWords false (.bytes bs)).code HALT_ADDR = none :=
+      loadWords_haltAddr_none candidateWords (by decide)
+    have hszLe : max bs.length runs.length ≤ max (v3RelateValSize (.bytes bs)) (max 511 511) := by
+      simp only [v3RelateValSize]; omega
+    have hkLe : k ≤ candidateCostBound.totalSteps (max (v3RelateValSize (.bytes bs)) (max 511 511)) :=
+      stepN_le_maxSteps rfl hstep hcost hszLe
+    have hrun := runUntilHaltAux_of_stepN k _ _ _ hkLe hcodeNone hstep hpc
+    have hrngL : v3TypeSizeRange rleRelateSpec.lhs.ty = (0, 511) := rfl
+    have hrngR : v3TypeSizeRange rleRelateSpec.rhs.ty = (0, 511) := rfl
+    rw [hrngL, hrngR]; dsimp only
+    rw [hrun]; dsimp only; rw [hdec]
+    change some (runsToV3Val runs) = rleFwd (.bytes bs)
+    unfold rleFwd; dsimp only; rw [if_t hbsLen]
+  · have htyF : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.lhs.ty = false :=
+      Bool.eq_false_iff.mpr hty
+    simp only [Bool.false_eq_true, ↓reduceIte, htyF, Bool.not_false]
+    cases v with
+    | bytes bs =>
+      have hgt : ¬ bs.length ≤ 511 := fun hle =>
+        hty ((hasType_rleBytes_iff (.bytes bs)).mpr ⟨bs, rfl, hle⟩)
+      unfold rleFwd; dsimp only; rw [if_f hgt]
+    | _ => rfl
+
+private theorem v3RelateRunBin_inv_eq :
+    (fun v => v3RelateRunBin rleRelateSpec candidateWords candidateCostBound true v) = rleInv := by
+  funext v
+  unfold v3RelateRunBin
+  dsimp only
+  by_cases hty : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.rhs.ty = true
+  · simp only [hty, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have htyP : V3Val.hasType rleRelateSpec.structs [] v (.array (.named "RleRun") 0 511) := hty
+    obtain ⟨runs, rfl, hrunsLen, hrb⟩ := (hasType_rleRuns_iff v).mp htyP
+    have hall := rv64_decode_all runs hrunsLen hrb
+    have hcodeNone : (initV3RelateState rleRelateSpec candidateWords true (runsToV3Val runs)).code HALT_ADDR = none :=
+      loadWords_haltAddr_none candidateWords (by decide)
+    have hrngL : v3TypeSizeRange rleRelateSpec.lhs.ty = (0, 511) := rfl
+    have hrngR : v3TypeSizeRange rleRelateSpec.rhs.ty = (0, 511) := rfl
+    rw [hrngL, hrngR]; dsimp only
+    by_cases hvt : validTail 256 0 0 runs = true
+    · simp only [hvt, ↓reduceIte] at hall
+      obtain ⟨hcan, hexpLe⟩ := (validTail_init_iff runs hrb).mp hvt
+      obtain ⟨k, s', hstep, hpc, hcost, hdec⟩ := hall
+      have hszLe : max (expandRuns runs).length runs.length ≤
+          max (v3RelateValSize (runsToV3Val runs)) (max 511 511) := by
+        rw [expandRuns_length]; simp only [v3RelateValSize, runsToV3Val, List.length_map]; omega
+      have hkLe := stepN_le_maxSteps rfl hstep hcost hszLe
+      have hrun := runUntilHaltAux_of_stepN k _ _ _ hkLe hcodeNone hstep hpc
+      rw [hrun]; dsimp only; rw [hdec]
+      change some (.bytes (expandRuns runs)) = rleInv (runsToV3Val runs)
+      simp only [rleInv, v3ValToRuns?, runsToV3Val, v3ValToRunsAux_runs runs hrb,
+                 hrunsLen, (canonicalRuns255Bool_iff runs).mpr hcan, hexpLe,
+                 decide_true, Bool.and_self, ↓reduceIte]
+    · have hvtF : validTail 256 0 0 runs = false := Bool.eq_false_iff.mpr hvt
+      simp only [hvtF, Bool.false_eq_true, ↓reduceIte] at hall
+      obtain ⟨k, s', hstep, hpc, hcost, hdec⟩ := hall
+      have hszLe : runs.length ≤ max (v3RelateValSize (runsToV3Val runs)) (max 511 511) := by
+        simp only [v3RelateValSize, runsToV3Val, List.length_map]; omega
+      have hkLe := stepN_le_maxSteps rfl hstep hcost hszLe
+      have hrun := runUntilHaltAux_of_stepN k _ _ _ hkLe hcodeNone hstep hpc
+      rw [hrun]; dsimp only; rw [hdec]
+      change none = rleInv (runsToV3Val runs)
+      have hcondF : (decide (runs.length ≤ 511) && canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511)) = false := by
+        apply Bool.eq_false_iff.mpr
+        intro ht
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
+        exact hvt ((validTail_init_iff runs hrb).mpr ⟨(canonicalRuns255Bool_iff runs).mp ht.1.2, ht.2⟩)
+      simp only [rleInv, v3ValToRuns?, runsToV3Val, v3ValToRunsAux_runs runs hrb, hcondF, Bool.false_eq_true, ↓reduceIte]
+  · have htyF : V3Val.hasTypeBool rleRelateSpec.structs rleRelateSpec.enums V3_TYPE_FUEL v rleRelateSpec.rhs.ty = false :=
+      Bool.eq_false_iff.mpr hty
+    simp only [htyF, Bool.not_false, ↓reduceIte]
+    unfold rleInv
+    cases htr : v3ValToRuns? v with
+    | none => rfl
+    | some runs =>
+      by_cases hcond : (decide (runs.length ≤ 511) && canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511)) = true
+      · simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+        cases v with
+        | arr xs =>
+          obtain ⟨hxs, hrb⟩ := v3ValToRunsAux_sound xs runs htr
+          exact absurd ((hasType_rleRuns_iff (.arr xs)).mpr ⟨runs, by simp [runsToV3Val, hxs], hcond.1.1, hrb⟩) hty
+        | _ => simp [v3ValToRuns?] at htr
+      · have hcondF : (decide (runs.length ≤ 511) && canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511)) = false :=
+          Bool.eq_false_iff.mpr hcond
+        simp only [hcondF, Bool.false_eq_true, ↓reduceIte]
+
+private theorem v3ValEqAux_runs_refl (runs : List (Nat × UInt8))
+    (hrb : ∀ r ∈ runs, r.1 < 256) :
+    v3ValEqAux 32 (runsToV3Val runs) (runsToV3Val runs) = some true := by
+  unfold runsToV3Val v3ValEqAux
+  induction runs with
+  | nil => simp [v3ValEqAux.v3ValListEqAux]
+  | cons hd tl ih =>
+    rcases hd with ⟨n, b⟩
+    have hn : n < 256 := hrb (n, b) (by simp)
+    have hb : b.toNat < 256 := b.toNat_lt
+    have hhd : v3ValEqAux 31 (rleRunVal (n, b)) (rleRunVal (n, b)) = some true := by
+      unfold rleRunVal v3ValEqAux
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      unfold v3ValEqAux.v3FieldListEqAux
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      have h1 : v3ValEqAux 30 (.u8 n) (.u8 n) = some true := by
+        unfold v3ValEqAux; simp [hn]
+      have h2 : v3ValEqAux 30 (.u8 b.toNat) (.u8 b.toNat) = some true := by
+        unfold v3ValEqAux; simp [hb]
+      rw [h1]
+      unfold v3ValEqAux.v3FieldListEqAux
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h2]
+      simp [v3ValEqAux.v3FieldListEqAux]
+    simp only [List.map_cons]
+    unfold v3ValEqAux.v3ValListEqAux
+    rw [hhd]
+    exact ih (fun r hr => hrb r (by simp [hr]))
 
 private theorem rle_total_correct :
     TotalCorrectV3Spec (.relate rleRelateSpec) candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, ?_, ⟨rleFwd, rleInv, rle_roundTripSound⟩⟩
-  intro a b hrel
-  obtain ⟨bs, runs, rfl, rfl, hbsLen, hrunsLen, hcanon, hexp⟩ := (v3RelateHolds_rle_iff a b).mp hrel
-  have hrb : ∀ r ∈ runs, r.1 < 256 := by
-    intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
-    have := canonicalRuns255_all_bounds runs hcanon i hi; omega
-  have henc : rleEncode255 bs = runs := by rw [← hexp]; exact rleEncode255_expandRuns runs hcanon
-  have hsz : max (v3RelateValSize (.bytes bs)) (v3RelateValSize (runsToV3Val runs)) =
-      max bs.length runs.length := by
-    simp [v3RelateValSize, runsToV3Val]
-  rw [hsz]
-  exact ⟨rv64_encode_exec bs runs hbsLen hrunsLen hrb henc,
-         rv64_decode_exec bs runs hbsLen hrunsLen hcanon hexp⟩
+  apply totalCorrectV3Spec_relate_of_noSeed (d := rleRelateSpec) (by decide) (by decide) candidateWords_noSeed
+  · -- 1. Forward & inverse execution on all related pairs
+    intro a b hrel
+    obtain ⟨bs, runs, rfl, rfl, hbsLen, hrunsLen, hcanon, hexp⟩ := (v3RelateHolds_rle_iff a b).mp hrel
+    have hrb : ∀ r ∈ runs, r.1 < 256 := by
+      intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
+      have := canonicalRuns255_all_bounds runs hcanon i hi; omega
+    have henc : rleEncode255 bs = runs := by rw [← hexp]; exact rleEncode255_expandRuns runs hcanon
+    have hsz : max (v3RelateValSize (.bytes bs)) (v3RelateValSize (runsToV3Val runs)) =
+        max bs.length runs.length := by
+      simp [v3RelateValSize, runsToV3Val]
+    rw [hsz]
+    have hdec := rv64_decode_all runs hrunsLen hrb
+    have hvt : validTail 256 0 0 runs = true :=
+      (validTail_init_iff runs hrb).mpr ⟨hcanon, by rw [← expandRuns_length, hexp]; exact hbsLen⟩
+    simp only [hvt, ↓reduceIte, hexp] at hdec
+    exact ⟨rv64_encode_exec bs runs hbsLen hrunsLen hrb henc, hdec⟩
+  · -- 2a. Reject invalid LHS (vacuous: every Bytes[0..511] has a canonical encoding in Array<RleRun>[0..511])
+    intro a haTy hno
+    obtain ⟨bs, rfl, hbsLen⟩ := (hasType_rleBytes_iff a).mp haTy
+    obtain ⟨hcan, hexp, hlenR⟩ := rleEncode255_canonical_and_expand bs
+    exact absurd ⟨runsToV3Val (rleEncode255 bs),
+      (v3RelateHolds_rle_iff _ _).mpr ⟨bs, rleEncode255 bs, rfl, rfl, hbsLen, by omega, hcan, hexp⟩⟩ hno
+  · -- 2b. Reject invalid / non-canonical RHS with status = 1#64 within cb
+    intro b hbTy hno
+    obtain ⟨runs, rfl, hrunsLen, hrb⟩ := (hasType_rleRuns_iff b).mp hbTy
+    have hvtF : validTail 256 0 0 runs = false := by
+      apply Bool.eq_false_iff.mpr; intro hvt
+      obtain ⟨hcan, hexpLe⟩ := (validTail_init_iff runs hrb).mp hvt
+      exact hno ⟨.bytes (expandRuns runs),
+        (v3RelateHolds_rle_iff _ _).mpr ⟨expandRuns runs, runs, rfl, rfl, by rw [expandRuns_length]; exact hexpLe, hrunsLen, hcan, rfl⟩⟩
+    have hdec := rv64_decode_all runs hrunsLen hrb
+    simp only [hvtF, Bool.false_eq_true, ↓reduceIte] at hdec
+    simpa [v3RelateValSize, runsToV3Val] using hdec
+  · -- 3. Binary-backed RoundTripSound
+    rw [v3RelateRunBin_fwd_eq, v3RelateRunBin_inv_eq]
+    exact rle_roundTripSound
+  · -- 4. Declared roundtrip clauses (encode_then_decode & decode_then_encode)
+    intro rt hrt
+    dsimp only
+    rw [v3RelateRunBin_fwd_eq, v3RelateRunBin_inv_eq]
+    let envRt : V3Env :=
+      { vars := [], oldVars := [], defs := rleRelateSpec.defs, structs := rleRelateSpec.structs,
+         enums := [], relateFwd := some rleFwd, relateInv := some rleInv }
+    change evalV3Pred envRt rt.body
+    simp only [rleRelateSpec, List.mem_cons, List.not_mem_nil, or_false] at hrt
+    rcases hrt with rfl | rfl
+    · -- encode_then_decode: forall b : Bytes[0..511]: decode(encode(b)) == b
+      unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+      simp only [↓reduceIte]
+      intro v hv
+      obtain ⟨bs, rfl, hbsLen⟩ := (hasType_rleBytes_iff v).mp hv
+      unfold evalV3PredValAux
+      change evalV3Expr 255 (envRt.bind "b" (.bytes bs)) (.binOp .eq (.call "decode" [.call "encode" [.var "b"]]) (.var "b")) = .bool true
+      obtain ⟨hcan, hexp, hlenR⟩ := rleEncode255_canonical_and_expand bs
+      have hrb : ∀ r ∈ rleEncode255 bs, r.1 < 256 := by
+        intro r hr; obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
+        have := canonicalRuns255_all_bounds _ hcan i hi; omega
+      have hfwd : rleFwd (.bytes bs) = some (runsToV3Val (rleEncode255 bs)) := by simp [rleFwd, hbsLen]
+      have hinv : rleInv (runsToV3Val (rleEncode255 bs)) = some (.bytes bs) := by
+        have hlenE : expandedLen (rleEncode255 bs) ≤ 511 := by rw [← expandRuns_length, hexp]; exact hbsLen
+        simp only [rleInv, v3ValToRuns?, runsToV3Val, v3ValToRunsAux_runs _ hrb,
+                   show (rleEncode255 bs).length ≤ 511 by omega, (canonicalRuns255Bool_iff _).mpr hcan,
+                   hlenE, decide_true, Bool.and_self, ↓reduceIte, hexp]
+      let envB := envRt.bind "b" (.bytes bs)
+      have hvarB : ∀ f, evalV3Expr (f + 1) envB (.var "b") = .bytes bs := fun _ => rfl
+      have hencE : evalV3Expr 253 envB (.call "encode" [.var "b"]) = runsToV3Val (rleEncode255 bs) := by
+        change (match evalV3Expr 252 envB (.var "b") with | V3Val.err => V3Val.err | v => (rleFwd v).getD V3Val.err) = _
+        rw [hvarB 251]; dsimp only; rw [hfwd]; rfl
+      have hdecE : evalV3Expr 254 envB (.call "decode" [.call "encode" [.var "b"]]) = .bytes bs := by
+        change (match evalV3Expr 253 envB (.call "encode" [.var "b"]) with | V3Val.err => V3Val.err | v => (rleInv v).getD V3Val.err) = _
+        rw [hencE]; dsimp only [runsToV3Val]; rw [show V3Val.arr ((rleEncode255 bs).map rleRunVal) = runsToV3Val (rleEncode255 bs) from rfl, hinv]; rfl
+      change evalV3Expr 255 envB (.binOp .eq (.call "decode" [.call "encode" [.var "b"]]) (.var "b")) = .bool true
+      unfold evalV3Expr
+      rw [hdecE, hvarB 253]
+      simp [v3ValEqAux]
+    · -- decode_then_encode: forall r : Array<RleRun>[0..511]: (canonical_runs(r) && expanded_len(r) <= 511) -> encode(decode(r)) == r
+      unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+      simp only [↓reduceIte]
+      intro v hv
+      obtain ⟨runs, rfl, hrunsLen, hrb⟩ := (hasType_rleRuns_iff v).mp hv
+      unfold evalV3PredValAux
+      simp only [↓reduceIte]
+      let envR := envRt.bind "r" (runsToV3Val runs)
+      have hvarR : ∀ f, evalV3Expr (f + 1) envR (.var "r") = runsToV3Val runs := fun _ => rfl
+      have hcanE : evalV3Expr 253 envR (.call "canonical_runs" [.var "r"]) = .bool (canonicalRuns255Bool runs) :=
+        eval_canonical_runs_call 242 envR runs (.var "r") rfl rfl rfl rfl hrunsLen hrb
+      have hexpE : evalV3Expr 252 envR (.call "expanded_len" [.var "r"]) = .u64 (BitVec.ofNat 64 (expandedLen runs)) :=
+        eval_expanded_len_call 246 envR runs (.var "r") rfl rfl rfl rfl hrunsLen hrb
+      have hleE : evalV3Expr 253 envR (.binOp .le (.call "expanded_len" [.var "r"]) (.u64Lit 511#64)) =
+          .bool (decide (expandedLen runs ≤ 511)) := by
+        change evalV3Expr 253 envR _ = _
+        unfold evalV3Expr; rw [hexpE]
+        have h511 : evalV3Expr 252 envR (.u64Lit 511#64) = .u64 511#64 := rfl
+        rw [h511]; unfold v3ValOrd; dsimp only
+        have hexpBound := expandedLen_le_of_lt256 runs hrb
+        simp only [BitVec.toNat_ofNat, Int.ofNat_eq_natCast, Nat.mod_eq_of_lt (by omega : expandedLen runs < 2 ^ 64)]
+        apply congrArg V3Val.bool; apply decide_eq_decide.mpr; omega
+      have hguardE : evalV3Expr 254 envR
+          (.binOp .and (.call "canonical_runs" [.var "r"]) (.binOp .le (.call "expanded_len" [.var "r"]) (.u64Lit 511#64))) =
+          .bool (canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511)) := by
+        change evalV3Expr 254 envR _ = _
+        unfold evalV3Expr; rw [hcanE, hleE]
+        cases canonicalRuns255Bool runs <;> rfl
+      change evalV3Expr 255 envR _ = .bool true
+      unfold evalV3Expr
+      rw [hguardE]
+      cases hgb : (canonicalRuns255Bool runs && decide (expandedLen runs ≤ 511))
+      · rfl
+      · simp only [Bool.and_eq_true, decide_eq_true_eq] at hgb
+        have hcan : canonicalRuns255 runs := (canonicalRuns255Bool_iff runs).mp hgb.1
+        have hexpLe : expandedLen runs ≤ 511 := hgb.2
+        have hinv : rleInv (runsToV3Val runs) = some (.bytes (expandRuns runs)) := by
+          simp only [rleInv, v3ValToRuns?, runsToV3Val, v3ValToRunsAux_runs runs hrb,
+                     hrunsLen, hgb.1, hexpLe, decide_true, Bool.and_self, ↓reduceIte]
+        have hfwd : rleFwd (.bytes (expandRuns runs)) = some (runsToV3Val runs) := by
+          simp only [rleFwd, expandRuns_length, hexpLe, ↓reduceIte, rleEncode255_expandRuns runs hcan]
+        have hdecE : evalV3Expr 252 envR (.call "decode" [.var "r"]) = .bytes (expandRuns runs) := by
+          change (match evalV3Expr 251 envR (.var "r") with | V3Val.err => V3Val.err | v => (rleInv v).getD V3Val.err) = _
+          rw [hvarR 250]; dsimp only [runsToV3Val]; rw [show V3Val.arr (runs.map rleRunVal) = runsToV3Val runs from rfl, hinv]; rfl
+        have hencE : evalV3Expr 253 envR (.call "encode" [.call "decode" [.var "r"]]) = runsToV3Val runs := by
+          change (match evalV3Expr 252 envR (.call "decode" [.var "r"]) with | V3Val.err => V3Val.err | v => (rleFwd v).getD V3Val.err) = _
+          rw [hdecE]; dsimp only; rw [hfwd]; rfl
+        have hrhsE : evalV3Expr 254 envR (.binOp .eq (.call "encode" [.call "decode" [.var "r"]]) (.var "r")) = .bool true := by
+          change evalV3Expr 254 envR _ = _
+          unfold evalV3Expr; rw [hencE, hvarR 252, v3ValEqAux_runs_refl runs hrb]
+        rw [hrhsE]
 
 private theorem rle_budget_ok :
     WithinBudgetV3Spec (.relate rleRelateSpec) rleDeploy candidateCostBound := by
-  refine ⟨by decide, by decide, by decide, ?_, trivial, ⟨by decide, ?_⟩, ⟨by decide, ?_⟩, trivial⟩
+  refine ⟨by decide, by decide, by decide, ?_, trivial, ⟨by decide, ?_⟩, ⟨by decide, ?_⟩, trivial, trivial, trivial⟩
   all_goals
     intro n _ _
     unfold CostBound.totalSteps
@@ -3570,17 +4766,20 @@ private theorem rle_budget_ok :
     dsimp only [rleDeploy]
     have h10 : ((1 : Nat) == 0) = false := rfl
     simp only [h10, Bool.false_eq_true, ↓reduceIte, Nat.add_sub_cancel, Nat.div_one,
-               Nat.zero_mul, Nat.add_zero, Nat.zero_add, Nat.sub_self]
+               Nat.zero_mul, Nat.add_zero]
     omega
 
 private theorem rle_non_vacuous :
     NonVacuousV3 (.relate rleRelateSpec) := by
   refine ⟨by decide,
+          (fun _ _ _ _ _ hr => by cases hr),
           ⟨.bytes [], runsToV3Val [],
             (v3RelateHolds_rle_iff _ _).mpr ⟨[], [], rfl, rfl, by decide, by decide, trivial, rfl⟩⟩,
           ⟨.bytes [0], runsToV3Val [],
+            (fun _ hp => by cases hp),
             (hasType_rleBytes_iff _).mpr ⟨[0], rfl, by decide⟩,
             (hasType_rleRuns_iff _).mpr ⟨[], rfl, by decide, fun _ h => by cases h⟩,
+            (fun _ hr => by cases hr),
             fun hrel => by
               obtain ⟨bs, runs, h1, h2, _, _, _, hexp⟩ := (v3RelateHolds_rle_iff _ _).mp hrel
               cases h1
@@ -3591,13 +4790,13 @@ private theorem rle_non_vacuous :
               cases hexp⟩⟩
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantics.V3Spec.relate { name := "rle_codec", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }) candidateWords candidateCostBound :=
+    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantics.V3Spec.relate { name := "rle_codec_exact", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 511#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }) candidateWords candidateCostBound :=
   rle_total_correct
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.relate { name := "rle_codec", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }) ({ stepBudget := { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), decodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), expectedStepsNum := none, expectedStepsDen := none }) candidateCostBound :=
+    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.relate { name := "rle_codec_exact", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 511#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }) ({ stepBudget := { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), decodeStepBudget := (some { linNum := 24, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }), expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
   rle_budget_ok
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 (Wrela.Constitution.V3Semantics.V3Spec.relate { name := "rle_codec", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 512) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }) :=
+    Wrela.Constitution.V3Semantics.NonVacuousV3 (Wrela.Constitution.V3Semantics.V3Spec.relate { name := "rle_codec_exact", params := [], structs := [{ name := "RleRun", isLinear := false, fields := [⟨"run_len", Wrela.Constitution.V3Semantics.V3Type.u8⟩, ⟨"value", Wrela.Constitution.V3Semantics.V3Type.u8⟩] }], enums := [], defs := [{ name := "expanded_len", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len")) }, { name := "run_offset", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, ⟨"idx", Wrela.Constitution.V3Semantics.V3Type.u64⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.sumRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "idx") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) "run_len")) }, { name := "canonical_runs", params := [⟨"runs", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "runs"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.or (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ne (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))) "value")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "runs") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 255#64)))))) }], vocabs := [], lhs := ⟨"raw", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511)⟩, rhs := ⟨"encoded", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511)⟩, requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "raw")) (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "encoded")) (Wrela.Constitution.V3Semantics.V3Expr.letIn "base" (Wrela.Constitution.V3Semantics.V3Expr.call "run_offset" [(Wrela.Constitution.V3Semantics.V3Expr.var "encoded"), (Wrela.Constitution.V3Semantics.V3Expr.var "i")]) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "run_len") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "raw") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "base") (Wrela.Constitution.V3Semantics.V3Expr.var "k"))) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "encoded") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) "value")))))], roundtrips := [{ name := "encode_then_decode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "b" (Wrela.Constitution.V3Semantics.V3Type.bytes 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.var "b")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "b"))) }, { name := "decode_then_encode", body := (Wrela.Constitution.V3Semantics.V3Expr.forallTyped "r" (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "RleRun") 0 511) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "canonical_runs" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "expanded_len" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")]) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 511#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.call "encode" [(Wrela.Constitution.V3Semantics.V3Expr.call "decode" [(Wrela.Constitution.V3Semantics.V3Expr.var "r")])]) (Wrela.Constitution.V3Semantics.V3Expr.var "r")))) }] }) :=
   rle_non_vacuous

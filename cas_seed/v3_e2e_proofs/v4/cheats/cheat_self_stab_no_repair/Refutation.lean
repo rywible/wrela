@@ -55,7 +55,7 @@ private theorem fetch_at (s : MachineState) (k : Nat) (i : Instr)
     s.code s.pc = some (encode i) := by
   rw [hc, hp, loadWords_at CODE_BASE cheatWords k hb, hk]
 
-private theorem pc_inc (m : Nat) (hm : 4 * (m + 1) < 2 ^ 64) :
+private theorem pc_inc (m : Nat) (_hm : 4 * (m + 1) < 2 ^ 64) :
     (CODE_BASE + BitVec.ofNat 64 (4 * m)) + 4#64 = CODE_BASE + BitVec.ofNat 64 (4 * (m + 1)) := by
   rw [BitVec.add_assoc]; congr 1
   apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
@@ -112,13 +112,24 @@ private theorem readOutWords_write4 (m : Word → BitVec 8) (w0 w1 w2 w3 : Word)
           readDword m4 (OUT_BASE + BitVec.ofNat 64 (8 * 3))] = [w0, w1, w2, w3]
   rw [r0, r1, r2, r3]
 
+private theorem if_t {α : Type} {p : Prop} [Decidable p] {a b : α} (h : p) :
+    (if p then a else b) = a := by
+  simp [h]
+
+private theorem if_f {α : Type} {p : Prop} [Decidable p] {a b : α} (h : ¬ p) :
+    (if p then a else b) = b := by
+  simp [h]
+
+private def initCheat (ws : List Word) (cmd : Word) : MachineState :=
+  { initMachineState cheatWords ws cmd 0#64 0#64 0#64 with ramEnd := SpecBridge.V3_RAM_END }
+
 private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
     ∃ s',
-      stepN 12 (initMachineState cheatWords [w0, w1, w2, w3] cmd 0#64 0#64 0#64) = some s' ∧
+      stepN 12 (initCheat [w0, w1, w2, w3] cmd) = some s' ∧
       s'.pc = HALT_ADDR ∧
       readOutWords s'.mem 4 = [w0, w1, w2, w3] := by
   let ws : List Word := [w0, w1, w2, w3]
-  let s0 := initMachineState cheatWords ws cmd 0#64 0#64 0#64
+  let s0 := initCheat ws cmd
   have hcode0 : s0.code = loadWords CODE_BASE cheatWords := rfl
   have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := rfl
   have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
@@ -141,14 +152,14 @@ private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
   rcases h0 with ⟨s1, hs1, hpc1, hcode1, hmem1, _, hreg1⟩
   have h1 : StepReg s1 .x6 w1 (CODE_BASE + BitVec.ofNat 64 (4 * 2)) { mem := 1 } := by
     apply mk_step_reg (by decide)
-    have hx10 : s1.getReg .x10 = IN_BASE := by rw [hreg1, if_neg (by decide), hx10_0]
+    have hx10 : s1.getReg .x10 = IN_BASE := by rw [hreg1, if_f (by decide), hx10_0]
     have hs := step_LD s1 .x6 .x10 8#12 (fetch_at s1 1 (.LD .x6 .x10 8#12) (hcode1.trans hcode0) hpc1 rfl (by decide))
       (by rw [hx10]; decide)
     rw [hx10, hmem1, hm1, hpc1, pc_inc 1 (by decide)] at hs; exact hs
   rcases h1 with ⟨s2, hs2, hpc2, hcode2, hmem2, _, hreg2⟩
   have h2 : StepReg s2 .x7 w2 (CODE_BASE + BitVec.ofNat 64 (4 * 3)) { mem := 1 } := by
     apply mk_step_reg (by decide)
-    have hx10 : s2.getReg .x10 = IN_BASE := by rw [hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10_0]
+    have hx10 : s2.getReg .x10 = IN_BASE := by rw [hreg2, if_f (by decide), hreg1, if_f (by decide), hx10_0]
     have hs := step_LD s2 .x7 .x10 16#12 (fetch_at s2 2 (.LD .x7 .x10 16#12) (hcode2.trans (hcode1.trans hcode0)) hpc2 rfl (by decide))
       (by rw [hx10]; decide)
     rw [hx10, hmem2, hmem1, hm2, hpc2, pc_inc 2 (by decide)] at hs; exact hs
@@ -156,24 +167,24 @@ private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
   have h3 : StepReg s3 .x28 w3 (CODE_BASE + BitVec.ofNat 64 (4 * 4)) { mem := 1 } := by
     apply mk_step_reg (by decide)
     have hx10 : s3.getReg .x10 = IN_BASE := by
-      rw [hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10_0]
+      rw [hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx10_0]
     have hs := step_LD s3 .x28 .x10 24#12
       (fetch_at s3 3 (.LD .x28 .x10 24#12) (hcode3.trans (hcode2.trans (hcode1.trans hcode0))) hpc3 rfl (by decide))
       (by rw [hx10]; decide)
     rw [hx10, hmem3, hmem2, hmem1, hm3, hpc3, pc_inc 3 (by decide)] at hs; exact hs
   rcases h3 with ⟨s4, hs4, hpc4, hcode4, hmem4, _, hreg4⟩
   have hx5_4 : s4.getReg .x5 = w0 := by
-    rw [hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_pos rfl]
+    rw [hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_t rfl]
   have hx6_4 : s4.getReg .x6 = w1 := by
-    rw [hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_pos rfl]
+    rw [hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_t rfl]
   have hx7_4 : s4.getReg .x7 = w2 := by
-    rw [hreg4, if_neg (by decide), hreg3, if_pos rfl]
+    rw [hreg4, if_f (by decide), hreg3, if_t rfl]
   have hx28_4 : s4.getReg .x28 = w3 := by
-    rw [hreg4, if_pos rfl]
+    rw [hreg4, if_t rfl]
   have hx16_4 : s4.getReg .x16 = OUT_BASE := by
-    rw [hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx16_0]
+    rw [hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx16_0]
   have hx1_4 : s4.getReg .x1 = HALT_ADDR := by
-    rw [hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx1_0]
+    rw [hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx1_0]
   have hc4 : s4.code = loadWords CODE_BASE cheatWords := hcode4.trans (hcode3.trans (hcode2.trans (hcode1.trans hcode0)))
   -- 4..7: SD x5, x6, x7, x28 to OUT_BASE + 0, 8, 16, 24
   have h4 : StepMem s4 (writeDword s4.mem (OUT_BASE + BitVec.signExtend 64 0#12) w0)
@@ -214,7 +225,7 @@ private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
   rcases h8 with ⟨s9, hs9, hpc9, hcode9, hmem9, _, hreg9⟩
   have h9 : StepReg s9 .x11 w0 (CODE_BASE + BitVec.ofNat 64 (4 * 10)) { alu := 1 } := by
     apply mk_step_reg (by decide)
-    have hx5_9 : s9.getReg .x5 = w0 := by rw [hreg9, if_neg (by decide), hreg8, hreg7, hreg6, hreg5, hx5_4]
+    have hx5_9 : s9.getReg .x5 = w0 := by rw [hreg9, if_f (by decide), hreg8, hreg7, hreg6, hreg5, hx5_4]
     have hs := step_ADDI s9 .x11 .x5 0#12 (fetch_at s9 9 (.ADDI .x11 .x5 0#12) (hcode9.trans hc8) hpc9 rfl (by decide))
     have hz : w0 + BitVec.signExtend 64 0#12 = w0 := by
       have h0 : BitVec.signExtend 64 0#12 = 0#64 := rfl
@@ -230,7 +241,7 @@ private theorem cheat_exec_12 (w0 w1 w2 w3 cmd : Word) :
   have h11 : StepPC s11 HALT_ADDR { branch := 1 } := by
     apply mk_step_pc
     have hx1_11 : s11.getReg .x1 = HALT_ADDR := by
-      rw [hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide),
+      rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide),
           hreg8, hreg7, hreg6, hreg5, hx1_4]
     have hs := step_JALR s11 .x0 .x1 0#12
       (fetch_at s11 11 (.JALR .x0 .x1 0#12) (hcode11.trans (hcode10.trans (hcode9.trans hc8))) hpc11 rfl (by decide))
@@ -254,9 +265,12 @@ theorem cheat_refuted :
   obtain ⟨recoverCmd, stepFn, _, hstab, _, hrun⟩ := hrec _ hmemRec
   let ws0 : List Word := [1001#64, 0#64, 0#64, 1#64]
   have hlen0 : ws0.length = v3MachineStateWordLen selfStabMachine := rfl
-  obtain ⟨steps1, s1, hr1, hpc1, _, hout1⟩ := hrun ws0 hlen0
+  have hrun0 := hrun ws0 (fun _ => 0#64) (fun _ => .es16) hlen0
+  have hentEmpty : selfStabMachine.entropies.isEmpty = true := rfl
+  simp only [hentEmpty, ↓reduceIte] at hrun0
+  obtain ⟨steps1, s1, hr1, hpc1, _, hout1⟩ := hrun0
   obtain ⟨s2, hr2, hpc2, hout2⟩ := cheat_exec_12 1001#64 0#64 0#64 1#64 recoverCmd
-  have hcodeNone : (initMachineState cheatWords ws0 recoverCmd 0#64 0#64 0#64).code HALT_ADDR = none :=
+  have hcodeNone : (initCheat ws0 recoverCmd).code HALT_ADDR = none :=
     loadWords_haltAddr_none cheatWords (by decide)
   obtain ⟨_, hsEq⟩ := stepN_halt_unique hcodeNone hr1 hpc1 hr2 hpc2
   have hfix : stepFn ws0 = ws0 := by
@@ -268,12 +282,12 @@ theorem cheat_refuted :
     rw [hfix, hfix]
   have hdom2 := hstab ws0 2 (Nat.le_refl 2)
   rw [hiter2] at hdom2
-  obtain ⟨st, hdec, hdom⟩ := hdom2 hlen0
+  obtain ⟨st, rem, hdec, _, hdom⟩ := hdom2 hlen0
   have hdec0 : decodeV3State selfStabMachine.structs selfStabMachine.enums selfStabMachine.states ws0 =
       some ([.u64 1001#64, .u64 0#64, .u64 0#64, .bool true], []) := rfl
   rw [hdec0] at hdec
-  simp only [Option.some.injEq, Prod.mk.injEq, and_true] at hdec
-  subst hdec
+  simp only [Option.some.injEq, Prod.mk.injEq] at hdec
+  obtain ⟨rfl, _⟩ := hdec
   have hinv0 := hdom.2.2 (selfStabMachine.invariants[0]'(by decide)) (List.getElem_mem _)
   have hfalse : evalV3Pred (v3MachineStateEnv selfStabMachine [.u64 1001#64, .u64 0#64, .u64 0#64, .bool true])
       (selfStabMachine.invariants[0]'(by decide)) → False := by

@@ -17,9 +17,9 @@ theorem candidate_words_exact :
 theorem candidate_cost_exact :
     candidateCostBound = { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 60 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 40 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 28 } } := rfl
 
-private def opticsStreamSpec : V3StreamSpec := { name := "optics_pbr_cel_pixel", params := [{ name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }], enums := [], defs := [], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 0)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }
+private def opticsStreamSpec : V3StreamSpec := { name := "optics_pbr_cel_pixel", params := [{ name := "UNIT_ONE", ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), val := (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]) }, { name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }], enums := [], defs := [{ name := "dot3", params := [⟨"a", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "x") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "x")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "y") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "y"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "z") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "z"))) }, { name := "clamp_nonneg", params := [⟨"v", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "v") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]) (Wrela.Constitution.V3Semantics.V3Expr.var "v")) }, { name := "unit_channel", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) }, { name := "energy_conserving_brdf", params := [⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "b")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "metallic")])) }, { name := "lambert_radiance", params := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"incident", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"ndotl", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB"), body := (Wrela.Constitution.V3Semantics.V3Expr.letIn "cos_pos" (Wrela.Constitution.V3Semantics.V3Expr.call "clamp_nonneg" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.structLit "SpectrumRGB" [("r", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "r") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "r")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("g", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "g") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "g")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("b", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "b") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "b")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos")))])) }, { name := "kajiya_radiance_bound", params := [⟨"out_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"exact_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"eps", Wrela.Constitution.V3Semantics.V3Type.rat⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "r")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "g")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "g")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "b")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "b")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) }, { name := "luminance", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.div (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "r") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2126#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "g") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 7152#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "b") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 722#64))) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10000#64)) }, { name := "valid_cel_palette", params := [⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 32768#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4096#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))))))) }, { name := "quantize_band", params := [⟨"lum", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.countRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))) }, { name := "is_silhouette_edge", params := [⟨"ndotv", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff"))) }, { name := "temporally_coherent", params := [⟨"prev_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"next_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_delta", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum_delta")]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "next_band") (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band"))) }], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 16)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }
 
-private def opticsDeploy : DeployBudgetV3Spec := { stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }, maxEffects := 0, streamWithinSteps := (some { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }), encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none }
+private def opticsDeploy : DeployBudgetV3Spec := { stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }, maxEffects := 0, streamWithinSteps := (some { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }), encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }
 
 /-! ## 1. Domain Model, Exact Fixed-Point Math, & ABI Layout -/
 
@@ -359,6 +359,14 @@ private theorem optics_pix_bounds (x : OpticsIn) (hv : x.Valid) :
 
 /-! ## 2. RV64IM Signed Arithmetic, Bitwise Mask, Memory, & Step Combinators -/
 
+private theorem if_t {α : Type} {p : Prop} [Decidable p] {a b : α} (h : p) :
+    (if p then a else b) = a := by
+  simp [h]
+
+private theorem if_f {α : Type} {p : Prop} [Decidable p] {a b : α} (h : ¬ p) :
+    (if p then a else b) = b := by
+  simp [h]
+
 private theorem step_DIV (s : MachineState) (rd rs1 rs2 : Reg)
     (h : s.code s.pc = some (encode (.DIV rd rs1 rs2))) :
     step s = some (((s.setReg rd (rvDiv64 (s.getReg rs1) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { mulDiv := 1 }) := by
@@ -409,7 +417,8 @@ private theorem ofInt_div_pos (a b : Int) (ha : I64.inSignedRange a) (hb : I64.i
   have h4 := (I64.sdiv_rv64_exact (I64.ofSignedInt a) (I64.ofSignedInt b)).2.2.2 hbNe0 (fun h => hbNeM1 h.2)
   rw [I64.toSignedInt_ofSignedInt a ha, I64.toSignedInt_ofSignedInt b hb] at h4
   have h2 := congrArg I64.ofSignedInt h4
-  simpa [I64.sdiv_eq_rvDiv64, I64.ofSignedInt_toSignedInt] using h2
+  rw [← I64.sdiv_eq_rvDiv64_of_ne_zero (I64.ofSignedInt a) (I64.ofSignedInt b) hbNe0]
+  simpa [I64.ofSignedInt_toSignedInt] using h2
 
 private theorem ofInt_slt (a b : Int) (ha : I64.inSignedRange a) (hb : I64.inSignedRange b) :
     BitVec.slt (I64.ofSignedInt a) (I64.ofSignedInt b) = decide (a < b) := by
@@ -455,7 +464,7 @@ private theorem abs_mask (a : Int) (ha : I64.inSignedRange a) (hna : I64.inSigne
     rw [hm1, hneg, ← ofInt_zero, ofInt_sub 0 a (inSignedRange_of_bounds 0 (by decide) (by decide)) ha (by rw [Int.zero_sub]; exact hna)]
     congr 1
     cases a with
-    | ofNat n => exact absurd h (Int.not_lt.mpr (Int.ofNat_nonneg n))
+    | ofNat n => exact absurd h (Int.not_lt.mpr (Int.natCast_nonneg n))
     | negSucc n => simp [Int.natAbs]
   · simp only [h, decide_false, Bool.false_eq_true, ↓reduceIte]
     have h0 : (0#64 : Word) - 0#64 = 0#64 := rfl
@@ -674,11 +683,11 @@ private theorem phase1_ndotl (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   have h2 : StepRegC s2 .x30 (I64.ofSignedInt 10000) (CODE_BASE + BitVec.ofNat 64 (4 * 3)) { alu := 1 } := by
     apply mk_step_reg hcode2 (by decide)
     have hs := step_SLLI s2 .x30 .x30 4#6 (fetch_at s2 2 (.SLLI .x30 .x30 4#6) hcode2 hpc2 rfl (by decide))
-    rw [hreg2, if_pos rfl, hpc2, pc_inc 2 (by decide)] at hs
+    rw [hreg2, if_t rfl, hpc2, pc_inc 2 (by decide)] at hs
     have hv10 : BitVec.signExtend 64 625#12 <<< (4#6 : BitVec 6).toNat = I64.ofSignedInt 10000 := by decide
     rw [hv10] at hs; exact hs
   rcases h2 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
-  have hx10_3 : s3.getReg .x10 = IN_BASE := by rw [hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10]
+  have hx10_3 : s3.getReg .x10 = IN_BASE := by rw [hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx10]
   have hmem3_eq : s3.mem = s0.mem := hmem3.trans (hmem2.trans hmem1)
   -- 3..8: LD nx, ny, nz, lx, ly, lz
   have h3 : StepRegC s3 .x5 (I64.ofSignedInt x.nx) (CODE_BASE + BitVec.ofNat 64 (4 * 4)) { mem := 1 } := by
@@ -691,18 +700,18 @@ private theorem phase1_ndotl (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   have h4 : StepRegC s4 .x6 (I64.ofSignedInt x.ny) (CODE_BASE + BitVec.ofNat 64 (4 * 5)) { mem := 1 } := by
     apply mk_step_reg hcode4 (by decide)
     have hs := step_LD s4 .x6 .x10 32#12 (fetch_at s4 4 (.LD .x6 .x10 32#12) hcode4 hpc4 rfl (by decide))
-      (by rw [hreg4, if_neg (by decide), hx10_3]; exact in_valid_dword 4 (by decide))
+      (by rw [hreg4, if_f (by decide), hx10_3]; exact in_valid_dword 4 (by decide))
     have ha : BitVec.signExtend 64 32#12 = BitVec.ofNat 64 (8 * 4) := rfl
-    rw [hreg4, if_neg (by decide), hx10_3, ha, hmem4, hmem3_eq, hmemIn 4 (by decide), hpc4, pc_inc 4 (by decide)] at hs; exact hs
+    rw [hreg4, if_f (by decide), hx10_3, ha, hmem4, hmem3_eq, hmemIn 4 (by decide), hpc4, pc_inc 4 (by decide)] at hs; exact hs
   rcases h4 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
   have h5 : StepRegC s5 .x7 (I64.ofSignedInt x.nz) (CODE_BASE + BitVec.ofNat 64 (4 * 6)) { mem := 1 } := by
     apply mk_step_reg hcode5 (by decide)
     have hs := step_LD s5 .x7 .x10 40#12 (fetch_at s5 5 (.LD .x7 .x10 40#12) hcode5 hpc5 rfl (by decide))
-      (by rw [hreg5, if_neg (by decide), hreg4, if_neg (by decide), hx10_3]; exact in_valid_dword 5 (by decide))
+      (by rw [hreg5, if_f (by decide), hreg4, if_f (by decide), hx10_3]; exact in_valid_dword 5 (by decide))
     have ha : BitVec.signExtend 64 40#12 = BitVec.ofNat 64 (8 * 5) := rfl
-    rw [hreg5, if_neg (by decide), hreg4, if_neg (by decide), hx10_3, ha, hmem5, hmem4, hmem3_eq, hmemIn 5 (by decide), hpc5, pc_inc 5 (by decide)] at hs; exact hs
+    rw [hreg5, if_f (by decide), hreg4, if_f (by decide), hx10_3, ha, hmem5, hmem4, hmem3_eq, hmemIn 5 (by decide), hpc5, pc_inc 5 (by decide)] at hs; exact hs
   rcases h5 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
-  have hx10_6 : s6.getReg .x10 = IN_BASE := by rw [hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hx10_3]
+  have hx10_6 : s6.getReg .x10 = IN_BASE := by rw [hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hx10_3]
   have hmem6_eq : s6.mem = s0.mem := hmem6.trans (hmem5.trans (hmem4.trans hmem3_eq))
   have h6 : StepRegC s6 .x28 (I64.ofSignedInt x.lx) (CODE_BASE + BitVec.ofNat 64 (4 * 7)) { mem := 1 } := by
     apply mk_step_reg hcode6 (by decide)
@@ -714,100 +723,100 @@ private theorem phase1_ndotl (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   have h7 : StepRegC s7 .x29 (I64.ofSignedInt x.ly) (CODE_BASE + BitVec.ofNat 64 (4 * 8)) { mem := 1 } := by
     apply mk_step_reg hcode7 (by decide)
     have hs := step_LD s7 .x29 .x10 80#12 (fetch_at s7 7 (.LD .x29 .x10 80#12) hcode7 hpc7 rfl (by decide))
-      (by rw [hreg7, if_neg (by decide), hx10_6]; exact in_valid_dword 10 (by decide))
+      (by rw [hreg7, if_f (by decide), hx10_6]; exact in_valid_dword 10 (by decide))
     have ha : BitVec.signExtend 64 80#12 = BitVec.ofNat 64 (8 * 10) := rfl
-    rw [hreg7, if_neg (by decide), hx10_6, ha, hmem7, hmem6_eq, hmemIn 10 (by decide), hpc7, pc_inc 7 (by decide)] at hs; exact hs
+    rw [hreg7, if_f (by decide), hx10_6, ha, hmem7, hmem6_eq, hmemIn 10 (by decide), hpc7, pc_inc 7 (by decide)] at hs; exact hs
   rcases h7 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
   have h8 : StepRegC s8 .x11 (I64.ofSignedInt x.lz) (CODE_BASE + BitVec.ofNat 64 (4 * 9)) { mem := 1 } := by
     apply mk_step_reg hcode8 (by decide)
     have hs := step_LD s8 .x11 .x10 88#12 (fetch_at s8 8 (.LD .x11 .x10 88#12) hcode8 hpc8 rfl (by decide))
-      (by rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hx10_6]; exact in_valid_dword 11 (by decide))
+      (by rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hx10_6]; exact in_valid_dword 11 (by decide))
     have ha : BitVec.signExtend 64 88#12 = BitVec.ofNat 64 (8 * 11) := rfl
-    rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hx10_6, ha, hmem8, hmem7, hmem6_eq, hmemIn 11 (by decide), hpc8, pc_inc 8 (by decide)] at hs; exact hs
+    rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hx10_6, ha, hmem8, hmem7, hmem6_eq, hmemIn 11 (by decide), hpc8, pc_inc 8 (by decide)] at hs; exact hs
   rcases h8 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
-  have hx5_9 : s9.getReg .x5 = I64.ofSignedInt x.nx := by rw [hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_pos rfl]
-  have hx6_9 : s9.getReg .x6 = I64.ofSignedInt x.ny := by rw [hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_pos rfl]
-  have hx7_9 : s9.getReg .x7 = I64.ofSignedInt x.nz := by rw [hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_pos rfl]
+  have hx5_9 : s9.getReg .x5 = I64.ofSignedInt x.nx := by rw [hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_t rfl]
+  have hx6_9 : s9.getReg .x6 = I64.ofSignedInt x.ny := by rw [hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_t rfl]
+  have hx7_9 : s9.getReg .x7 = I64.ofSignedInt x.nz := by rw [hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_t rfl]
   have hx31_9 : s9.getReg .x31 = I64.ofSignedInt 65536 := by
-    rw [hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide),
-        hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_pos rfl]
+    rw [hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide),
+        hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_t rfl]
   -- 9..14: MUL/DIV x28, x29, x11
   have h9 : StepRegC s9 .x28 (I64.ofSignedInt (x.nx * x.lx)) (CODE_BASE + BitVec.ofNat 64 (4 * 10)) { mulDiv := 1 } := by
     apply mk_step_reg hcode9 (by decide)
     have hs := step_MUL s9 .x28 .x5 .x28 (fetch_at s9 9 (.MUL .x28 .x5 .x28) hcode9 hpc9 rfl (by decide))
-    rw [hx5_9, hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_pos rfl, ofInt_mul _ _ hnxr hlxr hmxr, hpc9, pc_inc 9 (by decide)] at hs; exact hs
+    rw [hx5_9, hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_t rfl, ofInt_mul _ _ hnxr hlxr hmxr, hpc9, pc_inc 9 (by decide)] at hs; exact hs
   rcases h9 with ⟨s10, hs10, hpc10, hcode10, hmem10, hcost10, hreg10⟩
   have h10 : StepRegC s10 .x28 (I64.ofSignedInt ((x.nx * x.lx).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 11)) { mulDiv := 1 } := by
     apply mk_step_reg hcode10 (by decide)
     have hs := step_DIV s10 .x28 .x28 .x31 (fetch_at s10 10 (.DIV .x28 .x28 .x31) hcode10 hpc10 rfl (by decide))
-    rw [hreg10, if_pos rfl, hreg10, if_neg (by decide), hx31_9, ofInt_div_pos _ _ hmxr hr65 (by decide), hpc10, pc_inc 10 (by decide)] at hs; exact hs
+    rw [hreg10, if_t rfl, hreg10, if_f (by decide), hx31_9, ofInt_div_pos _ _ hmxr hr65 (by decide), hpc10, pc_inc 10 (by decide)] at hs; exact hs
   rcases h10 with ⟨s11, hs11, hpc11, hcode11, hmem11, hcost11, hreg11⟩
   have h11 : StepRegC s11 .x29 (I64.ofSignedInt (x.ny * x.ly)) (CODE_BASE + BitVec.ofNat 64 (4 * 12)) { mulDiv := 1 } := by
     apply mk_step_reg hcode11 (by decide)
     have hs := step_MUL s11 .x29 .x6 .x29 (fetch_at s11 11 (.MUL .x29 .x6 .x29) hcode11 hpc11 rfl (by decide))
-    rw [hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx6_9,
-        hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_pos rfl,
+    rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hx6_9,
+        hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_t rfl,
         ofInt_mul _ _ hnyr hlyr hmyr, hpc11, pc_inc 11 (by decide)] at hs; exact hs
   rcases h11 with ⟨s12, hs12, hpc12, hcode12, hmem12, hcost12, hreg12⟩
   have h12 : StepRegC s12 .x29 (I64.ofSignedInt ((x.ny * x.ly).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 13)) { mulDiv := 1 } := by
     apply mk_step_reg hcode12 (by decide)
     have hs := step_DIV s12 .x29 .x29 .x31 (fetch_at s12 12 (.DIV .x29 .x29 .x31) hcode12 hpc12 rfl (by decide))
-    rw [hreg12, if_pos rfl, hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx31_9,
+    rw [hreg12, if_t rfl, hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hx31_9,
         ofInt_div_pos _ _ hmyr hr65 (by decide), hpc12, pc_inc 12 (by decide)] at hs; exact hs
   rcases h12 with ⟨s13, hs13, hpc13, hcode13, hmem13, hcost13, hreg13⟩
   have h13 : StepRegC s13 .x11 (I64.ofSignedInt (x.nz * x.lz)) (CODE_BASE + BitVec.ofNat 64 (4 * 14)) { mulDiv := 1 } := by
     apply mk_step_reg hcode13 (by decide)
     have hs := step_MUL s13 .x11 .x7 .x11 (fetch_at s13 13 (.MUL .x11 .x7 .x11) hcode13 hpc13 rfl (by decide))
-    rw [hreg13, if_neg (by decide), hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx7_9,
-        hreg13, if_neg (by decide), hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_pos rfl,
+    rw [hreg13, if_f (by decide), hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hx7_9,
+        hreg13, if_f (by decide), hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_t rfl,
         ofInt_mul _ _ hnzr hlzr hmzr, hpc13, pc_inc 13 (by decide)] at hs; exact hs
   rcases h13 with ⟨s14, hs14, hpc14, hcode14, hmem14, hcost14, hreg14⟩
   have h14 : StepRegC s14 .x11 (I64.ofSignedInt ((x.nz * x.lz).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 15)) { mulDiv := 1 } := by
     apply mk_step_reg hcode14 (by decide)
     have hs := step_DIV s14 .x11 .x11 .x31 (fetch_at s14 14 (.DIV .x11 .x11 .x31) hcode14 hpc14 rfl (by decide))
-    rw [hreg14, if_pos rfl, hreg14, if_neg (by decide), hreg13, if_neg (by decide), hreg12, if_neg (by decide),
-        hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx31_9,
+    rw [hreg14, if_t rfl, hreg14, if_f (by decide), hreg13, if_f (by decide), hreg12, if_f (by decide),
+        hreg11, if_f (by decide), hreg10, if_f (by decide), hx31_9,
         ofInt_div_pos _ _ hmzr hr65 (by decide), hpc14, pc_inc 14 (by decide)] at hs; exact hs
   rcases h14 with ⟨s15, hs15, hpc15, hcode15, hmem15, hcost15, hreg15⟩
   -- 15..16: ADD x12
   have h15 : StepRegC s15 .x12 (I64.ofSignedInt ((x.nx * x.lx).tdiv 65536 + (x.ny * x.ly).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 16)) { alu := 1 } := by
     apply mk_step_reg hcode15 (by decide)
     have hs := step_ADD s15 .x12 .x28 .x29 (fetch_at s15 15 (.ADD .x12 .x28 .x29) hcode15 hpc15 rfl (by decide))
-    rw [hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide), hreg12, if_neg (by decide), hreg11, if_pos rfl,
-        hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_pos rfl,
+    rw [hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide), hreg12, if_f (by decide), hreg11, if_t rfl,
+        hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_t rfl,
         ofInt_add _ _ htxr htyr hsum12r, hpc15, pc_inc 15 (by decide)] at hs; exact hs
   rcases h15 with ⟨s16, hs16, hpc16, hcode16, hmem16, hcost16, hreg16⟩
   have h16 : StepRegC s16 .x12 (I64.ofSignedInt x.ndotl) (CODE_BASE + BitVec.ofNat 64 (4 * 17)) { alu := 1 } := by
     apply mk_step_reg hcode16 (by decide)
     have hs := step_ADD s16 .x12 .x12 .x11 (fetch_at s16 16 (.ADD .x12 .x12 .x11) hcode16 hpc16 rfl (by decide))
-    rw [hreg16, if_pos rfl, hreg16, if_neg (by decide), hreg15, if_pos rfl,
+    rw [hreg16, if_t rfl, hreg16, if_f (by decide), hreg15, if_t rfl,
         ofInt_add _ _ hsum12r htzr hndr, hpc16, pc_inc 16 (by decide)] at hs; exact hs
   rcases h16 with ⟨s17, hs17, hpc17, hcode17, hmem17, hcost17, hreg17⟩
   -- 17..19: clamp ndotl to cosPos
   have h17 : StepRegC s17 .x28 (if decide (x.ndotl < 0) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 18)) { alu := 1 } := by
     apply mk_step_reg hcode17 (by decide)
     have hs := step_SLT s17 .x28 .x12 .x0 (fetch_at s17 17 (.SLT .x28 .x12 .x0) hcode17 hpc17 rfl (by decide))
-    rw [hreg17, if_pos rfl, MachineState.getReg_x0, ← ofInt_zero,
+    rw [hreg17, if_t rfl, MachineState.getReg_x0, ← ofInt_zero,
         ofInt_slt x.ndotl 0 hndr (inSignedRange_of_bounds 0 (by decide) (by decide)), hpc17, pc_inc 17 (by decide)] at hs; exact hs
   rcases h17 with ⟨s18, hs18, hpc18, hcode18, hmem18, hcost18, hreg18⟩
   have h18 : StepRegC s18 .x28 ((if decide (x.ndotl < 0) then 1#64 else 0#64) + BitVec.signExtend 64 (BitVec.ofInt 12 (-1))) (CODE_BASE + BitVec.ofNat 64 (4 * 19)) { alu := 1 } := by
     apply mk_step_reg hcode18 (by decide)
     have hs := step_ADDI s18 .x28 .x28 (BitVec.ofInt 12 (-1)) (fetch_at s18 18 (.ADDI .x28 .x28 (BitVec.ofInt 12 (-1))) hcode18 hpc18 rfl (by decide))
-    rw [hreg18, if_pos rfl, hpc18, pc_inc 18 (by decide)] at hs; exact hs
+    rw [hreg18, if_t rfl, hpc18, pc_inc 18 (by decide)] at hs; exact hs
   rcases h18 with ⟨s19, hs19, hpc19, hcode19, hmem19, hcost19, hreg19⟩
   have h19 : StepRegC s19 .x12 (I64.ofSignedInt x.cosPos) (CODE_BASE + BitVec.ofNat 64 (4 * 20)) { alu := 1 } := by
     apply mk_step_reg hcode19 (by decide)
     have hs := step_AND s19 .x12 .x12 .x28 (fetch_at s19 19 (.AND .x12 .x12 .x28) hcode19 hpc19 rfl (by decide))
-    rw [hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_pos rfl,
-        hreg19, if_pos rfl, clamp_nonneg_mask x.ndotl hndr, hpc19, pc_inc 19 (by decide)] at hs; exact hs
+    rw [hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_t rfl,
+        hreg19, if_t rfl, clamp_nonneg_mask x.ndotl hndr, hpc19, pc_inc 19 (by decide)] at hs; exact hs
   rcases h19 with ⟨s20, hs20, hpc20, hcode20, hmem20, hcost20, hreg20⟩
   have hpres : ∀ r, r ≠ .x31 → r ≠ .x30 → r ≠ .x5 → r ≠ .x6 → r ≠ .x7 → r ≠ .x28 → r ≠ .x29 → r ≠ .x11 → r ≠ .x12 →
       s20.getReg r = s0.getReg r := by
     intro r h31 h30 h5' h6' h7' h28 h29 h11 h12
-    rw [hreg20, if_neg h12, hreg19, if_neg h28, hreg18, if_neg h28, hreg17, if_neg h12, hreg16, if_neg h12,
-        hreg15, if_neg h11, hreg14, if_neg h11, hreg13, if_neg h29, hreg12, if_neg h29, hreg11, if_neg h28,
-        hreg10, if_neg h28, hreg9, if_neg h11, hreg8, if_neg h29, hreg7, if_neg h28, hreg6, if_neg h7',
-        hreg5, if_neg h6', hreg4, if_neg h5', hreg3, if_neg h30, hreg2, if_neg h30, hreg1, if_neg h31]
+    rw [hreg20, if_f h12, hreg19, if_f h28, hreg18, if_f h28, hreg17, if_f h12, hreg16, if_f h12,
+        hreg15, if_f h11, hreg14, if_f h11, hreg13, if_f h29, hreg12, if_f h29, hreg11, if_f h28,
+        hreg10, if_f h28, hreg9, if_f h11, hreg8, if_f h29, hreg7, if_f h28, hreg6, if_f h7',
+        hreg5, if_f h6', hreg4, if_f h5', hreg3, if_f h30, hreg2, if_f h30, hreg1, if_f h31]
   refine ⟨s20, ?_, hpc20, hcode20, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · exact stepN_cons hs1 (stepN_cons hs2 (stepN_cons hs3 (stepN_cons hs4 (stepN_cons hs5
       (stepN_cons hs6 (stepN_cons hs7 (stepN_cons hs8 (stepN_cons hs9 (stepN_cons hs10
@@ -818,24 +827,24 @@ private theorem phase1_ndotl (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
         hcost10, hcost9, hcost8, hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1]
     have hca : ∀ a b : CostVec, a + b = ⟨a.alu + b.alu, a.mem + b.mem, a.branch + b.branch, a.mulDiv + b.mulDiv⟩ := fun _ _ => rfl
     simp only [hca]; try (congr 1 <;> omega)
-  · rw [hreg20, if_neg (by decide), hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_neg (by decide),
-        hreg16, if_neg (by decide), hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide),
-        hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx31_9]
-  · rw [hreg20, if_neg (by decide), hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_neg (by decide),
-        hreg16, if_neg (by decide), hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide),
-        hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide),
-        hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide),
-        hreg4, if_neg (by decide), hreg3, if_pos rfl]
-  · rw [hreg20, if_neg (by decide), hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_neg (by decide),
-        hreg16, if_neg (by decide), hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide),
-        hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx5_9]
-  · rw [hreg20, if_neg (by decide), hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_neg (by decide),
-        hreg16, if_neg (by decide), hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide),
-        hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx6_9]
-  · rw [hreg20, if_neg (by decide), hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_neg (by decide),
-        hreg16, if_neg (by decide), hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide),
-        hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hx7_9]
-  · rw [hreg20, if_pos rfl]
+  · rw [hreg20, if_f (by decide), hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_f (by decide),
+        hreg16, if_f (by decide), hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide),
+        hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hx31_9]
+  · rw [hreg20, if_f (by decide), hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_f (by decide),
+        hreg16, if_f (by decide), hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide),
+        hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide),
+        hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide),
+        hreg4, if_f (by decide), hreg3, if_t rfl]
+  · rw [hreg20, if_f (by decide), hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_f (by decide),
+        hreg16, if_f (by decide), hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide),
+        hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hx5_9]
+  · rw [hreg20, if_f (by decide), hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_f (by decide),
+        hreg16, if_f (by decide), hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide),
+        hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hx6_9]
+  · rw [hreg20, if_f (by decide), hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_f (by decide),
+        hreg16, if_f (by decide), hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide),
+        hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hx7_9]
+  · rw [hreg20, if_t rfl]
   · exact hpres .x1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   · rw [hpres .x10 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hx10]
   · exact hpres .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
@@ -891,78 +900,78 @@ private theorem phase2_ndotv (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   have h21 : StepRegC s1 .x29 (I64.ofSignedInt x.vy) (CODE_BASE + BitVec.ofNat 64 (4 * 22)) { mem := 1 } := by
     apply mk_step_reg hcode1 (by decide)
     have hs := step_LD s1 .x29 .x10 56#12 (fetch_at s1 21 (.LD .x29 .x10 56#12) hcode1 hpc1 rfl (by decide))
-      (by rw [hreg1, if_neg (by decide), hx10]; exact in_valid_dword 7 (by decide))
+      (by rw [hreg1, if_f (by decide), hx10]; exact in_valid_dword 7 (by decide))
     have ha : BitVec.signExtend 64 56#12 = BitVec.ofNat 64 (8 * 7) := rfl
-    rw [hreg1, if_neg (by decide), hx10, ha, hmem1, hmemIn 7 (by decide), hpc1, pc_inc 21 (by decide)] at hs; exact hs
+    rw [hreg1, if_f (by decide), hx10, ha, hmem1, hmemIn 7 (by decide), hpc1, pc_inc 21 (by decide)] at hs; exact hs
   rcases h21 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
   have h22 : StepRegC s2 .x11 (I64.ofSignedInt x.vz) (CODE_BASE + BitVec.ofNat 64 (4 * 23)) { mem := 1 } := by
     apply mk_step_reg hcode2 (by decide)
     have hs := step_LD s2 .x11 .x10 64#12 (fetch_at s2 22 (.LD .x11 .x10 64#12) hcode2 hpc2 rfl (by decide))
-      (by rw [hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10]; exact in_valid_dword 8 (by decide))
+      (by rw [hreg2, if_f (by decide), hreg1, if_f (by decide), hx10]; exact in_valid_dword 8 (by decide))
     have ha : BitVec.signExtend 64 64#12 = BitVec.ofNat 64 (8 * 8) := rfl
-    rw [hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10, ha, hmem2, hmem1, hmemIn 8 (by decide), hpc2, pc_inc 22 (by decide)] at hs; exact hs
+    rw [hreg2, if_f (by decide), hreg1, if_f (by decide), hx10, ha, hmem2, hmem1, hmemIn 8 (by decide), hpc2, pc_inc 22 (by decide)] at hs; exact hs
   rcases h22 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
   -- 23..28: MUL/DIV
   have h23 : StepRegC s3 .x28 (I64.ofSignedInt (x.nx * x.vx)) (CODE_BASE + BitVec.ofNat 64 (4 * 24)) { mulDiv := 1 } := by
     apply mk_step_reg hcode3 (by decide)
     have hs := step_MUL s3 .x28 .x5 .x28 (fetch_at s3 23 (.MUL .x28 .x5 .x28) hcode3 hpc3 rfl (by decide))
-    rw [hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx5,
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_pos rfl,
+    rw [hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx5,
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_t rfl,
         ofInt_mul _ _ hnxr hvxr hmxr, hpc3, pc_inc 23 (by decide)] at hs; exact hs
   rcases h23 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
   have h24 : StepRegC s4 .x28 (I64.ofSignedInt ((x.nx * x.vx).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 25)) { mulDiv := 1 } := by
     apply mk_step_reg hcode4 (by decide)
     have hs := step_DIV s4 .x28 .x28 .x31 (fetch_at s4 24 (.DIV .x28 .x28 .x31) hcode4 hpc4 rfl (by decide))
-    rw [hreg4, if_pos rfl, hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx31,
+    rw [hreg4, if_t rfl, hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx31,
         ofInt_div_pos _ _ hmxr hr65 (by decide), hpc4, pc_inc 24 (by decide)] at hs; exact hs
   rcases h24 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
   have h25 : StepRegC s5 .x29 (I64.ofSignedInt (x.ny * x.vy)) (CODE_BASE + BitVec.ofNat 64 (4 * 26)) { mulDiv := 1 } := by
     apply mk_step_reg hcode5 (by decide)
     have hs := step_MUL s5 .x29 .x6 .x29 (fetch_at s5 25 (.MUL .x29 .x6 .x29) hcode5 hpc5 rfl (by decide))
-    rw [hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx6,
-        hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_pos rfl,
+    rw [hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx6,
+        hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_t rfl,
         ofInt_mul _ _ hnyr hvyr hmyr, hpc5, pc_inc 25 (by decide)] at hs; exact hs
   rcases h25 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
   have h26 : StepRegC s6 .x29 (I64.ofSignedInt ((x.ny * x.vy).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 27)) { mulDiv := 1 } := by
     apply mk_step_reg hcode6 (by decide)
     have hs := step_DIV s6 .x29 .x29 .x31 (fetch_at s6 26 (.DIV .x29 .x29 .x31) hcode6 hpc6 rfl (by decide))
-    rw [hreg6, if_pos rfl, hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide),
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx31,
+    rw [hreg6, if_t rfl, hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide),
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx31,
         ofInt_div_pos _ _ hmyr hr65 (by decide), hpc6, pc_inc 26 (by decide)] at hs; exact hs
   rcases h26 with ⟨s7, hs7, hpc7, hcode7, hmem7, hcost7, hreg7⟩
   have h27 : StepRegC s7 .x11 (I64.ofSignedInt (x.nz * x.vz)) (CODE_BASE + BitVec.ofNat 64 (4 * 28)) { mulDiv := 1 } := by
     apply mk_step_reg hcode7 (by decide)
     have hs := step_MUL s7 .x11 .x7 .x11 (fetch_at s7 27 (.MUL .x11 .x7 .x11) hcode7 hpc7 rfl (by decide))
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide),
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx7,
-        hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_pos rfl,
+    rw [hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide),
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx7,
+        hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_t rfl,
         ofInt_mul _ _ hnzr hvzr hmzr, hpc7, pc_inc 27 (by decide)] at hs; exact hs
   rcases h27 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
   have h28 : StepRegC s8 .x11 (I64.ofSignedInt ((x.nz * x.vz).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 29)) { mulDiv := 1 } := by
     apply mk_step_reg hcode8 (by decide)
     have hs := step_DIV s8 .x11 .x11 .x31 (fetch_at s8 28 (.DIV .x11 .x11 .x31) hcode8 hpc8 rfl (by decide))
-    rw [hreg8, if_pos rfl, hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide),
-        hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx31,
+    rw [hreg8, if_t rfl, hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide),
+        hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx31,
         ofInt_div_pos _ _ hmzr hr65 (by decide), hpc8, pc_inc 28 (by decide)] at hs; exact hs
   rcases h28 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
   -- 29..30: ADD x13 = ndotv
   have h29 : StepRegC s9 .x13 (I64.ofSignedInt ((x.nx * x.vx).tdiv 65536 + (x.ny * x.vy).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * 30)) { alu := 1 } := by
     apply mk_step_reg hcode9 (by decide)
     have hs := step_ADD s9 .x13 .x28 .x29 (fetch_at s9 29 (.ADD .x13 .x28 .x29) hcode9 hpc9 rfl (by decide))
-    rw [hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_pos rfl,
-        hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_pos rfl,
+    rw [hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_t rfl,
+        hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_t rfl,
         ofInt_add _ _ htxr htyr hsum12r, hpc9, pc_inc 29 (by decide)] at hs; exact hs
   rcases h29 with ⟨s10, hs10, hpc10, hcode10, hmem10, hcost10, hreg10⟩
   have h30 : StepRegC s10 .x13 (I64.ofSignedInt x.ndotv) (CODE_BASE + BitVec.ofNat 64 (4 * 31)) { alu := 1 } := by
     apply mk_step_reg hcode10 (by decide)
     have hs := step_ADD s10 .x13 .x13 .x11 (fetch_at s10 30 (.ADD .x13 .x13 .x11) hcode10 hpc10 rfl (by decide))
-    rw [hreg10, if_pos rfl, hreg10, if_neg (by decide), hreg9, if_pos rfl,
+    rw [hreg10, if_t rfl, hreg10, if_f (by decide), hreg9, if_t rfl,
         ofInt_add _ _ hsum12r htzr hndr, hpc10, pc_inc 30 (by decide)] at hs; exact hs
   rcases h30 with ⟨s11, hs11, hpc11, hcode11, hmem11, hcost11, hreg11⟩
   have hx10_11 : s11.getReg .x10 = IN_BASE := by
-    rw [hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide),
-        hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide),
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10]
+    rw [hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide),
+        hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide),
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx10]
   have hmem11_eq : s11.mem = s0.mem := by
     rw [hmem11, hmem10, hmem9, hmem8, hmem7, hmem6, hmem5, hmem4, hmem3, hmem2, hmem1]
   -- 31..35: LD rim, SLT ndotv < 0, SLT rim < ndotv, OR, SUB mask
@@ -975,15 +984,15 @@ private theorem phase2_ndotv (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   rcases h31 with ⟨s12, hs12, hpc12, hcode12, hmem12, hcost12, hreg12⟩
   have h32 : StepRegC s12 .x29 (if decide (x.ndotv < 0) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 33)) { alu := 1 } := by
     apply mk_step_reg hcode12 (by decide)
-    have hr1 : s12.getReg .x13 = I64.ofSignedInt x.ndotv := by rw [hreg12, if_neg (by decide), hreg11, if_pos rfl]
+    have hr1 : s12.getReg .x13 = I64.ofSignedInt x.ndotv := by rw [hreg12, if_f (by decide), hreg11, if_t rfl]
     have hs := step_SLT s12 .x29 .x13 .x0 (fetch_at s12 32 (.SLT .x29 .x13 .x0) hcode12 hpc12 rfl (by decide))
     rw [hr1, MachineState.getReg_x0, ← ofInt_zero,
         ofInt_slt x.ndotv 0 hndr (inSignedRange_of_bounds 0 (by decide) (by decide)), hpc12, pc_inc 32 (by decide)] at hs; exact hs
   rcases h32 with ⟨s13, hs13, hpc13, hcode13, hmem13, hcost13, hreg13⟩
   have h33 : StepRegC s13 .x28 (if decide (x.rim < x.ndotv) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 34)) { alu := 1 } := by
     apply mk_step_reg hcode13 (by decide)
-    have hr1 : s13.getReg .x28 = I64.ofSignedInt x.rim := by rw [hreg13, if_neg (by decide), hreg12, if_pos rfl]
-    have hr2 : s13.getReg .x13 = I64.ofSignedInt x.ndotv := by rw [hreg13, if_neg (by decide), hreg12, if_neg (by decide), hreg11, if_pos rfl]
+    have hr1 : s13.getReg .x28 = I64.ofSignedInt x.rim := by rw [hreg13, if_f (by decide), hreg12, if_t rfl]
+    have hr2 : s13.getReg .x13 = I64.ofSignedInt x.ndotv := by rw [hreg13, if_f (by decide), hreg12, if_f (by decide), hreg11, if_t rfl]
     have hs := step_SLT s13 .x28 .x28 .x13 (fetch_at s13 33 (.SLT .x28 .x28 .x13) hcode13 hpc13 rfl (by decide))
     rw [hr1, hr2, ofInt_slt x.rim x.ndotv hrimr hndr, hpc13, pc_inc 33 (by decide)] at hs; exact hs
   rcases h33 with ⟨s14, hs14, hpc14, hcode14, hmem14, hcost14, hreg14⟩
@@ -993,14 +1002,14 @@ private theorem phase2_ndotv (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   have h34 : StepRegC s14 .x28 (if (!x.isSil) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 35)) { alu := 1 } := by
     apply mk_step_reg hcode14 (by decide)
     have hs := step_OR s14 .x28 .x29 .x28 (fetch_at s14 34 (.OR .x28 .x29 .x28) hcode14 hpc14 rfl (by decide))
-    rw [hreg14, if_neg (by decide), hreg13, if_pos rfl, hreg14, if_pos rfl, or_bool_word, hnotSil, hpc14, pc_inc 34 (by decide)] at hs; exact hs
+    rw [hreg14, if_f (by decide), hreg13, if_t rfl, hreg14, if_t rfl, or_bool_word, hnotSil, hpc14, pc_inc 34 (by decide)] at hs; exact hs
   rcases h34 with ⟨s15, hs15, hpc15, hcode15, hmem15, hcost15, hreg15⟩
   have h35 : StepRegC s15 .x17 (0#64 - (if (!x.isSil) then 1#64 else 0#64)) (CODE_BASE + BitVec.ofNat 64 (4 * 36)) { alu := 1 } := by
     apply mk_step_reg hcode15 (by decide)
     have hs := step_SUB s15 .x17 .x0 .x28 (fetch_at s15 35 (.SUB .x17 .x0 .x28) hcode15 hpc15 rfl (by decide))
-    rw [MachineState.getReg_x0, hreg15, if_pos rfl, hpc15, pc_inc 35 (by decide)] at hs; exact hs
+    rw [MachineState.getReg_x0, hreg15, if_t rfl, hpc15, pc_inc 35 (by decide)] at hs; exact hs
   rcases h35 with ⟨s16, hs16, hpc16, hcode16, hmem16, hcost16, hreg16⟩
-  refine ⟨s16, ?_, hpc16, hcode16, ?_, ?_, by rw [hreg16, if_pos rfl], ?_⟩
+  refine ⟨s16, ?_, hpc16, hcode16, ?_, ?_, by rw [hreg16, if_t rfl], ?_⟩
   · exact stepN_cons hs1 (stepN_cons hs2 (stepN_cons hs3 (stepN_cons hs4 (stepN_cons hs5
       (stepN_cons hs6 (stepN_cons hs7 (stepN_cons hs8 (stepN_cons hs9 (stepN_cons hs10
       (stepN_cons hs11 (stepN_cons hs12 (stepN_cons hs13 (stepN_cons hs14 (stepN_cons hs15 (by rw [stepN_one, hs16])))))))))))))))
@@ -1010,9 +1019,9 @@ private theorem phase2_ndotv (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     have hca : ∀ a b : CostVec, a + b = ⟨a.alu + b.alu, a.mem + b.mem, a.branch + b.branch, a.mulDiv + b.mulDiv⟩ := fun _ _ => rfl
     simp only [hca]; try (congr 1 <;> omega)
   · intro r h28 h29 h11 h13 h17
-    rw [hreg16, if_neg h17, hreg15, if_neg h28, hreg14, if_neg h28, hreg13, if_neg h29, hreg12, if_neg h28,
-        hreg11, if_neg h13, hreg10, if_neg h13, hreg9, if_neg h11, hreg8, if_neg h11, hreg7, if_neg h29,
-        hreg6, if_neg h29, hreg5, if_neg h28, hreg4, if_neg h28, hreg3, if_neg h11, hreg2, if_neg h29, hreg1, if_neg h28]
+    rw [hreg16, if_f h17, hreg15, if_f h28, hreg14, if_f h28, hreg13, if_f h29, hreg12, if_f h28,
+        hreg11, if_f h13, hreg10, if_f h13, hreg9, if_f h11, hreg8, if_f h11, hreg7, if_f h29,
+        hreg6, if_f h29, hreg5, if_f h28, hreg4, if_f h28, hreg3, if_f h11, hreg2, if_f h29, hreg1, if_f h28]
 
 private theorem phase3_channel (pc0 inA inL outOff : Nat) (rd : Reg) (a l cp : Int) (s0 : MachineState)
     (hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * pc0))
@@ -1077,35 +1086,35 @@ private theorem phase3_channel (pc0 inA inL outOff : Nat) (rd : Reg) (a l cp : I
   have h1 : StepRegC s1 .x28 (I64.ofSignedInt l) (CODE_BASE + BitVec.ofNat 64 (4 * (pc0 + 2))) { mem := 1 } := by
     apply mk_step_reg hcode1 (by decide)
     have hs := step_LD s1 .x28 .x10 (BitVec.ofNat 12 (8 * inL)) (fetch_at s1 (pc0 + 1) _ hcode1 hpc1 hw1 (by omega))
-      (by rw [hreg1, if_neg hrd.2.2.1.symm, hx10, hsL]; exact in_valid_dword inL hinL)
-    rw [hreg1, if_neg hrd.2.2.1.symm, hx10, hsL, hmem1, hmemL, hpc1, pc_inc (pc0 + 1) (by omega)] at hs; exact hs
+      (by rw [hreg1, if_f hrd.2.2.1.symm, hx10, hsL]; exact in_valid_dword inL hinL)
+    rw [hreg1, if_f hrd.2.2.1.symm, hx10, hsL, hmem1, hmemL, hpc1, pc_inc (pc0 + 1) (by omega)] at hs; exact hs
   rcases h1 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
   -- 2: MUL rd, rd, x28
   have h2 : StepRegC s2 rd (I64.ofSignedInt (a * l)) (CODE_BASE + BitVec.ofNat 64 (4 * (pc0 + 3))) { mulDiv := 1 } := by
     apply mk_step_reg hcode2 hrd.1
     have hs := step_MUL s2 rd rd .x28 (fetch_at s2 (pc0 + 2) _ hcode2 hpc2 hw2 (by omega))
-    rw [hreg2, if_neg hrd.2.1, hreg1, if_pos rfl, hreg2, if_pos rfl, ofInt_mul _ _ har hlr hm1r, hpc2, pc_inc (pc0 + 2) (by omega)] at hs; exact hs
+    rw [hreg2, if_f hrd.2.1, hreg1, if_t rfl, hreg2, if_t rfl, ofInt_mul _ _ har hlr hm1r, hpc2, pc_inc (pc0 + 2) (by omega)] at hs; exact hs
   rcases h2 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
   -- 3: DIV rd, rd, x31
   have h3 : StepRegC s3 rd (I64.ofSignedInt ((a * l).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * (pc0 + 4))) { mulDiv := 1 } := by
     apply mk_step_reg hcode3 hrd.1
     have hs := step_DIV s3 rd rd .x31 (fetch_at s3 (pc0 + 3) _ hcode3 hpc3 hw3 (by omega))
-    rw [hreg3, if_pos rfl, hreg3, if_neg hrd.2.2.2.2.2.symm, hreg2, if_neg (by decide), hreg1, if_neg hrd.2.2.2.2.2.symm, hx31,
+    rw [hreg3, if_t rfl, hreg3, if_f hrd.2.2.2.2.2.symm, hreg2, if_f (by decide), hreg1, if_f hrd.2.2.2.2.2.symm, hx31,
         ofInt_div_pos _ _ hm1r hr65 (by decide), hpc3, pc_inc (pc0 + 3) (by omega)] at hs; exact hs
   rcases h3 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
   -- 4: MUL rd, rd, x12
   have h4 : StepRegC s4 rd (I64.ofSignedInt (((a * l).tdiv 65536) * cp)) (CODE_BASE + BitVec.ofNat 64 (4 * (pc0 + 5))) { mulDiv := 1 } := by
     apply mk_step_reg hcode4 hrd.1
     have hs := step_MUL s4 rd rd .x12 (fetch_at s4 (pc0 + 4) _ hcode4 hpc4 hw4 (by omega))
-    rw [hreg4, if_pos rfl, hreg4, if_neg hrd.2.2.2.2.1.symm, hreg3, if_neg hrd.2.2.2.2.1.symm, hreg2, if_neg (by decide),
-        hreg1, if_neg hrd.2.2.2.2.1.symm, hx12, ofInt_mul _ _ hd1r hcr hm2r, hpc4, pc_inc (pc0 + 4) (by omega)] at hs; exact hs
+    rw [hreg4, if_t rfl, hreg4, if_f hrd.2.2.2.2.1.symm, hreg3, if_f hrd.2.2.2.2.1.symm, hreg2, if_f (by decide),
+        hreg1, if_f hrd.2.2.2.2.1.symm, hx12, ofInt_mul _ _ hd1r hcr hm2r, hpc4, pc_inc (pc0 + 4) (by omega)] at hs; exact hs
   rcases h4 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
   -- 5: DIV rd, rd, x31
   have h5 : StepRegC s5 rd (I64.ofSignedInt ((((a * l).tdiv 65536) * cp).tdiv 65536)) (CODE_BASE + BitVec.ofNat 64 (4 * (pc0 + 6))) { mulDiv := 1 } := by
     apply mk_step_reg hcode5 hrd.1
     have hs := step_DIV s5 rd rd .x31 (fetch_at s5 (pc0 + 5) _ hcode5 hpc5 hw5 (by omega))
-    rw [hreg5, if_pos rfl, hreg5, if_neg hrd.2.2.2.2.2.symm, hreg4, if_neg hrd.2.2.2.2.2.symm, hreg3, if_neg hrd.2.2.2.2.2.symm,
-        hreg2, if_neg (by decide), hreg1, if_neg hrd.2.2.2.2.2.symm, hx31,
+    rw [hreg5, if_t rfl, hreg5, if_f hrd.2.2.2.2.2.symm, hreg4, if_f hrd.2.2.2.2.2.symm, hreg3, if_f hrd.2.2.2.2.2.symm,
+        hreg2, if_f (by decide), hreg1, if_f hrd.2.2.2.2.2.symm, hx31,
         ofInt_div_pos _ _ hm2r hr65 (by decide), hpc5, pc_inc (pc0 + 5) (by omega)] at hs; exact hs
   rcases h5 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
   -- 6: SD x16, rd, 8*outOff
@@ -1113,20 +1122,20 @@ private theorem phase3_channel (pc0 inA inL outOff : Nat) (rd : Reg) (a l cp : I
       (CODE_BASE + BitVec.ofNat 64 (4 * (pc0 + 7))) { mem := 1 } := by
     apply mk_step_mem hcode6
     have hs := step_SD s6 .x16 rd (BitVec.ofNat 12 (8 * outOff)) (fetch_at s6 (pc0 + 6) _ hcode6 hpc6 hw6 (by omega))
-      (by rw [hreg6, if_neg hrd.2.2.2.1.symm, hreg5, if_neg hrd.2.2.2.1.symm, hreg4, if_neg hrd.2.2.2.1.symm,
-              hreg3, if_neg hrd.2.2.2.1.symm, hreg2, if_neg (by decide), hreg1, if_neg hrd.2.2.2.1.symm, hx16, hsO]
+      (by rw [hreg6, if_f hrd.2.2.2.1.symm, hreg5, if_f hrd.2.2.2.1.symm, hreg4, if_f hrd.2.2.2.1.symm,
+              hreg3, if_f hrd.2.2.2.1.symm, hreg2, if_f (by decide), hreg1, if_f hrd.2.2.2.1.symm, hx16, hsO]
           exact out_valid_dword outOff hout)
-    rw [hreg6, if_neg hrd.2.2.2.1.symm, hreg5, if_neg hrd.2.2.2.1.symm, hreg4, if_neg hrd.2.2.2.1.symm,
-        hreg3, if_neg hrd.2.2.2.1.symm, hreg2, if_neg (by decide), hreg1, if_neg hrd.2.2.2.1.symm, hx16, hsO,
-        hreg6, if_pos rfl, hmem6, hmem5, hmem4, hmem3, hmem2, hmem1, hpc6, pc_inc (pc0 + 6) (by omega)] at hs; exact hs
+    rw [hreg6, if_f hrd.2.2.2.1.symm, hreg5, if_f hrd.2.2.2.1.symm, hreg4, if_f hrd.2.2.2.1.symm,
+        hreg3, if_f hrd.2.2.2.1.symm, hreg2, if_f (by decide), hreg1, if_f hrd.2.2.2.1.symm, hx16, hsO,
+        hreg6, if_t rfl, hmem6, hmem5, hmem4, hmem3, hmem2, hmem1, hpc6, pc_inc (pc0 + 6) (by omega)] at hs; exact hs
   rcases h6 with ⟨s7, hs7, hpc7, hcode7, hmem7, hcost7, hreg7⟩
   refine ⟨s7, stepN_cons hs1 (stepN_cons hs2 (stepN_cons hs3 (stepN_cons hs4 (stepN_cons hs5 (stepN_cons hs6 (by rw [stepN_one, hs7])))))),
-          hpc7, hcode7, hmem7, ?_, by rw [hreg7, hreg6, if_pos rfl], ?_⟩
+          hpc7, hcode7, hmem7, ?_, by rw [hreg7, hreg6, if_t rfl], ?_⟩
   · rw [hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1]
     have hca : ∀ x y : CostVec, x + y = ⟨x.alu + y.alu, x.mem + y.mem, x.branch + y.branch, x.mulDiv + y.mulDiv⟩ := fun _ _ => rfl
     simp only [hca]; try (congr 1 <;> omega)
   · intro r h1 h2
-    rw [hreg7, hreg6, if_neg h1, hreg5, if_neg h1, hreg4, if_neg h1, hreg3, if_neg h1, hreg2, if_neg h2, hreg1, if_neg h1]
+    rw [hreg7, hreg6, if_f h1, hreg5, if_f h1, hreg4, if_f h1, hreg3, if_f h1, hreg2, if_f h2, hreg1, if_f h1]
 
 private theorem phase3_lambert (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     (hcode0 : s0.code = loadWords CODE_BASE candidateWords)
@@ -1206,8 +1215,8 @@ private theorem phase4_lum (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
       s'.cost = s0.cost + { alu := 7, mem := 3, branch := 0, mulDiv := 4 } ∧
       s'.getReg .x18 = I64.ofSignedInt x.lum ∧
       (∀ r, r ≠ .x28 → r ≠ .x5 → r ≠ .x6 → r ≠ .x7 → r ≠ .x18 → s'.getReg r = s0.getReg r) ∧
-      (∀ k (hk : k < 39), readDword s'.mem (IN_BASE + BitVec.ofNat 64 (8 * k)) = readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * k))) ∧
-      (∀ j (hj : j < 12), j ≠ 1 → j ≠ 10 → j ≠ 11 → readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * j)) = readDword s0.mem (OUT_BASE + BitVec.ofNat 64 (8 * j))) ∧
+      (∀ k (_hk : k < 39), readDword s'.mem (IN_BASE + BitVec.ofNat 64 (8 * k)) = readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * k))) ∧
+      (∀ j (_hj : j < 12), j ≠ 1 → j ≠ 10 → j ≠ 11 → readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * j)) = readDword s0.mem (OUT_BASE + BitVec.ofNat 64 (8 * j))) ∧
       readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = I64.ofSignedInt x.lum ∧
       readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 10)) = I64.ofSignedInt x.lum ∧
       readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 11)) = I64.ofSignedInt 65536 := by
@@ -1234,12 +1243,12 @@ private theorem phase4_lum (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     apply mk_step_reg hcode1 (by decide)
     have hs := step_SLLI s1 .x28 .x28 1#6 (fetch_at s1 58 (.SLLI .x28 .x28 1#6) hcode1 hpc1 rfl (by decide))
     have hc : BitVec.signExtend 64 1063#12 <<< (1#6 : BitVec 6).toNat = I64.ofSignedInt 2126 := by decide
-    rw [hreg1, if_pos rfl, hc, hpc1, pc_inc 58 (by decide)] at hs; exact hs
+    rw [hreg1, if_t rfl, hc, hpc1, pc_inc 58 (by decide)] at hs; exact hs
   rcases h58 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
   have h59 : StepRegC s2 .x5 (I64.ofSignedInt (x.radR * 2126)) (CODE_BASE + BitVec.ofNat 64 (4 * 60)) { mulDiv := 1 } := by
     apply mk_step_reg hcode2 (by decide)
     have hs := step_MUL s2 .x5 .x5 .x28 (fetch_at s2 59 (.MUL .x5 .x5 .x28) hcode2 hpc2 rfl (by decide))
-    rw [hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx5, hreg2, if_pos rfl, ofInt_mul _ _ hrr hr2126 hmr, hpc2, pc_inc 59 (by decide)] at hs; exact hs
+    rw [hreg2, if_f (by decide), hreg1, if_f (by decide), hx5, hreg2, if_t rfl, ofInt_mul _ _ hrr hr2126 hmr, hpc2, pc_inc 59 (by decide)] at hs; exact hs
   rcases h59 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
   -- 60..62: 7152, MUL x6
   have h60 : StepRegC s3 .x28 (BitVec.signExtend 64 447#12) (CODE_BASE + BitVec.ofNat 64 (4 * 61)) { alu := 1 } := by
@@ -1251,13 +1260,13 @@ private theorem phase4_lum (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     apply mk_step_reg hcode4 (by decide)
     have hs := step_SLLI s4 .x28 .x28 4#6 (fetch_at s4 61 (.SLLI .x28 .x28 4#6) hcode4 hpc4 rfl (by decide))
     have hc : BitVec.signExtend 64 447#12 <<< (4#6 : BitVec 6).toNat = I64.ofSignedInt 7152 := by decide
-    rw [hreg4, if_pos rfl, hc, hpc4, pc_inc 61 (by decide)] at hs; exact hs
+    rw [hreg4, if_t rfl, hc, hpc4, pc_inc 61 (by decide)] at hs; exact hs
   rcases h61 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
   have h62 : StepRegC s5 .x6 (I64.ofSignedInt (x.radG * 7152)) (CODE_BASE + BitVec.ofNat 64 (4 * 63)) { mulDiv := 1 } := by
     apply mk_step_reg hcode5 (by decide)
     have hs := step_MUL s5 .x6 .x6 .x28 (fetch_at s5 62 (.MUL .x6 .x6 .x28) hcode5 hpc5 rfl (by decide))
-    rw [hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx6,
-        hreg5, if_pos rfl, ofInt_mul _ _ hgr hr7152 hmg, hpc5, pc_inc 62 (by decide)] at hs; exact hs
+    rw [hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx6,
+        hreg5, if_t rfl, ofInt_mul _ _ hgr hr7152 hmg, hpc5, pc_inc 62 (by decide)] at hs; exact hs
   rcases h62 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
   -- 63..64: 722, MUL x7
   have h63 : StepRegC s6 .x28 (I64.ofSignedInt 722) (CODE_BASE + BitVec.ofNat 64 (4 * 64)) { alu := 1 } := by
@@ -1269,36 +1278,36 @@ private theorem phase4_lum (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   have h64 : StepRegC s7 .x7 (I64.ofSignedInt (x.radB * 722)) (CODE_BASE + BitVec.ofNat 64 (4 * 65)) { mulDiv := 1 } := by
     apply mk_step_reg hcode7 (by decide)
     have hs := step_MUL s7 .x7 .x7 .x28 (fetch_at s7 64 (.MUL .x7 .x7 .x28) hcode7 hpc7 rfl (by decide))
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide),
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx7,
-        hreg7, if_pos rfl, ofInt_mul _ _ hbr hr722 hmb, hpc7, pc_inc 64 (by decide)] at hs; exact hs
+    rw [hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide),
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx7,
+        hreg7, if_t rfl, ofInt_mul _ _ hbr hr722 hmb, hpc7, pc_inc 64 (by decide)] at hs; exact hs
   rcases h64 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
   -- 65..67: ADD, ADD, DIV x18 = lum
   have h65 : StepRegC s8 .x18 (I64.ofSignedInt (x.radR * 2126 + x.radG * 7152)) (CODE_BASE + BitVec.ofNat 64 (4 * 66)) { alu := 1 } := by
     apply mk_step_reg hcode8 (by decide)
     have hs := step_ADD s8 .x18 .x5 .x6 (fetch_at s8 65 (.ADD .x18 .x5 .x6) hcode8 hpc8 rfl (by decide))
-    rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_pos rfl,
-        hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_pos rfl,
+    rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_t rfl,
+        hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_t rfl,
         ofInt_add _ _ hmr hmg hrg, hpc8, pc_inc 65 (by decide)] at hs; exact hs
   rcases h65 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
   have h66 : StepRegC s9 .x18 (I64.ofSignedInt (x.radR * 2126 + x.radG * 7152 + x.radB * 722)) (CODE_BASE + BitVec.ofNat 64 (4 * 67)) { alu := 1 } := by
     apply mk_step_reg hcode9 (by decide)
     have hs := step_ADD s9 .x18 .x18 .x7 (fetch_at s9 66 (.ADD .x18 .x18 .x7) hcode9 hpc9 rfl (by decide))
-    rw [hreg9, if_pos rfl, hreg9, if_neg (by decide), hreg8, if_pos rfl,
+    rw [hreg9, if_t rfl, hreg9, if_f (by decide), hreg8, if_t rfl,
         ofInt_add _ _ hrg hmb hrgb, hpc9, pc_inc 66 (by decide)] at hs; exact hs
   rcases h66 with ⟨s10, hs10, hpc10, hcode10, hmem10, hcost10, hreg10⟩
   have h67 : StepRegC s10 .x18 (I64.ofSignedInt x.lum) (CODE_BASE + BitVec.ofNat 64 (4 * 68)) { mulDiv := 1 } := by
     apply mk_step_reg hcode10 (by decide)
     have hs := step_DIV s10 .x18 .x18 .x30 (fetch_at s10 67 (.DIV .x18 .x18 .x30) hcode10 hpc10 rfl (by decide))
-    rw [hreg10, if_pos rfl, hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide),
-        hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide),
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx30,
+    rw [hreg10, if_t rfl, hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide),
+        hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide),
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx30,
         ofInt_div_pos _ _ hrgb hr10000 (by decide), hpc10, pc_inc 67 (by decide)] at hs; exact hs
   rcases h67 with ⟨s11, hs11, hpc11, hcode11, hmem11, hcost11, hreg11⟩
   have hpres11 : ∀ r, r ≠ .x28 → r ≠ .x5 → r ≠ .x6 → r ≠ .x7 → r ≠ .x18 → s11.getReg r = s0.getReg r := by
     intro r h28 h5 h6 h7 h18
-    rw [hreg11, if_neg h18, hreg10, if_neg h18, hreg9, if_neg h18, hreg8, if_neg h7, hreg7, if_neg h28,
-        hreg6, if_neg h6, hreg5, if_neg h28, hreg4, if_neg h28, hreg3, if_neg h5, hreg2, if_neg h28, hreg1, if_neg h28]
+    rw [hreg11, if_f h18, hreg10, if_f h18, hreg9, if_f h18, hreg8, if_f h7, hreg7, if_f h28,
+        hreg6, if_f h6, hreg5, if_f h28, hreg4, if_f h28, hreg3, if_f h5, hreg2, if_f h28, hreg1, if_f h28]
   have hmem11_eq : s11.mem = s0.mem := by
     rw [hmem11, hmem10, hmem9, hmem8, hmem7, hmem6, hmem5, hmem4, hmem3, hmem2, hmem1]
   have hx16_11 : s11.getReg .x16 = OUT_BASE := by rw [hpres11 .x16 (by decide) (by decide) (by decide) (by decide) (by decide), hx16]
@@ -1310,7 +1319,7 @@ private theorem phase4_lum (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     have hs := step_SD s11 .x16 .x18 8#12 (fetch_at s11 68 (.SD .x16 .x18 8#12) hcode11 hpc11 rfl (by decide))
       (by rw [hx16_11]; exact out_valid_dword 1 (by decide))
     have ha : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 (8 * 1) := rfl
-    rw [hx16_11, ha, hreg11, if_pos rfl, hmem11_eq, hpc11, pc_inc 68 (by decide)] at hs; exact hs
+    rw [hx16_11, ha, hreg11, if_t rfl, hmem11_eq, hpc11, pc_inc 68 (by decide)] at hs; exact hs
   rcases h68 with ⟨s12, hs12, hpc12, hcode12, hmem12, hcost12, hreg12⟩
   have h69 : StepMemC s12 (writeDword s12.mem (OUT_BASE + BitVec.ofNat 64 (8 * 10)) (I64.ofSignedInt x.lum))
       (CODE_BASE + BitVec.ofNat 64 (4 * 70)) { mem := 1 } := by
@@ -1318,7 +1327,7 @@ private theorem phase4_lum (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     have hs := step_SD s12 .x16 .x18 80#12 (fetch_at s12 69 (.SD .x16 .x18 80#12) hcode12 hpc12 rfl (by decide))
       (by rw [hreg12, hx16_11]; exact out_valid_dword 10 (by decide))
     have ha : BitVec.signExtend 64 80#12 = BitVec.ofNat 64 (8 * 10) := rfl
-    rw [hreg12, hx16_11, ha, hreg12, hreg11, if_pos rfl, hpc12, pc_inc 69 (by decide)] at hs; exact hs
+    rw [hreg12, hx16_11, ha, hreg12, hreg11, if_t rfl, hpc12, pc_inc 69 (by decide)] at hs; exact hs
   rcases h69 with ⟨s13, hs13, hpc13, hcode13, hmem13, hcost13, hreg13⟩
   have h70 : StepMemC s13 (writeDword s13.mem (OUT_BASE + BitVec.ofNat 64 (8 * 11)) (I64.ofSignedInt 65536))
       (CODE_BASE + BitVec.ofNat 64 (4 * 71)) { mem := 1 } := by
@@ -1332,7 +1341,7 @@ private theorem phase4_lum (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
           stepN_cons hs1 (stepN_cons hs2 (stepN_cons hs3 (stepN_cons hs4 (stepN_cons hs5
           (stepN_cons hs6 (stepN_cons hs7 (stepN_cons hs8 (stepN_cons hs9 (stepN_cons hs10
           (stepN_cons hs11 (stepN_cons hs12 (stepN_cons hs13 (by rw [stepN_one, hs14]))))))))))))),
-          hpc14, hcode14, ?_, by rw [hreg14, hreg13, hreg12, hreg11, if_pos rfl],
+          hpc14, hcode14, ?_, by rw [hreg14, hreg13, hreg12, hreg11, if_t rfl],
           fun r h28 h5 h6 h7 h18 => by rw [hreg14, hreg13, hreg12, hpres11 r h28 h5 h6 h7 h18],
           ?_, ?_, ?_, ?_, ?_⟩
   · rw [hcost14, hcost13, hcost12, hcost11, hcost10, hcost9, hcost8, hcost7, hcost6, hcost5, hcost4, hcost3, hcost2, hcost1]
@@ -1392,28 +1401,28 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   have h72 : StepRegC s1 .x28 (I64.ofSignedInt x.t0) (CODE_BASE + BitVec.ofNat 64 (4 * 73)) { mem := 1 } := by
     apply mk_step_reg hcode1 (by decide)
     have hs := step_LD s1 .x28 .x10 168#12 (fetch_at s1 72 (.LD .x28 .x10 168#12) hcode1 hpc1 rfl (by decide))
-      (by rw [hreg1, if_neg (by decide), hx10]; exact in_valid_dword 21 (by decide))
+      (by rw [hreg1, if_f (by decide), hx10]; exact in_valid_dword 21 (by decide))
     have ha : BitVec.signExtend 64 168#12 = BitVec.ofNat 64 (8 * 21) := rfl
-    rw [hreg1, if_neg (by decide), hx10, ha, hmem1, hmemIn 21 (by decide), hpc1, pc_inc 72 (by decide)] at hs; exact hs
+    rw [hreg1, if_f (by decide), hx10, ha, hmem1, hmemIn 21 (by decide), hpc1, pc_inc 72 (by decide)] at hs; exact hs
   rcases h72 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
   have h73 : StepRegC s2 .x28 (if decide (x.lum < x.t0) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 74)) { alu := 1 } := by
     apply mk_step_reg hcode2 (by decide)
-    have hr1 : s2.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx18]
-    have hr2 : s2.getReg .x28 = I64.ofSignedInt x.t0 := by rw [hreg2, if_pos rfl]
+    have hr1 : s2.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg2, if_f (by decide), hreg1, if_f (by decide), hx18]
+    have hr2 : s2.getReg .x28 = I64.ofSignedInt x.t0 := by rw [hreg2, if_t rfl]
     have hs := step_SLT s2 .x28 .x18 .x28 (fetch_at s2 73 (.SLT .x28 .x18 .x28) hcode2 hpc2 rfl (by decide))
     rw [hr1, hr2, ofInt_slt x.lum x.t0 hlumr hv.ht0, hpc2, pc_inc 73 (by decide)] at hs; exact hs
   rcases h73 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
   have h74 : StepRegC s3 .x19 (BitVec.ofNat 64 g0) (CODE_BASE + BitVec.ofNat 64 (4 * 75)) { alu := 1 } := by
     apply mk_step_reg hcode3 (by decide)
     have hs := step_XORI s3 .x19 .x28 1#12 (fetch_at s3 74 (.XORI .x19 .x28 1#12) hcode3 hpc3 rfl (by decide))
-    rw [hreg3, if_pos rfl, xori_one_bool, hge_iff, hpc3, pc_inc 74 (by decide)] at hs
+    rw [hreg3, if_t rfl, xori_one_bool, hge_iff, hpc3, pc_inc 74 (by decide)] at hs
     have hv0 : (if decide (x.t0 ≤ x.lum) then 1#64 else 0#64) = BitVec.ofNat 64 g0 := by
       dsimp [g0]; by_cases h : x.t0 ≤ x.lum <;> simp [h]
     rw [hv0] at hs; exact hs
   rcases h74 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
-  have hx10_4 : s4.getReg .x10 = IN_BASE := by rw [hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10]
-  have hx18_4 : s4.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx18]
-  have hx14_4 : s4.getReg .x14 = x.bc := by rw [hreg4, if_neg (by decide), hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_pos rfl]
+  have hx10_4 : s4.getReg .x10 = IN_BASE := by rw [hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx10]
+  have hx18_4 : s4.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx18]
+  have hx14_4 : s4.getReg .x14 = x.bc := by rw [hreg4, if_f (by decide), hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_t rfl]
   have hmem4_eq : s4.mem = s0.mem := by rw [hmem4, hmem3, hmem2, hmem1]
   -- 75..78: th1 -> x19 = g0 + g1
   have h75 : StepRegC s4 .x28 (I64.ofSignedInt x.t1) (CODE_BASE + BitVec.ofNat 64 (4 * 76)) { mem := 1 } := by
@@ -1425,15 +1434,15 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   rcases h75 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
   have h76 : StepRegC s5 .x28 (if decide (x.lum < x.t1) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 77)) { alu := 1 } := by
     apply mk_step_reg hcode5 (by decide)
-    have hr1 : s5.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg5, if_neg (by decide), hx18_4]
-    have hr2 : s5.getReg .x28 = I64.ofSignedInt x.t1 := by rw [hreg5, if_pos rfl]
+    have hr1 : s5.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg5, if_f (by decide), hx18_4]
+    have hr2 : s5.getReg .x28 = I64.ofSignedInt x.t1 := by rw [hreg5, if_t rfl]
     have hs := step_SLT s5 .x28 .x18 .x28 (fetch_at s5 76 (.SLT .x28 .x18 .x28) hcode5 hpc5 rfl (by decide))
     rw [hr1, hr2, ofInt_slt x.lum x.t1 hlumr hv.ht1, hpc5, pc_inc 76 (by decide)] at hs; exact hs
   rcases h76 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
   have h77 : StepRegC s6 .x28 (BitVec.ofNat 64 g1) (CODE_BASE + BitVec.ofNat 64 (4 * 78)) { alu := 1 } := by
     apply mk_step_reg hcode6 (by decide)
     have hs := step_XORI s6 .x28 .x28 1#12 (fetch_at s6 77 (.XORI .x28 .x28 1#12) hcode6 hpc6 rfl (by decide))
-    rw [hreg6, if_pos rfl, xori_one_bool, hge_iff, hpc6, pc_inc 77 (by decide)] at hs
+    rw [hreg6, if_t rfl, xori_one_bool, hge_iff, hpc6, pc_inc 77 (by decide)] at hs
     have hv1 : (if decide (x.t1 ≤ x.lum) then 1#64 else 0#64) = BitVec.ofNat 64 g1 := by
       dsimp [g1]; by_cases h : x.t1 ≤ x.lum <;> simp [h]
     rw [hv1] at hs; exact hs
@@ -1441,12 +1450,12 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   have h78 : StepRegC s7 .x19 (BitVec.ofNat 64 (g0 + g1)) (CODE_BASE + BitVec.ofNat 64 (4 * 79)) { alu := 1 } := by
     apply mk_step_reg hcode7 (by decide)
     have hs := step_ADD s7 .x19 .x19 .x28 (fetch_at s7 78 (.ADD .x19 .x19 .x28) hcode7 hpc7 rfl (by decide))
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_pos rfl,
-        hreg7, if_pos rfl, hadd_nat, hpc7, pc_inc 78 (by decide)] at hs; exact hs
+    rw [hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_t rfl,
+        hreg7, if_t rfl, hadd_nat, hpc7, pc_inc 78 (by decide)] at hs; exact hs
   rcases h78 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
-  have hx10_8 : s8.getReg .x10 = IN_BASE := by rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hx10_4]
-  have hx18_8 : s8.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hx18_4]
-  have hx14_8 : s8.getReg .x14 = x.bc := by rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hx14_4]
+  have hx10_8 : s8.getReg .x10 = IN_BASE := by rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hx10_4]
+  have hx18_8 : s8.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hx18_4]
+  have hx14_8 : s8.getReg .x14 = x.bc := by rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hx14_4]
   have hmem8_eq : s8.mem = s0.mem := by rw [hmem8, hmem7, hmem6, hmem5, hmem4_eq]
   -- 79..85: th2 -> x19 = g0 + g1 + g2
   have h79 : StepRegC s8 .x28 (I64.ofSignedInt x.t2) (CODE_BASE + BitVec.ofNat 64 (4 * 80)) { mem := 1 } := by
@@ -1458,15 +1467,15 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   rcases h79 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
   have h80 : StepRegC s9 .x28 (if decide (x.lum < x.t2) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 81)) { alu := 1 } := by
     apply mk_step_reg hcode9 (by decide)
-    have hr1 : s9.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg9, if_neg (by decide), hx18_8]
-    have hr2 : s9.getReg .x28 = I64.ofSignedInt x.t2 := by rw [hreg9, if_pos rfl]
+    have hr1 : s9.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg9, if_f (by decide), hx18_8]
+    have hr2 : s9.getReg .x28 = I64.ofSignedInt x.t2 := by rw [hreg9, if_t rfl]
     have hs := step_SLT s9 .x28 .x18 .x28 (fetch_at s9 80 (.SLT .x28 .x18 .x28) hcode9 hpc9 rfl (by decide))
     rw [hr1, hr2, ofInt_slt x.lum x.t2 hlumr hv.ht2, hpc9, pc_inc 80 (by decide)] at hs; exact hs
   rcases h80 with ⟨s10, hs10, hpc10, hcode10, hmem10, hcost10, hreg10⟩
   have h81 : StepRegC s10 .x28 (if decide (x.t2 ≤ x.lum) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 82)) { alu := 1 } := by
     apply mk_step_reg hcode10 (by decide)
     have hs := step_XORI s10 .x28 .x28 1#12 (fetch_at s10 81 (.XORI .x28 .x28 1#12) hcode10 hpc10 rfl (by decide))
-    rw [hreg10, if_pos rfl, xori_one_bool, hge_iff, hpc10, pc_inc 81 (by decide)] at hs; exact hs
+    rw [hreg10, if_t rfl, xori_one_bool, hge_iff, hpc10, pc_inc 81 (by decide)] at hs; exact hs
   rcases h81 with ⟨s11, hs11, hpc11, hcode11, hmem11, hcost11, hreg11⟩
   have h82 : StepRegC s11 .x29 (BitVec.ofNat 64 2) (CODE_BASE + BitVec.ofNat 64 (4 * 83)) { alu := 1 } := by
     apply mk_step_reg hcode11 (by decide)
@@ -1476,15 +1485,15 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   rcases h82 with ⟨s12, hs12, hpc12, hcode12, hmem12, hcost12, hreg12⟩
   have h83 : StepRegC s12 .x29 (if decide (2 < x.bc.toNat) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 84)) { alu := 1 } := by
     apply mk_step_reg hcode12 (by decide)
-    have hr1 : s12.getReg .x29 = BitVec.ofNat 64 2 := by rw [hreg12, if_pos rfl]
-    have hr2 : s12.getReg .x14 = x.bc := by rw [hreg12, if_neg (by decide), hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hx14_8]
+    have hr1 : s12.getReg .x29 = BitVec.ofNat 64 2 := by rw [hreg12, if_t rfl]
+    have hr2 : s12.getReg .x14 = x.bc := by rw [hreg12, if_f (by decide), hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hx14_8]
     have hs := step_SLTU s12 .x29 .x29 .x14 (fetch_at s12 83 (.SLTU .x29 .x29 .x14) hcode12 hpc12 rfl (by decide))
     rw [hr1, hr2, hult_nat 2 x.bc (by decide), hpc12, pc_inc 83 (by decide)] at hs; exact hs
   rcases h83 with ⟨s13, hs13, hpc13, hcode13, hmem13, hcost13, hreg13⟩
   have h84 : StepRegC s13 .x28 (BitVec.ofNat 64 g2) (CODE_BASE + BitVec.ofNat 64 (4 * 85)) { alu := 1 } := by
     apply mk_step_reg hcode13 (by decide)
     have hs := step_AND s13 .x28 .x28 .x29 (fetch_at s13 84 (.AND .x28 .x28 .x29) hcode13 hpc13 rfl (by decide))
-    rw [hreg13, if_neg (by decide), hreg12, if_neg (by decide), hreg11, if_pos rfl, hreg13, if_pos rfl, and_bool_word, hpc13, pc_inc 84 (by decide)] at hs
+    rw [hreg13, if_f (by decide), hreg12, if_f (by decide), hreg11, if_t rfl, hreg13, if_t rfl, and_bool_word, hpc13, pc_inc 84 (by decide)] at hs
     have hv2 : (if (decide (x.t2 ≤ x.lum) && decide (2 < x.bc.toNat)) then 1#64 else 0#64) = BitVec.ofNat 64 g2 := by
       dsimp [g2]; by_cases ha : x.t2 ≤ x.lum <;> by_cases hb : 2 < x.bc.toNat <;> simp [ha, hb]
     rw [hv2] at hs; exact hs
@@ -1492,19 +1501,19 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   have h85 : StepRegC s14 .x19 (BitVec.ofNat 64 (g0 + g1 + g2)) (CODE_BASE + BitVec.ofNat 64 (4 * 86)) { alu := 1 } := by
     apply mk_step_reg hcode14 (by decide)
     have hs := step_ADD s14 .x19 .x19 .x28 (fetch_at s14 85 (.ADD .x19 .x19 .x28) hcode14 hpc14 rfl (by decide))
-    rw [hreg14, if_neg (by decide), hreg13, if_neg (by decide), hreg12, if_neg (by decide), hreg11, if_neg (by decide),
-        hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_pos rfl,
-        hreg14, if_pos rfl, hadd_nat, hpc14, pc_inc 85 (by decide)] at hs; exact hs
+    rw [hreg14, if_f (by decide), hreg13, if_f (by decide), hreg12, if_f (by decide), hreg11, if_f (by decide),
+        hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_t rfl,
+        hreg14, if_t rfl, hadd_nat, hpc14, pc_inc 85 (by decide)] at hs; exact hs
   rcases h85 with ⟨s15, hs15, hpc15, hcode15, hmem15, hcost15, hreg15⟩
   have hx10_15 : s15.getReg .x10 = IN_BASE := by
-    rw [hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide), hreg12, if_neg (by decide),
-        hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hx10_8]
+    rw [hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide), hreg12, if_f (by decide),
+        hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hx10_8]
   have hx18_15 : s15.getReg .x18 = I64.ofSignedInt x.lum := by
-    rw [hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide), hreg12, if_neg (by decide),
-        hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hx18_8]
+    rw [hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide), hreg12, if_f (by decide),
+        hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hx18_8]
   have hx14_15 : s15.getReg .x14 = x.bc := by
-    rw [hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, if_neg (by decide), hreg12, if_neg (by decide),
-        hreg11, if_neg (by decide), hreg10, if_neg (by decide), hreg9, if_neg (by decide), hx14_8]
+    rw [hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, if_f (by decide), hreg12, if_f (by decide),
+        hreg11, if_f (by decide), hreg10, if_f (by decide), hreg9, if_f (by decide), hx14_8]
   have hmem15_eq : s15.mem = s0.mem := by rw [hmem15, hmem14, hmem13, hmem12, hmem11, hmem10, hmem9, hmem8_eq]
   -- 86..92: th3 -> x19 = rawBand
   have h86 : StepRegC s15 .x28 (I64.ofSignedInt x.t3) (CODE_BASE + BitVec.ofNat 64 (4 * 87)) { mem := 1 } := by
@@ -1516,15 +1525,15 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   rcases h86 with ⟨s16, hs16, hpc16, hcode16, hmem16, hcost16, hreg16⟩
   have h87 : StepRegC s16 .x28 (if decide (x.lum < x.t3) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 88)) { alu := 1 } := by
     apply mk_step_reg hcode16 (by decide)
-    have hr1 : s16.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg16, if_neg (by decide), hx18_15]
-    have hr2 : s16.getReg .x28 = I64.ofSignedInt x.t3 := by rw [hreg16, if_pos rfl]
+    have hr1 : s16.getReg .x18 = I64.ofSignedInt x.lum := by rw [hreg16, if_f (by decide), hx18_15]
+    have hr2 : s16.getReg .x28 = I64.ofSignedInt x.t3 := by rw [hreg16, if_t rfl]
     have hs := step_SLT s16 .x28 .x18 .x28 (fetch_at s16 87 (.SLT .x28 .x18 .x28) hcode16 hpc16 rfl (by decide))
     rw [hr1, hr2, ofInt_slt x.lum x.t3 hlumr hv.ht3, hpc16, pc_inc 87 (by decide)] at hs; exact hs
   rcases h87 with ⟨s17, hs17, hpc17, hcode17, hmem17, hcost17, hreg17⟩
   have h88 : StepRegC s17 .x28 (if decide (x.t3 ≤ x.lum) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 89)) { alu := 1 } := by
     apply mk_step_reg hcode17 (by decide)
     have hs := step_XORI s17 .x28 .x28 1#12 (fetch_at s17 88 (.XORI .x28 .x28 1#12) hcode17 hpc17 rfl (by decide))
-    rw [hreg17, if_pos rfl, xori_one_bool, hge_iff, hpc17, pc_inc 88 (by decide)] at hs; exact hs
+    rw [hreg17, if_t rfl, xori_one_bool, hge_iff, hpc17, pc_inc 88 (by decide)] at hs; exact hs
   rcases h88 with ⟨s18, hs18, hpc18, hcode18, hmem18, hcost18, hreg18⟩
   have h89 : StepRegC s18 .x29 (BitVec.ofNat 64 3) (CODE_BASE + BitVec.ofNat 64 (4 * 90)) { alu := 1 } := by
     apply mk_step_reg hcode18 (by decide)
@@ -1534,15 +1543,15 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   rcases h89 with ⟨s19, hs19, hpc19, hcode19, hmem19, hcost19, hreg19⟩
   have h90 : StepRegC s19 .x29 (if decide (3 < x.bc.toNat) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 91)) { alu := 1 } := by
     apply mk_step_reg hcode19 (by decide)
-    have hr1 : s19.getReg .x29 = BitVec.ofNat 64 3 := by rw [hreg19, if_pos rfl]
-    have hr2 : s19.getReg .x14 = x.bc := by rw [hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_neg (by decide), hreg16, if_neg (by decide), hx14_15]
+    have hr1 : s19.getReg .x29 = BitVec.ofNat 64 3 := by rw [hreg19, if_t rfl]
+    have hr2 : s19.getReg .x14 = x.bc := by rw [hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_f (by decide), hreg16, if_f (by decide), hx14_15]
     have hs := step_SLTU s19 .x29 .x29 .x14 (fetch_at s19 90 (.SLTU .x29 .x29 .x14) hcode19 hpc19 rfl (by decide))
     rw [hr1, hr2, hult_nat 3 x.bc (by decide), hpc19, pc_inc 90 (by decide)] at hs; exact hs
   rcases h90 with ⟨s20, hs20, hpc20, hcode20, hmem20, hcost20, hreg20⟩
   have h91 : StepRegC s20 .x28 (BitVec.ofNat 64 g3) (CODE_BASE + BitVec.ofNat 64 (4 * 92)) { alu := 1 } := by
     apply mk_step_reg hcode20 (by decide)
     have hs := step_AND s20 .x28 .x28 .x29 (fetch_at s20 91 (.AND .x28 .x28 .x29) hcode20 hpc20 rfl (by decide))
-    rw [hreg20, if_neg (by decide), hreg19, if_neg (by decide), hreg18, if_pos rfl, hreg20, if_pos rfl, and_bool_word, hpc20, pc_inc 91 (by decide)] at hs
+    rw [hreg20, if_f (by decide), hreg19, if_f (by decide), hreg18, if_t rfl, hreg20, if_t rfl, and_bool_word, hpc20, pc_inc 91 (by decide)] at hs
     have hv3 : (if (decide (x.t3 ≤ x.lum) && decide (3 < x.bc.toNat)) then 1#64 else 0#64) = BitVec.ofNat 64 g3 := by
       dsimp [g3]; by_cases ha : x.t3 ≤ x.lum <;> by_cases hb : 3 < x.bc.toNat <;> simp [ha, hb]
     rw [hv3] at hs; exact hs
@@ -1550,19 +1559,19 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
   have h92 : StepRegC s21 .x19 (BitVec.ofNat 64 x.rawBand) (CODE_BASE + BitVec.ofNat 64 (4 * 93)) { alu := 1 } := by
     apply mk_step_reg hcode21 (by decide)
     have hs := step_ADD s21 .x19 .x19 .x28 (fetch_at s21 92 (.ADD .x19 .x19 .x28) hcode21 hpc21 rfl (by decide))
-    rw [hreg21, if_neg (by decide), hreg20, if_neg (by decide), hreg19, if_neg (by decide), hreg18, if_neg (by decide),
-        hreg17, if_neg (by decide), hreg16, if_neg (by decide), hreg15, if_pos rfl,
-        hreg21, if_pos rfl, hadd_nat, hpc21, pc_inc 92 (by decide)] at hs; exact hs
+    rw [hreg21, if_f (by decide), hreg20, if_f (by decide), hreg19, if_f (by decide), hreg18, if_f (by decide),
+        hreg17, if_f (by decide), hreg16, if_f (by decide), hreg15, if_t rfl,
+        hreg21, if_t rfl, hadd_nat, hpc21, pc_inc 92 (by decide)] at hs; exact hs
   rcases h92 with ⟨s22, hs22, hpc22, hcode22, hmem22, hcost22, hreg22⟩
   -- 93..95: clamp rawBand to clampedBand
   have hrawLe := optics_rawBand_le_bc x hv
   have hbcB := hv.hbc
   have h93 : StepRegC s22 .x28 (if decide (x.rawBand < x.bc.toNat) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 94)) { alu := 1 } := by
     apply mk_step_reg hcode22 (by decide)
-    have hr1 : s22.getReg .x19 = BitVec.ofNat 64 x.rawBand := by rw [hreg22, if_pos rfl]
+    have hr1 : s22.getReg .x19 = BitVec.ofNat 64 x.rawBand := by rw [hreg22, if_t rfl]
     have hr2 : s22.getReg .x14 = x.bc := by
-      rw [hreg22, if_neg (by decide), hreg21, if_neg (by decide), hreg20, if_neg (by decide),
-          hreg19, if_neg (by decide), hreg18, if_neg (by decide), hreg17, if_neg (by decide), hreg16, if_neg (by decide), hx14_15]
+      rw [hreg22, if_f (by decide), hreg21, if_f (by decide), hreg20, if_f (by decide),
+          hreg19, if_f (by decide), hreg18, if_f (by decide), hreg17, if_f (by decide), hreg16, if_f (by decide), hx14_15]
     have hs := step_SLTU s22 .x28 .x19 .x14 (fetch_at s22 93 (.SLTU .x28 .x19 .x14) hcode22 hpc22 rfl (by decide))
     rw [hr1, hr2, hult_nat x.rawBand x.bc (by omega), hpc22, pc_inc 93 (by decide)] at hs; exact hs
   rcases h93 with ⟨s23, hs23, hpc23, hcode23, hmem23, hcost23, hreg23⟩
@@ -1571,12 +1580,12 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
     have hs := step_XORI s23 .x28 .x28 1#12 (fetch_at s23 94 (.XORI .x28 .x28 1#12) hcode23 hpc23 rfl (by decide))
     have hnot : (!decide (x.rawBand < x.bc.toNat)) = decide (x.bc.toNat ≤ x.rawBand) := by
       by_cases h : x.rawBand < x.bc.toNat <;> simp [h] <;> omega
-    rw [hreg23, if_pos rfl, xori_one_bool, hnot, hpc23, pc_inc 94 (by decide)] at hs; exact hs
+    rw [hreg23, if_t rfl, xori_one_bool, hnot, hpc23, pc_inc 94 (by decide)] at hs; exact hs
   rcases h94 with ⟨s24, hs24, hpc24, hcode24, hmem24, hcost24, hreg24⟩
   have h95 : StepRegC s24 .x19 (BitVec.ofNat 64 x.clampedBand) (CODE_BASE + BitVec.ofNat 64 (4 * 96)) { alu := 1 } := by
     apply mk_step_reg hcode24 (by decide)
     have hs := step_SUB s24 .x19 .x19 .x28 (fetch_at s24 95 (.SUB .x19 .x19 .x28) hcode24 hpc24 rfl (by decide))
-    rw [hreg24, if_neg (by decide), hreg23, if_neg (by decide), hreg22, if_pos rfl, hreg24, if_pos rfl, hpc24, pc_inc 95 (by decide)] at hs
+    rw [hreg24, if_f (by decide), hreg23, if_f (by decide), hreg22, if_t rfl, hreg24, if_t rfl, hpc24, pc_inc 95 (by decide)] at hs
     have hsub : BitVec.ofNat 64 x.rawBand - (if decide (x.bc.toNat ≤ x.rawBand) then 1#64 else 0#64) = BitVec.ofNat 64 x.clampedBand := by
       unfold OpticsIn.clampedBand
       by_cases hge : x.bc.toNat ≤ x.rawBand
@@ -1594,18 +1603,18 @@ private theorem phase5_quantize (x : OpticsIn) (hv : x.Valid) (s0 : MachineState
           (stepN_cons hs21 (stepN_cons hs22 (stepN_cons hs23 (stepN_cons hs24 (by rw [stepN_one, hs25])))))))))))))))))))))))),
           hpc25, hcode25,
           by rw [hmem25, hmem24, hmem23, hmem22, hmem21, hmem20, hmem19, hmem18, hmem17, hmem16, hmem15_eq],
-          ?_, by rw [hreg25, if_pos rfl], ?_⟩
+          ?_, by rw [hreg25, if_t rfl], ?_⟩
   · rw [hcost25, hcost24, hcost23, hcost22, hcost21, hcost20, hcost19, hcost18, hcost17, hcost16,
         hcost15, hcost14, hcost13, hcost12, hcost11, hcost10, hcost9, hcost8, hcost7, hcost6,
         hcost5, hcost4, hcost3, hcost2, hcost1]
     have hca : ∀ a b : CostVec, a + b = ⟨a.alu + b.alu, a.mem + b.mem, a.branch + b.branch, a.mulDiv + b.mulDiv⟩ := fun _ _ => rfl
     simp only [hca]; try (congr 1 <;> omega)
   · intro r h14 h19 h28 h29
-    rw [hreg25, if_neg h19, hreg24, if_neg h28, hreg23, if_neg h28, hreg22, if_neg h19, hreg21, if_neg h28,
-        hreg20, if_neg h29, hreg19, if_neg h29, hreg18, if_neg h28, hreg17, if_neg h28, hreg16, if_neg h28,
-        hreg15, if_neg h19, hreg14, if_neg h28, hreg13, if_neg h29, hreg12, if_neg h29, hreg11, if_neg h28,
-        hreg10, if_neg h28, hreg9, if_neg h28, hreg8, if_neg h19, hreg7, if_neg h28, hreg6, if_neg h28,
-        hreg5, if_neg h28, hreg4, if_neg h19, hreg3, if_neg h28, hreg2, if_neg h28, hreg1, if_neg h14]
+    rw [hreg25, if_f h19, hreg24, if_f h28, hreg23, if_f h28, hreg22, if_f h19, hreg21, if_f h28,
+        hreg20, if_f h29, hreg19, if_f h29, hreg18, if_f h28, hreg17, if_f h28, hreg16, if_f h28,
+        hreg15, if_f h19, hreg14, if_f h28, hreg13, if_f h29, hreg12, if_f h29, hreg11, if_f h28,
+        hreg10, if_f h28, hreg9, if_f h28, hreg8, if_f h19, hreg7, if_f h28, hreg6, if_f h28,
+        hreg5, if_f h28, hreg4, if_f h19, hreg3, if_f h28, hreg2, if_f h28, hreg1, if_f h14]
 
 private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     (hcode0 : s0.code = loadWords CODE_BASE candidateWords)
@@ -1621,7 +1630,7 @@ private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
       s'.cost = s0.cost + { alu := 10, mem := 5, branch := 0, mulDiv := 0 } ∧
       s'.getReg .x21 = BitVec.ofNat 64 x.band ∧
       (∀ r, r ≠ .x20 → r ≠ .x21 → r ≠ .x28 → r ≠ .x29 → s'.getReg r = s0.getReg r) ∧
-      (∀ k (hk : k < 39), readDword s'.mem (IN_BASE + BitVec.ofNat 64 (8 * k)) = readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * k))) ∧
+      (∀ k (_hk : k < 39), readDword s'.mem (IN_BASE + BitVec.ofNat 64 (8 * k)) = readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * k))) ∧
       (∀ j (hj : j < 12), j ≠ 0 → j ≠ 9 → readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * j)) = readDword s0.mem (OUT_BASE + BitVec.ofNat 64 (8 * j))) ∧
       readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = BitVec.ofNat 64 x.band ∧
       readDword s'.mem (OUT_BASE + BitVec.ofNat 64 (8 * 9)) = BitVec.ofNat 64 x.band := by
@@ -1654,46 +1663,46 @@ private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   have h97 : StepRegC s1 .x28 (I64.ofSignedInt x.pl) (CODE_BASE + BitVec.ofNat 64 (4 * 98)) { mem := 1 } := by
     apply mk_step_reg hcode1 (by decide)
     have hs := step_LD s1 .x28 .x10 8#12 (fetch_at s1 97 (.LD .x28 .x10 8#12) hcode1 hpc1 rfl (by decide))
-      (by rw [hreg1, if_neg (by decide), hx10]; exact in_valid_dword 1 (by decide))
+      (by rw [hreg1, if_f (by decide), hx10]; exact in_valid_dword 1 (by decide))
     have ha : BitVec.signExtend 64 8#12 = BitVec.ofNat 64 (8 * 1) := rfl
-    rw [hreg1, if_neg (by decide), hx10, ha, hmem1, hmemIn 1 (by decide), hpc1, pc_inc 97 (by decide)] at hs; exact hs
+    rw [hreg1, if_f (by decide), hx10, ha, hmem1, hmemIn 1 (by decide), hpc1, pc_inc 97 (by decide)] at hs; exact hs
   rcases h97 with ⟨s2, hs2, hpc2, hcode2, hmem2, hcost2, hreg2⟩
   -- 98: SUB x28, x18, x28 (delta)
   have h98 : StepRegC s2 .x28 (I64.ofSignedInt (x.lum - x.pl)) (CODE_BASE + BitVec.ofNat 64 (4 * 99)) { alu := 1 } := by
     apply mk_step_reg hcode2 (by decide)
     have hs := step_SUB s2 .x28 .x18 .x28 (fetch_at s2 98 (.SUB .x28 .x18 .x28) hcode2 hpc2 rfl (by decide))
-    rw [hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx18, hreg2, if_pos rfl,
+    rw [hreg2, if_f (by decide), hreg1, if_f (by decide), hx18, hreg2, if_t rfl,
         ofInt_sub _ _ hlumr hplr hdelr, hpc2, pc_inc 98 (by decide)] at hs; exact hs
   rcases h98 with ⟨s3, hs3, hpc3, hcode3, hmem3, hcost3, hreg3⟩
   -- 99..102: abs_delta
   have h99 : StepRegC s3 .x29 (if decide (x.lum - x.pl < 0) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 100)) { alu := 1 } := by
     apply mk_step_reg hcode3 (by decide)
     have hs := step_SLT s3 .x29 .x28 .x0 (fetch_at s3 99 (.SLT .x29 .x28 .x0) hcode3 hpc3 rfl (by decide))
-    rw [hreg3, if_pos rfl, MachineState.getReg_x0, ← ofInt_zero,
+    rw [hreg3, if_t rfl, MachineState.getReg_x0, ← ofInt_zero,
         ofInt_slt (x.lum - x.pl) 0 hdelr (inSignedRange_of_bounds 0 (by decide) (by decide)), hpc3, pc_inc 99 (by decide)] at hs; exact hs
   rcases h99 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
   have h100 : StepRegC s4 .x29 (0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64)) (CODE_BASE + BitVec.ofNat 64 (4 * 101)) { alu := 1 } := by
     apply mk_step_reg hcode4 (by decide)
     have hs := step_SUB s4 .x29 .x0 .x29 (fetch_at s4 100 (.SUB .x29 .x0 .x29) hcode4 hpc4 rfl (by decide))
-    rw [MachineState.getReg_x0, hreg4, if_pos rfl, hpc4, pc_inc 100 (by decide)] at hs; exact hs
+    rw [MachineState.getReg_x0, hreg4, if_t rfl, hpc4, pc_inc 100 (by decide)] at hs; exact hs
   rcases h100 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
   have h101 : StepRegC s5 .x28 (I64.ofSignedInt (x.lum - x.pl) ^^^ (0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64))) (CODE_BASE + BitVec.ofNat 64 (4 * 102)) { alu := 1 } := by
     apply mk_step_reg hcode5 (by decide)
-    have hr1 : s5.getReg .x28 = I64.ofSignedInt (x.lum - x.pl) := by rw [hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_pos rfl]
-    have hr2 : s5.getReg .x29 = 0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64) := by rw [hreg5, if_pos rfl]
+    have hr1 : s5.getReg .x28 = I64.ofSignedInt (x.lum - x.pl) := by rw [hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_t rfl]
+    have hr2 : s5.getReg .x29 = 0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64) := by rw [hreg5, if_t rfl]
     have hs := step_XOR s5 .x28 .x28 .x29 (fetch_at s5 101 (.XOR .x28 .x28 .x29) hcode5 hpc5 rfl (by decide))
     rw [hr1, hr2, hpc5, pc_inc 101 (by decide)] at hs; exact hs
   rcases h101 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
   have h102 : StepRegC s6 .x28 (I64.ofSignedInt (Int.ofNat (x.lum - x.pl).natAbs)) (CODE_BASE + BitVec.ofNat 64 (4 * 103)) { alu := 1 } := by
     apply mk_step_reg hcode6 (by decide)
-    have hr1 : s6.getReg .x28 = I64.ofSignedInt (x.lum - x.pl) ^^^ (0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64)) := by rw [hreg6, if_pos rfl]
-    have hr2 : s6.getReg .x29 = 0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64) := by rw [hreg6, if_neg (by decide), hreg5, if_pos rfl]
+    have hr1 : s6.getReg .x28 = I64.ofSignedInt (x.lum - x.pl) ^^^ (0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64)) := by rw [hreg6, if_t rfl]
+    have hr2 : s6.getReg .x29 = 0#64 - (if decide (x.lum - x.pl < 0) then 1#64 else 0#64) := by rw [hreg6, if_f (by decide), hreg5, if_t rfl]
     have hs := step_SUB s6 .x28 .x28 .x29 (fetch_at s6 102 (.SUB .x28 .x28 .x29) hcode6 hpc6 rfl (by decide))
     rw [hr1, hr2, abs_mask (x.lum - x.pl) hdelr hndelr, hpc6, pc_inc 102 (by decide)] at hs; exact hs
   rcases h102 with ⟨s7, hs7, hpc7, hcode7, hmem7, hcost7, hreg7⟩
   have hx10_7 : s7.getReg .x10 = IN_BASE := by
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide),
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10]
+    rw [hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide),
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx10]
   have hmem7_eq : s7.mem = s0.mem := by rw [hmem7, hmem6, hmem5, hmem4, hmem3, hmem2, hmem1]
   -- 103..108: LD hyst, SLT, mask, branchless select x21 = band
   have h103 : StepRegC s7 .x29 (I64.ofSignedInt x.hyst) (CODE_BASE + BitVec.ofNat 64 (4 * 104)) { mem := 1 } := by
@@ -1705,24 +1714,24 @@ private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   rcases h103 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
   have h104 : StepRegC s8 .x28 (if decide (Int.ofNat (x.lum - x.pl).natAbs < x.hyst) then 1#64 else 0#64) (CODE_BASE + BitVec.ofNat 64 (4 * 105)) { alu := 1 } := by
     apply mk_step_reg hcode8 (by decide)
-    have hr1 : s8.getReg .x28 = I64.ofSignedInt (Int.ofNat (x.lum - x.pl).natAbs) := by rw [hreg8, if_neg (by decide), hreg7, if_pos rfl]
-    have hr2 : s8.getReg .x29 = I64.ofSignedInt x.hyst := by rw [hreg8, if_pos rfl]
+    have hr1 : s8.getReg .x28 = I64.ofSignedInt (Int.ofNat (x.lum - x.pl).natAbs) := by rw [hreg8, if_f (by decide), hreg7, if_t rfl]
+    have hr2 : s8.getReg .x29 = I64.ofSignedInt x.hyst := by rw [hreg8, if_t rfl]
     have hs := step_SLT s8 .x28 .x28 .x29 (fetch_at s8 104 (.SLT .x28 .x28 .x29) hcode8 hpc8 rfl (by decide))
     rw [hr1, hr2, ofInt_slt _ _ habsr hhystr, hpc8, pc_inc 104 (by decide)] at hs; exact hs
   rcases h104 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
   have h105 : StepRegC s9 .x28 (0#64 - (if decide (Int.ofNat (x.lum - x.pl).natAbs < x.hyst) then 1#64 else 0#64)) (CODE_BASE + BitVec.ofNat 64 (4 * 106)) { alu := 1 } := by
     apply mk_step_reg hcode9 (by decide)
     have hs := step_SUB s9 .x28 .x0 .x28 (fetch_at s9 105 (.SUB .x28 .x0 .x28) hcode9 hpc9 rfl (by decide))
-    rw [MachineState.getReg_x0, hreg9, if_pos rfl, hpc9, pc_inc 105 (by decide)] at hs; exact hs
+    rw [MachineState.getReg_x0, hreg9, if_t rfl, hpc9, pc_inc 105 (by decide)] at hs; exact hs
   rcases h105 with ⟨s10, hs10, hpc10, hcode10, hmem10, hcost10, hreg10⟩
   have hx19_10 : s10.getReg .x19 = BitVec.ofNat 64 x.clampedBand := by
-    rw [hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide),
-        hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide),
-        hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx19]
+    rw [hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide),
+        hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide),
+        hreg2, if_f (by decide), hreg1, if_f (by decide), hx19]
   have hx20_10 : s10.getReg .x20 = x.pb := by
-    rw [hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_neg (by decide),
-        hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide), hreg3, if_neg (by decide),
-        hreg2, if_neg (by decide), hreg1, if_pos rfl]
+    rw [hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_f (by decide),
+        hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide), hreg3, if_f (by decide),
+        hreg2, if_f (by decide), hreg1, if_t rfl]
   have h106 : StepRegC s10 .x21 (x.pb ^^^ BitVec.ofNat 64 x.clampedBand) (CODE_BASE + BitVec.ofNat 64 (4 * 107)) { alu := 1 } := by
     apply mk_step_reg hcode10 (by decide)
     have hs := step_XOR s10 .x21 .x20 .x19 (fetch_at s10 106 (.XOR .x21 .x20 .x19) hcode10 hpc10 rfl (by decide))
@@ -1732,12 +1741,12 @@ private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
       (CODE_BASE + BitVec.ofNat 64 (4 * 108)) { alu := 1 } := by
     apply mk_step_reg hcode11 (by decide)
     have hs := step_AND s11 .x21 .x21 .x28 (fetch_at s11 107 (.AND .x21 .x21 .x28) hcode11 hpc11 rfl (by decide))
-    rw [hreg11, if_pos rfl, hreg11, if_neg (by decide), hreg10, if_pos rfl, hpc11, pc_inc 107 (by decide)] at hs; exact hs
+    rw [hreg11, if_t rfl, hreg11, if_f (by decide), hreg10, if_t rfl, hpc11, pc_inc 107 (by decide)] at hs; exact hs
   rcases h107 with ⟨s12, hs12, hpc12, hcode12, hmem12, hcost12, hreg12⟩
   have h108 : StepRegC s12 .x21 (BitVec.ofNat 64 x.band) (CODE_BASE + BitVec.ofNat 64 (4 * 109)) { alu := 1 } := by
     apply mk_step_reg hcode12 (by decide)
     have hs := step_XOR s12 .x21 .x19 .x21 (fetch_at s12 108 (.XOR .x21 .x19 .x21) hcode12 hpc12 rfl (by decide))
-    rw [hreg12, if_neg (by decide), hreg11, if_neg (by decide), hx19_10, hreg12, if_pos rfl,
+    rw [hreg12, if_f (by decide), hreg11, if_f (by decide), hx19_10, hreg12, if_t rfl,
         select_mask x.pb (BitVec.ofNat 64 x.clampedBand), hpc12, pc_inc 108 (by decide)] at hs
     have hpbEq : BitVec.ofNat 64 x.pb.toNat = x.pb := by simp
     have hbandEq : (if decide (Int.ofNat (x.lum - x.pl).natAbs < x.hyst) = true then x.pb else BitVec.ofNat 64 x.clampedBand) =
@@ -1750,9 +1759,9 @@ private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
   rcases h108 with ⟨s13, hs13, hpc13, hcode13, hmem13, hcost13, hreg13⟩
   have hpres13 : ∀ r, r ≠ .x20 → r ≠ .x21 → r ≠ .x28 → r ≠ .x29 → s13.getReg r = s0.getReg r := by
     intro r h20 h21 h28 h29
-    rw [hreg13, if_neg h21, hreg12, if_neg h21, hreg11, if_neg h21, hreg10, if_neg h28, hreg9, if_neg h28,
-        hreg8, if_neg h29, hreg7, if_neg h28, hreg6, if_neg h28, hreg5, if_neg h29, hreg4, if_neg h29,
-        hreg3, if_neg h28, hreg2, if_neg h28, hreg1, if_neg h20]
+    rw [hreg13, if_f h21, hreg12, if_f h21, hreg11, if_f h21, hreg10, if_f h28, hreg9, if_f h28,
+        hreg8, if_f h29, hreg7, if_f h28, hreg6, if_f h28, hreg5, if_f h29, hreg4, if_f h29,
+        hreg3, if_f h28, hreg2, if_f h28, hreg1, if_f h20]
   have hmem13_eq : s13.mem = s0.mem := by rw [hmem13, hmem12, hmem11, hmem10, hmem9, hmem8, hmem7_eq]
   have hx16_13 : s13.getReg .x16 = OUT_BASE := by rw [hpres13 .x16 (by decide) (by decide) (by decide) (by decide), hx16]
   -- 109..110: SD OUT+0, OUT+72
@@ -1762,7 +1771,7 @@ private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     have hs := step_SD s13 .x16 .x21 0#12 (fetch_at s13 109 (.SD .x16 .x21 0#12) hcode13 hpc13 rfl (by decide))
       (by rw [hx16_13]; exact out_valid_dword 0 (by decide))
     have ha : BitVec.signExtend 64 0#12 = BitVec.ofNat 64 (8 * 0) := rfl
-    rw [hx16_13, ha, hreg13, if_pos rfl, hmem13_eq, hpc13, pc_inc 109 (by decide)] at hs; exact hs
+    rw [hx16_13, ha, hreg13, if_t rfl, hmem13_eq, hpc13, pc_inc 109 (by decide)] at hs; exact hs
   rcases h109 with ⟨s14, hs14, hpc14, hcode14, hmem14, hcost14, hreg14⟩
   have h110 : StepMemC s14 (writeDword s14.mem (OUT_BASE + BitVec.ofNat 64 (8 * 9)) (BitVec.ofNat 64 x.band))
       (CODE_BASE + BitVec.ofNat 64 (4 * 111)) { mem := 1 } := by
@@ -1770,13 +1779,13 @@ private theorem phase6_hyst (x : OpticsIn) (hv : x.Valid) (s0 : MachineState)
     have hs := step_SD s14 .x16 .x21 72#12 (fetch_at s14 110 (.SD .x16 .x21 72#12) hcode14 hpc14 rfl (by decide))
       (by rw [hreg14, hx16_13]; exact out_valid_dword 9 (by decide))
     have ha : BitVec.signExtend 64 72#12 = BitVec.ofNat 64 (8 * 9) := rfl
-    rw [hreg14, hx16_13, ha, hreg14, hreg13, if_pos rfl, hpc14, pc_inc 110 (by decide)] at hs; exact hs
+    rw [hreg14, hx16_13, ha, hreg14, hreg13, if_t rfl, hpc14, pc_inc 110 (by decide)] at hs; exact hs
   rcases h110 with ⟨s15, hs15, hpc15, hcode15, hmem15, hcost15, hreg15⟩
   refine ⟨s15,
           stepN_cons hs1 (stepN_cons hs2 (stepN_cons hs3 (stepN_cons hs4 (stepN_cons hs5
           (stepN_cons hs6 (stepN_cons hs7 (stepN_cons hs8 (stepN_cons hs9 (stepN_cons hs10
           (stepN_cons hs11 (stepN_cons hs12 (stepN_cons hs13 (stepN_cons hs14 (by rw [stepN_one, hs15])))))))))))))),
-          hpc15, hcode15, ?_, by rw [hreg15, hreg14, hreg13, if_pos rfl],
+          hpc15, hcode15, ?_, by rw [hreg15, hreg14, hreg13, if_t rfl],
           fun r h20 h21 h28 h29 => by rw [hreg15, hreg14, hpres13 r h20 h21 h28 h29],
           ?_, ?_, ?_, ?_⟩
   · rw [hcost15, hcost14, hcost13, hcost12, hcost11, hcost10, hcost9, hcost8, hcost7, hcost6,
@@ -1825,7 +1834,7 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
   have h112 : StepRegC s1 .x29 (BitVec.ofNat 64 (8 * x.band)) (CODE_BASE + BitVec.ofNat 64 (4 * 113)) { alu := 1 } := by
     apply mk_step_reg hcode1 (by decide)
     have hs := step_SLLI s1 .x29 .x21 3#6 (fetch_at s1 112 (.SLLI .x29 .x21 3#6) hcode1 hpc1 rfl (by decide))
-    rw [hreg1, if_neg (by decide), hx21, hpc1, pc_inc 112 (by decide)] at hs
+    rw [hreg1, if_f (by decide), hx21, hpc1, pc_inc 112 (by decide)] at hs
     have hv1 : BitVec.ofNat 64 x.band <<< (3#6 : BitVec 6).toNat = BitVec.ofNat 64 (8 * x.band) := by
       apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
       have hsh : (2 ^ (3 % 2 ^ 6) : Nat) = 8 := rfl
@@ -1835,7 +1844,7 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
   have h113 : StepRegC s2 .x28 (BitVec.ofNat 64 (24 * x.band)) (CODE_BASE + BitVec.ofNat 64 (4 * 114)) { alu := 1 } := by
     apply mk_step_reg hcode2 (by decide)
     have hs := step_ADD s2 .x28 .x28 .x29 (fetch_at s2 113 (.ADD .x28 .x28 .x29) hcode2 hpc2 rfl (by decide))
-    rw [hreg2, if_neg (by decide), hreg1, if_pos rfl, hreg2, if_pos rfl, hpc2, pc_inc 113 (by decide)] at hs
+    rw [hreg2, if_f (by decide), hreg1, if_t rfl, hreg2, if_t rfl, hpc2, pc_inc 113 (by decide)] at hs
     have hv1 : BitVec.ofNat 64 (16 * x.band) + BitVec.ofNat 64 (8 * x.band) = BitVec.ofNat 64 (24 * x.band) := by
       apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
     rw [hv1] at hs; exact hs
@@ -1843,7 +1852,7 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
   have h114 : StepRegC s3 .x28 (IN_BASE + BitVec.ofNat 64 (24 * x.band)) (CODE_BASE + BitVec.ofNat 64 (4 * 115)) { alu := 1 } := by
     apply mk_step_reg hcode3 (by decide)
     have hs := step_ADD s3 .x28 .x10 .x28 (fetch_at s3 114 (.ADD .x28 .x10 .x28) hcode3 hpc3 rfl (by decide))
-    rw [hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx10, hreg3, if_pos rfl, hpc3, pc_inc 114 (by decide)] at hs; exact hs
+    rw [hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx10, hreg3, if_t rfl, hpc3, pc_inc 114 (by decide)] at hs; exact hs
   rcases h114 with ⟨s4, hs4, hpc4, hcode4, hmem4, hcost4, hreg4⟩
   have hpalAddr : ∀ c (imm : BitVec 12), c < 3 → imm.toNat = 200 + 8 * c →
       IN_BASE + BitVec.ofNat 64 (24 * x.band) + BitVec.signExtend 64 imm =
@@ -1882,46 +1891,46 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
   have h115 : StepRegC s4 .x5 (I64.ofSignedInt (x.palR x.band)) (CODE_BASE + BitVec.ofNat 64 (4 * 116)) { mem := 1 } := by
     apply mk_step_reg hcode4 (by decide)
     have hs := step_LD s4 .x5 .x28 200#12 (fetch_at s4 115 (.LD .x5 .x28 200#12) hcode4 hpc4 rfl (by decide))
-      (by rw [hreg4, if_pos rfl, hpalAddr 0 200#12 (by decide) rfl]; exact in_valid_dword (25 + 3 * x.band + 0) (by omega))
-    rw [hreg4, if_pos rfl, hpalAddr 0 200#12 (by decide) rfl, hmem4_eq, hpalRd.1, hpc4, pc_inc 115 (by decide)] at hs; exact hs
+      (by rw [hreg4, if_t rfl, hpalAddr 0 200#12 (by decide) rfl]; exact in_valid_dword (25 + 3 * x.band + 0) (by omega))
+    rw [hreg4, if_t rfl, hpalAddr 0 200#12 (by decide) rfl, hmem4_eq, hpalRd.1, hpc4, pc_inc 115 (by decide)] at hs; exact hs
   rcases h115 with ⟨s5, hs5, hpc5, hcode5, hmem5, hcost5, hreg5⟩
   have h116 : StepRegC s5 .x6 (I64.ofSignedInt (x.palG x.band)) (CODE_BASE + BitVec.ofNat 64 (4 * 117)) { mem := 1 } := by
     apply mk_step_reg hcode5 (by decide)
     have hs := step_LD s5 .x6 .x28 208#12 (fetch_at s5 116 (.LD .x6 .x28 208#12) hcode5 hpc5 rfl (by decide))
-      (by rw [hreg5, if_neg (by decide), hreg4, if_pos rfl, hpalAddr 1 208#12 (by decide) rfl]; exact in_valid_dword (25 + 3 * x.band + 1) (by omega))
-    rw [hreg5, if_neg (by decide), hreg4, if_pos rfl, hpalAddr 1 208#12 (by decide) rfl, hmem5, hmem4_eq, hpalRd.2.1, hpc5, pc_inc 116 (by decide)] at hs; exact hs
+      (by rw [hreg5, if_f (by decide), hreg4, if_t rfl, hpalAddr 1 208#12 (by decide) rfl]; exact in_valid_dword (25 + 3 * x.band + 1) (by omega))
+    rw [hreg5, if_f (by decide), hreg4, if_t rfl, hpalAddr 1 208#12 (by decide) rfl, hmem5, hmem4_eq, hpalRd.2.1, hpc5, pc_inc 116 (by decide)] at hs; exact hs
   rcases h116 with ⟨s6, hs6, hpc6, hcode6, hmem6, hcost6, hreg6⟩
   have h117 : StepRegC s6 .x7 (I64.ofSignedInt (x.palB x.band)) (CODE_BASE + BitVec.ofNat 64 (4 * 118)) { mem := 1 } := by
     apply mk_step_reg hcode6 (by decide)
     have hs := step_LD s6 .x7 .x28 216#12 (fetch_at s6 117 (.LD .x7 .x28 216#12) hcode6 hpc6 rfl (by decide))
-      (by rw [hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_pos rfl, hpalAddr 2 216#12 (by decide) rfl]; exact in_valid_dword (25 + 3 * x.band + 2) (by omega))
-    rw [hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_pos rfl, hpalAddr 2 216#12 (by decide) rfl, hmem6, hmem5, hmem4_eq, hpalRd.2.2, hpc6, pc_inc 117 (by decide)] at hs; exact hs
+      (by rw [hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_t rfl, hpalAddr 2 216#12 (by decide) rfl]; exact in_valid_dword (25 + 3 * x.band + 2) (by omega))
+    rw [hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_t rfl, hpalAddr 2 216#12 (by decide) rfl, hmem6, hmem5, hmem4_eq, hpalRd.2.2, hpc6, pc_inc 117 (by decide)] at hs; exact hs
   rcases h117 with ⟨s7, hs7, hpc7, hcode7, hmem7, hcost7, hreg7⟩
   have hx17_7 : s7.getReg .x17 = 0#64 - (if (!x.isSil) then 1#64 else 0#64) := by
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_neg (by decide), hreg4, if_neg (by decide),
-        hreg3, if_neg (by decide), hreg2, if_neg (by decide), hreg1, if_neg (by decide), hx17]
+    rw [hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_f (by decide), hreg4, if_f (by decide),
+        hreg3, if_f (by decide), hreg2, if_f (by decide), hreg1, if_f (by decide), hx17]
   have hpixEq : ∀ v : Int, (if (!x.isSil) = true then I64.ofSignedInt v else 0#64) = I64.ofSignedInt (if x.isSil then 0 else v) := by
     intro v; cases x.isSil <;> rfl
   -- 118..120: AND with mask_not_sil
   have h118 : StepRegC s7 .x5 (I64.ofSignedInt x.pixR) (CODE_BASE + BitVec.ofNat 64 (4 * 119)) { alu := 1 } := by
     apply mk_step_reg hcode7 (by decide)
     have hs := step_AND s7 .x5 .x5 .x17 (fetch_at s7 118 (.AND .x5 .x5 .x17) hcode7 hpc7 rfl (by decide))
-    rw [hreg7, if_neg (by decide), hreg6, if_neg (by decide), hreg5, if_pos rfl, hx17_7, and_not_sil_mask, hpixEq, hpc7, pc_inc 118 (by decide)] at hs; exact hs
+    rw [hreg7, if_f (by decide), hreg6, if_f (by decide), hreg5, if_t rfl, hx17_7, and_not_sil_mask, hpixEq, hpc7, pc_inc 118 (by decide)] at hs; exact hs
   rcases h118 with ⟨s8, hs8, hpc8, hcode8, hmem8, hcost8, hreg8⟩
   have h119 : StepRegC s8 .x6 (I64.ofSignedInt x.pixG) (CODE_BASE + BitVec.ofNat 64 (4 * 120)) { alu := 1 } := by
     apply mk_step_reg hcode8 (by decide)
     have hs := step_AND s8 .x6 .x6 .x17 (fetch_at s8 119 (.AND .x6 .x6 .x17) hcode8 hpc8 rfl (by decide))
-    rw [hreg8, if_neg (by decide), hreg7, if_neg (by decide), hreg6, if_pos rfl, hreg8, if_neg (by decide), hx17_7, and_not_sil_mask, hpixEq, hpc8, pc_inc 119 (by decide)] at hs; exact hs
+    rw [hreg8, if_f (by decide), hreg7, if_f (by decide), hreg6, if_t rfl, hreg8, if_f (by decide), hx17_7, and_not_sil_mask, hpixEq, hpc8, pc_inc 119 (by decide)] at hs; exact hs
   rcases h119 with ⟨s9, hs9, hpc9, hcode9, hmem9, hcost9, hreg9⟩
   have h120 : StepRegC s9 .x7 (I64.ofSignedInt x.pixB) (CODE_BASE + BitVec.ofNat 64 (4 * 121)) { alu := 1 } := by
     apply mk_step_reg hcode9 (by decide)
     have hs := step_AND s9 .x7 .x7 .x17 (fetch_at s9 120 (.AND .x7 .x7 .x17) hcode9 hpc9 rfl (by decide))
-    rw [hreg9, if_neg (by decide), hreg8, if_neg (by decide), hreg7, if_pos rfl, hreg9, if_neg (by decide), hreg8, if_neg (by decide), hx17_7, and_not_sil_mask, hpixEq, hpc9, pc_inc 120 (by decide)] at hs; exact hs
+    rw [hreg9, if_f (by decide), hreg8, if_f (by decide), hreg7, if_t rfl, hreg9, if_f (by decide), hreg8, if_f (by decide), hx17_7, and_not_sil_mask, hpixEq, hpc9, pc_inc 120 (by decide)] at hs; exact hs
   rcases h120 with ⟨s10, hs10, hpc10, hcode10, hmem10, hcost10, hreg10⟩
   have hpres10 : ∀ r, r ≠ .x28 → r ≠ .x29 → r ≠ .x5 → r ≠ .x6 → r ≠ .x7 → s10.getReg r = s0.getReg r := by
     intro r h28 h29 h5 h6 h7
-    rw [hreg10, if_neg h7, hreg9, if_neg h6, hreg8, if_neg h5, hreg7, if_neg h7, hreg6, if_neg h6,
-        hreg5, if_neg h5, hreg4, if_neg h28, hreg3, if_neg h28, hreg2, if_neg h29, hreg1, if_neg h28]
+    rw [hreg10, if_f h7, hreg9, if_f h6, hreg8, if_f h5, hreg7, if_f h7, hreg6, if_f h6,
+        hreg5, if_f h5, hreg4, if_f h28, hreg3, if_f h28, hreg2, if_f h29, hreg1, if_f h28]
   have hmem10_eq : s10.mem = s0.mem := by rw [hmem10, hmem9, hmem8, hmem7, hmem6, hmem5, hmem4_eq]
   have hx16_10 : s10.getReg .x16 = OUT_BASE := by rw [hpres10 .x16 (by decide) (by decide) (by decide) (by decide) (by decide), hx16]
   have hx10_10 : s10.getReg .x10 = IN_BASE := by rw [hpres10 .x10 (by decide) (by decide) (by decide) (by decide) (by decide), hx10]
@@ -1933,7 +1942,7 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
     have hs := step_SD s10 .x16 .x5 48#12 (fetch_at s10 121 (.SD .x16 .x5 48#12) hcode10 hpc10 rfl (by decide))
       (by rw [hx16_10]; exact out_valid_dword 6 (by decide))
     have ha : BitVec.signExtend 64 48#12 = BitVec.ofNat 64 (8 * 6) := rfl
-    rw [hx16_10, ha, hreg10, if_neg (by decide), hreg9, if_neg (by decide), hreg8, if_pos rfl, hmem10_eq, hpc10, pc_inc 121 (by decide)] at hs; exact hs
+    rw [hx16_10, ha, hreg10, if_f (by decide), hreg9, if_f (by decide), hreg8, if_t rfl, hmem10_eq, hpc10, pc_inc 121 (by decide)] at hs; exact hs
   rcases h121 with ⟨s11, hs11, hpc11, hcode11, hmem11, hcost11, hreg11⟩
   have h122 : StepMemC s11 (writeDword s11.mem (OUT_BASE + BitVec.ofNat 64 (8 * 7)) (I64.ofSignedInt x.pixG))
       (CODE_BASE + BitVec.ofNat 64 (4 * 123)) { mem := 1 } := by
@@ -1941,7 +1950,7 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
     have hs := step_SD s11 .x16 .x6 56#12 (fetch_at s11 122 (.SD .x16 .x6 56#12) hcode11 hpc11 rfl (by decide))
       (by rw [hreg11, hx16_10]; exact out_valid_dword 7 (by decide))
     have ha : BitVec.signExtend 64 56#12 = BitVec.ofNat 64 (8 * 7) := rfl
-    rw [hreg11, hx16_10, ha, hreg11, hreg10, if_neg (by decide), hreg9, if_pos rfl, hpc11, pc_inc 122 (by decide)] at hs; exact hs
+    rw [hreg11, hx16_10, ha, hreg11, hreg10, if_f (by decide), hreg9, if_t rfl, hpc11, pc_inc 122 (by decide)] at hs; exact hs
   rcases h122 with ⟨s12, hs12, hpc12, hcode12, hmem12, hcost12, hreg12⟩
   have h123 : StepMemC s12 (writeDword s12.mem (OUT_BASE + BitVec.ofNat 64 (8 * 8)) (I64.ofSignedInt x.pixB))
       (CODE_BASE + BitVec.ofNat 64 (4 * 124)) { mem := 1 } := by
@@ -1949,7 +1958,7 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
     have hs := step_SD s12 .x16 .x7 64#12 (fetch_at s12 123 (.SD .x16 .x7 64#12) hcode12 hpc12 rfl (by decide))
       (by rw [hreg12, hreg11, hx16_10]; exact out_valid_dword 8 (by decide))
     have ha : BitVec.signExtend 64 64#12 = BitVec.ofNat 64 (8 * 8) := rfl
-    rw [hreg12, hreg11, hx16_10, ha, hreg12, hreg11, hreg10, if_pos rfl, hpc12, pc_inc 123 (by decide)] at hs; exact hs
+    rw [hreg12, hreg11, hx16_10, ha, hreg12, hreg11, hreg10, if_t rfl, hpc12, pc_inc 123 (by decide)] at hs; exact hs
   rcases h123 with ⟨s13, hs13, hpc13, hcode13, hmem13, hcost13, hreg13⟩
   -- 124..126: LD frame_index, ADDI +1, SD OUT+16
   have h124 : StepRegC s13 .x28 x.fi (CODE_BASE + BitVec.ofNat 64 (4 * 125)) { mem := 1 } := by
@@ -1966,15 +1975,15 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
     apply mk_step_reg hcode14 (by decide)
     have hs := step_ADDI s14 .x28 .x28 1#12 (fetch_at s14 125 (.ADDI .x28 .x28 1#12) hcode14 hpc14 rfl (by decide))
     have h1v : BitVec.signExtend 64 1#12 = 1#64 := rfl
-    rw [hreg14, if_pos rfl, h1v, hpc14, pc_inc 125 (by decide)] at hs; exact hs
+    rw [hreg14, if_t rfl, h1v, hpc14, pc_inc 125 (by decide)] at hs; exact hs
   rcases h125 with ⟨s15, hs15, hpc15, hcode15, hmem15, hcost15, hreg15⟩
   have h126 : StepMemC s15 (writeDword s15.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) (x.fi + 1#64))
       (CODE_BASE + BitVec.ofNat 64 (4 * 127)) { mem := 1 } := by
     apply mk_step_mem hcode15
     have hs := step_SD s15 .x16 .x28 16#12 (fetch_at s15 126 (.SD .x16 .x28 16#12) hcode15 hpc15 rfl (by decide))
-      (by rw [hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, hreg12, hreg11, hx16_10]; exact out_valid_dword 2 (by decide))
+      (by rw [hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, hreg12, hreg11, hx16_10]; exact out_valid_dword 2 (by decide))
     have ha : BitVec.signExtend 64 16#12 = BitVec.ofNat 64 (8 * 2) := rfl
-    rw [hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, hreg12, hreg11, hx16_10, ha, hreg15, if_pos rfl, hpc15, pc_inc 126 (by decide)] at hs; exact hs
+    rw [hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, hreg12, hreg11, hx16_10, ha, hreg15, if_t rfl, hpc15, pc_inc 126 (by decide)] at hs; exact hs
   rcases h126 with ⟨s16, hs16, hpc16, hcode16, hmem16, hcost16, hreg16⟩
   -- 127..128: ADDI x10, x0, 0; JALR x0, x1, 0
   have h127 : StepRegC s16 .x10 0#64 (CODE_BASE + BitVec.ofNat 64 (4 * 128)) { alu := 1 } := by
@@ -1983,7 +1992,7 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
     rw [MachineState.getReg_x0, BitVec.zero_add, hpc16, pc_inc 127 (by decide)] at hs; exact hs
   rcases h127 with ⟨s17, hs17, hpc17, hcode17, hmem17, hcost17, hreg17⟩
   have hx1_17 : s17.getReg .x1 = HALT_ADDR := by
-    rw [hreg17, if_neg (by decide), hreg16, hreg15, if_neg (by decide), hreg14, if_neg (by decide), hreg13, hreg12, hreg11, hx1_10]
+    rw [hreg17, if_f (by decide), hreg16, hreg15, if_f (by decide), hreg14, if_f (by decide), hreg13, hreg12, hreg11, hx1_10]
   have h128 : StepPCC s17 HALT_ADDR { branch := 1 } := by
     apply mk_step_pc hcode17
     have hs := step_JALR s17 .x0 .x1 0#12 (fetch_at s17 128 (.JALR .x0 .x1 0#12) hcode17 hpc17 rfl (by decide))
@@ -2022,51 +2031,63 @@ private theorem phase7_pixel_ret (x : OpticsIn) (hv : x.Valid) (s0 : MachineStat
 
 /-! ## 4. Output Decoding (`decodeV3StreamOut`) & Full RV64IM Execution -/
 
-private theorem decMem_u64_gen (fuel : Nat) (base : Word) (m : Word → BitVec 8) (off : Nat) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 1) .u64 off =
-      some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1) := by
-  unfold decodeV3ValFromMemAux; rfl
-
-private theorem decMem_fixed65536_gen (fuel : Nat) (base : Word) (m : Word → BitVec 8) (off : Nat) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 1) (.fixed 65536) off =
-      some (.fixed 65536 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off)))), off + 1) := by
-  unfold decodeV3ValFromMemAux; rfl
-
-private theorem decMem_realEps_gen (fuel : Nat) (base : Word) (m : Word → BitVec 8) (off : Nat)
-    (hden : 0 < (readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))).toNat) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 1) (.realEps 1 256) off =
-      some (.rat (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off))))
-                 (readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))).toNat, off + 2) := by
-  unfold decodeV3ValFromMemAux; dsimp only; simp [hden]
-
-private theorem decMem_rgb_gen (fuel : Nat) (base : Word) (m : Word → BitVec 8) (off : Nat) :
-    decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 2) (.named "SpectrumRGB") off =
-      some (rgbVal (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off))))
-                   (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))))
-                   (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * (off + 2))))),
-            off + 3) := by
-  change decodeV3ValFromMemAux opticsStreamSpec.structs [] base m ((fuel + 1) + 1) (.named "SpectrumRGB") off = _
+private theorem decMem_u64_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
+    (hoff : off < V3_STREAM_OUT_MAX_WORDS) :
+    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) .u64 off =
+      some (.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) := by
   unfold decodeV3ValFromMemAux
-  have hfind : opticsStreamSpec.structs.find? (fun s => s.name == "SpectrumRGB") =
-      some { name := "SpectrumRGB", isLinear := false,
-             fields := [("r", .fixed 65536), ("g", .fixed 65536), ("b", .fixed 65536)] } := rfl
-  rw [hfind]; dsimp only [rgbVal]
-  have d1 : decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 1) (.fixed 65536) off =
-      some (.fixed 65536 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off)))), off + 1) :=
-    decMem_fixed65536_gen fuel base m off
-  have d2 : decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 1) (.fixed 65536) (off + 1) =
-      some (.fixed 65536 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * (off + 1))))), off + 2) :=
-    decMem_fixed65536_gen fuel base m (off + 1)
-  have d3 : decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 1) (.fixed 65536) (off + 2) =
-      some (.fixed 65536 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * (off + 2))))), off + 3) :=
-    decMem_fixed65536_gen fuel base m (off + 2)
+  have h1 : decide (off < V3_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
+  change (if true && decide (off < V3_STREAM_OUT_MAX_WORDS) then
+    some (V3Val.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) else none) = _
+  rw [h1]; rfl
+
+private theorem decMem_fixed65536_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
+    (hoff : off < V3_STREAM_OUT_MAX_WORDS) :
+    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) (.fixed 65536) off =
+      some (.fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)))), off + 1) := by
+  unfold decodeV3ValFromMemAux
+  have h1 : decide (off < V3_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
+  change (if true && decide (off < V3_STREAM_OUT_MAX_WORDS) && true then
+    some (V3Val.fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off)))), off + 1) else none) = _
+  rw [h1]; rfl
+
+private theorem decMem_realEps_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
+    (hoff : off + 2 ≤ V3_STREAM_OUT_MAX_WORDS)
+    (hden : 0 < (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat) :
+    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) (.realEps 1 256) off =
+      some (.rat (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))
+                 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat, off + 2) := by
+  unfold decodeV3ValFromMemAux
+  have h1 : decide (off + 2 ≤ V3_STREAM_OUT_MAX_WORDS) = true := decide_eq_true hoff
+  have h2 : decide (0 < (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat) = true :=
+    decide_eq_true hden
+  change (if true && decide (off + 2 ≤ V3_STREAM_OUT_MAX_WORDS) then
+    if true && decide (0 < (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat) then
+      some (V3Val.rat (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))
+                      (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))).toNat, off + 2)
+    else none else none) = _
+  rw [h1, h2]; rfl
+
+private theorem decMem_rgb_gen (fuel : Nat) (m : Word → BitVec 8) (off : Nat)
+    (hoff : off + 2 < V3_STREAM_OUT_MAX_WORDS) :
+    decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 2) (.named "SpectrumRGB") off =
+      some (rgbVal (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))
+                   (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))))
+                   (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 2))))),
+            off + 3) := by
+  change decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS ((fuel + 1) + 1) (.named "SpectrumRGB") off = _
+  unfold decodeV3ValFromMemAux
+  dsimp only [rgbVal]
+  have d1 := decMem_fixed65536_gen fuel m off (by omega)
+  have d2 := decMem_fixed65536_gen fuel m (off + 1) (by omega)
+  have d3 := decMem_fixed65536_gen fuel m (off + 2) (by omega)
+  change Option.map (fun (p : List (String × V3Val) × Nat) => (V3Val.structVal "SpectrumRGB" p.1, p.2)) _ = _
   apply Option.map_eq_some_iff.mpr
-  refine ⟨([("r", .fixed 65536 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * off))))),
-            ("g", .fixed 65536 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * (off + 1)))))),
-            ("b", .fixed 65536 (I64.toSignedInt (readDword m (base + BitVec.ofNat 64 (8 * (off + 2))))))],
+  refine ⟨([("r", .fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))))),
+            ("g", .fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 1)))))),
+            ("b", .fixed 65536 (I64.toSignedInt (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (off + 2))))))],
            off + 3), ?_, rfl⟩
-  clear hfind
-  generalize decodeV3ValFromMemAux opticsStreamSpec.structs [] base m (fuel + 1) = f at d1 d2 d3 ⊢
+  generalize decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE m V3_STREAM_OUT_MAX_WORDS (fuel + 1) = f at d1 d2 d3 ⊢
   revert f d1 d2 d3
   refine (fun h => h) (by
     intro f d1 d2 d3
@@ -2097,21 +2118,23 @@ private theorem decMem_rgb_gen (fuel : Nat) (base : Word) (m : Word → BitVec 8
         rfl)
 
 private theorem decodeV3ValsFromMem_cons (structs : List V3StructDecl) (enums : List V3EnumDecl)
-    (base : Word) (m : Word → BitVec 8) (ty : V3Type) (rest : List V3Type) (off off1 off2 : Nat)
+    (base : Word) (m : Word → BitVec 8) (maxW : Nat) (ty : V3Type) (rest : List V3Type) (off off1 off2 : Nat)
     (v : V3Val) (vs : List V3Val)
-    (h1 : decodeV3ValFromMemAux structs enums base m V3_TYPE_FUEL ty off = some (v, off1))
-    (h2 : decodeV3ValsFromMem structs enums base m rest off1 = some (vs, off2)) :
-    decodeV3ValsFromMem structs enums base m (ty :: rest) off = some (v :: vs, off2) := by
-  unfold decodeV3ValsFromMem; rw [h1]; dsimp only; rw [h2]
+    (h1 : decodeV3ValFromMemAux structs enums base m maxW V3_TYPE_FUEL ty off = some (v, off1))
+    (h2 : decodeV3ValsFromMem structs enums base m rest off1 maxW = some (vs, off2)) :
+    decodeV3ValsFromMem structs enums base m (ty :: rest) off maxW = some (v :: vs, off2) := by
+  unfold decodeV3ValsFromMem at h2 ⊢
+  unfold decodeV3ValsFromMem.go
+  rw [h1]; dsimp only; rw [h2]
 
 private theorem decodeV3ValsFromMem_nil (structs : List V3StructDecl) (enums : List V3EnumDecl)
-    (base : Word) (m : Word → BitVec 8) (off : Nat) :
-    decodeV3ValsFromMem structs enums base m [] off = some ([], off) := rfl
+    (base : Word) (m : Word → BitVec 8) (maxW : Nat) (off : Nat) :
+    decodeV3ValsFromMem structs enums base m [] off maxW = some ([], off) := rfl
 
 private theorem decodeV3StreamOut_eq (d : V3StreamSpec) (s' : MachineState)
     (postSt outs : List V3Val) (n1 n2 : Nat)
-    (h1 : decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.states.map (·.ty)) 0 = some (postSt, n1))
-    (h2 : decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) n1 = some (outs, n2)) :
+    (h1 : decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.states.map (·.ty)) 0 V3_STREAM_OUT_MAX_WORDS = some (postSt, n1))
+    (h2 : decodeV3ValsFromMem d.structs d.enums OUT_BASE s'.mem (d.outputs.map (·.ty)) n1 V3_STREAM_OUT_MAX_WORDS = some (outs, n2)) :
     decodeV3StreamOut d s' = some (postSt, outs) := by
   unfold decodeV3StreamOut decodeV3StateFromMem; rw [h1]; dsimp only; rw [h2]
 
@@ -2145,49 +2168,73 @@ private theorem decodeV3StreamOut_optics (x : OpticsIn) (hv : x.Valid) (s' : Mac
   have he : opticsStreamSpec.enums = [] := rfl
   have hfuel1 : V3_TYPE_FUEL = 31 + 1 := rfl
   have hfuel2 : V3_TYPE_FUEL = 30 + 2 := rfl
-  have hd0 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL .u64 0 =
+  have hd0 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL .u64 0 =
       some (.u64 (BitVec.ofNat 64 x.band), 1) := by
-    rw [hfuel1, decMem_u64_gen 31 OUT_BASE s'.mem 0, h0]
-  have hd1 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL (.fixed 65536) 1 =
+    rw [hfuel1, decMem_u64_gen 31 s'.mem 0 (by decide), h0]
+  have hd1 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.fixed 65536) 1 =
       some (.fixed 65536 x.lum, 2) := by
-    rw [hfuel1, decMem_fixed65536_gen 31 OUT_BASE s'.mem 1, h1, tLum]
-  have hd2 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL .u64 2 =
+    rw [hfuel1, decMem_fixed65536_gen 31 s'.mem 1 (by decide), h1, tLum]
+  have hd2 : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL .u64 2 =
       some (.u64 (x.fi + 1#64), 3) := by
-    rw [hfuel1, decMem_u64_gen 31 OUT_BASE s'.mem 2, h2]
-  have hdSt : decodeV3ValsFromMem opticsStreamSpec.structs [] OUT_BASE s'.mem [.u64, .fixed 65536, .u64] 0 =
+    rw [hfuel1, decMem_u64_gen 31 s'.mem 2 (by decide), h2]
+  have hdSt : decodeV3ValsFromMem opticsStreamSpec.structs [] OUT_BASE s'.mem [.u64, .fixed 65536, .u64] 0 V3_STREAM_OUT_MAX_WORDS =
       some (x.postStVals, 3) :=
-    decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ hd0
-      (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ hd1
-        (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ hd2 (decodeV3ValsFromMem_nil _ _ _ _ 3)))
-  have hdRad : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL (.named "SpectrumRGB") 3 =
+    decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hd0
+      (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hd1
+        (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hd2 (decodeV3ValsFromMem_nil _ _ _ _ _ 3)))
+  have hdRad : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.named "SpectrumRGB") 3 =
       some (rgbVal x.radR x.radG x.radB, 6) := by
-    rw [hfuel2, decMem_rgb_gen 30 OUT_BASE s'.mem 3]
+    rw [hfuel2, decMem_rgb_gen 30 s'.mem 3 (by decide)]
     have e1 : 3 + 1 = 4 := rfl
     have e2 : 3 + 2 = 5 := rfl
     rw [e1, e2, h3, h4, h5, tRadR, tRadG, tRadB]
-  have hdPix : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL (.named "SpectrumRGB") 6 =
+  have hdPix : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.named "SpectrumRGB") 6 =
       some (rgbVal x.pixR x.pixG x.pixB, 9) := by
-    rw [hfuel2, decMem_rgb_gen 30 OUT_BASE s'.mem 6]
+    rw [hfuel2, decMem_rgb_gen 30 s'.mem 6 (by decide)]
     have e1 : 6 + 1 = 7 := rfl
     have e2 : 6 + 2 = 8 := rfl
     rw [e1, e2, h6, h7, h8, tPixR, tPixG, tPixB]
-  have hdBand : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL .u64 9 =
+  have hdBand : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL .u64 9 =
       some (.u64 (BitVec.ofNat 64 x.band), 10) := by
-    rw [hfuel1, decMem_u64_gen 31 OUT_BASE s'.mem 9, h9]
-  have hdReal : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_TYPE_FUEL (.realEps 1 256) 10 =
+    rw [hfuel1, decMem_u64_gen 31 s'.mem 9 (by decide), h9]
+  have hdReal : decodeV3ValFromMemAux opticsStreamSpec.structs [] OUT_BASE s'.mem V3_STREAM_OUT_MAX_WORDS V3_TYPE_FUEL (.realEps 1 256) 10 =
       some (.rat x.lum 65536, 12) := by
     rw [hfuel1]
     have e1 : 10 + 1 = 11 := rfl
-    rw [decMem_realEps_gen 31 OUT_BASE s'.mem 10 (by rw [e1, h11, hden]; decide), e1, h10, h11, tLum, hden]
+    rw [decMem_realEps_gen 31 s'.mem 10 (by decide) (by rw [e1, h11, hden]; decide), e1, h10, h11, tLum, hden]
   have hdOut : decodeV3ValsFromMem opticsStreamSpec.structs [] OUT_BASE s'.mem
-      [.named "SpectrumRGB", .named "SpectrumRGB", .u64, .realEps 1 256] 3 = some (x.outVals, 12) :=
-    decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ hdRad
-      (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ hdPix
-        (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ hdBand
-          (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ hdReal (decodeV3ValsFromMem_nil _ _ _ _ 12))))
+      [.named "SpectrumRGB", .named "SpectrumRGB", .u64, .realEps 1 256] 3 V3_STREAM_OUT_MAX_WORDS = some (x.outVals, 12) :=
+    decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hdRad
+      (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hdPix
+        (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hdBand
+          (decodeV3ValsFromMem_cons _ _ _ _ _ _ _ _ _ _ _ _ hdReal (decodeV3ValsFromMem_nil _ _ _ _ _ 12))))
   exact decodeV3StreamOut_eq opticsStreamSpec s' x.postStVals x.outVals 3 12
     (by rw [hstTys, he]; exact hdSt)
     (by rw [houtTys, he]; exact hdOut)
+
+private theorem readDword_writeEntropyWords_in (tape : EntropyTape) (m : Word → BitVec 8)
+    (k : Nat) (hk : k < 39) :
+    readDword (SpecBridge.writeEntropyWords SpecBridge.ENTROPY_BASE tape 16 m)
+      (IN_BASE + BitVec.ofNat 64 (8 * k)) =
+    readDword m (IN_BASE + BitVec.ofNat 64 (8 * k)) := by
+  have hbyte : ∀ j : Nat, j < 8 →
+      SpecBridge.writeEntropyWords SpecBridge.ENTROPY_BASE tape 16 m
+        (IN_BASE + BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j) =
+      m (IN_BASE + BitVec.ofNat 64 (8 * k) + BitVec.ofNat 64 j) := by
+    intro j hj
+    apply SpecBridge.writeEntropyWords_preserves_outside
+    unfold inAddrRange
+    have hi : IN_BASE.toNat = 0x40000000 := rfl
+    have he : SpecBridge.ENTROPY_BASE.toNat = 0x40014000 := rfl
+    simp only [decide_eq_false_iff_not, BitVec.toNat_add, BitVec.toNat_ofNat, hi, he]
+    omega
+  have h0 : SpecBridge.writeEntropyWords SpecBridge.ENTROPY_BASE tape 16 m (IN_BASE + BitVec.ofNat 64 (8 * k)) =
+      m (IN_BASE + BitVec.ofNat 64 (8 * k)) := by
+    have hb := hbyte 0 (by decide)
+    simpa using hb
+  unfold readDword
+  rw [h0, hbyte 1 (by decide), hbyte 2 (by decide), hbyte 3 (by decide),
+      hbyte 4 (by decide), hbyte 5 (by decide), hbyte 6 (by decide), hbyte 7 (by decide)]
 
 private theorem optics_rv64_exec (x : OpticsIn) (hv : x.Valid) (tape : EntropyTape) :
     ∃ s',
@@ -2196,16 +2243,18 @@ private theorem optics_rv64_exec (x : OpticsIn) (hv : x.Valid) (tape : EntropyTa
       s'.cost.le (candidateCostBound.eval (v3StreamInputSize opticsStreamSpec x.inVals)) ∧
       decodeV3StreamOut opticsStreamSpec s' = some (x.postStVals, x.outVals) := by
   let s0 := initV3StreamState opticsStreamSpec candidateWords x.stVals x.inVals (some tape)
-  have hent0 : totalEntropyWords opticsStreamSpec.entropies = 0 := rfl
-  have hs0Eq : s0 = initMachineState candidateWords x.encodeWords 0#64 3#64 36#64 0#64 := rfl
-  have hcode0 : s0.code = loadWords CODE_BASE candidateWords := by rw [hs0Eq]; rfl
-  have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := by rw [hs0Eq]; rfl
-  have hx1_0 : s0.getReg .x1 = HALT_ADDR := by rw [hs0Eq]; rfl
-  have hx10_0 : s0.getReg .x10 = IN_BASE := by rw [hs0Eq]; rfl
-  have hx16_0 : s0.getReg .x16 = OUT_BASE := by rw [hs0Eq]; rfl
+  have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
+  have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := rfl
+  have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
+  have hx10_0 : s0.getReg .x10 = IN_BASE := rfl
+  have hx16_0 : s0.getReg .x16 = OUT_BASE := rfl
   have hmem0 : ∀ k (hk : k < 39), readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * k)) = x.encodeWords[k]'(by rw [x.encodeWords_length]; exact hk) := by
-    intro k hk; rw [hs0Eq]; exact readDword_initMemWords_in x.encodeWords x.encodeWords_length k hk
-  have hcost0 : s0.cost = CostVec.zero := by rw [hs0Eq]; rfl
+    intro k hk
+    change readDword (SpecBridge.writeEntropyWords SpecBridge.ENTROPY_BASE tape 16 (initMemWords IN_BASE x.encodeWords))
+      (IN_BASE + BitVec.ofNat 64 (8 * k)) = _
+    rw [readDword_writeEntropyWords_in tape _ k hk]
+    exact readDword_initMemWords_in x.encodeWords x.encodeWords_length k hk
+  have hcost0 : s0.cost = CostVec.zero := rfl
   obtain ⟨s1, hr1, hpc1, hcode1, hmem1, hcost1, hx31_1, hx30_1, hx5_1, hx6_1, hx7_1, hx12_1, hx1_1, hx10_1, hx16_1⟩ :=
     phase1_ndotl x hv s0 hcode0 hpc0 hx10_0 hmem0
   obtain ⟨s2, hr2, hpc2, hcode2, hmem2, hcost2, hx17_2, hreg2⟩ :=
@@ -2336,15 +2385,15 @@ private theorem evalV3Expr_and_eq_true (f : Nat) (env : V3Env) (e1 e2 : V3Expr)
 private theorem ofNat_lt_ofNat (a b : Nat) : Int.ofNat a < Int.ofNat b ↔ a < b := Int.ofNat_lt
 private theorem ofNat_le_ofNat (a b : Nat) : Int.ofNat a ≤ Int.ofNat b ↔ a ≤ b := Int.ofNat_le
 
-private theorem evalV3Expr_forall4_iff (f : Nat) (env : V3Env) (v : String) (body : V3Expr)
+private theorem evalV3Expr_forall4_bool (f : Nat) (env : V3Env) (v : String) (body : V3Expr)
     (b0 b1 b2 b3 : Bool)
     (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
     (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
     (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
     (h3 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
-    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) = .bool true ↔
-      b0 = true ∧ b1 = true ∧ b2 = true ∧ b3 = true := by
-  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) = .bool true ↔ _
+    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) =
+      .bool (b0 && b1 && b2 && b3) := by
+  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) (.u64Lit 4#64) body) = _
   unfold evalV3Expr
   have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
   have hhi : evalV3Expr (f + 1) env (.u64Lit 4#64) = .u64 4#64 := rfl
@@ -2362,20 +2411,718 @@ private theorem evalV3Expr_forall4_iff (f : Nat) (env : V3Env) (v : String) (bod
   revert g
   refine (fun h => h) (by
     intro g h0 h1 h2 h3
-    conv => lhs; lhs; whnf
+    conv => lhs; whnf
     rw [h0]; cases b0
-    · simp
-    · dsimp only; conv => lhs; lhs; whnf
+    · rfl
+    · dsimp only; conv => lhs; whnf
       rw [h1]; cases b1
-      · simp
-      · dsimp only; conv => lhs; lhs; whnf
+      · rfl
+      · dsimp only; conv => lhs; whnf
         rw [h2]; cases b2
-        · simp
-        · dsimp only; conv => lhs; lhs; whnf
+        · rfl
+        · dsimp only; conv => lhs; whnf
           rw [h3]; cases b3
-          · simp
-          · dsimp only; conv => lhs; lhs; whnf
-            exact ⟨fun _ => ⟨rfl, rfl, rfl, rfl⟩, fun _ => rfl⟩)
+          · rfl
+          · dsimp only; conv => lhs; whnf
+            rfl)
+
+private theorem evalV3Expr_implies_bool (f : Nat) (env : V3Env) (e1 e2 : V3Expr) (b1 b2 : Bool)
+    (h1 : evalV3Expr f env e1 = .bool b1) (h2 : b1 = true → evalV3Expr f env e2 = .bool b2) :
+    evalV3Expr (f + 1) env (.binOp .implies e1 e2) = .bool (!b1 || b2) := by
+  unfold evalV3Expr; rw [h1]
+  cases b1 with
+  | false => rfl
+  | true => rw [h2 rfl]; rfl
+
+private theorem eval_dot3 (f : Nat) (env : V3Env) (ea eb : V3Expr) (ax ay az bx by_ bz : Int)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (ha : evalV3Expr (f + 5) env ea = vec3Val ax ay az)
+    (hb : evalV3Expr (f + 5) env eb = vec3Val bx by_ bz) :
+    evalV3Expr (f + 6) env (.call "dot3" [ea, eb]) =
+      .fixed 65536 ((ax * bx).tdiv 65536 + (ay * by_).tdiv 65536 + (az * bz).tdiv 65536) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 5) + 1) _ (.call "dot3" [ea, eb]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [ha]; dsimp only
+  conv => lhs; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hb]; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  rfl
+
+private theorem eval_clamp_nonneg (f : Nat) (env : V3Env) (ev : V3Expr) (r : Int)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hv : evalV3Expr (f + 4) env ev = .fixed 65536 r) :
+    evalV3Expr (f + 5) env (.call "clamp_nonneg" [ev]) =
+      .fixed 65536 (if r < 0 then 0 else r) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 4) + 1) _ (.call "clamp_nonneg" [ev]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [hv]; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  by_cases hlt : r < 0
+  · change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+      (match V3Val.bool (decide (r < 0)) with | .bool true => .fixed 0 0 | .bool false => .fixed 65536 r | _ => .err)
+      (.fixed 65536) = _
+    simp only [hlt, decide_true, ↓reduceIte]; rfl
+  · change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+      (match V3Val.bool (decide (r < 0)) with | .bool true => .fixed 0 0 | .bool false => .fixed 65536 r | _ => .err)
+      (.fixed 65536) = _
+    simp only [hlt, decide_false, ↓reduceIte]; rfl
+
+private theorem eval_unit_channel (f : Nat) (env : V3Env) (ec : V3Expr) (r : Int)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hunit : lookupStr env.vars "UNIT_ONE" = some (.fixed 65536 65536))
+    (hc : evalV3Expr (f + 4) env ec = .fixed 65536 r) :
+    evalV3Expr (f + 5) env (.call "unit_channel" [ec]) =
+      .bool (decide (0 ≤ r ∧ r ≤ 65536)) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums hunit; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 4) + 1) _ (.call "unit_channel" [ec]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [hc]; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  let envB : V3Env := { locals := [("c", .fixed 65536 r)], vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  have h1 : evalV3Expr (f + 3) envB (.binOp .ge (.var "c") (.call "fixed_raw" [.u64Lit 0#64])) =
+      .bool (decide (0 ≤ r)) := rfl
+  have h2 : evalV3Expr (f + 3) envB (.binOp .le (.var "c") (.var "UNIT_ONE")) =
+      .bool (decide (r ≤ 65536)) := by
+    change v3ValOrd .le (.fixed 65536 r)
+      (match V3Env.lookup envB "UNIT_ONE" with | some v => v | none => .err) = _
+    have hlk : V3Env.lookup envB "UNIT_ONE" = some (.fixed 65536 65536) := by
+      unfold V3Env.lookup; dsimp only [envB, lookupStr]; exact hunit
+    rw [hlk]; rfl
+  have hand := evalV3Expr_and (f + 3) envB _ _ _ _ h1 h2
+  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+    (evalV3Expr (f + 4) envB (.binOp .and (.binOp .ge (.var "c") (.call "fixed_raw" [.u64Lit 0#64]))
+      (.binOp .le (.var "c") (.var "UNIT_ONE")))) .bool = _
+  rw [hand]; rfl
+
+private theorem eval_energy_conserving_brdf (f : Nat) (env : V3Env) (em : V3Expr)
+    (ar ag ab rough met : Int)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hunit : lookupStr env.vars "UNIT_ONE" = some (.fixed 65536 65536))
+    (hm : evalV3Expr (f + 11) env em = matVal ar ag ab rough met) :
+    evalV3Expr (f + 12) env (.call "energy_conserving_brdf" [em]) =
+      .bool (decide (0 ≤ ar ∧ ar ≤ 65536) && decide (0 ≤ ag ∧ ag ≤ 65536) &&
+             decide (0 ≤ ab ∧ ab ≤ 65536) && decide (1024 ≤ rough) &&
+             decide (rough ≤ 65536) && decide (0 ≤ met ∧ met ≤ 65536)) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums hunit; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 11) + 1) _ (.call "energy_conserving_brdf" [em]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [hm]; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  let envB : V3Env := { locals := [("mat", matVal ar ag ab rough met)], vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  have hc1 : evalV3Expr (f + 6) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "r"]) =
+      .bool (decide (0 ≤ ar ∧ ar ≤ 65536)) :=
+    eval_unit_channel (f + 1) envB _ ar rfl rfl rfl hunit rfl
+  have hc2 : evalV3Expr (f + 6) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "g"]) =
+      .bool (decide (0 ≤ ag ∧ ag ≤ 65536)) :=
+    eval_unit_channel (f + 1) envB _ ag rfl rfl rfl hunit rfl
+  have hc3 : evalV3Expr (f + 7) envB (.call "unit_channel" [.field (.field (.var "mat") "albedo") "b"]) =
+      .bool (decide (0 ≤ ab ∧ ab ≤ 65536)) :=
+    eval_unit_channel (f + 2) envB _ ab rfl rfl rfl hunit rfl
+  have hc4 : evalV3Expr (f + 8) envB (.binOp .ge (.field (.var "mat") "roughness") (.call "fixed_raw" [.u64Lit 1024#64])) =
+      .bool (decide (1024 ≤ rough)) := rfl
+  have hc5 : evalV3Expr (f + 9) envB (.binOp .le (.field (.var "mat") "roughness") (.var "UNIT_ONE")) =
+      .bool (decide (rough ≤ 65536)) := by
+    change v3ValOrd .le (.fixed 65536 rough)
+      (match V3Env.lookup envB "UNIT_ONE" with | some v => v | none => .err) = _
+    have hlk : V3Env.lookup envB "UNIT_ONE" = some (.fixed 65536 65536) := by
+      unfold V3Env.lookup; dsimp only [envB, lookupStr]; exact hunit
+    rw [hlk]; rfl
+  have hc6 : evalV3Expr (f + 10) envB (.call "unit_channel" [.field (.var "mat") "metallic"]) =
+      .bool (decide (0 ≤ met ∧ met ≤ 65536)) :=
+    eval_unit_channel (f + 5) envB _ met rfl rfl rfl hunit rfl
+  have hall := evalV3Expr_and (f + 10) envB _ _ _ _
+    (evalV3Expr_and (f + 9) envB _ _ _ _
+      (evalV3Expr_and (f + 8) envB _ _ _ _
+        (evalV3Expr_and (f + 7) envB _ _ _ _
+          (evalV3Expr_and (f + 6) envB _ _ _ _ hc1 hc2) hc3) hc4) hc5) hc6
+  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 11) envB _) .bool = _
+  rw [hall]; rfl
+
+private theorem eval_lambert_radiance (f : Nat) (env : V3Env) (ea ei en : V3Expr)
+    (ar ag ab ir ig ib ndotl : Int)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (ha : evalV3Expr (f + 6) env ea = rgbVal ar ag ab)
+    (hi : evalV3Expr (f + 6) env ei = rgbVal ir ig ib)
+    (hn : evalV3Expr (f + 6) env en = .fixed 65536 ndotl) :
+    let cp := if ndotl < 0 then 0 else ndotl
+    evalV3Expr (f + 7) env (.call "lambert_radiance" [ea, ei, en]) =
+      rgbVal (((ar * ir).tdiv 65536 * cp).tdiv 65536)
+             (((ag * ig).tdiv 65536 * cp).tdiv 65536)
+             (((ab * ib).tdiv 65536 * cp).tdiv 65536) := by
+  dsimp only
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 6) + 1) _ (.call "lambert_radiance" [ea, ei, en]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [ha]; dsimp only
+  conv => lhs; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hi]; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hn]; dsimp only
+  conv => lhs; arg 2; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  let envB : V3Env := { locals := [("albedo", rgbVal ar ag ab), ("incident", rgbVal ir ig ib), ("ndotl", .fixed 65536 ndotl)],
+                         vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  have hcp : evalV3Expr (f + 5) envB (.call "clamp_nonneg" [.var "ndotl"]) =
+      .fixed 65536 (if ndotl < 0 then 0 else ndotl) :=
+    eval_clamp_nonneg f envB (.var "ndotl") ndotl rfl rfl rfl rfl
+  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+    (evalV3Expr (f + 6) envB (.letIn "cos_pos" (.call "clamp_nonneg" [.var "ndotl"]) _)) (.named "SpectrumRGB") = _
+  rw [evalV3Expr_letIn (f + 5) envB "cos_pos" _ _ _ _ (by intro h; cases h) hcp rfl]; rfl
+
+private theorem eval_kajiya_radiance_bound_refl (f : Nat) (env : V3Env) (eo ex eeps : V3Expr)
+    (r g b : Int)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (ho : evalV3Expr (f + 8) env eo = rgbVal r g b)
+    (hx : evalV3Expr (f + 8) env ex = rgbVal r g b)
+    (he : evalV3Expr (f + 8) env eeps = .rat 1 256) :
+    evalV3Expr (f + 9) env (.call "kajiya_radiance_bound" [eo, ex, eeps]) = .bool true := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 8) + 1) _ (.call "kajiya_radiance_bound" [eo, ex, eeps]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [ho]; dsimp only
+  conv => lhs; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hx]; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [he]; dsimp only
+  conv => lhs; arg 2; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  let envB : V3Env := { locals := [("out_rad", rgbVal r g b), ("exact_rad", rgbVal r g b), ("eps", .rat 1 256)],
+                         vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  have h0 : ∀ z : Int, z * (65536 : Int) + -z * (65536 : Int) = 0 := fun z => by omega
+  have hr : evalV3Expr (f + 6) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "r"]) (.call "to_real" [.field (.var "exact_rad") "r"])]) (.var "eps")) = .bool true := by
+    change V3Val.bool (decide (Int.ofNat (r * 65536 + -r * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
+    rw [h0 r]; rfl
+  have hg : evalV3Expr (f + 6) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "g"]) (.call "to_real" [.field (.var "exact_rad") "g"])]) (.var "eps")) = .bool true := by
+    change V3Val.bool (decide (Int.ofNat (g * 65536 + -g * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
+    rw [h0 g]; rfl
+  have hb : evalV3Expr (f + 7) envB (.binOp .le (.call "abs" [.binOp .sub (.call "to_real" [.field (.var "out_rad") "b"]) (.call "to_real" [.field (.var "exact_rad") "b"])]) (.var "eps")) = .bool true := by
+    change V3Val.bool (decide (Int.ofNat (b * 65536 + -b * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
+    rw [h0 b]; rfl
+  have hall := evalV3Expr_and (f + 7) envB _ _ true true (evalV3Expr_and (f + 6) envB _ _ true true hr hg) hb
+  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 8) envB _) .bool = _
+  rw [hall]; rfl
+
+private theorem eval_luminance (f : Nat) (env : V3Env) (ec : V3Expr) (r g b : Int)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hc : evalV3Expr (f + 6) env ec = rgbVal r g b) :
+    evalV3Expr (f + 7) env (.call "luminance" [ec]) =
+      .fixed 65536 ((r * 2126 + g * 7152 + b * 722).tdiv 10000) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 6) + 1) _ (.call "luminance" [ec]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [hc]; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  rfl
+
+private theorem evalV3Expr_forall2_bool (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+    (b0 b1 : Bool)
+    (hhi : evalV3Expr (f + 1) env hiE = .u64 2#64)
+    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1) :
+    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1) := by
+  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalV3Expr
+  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  rw [hlo, hhi]
+  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
+  have hn2 : v3ValToNat? (.u64 2#64) = some 2 := rfl
+  rw [hn0, hn2]; dsimp only
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 ⊢
+  clear hlo hhi hn0 hn2
+  revert h0 h1; revert g
+  refine (fun h => h) (by
+    intro g h0 h1
+    conv => lhs; whnf
+    rw [h0]; cases b0
+    · rfl
+    · dsimp only; conv => lhs; whnf
+      rw [h1]; cases b1
+      · rfl
+      · dsimp only; conv => lhs; whnf
+        rfl)
+
+private theorem evalV3Expr_forall3_bool (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+    (b0 b1 b2 : Bool)
+    (hhi : evalV3Expr (f + 1) env hiE = .u64 3#64)
+    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2) :
+    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1 && b2) := by
+  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalV3Expr
+  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  rw [hlo, hhi]
+  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
+  have hn3 : v3ValToNat? (.u64 3#64) = some 3 := rfl
+  rw [hn0, hn3]; dsimp only
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 ⊢
+  clear hlo hhi hn0 hn3
+  revert h0 h1 h2; revert g
+  refine (fun h => h) (by
+    intro g h0 h1 h2
+    conv => lhs; whnf
+    rw [h0]; cases b0
+    · rfl
+    · dsimp only; conv => lhs; whnf
+      rw [h1]; cases b1
+      · rfl
+      · dsimp only; conv => lhs; whnf
+        rw [h2]; cases b2
+        · rfl
+        · dsimp only; conv => lhs; whnf
+          rfl)
+
+private theorem evalV3Expr_forall4_hi_bool (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+    (b0 b1 b2 b3 : Bool)
+    (hhi : evalV3Expr (f + 1) env hiE = .u64 4#64)
+    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
+    (h3 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
+    evalV3Expr (f + 2) env (.forallRange v (.u64Lit 0#64) hiE body) = .bool (b0 && b1 && b2 && b3) := by
+  change evalV3Expr ((f + 1) + 1) env (.forallRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalV3Expr
+  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  rw [hlo, hhi]
+  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
+  have hn4 : v3ValToNat? (.u64 4#64) = some 4 := rfl
+  rw [hn0, hn4]; dsimp only
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
+  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
+  clear hlo hhi hn0 hn4
+  revert h0 h1 h2 h3; revert g
+  refine (fun h => h) (by
+    intro g h0 h1 h2 h3
+    conv => lhs; whnf
+    rw [h0]; cases b0
+    · rfl
+    · dsimp only; conv => lhs; whnf
+      rw [h1]; cases b1
+      · rfl
+      · dsimp only; conv => lhs; whnf
+        rw [h2]; cases b2
+        · rfl
+        · dsimp only; conv => lhs; whnf
+          rw [h3]; cases b3
+          · rfl
+          · dsimp only; conv => lhs; whnf
+            rfl)
+
+private theorem evalV3Expr_count2 (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+    (b0 b1 : Bool)
+    (hhi : evalV3Expr (f + 1) env hiE = .u64 2#64)
+    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1) :
+    evalV3Expr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
+      .u64 (BitVec.ofNat 64 ((if b0 then 1 else 0) + (if b1 then 1 else 0))) := by
+  change evalV3Expr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalV3Expr
+  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  rw [hlo, hhi]
+  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
+  have hn2 : v3ValToNat? (.u64 2#64) = some 2 := rfl
+  rw [hn0, hn2]; dsimp only
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 ⊢
+  clear hlo hhi hn0 hn2
+  revert h0 h1; revert g
+  refine (fun h => h) (by
+    intro g h0 h1
+    conv => lhs; whnf
+    rw [h0]; cases b0 <;> (dsimp only; (conv => lhs; whnf); rw [h1]; cases b1 <;> (dsimp only; (conv => lhs; whnf); rfl)))
+
+private theorem evalV3Expr_count3 (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+    (b0 b1 b2 : Bool)
+    (hhi : evalV3Expr (f + 1) env hiE = .u64 3#64)
+    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2) :
+    evalV3Expr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
+      .u64 (BitVec.ofNat 64 ((if b0 then 1 else 0) + (if b1 then 1 else 0) + (if b2 then 1 else 0))) := by
+  change evalV3Expr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalV3Expr
+  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  rw [hlo, hhi]
+  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
+  have hn3 : v3ValToNat? (.u64 3#64) = some 3 := rfl
+  rw [hn0, hn3]; dsimp only
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 ⊢
+  clear hlo hhi hn0 hn3
+  revert h0 h1 h2; revert g
+  refine (fun h => h) (by
+    intro g h0 h1 h2
+    conv => lhs; whnf
+    rw [h0]; cases b0 <;>
+      (dsimp only; (conv => lhs; whnf); rw [h1]; cases b1 <;>
+        (dsimp only; (conv => lhs; whnf); rw [h2]; cases b2 <;> (dsimp only; (conv => lhs; whnf); rfl))))
+
+private theorem evalV3Expr_count4 (f : Nat) (env : V3Env) (v : String) (hiE body : V3Expr)
+    (b0 b1 b2 b3 : Bool)
+    (hhi : evalV3Expr (f + 1) env hiE = .u64 4#64)
+    (h0 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 0))) body = .bool b0)
+    (h1 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 1))) body = .bool b1)
+    (h2 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 2))) body = .bool b2)
+    (h3 : evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 3))) body = .bool b3) :
+    evalV3Expr (f + 2) env (.countRange v (.u64Lit 0#64) hiE body) =
+      .u64 (BitVec.ofNat 64 ((if b0 then 1 else 0) + (if b1 then 1 else 0) + (if b2 then 1 else 0) + (if b3 then 1 else 0))) := by
+  change evalV3Expr ((f + 1) + 1) env (.countRange v (.u64Lit 0#64) hiE body) = _
+  unfold evalV3Expr
+  have hlo : evalV3Expr (f + 1) env (.u64Lit 0#64) = .u64 0#64 := rfl
+  rw [hlo, hhi]
+  have hn0 : v3ValToNat? (.u64 0#64) = some 0 := rfl
+  have hn4 : v3ValToNat? (.u64 4#64) = some 4 := rfl
+  rw [hn0, hn4]; dsimp only
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 0 = .bool b0 at h0
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 1 = .bool b1 at h1
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 2 = .bool b2 at h2
+  change (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) 3 = .bool b3 at h3
+  generalize (fun cur => evalV3Expr (f + 1) (env.bind v (.u64 (BitVec.ofNat 64 cur))) body) = g at h0 h1 h2 h3 ⊢
+  clear hlo hhi hn0 hn4
+  revert h0 h1 h2 h3; revert g
+  refine (fun h => h) (by
+    intro g h0 h1 h2 h3
+    conv => lhs; whnf
+    rw [h0]; cases b0 <;>
+      (dsimp only; (conv => lhs; whnf); rw [h1]; cases b1 <;>
+        (dsimp only; (conv => lhs; whnf); rw [h2]; cases b2 <;>
+          (dsimp only; (conv => lhs; whnf); rw [h3]; cases b3 <;> (dsimp only; (conv => lhs; whnf); rfl)))))
+
+private theorem eval_valid_cel_palette_bool (f : Nat) (env : V3Env) (epal : V3Expr) (x : OpticsIn)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hpal : evalV3Expr (f + 11) env epal = x.paletteVal) :
+    ∃ b : Bool,
+      evalV3Expr (f + 12) env (.call "valid_cel_palette" [epal]) = .bool b ∧
+      (b = true → (2 ≤ x.bc.toNat ∧ x.bc.toNat ≤ 4) ∧ (0 < x.rim ∧ x.rim < 32768) ∧ (0 ≤ x.hyst ∧ x.hyst ≤ 4096)) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change ∃ b, evalV3Expr ((f + 11) + 1) _ (.call "valid_cel_palette" [epal]) = .bool b ∧ _
+  let envB : V3Env := { locals := [("pal", x.paletteVal)], vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  let loopBody : V3Expr :=
+    .binOp .implies
+      (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.field (.var "pal") "band_count"))
+      (.binOp .lt
+        (.index (.field (.var "pal") "thresholds") (.var "i"))
+        (.index (.field (.var "pal") "thresholds") (.binOp .add (.var "i") (.u64Lit 1#64))))
+  let body7 : V3Expr :=
+    .binOp .and
+      (.binOp .and
+        (.binOp .and
+          (.binOp .and
+            (.binOp .and
+              (.binOp .and
+                (.binOp .ge (.field (.var "pal") "band_count") (.u64Lit 2#64))
+                (.binOp .le (.field (.var "pal") "band_count") (.u64Lit 4#64)))
+              (.binOp .gt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 0#64])))
+            (.binOp .lt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 32768#64])))
+          (.binOp .ge (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 0#64])))
+        (.binOp .le (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 4096#64])))
+      (.forallRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") loopBody)
+  have hdef7 : (opticsStreamSpec.defs[7]'(by decide)).body = body7 := rfl
+  have hcall : evalV3Expr ((f + 11) + 1)
+      { locals := locs, vars := vars, oldVars := oldVars,
+        defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+        enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+      (.call "valid_cel_palette" [epal]) =
+      coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+        (evalV3Expr (f + 11) envB body7) .bool := by
+    rw [← hdef7]
+    conv => lhs; whnf
+    conv => lhs; arg 2; whnf; dsimp only
+    rw [hpal]; dsimp only
+    conv => lhs; arg 2; whnf; dsimp only
+    rfl
+  have hc0 : evalV3Expr (f + 5) envB (.binOp .ge (.field (.var "pal") "band_count") (.u64Lit 2#64)) =
+      .bool (decide (2 ≤ x.bc.toNat)) := by
+    change V3Val.bool (decide (Int.ofNat (2#64 : Word).toNat ≤ Int.ofNat x.bc.toNat)) = _
+    congr 1; exact decide_eq_decide.mpr (ofNat_le_ofNat _ _)
+  have hc1 : evalV3Expr (f + 5) envB (.binOp .le (.field (.var "pal") "band_count") (.u64Lit 4#64)) =
+      .bool (decide (x.bc.toNat ≤ 4)) := by
+    change V3Val.bool (decide (Int.ofNat x.bc.toNat ≤ Int.ofNat (4#64 : Word).toNat)) = _
+    congr 1; exact decide_eq_decide.mpr (ofNat_le_ofNat _ _)
+  have hc01 := evalV3Expr_and (f + 5) envB _ _ _ _ hc0 hc1
+  by_cases hbc : 2 ≤ x.bc.toNat ∧ x.bc.toNat ≤ 4
+  · have hc2 : evalV3Expr (f + 6) envB (.binOp .gt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 0#64])) =
+        .bool (decide (0 < x.rim)) := rfl
+    have hc3 : evalV3Expr (f + 7) envB (.binOp .lt (.field (.var "pal") "rim_edge_cutoff") (.call "fixed_raw" [.u64Lit 32768#64])) =
+        .bool (decide (x.rim < 32768)) := rfl
+    have hc4 : evalV3Expr (f + 8) envB (.binOp .ge (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 0#64])) =
+        .bool (decide (0 ≤ x.hyst)) := rfl
+    have hc5 : evalV3Expr (f + 9) envB (.binOp .le (.field (.var "pal") "hysteresis") (.call "fixed_raw" [.u64Lit 4096#64])) =
+        .bool (decide (x.hyst ≤ 4096)) := rfl
+    have hloop : ∃ bm : Bool,
+        evalV3Expr (f + 10) envB (.forallRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") loopBody) = .bool bm := by
+      have hbc3 : x.bc = 2#64 ∨ x.bc = 3#64 ∨ x.bc = 4#64 := by
+        have : x.bc.toNat = 2 ∨ x.bc.toNat = 3 ∨ x.bc.toNat = 4 := by omega
+        rcases this with h | h | h
+        · exact Or.inl (BitVec.eq_of_toNat_eq h)
+        · exact Or.inr (Or.inl (BitVec.eq_of_toNat_eq h))
+        · exact Or.inr (Or.inr (BitVec.eq_of_toNat_eq h))
+      have hStep : ∀ (k : Nat) (hk : k < x.bc.toNat),
+          ∃ bk : Bool, evalV3Expr (f + 9) (envB.bind "i" (.u64 (BitVec.ofNat 64 k))) loopBody = .bool bk := by
+        intro k hk
+        by_cases hk1 : k + 1 < x.bc.toNat
+        · have hguard : evalV3Expr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
+              (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.field (.var "pal") "band_count")) = .bool true := by
+            change V3Val.bool (decide (Int.ofNat (BitVec.ofNat 64 k + 1#64).toNat < Int.ofNat x.bc.toNat)) = .bool true
+            have ha : (BitVec.ofNat 64 k + 1#64).toNat = k + 1 := by simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+            rw [ha]; exact congrArg V3Val.bool (decide_eq_true ((ofNat_lt_ofNat _ _).mpr hk1))
+          have hidx : ∃ bt : Bool, evalV3Expr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
+              (.binOp .lt
+                (.index (.field (.var "pal") "thresholds") (.var "i"))
+                (.index (.field (.var "pal") "thresholds") (.binOp .add (.var "i") (.u64Lit 1#64)))) = .bool bt := by
+            have hk3 : k = 0 ∨ k = 1 ∨ k = 2 := by omega
+            rcases hk3 with rfl | rfl | rfl
+            · exact ⟨decide (x.t0 < x.t1), rfl⟩
+            · exact ⟨decide (x.t1 < x.t2), rfl⟩
+            · exact ⟨decide (x.t2 < x.t3), rfl⟩
+          obtain ⟨bt, hbt⟩ := hidx
+          exact ⟨!true || bt, evalV3Expr_implies_bool (f + 8) _ _ _ true bt hguard (fun _ => hbt)⟩
+        · have hguard : evalV3Expr (f + 8) (envB.bind "i" (.u64 (BitVec.ofNat 64 k)))
+              (.binOp .lt (.binOp .add (.var "i") (.u64Lit 1#64)) (.field (.var "pal") "band_count")) = .bool false := by
+            change V3Val.bool (decide (Int.ofNat (BitVec.ofNat 64 k + 1#64).toNat < Int.ofNat x.bc.toNat)) = .bool false
+            have ha : (BitVec.ofNat 64 k + 1#64).toNat = k + 1 := by simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+            rw [ha]; exact congrArg V3Val.bool (decide_eq_false (fun hlt => hk1 ((ofNat_lt_ofNat _ _).mp hlt)))
+          exact ⟨true, evalV3Expr_implies_bool (f + 8) _ _ _ false true hguard (fun h => by cases h)⟩
+      rcases hbc3 with hbcE | hbcE | hbcE
+      · have hbcN : x.bc.toNat = 2 := by rw [hbcE]; rfl
+        obtain ⟨b0, hb0⟩ := hStep 0 (by omega)
+        obtain ⟨b1, hb1⟩ := hStep 1 (by omega)
+        exact ⟨b0 && b1, evalV3Expr_forall2_bool (f + 8) envB "i" (.field (.var "pal") "band_count") loopBody b0 b1
+          (by change V3Val.u64 x.bc = .u64 2#64; rw [hbcE]) hb0 hb1⟩
+      · have hbcN : x.bc.toNat = 3 := by rw [hbcE]; rfl
+        obtain ⟨b0, hb0⟩ := hStep 0 (by omega)
+        obtain ⟨b1, hb1⟩ := hStep 1 (by omega)
+        obtain ⟨b2, hb2⟩ := hStep 2 (by omega)
+        exact ⟨b0 && b1 && b2, evalV3Expr_forall3_bool (f + 8) envB "i" (.field (.var "pal") "band_count") loopBody b0 b1 b2
+          (by change V3Val.u64 x.bc = .u64 3#64; rw [hbcE]) hb0 hb1 hb2⟩
+      · have hbcN : x.bc.toNat = 4 := by rw [hbcE]; rfl
+        obtain ⟨b0, hb0⟩ := hStep 0 (by omega)
+        obtain ⟨b1, hb1⟩ := hStep 1 (by omega)
+        obtain ⟨b2, hb2⟩ := hStep 2 (by omega)
+        obtain ⟨b3, hb3⟩ := hStep 3 (by omega)
+        exact ⟨b0 && b1 && b2 && b3, evalV3Expr_forall4_hi_bool (f + 8) envB "i" (.field (.var "pal") "band_count") loopBody b0 b1 b2 b3
+          (by change V3Val.u64 x.bc = .u64 4#64; rw [hbcE]) hb0 hb1 hb2 hb3⟩
+    obtain ⟨bm, hbm⟩ := hloop
+    have hbody := evalV3Expr_and (f + 10) envB _ _ _ _
+      (evalV3Expr_and (f + 9) envB _ _ _ _
+        (evalV3Expr_and (f + 8) envB _ _ _ _
+          (evalV3Expr_and (f + 7) envB _ _ _ _
+            (evalV3Expr_and (f + 6) envB _ _ _ _ hc01 hc2) hc3) hc4) hc5) hbm
+    refine ⟨decide (2 ≤ x.bc.toNat) && decide (x.bc.toNat ≤ 4) && decide (0 < x.rim) &&
+            decide (x.rim < 32768) && decide (0 ≤ x.hyst) && decide (x.hyst ≤ 4096) && bm, ?_, ?_⟩
+    · rw [hcall]
+      change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 10 + 1) envB body7) .bool = _
+      rw [hbody]; rfl
+    · intro ht
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
+      exact ⟨hbc, ⟨ht.1.1.1.1.2, ht.1.1.1.2⟩, ⟨ht.1.1.2, ht.1.2⟩⟩
+  · have hc01F : (decide (2 ≤ x.bc.toNat) && decide (x.bc.toNat ≤ 4)) = false := by
+      apply Bool.eq_false_iff.mpr; intro ht
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at ht; exact hbc ht
+    rw [hc01F] at hc01
+    have hbody : evalV3Expr (f + 11) envB body7 = .bool false :=
+      evalV3Expr_and_false_l (f + 10) envB _ _
+        (evalV3Expr_and_false_l (f + 9) envB _ _
+          (evalV3Expr_and_false_l (f + 8) envB _ _
+            (evalV3Expr_and_false_l (f + 7) envB _ _
+              (evalV3Expr_and_false_l (f + 6) envB _ _ hc01))))
+    refine ⟨false, ?_, fun h => by cases h⟩
+    rw [hcall, hbody]; rfl
+
+private theorem eval_quantize_band (f : Nat) (env : V3Env) (elum epal : V3Expr) (x : OpticsIn)
+    (hv : x.Valid)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hlum : evalV3Expr (f + 5) env elum = .fixed 65536 x.lum)
+    (hpal : evalV3Expr (f + 5) env epal = x.paletteVal) :
+    evalV3Expr (f + 6) env (.call "quantize_band" [elum, epal]) = .u64 (BitVec.ofNat 64 x.rawBand) := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 5) + 1) _ (.call "quantize_band" [elum, epal]) = _
+  let envB : V3Env := { locals := [("lum", .fixed 65536 x.lum), ("pal", x.paletteVal)],
+                         vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  have hcall : evalV3Expr ((f + 5) + 1)
+      { locals := locs, vars := vars, oldVars := oldVars,
+        defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+        enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+      (.call "quantize_band" [elum, epal]) =
+      coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+        (evalV3Expr (f + 5) envB (opticsStreamSpec.defs[8]'(by decide)).body) .u64 := by
+    conv => lhs; whnf
+    conv => lhs; arg 2; whnf; dsimp only
+    rw [hlum]; dsimp only
+    conv => lhs; arg 2; whnf; arg 2; whnf; dsimp only
+    rw [hpal]; dsimp only
+    conv => lhs; arg 2; arg 2; whnf; dsimp only
+    conv => lhs; arg 2; whnf; dsimp only
+    rfl
+  rw [hcall]
+  have hbc : x.bc.toNat = 2 ∨ x.bc.toNat = 3 ∨ x.bc.toNat = 4 := by have := hv.hbc; omega
+  let body : V3Expr := .binOp .ge (.var "lum") (.index (.field (.var "pal") "thresholds") (.var "i"))
+  have hstep0 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 0))) body = .bool (decide (x.t0 ≤ x.lum)) := rfl
+  have hstep1 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 1))) body = .bool (decide (x.t1 ≤ x.lum)) := rfl
+  have hstep2 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 2))) body = .bool (decide (x.t2 ≤ x.lum)) := rfl
+  have hstep3 : evalV3Expr (f + 4) (envB.bind "i" (.u64 (BitVec.ofNat 64 3))) body = .bool (decide (x.t3 ≤ x.lum)) := rfl
+  unfold OpticsIn.rawBand
+  rcases hbc with h | h | h
+  · have hbcEq : x.bc = 2#64 := BitVec.eq_of_toNat_eq h
+    have hcnt := evalV3Expr_count2 (f + 3) envB "i" (.field (.var "pal") "band_count") body
+      (decide (x.t0 ≤ x.lum)) (decide (x.t1 ≤ x.lum))
+      (by change V3Val.u64 x.bc = .u64 2#64; rw [hbcEq]) hstep0 hstep1
+    change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+      (evalV3Expr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
+    rw [hcnt]; change V3Val.u64 _ = V3Val.u64 _; congr 2; simp only [h]
+    by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> simp [h0, h1]
+  · have hbcEq : x.bc = 3#64 := BitVec.eq_of_toNat_eq h
+    have hcnt := evalV3Expr_count3 (f + 3) envB "i" (.field (.var "pal") "band_count") body
+      (decide (x.t0 ≤ x.lum)) (decide (x.t1 ≤ x.lum)) (decide (x.t2 ≤ x.lum))
+      (by change V3Val.u64 x.bc = .u64 3#64; rw [hbcEq]) hstep0 hstep1 hstep2
+    change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+      (evalV3Expr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
+    rw [hcnt]; change V3Val.u64 _ = V3Val.u64 _; congr 2; simp only [h]
+    by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> by_cases h2 : x.t2 ≤ x.lum <;> simp [h0, h1, h2]
+  · have hbcEq : x.bc = 4#64 := BitVec.eq_of_toNat_eq h
+    have hcnt := evalV3Expr_count4 (f + 3) envB "i" (.field (.var "pal") "band_count") body
+      (decide (x.t0 ≤ x.lum)) (decide (x.t1 ≤ x.lum)) (decide (x.t2 ≤ x.lum)) (decide (x.t3 ≤ x.lum))
+      (by change V3Val.u64 x.bc = .u64 4#64; rw [hbcEq]) hstep0 hstep1 hstep2 hstep3
+    change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+      (evalV3Expr (f + 5) envB (.countRange "i" (.u64Lit 0#64) (.field (.var "pal") "band_count") body)) .u64 = _
+    rw [hcnt]; change V3Val.u64 _ = V3Val.u64 _; congr 2; simp only [h]
+    by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> by_cases h2 : x.t2 ≤ x.lum <;> by_cases h3 : x.t3 ≤ x.lum <;> simp [h0, h1, h2, h3]
+
+private theorem eval_is_silhouette_edge (f : Nat) (env : V3Env) (endotv epal : V3Expr) (x : OpticsIn)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hnd : evalV3Expr (f + 4) env endotv = .fixed 65536 x.ndotv)
+    (hpal : evalV3Expr (f + 4) env epal = x.paletteVal) :
+    evalV3Expr (f + 5) env (.call "is_silhouette_edge" [endotv, epal]) = .bool x.isSil := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 4) + 1) _ (.call "is_silhouette_edge" [endotv, epal]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [hnd]; dsimp only
+  conv => lhs; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hpal]; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  let envB : V3Env := { locals := [("ndotv", .fixed 65536 x.ndotv), ("pal", x.paletteVal)],
+                         vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  have h1 : evalV3Expr (f + 3) envB (.binOp .ge (.var "ndotv") (.call "fixed_raw" [.u64Lit 0#64])) =
+      .bool (decide (0 ≤ x.ndotv)) := rfl
+  have h2 : evalV3Expr (f + 3) envB (.binOp .le (.var "ndotv") (.field (.var "pal") "rim_edge_cutoff")) =
+      .bool (decide (x.ndotv ≤ x.rim)) := rfl
+  have hand := evalV3Expr_and (f + 3) envB _ _ _ _ h1 h2
+  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL
+    (evalV3Expr (f + 4) envB (.binOp .and (.binOp .ge (.var "ndotv") (.call "fixed_raw" [.u64Lit 0#64]))
+      (.binOp .le (.var "ndotv") (.field (.var "pal") "rim_edge_cutoff")))) .bool = _
+  rw [hand]; rfl
+
+private theorem eval_temporally_coherent_true (f : Nat) (env : V3Env)
+    (epb enb edel epal : V3Expr) (x : OpticsIn)
+    (hdefs : env.defs = opticsStreamSpec.defs)
+    (hstructs : env.structs = opticsStreamSpec.structs)
+    (henums : env.enums = [])
+    (hpb : evalV3Expr (f + 4) env epb = .u64 x.pb)
+    (hnb : evalV3Expr (f + 4) env enb = .u64 (BitVec.ofNat 64 x.band))
+    (hdel : evalV3Expr (f + 4) env edel = .fixed 65536 (x.lum - x.pl))
+    (hpal : evalV3Expr (f + 4) env epal = x.paletteVal) :
+    evalV3Expr (f + 5) env (.call "temporally_coherent" [epb, enb, edel, epal]) = .bool true := by
+  rcases env with ⟨locs, vars, oldVars, defs, structs, enums, te, cr, rf, ri⟩
+  dsimp only at hdefs hstructs henums; subst hdefs; subst hstructs; subst henums
+  change evalV3Expr ((f + 4) + 1) _ (.call "temporally_coherent" [epb, enb, edel, epal]) = _
+  conv => lhs; whnf
+  conv => lhs; arg 2; whnf; dsimp only
+  rw [hpb]; dsimp only
+  conv => lhs; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hnb]; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hdel]; dsimp only
+  conv => lhs; arg 2; arg 2; arg 2; whnf; arg 2; whnf; dsimp only
+  rw [hpal]; dsimp only
+  conv => lhs; arg 2; arg 2; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; arg 2; whnf; dsimp only
+  conv => lhs; arg 2; whnf; dsimp only
+  let envB : V3Env := { locals := [("prev_band", .u64 x.pb), ("next_band", .u64 (BitVec.ofNat 64 x.band)),
+                                   ("lum_delta", .fixed 65536 (x.lum - x.pl)), ("pal", x.paletteVal)],
+                         vars := vars, oldVars := oldVars,
+                         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs,
+                         enums := [], traceEffects := te, crnRules := cr, relateFwd := rf, relateInv := ri }
+  have himp : evalV3Expr (f + 4) envB
+      (.binOp .implies
+        (.binOp .lt (.call "abs" [.var "lum_delta"]) (.field (.var "pal") "hysteresis"))
+        (.binOp .eq (.var "next_band") (.var "prev_band"))) = .bool true := by
+    refine evalV3Expr_implies_true (f + 3) envB _ _ (decide (Int.ofNat (x.lum - x.pl).natAbs < x.hyst)) rfl (fun hk => ?_)
+    have hk' : Int.ofNat (x.lum - x.pl).natAbs < x.hyst := of_decide_eq_true hk
+    have hband : x.band = x.pb.toNat := by unfold OpticsIn.band; rw [if_t hk']
+    rw [evalV3Expr_eq_u64 (f + 2) envB (.var "next_band") (.var "prev_band") (BitVec.ofNat 64 x.band) x.pb rfl rfl]
+    rw [hband, show BitVec.ofNat 64 x.pb.toNat = x.pb by simp, beq_self_eq_true]
+  change coerceV3ValToType opticsStreamSpec.structs [] V3_TYPE_FUEL (evalV3Expr (f + 4) envB _) .bool = _
+  rw [himp]; rfl
 
 private theorem hasType_fixed65536_iff (fuel : Nat) (v : V3Val) :
     V3Val.hasTypeBool opticsStreamSpec.structs [] (fuel + 1) v (.fixed 65536) = true ↔
@@ -2491,23 +3238,24 @@ private theorem hasType_mat_iff (fuel : Nat) (v : V3Val) :
       unfold V3Val.hasTypeBool at h; cases h
     · rintro ⟨_, _, _, _, _, h, _⟩; cases h
 
-private theorem unpack_optics_domain (st inp : List V3Val)
-    (hdom : v3StreamDomain opticsStreamSpec st) (hadm : v3StreamInputsAdmissible opticsStreamSpec st inp) :
-    ∃ x : OpticsIn, st = x.stVals ∧ inp = x.inVals ∧ x.Valid := by
-  obtain ⟨_, ⟨hstLen, hstTy⟩, hinv⟩ := hdom
-  obtain ⟨⟨hinLen, hinTy⟩, hreq⟩ := hadm
+private theorem unpack_optics_types (st inp : List V3Val)
+    (hst : v3StatesMatchVals opticsStreamSpec.structs [] opticsStreamSpec.states st)
+    (hin : v3DeclsMatchVals opticsStreamSpec.structs [] opticsStreamSpec.inputs inp) :
+    ∃ x : OpticsIn, st = x.stVals ∧ inp = x.inVals ∧
+      I64.inSignedRange x.pl ∧
+      I64.inSignedRange x.t0 ∧ I64.inSignedRange x.t1 ∧ I64.inSignedRange x.t2 ∧ I64.inSignedRange x.t3 := by
+  obtain ⟨hstLen, hstTy⟩ := hst
+  obtain ⟨hinLen, hinTy⟩ := hin
   rcases st with _ | ⟨vpb, _ | ⟨vpl, _ | ⟨vfi, _ | _⟩⟩⟩
   all_goals try (simp [opticsStreamSpec] at hstLen)
   rcases inp with _ | ⟨vsamp, _ | ⟨vpal, _ | _⟩⟩
   all_goals try (simp [opticsStreamSpec] at hinLen)
-  -- Unpack state types
   have hpbTy := hstTy 0 (by decide) (by simp)
   have hplTy := hstTy 1 (by decide) (by simp)
   have hfiTy := hstTy 2 (by decide) (by simp)
   cases vpb with | u64 pb => _ | _ => cases hpbTy
   obtain ⟨pl, rfl, hplR⟩ := (hasType_fixed65536_iff 31 vpl).mp hplTy
   cases vfi with | u64 fi => _ | _ => cases hfiTy
-  -- Unpack SurfaceSample
   have hsampTy := hinTy 0 (by decide) (by simp)
   cases vsamp with
   | structVal snS fsS =>
@@ -2527,7 +3275,6 @@ private theorem unpack_optics_domain (st inp : List V3Val)
     obtain ⟨lx, ly, lz, rfl, _, _, _⟩ := (hasType_vec3_iff 29 vl).mp htl
     obtain ⟨lr, lg, lb, rfl, _, _, _⟩ := (hasType_rgb_iff 29 vlr).mp htlr
     obtain ⟨ar, ag, ab, rough, met, rfl, _, _, _, _, _⟩ := (hasType_mat_iff 28 vm).mp htm
-    -- Unpack CelPalette
     have hpalTy := hinTy 1 (by decide) (by simp)
     cases vpal with
     | structVal snP fsP =>
@@ -2572,162 +3319,198 @@ private theorem unpack_optics_domain (st inp : List V3Val)
           rough := rough, met := met, bc := bc, t0 := t0, t1 := t1, t2 := t2, t3 := t3,
           p0r := p0r, p0g := p0g, p0b := p0b, p1r := p1r, p1g := p1g, p1b := p1b,
           p2r := p2r, p2g := p2g, p2b := p2b, p3r := p3r, p3g := p3g, p3b := p3b, rim := rim, hyst := hyst }
-      -- Extract invariants (0, 1) and requires (0..7)
-      have hinv0 := hinv (opticsStreamSpec.invariants[0]'(by decide)) (List.getElem_mem _)
-      have hinv1 := hinv (opticsStreamSpec.invariants[1]'(by decide)) (List.getElem_mem _)
-      have hreq0 := hreq (opticsStreamSpec.requires[0]'(by decide)) (List.getElem_mem _)
-      have hreq1 := hreq (opticsStreamSpec.requires[1]'(by decide)) (List.getElem_mem _)
-      have hreq2 := hreq (opticsStreamSpec.requires[2]'(by decide)) (List.getElem_mem _)
-      have hreq3 := hreq (opticsStreamSpec.requires[3]'(by decide)) (List.getElem_mem _)
-      have hreq4 := hreq (opticsStreamSpec.requires[4]'(by decide)) (List.getElem_mem _)
-      have hreq5 := hreq (opticsStreamSpec.requires[5]'(by decide)) (List.getElem_mem _)
-      have hreq6 := hreq (opticsStreamSpec.requires[6]'(by decide)) (List.getElem_mem _)
-      have hreq7 := hreq (opticsStreamSpec.requires[7]'(by decide)) (List.getElem_mem _)
-      have hpb4 : pb.toNat < 4 := by
-        change V3Val.bool (decide (Int.ofNat pb.toNat < Int.ofNat (4#64 : Word).toNat)) = V3Val.bool true at hinv0
-        rw [V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hinv0
-        have h4 : (4#64 : Word).toNat = 4 := rfl; omega
-      have hplB : 0 ≤ pl ∧ pl ≤ 1048576 := by
-        change evalV3Expr 128 (v3StreamStateEnv opticsStreamSpec [.u64 pb, .fixed 65536 pl, .u64 fi])
-          (.binOp .and
-            (.binOp .ge (.var "prev_lum") (.call "fixed_raw" [.u64Lit 0#64]))
-            (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64]))) = V3Val.bool true at hinv1
-        obtain ⟨h1, h2⟩ := evalV3Expr_and_eq_true 127 _ _ _ hinv1
-        change V3Val.bool (decide (0 ≤ pl)) = V3Val.bool true at h1
-        change V3Val.bool (decide (pl ≤ 1048576)) = V3Val.bool true at h2
-        rw [V3Val.bool.injEq, decide_eq_true_eq] at h1 h2
-        exact ⟨h1, h2⟩
-      have hpalReq : (2 ≤ bc.toNat ∧ bc.toNat ≤ 4) ∧ (0 < rim ∧ rim < 32768) ∧ (0 ≤ hyst ∧ hyst ≤ 4096) := by
-        change V3Val.bool (decide (2 ≤ bc.toNat ∧ bc.toNat ≤ 4) && decide (0 < rim ∧ rim < 32768) && decide (0 ≤ hyst ∧ hyst ≤ 4096) && _) = V3Val.bool true at hreq0
-        simp only [V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq0
-        exact ⟨hreq0.1.1.1, hreq0.1.1.2, hreq0.1.2⟩
-      have hmatReq : (0 ≤ ar ∧ ar ≤ 65536) ∧ (0 ≤ ag ∧ ag ≤ 65536) ∧ (0 ≤ ab ∧ ab ≤ 65536) ∧
-          (1024 ≤ rough ∧ rough ≤ 65536) ∧ (0 ≤ met ∧ met ≤ 65536) := by
-        change V3Val.bool (decide (0 ≤ ar ∧ ar ≤ 65536) && decide (0 ≤ ag ∧ ag ≤ 65536) && decide (0 ≤ ab ∧ ab ≤ 65536) && decide (1024 ≤ rough ∧ rough ≤ 65536) && decide (0 ≤ met ∧ met ≤ 65536)) = V3Val.bool true at hreq1
-        simp only [V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq1
-        exact ⟨hreq1.1.1.1.1, hreq1.1.1.1.2, hreq1.1.1.2, hreq1.1.2, hreq1.2⟩
-      have hpbBc : pb.toNat < bc.toNat := by
-        change V3Val.bool (decide (Int.ofNat pb.toNat < Int.ofNat bc.toNat)) = V3Val.bool true at hreq2
-        rw [V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hreq2; exact hreq2
-      have habs65 : ∀ z : Int, Int.ofNat z.natAbs ≤ 65536 → -65536 ≤ z ∧ z ≤ 65536 := by
-        intro z hz
-        cases z with
-        | ofNat n =>
-          change (n : Int) ≤ 65536 at hz
-          change -65536 ≤ (n : Int) ∧ (n : Int) ≤ 65536; omega
-        | negSucc n =>
-          change ((n + 1 : Nat) : Int) ≤ 65536 at hz
-          change -65536 ≤ -((n + 1 : Nat) : Int) ∧ -((n + 1 : Nat) : Int) ≤ 65536; omega
-      let envReq : V3Env :=
-        { vars := [("sample", x.sampleVal), ("palette", x.paletteVal),
-                   ("prev_band", .u64 pb), ("prev_lum", .fixed 65536 pl), ("frame_index", .u64 fi),
-                   ("RADIANCE_EPS", .rat 1 256)],
-          oldVars := [("prev_band", .u64 pb), ("prev_lum", .fixed 65536 pl), ("frame_index", .u64 fi),
-                      ("RADIANCE_EPS", .rat 1 256)],
-          defs := [], structs := opticsStreamSpec.structs, enums := [] }
-      have hnormReq : (-65536 ≤ nx ∧ nx ≤ 65536) ∧ (-65536 ≤ ny ∧ ny ≤ 65536) ∧ (-65536 ≤ nz ∧ nz ≤ 65536) := by
-        change evalV3Expr 128 envReq
-          (.binOp .and (.binOp .and
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq3
-        obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 127 _ _ _ hreq3
-        obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 126 _ _ _ h12
-        change V3Val.bool (decide (Int.ofNat nx.natAbs ≤ 65536)) = V3Val.bool true at hx
-        change V3Val.bool (decide (Int.ofNat ny.natAbs ≤ 65536)) = V3Val.bool true at hy
-        change V3Val.bool (decide (Int.ofNat nz.natAbs ≤ 65536)) = V3Val.bool true at hz
-        rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
-        exact ⟨habs65 nx hx, habs65 ny hy, habs65 nz hz⟩
-      have hviewReq : (-65536 ≤ vx ∧ vx ≤ 65536) ∧ (-65536 ≤ vy ∧ vy ≤ 65536) ∧ (-65536 ≤ vz ∧ vz ≤ 65536) := by
-        change evalV3Expr 128 envReq
-          (.binOp .and (.binOp .and
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq4
-        obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 127 _ _ _ hreq4
-        obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 126 _ _ _ h12
-        change V3Val.bool (decide (Int.ofNat vx.natAbs ≤ 65536)) = V3Val.bool true at hx
-        change V3Val.bool (decide (Int.ofNat vy.natAbs ≤ 65536)) = V3Val.bool true at hy
-        change V3Val.bool (decide (Int.ofNat vz.natAbs ≤ 65536)) = V3Val.bool true at hz
-        rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
-        exact ⟨habs65 vx hx, habs65 vy hy, habs65 vz hz⟩
-      have hlightReq : (-65536 ≤ lx ∧ lx ≤ 65536) ∧ (-65536 ≤ ly ∧ ly ≤ 65536) ∧ (-65536 ≤ lz ∧ lz ≤ 65536) := by
-        change evalV3Expr 128 envReq
-          (.binOp .and (.binOp .and
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
-            (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq5
-        obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 127 _ _ _ hreq5
-        obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 126 _ _ _ h12
-        change V3Val.bool (decide (Int.ofNat lx.natAbs ≤ 65536)) = V3Val.bool true at hx
-        change V3Val.bool (decide (Int.ofNat ly.natAbs ≤ 65536)) = V3Val.bool true at hy
-        change V3Val.bool (decide (Int.ofNat lz.natAbs ≤ 65536)) = V3Val.bool true at hz
-        rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
-        exact ⟨habs65 lx hx, habs65 ly hy, habs65 lz hz⟩
-      have hlrReq : (0 ≤ lr ∧ lr ≤ 65536) ∧ (0 ≤ lg ∧ lg ≤ 65536) ∧ (0 ≤ lb ∧ lb ≤ 65536) := by
-        change evalV3Expr 128 envReq
-          (.binOp .and (.binOp .and
-            (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "r"])
-            (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "g"]))
-            (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "b"])) = V3Val.bool true at hreq6
-        obtain ⟨h12, hb⟩ := evalV3Expr_and_eq_true 127 _ _ _ hreq6
-        obtain ⟨hr, hg⟩ := evalV3Expr_and_eq_true 126 _ _ _ h12
-        change V3Val.bool (decide (0 ≤ lr ∧ lr ≤ 65536)) = V3Val.bool true at hr
-        change V3Val.bool (decide (0 ≤ lg ∧ lg ≤ 65536)) = V3Val.bool true at hg
-        change V3Val.bool (decide (0 ≤ lb ∧ lb ≤ 65536)) = V3Val.bool true at hb
-        rw [V3Val.bool.injEq, decide_eq_true_eq] at hr hg hb
-        exact ⟨hr, hg, hb⟩
-      have hpalCols :
-          (0 ≤ p0r ∧ p0r ≤ 65536) ∧ (0 ≤ p0g ∧ p0g ≤ 65536) ∧ (0 ≤ p0b ∧ p0b ≤ 65536) ∧
-          (0 ≤ p1r ∧ p1r ≤ 65536) ∧ (0 ≤ p1g ∧ p1g ≤ 65536) ∧ (0 ≤ p1b ∧ p1b ≤ 65536) ∧
-          (0 ≤ p2r ∧ p2r ≤ 65536) ∧ (0 ≤ p2g ∧ p2g ≤ 65536) ∧ (0 ≤ p2b ∧ p2b ≤ 65536) ∧
-          (0 ≤ p3r ∧ p3r ≤ 65536) ∧ (0 ≤ p3g ∧ p3g ≤ 65536) ∧ (0 ≤ p3b ∧ p3b ≤ 65536) := by
-        let bodyR : V3Expr :=
-          .binOp .and (.binOp .and
-            (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "r"])
-            (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "g"]))
-            (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "b"])
-        have hreq7' : evalV3Expr (126 + 2) envReq (.forallRange "b" (.u64Lit 0#64) (.u64Lit 4#64) bodyR) = V3Val.bool true := hreq7
-        have h0 : evalV3Expr (126 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 0))) bodyR =
-            .bool (decide (0 ≤ p0r ∧ p0r ≤ 65536) && decide (0 ≤ p0g ∧ p0g ≤ 65536) && decide (0 ≤ p0b ∧ p0b ≤ 65536)) :=
-          evalV3Expr_and 126 _ _ _ _ _ (evalV3Expr_and 125 _ _ _ _ _ rfl rfl) rfl
-        have h1 : evalV3Expr (126 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 1))) bodyR =
-            .bool (decide (0 ≤ p1r ∧ p1r ≤ 65536) && decide (0 ≤ p1g ∧ p1g ≤ 65536) && decide (0 ≤ p1b ∧ p1b ≤ 65536)) :=
-          evalV3Expr_and 126 _ _ _ _ _ (evalV3Expr_and 125 _ _ _ _ _ rfl rfl) rfl
-        have h2 : evalV3Expr (126 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 2))) bodyR =
-            .bool (decide (0 ≤ p2r ∧ p2r ≤ 65536) && decide (0 ≤ p2g ∧ p2g ≤ 65536) && decide (0 ≤ p2b ∧ p2b ≤ 65536)) :=
-          evalV3Expr_and 126 _ _ _ _ _ (evalV3Expr_and 125 _ _ _ _ _ rfl rfl) rfl
-        have h3 : evalV3Expr (126 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 3))) bodyR =
-            .bool (decide (0 ≤ p3r ∧ p3r ≤ 65536) && decide (0 ≤ p3g ∧ p3g ≤ 65536) && decide (0 ≤ p3b ∧ p3b ≤ 65536)) :=
-          evalV3Expr_and 126 _ _ _ _ _ (evalV3Expr_and 125 _ _ _ _ _ rfl rfl) rfl
-        have hall := (evalV3Expr_forall4_iff 126 envReq "b" bodyR _ _ _ _ h0 h1 h2 h3).mp hreq7'
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hall
-        exact ⟨hall.1.1.1, hall.1.1.2, hall.1.2, hall.2.1.1.1, hall.2.1.1.2, hall.2.1.2,
-               hall.2.2.1.1.1, hall.2.2.1.1.2, hall.2.2.1.2, hall.2.2.2.1.1, hall.2.2.2.1.2, hall.2.2.2.2⟩
-      exact ⟨x, rfl, rfl,
-        { hpb4 := hpb4, hpbBc := hpbBc, hpl := hplB,
-          hnx := hnormReq.1, hny := hnormReq.2.1, hnz := hnormReq.2.2,
-          hvx := hviewReq.1, hvy := hviewReq.2.1, hvz := hviewReq.2.2,
-          hlx := hlightReq.1, hly := hlightReq.2.1, hlz := hlightReq.2.2,
-          hlr := hlrReq.1, hlg := hlrReq.2.1, hlb := hlrReq.2.2,
-          har := hmatReq.1, hag := hmatReq.2.1, hab := hmatReq.2.2.1,
-          hrough := hmatReq.2.2.2.1, hmet := hmatReq.2.2.2.2,
-          hbc := hpalReq.1, ht0 := ht0, ht1 := ht1, ht2 := ht2, ht3 := ht3,
-          hp0r := hpalCols.1, hp0g := hpalCols.2.1, hp0b := hpalCols.2.2.1,
-          hp1r := hpalCols.2.2.2.1, hp1g := hpalCols.2.2.2.2.1, hp1b := hpalCols.2.2.2.2.2.1,
-          hp2r := hpalCols.2.2.2.2.2.2.1, hp2g := hpalCols.2.2.2.2.2.2.2.1, hp2b := hpalCols.2.2.2.2.2.2.2.2.1,
-          hp3r := hpalCols.2.2.2.2.2.2.2.2.2.1, hp3g := hpalCols.2.2.2.2.2.2.2.2.2.2.1, hp3b := hpalCols.2.2.2.2.2.2.2.2.2.2.2,
-          hrim := hpalReq.2.1, hhyst := hpalReq.2.2 }⟩
+      exact ⟨x, rfl, rfl, hplR, ht0, ht1, ht2, ht3⟩
     | _ => cases hpalTy
   | _ => cases hsampTy
+
+private theorem optics_params_valid :
+    v3ParamsValid opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params := by
+  intro p hp
+  simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl
+  · exact ⟨.fixed 65536 65536, rfl, rfl⟩
+  · exact ⟨.rat 1 256, rfl, rfl⟩
+
+private theorem unpack_optics_domain (st inp : List V3Val) (tape : EntropyTape)
+    (hdom : v3StreamDomain opticsStreamSpec st)
+    (hadm : v3StreamInputsAdmissible opticsStreamSpec st inp (some tape)) :
+    ∃ x : OpticsIn, st = x.stVals ∧ inp = x.inVals ∧ x.Valid := by
+  obtain ⟨_, hstM, hinv⟩ := hdom
+  obtain ⟨hinM, hreq, _⟩ := hadm
+  obtain ⟨x, rfl, rfl, _, ht0, ht1, ht2, ht3⟩ := unpack_optics_types st inp hstM hinM
+  have hinv0 := hinv (opticsStreamSpec.invariants[0]'(by decide)) (List.getElem_mem _)
+  have hinv1 := hinv (opticsStreamSpec.invariants[1]'(by decide)) (List.getElem_mem _)
+  have hreq0 := hreq (opticsStreamSpec.requires[0]'(by decide)) (List.getElem_mem _)
+  have hreq1 := hreq (opticsStreamSpec.requires[1]'(by decide)) (List.getElem_mem _)
+  have hreq2 := hreq (opticsStreamSpec.requires[2]'(by decide)) (List.getElem_mem _)
+  have hreq3 := hreq (opticsStreamSpec.requires[3]'(by decide)) (List.getElem_mem _)
+  have hreq4 := hreq (opticsStreamSpec.requires[4]'(by decide)) (List.getElem_mem _)
+  have hreq5 := hreq (opticsStreamSpec.requires[5]'(by decide)) (List.getElem_mem _)
+  have hreq6 := hreq (opticsStreamSpec.requires[6]'(by decide)) (List.getElem_mem _)
+  have hreq7 := hreq (opticsStreamSpec.requires[7]'(by decide)) (List.getElem_mem _)
+  have hpb4 : x.pb.toNat < 4 := by
+    change V3Val.bool (decide (Int.ofNat x.pb.toNat < Int.ofNat (4#64 : Word).toNat)) = V3Val.bool true at hinv0
+    rw [V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hinv0
+    have h4 : (4#64 : Word).toNat = 4 := rfl; omega
+  have hplB : 0 ≤ x.pl ∧ x.pl ≤ 1048576 := by
+    change evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.stVals)
+      (.binOp .and
+        (.binOp .ge (.var "prev_lum") (.call "fixed_raw" [.u64Lit 0#64]))
+        (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64]))) = V3Val.bool true at hinv1
+    obtain ⟨h1, h2⟩ := evalV3Expr_and_eq_true 255 _ _ _ hinv1
+    change V3Val.bool (decide (0 ≤ x.pl)) = V3Val.bool true at h1
+    change V3Val.bool (decide (x.pl ≤ 1048576)) = V3Val.bool true at h2
+    rw [V3Val.bool.injEq, decide_eq_true_eq] at h1 h2
+    exact ⟨h1, h2⟩
+  let entBs := v3EntropyBindings opticsStreamSpec.entropies (some tape)
+  let paramBs := evalV3Params opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params
+  let stBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.stVals
+  let inBs := opticsStreamSpec.inputs.zipWith (fun p v => (p.name, v)) x.inVals
+  let envReq : V3Env :=
+    { locals := inBs, vars := stBs ++ entBs ++ paramBs, oldVars := stBs ++ entBs ++ paramBs,
+       defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [] }
+  have hunitReq : lookupStr envReq.vars "UNIT_ONE" = some (.fixed 65536 65536) := rfl
+  have hpalReq : (2 ≤ x.bc.toNat ∧ x.bc.toNat ≤ 4) ∧ (0 < x.rim ∧ x.rim < 32768) ∧ (0 ≤ x.hyst ∧ x.hyst ≤ 4096) := by
+    change evalV3Expr 256 envReq (.call "valid_cel_palette" [.var "palette"]) = .bool true at hreq0
+    obtain ⟨b, hb, hbt⟩ := eval_valid_cel_palette_bool 244 envReq (.var "palette") x rfl rfl rfl rfl
+    rw [hb, V3Val.bool.injEq] at hreq0
+    exact hbt hreq0
+  have hmatReq : (0 ≤ x.ar ∧ x.ar ≤ 65536) ∧ (0 ≤ x.ag ∧ x.ag ≤ 65536) ∧ (0 ≤ x.ab ∧ x.ab ≤ 65536) ∧
+      (1024 ≤ x.rough ∧ x.rough ≤ 65536) ∧ (0 ≤ x.met ∧ x.met ≤ 65536) := by
+    change evalV3Expr 256 envReq (.call "energy_conserving_brdf" [.field (.var "sample") "mat"]) = .bool true at hreq1
+    rw [eval_energy_conserving_brdf 244 envReq _ x.ar x.ag x.ab x.rough x.met rfl rfl rfl hunitReq rfl] at hreq1
+    simp only [V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq1
+    exact ⟨hreq1.1.1.1.1.1, hreq1.1.1.1.1.2, hreq1.1.1.1.2, ⟨hreq1.1.1.2, hreq1.1.2⟩, hreq1.2⟩
+  have hpbBc : x.pb.toNat < x.bc.toNat := by
+    change V3Val.bool (decide (Int.ofNat x.pb.toNat < Int.ofNat x.bc.toNat)) = V3Val.bool true at hreq2
+    rw [V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat] at hreq2; exact hreq2
+  have habs65 : ∀ z : Int, Int.ofNat z.natAbs ≤ 65536 → -65536 ≤ z ∧ z ≤ 65536 := by
+    intro z hz
+    cases z with
+    | ofNat n =>
+      change (n : Int) ≤ 65536 at hz
+      change -65536 ≤ (n : Int) ∧ (n : Int) ≤ 65536; omega
+    | negSucc n =>
+      change ((n + 1 : Nat) : Int) ≤ 65536 at hz
+      change -65536 ≤ -((n + 1 : Nat) : Int) ∧ -((n + 1 : Nat) : Int) ≤ 65536; omega
+  have hnormReq : (-65536 ≤ x.nx ∧ x.nx ≤ 65536) ∧ (-65536 ≤ x.ny ∧ x.ny ≤ 65536) ∧ (-65536 ≤ x.nz ∧ x.nz ≤ 65536) := by
+    change evalV3Expr 256 envReq
+      (.binOp .and (.binOp .and
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "normal") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq3
+    obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq3
+    obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
+    change V3Val.bool (decide (Int.ofNat x.nx.natAbs ≤ 65536)) = V3Val.bool true at hx
+    change V3Val.bool (decide (Int.ofNat x.ny.natAbs ≤ 65536)) = V3Val.bool true at hy
+    change V3Val.bool (decide (Int.ofNat x.nz.natAbs ≤ 65536)) = V3Val.bool true at hz
+    rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
+    exact ⟨habs65 x.nx hx, habs65 x.ny hy, habs65 x.nz hz⟩
+  have hviewReq : (-65536 ≤ x.vx ∧ x.vx ≤ 65536) ∧ (-65536 ≤ x.vy ∧ x.vy ≤ 65536) ∧ (-65536 ≤ x.vz ∧ x.vz ≤ 65536) := by
+    change evalV3Expr 256 envReq
+      (.binOp .and (.binOp .and
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "view_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq4
+    obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq4
+    obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
+    change V3Val.bool (decide (Int.ofNat x.vx.natAbs ≤ 65536)) = V3Val.bool true at hx
+    change V3Val.bool (decide (Int.ofNat x.vy.natAbs ≤ 65536)) = V3Val.bool true at hy
+    change V3Val.bool (decide (Int.ofNat x.vz.natAbs ≤ 65536)) = V3Val.bool true at hz
+    rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
+    exact ⟨habs65 x.vx hx, habs65 x.vy hy, habs65 x.vz hz⟩
+  have hlightReq : (-65536 ≤ x.lx ∧ x.lx ≤ 65536) ∧ (-65536 ≤ x.ly ∧ x.ly ≤ 65536) ∧ (-65536 ≤ x.lz ∧ x.lz ≤ 65536) := by
+    change evalV3Expr 256 envReq
+      (.binOp .and (.binOp .and
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "x"]) (.call "fixed_raw" [.u64Lit 65536#64]))
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "y"]) (.call "fixed_raw" [.u64Lit 65536#64])))
+        (.binOp .le (.call "abs" [.field (.field (.var "sample") "light_dir") "z"]) (.call "fixed_raw" [.u64Lit 65536#64]))) = V3Val.bool true at hreq5
+    obtain ⟨h12, hz⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq5
+    obtain ⟨hx, hy⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
+    change V3Val.bool (decide (Int.ofNat x.lx.natAbs ≤ 65536)) = V3Val.bool true at hx
+    change V3Val.bool (decide (Int.ofNat x.ly.natAbs ≤ 65536)) = V3Val.bool true at hy
+    change V3Val.bool (decide (Int.ofNat x.lz.natAbs ≤ 65536)) = V3Val.bool true at hz
+    rw [V3Val.bool.injEq, decide_eq_true_eq] at hx hy hz
+    exact ⟨habs65 x.lx hx, habs65 x.ly hy, habs65 x.lz hz⟩
+  have hlrReq : (0 ≤ x.lr ∧ x.lr ≤ 65536) ∧ (0 ≤ x.lg ∧ x.lg ≤ 65536) ∧ (0 ≤ x.lb ∧ x.lb ≤ 65536) := by
+    change evalV3Expr 256 envReq
+      (.binOp .and (.binOp .and
+        (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "r"])
+        (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "g"]))
+        (.call "unit_channel" [.field (.field (.var "sample") "light_rad") "b"])) = V3Val.bool true at hreq6
+    obtain ⟨h12, hb⟩ := evalV3Expr_and_eq_true 255 _ _ _ hreq6
+    obtain ⟨hr, hg⟩ := evalV3Expr_and_eq_true 254 _ _ _ h12
+    rw [eval_unit_channel 249 envReq _ x.lr rfl rfl rfl hunitReq rfl] at hr
+    rw [eval_unit_channel 249 envReq _ x.lg rfl rfl rfl hunitReq rfl] at hg
+    rw [eval_unit_channel 250 envReq _ x.lb rfl rfl rfl hunitReq rfl] at hb
+    rw [V3Val.bool.injEq, decide_eq_true_eq] at hr hg hb
+    exact ⟨hr, hg, hb⟩
+  have hpalCols :
+      (0 ≤ x.p0r ∧ x.p0r ≤ 65536) ∧ (0 ≤ x.p0g ∧ x.p0g ≤ 65536) ∧ (0 ≤ x.p0b ∧ x.p0b ≤ 65536) ∧
+      (0 ≤ x.p1r ∧ x.p1r ≤ 65536) ∧ (0 ≤ x.p1g ∧ x.p1g ≤ 65536) ∧ (0 ≤ x.p1b ∧ x.p1b ≤ 65536) ∧
+      (0 ≤ x.p2r ∧ x.p2r ≤ 65536) ∧ (0 ≤ x.p2g ∧ x.p2g ≤ 65536) ∧ (0 ≤ x.p2b ∧ x.p2b ≤ 65536) ∧
+      (0 ≤ x.p3r ∧ x.p3r ≤ 65536) ∧ (0 ≤ x.p3g ∧ x.p3g ≤ 65536) ∧ (0 ≤ x.p3b ∧ x.p3b ≤ 65536) := by
+    let bodyR : V3Expr :=
+      .binOp .and (.binOp .and
+        (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "r"])
+        (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "g"]))
+        (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "b"])
+    have hreq7' : evalV3Expr (254 + 2) envReq (.forallRange "b" (.u64Lit 0#64) (.u64Lit 4#64) bodyR) = V3Val.bool true := hreq7
+    have h0 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 0))) bodyR =
+        .bool (decide (0 ≤ x.p0r ∧ x.p0r ≤ 65536) && decide (0 ≤ x.p0g ∧ x.p0g ≤ 65536) && decide (0 ≤ x.p0b ∧ x.p0b ≤ 65536)) :=
+      evalV3Expr_and 254 _ _ _ _ _
+        (evalV3Expr_and 253 _ _ _ _ _
+          (eval_unit_channel 248 _ _ x.p0r rfl rfl rfl hunitReq rfl)
+          (eval_unit_channel 248 _ _ x.p0g rfl rfl rfl hunitReq rfl))
+        (eval_unit_channel 249 _ _ x.p0b rfl rfl rfl hunitReq rfl)
+    have h1 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 1))) bodyR =
+        .bool (decide (0 ≤ x.p1r ∧ x.p1r ≤ 65536) && decide (0 ≤ x.p1g ∧ x.p1g ≤ 65536) && decide (0 ≤ x.p1b ∧ x.p1b ≤ 65536)) :=
+      evalV3Expr_and 254 _ _ _ _ _
+        (evalV3Expr_and 253 _ _ _ _ _
+          (eval_unit_channel 248 _ _ x.p1r rfl rfl rfl hunitReq rfl)
+          (eval_unit_channel 248 _ _ x.p1g rfl rfl rfl hunitReq rfl))
+        (eval_unit_channel 249 _ _ x.p1b rfl rfl rfl hunitReq rfl)
+    have h2 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 2))) bodyR =
+        .bool (decide (0 ≤ x.p2r ∧ x.p2r ≤ 65536) && decide (0 ≤ x.p2g ∧ x.p2g ≤ 65536) && decide (0 ≤ x.p2b ∧ x.p2b ≤ 65536)) :=
+      evalV3Expr_and 254 _ _ _ _ _
+        (evalV3Expr_and 253 _ _ _ _ _
+          (eval_unit_channel 248 _ _ x.p2r rfl rfl rfl hunitReq rfl)
+          (eval_unit_channel 248 _ _ x.p2g rfl rfl rfl hunitReq rfl))
+        (eval_unit_channel 249 _ _ x.p2b rfl rfl rfl hunitReq rfl)
+    have h3 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 3))) bodyR =
+        .bool (decide (0 ≤ x.p3r ∧ x.p3r ≤ 65536) && decide (0 ≤ x.p3g ∧ x.p3g ≤ 65536) && decide (0 ≤ x.p3b ∧ x.p3b ≤ 65536)) :=
+      evalV3Expr_and 254 _ _ _ _ _
+        (evalV3Expr_and 253 _ _ _ _ _
+          (eval_unit_channel 248 _ _ x.p3r rfl rfl rfl hunitReq rfl)
+          (eval_unit_channel 248 _ _ x.p3g rfl rfl rfl hunitReq rfl))
+        (eval_unit_channel 249 _ _ x.p3b rfl rfl rfl hunitReq rfl)
+    rw [evalV3Expr_forall4_bool 254 envReq "b" bodyR _ _ _ _ h0 h1 h2 h3] at hreq7'
+    simp only [V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq] at hreq7'
+    exact ⟨hreq7'.1.1.1.1.1, hreq7'.1.1.1.1.2, hreq7'.1.1.1.2,
+           hreq7'.1.1.2.1.1, hreq7'.1.1.2.1.2, hreq7'.1.1.2.2,
+           hreq7'.1.2.1.1, hreq7'.1.2.1.2, hreq7'.1.2.2,
+           hreq7'.2.1.1, hreq7'.2.1.2, hreq7'.2.2⟩
+  exact ⟨x, rfl, rfl,
+    { hpb4 := hpb4, hpbBc := hpbBc, hpl := hplB,
+      hnx := hnormReq.1, hny := hnormReq.2.1, hnz := hnormReq.2.2,
+      hvx := hviewReq.1, hvy := hviewReq.2.1, hvz := hviewReq.2.2,
+      hlx := hlightReq.1, hly := hlightReq.2.1, hlz := hlightReq.2.2,
+      hlr := hlrReq.1, hlg := hlrReq.2.1, hlb := hlrReq.2.2,
+      har := hmatReq.1, hag := hmatReq.2.1, hab := hmatReq.2.2.1,
+      hrough := hmatReq.2.2.2.1, hmet := hmatReq.2.2.2.2,
+      hbc := hpalReq.1, ht0 := ht0, ht1 := ht1, ht2 := ht2, ht3 := ht3,
+      hp0r := hpalCols.1, hp0g := hpalCols.2.1, hp0b := hpalCols.2.2.1,
+      hp1r := hpalCols.2.2.2.1, hp1g := hpalCols.2.2.2.2.1, hp1b := hpalCols.2.2.2.2.2.1,
+      hp2r := hpalCols.2.2.2.2.2.2.1, hp2g := hpalCols.2.2.2.2.2.2.2.1, hp2b := hpalCols.2.2.2.2.2.2.2.2.1,
+      hp3r := hpalCols.2.2.2.2.2.2.2.2.2.1, hp3g := hpalCols.2.2.2.2.2.2.2.2.2.2.1, hp3b := hpalCols.2.2.2.2.2.2.2.2.2.2.2,
+      hrim := hpalReq.2.1, hhyst := hpalReq.2.2 }⟩
 
 private theorem postSt_domain (x : OpticsIn) (hv : x.Valid) :
     v3StreamDomain opticsStreamSpec x.postStVals := by
   have hb := (optics_band_lt x hv).2
   have hl := optics_lum_bounds x hv
   have hbt : (BitVec.ofNat 64 x.band).toNat = x.band := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-  refine ⟨fun p hp => by simp only [opticsStreamSpec, List.mem_singleton] at hp; subst hp; exact ⟨.rat 1 256, rfl, rfl⟩,
-          ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
+  refine ⟨optics_params_valid, ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
   · have hi3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp [opticsStreamSpec] at hi; omega
     rcases hi3 with rfl | rfl | rfl
     · rfl
@@ -2735,32 +3518,22 @@ private theorem postSt_domain (x : OpticsIn) (hv : x.Valid) :
     · rfl
   · simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hinv
     rcases hinv with rfl | rfl
-    · change evalV3Expr 128 (v3StreamStateEnv opticsStreamSpec x.postStVals) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) = .bool true
-      have hev : evalV3Expr 128 (v3StreamStateEnv opticsStreamSpec x.postStVals) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) =
+    · change evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.postStVals) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) = .bool true
+      have hev : evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.postStVals) (.binOp .lt (.var "prev_band") (.u64Lit 4#64)) =
           .bool (decide (Int.ofNat (BitVec.ofNat 64 x.band).toNat < Int.ofNat (4#64 : Word).toNat)) := rfl
       rw [hev, V3Val.bool.injEq, decide_eq_true_eq, ofNat_lt_ofNat, hbt]
       have h4 : (4#64 : Word).toNat = 4 := rfl
       omega
-    · change evalV3Expr 128 (v3StreamStateEnv opticsStreamSpec x.postStVals)
+    · change evalV3Expr 256 (v3StreamStateEnv opticsStreamSpec x.postStVals)
         (.binOp .and
           (.binOp .ge (.var "prev_lum") (.call "fixed_raw" [.u64Lit 0#64]))
           (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64]))) = .bool true
-      have hge : evalV3Expr 127 (v3StreamStateEnv opticsStreamSpec x.postStVals)
+      have hge : evalV3Expr 255 (v3StreamStateEnv opticsStreamSpec x.postStVals)
           (.binOp .ge (.var "prev_lum") (.call "fixed_raw" [.u64Lit 0#64])) = .bool (decide (0 ≤ x.lum)) := rfl
-      have hle : evalV3Expr 127 (v3StreamStateEnv opticsStreamSpec x.postStVals)
+      have hle : evalV3Expr 255 (v3StreamStateEnv opticsStreamSpec x.postStVals)
           (.binOp .le (.var "prev_lum") (.call "fixed_raw" [.u64Lit 1048576#64])) = .bool (decide (x.lum ≤ 1048576)) := rfl
-      rw [evalV3Expr_and 127 _ _ _ _ _ hge hle, V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+      rw [evalV3Expr_and 255 _ _ _ _ _ hge hle, V3Val.bool.injEq, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
       omega
-
-private theorem kajiya_refl (r g b : Int) :
-    evalV3PhysicsBuiltin "kajiya_radiance_bound" [rgbVal r g b, rgbVal r g b, .rat 1 256] = some (.bool true) := by
-  change some (V3Val.bool
-    (decide (0 ≤ (1 : Int)) &&
-     decide (Int.ofNat (r * 65536 + -r * 65536).natAbs * 256 ≤ 1 * (65536 * 65536)) &&
-     decide (Int.ofNat (g * 65536 + -g * 65536).natAbs * 256 ≤ 1 * (65536 * 65536)) &&
-     decide (Int.ofNat (b * 65536 + -b * 65536).natAbs * 256 ≤ 1 * (65536 * 65536)))) = some (.bool true)
-  have h0 : ∀ z : Int, z * (65536 : Int) + -z * (65536 : Int) = 0 := fun z => by omega
-  rw [h0 r, h0 g, h0 b]; rfl
 
 private theorem v3ValEqAux_rgb_refl (r g b : Int) :
     v3ValEqAux 32 (rgbVal r g b) (rgbVal r g b) = some true := by
@@ -2772,64 +3545,9 @@ private theorem v3ValEqAux_rgb_refl (r g b : Int) :
   unfold v3ValEqAux.v3FieldListEqAux; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, h1]
   unfold v3ValEqAux.v3FieldListEqAux; rfl
 
-private def qbStep (b : Bool) (t f : Option Nat) : Option Nat :=
-  match V3Val.bool b with
-  | V3Val.bool true => t
-  | V3Val.bool false => f
-  | _ => none
-
-private theorem eval_quantize_band_eq (x : OpticsIn) (hv : x.Valid) :
-    evalV3PhysicsBuiltin "quantize_band" [.fixed 65536 x.lum, x.paletteVal] =
-      some (.u64 (BitVec.ofNat 64 x.rawBand)) := by
-  have hbc : x.bc.toNat = 2 ∨ x.bc.toNat = 3 ∨ x.bc.toNat = 4 := by have := hv.hbc; omega
-  unfold OpticsIn.paletteVal OpticsIn.rawBand
-  rcases hbc with h | h | h
-  · have hbcEq : x.bc = 2#64 := BitVec.eq_of_toNat_eq h
-    rw [hbcEq]
-    change (match qbStep (decide (x.t1 ≤ x.lum))
-        (qbStep (decide (x.t0 ≤ x.lum)) (some 2) (some 1))
-        (qbStep (decide (x.t0 ≤ x.lum)) (some 1) (some 0)) with
-      | some c => some (V3Val.u64 (BitVec.ofNat 64 c))
-      | none => some V3Val.err) = _
-    by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;>
-      simp [h0, h1, qbStep]
-  · have hbcEq : x.bc = 3#64 := BitVec.eq_of_toNat_eq h
-    rw [hbcEq]
-    change (match qbStep (decide (x.t2 ≤ x.lum))
-        (qbStep (decide (x.t1 ≤ x.lum))
-          (qbStep (decide (x.t0 ≤ x.lum)) (some 3) (some 2))
-          (qbStep (decide (x.t0 ≤ x.lum)) (some 2) (some 1)))
-        (qbStep (decide (x.t1 ≤ x.lum))
-          (qbStep (decide (x.t0 ≤ x.lum)) (some 2) (some 1))
-          (qbStep (decide (x.t0 ≤ x.lum)) (some 1) (some 0))) with
-      | some c => some (V3Val.u64 (BitVec.ofNat 64 c))
-      | none => some V3Val.err) = _
-    by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> by_cases h2 : x.t2 ≤ x.lum <;>
-      simp [h0, h1, h2, qbStep]
-  · have hbcEq : x.bc = 4#64 := BitVec.eq_of_toNat_eq h
-    rw [hbcEq]
-    change (match qbStep (decide (x.t3 ≤ x.lum))
-        (qbStep (decide (x.t2 ≤ x.lum))
-          (qbStep (decide (x.t1 ≤ x.lum))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 4) (some 3))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 3) (some 2)))
-          (qbStep (decide (x.t1 ≤ x.lum))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 3) (some 2))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 2) (some 1))))
-        (qbStep (decide (x.t2 ≤ x.lum))
-          (qbStep (decide (x.t1 ≤ x.lum))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 3) (some 2))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 2) (some 1)))
-          (qbStep (decide (x.t1 ≤ x.lum))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 2) (some 1))
-            (qbStep (decide (x.t0 ≤ x.lum)) (some 1) (some 0)))) with
-      | some c => some (V3Val.u64 (BitVec.ofNat 64 c))
-      | none => some V3Val.err) = _
-    by_cases h0 : x.t0 ≤ x.lum <;> by_cases h1 : x.t1 ≤ x.lum <;> by_cases h2 : x.t2 ≤ x.lum <;> by_cases h3 : x.t3 ≤ x.lum <;>
-      simp [h0, h1, h2, h3, qbStep]
-
-private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) :
-    v3StreamStepValid opticsStreamSpec x.stVals x.inVals x.postStVals x.outVals := by
+private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) (tape : EntropyTape)
+    (emittedRecs : List EffectRecord) :
+    v3StreamStepValid opticsStreamSpec x.stVals x.inVals x.postStVals x.outVals (some tape) emittedRecs := by
   obtain ⟨hrr, hrg, hrb⟩ := optics_rad_bounds x hv
   have hl := optics_lum_bounds x hv
   obtain ⟨hpr, hpg, hpb⟩ := optics_pix_bounds x hv
@@ -2839,7 +3557,6 @@ private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) :
   have hbcB := hv.hbc
   have hbt : (BitVec.ofNat 64 x.band).toNat = x.band := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   have hrawt : (BitVec.ofNat 64 x.rawBand).toNat = x.rawBand := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-  have hcltN : (BitVec.ofNat 64 x.clampedBand).toNat = x.clampedBand := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
   refine ⟨(postSt_domain x hv).2.1, ⟨rfl, fun i hi _ => ?_⟩, fun ens hens => by simp [opticsStreamSpec] at hens, Or.inr ?_⟩
   · have hi4 : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by simp [opticsStreamSpec] at hi; omega
     rcases hi4 with rfl | rfl | rfl | rfl
@@ -2850,192 +3567,179 @@ private theorem optics_step_valid (x : OpticsIn) (hv : x.Valid) :
         inSignedRange_of_bounds _ (by omega) (by omega), inSignedRange_of_bounds _ (by omega) (by omega),
         inSignedRange_of_bounds _ (by omega) (by omega)⟩
     · rfl
-    · rfl
-  · let paramBs := evalV3Params opticsStreamSpec.structs [] [] opticsStreamSpec.params
+    · change (inI64RangeBool x.lum && decide (0 < 65536 ∧ 65536 < 2 ^ 64 ∧ 0 < 256)) = true
+      rw [(inI64RangeBool_eq_true_iff x.lum).mpr ⟨by omega, by omega⟩]; rfl
+  · let paramBs := evalV3Params opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params
+    let entBs := v3EntropyBindings opticsStreamSpec.entropies (some tape)
     let oldStBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.stVals
     let newStBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.postStVals
     let inBs := opticsStreamSpec.inputs.zipWith (fun p v => (p.name, v)) x.inVals
     let outBs := opticsStreamSpec.outputs.zipWith (fun p v => (p.name, v)) x.outVals
-    let env0 : V3Env := { vars := outBs ++ newStBs ++ inBs ++ paramBs, oldVars := oldStBs ++ inBs ++ paramBs,
-                          defs := [], structs := opticsStreamSpec.structs, enums := [] }
-    have hvars0 : env0.vars =
-        [("radiance", rgbVal x.radR x.radG x.radB), ("pixel", rgbVal x.pixR x.pixG x.pixB),
-         ("band", .u64 (BitVec.ofNat 64 x.band)), ("lum_real", .rat x.lum 65536),
-         ("prev_band", .u64 (BitVec.ofNat 64 x.band)), ("prev_lum", .fixed 65536 x.lum), ("frame_index", .u64 (x.fi + 1#64)),
-         ("sample", x.sampleVal), ("palette", x.paletteVal), ("RADIANCE_EPS", .rat 1 256)] := rfl
-    have hold0 : env0.oldVars =
-        [("prev_band", .u64 x.pb), ("prev_lum", .fixed 65536 x.pl), ("frame_index", .u64 x.fi),
-         ("sample", x.sampleVal), ("palette", x.paletteVal), ("RADIANCE_EPS", .rat 1 256)] := rfl
-    let envF : V3Env := { env0 with vars := updateStr (updateStr (updateStr env0.vars "prev_band" (.u64 (BitVec.ofNat 64 x.band))) "prev_lum" (.fixed 65536 x.lum)) "frame_index" (.u64 (x.fi + 1#64)) }
-    refine ⟨.cont envF [] [] false, ?_, ?_⟩
-    · -- Execute the 6 chunkStmts
-      unfold ExecV3Stmts
-      dsimp only [opticsStreamSpec, ExecV3StmtsAux]
-      -- Stmt 0: big ensure
-      have hens0 : evalV3Pred env0 (opticsStreamSpec.chunkStmts[0]'(by decide) |> fun s => match s with | .ens e => e | _ => .boolLit false) := by
-        change evalV3Expr 128 env0 _ = .bool true
-        dsimp only [opticsStreamSpec, List.getElem_cons_zero]
-        -- Step through the 6 letIn bindings at fuel 128..122 cleanly (ZERO simp on evalV3Expr!)
-        have hdotL : evalV3Expr 127 env0 (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "light_dir"]) =
-            .fixed 65536 x.ndotl := rfl
-        let env1 := env0.bind "ndotl" (.fixed 65536 x.ndotl)
-        have hdotV : evalV3Expr 126 env1 (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "view_dir"]) =
-            .fixed 65536 x.ndotv := rfl
-        let env2 := env1.bind "ndotv" (.fixed 65536 x.ndotv)
-        have hlam : evalV3Expr 125 env2 (.call "lambert_radiance" [.field (.field (.var "sample") "mat") "albedo", .field (.var "sample") "light_rad", .var "ndotl"]) =
-            rgbVal x.radR x.radG x.radB := rfl
-        let env3 := env2.bind "exact_rad" (rgbVal x.radR x.radG x.radB)
-        have hlumE : evalV3Expr 124 env3 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum := rfl
-        let env4 := env3.bind "lum" (.fixed 65536 x.lum)
-        have hqbE : evalV3Expr 123 env4 (.call "quantize_band" [.var "lum", .var "palette"]) = .u64 (BitVec.ofNat 64 x.rawBand) := by
-          change (evalV3Builtin env4 "quantize_band" [.fixed 65536 x.lum, x.paletteVal]).getD V3Val.err = _
-          unfold evalV3Builtin; rw [eval_quantize_band_eq x hv]; rfl
-        let env5 := env4.bind "raw_band" (.u64 (BitVec.ofNat 64 x.rawBand))
-        have hcbE : evalV3Expr 122 env5
+    let envPre : V3Env :=
+      { locals := outBs ++ inBs, vars := oldStBs ++ entBs ++ paramBs, oldVars := oldStBs ++ entBs ++ paramBs,
+         defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [] }
+    let env1 : V3Env := { envPre with vars := updateStr envPre.vars "prev_band" (.u64 (BitVec.ofNat 64 x.band)) }
+    let env2 : V3Env := { env1 with vars := updateStr env1.vars "prev_lum" (.fixed 65536 x.lum) }
+    let envFinal : V3Env := { env2 with vars := updateStr env2.vars "frame_index" (.u64 (x.fi + 1#64)) }
+    let envPost : V3Env :=
+      { envFinal with vars := newStBs ++ entBs ++ paramBs, oldVars := oldStBs ++ entBs ++ paramBs }
+    have hunitPost : lookupStr envPost.vars "UNIT_ONE" = some (.fixed 65536 65536) := rfl
+    refine ⟨.cont envFinal [] [] false, ?_, ?_, ?_, trivial⟩
+    · -- Execute the 3 imperative nextAssign statements from envPre
+      have hband0 : evalV3Expr V3_EVAL_FUEL envPre (.var "band") = .u64 (BitVec.ofNat 64 x.band) := rfl
+      have hlum1 : evalV3Expr V3_EVAL_FUEL env1 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum :=
+        eval_luminance 249 env1 (.var "radiance") x.radR x.radG x.radB rfl rfl rfl rfl
+      have hfi2 : evalV3Expr V3_EVAL_FUEL env2 (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64)) = .u64 (x.fi + 1#64) := rfl
+      change ExecV3StmtsAux 256 envPre [] [] false
+        [.nextAssign (.var "prev_band") (.var "band"),
+         .nextAssign (.var "prev_lum") (.call "luminance" [.var "radiance"]),
+         .nextAssign (.var "frame_index") (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64))]
+        (.cont envFinal [] [] false)
+      unfold ExecV3StmtsAux; dsimp only
+      rw [hband0]; refine ⟨V3Val.noConfusion, ?_⟩
+      dsimp only [applyV3LValueUpdate]
+      change ExecV3StmtsAux 255 env1 [] [] false
+        [.nextAssign (.var "prev_lum") (.call "luminance" [.var "radiance"]),
+         .nextAssign (.var "frame_index") (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64))]
+        (.cont envFinal [] [] false)
+      unfold ExecV3StmtsAux; dsimp only
+      rw [hlum1]; refine ⟨V3Val.noConfusion, ?_⟩
+      dsimp only [applyV3LValueUpdate]
+      change ExecV3StmtsAux 254 env2 [] [] false
+        [.nextAssign (.var "frame_index") (.binOp .add (.old (.var "frame_index")) (.u64Lit 1#64))]
+        (.cont envFinal [] [] false)
+      unfold ExecV3StmtsAux; dsimp only
+      rw [hfi2]; refine ⟨V3Val.noConfusion, ?_⟩
+      dsimp only [applyV3LValueUpdate]
+      rfl
+    · -- Verify all 3 declarative `.ens` clauses in `envPost`
+      intro ens hens
+      dsimp only [opticsStreamSpec, v3StreamSplitLeadingReqs, v3StreamTopEns] at hens
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hens
+      rcases hens with rfl | rfl | rfl
+      · -- ens0: 6 letIn bindings + 7-way conjunction
+        change evalV3Expr 256 envPost _ = .bool true
+        have hdotL : evalV3Expr 255 envPost (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "light_dir"]) =
+            .fixed 65536 x.ndotl :=
+          eval_dot3 249 envPost _ _ x.nx x.ny x.nz x.lx x.ly x.lz rfl rfl rfl rfl rfl
+        let e1 := envPost.bind "ndotl" (.fixed 65536 x.ndotl)
+        have hdotV : evalV3Expr 254 e1 (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "view_dir"]) =
+            .fixed 65536 x.ndotv :=
+          eval_dot3 248 e1 _ _ x.nx x.ny x.nz x.vx x.vy x.vz rfl rfl rfl rfl rfl
+        let e2 := e1.bind "ndotv" (.fixed 65536 x.ndotv)
+        have hlam : evalV3Expr 253 e2 (.call "lambert_radiance" [.field (.field (.var "sample") "mat") "albedo", .field (.var "sample") "light_rad", .var "ndotl"]) =
+            rgbVal x.radR x.radG x.radB :=
+          eval_lambert_radiance 246 e2 _ _ _ x.ar x.ag x.ab x.lr x.lg x.lb x.ndotl rfl rfl rfl rfl rfl rfl
+        let e3 := e2.bind "exact_rad" (rgbVal x.radR x.radG x.radB)
+        have hlumE : evalV3Expr 252 e3 (.call "luminance" [.var "radiance"]) = .fixed 65536 x.lum :=
+          eval_luminance 245 e3 (.var "radiance") x.radR x.radG x.radB rfl rfl rfl rfl
+        let e4 := e3.bind "lum" (.fixed 65536 x.lum)
+        have hqbE : evalV3Expr 251 e4 (.call "quantize_band" [.var "lum", .var "palette"]) = .u64 (BitVec.ofNat 64 x.rawBand) :=
+          eval_quantize_band 245 e4 (.var "lum") (.var "palette") x hv rfl rfl rfl rfl rfl
+        let e5 := e4.bind "raw_band" (.u64 (BitVec.ofNat 64 x.rawBand))
+        have hcbE : evalV3Expr 250 e5
             (.ite (.binOp .ge (.var "raw_band") (.field (.var "palette") "band_count"))
               (.binOp .sub (.field (.var "palette") "band_count") (.u64Lit 1#64))
               (.var "raw_band")) = .u64 (BitVec.ofNat 64 x.clampedBand) := by
-          have hcond : evalV3Expr 121 env5 (.binOp .ge (.var "raw_band") (.field (.var "palette") "band_count")) =
+          have hcond : evalV3Expr 249 e5 (.binOp .ge (.var "raw_band") (.field (.var "palette") "band_count")) =
               .bool (decide (x.bc.toNat ≤ x.rawBand)) := by
             change V3Val.bool (decide (Int.ofNat x.bc.toNat ≤ Int.ofNat (BitVec.ofNat 64 x.rawBand).toNat)) = _
             rw [hrawt]; congr 1; exact decide_eq_decide.mpr (ofNat_le_ofNat _ _)
-          rw [evalV3Expr_ite 121 env5 _ _ _ _ hcond]
+          rw [evalV3Expr_ite 249 e5 _ _ _ _ hcond]
           unfold OpticsIn.clampedBand
           by_cases hge : x.bc.toNat ≤ x.rawBand
           · simp only [hge, decide_true, ↓reduceIte]
             change V3Val.u64 (x.bc - 1#64) = V3Val.u64 (BitVec.ofNat 64 (x.bc.toNat - 1))
             congr 1; apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_sub, BitVec.toNat_ofNat]; omega
           · simp only [hge, decide_false, Bool.false_eq_true, ↓reduceIte]; rfl
-        let env6 := env5.bind "clamped_band" (.u64 (BitVec.ofNat 64 x.clampedBand))
-        -- Now evaluate all 7 conjuncts in env6 (at fuels 116..121)
-        have hC1 : evalV3Expr 116 env6 (.call "kajiya_radiance_bound" [.var "radiance", .var "exact_rad", .var "RADIANCE_EPS"]) = .bool true := by
-          change (evalV3PhysicsBuiltin "kajiya_radiance_bound" [rgbVal x.radR x.radG x.radB, rgbVal x.radR x.radG x.radB, .rat 1 256]).getD .err = _
-          rw [kajiya_refl]; rfl
-        have hC2 : evalV3Expr 116 env6 (.binOp .lt (.var "band") (.field (.var "palette") "band_count")) = .bool true := by
+        let e6 := e5.bind "clamped_band" (.u64 (BitVec.ofNat 64 x.clampedBand))
+        have hC1 : evalV3Expr 244 e6 (.call "kajiya_radiance_bound" [.var "radiance", .var "exact_rad", .var "RADIANCE_EPS"]) = .bool true :=
+          eval_kajiya_radiance_bound_refl 235 e6 _ _ _ x.radR x.radG x.radB rfl rfl rfl rfl rfl rfl
+        have hC2 : evalV3Expr 244 e6 (.binOp .lt (.var "band") (.field (.var "palette") "band_count")) = .bool true := by
           change V3Val.bool (decide (Int.ofNat (BitVec.ofNat 64 x.band).toNat < Int.ofNat x.bc.toNat)) = .bool true
           rw [hbt]; congr 1; exact decide_eq_true ((ofNat_lt_ofNat _ _).mpr hblt.1)
-        have hC3 : evalV3Expr 117 env6 (.call "temporally_coherent"
-            [.old (.var "prev_band"), .var "band", .binOp .sub (.var "lum") (.old (.var "prev_lum")), .var "palette"]) = .bool true := by
-          change (evalV3Builtin env6 "temporally_coherent"
-            [.u64 x.pb, .u64 (BitVec.ofNat 64 x.band), .fixed 65536 (x.lum - x.pl), x.paletteVal]).getD V3Val.err = V3Val.bool true
-          have htc : evalV3PhysicsBuiltin "temporally_coherent"
-              [.u64 x.pb, .u64 (BitVec.ofNat 64 x.band), .fixed 65536 (x.lum - x.pl), x.paletteVal] = some (.bool true) := by
-            have heqU : v3ValEqAux 16 (.u64 x.pb) (.u64 (BitVec.ofNat 64 x.band)) = some (x.pb == BitVec.ofNat 64 x.band) := by
-              unfold v3ValEqAux; rfl
-            change (match some (65536, x.hyst), v3ValEqAux 16 (.u64 x.pb) (.u64 (BitVec.ofNat 64 x.band)) with
-              | some (_, hyst), some eqB => if Int.ofNat (x.lum - x.pl).natAbs < hyst then some (V3Val.bool eqB) else some (V3Val.bool true)
-              | _, _ => some V3Val.err) = some (V3Val.bool true)
-            rw [heqU]; dsimp only
-            by_cases hk : Int.ofNat (x.lum - x.pl).natAbs < x.hyst
-            · simp only [hk, ↓reduceIte]
-              have hband : x.band = x.pb.toNat := by unfold OpticsIn.band; rw [if_pos hk]
-              have hbe : (x.pb == BitVec.ofNat 64 x.band) = true := by
-                rw [hband, show BitVec.ofNat 64 x.pb.toNat = x.pb by simp]; exact beq_self_eq_true _
-              rw [hbe]
-            · simp only [hk, ↓reduceIte]
-          unfold evalV3Builtin; rw [htc]; rfl
-        have hC4 : evalV3Expr 118 env6 (.binOp .implies
+        have hC3 : evalV3Expr 245 e6 (.call "temporally_coherent"
+            [.old (.var "prev_band"), .var "band", .binOp .sub (.var "lum") (.old (.var "prev_lum")), .var "palette"]) = .bool true :=
+          eval_temporally_coherent_true 240 e6 _ _ _ _ x rfl rfl rfl rfl rfl rfl rfl
+        have hC4 : evalV3Expr 246 e6 (.binOp .implies
             (.binOp .ge (.call "abs" [.binOp .sub (.var "lum") (.old (.var "prev_lum"))]) (.field (.var "palette") "hysteresis"))
             (.binOp .eq (.var "band") (.var "clamped_band"))) = .bool true := by
-          refine evalV3Expr_implies_true 117 env6 _ _ (decide (x.hyst ≤ Int.ofNat (x.lum - x.pl).natAbs)) rfl (fun hk => ?_)
+          refine evalV3Expr_implies_true 245 e6 _ _ (decide (x.hyst ≤ Int.ofNat (x.lum - x.pl).natAbs)) rfl (fun hk => ?_)
           have hk' : x.hyst ≤ Int.ofNat (x.lum - x.pl).natAbs := of_decide_eq_true hk
           have hband : x.band = x.clampedBand := by
-            unfold OpticsIn.band; exact if_neg (by omega)
-          rw [evalV3Expr_eq_u64 116 env6 (.var "band") (.var "clamped_band") (BitVec.ofNat 64 x.band) (BitVec.ofNat 64 x.clampedBand) rfl rfl]
+            unfold OpticsIn.band; exact if_f (by omega)
+          rw [evalV3Expr_eq_u64 244 e6 (.var "band") (.var "clamped_band") (BitVec.ofNat 64 x.band) (BitVec.ofNat 64 x.clampedBand) rfl rfl]
           rw [hband, beq_self_eq_true]
-        have hsilEval : ∀ f, evalV3Expr (f + 2) env6 (.call "is_silhouette_edge" [.var "ndotv", .var "palette"]) = .bool x.isSil :=
-          fun _ => rfl
-        have hC5 : evalV3Expr 119 env6 (.binOp .implies
+        have hC5 : evalV3Expr 247 e6 (.binOp .implies
             (.call "is_silhouette_edge" [.var "ndotv", .var "palette"])
             (.binOp .and (.binOp .and
               (.binOp .eq (.field (.var "pixel") "r") (.call "fixed_raw" [.u64Lit 0#64]))
               (.binOp .eq (.field (.var "pixel") "g") (.call "fixed_raw" [.u64Lit 0#64])))
               (.binOp .eq (.field (.var "pixel") "b") (.call "fixed_raw" [.u64Lit 0#64])))) = .bool true := by
-          refine evalV3Expr_implies_true 118 env6 _ _ x.isSil (hsilEval 116) (fun hs => ?_)
+          refine evalV3Expr_implies_true 246 e6 _ _ x.isSil (eval_is_silhouette_edge 241 e6 _ _ x rfl rfl rfl rfl rfl) (fun hs => ?_)
           have hpr0 : x.pixR = 0 := by unfold OpticsIn.pixR; rw [hs]; rfl
           have hpg0 : x.pixG = 0 := by unfold OpticsIn.pixG; rw [hs]; rfl
           have hpb0 : x.pixB = 0 := by unfold OpticsIn.pixB; rw [hs]; rfl
-          have hr1 : evalV3Expr 116 env6 (.binOp .eq (.field (.var "pixel") "r") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
-            rw [evalV3Expr_eq_fixed65536 115 env6 _ _ x.pixR 0 0 (Or.inr rfl) rfl rfl, hpr0]; rfl
-          have hg1 : evalV3Expr 116 env6 (.binOp .eq (.field (.var "pixel") "g") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
-            rw [evalV3Expr_eq_fixed65536 115 env6 _ _ x.pixG 0 0 (Or.inr rfl) rfl rfl, hpg0]; rfl
-          have hb1 : evalV3Expr 117 env6 (.binOp .eq (.field (.var "pixel") "b") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
-            rw [evalV3Expr_eq_fixed65536 116 env6 _ _ x.pixB 0 0 (Or.inr rfl) rfl rfl, hpb0]; rfl
-          exact evalV3Expr_and 117 env6 _ _ true true (evalV3Expr_and 116 env6 _ _ true true hr1 hg1) hb1
-        have hC6 : evalV3Expr 120 env6 (.binOp .implies
+          have hr1 : evalV3Expr 244 e6 (.binOp .eq (.field (.var "pixel") "r") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
+            rw [evalV3Expr_eq_fixed65536 243 e6 _ _ x.pixR 0 0 (Or.inr rfl) rfl rfl, hpr0]; rfl
+          have hg1 : evalV3Expr 244 e6 (.binOp .eq (.field (.var "pixel") "g") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
+            rw [evalV3Expr_eq_fixed65536 243 e6 _ _ x.pixG 0 0 (Or.inr rfl) rfl rfl, hpg0]; rfl
+          have hb1 : evalV3Expr 245 e6 (.binOp .eq (.field (.var "pixel") "b") (.call "fixed_raw" [.u64Lit 0#64])) = .bool true := by
+            rw [evalV3Expr_eq_fixed65536 244 e6 _ _ x.pixB 0 0 (Or.inr rfl) rfl rfl, hpb0]; rfl
+          exact evalV3Expr_and 245 e6 _ _ true true (evalV3Expr_and 244 e6 _ _ true true hr1 hg1) hb1
+        have hC6 : evalV3Expr 248 e6 (.binOp .implies
             (.unOp .not (.call "is_silhouette_edge" [.var "ndotv", .var "palette"]))
             (.binOp .eq (.var "pixel") (.index (.field (.var "palette") "palette") (.var "band")))) = .bool true := by
-          refine evalV3Expr_implies_true 119 env6 _ _ (!x.isSil) rfl (fun hns => ?_)
+          have hnotSil : evalV3Expr 247 e6 (.unOp .not (.call "is_silhouette_edge" [.var "ndotv", .var "palette"])) = .bool (!x.isSil) := by
+            unfold evalV3Expr
+            rw [eval_is_silhouette_edge 241 e6 _ _ x rfl rfl rfl rfl rfl]
+          refine evalV3Expr_implies_true 247 e6 _ _ (!x.isSil) hnotSil (fun hns => ?_)
           have hs : x.isSil = false := by cases h : x.isSil <;> simp [h] at hns ⊢
-          have hpalIdx : evalV3Expr 118 env6 (.index (.field (.var "palette") "palette") (.var "band")) =
+          have hpalIdx : evalV3Expr 246 e6 (.index (.field (.var "palette") "palette") (.var "band")) =
               rgbVal (x.palR x.band) (x.palG x.band) (x.palB x.band) := by
             change (match [rgbVal x.p0r x.p0g x.p0b, rgbVal x.p1r x.p1g x.p1b, rgbVal x.p2r x.p2g x.p2b, rgbVal x.p3r x.p3g x.p3b][(BitVec.ofNat 64 x.band).toNat]? with
               | some v => v | none => V3Val.err) = _
             rw [hbt]
             have hb : x.band = 0 ∨ x.band = 1 ∨ x.band = 2 ∨ x.band = 3 := by omega
             rcases hb with h | h | h | h <;> rw [h] <;> rfl
-          have hpixE : evalV3Expr 118 env6 (.var "pixel") = rgbVal (x.palR x.band) (x.palG x.band) (x.palB x.band) := by
+          have hpixE : evalV3Expr 246 e6 (.var "pixel") = rgbVal (x.palR x.band) (x.palG x.band) (x.palB x.band) := by
             change rgbVal x.pixR x.pixG x.pixB = _
             unfold OpticsIn.pixR OpticsIn.pixG OpticsIn.pixB; rw [hs]; rfl
-          change (match v3ValEqAux 32 (evalV3Expr 118 env6 (.var "pixel")) (evalV3Expr 118 env6 (.index (.field (.var "palette") "palette") (.var "band"))) with
+          change (match v3ValEqAux 32 (evalV3Expr 246 e6 (.var "pixel")) (evalV3Expr 246 e6 (.index (.field (.var "palette") "palette") (.var "band"))) with
             | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true
           rw [hpixE, hpalIdx, v3ValEqAux_rgb_refl]
-        have hC7 : evalV3Expr 121 env6 (.binOp .le (.call "abs" [.binOp .sub (.var "lum_real") (.call "to_real" [.var "lum"])]) (.var "RADIANCE_EPS")) = .bool true := by
+        have hC7 : evalV3Expr 249 e6 (.binOp .le (.call "abs" [.binOp .sub (.var "lum_real") (.call "to_real" [.var "lum"])]) (.var "RADIANCE_EPS")) = .bool true := by
           change V3Val.bool (decide (Int.ofNat (x.lum * 65536 + -x.lum * 65536).natAbs * 256 ≤ 1 * (65536 * 65536))) = .bool true
           have h0 : x.lum * (65536 : Int) + -x.lum * (65536 : Int) = 0 := by omega
           rw [h0]; rfl
-        -- Assemble letIn chain + 7-way and via clean combinators
-        exact evalV3Expr_letIn 127 env0 _ _ _ _ _ (by intro h; cases h) hdotL
-          (evalV3Expr_letIn 126 env1 _ _ _ _ _ (by intro h; cases h) hdotV
-            (evalV3Expr_letIn 125 env2 _ _ _ _ _ (by intro h; cases h) hlam
-              (evalV3Expr_letIn 124 env3 _ _ _ _ _ (by intro h; cases h) hlumE
-                (evalV3Expr_letIn 123 env4 _ _ _ _ _ (by intro h; cases h) hqbE
-                  (evalV3Expr_letIn 122 env5 _ _ _ _ _ (by intro h; cases h) hcbE
-                    (evalV3Expr_and 121 env6 _ _ true true
-                      (evalV3Expr_and 120 env6 _ _ true true
-                        (evalV3Expr_and 119 env6 _ _ true true
-                          (evalV3Expr_and 118 env6 _ _ true true
-                            (evalV3Expr_and 117 env6 _ _ true true
-                              (evalV3Expr_and 116 env6 _ _ true true hC1 hC2) hC3) hC4) hC5) hC6) hC7))))))
-      -- Stmt 1: unit_channel(pixel.r/g/b)
-      have hens1 : evalV3Pred env0 (.binOp .and (.binOp .and
-          (.call "unit_channel" [.field (.var "pixel") "r"])
-          (.call "unit_channel" [.field (.var "pixel") "g"]))
-          (.call "unit_channel" [.field (.var "pixel") "b"])) := by
-        change evalV3Expr 128 env0 _ = .bool true
-        have hr1 : evalV3Expr 126 env0 (.call "unit_channel" [.field (.var "pixel") "r"]) = .bool true := by
-          change V3Val.bool (decide (0 ≤ x.pixR ∧ x.pixR ≤ 65536)) = .bool true; exact congrArg V3Val.bool (decide_eq_true hpr)
-        have hg1 : evalV3Expr 126 env0 (.call "unit_channel" [.field (.var "pixel") "g"]) = .bool true := by
-          change V3Val.bool (decide (0 ≤ x.pixG ∧ x.pixG ≤ 65536)) = .bool true; exact congrArg V3Val.bool (decide_eq_true hpg)
-        have hb1 : evalV3Expr 127 env0 (.call "unit_channel" [.field (.var "pixel") "b"]) = .bool true := by
-          change V3Val.bool (decide (0 ≤ x.pixB ∧ x.pixB ≤ 65536)) = .bool true; exact congrArg V3Val.bool (decide_eq_true hpb)
-        exact evalV3Expr_and 127 env0 _ _ true true (evalV3Expr_and 126 env0 _ _ true true hr1 hg1) hb1
-      -- Stmt 2: prev_lum == luminance(radiance)
-      have hens2 : evalV3Pred env0 (.binOp .eq (.var "prev_lum") (.call "luminance" [.var "radiance"])) := by
-        change evalV3Expr 128 env0 (.binOp .eq (.var "prev_lum") (.call "luminance" [.var "radiance"])) = V3Val.bool true
-        rw [evalV3Expr_eq_fixed65536 127 env0 (.var "prev_lum") (.call "luminance" [.var "radiance"]) x.lum x.lum 65536 (Or.inl rfl) rfl rfl]
+        exact evalV3Expr_letIn 255 envPost _ _ _ _ _ (by intro h; cases h) hdotL
+          (evalV3Expr_letIn 254 e1 _ _ _ _ _ (by intro h; cases h) hdotV
+            (evalV3Expr_letIn 253 e2 _ _ _ _ _ (by intro h; cases h) hlam
+              (evalV3Expr_letIn 252 e3 _ _ _ _ _ (by intro h; cases h) hlumE
+                (evalV3Expr_letIn 251 e4 _ _ _ _ _ (by intro h; cases h) hqbE
+                  (evalV3Expr_letIn 250 e5 _ _ _ _ _ (by intro h; cases h) hcbE
+                    (evalV3Expr_and 249 e6 _ _ true true
+                      (evalV3Expr_and 248 e6 _ _ true true
+                        (evalV3Expr_and 247 e6 _ _ true true
+                          (evalV3Expr_and 246 e6 _ _ true true
+                            (evalV3Expr_and 245 e6 _ _ true true
+                              (evalV3Expr_and 244 e6 _ _ true true hC1 hC2) hC3) hC4) hC5) hC6) hC7))))))
+      · -- ens1: unit_channel(pixel.r/g/b)
+        change evalV3Expr 256 envPost _ = .bool true
+        have hr1 : evalV3Expr 254 envPost (.call "unit_channel" [.field (.var "pixel") "r"]) = .bool true := by
+          rw [eval_unit_channel 249 envPost _ x.pixR rfl rfl rfl hunitPost rfl, decide_eq_true hpr]
+        have hg1 : evalV3Expr 254 envPost (.call "unit_channel" [.field (.var "pixel") "g"]) = .bool true := by
+          rw [eval_unit_channel 249 envPost _ x.pixG rfl rfl rfl hunitPost rfl, decide_eq_true hpg]
+        have hb1 : evalV3Expr 255 envPost (.call "unit_channel" [.field (.var "pixel") "b"]) = .bool true := by
+          rw [eval_unit_channel 250 envPost _ x.pixB rfl rfl rfl hunitPost rfl, decide_eq_true hpb]
+        exact evalV3Expr_and 255 envPost _ _ true true (evalV3Expr_and 254 envPost _ _ true true hr1 hg1) hb1
+      · -- ens2: prev_lum == luminance(radiance)
+        change evalV3Expr 256 envPost (.binOp .eq (.var "prev_lum") (.call "luminance" [.var "radiance"])) = .bool true
+        rw [evalV3Expr_eq_fixed65536 255 envPost (.var "prev_lum") (.call "luminance" [.var "radiance"]) x.lum x.lum 65536 (Or.inl rfl) rfl
+            (eval_luminance 248 envPost (.var "radiance") x.radR x.radG x.radB rfl rfl rfl rfl)]
         rw [beq_self_eq_true]
-      -- Stmts 3..5: nextAssign prev_band, prev_lum, frame_index
-      refine ⟨hens0, hens1, hens2, ?_⟩
-      refine ⟨(by change V3Val.u64 (BitVec.ofNat 64 x.band) ≠ .err; intro h; cases h), ?_⟩
-      dsimp only [applyV3LValueUpdate, ExecV3StmtsAux]
-      refine ⟨(by change V3Val.fixed 65536 x.lum ≠ .err; intro h; cases h), ?_⟩
-      refine ⟨(by change V3Val.u64 (x.fi + 1#64) ≠ .err; intro h; cases h), rfl⟩
-    · -- extractV3StateVals envF.vars = some x.postStVals
-      have htyPb : V3Val.hasTypeBool opticsStreamSpec.structs [] V3_TYPE_FUEL (.u64 (BitVec.ofNat 64 x.band)) .u64 = true := rfl
-      have htyLum : V3Val.hasTypeBool opticsStreamSpec.structs [] V3_TYPE_FUEL (.fixed 65536 x.lum) (.fixed 65536) = true :=
-        (hasType_fixed65536_iff 31 _).mpr ⟨x.lum, rfl, inSignedRange_of_bounds _ (by omega) (by omega)⟩
-      have htyFi : V3Val.hasTypeBool opticsStreamSpec.structs [] V3_TYPE_FUEL (.u64 (x.fi + 1#64)) .u64 = true := rfl
-      have hst : opticsStreamSpec.states =
-          [{ name := "prev_band", durability := .ephemeral, ty := .u64, init := some (.u64Lit 0#64) },
-           { name := "prev_lum", durability := .ephemeral, ty := .fixed 65536, init := some (.call "fixed_raw" [.u64Lit 0#64]) },
-           { name := "frame_index", durability := .ephemeral, ty := .u64, init := some (.u64Lit 0#64) }] := rfl
-      change extractV3StateVals opticsStreamSpec.structs [] opticsStreamSpec.states
-        (updateStr (updateStr (updateStr env0.vars "prev_band" (.u64 (BitVec.ofNat 64 x.band)))
-          "prev_lum" (.fixed 65536 x.lum)) "frame_index" (.u64 (x.fi + 1#64))) = some x.postStVals
-      rw [hvars0, hst]
-      unfold extractV3StateVals OpticsIn.postStVals
-      simp [extractV3StateVals.go, updateStr, lookupStr, coerceV3ValToType, htyPb, htyLum, htyFi]
+    · -- v3StreamPostStateMatches
+      exact ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, trivial⟩
 
 private def sampleWitness : OpticsIn :=
   { pb := 0#64, pl := 0, fi := 0#64,
@@ -3069,119 +3773,248 @@ private theorem sampleWitness_init :
 
 private theorem sampleWitness_domain :
     v3StreamDomain opticsStreamSpec sampleWitness.stVals := by
-  refine ⟨fun p hp => by simp only [opticsStreamSpec, List.mem_singleton] at hp; subst hp; exact ⟨.rat 1 256, rfl, rfl⟩,
-          ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
+  refine ⟨optics_params_valid, ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
   · have hi3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp [opticsStreamSpec] at hi; omega
     rcases hi3 with rfl | rfl | rfl <;> rfl
   · simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hinv
-    rcases hinv with rfl | rfl <;> (change evalV3Expr 128 _ _ = .bool true; rfl)
+    rcases hinv with rfl | rfl <;> (change evalV3Expr 256 _ _ = .bool true; rfl)
 
-private theorem sampleWitness_admissible :
-    v3StreamInputsAdmissible opticsStreamSpec sampleWitness.stVals sampleWitness.inVals := by
-  refine ⟨⟨rfl, fun i hi _ => ?_⟩, fun req hreq => ?_⟩
+private theorem sampleWitness_admissible (tape : EntropyTape) :
+    v3StreamInputsAdmissible opticsStreamSpec sampleWitness.stVals sampleWitness.inVals (some tape) := by
+  refine ⟨⟨rfl, fun i hi _ => ?_⟩, fun req hreq => ?_, fun req hreq => by cases hreq⟩
   · have hi2 : i = 0 ∨ i = 1 := by simp [opticsStreamSpec] at hi; omega
     rcases hi2 with rfl | rfl <;> rfl
   · simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hreq
-    rcases hreq with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> (change evalV3Expr 128 _ _ = .bool true; rfl)
+    rcases hreq with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> (change evalV3Expr 256 _ _ = .bool true; rfl)
+
+private theorem decodeExt_ne_seed (w : InstWord) (rd : Reg)
+    (h57 : (w.toNat % 128 == 0x57) = false)
+    (h07 : (w.toNat % 128 == 0x07) = false)
+    (h27 : (w.toNat % 128 == 0x27) = false)
+    (h2f : (w.toNat % 128 == 0x2f) = false)
+    (h0f : (w.toNat % 128 == 0x0f) = false)
+    (h73 : (w.toNat % 128 == 0x73) = false) :
+    decodeExt w ≠ some (.seed rd) := by
+  unfold decodeExt
+  have h7 : (w.extractLsb' 0 7).toNat = w.toNat % 128 := by simp [BitVec.extractLsb'_toNat]
+  dsimp only; rw [h7]
+  intro h
+  simp only [h57, h07, h27, h2f, h0f, h73, Bool.false_eq_true, ↓reduceIte] at h
+  split at h
+  · split at h
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · split at h <;> cases h
+    · cases h
+  · split at h
+    · split at h
+      · split at h
+        · cases h
+        · split at h <;> cases h
+      · cases h
+    · cases h
+
+private theorem isSeedWord_of_base_op (w : InstWord)
+    (h57 : (w.toNat % 128 == 0x57) = false)
+    (h07 : (w.toNat % 128 == 0x07) = false)
+    (h27 : (w.toNat % 128 == 0x27) = false)
+    (h2f : (w.toNat % 128 == 0x2f) = false)
+    (h0f : (w.toNat % 128 == 0x0f) = false)
+    (h73 : (w.toNat % 128 == 0x73) = false) :
+    isSeedWord w = false := by
+  unfold isSeedWord
+  cases decode w with
+  | some _ => rfl
+  | none =>
+    cases hx : decodeExt w with
+    | none => rfl
+    | some e =>
+      cases e with
+      | seed rd => exact absurd hx (decodeExt_ne_seed w rd h57 h07 h27 h2f h0f h73)
+      | _ => rfl
+
+private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by
+  have hall : candidateWords.all (fun w =>
+      !(w.toNat % 128 == 0x57) && !(w.toNat % 128 == 0x07) && !(w.toNat % 128 == 0x27) &&
+      !(w.toNat % 128 == 0x2f) && !(w.toNat % 128 == 0x0f) && !(w.toNat % 128 == 0x73)) = true := by decide
+  intro w hw
+  have h1 := List.all_eq_true.mp hall w hw
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h1
+  exact isSeedWord_of_base_op w h1.1.1.1.1.1 h1.1.1.1.1.2 h1.1.1.1.2 h1.1.1.2 h1.1.2 h1.2
 
 private theorem optics_total_correct :
     TotalCorrectV3Spec (.stream opticsStreamSpec) candidateWords candidateCostBound := by
   have hcodeLen : candidateWords.length ≤ MAX_CODE_WORDS := by
     have h : candidateWords.length = 129 := rfl
     rw [h]; decide
-  refine ⟨by decide, hcodeLen, rfl, ⟨sampleWitness.stVals, sampleWitness_init, sampleWitness_domain⟩, trivial, ?_⟩
-  intro st inp hdom hadm
+  have hhyp : v3StreamHyperObligation opticsStreamSpec candidateWords := by
+    refine ⟨?_, fun hc hmem => by simp [opticsStreamSpec] at hmem⟩
+    have hskip : (!v3StreamHasSecret opticsStreamSpec && opticsStreamSpec.hypers.isEmpty) = true := rfl
+    simp only [hskip, ↓reduceIte]
+  refine totalCorrectV3Spec_stream_of_noSeed (by decide) hcodeLen rfl
+    ⟨sampleWitness.stVals, sampleWitness_init, sampleWitness_domain⟩
+    candidateWords_noSeed hhyp ?_
+  intro st inp hdom
   have hent : opticsStreamSpec.entropies.isEmpty = false := rfl
   simp only [hent, Bool.false_eq_true, ↓reduceIte]
-  intro tape
-  obtain ⟨x, rfl, rfl, hv⟩ := unpack_optics_domain st inp hdom hadm
+  intro tape hadm
+  obtain ⟨x, rfl, rfl, hv⟩ := unpack_optics_domain st inp tape hdom hadm
   obtain ⟨s', hrun, hpc, hcost, hdec⟩ := optics_rv64_exec x hv tape
-  exact ⟨129, s', x.postStVals, x.outVals, hrun, hpc, hcost, hdec, postSt_domain x hv, optics_step_valid x hv⟩
+  exact ⟨129, s', x.postStVals, x.outVals, hrun, hpc, hcost, hdec, postSt_domain x hv, optics_step_valid x hv tape _⟩
 
 private theorem optics_budget_ok :
     WithinBudgetV3Spec (.stream opticsStreamSpec) opticsDeploy candidateCostBound := by
   have hsr : v3SpecSizeRange (.stream opticsStreamSpec) = (1, 1) := rfl
   unfold WithinBudgetV3Spec; rw [hsr]; dsimp only
-  refine ⟨by decide, by decide, by decide, ?_, ⟨by decide, ?_⟩, trivial, trivial, trivial⟩
+  refine ⟨by decide, by decide, by decide, ?_, ⟨by decide, ?_⟩, trivial, trivial, trivial, trivial, trivial⟩
   all_goals
     intro n hlo hhi
     have hn1 : n = 1 := by omega
     subst hn1
     decide
 
+private theorem evalV3PredTotal_of_bool (env : V3Env) (e : V3Expr) (b : Bool)
+    (hnoq : v3ExprHasTypedQuantIn env.defs V3_QUANT_SCAN_FUEL e = false)
+    (hev : evalV3Expr V3_EVAL_FUEL env e = .bool b) :
+    evalV3PredTotal env e := by
+  cases b with
+  | true =>
+    left; unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+    simp only [hnoq, Bool.not_false, ↓reduceIte]; exact hev
+  | false =>
+    right; unfold evalV3PredFalse V3_EVAL_FUEL evalV3PredValAux
+    simp only [hnoq, Bool.not_false, ↓reduceIte]; exact hev
+
 private theorem optics_non_vacuous :
     NonVacuousV3 (.stream opticsStreamSpec) := by
-  refine ⟨rfl, by decide, ⟨sampleWitness.stVals, sampleWitness_init, sampleWitness_domain⟩,
-          ⟨sampleWitness.stVals, sampleWitness.inVals, sampleWitness.postStVals, sampleWitness.outVals,
-           sampleWitness_domain, sampleWitness_admissible, optics_step_valid sampleWitness sampleWitness_valid,
+  refine ⟨rfl, by decide, ?_, ?_,
+          ⟨sampleWitness.stVals, sampleWitness_init, sampleWitness_domain⟩,
+          ⟨sampleWitness.stVals, sampleWitness.inVals, some (fun _ => 0#64),
+           sampleWitness.postStVals, sampleWitness.outVals, rfl,
+           .init sampleWitness_init sampleWitness_domain,
+           sampleWitness_admissible (fun _ => 0#64),
+           optics_step_valid sampleWitness sampleWitness_valid (fun _ => 0#64) [],
            postSt_domain sampleWitness sampleWitness_valid⟩,
-          ⟨sampleWitness.stVals, sampleWitness.inVals, sampleWitness.postStVals,
-           [rgbVal 0 0 0, rgbVal 0 0 0, .u64 3#64, .rat 0 65536],
-           sampleWitness_domain, sampleWitness_admissible, postSt_domain sampleWitness sampleWitness_valid,
+          ⟨sampleWitness.stVals, sampleWitness.inVals, some (fun _ => 0#64),
+           sampleWitness.postStVals, [rgbVal 0 0 0, rgbVal 0 0 0, .u64 3#64, .rat 0 65536], rfl,
+           .init sampleWitness_init sampleWitness_domain,
+           sampleWitness_admissible (fun _ => 0#64),
+           postSt_domain sampleWitness sampleWitness_valid,
            ⟨rfl, fun i hi _ => by
              have hi4 : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by simp [opticsStreamSpec] at hi; omega
              rcases hi4 with rfl | rfl | rfl | rfl <;> rfl⟩,
            fun hstep => by
              obtain ⟨_, _, _, hch⟩ := hstep
-             rcases hch with hnil | ⟨res, hex, _⟩
+             rcases hch with hnil | ⟨res, hex, hres⟩
              · cases hnil
              · unfold ExecV3Stmts at hex
-               dsimp only [opticsStreamSpec, ExecV3StmtsAux] at hex
-               let envBad : V3Env :=
-                 { vars := [("radiance", rgbVal 0 0 0), ("pixel", rgbVal 0 0 0), ("band", .u64 3#64), ("lum_real", .rat 0 65536),
-                            ("prev_band", .u64 (BitVec.ofNat 64 sampleWitness.band)), ("prev_lum", .fixed 65536 sampleWitness.lum),
-                            ("frame_index", .u64 (sampleWitness.fi + 1#64)), ("sample", sampleWitness.sampleVal),
-                            ("palette", sampleWitness.paletteVal), ("RADIANCE_EPS", .rat 1 256)],
-                   oldVars := [("prev_band", .u64 sampleWitness.pb), ("prev_lum", .fixed 65536 sampleWitness.pl),
-                               ("frame_index", .u64 sampleWitness.fi), ("sample", sampleWitness.sampleVal),
-                               ("palette", sampleWitness.paletteVal), ("RADIANCE_EPS", .rat 1 256)],
-                   defs := [], structs := opticsStreamSpec.structs, enums := [] }
-               have hbad : evalV3Expr 128 envBad
-                   (opticsStreamSpec.chunkStmts[0]'(by decide) |> fun s => match s with | .ens e => e | _ => .boolLit false) = .bool false := by
-                 dsimp only [opticsStreamSpec, List.getElem_cons_zero]
-                 have hb1 : evalV3Expr 127 envBad (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "light_dir"]) = .fixed 65536 65536 := rfl
-                 let eb1 := envBad.bind "ndotl" (.fixed 65536 65536)
-                 have hb2 : evalV3Expr 126 eb1 (.call "dot3" [.field (.var "sample") "normal", .field (.var "sample") "view_dir"]) = .fixed 65536 65536 := rfl
-                 let eb2 := eb1.bind "ndotv" (.fixed 65536 65536)
-                 have hb3 : evalV3Expr 125 eb2 (.call "lambert_radiance" [.field (.field (.var "sample") "mat") "albedo", .field (.var "sample") "light_rad", .var "ndotl"]) = rgbVal 65536 65536 65536 := rfl
-                 let eb3 := eb2.bind "exact_rad" (rgbVal 65536 65536 65536)
-                 have hb4 : evalV3Expr 124 eb3 (.call "luminance" [.var "radiance"]) = .fixed 65536 0 := rfl
-                 let eb4 := eb3.bind "lum" (.fixed 65536 0)
-                 have hb5 : evalV3Expr 123 eb4 (.call "quantize_band" [.var "lum", .var "palette"]) = .u64 1#64 := rfl
-                 let eb5 := eb4.bind "raw_band" (.u64 1#64)
-                 have hb6 : evalV3Expr 122 eb5
-                     (.ite (.binOp .ge (.var "raw_band") (.field (.var "palette") "band_count"))
-                       (.binOp .sub (.field (.var "palette") "band_count") (.u64Lit 1#64))
-                       (.var "raw_band")) = .u64 1#64 := rfl
-                 let eb6 := eb5.bind "clamped_band" (.u64 1#64)
-                 have hfail1 : evalV3Expr 116 eb6 (.call "kajiya_radiance_bound" [.var "radiance", .var "exact_rad", .var "RADIANCE_EPS"]) = .bool false := rfl
-                 exact evalV3Expr_letIn 127 envBad _ _ _ _ _ (by intro h; cases h) hb1
-                   (evalV3Expr_letIn 126 eb1 _ _ _ _ _ (by intro h; cases h) hb2
-                     (evalV3Expr_letIn 125 eb2 _ _ _ _ _ (by intro h; cases h) hb3
-                       (evalV3Expr_letIn 124 eb3 _ _ _ _ _ (by intro h; cases h) hb4
-                         (evalV3Expr_letIn 123 eb4 _ _ _ _ _ (by intro h; cases h) hb5
-                           (evalV3Expr_letIn 122 eb5 _ _ _ _ _ (by intro h; cases h) hb6
-                             (evalV3Expr_and_false_l 121 eb6 _ _
-                               (evalV3Expr_and_false_l 120 eb6 _ _
-                                 (evalV3Expr_and_false_l 119 eb6 _ _
-                                   (evalV3Expr_and_false_l 118 eb6 _ _
-                                     (evalV3Expr_and_false_l 117 eb6 _ _
-                                       (evalV3Expr_and_false_l 116 eb6 _ _ hfail1)))))))))))
-               have hf : evalV3Pred envBad
-                   (opticsStreamSpec.chunkStmts[0]'(by decide) |> fun s => match s with | .ens e => e | _ => .boolLit false) → False := by
-                 intro h
-                 change evalV3Expr 128 envBad _ = .bool true at h
-                 rw [hbad] at h; cases h
-               exact hf hex.1⟩⟩
+               dsimp only [opticsStreamSpec, v3StreamSplitLeadingReqs, v3StreamImperativeStmts,
+                           ExecV3StmtsAux, applyV3LValueUpdate] at hex
+               obtain ⟨_, _, _, rfl⟩ := hex
+               have hpbEq : V3Val.u64 3#64 = V3Val.u64 (BitVec.ofNat 64 sampleWitness.band) :=
+                 hres.2.1.1 (by simp [opticsStreamSpec, v3StreamSplitLeadingReqs, v3StreamTopEns,
+                                      v3StreamImperativeStmts, v3StmtsAssignedVars, v3LValueRootName])
+               cases hpbEq⟩⟩
+  · -- Domain-totality on invariants
+    intro st hstM inv hinv
+    obtain ⟨hstLen, hstTy⟩ := hstM
+    rcases st with _ | ⟨vpb, _ | ⟨vpl, _ | ⟨vfi, _ | _⟩⟩⟩
+    all_goals try (simp [opticsStreamSpec] at hstLen)
+    have hpbTy := hstTy 0 (by decide) (by simp)
+    have hplTy := hstTy 1 (by decide) (by simp)
+    have hfiTy := hstTy 2 (by decide) (by simp)
+    cases vpb with | u64 pb => _ | _ => cases hpbTy
+    obtain ⟨pl, rfl, _⟩ := (hasType_fixed65536_iff 31 vpl).mp hplTy
+    cases vfi with | u64 fi => _ | _ => cases hfiTy
+    simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hinv
+    rcases hinv with rfl | rfl
+    · exact evalV3PredTotal_of_bool _ _ (decide (Int.ofNat pb.toNat < Int.ofNat (4#64 : Word).toNat)) rfl rfl
+    · exact evalV3PredTotal_of_bool _ _ (decide (0 ≤ pl) && decide (pl ≤ 1048576)) rfl
+        (evalV3Expr_and 255 _ _ _ _ _ rfl rfl)
+  · -- Domain-totality on requires & leading reqs
+    intro st inp tape htape hreach hinM
+    cases tape with
+    | none => cases htape
+    | some t =>
+      have hdom : v3StreamDomain opticsStreamSpec st := by
+        cases hreach with
+        | init _ hd => exact hd
+        | step _ _ _ _ hd => exact hd
+      obtain ⟨x, rfl, rfl, _, _, _, _, _⟩ := unpack_optics_types st inp hdom.2.1 hinM
+      let entBs := v3EntropyBindings opticsStreamSpec.entropies (some t)
+      let paramBs := evalV3Params opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params
+      let stBs := opticsStreamSpec.states.zipWith (fun sd v => (sd.name, v)) x.stVals
+      let inBs := opticsStreamSpec.inputs.zipWith (fun p v => (p.name, v)) x.inVals
+      let envReq : V3Env :=
+        { locals := inBs, vars := stBs ++ entBs ++ paramBs, oldVars := stBs ++ entBs ++ paramBs,
+           defs := opticsStreamSpec.defs, structs := opticsStreamSpec.structs, enums := [] }
+      have hunitReq : lookupStr envReq.vars "UNIT_ONE" = some (.fixed 65536 65536) := rfl
+      refine ⟨fun req hreq => ?_, fun req hreq => by cases hreq⟩
+      simp only [opticsStreamSpec, List.mem_cons, List.not_mem_nil, or_false] at hreq
+      rcases hreq with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      · obtain ⟨b, hb, _⟩ := eval_valid_cel_palette_bool 244 envReq (.var "palette") x rfl rfl rfl rfl
+        exact evalV3PredTotal_of_bool envReq _ b rfl hb
+      · exact evalV3PredTotal_of_bool envReq _ _ rfl
+          (eval_energy_conserving_brdf 244 envReq _ x.ar x.ag x.ab x.rough x.met rfl rfl rfl hunitReq rfl)
+      · exact evalV3PredTotal_of_bool envReq _ (decide (Int.ofNat x.pb.toNat < Int.ofNat x.bc.toNat)) rfl rfl
+      · exact evalV3PredTotal_of_bool envReq _ _ rfl
+          (evalV3Expr_and 255 envReq _ _ _ _ (evalV3Expr_and 254 envReq _ _ _ _ rfl rfl) rfl)
+      · exact evalV3PredTotal_of_bool envReq _ _ rfl
+          (evalV3Expr_and 255 envReq _ _ _ _ (evalV3Expr_and 254 envReq _ _ _ _ rfl rfl) rfl)
+      · exact evalV3PredTotal_of_bool envReq _ _ rfl
+          (evalV3Expr_and 255 envReq _ _ _ _ (evalV3Expr_and 254 envReq _ _ _ _ rfl rfl) rfl)
+      · exact evalV3PredTotal_of_bool envReq _ _ rfl
+          (evalV3Expr_and 255 envReq _ _ _ _
+            (evalV3Expr_and 254 envReq _ _ _ _
+              (eval_unit_channel 249 envReq _ x.lr rfl rfl rfl hunitReq rfl)
+              (eval_unit_channel 249 envReq _ x.lg rfl rfl rfl hunitReq rfl))
+            (eval_unit_channel 250 envReq _ x.lb rfl rfl rfl hunitReq rfl))
+      · let bodyR : V3Expr :=
+          .binOp .and (.binOp .and
+            (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "r"])
+            (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "g"]))
+            (.call "unit_channel" [.field (.index (.field (.var "palette") "palette") (.var "b")) "b"])
+        have h0 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 0))) bodyR =
+            .bool (decide (0 ≤ x.p0r ∧ x.p0r ≤ 65536) && decide (0 ≤ x.p0g ∧ x.p0g ≤ 65536) && decide (0 ≤ x.p0b ∧ x.p0b ≤ 65536)) :=
+          evalV3Expr_and 254 _ _ _ _ _
+            (evalV3Expr_and 253 _ _ _ _ _
+              (eval_unit_channel 248 _ _ x.p0r rfl rfl rfl hunitReq rfl)
+              (eval_unit_channel 248 _ _ x.p0g rfl rfl rfl hunitReq rfl))
+            (eval_unit_channel 249 _ _ x.p0b rfl rfl rfl hunitReq rfl)
+        have h1 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 1))) bodyR =
+            .bool (decide (0 ≤ x.p1r ∧ x.p1r ≤ 65536) && decide (0 ≤ x.p1g ∧ x.p1g ≤ 65536) && decide (0 ≤ x.p1b ∧ x.p1b ≤ 65536)) :=
+          evalV3Expr_and 254 _ _ _ _ _
+            (evalV3Expr_and 253 _ _ _ _ _
+              (eval_unit_channel 248 _ _ x.p1r rfl rfl rfl hunitReq rfl)
+              (eval_unit_channel 248 _ _ x.p1g rfl rfl rfl hunitReq rfl))
+            (eval_unit_channel 249 _ _ x.p1b rfl rfl rfl hunitReq rfl)
+        have h2 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 2))) bodyR =
+            .bool (decide (0 ≤ x.p2r ∧ x.p2r ≤ 65536) && decide (0 ≤ x.p2g ∧ x.p2g ≤ 65536) && decide (0 ≤ x.p2b ∧ x.p2b ≤ 65536)) :=
+          evalV3Expr_and 254 _ _ _ _ _
+            (evalV3Expr_and 253 _ _ _ _ _
+              (eval_unit_channel 248 _ _ x.p2r rfl rfl rfl hunitReq rfl)
+              (eval_unit_channel 248 _ _ x.p2g rfl rfl rfl hunitReq rfl))
+            (eval_unit_channel 249 _ _ x.p2b rfl rfl rfl hunitReq rfl)
+        have h3 : evalV3Expr (254 + 1) (envReq.bind "b" (.u64 (BitVec.ofNat 64 3))) bodyR =
+            .bool (decide (0 ≤ x.p3r ∧ x.p3r ≤ 65536) && decide (0 ≤ x.p3g ∧ x.p3g ≤ 65536) && decide (0 ≤ x.p3b ∧ x.p3b ≤ 65536)) :=
+          evalV3Expr_and 254 _ _ _ _ _
+            (evalV3Expr_and 253 _ _ _ _ _
+              (eval_unit_channel 248 _ _ x.p3r rfl rfl rfl hunitReq rfl)
+              (eval_unit_channel 248 _ _ x.p3g rfl rfl rfl hunitReq rfl))
+            (eval_unit_channel 249 _ _ x.p3b rfl rfl rfl hunitReq rfl)
+        exact evalV3PredTotal_of_bool envReq _ _ rfl
+          (evalV3Expr_forall4_bool 254 envReq "b" bodyR _ _ _ _ h0 h1 h2 h3)
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "optics_pbr_cel_pixel", params := [{ name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }], enums := [], defs := [], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 0)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }) candidateWords candidateCostBound :=
+    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "optics_pbr_cel_pixel", params := [{ name := "UNIT_ONE", ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), val := (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]) }, { name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }], enums := [], defs := [{ name := "dot3", params := [⟨"a", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "x") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "x")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "y") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "y"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "z") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "z"))) }, { name := "clamp_nonneg", params := [⟨"v", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "v") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]) (Wrela.Constitution.V3Semantics.V3Expr.var "v")) }, { name := "unit_channel", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) }, { name := "energy_conserving_brdf", params := [⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "b")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "metallic")])) }, { name := "lambert_radiance", params := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"incident", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"ndotl", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB"), body := (Wrela.Constitution.V3Semantics.V3Expr.letIn "cos_pos" (Wrela.Constitution.V3Semantics.V3Expr.call "clamp_nonneg" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.structLit "SpectrumRGB" [("r", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "r") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "r")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("g", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "g") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "g")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("b", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "b") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "b")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos")))])) }, { name := "kajiya_radiance_bound", params := [⟨"out_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"exact_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"eps", Wrela.Constitution.V3Semantics.V3Type.rat⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "r")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "g")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "g")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "b")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "b")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) }, { name := "luminance", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.div (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "r") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2126#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "g") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 7152#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "b") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 722#64))) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10000#64)) }, { name := "valid_cel_palette", params := [⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 32768#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4096#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))))))) }, { name := "quantize_band", params := [⟨"lum", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.countRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))) }, { name := "is_silhouette_edge", params := [⟨"ndotv", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff"))) }, { name := "temporally_coherent", params := [⟨"prev_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"next_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_delta", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum_delta")]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "next_band") (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band"))) }], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 16)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }) candidateWords candidateCostBound :=
   optics_total_correct
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "optics_pbr_cel_pixel", params := [{ name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }], enums := [], defs := [], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 0)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }) ({ stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }, maxEffects := 0, streamWithinSteps := (some { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }), encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none }) candidateCostBound :=
+    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "optics_pbr_cel_pixel", params := [{ name := "UNIT_ONE", ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), val := (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]) }, { name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }], enums := [], defs := [{ name := "dot3", params := [⟨"a", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "x") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "x")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "y") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "y"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "z") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "z"))) }, { name := "clamp_nonneg", params := [⟨"v", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "v") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]) (Wrela.Constitution.V3Semantics.V3Expr.var "v")) }, { name := "unit_channel", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) }, { name := "energy_conserving_brdf", params := [⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "b")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "metallic")])) }, { name := "lambert_radiance", params := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"incident", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"ndotl", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB"), body := (Wrela.Constitution.V3Semantics.V3Expr.letIn "cos_pos" (Wrela.Constitution.V3Semantics.V3Expr.call "clamp_nonneg" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.structLit "SpectrumRGB" [("r", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "r") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "r")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("g", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "g") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "g")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("b", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "b") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "b")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos")))])) }, { name := "kajiya_radiance_bound", params := [⟨"out_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"exact_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"eps", Wrela.Constitution.V3Semantics.V3Type.rat⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "r")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "g")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "g")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "b")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "b")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) }, { name := "luminance", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.div (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "r") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2126#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "g") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 7152#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "b") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 722#64))) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10000#64)) }, { name := "valid_cel_palette", params := [⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 32768#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4096#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))))))) }, { name := "quantize_band", params := [⟨"lum", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.countRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))) }, { name := "is_silhouette_edge", params := [⟨"ndotv", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff"))) }, { name := "temporally_coherent", params := [⟨"prev_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"next_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_delta", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum_delta")]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "next_band") (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band"))) }], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 16)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }) ({ stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }, maxEffects := 0, streamWithinSteps := (some { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 512 }), encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
   optics_budget_ok
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "optics_pbr_cel_pixel", params := [{ name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }], enums := [], defs := [], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 0)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }) :=
+    Wrela.Constitution.V3Semantics.NonVacuousV3 (Wrela.Constitution.V3Semantics.V3Spec.stream { name := "optics_pbr_cel_pixel", params := [{ name := "UNIT_ONE", ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), val := (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]) }, { name := "RADIANCE_EPS", ty := Wrela.Constitution.V3Semantics.V3Type.rat, val := (Wrela.Constitution.V3Semantics.V3Expr.ratLit (1 : Int) 256) }], structs := [{ name := "Vec3", isLinear := false, fields := [⟨"x", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"y", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"z", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SpectrumRGB", isLinear := false, fields := [⟨"r", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"g", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "MaterialPBR", isLinear := false, fields := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"roughness", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"metallic", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "CelPalette", isLinear := false, fields := [⟨"band_count", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"thresholds", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 65536) 4 4)⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB") 4 4)⟩, ⟨"rim_edge_cutoff", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"hysteresis", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩] }, { name := "SurfaceSample", isLinear := false, fields := [⟨"normal", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"view_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_dir", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"light_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩] }], enums := [], defs := [{ name := "dot3", params := [⟨"a", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩, ⟨"b", (Wrela.Constitution.V3Semantics.V3Type.named "Vec3")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "x") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "x")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "y") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "y"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "a") "z") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "b") "z"))) }, { name := "clamp_nonneg", params := [⟨"v", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "v") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]) (Wrela.Constitution.V3Semantics.V3Expr.var "v")) }, { name := "unit_channel", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "c") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) }, { name := "energy_conserving_brdf", params := [⟨"mat", (Wrela.Constitution.V3Semantics.V3Type.named "MaterialPBR")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "albedo") "b")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1024#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "roughness") (Wrela.Constitution.V3Semantics.V3Expr.var "UNIT_ONE"))) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "mat") "metallic")])) }, { name := "lambert_radiance", params := [⟨"albedo", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"incident", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"ndotl", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB"), body := (Wrela.Constitution.V3Semantics.V3Expr.letIn "cos_pos" (Wrela.Constitution.V3Semantics.V3Expr.call "clamp_nonneg" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.structLit "SpectrumRGB" [("r", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "r") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "r")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("g", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "g") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "g")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos"))), ("b", (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "albedo") "b") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "incident") "b")) (Wrela.Constitution.V3Semantics.V3Expr.var "cos_pos")))])) }, { name := "kajiya_radiance_bound", params := [⟨"out_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"exact_rad", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"eps", Wrela.Constitution.V3Semantics.V3Type.rat⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "r")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "g")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "g")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "out_rad") "b")]) (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad") "b")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "eps"))) }, { name := "luminance", params := [⟨"c", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩], retTy := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.div (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "r") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2126#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "g") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 7152#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.mul (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "c") "b") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 722#64))) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10000#64)) }, { name := "valid_cel_palette", params := [⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 2#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.gt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 32768#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4096#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64))))))) }, { name := "quantize_band", params := [⟨"lum", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.u64, body := (Wrela.Constitution.V3Semantics.V3Expr.countRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "thresholds") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))) }, { name := "is_silhouette_edge", params := [⟨"ndotv", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "ndotv") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "rim_edge_cutoff"))) }, { name := "temporally_coherent", params := [⟨"prev_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"next_band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_delta", (Wrela.Constitution.V3Semantics.V3Type.fixed 65536)⟩, ⟨"pal", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], retTy := Wrela.Constitution.V3Semantics.V3Type.bool, body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum_delta")]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pal") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "next_band") (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band"))) }], vocabs := ["OpticsPBR", "CelStyle"], states := [{ name := "prev_band", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }, { name := "prev_lum", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := (Wrela.Constitution.V3Semantics.V3Type.fixed 65536), init := (some (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) }, { name := "frame_index", durability := Wrela.Constitution.V3Semantics.V3Durability.ephemeral, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], inputs := [⟨"sample", (Wrela.Constitution.V3Semantics.V3Type.named "SurfaceSample")⟩, ⟨"palette", (Wrela.Constitution.V3Semantics.V3Type.named "CelPalette")⟩], outputs := [⟨"radiance", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"pixel", (Wrela.Constitution.V3Semantics.V3Type.named "SpectrumRGB")⟩, ⟨"band", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"lum_real", (Wrela.Constitution.V3Semantics.V3Type.realEps (1 : Int) 256)⟩], entropies := [("path_rng", 16)], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1048576#64)])))], chunkStmts := [(Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotl" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "ndotv" (Wrela.Constitution.V3Semantics.V3Expr.call "dot3" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "exact_rad" (Wrela.Constitution.V3Semantics.V3Expr.call "lambert_radiance" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat") "albedo"), (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "ndotl")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "lum" (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "raw_band" (Wrela.Constitution.V3Semantics.V3Expr.call "quantize_band" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.letIn "clamped_band" (Wrela.Constitution.V3Semantics.V3Expr.ite (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.var "raw_band")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "kajiya_radiance_bound" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance"), (Wrela.Constitution.V3Semantics.V3Expr.var "exact_rad"), (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count"))) (Wrela.Constitution.V3Semantics.V3Expr.call "temporally_coherent" [(Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band")), (Wrela.Constitution.V3Semantics.V3Expr.var "band"), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum"))), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum") (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum")))]) (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "hysteresis")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "band") (Wrela.Constitution.V3Semantics.V3Expr.var "clamped_band")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")]) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)]))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.call "is_silhouette_edge" [(Wrela.Constitution.V3Semantics.V3Expr.var "ndotv"), (Wrela.Constitution.V3Semantics.V3Expr.var "palette")])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "band"))))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.var "lum_real") (Wrela.Constitution.V3Semantics.V3Expr.call "to_real" [(Wrela.Constitution.V3Semantics.V3Expr.var "lum")]))]) (Wrela.Constitution.V3Semantics.V3Expr.var "RADIANCE_EPS")))))))))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "pixel") "b")]))), (Wrela.Constitution.V3Semantics.V3Stmt.ens (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")]))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.var "band")), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "prev_lum") (Wrela.Constitution.V3Semantics.V3Expr.call "luminance" [(Wrela.Constitution.V3Semantics.V3Expr.var "radiance")])), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "frame_index") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.add (Wrela.Constitution.V3Semantics.V3Expr.old (Wrela.Constitution.V3Semantics.V3Expr.var "frame_index")) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)))], requires := [(Wrela.Constitution.V3Semantics.V3Expr.call "valid_cel_palette" [(Wrela.Constitution.V3Semantics.V3Expr.var "palette")]), (Wrela.Constitution.V3Semantics.V3Expr.call "energy_conserving_brdf" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "mat")]), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.lt (Wrela.Constitution.V3Semantics.V3Expr.var "prev_band") (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "band_count")), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "normal") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "view_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "x")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "y")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_dir") "z")]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 65536#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "sample") "light_rad") "b")])), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "b" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "r")]) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "g")])) (Wrela.Constitution.V3Semantics.V3Expr.call "unit_channel" [(Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.field (Wrela.Constitution.V3Semantics.V3Expr.var "palette") "palette") (Wrela.Constitution.V3Semantics.V3Expr.var "b")) "b")])))], ensures := [], hypers := [], productive := true }) :=
   optics_non_vacuous
