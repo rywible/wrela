@@ -3904,7 +3904,7 @@ private theorem optics_non_vacuous :
            sampleWitness.postStVals, sampleWitness.outVals, rfl,
            .init sampleWitness_init sampleWitness_domain,
            sampleWitness_admissible (fun _ => 0#64),
-           optics_step_valid sampleWitness sampleWitness_valid (fun _ => 0#64),
+           ⟨[], by decide, optics_step_valid sampleWitness sampleWitness_valid (fun _ => 0#64)⟩,
            postSt_domain sampleWitness sampleWitness_valid⟩,
           ⟨sampleWitness.stVals, sampleWitness.inVals, some (fun _ => 0#64),
            sampleWitness.postStVals, [rgbVal 0 0 0, rgbVal 0 0 0, .u64 3#64, .rat 0 65536], rfl,
@@ -3914,7 +3914,7 @@ private theorem optics_non_vacuous :
            ⟨rfl, fun i hi _ => by
              have hi4 : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by simp [opticsStreamSpec] at hi; omega
              rcases hi4 with rfl | rfl | rfl | rfl <;> rfl⟩,
-           fun hstep => by
+           fun _ hstep => by
              obtain ⟨_, _, _, hch⟩ := hstep
              rcases hch with ⟨hnil, _⟩ | ⟨res, hex, hres⟩
              · cases hnil
@@ -3950,7 +3950,7 @@ private theorem optics_non_vacuous :
       have hdom : extStreamDomain opticsStreamSpec st physicsDomainHooks := by
         cases hreach with
         | init _ hd => exact hd
-        | step _ _ _ _ hd => exact hd
+        | step _ _ _ _ _ hd => exact hd
       obtain ⟨x, rfl, rfl, _, _, _, _, _⟩ := unpack_optics_types st inp hdom.2.1 hinM
       let entBs := extEntropyBindings opticsStreamSpec.entropies (some t)
       let paramBs := evalExtParams opticsStreamSpec.structs [] opticsStreamSpec.defs opticsStreamSpec.params physicsDomainHooks

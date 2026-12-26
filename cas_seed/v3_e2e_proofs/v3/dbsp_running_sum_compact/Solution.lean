@@ -2457,9 +2457,9 @@ private theorem dbsp_non_vacuous_aux :
     have hb1 : inI64RangeBool 1 = true := inI64RangeBool_of_bounds 1 (by omega) (by omega)
     unfold ExtVal.hasType EXT_TYPE_FUEL ExtVal.hasTypeBool
     simpa [mkDeltaVal, ExtVal.hasTypeBool, allZip2] using hb1
-  have hbadNot : ¬ extStreamStepValid targetStream [mkTotalsVal 0 0 0 0] [ExtVal.arr (ds.map mkDeltaVal)]
-      [mkTotalsVal 1 0 0 0] [ExtVal.arr [mkDeltaVal (1#64, 1)]] none [] := by
-    intro hv
+  have hbadNot : ∀ em, ¬ extStreamStepValid targetStream [mkTotalsVal 0 0 0 0] [ExtVal.arr (ds.map mkDeltaVal)]
+      [mkTotalsVal 1 0 0 0] [ExtVal.arr [mkDeltaVal (1#64, 1)]] none em := by
+    intro em hv
     have hens2 := hv.2.2.1 (targetStream.ensures[1]'(by decide)) (by simp)
     dsimp only [targetStream, List.getElem_cons_succ, List.getElem_cons_zero] at hens2
     let paramBs := evalExtParams targetStream.structs targetStream.enums targetStream.defs targetStream.params
@@ -2514,7 +2514,7 @@ private theorem dbsp_non_vacuous_aux :
     have hdomSt : extStreamDomain targetStream st := by
       cases hreach with
       | init _ hd => exact hd
-      | step _ _ _ _ hd => exact hd
+      | step _ _ _ _ _ hd => exact hd
     obtain ⟨t0, t1, t2, t3, rfl, _⟩ := domain_extract st hdomSt
     cases tape with
     | some _ => simp at htape
@@ -2527,7 +2527,7 @@ private theorem dbsp_non_vacuous_aux :
       | [] | _ :: _ :: _ => simp at hlenIn
   exact ⟨rfl, by decide, hinvTot, hreqTot, ⟨[mkTotalsVal 0 0 0 0], hinitSt, hdomInit⟩,
     ⟨[mkTotalsVal 0 0 0 0], [ExtVal.arr (ds.map mkDeltaVal)], none, [mkTotalsVal 1 0 0 0], [ExtVal.arr [mkDeltaVal (0#64, 1)]],
-     rfl, hreachInit, hadm, hgood, hdomPost⟩,
+     rfl, hreachInit, hadm, ⟨[], by decide, hgood⟩, hdomPost⟩,
     ⟨[mkTotalsVal 0 0 0 0], [ExtVal.arr (ds.map mkDeltaVal)], none, [mkTotalsVal 1 0 0 0], [ExtVal.arr [mkDeltaVal (1#64, 1)]],
      rfl, hreachInit, hadm, hdomPost, hbadTy, hbadNot⟩⟩
 

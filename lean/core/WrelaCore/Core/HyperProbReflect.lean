@@ -649,6 +649,45 @@ def instrMemAddr (st : MachineState) (i : Instr) : Option U64 :=
     | some (addr, _) => some addr
     | none => none
 
+/-- Effective memory address accessed by a decoded extension instruction (`RVV` / `RV64A`).
+    For masked vector loads/stores (`vle64`/`vse64`), reflects only the active lanes;
+    for store-conditional (`sc_d`), reflects whether the LR reservation matched. -/
+def extInstrMemAddr (st : MachineState) (ext : ExtInstr) : Option U64 :=
+  match ext with
+  | .vle64 _ rs1 vm | .vse64 _ rs1 vm =>
+    let a0 := extLaneActive st vm 0
+    let a1 := extLaneActive st vm 1
+    if a0 then some (st.getReg rs1)
+    else if a1 then some (st.getReg rs1 + 8#64)
+    else none
+  | .sc_d _ rs1 _ _ _ =>
+    if st.lrReservation == some (st.getReg rs1) then some (st.getReg rs1) else none
+  | .lr_d _ rs1 _ _
+  | .amoswap_d _ rs1 _ _ _ | .amoadd_d _ rs1 _ _ _
+  | .amoand_d _ rs1 _ _ _ | .amoor_d _ rs1 _ _ _
+  | .amoxor_d _ rs1 _ _ _ | .amominu_d _ rs1 _ _ _
+  | .amomaxu_d _ rs1 _ _ _ => some (st.getReg rs1)
+  | _ => none
+
+/-- Non-constant-time control, mask, and reservation observation for extension instructions:
+    captures `vsetvli` resulting `(vl, vill)`, active lane mask `(act0, act1)` for masked
+    RVV vector instructions, vector length `vl` for `vmv_v_x`/`vmv_v_i`, and reservation
+    hit/miss outcome for `sc_d`. -/
+def extInstrVarLatencyObs (st st' : MachineState) (ext : ExtInstr) : Option (U64 × U64) :=
+  match ext with
+  | .vsetvli _ _ _ =>
+    some (BitVec.ofNat 64 st'.vl, if st'.vill then 1#64 else 0#64)
+  | .vle64 _ _ vm | .vse64 _ _ vm
+  | .vadd_vv _ _ _ vm | .vsub_vv _ _ _ vm
+  | .vmul_vv _ _ _ vm | .vredsum_vs _ _ _ vm =>
+    some (if extLaneActive st vm 0 then 1#64 else 0#64,
+          if extLaneActive st vm 1 then 1#64 else 0#64)
+  | .vmv_v_x _ _ | .vmv_v_i _ _ =>
+    some (BitVec.ofNat 64 st.vl, 0#64)
+  | .sc_d _ rs1 _ _ _ =>
+    some (if st.lrReservation == some (st.getReg rs1) then 1#64 else 0#64, 0#64)
+  | _ => none
+
 /-- Thin trace-emitting execution wrapper directly over `WrelaCore.Isa.Rv64.step`
     (does NOT duplicate `execInstr`). -/
 def stepWithObs (st : MachineState) : Option (MachineState × ObsEvent) :=
@@ -667,16 +706,10 @@ def stepWithObs (st : MachineState) : Option (MachineState × ObsEvent) :=
         | none =>
           match decodeExt w with
           | some ext =>
-            let extAddr : Option U64 :=
-              match ext with
-              | .vle64 _ rs1 _ | .vse64 _ rs1 _
-              | .lr_d _ rs1 _ _ | .sc_d _ rs1 _ _ _
-              | .amoswap_d _ rs1 _ _ _ | .amoadd_d _ rs1 _ _ _
-              | .amoand_d _ rs1 _ _ _ | .amoor_d _ rs1 _ _ _
-              | .amoxor_d _ rs1 _ _ _ | .amominu_d _ rs1 _ _ _
-              | .amomaxu_d _ rs1 _ _ _ => some (st.getReg rs1)
-              | _ => none
-            { pc := st.pc, memAddr := extAddr, varLatencyOps := none, cost := instrCostExt ext }
+            { pc            := st.pc
+              memAddr       := extInstrMemAddr st ext
+              varLatencyOps := extInstrVarLatencyObs st st' ext
+              cost          := instrCostExt ext }
           | none =>
             { pc := st.pc, memAddr := none, varLatencyOps := none, cost := CostVec.zero }
       | none =>

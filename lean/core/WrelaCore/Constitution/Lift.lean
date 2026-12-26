@@ -592,41 +592,6 @@ def extractMachinePubOut (fields : List StateFieldSpec) (stateLen : Nat)
    extractPublicStateWords fields secretFields (readOutWords s'.mem stateLen),
    readEffects s'.mem (s'.getReg .x12).toNat)
 
-/-- Additive non-interference obligation directly enforcing BOTH `secretFields` AND
-    `declassifyRules` via trace-level RV64IM `DeclassifyingNI` over `stepNWithObs`,
-    universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`
-    (vacuously `True` iff both lists are empty). -/
-def secretFieldsObligation (base : WrelaSpec) (secretFields : List Nat)
-    (declassifyRules : List DeclassifyRule) (words : List InstWord) : Prop :=
-  if secretFields.isEmpty && declassifyRules.isEmpty then True
-  else
-    match base with
-    | .machine d =>
-      (∀ idx ∈ secretFields, idx < d.fields.length) ∧
-      (∀ r ∈ declassifyRules, r.cmdId < 2 ^ 64) ∧
-      ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
-        DeclassifyingNI
-          (machinePublicInputEq d secretFields)
-          (fun inp => evalDeclassifyRules d.fields declassifyRules
-            inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
-          (Rv64RunOutcome
-            (fun inp => initMachineState words inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2 hwEnt hwOpst)
-            HALT_ADDR
-            (extractMachinePubOut d.fields (machineStateLen d) secretFields))
-    | .compose d =>
-      (∀ idx ∈ secretFields, idx < (composeAllFields d).length) ∧
-      (∀ r ∈ declassifyRules, r.cmdId < 2 ^ 64) ∧
-      ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
-        DeclassifyingNI
-          (composePublicInputEq d secretFields)
-          (fun inp => evalDeclassifyRules (composeAllFields d) declassifyRules
-            inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
-          (Rv64RunOutcome
-            (fun inp => initMachineState words inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2 hwEnt hwOpst)
-            HALT_ADDR
-            (extractMachinePubOut (composeAllFields d) (composeStateLen d) secretFields))
-    | .pure _ => False
-
 /-- Additive obligation for external service contracts (`[ASSUMED]` ports) enforcing actual
     contract preservation (NOT just `portTag` existence!):
     1. Declared/exposed port tag is `< 2^64` and exists in `d.effects` / `d.exposedEffects`.
@@ -726,6 +691,7 @@ def streamObligation (sm : Option StreamMeta) (words : List InstWord) (cb : Cost
           stepN steps (initStreamState words st inp hwEntropyTape hwSeedOpstTape) = some s' ∧
           s'.pc = HALT_ADDR ∧
           s'.cost.le (cb.eval inp.length) ∧
+          s'.getReg .x12 = 0#64 ∧ -- no effect channel in StreamMeta
           specTicks ≤ m.streamSpec.chunkBound inp ∧
           runChunkFuel m.streamSpec st inp (m.streamSpec.chunkBound inp) = some (st', out, specTicks) ∧
           m.streamSpec.stateInv st' ∧
@@ -773,6 +739,33 @@ def initEntropyMachineState (entropyBase : Word) (words : List InstWord)
       | .x19 => BitVec.ofNat 64 entropyWords
       | _    => baseSt.regs r
     mem  := overlayEntropyTape entropyBase tape entropyWords baseSt.mem }
+
+/-- Check the same invocation ABI as functional correctness, with identical software
+    entropy in both runs and arbitrary hardware tapes. StreamMeta has no mapping from
+    machine field indices to chunk words; reject such annotations rather than checking
+    the unrelated command ABI. Typed streams use ExtendedSpec's stream projection. -/
+def secretFieldsObligation (base : WrelaSpec) (secretFields : List Nat)
+    (declassifyRules : List DeclassifyRule) (words : List InstWord)
+    (ed : Option EntropyDomainSpec := none) (sm : Option StreamMeta := none) : Prop :=
+  if secretFields.isEmpty && declassifyRules.isEmpty then True else
+  sm = none ∧ (∀ r ∈ declassifyRules, r.cmdId < 2 ^ 64) ∧
+  ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+    let check (init : MachineCallInput → MachineState) (fields : List StateFieldSpec)
+        (len : Nat) (pubEq : MachineCallInput → MachineCallInput → Prop) :=
+      (∀ idx ∈ secretFields, idx < fields.length) ∧
+      DeclassifyingNI pubEq
+        (fun inp => evalDeclassifyRules fields declassifyRules
+          inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
+        (Rv64RunOutcome init HALT_ADDR (extractMachinePubOut fields len secretFields))
+    let verify (init : MachineCallInput → MachineState) := match base with
+      | .machine d => check init d.fields (machineStateLen d) (machinePublicInputEq d secretFields)
+      | .compose d => check init (composeAllFields d) (composeStateLen d) (composePublicInputEq d secretFields)
+      | .pure _ => False
+    match ed with
+    | none => verify (fun inp => initMachineState words inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2 hwEnt hwOpst)
+    | some dom => ∀ tape, tapeInSupport dom.tapeDist tape →
+        verify (fun inp => initEntropyMachineState dom.entropyBase words inp.1 inp.2.1 inp.2.2.1
+          inp.2.2.2.1 inp.2.2.2.2 tape dom.entropyWords hwEnt hwOpst)
 
 /-- Semantic obligation for entropy-tape randomized execution inside `TotalCorrectLifted` (`§2.3`,
     zero deploy-only numeric bounds):
@@ -901,7 +894,7 @@ def entropyObligation (base : WrelaSpec) (ed : Option EntropyDomainSpec)
 
 /-- Additive obligation for trace-level 2-run hyperproperties (unconditionally enforced whenever
     `some hc`, with non-vacuity requiring at least one pair of `publicStateEq`-related states
-    loaded with `words` so `publicStateEq := fun _ _ => False` is rejected!). -/
+    entering `words` at CODE_BASE with equal releases and actual halted outcomes). -/
 def hyperPropObligation (hp : Option HyperPropClause) (words : List InstWord) : Prop :=
   match hp with
   | none => True
@@ -909,7 +902,10 @@ def hyperPropObligation (hp : Option HyperPropClause) (words : List InstWord) : 
     (∃ s1 s2 : MachineState,
       s1.code = loadWords CODE_BASE words ∧
       s2.code = loadWords CODE_BASE words ∧
-      hc.publicStateEq s1 s2) ∧
+      s1.pc = CODE_BASE ∧ s2.pc = CODE_BASE ∧ hc.publicStateEq s1 s2 ∧
+      hc.declassifyVal s1 = hc.declassifyVal s2 ∧
+      (∃ o, Rv64RunOutcome id HALT_ADDR hc.extractPub s1 o) ∧
+      (∃ o, Rv64RunOutcome id HALT_ADDR hc.extractPub s2 o)) ∧
     DeclassifyingNI
       (fun s1 s2 =>
         s1.code = loadWords CODE_BASE words ∧
@@ -942,7 +938,7 @@ def TotalCorrectLifted (spec : LiftedSpec) (words : List InstWord) (cb : CostBou
      entropyObligation spec.base spec.entropyDomain words cb ∧
      streamObligation spec.streamMeta words cb
    | none, none     => TotalCorrect spec.base words cb) ∧
-  secretFieldsObligation spec.base spec.secretFields spec.declassifyRules words ∧
+  secretFieldsObligation spec.base spec.secretFields spec.declassifyRules words spec.entropyDomain spec.streamMeta ∧
   externObligation spec.base spec.externContracts ∧
   hyperPropObligation spec.hyperProp words ∧
   initReachableObligation spec.base spec.initReachableRequired

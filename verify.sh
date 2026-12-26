@@ -2845,7 +2845,7 @@ fi
 # ---------------------------------------------------------------------------
 if should_run_pillar "v4-5"; then
   TV4_5=$(date +%s)
-  banner "PILLAR v4-5: v4 6-Kernel Proof, QEMU & Cheat Suite (54/54 bwrap kernels, 8/8 QEMU, 2/2 cheats)"
+  banner "PILLAR v4-5: v4 6-Kernel Proof, QEMU & Cheat Suite (54/54 bwrap kernels, 8/8 QEMU, 6/6 cheats)"
   python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py --tier v4 --jobs "$JOBS"
   V4_5_SECS=$(( $(date +%s) - TV4_5 ))
   record_pillar "v4-5" "v4" "v4 6-kernel/QEMU/cheat suite (54/54 + 8/8)" "PASS" "$V4_5_SECS"

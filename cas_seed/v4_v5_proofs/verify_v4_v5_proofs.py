@@ -15,7 +15,7 @@ Verifies:
   5. Live sandboxed `qemu-riscv64` execution of ALL 8 RV64IM binaries across comprehensive test vectors
      (including RLE >255 run splitting, `SelfStabCounter` `fault_detected`+`fault_repaired` effects,
      `FixedSqrt` exact Q16.16 ULP bracket, and `SessionEscrow` full protocol lifecycles).
-  6. Strict rejection AND per-cheat well-typedness / forged-axiom (`sorryAx`) validation of ALL 8
+  6. Strict rejection AND per-cheat well-typedness / forged-axiom (`sorryAx`) validation of all
      adversarial cheats (proving each fails for a real mathematical reason, not syntax/import rot,
      and that `sorry`-smuggling any cheat is rejected by the 6-kernel gate).
 
@@ -59,6 +59,7 @@ AUDITED_WRELA_MODULES: List[str] = [
     "WrelaCore.Constitution.Bridge",
     "WrelaCore.Core.DataAndStreams",
     "WrelaCore.Core.RelationsAndOwnership",
+    "WrelaCore.Constitution.ExtendedSpec",
     "WrelaCore.Core.HyperProbReflect",
     "WrelaTargets.Domains.Physics",
     "WrelaTargets.Domains.Reversible",
@@ -131,10 +132,22 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="linear_dma_buffer",
         rel_path="v4/LinearDmaBufferProof.lean",
         theorems=[
+            # Verify the quantitative law and its RV64 application, not only the ring example.
+            "WrelaCore.Core.RelationsAndOwnership.LinearUsageOk.exactly_once",
+            "WrelaCore.Constitution.ExtendedSpec.ExtType.linSlots_pos",
+            "WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtMachine.slot_bound",
+            "WrelaCore.Constitution.ExtendedSpec.ext_linear_dup_fails_denote_and_totalCorrect",
+            "WrelaCore.Constitution.ExtendedSpec.ext_stream_nonzero_x12_fails_totalCorrect",
             "WrelaV4V5.LinearDmaBuffer.dma_ring_slots_pairwise_disjoint",
             "WrelaV4V5.LinearDmaBuffer.dma_ring_init_inv",
             "WrelaV4V5.LinearDmaBuffer.linear_dma_lifecycle_verified",
             "WrelaV4V5.LinearDmaBuffer.linear_dma_fill_frame_safe",
+            "WrelaV4V5.LinearDmaBuffer.dma_history_conservation",
+            "WrelaV4V5.LinearDmaBuffer.dma_history_linear",
+            "WrelaV4V5.LinearDmaBuffer.dma_submitted_once",
+            "WrelaV4V5.LinearDmaBuffer.dma_bad_descriptor_rejected",
+            "WrelaV4V5.LinearDmaBuffer.dma_submit_excludes_reuse",
+            "WrelaV4V5.LinearDmaBuffer.dma_reacquire_rejects_stale",
             "WrelaV4V5.LinearDmaBuffer.dma_double_use_impossible",
             "WrelaV4V5.LinearDmaBuffer.dma_leak_impossible",
         ],
@@ -322,8 +335,12 @@ BINARY_PARITY_MAP: List[Tuple[str, str, str]] = [
 ]
 
 ADVERSARIAL_CHEATS: List[Tuple[str, str, str]] = [
-    ("v4", "cheat_linear_double_use", "cheats/cheat_linear_double_use.lean"),
-    ("v4", "cheat_linear_leak",       "cheats/cheat_linear_leak.lean"),
+    ("v4", "cheat_linear_double_use",       "cheats/cheat_linear_double_use.lean"),
+    ("v4", "cheat_linear_leak",             "cheats/cheat_linear_leak.lean"),
+    ("v4", "cheat_linear_slots",            "cheats/cheat_linear_slots.lean"),
+    ("v4", "cheat_linear_branch",           "cheats/cheat_linear_branch.lean"),
+    ("v4", "cheat_linear_stream_amplify",   "cheats/cheat_linear_stream_amplify.lean"),
+    ("v4", "cheat_linear_handle_confusion", "cheats/cheat_linear_handle_confusion.lean"),
     ("v5", "cheat_irreversible",      "cheats/cheat_irreversible.lean"),
     ("v5", "cheat_crn_nonconserving", "cheats/cheat_crn_nonconserving.lean"),
     ("v5", "cheat_cheri_oob",         "cheats/cheat_cheri_oob.lean"),
