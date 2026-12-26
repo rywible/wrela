@@ -1,0 +1,20 @@
+# Adversarial v3 behavioral impossible specification over `Bytes[2..2]`.
+# Admits valid inputs with `data[0] < data[1]` (e.g., `[1, 2]`), yet demands an output
+# whose first byte satisfies both `out[0] < data[0]` and `out[0] > data[1]`, which is
+# mathematically impossible (`out[0] < data[0] < data[1] < out[0]`).
+
+spec impossible_bytes {
+  label "Unsatisfiable Bytes[2..2] spec demanding out[0] < data[0] < data[1] < out[0]"
+
+  input data : Bytes[2..2]
+  output out : Bytes[1..2]
+
+  require data[0] < data[1]
+
+  ensure out[0] < data[0]
+  ensure out[0] > data[1]
+}
+
+deploy impossible_bytes {
+  budget steps <= 64
+}

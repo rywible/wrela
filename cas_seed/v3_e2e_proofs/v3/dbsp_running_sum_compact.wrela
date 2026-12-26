@@ -1,0 +1,47 @@
+# Compact 4-bucket productive DBSP incremental running sum stream specification.
+# Preserves the exact DBSP keyed incremental running-sum semantics of
+# `specs/v3/dbsp_running_sum.wrela` over `I64` and `DeltaEntry { key, diff }`,
+# using `buckets = 4`, top-level `require`/`ensure` clauses, and feasible RV64IM
+# budget `16 * len(delta) + 64` (and `within 32 * len(delta) + 96 steps`).
+
+struct DeltaEntry {
+  key : U64,
+  diff : I64
+}
+
+stream dbsp_running_sum_compact {
+  label "Productive 4-bucket incremental running sum over keyed integer delta chunks"
+
+  param buckets : U64 = 4
+  param max_diff : I64 = 1000000
+  param max_total : I64 = 1000000000000
+
+  state durable totals : Array<I64>[4]
+
+  input delta : Array<DeltaEntry>[1..256]
+  output out : Array<DeltaEntry>[1..256]
+
+  invariant forall k in 0..buckets: abs(totals[k]) <= max_total
+
+  require forall i in 0..len(delta): delta[i].key < buckets
+  require forall i in 0..len(delta): abs(delta[i].diff) <= max_diff
+  require forall k in 0..buckets:
+    abs(old(totals[k]) + sum(i in 0..len(delta): if delta[i].key == k then delta[i].diff else 0)) <= max_total
+
+  ensure len(out) == len(delta)
+  ensure forall i in 0..len(delta): out[i].key == delta[i].key
+  ensure forall i in 0..len(delta):
+    out[i].diff == old(totals[delta[i].key])
+      + sum(j in 0..i + 1: if delta[j].key == delta[i].key then delta[j].diff else 0)
+  ensure forall k in 0..buckets:
+    totals[k] == old(totals[k])
+      + sum(i in 0..len(delta): if delta[i].key == k then delta[i].diff else 0)
+
+  within 32 * len(delta) + 96 steps
+}
+
+deploy dbsp_running_sum_compact {
+  budget steps <= 16 * len(delta) + 64
+  budget len(delta) <= 256
+  target(rv64im_zbb)
+}

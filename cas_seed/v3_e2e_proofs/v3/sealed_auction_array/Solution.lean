@@ -1,0 +1,3112 @@
+/-
+  sealed_auction_array/Solution.lean:
+  Real 6-kernel-verified CONSTANT-TIME RV64IM binary and zero-`sorry` proof for
+  `cas_seed/v3_e2e_proofs/v3/sealed_auction_array.wrela`, matching the EXACT
+  `Challenge.lean` emitted by `crates/wrela-spec` (`emit_v3_challenge_lean`).
+
+  Implements a 95-instruction branchless constant-time RV64IM sealed-bid auction:
+  - State: `bids : Array<U64>[4] secret`, `closed : Bool = false`, `winner : U64 = 0`
+  - `cmd = 0` (`bid(user, amount)`): branches ONLY on public `closed != 0` and public `user >= 4`;
+    updates `bids[0..3]` completely branchlessly via arithmetic bitmasks (ZERO secret-dependent
+    branches, ZERO secret-dependent memory addresses!).
+  - `cmd = 1` (`close()`): rejects iff `closed == 1`; on `closed != 1` (covering both valid
+    `closed == 0` AND any corrupted `closed >= 2` for 1-step self-stabilization!), computes
+    `argmax(bids)` completely branchlessly via `SLTU` + arithmetic masks, writes `closed = 1`
+    and `winner = argmax`, and replies `ok(winner)`.
+  - Proves ALL 5 theorems of `Challenge.lean`:
+    1. `candidate_words_exact`
+    2. `candidate_cost_exact`
+    3. `candidate_total_correct` (`TotalCorrectV3Spec`, including real 2-run `DeclassifyingNI`
+       over `stepNWithObs`, the `hyper` clause on `public_outputs`/`branch_trace`/`mem_trace`/`cost`,
+       and 1-step `SelfStabilizing 1` recovery!)
+    4. `candidate_budget_ok` (`WithinBudgetV3Spec`: 47 steps <= 256)
+    5. `spec_non_vacuous` (`NonVacuousV3`: `ReachableFromInitV3` accept + reject witnesses for BOTH
+       `bid` and `close`)
+
+  ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
+-/
+import Wrela.Constitution.V3Semantics
+
+open Wrela.Isa.Rv64
+open Wrela.Semantics
+open Wrela.Constitution
+open Wrela.Constitution.V3Semantics
+open Wrela.Core.DataAndStreams
+open Wrela.Core.HyperProbReflect
+open Wrela.Core.RelationsAndOwnership
+
+def candidateWords : List (BitVec 32) :=
+  [ 0x00053383#32, 0x00853e03#32, 0x01053e83#32, 0x01853f03#32, 0x02053283#32, 0x02853303#32
+  , 0x00060863#32, 0x00100a13#32, 0x09460e63#32, 0x1300006f#32
+  , 0x12029663#32, 0x00400a13#32, 0x1346f263#32
+  , 0x0006cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x00774ab3#32, 0x01fafab3#32, 0x0153c3b3#32
+  , 0x0016cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01c74ab3#32, 0x01fafab3#32, 0x015e4e33#32
+  , 0x0026cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01d74ab3#32, 0x01fafab3#32, 0x015eceb3#32
+  , 0x0036cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01e74ab3#32, 0x01fafab3#32, 0x015f4f33#32
+  , 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02083023#32, 0x02083423#32
+  , 0x00000513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32
+  , 0x09428c63#32, 0x00038a13#32, 0x00000a93#32
+  , 0x01ca3fb3#32, 0x41f00fb3#32, 0x01ca4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x001acb93#32, 0x01fbfbb3#32, 0x017acab3#32
+  , 0x01da3fb3#32, 0x41f00fb3#32, 0x01da4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x002acb93#32, 0x01fbfbb3#32, 0x017acab3#32
+  , 0x01ea3fb3#32, 0x41f00fb3#32, 0x01ea4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x003acb93#32, 0x01fbfbb3#32, 0x017acab3#32
+  , 0x00100c13#32
+  , 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x03883023#32, 0x03583423#32
+  , 0x00000513#32, 0x000a8593#32, 0x00000613#32, 0x00008067#32
+  , 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02583023#32, 0x02683423#32
+  , 0x00100513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32 ]
+
+def candidateCostBound : Wrela.Constitution.CostBound :=
+  { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 31 }
+    mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }
+    branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }
+    mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
+
+theorem candidate_words_exact :
+candidateWords = [0x00053383#32, 0x00853e03#32, 0x01053e83#32, 0x01853f03#32, 0x02053283#32, 0x02853303#32, 0x00060863#32, 0x00100a13#32, 0x09460e63#32, 0x1300006f#32, 0x12029663#32, 0x00400a13#32, 0x1346f263#32, 0x0006cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x00774ab3#32, 0x01fafab3#32, 0x0153c3b3#32, 0x0016cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01c74ab3#32, 0x01fafab3#32, 0x015e4e33#32, 0x0026cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01d74ab3#32, 0x01fafab3#32, 0x015eceb3#32, 0x0036cf93#32, 0x001fbf93#32, 0x41f00fb3#32, 0x01e74ab3#32, 0x01fafab3#32, 0x015f4f33#32, 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02083023#32, 0x02083423#32, 0x00000513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32, 0x09428c63#32, 0x00038a13#32, 0x00000a93#32, 0x01ca3fb3#32, 0x41f00fb3#32, 0x01ca4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x001acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x01da3fb3#32, 0x41f00fb3#32, 0x01da4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x002acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x01ea3fb3#32, 0x41f00fb3#32, 0x01ea4b33#32, 0x01fb7b33#32, 0x016a4a33#32, 0x003acb93#32, 0x01fbfbb3#32, 0x017acab3#32, 0x00100c13#32, 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x03883023#32, 0x03583423#32, 0x00000513#32, 0x000a8593#32, 0x00000613#32, 0x00008067#32, 0x00783023#32, 0x01c83423#32, 0x01d83823#32, 0x01e83c23#32, 0x02583023#32, 0x02683423#32, 0x00100513#32, 0x00000593#32, 0x00000613#32, 0x00008067#32] := rfl
+
+theorem candidate_cost_exact :
+candidateCostBound = { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 31 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 12 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } } := rfl
+
+namespace SealedAuctionArrayProof
+
+/-! ## 1. Exact Spec Abbreviations -/
+
+private abbrev targetMachine : V3MachineSpec :=
+  { name := "SealedAuctionArray"
+    params := []
+    structs := []
+    enums := []
+    defs := []
+    vocabs := []
+    states :=
+      [ { name := "bids", durability := V3Durability.durable,
+          ty := V3Type.graded false V3Secrecy.sec (V3Type.array V3Type.u64 4 4), init := none }
+      , { name := "closed", durability := V3Durability.durable,
+          ty := V3Type.bool, init := some (V3Expr.boolLit false) }
+      , { name := "winner", durability := V3Durability.durable,
+          ty := V3Type.u64, init := some (V3Expr.u64Lit 0#64) } ]
+    effects := []
+    externPorts := []
+    entropies := []
+    invariants :=
+      [ V3Expr.binOp V3BinOp.implies
+          (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+          (V3Expr.binOp V3BinOp.eq (V3Expr.var "winner") (V3Expr.u64Lit 0#64)) ]
+    recovers := [{ steps := 1, viaHandler := none }]
+    hypers :=
+      [ { run1 := "run1"
+          run2 := "run2"
+          body :=
+            V3Expr.binOp V3BinOp.implies
+              (V3Expr.binOp V3BinOp.and
+                (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_inputs") (V3Expr.hyperField "run2" "public_inputs"))
+                (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "declassified") (V3Expr.hyperField "run2" "declassified")))
+              (V3Expr.binOp V3BinOp.and
+                (V3Expr.binOp V3BinOp.and
+                  (V3Expr.binOp V3BinOp.and
+                    (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_outputs") (V3Expr.hyperField "run2" "public_outputs"))
+                    (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "branch_trace") (V3Expr.hyperField "run2" "branch_trace")))
+                  (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "mem_trace") (V3Expr.hyperField "run2" "mem_trace")))
+                (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "cost") (V3Expr.hyperField "run2" "cost"))) } ]
+    handlers :=
+      [ { name := "bid"
+          cmdId := 0
+          params :=
+            [ ⟨"user", V3Type.u64⟩
+            , ⟨"amount", V3Type.graded false V3Secrecy.sec V3Type.u64⟩ ]
+          okTy := V3Type.unit
+          stmts :=
+            [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+            , V3Stmt.nextAssign (V3LValue.index (V3LValue.var "bids") (V3Expr.var "user")) (V3Expr.var "amount")
+            , V3Stmt.replyOk V3Expr.unitLit ] }
+      , { name := "close"
+          cmdId := 1
+          params := []
+          okTy := V3Type.u64
+          stmts :=
+            [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+            , V3Stmt.declassify (V3Expr.call "argmax" [V3Expr.var "bids"]) none none
+            , V3Stmt.nextAssign (V3LValue.var "closed") (V3Expr.boolLit true)
+            , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
+            , V3Stmt.replyOk (V3Expr.var "winner") ] } ] }
+
+private abbrev targetSpec : V3Spec := V3Spec.machine targetMachine
+
+private abbrev targetDeploy : DeployBudgetV3Spec :=
+  { stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 256 }
+    maxEffects := 0
+    streamWithinSteps := none
+    encodeStepBudget := none
+    decodeStepBudget := none
+    expectedStepsNum := none
+    expectedStepsDen := none }
+
+/-! ## 2. Pure Mathematical Model & Bitwise Mask Lemmas -/
+
+private def mkBids (b0 b1 b2 b3 : U64) : V3Val :=
+  V3Val.arr [V3Val.u64 b0, V3Val.u64 b1, V3Val.u64 b2, V3Val.u64 b3]
+
+private def mkState (b0 b1 b2 b3 : U64) (closed : Bool) (winner : U64) : List V3Val :=
+  [mkBids b0 b1 b2 b3, V3Val.bool closed, V3Val.u64 winner]
+
+private def argmaxStep (bv bi cand : U64) (k : U64) : U64 × U64 :=
+  if BitVec.ult bv cand then (cand, k) else (bv, bi)
+
+private def argmax4 (b0 b1 b2 b3 : U64) : U64 :=
+  let (v1, i1) := argmaxStep b0 0#64 b1 1#64
+  let (v2, i2) := argmaxStep v1 i1 b2 2#64
+  let (_,  i3) := argmaxStep v2 i2 b3 3#64
+  i3
+
+private theorem bv_xor_zero_iff (a b : U64) :
+    (a ^^^ b = 0#64) ↔ a = b := by
+  constructor
+  · intro h
+    have := congrArg (· ^^^ b) h
+    simpa [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero, BitVec.zero_xor] using this
+  · intro h; subst h; exact BitVec.xor_self
+
+private theorem mask_select_eq (cond : Bool) (a b : U64) :
+    let m : U64 := 0#64 - (if cond then 1#64 else 0#64)
+    a ^^^ ((a ^^^ b) &&& m) = if cond then b else a := by
+  cases cond
+  · simp [BitVec.and_zero, BitVec.xor_zero]
+  · simp only [↓reduceIte]
+    have hm : (0#64 - 1#64 : U64) = BitVec.allOnes 64 := by decide
+    rw [hm, BitVec.and_allOnes]
+    have hcomm : a ^^^ (a ^^^ b) = (a ^^^ a) ^^^ b := (BitVec.xor_assoc a a b).symm
+    rw [hcomm, BitVec.xor_self, BitVec.zero_xor]
+
+private theorem mask_select_symm (cond : Bool) (a b : U64) :
+    let m : U64 := 0#64 - (if cond then 1#64 else 0#64)
+    a ^^^ ((b ^^^ a) &&& m) = if cond then b else a := by
+  rw [BitVec.xor_comm b a]
+  exact mask_select_eq cond a b
+
+private theorem sltiu_1_eq_eq0 (w : U64) :
+    BitVec.ult w 1#64 = (w == 0#64) := by
+  unfold BitVec.ult
+  by_cases h : w = 0#64
+  · subst h; decide
+  · have hnz : w.toNat ≠ 0 := fun hz => h (BitVec.eq_of_toNat_eq hz)
+    have hbeq : (w == 0#64) = false := beq_false_of_ne h
+    rw [hbeq]
+    simp only [BitVec.toNat_ofNat, decide_eq_false_iff_not]
+    omega
+
+private theorem bid_mask_slot_eq (user amount cur k : U64) :
+    let m : U64 := 0#64 - (if BitVec.ult (user ^^^ k) 1#64 then 1#64 else 0#64)
+    cur ^^^ ((amount ^^^ cur) &&& m) = if user = k then amount else cur := by
+  dsimp only
+  rw [sltiu_1_eq_eq0]
+  have hcond : (user ^^^ k == 0#64) = decide (user = k) := by
+    by_cases h : user = k
+    · subst h; simp [BitVec.xor_self]
+    · have hne : user ^^^ k ≠ 0#64 := fun hz => h ((bv_xor_zero_iff user k).mp hz)
+      simp [beq_false_of_ne hne, h]
+  rw [hcond]
+  have hsel := mask_select_symm (decide (user = k)) cur amount
+  dsimp only at hsel
+  rw [hsel]
+  by_cases h : user = k <;> simp [h]
+
+private theorem v3ValLtBool_u64 (a b : U64) :
+    v3ValLtBool (V3Val.u64 a) (V3Val.u64 b) = some (decide (a.toNat < b.toNat)) := by
+  unfold v3ValLtBool v3ValOrd
+  dsimp only
+  congr 1
+  apply decide_eq_decide.mpr
+  exact Int.ofNat_lt
+
+private theorem v3ArgExtremum_argmax4 (b0 b1 b2 b3 : U64) :
+    v3ArgExtremum true
+      [(0#64, V3Val.u64 b0), (1#64, V3Val.u64 b1), (2#64, V3Val.u64 b2), (3#64, V3Val.u64 b3)] =
+      V3Val.u64 (argmax4 b0 b1 b2 b3) := by
+  unfold v3ArgExtremum argmax4 argmaxStep
+  simp only [List.foldl_cons, List.foldl_nil, v3ValLtBool_u64, BitVec.ult, ↓reduceIte]
+  have step_eq : ∀ (bv bi cand k : U64), bi.toNat < k.toNat →
+      (if decide (bv.toNat < cand.toNat) ||
+          ((!decide (bv.toNat < cand.toNat) && !decide (cand.toNat < bv.toNat)) &&
+            decide (k.toNat < bi.toNat)) then
+        some (k, V3Val.u64 cand)
+      else some (bi, V3Val.u64 bv)) =
+      if decide (bv.toNat < cand.toNat) then some (k, V3Val.u64 cand) else some (bi, V3Val.u64 bv) := by
+    intro bv bi cand k hlt
+    have hf : decide (k.toNat < bi.toNat) = false := by simp; omega
+    simp [hf]
+  have h01 : (0#64 : U64).toNat < (1#64 : U64).toNat := by decide
+  rw [step_eq b0 0#64 b1 1#64 h01]
+  by_cases h1 : b0.toNat < b1.toNat
+  · simp only [h1, decide_true, ↓reduceIte, v3ValLtBool_u64]
+    have h12 : (1#64 : U64).toNat < (2#64 : U64).toNat := by decide
+    rw [step_eq b1 1#64 b2 2#64 h12]
+    by_cases h2 : b1.toNat < b2.toNat
+    · simp only [h2, decide_true, ↓reduceIte, v3ValLtBool_u64]
+      have h23 : (2#64 : U64).toNat < (3#64 : U64).toNat := by decide
+      rw [step_eq b2 2#64 b3 3#64 h23]
+      by_cases h3 : b2.toNat < b3.toNat <;> simp [h3]
+    · simp only [h2, decide_false, Bool.false_eq_true, ↓reduceIte, v3ValLtBool_u64]
+      have h13 : (1#64 : U64).toNat < (3#64 : U64).toNat := by decide
+      rw [step_eq b1 1#64 b3 3#64 h13]
+      by_cases h3 : b1.toNat < b3.toNat <;> simp [h3]
+  · simp only [h1, decide_false, Bool.false_eq_true, ↓reduceIte, v3ValLtBool_u64]
+    have h02 : (0#64 : U64).toNat < (2#64 : U64).toNat := by decide
+    rw [step_eq b0 0#64 b2 2#64 h02]
+    by_cases h2 : b0.toNat < b2.toNat
+    · simp only [h2, decide_true, ↓reduceIte, v3ValLtBool_u64]
+      have h23 : (2#64 : U64).toNat < (3#64 : U64).toNat := by decide
+      rw [step_eq b2 2#64 b3 3#64 h23]
+      by_cases h3 : b2.toNat < b3.toNat <;> simp [h3]
+    · simp only [h2, decide_false, Bool.false_eq_true, ↓reduceIte, v3ValLtBool_u64]
+      have h03 : (0#64 : U64).toNat < (3#64 : U64).toNat := by decide
+      rw [step_eq b0 0#64 b3 3#64 h03]
+      by_cases h3 : b0.toNat < b3.toNat <;> simp [h3]
+
+private theorem eval_argmax_bids (fuel : Nat) (env : V3Env) (hdefs : env.defs = [])
+    (b0 b1 b2 b3 : U64) (hb : lookupStr env.vars "bids" = some (mkBids b0 b1 b2 b3)) :
+    evalV3Expr (fuel + 2) env (V3Expr.call "argmax" [V3Expr.var "bids"]) =
+      V3Val.u64 (argmax4 b0 b1 b2 b3) := by
+  have hvar : evalV3Expr (fuel + 1) env (V3Expr.var "bids") = mkBids b0 b1 b2 b3 := by
+    simp [evalV3Expr, hb]
+  simp [evalV3Expr, hdefs]
+  have h1 : ∀ (M : (V3Expr → Option V3Val) → List V3Expr → Option (List V3Val)),
+      M (fun x => match evalV3Expr (fuel + 1) env x with | .err => none | w => some w) [V3Expr.var "bids"] =
+        some [mkBids b0 b1 b2 b3] →
+      (match M (fun x => match evalV3Expr (fuel + 1) env x with | .err => none | w => some w) [V3Expr.var "bids"] with
+       | none => V3Val.err
+       | some argVals => (evalV3Builtin env "argmax" argVals).getD V3Val.err) =
+        V3Val.u64 (argmax4 b0 b1 b2 b3) := by
+    intro M hM
+    rw [hM]
+    change v3ArgExtremum true
+      [(0#64, V3Val.u64 b0), (1#64, V3Val.u64 b1), (2#64, V3Val.u64 b2), (3#64, V3Val.u64 b3)] = _
+    exact v3ArgExtremum_argmax4 b0 b1 b2 b3
+  apply h1
+  conv => lhs; whnf
+  dsimp only
+  rw [hvar]
+  rfl
+
+/-! ## 3. Flat `stepWithObs` Combinators & Fixed Side-Channel Trace Lemmas -/
+
+private def obsAlu (idx : Nat) : ObsEvent :=
+  { pc := CODE_BASE + BitVec.ofNat 64 (4 * idx), memAddr := none, varLatencyOps := none, cost := { alu := 1 } }
+
+private def obsBranch (idx : Nat) : ObsEvent :=
+  { pc := CODE_BASE + BitVec.ofNat 64 (4 * idx), memAddr := none, varLatencyOps := none, cost := { branch := 1 } }
+
+private def obsMem (idx : Nat) (addr : Word) : ObsEvent :=
+  { pc := CODE_BASE + BitVec.ofNat 64 (4 * idx), memAddr := some addr, varLatencyOps := none, cost := { mem := 1 } }
+
+private theorem code_at (s : MachineState) (hcode : s.code = loadWords CODE_BASE candidateWords)
+    (k : Nat) (hk : 4 * k < 2 ^ 64) (w : InstWord) (hw : candidateWords[k]? = some w) :
+    s.code (CODE_BASE + BitVec.ofNat 64 (4 * k)) = some w := by
+  rw [hcode]
+  have h := loadWords_at CODE_BASE candidateWords k hk
+  rw [hw] at h
+  exact h
+
+private theorem stepNWithObs_halt_unique {s s1 s2 : MachineState} {tr1 tr2 : List ObsEvent} {k1 k2 : Nat}
+    (hcode : s.code HALT_ADDR = none)
+    (h1 : stepNWithObs k1 s = some (s1, tr1)) (hh1 : s1.pc = HALT_ADDR)
+    (h2 : stepNWithObs k2 s = some (s2, tr2)) (hh2 : s2.pc = HALT_ADDR) :
+    k1 = k2 ∧ s1 = s2 ∧ tr1 = tr2 := by
+  have hk : k1 = k2 :=
+    (stepN_halt_unique hcode
+      (by have h := stepNWithObs_fst_eq_stepN k1 s; rw [h1] at h; exact h.symm) hh1
+      (by have h := stepNWithObs_fst_eq_stepN k2 s; rw [h2] at h; exact h.symm) hh2).1
+  subst hk
+  rw [h1, Option.some.injEq, Prod.mk.injEq] at h2
+  exact ⟨rfl, h2.1, h2.2⟩
+
+private theorem obs_alu_step (s : MachineState) (idx : Nat) (i : Instr) (rd : Reg) (v : Word)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc : s.code s.pc = some (encode i))
+    (hvalid : i.validEncoding)
+    (hmem : instrMemAddr s i = none)
+    (hvar : instrVarLatencyObs s i = none)
+    (hcost : instrCost i = { alu := 1 })
+    (hstep : step s = some (((s.setReg rd v).setPC (s.pc + 4#64)).addCost { alu := 1 })) :
+    ∃ s',
+      stepWithObs s = some (s', obsAlu idx) ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1)) ∧
+      s'.cost = s.cost.add { alu := 1 } ∧
+      (∀ r, r ≠ .x0 → r ≠ rd → s'.getReg r = s.getReg r) ∧
+      (rd ≠ .x0 → s'.getReg rd = v) := by
+  have hobs := stepWithObs_of_encode hc hvalid hstep
+  rw [hpc, hmem, hvar, hcost] at hobs
+  refine ⟨_, hobs,
+    by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
+    by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
+    ?_,
+    by by_cases h0 : rd = .x0 <;> (simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost]; rfl),
+    ?_, ?_⟩
+  · simp only [MachineState.setPC, MachineState.addCost]
+    rw [BitVec.add_assoc]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+    omega
+  · intro r hr0 hne
+    by_cases h0 : rd = .x0 <;>
+      simp [h0, MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.addCost, hr0, hne]
+  · intro hrd0
+    simp [MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.addCost, hrd0]
+
+private theorem obs_ld_step (s : MachineState) (idx : Nat) (rd rs1 : Reg) (imm : BitVec 12) (addr : Word)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc : s.code s.pc = some (encode (.LD rd rs1 imm)))
+    (haddr : s.getReg rs1 + BitVec.signExtend 64 imm = addr)
+    (hval : isValidAlignedAddr addr 8 = true) :
+    ∃ s',
+      stepWithObs s = some (s', obsMem idx addr) ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1)) ∧
+      s'.cost = s.cost.add { mem := 1 } ∧
+      (∀ r, r ≠ .x0 → r ≠ rd → s'.getReg r = s.getReg r) ∧
+      (rd ≠ .x0 → s'.getReg rd = readDword s.mem addr) := by
+  have hstep := step_LD s rd rs1 imm hc (by rwa [haddr])
+  have hobs := stepWithObs_of_encode hc trivial hstep
+  have hma : instrMemAddr s (.LD rd rs1 imm) = some addr := by
+    simp [instrMemAddr, instrReadFootprint, haddr]
+  rw [hpc, hma] at hobs
+  refine ⟨_, hobs,
+    by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
+    by by_cases h0 : rd = .x0 <;> simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost],
+    ?_,
+    by by_cases h0 : rd = .x0 <;> (simp [h0, MachineState.setReg, MachineState.setPC, MachineState.addCost]; rfl),
+    ?_, ?_⟩
+  · simp only [MachineState.setPC, MachineState.addCost]
+    rw [BitVec.add_assoc]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+    omega
+  · intro r hr0 hne
+    by_cases h0 : rd = .x0 <;>
+      simp [h0, MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.addCost, hr0, hne]
+  · intro hrd0
+    have hget : (((s.setReg rd (readDword s.mem (s.getReg rs1 + BitVec.signExtend 64 imm))).setPC
+        (CODE_BASE + BitVec.ofNat 64 (4 * idx) + 4#64)).addCost { mem := 1 }).getReg rd =
+        readDword s.mem (s.getReg rs1 + BitVec.signExtend 64 imm) := by
+      simp [MachineState.getReg, MachineState.setReg, MachineState.setPC, MachineState.addCost, hrd0]
+    rw [hget, haddr]
+
+private theorem obs_sd_step (s : MachineState) (idx : Nat) (rs1 rs2 : Reg) (imm : BitVec 12) (addr : Word)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc : s.code s.pc = some (encode (.SD rs1 rs2 imm)))
+    (haddr : s.getReg rs1 + BitVec.signExtend 64 imm = addr)
+    (hval : isValidAlignedAddr addr 8 = true) :
+    ∃ s',
+      stepWithObs s = some (s', obsMem idx addr) ∧
+      s'.code = s.code ∧ s'.mem = writeDword s.mem addr (s.getReg rs2) ∧
+      s'.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1)) ∧
+      s'.cost = s.cost.add { mem := 1 } ∧
+      (∀ r, s'.getReg r = s.getReg r) := by
+  have hstep := step_SD s rs1 rs2 imm hc (by rwa [haddr])
+  have hobs := stepWithObs_of_encode hc trivial hstep
+  have hma : instrMemAddr s (.SD rs1 rs2 imm) = some addr := by
+    simp [instrMemAddr, instrReadFootprint, instrWriteFootprint, haddr]
+  rw [hpc, hma] at hobs
+  refine ⟨_, hobs, rfl, by rw [← haddr]; rfl, ?_, rfl, fun _ => rfl⟩
+  simp only [MachineState.setPC, MachineState.addCost]
+  rw [BitVec.add_assoc]
+  congr 1
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+  omega
+
+private theorem obs_branch_step (s : MachineState) (idx : Nat) (i : Instr) (pc' : Word)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc : s.code s.pc = some (encode i))
+    (hvalid : i.validEncoding)
+    (hmem : instrMemAddr s i = none)
+    (hvar : instrVarLatencyObs s i = none)
+    (hcost : instrCost i = { branch := 1 })
+    (hstep : step s = some ((s.setPC pc').addCost { branch := 1 })) :
+    ∃ s',
+      stepWithObs s = some (s', obsBranch idx) ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.pc = pc' ∧
+      s'.cost = s.cost.add { branch := 1 } ∧
+      (∀ r, s'.getReg r = s.getReg r) := by
+  have hobs := stepWithObs_of_encode hc hvalid hstep
+  rw [hpc, hmem, hvar, hcost] at hobs
+  exact ⟨_, hobs, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+
+private theorem obs_jal_x0_step (s : MachineState) (idx : Nat) (imm : BitVec 21) (pc' : Word)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc : s.code s.pc = some (encode (.JAL .x0 imm)))
+    (heven : imm.toNat % 2 = 0)
+    (htarg : s.pc + BitVec.signExtend 64 imm = pc')
+    (halign : isAlignedPC pc' = true) :
+    ∃ s',
+      stepWithObs s = some (s', obsBranch idx) ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.pc = pc' ∧
+      s'.cost = s.cost.add { branch := 1 } ∧
+      (∀ r, s'.getReg r = s.getReg r) := by
+  have hstep := step_JAL s .x0 imm hc heven (by rw [htarg]; exact halign)
+  rw [htarg] at hstep
+  have hobs := stepWithObs_of_encode hc heven hstep
+  rw [hpc] at hobs
+  refine ⟨_, hobs, rfl, rfl, rfl, rfl, fun r => rfl⟩
+
+private theorem obs_jalr_x0_step (s : MachineState) (idx : Nat)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc : s.code s.pc = some (encode (.JALR .x0 .x1 0#12)))
+    (hx1 : s.getReg .x1 = HALT_ADDR) :
+    ∃ s',
+      stepWithObs s = some (s', obsBranch idx) ∧
+      s'.code = s.code ∧ s'.mem = s.mem ∧ s'.pc = HALT_ADDR ∧
+      s'.cost = s.cost.add { branch := 1 } ∧
+      (∀ r, s'.getReg r = s.getReg r) := by
+  have hret : (s.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64 = HALT_ADDR := by
+    rw [hx1]; decide
+  have hstep := step_JALR s .x0 .x1 0#12 hc (by rw [hret]; decide)
+  rw [hret] at hstep
+  have hobs := stepWithObs_of_encode hc trivial hstep
+  rw [hpc] at hobs
+  exact ⟨_, hobs, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+
+/-! ## 4. Memory Helper Lemmas for 6-Word State at `IN_BASE` and `OUT_BASE` -/
+
+private theorem writeDword_byte_ne (m : Word → BitVec 8) (base v addr : Word)
+    (hne : ∀ k : Nat, k < 8 → addr ≠ base + BitVec.ofNat 64 k) :
+    writeDword m base v addr = m addr := by
+  unfold writeDword writeByte
+  have h0 : addr ≠ base := by simpa [BitVec.add_zero] using hne 0 (by decide)
+  have h1 := hne 1 (by decide)
+  have h2 := hne 2 (by decide)
+  have h3 := hne 3 (by decide)
+  have h4 := hne 4 (by decide)
+  have h5 := hne 5 (by decide)
+  have h6 := hne 6 (by decide)
+  have h7 := hne 7 (by decide)
+  simp [h0, h1, h2, h3, h4, h5, h6, h7]
+
+private theorem readDword_writeDword_out_ne (m : Word → BitVec 8) (i j : Nat)
+    (hi : i < 6) (hj : j < 6) (hne : i ≠ j) (v : Word) :
+    readDword (writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) v)
+      (OUT_BASE + BitVec.ofNat 64 (8 * i)) =
+      readDword m (OUT_BASE + BitVec.ofNat 64 (8 * i)) := by
+  have hbyte : ∀ k1 < 8, ∀ k2 < 8,
+      OUT_BASE + BitVec.ofNat 64 (8 * i) + BitVec.ofNat 64 k1 ≠
+        OUT_BASE + BitVec.ofNat 64 (8 * j) + BitVec.ofNat 64 k2 := by
+    intro k1 hk1 k2 hk2 heq
+    have hto := congrArg BitVec.toNat heq
+    have hO : OUT_BASE.toNat = 0x40004000 := by decide
+    simp only [BitVec.toNat_add, hO, BitVec.toNat_ofNat] at hto
+    omega
+  have hb : ∀ k : Nat, k < 8 →
+      writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * j)) v
+        (OUT_BASE + BitVec.ofNat 64 (8 * i) + BitVec.ofNat 64 k) =
+        m (OUT_BASE + BitVec.ofNat 64 (8 * i) + BitVec.ofNat 64 k) :=
+    fun k hk => writeDword_byte_ne m _ v _ (fun k2 hk2 => hbyte k hk k2 hk2)
+  unfold readDword
+  have h0 := hb 0 (by decide)
+  have h1 := hb 1 (by decide)
+  have h2 := hb 2 (by decide)
+  have h3 := hb 3 (by decide)
+  have h4 := hb 4 (by decide)
+  have h5 := hb 5 (by decide)
+  have h6 := hb 6 (by decide)
+  have h7 := hb 7 (by decide)
+  simp only [BitVec.add_zero] at h0
+  rw [h0, h1, h2, h3, h4, h5, h6, h7]
+
+private theorem write6_readOutWords (m : Word → BitVec 8) (w0 w1 w2 w3 w4 w5 : Word) :
+    let m1 := writeDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) w0
+    let m2 := writeDword m1 (OUT_BASE + BitVec.ofNat 64 (8 * 1)) w1
+    let m3 := writeDword m2 (OUT_BASE + BitVec.ofNat 64 (8 * 2)) w2
+    let m4 := writeDword m3 (OUT_BASE + BitVec.ofNat 64 (8 * 3)) w3
+    let m5 := writeDword m4 (OUT_BASE + BitVec.ofNat 64 (8 * 4)) w4
+    let m6 := writeDword m5 (OUT_BASE + BitVec.ofNat 64 (8 * 5)) w5
+    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = w0 ∧
+    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = w1 ∧
+    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = w2 ∧
+    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = w3 ∧
+    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = w4 ∧
+    readDword m6 (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = w5 := by
+  intro m1 m2 m3 m4 m5 m6
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [readDword_writeDword_out_ne m5 0 5 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m4 0 4 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m3 0 3 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m2 0 2 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m1 0 1 (by decide) (by decide) (by decide),
+        readDword_writeDword_same]
+  · rw [readDword_writeDword_out_ne m5 1 5 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m4 1 4 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m3 1 3 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m2 1 2 (by decide) (by decide) (by decide),
+        readDword_writeDword_same]
+  · rw [readDword_writeDword_out_ne m5 2 5 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m4 2 4 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m3 2 3 (by decide) (by decide) (by decide),
+        readDword_writeDword_same]
+  · rw [readDword_writeDword_out_ne m5 3 5 (by decide) (by decide) (by decide),
+        readDword_writeDword_out_ne m4 3 4 (by decide) (by decide) (by decide),
+        readDword_writeDword_same]
+  · rw [readDword_writeDword_out_ne m5 4 5 (by decide) (by decide) (by decide),
+        readDword_writeDword_same]
+  · exact readDword_writeDword_same m5 _ w5
+
+private theorem decode_u64_mem (m : Word → BitVec 8) (fuel off : Nat) :
+    decodeV3ValFromMemAux [] [] OUT_BASE m (fuel + 1) V3Type.u64 off =
+      some (V3Val.u64 (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))), off + 1) := rfl
+
+private theorem decode_bool_mem (m : Word → BitVec 8) (fuel off : Nat) :
+    decodeV3ValFromMemAux [] [] OUT_BASE m (fuel + 1) V3Type.bool off =
+      let w := readDword m (OUT_BASE + BitVec.ofNat 64 (8 * off))
+      if w == 0#64 then some (V3Val.bool false, off + 1)
+      else if w == 1#64 then some (V3Val.bool true, off + 1)
+      else none := rfl
+
+private theorem decode_graded_mem (m : Word → BitVec 8) (fuel off : Nat)
+    (isLin : Bool) (s_ : V3Secrecy) (inner : V3Type) :
+    decodeV3ValFromMemAux [] [] OUT_BASE m (fuel + 1) (V3Type.graded isLin s_ inner) off =
+      decodeV3ValFromMemAux [] [] OUT_BASE m fuel inner off := rfl
+
+private theorem decode_vals_cons_mem (m : Word → BitVec 8) (ty : V3Type) (rest : List V3Type) (off : Nat) :
+    decodeV3ValsFromMem [] [] OUT_BASE m (ty :: rest) off =
+      match decodeV3ValFromMemAux [] [] OUT_BASE m V3_TYPE_FUEL ty off with
+      | none => none
+      | some (v, off') =>
+        match decodeV3ValsFromMem [] [] OUT_BASE m rest off' with
+        | none => none
+        | some (vs, fin) => some (v :: vs, fin) := rfl
+
+private theorem decode_arr4_u64_mem (m : Word → BitVec 8) (fuel : Nat) :
+    decodeV3ValFromMemAux [] [] OUT_BASE m (fuel + 2) (V3Type.array V3Type.u64 4 4) 0 =
+      some (mkBids
+        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)))
+        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1)))
+        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2)))
+        (readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3))), 4) := rfl
+
+private theorem decode_vals_step_mem (m : Word → BitVec 8) (ty : V3Type) (rest : List V3Type)
+    (off off' fin : Nat) (v : V3Val) (vs : List V3Val)
+    (h1 : decodeV3ValFromMemAux [] [] OUT_BASE m V3_TYPE_FUEL ty off = some (v, off'))
+    (h2 : decodeV3ValsFromMem [] [] OUT_BASE m rest off' = some (vs, fin)) :
+    decodeV3ValsFromMem [] [] OUT_BASE m (ty :: rest) off = some (v :: vs, fin) := by
+  rw [decode_vals_cons_mem, h1]; dsimp only; rw [h2]
+
+private theorem decodeV3StateFromMem_6 (m : Word → BitVec 8) (b0 b1 b2 b3 winner : U64) (closed : Bool)
+    (h0 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = b0)
+    (h1 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = b1)
+    (h2 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = b2)
+    (h3 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = b3)
+    (h4 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = if closed then 1#64 else 0#64)
+    (h5 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = winner) :
+    decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE m =
+      some (mkState b0 b1 b2 b3 closed winner, 6) := by
+  have hd0 : decodeV3ValFromMemAux [] [] OUT_BASE m V3_TYPE_FUEL
+      (V3Type.graded false V3Secrecy.sec (V3Type.array V3Type.u64 4 4)) 0 =
+      some (mkBids b0 b1 b2 b3, 4) := by
+    rw [show V3_TYPE_FUEL = 31 + 1 from rfl, decode_graded_mem,
+        show (31 : Nat) = 29 + 2 from rfl, decode_arr4_u64_mem, h0, h1, h2, h3]
+  have hd1 : decodeV3ValFromMemAux [] [] OUT_BASE m V3_TYPE_FUEL V3Type.bool 4 =
+      some (V3Val.bool closed, 5) := by
+    rw [show V3_TYPE_FUEL = 31 + 1 from rfl, decode_bool_mem]
+    dsimp only; rw [h4]; cases closed <;> rfl
+  have hd2 : decodeV3ValFromMemAux [] [] OUT_BASE m V3_TYPE_FUEL V3Type.u64 5 =
+      some (V3Val.u64 winner, 6) := by
+    rw [show V3_TYPE_FUEL = 31 + 1 from rfl, decode_u64_mem, h5]
+  have hnil : decodeV3ValsFromMem [] [] OUT_BASE m [] 6 = some ([], 6) := rfl
+  exact decode_vals_step_mem m _ _ 0 4 6 _ _ hd0
+    (decode_vals_step_mem m _ _ 4 5 6 _ _ hd1
+      (decode_vals_step_mem m _ _ 5 6 6 _ _ hd2 hnil))
+
+private theorem readOutWords_6 (m : Word → BitVec 8) (w0 w1 w2 w3 w4 w5 : Word)
+    (h0 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = w0)
+    (h1 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = w1)
+    (h2 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = w2)
+    (h3 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = w3)
+    (h4 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = w4)
+    (h5 : readDword m (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = w5) :
+    readOutWords m 6 = [w0, w1, w2, w3, w4, w5] := by
+  unfold readOutWords readOutWordsAt
+  have hr : List.range 6 = [0, 1, 2, 3, 4, 5] := by decide
+  rw [hr]
+  simp only [List.map_cons, List.map_nil, h0, h1, h2, h3, h4, h5]
+
+/-! ## 5. Reusable Multi-Instruction `stepNWithObs` Block Lemmas -/
+
+private def obsLoadState : List ObsEvent :=
+  [ obsMem 0 (IN_BASE + BitVec.ofNat 64 (8 * 0))
+  , obsMem 1 (IN_BASE + BitVec.ofNat 64 (8 * 1))
+  , obsMem 2 (IN_BASE + BitVec.ofNat 64 (8 * 2))
+  , obsMem 3 (IN_BASE + BitVec.ofNat 64 (8 * 3))
+  , obsMem 4 (IN_BASE + BitVec.ofNat 64 (8 * 4))
+  , obsMem 5 (IN_BASE + BitVec.ofNat 64 (8 * 5)) ]
+
+private def obsMaskSlot (idx : Nat) : List ObsEvent :=
+  [ obsAlu idx, obsAlu (idx + 1), obsAlu (idx + 2)
+  , obsAlu (idx + 3), obsAlu (idx + 4), obsAlu (idx + 5) ]
+
+private def obsArgmaxStep (idx : Nat) : List ObsEvent :=
+  [ obsAlu idx, obsAlu (idx + 1), obsAlu (idx + 2), obsAlu (idx + 3)
+  , obsAlu (idx + 4), obsAlu (idx + 5), obsAlu (idx + 6), obsAlu (idx + 7) ]
+
+private def obsStoreRet (idx : Nat) : List ObsEvent :=
+  [ obsMem idx       (OUT_BASE + BitVec.ofNat 64 (8 * 0))
+  , obsMem (idx + 1) (OUT_BASE + BitVec.ofNat 64 (8 * 1))
+  , obsMem (idx + 2) (OUT_BASE + BitVec.ofNat 64 (8 * 2))
+  , obsMem (idx + 3) (OUT_BASE + BitVec.ofNat 64 (8 * 3))
+  , obsMem (idx + 4) (OUT_BASE + BitVec.ofNat 64 (8 * 4))
+  , obsMem (idx + 5) (OUT_BASE + BitVec.ofNat 64 (8 * 5))
+  , obsAlu (idx + 6), obsAlu (idx + 7), obsAlu (idx + 8), obsBranch (idx + 9) ]
+
+-- Exact fixed traces for each of the 6 public-control paths (ZERO secret dependence!)
+private def traceBidAccept : List ObsEvent :=
+  obsLoadState ++ [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++
+  obsMaskSlot 13 ++ obsMaskSlot 19 ++ obsMaskSlot 25 ++ obsMaskSlot 31 ++
+  obsStoreRet 37
+
+private def traceBidClosedReject : List ObsEvent :=
+  obsLoadState ++ [obsBranch 6, obsBranch 10] ++ obsStoreRet 85
+
+private def traceBidOobReject : List ObsEvent :=
+  obsLoadState ++ [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++ obsStoreRet 85
+
+private def traceCloseAccept : List ObsEvent :=
+  obsLoadState ++ [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47, obsAlu 48, obsAlu 49] ++
+  obsArgmaxStep 50 ++ obsArgmaxStep 58 ++ obsArgmaxStep 66 ++ [obsAlu 74] ++
+  obsStoreRet 75
+
+private def traceCloseReject : List ObsEvent :=
+  obsLoadState ++ [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47] ++ obsStoreRet 85
+
+private def traceUnknownCmd : List ObsEvent :=
+  obsLoadState ++ [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 9] ++ obsStoreRet 85
+
+-- Block 1: Load 6 state words (idx 0..5)
+private theorem exec_load6 (s0 : MachineState) (w0 w1 w2 w3 w4 w5 : Word)
+    (hcode : s0.code = loadWords CODE_BASE candidateWords)
+    (hpc : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0))
+    (hx10 : s0.getReg .x10 = IN_BASE)
+    (hm0 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 0)) = w0)
+    (hm1 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 1)) = w1)
+    (hm2 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 2)) = w2)
+    (hm3 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 3)) = w3)
+    (hm4 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 4)) = w4)
+    (hm5 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 5)) = w5) :
+    ∃ s6,
+      stepNWithObs 6 s0 = some (s6, obsLoadState) ∧
+      s6.code = s0.code ∧ s6.mem = s0.mem ∧
+      s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * 6) ∧
+      s6.cost = s0.cost.add { mem := 6 } ∧
+      s6.getReg .x7 = w0 ∧ s6.getReg .x28 = w1 ∧ s6.getReg .x29 = w2 ∧
+      s6.getReg .x30 = w3 ∧ s6.getReg .x5 = w4 ∧ s6.getReg .x6 = w5 ∧
+      s6.getReg .x1 = s0.getReg .x1 ∧ s6.getReg .x12 = s0.getReg .x12 ∧
+      s6.getReg .x13 = s0.getReg .x13 ∧ s6.getReg .x14 = s0.getReg .x14 ∧
+      s6.getReg .x16 = s0.getReg .x16 := by
+  obtain ⟨s1, hs1, hcd1, hm1', hp1, hco1, hr1, hr1d⟩ :=
+    obs_ld_step s0 0 .x7 .x10 0#12 (IN_BASE + BitVec.ofNat 64 (8 * 0)) hpc
+      (by rw [hpc]; exact code_at s0 hcode 0 (by decide) _ rfl) (by rw [hx10]; decide) (by decide)
+  obtain ⟨s2, hs2, hcd2, hm2', hp2, hco2, hr2, hr2d⟩ :=
+    obs_ld_step s1 1 .x28 .x10 8#12 (IN_BASE + BitVec.ofNat 64 (8 * 1)) hp1
+      (by rw [hp1]; exact code_at s1 (hcd1.trans hcode) 1 (by decide) _ rfl)
+      (by rw [hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
+  obtain ⟨s3, hs3, hcd3, hm3', hp3, hco3, hr3, hr3d⟩ :=
+    obs_ld_step s2 2 .x29 .x10 16#12 (IN_BASE + BitVec.ofNat 64 (8 * 2)) hp2
+      (by rw [hp2]; exact code_at s2 (hcd2.trans (hcd1.trans hcode)) 2 (by decide) _ rfl)
+      (by rw [hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
+  obtain ⟨s4, hs4, hcd4, hm4', hp4, hco4, hr4, hr4d⟩ :=
+    obs_ld_step s3 3 .x30 .x10 24#12 (IN_BASE + BitVec.ofNat 64 (8 * 3)) hp3
+      (by rw [hp3]; exact code_at s3 (hcd3.trans (hcd2.trans (hcd1.trans hcode))) 3 (by decide) _ rfl)
+      (by rw [hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
+  obtain ⟨s5, hs5, hcd5, hm5', hp5, hco5, hr5, hr5d⟩ :=
+    obs_ld_step s4 4 .x5 .x10 32#12 (IN_BASE + BitVec.ofNat 64 (8 * 4)) hp4
+      (by rw [hp4]; exact code_at s4 (hcd4.trans (hcd3.trans (hcd2.trans (hcd1.trans hcode)))) 4 (by decide) _ rfl)
+      (by rw [hr4 .x10 (by decide) (by decide), hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
+  obtain ⟨s6, hs6, hcd6, hm6', hp6, hco6, hr6, hr6d⟩ :=
+    obs_ld_step s5 5 .x6 .x10 40#12 (IN_BASE + BitVec.ofNat 64 (8 * 5)) hp5
+      (by rw [hp5]; exact code_at s5 (hcd5.trans (hcd4.trans (hcd3.trans (hcd2.trans (hcd1.trans hcode))))) 5 (by decide) _ rfl)
+      (by rw [hr5 .x10 (by decide) (by decide), hr4 .x10 (by decide) (by decide), hr3 .x10 (by decide) (by decide), hr2 .x10 (by decide) (by decide), hr1 .x10 (by decide) (by decide), hx10]; decide) (by decide)
+  refine ⟨s6, ?_, by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1], by rw [hm6', hm5', hm4', hm3', hm2', hm1'],
+    hp6, by rw [hco6, hco5, hco4, hco3, hco2, hco1]; simp [CostVec.add],
+    by rw [hr6 .x7 (by decide) (by decide), hr5 .x7 (by decide) (by decide), hr4 .x7 (by decide) (by decide), hr3 .x7 (by decide) (by decide), hr2 .x7 (by decide) (by decide), hr1d (by decide), hm0],
+    by rw [hr6 .x28 (by decide) (by decide), hr5 .x28 (by decide) (by decide), hr4 .x28 (by decide) (by decide), hr3 .x28 (by decide) (by decide), hr2d (by decide), hm1', hm1],
+    by rw [hr6 .x29 (by decide) (by decide), hr5 .x29 (by decide) (by decide), hr4 .x29 (by decide) (by decide), hr3d (by decide), hm2', hm1', hm2],
+    by rw [hr6 .x30 (by decide) (by decide), hr5 .x30 (by decide) (by decide), hr4d (by decide), hm3', hm2', hm1', hm3],
+    by rw [hr6 .x5 (by decide) (by decide), hr5d (by decide), hm4', hm3', hm2', hm1', hm4],
+    by rw [hr6d (by decide), hm5', hm4', hm3', hm2', hm1', hm5],
+    by rw [hr6 .x1 (by decide) (by decide), hr5 .x1 (by decide) (by decide), hr4 .x1 (by decide) (by decide), hr3 .x1 (by decide) (by decide), hr2 .x1 (by decide) (by decide), hr1 .x1 (by decide) (by decide)],
+    by rw [hr6 .x12 (by decide) (by decide), hr5 .x12 (by decide) (by decide), hr4 .x12 (by decide) (by decide), hr3 .x12 (by decide) (by decide), hr2 .x12 (by decide) (by decide), hr1 .x12 (by decide) (by decide)],
+    by rw [hr6 .x13 (by decide) (by decide), hr5 .x13 (by decide) (by decide), hr4 .x13 (by decide) (by decide), hr3 .x13 (by decide) (by decide), hr2 .x13 (by decide) (by decide), hr1 .x13 (by decide) (by decide)],
+    by rw [hr6 .x14 (by decide) (by decide), hr5 .x14 (by decide) (by decide), hr4 .x14 (by decide) (by decide), hr3 .x14 (by decide) (by decide), hr2 .x14 (by decide) (by decide), hr1 .x14 (by decide) (by decide)],
+    by rw [hr6 .x16 (by decide) (by decide), hr5 .x16 (by decide) (by decide), hr4 .x16 (by decide) (by decide), hr3 .x16 (by decide) (by decide), hr2 .x16 (by decide) (by decide), hr1 .x16 (by decide) (by decide)]⟩
+  exact stepNWithObs_cons hs1 (stepNWithObs_cons hs2 (stepNWithObs_cons hs3
+    (stepNWithObs_cons hs4 (stepNWithObs_cons hs5 (stepNWithObs_cons hs6 rfl)))))
+
+-- Block 2: Branchless 6-instruction slot update for `bid` (called 4 times: slots 0, 1, 2, 3!)
+private theorem exec_mask_slot (s : MachineState) (idx : Nat) (k : BitVec 12) (reg : Reg)
+    (hreg0 : reg ≠ .x0) (_hreg13 : reg ≠ .x13) (_hreg14 : reg ≠ .x14)
+    (hreg21 : reg ≠ .x21) (hreg31 : reg ≠ .x31)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc0 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * idx)) = some (encode (.XORI .x31 .x13 k)))
+    (hc1 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1))) = some (encode (.SLTIU .x31 .x31 1#12)))
+    (hc2 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 2))) = some (encode (.SUB .x31 .x0 .x31)))
+    (hc3 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 3))) = some (encode (.XOR .x21 .x14 reg)))
+    (hc4 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 4))) = some (encode (.AND .x21 .x21 .x31)))
+    (hc5 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 5))) = some (encode (.XOR reg reg .x21))) :
+    ∃ s6,
+      stepNWithObs 6 s = some (s6, obsMaskSlot idx) ∧
+      s6.code = s.code ∧ s6.mem = s.mem ∧
+      s6.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 6)) ∧
+      s6.cost = s.cost.add { alu := 6 } ∧
+      s6.getReg reg = (if s.getReg .x13 = BitVec.signExtend 64 k then s.getReg .x14 else s.getReg reg) ∧
+      (∀ r, r ≠ .x0 → r ≠ reg → r ≠ .x21 → r ≠ .x31 → s6.getReg r = s.getReg r) := by
+  obtain ⟨s1, hs1, hcd1, hm1, hp1, hco1, hr1, hr1d⟩ :=
+    obs_alu_step s idx (.XORI .x31 .x13 k) .x31 (s.getReg .x13 ^^^ BitVec.signExtend 64 k)
+      hpc (by rw [hpc]; exact hc0) trivial rfl rfl rfl (step_XORI s .x31 .x13 k (by rw [hpc]; exact hc0))
+  obtain ⟨s2, hs2, hcd2, hm2, hp2, hco2, hr2, hr2d⟩ :=
+    obs_alu_step s1 (idx + 1) (.SLTIU .x31 .x31 1#12) .x31
+      (if BitVec.ult (s1.getReg .x31) (BitVec.signExtend 64 1#12) then 1#64 else 0#64)
+      hp1 (by rw [hp1, hcd1]; exact hc1) trivial rfl rfl rfl (step_SLTIU s1 .x31 .x31 1#12 (by rw [hp1, hcd1]; exact hc1))
+  obtain ⟨s3, hs3, hcd3, hm3, hp3, hco3, hr3, hr3d⟩ :=
+    obs_alu_step s2 (idx + 2) (.SUB .x31 .x0 .x31) .x31 (s2.getReg .x0 - s2.getReg .x31)
+      hp2 (by rw [hp2, hcd2, hcd1]; exact hc2) trivial rfl rfl rfl (step_SUB s2 .x31 .x0 .x31 (by rw [hp2, hcd2, hcd1]; exact hc2))
+  obtain ⟨s4, hs4, hcd4, hm4, hp4, hco4, hr4, hr4d⟩ :=
+    obs_alu_step s3 (idx + 3) (.XOR .x21 .x14 reg) .x21 (s3.getReg .x14 ^^^ s3.getReg reg)
+      hp3 (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3) trivial rfl rfl rfl (step_XOR s3 .x21 .x14 reg (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3))
+  obtain ⟨s5, hs5, hcd5, hm5, hp5, hco5, hr5, hr5d⟩ :=
+    obs_alu_step s4 (idx + 4) (.AND .x21 .x21 .x31) .x21 (s4.getReg .x21 &&& s4.getReg .x31)
+      hp4 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4) trivial rfl rfl rfl (step_AND s4 .x21 .x21 .x31 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4))
+  obtain ⟨s6, hs6, hcd6, hm6, hp6, hco6, hr6, hr6d⟩ :=
+    obs_alu_step s5 (idx + 5) (.XOR reg reg .x21) reg (s5.getReg reg ^^^ s5.getReg .x21)
+      hp5 (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5) trivial rfl rfl rfl (step_XOR s5 reg reg .x21 (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5))
+  refine ⟨s6, ?_, by rw [hcd6, hcd5, hcd4, hcd3, hcd2, hcd1], by rw [hm6, hm5, hm4, hm3, hm2, hm1],
+    hp6, by rw [hco6, hco5, hco4, hco3, hco2, hco1]; simp [CostVec.add], ?_, ?_⟩
+  · exact stepNWithObs_cons hs1 (stepNWithObs_cons hs2 (stepNWithObs_cons hs3
+      (stepNWithObs_cons hs4 (stepNWithObs_cons hs5 (stepNWithObs_cons hs6 rfl)))))
+  · have hreg5 : s5.getReg reg = s.getReg reg := by
+      rw [hr5 reg hreg0 hreg21, hr4 reg hreg0 hreg21, hr3 reg hreg0 hreg31, hr2 reg hreg0 hreg31, hr1 reg hreg0 hreg31]
+    have hx14_3 : s3.getReg .x14 = s.getReg .x14 := by
+      rw [hr3 .x14 (by decide) (by decide), hr2 .x14 (by decide) (by decide), hr1 .x14 (by decide) (by decide)]
+    have hreg3 : s3.getReg reg = s.getReg reg := by
+      rw [hr3 reg hreg0 hreg31, hr2 reg hreg0 hreg31, hr1 reg hreg0 hreg31]
+    have hx31_4 : s4.getReg .x31 = 0#64 - (if BitVec.ult (s.getReg .x13 ^^^ BitVec.signExtend 64 k) 1#64 then 1#64 else 0#64) := by
+      rw [hr4 .x31 (by decide) (by decide), hr3d (by decide), hr2d (by decide), hr1d (by decide)]
+      rfl
+    rw [hr6d hreg0, hreg5, hr5d (by decide), hr4d (by decide), hx14_3, hreg3, hx31_4]
+    exact bid_mask_slot_eq (s.getReg .x13) (s.getReg .x14) (s.getReg reg) (BitVec.signExtend 64 k)
+  · intro r hr0 hnr hn21 hn31
+    rw [hr6 r hr0 hnr, hr5 r hr0 hn21, hr4 r hr0 hn21, hr3 r hr0 hn31, hr2 r hr0 hn31, hr1 r hr0 hn31]
+
+-- Block 3: Branchless 8-instruction argmax step for `close` (called 3 times: slots 1, 2, 3!)
+private theorem exec_argmax_step (s : MachineState) (idx : Nat) (k : BitVec 12) (reg : Reg)
+    (hreg0 : reg ≠ .x0) (_hreg20 : reg ≠ .x20) (_hreg21 : reg ≠ .x21)
+    (_hreg22 : reg ≠ .x22) (_hreg23 : reg ≠ .x23) (hreg31 : reg ≠ .x31)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hc0 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * idx)) = some (encode (.SLTU .x31 .x20 reg)))
+    (hc1 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1))) = some (encode (.SUB .x31 .x0 .x31)))
+    (hc2 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 2))) = some (encode (.XOR .x22 .x20 reg)))
+    (hc3 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 3))) = some (encode (.AND .x22 .x22 .x31)))
+    (hc4 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 4))) = some (encode (.XOR .x20 .x20 .x22)))
+    (hc5 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 5))) = some (encode (.XORI .x23 .x21 k)))
+    (hc6 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 6))) = some (encode (.AND .x23 .x23 .x31)))
+    (hc7 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 7))) = some (encode (.XOR .x21 .x21 .x23))) :
+    ∃ s8,
+      stepNWithObs 8 s = some (s8, obsArgmaxStep idx) ∧
+      s8.code = s.code ∧ s8.mem = s.mem ∧
+      s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * (idx + 8)) ∧
+      s8.cost = s.cost.add { alu := 8 } ∧
+      s8.getReg .x20 = (argmaxStep (s.getReg .x20) (s.getReg .x21) (s.getReg reg) (BitVec.signExtend 64 k)).1 ∧
+      s8.getReg .x21 = (argmaxStep (s.getReg .x20) (s.getReg .x21) (s.getReg reg) (BitVec.signExtend 64 k)).2 ∧
+      (∀ r, r ≠ .x0 → r ≠ .x20 → r ≠ .x21 → r ≠ .x22 → r ≠ .x23 → r ≠ .x31 → s8.getReg r = s.getReg r) := by
+  obtain ⟨s1, hs1, hcd1, hm1, hp1, hco1, hr1, hr1d⟩ :=
+    obs_alu_step s idx (.SLTU .x31 .x20 reg) .x31 (if BitVec.ult (s.getReg .x20) (s.getReg reg) then 1#64 else 0#64)
+      hpc (by rw [hpc]; exact hc0) trivial rfl rfl rfl (step_SLTU s .x31 .x20 reg (by rw [hpc]; exact hc0))
+  obtain ⟨s2, hs2, hcd2, hm2, hp2, hco2, hr2, hr2d⟩ :=
+    obs_alu_step s1 (idx + 1) (.SUB .x31 .x0 .x31) .x31 (s1.getReg .x0 - s1.getReg .x31)
+      hp1 (by rw [hp1, hcd1]; exact hc1) trivial rfl rfl rfl (step_SUB s1 .x31 .x0 .x31 (by rw [hp1, hcd1]; exact hc1))
+  obtain ⟨s3, hs3, hcd3, hm3, hp3, hco3, hr3, hr3d⟩ :=
+    obs_alu_step s2 (idx + 2) (.XOR .x22 .x20 reg) .x22 (s2.getReg .x20 ^^^ s2.getReg reg)
+      hp2 (by rw [hp2, hcd2, hcd1]; exact hc2) trivial rfl rfl rfl (step_XOR s2 .x22 .x20 reg (by rw [hp2, hcd2, hcd1]; exact hc2))
+  obtain ⟨s4, hs4, hcd4, hm4, hp4, hco4, hr4, hr4d⟩ :=
+    obs_alu_step s3 (idx + 3) (.AND .x22 .x22 .x31) .x22 (s3.getReg .x22 &&& s3.getReg .x31)
+      hp3 (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3) trivial rfl rfl rfl (step_AND s3 .x22 .x22 .x31 (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3))
+  obtain ⟨s5, hs5, hcd5, hm5, hp5, hco5, hr5, hr5d⟩ :=
+    obs_alu_step s4 (idx + 4) (.XOR .x20 .x20 .x22) .x20 (s4.getReg .x20 ^^^ s4.getReg .x22)
+      hp4 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4) trivial rfl rfl rfl (step_XOR s4 .x20 .x20 .x22 (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4))
+  obtain ⟨s6, hs6, hcd6, hm6, hp6, hco6, hr6, hr6d⟩ :=
+    obs_alu_step s5 (idx + 5) (.XORI .x23 .x21 k) .x23 (s5.getReg .x21 ^^^ BitVec.signExtend 64 k)
+      hp5 (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5) trivial rfl rfl rfl (step_XORI s5 .x23 .x21 k (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5))
+  obtain ⟨s7, hs7, hcd7, hm7, hp7, hco7, hr7, hr7d⟩ :=
+    obs_alu_step s6 (idx + 6) (.AND .x23 .x23 .x31) .x23 (s6.getReg .x23 &&& s6.getReg .x31)
+      hp6 (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6) trivial rfl rfl rfl (step_AND s6 .x23 .x23 .x31 (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6))
+  obtain ⟨s8, hs8, hcd8, hm8, hp8, hco8, hr8, hr8d⟩ :=
+    obs_alu_step s7 (idx + 7) (.XOR .x21 .x21 .x23) .x21 (s7.getReg .x21 ^^^ s7.getReg .x23)
+      hp7 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7) trivial rfl rfl rfl (step_XOR s7 .x21 .x21 .x23 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7))
+  have hm31 : s2.getReg .x31 = 0#64 - (if BitVec.ult (s.getReg .x20) (s.getReg reg) then 1#64 else 0#64) := by
+    rw [hr2d (by decide), hr1d (by decide)]; rfl
+  refine ⟨s8, ?_, by rw [hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1],
+    by rw [hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1], hp8,
+    by rw [hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]; simp [CostVec.add], ?_, ?_, ?_⟩
+  · exact stepNWithObs_cons hs1 (stepNWithObs_cons hs2 (stepNWithObs_cons hs3 (stepNWithObs_cons hs4
+      (stepNWithObs_cons hs5 (stepNWithObs_cons hs6 (stepNWithObs_cons hs7 (stepNWithObs_cons hs8 rfl)))))))
+  · rw [hr8 .x20 (by decide) (by decide), hr7 .x20 (by decide) (by decide), hr6 .x20 (by decide) (by decide),
+        hr5d (by decide), hr4 .x20 (by decide) (by decide), hr3 .x20 (by decide) (by decide),
+        hr2 .x20 (by decide) (by decide), hr1 .x20 (by decide) (by decide),
+        hr4d (by decide), hr3d (by decide), hr2 .x20 (by decide) (by decide), hr1 .x20 (by decide) (by decide),
+        hr2 reg hreg0 hreg31, hr1 reg hreg0 hreg31, hr3 .x31 (by decide) (by decide), hm31]
+    unfold argmaxStep
+    have hsel := mask_select_eq (BitVec.ult (s.getReg .x20) (s.getReg reg)) (s.getReg .x20) (s.getReg reg)
+    dsimp only at hsel
+    rw [hsel]
+    cases BitVec.ult (s.getReg .x20) (s.getReg reg) <;> rfl
+  · have hx21_5 : s5.getReg .x21 = s.getReg .x21 := by
+      rw [hr5 .x21 (by decide) (by decide), hr4 .x21 (by decide) (by decide), hr3 .x21 (by decide) (by decide),
+          hr2 .x21 (by decide) (by decide), hr1 .x21 (by decide) (by decide)]
+    have hx31_6 : s6.getReg .x31 = 0#64 - (if BitVec.ult (s.getReg .x20) (s.getReg reg) then 1#64 else 0#64) := by
+      rw [hr6 .x31 (by decide) (by decide), hr5 .x31 (by decide) (by decide), hr4 .x31 (by decide) (by decide),
+          hr3 .x31 (by decide) (by decide), hm31]
+    rw [hr8d (by decide), hr7 .x21 (by decide) (by decide), hr6 .x21 (by decide) (by decide), hx21_5,
+        hr7d (by decide), hr6d (by decide), hx21_5, hx31_6]
+    unfold argmaxStep
+    have hsel := mask_select_eq (BitVec.ult (s.getReg .x20) (s.getReg reg)) (s.getReg .x21) (BitVec.signExtend 64 k)
+    dsimp only at hsel
+    rw [hsel]
+    cases BitVec.ult (s.getReg .x20) (s.getReg reg) <;> rfl
+  · intro r hr0 h20 h21 h22 h23 h31
+    rw [hr8 r hr0 h21, hr7 r hr0 h23, hr6 r hr0 h23, hr5 r hr0 h20, hr4 r hr0 h22, hr3 r hr0 h22, hr2 r hr0 h31, hr1 r hr0 h31]
+
+-- Block 4: Store 6 words at OUT_BASE + set x10, x11, x12 + JALR x0, x1, 0 (10 instructions!)
+private theorem exec_store_ret (s : MachineState) (idx : Nat)
+    (r4 r5 : Reg) (statusImm : BitVec 12) (replyReg : Reg)
+    (hpc : s.pc = CODE_BASE + BitVec.ofNat 64 (4 * idx))
+    (hx1 : s.getReg .x1 = HALT_ADDR)
+    (hx16 : s.getReg .x16 = OUT_BASE)
+    (hrep10 : replyReg ≠ .x10)
+    (hc0 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * idx)) = some (encode (.SD .x16 .x7 0#12)))
+    (hc1 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 1))) = some (encode (.SD .x16 .x28 8#12)))
+    (hc2 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 2))) = some (encode (.SD .x16 .x29 16#12)))
+    (hc3 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 3))) = some (encode (.SD .x16 .x30 24#12)))
+    (hc4 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 4))) = some (encode (.SD .x16 r4 32#12)))
+    (hc5 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 5))) = some (encode (.SD .x16 r5 40#12)))
+    (hc6 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 6))) = some (encode (.ADDI .x10 .x0 statusImm)))
+    (hc7 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 7))) = some (encode (.ADDI .x11 replyReg 0#12)))
+    (hc8 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 8))) = some (encode (.ADDI .x12 .x0 0#12)))
+    (hc9 : s.code (CODE_BASE + BitVec.ofNat 64 (4 * (idx + 9))) = some (encode (.JALR .x0 .x1 0#12))) :
+    ∃ sF,
+      stepNWithObs 10 s = some (sF, obsStoreRet idx) ∧
+      sF.pc = HALT_ADDR ∧
+      sF.cost = s.cost.add { alu := 3, mem := 6, branch := 1 } ∧
+      sF.getReg .x10 = BitVec.signExtend 64 statusImm ∧
+      sF.getReg .x11 = s.getReg replyReg ∧
+      sF.getReg .x12 = 0#64 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = s.getReg .x7 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = s.getReg .x28 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = s.getReg .x29 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = s.getReg .x30 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = s.getReg r4 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = s.getReg r5 := by
+  obtain ⟨s1, hs1, hcd1, hm1, hp1, hco1, hr1⟩ :=
+    obs_sd_step s idx .x16 .x7 0#12 (OUT_BASE + BitVec.ofNat 64 (8 * 0)) hpc
+      (by rw [hpc]; exact hc0) (by rw [hx16]; decide) (by decide)
+  obtain ⟨s2, hs2, hcd2, hm2, hp2, hco2, hr2⟩ :=
+    obs_sd_step s1 (idx + 1) .x16 .x28 8#12 (OUT_BASE + BitVec.ofNat 64 (8 * 1)) hp1
+      (by rw [hp1, hcd1]; exact hc1) (by rw [hr1, hx16]; decide) (by decide)
+  obtain ⟨s3, hs3, hcd3, hm3, hp3, hco3, hr3⟩ :=
+    obs_sd_step s2 (idx + 2) .x16 .x29 16#12 (OUT_BASE + BitVec.ofNat 64 (8 * 2)) hp2
+      (by rw [hp2, hcd2, hcd1]; exact hc2) (by rw [hr2, hr1, hx16]; decide) (by decide)
+  obtain ⟨s4, hs4, hcd4, hm4, hp4, hco4, hr4⟩ :=
+    obs_sd_step s3 (idx + 3) .x16 .x30 24#12 (OUT_BASE + BitVec.ofNat 64 (8 * 3)) hp3
+      (by rw [hp3, hcd3, hcd2, hcd1]; exact hc3) (by rw [hr3, hr2, hr1, hx16]; decide) (by decide)
+  obtain ⟨s5, hs5, hcd5, hm5, hp5, hco5, hr5⟩ :=
+    obs_sd_step s4 (idx + 4) .x16 r4 32#12 (OUT_BASE + BitVec.ofNat 64 (8 * 4)) hp4
+      (by rw [hp4, hcd4, hcd3, hcd2, hcd1]; exact hc4) (by rw [hr4, hr3, hr2, hr1, hx16]; decide) (by decide)
+  obtain ⟨s6, hs6, hcd6, hm6, hp6, hco6, hr6⟩ :=
+    obs_sd_step s5 (idx + 5) .x16 r5 40#12 (OUT_BASE + BitVec.ofNat 64 (8 * 5)) hp5
+      (by rw [hp5, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc5) (by rw [hr5, hr4, hr3, hr2, hr1, hx16]; decide) (by decide)
+  obtain ⟨s7, hs7, hcd7, hm7, hp7, hco7, hr7, hr7d⟩ :=
+    obs_alu_step s6 (idx + 6) (.ADDI .x10 .x0 statusImm) .x10 (s6.getReg .x0 + BitVec.signExtend 64 statusImm)
+      hp6 (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6) trivial rfl rfl rfl
+      (step_ADDI s6 .x10 .x0 statusImm (by rw [hp6, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc6))
+  obtain ⟨s8, hs8, hcd8, hm8, hp8, hco8, hr8, hr8d⟩ :=
+    obs_alu_step s7 (idx + 7) (.ADDI .x11 replyReg 0#12) .x11 (s7.getReg replyReg + BitVec.signExtend 64 0#12)
+      hp7 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7) trivial rfl rfl rfl
+      (step_ADDI s7 .x11 replyReg 0#12 (by rw [hp7, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc7))
+  obtain ⟨s9, hs9, hcd9, hm9, hp9, hco9, hr9, hr9d⟩ :=
+    obs_alu_step s8 (idx + 8) (.ADDI .x12 .x0 0#12) .x12 (s8.getReg .x0 + BitVec.signExtend 64 0#12)
+      hp8 (by rw [hp8, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc8) trivial rfl rfl rfl
+      (step_ADDI s8 .x12 .x0 0#12 (by rw [hp8, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc8))
+  obtain ⟨s10, hs10, _, hm10, hp10, hco10, hr10⟩ :=
+    obs_jalr_x0_step s9 (idx + 9) hp9 (by rw [hp9, hcd9, hcd8, hcd7, hcd6, hcd5, hcd4, hcd3, hcd2, hcd1]; exact hc9)
+      (by rw [hr9 .x1 (by decide) (by decide), hr8 .x1 (by decide) (by decide), hr7 .x1 (by decide) (by decide),
+              hr6, hr5, hr4, hr3, hr2, hr1, hx1])
+  have hmAll : s10.mem =
+      writeDword (writeDword (writeDword (writeDword (writeDword (writeDword s.mem
+        (OUT_BASE + BitVec.ofNat 64 (8 * 0)) (s.getReg .x7))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 1)) (s.getReg .x28))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 2)) (s.getReg .x29))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 3)) (s.getReg .x30))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 4)) (s.getReg r4))
+        (OUT_BASE + BitVec.ofNat 64 (8 * 5)) (s.getReg r5) := by
+    simp only [hm10, hm9, hm8, hm7, hm6, hm5, hm4, hm3, hm2, hm1,
+        hr5, hr4, hr3, hr2, hr1]
+  have hreads := write6_readOutWords s.mem (s.getReg .x7) (s.getReg .x28) (s.getReg .x29)
+    (s.getReg .x30) (s.getReg r4) (s.getReg r5)
+  have hrepVal : s7.getReg replyReg = s.getReg replyReg := by
+    by_cases h0 : replyReg = .x0
+    · subst h0; rfl
+    · rw [hr7 replyReg h0 hrep10, hr6, hr5, hr4, hr3, hr2, hr1]
+  refine ⟨s10, ?_, hp10,
+    by rw [hco10, hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]; simp [CostVec.add],
+    by rw [hr10, hr9 .x10 (by decide) (by decide), hr8 .x10 (by decide) (by decide), hr7d (by decide)]
+       have hx0 : s6.getReg .x0 = 0#64 := rfl
+       rw [hx0, BitVec.zero_add],
+    by rw [hr10, hr9 .x11 (by decide) (by decide), hr8d (by decide), hrepVal]
+       have hse : BitVec.signExtend 64 0#12 = 0#64 := by decide
+       rw [hse, BitVec.add_zero],
+    by rw [hr10, hr9d (by decide)]
+       have hx0 : s8.getReg .x0 = 0#64 := rfl
+       rw [hx0]; decide,
+    by rw [hmAll]; exact hreads.1,
+    by rw [hmAll]; exact hreads.2.1,
+    by rw [hmAll]; exact hreads.2.2.1,
+    by rw [hmAll]; exact hreads.2.2.2.1,
+    by rw [hmAll]; exact hreads.2.2.2.2.1,
+    by rw [hmAll]; exact hreads.2.2.2.2.2⟩
+  exact stepNWithObs_cons hs1 (stepNWithObs_cons hs2 (stepNWithObs_cons hs3
+    (stepNWithObs_cons hs4 (stepNWithObs_cons hs5 (stepNWithObs_cons hs6
+      (stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9
+        (stepNWithObs_cons hs10 rfl)))))))))
+
+/-! ## 6. Unified Exact `stepNWithObs` Execution Theorem Over Arbitrary 6-Word States -/
+
+private def execResult (b0 b1 b2 b3 closedW winnerW cmd a0 a1 : Word) :
+    Nat × List ObsEvent × CostVec × Word × Word × List Word :=
+  if cmd = 0#64 then
+    if closedW ≠ 0#64 then
+      (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+       [b0, b1, b2, b3, closedW, winnerW])
+    else if ¬ BitVec.ult a0 4#64 then
+      (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+       [b0, b1, b2, b3, closedW, winnerW])
+    else
+      (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+       [ if a0 = 0#64 then a1 else b0
+       , if a0 = 1#64 then a1 else b1
+       , if a0 = 2#64 then a1 else b2
+       , if a0 = 3#64 then a1 else b3
+       , 0#64, 0#64 ])
+  else if cmd = 1#64 then
+    if closedW = 1#64 then
+      (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+       [b0, b1, b2, b3, closedW, winnerW])
+    else
+      let w := argmax4 b0 b1 b2 b3
+      (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, w,
+       [b0, b1, b2, b3, 1#64, w])
+  else
+    (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+     [b0, b1, b2, b3, closedW, winnerW])
+
+private theorem auction_rv64_obs_exec (b0 b1 b2 b3 closedW winnerW cmd a0 a1 a2 : Word) :
+    let res := execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1
+    let steps := res.1
+    let tr := res.2.1
+    let cost := res.2.2.1
+    let stOut := res.2.2.2.1
+    let repOut := res.2.2.2.2.1
+    let postWs := res.2.2.2.2.2
+    ∃ sF,
+      stepNWithObs steps (initMachineState candidateWords [b0, b1, b2, b3, closedW, winnerW] cmd a0 a1 a2) =
+        some (sF, tr) ∧
+      sF.pc = HALT_ADDR ∧
+      sF.cost = cost ∧
+      sF.getReg .x10 = stOut ∧
+      sF.getReg .x11 = repOut ∧
+      sF.getReg .x12 = 0#64 ∧
+      readOutWords sF.mem 6 = postWs ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)) = postWs.getD 0 0#64 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1)) = postWs.getD 1 0#64 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 2)) = postWs.getD 2 0#64 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 3)) = postWs.getD 3 0#64 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 4)) = postWs.getD 4 0#64 ∧
+      readDword sF.mem (OUT_BASE + BitVec.ofNat 64 (8 * 5)) = postWs.getD 5 0#64 := by
+  let s0 := initMachineState candidateWords [b0, b1, b2, b3, closedW, winnerW] cmd a0 a1 a2
+  have hcode0 : s0.code = loadWords CODE_BASE candidateWords := rfl
+  have hpc0 : s0.pc = CODE_BASE + BitVec.ofNat 64 (4 * 0) := by
+    change CODE_BASE = CODE_BASE + BitVec.ofNat 64 (4 * 0); decide
+  have hx1_0 : s0.getReg .x1 = HALT_ADDR := rfl
+  have hx10_0 : s0.getReg .x10 = IN_BASE := rfl
+  have hx12_0 : s0.getReg .x12 = cmd := rfl
+  have hx13_0 : s0.getReg .x13 = a0 := rfl
+  have hx14_0 : s0.getReg .x14 = a1 := rfl
+  have hx16_0 : s0.getReg .x16 = OUT_BASE := rfl
+  have hmem0 : s0.mem = initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] := rfl
+  have hrd0 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 0)) = b0 :=
+    readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 0 (by simp) (by simp)
+  have hrd1 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 1)) = b1 :=
+    readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 1 (by simp) (by simp)
+  have hrd2 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 2)) = b2 :=
+    readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 2 (by simp) (by simp)
+  have hrd3 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 3)) = b3 :=
+    readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 3 (by simp) (by simp)
+  have hrd4 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 4)) = closedW :=
+    readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 4 (by simp) (by simp)
+  have hrd5 : readDword s0.mem (IN_BASE + BitVec.ofNat 64 (8 * 5)) = winnerW :=
+    readDword_initMemWords IN_BASE [b0, b1, b2, b3, closedW, winnerW] 5 (by simp) (by simp)
+  obtain ⟨s6, hrun6, hcd6, _, hp6, hco6, hx7_6, hx28_6, hx29_6, hx30_6, hx5_6, hx6_6,
+          hx1_6, hx12_6, hx13_6, hx14_6, hx16_6⟩ :=
+    exec_load6 s0 b0 b1 b2 b3 closedW winnerW hcode0 hpc0 hx10_0 hrd0 hrd1 hrd2 hrd3 hrd4 hrd5
+  rw [hx1_0] at hx1_6; rw [hx12_0] at hx12_6; rw [hx13_0] at hx13_6; rw [hx14_0] at hx14_6; rw [hx16_0] at hx16_6
+  have hcode6 : s6.code = loadWords CODE_BASE candidateWords := hcd6.trans hcode0
+  have hcost0 : s0.cost = CostVec.zero := rfl
+  rw [hcost0] at hco6
+  -- 6: BEQ x12, x0, 16 (cmd == 0 -> idx 10)
+  have hc6 : s6.code s6.pc = some (encode (.BEQ .x12 .x0 16#13)) := by
+    rw [hp6]; exact code_at s6 hcode6 6 (by decide) _ rfl
+  have hx0_6 : s6.getReg .x0 = 0#64 := rfl
+  by_cases hcmd0 : cmd = 0#64
+  · -- Branch cmd == 0 -> idx 10
+    have hbeq6 : (s6.getReg .x12 == s6.getReg .x0) = true := by rw [hx12_6, hx0_6, hcmd0]; decide
+    have ht6 : s6.pc + BitVec.signExtend 64 16#13 = CODE_BASE + BitVec.ofNat 64 (4 * 10) := by rw [hp6]; decide
+    have hstep6 : step s6 = some ((s6.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 10))).addCost { branch := 1 }) := by
+      have h := step_BEQ s6 .x12 .x0 16#13 hc6 (by decide) (fun _ => by rw [ht6]; decide)
+      rw [hbeq6, ht6] at h; exact h
+    obtain ⟨s7, hs7, hcd7, _, hp7, hco7, hr7⟩ :=
+      obs_branch_step s6 6 (.BEQ .x12 .x0 16#13) _ hp6 hc6 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep6
+    have hcode7 : s7.code = loadWords CODE_BASE candidateWords := hcd7.trans hcode6
+    -- 10: BNE x5, x0, 300 (closedW != 0 -> idx 85)
+    have hc10 : s7.code s7.pc = some (encode (.BNE .x5 .x0 300#13)) := by
+      rw [hp7]; exact code_at s7 hcode7 10 (by decide) _ rfl
+    have hx0_7 : s7.getReg .x0 = 0#64 := rfl
+    by_cases hclNe : closedW ≠ 0#64
+    · -- Path B: bid reject on closed != 0
+      have hbne10 : (s7.getReg .x5 != s7.getReg .x0) = true := by
+        rw [hr7, hx5_6, hx0_7]; exact bne_iff_ne.mpr hclNe
+      have ht10 : s7.pc + BitVec.signExtend 64 300#13 = CODE_BASE + BitVec.ofNat 64 (4 * 85) := by rw [hp7]; decide
+      have hstep10 : step s7 = some ((s7.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 85))).addCost { branch := 1 }) := by
+        have h := step_BNE s7 .x5 .x0 300#13 hc10 (by decide) (fun _ => by rw [ht10]; decide)
+        rw [hbne10, ht10] at h; exact h
+      obtain ⟨s8, hs8, hcd8, _, hp8, hco8, hr8⟩ :=
+        obs_branch_step s7 10 (.BNE .x5 .x0 300#13) _ hp7 hc10 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep10
+      have hcode8 : s8.code = loadWords CODE_BASE candidateWords := hcd8.trans hcode7
+      obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+        exec_store_ret s8 85 .x5 .x6 1#12 .x0 hp8 (by rw [hr8, hr7, hx1_6]) (by rw [hr8, hr7, hx16_6]) (by decide)
+          (code_at s8 hcode8 85 (by decide) _ rfl) (code_at s8 hcode8 86 (by decide) _ rfl)
+          (code_at s8 hcode8 87 (by decide) _ rfl) (code_at s8 hcode8 88 (by decide) _ rfl)
+          (code_at s8 hcode8 89 (by decide) _ rfl) (code_at s8 hcode8 90 (by decide) _ rfl)
+          (code_at s8 hcode8 91 (by decide) _ rfl) (code_at s8 hcode8 92 (by decide) _ rfl)
+          (code_at s8 hcode8 93 (by decide) _ rfl) (code_at s8 hcode8 94 (by decide) _ rfl)
+      have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
+          (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+           [b0, b1, b2, b3, closedW, winnerW]) := by
+        unfold execResult; simp [hcmd0, hclNe]
+      dsimp only; rw [hresEq]
+      rw [hr8, hr7, hx7_6] at hr0; rw [hr8, hr7, hx28_6] at hr1; rw [hr8, hr7, hx29_6] at hr2
+      rw [hr8, hr7, hx30_6] at hr3; rw [hr8, hr7, hx5_6] at hr4; rw [hr8, hr7, hx6_6] at hr5
+      refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
+        readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+      · change stepNWithObs (6 + 12) s0 = _
+        rw [stepNWithObs_add 6 12 s0, hrun6]; dsimp only [Option.bind, Option.map]
+        have h12 : stepNWithObs 12 s6 = some (sF, [obsBranch 6, obsBranch 10] ++ obsStoreRet 85) :=
+          stepNWithObs_cons hs7 (stepNWithObs_cons hs8 hrunF)
+        rw [h12]; rfl
+      · rw [hcoF, hco8, hco7, hco6]; rfl
+    · -- closedW == 0
+      have hcl0 : closedW = 0#64 := Classical.not_not.mp hclNe
+      have hbne10 : (s7.getReg .x5 != s7.getReg .x0) = false := by
+        rw [hr7, hx5_6, hx0_7, hcl0]; decide
+      have hstep10 : step s7 = some ((s7.setPC (s7.pc + 4#64)).addCost { branch := 1 }) := by
+        have h := step_BNE s7 .x5 .x0 300#13 hc10 (by decide) (fun htr => by rw [hbne10] at htr; exact Bool.noConfusion htr)
+        rw [hbne10] at h; exact h
+      obtain ⟨s8, hs8, hcd8, _, hp8', hco8, hr8⟩ :=
+        obs_branch_step s7 10 (.BNE .x5 .x0 300#13) _ hp7 hc10 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep10
+      have hp8 : s8.pc = CODE_BASE + BitVec.ofNat 64 (4 * 11) := by rw [hp8', hp7]; decide
+      have hcode8 : s8.code = loadWords CODE_BASE candidateWords := hcd8.trans hcode7
+      -- 11: ADDI x20, x0, 4
+      have hc11 : s8.code s8.pc = some (encode (.ADDI .x20 .x0 4#12)) := by
+        rw [hp8]; exact code_at s8 hcode8 11 (by decide) _ rfl
+      obtain ⟨s9, hs9, hcd9, _, hp9, hco9, hr9, hr9d⟩ :=
+        obs_alu_step s8 11 (.ADDI .x20 .x0 4#12) .x20 (s8.getReg .x0 + BitVec.signExtend 64 4#12)
+          hp8 hc11 trivial rfl rfl rfl (step_ADDI s8 .x20 .x0 4#12 hc11)
+      have hx20_9 : s9.getReg .x20 = 4#64 := by
+        rw [hr9d (by decide)]; have hx0 : s8.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
+      have hx13_9 : s9.getReg .x13 = a0 := by rw [hr9 .x13 (by decide) (by decide), hr8, hr7, hx13_6]
+      have hcode9 : s9.code = loadWords CODE_BASE candidateWords := hcd9.trans hcode8
+      -- 12: BGEU x13, x20, 292 (a0 >= 4 -> idx 85)
+      have hc12 : s9.code s9.pc = some (encode (.BGEU .x13 .x20 292#13)) := by
+        rw [hp9]; exact code_at s9 hcode9 12 (by decide) _ rfl
+      by_cases hlt4 : BitVec.ult a0 4#64
+      · -- Path A: bid accept (cmd=0, closed=0, a0 < 4)
+        have hultT : BitVec.ult (s9.getReg .x13) (s9.getReg .x20) = true := by rw [hx13_9, hx20_9]; exact hlt4
+        have hstep12 : step s9 = some ((s9.setPC (s9.pc + 4#64)).addCost { branch := 1 }) := by
+          have h := step_BGEU s9 .x13 .x20 292#13 hc12 (by decide)
+            (fun hnt => by rw [hultT] at hnt; exact Bool.noConfusion hnt)
+          rw [hultT] at h; exact h
+        obtain ⟨s10, hs10, hcd10, _, hp10', hco10, hr10⟩ :=
+          obs_branch_step s9 12 (.BGEU .x13 .x20 292#13) _ hp9 hc12 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep12
+        have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 13) := by rw [hp10', hp9]; decide
+        have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
+        -- 4 branchless mask blocks (indices 13..36)
+        obtain ⟨sA, hrunA, hcdA, _, hpA, hcoA, hAreg, hAoth⟩ :=
+          exec_mask_slot s10 13 0#12 .x7 (by decide) (by decide) (by decide) (by decide) (by decide) hp10
+            (code_at s10 hcode10 13 (by decide) _ rfl) (code_at s10 hcode10 14 (by decide) _ rfl)
+            (code_at s10 hcode10 15 (by decide) _ rfl) (code_at s10 hcode10 16 (by decide) _ rfl)
+            (code_at s10 hcode10 17 (by decide) _ rfl) (code_at s10 hcode10 18 (by decide) _ rfl)
+        have hcodeA : sA.code = loadWords CODE_BASE candidateWords := hcdA.trans hcode10
+        obtain ⟨sB, hrunB, hcdB, _, hpB, hcoB, hBreg, hBoth⟩ :=
+          exec_mask_slot sA 19 1#12 .x28 (by decide) (by decide) (by decide) (by decide) (by decide) hpA
+            (code_at sA hcodeA 19 (by decide) _ rfl) (code_at sA hcodeA 20 (by decide) _ rfl)
+            (code_at sA hcodeA 21 (by decide) _ rfl) (code_at sA hcodeA 22 (by decide) _ rfl)
+            (code_at sA hcodeA 23 (by decide) _ rfl) (code_at sA hcodeA 24 (by decide) _ rfl)
+        have hcodeB : sB.code = loadWords CODE_BASE candidateWords := hcdB.trans hcodeA
+        obtain ⟨sC, hrunC, hcdC, _, hpC, hcoC, hCreg, hCoth⟩ :=
+          exec_mask_slot sB 25 2#12 .x29 (by decide) (by decide) (by decide) (by decide) (by decide) hpB
+            (code_at sB hcodeB 25 (by decide) _ rfl) (code_at sB hcodeB 26 (by decide) _ rfl)
+            (code_at sB hcodeB 27 (by decide) _ rfl) (code_at sB hcodeB 28 (by decide) _ rfl)
+            (code_at sB hcodeB 29 (by decide) _ rfl) (code_at sB hcodeB 30 (by decide) _ rfl)
+        have hcodeC : sC.code = loadWords CODE_BASE candidateWords := hcdC.trans hcodeB
+        obtain ⟨sD, hrunD, hcdD, _, hpD, hcoD, hDreg, hDoth⟩ :=
+          exec_mask_slot sC 31 3#12 .x30 (by decide) (by decide) (by decide) (by decide) (by decide) hpC
+            (code_at sC hcodeC 31 (by decide) _ rfl) (code_at sC hcodeC 32 (by decide) _ rfl)
+            (code_at sC hcodeC 33 (by decide) _ rfl) (code_at sC hcodeC 34 (by decide) _ rfl)
+            (code_at sC hcodeC 35 (by decide) _ rfl) (code_at sC hcodeC 36 (by decide) _ rfl)
+        have hcodeD : sD.code = loadWords CODE_BASE candidateWords := hcdD.trans hcodeC
+        -- Register tracking into sD
+        have hs10x13 : s10.getReg .x13 = a0 := by rw [hr10, hx13_9]
+        have hs10x14 : s10.getReg .x14 = a1 := by rw [hr10, hr9 .x14 (by decide) (by decide), hr8, hr7, hx14_6]
+        have hs10x7  : s10.getReg .x7  = b0 := by rw [hr10, hr9 .x7 (by decide) (by decide), hr8, hr7, hx7_6]
+        have hs10x28 : s10.getReg .x28 = b1 := by rw [hr10, hr9 .x28 (by decide) (by decide), hr8, hr7, hx28_6]
+        have hs10x29 : s10.getReg .x29 = b2 := by rw [hr10, hr9 .x29 (by decide) (by decide), hr8, hr7, hx29_6]
+        have hs10x30 : s10.getReg .x30 = b3 := by rw [hr10, hr9 .x30 (by decide) (by decide), hr8, hr7, hx30_6]
+        have hDx1  : sD.getReg .x1  = HALT_ADDR := by
+          rw [hDoth .x1 (by decide) (by decide) (by decide) (by decide), hCoth .x1 (by decide) (by decide) (by decide) (by decide),
+              hBoth .x1 (by decide) (by decide) (by decide) (by decide), hAoth .x1 (by decide) (by decide) (by decide) (by decide),
+              hr10, hr9 .x1 (by decide) (by decide), hr8, hr7, hx1_6]
+        have hDx16 : sD.getReg .x16 = OUT_BASE := by
+          rw [hDoth .x16 (by decide) (by decide) (by decide) (by decide), hCoth .x16 (by decide) (by decide) (by decide) (by decide),
+              hBoth .x16 (by decide) (by decide) (by decide) (by decide), hAoth .x16 (by decide) (by decide) (by decide) (by decide),
+              hr10, hr9 .x16 (by decide) (by decide), hr8, hr7, hx16_6]
+        have hDx7  : sD.getReg .x7  = if a0 = 0#64 then a1 else b0 := by
+          rw [hDoth .x7 (by decide) (by decide) (by decide) (by decide), hCoth .x7 (by decide) (by decide) (by decide) (by decide),
+              hBoth .x7 (by decide) (by decide) (by decide) (by decide), hAreg, hs10x13, hs10x14, hs10x7]; rfl
+        have hDx28 : sD.getReg .x28 = if a0 = 1#64 then a1 else b1 := by
+          rw [hDoth .x28 (by decide) (by decide) (by decide) (by decide), hCoth .x28 (by decide) (by decide) (by decide) (by decide),
+              hBreg, hAoth .x13 (by decide) (by decide) (by decide) (by decide),
+              hAoth .x14 (by decide) (by decide) (by decide) (by decide),
+              hAoth .x28 (by decide) (by decide) (by decide) (by decide), hs10x13, hs10x14, hs10x28]; rfl
+        have hDx29 : sD.getReg .x29 = if a0 = 2#64 then a1 else b2 := by
+          rw [hDoth .x29 (by decide) (by decide) (by decide) (by decide), hCreg,
+              hBoth .x13 (by decide) (by decide) (by decide) (by decide), hAoth .x13 (by decide) (by decide) (by decide) (by decide),
+              hBoth .x14 (by decide) (by decide) (by decide) (by decide), hAoth .x14 (by decide) (by decide) (by decide) (by decide),
+              hBoth .x29 (by decide) (by decide) (by decide) (by decide), hAoth .x29 (by decide) (by decide) (by decide) (by decide),
+              hs10x13, hs10x14, hs10x29]; rfl
+        have hDx30 : sD.getReg .x30 = if a0 = 3#64 then a1 else b3 := by
+          rw [hDreg,
+              hCoth .x13 (by decide) (by decide) (by decide) (by decide), hBoth .x13 (by decide) (by decide) (by decide) (by decide), hAoth .x13 (by decide) (by decide) (by decide) (by decide),
+              hCoth .x14 (by decide) (by decide) (by decide) (by decide), hBoth .x14 (by decide) (by decide) (by decide) (by decide), hAoth .x14 (by decide) (by decide) (by decide) (by decide),
+              hCoth .x30 (by decide) (by decide) (by decide) (by decide), hBoth .x30 (by decide) (by decide) (by decide) (by decide), hAoth .x30 (by decide) (by decide) (by decide) (by decide),
+              hs10x13, hs10x14, hs10x30]; rfl
+        -- Store 6 words + return (idx 37..46)
+        obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+          exec_store_ret sD 37 .x0 .x0 0#12 .x0 hpD hDx1 hDx16 (by decide)
+            (code_at sD hcodeD 37 (by decide) _ rfl) (code_at sD hcodeD 38 (by decide) _ rfl)
+            (code_at sD hcodeD 39 (by decide) _ rfl) (code_at sD hcodeD 40 (by decide) _ rfl)
+            (code_at sD hcodeD 41 (by decide) _ rfl) (code_at sD hcodeD 42 (by decide) _ rfl)
+            (code_at sD hcodeD 43 (by decide) _ rfl) (code_at sD hcodeD 44 (by decide) _ rfl)
+            (code_at sD hcodeD 45 (by decide) _ rfl) (code_at sD hcodeD 46 (by decide) _ rfl)
+        rw [hDx7] at hr0; rw [hDx28] at hr1; rw [hDx29] at hr2; rw [hDx30] at hr3
+        have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
+            (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+             [ if a0 = 0#64 then a1 else b0
+             , if a0 = 1#64 then a1 else b1
+             , if a0 = 2#64 then a1 else b2
+             , if a0 = 3#64 then a1 else b3
+             , 0#64, 0#64 ]) := by
+          unfold execResult; simp [hcmd0, hcl0, hlt4]
+        dsimp only; rw [hresEq]
+        refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 0#12 = 0#64), hx11F, hx12F,
+          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have hmid : stepNWithObs 34 s10 = some (sF, obsMaskSlot 13 ++ obsMaskSlot 19 ++ obsMaskSlot 25 ++ obsMaskSlot 31 ++ obsStoreRet 37) := by
+            rw [show (34 : Nat) = 6 + (6 + (6 + (6 + 10))) by decide]
+            rw [stepNWithObs_add, hrunA]; dsimp only [Option.bind, Option.map]
+            rw [stepNWithObs_add, hrunB]; dsimp only [Option.bind, Option.map]
+            rw [stepNWithObs_add, hrunC]; dsimp only [Option.bind, Option.map]
+            rw [stepNWithObs_add, hrunD]; dsimp only [Option.bind, Option.map]
+            rw [hrunF]; simp [List.append_assoc]
+          have hpre : stepNWithObs 38 s6 = some (sF, [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++
+              (obsMaskSlot 13 ++ obsMaskSlot 19 ++ obsMaskSlot 25 ++ obsMaskSlot 31 ++ obsStoreRet 37)) :=
+            stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hmid)))
+          rw [show (44 : Nat) = 6 + 38 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [hpre]; simp [traceBidAccept, List.append_assoc]
+        · rw [hcoF, hcoD, hcoC, hcoB, hcoA, hco10, hco9, hco8, hco7, hco6]; rfl
+      · -- Path C: bid reject on a0 >= 4
+        have hultF : BitVec.ult (s9.getReg .x13) (s9.getReg .x20) = false := by
+          rw [hx13_9, hx20_9]; exact Bool.eq_false_iff.mpr hlt4
+        have ht12 : s9.pc + BitVec.signExtend 64 292#13 = CODE_BASE + BitVec.ofNat 64 (4 * 85) := by rw [hp9]; decide
+        have hstep12 : step s9 = some ((s9.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 85))).addCost { branch := 1 }) := by
+          have h := step_BGEU s9 .x13 .x20 292#13 hc12 (by decide) (fun _ => by rw [ht12]; decide)
+          rw [hultF, ht12] at h; exact h
+        obtain ⟨s10, hs10, hcd10, _, hp10, hco10, hr10⟩ :=
+          obs_branch_step s9 12 (.BGEU .x13 .x20 292#13) _ hp9 hc12 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep12
+        have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
+        obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+          exec_store_ret s10 85 .x5 .x6 1#12 .x0 hp10
+            (by rw [hr10, hr9 .x1 (by decide) (by decide), hr8, hr7, hx1_6])
+            (by rw [hr10, hr9 .x16 (by decide) (by decide), hr8, hr7, hx16_6]) (by decide)
+            (code_at s10 hcode10 85 (by decide) _ rfl) (code_at s10 hcode10 86 (by decide) _ rfl)
+            (code_at s10 hcode10 87 (by decide) _ rfl) (code_at s10 hcode10 88 (by decide) _ rfl)
+            (code_at s10 hcode10 89 (by decide) _ rfl) (code_at s10 hcode10 90 (by decide) _ rfl)
+            (code_at s10 hcode10 91 (by decide) _ rfl) (code_at s10 hcode10 92 (by decide) _ rfl)
+            (code_at s10 hcode10 93 (by decide) _ rfl) (code_at s10 hcode10 94 (by decide) _ rfl)
+        rw [hr10, hr9 .x7 (by decide) (by decide), hr8, hr7, hx7_6] at hr0
+        rw [hr10, hr9 .x28 (by decide) (by decide), hr8, hr7, hx28_6] at hr1
+        rw [hr10, hr9 .x29 (by decide) (by decide), hr8, hr7, hx29_6] at hr2
+        rw [hr10, hr9 .x30 (by decide) (by decide), hr8, hr7, hx30_6] at hr3
+        rw [hr10, hr9 .x5 (by decide) (by decide), hr8, hr7, hx5_6] at hr4
+        rw [hr10, hr9 .x6 (by decide) (by decide), hr8, hr7, hx6_6] at hr5
+        have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
+            (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, closedW, winnerW]) := by
+          unfold execResult; simp [hcmd0, hcl0, hlt4]
+        dsimp only; rw [hresEq]
+        refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
+          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 6, obsBranch 10, obsAlu 11, obsBranch 12] ++ obsStoreRet 85) :=
+            stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hrunF)))
+          rw [show (20 : Nat) = 6 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [h14]; rfl
+        · rw [hcoF, hco10, hco9, hco8, hco7, hco6]; rfl
+  · -- cmd != 0 -> fall through to idx 7
+    have hbeq6 : (s6.getReg .x12 == s6.getReg .x0) = false := by
+      rw [hx12_6, hx0_6]; exact beq_false_of_ne hcmd0
+    have hstep6 : step s6 = some ((s6.setPC (s6.pc + 4#64)).addCost { branch := 1 }) := by
+      have h := step_BEQ s6 .x12 .x0 16#13 hc6 (by decide) (fun htr => by rw [hbeq6] at htr; exact Bool.noConfusion htr)
+      rw [hbeq6] at h; exact h
+    obtain ⟨s7, hs7, hcd7, _, hp7', hco7, hr7⟩ :=
+      obs_branch_step s6 6 (.BEQ .x12 .x0 16#13) _ hp6 hc6 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep6
+    have hp7 : s7.pc = CODE_BASE + BitVec.ofNat 64 (4 * 7) := by rw [hp7', hp6]; decide
+    have hcode7 : s7.code = loadWords CODE_BASE candidateWords := hcd7.trans hcode6
+    -- 7: ADDI x20, x0, 1
+    have hc7 : s7.code s7.pc = some (encode (.ADDI .x20 .x0 1#12)) := by
+      rw [hp7]; exact code_at s7 hcode7 7 (by decide) _ rfl
+    obtain ⟨s8, hs8, hcd8, _, hp8, hco8, hr8, hr8d⟩ :=
+      obs_alu_step s7 7 (.ADDI .x20 .x0 1#12) .x20 (s7.getReg .x0 + BitVec.signExtend 64 1#12)
+        hp7 hc7 trivial rfl rfl rfl (step_ADDI s7 .x20 .x0 1#12 hc7)
+    have hx20_8 : s8.getReg .x20 = 1#64 := by
+      rw [hr8d (by decide)]; have hx0 : s7.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
+    have hx12_8 : s8.getReg .x12 = cmd := by rw [hr8 .x12 (by decide) (by decide), hr7, hx12_6]
+    have hcode8 : s8.code = loadWords CODE_BASE candidateWords := hcd8.trans hcode7
+    -- 8: BEQ x12, x20, 156 (cmd == 1 -> idx 47)
+    have hc8 : s8.code s8.pc = some (encode (.BEQ .x12 .x20 156#13)) := by
+      rw [hp8]; exact code_at s8 hcode8 8 (by decide) _ rfl
+    by_cases hcmd1 : cmd = 1#64
+    · -- Branch cmd == 1 -> idx 47
+      have hbeq8 : (s8.getReg .x12 == s8.getReg .x20) = true := by rw [hx12_8, hx20_8, hcmd1]; decide
+      have ht8 : s8.pc + BitVec.signExtend 64 156#13 = CODE_BASE + BitVec.ofNat 64 (4 * 47) := by rw [hp8]; decide
+      have hstep8 : step s8 = some ((s8.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 47))).addCost { branch := 1 }) := by
+        have h := step_BEQ s8 .x12 .x20 156#13 hc8 (by decide) (fun _ => by rw [ht8]; decide)
+        rw [hbeq8, ht8] at h; exact h
+      obtain ⟨s9, hs9, hcd9, _, hp9, hco9, hr9⟩ :=
+        obs_branch_step s8 8 (.BEQ .x12 .x20 156#13) _ hp8 hc8 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep8
+      have hcode9 : s9.code = loadWords CODE_BASE candidateWords := hcd9.trans hcode8
+      -- 47: BEQ x5, x20, 152 (closedW == 1 -> idx 85)
+      have hc47 : s9.code s9.pc = some (encode (.BEQ .x5 .x20 152#13)) := by
+        rw [hp9]; exact code_at s9 hcode9 47 (by decide) _ rfl
+      have hx5_9 : s9.getReg .x5 = closedW := by rw [hr9, hr8 .x5 (by decide) (by decide), hr7, hx5_6]
+      have hx20_9 : s9.getReg .x20 = 1#64 := by rw [hr9, hx20_8]
+      by_cases hcl1 : closedW = 1#64
+      · -- Path E: close reject on closedW == 1
+        have hbeq47 : (s9.getReg .x5 == s9.getReg .x20) = true := by rw [hx5_9, hx20_9, hcl1]; decide
+        have ht47 : s9.pc + BitVec.signExtend 64 152#13 = CODE_BASE + BitVec.ofNat 64 (4 * 85) := by rw [hp9]; decide
+        have hstep47 : step s9 = some ((s9.setPC (CODE_BASE + BitVec.ofNat 64 (4 * 85))).addCost { branch := 1 }) := by
+          have h := step_BEQ s9 .x5 .x20 152#13 hc47 (by decide) (fun _ => by rw [ht47]; decide)
+          rw [hbeq47, ht47] at h; exact h
+        obtain ⟨s10, hs10, hcd10, _, hp10, hco10, hr10⟩ :=
+          obs_branch_step s9 47 (.BEQ .x5 .x20 152#13) _ hp9 hc47 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep47
+        have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
+        obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+          exec_store_ret s10 85 .x5 .x6 1#12 .x0 hp10
+            (by rw [hr10, hr9, hr8 .x1 (by decide) (by decide), hr7, hx1_6])
+            (by rw [hr10, hr9, hr8 .x16 (by decide) (by decide), hr7, hx16_6]) (by decide)
+            (code_at s10 hcode10 85 (by decide) _ rfl) (code_at s10 hcode10 86 (by decide) _ rfl)
+            (code_at s10 hcode10 87 (by decide) _ rfl) (code_at s10 hcode10 88 (by decide) _ rfl)
+            (code_at s10 hcode10 89 (by decide) _ rfl) (code_at s10 hcode10 90 (by decide) _ rfl)
+            (code_at s10 hcode10 91 (by decide) _ rfl) (code_at s10 hcode10 92 (by decide) _ rfl)
+            (code_at s10 hcode10 93 (by decide) _ rfl) (code_at s10 hcode10 94 (by decide) _ rfl)
+        rw [hr10, hr9, hr8 .x7 (by decide) (by decide), hr7, hx7_6] at hr0
+        rw [hr10, hr9, hr8 .x28 (by decide) (by decide), hr7, hx28_6] at hr1
+        rw [hr10, hr9, hr8 .x29 (by decide) (by decide), hr7, hx29_6] at hr2
+        rw [hr10, hr9, hr8 .x30 (by decide) (by decide), hr7, hx30_6] at hr3
+        rw [hr10, hx5_9] at hr4
+        rw [hr10, hr9, hr8 .x6 (by decide) (by decide), hr7, hx6_6] at hr5
+        have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
+            (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, closedW, winnerW]) := by
+          unfold execResult; simp [hcmd1, hcl1]
+        dsimp only; rw [hresEq]
+        refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
+          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47] ++ obsStoreRet 85) :=
+            stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hrunF)))
+          rw [show (20 : Nat) = 6 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [h14]; rfl
+        · rw [hcoF, hco10, hco9, hco8, hco7, hco6]; rfl
+      · -- Path D: close accept (closedW != 1 -> branchless argmax4 + store closed=1, winner=argmax4)
+        have hbeq47 : (s9.getReg .x5 == s9.getReg .x20) = false := by
+          rw [hx5_9, hx20_9]; exact beq_false_of_ne hcl1
+        have hstep47 : step s9 = some ((s9.setPC (s9.pc + 4#64)).addCost { branch := 1 }) := by
+          have h := step_BEQ s9 .x5 .x20 152#13 hc47 (by decide) (fun htr => by rw [hbeq47] at htr; exact Bool.noConfusion htr)
+          rw [hbeq47] at h; exact h
+        obtain ⟨s10, hs10, hcd10, _, hp10', hco10, hr10⟩ :=
+          obs_branch_step s9 47 (.BEQ .x5 .x20 152#13) _ hp9 hc47 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep47
+        have hp10 : s10.pc = CODE_BASE + BitVec.ofNat 64 (4 * 48) := by rw [hp10', hp9]; decide
+        have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
+        -- 48: ADDI x20, x7, 0
+        have hc48 : s10.code s10.pc = some (encode (.ADDI .x20 .x7 0#12)) := by
+          rw [hp10]; exact code_at s10 hcode10 48 (by decide) _ rfl
+        obtain ⟨s11, hs11, hcd11, _, hp11, hco11, hr11, hr11d⟩ :=
+          obs_alu_step s10 48 (.ADDI .x20 .x7 0#12) .x20 (s10.getReg .x7 + BitVec.signExtend 64 0#12)
+            hp10 hc48 trivial rfl rfl rfl (step_ADDI s10 .x20 .x7 0#12 hc48)
+        have hcode11 : s11.code = loadWords CODE_BASE candidateWords := hcd11.trans hcode10
+        -- 49: ADDI x21, x0, 0
+        have hc49 : s11.code s11.pc = some (encode (.ADDI .x21 .x0 0#12)) := by
+          rw [hp11]; exact code_at s11 hcode11 49 (by decide) _ rfl
+        obtain ⟨s12, hs12, hcd12, _, hp12, hco12, hr12, hr12d⟩ :=
+          obs_alu_step s11 49 (.ADDI .x21 .x0 0#12) .x21 (s11.getReg .x0 + BitVec.signExtend 64 0#12)
+            hp11 hc49 trivial rfl rfl rfl (step_ADDI s11 .x21 .x0 0#12 hc49)
+        have hcode12 : s12.code = loadWords CODE_BASE candidateWords := hcd12.trans hcode11
+        have hx20_12 : s12.getReg .x20 = b0 := by
+          rw [hr12 .x20 (by decide) (by decide), hr11d (by decide), hr10, hr9, hr8 .x7 (by decide) (by decide), hr7, hx7_6]
+          have hse : BitVec.signExtend 64 0#12 = 0#64 := by decide
+          rw [hse, BitVec.add_zero]
+        have hx21_12 : s12.getReg .x21 = 0#64 := by
+          rw [hr12d (by decide)]; have hx0 : s11.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
+        -- 3 branchless argmax steps (indices 50..73)
+        obtain ⟨sA, hrunA, hcdA, _, hpA, hcoA, hAv, hAi, hAoth⟩ :=
+          exec_argmax_step s12 50 1#12 .x28 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hp12
+            (code_at s12 hcode12 50 (by decide) _ rfl) (code_at s12 hcode12 51 (by decide) _ rfl)
+            (code_at s12 hcode12 52 (by decide) _ rfl) (code_at s12 hcode12 53 (by decide) _ rfl)
+            (code_at s12 hcode12 54 (by decide) _ rfl) (code_at s12 hcode12 55 (by decide) _ rfl)
+            (code_at s12 hcode12 56 (by decide) _ rfl) (code_at s12 hcode12 57 (by decide) _ rfl)
+        have hcodeA : sA.code = loadWords CODE_BASE candidateWords := hcdA.trans hcode12
+        obtain ⟨sB, hrunB, hcdB, _, hpB, hcoB, hBv, hBi, hBoth⟩ :=
+          exec_argmax_step sA 58 2#12 .x29 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hpA
+            (code_at sA hcodeA 58 (by decide) _ rfl) (code_at sA hcodeA 59 (by decide) _ rfl)
+            (code_at sA hcodeA 60 (by decide) _ rfl) (code_at sA hcodeA 61 (by decide) _ rfl)
+            (code_at sA hcodeA 62 (by decide) _ rfl) (code_at sA hcodeA 63 (by decide) _ rfl)
+            (code_at sA hcodeA 64 (by decide) _ rfl) (code_at sA hcodeA 65 (by decide) _ rfl)
+        have hcodeB : sB.code = loadWords CODE_BASE candidateWords := hcdB.trans hcodeA
+        obtain ⟨sC, hrunC, hcdC, _, hpC, hcoC, _, hCi, hCoth⟩ :=
+          exec_argmax_step sB 66 3#12 .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) hpB
+            (code_at sB hcodeB 66 (by decide) _ rfl) (code_at sB hcodeB 67 (by decide) _ rfl)
+            (code_at sB hcodeB 68 (by decide) _ rfl) (code_at sB hcodeB 69 (by decide) _ rfl)
+            (code_at sB hcodeB 70 (by decide) _ rfl) (code_at sB hcodeB 71 (by decide) _ rfl)
+            (code_at sB hcodeB 72 (by decide) _ rfl) (code_at sB hcodeB 73 (by decide) _ rfl)
+        have hcodeC : sC.code = loadWords CODE_BASE candidateWords := hcdC.trans hcodeB
+        -- 74: ADDI x24, x0, 1
+        have hc74 : sC.code sC.pc = some (encode (.ADDI .x24 .x0 1#12)) := by
+          rw [hpC]; exact code_at sC hcodeC 74 (by decide) _ rfl
+        obtain ⟨sD, hsD, hcdD, _, hpD, hcoD, hrD, hrDd⟩ :=
+          obs_alu_step sC 74 (.ADDI .x24 .x0 1#12) .x24 (sC.getReg .x0 + BitVec.signExtend 64 1#12)
+            hpC hc74 trivial rfl rfl rfl (step_ADDI sC .x24 .x0 1#12 hc74)
+        have hcodeD : sD.code = loadWords CODE_BASE candidateWords := hcdD.trans hcodeC
+        -- Track registers cleanly
+        have hs12x7  : s12.getReg .x7  = b0 := by rw [hr12 .x7 (by decide) (by decide), hr11 .x7 (by decide) (by decide), hr10, hr9, hr8 .x7 (by decide) (by decide), hr7, hx7_6]
+        have hs12x28 : s12.getReg .x28 = b1 := by rw [hr12 .x28 (by decide) (by decide), hr11 .x28 (by decide) (by decide), hr10, hr9, hr8 .x28 (by decide) (by decide), hr7, hx28_6]
+        have hs12x29 : s12.getReg .x29 = b2 := by rw [hr12 .x29 (by decide) (by decide), hr11 .x29 (by decide) (by decide), hr10, hr9, hr8 .x29 (by decide) (by decide), hr7, hx29_6]
+        have hs12x30 : s12.getReg .x30 = b3 := by rw [hr12 .x30 (by decide) (by decide), hr11 .x30 (by decide) (by decide), hr10, hr9, hr8 .x30 (by decide) (by decide), hr7, hx30_6]
+        have hCx21 : sC.getReg .x21 = argmax4 b0 b1 b2 b3 := by
+          rw [hCi, hBv, hBi, hAv, hAi, hx20_12, hx21_12,
+              hBoth .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x29 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hs12x28, hs12x29, hs12x30]
+          rfl
+        have hDx1 : sD.getReg .x1 = HALT_ADDR := by
+          rw [hrD .x1 (by decide) (by decide), hCoth .x1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x1 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hr12 .x1 (by decide) (by decide), hr11 .x1 (by decide) (by decide), hr10, hr9, hr8 .x1 (by decide) (by decide), hr7, hx1_6]
+        have hDx16 : sD.getReg .x16 = OUT_BASE := by
+          rw [hrD .x16 (by decide) (by decide), hCoth .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x16 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hr12 .x16 (by decide) (by decide), hr11 .x16 (by decide) (by decide), hr10, hr9, hr8 .x16 (by decide) (by decide), hr7, hx16_6]
+        have hDx7 : sD.getReg .x7 = b0 := by
+          rw [hrD .x7 (by decide) (by decide), hCoth .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x7 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hs12x7]
+        have hDx28 : sD.getReg .x28 = b1 := by
+          rw [hrD .x28 (by decide) (by decide), hCoth .x28 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x28 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x28 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hs12x28]
+        have hDx29 : sD.getReg .x29 = b2 := by
+          rw [hrD .x29 (by decide) (by decide), hCoth .x29 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x29 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x29 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hs12x29]
+        have hDx30 : sD.getReg .x30 = b3 := by
+          rw [hrD .x30 (by decide) (by decide), hCoth .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hBoth .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide),
+              hAoth .x30 (by decide) (by decide) (by decide) (by decide) (by decide) (by decide), hs12x30]
+        have hDx24 : sD.getReg .x24 = 1#64 := by
+          rw [hrDd (by decide)]; have hx0 : sC.getReg .x0 = 0#64 := rfl; rw [hx0]; decide
+        have hDx21 : sD.getReg .x21 = argmax4 b0 b1 b2 b3 := by
+          rw [hrD .x21 (by decide) (by decide), hCx21]
+        -- Store 6 words + return (idx 75..84)
+        obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+          exec_store_ret sD 75 .x24 .x21 0#12 .x21 hpD hDx1 hDx16 (by decide)
+            (code_at sD hcodeD 75 (by decide) _ rfl) (code_at sD hcodeD 76 (by decide) _ rfl)
+            (code_at sD hcodeD 77 (by decide) _ rfl) (code_at sD hcodeD 78 (by decide) _ rfl)
+            (code_at sD hcodeD 79 (by decide) _ rfl) (code_at sD hcodeD 80 (by decide) _ rfl)
+            (code_at sD hcodeD 81 (by decide) _ rfl) (code_at sD hcodeD 82 (by decide) _ rfl)
+            (code_at sD hcodeD 83 (by decide) _ rfl) (code_at sD hcodeD 84 (by decide) _ rfl)
+        rw [hDx7] at hr0; rw [hDx28] at hr1; rw [hDx29] at hr2; rw [hDx30] at hr3
+        rw [hDx24] at hr4; rw [hDx21] at hr5; rw [hDx21] at hx11F
+        have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
+            (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
+             [b0, b1, b2, b3, 1#64, argmax4 b0 b1 b2 b3]) := by
+          unfold execResult; simp [hcmd1, hcl1]
+        dsimp only; rw [hresEq]
+        refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 0#12 = 0#64), hx11F, hx12F,
+          readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+        · have hmid : stepNWithObs 35 s12 = some (sF, obsArgmaxStep 50 ++ obsArgmaxStep 58 ++ obsArgmaxStep 66 ++ [obsAlu 74] ++ obsStoreRet 75) := by
+            rw [show (35 : Nat) = 8 + (8 + (8 + 11)) by decide]
+            rw [stepNWithObs_add, hrunA]; dsimp only [Option.bind, Option.map]
+            rw [stepNWithObs_add, hrunB]; dsimp only [Option.bind, Option.map]
+            rw [stepNWithObs_add, hrunC]; dsimp only [Option.bind, Option.map]
+            have h11 : stepNWithObs 11 sC = some (sF, obsAlu 74 :: obsStoreRet 75) := stepNWithObs_cons hsD hrunF
+            rw [h11]; simp [List.append_assoc]
+          have h41 : stepNWithObs 41 s6 = some (sF,
+              [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 47, obsAlu 48, obsAlu 49] ++
+              (obsArgmaxStep 50 ++ obsArgmaxStep 58 ++ obsArgmaxStep 66 ++ [obsAlu 74] ++ obsStoreRet 75)) :=
+            stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9
+              (stepNWithObs_cons hs10 (stepNWithObs_cons hs11 (stepNWithObs_cons hs12 hmid)))))
+          rw [show (47 : Nat) = 6 + 41 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+          rw [h41]; simp [traceCloseAccept, List.append_assoc]
+        · rw [hcoF, hcoD, hcoC, hcoB, hcoA, hco12, hco11, hco10, hco9, hco8, hco7, hco6]; rfl
+    · -- Path F: unknown command (cmd != 0 ∧ cmd != 1 -> JAL x0, 304 -> idx 85)
+      have hbeq8 : (s8.getReg .x12 == s8.getReg .x20) = false := by
+        rw [hx12_8, hx20_8]; exact beq_false_of_ne hcmd1
+      have hstep8 : step s8 = some ((s8.setPC (s8.pc + 4#64)).addCost { branch := 1 }) := by
+        have h := step_BEQ s8 .x12 .x20 156#13 hc8 (by decide) (fun htr => by rw [hbeq8] at htr; exact Bool.noConfusion htr)
+        rw [hbeq8] at h; exact h
+      obtain ⟨s9, hs9, hcd9, _, hp9', hco9, hr9⟩ :=
+        obs_branch_step s8 8 (.BEQ .x12 .x20 156#13) _ hp8 hc8 (by unfold Instr.validEncoding; decide) rfl rfl rfl hstep8
+      have hp9 : s9.pc = CODE_BASE + BitVec.ofNat 64 (4 * 9) := by rw [hp9', hp8]; decide
+      have hcode9 : s9.code = loadWords CODE_BASE candidateWords := hcd9.trans hcode8
+      -- 9: JAL x0, 304 -> idx 85
+      have hc9 : s9.code s9.pc = some (encode (.JAL .x0 304#21)) := by
+        rw [hp9]; exact code_at s9 hcode9 9 (by decide) _ rfl
+      obtain ⟨s10, hs10, hcd10, _, hp10, hco10, hr10⟩ :=
+        obs_jal_x0_step s9 9 304#21 (CODE_BASE + BitVec.ofNat 64 (4 * 85)) hp9 hc9 (by decide)
+          (by rw [hp9]; decide) (by decide)
+      have hcode10 : s10.code = loadWords CODE_BASE candidateWords := hcd10.trans hcode9
+      obtain ⟨sF, hrunF, hpF, hcoF, hx10F, hx11F, hx12F, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+        exec_store_ret s10 85 .x5 .x6 1#12 .x0 hp10
+          (by rw [hr10, hr9, hr8 .x1 (by decide) (by decide), hr7, hx1_6])
+          (by rw [hr10, hr9, hr8 .x16 (by decide) (by decide), hr7, hx16_6]) (by decide)
+          (code_at s10 hcode10 85 (by decide) _ rfl) (code_at s10 hcode10 86 (by decide) _ rfl)
+          (code_at s10 hcode10 87 (by decide) _ rfl) (code_at s10 hcode10 88 (by decide) _ rfl)
+          (code_at s10 hcode10 89 (by decide) _ rfl) (code_at s10 hcode10 90 (by decide) _ rfl)
+          (code_at s10 hcode10 91 (by decide) _ rfl) (code_at s10 hcode10 92 (by decide) _ rfl)
+          (code_at s10 hcode10 93 (by decide) _ rfl) (code_at s10 hcode10 94 (by decide) _ rfl)
+      rw [hr10, hr9, hr8 .x7 (by decide) (by decide), hr7, hx7_6] at hr0
+      rw [hr10, hr9, hr8 .x28 (by decide) (by decide), hr7, hx28_6] at hr1
+      rw [hr10, hr9, hr8 .x29 (by decide) (by decide), hr7, hx29_6] at hr2
+      rw [hr10, hr9, hr8 .x30 (by decide) (by decide), hr7, hx30_6] at hr3
+      rw [hr10, hr9, hr8 .x5 (by decide) (by decide), hr7, hx5_6] at hr4
+      rw [hr10, hr9, hr8 .x6 (by decide) (by decide), hr7, hx6_6] at hr5
+      have hresEq : execResult b0 b1 b2 b3 closedW winnerW cmd a0 a1 =
+          (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+           [b0, b1, b2, b3, closedW, winnerW]) := by
+        unfold execResult; simp [hcmd0, hcmd1]
+      dsimp only; rw [hresEq]
+      refine ⟨sF, ?_, hpF, ?_, by rw [hx10F]; exact (by decide : BitVec.signExtend 64 1#12 = 1#64), hx11F, hx12F,
+        readOutWords_6 sF.mem _ _ _ _ _ _ hr0 hr1 hr2 hr3 hr4 hr5, hr0, hr1, hr2, hr3, hr4, hr5⟩
+      · have h14 : stepNWithObs 14 s6 = some (sF, [obsBranch 6, obsAlu 7, obsBranch 8, obsBranch 9] ++ obsStoreRet 85) :=
+          stepNWithObs_cons hs7 (stepNWithObs_cons hs8 (stepNWithObs_cons hs9 (stepNWithObs_cons hs10 hrunF)))
+        rw [show (20 : Nat) = 6 + 14 by decide, stepNWithObs_add, hrun6]; dsimp only [Option.bind, Option.map]
+        rw [h14]; rfl
+      · rw [hcoF, hco10, hco9, hco8, hco7, hco6]; rfl
+
+/-! ## 7. Domain Extraction, Encoding, Declassification, and Transition Proofs -/
+
+private theorem hasTypeBool_u64_30_extract (v : V3Val)
+    (h : V3Val.hasTypeBool [] [] 30 v V3Type.u64 = true) :
+    ∃ w : U64, v = V3Val.u64 w := by
+  cases v with
+  | u64 w => exact ⟨w, rfl⟩
+  | _ => cases h
+
+private theorem hasTypeBool_u64_31_extract (v : V3Val)
+    (h : V3Val.hasTypeBool [] [] 31 v V3Type.u64 = true) :
+    ∃ w : U64, v = V3Val.u64 w := by
+  cases v with
+  | u64 w => exact ⟨w, rfl⟩
+  | _ => cases h
+
+private theorem hasTypeBool_u64_32_extract (v : V3Val)
+    (h : V3Val.hasTypeBool [] [] 32 v V3Type.u64 = true) :
+    ∃ w : U64, v = V3Val.u64 w := by
+  cases v with
+  | u64 w => exact ⟨w, rfl⟩
+  | _ => cases h
+
+private theorem hasTypeBool_bool_32_extract (v : V3Val)
+    (h : V3Val.hasTypeBool [] [] 32 v V3Type.bool = true) :
+    ∃ b : Bool, v = V3Val.bool b := by
+  cases v with
+  | bool b => exact ⟨b, rfl⟩
+  | _ => cases h
+
+private theorem projectPublicState_mk (b0 b1 b2 b3 winner : U64) (closed : Bool) :
+    projectPublicState targetMachine.states (mkState b0 b1 b2 b3 closed winner) =
+      [V3Val.bool closed, V3Val.u64 winner] := rfl
+
+private theorem projectPublicDecls_bid (u a : U64) :
+    projectPublicDecls (targetMachine.handlers[0]'(by decide)).params [V3Val.u64 u, V3Val.u64 a] =
+      [V3Val.u64 u] := rfl
+
+private theorem hasType_bids4_extract (v : V3Val)
+    (h : V3Val.hasType [] [] v (V3Type.graded false V3Secrecy.sec (V3Type.array V3Type.u64 4 4))) :
+    ∃ b0 b1 b2 b3 : U64, v = mkBids b0 b1 b2 b3 := by
+  cases v with
+  | arr xs =>
+    match xs with
+    | [x0, x1, x2, x3] =>
+      have h' : x0.hasTypeBool [] [] 30 .u64 = true ∧ x1.hasTypeBool [] [] 30 .u64 = true ∧
+                x2.hasTypeBool [] [] 30 .u64 = true ∧ x3.hasTypeBool [] [] 30 .u64 = true := by
+        simpa [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] using h
+      obtain ⟨h0, h1, h2, h3⟩ := h'
+      obtain ⟨b0, rfl⟩ := hasTypeBool_u64_30_extract x0 h0
+      obtain ⟨b1, rfl⟩ := hasTypeBool_u64_30_extract x1 h1
+      obtain ⟨b2, rfl⟩ := hasTypeBool_u64_30_extract x2 h2
+      obtain ⟨b3, rfl⟩ := hasTypeBool_u64_30_extract x3 h3
+      exact ⟨b0, b1, b2, b3, rfl⟩
+    | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ => cases h
+  | _ => cases h
+
+private theorem hasType_sec_u64_extract (v : V3Val)
+    (h : V3Val.hasType [] [] v (V3Type.graded false V3Secrecy.sec V3Type.u64)) :
+    ∃ w : U64, v = V3Val.u64 w := by
+  cases v with
+  | u64 w => exact ⟨w, rfl⟩
+  | _ => cases h
+
+private theorem domain_extract (st : List V3Val) (hdom : v3MachineDomain targetMachine st) :
+    ∃ b0 b1 b2 b3 winner : U64, ∃ closed : Bool,
+      st = mkState b0 b1 b2 b3 closed winner ∧
+      (closed = false → winner = 0#64) := by
+  obtain ⟨_, ⟨hlen, hty⟩, hinvs⟩ := hdom
+  match st with
+  | [v0, v1, v2] =>
+    have hv0 := hty 0 (by decide) (by simp)
+    have hv1 := hty 1 (by decide) (by simp)
+    have hv2 := hty 2 (by decide) (by simp)
+    obtain ⟨b0, b1, b2, b3, rfl⟩ := hasType_bids4_extract v0 hv0
+    obtain ⟨closed, rfl⟩ := hasTypeBool_bool_32_extract v1 hv1
+    obtain ⟨winner, rfl⟩ := hasTypeBool_u64_32_extract v2 hv2
+    have hinv := hinvs _ (List.Mem.head _)
+    refine ⟨b0, b1, b2, b3, winner, closed, rfl, ?_⟩
+    intro hclF
+    subst hclF
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at hinv
+    simp only [v3ExprHasTypedQuant] at hinv
+    let envI := v3MachineStateEnv targetMachine (mkState b0 b1 b2 b3 false winner)
+    have hclV : evalV3Expr 126 envI (V3Expr.var "closed") = V3Val.bool false := rfl
+    have hwinV : evalV3Expr 126 envI (V3Expr.var "winner") = V3Val.u64 winner := rfl
+    change (match (match evalV3Expr 126 envI (V3Expr.var "closed") with | V3Val.bool b => V3Val.bool !b | _ => V3Val.err) with
+      | V3Val.bool false => V3Val.bool true
+      | V3Val.bool true =>
+        match (match v3ValEqAux 32 (evalV3Expr 126 envI (V3Expr.var "winner")) (evalV3Expr 126 envI (V3Expr.u64Lit 0#64)) with
+               | some b => V3Val.bool b | none => V3Val.err) with
+        | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+      | _ => V3Val.err) = V3Val.bool true at hinv
+    rw [hclV, hwinV] at hinv
+    simp [evalV3Expr, v3ValEqAux] at hinv
+    exact hinv
+  | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => simp at hlen
+
+private theorem mkState_domain (b0 b1 b2 b3 winner : U64) (closed : Bool)
+    (hinv : closed = false → winner = 0#64) :
+    v3MachineDomain targetMachine (mkState b0 b1 b2 b3 closed winner) := by
+  refine ⟨(fun _ h => nomatch h), ⟨rfl, fun i hi _ => ?_⟩, fun inv hmem => ?_⟩
+  · have hi3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp at hi; omega
+    rcases hi3 with rfl | rfl | rfl <;> rfl
+  · simp only [List.mem_singleton] at hmem; subst hmem
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
+    simp only [v3ExprHasTypedQuant]
+    let envI := v3MachineStateEnv targetMachine (mkState b0 b1 b2 b3 closed winner)
+    have hclV : evalV3Expr 126 envI (V3Expr.var "closed") = V3Val.bool closed := rfl
+    have hwinV : evalV3Expr 126 envI (V3Expr.var "winner") = V3Val.u64 winner := rfl
+    change (match (match evalV3Expr 126 envI (V3Expr.var "closed") with | V3Val.bool b => V3Val.bool !b | _ => V3Val.err) with
+      | V3Val.bool false => V3Val.bool true
+      | V3Val.bool true =>
+        match (match v3ValEqAux 32 (evalV3Expr 126 envI (V3Expr.var "winner")) (evalV3Expr 126 envI (V3Expr.u64Lit 0#64)) with
+               | some b => V3Val.bool b | none => V3Val.err) with
+        | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+      | _ => V3Val.err) = V3Val.bool true
+    rw [hclV, hwinV]
+    cases closed
+    · have hw := hinv rfl; subst hw; simp [evalV3Expr, v3ValEqAux]
+    · rfl
+
+private theorem args_bid_extract (args : List V3Val)
+    (hargs : v3CmdArgsValid targetMachine 0#64 args) :
+    ∃ u a : U64, args = [V3Val.u64 u, V3Val.u64 a] := by
+  unfold v3CmdArgsValid lookupV3Handler at hargs
+  simp only [show (0#64 : U64).toNat = 0 from rfl, List.find?_cons, beq_self_eq_true] at hargs
+  obtain ⟨hlen, hty⟩ := hargs
+  match args with
+  | [v0, v1] =>
+    have hv0 := hty 0 (by decide) (by simp)
+    have hv1 := hty 1 (by decide) (by simp)
+    obtain ⟨u, rfl⟩ := hasTypeBool_u64_32_extract v0 hv0
+    obtain ⟨a, rfl⟩ := hasType_sec_u64_extract v1 hv1
+    exact ⟨u, a, rfl⟩
+  | [] | [_] | _ :: _ :: _ :: _ => simp at hlen
+
+private theorem args_close_extract (args : List V3Val)
+    (hargs : v3CmdArgsValid targetMachine 1#64 args) :
+    args = [] := by
+  unfold v3CmdArgsValid lookupV3Handler at hargs
+  simp only [show (1#64 : U64).toNat = 1 from rfl, List.find?_cons, show (0 == 1) = false by decide,
+             beq_self_eq_true] at hargs
+  cases args with
+  | nil => rfl
+  | cons _ _ => exact absurd hargs.1 (by simp)
+
+private def extractArg0 (cmd : Word) (args : List V3Val) : U64 :=
+  if cmd = 0#64 then match args with | [V3Val.u64 u, _] => u | _ => 0#64 else 0#64
+
+private def extractArg1 (cmd : Word) (args : List V3Val) : U64 :=
+  if cmd = 0#64 then match args with | [_, V3Val.u64 a] => a | _ => 0#64 else 0#64
+
+private theorem initV3MachineState_eq (b0 b1 b2 b3 winner : U64) (closed : Bool)
+    (cmd : Word) (args : List V3Val)
+    (hargs : v3CmdArgsValid targetMachine cmd args) :
+    initV3MachineState targetMachine candidateWords (mkState b0 b1 b2 b3 closed winner) cmd args none =
+      initMachineState candidateWords
+        [b0, b1, b2, b3, if closed then 1#64 else 0#64, winner] cmd
+        (extractArg0 cmd args) (extractArg1 cmd args) 0#64 := by
+  unfold initV3MachineState
+  have hstEnc : encodeV3State targetMachine.structs targetMachine.enums targetMachine.states
+      (mkState b0 b1 b2 b3 closed winner) = [b0, b1, b2, b3, if closed then 1#64 else 0#64, winner] := rfl
+  rw [hstEnc]
+  by_cases hc0 : cmd = 0#64
+  · subst hc0
+    obtain ⟨u, a, rfl⟩ := args_bid_extract args hargs
+    rfl
+  · by_cases hc1 : cmd = 1#64
+    · subst hc1
+      have ha := args_close_extract args hargs
+      subst ha; rfl
+    · have hlu : lookupV3Handler targetMachine.handlers cmd.toNat = none := by
+        unfold lookupV3Handler
+        have b0' : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hc0 (BitVec.eq_of_toNat_eq h.symm))
+        have b1' : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 (BitVec.eq_of_toNat_eq h.symm))
+        simp [b0', b1']
+      simp [hlu, hc0, extractArg0, extractArg1, encodeV3HandlerArgs]
+
+private theorem evalDeclass_req (fuel : Nat) (env : V3Env) (cond : V3Expr) (rest : List V3Stmt) :
+    evalV3DeclassifiedAux (fuel + 1) env (V3Stmt.req cond :: rest) =
+      match evalV3Expr V3_EVAL_FUEL env cond with
+      | V3Val.bool true => evalV3DeclassifiedAux fuel env rest
+      | _ => [] := rfl
+
+private theorem evalDeclass_nextAssign (fuel : Nat) (env : V3Env) (lv : V3LValue) (val : V3Expr) (rest : List V3Stmt) :
+    evalV3DeclassifiedAux (fuel + 1) env (V3Stmt.nextAssign lv val :: rest) =
+      match applyV3LValueUpdate env lv (evalV3Expr V3_EVAL_FUEL env val) with
+      | some vars' => evalV3DeclassifiedAux fuel { env with vars := vars' } rest
+      | none => [] := rfl
+
+private theorem evalDeclass_declassify_none (fuel : Nat) (env : V3Env) (e : V3Expr) (rest : List V3Stmt) :
+    evalV3DeclassifiedAux (fuel + 1) env (V3Stmt.declassify e none none :: rest) =
+      (match evalV3Expr V3_EVAL_FUEL env e with | V3Val.err => [] | v => [v]) ++
+        evalV3DeclassifiedAux fuel env rest := rfl
+
+private theorem evalDeclass_replyOk (fuel : Nat) (env : V3Env) (e : V3Expr) (rest : List V3Stmt) :
+    evalV3DeclassifiedAux (fuel + 1) env (V3Stmt.replyOk e :: rest) = [] := rfl
+
+private theorem declassify_bid_eq (b0 b1 b2 b3 winner u a : U64) (closed : Bool) :
+    v3MachineDeclassify targetMachine
+      { st := mkState b0 b1 b2 b3 closed winner, cmd := 0#64, args := [V3Val.u64 u, V3Val.u64 a] } =
+      evalV3DeclassifiedAux (63 + 1)
+        { vars := [("user", V3Val.u64 u), ("amount", V3Val.u64 a),
+                   ("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool closed), ("winner", V3Val.u64 winner)]
+          oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool closed), ("winner", V3Val.u64 winner)]
+          defs := [], structs := [], enums := [] }
+        [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+        , V3Stmt.nextAssign (V3LValue.index (V3LValue.var "bids") (V3Expr.var "user")) (V3Expr.var "amount")
+        , V3Stmt.replyOk V3Expr.unitLit ] := rfl
+
+private theorem declassify_close_eq (b0 b1 b2 b3 winner : U64) (closed : Bool) :
+    v3MachineDeclassify targetMachine
+      { st := mkState b0 b1 b2 b3 closed winner, cmd := 1#64, args := [] } =
+      evalV3DeclassifiedAux (63 + 1)
+        { vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool closed), ("winner", V3Val.u64 winner)]
+          oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool closed), ("winner", V3Val.u64 winner)]
+          defs := [], structs := [], enums := [] }
+        [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+        , V3Stmt.declassify (V3Expr.call "argmax" [V3Expr.var "bids"]) none none
+        , V3Stmt.nextAssign (V3LValue.var "closed") (V3Expr.boolLit true)
+        , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
+        , V3Stmt.replyOk (V3Expr.var "winner") ] := rfl
+
+private theorem declassify_eq (b0 b1 b2 b3 winner : U64) (closed : Bool) (cmd : Word) (args : List V3Val)
+    (hargs : v3CmdArgsValid targetMachine cmd args) :
+    v3MachineDeclassify targetMachine { st := mkState b0 b1 b2 b3 closed winner, cmd := cmd, args := args } =
+      if cmd = 1#64 ∧ closed = false then [V3Val.u64 (argmax4 b0 b1 b2 b3)] else [] := by
+  by_cases hc0 : cmd = 0#64
+  · subst hc0
+    obtain ⟨u, a, rfl⟩ := args_bid_extract args hargs
+    rw [declassify_bid_eq]
+    cases closed
+    · let env0 : V3Env :=
+        { vars := [("user", V3Val.u64 u), ("amount", V3Val.u64 a),
+                   ("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 winner)]
+          oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 winner)]
+          defs := [], structs := [], enums := [] }
+      have hcond : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool true := rfl
+      rw [evalDeclass_req, hcond]; dsimp only
+      change evalV3DeclassifiedAux (62 + 1) env0 _ = _
+      rw [evalDeclass_nextAssign]
+      cases applyV3LValueUpdate env0 _ _ with
+      | none => rfl
+      | some vars' =>
+        change evalV3DeclassifiedAux (61 + 1) _ _ = _
+        rw [evalDeclass_replyOk]; rfl
+    · let env0 : V3Env :=
+        { vars := [("user", V3Val.u64 u), ("amount", V3Val.u64 a),
+                   ("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+          oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+          defs := [], structs := [], enums := [] }
+      have hcond : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool false := rfl
+      rw [evalDeclass_req, hcond]; rfl
+  · by_cases hc1 : cmd = 1#64
+    · subst hc1
+      have ha := args_close_extract args hargs
+      subst ha
+      rw [declassify_close_eq]
+      cases closed
+      · simp only [true_and, ↓reduceIte]
+        let env0 : V3Env :=
+          { vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 winner)]
+            oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 winner)]
+            defs := [], structs := [], enums := [] }
+        let env1 : V3Env :=
+          { env0 with vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)] }
+        have hcond : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool true := rfl
+        have harg0 : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.call "argmax" [V3Expr.var "bids"]) =
+            V3Val.u64 (argmax4 b0 b1 b2 b3) := eval_argmax_bids 126 env0 rfl b0 b1 b2 b3 rfl
+        have harg1 : evalV3Expr V3_EVAL_FUEL env1 (V3Expr.call "argmax" [V3Expr.var "bids"]) =
+            V3Val.u64 (argmax4 b0 b1 b2 b3) := eval_argmax_bids 126 env1 rfl b0 b1 b2 b3 rfl
+        have hupd1 : applyV3LValueUpdate env0 (V3LValue.var "closed")
+            (evalV3Expr V3_EVAL_FUEL env0 (V3Expr.boolLit true)) = some env1.vars := rfl
+        rw [evalDeclass_req, hcond]; dsimp only
+        change evalV3DeclassifiedAux (62 + 1) env0 _ = _
+        rw [evalDeclass_declassify_none, harg0]; dsimp only
+        change [V3Val.u64 (argmax4 b0 b1 b2 b3)] ++ evalV3DeclassifiedAux (61 + 1) env0 _ = _
+        rw [evalDeclass_nextAssign, hupd1]; dsimp only
+        change [V3Val.u64 (argmax4 b0 b1 b2 b3)] ++ evalV3DeclassifiedAux (60 + 1) env1 _ = _
+        rw [evalDeclass_nextAssign, harg1]
+        have hupd2 : applyV3LValueUpdate env1 (V3LValue.var "winner") (V3Val.u64 (argmax4 b0 b1 b2 b3)) =
+            some [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 (argmax4 b0 b1 b2 b3))] := rfl
+        rw [hupd2]; dsimp only
+        change [V3Val.u64 (argmax4 b0 b1 b2 b3)] ++ evalV3DeclassifiedAux (59 + 1) _ _ = _
+        rw [evalDeclass_replyOk]; rfl
+      · simp only [Bool.true_eq_false, and_false, ↓reduceIte]
+        let env0 : V3Env :=
+          { vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+            oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+            defs := [], structs := [], enums := [] }
+        have hcond : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool false := rfl
+        rw [evalDeclass_req, hcond]
+    · unfold v3MachineDeclassify
+      have hlu : lookupV3Handler targetMachine.handlers cmd.toNat = none := by
+        unfold lookupV3Handler
+        have b0' : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hc0 (BitVec.eq_of_toNat_eq h.symm))
+        have b1' : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 (BitVec.eq_of_toNat_eq h.symm))
+        simp [b0', b1']
+      simp [hlu, hc1]
+
+private theorem execStmts_req (fuel : Nat) (env : V3Env) (em : List V3EffectEvent)
+    (dec : List V3Val) (pers : Bool) (cond : V3Expr) (rest : List V3Stmt) (res : V3StmtResult) :
+    ExecV3StmtsAux (fuel + 1) env em dec pers (V3Stmt.req cond :: rest) res =
+      ((evalV3Pred env cond ∧ ExecV3StmtsAux fuel env em dec pers rest res) ∨
+       (¬ evalV3Pred env cond ∧ res = V3StmtResult.reject dec)) := rfl
+
+private theorem execStmts_nextAssign (fuel : Nat) (env : V3Env) (em : List V3EffectEvent)
+    (dec : List V3Val) (pers : Bool) (lv : V3LValue) (val : V3Expr) (rest : List V3Stmt) (res : V3StmtResult) :
+    ExecV3StmtsAux (fuel + 1) env em dec pers (V3Stmt.nextAssign lv val :: rest) res =
+      (let v := evalV3Expr V3_EVAL_FUEL env val
+       v ≠ V3Val.err ∧
+       match applyV3LValueUpdate env lv v with
+       | some vars' => ExecV3StmtsAux fuel { env with vars := vars' } em dec pers rest res
+       | none => res = V3StmtResult.reject dec) := rfl
+
+private theorem execStmts_declassify_none (fuel : Nat) (env : V3Env) (em : List V3EffectEvent)
+    (dec : List V3Val) (pers : Bool) (e : V3Expr) (rest : List V3Stmt) (res : V3StmtResult) :
+    ExecV3StmtsAux (fuel + 1) env em dec pers (V3Stmt.declassify e none none :: rest) res =
+      (let v := evalV3Expr V3_EVAL_FUEL env e
+       v ≠ V3Val.err ∧ ExecV3StmtsAux fuel env em (dec ++ [v]) pers rest res) := rfl
+
+private theorem execStmts_replyOk (fuel : Nat) (env : V3Env) (em : List V3EffectEvent)
+    (dec : List V3Val) (pers : Bool) (e : V3Expr) (rest : List V3Stmt) (res : V3StmtResult) :
+    ExecV3StmtsAux (fuel + 1) env em dec pers (V3Stmt.replyOk e :: rest) res =
+      (let v := evalV3Expr V3_EVAL_FUEL env e
+       v ≠ V3Val.err ∧ res = V3StmtResult.ok env v em dec pers) := rfl
+
+private theorem denote_bid_accept (b0 b1 b2 b3 u a : U64) (hu : BitVec.ult u 4#64 = true) :
+    let b0' := if u = 0#64 then a else b0
+    let b1' := if u = 1#64 then a else b1
+    let b2' := if u = 2#64 then a else b2
+    let b3' := if u = 3#64 then a else b3
+    denoteV3MachineValid targetMachine (mkState b0 b1 b2 b3 false 0#64) 0#64 [V3Val.u64 u, V3Val.u64 a]
+      { status := 0#64, reply := some V3Val.unit, postState := mkState b0' b1' b2' b3' false 0#64, effects := [] } := by
+  intro b0' b1' b2' b3'
+  have hlu : lookupV3Handler targetMachine.handlers (0#64 : U64).toNat = some (targetMachine.handlers[0]'(by decide)) := rfl
+  unfold denoteV3MachineValid; rw [hlu]
+  dsimp only [evalV3Params, List.zipWith, List.foldl, List.append]
+  let env0 : V3Env :=
+    { vars := [("user", V3Val.u64 u), ("amount", V3Val.u64 a),
+               ("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+      oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+      defs := [], structs := [], enums := [] }
+  let env1 : V3Env :=
+    { env0 with vars := [("user", V3Val.u64 u), ("amount", V3Val.u64 a),
+                         ("bids", mkBids b0' b1' b2' b3'), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)] }
+  have huNat : u.toNat < 4 := by
+    unfold BitVec.ult at hu; simp only [BitVec.toNat_ofNat, decide_eq_true_eq] at hu; exact hu
+  have hupd : applyV3LValueUpdate env0
+      (V3LValue.index (V3LValue.var "bids") (V3Expr.var "user")) (V3Val.u64 a) = some env1.vars := by
+    have hcases : u.toNat = 0 ∨ u.toNat = 1 ∨ u.toNat = 2 ∨ u.toNat = 3 := by omega
+    rcases hcases with h0 | h1 | h2 | h3
+    · have hu0 : u = 0#64 := BitVec.eq_of_toNat_eq h0; subst hu0; rfl
+    · have hu1 : u = 1#64 := BitVec.eq_of_toNat_eq h1; subst hu1; rfl
+    · have hu2 : u = 2#64 := BitVec.eq_of_toNat_eq h2; subst hu2; rfl
+    · have hu3 : u = 3#64 := BitVec.eq_of_toNat_eq h3; subst hu3; rfl
+  refine ⟨V3StmtResult.ok env1 V3Val.unit [] [] false, ?_, rfl, rfl, rfl, rfl, rfl⟩
+  change ExecV3StmtsAux (63 + 1) env0 [] [] false
+    [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+    , V3Stmt.nextAssign (V3LValue.index (V3LValue.var "bids") (V3Expr.var "user")) (V3Expr.var "amount")
+    , V3Stmt.replyOk V3Expr.unitLit ] _
+  rw [execStmts_req]
+  apply Or.inl
+  refine ⟨by unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux; rfl, ?_⟩
+  change ExecV3StmtsAux (62 + 1) env0 [] [] false _ _
+  rw [execStmts_nextAssign]; dsimp only
+  have haEval : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.var "amount") = V3Val.u64 a := rfl
+  rw [haEval, hupd]; dsimp only
+  refine ⟨(by intro h; cases h), ?_⟩
+  change ExecV3StmtsAux (61 + 1) env1 [] [] false _ _
+  rw [execStmts_replyOk]; dsimp only
+  have huEval : evalV3Expr V3_EVAL_FUEL env1 V3Expr.unitLit = V3Val.unit := rfl
+  rw [huEval]
+  exact ⟨(by intro h; cases h), rfl⟩
+
+private theorem denote_bid_reject_closed (b0 b1 b2 b3 winner u a : U64) :
+    denoteV3MachineValid targetMachine (mkState b0 b1 b2 b3 true winner) 0#64 [V3Val.u64 u, V3Val.u64 a]
+      { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] } := by
+  have hlu : lookupV3Handler targetMachine.handlers (0#64 : U64).toNat = some (targetMachine.handlers[0]'(by decide)) := rfl
+  unfold denoteV3MachineValid; rw [hlu]
+  dsimp only [evalV3Params, List.zipWith, List.foldl, List.append]
+  let env0 : V3Env :=
+    { vars := [("user", V3Val.u64 u), ("amount", V3Val.u64 a),
+               ("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+      oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+      defs := [], structs := [], enums := [] }
+  refine ⟨V3StmtResult.reject [], ?_, rfl, rfl, rfl, rfl⟩
+  change ExecV3StmtsAux (63 + 1) env0 [] [] false
+    [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+    , V3Stmt.nextAssign (V3LValue.index (V3LValue.var "bids") (V3Expr.var "user")) (V3Expr.var "amount")
+    , V3Stmt.replyOk V3Expr.unitLit ] _
+  rw [execStmts_req]
+  apply Or.inr
+  refine ⟨?_, rfl⟩
+  intro h; unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h
+  simp only [v3ExprHasTypedQuant] at h
+  have hf : evalV3Expr 128 env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool false := rfl
+  change evalV3Expr 128 env0 _ = V3Val.bool true at h
+  rw [hf] at h; cases h
+
+private theorem denote_bid_reject_oob (b0 b1 b2 b3 u a : U64) (hu : BitVec.ult u 4#64 = false) :
+    denoteV3MachineValid targetMachine (mkState b0 b1 b2 b3 false 0#64) 0#64 [V3Val.u64 u, V3Val.u64 a]
+      { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 false 0#64, effects := [] } := by
+  have hlu : lookupV3Handler targetMachine.handlers (0#64 : U64).toNat = some (targetMachine.handlers[0]'(by decide)) := rfl
+  unfold denoteV3MachineValid; rw [hlu]
+  dsimp only [evalV3Params, List.zipWith, List.foldl, List.append]
+  let env0 : V3Env :=
+    { vars := [("user", V3Val.u64 u), ("amount", V3Val.u64 a),
+               ("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+      oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+      defs := [], structs := [], enums := [] }
+  have huGe : ¬ (u.toNat < 4) := by
+    unfold BitVec.ult at hu; simp only [BitVec.toNat_ofNat, decide_eq_false_iff_not] at hu; exact hu
+  have hnone : applyV3LValueUpdate env0
+      (V3LValue.index (V3LValue.var "bids") (V3Expr.var "user")) (V3Val.u64 a) = none := by
+    unfold applyV3LValueUpdate
+    have huEval : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.var "user") = V3Val.u64 u := rfl
+    rw [huEval]
+    change (match v3ValToNat? (V3Val.u64 u) with
+      | none => none
+      | some idx => if idx < 4 then applyV3LValueUpdate env0 (V3LValue.var "bids")
+          (V3Val.arr ([V3Val.u64 b0, V3Val.u64 b1, V3Val.u64 b2, V3Val.u64 b3].set idx (V3Val.u64 a)))
+        else none) = none
+    simp only [v3ValToNat?, huGe, ↓reduceIte]
+  refine ⟨V3StmtResult.reject [], ?_, rfl, rfl, rfl, rfl⟩
+  change ExecV3StmtsAux (63 + 1) env0 [] [] false
+    [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+    , V3Stmt.nextAssign (V3LValue.index (V3LValue.var "bids") (V3Expr.var "user")) (V3Expr.var "amount")
+    , V3Stmt.replyOk V3Expr.unitLit ] _
+  rw [execStmts_req]
+  apply Or.inl
+  refine ⟨by unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux; rfl, ?_⟩
+  change ExecV3StmtsAux (62 + 1) env0 [] [] false _ _
+  rw [execStmts_nextAssign]; dsimp only
+  have haEval : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.var "amount") = V3Val.u64 a := rfl
+  rw [haEval, hnone]
+  exact ⟨(by intro h; cases h), rfl⟩
+
+private theorem denote_close_accept (b0 b1 b2 b3 : U64) :
+    let w := argmax4 b0 b1 b2 b3
+    denoteV3MachineValid targetMachine (mkState b0 b1 b2 b3 false 0#64) 1#64 []
+      { status := 0#64, reply := some (V3Val.u64 w), postState := mkState b0 b1 b2 b3 true w, effects := [] } := by
+  intro w
+  have hlu : lookupV3Handler targetMachine.handlers (1#64 : U64).toNat = some (targetMachine.handlers[1]'(by decide)) := rfl
+  unfold denoteV3MachineValid; rw [hlu]
+  dsimp only [evalV3Params, List.zipWith, List.foldl, List.append]
+  let env0 : V3Env :=
+    { vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+      oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+      defs := [], structs := [], enums := [] }
+  let env1 : V3Env :=
+    { env0 with vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 0#64)] }
+  let env2 : V3Env :=
+    { env0 with vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 w)] }
+  have harg0 : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.call "argmax" [V3Expr.var "bids"]) = V3Val.u64 w :=
+    eval_argmax_bids 126 env0 rfl b0 b1 b2 b3 rfl
+  have harg1 : evalV3Expr V3_EVAL_FUEL env1 (V3Expr.call "argmax" [V3Expr.var "bids"]) = V3Val.u64 w :=
+    eval_argmax_bids 126 env1 rfl b0 b1 b2 b3 rfl
+  refine ⟨V3StmtResult.ok env2 (V3Val.u64 w) [] [V3Val.u64 w] false, ?_, rfl, rfl, rfl, rfl, rfl⟩
+  change ExecV3StmtsAux (63 + 1) env0 [] [] false
+    [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+    , V3Stmt.declassify (V3Expr.call "argmax" [V3Expr.var "bids"]) none none
+    , V3Stmt.nextAssign (V3LValue.var "closed") (V3Expr.boolLit true)
+    , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
+    , V3Stmt.replyOk (V3Expr.var "winner") ] _
+  rw [execStmts_req]
+  apply Or.inl
+  refine ⟨by unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux; rfl, ?_⟩
+  change ExecV3StmtsAux (62 + 1) env0 [] [] false _ _
+  rw [execStmts_declassify_none]; dsimp only
+  rw [harg0]
+  refine ⟨(by intro h; cases h), ?_⟩
+  change ExecV3StmtsAux (61 + 1) env0 [] [V3Val.u64 w] false _ _
+  rw [execStmts_nextAssign]; dsimp only
+  have hclT : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.boolLit true) = V3Val.bool true := rfl
+  have hu1 : applyV3LValueUpdate env0 (V3LValue.var "closed") (V3Val.bool true) = some env1.vars := rfl
+  rw [hclT, hu1]; dsimp only
+  refine ⟨(by intro h; cases h), ?_⟩
+  change ExecV3StmtsAux (60 + 1) env1 [] [V3Val.u64 w] false _ _
+  rw [execStmts_nextAssign]; dsimp only
+  have hu2 : applyV3LValueUpdate env1 (V3LValue.var "winner") (V3Val.u64 w) = some env2.vars := rfl
+  rw [harg1, hu2]; dsimp only
+  refine ⟨(by intro h; cases h), ?_⟩
+  change ExecV3StmtsAux (59 + 1) env2 [] [V3Val.u64 w] false _ _
+  rw [execStmts_replyOk]; dsimp only
+  have hwin2 : evalV3Expr V3_EVAL_FUEL env2 (V3Expr.var "winner") = V3Val.u64 w := rfl
+  rw [hwin2]
+  exact ⟨(by intro h; cases h), rfl⟩
+
+private theorem denote_close_reject (b0 b1 b2 b3 winner : U64) :
+    denoteV3MachineValid targetMachine (mkState b0 b1 b2 b3 true winner) 1#64 []
+      { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] } := by
+  have hlu : lookupV3Handler targetMachine.handlers (1#64 : U64).toNat = some (targetMachine.handlers[1]'(by decide)) := rfl
+  unfold denoteV3MachineValid; rw [hlu]
+  dsimp only [evalV3Params, List.zipWith, List.foldl, List.append]
+  let env0 : V3Env :=
+    { vars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+      oldVars := [("bids", mkBids b0 b1 b2 b3), ("closed", V3Val.bool true), ("winner", V3Val.u64 winner)]
+      defs := [], structs := [], enums := [] }
+  refine ⟨V3StmtResult.reject [], ?_, rfl, rfl, rfl, rfl⟩
+  change ExecV3StmtsAux (63 + 1) env0 [] [] false
+    [ V3Stmt.req (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
+    , V3Stmt.declassify (V3Expr.call "argmax" [V3Expr.var "bids"]) none none
+    , V3Stmt.nextAssign (V3LValue.var "closed") (V3Expr.boolLit true)
+    , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
+    , V3Stmt.replyOk (V3Expr.var "winner") ] _
+  rw [execStmts_req]
+  apply Or.inr
+  refine ⟨?_, rfl⟩
+  intro h; unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h
+  simp only [v3ExprHasTypedQuant] at h
+  have hf : evalV3Expr 128 env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool false := rfl
+  change evalV3Expr 128 env0 _ = V3Val.bool true at h
+  rw [hf] at h; cases h
+
+/-! ## 8. Real 2-Run `DeclassifyingNI` + `hypers` + `SelfStabilizing 1` + `TotalCorrectV3Spec` -/
+
+private theorem auction_call_obs_summary (c : V3MachineCall)
+    (hdom : v3MachineDomain targetMachine c.st) (hargs : v3CmdArgsValid targetMachine c.cmd c.args) :
+    ∃ b0 b1 b2 b3 winner : U64, ∃ closed : Bool, ∃ steps sF tr cost stOut repOut postSt,
+      c.st = mkState b0 b1 b2 b3 closed winner ∧
+      (closed = false → winner = 0#64) ∧
+      stepNWithObs steps (initV3MachineState targetMachine candidateWords c.st c.cmd c.args none) = some (sF, tr) ∧
+      sF.pc = HALT_ADDR ∧
+      sF.cost = cost ∧
+      cost.le (candidateCostBound.eval (v3MachineStateSize targetMachine)) ∧
+      sF.getReg .x10 = stOut ∧
+      sF.getReg .x11 = repOut ∧
+      sF.getReg .x12 = 0#64 ∧
+      decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE sF.mem =
+        some (postSt, 6) ∧
+      (let a0 := extractArg0 c.cmd c.args
+       let res := execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 (extractArg1 c.cmd c.args)
+       steps = res.1 ∧ tr = res.2.1 ∧ cost = res.2.2.1 ∧ stOut = res.2.2.2.1 ∧ repOut = res.2.2.2.2.1 ∧
+       projectPublicState targetMachine.states postSt =
+         (if c.cmd = 1#64 ∧ closed = false then [V3Val.bool true, V3Val.u64 (argmax4 b0 b1 b2 b3)]
+          else [V3Val.bool closed, V3Val.u64 winner])) := by
+  obtain ⟨b0, b1, b2, b3, winner, closed, hstEq, hinv⟩ := domain_extract c.st hdom
+  let a0 := extractArg0 c.cmd c.args
+  let a1 := extractArg1 c.cmd c.args
+  have h01 : (0#64 : Word) ≠ 1#64 := by decide
+  have hinit := initV3MachineState_eq b0 b1 b2 b3 winner closed c.cmd c.args hargs
+  obtain ⟨sF, hrun, hpF, hcoF, hx10, hx11, hx12, _, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+    auction_rv64_obs_exec b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 a1 0#64
+  have hrun' : stepNWithObs (execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 a1).1
+      (initV3MachineState targetMachine candidateWords c.st c.cmd c.args none) =
+      some (sF, (execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner c.cmd a0 a1).2.1) := by
+    rw [hstEq, hinit]; exact hrun
+  -- Case split on the 6 paths to construct postSt and verify cost bound & public post-state
+  by_cases hc0 : c.cmd = 0#64
+  · cases closed
+    · have hw0 : winner = 0#64 := hinv rfl
+      subst hw0
+      by_cases hlt : BitVec.ult a0 4#64
+      · -- bid accept
+        have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
+            (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+             [if a0 = 0#64 then a1 else b0, if a0 = 1#64 then a1 else b1,
+              if a0 = 2#64 then a1 else b2, if a0 = 3#64 then a1 else b3, 0#64, 0#64]) := by
+          unfold execResult; simp [hc0, hlt]
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hdec := decodeV3StateFromMem_6 sF.mem _ _ _ _ 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 44, sF, traceBidAccept, { alu := 28, mem := 12, branch := 4 },
+          0#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
+        dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
+        refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+        rw [projectPublicState_mk]; simp [hc0, h01]
+      · -- bid oob reject
+        have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
+            (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, 0#64, 0#64]) := by
+          unfold execResult; simp [hc0, hlt]
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hdec := decodeV3StateFromMem_6 sF.mem _ _ _ _ 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 20, sF, traceBidOobReject, { alu := 4, mem := 12, branch := 4 },
+          1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
+        dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
+        refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+        rw [projectPublicState_mk]; simp [hc0, h01]
+    · -- bid closed reject
+      have h1ne0 : (1#64 : Word) ≠ 0#64 := by decide
+      have hres : execResult b0 b1 b2 b3 1#64 winner c.cmd a0 a1 =
+          (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+           [b0, b1, b2, b3, 1#64, winner]) := by
+        unfold execResult; simp [hc0, h1ne0]
+      simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      have hdec := decodeV3StateFromMem_6 sF.mem _ _ _ _ winner true hr0 hr1 hr2 hr3 hr4 hr5
+      refine ⟨b0, b1, b2, b3, winner, true, 18, sF, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 },
+        1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
+      dsimp only; simp only [↓reduceIte]; rw [hres]
+      refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+      rw [projectPublicState_mk]; simp [hc0, h01]
+  · by_cases hc1 : c.cmd = 1#64
+    · cases closed
+      · have hw0 : winner = 0#64 := hinv rfl
+        subst hw0
+        have h0ne1 : ¬ ((0#64 : Word) = 1#64) := by decide
+        have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
+            (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
+             [b0, b1, b2, b3, 1#64, argmax4 b0 b1 b2 b3]) := by
+          unfold execResult; simp [hc1, h0ne1]
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 (argmax4 b0 b1 b2 b3) true hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 47, sF, traceCloseAccept, { alu := 31, mem := 12, branch := 4 },
+          0#64, argmax4 b0 b1 b2 b3, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
+        dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
+        refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+        rw [projectPublicState_mk]; simp [hc1]
+      · have hres : execResult b0 b1 b2 b3 1#64 winner c.cmd a0 a1 =
+            (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, 1#64, winner]) := by
+          unfold execResult; simp [hc1]
+        simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨b0, b1, b2, b3, winner, true, 20, sF, traceCloseReject, { alu := 4, mem := 12, branch := 4 },
+          1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
+        dsimp only; simp only [↓reduceIte]; rw [hres]
+        refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+        rw [projectPublicState_mk]; simp
+    · cases closed
+      · have hw0 : winner = 0#64 := hinv rfl
+        subst hw0
+        have hres : execResult b0 b1 b2 b3 0#64 0#64 c.cmd a0 a1 =
+            (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, 0#64, 0#64]) := by
+          unfold execResult; simp [hc0, hc1]
+        simp only [Bool.false_eq_true, ↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨b0, b1, b2, b3, 0#64, false, 20, sF, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 },
+          1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
+        dsimp only; simp only [Bool.false_eq_true, ↓reduceIte]; rw [hres]
+        refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+        rw [projectPublicState_mk]; simp [hc1]
+      · have hres : execResult b0 b1 b2 b3 1#64 winner c.cmd a0 a1 =
+            (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, 1#64, winner]) := by
+          unfold execResult; simp [hc0, hc1]
+        simp only [↓reduceIte] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hrun' hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hdec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨b0, b1, b2, b3, winner, true, 20, sF, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 },
+          1#64, 0#64, _, hstEq, hinv, hrun', hpF, hcoF, by unfold CostVec.le; decide, hx10, hx11, hx12, hdec, ?_⟩
+        dsimp only; simp only [↓reduceIte]; rw [hres]
+        refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩
+        rw [projectPublicState_mk]; simp
+
+private theorem execResult_pub_eq (a0 a1 a2 a3 b0 b1 b2 b3 clW w cmd arg0 x1 x2 : Word)
+    (harg : cmd = 1#64 → clW ≠ 1#64 → argmax4 a0 a1 a2 a3 = argmax4 b0 b1 b2 b3) :
+    let r1 := execResult a0 a1 a2 a3 clW w cmd arg0 x1
+    let r2 := execResult b0 b1 b2 b3 clW w cmd arg0 x2
+    r1.2.1 = r2.2.1 ∧ r1.2.2.1 = r2.2.2.1 ∧ r1.2.2.2.1 = r2.2.2.2.1 ∧ r1.2.2.2.2.1 = r2.2.2.2.2.1 := by
+  dsimp only; unfold execResult
+  by_cases hc0 : cmd = 0#64
+  · by_cases hcl0 : clW = 0#64
+    · by_cases hlt : BitVec.ult arg0 4#64
+      · simp only [hc0, hcl0, hlt, ne_eq, not_true_eq_false, ↓reduceIte, and_self]
+      · simp only [hc0, hcl0, hlt, ne_eq, Bool.false_eq_true, not_true_eq_false, not_false_eq_true, ↓reduceIte, and_self]
+    · simp only [hc0, hcl0, ne_eq, not_false_eq_true, ↓reduceIte, and_self]
+  · simp only [hc0, ↓reduceIte]
+    by_cases hc1 : cmd = 1#64
+    · by_cases hcl1 : clW = 1#64
+      · simp only [hc1, hcl1, ↓reduceIte, and_self]
+      · simp only [hc1, hcl1, ↓reduceIte, true_and]; exact harg hc1 hcl1
+    · simp only [hc1, ↓reduceIte, and_self]
+
+private theorem readEffects_zero (m : Word → BitVec 8) : readEffects m 0 = [] := rfl
+
+private theorem v3MachineExtractPub_eq_of_parts (d : V3MachineSpec) (s1 s2 : MachineState)
+    (h10 : s1.getReg .x10 = s2.getReg .x10)
+    (h11 : s1.getReg .x11 = s2.getReg .x11)
+    (h12_1 : s1.getReg .x12 = 0#64)
+    (h12_2 : s2.getReg .x12 = 0#64)
+    (hpub : (decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s1.mem).map
+              (fun p => projectPublicState d.states p.1) =
+            (decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s2.mem).map
+              (fun p => projectPublicState d.states p.1)) :
+    v3MachineExtractPub d s1 = v3MachineExtractPub d s2 := by
+  have h0 : (0#64 : U64).toNat = 0 := by decide
+  change (s1.getReg .x10, s1.getReg .x11, s1.getReg .x12,
+      (decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s1.mem).map
+        (fun p => projectPublicState d.states p.1),
+      readEffects s1.mem (s1.getReg .x12).toNat) =
+    (s2.getReg .x10, s2.getReg .x11, s2.getReg .x12,
+      (decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s2.mem).map
+        (fun p => projectPublicState d.states p.1),
+      readEffects s2.mem (s2.getReg .x12).toNat)
+  rw [h10, h11, h12_1, h12_2, h0, hpub, readEffects_zero, readEffects_zero]
+
+private theorem decodeV3MachineOut_ok_scalar (d : V3MachineSpec) (okTy : V3Type) (s' : MachineState)
+    (postSt : List V3Val) (nextOff : Nat) (repV : V3Val)
+    (h10 : s'.getReg .x10 = 0#64)
+    (h12 : s'.getReg .x12 = 0#64)
+    (hst : decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem = some (postSt, nextOff))
+    (hsc : isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy = true)
+    (hrep : (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst = some repV) :
+    decodeV3MachineOut d okTy s' =
+      some { status := 0#64, reply := some repV, postState := postSt, effects := [] } := by
+  have h0 : (0#64 : U64).toNat = 0 := by decide
+  change (if (s'.getReg .x12).toNat > MAX_EFFECTS then none
+    else match decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem with
+      | none => none
+      | some (pst, nOff) =>
+        let effs := (readEffects s'.mem (s'.getReg .x12).toNat).map (decodeV3EffectRecord d.structs d.enums d.effects)
+        if s'.getReg .x10 == 0#64 then
+          match (if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
+              (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+            else (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_TYPE_FUEL okTy nOff).map Prod.fst) with
+          | none => none
+          | some rV => some (V3MachineOut.mk (s'.getReg .x10) (some rV) pst effs)
+        else if s'.getReg .x10 == 1#64 then
+          some (V3MachineOut.mk (s'.getReg .x10) none pst effs)
+        else none) = _
+  rw [h10, h12, h0, hst, hsc, readEffects_zero]
+  simp only [show (0 > MAX_EFFECTS) = false by decide,
+             beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, List.map_nil]
+  rw [hrep]
+
+private theorem decodeV3MachineOut_rej (d : V3MachineSpec) (okTy : V3Type) (s' : MachineState)
+    (postSt : List V3Val) (nextOff : Nat)
+    (h10 : s'.getReg .x10 = 1#64)
+    (h12 : s'.getReg .x12 = 0#64)
+    (hst : decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem = some (postSt, nextOff)) :
+    decodeV3MachineOut d okTy s' =
+      some { status := 1#64, reply := none, postState := postSt, effects := [] } := by
+  have h0 : (0#64 : U64).toNat = 0 := by decide
+  change (if (s'.getReg .x12).toNat > MAX_EFFECTS then none
+    else match decodeV3StateFromMem d.structs d.enums d.states OUT_BASE s'.mem with
+      | none => none
+      | some (pst, nOff) =>
+        let effs := (readEffects s'.mem (s'.getReg .x12).toNat).map (decodeV3EffectRecord d.structs d.enums d.effects)
+        if s'.getReg .x10 == 0#64 then
+          match (if isV3SingleScalarType d.structs d.enums V3_TYPE_FUEL okTy then
+              (decodeV3Val d.structs d.enums okTy [s'.getReg .x11]).map Prod.fst
+            else (decodeV3ValFromMemAux d.structs d.enums OUT_BASE s'.mem V3_TYPE_FUEL okTy nOff).map Prod.fst) with
+          | none => none
+          | some rV => some (V3MachineOut.mk (s'.getReg .x10) (some rV) pst effs)
+        else if s'.getReg .x10 == 1#64 then
+          some (V3MachineOut.mk (s'.getReg .x10) none pst effs)
+        else none) = _
+  rw [h10, h12, h0, hst, readEffects_zero]
+  simp only [show (0 > MAX_EFFECTS) = false by decide,
+             show ((1#64 : U64) == 0#64) = false by decide,
+             beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, List.map_nil]
+
+private theorem public_eq_same_obs (c1 c2 : V3MachineCall)
+    (hdom1 : v3MachineDomain targetMachine c1.st) (hdom2 : v3MachineDomain targetMachine c2.st)
+    (hargs1 : v3CmdArgsValid targetMachine c1.cmd c1.args) (hargs2 : v3CmdArgsValid targetMachine c2.cmd c2.args)
+    (hcmd : c1.cmd = c2.cmd)
+    (hpubSt : projectPublicState targetMachine.states c1.st = projectPublicState targetMachine.states c2.st)
+    (hpubArgs : match lookupV3Handler targetMachine.handlers c1.cmd.toNat with
+      | some h => projectPublicDecls h.params c1.args = projectPublicDecls h.params c2.args
+      | none => True)
+    (hdecl : v3MachineDeclassify targetMachine c1 = v3MachineDeclassify targetMachine c2)
+    (steps1 steps2 : Nat) (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent)
+    (hr1 : stepNWithObs steps1 (initV3MachineState targetMachine candidateWords c1.st c1.cmd c1.args none) = some (s1', tr1))
+    (hr2 : stepNWithObs steps2 (initV3MachineState targetMachine candidateWords c2.st c2.cmd c2.args none) = some (s2', tr2))
+    (hp1 : s1'.pc = HALT_ADDR) (hp2 : s2'.pc = HALT_ADDR) :
+    v3MachineExtractPub targetMachine s1' = v3MachineExtractPub targetMachine s2' ∧
+    tr1 = tr2 ∧ s1'.cost = s2'.cost ∧
+    s1'.getReg .x10 = s2'.getReg .x10 ∧
+    s1'.getReg .x11 = s2'.getReg .x11 ∧
+    s1'.getReg .x12 = s2'.getReg .x12 ∧
+    ((decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s1'.mem).map
+      (fun p => projectPublicState targetMachine.states p.1)) =
+    ((decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s2'.mem).map
+      (fun p => projectPublicState targetMachine.states p.1)) := by
+  obtain ⟨a0, a1, a2, a3, w1, cl1, k1, s1e, tr1e, co1, st1, rp1, pst1, hst1, _, hr1e, hp1e, hco1, _, hx10_1, hx11_1, hx12_1, hdec1, hsum1⟩ :=
+    auction_call_obs_summary c1 hdom1 hargs1
+  obtain ⟨b0, b1, b2, b3, w2, cl2, k2, s2e, tr2e, co2, st2, rp2, pst2, hst2, _, hr2e, hp2e, hco2, _, hx10_2, hx11_2, hx12_2, hdec2, hsum2⟩ :=
+    auction_call_obs_summary c2 hdom2 hargs2
+  have hcNone1 : (initV3MachineState targetMachine candidateWords c1.st c1.cmd c1.args none).code HALT_ADDR = none :=
+    loadWords_haltAddr_none candidateWords (by decide)
+  have hcNone2 : (initV3MachineState targetMachine candidateWords c2.st c2.cmd c2.args none).code HALT_ADDR = none :=
+    loadWords_haltAddr_none candidateWords (by decide)
+  obtain ⟨_, rfl, rfl⟩ := stepNWithObs_halt_unique hcNone1 hr1 hp1 hr1e hp1e
+  obtain ⟨_, rfl, rfl⟩ := stepNWithObs_halt_unique hcNone2 hr2 hp2 hr2e hp2e
+  -- Extract public state equality: cl1 = cl2 ∧ w1 = w2
+  rw [hst1, hst2, projectPublicState_mk, projectPublicState_mk] at hpubSt
+  simp only [List.cons.injEq, V3Val.bool.injEq, V3Val.u64.injEq, and_true] at hpubSt
+  obtain ⟨hclEq, hwEq⟩ := hpubSt
+  subst hclEq; subst hwEq
+  -- Extract declassified winner equality when cmd = 1 ∧ cl1 = false
+  have hdecl1 : v3MachineDeclassify targetMachine c1 =
+      if c1.cmd = 1#64 ∧ cl1 = false then [V3Val.u64 (argmax4 a0 a1 a2 a3)] else [] := by
+    have h := declassify_eq a0 a1 a2 a3 w1 cl1 c1.cmd c1.args hargs1
+    rw [← hst1] at h; exact h
+  have hdecl2 : v3MachineDeclassify targetMachine c2 =
+      if c2.cmd = 1#64 ∧ cl1 = false then [V3Val.u64 (argmax4 b0 b1 b2 b3)] else [] := by
+    have h := declassify_eq b0 b1 b2 b3 w1 cl1 c2.cmd c2.args hargs2
+    rw [← hst2] at h; exact h
+  rw [hdecl1, hdecl2, ← hcmd] at hdecl
+  -- Extract public user equality when cmd = 0
+  have harg0Eq : extractArg0 c1.cmd c1.args = extractArg0 c2.cmd c2.args := by
+    by_cases hc0 : c1.cmd = 0#64
+    · have hc02 : c2.cmd = 0#64 := hcmd.symm.trans hc0
+      obtain ⟨u1, amt1, ha1⟩ := args_bid_extract c1.args (by rw [← hc0]; exact hargs1)
+      obtain ⟨u2, amt2, ha2⟩ := args_bid_extract c2.args (by rw [← hc02]; exact hargs2)
+      have hlu0 : lookupV3Handler targetMachine.handlers (0#64 : U64).toNat = some (targetMachine.handlers[0]'(by decide)) := rfl
+      rw [hc0, hlu0, ha1, ha2] at hpubArgs
+      dsimp only at hpubArgs
+      rw [projectPublicDecls_bid, projectPublicDecls_bid] at hpubArgs
+      simp only [List.cons.injEq, V3Val.u64.injEq, and_true] at hpubArgs
+      simp [extractArg0, hc0, hc02, ha1, ha2, hpubArgs]
+    · have hc02 : c2.cmd ≠ 0#64 := fun h => hc0 (hcmd.trans h)
+      simp [extractArg0, hc0, hc02]
+  -- Compare all outputs, traces, and costs via execResult_pub_eq (instant, zero unfolding!)
+  obtain ⟨_, htr1, hco1', hst1', hrp1', hpst1⟩ := hsum1
+  obtain ⟨_, htr2, hco2', hst2', hrp2', hpst2⟩ := hsum2
+  have hargEq : c1.cmd = 1#64 → (if cl1 then 1#64 else 0#64) ≠ 1#64 → argmax4 a0 a1 a2 a3 = argmax4 b0 b1 b2 b3 := by
+    intro hc1 hclne
+    cases cl1
+    · simp only [hc1, and_self, ↓reduceIte, List.cons.injEq, V3Val.u64.injEq, and_true] at hdecl
+      exact hdecl
+    · exact absurd rfl hclne
+  have hpubAll := execResult_pub_eq a0 a1 a2 a3 b0 b1 b2 b3 (if cl1 then 1#64 else 0#64) w1
+    c1.cmd (extractArg0 c1.cmd c1.args) (extractArg1 c1.cmd c1.args) (extractArg1 c1.cmd c2.args) hargEq
+  have htrEq : tr1 = tr2 := by rw [htr1, htr2, ← harg0Eq, ← hcmd]; exact hpubAll.1
+  have hcoEq : co1 = co2 := by rw [hco1', hco2', ← harg0Eq, ← hcmd]; exact hpubAll.2.1
+  have hstOutEq : st1 = st2 := by rw [hst1', hst2', ← harg0Eq, ← hcmd]; exact hpubAll.2.2.1
+  have hrpEq : rp1 = rp2 := by rw [hrp1', hrp2', ← harg0Eq, ← hcmd]; exact hpubAll.2.2.2
+  have hpstEq : projectPublicState targetMachine.states pst1 = projectPublicState targetMachine.states pst2 := by
+    rw [hpst1, hpst2, ← hcmd]
+    by_cases h1f : c1.cmd = 1#64 ∧ cl1 = false
+    · simp only [h1f, ↓reduceIte, List.cons.injEq, V3Val.u64.injEq, and_true] at hdecl ⊢
+      exact ⟨trivial, hdecl⟩
+    · simp [h1f]
+  have hpubPostEq :
+      ((decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s1'.mem).map
+        (fun p => projectPublicState targetMachine.states p.1)) =
+      ((decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s2'.mem).map
+        (fun p => projectPublicState targetMachine.states p.1)) := by
+    rw [hdec1, hdec2]; simp only [Option.map_some, Option.some.injEq]; exact hpstEq
+  refine ⟨v3MachineExtractPub_eq_of_parts targetMachine s1' s2'
+      (by rw [hx10_1, hx10_2, hstOutEq]) (by rw [hx11_1, hx11_2, hrpEq]) hx12_1 hx12_2 hpubPostEq,
+    htrEq, by rw [hco1, hco2, hcoEq], by rw [hx10_1, hx10_2, hstOutEq],
+    by rw [hx11_1, hx11_2, hrpEq], by rw [hx12_1, hx12_2], hpubPostEq⟩
+
+private theorem v3ValEqAux_arr_cons (fuel : Nat) (x y : V3Val) (xs ys : List V3Val) :
+    v3ValEqAux (fuel + 1) (V3Val.arr (x :: xs)) (V3Val.arr (y :: ys)) =
+      match v3ValEqAux fuel x y with
+      | none => none
+      | some false => some false
+      | some true => v3ValEqAux (fuel + 1) (V3Val.arr xs) (V3Val.arr ys) := by
+  simp only [v3ValEqAux, v3ValEqAux.v3ValListEqAux]
+  cases v3ValEqAux fuel x y with
+  | none => rfl
+  | some b => cases b <;> rfl
+
+private theorem v3ValEqAux_arr_nil_nil (fuel : Nat) :
+    v3ValEqAux (fuel + 1) (V3Val.arr []) (V3Val.arr []) = some true := by
+  simp [v3ValEqAux, v3ValEqAux.v3ValListEqAux]
+
+private theorem v3ValEqAux_arr_nil_cons (fuel : Nat) (y : V3Val) (ys : List V3Val) :
+    v3ValEqAux (fuel + 1) (V3Val.arr []) (V3Val.arr (y :: ys)) = some false := by
+  simp [v3ValEqAux, v3ValEqAux.v3ValListEqAux]
+
+private theorem v3ValEqAux_arr_cons_nil (fuel : Nat) (x : V3Val) (xs : List V3Val) :
+    v3ValEqAux (fuel + 1) (V3Val.arr (x :: xs)) (V3Val.arr []) = some false := by
+  simp [v3ValEqAux, v3ValEqAux.v3ValListEqAux]
+
+private theorem v3ValEqAux_arr_u64_refl (ws : List U64) :
+    v3ValEqAux 32 (V3Val.arr (ws.map V3Val.u64)) (V3Val.arr (ws.map V3Val.u64)) = some true := by
+  induction ws with
+  | nil => exact v3ValEqAux_arr_nil_nil 31
+  | cons x rest ih =>
+    simp only [List.map_cons]
+    rw [v3ValEqAux_arr_cons 31]
+    have hx : v3ValEqAux 31 (V3Val.u64 x) (V3Val.u64 x) = some true := by simp [v3ValEqAux]
+    rw [hx]; exact ih
+
+private theorem v3ValEqAux_arr_refl_pubOut (s r e : U64) (cl : Bool) (w : U64) :
+    v3ValEqAux 32
+      (V3Val.arr [V3Val.u64 s, V3Val.u64 r, V3Val.u64 e, V3Val.bool cl, V3Val.u64 w])
+      (V3Val.arr [V3Val.u64 s, V3Val.u64 r, V3Val.u64 e, V3Val.bool cl, V3Val.u64 w]) = some true := by
+  rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.u64 s) (V3Val.u64 s) = some true by simp [v3ValEqAux]]
+  rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.u64 r) (V3Val.u64 r) = some true by simp [v3ValEqAux]]
+  rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.u64 e) (V3Val.u64 e) = some true by simp [v3ValEqAux]]
+  rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.bool cl) (V3Val.bool cl) = some true by simp [v3ValEqAux]]
+  rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.u64 w) (V3Val.u64 w) = some true by simp [v3ValEqAux]]
+  exact v3ValEqAux_arr_nil_nil 31
+
+private theorem v3ValEqAux_arr_u64_bool (xs ys : List U64) :
+    ∃ b : Bool,
+      v3ValEqAux 32 (V3Val.arr (xs.map V3Val.u64)) (V3Val.arr (ys.map V3Val.u64)) = some b ∧
+      (b = true ↔ xs.map V3Val.u64 = ys.map V3Val.u64) := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys with
+    | nil => exact ⟨true, v3ValEqAux_arr_nil_nil 31, by simp⟩
+    | cons y rest => exact ⟨false, v3ValEqAux_arr_nil_cons 31 _ _, by simp⟩
+  | cons a t1 ih =>
+    cases ys with
+    | nil => exact ⟨false, v3ValEqAux_arr_cons_nil 31 _ _, by simp⟩
+    | cons b t2 =>
+      simp only [List.map_cons]
+      rw [v3ValEqAux_arr_cons 31]
+      have hpair : v3ValEqAux 31 (V3Val.u64 a) (V3Val.u64 b) = some (a == b) := by simp [v3ValEqAux]
+      rw [hpair]
+      cases hEq : (a == b)
+      · refine ⟨false, rfl, ?_⟩
+        simp only [Bool.false_eq_true, false_iff, List.cons.injEq, V3Val.u64.injEq]
+        intro ⟨hab, _⟩; subst hab; simp at hEq
+      · have hab : a = b := beq_iff_eq.mp hEq
+        subst hab
+        obtain ⟨b', hb', hiff'⟩ := ih t2
+        exact ⟨b', hb', by simp [hiff']⟩
+
+private theorem v3ValEqAux_arr_pubIn_bool (c1 c2 : U64) (cl1 cl2 : Bool) (w1 w2 : U64) (r1 r2 : List U64) :
+    let xs := V3Val.u64 c1 :: V3Val.bool cl1 :: V3Val.u64 w1 :: r1.map V3Val.u64
+    let ys := V3Val.u64 c2 :: V3Val.bool cl2 :: V3Val.u64 w2 :: r2.map V3Val.u64
+    ∃ b : Bool, v3ValEqAux 32 (V3Val.arr xs) (V3Val.arr ys) = some b ∧ (b = true ↔ xs = ys) := by
+  dsimp only
+  rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.u64 c1) (V3Val.u64 c2) = some (c1 == c2) by simp [v3ValEqAux]]
+  cases h1 : (c1 == c2)
+  · refine ⟨false, rfl, ?_⟩
+    simp only [Bool.false_eq_true, false_iff, List.cons.injEq, V3Val.u64.injEq]
+    intro ⟨hc, _⟩; subst hc; simp at h1
+  · have hc : c1 = c2 := beq_iff_eq.mp h1; subst hc
+    rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.bool cl1) (V3Val.bool cl2) = some (cl1 == cl2) by simp [v3ValEqAux]]
+    cases h2 : (cl1 == cl2)
+    · refine ⟨false, rfl, ?_⟩
+      simp only [Bool.false_eq_true, false_iff, List.cons.injEq, V3Val.bool.injEq]
+      intro ⟨_, hcl, _⟩; subst hcl; simp at h2
+    · have hcl : cl1 = cl2 := beq_iff_eq.mp h2; subst hcl
+      rw [v3ValEqAux_arr_cons 31, show v3ValEqAux 31 (V3Val.u64 w1) (V3Val.u64 w2) = some (w1 == w2) by simp [v3ValEqAux]]
+      cases h3 : (w1 == w2)
+      · refine ⟨false, rfl, ?_⟩
+        simp only [Bool.false_eq_true, false_iff, List.cons.injEq, V3Val.u64.injEq]
+        intro ⟨_, _, hw, _⟩; subst hw; simp at h3
+      · have hw : w1 = w2 := beq_iff_eq.mp h3; subst hw
+        obtain ⟨b', hb', hiff'⟩ := v3ValEqAux_arr_u64_bool r1 r2
+        exact ⟨b', hb', by simp [hiff']⟩
+
+private theorem lookupStr_append_left (xs ys : List (String × V3Val)) (k : String) (v : V3Val)
+    (h : lookupStr xs k = some v) : lookupStr (xs ++ ys) k = some v := by
+  induction xs with
+  | nil => cases h
+  | cons p rest ih =>
+    simp only [List.cons_append, lookupStr, List.find?_cons] at h ⊢
+    cases hEq : (p.1 == k)
+    · simp only [hEq] at h ⊢; exact ih h
+    · simp only [hEq] at h ⊢; exact h
+
+private theorem lookupStr_append_right (xs ys : List (String × V3Val)) (k : String)
+    (hnone : lookupStr xs k = none) : lookupStr (xs ++ ys) k = lookupStr ys k := by
+  induction xs with
+  | nil => rfl
+  | cons p rest ih =>
+    simp only [List.cons_append, lookupStr, List.find?_cons] at hnone ⊢
+    cases hEq : (p.1 == k)
+    · simp only [hEq] at hnone ⊢; exact ih hnone
+    · simp only [hEq] at hnone; cases hnone
+
+private theorem lookupStr_run1_none_run2 (pubIn decl pubOut : List V3Val)
+    (v0 v1 v2 : V3Val) (tr : List ObsEvent) (co : CostVec) (k : String)
+    (hk1 : (k == "run1.public_inputs") = false)
+    (hk2 : (k == "run1.declassified") = false)
+    (hk3 : (k == "run1.public_outputs") = false)
+    (hk4 : (k == "run1.branch_trace") = false)
+    (hk5 : (k == "run1.mem_trace") = false)
+    (hk6 : (k == "run1.cost") = false)
+    (hk7 : (k == "run1.cost_vec") = false)
+    (hk8 : (k == "run1.bids") = false)
+    (hk9 : (k == "run1.closed") = false)
+    (hk10 : (k == "run1.winner") = false) :
+    lookupStr (v3HyperRunBindings "run1" pubIn decl pubOut
+      [("bids", v0), ("closed", v1), ("winner", v2)] tr co) k = none := by
+  have flip : ∀ a b : String, (b == a) = false → (a == b) = false := by
+    intro a b h
+    cases h' : (a == b)
+    · rfl
+    · have hab : a = b := beq_iff_eq.mp h'
+      subst hab; simp at h
+  unfold v3HyperRunBindings
+  simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, lookupStr,
+             List.find?_cons, List.find?_nil, Option.map_none,
+             show ("run1" ++ "." ++ "public_inputs" == k) = false from flip _ _ hk1,
+             show ("run1" ++ "." ++ "declassified" == k) = false from flip _ _ hk2,
+             show ("run1" ++ "." ++ "public_outputs" == k) = false from flip _ _ hk3,
+             show ("run1" ++ "." ++ "branch_trace" == k) = false from flip _ _ hk4,
+             show ("run1" ++ "." ++ "mem_trace" == k) = false from flip _ _ hk5,
+             show ("run1" ++ "." ++ "cost" == k) = false from flip _ _ hk6,
+             show ("run1" ++ "." ++ "cost_vec" == k) = false from flip _ _ hk7,
+             show ("run1" ++ "." ++ "bids" == k) = false from flip _ _ hk8,
+             show ("run1" ++ "." ++ "closed" == k) = false from flip _ _ hk9,
+             show ("run1" ++ "." ++ "winner" == k) = false from flip _ _ hk10]
+
+private theorem auction_hyper_holds :
+    v3MachineHyperObligation targetMachine candidateWords := by
+  constructor
+  · -- Part 1: Real 2-run DeclassifyingNI over stepNWithObs!
+    change DeclassifyingNI _ _ _
+    constructor
+    · -- Termination equivalence
+      intro c1 c2 hpub _
+      obtain ⟨hdom1, hdom2, hargs1, hargs2, _, _, _⟩ := hpub
+      obtain ⟨_, _, _, _, _, _, k1, s1, tr1, _, _, _, _, _, _, hr1, hp1, _, _, _, _, _, _, _⟩ :=
+        auction_call_obs_summary c1 hdom1 hargs1
+      obtain ⟨_, _, _, _, _, _, k2, s2, tr2, _, _, _, _, _, _, hr2, hp2, _, _, _, _, _, _, _⟩ :=
+        auction_call_obs_summary c2 hdom2 hargs2
+      exact ⟨fun _ => ⟨⟨v3MachineExtractPub targetMachine s2, tr2, s2.cost⟩, k2, s2, hr2, hp2, rfl, rfl⟩,
+             fun _ => ⟨⟨v3MachineExtractPub targetMachine s1, tr1, s1.cost⟩, k1, s1, hr1, hp1, rfl, rfl⟩⟩
+    · -- Public output, full ObsEvent trace, and CostVec equality
+      intro c1 c2 out1 out2 hpub hdecl ⟨k1, s1, hr1, hp1, hpo1, hco1⟩ ⟨k2, s2, hr2, hp2, hpo2, hco2⟩
+      obtain ⟨hdom1, hdom2, hargs1, hargs2, hcmd, hpubSt, hpubArgs⟩ := hpub
+      have hres := public_eq_same_obs c1 c2 hdom1 hdom2 hargs1 hargs2 hcmd hpubSt hpubArgs hdecl
+        k1 k2 s1 s2 out1.trace out2.trace hr1 hr2 hp1 hp2
+      exact ⟨by rw [hpo1, hpo2]; exact hres.1, hres.2.1, by rw [hco1, hco2]; exact hres.2.2.1⟩
+  · -- Part 2: Every hc ∈ targetMachine.hypers holds over all pairs of halted stepNWithObs runs!
+    intro hc hhc c1 c2 steps1 steps2 s1' s2' tr1 tr2 hdom1 hdom2 hargs1 hargs2 hr1 hr2 hp1 hp2
+    simp only [List.mem_singleton] at hhc; subst hhc
+    dsimp only
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
+    simp only [v3ExprHasTypedQuant, Bool.or_self, Bool.not_false, ↓reduceIte]
+    let pubIn1 := V3Val.u64 c1.cmd :: projectPublicState targetMachine.states c1.st ++
+      ((lookupV3Handler targetMachine.handlers c1.cmd.toNat).map (fun h => projectPublicDecls h.params c1.args)).getD []
+    let pubIn2 := V3Val.u64 c2.cmd :: projectPublicState targetMachine.states c2.st ++
+      ((lookupV3Handler targetMachine.handlers c2.cmd.toNat).map (fun h => projectPublicDecls h.params c2.args)).getD []
+    let decl1 := v3MachineDeclassify targetMachine c1
+    let decl2 := v3MachineDeclassify targetMachine c2
+    let pubOut1 := [V3Val.u64 (s1'.getReg .x10), V3Val.u64 (s1'.getReg .x11), V3Val.u64 (s1'.getReg .x12)] ++
+      ((decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s1'.mem).map
+        (fun p => projectPublicState targetMachine.states p.1)).getD []
+    let pubOut2 := [V3Val.u64 (s2'.getReg .x10), V3Val.u64 (s2'.getReg .x11), V3Val.u64 (s2'.getReg .x12)] ++
+      ((decodeV3StateFromMem targetMachine.structs targetMachine.enums targetMachine.states OUT_BASE s2'.mem).map
+        (fun p => projectPublicState targetMachine.states p.1)).getD []
+    let envH : V3Env :=
+      { vars :=
+          v3HyperRunBindings "run1" pubIn1 decl1 pubOut1
+            (targetMachine.states.zipWith (fun sd v => (sd.name, v)) c1.st) tr1 s1'.cost ++
+          v3HyperRunBindings "run2" pubIn2 decl2 pubOut2
+            (targetMachine.states.zipWith (fun sd v => (sd.name, v)) c2.st) tr2 s2'.cost ++
+          evalV3Params targetMachine.structs targetMachine.enums targetMachine.defs targetMachine.params
+        defs := targetMachine.defs
+        structs := targetMachine.structs
+        enums := targetMachine.enums }
+    obtain ⟨a0, a1, a2, a3, w1, cl1, hst1, _⟩ := domain_extract c1.st hdom1
+    obtain ⟨b0, b1, b2, b3, w2, cl2, hst2, _⟩ := domain_extract c2.st hdom2
+    have hzip1 : targetMachine.states.zipWith (fun sd v => (sd.name, v)) c1.st =
+        [("bids", V3Val.arr [V3Val.u64 a0, V3Val.u64 a1, V3Val.u64 a2, V3Val.u64 a3]),
+         ("closed", V3Val.bool cl1), ("winner", V3Val.u64 w1)] := by
+      rw [hst1]; rfl
+    have hluRun1 : ∀ (k : String) (v : V3Val),
+        lookupStr (v3HyperRunBindings "run1" pubIn1 decl1 pubOut1
+          (targetMachine.states.zipWith (fun sd v => (sd.name, v)) c1.st) tr1 s1'.cost) k = some v →
+        lookupStr envH.vars k = some v := by
+      intro k v h
+      dsimp only [envH]; rw [List.append_assoc]
+      exact lookupStr_append_left _ _ k v h
+    have hluRun2 : ∀ (k : String) (v : V3Val),
+        (k == "run1.public_inputs") = false → (k == "run1.declassified") = false →
+        (k == "run1.public_outputs") = false → (k == "run1.branch_trace") = false →
+        (k == "run1.mem_trace") = false → (k == "run1.cost") = false → (k == "run1.cost_vec") = false →
+        (k == "run1.bids") = false → (k == "run1.closed") = false → (k == "run1.winner") = false →
+        lookupStr (v3HyperRunBindings "run2" pubIn2 decl2 pubOut2
+          (targetMachine.states.zipWith (fun sd v => (sd.name, v)) c2.st) tr2 s2'.cost) k = some v →
+        lookupStr envH.vars k = some v := by
+      intro k v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 hv
+      dsimp only [envH]; rw [List.append_assoc, hzip1]
+      rw [lookupStr_append_right _ _ k (lookupStr_run1_none_run2 pubIn1 decl1 pubOut1 _ _ _ tr1 s1'.cost k h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)]
+      exact lookupStr_append_left _ _ k v hv
+    have hluPI1 : lookupStr envH.vars "run1.public_inputs" = some (V3Val.arr pubIn1) :=
+      hluRun1 _ _ rfl
+    have hluPI2 : lookupStr envH.vars "run2.public_inputs" = some (V3Val.arr pubIn2) :=
+      hluRun2 _ _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    have hluD1 : lookupStr envH.vars "run1.declassified" = some (V3Val.arr decl1) :=
+      hluRun1 _ _ rfl
+    have hluD2 : lookupStr envH.vars "run2.declassified" = some (V3Val.arr decl2) :=
+      hluRun2 _ _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    -- Extract typed shapes of pubIn1, pubIn2, decl1, decl2
+    have hpubArgsForm : ∀ (cmd : U64) (args : List V3Val), v3CmdArgsValid targetMachine cmd args →
+        ∃ r : List U64,
+          ((lookupV3Handler targetMachine.handlers cmd.toNat).map (fun h => projectPublicDecls h.params args)).getD [] =
+            r.map V3Val.u64 := by
+      intro cmd args hargs
+      by_cases hc0 : cmd = 0#64
+      · obtain ⟨u, amt, ha⟩ := args_bid_extract args (by rw [← hc0]; exact hargs)
+        have hlu0 : lookupV3Handler targetMachine.handlers (0#64 : U64).toNat = some (targetMachine.handlers[0]'(by decide)) := rfl
+        rw [hc0, hlu0, ha]; dsimp only [Option.map, Option.getD]; rw [projectPublicDecls_bid]
+        exact ⟨[u], rfl⟩
+      · by_cases hc1 : cmd = 1#64
+        · have ha := args_close_extract args (by rw [← hc1]; exact hargs)
+          have hlu1 : lookupV3Handler targetMachine.handlers (1#64 : U64).toNat = some (targetMachine.handlers[1]'(by decide)) := rfl
+          rw [hc1, hlu1, ha]; exact ⟨[], rfl⟩
+        · have hlu : lookupV3Handler targetMachine.handlers cmd.toNat = none := by
+            unfold lookupV3Handler
+            have b0' : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hc0 (BitVec.eq_of_toNat_eq h.symm))
+            have b1' : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 (BitVec.eq_of_toNat_eq h.symm))
+            simp [b0', b1']
+          rw [hlu]; exact ⟨[], rfl⟩
+    obtain ⟨r1, hr1Form⟩ := hpubArgsForm c1.cmd c1.args hargs1
+    obtain ⟨r2, hr2Form⟩ := hpubArgsForm c2.cmd c2.args hargs2
+    have hpi1Form : pubIn1 = V3Val.u64 c1.cmd :: V3Val.bool cl1 :: V3Val.u64 w1 :: r1.map V3Val.u64 := by
+      dsimp only [pubIn1]; rw [hst1, projectPublicState_mk, hr1Form]; rfl
+    have hpi2Form : pubIn2 = V3Val.u64 c2.cmd :: V3Val.bool cl2 :: V3Val.u64 w2 :: r2.map V3Val.u64 := by
+      dsimp only [pubIn2]; rw [hst2, projectPublicState_mk, hr2Form]; rfl
+    have hd1Form : ∃ d1 : List U64, decl1 = d1.map V3Val.u64 := by
+      have h := declassify_eq a0 a1 a2 a3 w1 cl1 c1.cmd c1.args hargs1
+      rw [← hst1] at h
+      by_cases hc : c1.cmd = 1#64 ∧ cl1 = false
+      · refine ⟨[argmax4 a0 a1 a2 a3], ?_⟩; dsimp only [decl1]; rw [h]; simp [hc]
+      · refine ⟨[], ?_⟩; dsimp only [decl1]; rw [h]; simp [hc]
+    have hd2Form : ∃ d2 : List U64, decl2 = d2.map V3Val.u64 := by
+      have h := declassify_eq b0 b1 b2 b3 w2 cl2 c2.cmd c2.args hargs2
+      rw [← hst2] at h
+      by_cases hc : c2.cmd = 1#64 ∧ cl2 = false
+      · refine ⟨[argmax4 b0 b1 b2 b3], ?_⟩; dsimp only [decl2]; rw [h]; simp [hc]
+      · refine ⟨[], ?_⟩; dsimp only [decl2]; rw [h]; simp [hc]
+    obtain ⟨d1, hd1Eq⟩ := hd1Form
+    obtain ⟨d2, hd2Eq⟩ := hd2Form
+    obtain ⟨bPI, hbPI, hbPI_iff⟩ := by
+      have := v3ValEqAux_arr_pubIn_bool c1.cmd c2.cmd cl1 cl2 w1 w2 r1 r2
+      rwa [← hpi1Form, ← hpi2Form] at this
+    obtain ⟨bD, hbD, hbD_iff⟩ := by
+      have := v3ValEqAux_arr_u64_bool d1 d2
+      rwa [← hd1Eq, ← hd2Eq] at this
+    have heqPI : evalV3Expr 126 envH
+        (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_inputs") (V3Expr.hyperField "run2" "public_inputs")) =
+        V3Val.bool bPI := by
+      change (match v3ValEqAux 32 (evalV3Expr 125 envH _) (evalV3Expr 125 envH _) with
+        | some b => V3Val.bool b | none => V3Val.err) = _
+      have h1 : evalV3Expr 125 envH (V3Expr.hyperField "run1" "public_inputs") = V3Val.arr pubIn1 := by
+        change (lookupStr envH.vars "run1.public_inputs").getD V3Val.err = _; rw [hluPI1]; rfl
+      have h2 : evalV3Expr 125 envH (V3Expr.hyperField "run2" "public_inputs") = V3Val.arr pubIn2 := by
+        change (lookupStr envH.vars "run2.public_inputs").getD V3Val.err = _; rw [hluPI2]; rfl
+      rw [h1, h2, hbPI]
+    have heqD : evalV3Expr 126 envH
+        (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "declassified") (V3Expr.hyperField "run2" "declassified")) =
+        V3Val.bool bD := by
+      change (match v3ValEqAux 32 (evalV3Expr 125 envH _) (evalV3Expr 125 envH _) with
+        | some b => V3Val.bool b | none => V3Val.err) = _
+      have h1 : evalV3Expr 125 envH (V3Expr.hyperField "run1" "declassified") = V3Val.arr decl1 := by
+        change (lookupStr envH.vars "run1.declassified").getD V3Val.err = _; rw [hluD1]; rfl
+      have h2 : evalV3Expr 125 envH (V3Expr.hyperField "run2" "declassified") = V3Val.arr decl2 := by
+        change (lookupStr envH.vars "run2.declassified").getD V3Val.err = _; rw [hluD2]; rfl
+      rw [h1, h2, hbD]
+    change (match evalV3Expr 127 envH _ with
+      | V3Val.bool false => V3Val.bool true
+      | V3Val.bool true => match evalV3Expr 127 envH _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+      | _ => V3Val.err) = V3Val.bool true
+    have handEq : evalV3Expr 127 envH
+        (V3Expr.binOp V3BinOp.and
+          (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_inputs") (V3Expr.hyperField "run2" "public_inputs"))
+          (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "declassified") (V3Expr.hyperField "run2" "declassified"))) =
+        V3Val.bool (bPI && bD) := by
+      change (match evalV3Expr 126 envH _ with
+        | V3Val.bool false => V3Val.bool false
+        | V3Val.bool true => match evalV3Expr 126 envH _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+        | _ => V3Val.err) = _
+      rw [heqPI, heqD]; cases bPI <;> rfl
+    rw [handEq]
+    cases bPI
+    · rfl
+    · cases bD
+      · rfl
+      · have hpi : pubIn1 = pubIn2 := hbPI_iff.mp rfl
+        have hd : decl1 = decl2 := hbD_iff.mp rfl
+        -- Extract c1.cmd = c2.cmd, projectPublicState equal, projectPublicDecls equal
+        have hcmdEq : c1.cmd = c2.cmd := by
+          have := congrArg List.head? hpi
+          simp [pubIn1, pubIn2] at this
+          exact this
+        have htail : projectPublicState targetMachine.states c1.st ++
+              ((lookupV3Handler targetMachine.handlers c1.cmd.toNat).map (fun h => projectPublicDecls h.params c1.args)).getD [] =
+            projectPublicState targetMachine.states c2.st ++
+              ((lookupV3Handler targetMachine.handlers c2.cmd.toNat).map (fun h => projectPublicDecls h.params c2.args)).getD [] := by
+          have := congrArg List.tail hpi
+          simpa [pubIn1, pubIn2] using this
+        have hlenPub1 : (projectPublicState targetMachine.states c1.st).length = 2 := by
+          rw [hst1]; rfl
+        have hlenPub2 : (projectPublicState targetMachine.states c2.st).length = 2 := by
+          rw [hst2]; rfl
+        have hpubStEq : projectPublicState targetMachine.states c1.st = projectPublicState targetMachine.states c2.st := by
+          have ht := congrArg (List.take 2) htail
+          rw [List.take_left' hlenPub1, List.take_left' hlenPub2] at ht
+          exact ht
+        have hpubArgsEq : match lookupV3Handler targetMachine.handlers c1.cmd.toNat with
+            | some h => projectPublicDecls h.params c1.args = projectPublicDecls h.params c2.args
+            | none => True := by
+          rw [hpubStEq, hcmdEq] at htail
+          have hdrop := List.append_cancel_left htail
+          rw [← hcmdEq] at hdrop
+          cases hlu : lookupV3Handler targetMachine.handlers c1.cmd.toNat with
+          | none => trivial
+          | some h => rw [hlu] at hdrop; simpa using hdrop
+        have hres := public_eq_same_obs c1 c2 hdom1 hdom2 hargs1 hargs2 hcmdEq hpubStEq hpubArgsEq hd
+          steps1 steps2 s1' s2' tr1 tr2 hr1 hr2 hp1 hp2
+        obtain ⟨_, htrEq, hcoEq, hx10Eq, hx11Eq, hx12Eq, hpubPostEq⟩ := hres
+        have hpubOutEq : pubOut1 = pubOut2 := by
+          dsimp only [pubOut1, pubOut2]
+          rw [hx10Eq, hx11Eq, hx12Eq, hpubPostEq]
+        -- Extract concrete 5-element form of pubOut1 so v3ValEqAux_arr_refl_pubOut applies
+        obtain ⟨_, _, _, _, _, _, k1, s1e, tr1e, _, _, _, pst1, _, _, hr1e, hp1e, _, _, _, _, _, hdec1, hsum1⟩ :=
+          auction_call_obs_summary c1 hdom1 hargs1
+        have hcNone1 : (initV3MachineState targetMachine candidateWords c1.st c1.cmd c1.args none).code HALT_ADDR = none :=
+          loadWords_haltAddr_none candidateWords (by decide)
+        obtain ⟨_, rfl, _⟩ := stepNWithObs_halt_unique hcNone1 hr1 hp1 hr1e hp1e
+        have hpoForm : ∃ clP wP, pubOut1 = [V3Val.u64 (s1'.getReg .x10), V3Val.u64 (s1'.getReg .x11), V3Val.u64 (s1'.getReg .x12), V3Val.bool clP, V3Val.u64 wP] := by
+          dsimp only [pubOut1]; rw [hdec1]; simp only [Option.map_some, Option.getD_some]
+          rw [hsum1.2.2.2.2.2]
+          split <;> exact ⟨_, _, rfl⟩
+        obtain ⟨clP, wP, hpo1⟩ := hpoForm
+        -- Lookup all 8 consequent fields in envH (instant symbolic lookup!)
+        have hluPO1 : lookupStr envH.vars "run1.public_outputs" = some (V3Val.arr pubOut1) :=
+          hluRun1 _ _ rfl
+        have hluPO2 : lookupStr envH.vars "run2.public_outputs" = some (V3Val.arr pubOut2) :=
+          hluRun2 _ _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+        have hluBT1 : lookupStr envH.vars "run1.branch_trace" = some (obsBranchTraceVal tr1) :=
+          hluRun1 _ _ rfl
+        have hluBT2 : lookupStr envH.vars "run2.branch_trace" = some (obsBranchTraceVal tr2) :=
+          hluRun2 _ _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+        have hluMT1 : lookupStr envH.vars "run1.mem_trace" = some (obsMemTraceVal tr1) :=
+          hluRun1 _ _ rfl
+        have hluMT2 : lookupStr envH.vars "run2.mem_trace" = some (obsMemTraceVal tr2) :=
+          hluRun2 _ _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+        have hluC1 : lookupStr envH.vars "run1.cost" = some (costVecVal s1'.cost) :=
+          hluRun1 _ _ rfl
+        have hluC2 : lookupStr envH.vars "run2.cost" = some (costVecVal s2'.cost) :=
+          hluRun2 _ _ rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+        have heqPO : evalV3Expr 124 envH
+            (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_outputs") (V3Expr.hyperField "run2" "public_outputs")) =
+            V3Val.bool true := by
+          change (match v3ValEqAux 32 ((lookupStr envH.vars "run1.public_outputs").getD V3Val.err)
+                                      ((lookupStr envH.vars "run2.public_outputs").getD V3Val.err) with
+            | some b => V3Val.bool b | none => V3Val.err) = _
+          rw [hluPO1, hluPO2, Option.getD_some, Option.getD_some, ← hpubOutEq, hpo1, v3ValEqAux_arr_refl_pubOut]
+        have heqBT : evalV3Expr 124 envH
+            (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "branch_trace") (V3Expr.hyperField "run2" "branch_trace")) =
+            V3Val.bool true := by
+          change (match v3ValEqAux 32 ((lookupStr envH.vars "run1.branch_trace").getD V3Val.err)
+                                      ((lookupStr envH.vars "run2.branch_trace").getD V3Val.err) with
+            | some b => V3Val.bool b | none => V3Val.err) = _
+          rw [hluBT1, hluBT2, Option.getD_some, Option.getD_some, htrEq]
+          unfold obsBranchTraceVal
+          have hmap : tr2.map (fun ev => V3Val.u64 ev.pc) = (tr2.map (fun ev => ev.pc)).map V3Val.u64 := by
+            rw [List.map_map]; rfl
+          rw [hmap, v3ValEqAux_arr_u64_refl]
+        have heqMT : evalV3Expr 125 envH
+            (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "mem_trace") (V3Expr.hyperField "run2" "mem_trace")) =
+            V3Val.bool true := by
+          change (match v3ValEqAux 32 ((lookupStr envH.vars "run1.mem_trace").getD V3Val.err)
+                                      ((lookupStr envH.vars "run2.mem_trace").getD V3Val.err) with
+            | some b => V3Val.bool b | none => V3Val.err) = _
+          rw [hluMT1, hluMT2, Option.getD_some, Option.getD_some, htrEq]
+          have hmap : obsMemTraceVal tr2 =
+              V3Val.arr ((tr2.map (fun ev => ev.memAddr.getD 0#64)).map V3Val.u64) := by
+            unfold obsMemTraceVal
+            congr 1; rw [List.map_map]; congr 1; funext ev; cases h : ev.memAddr <;> simp [h]
+          rw [hmap, v3ValEqAux_arr_u64_refl]
+        have heqC : evalV3Expr 126 envH
+            (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "cost") (V3Expr.hyperField "run2" "cost")) =
+            V3Val.bool true := by
+          change (match v3ValEqAux 32 ((lookupStr envH.vars "run1.cost").getD V3Val.err)
+                                      ((lookupStr envH.vars "run2.cost").getD V3Val.err) with
+            | some b => V3Val.bool b | none => V3Val.err) = _
+          rw [hluC1, hluC2, Option.getD_some, Option.getD_some, hcoEq]
+          unfold costVecVal
+          exact congrArg (fun o => match o with | some b => V3Val.bool b | none => V3Val.err)
+            (v3ValEqAux_arr_u64_refl [BitVec.ofNat 64 s2'.cost.alu, BitVec.ofNat 64 s2'.cost.mem,
+              BitVec.ofNat 64 s2'.cost.branch, BitVec.ofNat 64 s2'.cost.mulDiv])
+        have hconseq : evalV3Expr 127 envH
+            (V3Expr.binOp V3BinOp.and
+              (V3Expr.binOp V3BinOp.and
+                (V3Expr.binOp V3BinOp.and
+                  (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_outputs") (V3Expr.hyperField "run2" "public_outputs"))
+                  (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "branch_trace") (V3Expr.hyperField "run2" "branch_trace")))
+                (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "mem_trace") (V3Expr.hyperField "run2" "mem_trace")))
+              (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "cost") (V3Expr.hyperField "run2" "cost"))) = V3Val.bool true := by
+          have ha1 : evalV3Expr 125 envH
+              (V3Expr.binOp V3BinOp.and
+                (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_outputs") (V3Expr.hyperField "run2" "public_outputs"))
+                (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "branch_trace") (V3Expr.hyperField "run2" "branch_trace"))) =
+              V3Val.bool true := by
+            change (match evalV3Expr 124 envH _ with
+              | V3Val.bool false => V3Val.bool false
+              | V3Val.bool true => match evalV3Expr 124 envH _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+              | _ => V3Val.err) = _
+            rw [heqPO, heqBT]
+          have ha2 : evalV3Expr 126 envH
+              (V3Expr.binOp V3BinOp.and
+                (V3Expr.binOp V3BinOp.and
+                  (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "public_outputs") (V3Expr.hyperField "run2" "public_outputs"))
+                  (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "branch_trace") (V3Expr.hyperField "run2" "branch_trace")))
+                (V3Expr.binOp V3BinOp.eq (V3Expr.hyperField "run1" "mem_trace") (V3Expr.hyperField "run2" "mem_trace"))) =
+              V3Val.bool true := by
+            change (match evalV3Expr 125 envH _ with
+              | V3Val.bool false => V3Val.bool false
+              | V3Val.bool true => match evalV3Expr 125 envH _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+              | _ => V3Val.err) = _
+            rw [ha1, heqMT]
+          change (match evalV3Expr 126 envH _ with
+            | V3Val.bool false => V3Val.bool false
+            | V3Val.bool true => match evalV3Expr 126 envH _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+            | _ => V3Val.err) = _
+          rw [ha2, heqC]
+        rw [hconseq]
+        rfl
+
+-- 1-step self-stabilization (`recover within 1 steps`) via `recoverCmd = 1#64` (`close()`)!
+private def recoverStepFn (ws : List Word) : List Word :=
+  match ws with
+  | [b0, b1, b2, b3, closedW, winnerW] =>
+    if closedW = 1#64 then [b0, b1, b2, b3, 1#64, winnerW]
+    else [b0, b1, b2, b3, 1#64, argmax4 b0 b1 b2 b3]
+  | _ => ws
+
+private theorem auction_recover_holds :
+    v3MachineRecoverObligation targetMachine candidateWords candidateCostBound := by
+  intro rc hrc
+  simp only [List.mem_singleton] at hrc; subst hrc
+  refine ⟨1#64, recoverStepFn, trivial, ?_, ?_, ?_⟩
+  · -- SelfStabilizing 1 Inv recoverStepFn
+    have hinvStep : ∀ ws : List Word,
+        (recoverStepFn ws).length = v3MachineStateWordLen targetMachine →
+        ∃ st, decodeV3State targetMachine.structs targetMachine.enums targetMachine.states (recoverStepFn ws) = some (st, []) ∧
+              v3MachineDomain targetMachine st := by
+      intro ws hlen
+      have hwlen : v3MachineStateWordLen targetMachine = 6 := rfl
+      rw [hwlen] at hlen
+      match ws with
+      | [b0, b1, b2, b3, closedW, winnerW] =>
+        dsimp only [recoverStepFn]
+        by_cases h1 : closedW = 1#64
+        · simp only [h1, ↓reduceIte]
+          refine ⟨mkState b0 b1 b2 b3 true winnerW, ?_, mkState_domain b0 b1 b2 b3 winnerW true (by intro h; cases h)⟩
+          rfl
+        · simp only [h1, ↓reduceIte]
+          refine ⟨mkState b0 b1 b2 b3 true (argmax4 b0 b1 b2 b3), ?_,
+            mkState_domain b0 b1 b2 b3 (argmax4 b0 b1 b2 b3) true (by intro h; cases h)⟩
+          rfl
+      | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _] | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ =>
+        simp [recoverStepFn] at hlen
+    exact selfStabilizing_of_entry_and_closed 1 _ recoverStepFn
+      (fun ws => hinvStep ws)
+      (fun ws _ => hinvStep ws)
+  · -- Length preservation
+    intro ws hlen
+    have hwlen : v3MachineStateWordLen targetMachine = 6 := rfl
+    rw [hwlen] at hlen ⊢
+    match ws with
+    | [b0, b1, b2, b3, closedW, winnerW] =>
+      dsimp only [recoverStepFn]; split <;> rfl
+    | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _] | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ =>
+      simp at hlen
+  · -- RV64IM execution of recoverCmd = 1#64 matches recoverStepFn on ALL arbitrary 6-word states!
+    intro ws hlen
+    have hwlen : v3MachineStateWordLen targetMachine = 6 := rfl
+    rw [hwlen] at hlen ⊢
+    match ws with
+    | [b0, b1, b2, b3, closedW, winnerW] =>
+      obtain ⟨sF, hrun, hpF, hcoF, _, _, _, hout, _, _, _, _, _, _⟩ :=
+        auction_rv64_obs_exec b0 b1 b2 b3 closedW winnerW 1#64 0#64 0#64 0#64
+      have hstep : stepN (execResult b0 b1 b2 b3 closedW winnerW 1#64 0#64 0#64).1
+          (initMachineState candidateWords [b0, b1, b2, b3, closedW, winnerW] 1#64 0#64 0#64 0#64) = some sF := by
+        have h := stepNWithObs_fst_eq_stepN (execResult b0 b1 b2 b3 closedW winnerW 1#64 0#64 0#64).1
+          (initMachineState candidateWords [b0, b1, b2, b3, closedW, winnerW] 1#64 0#64 0#64 0#64)
+        rw [hrun] at h; exact h.symm
+      have h10 : (1#64 : Word) ≠ 0#64 := by decide
+      refine ⟨_, sF, hstep, hpF, ?_, ?_⟩
+      · rw [hcoF]; unfold execResult
+        by_cases h1 : closedW = 1#64 <;>
+          simp only [h10, h1, ↓reduceIte] <;> (unfold CostVec.le; decide)
+      · rw [hout]; unfold execResult recoverStepFn
+        by_cases h1 : closedW = 1#64 <;>
+          simp only [h10, h1, ↓reduceIte]
+    | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _] | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ =>
+      simp at hlen
+
+private theorem auction_total_correct_aux :
+    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec targetSpec candidateWords candidateCostBound := by
+  refine ⟨by decide, by decide, auction_hyper_holds, auction_recover_holds, (fun _ h => nomatch h), ?_⟩
+  intro st cmd args hdom hargs
+  obtain ⟨b0, b1, b2, b3, winner, closed, rfl, hinv⟩ := domain_extract st hdom
+  let a0 := extractArg0 cmd args
+  let a1 := extractArg1 cmd args
+  have hinit := initV3MachineState_eq b0 b1 b2 b3 winner closed cmd args hargs
+  obtain ⟨sF, hrun, hpF, hcoF, hx10, hx11, hx12, _, hr0, hr1, hr2, hr3, hr4, hr5⟩ :=
+    auction_rv64_obs_exec b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner cmd a0 a1 0#64
+  have hstep : stepN (execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner cmd a0 a1).1
+      (initV3MachineState targetMachine candidateWords (mkState b0 b1 b2 b3 closed winner) cmd args none) = some sF := by
+    rw [hinit]
+    have h := stepNWithObs_fst_eq_stepN (execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner cmd a0 a1).1
+      (initMachineState candidateWords [b0, b1, b2, b3, if closed then 1#64 else 0#64, winner] cmd a0 a1 0#64)
+    rw [hrun] at h; exact h.symm
+  have heff : (sF.getReg .x12).toNat ≤ MAX_EFFECTS := by rw [hx12]; decide
+  by_cases hc0 : cmd = 0#64
+  · subst hc0
+    obtain ⟨u, a, rfl⟩ := args_bid_extract args hargs
+    have ha0 : a0 = u := rfl
+    have ha1 : a1 = a := rfl
+    rw [ha0, ha1] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+    have hokTy : v3CmdOkTy targetMachine 0#64 = V3Type.unit := rfl
+    rw [hokTy]
+    cases closed
+    · have hw0 : winner = 0#64 := hinv rfl; subst hw0
+      by_cases hlt : BitVec.ult u 4#64
+      · -- bid accept
+        have hres : execResult b0 b1 b2 b3 0#64 0#64 0#64 u a =
+            (44, traceBidAccept, { alu := 28, mem := 12, branch := 4 }, 0#64, 0#64,
+             [if u = 0#64 then a else b0, if u = 1#64 then a else b1,
+              if u = 2#64 then a else b2, if u = 3#64 then a else b3, 0#64, 0#64]) := by
+          unfold execResult; simp [hlt]
+        simp only [Bool.false_eq_true, ↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        let b0' := if u = 0#64 then a else b0
+        let b1' := if u = 1#64 then a else b1
+        let b2' := if u = 2#64 then a else b2
+        let b3' := if u = 3#64 then a else b3
+        have hstDec := decodeV3StateFromMem_6 sF.mem b0' b1' b2' b3' 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨44, sF, { status := 0#64, reply := some V3Val.unit, postState := mkState b0' b1' b2' b3' false 0#64, effects := [] },
+          hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
+          decodeV3MachineOut_ok_scalar targetMachine V3Type.unit sF _ 6 V3Val.unit hx10 hx12 hstDec rfl (by rw [hx11]; rfl),
+          mkState_domain b0' b1' b2' b3' 0#64 false (fun _ => rfl),
+          denote_bid_accept b0 b1 b2 b3 u a hlt⟩
+      · -- bid oob reject
+        have hres : execResult b0 b1 b2 b3 0#64 0#64 0#64 u a =
+            (20, traceBidOobReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, 0#64, 0#64]) := by
+          unfold execResult; simp [hlt]
+        simp only [Bool.false_eq_true, ↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 0#64 false hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨20, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 false 0#64, effects := [] },
+          hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
+          decodeV3MachineOut_rej targetMachine V3Type.unit sF _ 6 hx10 hx12 hstDec,
+          mkState_domain b0 b1 b2 b3 0#64 false (fun _ => rfl),
+          denote_bid_reject_oob b0 b1 b2 b3 u a (Bool.eq_false_iff.mpr hlt)⟩
+    · -- bid closed reject
+      have h1ne0 : (1#64 : Word) ≠ 0#64 := by decide
+      have hres : execResult b0 b1 b2 b3 1#64 winner 0#64 u a =
+          (18, traceBidClosedReject, { alu := 3, mem := 12, branch := 3 }, 1#64, 0#64,
+           [b0, b1, b2, b3, 1#64, winner]) := by
+        unfold execResult; simp [h1ne0]
+      simp only [↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
+      refine ⟨18, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] },
+        hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
+        decodeV3MachineOut_rej targetMachine V3Type.unit sF _ 6 hx10 hx12 hstDec,
+        mkState_domain b0 b1 b2 b3 winner true (fun h => by cases h),
+        denote_bid_reject_closed b0 b1 b2 b3 winner u a⟩
+  · by_cases hc1 : cmd = 1#64
+    · subst hc1
+      have ha := args_close_extract args hargs; subst ha
+      have hokTy : v3CmdOkTy targetMachine 1#64 = V3Type.u64 := rfl
+      rw [hokTy]
+      cases closed
+      · have hw0 : winner = 0#64 := hinv rfl; subst hw0
+        have h0ne1 : ¬ ((0#64 : Word) = 1#64) := by decide
+        have hres : execResult b0 b1 b2 b3 0#64 0#64 1#64 a0 a1 =
+            (47, traceCloseAccept, { alu := 31, mem := 12, branch := 4 }, 0#64, argmax4 b0 b1 b2 b3,
+             [b0, b1, b2, b3, 1#64, argmax4 b0 b1 b2 b3]) := by
+          unfold execResult; simp [h0ne1]
+        simp only [Bool.false_eq_true, ↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 (argmax4 b0 b1 b2 b3) true hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨47, sF, { status := 0#64, reply := some (V3Val.u64 (argmax4 b0 b1 b2 b3)),
+                          postState := mkState b0 b1 b2 b3 true (argmax4 b0 b1 b2 b3), effects := [] },
+          hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
+          decodeV3MachineOut_ok_scalar targetMachine V3Type.u64 sF _ 6 (V3Val.u64 (argmax4 b0 b1 b2 b3)) hx10 hx12 hstDec rfl (by rw [hx11]; rfl),
+          mkState_domain b0 b1 b2 b3 (argmax4 b0 b1 b2 b3) true (fun h => by cases h),
+          denote_close_accept b0 b1 b2 b3⟩
+      · have hres : execResult b0 b1 b2 b3 1#64 winner 1#64 a0 a1 =
+            (20, traceCloseReject, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+             [b0, b1, b2, b3, 1#64, winner]) := by
+          unfold execResult; simp
+        simp only [↓reduceIte] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+        have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner true hr0 hr1 hr2 hr3 hr4 hr5
+        refine ⟨20, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] },
+          hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
+          decodeV3MachineOut_rej targetMachine V3Type.u64 sF _ 6 hx10 hx12 hstDec,
+          mkState_domain b0 b1 b2 b3 winner true (fun h => by cases h),
+          denote_close_reject b0 b1 b2 b3 winner⟩
+    · -- Unknown cmd -> atomic reject
+      have hlu : lookupV3Handler targetMachine.handlers cmd.toNat = none := by
+        unfold lookupV3Handler
+        have b0' : (0 == cmd.toNat) = false := beq_false_of_ne (fun h => hc0 (BitVec.eq_of_toNat_eq h.symm))
+        have b1' : (1 == cmd.toNat) = false := beq_false_of_ne (fun h => hc1 (BitVec.eq_of_toNat_eq h.symm))
+        simp [b0', b1']
+      have hres : execResult b0 b1 b2 b3 (if closed then 1#64 else 0#64) winner cmd a0 a1 =
+          (20, traceUnknownCmd, { alu := 4, mem := 12, branch := 4 }, 1#64, 0#64,
+           [b0, b1, b2, b3, if closed then 1#64 else 0#64, winner]) := by
+        unfold execResult; simp [hc0, hc1]
+      rw [hres] at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      dsimp only at hstep hcoF hx10 hx11 hr0 hr1 hr2 hr3 hr4 hr5
+      have hstDec := decodeV3StateFromMem_6 sF.mem b0 b1 b2 b3 winner closed hr0 hr1 hr2 hr3 hr4 hr5
+      refine ⟨20, sF, { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 closed winner, effects := [] },
+        hstep, hpF, by rw [hcoF]; unfold CostVec.le; decide, heff,
+        decodeV3MachineOut_rej targetMachine (v3CmdOkTy targetMachine cmd) sF _ 6 hx10 hx12 hstDec,
+        mkState_domain b0 b1 b2 b3 winner closed hinv, by unfold denoteV3MachineValid; rw [hlu]; exact ⟨rfl, rfl, rfl, rfl⟩⟩
+
+private theorem auction_budget_ok_aux :
+    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec targetSpec targetDeploy candidateCostBound := by
+  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial⟩
+  intro n hlo hhi
+  have h10 : (1 == 0) = false := rfl
+  simp only [candidateCostBound, CostBound.totalSteps, CostBound.eval, CostVec.total,
+             AxisBound.eval, BudgetExpr.eval, ceilDiv, h10, Bool.false_eq_true, ↓reduceIte]
+  omega
+
+private theorem auction_non_vacuous_aux :
+    Wrela.Constitution.V3Semantics.NonVacuousV3 targetSpec := by
+  have hinitSt : v3MachineInitState targetMachine = some (mkState 0#64 0#64 0#64 0#64 false 0#64) := rfl
+  have hdomInit : v3MachineDomain targetMachine (mkState 0#64 0#64 0#64 0#64 false 0#64) :=
+    mkState_domain 0#64 0#64 0#64 0#64 0#64 false (fun _ => rfl)
+  have hreachInit : ReachableFromInitV3 targetMachine (mkState 0#64 0#64 0#64 0#64 false 0#64) :=
+    ReachableFromInitV3.init hinitSt hdomInit
+  have hdomClosed : v3MachineDomain targetMachine (mkState 0#64 0#64 0#64 0#64 true 0#64) :=
+    mkState_domain 0#64 0#64 0#64 0#64 0#64 true (fun h => by cases h)
+  have hcloseInit : denoteV3MachineValid targetMachine (mkState 0#64 0#64 0#64 0#64 false 0#64) 1#64 []
+      { status := 0#64, reply := some (V3Val.u64 0#64), postState := mkState 0#64 0#64 0#64 0#64 true 0#64, effects := [] } :=
+    denote_close_accept 0#64 0#64 0#64 0#64
+  have hreachClosed : ReachableFromInitV3 targetMachine (mkState 0#64 0#64 0#64 0#64 true 0#64) :=
+    ReachableFromInitV3.step hreachInit
+      (by unfold v3CmdArgsValid lookupV3Handler; exact ⟨rfl, fun i hi _ => by simp at hi⟩)
+      hcloseInit rfl rfl hdomClosed
+  refine ⟨by decide, ⟨mkState 0#64 0#64 0#64 0#64 false 0#64, hinitSt, hdomInit⟩, ?_⟩
+  intro h hh
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hh
+  rcases hh with rfl | rfl
+  · -- Handler 0 (`bid`): accept from init with (0, 100), reject from init with (4, 100)
+    have hargsOk : v3DeclsMatchVals targetMachine.structs targetMachine.enums
+        [⟨"user", V3Type.u64⟩, ⟨"amount", V3Type.graded false V3Secrecy.sec V3Type.u64⟩]
+        [V3Val.u64 0#64, V3Val.u64 100#64] :=
+      ⟨rfl, fun i hi _ => by
+        have h2 : i = 0 ∨ i = 1 := by simp only [List.length_cons, List.length_nil] at hi; omega
+        rcases h2 with rfl | rfl <;> rfl⟩
+    have hargsOob : v3DeclsMatchVals targetMachine.structs targetMachine.enums
+        [⟨"user", V3Type.u64⟩, ⟨"amount", V3Type.graded false V3Secrecy.sec V3Type.u64⟩]
+        [V3Val.u64 4#64, V3Val.u64 100#64] :=
+      ⟨rfl, fun i hi _ => by
+        have h2 : i = 0 ∨ i = 1 := by simp only [List.length_cons, List.length_nil] at hi; omega
+        rcases h2 with rfl | rfl <;> rfl⟩
+    refine ⟨⟨mkState 0#64 0#64 0#64 0#64 false 0#64, [V3Val.u64 0#64, V3Val.u64 100#64],
+        { status := 0#64, reply := some V3Val.unit, postState := mkState 100#64 0#64 0#64 0#64 false 0#64, effects := [] },
+        hreachInit, hargsOk, denote_bid_accept 0#64 0#64 0#64 0#64 0#64 100#64 (by decide), rfl,
+        mkState_domain 100#64 0#64 0#64 0#64 0#64 false (fun _ => rfl)⟩,
+      fun _ => ⟨mkState 0#64 0#64 0#64 0#64 false 0#64, [V3Val.u64 4#64, V3Val.u64 100#64],
+        { status := 1#64, reply := none, postState := mkState 0#64 0#64 0#64 0#64 false 0#64, effects := [] },
+        hreachInit, hargsOob, denote_bid_reject_oob 0#64 0#64 0#64 0#64 4#64 100#64 (by decide), rfl, hdomInit⟩⟩
+  · -- Handler 1 (`close`): accept from init, reject from reached closed state!
+    have hargsEmpty : v3DeclsMatchVals targetMachine.structs targetMachine.enums [] [] :=
+      ⟨rfl, fun i hi _ => by simp at hi⟩
+    refine ⟨⟨mkState 0#64 0#64 0#64 0#64 false 0#64, [],
+        { status := 0#64, reply := some (V3Val.u64 0#64), postState := mkState 0#64 0#64 0#64 0#64 true 0#64, effects := [] },
+        hreachInit, hargsEmpty, hcloseInit, rfl, hdomClosed⟩,
+      fun _ => ⟨mkState 0#64 0#64 0#64 0#64 true 0#64, [],
+        { status := 1#64, reply := none, postState := mkState 0#64 0#64 0#64 0#64 true 0#64, effects := [] },
+        hreachClosed, hargsEmpty, denote_close_reject 0#64 0#64 0#64 0#64 0#64, rfl, hdomClosed⟩⟩
+
+end SealedAuctionArrayProof
+
+theorem candidate_total_correct :
+Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "SealedAuctionArray", params := [], structs := [], enums := [], defs := [], vocabs := [], states := [{ name := "bids", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec (Wrela.Constitution.V3Semantics.V3Type.array Wrela.Constitution.V3Semantics.V3Type.u64 4 4)), init := none }, { name := "closed", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)) }, { name := "winner", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], effects := [], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)))], recovers := [{ steps := 1, viaHandler := none }], hypers := [{ run1 := "run1", run2 := "run2", body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_inputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_inputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "declassified") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "declassified"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_outputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_outputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "branch_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "branch_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "mem_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "mem_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "cost") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "cost")))) }], handlers := [{ name := "bid", cmdId := 0, params := [⟨"user", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"amount", (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec Wrela.Constitution.V3Semantics.V3Type.u64)⟩], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.index (Wrela.Constitution.V3Semantics.V3LValue.var "bids") (Wrela.Constitution.V3Semantics.V3Expr.var "user")) (Wrela.Constitution.V3Semantics.V3Expr.var "amount")), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }, { name := "close", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.declassify (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")]) none none), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "closed") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "winner"))] }] }) candidateWords candidateCostBound :=
+  SealedAuctionArrayProof.auction_total_correct_aux
+
+theorem candidate_budget_ok :
+Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "SealedAuctionArray", params := [], structs := [], enums := [], defs := [], vocabs := [], states := [{ name := "bids", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec (Wrela.Constitution.V3Semantics.V3Type.array Wrela.Constitution.V3Semantics.V3Type.u64 4 4)), init := none }, { name := "closed", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)) }, { name := "winner", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], effects := [], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)))], recovers := [{ steps := 1, viaHandler := none }], hypers := [{ run1 := "run1", run2 := "run2", body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_inputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_inputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "declassified") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "declassified"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_outputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_outputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "branch_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "branch_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "mem_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "mem_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "cost") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "cost")))) }], handlers := [{ name := "bid", cmdId := 0, params := [⟨"user", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"amount", (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec Wrela.Constitution.V3Semantics.V3Type.u64)⟩], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.index (Wrela.Constitution.V3Semantics.V3LValue.var "bids") (Wrela.Constitution.V3Semantics.V3Expr.var "user")) (Wrela.Constitution.V3Semantics.V3Expr.var "amount")), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }, { name := "close", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.declassify (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")]) none none), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "closed") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "winner"))] }] }) ({ stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 256 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none }) candidateCostBound :=
+  SealedAuctionArrayProof.auction_budget_ok_aux
+
+theorem spec_non_vacuous :
+Wrela.Constitution.V3Semantics.NonVacuousV3 (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "SealedAuctionArray", params := [], structs := [], enums := [], defs := [], vocabs := [], states := [{ name := "bids", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec (Wrela.Constitution.V3Semantics.V3Type.array Wrela.Constitution.V3Semantics.V3Type.u64 4 4)), init := none }, { name := "closed", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)) }, { name := "winner", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], effects := [], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)))], recovers := [{ steps := 1, viaHandler := none }], hypers := [{ run1 := "run1", run2 := "run2", body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_inputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_inputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "declassified") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "declassified"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_outputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_outputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "branch_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "branch_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "mem_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "mem_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "cost") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "cost")))) }], handlers := [{ name := "bid", cmdId := 0, params := [⟨"user", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"amount", (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec Wrela.Constitution.V3Semantics.V3Type.u64)⟩], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.index (Wrela.Constitution.V3Semantics.V3LValue.var "bids") (Wrela.Constitution.V3Semantics.V3Expr.var "user")) (Wrela.Constitution.V3Semantics.V3Expr.var "amount")), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }, { name := "close", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.declassify (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")]) none none), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "closed") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "winner"))] }] }) :=
+  SealedAuctionArrayProof.auction_non_vacuous_aux

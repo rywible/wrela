@@ -1,0 +1,45 @@
+# Self-contained v3 SealedAuction specification using fixed 4-bidder `Array<U64>[4] secret`.
+# Identical behavioral contract to `specs/v3/sealed_auction.wrela` (secret bids, close-only
+# `argmax(bids)` declassification, 2-run constant-time non-interference over `branch_trace`,
+# `mem_trace`, and `cost`, and 1-step self-stabilization), using `Array<U64>[4]` so
+# `V3Semantics.V3Val.hasType` matches the exact 4-slot RV64IM ABI without unconstrained
+# empty/non-canonical `Map` states.
+
+machine SealedAuctionArray {
+  label "Sealed-bid 4-bidder auction with secret bids, close-only winner declassification, and 1-step recovery"
+
+  state durable bids : Array<U64>[4] secret
+  state durable closed : Bool = false
+  state durable winner : U64 = 0
+
+  recover within 1 steps
+
+  invariant (!closed) -> (winner == 0)
+
+  hyper "constant-time non-interference modulo close() winner declassification"
+    forall run1, run2:
+      (run1.public_inputs == run2.public_inputs && run1.declassified == run2.declassified)
+      -> (run1.public_outputs == run2.public_outputs
+          && run1.branch_trace == run2.branch_trace
+          && run1.mem_trace == run2.mem_trace
+          && run1.cost == run2.cost)
+
+  on bid(user : U64, amount : U64 secret) -> Result<Unit, Reject> {
+    require !closed
+    next bids[user] = amount
+    reply ok(())
+  }
+
+  on close() -> Result<U64, Reject> {
+    require !closed
+    declassify argmax(bids)
+    next closed = true
+    next winner = argmax(bids)
+    reply ok(winner)
+  }
+}
+
+deploy SealedAuctionArray {
+  budget steps <= 256
+  target(rv64im_zbb)
+}
