@@ -1895,7 +1895,7 @@ private theorem denote_bid_accept (b0 b1 b2 b3 u a : U64) (hu : BitVec.ult u 4#6
     · have hu1 : u = 1#64 := BitVec.eq_of_toNat_eq h1; subst hu1; rfl
     · have hu2 : u = 2#64 := BitVec.eq_of_toNat_eq h2; subst hu2; rfl
     · have hu3 : u = 3#64 := BitVec.eq_of_toNat_eq h3; subst hu3; rfl
-  refine ⟨ExtStmtResult.ok env1 ExtVal.unit [] [] false, ?_, rfl, rfl, rfl, rfl, rfl, fun h => by cases h⟩
+  refine ⟨rfl, ExtStmtResult.ok env1 ExtVal.unit [] [] false, ?_, rfl, rfl, rfl, rfl, rfl, fun h => by cases h⟩
   change ExecExtStmtsAux (127 + 1) env0 [] [] false
     [ ExtStmt.req (ExtExpr.unOp ExtUnOp.not (ExtExpr.var "closed"))
     , ExtStmt.nextAssign (ExtLValue.index (ExtLValue.var "bids") (ExtExpr.var "user")) (ExtExpr.var "amount")
@@ -1936,7 +1936,7 @@ private theorem denote_bid_reject_closed (b0 b1 b2 b3 winner u a : U64) :
       { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] } none := by
   have hlu : lookupExtHandler targetMachine.handlers (0#64 : U64).toNat = some (targetMachine.handlers[0]'(by decide)) := rfl
   unfold denoteExtMachineValid; rw [hlu]
-  exact ⟨ExtStmtResult.reject [] true, denote_bid_reject_closed_exec b0 b1 b2 b3 winner u a, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, ExtStmtResult.reject [] true, denote_bid_reject_closed_exec b0 b1 b2 b3 winner u a, rfl, rfl, rfl, rfl⟩
 
 private theorem denote_bid_reject_oob (b0 b1 b2 b3 u a : U64) (hu : BitVec.ult u 4#64 = false) :
     denoteExtMachineValid targetMachine (mkState b0 b1 b2 b3 false 0#64) 0#64 [ExtVal.u64 u, ExtVal.u64 a]
@@ -1962,7 +1962,7 @@ private theorem denote_bid_reject_oob (b0 b1 b2 b3 u a : U64) (hu : BitVec.ult u
           (ExtVal.arr ([ExtVal.u64 b0, ExtVal.u64 b1, ExtVal.u64 b2, ExtVal.u64 b3].set idx (ExtVal.u64 a)))
         else none) = none
     simp only [extValToNat?, huGe, ↓reduceIte]
-  refine ⟨ExtStmtResult.reject [] false, ?_, rfl, rfl, rfl, rfl⟩
+  refine ⟨rfl, ExtStmtResult.reject [] false, ?_, rfl, rfl, rfl, rfl⟩
   change ExecExtStmtsAux (127 + 1) env0 [] [] false
     [ ExtStmt.req (ExtExpr.unOp ExtUnOp.not (ExtExpr.var "closed"))
     , ExtStmt.nextAssign (ExtLValue.index (ExtLValue.var "bids") (ExtExpr.var "user")) (ExtExpr.var "amount")
@@ -1997,7 +1997,7 @@ private theorem denote_close_accept (b0 b1 b2 b3 : U64) :
     eval_argmax_bids 254 env0 rfl b0 b1 b2 b3 rfl
   have harg1 : evalExtExpr EXT_EVAL_FUEL env1 (ExtExpr.call "argmax" [ExtExpr.var "bids"]) = ExtVal.u64 w :=
     eval_argmax_bids 254 env1 rfl b0 b1 b2 b3 rfl
-  refine ⟨ExtStmtResult.ok env2 (ExtVal.u64 w) [] [ExtVal.u64 w] false, ?_, rfl, rfl, rfl, rfl, rfl, fun h => by cases h⟩
+  refine ⟨rfl, ExtStmtResult.ok env2 (ExtVal.u64 w) [] [ExtVal.u64 w] false, ?_, rfl, rfl, rfl, rfl, rfl, fun h => by cases h⟩
   change ExecExtStmtsAux (127 + 1) env0 [] [] false
     [ ExtStmt.req (ExtExpr.unOp ExtUnOp.not (ExtExpr.var "closed"))
     , ExtStmt.declassify (ExtExpr.call "argmax" [ExtExpr.var "bids"]) none none
@@ -2052,7 +2052,7 @@ private theorem denote_close_reject (b0 b1 b2 b3 winner : U64) :
       { status := 1#64, reply := none, postState := mkState b0 b1 b2 b3 true winner, effects := [] } none := by
   have hlu : lookupExtHandler targetMachine.handlers (1#64 : U64).toNat = some (targetMachine.handlers[1]'(by decide)) := rfl
   unfold denoteExtMachineValid; rw [hlu]
-  exact ⟨ExtStmtResult.reject [] true, denote_close_reject_exec b0 b1 b2 b3 winner, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, ExtStmtResult.reject [] true, denote_close_reject_exec b0 b1 b2 b3 winner, rfl, rfl, rfl, rfl⟩
 
 /-! ## 8. Real 2-Run `DeclassifyingNI` + `hypers` + `SelfStabilizing 1` + `TotalCorrectExtSpec` -/
 
@@ -3285,7 +3285,7 @@ private theorem domain_to_domainTrace (st : List ExtVal) (tr : List ExtEffectEve
 
 private theorem auction_total_correct_aux :
     WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec targetSpec candidateWords candidateCostBound := by
-  refine totalCorrectExtMachine_of_noSeed (by decide) (by decide) candidateWords_noSeed
+  refine totalCorrectExtMachine_of_noSeed (by decide) (by decide) rfl candidateWords_noSeed
     auction_hyper_holds auction_recover_holds (fun _ h => nomatch h) ?_ ?_
   · intro st tr cmd args steps s' out hreach hargs hrun hhalt hdec
     have hdomTr : extMachineDomainTrace targetMachine st tr := by
@@ -3374,7 +3374,7 @@ private theorem auction_budget_ok_aux :
       rw [hval.2.2.2]; decide
     | some h =>
       rw [hlu] at hval
-      obtain ⟨res, hex, hres⟩ := hval
+      obtain ⟨_, res, hex, hres⟩ := hval
       have hmem : h ∈ targetMachine.handlers := List.mem_of_find?_eq_some hlu
       have hno : ∀ s ∈ h.stmts, match s with | .emitEff _ _ _ => False | .ifElse _ _ _ => False | _ => True := by
         simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem

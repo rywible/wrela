@@ -1175,7 +1175,7 @@ end BytesFilterProof
 
 private theorem bytesFilter_total_correct_aux :
     WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec targetSpec candidateWords candidateCostBound := by
-  refine totalCorrectExtSpec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed
+  refine totalCorrectExtSpec_pure_of_noSeed (by decide) (by decide) rfl candidateWords_noSeed
     (extPureHyperObligation_of_noSeed candidateWords_noSeed trivial (fun _ h => nomatch h)) ?_
   intro inp hdom
   obtain ⟨_, _, ⟨hlen, hty⟩, _⟩ := hdom
