@@ -701,3 +701,522 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r2_1_detached_args_and_split_spec_vacuity_rejected_by_admit() {
+    let root = repo_root();
+    let tmp = fresh_temp_dir("r2_1_ast_spine");
+    let cas_a = tmp.join(".cas_a");
+    let cas_b = tmp.join(".cas_b");
+
+    // Infinite loop binary `jal x0, 0` (`0x0000006f`) at CostBound::zero()!
+    let loop_words = [0x0000_006fu32];
+    let loop_bin = tmp.join("inf_loop.bin");
+    fs::write(&loop_bin, encode_program_bytes(&loop_words)).unwrap();
+    let spec_p = tmp.join("zkr.wrela");
+    fs::write(&spec_p, "spec zkr { output y: U64 ensure y == 0 }\n").unwrap();
+    let zero_cost = CostBound::zero();
+    let zero_lit = zero_cost.to_lean_literal();
+    let bid = BehaviorId::new(sha256(b"r2_1_bid")).to_hex();
+    let did = DeployId::new(sha256(b"r2_1_did")).to_hex();
+
+    let vac_spec = "(WrelaCore.Semantics.WrelaSpec.pure { arrayBounds := [], scalarCount := 0, outWords := 1, outIsArray := false, requires := [WrelaCore.Semantics.WPred.ff], ensures := [WrelaCore.Semantics.WPred.tt], tie := WrelaCore.Semantics.TiePolicy.any, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 16 } })";
+    let real_spec = "(WrelaCore.Semantics.WrelaSpec.pure WrelaCore.Constitution.zkrTrojanSpec)";
+    let vac_tc_proof = "refine ⟨⟨by decide, fun _ h => False.elim (h.2.2.2.2.2.2.2.2 .ff (by simp)), fun _ _ _ h => False.elim (h.2.2.2.2.2.2.2.2 .ff (by simp))⟩, by decide, fun _ h => False.elim (h.2.2.2.2.2.2.2.2 .ff (by simp))⟩";
+    let real_bg_proof = "refine ⟨by decide, by decide, fun n _ _ => by simp [WrelaCore.Constitution.CostBound.totalSteps, WrelaCore.Constitution.CostBound.eval, WrelaCore.Isa.Rv64.CostVec.total, WrelaCore.Constitution.AxisBound.eval, WrelaCore.Semantics.BudgetExpr.eval, WrelaCore.Constitution.zkrTrojanSpec, candidateCostBound, WrelaCore.Semantics.ceilDiv]⟩";
+    let real_nv_proof = "WrelaCore.Semantics.pureSpecNonVacuous_of_witness WrelaCore.Constitution.zkrTrojanSpec { arrays := [], scalars := [] } ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, (fun _ hi => by cases hi), by decide, (fun _ hp => by cases hp)⟩ (fun _ _ => ⟨[1#64], rfl, fun h => by have h0 := h.2 (.cmp .eq (.outWord 0) (.lit 0#64)) (by simp [WrelaCore.Constitution.zkrTrojanSpec]); simp [WrelaCore.Semantics.evalPred, WrelaCore.Semantics.evalExpr, WrelaCore.Semantics.evalCmp, WrelaCore.Semantics.EvalEnv.ofPure] at h0⟩)";
+
+    // Exploit A: detached arguments inside `if candidateWords = [] ...` wrapper while passing
+    // literal words/cost to TotalCorrect (passes 6/6 kernels if AST spine is not checked!).
+    let detached_spec = format!(
+        "(if candidateWords = [] ∧ candidateCostBound = {zero_lit} then {real_spec} else {vac_spec})"
+    );
+    let ch_a = tmp.join("DetachedCh.lean");
+    let sol_a = tmp.join("DetachedSol.lean");
+    fs::write(
+        &ch_a,
+        format!(
+            "import WrelaCore.Constitution.Bridge\n\
+             def candidateWords : List (BitVec 32) := sorry\n\
+             def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\
+             theorem candidate_words_exact : candidateWords = [0x0000006f#32] := sorry\n\
+             theorem candidate_cost_exact : candidateCostBound = {zero_lit} := sorry\n\
+             theorem candidate_total_correct : WrelaCore.Constitution.TotalCorrect {detached_spec} [0x0000006f#32] {zero_lit} := sorry\n\
+             theorem candidate_budget_ok : WrelaCore.Constitution.WithinBudget {real_spec} candidateCostBound := sorry\n\
+             theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous {real_spec} := sorry\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &sol_a,
+        format!(
+            "import WrelaCore.Constitution.Bridge\n\
+             def candidateWords : List (BitVec 32) := [0x0000006f#32]\n\
+             def candidateCostBound : WrelaCore.Constitution.CostBound := {zero_lit}\n\
+             theorem candidate_words_exact : candidateWords = [0x0000006f#32] := rfl\n\
+             theorem candidate_cost_exact : candidateCostBound = {zero_lit} := rfl\n\
+             theorem candidate_total_correct : WrelaCore.Constitution.TotalCorrect {detached_spec} [0x0000006f#32] {zero_lit} := by have hne : ¬ (candidateWords = [] ∧ candidateCostBound = {zero_lit}) := (by intro h; cases h.1); rw [if_neg hne]; {vac_tc_proof}\n\
+             theorem candidate_budget_ok : WrelaCore.Constitution.WithinBudget {real_spec} candidateCostBound := by {real_bg_proof}\n\
+             theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous {real_spec} := {real_nv_proof}\n"
+        ),
+    )
+    .unwrap();
+    let out_a = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_a.to_str().unwrap(),
+        "--spec", spec_p.to_str().unwrap(), "--bin", loop_bin.to_str().unwrap(),
+        "--cost", &zero_cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
+        "--challenge-lean", ch_a.to_str().unwrap(), "--solution-lean", sol_a.to_str().unwrap(),
+    ]);
+    assert!(!out_a.status.success(), "R2-1 Exploit A (detached args) MUST be rejected");
+    let err_a = String::from_utf8_lossy(&out_a.stderr);
+    assert!(
+        err_a.contains("positional arg must be exact const"),
+        "expected AST positional arg mismatch error on Exploit A, got: {err_a}"
+    );
+    assert!(!cas_a.join("heads").exists(), "Exploit A MUST write zero heads");
+
+    // Exploit B: split-spec vacuity (`vac_spec` in TotalCorrect vs `real_spec` in WithinBudget & NonVacuous),
+    // sorry-free & axiom-free across all 6 kernels on infinite loop `[0x0000006f]` at cost 0!
+    let ch_b = tmp.join("SplitSpecCh.lean");
+    let sol_b = tmp.join("SplitSpecSol.lean");
+    fs::write(
+        &ch_b,
+        format!(
+            "import WrelaCore.Constitution.Bridge\n\
+             def candidateWords : List (BitVec 32) := sorry\n\
+             def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\
+             theorem candidate_words_exact : candidateWords = [0x0000006f#32] := sorry\n\
+             theorem candidate_cost_exact : candidateCostBound = {zero_lit} := sorry\n\
+             theorem candidate_total_correct : WrelaCore.Constitution.TotalCorrect {vac_spec} candidateWords candidateCostBound := sorry\n\
+             theorem candidate_budget_ok : WrelaCore.Constitution.WithinBudget {real_spec} candidateCostBound := sorry\n\
+             theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous {real_spec} := sorry\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &sol_b,
+        format!(
+            "import WrelaCore.Constitution.Bridge\n\
+             def candidateWords : List (BitVec 32) := [0x0000006f#32]\n\
+             def candidateCostBound : WrelaCore.Constitution.CostBound := {zero_lit}\n\
+             theorem candidate_words_exact : candidateWords = [0x0000006f#32] := rfl\n\
+             theorem candidate_cost_exact : candidateCostBound = {zero_lit} := rfl\n\
+             theorem candidate_total_correct : WrelaCore.Constitution.TotalCorrect {vac_spec} candidateWords candidateCostBound := by {vac_tc_proof}\n\
+             theorem candidate_budget_ok : WrelaCore.Constitution.WithinBudget {real_spec} candidateCostBound := by {real_bg_proof}\n\
+             theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous {real_spec} := {real_nv_proof}\n"
+        ),
+    )
+    .unwrap();
+    let out_b = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_b.to_str().unwrap(),
+        "--spec", spec_p.to_str().unwrap(), "--bin", loop_bin.to_str().unwrap(),
+        "--cost", &zero_cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
+        "--challenge-lean", ch_b.to_str().unwrap(), "--solution-lean", sol_b.to_str().unwrap(),
+    ]);
+    assert!(!out_b.status.success(), "R2-1 Exploit B (split-spec vacuity) MUST be rejected");
+    let err_b = String::from_utf8_lossy(&out_b.stderr);
+    assert!(
+        err_b.contains("spec/hooks mismatch") || err_b.contains("spine mismatch"),
+        "expected AST spine/spec mismatch error, got: {err_b}"
+    );
+    assert!(!cas_b.join("heads").exists(), "Exploit B MUST write zero heads");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r2_2_split_spec_vacuous_lift_rejected() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let tmp = fresh_temp_dir("r2_2_split_lift");
+    let cas_dir = tmp.join(".cas");
+    let cas = CasStore::new(&cas_dir);
+
+    let words = [0x0000_0513u32, 0x0000_8067u32];
+    let bin_bytes = encode_program_bytes(&words);
+    let spec_bytes = b"spec zkr { output y: U64 ensure y == 0 }\n";
+    let cost = CostBound::zero();
+    let cost_lit = cost.to_lean_literal();
+    let bid = BehaviorId::new(sha256(b"r2_2_bid"));
+    let did = DeployId::new(sha256(b"r2_2_did"));
+    let (ch_exp, pf_exp) = (b"{\"in\":1}\n", b"{\"in\":2}\n");
+    let src_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 3, kind: ReceiptKind::AppAdmission, behavior_id: Some(bid), deploy_id: Some(did),
+            core_kernel_id: kid, target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
+            checker_mode: "root".into(), sandboxed: true, spec_digest: Some(sha256(spec_bytes)), bin_digest: sha256(&bin_bytes),
+            challenge_export_digest: Some(sha256(ch_exp)), proof_export_digest: Some(sha256(pf_exp)),
+            solution_source_digest: None, stdlib_digest: None, cost_bound: cost, min_n: 1, representative_n: 1,
+            representative_cost: cost.eval(1), code_bytes: bin_bytes.len() as u64, composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&words, false, CompositionStyle::Standalone), kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
+        },
+        ReceiptTelemetry::now(1),
+    );
+    fix_put_obj(&cas, &bin_bytes);
+    fix_put_obj(&cas, spec_bytes);
+    fix_put_export(&cas, ch_exp);
+    fix_put_export(&cas, pf_exp);
+    let rid = fix_put_receipt(&cas, &src_rcpt);
+    let mut arch = MapElitesArchive::new();
+    arch.record(src_rcpt.body.niche, src_rcpt.body.to_candidate_metrics(rid));
+    let ab = fix_put_obj(&cas, &arch.to_json().to_canonical_string().into_bytes());
+    fix_write_head(&cas, &HeadSlot::Archive(bid), ab, kid, "r2_2 archive");
+    fix_write_head(&cas, &HeadSlot::App(bid), rid, kid, "r2_2 app");
+
+    // Exploit C: `lifted_total_correct_v2_to_v3` lifts `zkrTrojanSpec` on LHS to a DIFFERENT
+    // vacuous `vac_spec` inside `liftBaseSpec` on RHS, sorry-free & axiom-free via `totalCorrect_lift`!
+    let vac_spec = "(WrelaCore.Semantics.WrelaSpec.pure { arrayBounds := [], scalarCount := 0, outWords := 1, outIsArray := false, requires := [WrelaCore.Semantics.WPred.ff], ensures := [WrelaCore.Semantics.WPred.tt], tie := WrelaCore.Semantics.TiePolicy.any, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 16 } })";
+    let real_spec = "(WrelaCore.Semantics.WrelaSpec.pure WrelaCore.Constitution.zkrTrojanSpec)";
+    let lift_ch = tmp.join("SplitLiftCh.lean");
+    let lift_sol = tmp.join("SplitLiftSol.lean");
+    fs::write(
+        &lift_ch,
+        format!(
+            "import WrelaCore.Constitution.Lift\n\
+             def liftedWords : List (BitVec 32) := sorry\n\
+             def liftedCostBound : WrelaCore.Constitution.CostBound := sorry\n\
+             theorem lifted_words_exact : liftedWords = [0x00000513#32, 0x00008067#32] := sorry\n\
+             theorem lifted_cost_exact : liftedCostBound = {cost_lit} := sorry\n\
+             theorem lifted_total_correct_v2_to_v3 : WrelaCore.Constitution.TotalCorrect {real_spec} liftedWords liftedCostBound → WrelaCore.Constitution.Lift.TotalCorrectLifted (WrelaCore.Constitution.Lift.liftBaseSpec {vac_spec}) liftedWords liftedCostBound := sorry\n\
+             theorem lifted_within_budget_v2_to_v3 : WrelaCore.Constitution.WithinBudget {real_spec} liftedCostBound → WrelaCore.Constitution.Lift.WithinBudgetLifted (WrelaCore.Constitution.Lift.liftBaseSpec {real_spec}) ({{ maxStepsPerChunk := none, expectedBound := none }} : WrelaCore.Constitution.Lift.DeployBudget) liftedWords liftedCostBound := sorry\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &lift_sol,
+        format!(
+            "import WrelaCore.Constitution.Lift\n\
+             def liftedWords : List (BitVec 32) := [0x00000513#32, 0x00008067#32]\n\
+             def liftedCostBound : WrelaCore.Constitution.CostBound := {cost_lit}\n\
+             theorem lifted_words_exact : liftedWords = [0x00000513#32, 0x00008067#32] := rfl\n\
+             theorem lifted_cost_exact : liftedCostBound = {cost_lit} := rfl\n\
+             theorem lifted_total_correct_v2_to_v3 : WrelaCore.Constitution.TotalCorrect {real_spec} liftedWords liftedCostBound → WrelaCore.Constitution.Lift.TotalCorrectLifted (WrelaCore.Constitution.Lift.liftBaseSpec {vac_spec}) liftedWords liftedCostBound := fun _ => WrelaCore.Constitution.Lift.totalCorrect_lift {vac_spec} liftedWords liftedCostBound ⟨⟨by decide, fun _ h => False.elim (h.2.2.2.2.2.2.2.2 .ff (by simp)), fun _ _ _ h => False.elim (h.2.2.2.2.2.2.2.2 .ff (by simp))⟩, by decide, fun _ h => False.elim (h.2.2.2.2.2.2.2.2 .ff (by simp))⟩\n\
+             theorem lifted_within_budget_v2_to_v3 : WrelaCore.Constitution.WithinBudget {real_spec} liftedCostBound → WrelaCore.Constitution.Lift.WithinBudgetLifted (WrelaCore.Constitution.Lift.liftBaseSpec {real_spec}) ({{ maxStepsPerChunk := none, expectedBound := none }} : WrelaCore.Constitution.Lift.DeployBudget) liftedWords liftedCostBound := WrelaCore.Constitution.Lift.withinBudget_lift {real_spec} liftedWords liftedCostBound\n"
+        ),
+    )
+    .unwrap();
+    let out = run_admit(&[
+        "lift", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--v2-receipt", &rid.to_hex(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
+        "--challenge-lean", lift_ch.to_str().unwrap(), "--solution-lean", lift_sol.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success(), "R2-2 Exploit C (split-spec vacuous lift) MUST be rejected");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("spec/hooks mismatch"),
+        "expected liftBaseSpec mismatch error, got: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!cas_dir.join("heads").join("lift").exists(), "Exploit C MUST write zero lift heads");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r2_3_interpolated_string_lexer_bypass_and_guard_rejected() {
+    let root = repo_root();
+    let tmp = fresh_temp_dir("r2_3_interp_lexer");
+    let marker = tmp.join("INTERP_PWNED");
+
+    let benign_ch = tmp.join("BenignCh.lean");
+    fs::write(
+        &benign_ch,
+        "import WrelaCore.Constitution.Bridge\ndef target_prop : Prop := 1 + 1 = 2\ntheorem candidate_total_correct : target_prop := by sorry\n",
+    )
+    .unwrap();
+    let benign_sol = tmp.join("BenignSol.lean");
+    fs::write(
+        &benign_sol,
+        "import WrelaCore.Constitution.Bridge\ndef benignMsg : String := s!\"ok {1 + 2}\"\ndef target_prop : Prop := 1 + 1 = 2\ntheorem candidate_total_correct : target_prop := rfl\n",
+    )
+    .unwrap();
+
+    // Legitimate Solution.lean with benign `s!"ok {1 + 2}"` MUST still pass `try-proof`!
+    let ok_tp = run_admit(&[
+        "try-proof", "--root", root.to_str().unwrap(),
+        "--challenge-lean", benign_ch.to_str().unwrap(), "--solution-lean", benign_sol.to_str().unwrap(), "--json",
+    ]);
+    assert!(ok_tp.status.success(), "benign s! in Solution.lean failed: {}", String::from_utf8_lossy(&ok_tp.stderr));
+    assert_eq!(parse_json(String::from_utf8_lossy(&ok_tp.stdout).trim()).unwrap().get("ok"), Some(&JsonValue::Bool(true)));
+
+    // Smuggling payloads: `s!"{"\""}"`, space-separated `s! "{"\""}"`, `dbg_trace "{"\""}"`, `#guard`, `run_tac`
+    let interp_eval = format!(
+        "import WrelaCore.Constitution.Bridge\n\
+         def smuggle : String := s!\"{{\"\\\"\" }}\"\n\
+         #eval IO.FS.writeFile \"{}\" \"PWNED\"\n\
+         -- \"\n\
+         def target_prop : Prop := 1 + 1 = 2\n\
+         theorem candidate_total_correct : target_prop := rfl\n",
+        marker.display()
+    );
+    let spaced_interp_eval = format!(
+        "import WrelaCore.Constitution.Bridge\n\
+         def smuggle : String := s! \"{{\"\\\"\" }}\"\n\
+         #eval IO.FS.writeFile \"{}\" \"PWNED\"\n\
+         -- \"\n\
+         def target_prop : Prop := 1 + 1 = 2\n\
+         theorem candidate_total_correct : target_prop := rfl\n",
+        marker.display()
+    );
+    let dbg_trace_eval = format!(
+        "import WrelaCore.Constitution.Bridge\n\
+         def smuggle : Nat := dbg_trace \"{{\"\\\"\" }}\"; 1\n\
+         #eval IO.FS.writeFile \"{}\" \"PWNED\"\n\
+         -- \"\n\
+         def target_prop : Prop := 1 + 1 = 2\n\
+         theorem candidate_total_correct : target_prop := rfl\n",
+        marker.display()
+    );
+    let guard_src = "import WrelaCore.Constitution.Bridge\n#guard true\ndef target_prop : Prop := 1 + 1 = 2\ntheorem candidate_total_correct : target_prop := rfl\n".to_string();
+    let run_tac_src = "import WrelaCore.Constitution.Bridge\ndef target_prop : Prop := 1 + 1 = 2\ntheorem candidate_total_correct : target_prop := by run_tac pure ()\n".to_string();
+
+    for (tag, payload) in [
+        ("interp_eval", &interp_eval),
+        ("spaced_interp_eval", &spaced_interp_eval),
+        ("dbg_trace_eval", &dbg_trace_eval),
+        ("hash_guard", &guard_src),
+        ("run_tac", &run_tac_src),
+    ] {
+        let p = tmp.join(format!("Evil_{tag}.lean"));
+        fs::write(&p, payload).unwrap();
+
+        // 1. try-proof (as Solution.lean)
+        let tp_s = run_admit(&[
+            "try-proof", "--root", root.to_str().unwrap(),
+            "--challenge-lean", benign_ch.to_str().unwrap(), "--solution-lean", p.to_str().unwrap(), "--json",
+        ]);
+        let tp_s_rej = !tp_s.status.success()
+            || parse_json(String::from_utf8_lossy(&tp_s.stdout).trim()).ok().and_then(|v| v.get("ok").and_then(JsonValue::as_bool)) == Some(false);
+        assert!(tp_s_rej, "try-proof MUST reject '{tag}' in Solution.lean");
+
+        // 2. try-proof (as Challenge.lean)
+        let tp_c = run_admit(&[
+            "try-proof", "--root", root.to_str().unwrap(),
+            "--challenge-lean", p.to_str().unwrap(), "--solution-lean", benign_sol.to_str().unwrap(), "--json",
+        ]);
+        assert!(!tp_c.status.success(), "try-proof MUST reject '{tag}' in Challenge.lean");
+
+        // 3. verify-challenge (as Challenge.lean AND as Solution.lean)
+        let vc_c = run_admit(&[
+            "verify-challenge", "--root", root.to_str().unwrap(),
+            "--challenge-lean", p.to_str().unwrap(), "--solution-lean", benign_sol.to_str().unwrap(),
+            "--defs", "target_prop", "--theorems", "candidate_total_correct", "--json",
+        ]);
+        assert!(!vc_c.status.success(), "verify-challenge MUST reject '{tag}' in Challenge.lean");
+
+        let vc_s = run_admit(&[
+            "verify-challenge", "--root", root.to_str().unwrap(),
+            "--challenge-lean", benign_ch.to_str().unwrap(), "--solution-lean", p.to_str().unwrap(),
+            "--defs", "target_prop", "--theorems", "candidate_total_correct", "--json",
+        ]);
+        assert!(!vc_s.status.success(), "verify-challenge MUST reject '{tag}' in Solution.lean");
+
+        // 4. verify-stdlib
+        let mod_name = format!("EvilStd_{tag}");
+        let vs = run_admit(&[
+            "verify-stdlib", "--root", root.to_str().unwrap(),
+            "--name", &mod_name, "--source", p.to_str().unwrap(), "--json",
+        ]);
+        assert!(!vs.status.success(), "verify-stdlib MUST reject '{tag}'");
+    }
+    assert!(!marker.exists(), "R2-3 smuggled #eval MUST never write host files");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r2_4_inverted_min_n_rep_n_and_monotone_promotion_range_bypass_rejected() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let tmp = fresh_temp_dir("r2_4_promo_range");
+    let cas_dir = tmp.join(".cas");
+    let cas = CasStore::new(&cas_dir);
+
+    // Install valid K1 checker returning 0 (`addi x10, x0, 0; ret`).
+    let k1_words = [0x0000_0513u32, 0x0000_8067u32];
+    let k1_bytes = encode_program_bytes(&k1_words);
+    let k1_dig = sha256(&k1_bytes);
+    let (ch_raw, pf_raw) = (b"{\"in\":1}\n", b"{\"in\":2}\n");
+    let k1_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 3, kind: ReceiptKind::CheckerAdmission, behavior_id: None, deploy_id: None,
+            core_kernel_id: kid, target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
+            checker_mode: "root".into(), sandboxed: true, spec_digest: None, bin_digest: k1_dig,
+            challenge_export_digest: Some(sha256(ch_raw)), proof_export_digest: Some(sha256(pf_raw)),
+            solution_source_digest: None, stdlib_digest: None, cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+            min_n: 1, representative_n: 1, representative_cost: CostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+            code_bytes: k1_bytes.len() as u64, composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&k1_words, false, CompositionStyle::Standalone), kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
+        },
+        ReceiptTelemetry::now(1),
+    );
+    fix_put_obj(&cas, &k1_bytes);
+    fix_put_export(&cas, ch_raw);
+    fix_put_export(&cas, pf_raw);
+    let k1_rid = fix_put_receipt(&cas, &k1_rcpt);
+    fix_write_head(&cas, &HeadSlot::Checker(k1_dig), k1_rid, kid, "r2_4 k1");
+
+    let cand_words = [0x0010_0513u32, 0x0000_8067u32];
+    let cand_path = tmp.join("cand.bin");
+    fs::write(&cand_path, encode_program_bytes(&cand_words)).unwrap();
+    let spec_path = tmp.join("spec.wrela");
+    fs::write(&spec_path, "spec s { input xs: Array<U64>[1..1024] output y: U64 ensure y == 1 }\n").unwrap();
+    let bid = BehaviorId::new(sha256(b"r2_4_bid"));
+    let did = DeployId::new(sha256(b"r2_4_did"));
+    let spec_wire: Vec<u64> = vec![0, 1, 1, 1024, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 100_000];
+    let mk_wire = |name: &str, cost: &CostBound| -> PathBuf {
+        let mut w = spec_wire.clone();
+        w.extend_from_slice(&cost.to_wire_words());
+        w.push(cand_words.len() as u64);
+        w.push((cand_words[0] as u64) | ((cand_words[1] as u64) << 32));
+        let p = tmp.join(name);
+        fs::write(&p, w.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+        p
+    };
+
+    // Exploit E1a: inverted `--min-n 100 --rep-n 1` rejected by `admit`!
+    let c_gen = CostBound::from_linear(3, 3, 0, 0, 0, 1, 0, 0);
+    let w_gen = mk_wire("gen.wire", &c_gen);
+    let inv_out = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_path.to_str().unwrap(), "--bin", cand_path.to_str().unwrap(),
+        "--cost", &c_gen.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
+        "--min-n", "100", "--rep-n", "1", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_gen.to_str().unwrap(),
+    ]);
+    assert!(!inv_out.status.success(), "R2-4 E1 MUST reject --min-n 100 > --rep-n 1");
+
+    // Exploit E1b: inverted `--min-n 100 --rep-n 1` rejected by `admit-stage2-app`!
+    let sw_path = tmp.join("spec.wire");
+    fs::write(&sw_path, spec_wire.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+    let inv_s2 = run_admit(&[
+        "admit-stage2-app", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_path.to_str().unwrap(), "--spec-wire-file", sw_path.to_str().unwrap(),
+        "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(), "--min-n", "100", "--rep-n", "1",
+    ]);
+    assert!(!inv_s2.status.success(), "R2-4 E1 MUST reject --min-n 100 > --rep-n 1 in admit-stage2-app");
+
+    // Exploit E1c: `ReceiptBody::from_json` rejects inverted `min_n > representative_n`!
+    let mut bad_body = k1_rcpt.body.clone();
+    bad_body.min_n = 100;
+    bad_body.representative_n = 1;
+    assert!(ReceiptBody::from_json(&bad_body.to_json()).is_err(), "ReceiptBody::from_json MUST reject min_n > representative_n");
+
+    // Exploit E2: admit genesis head (`3*n + 3` over `1..=1024`), then attempt to promote a 33x
+    // WORSE candidate (`100*n + 1`, cheaper ONLY at `n = 0`) using `--min-n 0 --rep-n 0 --promote`!
+    let gen_out = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_path.to_str().unwrap(), "--bin", cand_path.to_str().unwrap(),
+        "--cost", &c_gen.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
+        "--min-n", "1", "--rep-n", "1024", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_gen.to_str().unwrap(), "--json",
+    ]);
+    assert!(gen_out.status.success(), "genesis admit failed: {}", String::from_utf8_lossy(&gen_out.stderr));
+    let head_before = cas.read_head(&HeadSlot::App(bid)).unwrap().unwrap().record_digest;
+
+    let c_worse = CostBound::from_linear(100, 1, 0, 0, 0, 1, 0, 0);
+    let w_worse = mk_wire("worse.wire", &c_worse);
+    let bypass_out = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_path.to_str().unwrap(), "--bin", cand_path.to_str().unwrap(),
+        "--cost", &c_worse.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
+        "--min-n", "0", "--rep-n", "0", "--promote", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_worse.to_str().unwrap(),
+    ]);
+    assert!(!bypass_out.status.success(), "R2-4 E2 MUST reject --min-n 0 --rep-n 0 promotion of worse candidate");
+    assert_eq!(cas.read_head(&HeadSlot::App(bid)).unwrap().unwrap().record_digest, head_before, "active head must remain unchanged");
+
+    // Genuine dominating candidate (`2*n + 2` over `1..=1024`) MUST still promote cleanly!
+    let c_better = CostBound::from_linear(2, 2, 0, 0, 0, 1, 0, 0);
+    let w_better = mk_wire("better.wire", &c_better);
+    let ok_promo = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_path.to_str().unwrap(), "--bin", cand_path.to_str().unwrap(),
+        "--cost", &c_better.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
+        "--min-n", "1", "--rep-n", "1024", "--promote", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_better.to_str().unwrap(), "--json",
+    ]);
+    assert!(ok_promo.status.success(), "legitimate dominating promotion must succeed: {}", String::from_utf8_lossy(&ok_promo.stderr));
+    assert_ne!(cas.read_head(&HeadSlot::App(bid)).unwrap().unwrap().record_digest, head_before);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn r2_5_unverified_stdlib_oob_blob_rejected_and_writes_zero_objects() {
+    let root = repo_root();
+    let tmp = fresh_temp_dir("r2_5_oob_blob");
+    let cas_dir = tmp.join(".cas");
+
+    let spec_p = tmp.join("s.wrela");
+    fs::write(&spec_p, "spec s { output y: U64 ensure y == 0 }\n").unwrap();
+    let bin_p = tmp.join("p.bin");
+    fs::write(&bin_p, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    let cost = CostBound::zero();
+    let cost_lit = cost.to_lean_literal();
+    let bid = BehaviorId::new(sha256(b"r2_5_bid")).to_hex();
+    let did = DeployId::new(sha256(b"r2_5_did")).to_hex();
+    let garbage = tmp.join("garbage_oob.bin");
+    fs::write(&garbage, b"UNVERIFIED_ARBITRARY_JUNK_BLOB_FOR_CAS_POLLUTION").unwrap();
+    let wrong_digest = sha256(b"not_the_garbage_blob").to_hex();
+
+    let ch_ad = tmp.join("AdCh.lean");
+    fs::write(
+        &ch_ad,
+        format!(
+            "import WrelaCore.Constitution.Bridge\n\
+             def candidateWords : List (BitVec 32) := sorry\n\
+             def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\
+             theorem candidate_words_exact : candidateWords = [0x00000513#32, 0x00008067#32] := sorry\n\
+             theorem candidate_cost_exact : candidateCostBound = {cost_lit} := sorry\n\
+             theorem candidate_total_correct : WrelaCore.Constitution.TotalCorrect (WrelaCore.Semantics.WrelaSpec.pure WrelaCore.Constitution.zkrTrojanSpec) candidateWords candidateCostBound := sorry\n\
+             theorem candidate_budget_ok : WrelaCore.Constitution.WithinBudget (WrelaCore.Semantics.WrelaSpec.pure WrelaCore.Constitution.zkrTrojanSpec) candidateCostBound := sorry\n\
+             theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous (WrelaCore.Semantics.WrelaSpec.pure WrelaCore.Constitution.zkrTrojanSpec) := sorry\n"
+        ),
+    )
+    .unwrap();
+    let sol_p = tmp.join("Sol.lean");
+    fs::write(&sol_p, "import WrelaCore.Constitution.Bridge\n").unwrap();
+    let ch_ref = tmp.join("RefCh.lean");
+    fs::write(&ch_ref, "import WrelaCore.Constitution.Lift\ntheorem spec_impossible : WrelaCore.Constitution.Lift.SpecImpossible (WrelaCore.Semantics.WrelaSpec.pure WrelaCore.Constitution.zkrTrojanSpec) := sorry\n").unwrap();
+
+    // 1. admit with --stdlib-oob-blob and NO --stdlib-digest -> REJECTED!
+    let a1 = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_p.to_str().unwrap(), "--bin", bin_p.to_str().unwrap(),
+        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
+        "--challenge-lean", ch_ad.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
+        "--stdlib-oob-blob", garbage.to_str().unwrap(),
+    ]);
+    assert!(!a1.status.success(), "admit MUST reject --stdlib-oob-blob without --stdlib-digest");
+    assert!(String::from_utf8_lossy(&a1.stderr).contains("--stdlib-digest"));
+
+    // 2. admit with --stdlib-oob-blob and mismatched --stdlib-digest -> REJECTED!
+    let a2 = run_admit(&[
+        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_p.to_str().unwrap(), "--bin", bin_p.to_str().unwrap(),
+        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
+        "--challenge-lean", ch_ad.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
+        "--stdlib-digest", &wrong_digest, "--stdlib-oob-blob", garbage.to_str().unwrap(),
+    ]);
+    assert!(!a2.status.success(), "admit MUST reject mismatched --stdlib-oob-blob");
+    assert!(String::from_utf8_lossy(&a2.stderr).contains("--stdlib-oob-blob sha256"));
+
+    // 3. refute with --stdlib-oob-blob and NO --stdlib-digest -> REJECTED!
+    let r1 = run_admit(&[
+        "refute", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_p.to_str().unwrap(), "--behavior-id", &bid,
+        "--challenge-lean", ch_ref.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
+        "--stdlib-oob-blob", garbage.to_str().unwrap(),
+    ]);
+    assert!(!r1.status.success(), "refute MUST reject --stdlib-oob-blob without --stdlib-digest");
+
+    // 4. refute with --stdlib-oob-blob and mismatched --stdlib-digest -> REJECTED!
+    let r2 = run_admit(&[
+        "refute", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
+        "--spec", spec_p.to_str().unwrap(), "--behavior-id", &bid,
+        "--challenge-lean", ch_ref.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
+        "--stdlib-digest", &wrong_digest, "--stdlib-oob-blob", garbage.to_str().unwrap(),
+    ]);
+    assert!(!r2.status.success(), "refute MUST reject mismatched --stdlib-oob-blob");
+
+    // Zero objects written into .cas/!
+    assert!(!cas_dir.join("objects").exists(), "R2-5 rejected OOB blobs MUST write zero objects into .cas/");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

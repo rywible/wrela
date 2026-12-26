@@ -27,20 +27,6 @@ use wrela_spec::{
 pub const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
 pub const BWRAP_TMPFS_SIZE_BYTES: &str = "67108864";
 
-pub const CHECKER_DEF_NAMES: &[&str] = &["checkerWords", "checkerCostBound"];
-pub const CHECKER_THEOREM_NAMES: &[&str] = &["checker_words_exact", "checker_cost_exact", "checker_sound"];
-pub const COMPILER_DEF_NAMES: &[&str] = &["compilerWords", "compilerCostBound"];
-pub const COMPILER_THEOREM_NAMES: &[&str] = &["compiler_words_exact", "compiler_cost_exact", "compiler_sound"];
-pub const REFUTE_DEF_NAMES: &[&str] = &[];
-pub const REFUTE_THEOREM_NAMES: &[&str] = &["spec_impossible"];
-pub const LIFT_DEF_NAMES: &[&str] = &["liftedWords", "liftedCostBound"];
-pub const LIFT_THEOREM_NAMES: &[&str] = &[
-    "lifted_words_exact",
-    "lifted_cost_exact",
-    "lifted_total_correct_v2_to_v3",
-    "lifted_within_budget_v2_to_v3",
-];
-
 pub fn app_challenge_names() -> (&'static [&'static str], &'static [&'static str]) {
     (CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES)
 }

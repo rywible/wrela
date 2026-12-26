@@ -45,17 +45,6 @@ pub const fn to_spec_cost_vec(c: admit_cas::CostVec) -> wrela_spec::CostVec {
 }
 
 #[inline]
-pub const fn to_admit_axis_bound(a: wrela_spec::AxisBound) -> admit_cas::AxisBound {
-    admit_cas::AxisBound {
-        lin_num: a.lin_num,
-        lin_den: a.lin_den,
-        log_mul: a.log_mul,
-        quad_mul: a.quad_mul,
-        const_val: a.const_val,
-    }
-}
-
-#[inline]
 pub const fn to_spec_axis_bound(a: admit_cas::AxisBound) -> wrela_spec::AxisBound {
     wrela_spec::AxisBound {
         lin_num: a.lin_num,
@@ -63,16 +52,6 @@ pub const fn to_spec_axis_bound(a: admit_cas::AxisBound) -> wrela_spec::AxisBoun
         log_mul: a.log_mul,
         quad_mul: a.quad_mul,
         const_val: a.const_val,
-    }
-}
-
-#[inline]
-pub const fn to_admit_cost_bound(c: wrela_spec::CostBound) -> admit_cas::CostBound {
-    admit_cas::CostBound {
-        alu: to_admit_axis_bound(c.alu),
-        mem: to_admit_axis_bound(c.mem),
-        branch: to_admit_axis_bound(c.branch),
-        mul_div: to_admit_axis_bound(c.mul_div),
     }
 }
 

@@ -22,14 +22,13 @@ pub fn validate_stdlib_module_name(name: &str) -> Result<(), ComparatorError> {
     wrela_admit::cas::validate_stdlib_module_name(name).map_err(ComparatorError::InvalidInput)
 }
 
-fn match_guil(s: &str) -> Option<usize> {
-    if !s.starts_with('«') { return None; }
+fn match_guil_strict(s: &str) -> Result<Option<usize>, ComparatorError> {
+    if !s.starts_with('«') { return Ok(None); }
     let o = '«'.len_utf8();
-    Some(match s[o..].find('»') { Some(r) => o + r + '»'.len_utf8(), None => s.len() })
+    s[o..].find('»').map(|r| Some(o + r + '»'.len_utf8())).ok_or_else(|| ComparatorError::InvalidInput("unclosed guillemet identifier '«'".into()))
 }
 
-/// Matches a Lean string (`"..."`), raw string (`r#"..."#`), or char (`'x'`) literal at `s[i..]`.
-fn match_lean_lit(s: &str, i: usize, prev_ident: bool) -> Option<(usize, &'static str)> {
+fn match_non_interp_lit(s: &str, i: usize, prev_ident: bool) -> Result<Option<(usize, &'static str)>, ComparatorError> {
     let (b, len) = (s.as_bytes(), s.len());
     if !prev_ident && b[i] == b'r' {
         let mut h = 0usize;
@@ -37,19 +36,19 @@ fn match_lean_lit(s: &str, i: usize, prev_ident: bool) -> Option<(usize, &'stati
         if i + 1 + h < len && b[i + 1 + h] == b'"' {
             let mut j = i + 2 + h;
             while j < len {
-                if b[j] == b'"' && j + 1 + h <= len && b[j + 1..j + 1 + h].iter().all(|&x| x == b'#') { return Some((j + 1 + h, " \"\" ")); }
+                if b[j] == b'"' && j + 1 + h <= len && b[j + 1..j + 1 + h].iter().all(|&x| x == b'#') { return Ok(Some((j + 1 + h, " \"\" "))); }
                 j += 1;
             }
-            return Some((len, " \"\" "));
+            return Err(ComparatorError::InvalidInput("unclosed Lean raw string literal".into()));
         }
     }
     if b[i] == b'"' {
         let (mut j, mut esc) = (i + 1, false);
         while j < len {
             let ch = s[j..].chars().next().unwrap(); j += ch.len_utf8();
-            if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { break; }
+            if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { return Ok(Some((j, " \"\" "))); }
         }
-        return Some((j, " \"\" "));
+        return Err(ComparatorError::InvalidInput("unclosed Lean string literal".into()));
     }
     if b[i] == b'\'' && !prev_ident && i + 2 < len {
         let end = if b[i + 1] == b'\\' && i + 3 < len {
@@ -61,49 +60,85 @@ fn match_lean_lit(s: &str, i: usize, prev_ident: bool) -> Option<(usize, &'stati
             let e = i + 1 + s[i + 1..].chars().next().unwrap().len_utf8();
             (b.get(e) == Some(&b'\'')).then_some(e + 1)
         } else { None };
-        if let Some(ni) = end { return Some((ni, " '' ")); }
+        if let Some(ni) = end { return Ok(Some((ni, " '' "))); }
     }
-    None
+    Ok(None)
 }
 
-fn strip_lean_comments_ex(src: &str, strip_strings: bool) -> Result<String, ComparatorError> {
+fn scan_interp_str(src: &str, i: &mut usize, strip: bool, out: &mut String, rec: usize) -> Result<(), ComparatorError> {
+    if rec > 64 { return Err(ComparatorError::InvalidInput("excessive Lean interpolated string nesting".into())); }
+    let (b, len) = (src.as_bytes(), src.len());
+    *i += 1; out.push_str(if strip { " \"\" " } else { "\"" });
+    while *i < len {
+        match b[*i] {
+            b'\\' => {
+                *i += 1;
+                if *i >= len { return Err(ComparatorError::InvalidInput("unclosed Lean interpolated string escape".into())); }
+                let ch = src[*i..].chars().next().unwrap();
+                if !strip { out.push('\\'); out.push(ch); }
+                *i += ch.len_utf8();
+            }
+            b'"' => { *i += 1; if !strip { out.push('"'); } return Ok(()); }
+            b'{' => {
+                *i += 1; out.push_str(if strip { " { " } else { "{" });
+                scan_lean_seg(src, i, true, strip, false, out, rec + 1)?;
+                out.push_str(if strip { " } \"\" " } else { "}" });
+            }
+            _ => { let ch = src[*i..].chars().next().unwrap(); if !strip { out.push(ch); } *i += ch.len_utf8(); }
+        }
+    }
+    Err(ComparatorError::InvalidInput("unclosed Lean interpolated string literal".into()))
+}
+
+fn scan_lean_seg(src: &str, i: &mut usize, stop_rb: bool, strip: bool, forbid_interp: bool, out: &mut String, rec: usize) -> Result<(), ComparatorError> {
+    if rec > 64 { return Err(ComparatorError::InvalidInput("excessive Lean nesting depth".into())); }
     let (bytes, len) = (src.as_bytes(), src.len());
-    let (mut out, mut i, mut depth, mut prev_id) = (String::with_capacity(len), 0usize, 0usize, false);
-    while i < len {
+    let (mut depth, mut bdepth, mut prev_id, mut prev_bang) = (0usize, 0usize, false, false);
+    while *i < len {
         if depth > 0 {
-            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' { depth += 1; i += 2; }
-            else if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'/' { depth -= 1; i += 2; if depth == 0 { out.push(' '); prev_id = false; } }
-            else { i += src[i..].chars().next().unwrap().len_utf8(); }
+            if *i + 1 < len && bytes[*i] == b'/' && bytes[*i + 1] == b'-' { depth += 1; *i += 2; }
+            else if *i + 1 < len && bytes[*i] == b'-' && bytes[*i + 1] == b'/' { depth -= 1; *i += 2; if depth == 0 { out.push(' '); prev_id = false; } }
+            else { *i += src[*i..].chars().next().unwrap().len_utf8(); }
             continue;
         }
-        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' { i += 2; while i < len && bytes[i] != b'\n' { i += 1; } out.push('\n'); prev_id = false; continue; }
-        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' { depth = 1; i += 2; continue; }
-        if let Some(g) = match_guil(&src[i..]) { out.push_str(&src[i..i + g]); prev_id = true; i += g; continue; }
-        if let Some((ni, repl)) = match_lean_lit(src, i, prev_id) {
-            if strip_strings { out.push_str(repl); } else { out.push_str(&src[i..ni]); }
-            i = ni; prev_id = false; continue;
+        if *i + 1 < len && bytes[*i] == b'-' && bytes[*i + 1] == b'-' { *i += 2; while *i < len && bytes[*i] != b'\n' { *i += 1; } out.push('\n'); prev_id = false; continue; }
+        if *i + 1 < len && bytes[*i] == b'/' && bytes[*i + 1] == b'-' { depth = 1; *i += 2; continue; }
+        if let Some(g) = match_guil_strict(&src[*i..])? { out.push_str(&src[*i..*i + g]); prev_id = true; prev_bang = false; *i += g; continue; }
+        if bytes[*i] == b'"' && prev_bang {
+            if forbid_interp { return Err(ComparatorError::InvalidInput("Challenge.lean forbids interpolated string literals".into())); }
+            scan_interp_str(src, i, strip, out, rec + 1)?; prev_id = false; prev_bang = false; continue;
         }
-        let ch = src[i..].chars().next().unwrap(); out.push(ch);
+        if let Some((ni, repl)) = match_non_interp_lit(src, *i, prev_id)? { out.push_str(if strip { repl } else { &src[*i..ni] }); *i = ni; prev_id = false; prev_bang = false; continue; }
+        if stop_rb && bytes[*i] == b'{' { bdepth += 1; out.push('{'); *i += 1; prev_id = false; prev_bang = false; continue; }
+        if stop_rb && bytes[*i] == b'}' { *i += 1; if bdepth == 0 { return Ok(()); } bdepth -= 1; out.push('}'); prev_id = false; prev_bang = false; continue; }
+        let ch = src[*i..].chars().next().unwrap(); out.push(ch);
         prev_id = ch.is_alphanumeric() || ch == '_' || ch == '\'';
-        i += ch.len_utf8();
+        if !ch.is_whitespace() { prev_bang = ch == '!'; }
+        *i += ch.len_utf8();
     }
     if depth > 0 { return Err(ComparatorError::InvalidInput("unclosed Lean block comment '/-'".into())); }
-    Ok(out)
+    if stop_rb { return Err(ComparatorError::InvalidInput("unclosed '{' interpolation in Lean string".into())); }
+    Ok(())
 }
 
-fn scan_attr_block(s: &str, start: usize) -> (&str, usize) {
+fn strip_lean_comments_ex(src: &str, strip: bool, forbid_interp: bool) -> Result<String, ComparatorError> {
+    let (mut out, mut i) = (String::with_capacity(src.len()), 0usize);
+    scan_lean_seg(src, &mut i, false, strip, forbid_interp, &mut out, 0)?; Ok(out)
+}
+
+fn scan_attr_block(s: &str, start: usize) -> Result<(&str, usize), ComparatorError> {
     let (b, mut i, mut d) = (s.as_bytes(), start, 1usize);
     while i < b.len() && d > 0 {
-        if let Some(g) = match_guil(&s[i..]) { i += g; continue; }
+        if let Some(g) = match_guil_strict(&s[i..])? { i += g; continue; }
         match b[i] { b'[' => { d += 1; i += 1; } b']' => { d -= 1; i += 1; } _ => i += s[i..].chars().next().unwrap().len_utf8() }
     }
-    (&s[start..if d == 0 { i.saturating_sub(1) } else { i }], i)
+    Ok((&s[start..if d == 0 { i.saturating_sub(1) } else { i }], i))
 }
 
 fn check_attr_forbidden(label: &str, prefix: &str, block: &str, forbidden: &[&str]) -> Result<(), ComparatorError> {
     let (b, mut i) = (block.as_bytes(), 0usize);
     while i < b.len() {
-        if let Some(g) = match_guil(&block[i..]) {
+        if let Some(g) = match_guil_strict(&block[i..])? {
             let raw = &block[i..i + g];
             let inner = raw.strip_prefix('«').and_then(|s| s.strip_suffix('»')).unwrap_or(&raw['«'.len_utf8()..]);
             if forbidden.contains(&inner) { return Err(ComparatorError::InvalidInput(format!("{label} uses forbidden attribute '{prefix}[{inner}]'"))); }
@@ -113,18 +148,25 @@ fn check_attr_forbidden(label: &str, prefix: &str, block: &str, forbidden: &[&st
         if ch.is_ascii_alphabetic() || ch == '_' {
             let st = i; i += ch.len_utf8();
             while i < b.len() && { let c = block[i..].chars().next().unwrap(); c.is_ascii_alphanumeric() || c == '_' } { i += 1; }
-            if forbidden.contains(&&block[st..i]) { return Err(ComparatorError::InvalidInput(format!("{label} uses forbidden attribute '{prefix}[{}]'",&block[st..i]))); }
+            if forbidden.contains(&&block[st..i]) { return Err(ComparatorError::InvalidInput(format!("{label} uses forbidden attribute '{prefix}[{}]'", &block[st..i]))); }
         } else { i += ch.len_utf8(); }
     }
     Ok(())
 }
 
-fn check_lean_source_forbidden(label: &str, src: &str, kws: &[&str], guils: &[&str], hashes: &[&str]) -> Result<String, ComparatorError> {
+const META_KWS: &[&str] = &[
+    "macro", "macro_rules", "syntax", "declare_syntax_cat", "elab", "elab_rules", "initialize", "builtin_initialize",
+    "run_cmd", "run_elab", "run_meta", "run_tac", "dbg_trace", "throwError", "throwErrorAt", "throwNamedError",
+    "throwNamedErrorAt", "logNamedError", "logNamedErrorAt", "logNamedWarning", "logNamedWarningAt", "Macro",
+];
+const UNSAFE_KWS: &[&str] = &["opaque", "partial", "unsafe", "implemented_by", "extern", "csimp", "ofReduceBool", "native_decide", "bv_decide"];
+
+fn check_lean_source_forbidden(label: &str, src: &str, kw_sets: &[&[&str]], guils: &[&str], hashes: &[&str], forbid_interp: bool) -> Result<String, ComparatorError> {
     const ATTRS: &[&str] = &["implemented_by", "extern", "csimp", "macro", "elab", "term_elab", "command_elab", "tactic", "init", "builtin_init"];
-    let stripped = strip_lean_comments_ex(src, true)?;
+    let stripped = strip_lean_comments_ex(src, true, forbid_interp)?;
     let (b, len, mut i) = (stripped.as_bytes(), stripped.len(), 0usize);
     while i < len {
-        if let Some(g) = match_guil(&stripped[i..]) {
+        if let Some(g) = match_guil_strict(&stripped[i..])? {
             if !guils.is_empty() {
                 let raw = &stripped[i..i + g];
                 let inner = raw.strip_prefix('«').and_then(|s| s.strip_suffix('»')).unwrap_or(&raw['«'.len_utf8()..]);
@@ -142,7 +184,7 @@ fn check_lean_source_forbidden(label: &str, src: &str, kws: &[&str], guils: &[&s
             i += 1; continue;
         }
         if b[i] == b'@' && b.get(i + 1) == Some(&b'[') {
-            let (blk, ni) = scan_attr_block(&stripped, i + 2);
+            let (blk, ni) = scan_attr_block(&stripped, i + 2)?;
             check_attr_forbidden(label, "@", blk, ATTRS)?;
             i = ni; continue;
         }
@@ -151,10 +193,10 @@ fn check_lean_source_forbidden(label: &str, src: &str, kws: &[&str], guils: &[&s
             let st = i; i += ch.len_utf8();
             while i < len && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'\'') { i += 1; }
             let id = &stripped[st..i];
-            if kws.contains(&id) { return Err(ComparatorError::InvalidInput(format!("{label} uses forbidden construct '{id}'"))); }
+            if kw_sets.iter().any(|set| set.contains(&id)) { return Err(ComparatorError::InvalidInput(format!("{label} uses forbidden construct '{id}'"))); }
             if id == "attribute" {
                 let mut j = i; while j < len && b[j].is_ascii_whitespace() { j += 1; }
-                if b.get(j) == Some(&b'[') { let (blk, ni) = scan_attr_block(&stripped, j + 1); check_attr_forbidden(label, "attribute ", blk, ATTRS)?; i = ni; }
+                if b.get(j) == Some(&b'[') { let (blk, ni) = scan_attr_block(&stripped, j + 1)?; check_attr_forbidden(label, "attribute ", blk, ATTRS)?; i = ni; }
             }
             continue;
         }
@@ -164,21 +206,18 @@ fn check_lean_source_forbidden(label: &str, src: &str, kws: &[&str], guils: &[&s
 }
 
 pub fn check_stdlib_source_forbidden_constructs(lib_name: &str, lib_src: &str) -> Result<(), ComparatorError> {
-    const KWS: &[&str] = &["macro", "macro_rules", "syntax", "declare_syntax_cat", "elab", "elab_rules", "initialize", "builtin_initialize", "run_cmd", "run_elab", "run_meta"];
-    check_lean_source_forbidden(&format!("stdlib module '{lib_name}'"), lib_src, KWS, &[], &["eval", "reduce", "guard_msgs"]).map(|_| ())
+    check_lean_source_forbidden(&format!("stdlib module '{lib_name}'"), lib_src, &[META_KWS], &[], &["eval", "reduce", "guard", "guard_msgs"], false).map(|_| ())
 }
 
 pub fn check_solution_source_forbidden_constructs(solution_src: &str) -> Result<(), ComparatorError> {
-    const KWS: &[&str] = &["macro", "macro_rules", "syntax", "declare_syntax_cat", "elab", "elab_rules", "initialize", "builtin_initialize", "run_cmd", "run_elab", "run_meta", "opaque", "partial", "unsafe", "implemented_by", "extern", "csimp", "ofReduceBool", "native_decide", "bv_decide"];
     const GUIL: &[&str] = &["ofReduceBool", "native_decide", "bv_decide", "implemented_by", "extern", "csimp"];
-    check_lean_source_forbidden("Solution.lean", solution_src, KWS, GUIL, &["eval", "reduce", "guard_msgs"]).map(|_| ())
+    check_lean_source_forbidden("Solution.lean", solution_src, &[META_KWS, UNSAFE_KWS], GUIL, &["eval", "reduce", "guard", "guard_msgs"], false).map(|_| ())
 }
 
 pub fn check_challenge_source_forbidden_constructs(ch_src: &str) -> Result<(), ComparatorError> {
-    const KWS: &[&str] = &["macro", "macro_rules", "syntax", "declare_syntax_cat", "elab", "elab_rules", "initialize", "builtin_initialize", "run_cmd", "run_elab", "run_meta", "opaque", "partial", "unsafe", "implemented_by", "extern", "csimp", "axiom", "ofReduceBool", "native_decide", "bv_decide"];
     const GUIL: &[&str] = &["ofReduceBool", "native_decide", "bv_decide", "implemented_by", "extern", "csimp", "Lean", "Lake", "WrelaCI"];
-    const HASH: &[&str] = &["eval", "reduce", "check", "guard_msgs", "print"];
-    let stripped = check_lean_source_forbidden("Challenge.lean", ch_src, KWS, GUIL, HASH)?;
+    const HASH: &[&str] = &["eval", "reduce", "check", "guard", "guard_msgs", "print"];
+    let stripped = check_lean_source_forbidden("Challenge.lean", ch_src, &[META_KWS, UNSAFE_KWS, &["axiom"]], GUIL, HASH, true)?;
     for imp in parse_lean_header_imports(ch_src).map_err(|e| ComparatorError::InvalidInput(format!("Challenge.lean invalid import header: {e}")))? {
         if imp.has_guillemet || matches!(imp.module.split('.').next().unwrap_or(""), "Lean" | "Lake" | "WrelaCI") {
             return Err(ComparatorError::InvalidInput(format!("Challenge.lean forbids importing '{}'", imp.module)));
@@ -203,9 +242,24 @@ fn is_sorry_body(b: &str) -> bool { matches!(norm_ws(b).as_str(), "sorry" | "by 
 fn starts_pred(ty: &str, pred: &str) -> bool { ty.strip_prefix(pred).is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace) || r.starts_with('(')) }
 fn has_id(s: &str, target: &str) -> bool { s.split(|c: char| !is_id_ch(c) && c != '.').any(|t| t == target) }
 
+fn scan_balanced_until(s: &str, i: &mut usize, name: &str, stop_at: impl Fn(&str, usize, bool) -> bool) -> Result<bool, ComparatorError> {
+    let (b, len, mut d, mut pid) = (s.as_bytes(), s.len(), 0i32, false);
+    while *i < len {
+        if let Some(g) = match_guil_strict(&s[*i..])? { *i += g; pid = true; continue; }
+        if let Some((ni, _)) = match_non_interp_lit(s, *i, pid)? { *i = ni; pid = false; continue; }
+        if d == 0 && stop_at(s, *i, pid) { return Ok(true); }
+        match b[*i] {
+            b'(' | b'[' | b'{' => { d += 1; pid = false; *i += 1; }
+            b')' | b']' | b'}' => { d -= 1; if d < 0 { return Err(ComparatorError::InvalidInput(format!("unbalanced delimiter in '{name}'"))); } pid = false; *i += 1; }
+            _ => { let c = s[*i..].chars().next().unwrap(); pid = is_id_ch(c); *i += c.len_utf8(); }
+        }
+    }
+    Ok(false)
+}
+
 fn parse_strict_challenge_decls(ch_lean: &str, expected: &[(&str, &str)]) -> Result<BTreeMap<String, (String, String)>, ComparatorError> {
     check_challenge_source_forbidden_constructs(ch_lean)?;
-    let s = strip_lean_comments_ex(ch_lean, false)?;
+    let s = strip_lean_comments_ex(ch_lean, false, true)?;
     let (b, len, mut i) = (s.as_bytes(), s.len(), 0usize);
     let skip_ws = |i: &mut usize| { while *i < len && s[*i..].chars().next().is_some_and(char::is_whitespace) { *i += s[*i..].chars().next().unwrap().len_utf8(); } };
     let read_w = |i: &mut usize| { let st = *i; while *i < len && { let c = s[*i..].chars().next().unwrap(); is_id_ch(c) || c == '.' } { *i += s[*i..].chars().next().unwrap().len_utf8(); } &s[st..*i] };
@@ -233,33 +287,16 @@ fn parse_strict_challenge_decls(ch_lean: &str, expected: &[(&str, &str)]) -> Res
         skip_ws(&mut i);
         if b.get(i) != Some(&b':') || b.get(i + 1) == Some(&b'=') { return Err(ComparatorError::InvalidInput(format!("Challenge.lean '{name}' missing ': <type>'"))); }
         i += 1;
-        let (ty_st, mut d, mut pid, mut got_eq) = (i, 0i32, false, false);
-        while i < len {
-            if let Some(g) = match_guil(&s[i..]) { i += g; pid = true; continue; }
-            if let Some((ni, _)) = match_lean_lit(&s, i, pid) { i = ni; pid = false; continue; }
-            if d == 0 && i + 1 < len && b[i] == b':' && b[i + 1] == b'=' { got_eq = true; break; }
-            match b[i] {
-                b'(' | b'[' | b'{' => { d += 1; pid = false; i += 1; }
-                b')' | b']' | b'}' => { d -= 1; if d < 0 { return Err(ComparatorError::InvalidInput(format!("unbalanced delimiter in '{name}'"))); } pid = false; i += 1; }
-                _ => { let c = s[i..].chars().next().unwrap(); pid = is_id_ch(c); i += c.len_utf8(); }
-            }
+        let ty_st = i;
+        if !scan_balanced_until(&s, &mut i, &name, |s, p, _| p + 1 < s.len() && s.as_bytes()[p] == b':' && s.as_bytes()[p + 1] == b'=')? {
+            return Err(ComparatorError::InvalidInput(format!("Challenge.lean '{name}' missing ':='")));
         }
-        if !got_eq { return Err(ComparatorError::InvalidInput(format!("Challenge.lean '{name}' missing ':='"))); }
         let ty = s[ty_st..i].trim().to_string();
-        if has_id(&strip_lean_comments_ex(&ty, true)?, "sorry") { return Err(ComparatorError::InvalidInput(format!("Challenge.lean '{name}' forbids 'sorry' in type"))); }
+        if has_id(&strip_lean_comments_ex(&ty, true, true)?, "sorry") { return Err(ComparatorError::InvalidInput(format!("Challenge.lean '{name}' forbids 'sorry' in type"))); }
         i += 2;
-        let (bd_st, mut bd, mut bpid, mut bd_end) = (i, 0i32, false, len);
-        while i < len {
-            if let Some(g) = match_guil(&s[i..]) { i += g; bpid = true; continue; }
-            if let Some((ni, _)) = match_lean_lit(&s, i, bpid) { i = ni; bpid = false; continue; }
-            if bd == 0 && !bpid && ["def", "theorem"].iter().any(|k| s[i..].starts_with(k) && s[i + k.len()..].chars().next().is_some_and(char::is_whitespace)) { bd_end = i; break; }
-            match b[i] {
-                b'(' | b'[' | b'{' => { bd += 1; bpid = false; i += 1; }
-                b')' | b']' | b'}' => { bd -= 1; if bd < 0 { return Err(ComparatorError::InvalidInput(format!("unbalanced delimiter in body of '{name}'"))); } bpid = false; i += 1; }
-                _ => { let c = s[i..].chars().next().unwrap(); bpid = is_id_ch(c); i += c.len_utf8(); }
-            }
-        }
-        if decls.insert(name.clone(), (kw.to_string(), ty, s[bd_st..bd_end].trim().to_string())).is_some() {
+        let bd_st = i;
+        let _ = scan_balanced_until(&s, &mut i, &name, |s, p, pid| !pid && ["def", "theorem"].iter().any(|k| s[p..].starts_with(k) && s[p + k.len()..].chars().next().is_some_and(char::is_whitespace)))?;
+        if decls.insert(name.clone(), (kw.to_string(), ty, s[bd_st..i].trim().to_string())).is_some() {
             return Err(ComparatorError::InvalidInput(format!("Challenge.lean duplicate declaration '{name}'")));
         }
     }
@@ -420,100 +457,198 @@ fn parse_const_segs(name: &str) -> Vec<String> {
     segs
 }
 
-#[derive(Default, Clone, Copy)]
-enum ExprKind { #[default] Other, Const(u64), App(u64), Forall(u64, u64), Mdata(u64) }
+#[derive(Clone, Copy)]
+enum LevelKind { Zero, Succ(u64), Max(u64, u64), Imax(u64, u64), Param(u64) }
+#[derive(Default)]
+enum ExprKind {
+    #[default] Other,
+    Const(u64, Vec<u64>), App(u64, u64), Forall(u64, u64), Lam(u64, u64), Let(u64, u64, u64),
+    Proj(u64, u64, u64), Mdata(u64), Bvar(u64), Sort(u64), NatLit(String), StrLit(String),
+}
 #[derive(Default)]
 struct ExprNode { kind: ExprKind, child_exprs: Vec<u64>, const_names: Vec<u64> }
 #[derive(Default)]
 struct DeclNode { ty_expr: Option<u64>, exprs: Vec<u64>, direct_consts: Vec<u64> }
-struct ParsedExportGraph { names: BTreeMap<u64, Vec<String>>, exprs: BTreeMap<u64, ExprNode>, decls: BTreeMap<u64, DeclNode>, axiom_ids: BTreeSet<u64> }
+struct ParsedExportGraph {
+    names: BTreeMap<u64, Vec<String>>, levels: BTreeMap<u64, LevelKind>,
+    exprs: BTreeMap<u64, ExprNode>, decls: BTreeMap<u64, DeclNode>, axiom_ids: BTreeSet<u64>,
+}
+
+fn u64_f(v: &JsonValue, k: &str) -> Option<u64> { v.get(k).and_then(JsonValue::as_u64) }
+fn pair_u64(v: &JsonValue, k: &str) -> Option<(u64, u64)> {
+    let a = v.get(k).and_then(JsonValue::as_array)?;
+    (a.len() == 2).then(|| Some((a[0].as_u64()?, a[1].as_u64()?))).flatten()
+}
 
 fn parse_export_ndjson_graph(export_ndjson: &[u8], axioms_only: bool) -> Result<ParsedExportGraph, ComparatorError> {
     let text = std::str::from_utf8(export_ndjson).map_err(|e| ComparatorError::MalformedReport(format!("NDJSON export not UTF-8: {e}")))?;
-    let (mut names, mut exprs, mut decls, mut axiom_ids) = (BTreeMap::from([(0u64, Vec::new())]), BTreeMap::<u64, ExprNode>::new(), BTreeMap::<u64, DeclNode>::new(), BTreeSet::new());
+    let (mut names, mut levels) = (BTreeMap::from([(0u64, Vec::new())]), BTreeMap::from([(0u64, LevelKind::Zero)]));
+    let (mut exprs, mut decls, mut axiom_ids) = (BTreeMap::<u64, ExprNode>::new(), BTreeMap::<u64, DeclNode>::new(), BTreeSet::new());
     const KINDS: &[&str] = &["in", "ie", "il", "axiom", "thm", "def", "opaque", "quot", "inductive"];
     for (ln, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || (axioms_only && !line.contains("\\u") && !line.contains("\"in\"") && !line.contains("\"axiom\"")) { continue; }
         let val = parse_json(line).map_err(|e| ComparatorError::MalformedReport(format!("malformed NDJSON line {}: {e}", ln + 1)))?;
         if KINDS.iter().filter(|&&k| val.get(k).is_some()).count() > 1 { return Err(ComparatorError::MalformedReport(format!("NDJSON line {} combines multiple kinds", ln + 1))); }
-        if let Some(nid) = val.get("in").and_then(JsonValue::as_u64) {
+        if let Some(nid) = u64_f(&val, "in") {
             if nid == 0 || names.contains_key(&nid) { return Err(ComparatorError::MalformedReport(format!("bad NDJSON name ID {nid} at line {}", ln + 1))); }
-            if let Some(o) = val.get("str") && let (Some(pre), Some(seg)) = (o.get("pre").and_then(JsonValue::as_u64), o.get("str").and_then(JsonValue::as_str)) {
+            if let Some(o) = val.get("str") && let (Some(pre), Some(seg)) = (u64_f(o, "pre"), o.get("str").and_then(JsonValue::as_str)) {
                 let mut s = names.get(&pre).cloned().unwrap_or_default(); s.push(seg.into()); names.insert(nid, s);
-            } else if let Some(o) = val.get("num") && let (Some(pre), Some(num)) = (o.get("pre").and_then(JsonValue::as_u64), o.get("i").and_then(JsonValue::as_u64)) {
+            } else if let Some(o) = val.get("num") && let (Some(pre), Some(num)) = (u64_f(o, "pre"), u64_f(o, "i")) {
                 let mut s = names.get(&pre).cloned().unwrap_or_default(); s.push(num.to_string()); names.insert(nid, s);
             }
             continue;
         }
-        if axioms_only { if let Some(nid) = val.get("axiom").and_then(|o| o.get("name")).and_then(JsonValue::as_u64) { axiom_ids.insert(nid); } continue; }
-        if let Some(eid) = val.get("ie").and_then(JsonValue::as_u64) {
+        if axioms_only { if let Some(nid) = val.get("axiom").and_then(|o| u64_f(o, "name")) { axiom_ids.insert(nid); } continue; }
+        if let Some(lid) = u64_f(&val, "il") {
+            if lid == 0 || levels.contains_key(&lid) { return Err(ComparatorError::MalformedReport(format!("bad NDJSON level ID {lid} at line {}", ln + 1))); }
+            let lk = if let Some(u) = u64_f(&val, "succ") { LevelKind::Succ(u) }
+                else if let Some((x, y)) = pair_u64(&val, "max") { LevelKind::Max(x, y) }
+                else if let Some((x, y)) = pair_u64(&val, "imax") { LevelKind::Imax(x, y) }
+                else if let Some(p) = u64_f(&val, "param") { LevelKind::Param(p) }
+                else { return Err(ComparatorError::MalformedReport(format!("bad NDJSON level at line {}", ln + 1))); };
+            levels.insert(lid, lk); continue;
+        }
+        if let Some(eid) = u64_f(&val, "ie") {
             if exprs.contains_key(&eid) { return Err(ComparatorError::MalformedReport(format!("duplicate NDJSON expr ID {eid} at line {}", ln + 1))); }
             let mut n = ExprNode::default();
-            if let Some(nid) = val.get("const").and_then(|o| o.get("name")).and_then(JsonValue::as_u64) { n.kind = ExprKind::Const(nid); n.const_names.push(nid); }
-            else if let Some(o) = val.get("app") {
-                if let Some(f) = o.get("fn").and_then(JsonValue::as_u64) { n.kind = ExprKind::App(f); n.child_exprs.push(f); }
-                if let Some(a) = o.get("arg").and_then(JsonValue::as_u64) { n.child_exprs.push(a); }
+            if let Some(o) = val.get("const") && let Some(nid) = u64_f(o, "name") {
+                let us = o.get("us").or_else(|| o.get("levels")).and_then(JsonValue::as_array)
+                    .and_then(|a| a.iter().map(JsonValue::as_u64).collect::<Option<Vec<_>>>()).unwrap_or_default();
+                n.kind = ExprKind::Const(nid, us); n.const_names.push(nid);
+            } else if let Some(o) = val.get("app") {
+                let (f, a) = (u64_f(o, "fn"), u64_f(o, "arg"));
+                if let (Some(fv), Some(av)) = (f, a) { n.kind = ExprKind::App(fv, av); }
+                n.child_exprs.extend([f, a].into_iter().flatten());
             } else if let Some(o) = val.get("forallE") {
-                let (t, b) = (o.get("type").and_then(JsonValue::as_u64), o.get("body").and_then(JsonValue::as_u64));
+                let (t, b) = (u64_f(o, "type"), u64_f(o, "body"));
                 if let (Some(tv), Some(bv)) = (t, b) { n.kind = ExprKind::Forall(tv, bv); }
-                for id in [t, b].into_iter().flatten() { n.child_exprs.push(id); }
-            } else if let Some(o) = val.get("lam") { for k in ["type", "body"] { if let Some(id) = o.get(k).and_then(JsonValue::as_u64) { n.child_exprs.push(id); } } }
-            else if let Some(o) = val.get("letE") { for k in ["type", "value", "body"] { if let Some(id) = o.get(k).and_then(JsonValue::as_u64) { n.child_exprs.push(id); } } }
-            else if let Some(o) = val.get("proj") {
-                if let Some(tn) = o.get("typeName").and_then(JsonValue::as_u64) { n.const_names.push(tn); }
-                if let Some(e) = o.get("struct").or_else(|| o.get("expr")).and_then(JsonValue::as_u64) { n.child_exprs.push(e); }
-            } else if let Some(e) = val.get("mdata").and_then(|o| o.get("expr")).and_then(JsonValue::as_u64) { n.kind = ExprKind::Mdata(e); n.child_exprs.push(e); }
+                n.child_exprs.extend([t, b].into_iter().flatten());
+            } else if let Some(o) = val.get("lam") {
+                let (t, b) = (u64_f(o, "type"), u64_f(o, "body"));
+                if let (Some(tv), Some(bv)) = (t, b) { n.kind = ExprKind::Lam(tv, bv); }
+                n.child_exprs.extend([t, b].into_iter().flatten());
+            } else if let Some(o) = val.get("letE") {
+                let (t, v, b) = (u64_f(o, "type"), u64_f(o, "value"), u64_f(o, "body"));
+                if let (Some(tv), Some(vv), Some(bv)) = (t, v, b) { n.kind = ExprKind::Let(tv, vv, bv); }
+                n.child_exprs.extend([t, v, b].into_iter().flatten());
+            } else if let Some(o) = val.get("proj") {
+                let (tn, idx, e) = (u64_f(o, "typeName"), u64_f(o, "idx"), u64_f(o, "struct").or_else(|| u64_f(o, "expr")));
+                if let (Some(tnv), Some(iv), Some(ev)) = (tn, idx, e) { n.kind = ExprKind::Proj(tnv, iv, ev); }
+                if let Some(tnv) = tn { n.const_names.push(tnv); }
+                if let Some(ev) = e { n.child_exprs.push(ev); }
+            } else if let Some(e) = val.get("mdata").and_then(|o| u64_f(o, "expr")) { n.kind = ExprKind::Mdata(e); n.child_exprs.push(e); }
+            else if let Some(idx) = u64_f(&val, "bvar") { n.kind = ExprKind::Bvar(idx); }
+            else if let Some(lvl) = u64_f(&val, "sort") { n.kind = ExprKind::Sort(lvl); }
+            else if let Some(s) = val.get("natVal").or_else(|| val.get("lit").and_then(|o| o.get("natVal"))).and_then(JsonValue::as_str) { n.kind = ExprKind::NatLit(s.into()); }
+            else if let Some(s) = val.get("strVal").or_else(|| val.get("lit").and_then(|o| o.get("strVal"))).and_then(JsonValue::as_str) { n.kind = ExprKind::StrLit(s.into()); }
             exprs.insert(eid, n); continue;
         }
         for key in ["thm", "def", "opaque", "axiom"] {
-            if let Some(o) = val.get(key) && let Some(nid) = o.get("name").and_then(JsonValue::as_u64) {
+            if let Some(o) = val.get(key) && let Some(nid) = u64_f(o, "name") {
                 let e = decls.entry(nid).or_default();
-                if let Some(ty) = o.get("type").and_then(JsonValue::as_u64) { e.ty_expr = Some(ty); e.exprs.push(ty); }
-                if let Some(v) = o.get("value").and_then(JsonValue::as_u64) { e.exprs.push(v); }
+                if let Some(ty) = u64_f(o, "type") { e.ty_expr = Some(ty); e.exprs.push(ty); }
+                if let Some(v) = u64_f(o, "value") { e.exprs.push(v); }
                 if key == "axiom" { axiom_ids.insert(nid); }
             }
         }
         if let Some(ind) = val.get("inductive") {
             for ak in ["types", "ctors", "recs"] {
                 for item in ind.get(ak).and_then(JsonValue::as_array).unwrap_or(&[]) {
-                    if let Some(nid) = item.get("name").and_then(JsonValue::as_u64) {
+                    if let Some(nid) = u64_f(item, "name") {
                         let e = decls.entry(nid).or_default();
-                        if let Some(ty) = item.get("type").and_then(JsonValue::as_u64) { e.exprs.push(ty); }
-                        if let Some(ii) = item.get("induct").and_then(JsonValue::as_u64) { e.direct_consts.push(ii); }
-                        for c in item.get("ctors").and_then(JsonValue::as_array).unwrap_or(&[]) { if let Some(cid) = c.as_u64() { e.direct_consts.push(cid); } }
+                        if let Some(ty) = u64_f(item, "type") { e.exprs.push(ty); }
+                        if let Some(ii) = u64_f(item, "induct") { e.direct_consts.push(ii); }
+                        e.direct_consts.extend(item.get("ctors").and_then(JsonValue::as_array).unwrap_or(&[]).iter().filter_map(JsonValue::as_u64));
                         for r in item.get("rules").and_then(JsonValue::as_array).unwrap_or(&[]) {
-                            if let Some(cid) = r.get("ctor").and_then(JsonValue::as_u64) { e.direct_consts.push(cid); }
-                            if let Some(rhs) = r.get("rhs").and_then(JsonValue::as_u64) { e.exprs.push(rhs); }
+                            if let Some(cid) = u64_f(r, "ctor") { e.direct_consts.push(cid); }
+                            if let Some(rhs) = u64_f(r, "rhs") { e.exprs.push(rhs); }
                         }
                     }
                 }
             }
         }
     }
-    Ok(ParsedExportGraph { names, exprs, decls, axiom_ids })
+    Ok(ParsedExportGraph { names, levels, exprs, decls, axiom_ids })
 }
 
-fn expr_head(g: &ParsedExportGraph, mut eid: u64) -> Option<String> {
+fn unwrap_mdata(g: &ParsedExportGraph, mut eid: u64) -> Option<u64> {
     let mut seen = BTreeSet::new();
     while seen.insert(eid) {
-        match g.exprs.get(&eid)?.kind { ExprKind::Const(n) => return g.names.get(&n).map(|s| s.join(".")), ExprKind::App(f) | ExprKind::Mdata(f) => eid = f, _ => return None }
+        match g.exprs.get(&eid)?.kind { ExprKind::Mdata(x) => eid = x, _ => return Some(eid) }
     }
     None
 }
-fn expr_forall(g: &ParsedExportGraph, mut eid: u64) -> Option<(u64, u64)> {
-    let mut seen = BTreeSet::new();
-    while seen.insert(eid) {
-        match g.exprs.get(&eid)?.kind { ExprKind::Mdata(x) => eid = x, ExprKind::Forall(d, b) => return Some((d, b)), _ => return None }
+fn expr_spine(g: &ParsedExportGraph, mut eid: u64) -> Option<(Vec<String>, Vec<u64>)> {
+    let (mut args, mut seen) = (Vec::new(), BTreeSet::new());
+    while let Some(u) = unwrap_mdata(g, eid) {
+        if !seen.insert(u) { return None; }
+        match g.exprs.get(&u)?.kind {
+            ExprKind::App(f, a) => { args.push(a); eid = f; }
+            ExprKind::Const(n, _) => { args.reverse(); return Some((g.names.get(&n)?.clone(), args)); }
+            _ => return None,
+        }
     }
     None
 }
-fn expr_reaches(g: &ParsedExportGraph, root: u64, target: &str) -> bool {
-    let (want, mut ve, mut q) = (parse_const_segs(target), BTreeSet::from([root]), VecDeque::from([root]));
-    while let Some(eid) = q.pop_front() {
-        if let Some(n) = g.exprs.get(&eid) {
-            if n.const_names.iter().any(|c| g.names.get(c) == Some(&want)) { return true; }
-            for &c in &n.child_exprs { if ve.insert(c) { q.push_back(c); } }
+fn expr_is_const(g: &ParsedExportGraph, eid: u64, name: &str) -> bool {
+    unwrap_mdata(g, eid).and_then(|u| match g.exprs.get(&u)?.kind {
+        ExprKind::Const(n, _) => Some(g.names.get(&n)? == &parse_const_segs(name)),
+        _ => None,
+    }).unwrap_or(false)
+}
+fn level_eq(g: &ParsedExportGraph, a: u64, b: u64) -> bool {
+    let (mut stk, mut seen) = (vec![(a, b)], BTreeSet::new());
+    while let Some((x, y)) = stk.pop() {
+        if x == y || !seen.insert((x, y)) { continue; }
+        match (g.levels.get(&x), g.levels.get(&y)) {
+            (Some(LevelKind::Zero), Some(LevelKind::Zero)) => {}
+            (Some(LevelKind::Succ(x1)), Some(LevelKind::Succ(y1))) => stk.push((*x1, *y1)),
+            (Some(LevelKind::Max(x1, x2)), Some(LevelKind::Max(y1, y2))) | (Some(LevelKind::Imax(x1, x2)), Some(LevelKind::Imax(y1, y2))) => { stk.push((*x1, *y1)); stk.push((*x2, *y2)); }
+            (Some(LevelKind::Param(n1)), Some(LevelKind::Param(n2))) => if g.names.get(n1) != g.names.get(n2) { return false; },
+            _ => return false,
+        }
+    }
+    true
+}
+fn expr_eq(g: &ParsedExportGraph, a: u64, b: u64) -> bool {
+    let (mut stk, mut seen) = (vec![(a, b)], BTreeSet::new());
+    while let Some((x0, y0)) = stk.pop() {
+        let (Some(x), Some(y)) = (unwrap_mdata(g, x0), unwrap_mdata(g, y0)) else { return false; };
+        let (Some(nx), Some(ny)) = (g.exprs.get(&x), g.exprs.get(&y)) else { return false; };
+        if matches!(nx.kind, ExprKind::Other) || matches!(ny.kind, ExprKind::Other) { return false; }
+        if x == y || !seen.insert((x, y)) { continue; }
+        match (&nx.kind, &ny.kind) {
+            (ExprKind::Const(n1, u1), ExprKind::Const(n2, u2)) => {
+                if g.names.get(n1) != g.names.get(n2) || u1.len() != u2.len() || !u1.iter().zip(u2).all(|(&l1, &l2)| level_eq(g, l1, l2)) { return false; }
+            }
+            (ExprKind::App(f1, a1), ExprKind::App(f2, a2)) | (ExprKind::Forall(f1, a1), ExprKind::Forall(f2, a2)) | (ExprKind::Lam(f1, a1), ExprKind::Lam(f2, a2)) => { stk.push((*f1, *f2)); stk.push((*a1, *a2)); }
+            (ExprKind::Let(t1, v1, b1), ExprKind::Let(t2, v2, b2)) => { stk.push((*t1, *t2)); stk.push((*v1, *v2)); stk.push((*b1, *b2)); }
+            (ExprKind::Proj(tn1, i1, s1), ExprKind::Proj(tn2, i2, s2)) => { if g.names.get(tn1) != g.names.get(tn2) || i1 != i2 { return false; } stk.push((*s1, *s2)); }
+            (ExprKind::Bvar(i1), ExprKind::Bvar(i2)) => if i1 != i2 { return false; },
+            (ExprKind::Sort(l1), ExprKind::Sort(l2)) => if !level_eq(g, *l1, *l2) { return false; },
+            (ExprKind::NatLit(s1), ExprKind::NatLit(s2)) | (ExprKind::StrLit(s1), ExprKind::StrLit(s2)) => if s1 != s2 { return false; },
+            _ => return false,
+        }
+    }
+    true
+}
+fn expr_forall(g: &ParsedExportGraph, eid: u64) -> Option<(u64, u64)> {
+    match g.exprs.get(&unwrap_mdata(g, eid)?)?.kind { ExprKind::Forall(d, b) => Some((d, b)), _ => None }
+}
+fn expr_has_bvar(g: &ParsedExportGraph, root: u64, min_idx: u64) -> bool {
+    let (mut stk, mut seen) = (vec![(root, min_idx)], BTreeSet::new());
+    while let Some((eid, d)) = stk.pop() {
+        if !seen.insert((eid, d)) { continue; }
+        let Some(n) = g.exprs.get(&eid) else { return true; };
+        match n.kind {
+            ExprKind::Bvar(i) => if i >= d { return true; },
+            ExprKind::App(f, a) => { stk.push((f, d)); stk.push((a, d)); }
+            ExprKind::Forall(t, b) | ExprKind::Lam(t, b) => { stk.push((t, d)); stk.push((b, d.saturating_add(1))); }
+            ExprKind::Let(t, v, b) => { stk.push((t, d)); stk.push((v, d)); stk.push((b, d.saturating_add(1))); }
+            ExprKind::Proj(_, _, s) | ExprKind::Mdata(s) => stk.push((s, d)),
+            ExprKind::Const(..) | ExprKind::Sort(_) | ExprKind::NatLit(_) | ExprKind::StrLit(_) => {}
+            ExprKind::Other => return true,
         }
     }
     false
@@ -523,38 +658,78 @@ fn decl_ty(g: &ParsedExportGraph, name: &str) -> Result<u64, ComparatorError> {
     g.decls.iter().find_map(|(id, d)| (g.names.get(id) == Some(&want)).then_some(d.ty_expr).flatten())
         .ok_or_else(|| ComparatorError::InvalidInput(format!("exported Challenge missing theorem '{name}'")))
 }
-fn check_head_refs(g: &ParsedExportGraph, eid: u64, label: &str, head: &str, refs: &[&str]) -> Result<(), ComparatorError> {
-    if expr_head(g, eid).as_deref() != Some(head) { return Err(ComparatorError::InvalidInput(format!("exported Challenge '{label}' head mismatch: expected '{head}', got {:?}", expr_head(g, eid)))); }
-    for &r in refs { if !expr_reaches(g, eid, r) { return Err(ComparatorError::InvalidInput(format!("exported Challenge '{label}' missing reference '{r}'"))); } }
+fn expect_spine(g: &ParsedExportGraph, eid: u64, label: &str, head: &str, arity: usize) -> Result<Vec<u64>, ComparatorError> {
+    let (segs, args) = expr_spine(g, eid).ok_or_else(|| ComparatorError::InvalidInput(format!("exported Challenge '{label}' has non-constant spine")))?;
+    if segs != parse_const_segs(head) || args.len() != arity {
+        return Err(ComparatorError::InvalidInput(format!("exported Challenge '{label}' spine mismatch: expected '{head}/{arity}', got '{}/{}'", segs.join("."), args.len())));
+    }
+    Ok(args)
+}
+fn expect_arg_const(g: &ParsedExportGraph, eid: u64, label: &str, name: &str) -> Result<(), ComparatorError> {
+    if !expr_is_const(g, eid, name) { return Err(ComparatorError::InvalidInput(format!("exported Challenge '{label}' positional arg must be exact const '{name}'"))); }
+    Ok(())
+}
+fn expect_arg_eq(g: &ParsedExportGraph, a: u64, b: u64, label: &str) -> Result<(), ComparatorError> {
+    if !expr_eq(g, a, b) { return Err(ComparatorError::InvalidInput(format!("exported Challenge '{label}' spec/hooks mismatch across theorems"))); }
     Ok(())
 }
 
 pub fn verify_app_challenge_export(ch_export: &[u8], is_ext: bool) -> Result<(), ComparatorError> {
     let g = parse_export_ndjson_graph(ch_export, false)?;
-    let (tc, bg, nv) = if is_ext { ("WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec", "WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec", "WrelaCore.Constitution.ExtendedSpec.NonVacuousExt") }
-        else { ("WrelaCore.Constitution.TotalCorrect", "WrelaCore.Constitution.WithinBudget", "WrelaCore.Constitution.NonVacuous") };
-    check_head_refs(&g, decl_ty(&g, "candidate_words_exact")?, "candidate_words_exact", "Eq", &["candidateWords"])?;
-    check_head_refs(&g, decl_ty(&g, "candidate_cost_exact")?, "candidate_cost_exact", "Eq", &["candidateCostBound"])?;
-    check_head_refs(&g, decl_ty(&g, "candidate_total_correct")?, "candidate_total_correct", tc, &["candidateWords", "candidateCostBound"])?;
-    check_head_refs(&g, decl_ty(&g, "candidate_budget_ok")?, "candidate_budget_ok", bg, &["candidateCostBound"])?;
-    check_head_refs(&g, decl_ty(&g, "spec_non_vacuous")?, "spec_non_vacuous", nv, &[])
+    expect_arg_const(&g, expect_spine(&g, decl_ty(&g, "candidate_words_exact")?, "candidate_words_exact", "Eq", 3)?[1], "candidate_words_exact", "candidateWords")?;
+    expect_arg_const(&g, expect_spine(&g, decl_ty(&g, "candidate_cost_exact")?, "candidate_cost_exact", "Eq", 3)?[1], "candidate_cost_exact", "candidateCostBound")?;
+    let (tc_h, tc_a, bg_h, bg_a, bg_ci, nv_h, nv_a) = if is_ext {
+        ("WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec", 4, "WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec", 4, 2, "WrelaCore.Constitution.ExtendedSpec.NonVacuousExt", 2)
+    } else {
+        ("WrelaCore.Constitution.TotalCorrect", 3, "WrelaCore.Constitution.WithinBudget", 2, 1, "WrelaCore.Constitution.NonVacuous", 1)
+    };
+    let tc = expect_spine(&g, decl_ty(&g, "candidate_total_correct")?, "candidate_total_correct", tc_h, tc_a)?;
+    expect_arg_const(&g, tc[1], "candidate_total_correct(words)", "candidateWords")?;
+    expect_arg_const(&g, tc[2], "candidate_total_correct(cost)", "candidateCostBound")?;
+    let bg = expect_spine(&g, decl_ty(&g, "candidate_budget_ok")?, "candidate_budget_ok", bg_h, bg_a)?;
+    expect_arg_eq(&g, bg[0], tc[0], "candidate_budget_ok(spec)")?;
+    expect_arg_const(&g, bg[bg_ci], "candidate_budget_ok(cost)", "candidateCostBound")?;
+    let nv = expect_spine(&g, decl_ty(&g, "spec_non_vacuous")?, "spec_non_vacuous", nv_h, nv_a)?;
+    expect_arg_eq(&g, nv[0], tc[0], "spec_non_vacuous(spec)")?;
+    if is_ext { expect_arg_eq(&g, bg[3], tc[3], "candidate_budget_ok(hooks)")?; expect_arg_eq(&g, nv[1], tc[3], "spec_non_vacuous(hooks)")?; }
+    Ok(())
 }
 
 pub fn verify_lift_challenge_export(ch_export: &[u8]) -> Result<(), ComparatorError> {
     let g = parse_export_ndjson_graph(ch_export, false)?;
-    check_head_refs(&g, decl_ty(&g, "lifted_words_exact")?, "lifted_words_exact", "Eq", &["liftedWords"])?;
-    check_head_refs(&g, decl_ty(&g, "lifted_cost_exact")?, "lifted_cost_exact", "Eq", &["liftedCostBound"])?;
-    let (td, tb) = expr_forall(&g, decl_ty(&g, "lifted_total_correct_v2_to_v3")?).ok_or_else(|| ComparatorError::InvalidInput("lifted_total_correct_v2_to_v3 must be an implication".into()))?;
-    check_head_refs(&g, td, "lifted_total_correct(dom)", "WrelaCore.Constitution.TotalCorrect", &["liftedWords", "liftedCostBound"])?;
-    check_head_refs(&g, tb, "lifted_total_correct(body)", "WrelaCore.Constitution.Lift.TotalCorrectLifted", &["liftedWords", "liftedCostBound"])?;
-    let (bd, bb) = expr_forall(&g, decl_ty(&g, "lifted_within_budget_v2_to_v3")?).ok_or_else(|| ComparatorError::InvalidInput("lifted_within_budget_v2_to_v3 must be an implication".into()))?;
-    check_head_refs(&g, bd, "lifted_within_budget(dom)", "WrelaCore.Constitution.WithinBudget", &["liftedCostBound"])?;
-    check_head_refs(&g, bb, "lifted_within_budget(body)", "WrelaCore.Constitution.Lift.WithinBudgetLifted", &["liftedWords", "liftedCostBound"])
+    expect_arg_const(&g, expect_spine(&g, decl_ty(&g, "lifted_words_exact")?, "lifted_words_exact", "Eq", 3)?[1], "lifted_words_exact", "liftedWords")?;
+    expect_arg_const(&g, expect_spine(&g, decl_ty(&g, "lifted_cost_exact")?, "lifted_cost_exact", "Eq", 3)?[1], "lifted_cost_exact", "liftedCostBound")?;
+    let non_dep_imp = |nm: &str| -> Result<(u64, u64), ComparatorError> {
+        let (d, b) = expr_forall(&g, decl_ty(&g, nm)?).ok_or_else(|| ComparatorError::InvalidInput(format!("{nm} must be an implication")))?;
+        if expr_has_bvar(&g, b, 0) { return Err(ComparatorError::InvalidInput(format!("{nm} must be non-dependent"))); }
+        Ok((d, b))
+    };
+    let (td, tb) = non_dep_imp("lifted_total_correct_v2_to_v3")?;
+    let tda = expect_spine(&g, td, "lifted_total_correct(dom)", "WrelaCore.Constitution.TotalCorrect", 3)?;
+    expect_arg_const(&g, tda[1], "lifted_total_correct(dom.words)", "liftedWords")?;
+    expect_arg_const(&g, tda[2], "lifted_total_correct(dom.cost)", "liftedCostBound")?;
+    let tba = expect_spine(&g, tb, "lifted_total_correct(body)", "WrelaCore.Constitution.Lift.TotalCorrectLifted", 3)?;
+    expect_arg_eq(&g, expect_spine(&g, tba[0], "lifted_total_correct(liftBaseSpec)", "WrelaCore.Constitution.Lift.liftBaseSpec", 1)?[0], tda[0], "lifted_total_correct(liftBaseSpec)")?;
+    expect_arg_const(&g, tba[1], "lifted_total_correct(body.words)", "liftedWords")?;
+    expect_arg_const(&g, tba[2], "lifted_total_correct(body.cost)", "liftedCostBound")?;
+    let (bd, bb) = non_dep_imp("lifted_within_budget_v2_to_v3")?;
+    let bda = expect_spine(&g, bd, "lifted_within_budget(dom)", "WrelaCore.Constitution.WithinBudget", 2)?;
+    expect_arg_eq(&g, bda[0], tda[0], "lifted_within_budget(dom.spec)")?;
+    expect_arg_const(&g, bda[1], "lifted_within_budget(dom.cost)", "liftedCostBound")?;
+    let bba = expect_spine(&g, bb, "lifted_within_budget(body)", "WrelaCore.Constitution.Lift.WithinBudgetLifted", 4)?;
+    expect_arg_eq(&g, expect_spine(&g, bba[0], "lifted_within_budget(liftBaseSpec)", "WrelaCore.Constitution.Lift.liftBaseSpec", 1)?[0], tda[0], "lifted_within_budget(liftBaseSpec)")?;
+    expect_arg_const(&g, bba[2], "lifted_within_budget(body.words)", "liftedWords")?;
+    expect_arg_const(&g, bba[3], "lifted_within_budget(body.cost)", "liftedCostBound")
 }
 
 pub fn verify_refute_challenge_export(ch_export: &[u8], req_const: &str) -> Result<(), ComparatorError> {
+    let arity = match req_const {
+        "WrelaCore.Constitution.Lift.SpecImpossible" => 1,
+        "WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt" => 2,
+        other => return Err(ComparatorError::InvalidInput(format!("unsupported refute predicate '{other}'"))),
+    };
     let g = parse_export_ndjson_graph(ch_export, false)?;
-    check_head_refs(&g, decl_ty(&g, "spec_impossible")?, "spec_impossible", req_const, &[])
+    expect_spine(&g, decl_ty(&g, "spec_impossible")?, "spec_impossible", req_const, arity).map(|_| ())
 }
 
 pub fn export_references_any_const_from_roots(export_ndjson: &[u8], root_decl_names: &[&str], lib_consts: &[String]) -> bool {

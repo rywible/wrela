@@ -36,73 +36,53 @@ pub use self::inspect::{
     verify_app_challenge_export, verify_export_axioms_permitted, verify_lift_challenge_export,
     verify_refute_challenge_export,
 };
-
+#[derive(Clone, Copy)]
+pub enum ChallengeCheck<'a> { None, App(bool), Lift, Refute(&'a str) }
 pub const DEFAULT_SANDBOX_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_COMPARATOR_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_LEANEXPORT_CAPTURE_BYTES: usize = MAX_ZSTD_OUTPUT_BYTES;
 pub const BWRAP_TMPFS_SIZE_BYTES: &str = "67108864";
 pub const TCB_OLEAN_CACHE_ENV: &str = "WRELA_TCB_OLEAN_CACHE_DIR";
-
 const AUTH_SIDECARS: &[&str] = &[".olean.server", ".olean.private", ".ilean", ".hash"];
 const PURGE_SIDECARS: &[&str] = &[".olean", ".olean.server", ".olean.private", ".ilean", ".trace", ".hash"];
-
 static TEMP_COMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAKE_BUILD_LOCK: Mutex<()> = Mutex::new(());
 static TRUSTED_LEAN_ENV_CACHE: OnceLock<Mutex<BTreeMap<PathBuf, TrustedLeanEnv>>> = OnceLock::new();
-
 pub const BUNDLED_PARALLEL_KERNELS: &[(&str, &str, &[&str], bool)] = &[
     ("Lean paranoid", "leanchecker-paranoid", &["--silent", "--from-export"], false),
-    ("lean4lean", "lean4lean", &["--import"], false),
-    ("nanoda", "nanoda_bin", &[], true),
-    ("con-leche", "con-leche", &["--jobs=2"], false),
-    ("con-ron", "con-ron", &["--jobs=2"], false),
+    ("lean4lean", "lean4lean", &["--import"], false), ("nanoda", "nanoda_bin", &[], true),
+    ("con-leche", "con-leche", &["--jobs=2"], false), ("con-ron", "con-ron", &["--jobs=2"], false),
 ];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StdlibMount { pub module_name: String, pub olean_path: Option<PathBuf>, pub source_bytes: Option<Vec<u8>> }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelDetail { pub name: String, pub passed: bool, pub judgement: String, pub message: String }
 impl KernelDetail {
     pub fn to_json(&self) -> JsonValue {
-        JsonValue::object(vec![
-            ("name", JsonValue::from(self.name.as_str())), ("passed", JsonValue::Bool(self.passed)),
-            ("judgement", JsonValue::from(self.judgement.as_str())), ("message", JsonValue::from(self.message.as_str())),
-        ])
+        JsonValue::object(vec![("name", JsonValue::from(self.name.as_str())), ("passed", JsonValue::Bool(self.passed)), ("judgement", JsonValue::from(self.judgement.as_str())), ("message", JsonValue::from(self.message.as_str()))])
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparatorVerdict {
     pub accepted: bool, pub sandboxed: bool, pub kernels_ok: usize, pub kernels_total: usize,
-    pub kernel_details: Vec<KernelDetail>, pub decls: Vec<String>,
-    pub failure_stage: Option<String>, pub failure_reason: Option<String>,
+    pub kernel_details: Vec<KernelDetail>, pub decls: Vec<String>, pub failure_stage: Option<String>, pub failure_reason: Option<String>,
 }
 impl ComparatorVerdict {
     pub fn to_json(&self) -> JsonValue {
         JsonValue::object(vec![
-            ("accepted", JsonValue::Bool(self.accepted)), ("sandboxed", JsonValue::Bool(self.sandboxed)),
-            ("kernels_ok", JsonValue::from(self.kernels_ok)), ("kernels_total", JsonValue::from(self.kernels_total)),
-            ("kernel_details", JsonValue::Array(self.kernel_details.iter().map(KernelDetail::to_json).collect())),
-            ("decls", JsonValue::Array(self.decls.iter().cloned().map(JsonValue::Str).collect())),
-            ("failure_stage", self.failure_stage.as_ref().map_or(JsonValue::Null, |s| JsonValue::Str(s.clone()))),
-            ("failure_reason", self.failure_reason.as_ref().map_or(JsonValue::Null, |s| JsonValue::Str(s.clone()))),
+            ("accepted", JsonValue::Bool(self.accepted)), ("sandboxed", JsonValue::Bool(self.sandboxed)), ("kernels_ok", JsonValue::from(self.kernels_ok)), ("kernels_total", JsonValue::from(self.kernels_total)),
+            ("kernel_details", JsonValue::Array(self.kernel_details.iter().map(KernelDetail::to_json).collect())), ("decls", JsonValue::Array(self.decls.iter().cloned().map(JsonValue::Str).collect())),
+            ("failure_stage", self.failure_stage.as_ref().map_or(JsonValue::Null, |s| JsonValue::Str(s.clone()))), ("failure_reason", self.failure_reason.as_ref().map_or(JsonValue::Null, |s| JsonValue::Str(s.clone()))),
         ])
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TryProofReport { pub ok: bool, pub stdout: String, pub stderr: String }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComparatorError {
-    InvalidInput(String),
-    Io { path: Option<PathBuf>, message: String },
-    LeanBuildFailed { stage: String, stderr: String },
-    ExportFailed { module: String, stderr: String },
-    MalformedReport(String),
-    Rejected(ComparatorVerdict),
+    InvalidInput(String), Io { path: Option<PathBuf>, message: String }, LeanBuildFailed { stage: String, stderr: String },
+    ExportFailed { module: String, stderr: String }, MalformedReport(String), Rejected(ComparatorVerdict),
 }
 impl fmt::Display for ComparatorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -118,14 +98,8 @@ impl fmt::Display for ComparatorError {
     }
 }
 impl std::error::Error for ComparatorError {}
-
-fn io_err(path: impl Into<Option<PathBuf>>, e: impl fmt::Display) -> ComparatorError {
-    ComparatorError::Io { path: path.into(), message: e.to_string() }
-}
-fn write_file(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), ComparatorError> {
-    fs::write(path, bytes).map_err(|e| io_err(Some(path.to_path_buf()), e))
-}
-
+fn io_err(path: impl Into<Option<PathBuf>>, e: impl fmt::Display) -> ComparatorError { ComparatorError::Io { path: path.into(), message: e.to_string() } }
+fn write_file(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), ComparatorError> { fs::write(path, bytes).map_err(|e| io_err(Some(path.to_path_buf()), e)) }
 pub fn build_comparator_config_json(ch: &str, sol: &str, defs: &[&str], thms: &[&str]) -> JsonValue {
     JsonValue::object(vec![
         ("challenge_module", JsonValue::from(ch)), ("solution_module", JsonValue::from(sol)),
@@ -134,16 +108,12 @@ pub fn build_comparator_config_json(ch: &str, sol: &str, defs: &[&str], thms: &[
         ("permitted_axioms", JsonValue::Array(PERMITTED_AXIOMS.iter().map(|&s| JsonValue::from(s)).collect())),
     ])
 }
-
 fn parse_str_arr(obj: &JsonValue, key: &str) -> Result<Vec<String>, ComparatorError> {
-    obj.get(key).and_then(JsonValue::as_array)
-        .ok_or_else(|| ComparatorError::MalformedReport(format!("report.config.{key} must be string array")))?
+    obj.get(key).and_then(JsonValue::as_array).ok_or_else(|| ComparatorError::MalformedReport(format!("report.config.{key} must be string array")))?
         .iter().map(|i| i.as_str().map(ToOwned::to_owned).ok_or_else(|| ComparatorError::MalformedReport(format!("non-string in {key}")))).collect()
 }
-
 fn exact_set_eq(actual: &[String], expected: &[&str]) -> bool {
-    let a: BTreeSet<&str> = actual.iter().map(String::as_str).collect();
-    let e: BTreeSet<&str> = expected.iter().copied().collect();
+    let (a, e): (BTreeSet<&str>, BTreeSet<&str>) = (actual.iter().map(String::as_str).collect(), expected.iter().copied().collect());
     actual.len() == a.len() && a == e
 }
 
@@ -159,26 +129,22 @@ fn extract_stage_output_message(sv: &JsonValue) -> String {
 }
 
 fn check_external_kernels_empty(cfg: &JsonValue) -> Result<Option<String>, ComparatorError> {
-    for k in ["external_kernels", "external_kernels?"] {
-        if let Some(v) = cfg.get(k) {
-            match v {
-                JsonValue::Null => {}
-                JsonValue::Object(e) if e.is_empty() => {}
-                JsonValue::Object(e) => return Ok(Some(format!("report.config.{k} must be empty/null, found {:?}", e.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>()))),
-                _ => return Err(ComparatorError::MalformedReport(format!("report.config.{k} must be object or null"))),
+    fn check_k(cfg: &JsonValue, keys: &[&str], is_bool: bool) -> Result<Option<String>, ComparatorError> {
+        for &k in keys {
+            if let Some(v) = cfg.get(k) {
+                match (is_bool, v) {
+                    (_, JsonValue::Null) | (true, JsonValue::Bool(false)) => {}
+                    (false, JsonValue::Object(e)) if e.is_empty() => {}
+                    (false, JsonValue::Object(e)) => return Ok(Some(format!("report.config.{k} must be empty/null, found {:?}", e.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>()))),
+                    (true, JsonValue::Bool(true)) => return Ok(Some(format!("report.config.{k} must be false/null under --paranoid"))),
+                    _ => return Err(ComparatorError::MalformedReport(format!("report.config.{k} has invalid type"))),
+                }
             }
         }
+        Ok(None)
     }
-    for k in ["enable_nanoda", "enable_nanoda?"] {
-        if let Some(v) = cfg.get(k) {
-            match v {
-                JsonValue::Null | JsonValue::Bool(false) => {}
-                JsonValue::Bool(true) => return Ok(Some(format!("report.config.{k} must be false/null under --paranoid"))),
-                _ => return Err(ComparatorError::MalformedReport(format!("report.config.{k} must be bool or null"))),
-            }
-        }
-    }
-    Ok(None)
+    if let Some(e) = check_k(cfg, &["external_kernels", "external_kernels?"], false)? { return Ok(Some(e)); }
+    check_k(cfg, &["enable_nanoda", "enable_nanoda?"], true)
 }
 
 fn parse_lake_verdict_report(
@@ -267,23 +233,14 @@ impl TempWorkspace {
     pub fn path(&self) -> &Path { &self.dir }
 }
 impl Drop for TempWorkspace { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
-
-pub fn find_exe_on_path(bin: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(bin)).find(|p| p.is_file())
-}
-
+pub fn find_exe_on_path(bin: &str) -> Option<PathBuf> { std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(bin)).find(|p| p.is_file()) }
 pub fn ensure_regular_non_symlink(path: &Path) -> Result<(), ComparatorError> {
     let meta = fs::symlink_metadata(path).map_err(|e| io_err(Some(path.to_path_buf()), e))?;
     if meta.file_type().is_symlink() { return Err(ComparatorError::InvalidInput(format!("refusing symlink at {}", path.display()))); }
     if !meta.file_type().is_file() { return Err(ComparatorError::InvalidInput(format!("expected regular file at {}", path.display()))); }
     Ok(())
 }
-
-pub fn read_regular_non_symlink(path: &Path) -> Result<Vec<u8>, ComparatorError> {
-    ensure_regular_non_symlink(path)?;
-    fs::read(path).map_err(|e| io_err(Some(path.to_path_buf()), e))
-}
-
+pub fn read_regular_non_symlink(path: &Path) -> Result<Vec<u8>, ComparatorError> { ensure_regular_non_symlink(path)?; fs::read(path).map_err(|e| io_err(Some(path.to_path_buf()), e)) }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OleanTarget { Wrela, Lift, V3Semantics, FullCore, TargetCone(Vec<String>) }
 impl OleanTarget {
@@ -301,31 +258,24 @@ impl OleanTarget {
     }
     pub fn root_modules(&self) -> Vec<String> {
         match self {
-            Self::Wrela => vec!["WrelaCore".into()],
-            Self::Lift => vec!["WrelaCore".into(), "WrelaCore.Constitution.Lift".into()],
+            Self::Wrela => vec!["WrelaCore".into()], Self::Lift => vec!["WrelaCore".into(), "WrelaCore.Constitution.Lift".into()],
             Self::V3Semantics => vec!["WrelaCore".into(), "WrelaCore.Constitution.ExtendedSpec".into()],
             Self::FullCore => vec!["WrelaCore".into(), "WrelaCore.Constitution.Lift".into(), "WrelaCore.Constitution.SpecBridge".into(), "WrelaCore.Constitution.ExtendedSpec".into()],
             Self::TargetCone(mods) => { let mut s = mods.clone(); s.sort(); s.dedup(); s }
         }
     }
 }
-
 fn canon_repo(repo_root: &Path) -> PathBuf { fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf()) }
-
 fn manifest_filename_for(repo_root: &Path, core_kid: &str, target_cone: &str, slug: &str) -> String {
     let rh = sha256(canon_repo(repo_root).as_os_str().as_encoded_bytes()).to_hex();
     let mut h = Hasher::new();
     h.update_domain("wrela.olean_manifest_key.v3"); h.update(core_kid.as_bytes()); h.update(b":"); h.update(target_cone.as_bytes());
     format!("olean_manifest_{}_{}_{}.json", &rh[..24], &h.finalize().to_hex()[..24], slug)
 }
-
 fn path_is_inside_dot_lake(candidate: &Path, repo_root: &Path) -> bool {
-    let lake_dir = canon_repo(repo_root).join(".lake");
-    let norm = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
-    norm.starts_with(&lake_dir) || candidate.starts_with(repo_root.join(".lake"))
-        || candidate.components().any(|c| matches!(c, std::path::Component::Normal(s) if s == OsStr::new(".lake")))
+    let (lake_dir, norm) = (canon_repo(repo_root).join(".lake"), fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf()));
+    norm.starts_with(&lake_dir) || candidate.starts_with(repo_root.join(".lake")) || candidate.components().any(|c| matches!(c, std::path::Component::Normal(s) if s == OsStr::new(".lake")))
 }
-
 fn resolve_tcb_olean_cache_dir(repo_root: &Path) -> PathBuf {
     if let Some(c) = std::env::var_os(TCB_OLEAN_CACHE_ENV) && !c.is_empty() { return PathBuf::from(c); }
     if let Some(x) = std::env::var_os("XDG_CACHE_HOME") && !x.is_empty() { return PathBuf::from(x).join("wrela").join("tcb_olean_cache"); }
@@ -819,34 +769,22 @@ fn read_pipe_bounded<R: Read>(mut pipe: R, cap: usize, overflow: Arc<AtomicBool>
     loop {
         match pipe.read(&mut ch) {
             Ok(0) => break,
-            Ok(n) if !trunc => {
-                let rem = cap.saturating_sub(buf.len());
-                if n <= rem { buf.extend_from_slice(&ch[..n]); } else { buf.extend_from_slice(&ch[..rem]); trunc = true; overflow.store(true, Ordering::Relaxed); }
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Ok(n) if !trunc => { let rem = cap.saturating_sub(buf.len()); if n <= rem { buf.extend_from_slice(&ch[..n]); } else { buf.extend_from_slice(&ch[..rem]); trunc = true; overflow.store(true, Ordering::Relaxed); } }
+            Ok(_) => {} Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue, Err(_) => break,
         }
     }
     (buf, trunc)
 }
-
 fn wait_with_timeout_bounded(mut child: std::process::Child, work_dir: &Path, timeout: Duration, cap: usize) -> Result<Output, ComparatorError> {
     let (op, ep) = (child.stdout.take().ok_or_else(|| io_err(Some(work_dir.to_path_buf()), "missing stdout"))?, child.stderr.take().ok_or_else(|| io_err(Some(work_dir.to_path_buf()), "missing stderr"))?);
     let (oo, eo) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (oh, eh) = ({ let o = Arc::clone(&oo); thread::spawn(move || read_pipe_bounded(op, cap, o)) }, { let e = Arc::clone(&eo); thread::spawn(move || read_pipe_bounded(ep, cap, e)) });
     let start = Instant::now();
     let status = loop {
-        if oo.load(Ordering::Relaxed) || eo.load(Ordering::Relaxed) {
-            let _ = child.kill(); let _ = child.wait(); let _ = oh.join(); let _ = eh.join();
-            return Err(ComparatorError::LeanBuildFailed { stage: "bwrap output limit".into(), stderr: format!("exceeded {cap} byte cap") });
-        }
+        if oo.load(Ordering::Relaxed) || eo.load(Ordering::Relaxed) { let _ = child.kill(); let _ = child.wait(); let _ = oh.join(); let _ = eh.join(); return Err(ComparatorError::LeanBuildFailed { stage: "bwrap output limit".into(), stderr: format!("exceeded {cap} byte cap") }); }
         match child.try_wait() {
             Ok(Some(st)) => break st,
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill(); let _ = child.wait(); let _ = oh.join(); let _ = eh.join();
-                return Err(ComparatorError::LeanBuildFailed { stage: "bwrap timeout".into(), stderr: format!("exceeded {}s", timeout.as_secs()) });
-            }
+            Ok(None) if start.elapsed() >= timeout => { let _ = child.kill(); let _ = child.wait(); let _ = oh.join(); let _ = eh.join(); return Err(ComparatorError::LeanBuildFailed { stage: "bwrap timeout".into(), stderr: format!("exceeded {}s", timeout.as_secs()) }); }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
             Err(e) => { let _ = child.kill(); let _ = oh.join(); let _ = eh.join(); return Err(io_err(Some(work_dir.to_path_buf()), e)); }
         }
@@ -855,22 +793,13 @@ fn wait_with_timeout_bounded(mut child: std::process::Child, work_dir: &Path, ti
     if ot || et { return Err(ComparatorError::LeanBuildFailed { stage: "bwrap output limit".into(), stderr: format!("exceeded {cap} byte cap") }); }
     Ok(Output { status, stdout, stderr })
 }
-
 #[allow(clippy::too_many_arguments)]
-pub fn run_in_bwrap_sandbox_for_env(
-    env: &TrustedLeanEnv, work_dir: &Path, writable: bool, extra_ro: &[PathBuf],
-    args: &[&OsStr], envs: &[(&str, &str)], timeout: Duration, cap: usize,
-) -> Result<Output, ComparatorError> {
+pub fn run_in_bwrap_sandbox_for_env(env: &TrustedLeanEnv, work_dir: &Path, writable: bool, extra_ro: &[PathBuf], args: &[&OsStr], envs: &[(&str, &str)], timeout: Duration, cap: usize) -> Result<Output, ComparatorError> {
     let bwrap = find_exe_on_path("bwrap").ok_or_else(|| io_err(Some(work_dir.to_path_buf()), "`bwrap` not found on PATH"))?;
     let bargs = build_bwrap_args(work_dir, writable, &env.sandbox_readable_paths(extra_ro), &env.sandbox_masked_tmpfs_dirs(), env.allowed_project_olean_files.as_deref().unwrap_or(&[]), args, envs);
     let child = Command::new(&bwrap).env_clear().args(&bargs).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| io_err(Some(work_dir.to_path_buf()), format!("spawn bwrap: {e}")))?;
     wait_with_timeout_bounded(child, work_dir, timeout, cap)
 }
-
-// ---------------------------------------------------------------------------
-// Parallel 6-kernel verification, stdlib staging, and try-proof
-// ---------------------------------------------------------------------------
-
 fn build_nanoda_config_json(export_path: &Path) -> JsonValue {
     let threads = std::env::var("LEAN_NUM_THREADS").ok().and_then(|s| s.parse::<u64>().ok()).map(|n| n.clamp(1, 4)).unwrap_or(2);
     JsonValue::object(vec![
@@ -981,31 +910,16 @@ fn stage_stdlib_mounts(env: &TrustedLeanEnv, mounts: &[StdlibMount]) -> Result<O
 }
 
 fn prepare_scoped_env(repo_root: &Path, scan: &[&str], _force_core_sync: bool) -> Result<(TrustedLeanEnv, TargetConeId, Vec<String>), ComparatorError> {
-    let target_imports = collect_and_validate_target_imports(scan)?;
-    let core_target = select_core_olean_target(scan);
-    let mut expected = match verify_olean_manifest_closure(repo_root, &core_target) {
-        Some(c) => c,
-        None => {
-            sync_trusted_oleans(repo_root, &core_target)?;
-            verify_olean_manifest_closure(repo_root, &core_target)
-                .ok_or_else(|| ComparatorError::InvalidInput(format!("core .olean manifest '{}' failed verification after sync", core_target.slug())))?
-        }
+    let ensure_target = |t: &OleanTarget| -> Result<BTreeSet<String>, ComparatorError> {
+        if let Some(c) = verify_olean_manifest_closure(repo_root, t) { return Ok(c); }
+        sync_trusted_oleans(repo_root, t)?;
+        verify_olean_manifest_closure(repo_root, t).ok_or_else(|| ComparatorError::InvalidInput(format!(".olean manifest '{}' failed verification after sync", t.slug())))
     };
+    let target_imports = collect_and_validate_target_imports(scan)?;
+    let mut expected = ensure_target(&select_core_olean_target(scan))?;
     let cone = compute_target_cone_identity(repo_root, &target_imports).map_err(|e| ComparatorError::InvalidInput(e.to_string()))?;
-    if !cone.modules.is_empty() {
-        let tc = OleanTarget::target_cone(&cone.modules)?;
-        let tc_exp = match verify_olean_manifest_closure(repo_root, &tc) {
-            Some(c) => c,
-            None => {
-                sync_trusted_oleans(repo_root, &tc)?;
-                verify_olean_manifest_closure(repo_root, &tc)
-                    .ok_or_else(|| ComparatorError::InvalidInput(format!("target .olean manifest '{}' failed verification after sync", tc.slug())))?
-            }
-        };
-        expected.extend(tc_exp);
-    }
-    let env = resolve_trusted_lean_env(repo_root)?.with_verified_olean_closure(repo_root, &expected)?;
-    Ok((env, cone.target_cone_id, cone.modules))
+    if !cone.modules.is_empty() { expected.extend(ensure_target(&OleanTarget::target_cone(&cone.modules)?)?); }
+    Ok((resolve_trusted_lean_env(repo_root)?.with_verified_olean_closure(repo_root, &expected)?, cone.target_cone_id, cone.modules))
 }
 
 pub struct StdlibVerificationArtifacts {
@@ -1073,10 +987,11 @@ pub struct VerificationArtifacts {
 #[allow(clippy::too_many_arguments)]
 pub fn verify_challenge_and_solution_impl(
     repo_root: &Path, ch_lean: &str, sol_lean: Option<&str>, pre_exp: Option<&[u8]>,
-    stdlib_mounts: &[StdlibMount], def_names: &[&str], thm_names: &[&str], do_sync: bool, req_consts: Option<&[&str]>,
+    stdlib_mounts: &[StdlibMount], def_names: &[&str], thm_names: &[&str], do_sync: bool, req_consts: Option<&[&str]>, ch_check: ChallengeCheck<'_>,
 ) -> Result<VerificationArtifacts, ComparatorError> {
     if sol_lean.is_some() == pre_exp.is_some() { return Err(ComparatorError::InvalidInput("specify exactly one of solution-lean or solution-export".into())); }
     check_challenge_source_forbidden_constructs(ch_lean)?;
+    if let Some(s) = sol_lean { check_solution_source_forbidden_constructs(s)?; }
     for m in stdlib_mounts { validate_stdlib_module_name(&m.module_name)?; }
     if let Some(exp) = pre_exp { verify_export_axioms_permitted(exp)?; }
     let mut scan = vec![ch_lean];
@@ -1090,7 +1005,14 @@ pub fn verify_challenge_and_solution_impl(
             let lp = ws.path().join("Challenge.lean"); write_file(&lp, ch_lean)?;
             compile_lean_sandboxed(&env, ws.path(), None, "Challenge", &lp)?;
             let mut roots: Vec<&str> = def_names.to_vec(); roots.extend_from_slice(thm_names);
-            export_lean_sandboxed(&env, ws.path(), None, "Challenge", &roots)
+            let exp = export_lean_sandboxed(&env, ws.path(), None, "Challenge", &roots)?;
+            match ch_check {
+                ChallengeCheck::None => {}
+                ChallengeCheck::App(is_ext) => verify_app_challenge_export(&exp, is_ext)?,
+                ChallengeCheck::Lift => verify_lift_challenge_export(&exp)?,
+                ChallengeCheck::Refute(req) => verify_refute_challenge_export(&exp, req)?,
+            }
+            Ok(exp)
         });
         let sol = s.spawn(|| -> Result<Vec<u8>, ComparatorError> {
             if let Some(exp) = pre_exp { return Ok(exp.to_vec()); }

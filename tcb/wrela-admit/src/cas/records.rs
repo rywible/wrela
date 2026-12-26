@@ -610,6 +610,7 @@ impl ReceiptBody {
             niche: NicheKey::from_json(v.req_object("niche")?)?, kernels_ok: v.req_u64("kernels_ok")?, kernels_total: v.req_u64("kernels_total")?,
             kernel_names: parse_str_vec(v, "kernel_names")?,
         };
+        if b.min_n > b.representative_n { return Err(format!("invalid receipt_body: min_n ({}) > representative_n ({})", b.min_n, b.representative_n)); }
         b.validate_target_cone_fields()?; Ok(b)
     }
     pub fn export_object_digests(&self) -> Vec<Digest> { [self.challenge_export_digest, self.proof_export_digest].into_iter().flatten().collect() }

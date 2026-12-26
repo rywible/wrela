@@ -98,7 +98,10 @@ fn check_promo(cas: &CasStore, bid: BehaviorId, cur: &ChecksummedHead, cand: &Ad
     let stale = old.body.core_kernel_id != cand.body.core_kernel_id
         || (!old.body.target_cone_id.is_empty() && root.is_some_and(|r| target_cone_identity_digest(r, &old.body.target_modules).map(|l| l != old.body.target_cone_id).unwrap_or(true)));
     if stale { return Ok((old_id, true)); }
-    let (lo, hi) = (cand.body.min_n, cand.body.representative_n);
+    if cand.body.min_n > cand.body.representative_n || old.body.min_n > old.body.representative_n {
+        return Err(CasError::InvalidInput("invalid receipt size range: min_n > representative_n".into()));
+    }
+    let (lo, hi) = (cand.body.min_n.min(old.body.min_n), cand.body.representative_n.max(old.body.representative_n));
     let v = if strict_5d { compare_5d_cost_bound_range(&cand.body.cost_bound, cand.body.code_bytes as usize, &old.body.cost_bound, old.body.code_bytes as usize, lo, hi, hi) }
         else { compare_cost_bound_range_with_rep(&cand.body.cost_bound, &old.body.cost_bound, lo, hi, hi) };
     if v != DominanceVerdict::Dominates { return Err(CasError::PromotionRejected { verdict: v, reason: format!("candidate does not strictly dominate active head {old_id}") }); }
@@ -114,6 +117,7 @@ fn promote_locked(cas: &CasStore, bid: BehaviorId, cur: ChecksummedHead, cand: &
 pub fn admit_verified_app_with_repo_root(cas: &CasStore, r: &AdmissionReceipt, blobs: &[&[u8]], promote: bool, strict_5d: bool, root: Option<&Path>) -> Result<AppAdmissionOutcome, CasError> {
     let l = cas.lock_exclusive()?;
     ensure_layout(cas)?; r.body.validate_target_cone_fields().map_err(CasError::InvalidInput)?;
+    if r.body.min_n > r.body.representative_n { return Err(CasError::InvalidInput(format!("invalid receipt size range: min_n ({}) > representative_n ({})", r.body.min_n, r.body.representative_n))); }
     let bid = r.body.behavior_id.ok_or_else(|| CasError::InvalidInput("AppAdmission missing behavior_id".into()))?;
     if r.body.kind != ReceiptKind::AppAdmission { return Err(CasError::InvalidInput("expected AppAdmission".into())); }
     cas.verify_receipt_checker_trust(r, None)?; cas.check_app_head_not_orphaned_with_lock(&l, bid)?;
