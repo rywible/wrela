@@ -2237,7 +2237,7 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
 
 theorem candidate_total_correct :
     WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) candidateWords candidateCostBound := by
-  refine totalCorrectExtSpec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed ⟨trivial, (fun _ hm => by cases hm)⟩ ?_
+  refine totalCorrectExtSpec_pure_of_noSeed (by decide) (by decide) rfl candidateWords_noSeed ⟨trivial, (fun _ hm => by cases hm)⟩ ?_
   intro inp hdom
   rcases inp with _ | ⟨v, _ | _⟩
   · cases hdom.2.2.1.1

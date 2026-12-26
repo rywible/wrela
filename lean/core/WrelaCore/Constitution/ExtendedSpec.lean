@@ -3137,10 +3137,10 @@ structure ExtLinCtx where
     linear state, and cross-handler linear field laundering through non-linear state). -/
 private def extCheckLinearCore (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (defs : List ExtDefDecl) :
-    (ExtLinCtx → ExtExpr → Bool → Option ExtLinCtx) ×
+    (ExtLinCtx → ExtExpr → Bool → Bool → Option ExtLinCtx) ×
     (ExtLinCtx → List ExtStmt → Bool) ×
     (ExtLinCtx → ExtExpr → List String) :=
-  (fun ctx e consume => checkExpr consume EXT_EVAL_FUEL ctx e,
+  (fun ctx e predMode consume => checkExpr EXT_EVAL_FUEL predMode consume ctx e,
    fun ctx stmts => checkStmts EXT_STMT_FUEL ctx stmts,
    fun ctx e => fieldProv EXT_EVAL_FUEL ctx e)
 where
@@ -3195,6 +3195,11 @@ where
   isLinearFieldName (fn : String) : Bool :=
     structs.any (fun sd =>
       sd.fields.any (fun ft => ft.1 == fn && ExtType.isLinearIn structs enums ft.2))
+  isSingleLinearFieldContainer (fn : String) : Bool :=
+    let owners := structs.filter (fun sd =>
+      sd.fields.any (fun ft => ft.1 == fn && ExtType.isLinearIn structs enums ft.2))
+    !owners.isEmpty && owners.all (fun sd =>
+      (sd.fields.filter (fun ft => ExtType.isLinearIn structs enums ft.2)).length == 1)
   exprProducesLinear : Nat → ExtLinCtx → ExtExpr → Bool
     | 0, _, _ => true
     | _ + 1, ctx, .var nm => isLinVar ctx nm
@@ -3219,7 +3224,7 @@ where
   fieldProv : Nat → ExtLinCtx → ExtExpr → List String
     | 0, _, _ => []
     | _ + 1, ctx, .var nm =>
-      if ctx.taintedStates.contains nm then [nm]
+      if ctx.taintedStates.contains nm || isLinVar ctx nm then [nm]
       else (lookupStr ctx.fieldProv nm).getD []
     | fuel + 1, ctx, .field (.var nm) _ =>
       if isLinVar ctx nm then [nm] else fieldProv fuel ctx (.var nm)
@@ -3246,60 +3251,69 @@ where
   isArithBitOp : ExtBinOp → Bool
     | .add | .sub | .mul | .div | .rem | .bitAnd | .bitOr | .bitXor | .shl | .shr => true
     | _ => false
-  checkExpr : Bool → Nat → ExtLinCtx → ExtExpr → Option ExtLinCtx
-    | _, 0, _, _ => none
-    | _, _ + 1, ctx, .u64Lit _ => some ctx
-    | _, _ + 1, ctx, .i64Lit _ => some ctx
-    | _, _ + 1, ctx, .ratLit _ _ => some ctx
-    | _, _ + 1, ctx, .boolLit _ => some ctx
-    | _, _ + 1, ctx, .unitLit => some ctx
-    | _, _ + 1, ctx, .strLit _ => some ctx
-    | _, _ + 1, ctx, .hyperField _ _ => some ctx
-    | consume, _ + 1, ctx, .var nm =>
+  checkExpr : Nat → Bool → Bool → ExtLinCtx → ExtExpr → Option ExtLinCtx
+    | 0, _, _, _, _ => none
+    | _ + 1, _, _, ctx, .u64Lit _ => some ctx
+    | _ + 1, _, _, ctx, .i64Lit _ => some ctx
+    | _ + 1, _, _, ctx, .ratLit _ _ => some ctx
+    | _ + 1, _, _, ctx, .boolLit _ => some ctx
+    | _ + 1, _, _, ctx, .unitLit => some ctx
+    | _ + 1, _, _, ctx, .strLit _ => some ctx
+    | _ + 1, _, _, ctx, .hyperField _ _ => some ctx
+    | _ + 1, _, consume, ctx, .var nm =>
       if isLinVar ctx nm then
         if consume then consumeVar true ctx nm
         else if checkNotWholeMoved ctx nm then some ctx else none
       else some ctx
-    | _, fuel + 1, ctx, .old inner => checkExpr false fuel ctx inner
-    | _, fuel + 1, ctx, .unOp _ e =>
-      if exprProducesLinear fuel ctx e then none else checkExpr false fuel ctx e
-    | _, fuel + 1, ctx, .binOp op l r =>
-      if isArithBitOp op && (exprProducesLinear fuel ctx l || exprProducesLinear fuel ctx r) then none
+    | fuel + 1, predMode, _, ctx, .old inner =>
+      if !predMode && (exprProducesLinear fuel ctx inner || !(fieldProv fuel ctx inner).isEmpty) then none
+      else checkExpr fuel true false ctx inner
+    | fuel + 1, predMode, _, ctx, .unOp _ e =>
+      if exprProducesLinear fuel ctx e then none else checkExpr fuel predMode false ctx e
+    | fuel + 1, predMode, _, ctx, .binOp op l r =>
+      if (!predMode || isArithBitOp op) && (exprProducesLinear fuel ctx l || exprProducesLinear fuel ctx r) then none
       else
-        match checkExpr false fuel ctx l with
+        match checkExpr fuel predMode false ctx l with
         | none      => none
-        | some ctx1 => checkExpr false fuel ctx1 r
-    | _, fuel + 1, ctx, .len inner => checkExpr false fuel ctx inner
-    | consume, fuel + 1, ctx, .field base fn =>
-      if isLinearFieldName fn then checkExpr consume fuel ctx base
-      else checkExpr false fuel ctx base
-    | consume, fuel + 1, ctx, .index base idx =>
-      match checkExpr false fuel ctx idx with
+        | some ctx1 => checkExpr fuel predMode false ctx1 r
+    | fuel + 1, _, _, ctx, .len inner => checkExpr fuel true false ctx inner
+    | fuel + 1, predMode, consume, ctx, .field base fn =>
+      if isLinearFieldName fn then
+        if consume then
+          if isSingleLinearFieldContainer fn then checkExpr fuel false true ctx base
+          else none
+        else checkExpr fuel predMode false ctx base
+      else checkExpr fuel predMode false ctx base
+    | fuel + 1, predMode, consume, ctx, .index base idx =>
+      match checkExpr fuel predMode false ctx idx with
       | none => none
       | some ctx1 =>
-        if exprProducesLinear fuel ctx1 base then checkExpr consume fuel ctx1 base
-        else checkExpr false fuel ctx1 base
-    | consume, fuel + 1, ctx, .ite c t f =>
-      match checkExpr false fuel ctx c with
+        if exprProducesLinear fuel ctx1 base then
+          if predMode && !consume then checkExpr fuel true false ctx1 base
+          else none
+        else checkExpr fuel predMode false ctx1 base
+    | fuel + 1, predMode, consume, ctx, .ite c t f =>
+      match checkExpr fuel true false ctx c with
       | none => none
       | some ctx0 =>
-        match checkExpr consume fuel ctx0 t, checkExpr consume fuel ctx0 f with
+        match checkExpr fuel predMode consume ctx0 t, checkExpr fuel predMode consume ctx0 f with
         | some ctxT, some ctxF =>
           if ctxT.locals == ctxF.locals && ctxT.states == ctxF.states then some ctxT else none
         | _, _ => none
-    | consume, fuel + 1, ctx, .letIn nm val body =>
+    | fuel + 1, predMode, consume, ctx, .letIn nm val body =>
       let vLin := exprProducesLinear fuel ctx val
-      match checkExpr vLin fuel ctx val with
+      let bindLin := !predMode && vLin
+      match checkExpr fuel predMode bindLin ctx val with
       | none => none
       | some ctx1 =>
         let prov := if vLin then [] else fieldProv fuel ctx val
-        match bindLocal ctx1 nm vLin prov with
+        match bindLocal ctx1 nm bindLin prov with
         | none => none
         | some ctx2 =>
-          match checkExpr consume fuel ctx2 body with
+          match checkExpr fuel predMode consume ctx2 body with
           | none => none
           | some ctx3 =>
-            if vLin then
+            if bindLin then
               match lookupStr ctx3.locals nm with
               | some (w, f) =>
                 if w + f == 1 then
@@ -3308,158 +3322,175 @@ where
               | none => none
             else
               some { ctx3 with fieldProv := ctx3.fieldProv.filter (fun p => p.1 != nm) }
-    | _, fuel + 1, ctx, .structLit sname fields =>
-      let rec goFields : List (String × ExtExpr) → ExtLinCtx → Option ExtLinCtx
-        | [], c => some c
-        | (_, fe) :: rest, c =>
-          let fLin := exprProducesLinear fuel c fe
-          match checkExpr fLin fuel c fe with
-          | none    => none
-          | some c' => goFields rest c'
-      match goFields fields ctx with
+    | fuel + 1, predMode, _, ctx, .structLit sname fields =>
+      match fields.foldlM (fun c (_, fe) =>
+          checkExpr fuel predMode (!predMode && exprProducesLinear fuel c fe) c fe) ctx with
       | none => none
       | some ctx1 =>
-        if ExtType.isLinearIn structs enums (.named sname) then
+        if !predMode && ExtType.isLinearIn structs enums (.named sname) then
           let roots := dedupStr (fields.map (fun p =>
             if exprProducesLinear fuel ctx p.2 then [] else fieldProv fuel ctx p.2)).flatten
           transferRoots ctx1 roots
         else some ctx1
-    | consume, fuel + 1, ctx, .arrayLit elems =>
-      let rec goElems : List ExtExpr → ExtLinCtx → Option ExtLinCtx
-        | [], c => some c
-        | e :: rest, c =>
-          let eLin := consume || exprProducesLinear fuel c e
-          match checkExpr eLin fuel c e with
-          | none    => none
-          | some c' => goElems rest c'
-      goElems elems ctx
-    | consume, fuel + 1, ctx, .enumLit _ _ args =>
-      let rec goArgs : List ExtExpr → ExtLinCtx → Option ExtLinCtx
-        | [], c => some c
-        | a :: rest, c =>
-          let aLin := consume || exprProducesLinear fuel c a
-          match checkExpr aLin fuel c a with
-          | none    => none
-          | some c' => goArgs rest c'
-      goArgs args ctx
-    | _, fuel + 1, ctx, .call fnName args =>
-      let isPredDef := match defs.find? (fun d => d.name == fnName) with
-        | some dd => dd.retTy.unwrapGraded == .bool
-        | none    => false
-      let rec goCall : List ExtExpr → ExtLinCtx → Option ExtLinCtx
-        | [], c => some c
-        | a :: rest, c =>
-          let aConsume := !isPredDef && exprProducesLinear fuel c a
-          match checkExpr aConsume fuel c a with
-          | none    => none
-          | some c' => goCall rest c'
-      goCall args ctx
-    | _, fuel + 1, ctx, .forallRange _ lo hi body =>
-      match checkExpr false fuel ctx lo with
+    | fuel + 1, predMode, consume, ctx, .arrayLit elems =>
+      elems.foldlM (fun c e =>
+        checkExpr fuel predMode (!predMode && (consume || exprProducesLinear fuel c e)) c e) ctx
+    | fuel + 1, predMode, consume, ctx, .enumLit ename _ args =>
+      match args.foldlM (fun c a =>
+          checkExpr fuel predMode (!predMode && (consume || exprProducesLinear fuel c a)) c a) ctx with
+      | none => none
+      | some ctx1 =>
+        if !predMode && ExtType.isLinearIn structs enums (.named ename) then
+          let roots := dedupStr (args.map (fun a =>
+            if exprProducesLinear fuel ctx a then [] else fieldProv fuel ctx a)).flatten
+          transferRoots ctx1 roots
+        else some ctx1
+    | fuel + 1, predMode, _, ctx, .call fnName args =>
+      if predMode then
+        args.foldlM (fun c a => checkExpr fuel true false c a) ctx
+      else
+        match defs.find? (fun d => d.name == fnName) with
+        | some dd =>
+          if args.length != dd.params.length then none
+          else
+            let isPred := dd.retTy.unwrapGraded == .bool
+            match (args.zip dd.params).foldlM (fun c (a, (_, pTy)) =>
+                let pLin := ExtType.isLinearIn structs enums pTy
+                let aLin := exprProducesLinear fuel c a
+                if isPred then
+                  if aLin && !pLin then none else checkExpr fuel true false c a
+                else
+                  if aLin != pLin then none else checkExpr fuel false pLin c a) ctx with
+            | none => none
+            | some ctx1 =>
+              if ExtType.isLinearIn structs enums dd.retTy then
+                let roots := dedupStr (args.map (fun a =>
+                  if exprProducesLinear fuel ctx a then [] else fieldProv fuel ctx a)).flatten
+                transferRoots ctx1 roots
+              else some ctx1
+        | none =>
+          if fnName == "ok" || fnName == "some" then
+            args.foldlM (fun c a => checkExpr fuel false (exprProducesLinear fuel c a) c a) ctx
+          else
+            args.foldlM (fun c a =>
+              if exprProducesLinear fuel c a then none else checkExpr fuel false false c a) ctx
+    | fuel + 1, _, _, ctx, .forallRange v lo hi body =>
+      match checkExpr fuel true false ctx lo with
       | none => none
       | some c1 =>
-        match checkExpr false fuel c1 hi with
+        match checkExpr fuel true false c1 hi with
         | none => none
-        | some c2 => checkExpr false fuel c2 body
-    | _, fuel + 1, ctx, .existsRange _ lo hi body =>
-      match checkExpr false fuel ctx lo with
+        | some c2 =>
+          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
+          (checkExpr fuel true false c3 body).map (fun _ => c2)
+    | fuel + 1, _, _, ctx, .existsRange v lo hi body =>
+      match checkExpr fuel true false ctx lo with
       | none => none
       | some c1 =>
-        match checkExpr false fuel c1 hi with
+        match checkExpr fuel true false c1 hi with
         | none => none
-        | some c2 => checkExpr false fuel c2 body
-    | _, fuel + 1, ctx, .sumRange _ lo hi body =>
-      match checkExpr false fuel ctx lo with
+        | some c2 =>
+          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
+          (checkExpr fuel true false c3 body).map (fun _ => c2)
+    | fuel + 1, _, _, ctx, .sumRange v lo hi body =>
+      match checkExpr fuel true false ctx lo with
       | none => none
       | some c1 =>
-        match checkExpr false fuel c1 hi with
+        match checkExpr fuel true false c1 hi with
         | none => none
-        | some c2 => checkExpr false fuel c2 body
-    | _, fuel + 1, ctx, .countRange _ lo hi body =>
-      match checkExpr false fuel ctx lo with
+        | some c2 =>
+          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
+          (checkExpr fuel true false c3 body).map (fun _ => c2)
+    | fuel + 1, _, _, ctx, .countRange v lo hi body =>
+      match checkExpr fuel true false ctx lo with
       | none => none
       | some c1 =>
-        match checkExpr false fuel c1 hi with
+        match checkExpr fuel true false c1 hi with
         | none => none
-        | some c2 => checkExpr false fuel c2 body
-    | _, fuel + 1, ctx, .forallTyped _ _ body => checkExpr false fuel ctx body
-    | _, fuel + 1, ctx, .existsTyped _ _ body => checkExpr false fuel ctx body
-    | _, fuel + 1, ctx, .causalDo _ val target =>
-      match checkExpr false fuel ctx val with
+        | some c2 =>
+          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
+          (checkExpr fuel true false c3 body).map (fun _ => c2)
+    | fuel + 1, _, _, ctx, .forallTyped v _ body =>
+      let c1 := { ctx with locals := ctx.locals.filter (fun p => p.1 != v) }
+      (checkExpr fuel true false c1 body).map (fun _ => ctx)
+    | fuel + 1, _, _, ctx, .existsTyped v _ body =>
+      let c1 := { ctx with locals := ctx.locals.filter (fun p => p.1 != v) }
+      (checkExpr fuel true false c1 body).map (fun _ => ctx)
+    | fuel + 1, _, _, ctx, .causalDo _ val target =>
+      match checkExpr fuel true false ctx val with
       | none    => none
-      | some c1 => checkExpr false fuel c1 target
+      | some c1 => checkExpr fuel true false c1 target
   checkLValueIdx (ctx : ExtLinCtx) : ExtLValue → Option ExtLinCtx
     | .var _ => some ctx
     | .field b _ => checkLValueIdx ctx b
     | .index b iE =>
       match checkLValueIdx ctx b with
       | none    => none
-      | some c1 => checkExpr false EXT_EVAL_FUEL c1 iE
+      | some c1 => checkExpr EXT_EVAL_FUEL false false c1 iE
   checkStmts : Nat → ExtLinCtx → List ExtStmt → Bool
     | 0, _, _ => false
     | _ + 1, ctx, [] => allConsumed ctx
     | fuel + 1, ctx, stmt :: rest =>
       match stmt with
       | .req cond =>
-        match checkExpr false EXT_EVAL_FUEL ctx cond with
+        match checkExpr EXT_EVAL_FUEL true false ctx cond with
         | some c1 => checkStmts fuel c1 rest
         | none    => false
       | .ens cond =>
-        match checkExpr false EXT_EVAL_FUEL ctx cond with
+        match checkExpr EXT_EVAL_FUEL true false ctx cond with
         | some c1 => checkStmts fuel c1 rest
         | none    => false
       | .letBind nm val =>
         let vLin := exprProducesLinear EXT_EVAL_FUEL ctx val
-        match checkExpr vLin EXT_EVAL_FUEL ctx val with
+        match checkExpr EXT_EVAL_FUEL false vLin ctx val with
         | none => false
         | some c1 =>
           let prov := if vLin then [] else fieldProv EXT_EVAL_FUEL ctx val
           match bindLocal c1 nm vLin prov with
           | some c2 => checkStmts fuel c2 rest
           | none    => false
-      | .pick _ lo hi pred _ =>
-        match checkExpr false EXT_EVAL_FUEL ctx lo with
+      | .pick nm lo hi pred _ =>
+        match checkExpr EXT_EVAL_FUEL true false ctx lo with
         | none => false
         | some c1 =>
-          match checkExpr false EXT_EVAL_FUEL c1 hi with
+          match checkExpr EXT_EVAL_FUEL true false c1 hi with
           | none => false
           | some c2 =>
-            match checkExpr false EXT_EVAL_FUEL c2 pred with
-            | some c3 => checkStmts fuel c3 rest
-            | none    => false
+            let prov := dedupStr (fieldProv EXT_EVAL_FUEL ctx lo ++ fieldProv EXT_EVAL_FUEL c1 hi)
+            match bindLocal c2 nm false prov with
+            | none => false
+            | some c3 =>
+              match checkExpr EXT_EVAL_FUEL true false c3 pred with
+              | some c4 => checkStmts fuel c4 rest
+              | none    => false
       | .nextAssign target val =>
         match checkLValueIdx ctx target with
         | none => false
         | some c0 =>
           let root := extLValueRootName target
           let vLin := exprProducesLinear EXT_EVAL_FUEL c0 val
-          match checkExpr (vLin || isLinState c0 root) EXT_EVAL_FUEL c0 val with
-          | none => false
-          | some c1 =>
-            if isLinState c1 root then
-              match target with
-              | .var _ =>
-                match lookupStr c1.states root with
-                | some true =>
-                  if vLin then
+          if isLinState c0 root then
+            match target with
+            | .var _ =>
+              if !vLin then false
+              else
+                match checkExpr EXT_EVAL_FUEL false true c0 val with
+                | none => false
+                | some c1 =>
+                  match lookupStr c1.states root with
+                  | some true =>
                     checkStmts fuel { c1 with states := updateStr c1.states root false } rest
-                  else false
-                | _ => false
-              | _ =>
-                match lookupStr c1.states root with
-                | some false => checkStmts fuel c1 rest
-                | _          => false
+                  | _ => false
+            | _ => false
+          else
+            if vLin then false
             else
-              if vLin then false else checkStmts fuel c1 rest
+              match checkExpr EXT_EVAL_FUEL false false c0 val with
+              | some c1 => checkStmts fuel c1 rest
+              | none    => false
       | .emitEff _ _ args =>
-        let rec goEmit : List ExtExpr → ExtLinCtx → Option ExtLinCtx
-          | [], c => some c
-          | a :: rs, c =>
-            let aLin := exprProducesLinear EXT_EVAL_FUEL c a
-            match checkExpr aLin EXT_EVAL_FUEL c a with
-            | none    => none
-            | some c' => goEmit rs c'
-        match goEmit args ctx with
+        match args.foldlM (fun c a =>
+            checkExpr EXT_EVAL_FUEL false (exprProducesLinear EXT_EVAL_FUEL c a) c a) ctx with
         | none => false
         | some c1 =>
           let roots := dedupStr (args.map (fun a =>
@@ -3470,23 +3501,23 @@ where
       | .declassify e whenCond _ =>
         if exprProducesLinear EXT_EVAL_FUEL ctx e then false
         else
-          match checkExpr false EXT_EVAL_FUEL ctx e with
+          match checkExpr EXT_EVAL_FUEL false false ctx e with
           | none => false
           | some c1 =>
             match whenCond with
             | none => checkStmts fuel c1 rest
             | some wc =>
-              match checkExpr false EXT_EVAL_FUEL c1 wc with
+              match checkExpr EXT_EVAL_FUEL true false c1 wc with
               | some c2 => checkStmts fuel c2 rest
               | none    => false
       | .persistBarrier => checkStmts fuel ctx rest
       | .ifElse cond t e =>
-        match checkExpr false EXT_EVAL_FUEL ctx cond with
+        match checkExpr EXT_EVAL_FUEL true false ctx cond with
         | none    => false
         | some c1 => checkStmts fuel c1 (t ++ rest) && checkStmts fuel c1 (e ++ rest)
       | .replyOk val =>
         let vLin := exprProducesLinear EXT_EVAL_FUEL ctx val
-        match checkExpr vLin EXT_EVAL_FUEL ctx val with
+        match checkExpr EXT_EVAL_FUEL false vLin ctx val with
         | some c1 => allConsumed c1
         | none    => false
       | .replyReject => true
@@ -3502,39 +3533,167 @@ def extDefsLinearOk (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
       if ExtType.isLinearIn structs enums p.2 then some (p.1, 0, 0) else none)
     let ctx0 : ExtLinCtx := { locals := linLocs }
     if dd.retTy.unwrapGraded == .bool then
-      (chkExpr ctx0 dd.body false).isSome
+      (chkExpr ctx0 dd.body true false).isSome
     else
       let consume := ExtType.isLinearIn structs enums dd.retTy
-      match chkExpr ctx0 dd.body consume with
+      match chkExpr ctx0 dd.body false consume with
       | some ctx1 => ctx1.locals.all (fun p => p.2.1 + p.2.2 == 1)
       | none      => false)
 
-/-- Collect non-linear state fields that any handler assigns from linear value fields
-    (blocking cross-handler linear field laundering through non-linear state). -/
+/-- Bounded-fixpoint taint collector across statement blocks (machines & streams), propagating
+    `let`/`pick` bindings through `if`/`else` branches into continuations and across multi-hop
+    state-to-state assignments (`c1 := t.id; c2 := c1`) in `states.length + 1` iterations. -/
+private def extTaintedStatesFixpoint (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
+    (defs : List ExtDefDecl) (states : List ExtStateDecl)
+    (blocks : List (List ExtVarDecl × List ExtStmt)) : List String :=
+  let linStates := states.filterMap (fun sd =>
+    if ExtType.isLinearIn structs enums sd.ty then some (sd.name, false) else none)
+  let hasAnyLin := !linStates.isEmpty ||
+    blocks.any (fun (ps, _) => ps.any (fun p => ExtType.isLinearIn structs enums p.ty))
+  if !hasAnyLin || states.isEmpty then []
+  else
+    let (_, _, getProv) := extCheckLinearCore structs enums defs
+    let dedup (xs : List String) : List String :=
+      xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+    let mergeProv (p1 p2 : List (String × List String)) : List (String × List String) :=
+      p2.foldl (fun acc (k, vs) =>
+        match lookupStr acc k with
+        | some vs1 => updateStr acc k (dedup (vs1 ++ vs))
+        | none     => (k, vs) :: acc) p1
+    let rec scanStmts : Nat → ExtLinCtx → List ExtStmt → List String × List (String × List String)
+      | 0, ctx, _ => ([], ctx.fieldProv)
+      | _ + 1, ctx, [] => ([], ctx.fieldProv)
+      | fuel + 1, ctx, s :: rest =>
+        match s with
+        | .letBind nm val =>
+          let p := getProv ctx val
+          let fprov := if p.isEmpty then ctx.fieldProv.filter (fun q => q.1 != nm)
+                       else updateStr ctx.fieldProv nm p
+          scanStmts fuel { ctx with fieldProv := fprov } rest
+        | .pick nm lo hi _ _ =>
+          let p := dedup (getProv ctx lo ++ getProv ctx hi)
+          let fprov := if p.isEmpty then ctx.fieldProv.filter (fun q => q.1 != nm)
+                       else updateStr ctx.fieldProv nm p
+          scanStmts fuel { ctx with fieldProv := fprov } rest
+        | .nextAssign target val =>
+          let root := extLValueRootName target
+          let isLinSt := linStates.any (fun q => q.1 == root)
+          let tainted := if !isLinSt && !(getProv ctx val).isEmpty then [root] else []
+          let ctx' := if tainted.isEmpty then ctx
+                      else { ctx with taintedStates := dedup (ctx.taintedStates ++ tainted) }
+          let (ts, fp) := scanStmts fuel ctx' rest
+          (dedup (tainted ++ ts), fp)
+        | .ifElse _ t e =>
+          let (tT, tP) := scanStmts fuel ctx t
+          let (eT, eP) := scanStmts fuel ctx e
+          let mT := dedup (ctx.taintedStates ++ tT ++ eT)
+          let (rT, rP) := scanStmts fuel { ctx with fieldProv := mergeProv tP eP, taintedStates := mT } rest
+          (dedup (tT ++ eT ++ rT), rP)
+        | _ => scanStmts fuel ctx rest
+    let step (cur : List String) : List String :=
+      let newly := (blocks.map (fun (ps, stmts) =>
+        let linLocs := ps.filterMap (fun p =>
+          if ExtType.isLinearIn structs enums p.ty then some (p.name, 0, 0) else none)
+        (scanStmts EXT_STMT_FUEL { locals := linLocs, states := linStates, taintedStates := cur } stmts).1)).flatten
+      dedup (cur ++ newly)
+    let rec fix : Nat → List String → List String
+      | 0, cur => cur
+      | k + 1, cur =>
+        let nxt := step cur
+        if nxt.length == cur.length then cur else fix k nxt
+    fix (states.length + 1) []
+
+/-- Collect non-linear state fields transitively tainted by linear value fields across handlers. -/
 def extMachineTaintedStates (d : ExtMachineSpec) : List String :=
-  let (_, _, getProv) := extCheckLinearCore d.structs d.enums d.defs
-  let linStates := d.states.filterMap (fun sd =>
-    if ExtType.isLinearIn d.structs d.enums sd.ty then some (sd.name, false) else none)
-  let rec scanStmts : Nat → ExtLinCtx → List ExtStmt → List String
-    | 0, _, _ => []
-    | _ + 1, _, [] => []
-    | fuel + 1, ctx, s :: rest =>
-      match s with
-      | .letBind nm val =>
-        let p := getProv ctx val
-        let ctx' := if p.isEmpty then ctx else { ctx with fieldProv := updateStr ctx.fieldProv nm p }
-        scanStmts fuel ctx' rest
-      | .nextAssign target val =>
-        let root := extLValueRootName target
-        let isLinSt := linStates.any (fun q => q.1 == root)
-        let tainted := if !isLinSt && !(getProv ctx val).isEmpty then [root] else []
-        tainted ++ scanStmts fuel ctx rest
-      | .ifElse _ t e => scanStmts fuel ctx t ++ scanStmts fuel ctx e ++ scanStmts fuel ctx rest
-      | _ => scanStmts fuel ctx rest
-  (d.handlers.map (fun h =>
-    let linLocs := h.params.filterMap (fun p =>
-      if ExtType.isLinearIn d.structs d.enums p.ty then some (p.name, 0, 0) else none)
-    scanStmts EXT_STMT_FUEL { locals := linLocs, states := linStates } h.stmts)).flatten
+  extTaintedStatesFixpoint d.structs d.enums d.defs d.states
+    (d.handlers.map (fun h => (h.params, h.stmts)))
+
+/-- Anti-aliasing & no-cloning check for declarative `ensures` in `ExtPureSpec` and `ExtRelateSpec`:
+    forbids equating a linear input to two distinct linear outputs (`a == t ∧ b == t`), direct
+    linear output aliasing (`a == b`), and linear-duplicating constructors (`[t, t]`, `W{a:t,b:t}`). -/
+private def extPureRelateEnsuresOk (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
+    (defs : List ExtDefDecl) (linIns linOuts : List String) (ensExprs : List ExtExpr) : Bool :=
+  if linIns.isEmpty && linOuts.isEmpty then true
+  else
+    let (chkExpr, _, _) := extCheckLinearCore structs enums defs
+    let inCtx : ExtLinCtx := { locals := linIns.map (fun n => (n, 0, 0)) }
+    let isLinField (fn : String) : Bool :=
+      structs.any (fun sd =>
+        sd.fields.any (fun ft => ft.1 == fn && ExtType.isLinearIn structs enums ft.2))
+    let rec isDirectLinOut : Nat → ExtExpr → Option String
+      | 0, _ => none
+      | _ + 1, .var nm => if linOuts.contains nm then some nm else none
+      | fuel + 1, .field base fn =>
+        if isLinField fn then (isDirectLinOut fuel base).map (fun p => p ++ "." ++ fn)
+        else none
+      | _, _ => none
+    let rec linOutPath : Nat → ExtExpr → Option String
+      | 0, _ => none
+      | _ + 1, .var nm => if linOuts.contains nm then some nm else none
+      | fuel + 1, .field base fn =>
+        (linOutPath fuel base).map (fun p => if isLinField fn then p ++ "." ++ fn else p)
+      | fuel + 1, .index base idx =>
+        match isDirectLinOut fuel base, idx with
+        | some p, .u64Lit w => some (p ++ "[" ++ toString w.toNat ++ "]")
+        | _, _ => linOutPath fuel base
+      | _, _ => none
+    let rec collectInRefs : Nat → ExtExpr → List String
+      | 0, _ => []
+      | _ + 1, .var nm => if linIns.contains nm then [nm] else []
+      | fuel + 1, .old e => collectInRefs fuel e
+      | fuel + 1, .unOp _ e => collectInRefs fuel e
+      | fuel + 1, .len e => collectInRefs fuel e
+      | fuel + 1, .field b _ => collectInRefs fuel b
+      | fuel + 1, .binOp _ l r => collectInRefs fuel l ++ collectInRefs fuel r
+      | fuel + 1, .index l r => collectInRefs fuel l ++ collectInRefs fuel r
+      | fuel + 1, .ite c t f => collectInRefs fuel c ++ collectInRefs fuel t ++ collectInRefs fuel f
+      | fuel + 1, .letIn _ v b => collectInRefs fuel v ++ collectInRefs fuel b
+      | fuel + 1, .arrayLit es => (es.map (collectInRefs fuel)).flatten
+      | fuel + 1, .enumLit _ _ es => (es.map (collectInRefs fuel)).flatten
+      | fuel + 1, .call _ es => (es.map (collectInRefs fuel)).flatten
+      | fuel + 1, .structLit _ fs => (fs.map (fun p => collectInRefs fuel p.2)).flatten
+      | _, _ => []
+    let rec scanEqs : Nat → ExtExpr → Option (List (String × String))
+      | 0, _ => none
+      | fuel + 1, .binOp .and l r =>
+        match scanEqs fuel l, scanEqs fuel r with
+        | some a, some b => some (a ++ b)
+        | _, _ => none
+      | fuel + 1, .binOp .implies _ r => scanEqs fuel r
+      | fuel + 1, .ite _ t f =>
+        match scanEqs fuel t, scanEqs fuel f with
+        | some a, some b => some (a ++ b)
+        | _, _ => none
+      | fuel + 1, .letIn _ _ b => scanEqs fuel b
+      | fuel + 1, .binOp .eq l r =>
+        match isDirectLinOut fuel l, isDirectLinOut fuel r with
+        | some p1, some p2 => if p1 != p2 then none else some []
+        | _, _ =>
+          let ctorOk (e : ExtExpr) : Bool :=
+            match e with
+            | .structLit sn _ =>
+              if ExtType.isLinearIn structs enums (.named sn) then (chkExpr inCtx e false true).isSome else true
+            | .arrayLit _ | .enumLit _ _ _ =>
+              if (collectInRefs fuel e).isEmpty then true else (chkExpr inCtx e false true).isSome
+            | _ => true
+          if !ctorOk l || !ctorOk r then none
+          else
+            let psL := match linOutPath fuel l with
+              | some op => (collectInRefs fuel r).map (fun ip => (ip, op))
+              | none    => []
+            let psR := match linOutPath fuel r with
+              | some op => (collectInRefs fuel l).map (fun ip => (ip, op))
+              | none    => []
+            some (psL ++ psR)
+      | _, _ => some []
+    match ensExprs.foldl (fun acc e =>
+      match acc, scanEqs EXT_EVAL_FUEL e with
+      | some ps, some ps' => some (ps ++ ps')
+      | _, _              => none) (some []) with
+    | none => false
+    | some pairs =>
+      pairs.all (fun (ip1, op1) =>
+        pairs.all (fun (ip2, op2) => ip1 != ip2 || op1 == op2))
 
 /-- Core #3 linear resource well-formedness check for a single `ExtMachineSpec` handler `h`. -/
 def extHandlerLinearOk (d : ExtMachineSpec) (h : ExtHandlerDef) : Bool :=
@@ -3555,35 +3714,44 @@ def extMachineLinearOk (d : ExtMachineSpec) : Bool :=
 /-- Core #3 linear resource well-formedness check for a `ExtPureSpec`. -/
 def extPureLinearOk (d : ExtPureSpec) : Bool :=
   let (chkExpr, _, _) := extCheckLinearCore d.structs d.enums d.defs
-  let linLocs := (d.inputs ++ d.outputs).filterMap (fun p =>
-    if ExtType.isLinearIn d.structs d.enums p.ty then some (p.name, 0, 0) else none)
-  let ctx0 : ExtLinCtx := { locals := linLocs }
+  let linIns := d.inputs.filterMap (fun p =>
+    if ExtType.isLinearIn d.structs d.enums p.ty then some p.name else none)
+  let linOuts := d.outputs.filterMap (fun p =>
+    if ExtType.isLinearIn d.structs d.enums p.ty then some p.name else none)
+  let ctx0 : ExtLinCtx := { locals := (linIns ++ linOuts).map (fun n => (n, 0, 0)) }
   extDefsLinearOk d.structs d.enums d.defs &&
-  d.requires.all (fun e => (chkExpr ctx0 e false).isSome) &&
-  d.ensures.all (fun e => (chkExpr ctx0 e false).isSome)
+  d.requires.all (fun e => (chkExpr ctx0 e true false).isSome) &&
+  d.ensures.all (fun e => (chkExpr ctx0 e true false).isSome) &&
+  extPureRelateEnsuresOk d.structs d.enums d.defs linIns linOuts d.ensures
 
 /-- Core #3 linear resource well-formedness check for a `ExtStreamSpec`. -/
 def extStreamLinearOk (d : ExtStreamSpec) : Bool :=
   let (chkExpr, chkStmts, _) := extCheckLinearCore d.structs d.enums d.defs
   let linLocs := d.inputs.filterMap (fun p =>
     if ExtType.isLinearIn d.structs d.enums p.ty then some (p.name, 0, 0) else none)
+  let linOuts := d.outputs.filterMap (fun p =>
+    if ExtType.isLinearIn d.structs d.enums p.ty then some (p.name, 0, 0) else none)
   let linStates := d.states.filterMap (fun sd =>
     if ExtType.isLinearIn d.structs d.enums sd.ty then some (sd.name, false) else none)
-  let ctx0 : ExtLinCtx := { locals := linLocs, states := linStates }
+  let tainted := extTaintedStatesFixpoint d.structs d.enums d.defs d.states [(d.inputs, d.chunkStmts)]
+  let ctx0 : ExtLinCtx := { locals := linLocs, states := linStates, taintedStates := tainted }
+  let ctxEns : ExtLinCtx := { locals := linLocs ++ linOuts, states := linStates, taintedStates := tainted }
   extDefsLinearOk d.structs d.enums d.defs &&
-  d.requires.all (fun e => (chkExpr ctx0 e false).isSome) &&
-  d.ensures.all (fun e => (chkExpr ctx0 e false).isSome) &&
+  d.requires.all (fun e => (chkExpr ctx0 e true false).isSome) &&
+  d.ensures.all (fun e => (chkExpr ctxEns e true false).isSome) &&
   chkStmts ctx0 d.chunkStmts
 
 /-- Core #3 linear resource well-formedness check for a `ExtRelateSpec`. -/
 def extRelateLinearOk (d : ExtRelateSpec) : Bool :=
   let (chkExpr, _, _) := extCheckLinearCore d.structs d.enums d.defs
-  let linLocs := [d.lhs, d.rhs].filterMap (fun p =>
-    if ExtType.isLinearIn d.structs d.enums p.ty then some (p.name, 0, 0) else none)
-  let ctx0 : ExtLinCtx := { locals := linLocs }
+  let linIns := if ExtType.isLinearIn d.structs d.enums d.lhs.ty then [d.lhs.name] else []
+  let linOuts := if ExtType.isLinearIn d.structs d.enums d.rhs.ty then [d.rhs.name] else []
+  let ctx0 : ExtLinCtx := { locals := (linIns ++ linOuts).map (fun n => (n, 0, 0)) }
   extDefsLinearOk d.structs d.enums d.defs &&
-  d.requires.all (fun e => (chkExpr ctx0 e false).isSome) &&
-  d.ensures.all (fun e => (chkExpr ctx0 e false).isSome)
+  d.requires.all (fun e => (chkExpr ctx0 e true false).isSome) &&
+  d.ensures.all (fun e => (chkExpr ctx0 e true false).isSome) &&
+  extPureRelateEnsuresOk d.structs d.enums d.defs linIns linOuts d.ensures &&
+  extPureRelateEnsuresOk d.structs d.enums d.defs linOuts linIns d.ensures
 
 /-! ### Pure Specification Semantics (`extPureDomain`, `extPureEnsuresHolds`, `extPureSpecHolds`) -/
 
@@ -5324,7 +5492,7 @@ def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound
   | .pure d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
-    extPureLinearOk d = true ∧
+    extSpecLinearOk (.pure d) = true ∧
     extPureHyperObligation d words hooks ∧
     (∀ (inp : List ExtVal) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       extPureDomain d inp hooks →
@@ -5349,7 +5517,7 @@ def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound
   | .stream d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
-    extStreamLinearOk d = true ∧
+    extSpecLinearOk (.stream d) = true ∧
     d.productive = true ∧
     (∃ initSt, extStreamInitState d hooks = some initSt ∧ extStreamDomain d initSt hooks) ∧
     extStreamHyperObligation d words hooks ∧
@@ -5385,7 +5553,7 @@ def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound
   | .relate d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
-    extRelateLinearOk d = true ∧
+    extSpecLinearOk (.relate d) = true ∧
     -- 1. Forward & inverse execution on all related pairs across ALL Zkr hardware entropy tapes
     (∀ (a b : ExtVal) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       extRelateHolds d a b hooks →
@@ -5444,7 +5612,7 @@ def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound
     words.length ≤ MAX_CODE_WORDS ∧
     d.children ≠ [] ∧
     d.maxHops ≤ MAX_HOPS_LIMIT ∧
-    extComposeLinearOk d = true ∧
+    extSpecLinearOk (.compose d) = true ∧
     (∀ (st : List (List ExtVal)) (cmd : Word) (args : List ExtVal)
        (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       extComposeDomain d st hooks →
@@ -5463,7 +5631,7 @@ def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound
     d.populations ≠ [] ∧
     d.rules ≠ [] ∧
     extCrnRulesWellFormed d ∧
-    extCrnLinearOk d = true ∧
+    extSpecLinearOk (.crn d) = true ∧
     (∀ (st : List ExtVal) (cmd : Word) (args : List ExtVal)
        (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       extCrnDomain d st hooks →
@@ -5476,6 +5644,19 @@ def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound
         decodeExtMachineOut d.toMachineView (extCmdOkTy d.toMachineView cmd) s' = some out ∧
         extCrnDomain d out.postState hooks ∧
         denoteExtCrnValid d st cmd args out hooks)
+
+/-- Universal Core #3 linearity soundness: any `TotalCorrectExtSpec` proof implies `extSpecLinearOk = true`. -/
+theorem totalCorrectExtSpec_implies_linearOk {spec : ExtSpec} {words : List InstWord} {cb : CostBound}
+    {hooks : DomainHooks} (h : TotalCorrectExtSpec spec words cb hooks) :
+    extSpecLinearOk spec = true := by
+  cases spec with
+  | pure _ => exact h.2.2.1
+  | machine _ => exact h.2.2.1
+  | stream _ => exact h.2.2.1
+  | relate _ => exact h.2.2.1
+  | protocol _ => exact h.2.2.2.1
+  | compose _ => exact h.2.2.2.2.1
+  | crn _ => exact h.2.2.2.2.2.1
 
 /-- Canonical `[lo, hi]` input/state size range for deploy-layer budget evaluation.
     For `.relate d`, spans `(min loL loR, max hiL hiR)` matching `max(|a|, |b|)`. -/
@@ -8511,7 +8692,7 @@ def decodeBehaviorTlvWords (ws : List U64) : Option DecodedBehaviorTlv :=
               match takeCounted ws takeFrameItem with
               | none => none
               | some (items, ws) =>
-                if ws.isEmpty then
+                if ws.isEmpty && primaryItemsOk specKindTag stratLevel items && stratLevelOk stratLevel items then
                   some {
                     specKindTag := specKindTag
                     stratLevel := stratLevel
@@ -8529,6 +8710,28 @@ def decodeBehaviorTlvWords (ws : List U64) : Option DecodedBehaviorTlv :=
       | _, _, _, _ => none
   | _ => none
 where
+  primaryItemsOk (kindTag stratLevel : U64) (items : List DecodedTlvItem) : Bool :=
+    let isPrimary (t : U64) : Bool :=
+      t == 3#64 || t == 4#64 || t == 5#64 || t == 6#64 || t == 7#64 || t == 8#64 || t == 111#64
+    let ptags := (items.filter (fun it => isPrimary it.tag)).map (·.tag)
+    match kindTag.toNat with
+    | 3 => ptags == [3#64]
+    | 4 =>
+      let main4 := ptags.filter (fun t => t == 4#64 || t == 111#64)
+      let aux3 := ptags.filter (fun t => t == 3#64)
+      main4.length == 1 && ptags.length == main4.length + aux3.length &&
+      (aux3.isEmpty || stratLevel != 0#64)
+    | 5 => ptags == [5#64]
+    | 6 => ptags == [6#64]
+    | 7 => ptags == [7#64]
+    | 8 => ptags == [8#64]
+    | 9 => ptags.isEmpty && items.any (fun it => it.tag == 105#64)
+    | _ => false
+  stratLevelOk (stratLevel : U64) (items : List DecodedTlvItem) : Bool :=
+    match items.filter (fun it => it.tag == 102#64) with
+    | []   => stratLevel == 0#64
+    | [st] => st.words == [102#64, stratLevel]
+    | _    => false
   toBool? : U64 → Option Bool
     | 0#64 => some false
     | 1#64 => some true
@@ -8845,7 +9048,8 @@ private def samplePureTlvWords : List U64 :=
 
 /-- Unit theorems proving `decodeBehaviorTlv` accepts valid encoded TLV frames and fails closed
     (`none`) on truncated frames, non-8-byte alignment, trailing bytes, unknown tags, bad grades,
-    and length-prefix overflow. -/
+    length-prefix overflow, header-kind mismatch, 0 primary spec items, duplicate primary spec
+    items, and header/item stratification-level mismatch. -/
 theorem decodeBehaviorTlv_valid_and_fail_closed :
     (decodeBehaviorTlv (encodeTlvWordsToBytes samplePureTlvWords)).isSome = true ∧
     (decodeBehaviorTlv (encodeTlvWordsToBytes samplePureTlvWords)).map (·.specKindTag) = some 3#64 ∧
@@ -8854,6 +9058,14 @@ theorem decodeBehaviorTlv_valid_and_fail_closed :
     decodeBehaviorTlv (encodeTlvWordsToBytes (samplePureTlvWords ++ [0#64])) = none ∧
     decodeBehaviorTlv (encodeTlvWordsToBytes (samplePureTlvWords.dropLast)) = none ∧
     decodeBehaviorTlv (encodeTlvWordsToBytes (99#64 :: samplePureTlvWords.tail)) = none ∧
+    decodeBehaviorTlv (encodeTlvWordsToBytes (4#64 :: samplePureTlvWords.tail)) = none ∧
+    decodeBehaviorTlv (encodeTlvWordsToBytes
+      [3#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64]) = none ∧
+    decodeBehaviorTlv (encodeTlvWordsToBytes
+      ([3#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 2#64,
+        BitVec.ofNat 64 samplePureTlvItemWords.length] ++ samplePureTlvItemWords ++
+       [BitVec.ofNat 64 samplePureTlvItemWords.length] ++ samplePureTlvItemWords)) = none ∧
+    decodeBehaviorTlv (encodeTlvWordsToBytes (samplePureTlvWords.set 1 0xffffffffffffffff#64)) = none ∧
     decodeBehaviorTlv (encodeTlvWordsToBytes
       [3#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0xffffffffffffffff#64, 0#64, 0#64, 0#64]) = none ∧
     decodeBehaviorTlv (encodeTlvWordsToBytes
@@ -8864,7 +9076,8 @@ theorem decodeBehaviorTlv_valid_and_fail_closed :
              hasOde := false, secretFields := [], linearTypes := [], externPorts := [],
              items := [{ tag := 3#64, nameHash := some (1#64, 2#64, 3#64, 4#64),
                          words := samplePureTlvItemWords }] } := rfl
-  refine ⟨by rw [hok]; rfl, by rw [hok]; rfl, by rw [hok]; rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  refine ⟨by rw [hok]; rfl, by rw [hok]; rfl, by rw [hok]; rfl,
+          rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### Core #3 Linear Resource Witnesses (Negative Duplication & Positive DMA Lifecycle) -/
 
