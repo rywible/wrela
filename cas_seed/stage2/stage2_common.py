@@ -96,6 +96,7 @@ def MUL(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x01, rs2, rs1, 0x0, r
 def DIVU(rd: int, rs1: int, rs2: int) -> int: return enc_r(0x01, rs2, rs1, 0x5, rd, 0x33)
 def ADDI(rd: int, rs1: int, imm: int) -> int: return enc_i(imm, rs1, 0x0, rd, 0x13)
 def XORI(rd: int, rs1: int, imm: int) -> int: return enc_i(imm, rs1, 0x4, rd, 0x13)
+def ANDI(rd: int, rs1: int, imm: int) -> int: return enc_i(imm, rs1, 0x7, rd, 0x13)
 def SLLI(rd: int, rs1: int, sh: int) -> int: return enc_i(sh & 0x3F, rs1, 0x1, rd, 0x13)
 def SRLI(rd: int, rs1: int, sh: int) -> int: return enc_i(sh & 0x3F, rs1, 0x5, rd, 0x13)
 def LUI(rd: int, imm20: int) -> int: return enc_u(imm20, rd, 0x37)
@@ -203,6 +204,9 @@ class Assembler:
             elif op == "XORI":
                 ins.word = XORI(a[0], a[1], a[2])
                 ins.lean = f".XORI .x{a[0]} .x{a[1]} {fmt_bv(12, a[2])}"
+            elif op == "ANDI":
+                ins.word = ANDI(a[0], a[1], a[2])
+                ins.lean = f".ANDI .x{a[0]} .x{a[1]} {fmt_bv(12, a[2])}"
             elif op == "SLLI":
                 ins.word = SLLI(a[0], a[1], a[2])
                 ins.lean = f".SLLI .x{a[0]} .x{a[1]} {fmt_bv(6, a[2])}"
@@ -315,6 +319,7 @@ def sim_rv64(
             sh = (w >> 20) & 0x3F
             if f3 == 0x0: res = (regs[rs1] + imm) & MASK64
             elif f3 == 0x4: res = (regs[rs1] ^ (imm & MASK64)) & MASK64
+            elif f3 == 0x7: res = (regs[rs1] & (imm & MASK64)) & MASK64
             elif f3 == 0x1: res = (regs[rs1] << sh) & MASK64
             elif f3 == 0x5: res = (regs[rs1] >> sh) & MASK64
             else: raise RuntimeError(f"unsupported OP-IMM f3={f3} w={w:#x}")
@@ -639,7 +644,9 @@ FAM_ARGMIN = 1
 FAM_ARGMAX = 2
 FAM_SUM = 3
 FAM_COUNT = 4
+FAM_CONTAINS = 5
 FAM_DOT = 6
+FAM_FIRST = 7
 FAM_BSEARCH = 8
 
 
