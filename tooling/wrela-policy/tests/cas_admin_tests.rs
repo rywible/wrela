@@ -7,12 +7,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wrela_admit::cas::{
-    AdmissionReceipt, CasError, CasStore, CompositionStyle, CostBound, CostVec, HeadSlot,
-    ReceiptBody, ReceiptKind, ReceiptTelemetry, StdlibModulePayload, classify_rv64_niche,
+    AdmissionReceipt, CasError, CasStore, ChecksummedHead, CompositionStyle, ControlStyle,
+    CostBound, CostVec, HeadSlot, InstallRecord, IsaProfile, MapElitesArchive, NicheKey,
+    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SizeBucket, StdlibManifest,
+    StdlibModuleEntry, atomic_write, classify_rv64_niche,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
-use wrela_admit::sha256::{BehaviorId, DeployId, sha256};
+use wrela_admit::sha256::{BehaviorId, DeployId, Digest, sha256};
 use wrela_policy::cas_admin::{ActiveCompiler, CasAdminExt};
 use wrela_policy::policy::{
     BinomialEvalSample, ConfidenceLevel, OptimizationDirection, SprtVerdict, StatisticalGateConfig,
@@ -82,6 +84,53 @@ fn make_app(bid: BehaviorId, kid: CoreKernelId, words: &[u32], alu: u64) -> (Adm
     (AdmissionReceipt::new(body, ReceiptTelemetry::now(1)), vec![bin, spec, proof])
 }
 
+fn fix_put_obj(store: &CasStore, bytes: &[u8]) -> Digest {
+    let d = sha256(bytes);
+    atomic_write(&store.object_path(d), bytes).unwrap();
+    d
+}
+fn fix_put_export(store: &CasStore, raw: &[u8]) -> Digest {
+    let d = CasStore::uncompressed_export_digest(raw).unwrap();
+    let enc = CasStore::encode_export_for_storage(raw).unwrap();
+    atomic_write(&store.object_path(d), &enc).unwrap();
+    d
+}
+fn fix_put_receipt(store: &CasStore, r: &AdmissionReceipt) -> Digest {
+    fix_put_obj(store, &r.body.canonical_json_bytes());
+    atomic_write(&store.receipt_path(r.receipt_id), r.to_json().to_pretty_string().as_bytes()).unwrap();
+    r.receipt_id
+}
+fn fix_write_head(store: &CasStore, slot: &HeadSlot, target: Digest, prev: Option<Digest>, kid: CoreKernelId, cone: TargetConeId, reason: &str) -> Digest {
+    let rec = InstallRecord {
+        schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
+        target_digest: target, prev_record_digest: prev, core_kernel_id: kid, target_cone_id: cone, reason: reason.into(),
+    };
+    let rd = fix_put_obj(store, &rec.to_json().to_canonical_string().into_bytes());
+    atomic_write(&store.head_path(slot), ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
+    rd
+}
+fn fix_admit_app(store: &CasStore, r: &AdmissionReceipt, blobs: &[&[u8]]) {
+    let exps = r.body.export_object_digests();
+    for &b in blobs { if exps.contains(&sha256(b)) { fix_put_export(store, b); } else { fix_put_obj(store, b); } }
+    let rid = fix_put_receipt(store, r);
+    let bid = r.body.behavior_id.unwrap();
+    let arch_slot = HeadSlot::Archive(bid);
+    let (prev_a, mut arch) = match store.read_head(&arch_slot).unwrap() {
+        Some(h) => {
+            let t = store.verify_install_chain(&arch_slot, h.record_digest).unwrap()[0].1.target_digest;
+            (Some(h.record_digest), MapElitesArchive::from_json(&store.get_verified_json_object(t).unwrap()).unwrap())
+        }
+        None => (None, MapElitesArchive::new()),
+    };
+    arch.record(r.body.niche, r.body.to_candidate_metrics(rid));
+    let ab = fix_put_obj(store, &arch.to_json().to_canonical_string().into_bytes());
+    fix_write_head(store, &arch_slot, ab, prev_a, r.body.core_kernel_id, TargetConeId::empty(), "fixture archive");
+    let app_slot = HeadSlot::App(bid);
+    if store.read_head(&app_slot).unwrap().is_none() {
+        fix_write_head(store, &app_slot, rid, None, r.body.core_kernel_id, r.body.target_cone_id, "fixture app");
+    }
+}
+
 #[test]
 fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards() {
     let (dir, store) = temp_cas("gc");
@@ -93,17 +142,17 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
     // 1. App genesis + orphan blob + unpromoted dominated receipt + new-epoch receipt.
     let (r1, b1) = make_app(bid, kid1, &[0x0010_0513, 0x0000_8067], 10);
     let refs1: Vec<&[u8]> = b1.iter().map(Vec::as_slice).collect();
-    store.admit_verified_app(&r1, &refs1, false, false).unwrap();
+    fix_admit_app(&store, &r1, &refs1);
 
     let (r_worse, b_worse) = make_app(bid, kid1, &[0x0020_0513, 0x0000_8067], 25);
     let refs_w: Vec<&[u8]> = b_worse.iter().map(Vec::as_slice).collect();
-    store.admit_verified_app(&r_worse, &refs_w, false, false).unwrap();
+    fix_admit_app(&store, &r_worse, &refs_w);
 
     let (r_epoch2, b_epoch2) = make_app(bid, kid2, &[0x0030_0513, 0x0000_8067], 30);
     let refs_e2: Vec<&[u8]> = b_epoch2.iter().map(Vec::as_slice).collect();
-    store.admit_verified_app(&r_epoch2, &refs_e2, false, false).unwrap();
+    fix_admit_app(&store, &r_epoch2, &refs_e2);
 
-    let orphan = store.put_verified_object(b"orphan_garbage").unwrap();
+    let orphan = fix_put_obj(&store, b"orphan_garbage");
     let gc = store.gc(false).unwrap();
     assert!(gc.deleted_objects >= 1);
     assert_eq!(gc.deleted_receipts, 1, "only dominated same-epoch unpromoted receipt deleted");
@@ -113,31 +162,28 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
     assert!(store.read_archive(bid).unwrap().is_some());
 
     // 2. Stdlib verification + 1-byte .olean tamper + GC retention.
-    let (_, stdlib_rid, _) = store
-        .install_verified_stdlib(
-            StdlibModulePayload {
-                module_name: "AdminLib",
-                source_bytes: b"theorem ok : True := trivial\n",
-                olean_bytes: b"ADMIN_OLEAN_BYTES",
-                export_bytes: b"{\"mod\":\"AdminLib\"}\n",
-                const_names: vec!["AdminLib.ok".into()],
-                deps: Vec::new(),
-                library_size: 10,
-            },
-            vec![bid],
-            "AdminLib",
-            200,
-            100,
-            100,
-            six_kernels(),
-            kid1,
-            TargetConeId::empty(),
-            Vec::new(),
-            None,
-            false,
-            None,
-        )
-        .unwrap();
+    let s_src = b"theorem ok : True := trivial\n";
+    let s_ol = b"ADMIN_OLEAN_BYTES";
+    let s_exp = b"{\"mod\":\"AdminLib\"}\n";
+    let (sd, od, ed) = (fix_put_obj(&store, s_src), fix_put_obj(&store, s_ol), fix_put_export(&store, s_exp));
+    let man = StdlibManifest {
+        schema_version: 2,
+        modules: vec![StdlibModuleEntry { module_name: "AdminLib".into(), source_digest: sd, olean_digest: od, export_digest: ed, const_names: vec!["AdminLib.ok".into()], deps: Vec::new(), library_size: 10 }],
+        spec_behavior_ids: vec![bid], mdl_before_total: 200, mdl_after_total: 100, mdl_saved_units: 100,
+    };
+    let md = fix_put_obj(&store, &man.to_json().to_canonical_string().into_bytes());
+    let std_rcpt = AdmissionReceipt::new(ReceiptBody {
+        schema_version: 3, kind: ReceiptKind::StdlibAdmission, behavior_id: None, deploy_id: None,
+        core_kernel_id: kid1, target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
+        checker_mode: "root".into(), sandboxed: true, spec_digest: None, bin_digest: sd,
+        challenge_export_digest: None, proof_export_digest: Some(ed), solution_source_digest: Some(sd),
+        stdlib_digest: Some(md), cost_bound: CostBound::zero(), min_n: 1, representative_n: 1,
+        representative_cost: CostVec::default(), code_bytes: s_src.len() as u64, composition_style: CompositionStyle::Standalone,
+        niche: NicheKey { control_style: ControlStyle::Branchless, isa_profile: IsaProfile::Rv64I, size_bucket: SizeBucket::Tiny, reuse_bucket: ReuseBucket::StdlibBacked, composition_style: CompositionStyle::Standalone },
+        kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
+    }, ReceiptTelemetry::now(0));
+    let stdlib_rid = fix_put_receipt(&store, &std_rcpt);
+    fix_write_head(&store, &HeadSlot::Stdlib, stdlib_rid, None, kid1, TargetConeId::empty(), "fixture stdlib");
     let verified_std = store.verify_verified_stdlib(kid1, None).unwrap().unwrap();
     assert_eq!(verified_std.modules.len(), 1);
     assert!(matches!(
@@ -189,9 +235,9 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
         },
         ReceiptTelemetry::now(1),
     );
-    store
-        .admit_verified_compiler(&comp_rcpt, &[&cbin, cch, cpf], "verified Stage-2 'c_admin'")
-        .unwrap();
+    fix_put_obj(&store, &cbin); fix_put_export(&store, cch); fix_put_export(&store, cpf);
+    let crid = fix_put_receipt(&store, &comp_rcpt);
+    fix_write_head(&store, &HeadSlot::Compiler, crid, None, kid1, TargetConeId::empty(), "verified Stage-2 'c_admin'");
     assert_eq!(store.verify_compiler_head(kid1).unwrap().name, "c_admin");
     assert!(matches!(
         store.resolve_active_compiler(Some(kid1)),
@@ -232,9 +278,9 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
         },
         ReceiptTelemetry::now(1),
     );
-    store
-        .admit_verified_refutation(&ref_rcpt, &[ref_spec, ref_ch, ref_pf], "impossible")
-        .unwrap();
+    fix_put_obj(&store, ref_spec); fix_put_export(&store, ref_ch); fix_put_export(&store, ref_pf);
+    let rrid = fix_put_receipt(&store, &ref_rcpt);
+    fix_write_head(&store, &HeadSlot::Refutation(bid_ref), rrid, None, kid1, TargetConeId::empty(), "impossible");
     assert!(store.verify_refutation_head(bid_ref, Some(kid1), None).is_ok());
     assert!(store.gc(false).is_ok());
 

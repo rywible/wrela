@@ -44,8 +44,7 @@ use wrela_policy::bridge::{
 use wrela_policy::cas_admin::{CasAdminExt, VerifiedCompilerManifest};
 use wrela_policy::challenge::{
     BWRAP_TMPFS_SIZE_BYTES, CheckerMode, StdlibMount, collect_stdlib_sources,
-    encode_checker_payload, export_references_any_const_from_roots, verify_checker_mode,
-    wait_with_timeout,
+    encode_checker_payload, verify_checker_mode, wait_with_timeout,
 };
 use wrela_policy::policy::evaluate_critic_eval_json;
 use wrela_policy::scratch::TempDirGuard;
@@ -55,13 +54,13 @@ use wrela_serve::{
     default_telemetry_dir, validate_state_domain,
 };
 use wrela_spec::{
-    AuditZoom, BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, DeployId,
-    DeployTelemetryConfig, Digest, LoweredSpec, LoweredSpecV3, MAX_PURE_ABI_ARGS,
-    render_english_audit_zoomed, sha256,
+    AuditZoom, BehaviorId, CheckedSpec, CostBound, DeployId, DeployTelemetryConfig, Digest,
+    LoweredSpec, LoweredSpecV3, MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
 };
 
 use crate::admit_exec::{
-    push_stdlib_mount_args, resolve_lean_tools_via_admit, run_wrela_admit_json,
+    promote_via_admit, push_stdlib_mount_args, recover_app_via_admit, recover_compiler_via_admit,
+    recover_stdlib_via_admit, resolve_lean_tools_via_admit, run_wrela_admit_json,
     sync_oleans_via_admit, try_proof_via_admit, verify_stdlib_via_admit,
 };
 use crate::cli::{
@@ -570,12 +569,6 @@ pub struct AdmitResult {
     pub deploy_id: DeployId,
 }
 
-const MODULAR_COMPOSITION_SYMBOLS: &[&str] = &[
-    "WrelaCore.Constitution.RelocatableContract",
-    "WrelaCore.Constitution.relocatable_call_lemma",
-    "WrelaCore.Constitution.relocatable_call_lemma_getReg",
-];
-
 pub fn resolve_composition_style(
     lowered: &LoweredSpec,
     requested: Option<CompositionStyle>,
@@ -628,20 +621,6 @@ pub fn resolve_composition_style_for_checked(
     } else {
         resolve_composition_style(&checked.lowered, requested)
     }
-}
-
-pub fn verify_modular_composition_export(solution_export: &[u8]) -> Result<(), String> {
-    let syms: Vec<String> = MODULAR_COMPOSITION_SYMBOLS
-        .iter()
-        .map(|&s| s.to_string())
-        .collect();
-    if !export_references_any_const_from_roots(solution_export, CHALLENGE_THEOREM_NAMES, &syms) {
-        return Err(
-            "--composition-style 'modular' requires the verified proof export to semantically reference a relocatable composition theorem (WrelaCore.Constitution.RelocatableContract, WrelaCore.Constitution.relocatable_call_lemma, or WrelaCore.Constitution.relocatable_call_lemma_getReg)"
-                .to_string(),
-        );
-    }
-    Ok(())
 }
 
 fn cmd_admit(args: &[String]) -> Result<(), String> {
@@ -965,7 +944,6 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
     f.ensure_no_positionals("promote")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
@@ -992,15 +970,13 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
         None => None,
     };
 
-    let rec_digest = cas
-        .promote_verified_app(
-            to_admit_behavior_id(checked.behavior_id),
-            to_admit_digest(receipt_id),
-            kernel_id,
-            Some(&root),
-            f.flag_bool("--strict-5d"),
-        )
-        .map_err(|e| e.to_string())?;
+    let rec_digest = promote_via_admit(
+        &root,
+        cas.root(),
+        to_admit_behavior_id(checked.behavior_id),
+        to_admit_digest(receipt_id),
+        f.flag_bool("--strict-5d"),
+    )?;
 
     if f.flag_bool("--json") {
         let mut fields = vec![
@@ -2833,22 +2809,19 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     }
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
     let reason = f.flag_str("--reason").unwrap_or("explicit operator recovery");
 
-    let rec_digest = cas
-        .recover_app_head(
-            to_admit_behavior_id(checked.behavior_id),
-            to_admit_digest(receipt_id),
-            kernel_id,
-            Some(&root),
-            reason,
-            f.flag_bool("--force-rollback"),
-        )
-        .map_err(|e| e.to_string())?;
+    let rec_digest = recover_app_via_admit(
+        &root,
+        cas.root(),
+        to_admit_behavior_id(checked.behavior_id),
+        to_admit_digest(receipt_id),
+        reason,
+        f.flag_bool("--force-rollback"),
+    )?;
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
@@ -2879,21 +2852,19 @@ fn cmd_recover_stdlib(args: &[String]) -> Result<(), String> {
 fn recover_compiler_with_flags(f: &ParsedFlags) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
     let reason = f
         .flag_str("--reason")
         .unwrap_or("explicit operator Stage-2 compiler recovery");
 
-    let rec_digest = cas
-        .recover_compiler_head(
-            to_admit_digest(receipt_id),
-            kernel_id,
-            reason,
-            f.flag_bool("--force-rollback"),
-        )
-        .map_err(|e| e.to_string())?;
+    let rec_digest = recover_compiler_via_admit(
+        &root,
+        cas.root(),
+        to_admit_digest(receipt_id),
+        reason,
+        f.flag_bool("--force-rollback"),
+    )?;
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
@@ -2914,22 +2885,19 @@ fn recover_compiler_with_flags(f: &ParsedFlags) -> Result<(), String> {
 fn recover_stdlib_with_flags(f: &ParsedFlags) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
     let reason = f
         .flag_str("--reason")
         .unwrap_or("explicit operator stdlib recovery");
 
-    let rec_digest = cas
-        .recover_stdlib_head(
-            to_admit_digest(receipt_id),
-            kernel_id,
-            Some(&root),
-            reason,
-            f.flag_bool("--force-rollback"),
-        )
-        .map_err(|e| e.to_string())?;
+    let rec_digest = recover_stdlib_via_admit(
+        &root,
+        cas.root(),
+        to_admit_digest(receipt_id),
+        reason,
+        f.flag_bool("--force-rollback"),
+    )?;
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![

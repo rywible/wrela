@@ -118,13 +118,29 @@ fn admit_test_machine(
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(
-        &receipt,
-        &[bin_bytes.as_slice(), spec_bytes],
-        false,
-        false,
-    )
-    .unwrap();
+    let write_obj = |b: &[u8]| {
+        let d = sha256(b);
+        wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
+        d
+    };
+    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, prev: Option<wrela_admit::sha256::Digest>, reason: &str| {
+        let rec = wrela_admit::cas::InstallRecord {
+            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
+            target_digest: target, prev_record_digest: prev, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+        };
+        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
+    };
+    write_obj(bin_bytes.as_slice());
+    write_obj(spec_bytes);
+    write_obj(&receipt.body.canonical_json_bytes());
+    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    let bid = receipt.body.behavior_id.unwrap();
+    let mut arch = wrela_admit::cas::MapElitesArchive::new();
+    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
+    write_head(&wrela_admit::cas::HeadSlot::Archive(bid), ab, None, "fixture archive");
+    write_head(&wrela_admit::cas::HeadSlot::App(bid), receipt.receipt_id, None, "fixture app");
 }
 
 const SERVE_TEST_SPEC: &str = r#"

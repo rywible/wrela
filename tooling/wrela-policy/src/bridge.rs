@@ -20,18 +20,8 @@ pub const fn to_admit_behavior_id(b: wrela_spec::BehaviorId) -> admit_sha::Behav
 }
 
 #[inline]
-pub const fn to_spec_behavior_id(b: admit_sha::BehaviorId) -> wrela_spec::BehaviorId {
-    wrela_spec::BehaviorId::new(to_spec_digest(b.digest()))
-}
-
-#[inline]
 pub const fn to_admit_deploy_id(d: wrela_spec::DeployId) -> admit_sha::DeployId {
     admit_sha::DeployId::new(to_admit_digest(d.digest()))
-}
-
-#[inline]
-pub const fn to_spec_deploy_id(d: admit_sha::DeployId) -> wrela_spec::DeployId {
-    wrela_spec::DeployId::new(to_spec_digest(d.digest()))
 }
 
 #[inline]

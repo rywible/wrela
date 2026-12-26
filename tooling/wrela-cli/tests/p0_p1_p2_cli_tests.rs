@@ -1,3 +1,6 @@
+mod common;
+use common::{fix_admit_app, fix_admit_checker, fix_admit_lift};
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -7,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_admit::cas::{
     AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound,
     CostVec as AdmitCostVec, HeadSlot, LiftReceipt, ReceiptBody, ReceiptKind, ReceiptTelemetry,
-    StdlibModulePayload, classify_rv64_niche,
+    classify_rv64_niche,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::{JsonValue, parse_json};
@@ -389,8 +392,7 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_checker(&k1_rcpt, &[&k1_bytes, k1_ch, k1_pf])
-        .unwrap();
+    fix_admit_checker(&cas, &k1_rcpt, &[&k1_bytes, k1_ch, k1_pf]);
 
     let clean_spec = repo.join("clean.wrela");
     let clean_spec_bytes = b"spec clean {\n  input xs: Array<U64>[1..8]\n  output res: U64\n  ensure res == sum(xs)\n  budget steps <= 20 * len(xs) + 32\n}\n";
@@ -458,10 +460,8 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     };
     let r_base = mk_app(kid, &[0x0010_0513, 0x0000_8067], &b1, 20);
     let r_better = mk_app(kid, &[0x0020_0513, 0x0000_8067], &b2, 10);
-    cas.admit_verified_app(&r_base, &[clean_spec_bytes, &b1, k1_ch, k1_pf], false, false)
-        .unwrap();
-    cas.admit_verified_app(&r_better, &[clean_spec_bytes, &b2, k1_ch, k1_pf], false, false)
-        .unwrap();
+    fix_admit_app(&cas, &r_base, &[clean_spec_bytes, &b1, k1_ch, k1_pf]);
+    fix_admit_app(&cas, &r_better, &[clean_spec_bytes, &b2, k1_ch, k1_pf]);
 
     let bad_eval_file = repo.join("bad_eval.json");
     fs::write(
@@ -551,8 +551,7 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(&src_rcpt, &[lift_spec_bytes, &ret42_bytes, k1_ch, k1_pf], false, false)
-        .unwrap();
+    fix_admit_app(&cas, &src_rcpt, &[lift_spec_bytes, &ret42_bytes, k1_ch, k1_pf]);
     let lift_sol_src = b"-- lift solution\n";
     let lift_man = LiftReceipt {
         schema_version: 2,
@@ -598,8 +597,7 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_lift(&lift_rcpt, &lift_man, &[k1_ch, k1_pf, lift_sol_src], "test lift")
-        .unwrap();
+    fix_admit_lift(&cas, &lift_rcpt, &lift_man, &[k1_ch, k1_pf, lift_sol_src], "test lift");
 
     // `wrela run` executes the lifted binary seamlessly on QEMU!
     let run_json = run_wrela_json(&[
@@ -690,93 +688,42 @@ fn cli_p1_try_proof_autoloads_active_verified_cas_stdlib() {
     let root = repo_root();
     let tmp = fresh_temp_dir("try_proof_stdlib");
     let cas_dir = tmp.join(".cas");
-    let cas = CasStore::new(&cas_dir);
-    let kid = core_kernel_identity_digest(&root).unwrap();
 
-    // Verify a small helper stdlib module across all 6 kernels via adjacent `wrela-admit verify-stdlib`
-    // and install into `.cas/heads/stdlib`.
+    // Verify and install a small helper stdlib module atomically across all 6 kernels via `wrela-admit install-stdlib`.
     let lib_src = "namespace AutoStdlib\ntheorem trivial_rfl {α : Type} (x : α) : x = x := rfl\nend AutoStdlib\n";
     let lib_lean = tmp.join("AutoStdlib.lean");
-    let lib_olean = tmp.join("AutoStdlib.olean");
-    let lib_export = tmp.join("AutoStdlib.export");
     fs::write(&lib_lean, lib_src).unwrap();
     let admit_bin = wrela_bin().parent().unwrap().join("wrela-admit");
-    let v_out = Command::new(&admit_bin)
+    let inst_out = Command::new(&admit_bin)
         .args([
-            "verify-stdlib",
+            "install-stdlib",
             "--root",
             root.to_str().unwrap(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
             "--name",
             "AutoStdlib",
             "--source",
             lib_lean.to_str().unwrap(),
-            "--out-olean",
-            lib_olean.to_str().unwrap(),
-            "--out-export",
-            lib_export.to_str().unwrap(),
+            "--lib-label",
+            "AutoStdlib",
+            "--library-size",
+            "10",
+            "--mdl-before",
+            "100",
+            "--mdl-after",
+            "50",
+            "--mdl-saved",
+            "50",
             "--json",
         ])
         .output()
-        .expect("spawn wrela-admit verify-stdlib");
+        .expect("spawn wrela-admit install-stdlib");
     assert!(
-        v_out.status.success(),
-        "wrela-admit verify-stdlib failed: {}",
-        String::from_utf8_lossy(&v_out.stderr)
+        inst_out.status.success(),
+        "wrela-admit install-stdlib failed: {}",
+        String::from_utf8_lossy(&inst_out.stderr)
     );
-    let art = parse_json(String::from_utf8_lossy(&v_out.stdout).trim()).unwrap();
-    let olean_bytes = fs::read(&lib_olean).unwrap();
-    let export_bytes = fs::read(&lib_export).unwrap();
-    let const_names: Vec<String> = art
-        .req_array("const_names")
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    let deps: Vec<String> = art
-        .req_array("deps")
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    let target_cone_id = TargetConeId::from_hex(art.req_str("target_cone_id").unwrap()).unwrap();
-    let target_modules: Vec<String> = art
-        .req_array("target_modules")
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    let kernel_names: Vec<String> = art
-        .req_object("verdict")
-        .unwrap()
-        .req_array("kernel_details")
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.get("name").and_then(JsonValue::as_str).map(String::from))
-        .collect();
-    cas.install_verified_stdlib(
-        StdlibModulePayload {
-            module_name: "AutoStdlib",
-            source_bytes: lib_src.as_bytes(),
-            olean_bytes: &olean_bytes,
-            export_bytes: &export_bytes,
-            const_names,
-            deps,
-            library_size: 10,
-        },
-        vec![],
-        "AutoStdlib",
-        100,
-        50,
-        50,
-        kernel_names,
-        kid,
-        target_cone_id,
-        target_modules,
-        Some(&root),
-        false,
-        None,
-    )
-    .unwrap();
 
     // Generate a real spec + Solution.lean that imports `AutoStdlib` WITHOUT passing `--stdlib`!
     let spec_p = root.join("specs/search_argmin.wrela");

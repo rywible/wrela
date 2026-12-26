@@ -210,11 +210,9 @@ impl ReplayEvent {
 
 /// Parsed content-addressed replay slice `(pre_state, events, entropy_seed)`.
 ///
-/// Accepts BOTH plural `"events": [...]` (with optional per-event `"recorded"` outcome)
-/// Canonical replay slice schema using `"events": [...]` (plus optional top-level
-/// `"primary_outcome"` when `events.len() == 1`).
-/// (exact `wrela-serve` wire schema), as well as redacted secret slots (`"[REDACTED_SECRET]"`
-/// / `"[REDACTED]"`).
+/// Uses the canonical `"events": [...]` replay slice schema (plus optional top-level
+/// `"primary_outcome"` when `events.len() == 1` and optional per-event `"recorded"` outcome),
+/// and accepts redacted secret slots (`"[REDACTED_SECRET]"` / `"[REDACTED]"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaySlice {
     pub spec_name: Option<String>,

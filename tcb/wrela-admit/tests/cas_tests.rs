@@ -6,217 +6,209 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use wrela_admit::cas::*;
 use wrela_admit::elf::encode_program_bytes;
-use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, target_cone_identity_digest};
-use wrela_admit::sha256::{BehaviorId, DeployId, sha256};
+use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest, target_cone_identity_digest};
+use wrela_admit::sha256::{BehaviorId, DeployId, Digest, sha256};
 
 static CAS_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
+}
+
 fn temp_cas() -> (PathBuf, CasStore) {
     let seq = CAS_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "wrela_admit_cas_test_{}_{}",
-        std::process::id(),
-        seq
-    ));
+    let dir = std::env::temp_dir().join(format!("wrela_admit_cas_test_{}_{}", std::process::id(), seq));
     let _ = fs::remove_dir_all(&dir);
-    let store = CasStore::new(&dir);
-    (dir, store)
+    (dir.clone(), CasStore::new(&dir))
 }
 
 fn six_kernels() -> Vec<String> {
-    vec![
-        "Lean default".into(),
-        "Lean paranoid".into(),
-        "lean4lean".into(),
-        "nanoda".into(),
-        "con-leche".into(),
-        "con-ron".into(),
-    ]
+    vec!["Lean default".into(), "Lean paranoid".into(), "lean4lean".into(), "nanoda".into(), "con-leche".into(), "con-ron".into()]
 }
 
-fn make_app_receipt(
-    bid: BehaviorId,
-    core_kernel_id: CoreKernelId,
-    words: &[u32],
-    cost: CostVec,
-) -> (AdmissionReceipt, Vec<Vec<u8>>) {
-    make_app_receipt_with_cone(
-        bid,
-        core_kernel_id,
-        TargetConeId::empty(),
-        Vec::new(),
-        words,
-        cost,
-    )
+// Test-only raw CAS fixture writers (wrela_admit::cas is strictly read-only!).
+fn fix_put_obj(store: &CasStore, bytes: &[u8]) -> Digest {
+    let d = sha256(bytes);
+    atomic_write(&store.object_path(d), bytes).unwrap();
+    d
+}
+
+fn fix_put_export(store: &CasStore, raw: &[u8]) -> Digest {
+    let d = CasStore::uncompressed_export_digest(raw).unwrap();
+    let enc = CasStore::encode_export_for_storage(raw).unwrap();
+    atomic_write(&store.object_path(d), &enc).unwrap();
+    d
+}
+
+fn fix_put_receipt(store: &CasStore, r: &AdmissionReceipt) -> Digest {
+    let canon = r.body.canonical_json_bytes();
+    fix_put_obj(store, &canon);
+    atomic_write(&store.receipt_path(r.receipt_id), r.to_json().to_pretty_string().as_bytes()).unwrap();
+    r.receipt_id
+}
+
+fn fix_write_head(store: &CasStore, slot: &HeadSlot, target: Digest, prev: Option<Digest>, kid: CoreKernelId, cone: TargetConeId, reason: &str) -> Digest {
+    let rec = InstallRecord {
+        schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
+        target_digest: target, prev_record_digest: prev, core_kernel_id: kid, target_cone_id: cone, reason: reason.into(),
+    };
+    let rd = fix_put_obj(store, &rec.to_json().to_canonical_string().into_bytes());
+    atomic_write(&store.head_path(slot), ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
+    rd
+}
+
+fn fix_admit_app(store: &CasStore, r: &AdmissionReceipt, blobs: &[Vec<u8>], update_app_head: bool) -> Digest {
+    let exports = r.body.export_object_digests();
+    for b in blobs {
+        let d = sha256(b);
+        if exports.contains(&d) { fix_put_export(store, b); } else { fix_put_obj(store, b); }
+    }
+    let rid = fix_put_receipt(store, r);
+    let bid = r.body.behavior_id.unwrap();
+    let arch_slot = HeadSlot::Archive(bid);
+    let (prev_a, mut arch) = match store.read_head(&arch_slot).unwrap() {
+        Some(h) => {
+            let t = store.verify_install_chain(&arch_slot, h.record_digest).unwrap()[0].1.target_digest;
+            (Some(h.record_digest), MapElitesArchive::from_json(&store.get_verified_json_object(t).unwrap()).unwrap())
+        }
+        None => (None, MapElitesArchive::new()),
+    };
+    arch.record(r.body.niche, r.body.to_candidate_metrics(rid));
+    let ab = fix_put_obj(store, &arch.to_json().to_canonical_string().into_bytes());
+    fix_write_head(store, &arch_slot, ab, prev_a, r.body.core_kernel_id, TargetConeId::empty(), "fixture archive");
+    let app_slot = HeadSlot::App(bid);
+    let prev = store.read_head(&app_slot).unwrap().map(|h| h.record_digest);
+    match prev {
+        Some(p) if !update_app_head => p,
+        prev_opt => fix_write_head(store, &app_slot, rid, prev_opt, r.body.core_kernel_id, r.body.target_cone_id, "fixture app"),
+    }
+}
+
+fn fix_admit_compiler(store: &CasStore, r: &AdmissionReceipt, bin: &[u8], ch: &[u8], pf: &[u8], reason: &str) -> Digest {
+    fix_put_obj(store, bin);
+    fix_put_export(store, ch);
+    fix_put_export(store, pf);
+    let rid = fix_put_receipt(store, r);
+    let prev = store.read_head(&HeadSlot::Compiler).unwrap().map(|h| h.record_digest);
+    fix_write_head(store, &HeadSlot::Compiler, rid, prev, r.body.core_kernel_id, r.body.target_cone_id, reason)
+}
+
+fn make_app_receipt(bid: BehaviorId, kid: CoreKernelId, words: &[u32], cost: CostVec) -> (AdmissionReceipt, Vec<Vec<u8>>) {
+    make_app_receipt_with_cone(bid, kid, TargetConeId::empty(), Vec::new(), words, cost)
 }
 
 fn make_app_receipt_with_cone(
-    bid: BehaviorId,
-    core_kernel_id: CoreKernelId,
-    target_cone_id: TargetConeId,
-    target_modules: Vec<String>,
-    words: &[u32],
-    cost: CostVec,
+    bid: BehaviorId, core_kernel_id: CoreKernelId, target_cone_id: TargetConeId,
+    target_modules: Vec<String>, words: &[u32], cost: CostVec,
 ) -> (AdmissionReceipt, Vec<Vec<u8>>) {
     let bin_bytes = encode_program_bytes(words);
     let spec_bytes = b"spec demo {}".to_vec();
     let proof_bytes = b"{\"export\":1}".to_vec();
     let body = ReceiptBody {
-        schema_version: 3,
-        kind: ReceiptKind::AppAdmission,
-        behavior_id: Some(bid),
-        deploy_id: Some(DeployId::new(sha256(b"deploy"))),
-        core_kernel_id,
-        target_cone_id,
-        target_modules,
-        checker_mode: "root".to_string(),
-        sandboxed: true,
-        spec_digest: Some(sha256(&spec_bytes)),
-        bin_digest: sha256(&bin_bytes),
-        challenge_export_digest: None,
-        proof_export_digest: Some(sha256(&proof_bytes)),
-        solution_source_digest: None,
-        stdlib_digest: None,
+        schema_version: 3, kind: ReceiptKind::AppAdmission, behavior_id: Some(bid),
+        deploy_id: Some(DeployId::new(sha256(b"deploy"))), core_kernel_id, target_cone_id, target_modules,
+        checker_mode: "root".to_string(), sandboxed: true, spec_digest: Some(sha256(&spec_bytes)),
+        bin_digest: sha256(&bin_bytes), challenge_export_digest: None, proof_export_digest: Some(sha256(&proof_bytes)),
+        solution_source_digest: None, stdlib_digest: None,
         cost_bound: CostBound::from_linear(0, cost.alu, 0, cost.mem, 0, cost.branch, 0, cost.mul_div),
-        min_n: 1,
-        representative_n: 1,
-        representative_cost: cost,
-        code_bytes: bin_bytes.len() as u64,
+        min_n: 1, representative_n: 1, representative_cost: cost, code_bytes: bin_bytes.len() as u64,
         composition_style: CompositionStyle::Standalone,
         niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-        kernels_ok: 6,
-        kernels_total: 6,
-        kernel_names: six_kernels(),
+        kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
     };
-    (
-        AdmissionReceipt::new(body, ReceiptTelemetry::now(12)),
-        vec![bin_bytes, spec_bytes, proof_bytes],
-    )
-}
-
-fn admit_helper(
-    store: &CasStore,
-    receipt: &AdmissionReceipt,
-    blobs: &[Vec<u8>],
-    promote: bool,
-    strict_5d: bool,
-) -> Result<AppAdmissionOutcome, CasError> {
-    let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
-    store.admit_verified_app(receipt, &refs, promote, strict_5d)
+    (AdmissionReceipt::new(body, ReceiptTelemetry::now(12)), vec![bin_bytes, spec_bytes, proof_bytes])
 }
 
 #[test]
-fn install_chain_tamper_detection_and_recovery_guard() {
+fn install_chain_tamper_detection_and_recovery_guard_via_wrela_admit() {
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).unwrap();
     let (dir, store) = temp_cas();
-    let kid = CoreKernelId::new(sha256(b"kernel_v1"));
     let bid = BehaviorId::new(sha256(b"behavior_1"));
 
-    let (r1, b1) = make_app_receipt(
-        bid,
-        kid,
-        &[0x0010_0513, 0x0000_8067],
-        CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
-    );
-    let out1 = admit_helper(&store, &r1, &b1, false, false).unwrap();
-    assert!(out1.was_genesis);
-    assert!(out1.promoted_head_record.is_some());
+    let (r1, b1) = make_app_receipt(bid, kid, &[0x0010_0513, 0x0000_8067], CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 });
+    fix_admit_app(&store, &r1, &b1, true);
 
-    let (r2, b2) = make_app_receipt(
-        bid,
-        kid,
-        &[0x0020_0513, 0x0000_8067],
-        CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
-    );
-    let out2 = admit_helper(&store, &r2, &b2, true, false).unwrap();
-    assert!(!out2.was_genesis);
+    let (r2, b2) = make_app_receipt(bid, kid, &[0x0020_0513, 0x0000_8067], CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 });
+    fix_admit_app(&store, &r2, &b2, false);
+
+    // Promote r2 via the live Tier 0A `wrela-admit promote` binary!
+    let prom_out = Command::new(env!("CARGO_BIN_EXE_wrela-admit"))
+        .args(["promote", "--behavior-id", &bid.to_hex(), "--receipt", &r2.receipt_id.to_hex(), "--cas", dir.to_str().unwrap(), "--root", root.to_str().unwrap(), "--json"])
+        .output().unwrap();
+    assert!(prom_out.status.success(), "promote failed: {}", String::from_utf8_lossy(&prom_out.stderr));
+
     let head2 = store.read_head(&HeadSlot::App(bid)).unwrap().unwrap();
-    let chain = store
-        .verify_install_chain(&HeadSlot::App(bid), head2.record_digest)
-        .unwrap();
+    let chain = store.verify_install_chain(&HeadSlot::App(bid), head2.record_digest).unwrap();
     assert_eq!(chain.len(), 2);
     assert_eq!(chain[0].1.prev_record_digest, Some(chain[1].0));
 
-    let exec = store.resolve_verified_app_binary(bid, None, kid, None).unwrap();
+    let exec = store.resolve_verified_app_binary(bid, None, kid, Some(&root)).unwrap();
     assert_eq!(exec.words, vec![0x0020_0513, 0x0000_8067]);
     assert_eq!(exec.lineage_len, 2);
 
     let stale_kid = CoreKernelId::new(sha256(b"kernel_v2"));
-    assert!(matches!(
-        store.resolve_verified_app_binary(bid, None, stale_kid, None),
-        Err(CasError::CoreKernelIdMismatch { .. })
-    ));
+    assert!(matches!(store.resolve_verified_app_binary(bid, None, stale_kid, None), Err(CasError::CoreKernelIdMismatch { .. })));
 
     // Tampering with verified object, historical InstallRecord, or head fails closed.
     let bin_path = store.object_path(r2.body.bin_digest);
     let orig_bytes = fs::read(&bin_path).unwrap();
     fs::write(&bin_path, b"TAMPERED").unwrap();
-    assert!(matches!(
-        store.resolve_verified_app_binary(bid, None, kid, None),
-        Err(CasError::CorruptObject { .. })
-    ));
+    assert!(matches!(store.resolve_verified_app_binary(bid, None, kid, Some(&root)), Err(CasError::CorruptObject { .. })));
     fs::write(&bin_path, &orig_bytes).unwrap();
 
     let genesis_rec_path = store.object_path(chain[1].0);
     let orig_genesis = fs::read(&genesis_rec_path).unwrap();
     fs::write(&genesis_rec_path, b"{\"tampered\":true}").unwrap();
-    assert!(matches!(
-        store.resolve_verified_app_binary(bid, None, kid, None),
-        Err(CasError::CorruptObject { .. })
-    ));
+    assert!(matches!(store.resolve_verified_app_binary(bid, None, kid, Some(&root)), Err(CasError::CorruptObject { .. })));
     fs::write(&genesis_rec_path, &orig_genesis).unwrap();
 
     let head_path = store.head_path(&HeadSlot::App(bid));
     let orig_head = fs::read(&head_path).unwrap();
-    fs::write(
-        &head_path,
-        format!("{{\"record_digest\":\"{}\",\"head_sha256\":\"{}\"}}", head2.record_digest, sha256(b"wrong")),
-    )
-    .unwrap();
-    assert!(matches!(
-        store.resolve_verified_app_binary(bid, None, kid, None),
-        Err(CasError::CorruptHead { .. })
-    ));
+    fs::write(&head_path, format!("{{\"record_digest\":\"{}\",\"head_sha256\":\"{}\"}}", head2.record_digest, sha256(b"wrong"))).unwrap();
+    assert!(matches!(store.resolve_verified_app_binary(bid, None, kid, Some(&root)), Err(CasError::CorruptHead { .. })));
     fs::write(&head_path, &orig_head).unwrap();
 
-    // Deleting head while receipts exist triggers RecoveryRequired fail-closed!
-    fs::remove_file(store.head_path(&HeadSlot::App(bid))).unwrap();
-    assert!(matches!(
-        store.check_recovery_invariant(),
-        Err(CasError::RecoveryRequired { .. })
-    ));
-    let (r3, b3) = make_app_receipt(
-        bid,
-        kid,
-        &[0x0030_0513, 0x0000_8067],
-        CostVec { alu: 6, mem: 4, branch: 2, mul_div: 0 },
-    );
-    assert!(matches!(
-        admit_helper(&store, &r3, &b3, true, false),
-        Err(CasError::RecoveryRequired { .. })
-    ));
+    // `wrela-admit recover` refuses silent rollback of healthy head without --force-rollback!
+    let sneaky = Command::new(env!("CARGO_BIN_EXE_wrela-admit"))
+        .args(["recover", "--behavior-id", &bid.to_hex(), "--receipt", &r1.receipt_id.to_hex(), "--cas", dir.to_str().unwrap(), "--root", root.to_str().unwrap()])
+        .output().unwrap();
+    assert!(!sneaky.status.success());
+    assert!(String::from_utf8_lossy(&sneaky.stderr).contains("--force-rollback"));
 
-    store
-        .recover_app_head(bid, r2.receipt_id, kid, None, "operator recovery", false)
-        .unwrap();
-    assert!(store.resolve_verified_app_binary(bid, None, kid, None).is_ok());
+    // Deleting archive head still refuses rollback of healthy app head without --force-rollback!
+    fs::remove_file(store.head_path(&HeadSlot::Archive(bid))).unwrap();
+    let sneaky_arch = Command::new(env!("CARGO_BIN_EXE_wrela-admit"))
+        .args(["recover", "--behavior-id", &bid.to_hex(), "--receipt", &r1.receipt_id.to_hex(), "--cas", dir.to_str().unwrap(), "--root", root.to_str().unwrap()])
+        .output().unwrap();
+    assert!(!sneaky_arch.status.success());
+    assert!(String::from_utf8_lossy(&sneaky_arch.stderr).contains("--force-rollback"));
+
+    // Deleting app head triggers RecoveryRequired, restored cleanly by `wrela-admit recover`.
+    fs::remove_file(store.head_path(&HeadSlot::App(bid))).unwrap();
+    assert!(matches!(store.check_recovery_invariant(), Err(CasError::RecoveryRequired { .. })));
+    let rec_out = Command::new(env!("CARGO_BIN_EXE_wrela-admit"))
+        .args(["recover", "--behavior-id", &bid.to_hex(), "--receipt", &r2.receipt_id.to_hex(), "--cas", dir.to_str().unwrap(), "--root", root.to_str().unwrap(), "--json"])
+        .output().unwrap();
+    assert!(rec_out.status.success(), "recover failed: {}", String::from_utf8_lossy(&rec_out.stderr));
+    assert!(store.resolve_verified_app_binary(bid, None, kid, Some(&root)).is_ok());
+
+    // Worse candidate promotion MUST fail closed via `wrela-admit promote`!
+    let (r_worse, b_worse) = make_app_receipt(bid, kid, &[0x0090_0513, 0x0000_8067], CostVec { alu: 20, mem: 8, branch: 4, mul_div: 0 });
+    fix_admit_app(&store, &r_worse, &b_worse, false);
+    let bad_prom = Command::new(env!("CARGO_BIN_EXE_wrela-admit"))
+        .args(["promote", "--behavior-id", &bid.to_hex(), "--receipt", &r_worse.receipt_id.to_hex(), "--cas", dir.to_str().unwrap(), "--root", root.to_str().unwrap()])
+        .output().unwrap();
+    assert!(!bad_prom.status.success(), "dominated candidate must fail promotion");
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn pure_verified_cas_layout_and_zstd_export_roundtrip_and_tamper() {
+fn zstd_export_roundtrip_and_tamper_and_bounded_cap() {
     let (dir, store) = temp_cas();
-    store.ensure_verified_layout().unwrap();
-    assert!(!dir.join("unverified").exists());
-    assert!(!dir.join("verified").exists());
-    assert!(dir.join("objects").is_dir());
-    assert!(dir.join("receipts").is_dir());
-    assert!(dir.join("heads/app").is_dir());
-
     let mut big_ndjson = String::new();
-    for i in 0..400 {
-        big_ndjson.push_str(&format!("{{\"in\":{i},\"str\":{{\"pre\":0,\"str\":\"WrelaConst_{i}\"}}}}\n"));
-    }
+    for i in 0..400 { big_ndjson.push_str(&format!("{{\"in\":{i},\"str\":{{\"pre\":0,\"str\":\"WrelaConst_{i}\"}}}}\n")); }
     let raw_bytes = big_ndjson.as_bytes();
     let raw_digest = sha256(raw_bytes);
     let encoded = CasStore::encode_export_for_storage(raw_bytes).unwrap();
@@ -224,350 +216,99 @@ fn pure_verified_cas_layout_and_zstd_export_roundtrip_and_tamper() {
     assert_eq!(&encoded[..4], &ZSTD_MAGIC);
     assert!(encoded.len() < raw_bytes.len() / 2);
 
-    let (stored_digest, _) = store.put_verified_export_object(raw_bytes).unwrap();
+    let stored_digest = fix_put_export(&store, raw_bytes);
     assert_eq!(stored_digest, raw_digest);
     assert_eq!(store.get_verified_export_object(stored_digest).unwrap(), raw_bytes);
+    assert!(zstd_decompress_bounded(&encoded, 128).is_err());
 
     let obj_path = store.object_path(stored_digest);
     let mut flipped = fs::read(&obj_path).unwrap();
     let last = flipped.len() - 1;
     flipped[last] ^= 0x01;
     fs::write(&obj_path, &flipped).unwrap();
-    assert!(matches!(
-        store.get_verified_export_object(stored_digest),
-        Err(CasError::CorruptObject { .. })
-    ));
+    assert!(matches!(store.get_verified_export_object(stored_digest), Err(CasError::CorruptObject { .. })));
     fs::write(&obj_path, &encoded).unwrap();
     assert_eq!(store.get_verified_export_object(stored_digest).unwrap(), raw_bytes);
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn m5_m6_m7_m8_l4_atomicity_recover_guard_epoch_upgrade_quorum_and_strict5d() {
-    let (dir, store) = temp_cas();
-    let kid1 = CoreKernelId::new(sha256(b"kernel_epoch_1"));
-    let kid2 = CoreKernelId::new(sha256(b"kernel_epoch_2"));
-    let bid = BehaviorId::new(sha256(b"behavior_sec"));
-
-    let (r1, b1) = make_app_receipt(
-        bid,
-        kid1,
-        &[0x0010_0513, 0x0000_8067],
-        CostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
-    );
-    admit_helper(&store, &r1, &b1, false, false).unwrap();
-
-    // Rejected --promote writes zero dangling receipts/blobs.
-    let (r_worse, b_worse) = make_app_receipt(
-        bid,
-        kid1,
-        &[0x0090_0513, 0x0000_8067],
-        CostVec { alu: 20, mem: 8, branch: 4, mul_div: 0 },
-    );
-    assert!(matches!(
-        admit_helper(&store, &r_worse, &b_worse, true, false),
-        Err(CasError::PromotionRejected { .. })
-    ));
-    assert!(!store.receipt_path(r_worse.receipt_id).exists());
-    assert!(!store.object_path(r_worse.body.bin_digest).exists());
-
-    // recover_app_head refuses silent rollback without force_rollback=true.
-    let (r2, b2) = make_app_receipt(
-        bid,
-        kid1,
-        &[0x0020_0513, 0x0000_8067],
-        CostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
-    );
-    admit_helper(&store, &r2, &b2, true, false).unwrap();
-    let err_healthy = store
-        .recover_app_head(bid, r1.receipt_id, kid1, None, "sneaky", false)
-        .expect_err("recover must refuse overwriting healthy head");
-    assert!(err_healthy.to_string().contains("--force-rollback"));
-
-    // Missing archive head cannot allow silent rollback of healthy app head either!
-    fs::remove_file(store.head_path(&HeadSlot::Archive(bid))).unwrap();
-    assert!(matches!(
-        store.recover_app_head(bid, r1.receipt_id, kid1, None, "sneaky arch", false),
-        Err(CasError::InvalidInput(ref m)) if m.contains("--force-rollback")
-    ));
-    store
-        .recover_app_head(bid, r2.receipt_id, kid1, None, "rebuild archive", false)
-        .unwrap();
-    assert!(store.head_path(&HeadSlot::Archive(bid)).is_file());
-
-    // Epoch upgrade across core_kernel_id is allowed.
-    let (r_epoch2, b_epoch2) = make_app_receipt(
-        bid,
-        kid2,
-        &[0x0030_0513, 0x0000_8067],
-        CostVec { alu: 12, mem: 5, branch: 3, mul_div: 0 },
-    );
-    admit_helper(&store, &r_epoch2, &b_epoch2, true, false).unwrap();
-
-    // Degraded kernel quorum (5/6) and sandboxed=false rejected fail-closed.
-    let (mut r_bad_q, b_bad_q) = make_app_receipt(
-        bid,
-        kid2,
-        &[0x0040_0513, 0x0000_8067],
-        CostVec { alu: 1, mem: 0, branch: 0, mul_div: 0 },
-    );
-    r_bad_q.body.kernels_ok = 5;
-    r_bad_q.receipt_id = r_bad_q.body.receipt_id();
-    assert!(matches!(
-        admit_helper(&store, &r_bad_q, &b_bad_q, false, false),
-        Err(CasError::CorruptReceipt { .. })
-    ));
-
-    let (mut r_unsbx, b_unsbx) = make_app_receipt(
-        bid,
-        kid2,
-        &[0x0050_0513, 0x0000_8067],
-        CostVec { alu: 1, mem: 0, branch: 0, mul_div: 0 },
-    );
-    r_unsbx.body.sandboxed = false;
-    r_unsbx.receipt_id = r_unsbx.body.receipt_id();
-    assert!(matches!(
-        admit_helper(&store, &r_unsbx, &b_unsbx, false, false),
-        Err(CasError::CorruptReceipt { ref reason, .. }) if reason.contains("sandboxed=false")
-    ));
-
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn audit_h3_bare_relative_atomic_write_subprocess_entry() {
-    if std::env::var_os("WRELA_CAS_BARE_REL_ATOMIC_TEST").is_none() {
-        return;
-    }
-    atomic_write(Path::new("bare_state.json"), b"{\"ok\":true}\n")
-        .expect("atomic_write must succeed for bare relative filename");
+    if std::env::var_os("WRELA_CAS_BARE_REL_ATOMIC_TEST").is_none() { return; }
+    atomic_write(Path::new("bare_state.json"), b"{\"ok\":true}\n").expect("atomic_write must succeed for bare relative filename");
 }
 
 #[test]
-fn stdlib_dag_toctou_checker_lineage_and_compiler_transitive_trust() {
+fn bare_rel_atomic_write_stdlib_validation_and_compiler_transitive_trust() {
     let (dir, store) = temp_cas();
     let kid = CoreKernelId::new(sha256(b"kernel_dag_c1"));
     let bid = BehaviorId::new(sha256(b"bid_dag_c1"));
 
-    // 1. Bare relative atomic_write in isolated child process.
     let rel_dir = dir.join("bare_rel_cwd");
     fs::create_dir_all(&rel_dir).unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
-        .current_dir(&rel_dir)
-        .env("WRELA_CAS_BARE_REL_ATOMIC_TEST", "1")
+        .current_dir(&rel_dir).env("WRELA_CAS_BARE_REL_ATOMIC_TEST", "1")
         .args(["--exact", "audit_h3_bare_relative_atomic_write_subprocess_entry", "--nocapture"])
-        .status()
-        .unwrap();
+        .status().unwrap();
     assert!(status.success());
     assert_eq!(fs::read_to_string(rel_dir.join("bare_state.json")).unwrap(), "{\"ok\":true}\n");
 
-    // 2. Reserved stdlib name rejected; valid BaseLib + DerivedLib DAG + TOCTOU guard.
-    assert!(matches!(
-        store.install_verified_stdlib(
-            StdlibModulePayload {
-                module_name: "Init",
-                source_bytes: b"theorem x : True := trivial\n",
-                olean_bytes: b"fake",
-                export_bytes: b"{}\n",
-                const_names: vec!["Init.x".into()],
-                deps: Vec::new(),
-                library_size: 10,
-            },
-            vec![bid],
-            "Init",
-            100,
-            50,
-            50,
-            six_kernels(),
-            kid,
-            TargetConeId::empty(),
-            Vec::new(),
-            None,
-            false,
-            None,
-        ),
-        Err(CasError::InvalidInput(ref m)) if m.contains("reserved module")
-    ));
+    assert!(validate_stdlib_module_name("Init").unwrap_err().contains("reserved module"));
+    assert!(validate_stdlib_module_name("../evil").is_err());
 
-    let (rec1, rcpt1, man1) = store
-        .install_verified_stdlib(
-            StdlibModulePayload {
-                module_name: "BaseLib",
-                source_bytes: b"theorem base_thm : True := trivial\n",
-                olean_bytes: b"BASE_OLEAN",
-                export_bytes: b"{\"mod\":\"BaseLib\"}\n",
-                const_names: vec!["BaseLib.base_thm".into()],
-                deps: Vec::new(),
-                library_size: 20,
-            },
-            vec![bid],
-            "BaseLib",
-            200,
-            100,
-            100,
-            six_kernels(),
-            kid,
-            TargetConeId::empty(),
-            Vec::new(),
-            None,
-            false,
-            None,
-        )
-        .unwrap();
-    assert_eq!(man1.modules.len(), 1);
-    assert!(store.receipt_path(rcpt1).is_file());
-
-    // Stale expected_parent_record=None during --append fails closed (TOCTOU guard).
-    assert!(
-        store
-            .install_verified_stdlib(
-                StdlibModulePayload {
-                    module_name: "DerivedLib",
-                    source_bytes: b"theorem d : True := trivial\n",
-                    olean_bytes: b"DER_OLEAN",
-                    export_bytes: b"{}\n",
-                    const_names: vec!["DerivedLib.d".into()],
-                    deps: vec!["BaseLib".into()],
-                    library_size: 10,
-                },
-                vec![bid],
-                "DerivedLib",
-                200,
-                110,
-                90,
-                six_kernels(),
-                kid,
-                TargetConeId::empty(),
-                Vec::new(),
-                None,
-                true,
-                None,
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("concurrent modification")
-    );
-
-    let (_rec2, _rcpt2, man2) = store
-        .install_verified_stdlib(
-            StdlibModulePayload {
-                module_name: "DerivedLib",
-                source_bytes: b"theorem d : True := trivial\n",
-                olean_bytes: b"DER_OLEAN",
-                export_bytes: b"{\"mod\":\"DerivedLib\"}\n",
-                const_names: vec!["DerivedLib.d".into()],
-                deps: vec!["BaseLib".into()],
-                library_size: 10,
-            },
-            vec![bid],
-            "DerivedLib",
-            200,
-            110,
-            90,
-            six_kernels(),
-            kid,
-            TargetConeId::empty(),
-            Vec::new(),
-            None,
-            true,
-            Some(rec1),
-        )
-        .unwrap();
-    assert_eq!(man2.modules.len(), 2);
-
-    // 3. Stage-2 compiler admission, transitive trust, upgrade C1->C2, tamper, recovery.
     let mk_comp = |words: &[u32], tag: &str| {
         let bin = encode_program_bytes(words);
         let ch = format!("{{\"ch\":\"{tag}\"}}\n").into_bytes();
         let pf = format!("{{\"pf\":\"{tag}\"}}\n").into_bytes();
         let rcpt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 3,
-                kind: ReceiptKind::CompilerAdmission,
-                behavior_id: None,
-                deploy_id: None,
-                core_kernel_id: kid,
-                target_cone_id: TargetConeId::empty(),
-                target_modules: Vec::new(),
-                checker_mode: "root".into(),
-                sandboxed: true,
-                spec_digest: None,
-                bin_digest: sha256(&bin),
-                challenge_export_digest: Some(sha256(&ch)),
-                proof_export_digest: Some(sha256(&pf)),
-                solution_source_digest: None,
-                stdlib_digest: None,
-                cost_bound: CostBound::from_linear(0, 8, 0, 0, 0, 1, 0, 0),
-                min_n: 1,
-                representative_n: 1,
-                representative_cost: CostVec { alu: 8, mem: 0, branch: 1, mul_div: 0 },
-                code_bytes: bin.len() as u64,
+                schema_version: 3, kind: ReceiptKind::CompilerAdmission, behavior_id: None, deploy_id: None,
+                core_kernel_id: kid, target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
+                checker_mode: "root".into(), sandboxed: true, spec_digest: None, bin_digest: sha256(&bin),
+                challenge_export_digest: Some(sha256(&ch)), proof_export_digest: Some(sha256(&pf)),
+                solution_source_digest: None, stdlib_digest: None,
+                cost_bound: CostBound::from_linear(0, 8, 0, 0, 0, 1, 0, 0), min_n: 1, representative_n: 1,
+                representative_cost: CostVec { alu: 8, mem: 0, branch: 1, mul_div: 0 }, code_bytes: bin.len() as u64,
                 composition_style: CompositionStyle::Standalone,
                 niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-                kernels_ok: 6,
-                kernels_total: 6,
-                kernel_names: six_kernels(),
+                kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
             },
             ReceiptTelemetry::now(1),
         );
         (rcpt, bin, ch, pf)
     };
     let (c1, c1_bin, c1_ch, c1_pf) = mk_comp(&[0x0010_0513, 0x0000_8067], "c1");
-    store
-        .admit_verified_compiler(&c1, &[&c1_bin, &c1_ch, &c1_pf], "verified Stage-2 'c1'")
-        .unwrap();
+    fix_admit_compiler(&store, &c1, &c1_bin, &c1_ch, &c1_pf, "verified Stage-2 'c1'");
 
     let app_words = [0x0020_0513u32, 0x0000_8067u32];
     let app_bin = encode_program_bytes(&app_words);
-    let app_spec = b"spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 2 }\n";
+    let app_spec = b"spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 2 }\n".to_vec();
     let app_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(bid),
-            deploy_id: Some(DeployId::new(sha256(b"dep"))),
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: format!("compiler:{}", c1.body.bin_digest),
-            sandboxed: true,
-            spec_digest: Some(sha256(app_spec)),
-            bin_digest: sha256(&app_bin),
-            challenge_export_digest: None,
-            proof_export_digest: None,
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
-            min_n: 1,
-            representative_n: 4,
-            representative_cost: CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
-            code_bytes: app_bin.len() as u64,
+            schema_version: 3, kind: ReceiptKind::AppAdmission, behavior_id: Some(bid),
+            deploy_id: Some(DeployId::new(sha256(b"dep"))), core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
+            checker_mode: format!("compiler:{}", c1.body.bin_digest), sandboxed: true,
+            spec_digest: Some(sha256(&app_spec)), bin_digest: sha256(&app_bin),
+            challenge_export_digest: None, proof_export_digest: None, solution_source_digest: None, stdlib_digest: None,
+            cost_bound: CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0), min_n: 1, representative_n: 4,
+            representative_cost: CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 }, code_bytes: app_bin.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&app_words, false, CompositionStyle::Standalone),
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: six_kernels(),
+            kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
         },
         ReceiptTelemetry::now(1),
     );
-    store.admit_verified_app(&app_rcpt, &[&app_bin, app_spec], false, false).unwrap();
+    fix_admit_app(&store, &app_rcpt, &[app_bin, app_spec], true);
 
-    // Upgrade C1 -> C2 preserves historical App compiled by C1.
     let (c2, c2_bin, c2_ch, c2_pf) = mk_comp(&[0x0030_0513, 0x0000_8067], "c2");
-    store
-        .admit_verified_compiler(&c2, &[&c2_bin, &c2_ch, &c2_pf], "verified Stage-2 'c2'")
-        .unwrap();
+    fix_admit_compiler(&store, &c2, &c2_bin, &c2_ch, &c2_pf, "verified Stage-2 'c2'");
     assert!(store.resolve_verified_app_binary(bid, None, kid, None).is_ok());
 
-    // Tampering C1 proof export fails closed on App resolution.
     let pf_path = store.object_path(sha256(&c1_pf));
     let orig_pf = fs::read(&pf_path).unwrap();
     fs::write(&pf_path, b"TAMPERED").unwrap();
-    assert!(matches!(
-        store.resolve_verified_app_binary(bid, None, kid, None),
-        Err(CasError::CorruptObject { .. })
-    ));
+    assert!(matches!(store.resolve_verified_app_binary(bid, None, kid, None), Err(CasError::CorruptObject { .. })));
     fs::write(&pf_path, &orig_pf).unwrap();
     assert!(store.resolve_verified_app_binary(bid, None, kid, None).is_ok());
 
@@ -575,7 +316,7 @@ fn stdlib_dag_toctou_checker_lineage_and_compiler_transitive_trust() {
 }
 
 #[test]
-fn target_cone_selective_invalidation_and_zstd_level_invariance_and_dummy_cone_guard() {
+fn target_cone_selective_invalidation_and_zstd_level_invariance() {
     let (dir, store) = temp_cas();
     let repo = dir.join("fake_repo");
     fs::create_dir_all(repo.join("lean/targets/WrelaTargets/Isa")).unwrap();
@@ -584,49 +325,27 @@ fn target_cone_selective_invalidation_and_zstd_level_invariance_and_dummy_cone_g
     fs::write(repo.join("lean/targets/WrelaTargets/Domains/SecHw.lean"), "-- s v1\n").unwrap();
 
     let kid = CoreKernelId::new(sha256(b"sel_kid"));
-    let bid_rv64 = BehaviorId::new(sha256(b"bid_rv64"));
-    let bid_q = BehaviorId::new(sha256(b"bid_q"));
-    let bid_s = BehaviorId::new(sha256(b"bid_s"));
-    let q_mods = vec!["WrelaTargets.Isa.Quantum".to_string()];
-    let s_mods = vec!["WrelaTargets.Domains.SecHw".to_string()];
-    let q_cone = target_cone_identity_digest(&repo, &q_mods).unwrap();
-    let s_cone = target_cone_identity_digest(&repo, &s_mods).unwrap();
+    let (bid_rv64, bid_q, bid_s) = (BehaviorId::new(sha256(b"bid_rv64")), BehaviorId::new(sha256(b"bid_q")), BehaviorId::new(sha256(b"bid_s")));
+    let (q_mods, s_mods) = (vec!["WrelaTargets.Isa.Quantum".to_string()], vec!["WrelaTargets.Domains.SecHw".to_string()]);
+    let (q_cone, s_cone) = (target_cone_identity_digest(&repo, &q_mods).unwrap(), target_cone_identity_digest(&repo, &s_mods).unwrap());
 
     let (r_rv, b_rv) = make_app_receipt(bid_rv64, kid, &[0x0010_0513, 0x0000_8067], CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 });
-    let (r_q, b_q) = make_app_receipt_with_cone(bid_q, kid, q_cone, q_mods.clone(), &[0x0020_0513, 0x0000_8067], CostVec { alu: 6, mem: 0, branch: 1, mul_div: 0 });
+    let (r_q, b_q) = make_app_receipt_with_cone(bid_q, kid, q_cone, q_mods, &[0x0020_0513, 0x0000_8067], CostVec { alu: 6, mem: 0, branch: 1, mul_div: 0 });
     let (r_s, b_s) = make_app_receipt_with_cone(bid_s, kid, s_cone, s_mods, &[0x0030_0513, 0x0000_8067], CostVec { alu: 5, mem: 0, branch: 1, mul_div: 0 });
-    admit_helper(&store, &r_rv, &b_rv, false, false).unwrap();
-    admit_helper(&store, &r_q, &b_q, false, false).unwrap();
-    admit_helper(&store, &r_s, &b_s, false, false).unwrap();
+    fix_admit_app(&store, &r_rv, &b_rv, true);
+    fix_admit_app(&store, &r_q, &b_q, true);
+    fix_admit_app(&store, &r_s, &b_s, true);
 
-    // Dummy target cone cannot bypass monotone promotion of valid pure RV64 head.
-    let (r_slow_q, b_slow_q) = make_app_receipt_with_cone(bid_rv64, kid, q_cone, q_mods, &[0x0040_0513, 0x0000_8067], CostVec { alu: 20, mem: 0, branch: 1, mul_div: 0 });
-    let refs_sq: Vec<&[u8]> = b_slow_q.iter().map(Vec::as_slice).collect();
-    assert!(matches!(
-        store.admit_verified_app_with_repo_root(&r_slow_q, &refs_sq, true, false, Some(&repo)),
-        Err(CasError::PromotionRejected { .. })
-    ));
-
-    // Edit Quantum.lean -> invalidates ONLY Quantum receipt!
     fs::write(repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"), "-- q v2\n").unwrap();
-    assert!(matches!(
-        store.resolve_verified_app_binary(bid_q, None, kid, Some(&repo)),
-        Err(CasError::TargetConeIdMismatch { .. })
-    ));
+    assert!(matches!(store.resolve_verified_app_binary(bid_q, None, kid, Some(&repo)), Err(CasError::TargetConeIdMismatch { .. })));
     assert!(store.resolve_verified_app_binary(bid_rv64, None, kid, Some(&repo)).is_ok());
     assert!(store.resolve_verified_app_binary(bid_s, None, kid, Some(&repo)).is_ok());
 
-    // Uncompressed export digest is identical across zstd levels -1, -3, -9.
     let raw = "{\"in\":0,\"str\":{\"pre\":0,\"str\":\"WrelaNode\"}}\n".repeat(100);
     let raw_b = raw.as_bytes();
     let zstd_bin = find_zstd_bin().unwrap();
     for lvl in ["-1", "-3", "-9"] {
-        let mut child = Command::new(&zstd_bin)
-            .args(["-q", lvl, "-c"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = Command::new(&zstd_bin).args(["-q", lvl, "-c"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(raw_b).unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());

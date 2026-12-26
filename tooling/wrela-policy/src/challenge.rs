@@ -53,9 +53,6 @@ pub struct StdlibMount {
 }
 
 impl StdlibMount {
-    pub fn from_olean(module_name: impl Into<String>, olean_path: PathBuf) -> Self {
-        Self { module_name: module_name.into(), olean_path: Some(olean_path), source_bytes: None }
-    }
     pub fn from_olean_with_source(module_name: impl Into<String>, olean_path: PathBuf, source_bytes: Vec<u8>) -> Self {
         Self { module_name: module_name.into(), olean_path: Some(olean_path), source_bytes: Some(source_bytes) }
     }
@@ -79,13 +76,6 @@ impl CheckerMode {
         Digest::from_hex(s)
             .map(Self::VerifiedK1)
             .map_err(|e| format!("invalid --checker '{s}': {e}"))
-    }
-
-    pub fn label(&self) -> String {
-        match self {
-            Self::Root => "root".to_string(),
-            Self::VerifiedK1(d) => format!("k1:{d}"),
-        }
     }
 }
 

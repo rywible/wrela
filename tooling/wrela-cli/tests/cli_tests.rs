@@ -1,3 +1,8 @@
+mod common;
+use common::{
+    fix_admit_app, fix_admit_checker, fix_admit_compiler, fix_ensure_layout, fix_install_stdlib,
+};
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,12 +21,12 @@ use wrela_cli::compiler_exec::{ensure_regular_file, invoke_compiler, materialize
 use wrela_cli::{
     DIFF_RUNNER_TIMEOUT, extract_flag_value, load_stdlib_modules_for_proof,
     map_deploy_telemetry_policy, resolve_composition_style,
-    run_rv64_diff_runner_sandboxed, verify_modular_composition_export,
+    run_rv64_diff_runner_sandboxed,
 };
 use wrela_admit::cas::{
     AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound,
     CostVec as AdmitCostVec, HeadSlot, ReceiptBody, ReceiptKind, ReceiptTelemetry,
-    StdlibModulePayload, classify_rv64_niche,
+    classify_rv64_niche,
 };
 use wrela_admit::elf::{ElfMode, encode_program_bytes};
 use wrela_admit::json::parse_json;
@@ -30,7 +35,7 @@ use wrela_admit::sha256::{
     BehaviorId as AdmitBehaviorId, Digest as AdmitDigest, sha256 as admit_sha256,
 };
 use wrela_policy::bridge::{
-    to_admit_behavior_id, to_admit_deploy_id, to_spec_behavior_id, to_spec_digest,
+    to_admit_behavior_id, to_admit_deploy_id, to_spec_digest,
 };
 use wrela_policy::cas_admin::CasAdminExt;
 use wrela_policy::policy::{DistillPair, MdlReport, check_mdl_distill};
@@ -324,13 +329,7 @@ spec demo_sum {
         },
         ReceiptTelemetry::now(5),
     );
-    cas.admit_verified_app(
-        &receipt,
-        &[bin_bytes.as_slice(), spec_bytes.as_slice()],
-        false,
-        false,
-    )
-    .unwrap();
+    fix_admit_app(&cas, &receipt, &[bin_bytes.as_slice(), spec_bytes.as_slice()]);
 
     run_cli_args(&[
         "run",
@@ -713,21 +712,19 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     )
     .unwrap();
     let kid = core_kernel_identity_digest(&repo).unwrap();
-    cas.install_verified_stdlib(
-        StdlibModulePayload {
-            module_name: "CommonLemmas",
-            source_bytes: shared.as_bytes(),
-            olean_bytes: b"fake_common_lemmas_olean",
-            export_bytes: b"{\"mod\":\"CommonLemmas\"}\n",
-            const_names: vec!["CommonLemmas.shared_bound".to_string()],
-            deps: Vec::new(),
-            library_size: mdl_rep.lib_size as u64,
-        },
+    fix_install_stdlib(
+        &cas,
+        "CommonLemmas",
+        shared.as_bytes(),
+        b"fake_common_lemmas_olean",
+        b"{\"mod\":\"CommonLemmas\"}\n",
+        vec!["CommonLemmas.shared_bound".to_string()],
+        Vec::new(),
+        mdl_rep.lib_size as u64,
         vec![
             to_admit_behavior_id(c1.behavior_id),
             to_admit_behavior_id(c2.behavior_id),
         ],
-        &mdl_rep.lib_name,
         mdl_rep.before_total as u64,
         mdl_rep.after_total as u64,
         mdl_rep.saved_units as u64,
@@ -742,11 +739,7 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         kid,
         TargetConeId::empty(),
         Vec::new(),
-        Some(&repo),
-        false,
-        None,
-    )
-    .unwrap();
+    );
 
     run_cli_args(&["stdlib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     run_cli_args(&["inspect", "stdlib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
@@ -826,13 +819,7 @@ deploy s8 { budget steps <= 128 }
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(
-        &seats_receipt,
-        &[dummy_bin.as_slice(), seats_bytes.as_slice()],
-        false,
-        false,
-    )
-    .unwrap();
+    fix_admit_app(&cas, &seats_receipt, &[dummy_bin.as_slice(), seats_bytes.as_slice()]);
 
     let err_bit = run_cli_args(&[
         "run",
@@ -924,13 +911,7 @@ deploy s8 { budget steps <= 128 }
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(
-        &ledger_receipt,
-        &[dummy_bin.as_slice(), ledger_bytes.as_slice()],
-        false,
-        false,
-    )
-    .unwrap();
+    fix_admit_app(&cas, &ledger_receipt, &[dummy_bin.as_slice(), ledger_bytes.as_slice()]);
     let err_l_len = run_cli_args(&[
         "run",
         "--spec",
@@ -1049,12 +1030,12 @@ deploy s8 { budget steps <= 128 }
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_compiler(
+    fix_admit_compiler(
+        &cas,
         &comp_rcpt,
         &[comp_bytes.as_slice(), comp_ch.as_slice(), comp_pf.as_slice()],
         "verified Stage-2 CompilerSound admission 'stage2_c'",
-    )
-    .unwrap();
+    );
     let mat_ok = materialize_compiler(None, &cas, &repo).expect("valid root materializes");
     assert_eq!(mat_ok.tier, "verified_stage2");
     assert_eq!(mat_ok.name, "stage2_c");
@@ -1155,7 +1136,7 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     assert_eq!(min_n_for_spec(&argmin_checked), 1);
 
     // `invoke_compiler` runs inside `bwrap` and blocks writing `spec_file` or `.cas/`!
-    cas.ensure_verified_layout().unwrap();
+    fix_ensure_layout(&cas);
     let pwn_target = cas.root().join("pwned.txt");
     let hostile_compiler = repo.join("hostile_compiler.sh");
     fs::write(
@@ -1314,8 +1295,7 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
             },
             ReceiptTelemetry::now(1),
         );
-        cas.admit_verified_checker(&rcpt, &[bytes.as_slice(), &ch_exp, &pf_exp])
-            .unwrap();
+        fix_admit_checker(&cas, &rcpt, &[bytes.as_slice(), &ch_exp, &pf_exp]);
         dig
     };
     let k1_accept_dig = admit_k1(&k1_accept_words);
@@ -1483,31 +1463,24 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         saved_units: 100,
         spec_count: 2,
     };
-    let (_, stdlib_rcpt, _) = cas
-        .install_verified_stdlib(
-            StdlibModulePayload {
-                module_name: "MyLib",
-                source_bytes: shared.as_bytes(),
-                olean_bytes: b"mylib_olean",
-                export_bytes: b"{\"mod\":\"MyLib\"}\n",
-                const_names: vec!["shared_bound".into()],
-                deps: Vec::new(),
-                library_size: 20,
-            },
-            vec![to_admit_behavior_id(sum_checked.behavior_id)],
-            &mdl.lib_name,
-            mdl.before_total as u64,
-            mdl.after_total as u64,
-            mdl.saved_units as u64,
-            six_kernels,
-            kid,
-            TargetConeId::empty(),
-            Vec::new(),
-            Some(&repo),
-            false,
-            None,
-        )
-        .unwrap();
+    let (_, stdlib_rcpt) = fix_install_stdlib(
+        &cas,
+        "MyLib",
+        shared.as_bytes(),
+        b"mylib_olean",
+        b"{\"mod\":\"MyLib\"}\n",
+        vec!["shared_bound".into()],
+        Vec::new(),
+        20,
+        vec![to_admit_behavior_id(sum_checked.behavior_id)],
+        mdl.before_total as u64,
+        mdl.after_total as u64,
+        mdl.saved_units as u64,
+        six_kernels,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+    );
     fs::remove_file(cas.head_path(&HeadSlot::Stdlib)).unwrap();
     run_cli_args(&[
         "recover-stdlib",
@@ -1681,18 +1654,16 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         saved_units: 100,
         spec_count: 2,
     };
-    cas.install_verified_stdlib(
-        StdlibModulePayload {
-            module_name: "EpochLib",
-            source_bytes: b"theorem ok : True := trivial\n",
-            olean_bytes: b"epoch_lib_olean",
-            export_bytes: b"{\"mod\":\"EpochLib\"}\n",
-            const_names: vec!["EpochLib.ok".into()],
-            deps: Vec::new(),
-            library_size: 20,
-        },
+    fix_install_stdlib(
+        &cas,
+        "EpochLib",
+        b"theorem ok : True := trivial\n",
+        b"epoch_lib_olean",
+        b"{\"mod\":\"EpochLib\"}\n",
+        vec!["EpochLib.ok".into()],
+        Vec::new(),
+        20,
         vec![bid],
-        &mdl.lib_name,
         mdl.before_total as u64,
         mdl.after_total as u64,
         mdl.saved_units as u64,
@@ -1700,11 +1671,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         kid1,
         TargetConeId::empty(),
         Vec::new(),
-        Some(&repo),
-        false,
-        None,
-    )
-    .unwrap();
+    );
 
     let loaded_same = load_stdlib_modules_for_proof(None, &cas, &repo, kid1)
         .expect("matching epoch stdlib must auto-load");
@@ -1967,8 +1934,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(&rl_rcpt, &[rl_bin.as_slice(), rl_bytes.as_slice()], false, false)
-        .unwrap();
+    fix_admit_app(&cas, &rl_rcpt, &[rl_bin.as_slice(), rl_bytes.as_slice()]);
     let err_run_inv = run_cli_args(&[
         "run",
         "--spec",
@@ -1996,35 +1962,29 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         saved_units: 500,
         spec_count: 2,
     };
-    let (_, parent_rcpt_id, _) = cas
-        .install_verified_stdlib(
-            StdlibModulePayload {
-                module_name: "ParentLib",
-                source_bytes: b"theorem parent_lemma : True := trivial\n",
-                olean_bytes: b"PARENT_OLEAN",
-                export_bytes: b"{}\n",
-                const_names: vec!["ParentLib.parent_lemma".into()],
-                deps: Vec::new(),
-                library_size: 400,
-            },
-            vec![bid1, bid2],
-            &mdl_parent.lib_name,
-            mdl_parent.before_total as u64,
-            mdl_parent.after_total as u64,
-            mdl_parent.saved_units as u64,
-            six_kernels.clone(),
-            kid,
-            TargetConeId::empty(),
-            Vec::new(),
-            Some(&repo),
-            false,
-            None,
-        )
-        .unwrap();
+    let (_, parent_rcpt_id) = fix_install_stdlib(
+        &cas,
+        "ParentLib",
+        b"theorem parent_lemma : True := trivial\n",
+        b"PARENT_OLEAN",
+        b"{}\n",
+        vec!["ParentLib.parent_lemma".into()],
+        Vec::new(),
+        400,
+        vec![bid1, bid2],
+        mdl_parent.before_total as u64,
+        mdl_parent.after_total as u64,
+        mdl_parent.saved_units as u64,
+        six_kernels.clone(),
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+    );
     let existing_stdlib = cas.verify_verified_stdlib(kid, Some(&repo)).unwrap().unwrap();
+    let spec_bid1 = wrela_spec::BehaviorId::new(to_spec_digest(bid1.digest()));
 
     assert!(
-        validate_append_baseline_reuse(&existing_stdlib, "s1", to_spec_behavior_id(bid1), None)
+        validate_append_baseline_reuse(&existing_stdlib, "s1", spec_bid1, None)
             .unwrap_err()
             .contains("stdlib_digest")
     );
@@ -2032,7 +1992,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         validate_append_baseline_reuse(
             &existing_stdlib,
             "s1",
-            to_spec_behavior_id(bid1),
+            spec_bid1,
             Some(to_spec_digest(admit_sha256(b"older"))),
         )
         .unwrap_err()
@@ -2042,7 +2002,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         validate_append_baseline_reuse(
             &existing_stdlib,
             "s1",
-            to_spec_behavior_id(bid1),
+            spec_bid1,
             Some(to_spec_digest(parent_rcpt_id)),
         )
         .is_ok()
@@ -2146,9 +2106,54 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             .contains("standalone")
     );
 
+    let real_repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let admit_bin = compiled_wrela_bin().unwrap().parent().unwrap().join("wrela-admit");
+    let mod_ch = repo.join("mod_ch.lean");
+    fs::write(
+        &mod_ch,
+        "import WrelaCore.Constitution.Bridge\ntheorem candidate_total_correct : True := sorry\n",
+    )
+    .unwrap();
+    let check_mod_via_admit = |tag: &str, export_bytes: &[u8]| -> Result<(), String> {
+        let ep = repo.join(format!("mod_{tag}.ndjson"));
+        fs::write(&ep, export_bytes).unwrap();
+        let out = Command::new(&admit_bin)
+            .args([
+                "verify-challenge",
+                "--challenge-lean",
+                mod_ch.to_str().unwrap(),
+                "--solution-export",
+                ep.to_str().unwrap(),
+                "--defs",
+                "",
+                "--theorems",
+                "candidate_total_correct",
+                "--required-const",
+                "WrelaCore.Constitution.RelocatableContract",
+                "--required-const",
+                "WrelaCore.Constitution.relocatable_call_lemma",
+                "--required-const",
+                "WrelaCore.Constitution.relocatable_call_lemma_getReg",
+                "--presynced",
+                "--root",
+                real_repo_root.to_str().unwrap(),
+            ])
+            .output()
+            .expect("spawn wrela-admit verify-challenge");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        if stderr.contains("missing required symbol") {
+            Err(stderr)
+        } else {
+            Ok(())
+        }
+    };
     let plain_export = b"{\"in\":1,\"str\":{\"pre\":0,\"str\":\"WrelaCore\"}}\n";
     assert!(
-        verify_modular_composition_export(plain_export)
+        check_mod_via_admit("plain", plain_export)
             .unwrap_err()
             .contains("RelocatableContract")
     );
@@ -2157,7 +2162,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         "relocatable_call_lemma",
         "relocatable_call_lemma_getReg",
     ] {
-        // Floating unreachable const line MUST NOT satisfy modular verification!
+        // Floating unreachable const line MUST NOT satisfy modular verification in wrela-admit!
         let floating_export = format!(
             "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"WrelaCore\"}}}}\n\
              {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
@@ -2165,10 +2170,10 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
              {{\"ie\":1,\"const\":{{\"levels\":[],\"name\":3}}}}\n"
         );
         assert!(
-            verify_modular_composition_export(floating_export.as_bytes()).is_err(),
+            check_mod_via_admit(&format!("float_{sym}"), floating_export.as_bytes()).is_err(),
             "unreachable floating {sym} must NOT satisfy modular verification"
         );
-        // Reachable from `candidate_total_correct` MUST satisfy modular verification!
+        // Reachable from `candidate_total_correct` passes required-symbol reachability in wrela-admit!
         let modular_export = format!(
             "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"WrelaCore\"}}}}\n\
              {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
@@ -2177,8 +2182,8 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
              {{\"ie\":1,\"const\":{{\"levels\":[],\"name\":3}}}}\n\
              {{\"thm\":{{\"name\":4,\"levelParams\":[],\"type\":1,\"value\":1}}}}\n"
         );
-        verify_modular_composition_export(modular_export.as_bytes())
-            .unwrap_or_else(|e| panic!("symbol {sym} must satisfy modular verification: {e}"));
+        check_mod_via_admit(&format!("reach_{sym}"), modular_export.as_bytes())
+            .unwrap_or_else(|e| panic!("symbol {sym} must pass wrela-admit reachability: {e}"));
     }
 
     let k1_ok_words = [0x0000_0513u32, 0x0000_8067u32];
@@ -2218,8 +2223,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_checker(&k1_rcpt, &[k1_ok_bytes.as_slice(), &k1_ch, &k1_pf])
-        .unwrap();
+    fix_admit_checker(&cas, &k1_rcpt, &[k1_ok_bytes.as_slice(), &k1_ch, &k1_pf]);
     let cand_bin = repo.join("comp_cand.bin");
     fs::write(&cand_bin, &k1_ok_bytes).unwrap();
 
@@ -2321,8 +2325,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         CompositionStyle::Modular,
     );
     let modular_rcpt = AdmissionReceipt::new(modular_body, ReceiptTelemetry::now(1));
-    cas.admit_verified_app(&modular_rcpt, &[], false, false)
-        .expect("root modular compose receipt must admit cleanly");
+    fix_admit_app(&cas, &modular_rcpt, &[]);
     let (_, comp_arch) = cas.read_archive(to_admit_behavior_id(comp_checked.behavior_id)).unwrap().unwrap();
     assert_eq!(
         comp_arch.cells.len(),

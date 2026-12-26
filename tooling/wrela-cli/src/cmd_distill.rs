@@ -7,12 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wrela_admit::cas::{
-    CasStore, ReceiptKind, StdlibManifest, StdlibModulePayload, validate_stdlib_module_name,
-};
+use wrela_admit::cas::{CasStore, ReceiptKind, StdlibManifest, validate_stdlib_module_name};
 use wrela_admit::elf::read_program_file_with_zkr;
 use wrela_admit::json::JsonValue;
-use wrela_admit::kernel_id::{compute_target_cone_identity, core_kernel_identity_digest};
+use wrela_admit::kernel_id::core_kernel_identity_digest;
 use wrela_policy::bridge::{
     to_admit_behavior_id, to_admit_digest, to_spec_cost_bound, to_spec_digest,
 };
@@ -25,7 +23,8 @@ use wrela_policy::scratch::TempDirGuard;
 use wrela_spec::{BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, Digest, sha256};
 
 use crate::admit_exec::{
-    sync_oleans_via_admit, verify_challenge_via_admit, verify_stdlib_via_admit,
+    install_stdlib_via_admit, sync_oleans_via_admit, verify_challenge_via_admit,
+    verify_stdlib_via_admit,
 };
 
 use crate::cli::{
@@ -587,45 +586,23 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
         verify_kernel_id_unchanged(&root, kernel_id)?;
 
-        let mut merged_target_mods: BTreeSet<String> =
-            lib_art.target_modules.iter().cloned().collect();
-        if let Some(ref existing) = existing_stdlib {
-            for m in &existing.target_modules {
-                merged_target_mods.insert(m.clone());
-            }
-        }
-        let merged_target_vec: Vec<String> = merged_target_mods.into_iter().collect();
-        let stdlib_cone = compute_target_cone_identity(&root, &merged_target_vec)
-            .map_err(|e| format!("failed to compute stdlib target_cone_id: {e}"))?;
-
         let admit_behavior_ids: Vec<wrela_admit::sha256::BehaviorId> =
             behavior_ids.into_iter().map(to_admit_behavior_id).collect();
-        let (rec_dig, rcpt_id, manifest) = cas
-            .install_verified_stdlib(
-                StdlibModulePayload {
-                    module_name: &lib_name,
-                    source_bytes: &lib_bytes,
-                    olean_bytes: &lib_art.olean_bytes,
-                    export_bytes: &lib_art.export_bytes,
-                    const_names: lib_art.const_names,
-                    deps: lib_art.deps,
-                    library_size: mdl_report.lib_size as u64,
-                },
-                admit_behavior_ids,
-                &mdl_report.lib_name,
-                mdl_report.before_total as u64,
-                mdl_report.after_total as u64,
-                mdl_report.saved_units as u64,
-                lib_art.kernel_names,
-                kernel_id,
-                stdlib_cone.target_cone_id,
-                stdlib_cone.modules,
-                Some(&root),
-                append,
-                expected_parent_record,
-            )
-            .map_err(|e| e.to_string())?;
-        Some((rec_dig, rcpt_id, manifest.modules.len()))
+        let (rec_dig, rcpt_id, mod_count) = install_stdlib_via_admit(
+            &root,
+            cas.root(),
+            &lib_name,
+            &lib_bytes,
+            &admit_behavior_ids,
+            &mdl_report.lib_name,
+            mdl_report.lib_size as u64,
+            mdl_report.before_total as u64,
+            mdl_report.after_total as u64,
+            mdl_report.saved_units as u64,
+            append,
+            expected_parent_record,
+        )?;
+        Some((rec_dig, rcpt_id, mod_count))
     };
 
     if f.flag_bool("--json") {

@@ -10,19 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use wrela_admit::cas::{
-    AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry, classify_rv64_niche,
-};
+use wrela_admit::cas::{CasStore, classify_rv64_niche};
 use wrela_admit::elf::{
     MAX_INPUT_WORDS, decode_program_bytes, encode_program_bytes, read_program_file,
     run_compiler_qemu, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2,
 };
 use wrela_admit::json::JsonValue;
-use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
-use wrela_policy::bridge::{
-    to_admit_behavior_id, to_admit_cost_bound, to_admit_cost_vec, to_admit_deploy_id,
-    to_admit_digest,
-};
+use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
+use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_admit_digest};
 use wrela_policy::cas_admin::{ActiveCompiler, CasAdminExt, VerifiedCompilerRecord};
 use wrela_policy::challenge::{BWRAP_TMPFS_SIZE_BYTES, wait_with_timeout};
 use wrela_policy::procgen::{
@@ -37,6 +32,7 @@ use wrela_spec::{
     AxisBound, CheckedSpec, CostBound, MAX_PROGRAM_WORDS, encode_spec_wire, sha256,
 };
 
+use crate::admit_exec::admit_stage2_app_via_admit;
 use crate::{admit_internal, resolve_composition_style};
 use crate::cli::{
     ParsedFlags, find_on_path, load_and_check_spec, min_n_for_spec, next_tmp_seq, parse_u64_token,
@@ -509,58 +505,6 @@ fn compile_spec_via_verified_stage2_qemu(
     Ok((out_words, out_bound, wall_ms))
 }
 
-fn build_stage2_app_receipt(
-    comp: &VerifiedCompilerRecord,
-    spec_bytes: &[u8],
-    checked: &CheckedSpec,
-    out_words: &[u32],
-    out_bin_bytes: &[u8],
-    out_bound: CostBound,
-    wall_ms: u64,
-) -> Result<AdmissionReceipt, String> {
-    let spec_digest = to_admit_digest(sha256(spec_bytes));
-    let bin_digest = to_admit_digest(sha256(out_bin_bytes));
-    let min_n = min_n_for_spec(checked);
-    let rep_n = representative_n_for_spec(checked);
-    let rep_cost = to_admit_cost_vec(out_bound.eval(rep_n));
-    let composition_style = resolve_composition_style(&checked.lowered, None)?;
-    let niche = classify_rv64_niche(out_words, false, composition_style);
-
-    // Chain the admitted application receipt cryptographically to the verified Stage-2 compiler
-    // via `checker_mode: "compiler:<compiler_bin_digest>"` (copying exact kernel quorum metadata
-    // from the verified `CompilerAdmission` receipt; never forging `"root"` or overloading exports).
-    Ok(AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 3,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(to_admit_behavior_id(checked.behavior_id)),
-            deploy_id: Some(to_admit_deploy_id(checked.deploy_id)),
-            core_kernel_id: comp.receipt.body.core_kernel_id,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: format!("compiler:{}", comp.receipt.body.bin_digest),
-            sandboxed: true,
-            spec_digest: Some(spec_digest),
-            bin_digest,
-            challenge_export_digest: None,
-            proof_export_digest: None,
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: to_admit_cost_bound(out_bound),
-            min_n,
-            representative_n: rep_n,
-            representative_cost: rep_cost,
-            code_bytes: out_bin_bytes.len() as u64,
-            composition_style,
-            niche,
-            kernels_ok: comp.receipt.body.kernels_ok,
-            kernels_total: comp.receipt.body.kernels_total,
-            kernel_names: comp.receipt.body.kernel_names.clone(),
-        },
-        ReceiptTelemetry::now(wall_ms),
-    ))
-}
-
 fn compile_with_verified_stage2(
     f: &ParsedFlags,
     spec_bytes: &[u8],
@@ -633,26 +577,27 @@ fn compile_with_verified_stage2(
     let checker_mode = format!("compiler:{}", comp.receipt.body.bin_digest);
 
     let outcome = if should_admit {
-        let receipt = build_stage2_app_receipt(
-            &comp,
+        let spec_wire = encode_spec_wire(&checked.lowered);
+        let out = admit_stage2_app_via_admit(
+            root,
+            cas.root(),
             spec_bytes,
-            checked,
-            &out_words,
-            &out_bin_bytes,
-            out_bound,
-            wall_ms,
+            &spec_wire,
+            to_admit_behavior_id(checked.behavior_id),
+            to_admit_deploy_id(checked.deploy_id),
+            min_n_for_spec(checked),
+            representative_n_for_spec(checked),
+            composition_style,
+            f.flag_bool("--promote"),
+            f.flag_bool("--strict-5d"),
         )?;
-        let blobs: [&[u8]; 2] = [spec_bytes, out_bin_bytes.as_slice()];
-        Some(
-            cas.admit_verified_app_with_repo_root(
-                &receipt,
-                &blobs,
-                f.flag_bool("--promote"),
-                f.flag_bool("--strict-5d"),
-                Some(root),
-            )
-            .map_err(|e| e.to_string())?,
-        )
+        if out.bin_digest != to_admit_digest(bin_digest) {
+            return Err(format!(
+                "Stage-2 compiler determinism mismatch: local bin {} != admitted bin {}",
+                bin_digest, out.bin_digest
+            ));
+        }
+        Some(out)
     } else {
         None
     };
@@ -710,7 +655,7 @@ fn compile_with_verified_stage2(
             (
                 "archive_outcome",
                 match &outcome {
-                    Some(o) => JsonValue::from(format!("{:?}", o.archive_outcome)),
+                    Some(o) => JsonValue::from(o.archive_outcome.as_str()),
                     None => JsonValue::Null,
                 },
             ),
@@ -1198,26 +1143,26 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
 
                         let cases_checked = match target_ref {
                             EvalCompilerTarget::VerifiedStage2 { comp, kernel_id } => {
-                                let (words, out_bound, comp_wall_ms) =
+                                let (words, _out_bound, _comp_wall_ms) =
                                     compile_spec_via_verified_stage2_qemu(comp, &checked)?;
                                 let n_cases = eval_fn_ref(generated, &words, &test_inputs)?;
                                 if do_admit {
                                     verify_kernel_id_unchanged(root_ref, *kernel_id)?;
-                                    let out_bin_bytes = encode_program_bytes(&words);
-                                    let receipt = build_stage2_app_receipt(
-                                        comp,
+                                    let spec_wire = encode_spec_wire(&checked.lowered);
+                                    let style = resolve_composition_style(&checked.lowered, None)?;
+                                    let _ = admit_stage2_app_via_admit(
+                                        root_ref,
+                                        cas_ref.root(),
                                         generated.source.as_bytes(),
-                                        &checked,
-                                        &words,
-                                        &out_bin_bytes,
-                                        out_bound,
-                                        comp_wall_ms,
+                                        &spec_wire,
+                                        to_admit_behavior_id(checked.behavior_id),
+                                        to_admit_deploy_id(checked.deploy_id),
+                                        min_n_for_spec(&checked),
+                                        representative_n_for_spec(&checked),
+                                        style,
+                                        false,
+                                        false,
                                     )?;
-                                    let blobs: [&[u8]; 2] =
-                                        [generated.source.as_bytes(), out_bin_bytes.as_slice()];
-                                    let _ = cas_ref
-                                        .admit_verified_app(&receipt, &blobs, false, false)
-                                        .map_err(|e| e.to_string())?;
                                 }
                                 n_cases
                             }

@@ -140,15 +140,40 @@ fn admit_machine_with_cost(
         },
         ReceiptTelemetry::now(1),
     );
-    let out = cas
-        .admit_verified_app(
-            &receipt,
-            &[bin_bytes.as_slice(), spec_bytes],
-            false,
-            false,
-        )
-        .unwrap();
-    Digest(out.receipt_id.0)
+    let write_obj = |b: &[u8]| {
+        let d = admit_sha256(b);
+        wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
+        d
+    };
+    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: AdmitDigest, prev: Option<AdmitDigest>, reason: &str| {
+        let rec = wrela_admit::cas::InstallRecord {
+            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
+            target_digest: target, prev_record_digest: prev, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+        };
+        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
+    };
+    write_obj(bin_bytes.as_slice());
+    write_obj(spec_bytes);
+    write_obj(&receipt.body.canonical_json_bytes());
+    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    let bid = receipt.body.behavior_id.unwrap();
+    let arch_slot = wrela_admit::cas::HeadSlot::Archive(bid);
+    let (prev_a, mut arch) = match cas.read_head(&arch_slot).unwrap() {
+        Some(h) => {
+            let t = cas.verify_install_chain(&arch_slot, h.record_digest).unwrap()[0].1.target_digest;
+            (Some(h.record_digest), wrela_admit::cas::MapElitesArchive::from_json(&cas.get_verified_json_object(t).unwrap()).unwrap())
+        }
+        None => (None, wrela_admit::cas::MapElitesArchive::new()),
+    };
+    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
+    write_head(&arch_slot, ab, prev_a, "fixture archive");
+    let app_slot = wrela_admit::cas::HeadSlot::App(bid);
+    if cas.read_head(&app_slot).unwrap().is_none() {
+        write_head(&app_slot, receipt.receipt_id, None, "fixture app");
+    }
+    Digest(receipt.receipt_id.0)
 }
 
 const VAULT_PRIMARY_SPEC: &str = r#"

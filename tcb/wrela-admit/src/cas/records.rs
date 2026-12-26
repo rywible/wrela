@@ -146,6 +146,14 @@ impl CostBound {
     pub fn to_lean_literal(&self) -> String {
         format!("{{ alu := {}, mem := {}, branch := {}, mulDiv := {} }}", self.alu.to_lean_literal(), self.mem.to_lean_literal(), self.branch.to_lean_literal(), self.mul_div.to_lean_literal())
     }
+    pub const fn to_wire_words(&self) -> [u64; 20] {
+        [
+            self.alu.lin_num, self.alu.lin_den, self.alu.log_mul, self.alu.quad_mul, self.alu.const_val,
+            self.mem.lin_num, self.mem.lin_den, self.mem.log_mul, self.mem.quad_mul, self.mem.const_val,
+            self.branch.lin_num, self.branch.lin_den, self.branch.log_mul, self.branch.quad_mul, self.branch.const_val,
+            self.mul_div.lin_num, self.mul_div.lin_den, self.mul_div.log_mul, self.mul_div.quad_mul, self.mul_div.const_val,
+        ]
+    }
 }
 impl fmt::Display for CostBound { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.to_csv()) } }
 
@@ -701,11 +709,6 @@ impl StdlibManifest {
     }
 }
 
-pub struct StdlibModulePayload<'a> {
-    pub module_name: &'a str, pub source_bytes: &'a [u8], pub olean_bytes: &'a [u8], pub export_bytes: &'a [u8],
-    pub const_names: Vec<String>, pub deps: Vec<String>, pub library_size: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiftReceipt {
     pub schema_version: u64, pub behavior_id: BehaviorId, pub source_receipt_id: Digest,
@@ -750,12 +753,6 @@ impl LiftReceipt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppAdmissionOutcome { pub receipt_id: Digest, pub archive_outcome: ArchiveInsertOutcome, pub archive_record_digest: Digest, pub promoted_head_record: Option<Digest>, pub was_genesis: bool }
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedExecutable { pub receipt: AdmissionReceipt, pub record_digest: Digest, pub lineage_len: usize, pub bin_bytes: Vec<u8>, pub words: Vec<u32> }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefutationAdmissionOutcome { pub receipt_id: Digest, pub record_digest: Digest }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiftAdmissionOutcome { pub receipt_id: Digest, pub lift_manifest_digest: Digest, pub record_digest: Digest }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedLiftRecord { pub record_digest: Digest, pub lineage_len: usize, pub receipt: AdmissionReceipt, pub lift_manifest: LiftReceipt, pub source_receipt: AdmissionReceipt, pub bin_bytes: Vec<u8>, pub words: Vec<u32> }

@@ -8,6 +8,9 @@
 //! secret scrubbing), real `obs` & `diff-shadow`, real `compare-specs`, real `dst --extern-sim`
 //! & `dst --cluster`, and the Audit-E L-3 `wrela run --arg` machine mode fix.
 
+mod common;
+use common::{fix_admit_app, fix_admit_checker, fix_put_obj};
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -265,11 +268,11 @@ fn admit_test_machine_into_cas(
         },
         ReceiptTelemetry::now(1),
     );
-    to_spec_digest(
-        cas.admit_verified_app(&receipt, &[bin_bytes.as_slice(), spec_bytes.as_slice()], false, false)
-            .unwrap()
-            .receipt_id,
-    )
+    to_spec_digest(fix_admit_app(
+        cas,
+        &receipt,
+        &[bin_bytes.as_slice(), spec_bytes.as_slice()],
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1361,7 +1364,8 @@ theorem spec_impossible :
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(
+    fix_admit_app(
+        &cas,
         &v2_receipt,
         &[
             argmin_bin_bytes.as_slice(),
@@ -1369,10 +1373,7 @@ theorem spec_impossible :
             v2_ch_export,
             v2_pf_export,
         ],
-        false,
-        false,
-    )
-    .unwrap();
+    );
     let v2_rid_hex = v2_receipt.receipt_id.to_hex();
     let prior_kid_hex = prior_kid.to_hex();
 
@@ -1732,7 +1733,7 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
 
     // 7g. GC keeps verified Stage-2 compiler + compiled app + chained objects intact!
     let cas = CasStore::new(&cas_dir);
-    let _ = cas.put_verified_object(b"orphan_gc_blob_stage2").unwrap();
+    let _ = fix_put_obj(&cas, b"orphan_gc_blob_stage2");
     let gc_json = run_wrela_ok_json(&["gc", "--cas", cas_dir.to_str().unwrap(), "--json"]);
     assert_eq!(gc_json.req_u64("deleted_objects").unwrap(), 1);
     assert_eq!(gc_json.req_u64("deleted_receipts").unwrap(), 0);
@@ -2739,9 +2740,7 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
         },
         ReceiptTelemetry::now(1),
     );
-    k1_cas
-        .admit_verified_checker(&k1_rcpt, &[k1_bin_bytes.as_slice(), k1_ch, k1_pf])
-        .unwrap();
+    fix_admit_checker(&k1_cas, &k1_rcpt, &[k1_bin_bytes.as_slice(), k1_ch, k1_pf]);
     let k1_hex = k1_bin_digest.to_hex();
     let k1_v3_reject = run_wrela(&[
         "admit",

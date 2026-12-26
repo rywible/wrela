@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wrela_admit::cas::{CasError, MAX_ZSTD_OUTPUT_BYTES, MIN_PARANOID_KERNELS};
+use wrela_admit::cas::{MAX_ZSTD_OUTPUT_BYTES, MIN_PARANOID_KERNELS};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{
     TargetConeId, compute_target_cone_identity, core_kernel_identity_digest,
@@ -29,9 +29,12 @@ use crate::challenge::{LEAN_SPECIAL_CONSTS, PERMITTED_AXIOMS};
 pub mod inspect;
 
 pub use self::inspect::{
-    check_solution_source_forbidden_constructs, check_stdlib_source_forbidden_constructs,
-    export_references_any_const_from_roots, inspect_stdlib_module_sandboxed,
-    validate_stdlib_module_name, verify_export_axioms_permitted,
+    check_challenge_source_forbidden_constructs, check_solution_source_forbidden_constructs,
+    check_stdlib_source_forbidden_constructs, export_references_any_const_from_roots,
+    inspect_stdlib_module_sandboxed, validate_admit_challenge_source,
+    validate_lift_challenge_source, validate_refute_challenge_source, validate_stdlib_module_name,
+    verify_app_challenge_export, verify_export_axioms_permitted, verify_lift_challenge_export,
+    verify_refute_challenge_export,
 };
 
 pub const DEFAULT_SANDBOX_TIMEOUT: Duration = Duration::from_secs(120);
@@ -100,8 +103,6 @@ pub enum ComparatorError {
     ExportFailed { module: String, stderr: String },
     MalformedReport(String),
     Rejected(ComparatorVerdict),
-    #[allow(dead_code)]
-    Cas(CasError),
 }
 impl fmt::Display for ComparatorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -113,7 +114,6 @@ impl fmt::Display for ComparatorError {
             Self::ExportFailed { module, stderr } => write!(f, "leanexport failed for module '{module}':\n{stderr}"),
             Self::MalformedReport(m) => write!(f, "malformed comparator JSON report: {m}"),
             Self::Rejected(v) => write!(f, "comparator rejected candidate (sandboxed={}, kernels={}/{}, stage={:?}): {}", v.sandboxed, v.kernels_ok, v.kernels_total, v.failure_stage, v.failure_reason.as_deref().unwrap_or("unknown")),
-            Self::Cas(e) => write!(f, "{e}"),
         }
     }
 }
@@ -689,18 +689,6 @@ impl TrustedLeanEnv {
         let mut s = self.clone(); s.project_olean_dir = Some(oroot); s.allowed_project_olean_files = Some(allowed); Ok(s)
     }
 
-    #[allow(dead_code)]
-    pub fn with_verified_olean_cone(&self, repo_root: &Path, core_target: &OleanTarget, target_mods: &[String]) -> Result<Self, ComparatorError> {
-        let mut expected = verify_olean_manifest_closure(repo_root, core_target)
-            .ok_or_else(|| ComparatorError::InvalidInput(format!("refusing unverified core .olean manifest '{}'", core_target.slug())))?;
-        if !target_mods.is_empty() {
-            let tc = OleanTarget::target_cone(target_mods)?;
-            expected.extend(verify_olean_manifest_closure(repo_root, &tc)
-                .ok_or_else(|| ComparatorError::InvalidInput(format!("refusing unverified WrelaTargets .olean manifest '{}'", tc.slug())))?);
-        }
-        self.with_verified_olean_closure(repo_root, &expected)
-    }
-
     fn sandbox_masked_tmpfs_dirs(&self) -> Vec<PathBuf> {
         let mut m = Vec::new();
         if let Some(ref d) = self.project_olean_dir { if let Ok(c) = fs::canonicalize(d) && c != *d { m.push(c); } m.push(d.clone()); }
@@ -950,29 +938,6 @@ fn run_lake_and_parallel_kernels(repo_root: &Path, env: &TrustedLeanEnv, ws: &Pa
     Ok((br?, extra))
 }
 
-fn trusted_lean_cmd(env: &TrustedLeanEnv, bin: &Path, ws: &Path) -> Command {
-    let mut c = Command::new(bin);
-    c.env_clear().current_dir(ws).env("LEAN_PATH", env.lean_path_with_appended(None, ws)).env("PATH", env.sandbox_path_env());
-    if let Some(ref sr) = env.lean_sysroot { c.env("LEAN_SYSROOT", sr); }
-    if let Some(ref ld) = env.ld_library_path { c.env("LD_LIBRARY_PATH", ld); }
-    if let Some(t) = std::env::var_os("TMPDIR") { c.env("TMPDIR", t); }
-    c
-}
-
-fn compile_lean_trusted(env: &TrustedLeanEnv, ws: &Path, name: &str, file: &Path) -> Result<PathBuf, ComparatorError> {
-    let ol = ws.join(format!("{name}.olean"));
-    let out = trusted_lean_cmd(env, &env.lean_bin, ws).args(["-Dlinter.all=false", "-o"]).arg(&ol).arg(file).output().map_err(|e| io_err(Some(file.to_path_buf()), e))?;
-    if !out.status.success() { return Err(ComparatorError::LeanBuildFailed { stage: format!("compile {name}"), stderr: combine_process_output(&out) }); }
-    ensure_regular_non_symlink(&ol)?; Ok(ol)
-}
-
-fn export_lean_trusted(env: &TrustedLeanEnv, ws: &Path, name: &str, defs: &[&str], thms: &[&str]) -> Result<Vec<u8>, ComparatorError> {
-    let bin = env.leanexport_bin.as_ref().ok_or_else(|| ComparatorError::ExportFailed { module: name.into(), stderr: "leanexport not found".into() })?;
-    let out = trusted_lean_cmd(env, bin, ws).arg(name).arg("--").args(LEAN_SPECIAL_CONSTS.iter().chain(defs).chain(thms)).output().map_err(|e| io_err(None, e))?;
-    if !out.status.success() || out.stdout.is_empty() { return Err(ComparatorError::ExportFailed { module: name.into(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }); }
-    Ok(out.stdout)
-}
-
 fn run_sandboxed_lean(env: &TrustedLeanEnv, ws: &Path, writable: bool, ro_stdlib: Option<&Path>, args: &[&OsStr], cap: usize) -> Result<Output, ComparatorError> {
     let extra_ro: Vec<PathBuf> = ro_stdlib.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
     let eo = env.sandbox_env_vars(ro_stdlib, ws);
@@ -1111,6 +1076,7 @@ pub fn verify_challenge_and_solution_impl(
     stdlib_mounts: &[StdlibMount], def_names: &[&str], thm_names: &[&str], do_sync: bool, req_consts: Option<&[&str]>,
 ) -> Result<VerificationArtifacts, ComparatorError> {
     if sol_lean.is_some() == pre_exp.is_some() { return Err(ComparatorError::InvalidInput("specify exactly one of solution-lean or solution-export".into())); }
+    check_challenge_source_forbidden_constructs(ch_lean)?;
     for m in stdlib_mounts { validate_stdlib_module_name(&m.module_name)?; }
     if let Some(exp) = pre_exp { verify_export_axioms_permitted(exp)?; }
     let mut scan = vec![ch_lean];
@@ -1122,8 +1088,9 @@ pub fn verify_challenge_and_solution_impl(
         let ch = s.spawn(|| -> Result<Vec<u8>, ComparatorError> {
             let ws = TempWorkspace::create("challenge")?;
             let lp = ws.path().join("Challenge.lean"); write_file(&lp, ch_lean)?;
-            compile_lean_trusted(&env, ws.path(), "Challenge", &lp)?;
-            export_lean_trusted(&env, ws.path(), "Challenge", def_names, thm_names)
+            compile_lean_sandboxed(&env, ws.path(), None, "Challenge", &lp)?;
+            let mut roots: Vec<&str> = def_names.to_vec(); roots.extend_from_slice(thm_names);
+            export_lean_sandboxed(&env, ws.path(), None, "Challenge", &roots)
         });
         let sol = s.spawn(|| -> Result<Vec<u8>, ComparatorError> {
             if let Some(exp) = pre_exp { return Ok(exp.to_vec()); }
@@ -1229,6 +1196,7 @@ fn append_stream(dst: &mut String, extra: &str) {
 
 pub fn run_try_proof(repo_root: &Path, ch_lean: &str, sol_lean: &str, stdlib_mounts: &[StdlibMount]) -> Result<TryProofReport, ComparatorError> {
     for m in stdlib_mounts { validate_stdlib_module_name(&m.module_name)?; }
+    check_challenge_source_forbidden_constructs(ch_lean)?;
     if let Err(err) = check_solution_source_forbidden_constructs(sol_lean) {
         return Ok(TryProofReport { ok: false, stdout: String::new(), stderr: format!("try-proof rejected forbidden construct in Solution.lean: {err}") });
     }
@@ -1262,7 +1230,7 @@ pub fn run_try_proof(repo_root: &Path, ch_lean: &str, sol_lean: &str, stdlib_mou
 
     let ch_ws = TempWorkspace::create("tryproof_ch")?;
     let ch_p = ch_ws.path().join("Challenge.lean"); write_file(&ch_p, ch_lean)?;
-    let _ = compile_lean_trusted(&env, ch_ws.path(), "Challenge", &ch_p)?;
+    let _ = compile_lean_sandboxed(&env, ch_ws.path(), None, "Challenge", &ch_p)?;
     let so = run_sol()?;
     let (mut stdout, mut stderr) = (String::from_utf8_lossy(&so.stdout).into_owned(), String::from_utf8_lossy(&so.stderr).into_owned());
     if !so.status.success() { return Ok(TryProofReport { ok: false, stdout, stderr }); }

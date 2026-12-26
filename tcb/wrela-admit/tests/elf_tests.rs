@@ -226,38 +226,79 @@ fn elf_header_page_is_read_only_and_write_to_ro_init_table_faults_on_qemu() {
 }
 
 #[test]
-fn audit_l10_run_command_with_timeout_caps_stdout_and_stderr() {
-    let sh = std::ffi::OsStr::new("/bin/sh");
-    let args = [
-        std::ffi::OsStr::new("-c"),
-        std::ffi::OsStr::new("dd if=/dev/zero bs=4096 count=50 2>/dev/null; exit 0"),
-    ];
-    match run_command_with_timeout(sh, &args, Duration::from_secs(5)) {
+fn audit_l10_seccomp_bwrap_caps_output_and_enforces_timeout() {
+    // 1. Live infinite loop (`jal x0, 0`) MUST hit `ElfError::QemuTimeout` cleanly.
+    let loop_elf = build_static_elf64(
+        &[0x0000_006f],
+        &[0],
+        ElfMode::Pure { meta_args: [1, 0, 0, 0, 0], out_words: 1, out_is_array: false },
+    )
+    .expect("build loop ELF");
+    let to_err = exec_raw_elf_in_seccomp_bwrap(
+        &loop_elf,
+        QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR,
+        Duration::from_millis(400),
+    )
+    .expect_err("infinite loop MUST time out");
+    assert!(matches!(to_err, ElfError::QemuTimeout { .. }), "expected QemuTimeout, got {to_err:?}");
+
+    // 2. Patch code page to spam > 64 KiB via `write(fd, RAM_BASE, 4096)` x 24 then `exit(code)`;
+    //    `exec_raw_elf_in_seccomp_bwrap` MUST cap captured stdout and stderr.
+    let build_spam = |fd: i32, exit_code: i32| -> Vec<u8> {
+        let mut patched = build_static_elf64(
+            &[0x0000_0013; 16],
+            &[0],
+            ElfMode::Pure { meta_args: [1, 0, 0, 0, 0], out_words: 1, out_is_array: false },
+        )
+        .expect("build spam ELF");
+        const ECALL: u32 = 0x0000_0073;
+        // t0 = 24; loop: write(fd, 0x40000000, 4096); t0 -= 1; bne t0, x0, -24; exit(code)
+        let spam_words = [
+            stub_addi(5, 0, 24),                                // 0: t0 = 24
+            stub_addi(10, 0, fd),                               // 4: a0 = fd
+            ((RAM_BASE >> 12) as u32) << 12 | (11 << 7) | 0x37, // 8: lui a1, 0x40000
+            (1u32 << 12) | (12 << 7) | 0x37,                    // 12: lui a2, 1 (4096 bytes)
+            stub_addi(17, 0, 64),                               // 16: a7 = __NR_write
+            ECALL,                                              // 20: write(fd, RAM_BASE, 4096)
+            stub_addi(5, 5, -1),                                // 24: t0 -= 1
+            0xfe02_94e3u32,                                     // 28: bne t0, x0, -24 (PC=4)
+            stub_addi(10, 0, exit_code),                        // 32: a0 = exit_code
+            stub_addi(17, 0, 93),                               // 36: a7 = __NR_exit
+            ECALL,                                              // 40: exit(exit_code)
+        ];
+        let code_off = (ELF_HDR_SIZE + RAM_SIZE) as usize;
+        for (i, &w) in spam_words.iter().enumerate() {
+            patched[code_off + i * 4..code_off + (i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+        }
+        patched
+    };
+
+    match exec_raw_elf_in_seccomp_bwrap(
+        &build_spam(1, 0),
+        QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR,
+        Duration::from_secs(5),
+    ) {
         Ok(out) => assert_eq!(out.len(), (MAX_QEMU_OUTPUT_BYTES + 1) as usize),
         Err(ElfError::QemuFailed { stderr, .. }) => {
             assert!(stderr.len() <= MAX_QEMU_OUTPUT_BYTES as usize);
         }
-        other => panic!("unexpected result: {other:?}"),
+        other => panic!("unexpected stdout spam result: {other:?}"),
     }
 
-    let err_args = [
-        std::ffi::OsStr::new("-c"),
-        std::ffi::OsStr::new(
-            "dd if=/dev/zero bs=4096 count=50 2>/dev/null | tr '\\0' 'x' >&2; exit 1",
-        ),
-    ];
-    let err = run_command_with_timeout(sh, &err_args, Duration::from_secs(5))
-        .expect_err("non-zero exit must fail");
-    match err {
-        ElfError::QemuFailed { stderr, .. } => {
+    match exec_raw_elf_in_seccomp_bwrap(
+        &build_spam(2, 1),
+        QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR,
+        Duration::from_secs(5),
+    ) {
+        Err(ElfError::QemuFailed { stderr, .. }) => {
             assert!(
                 stderr.len() <= MAX_QEMU_OUTPUT_BYTES as usize,
-                "stderr length {} exceeded cap {}",
+                "stderr len {} exceeded cap {}",
                 stderr.len(),
                 MAX_QEMU_OUTPUT_BYTES
             );
         }
-        other => panic!("expected QemuFailed, got {other:?}"),
+        other => panic!("expected QemuFailed on stderr spam, got: {other:?}"),
     }
 }
 

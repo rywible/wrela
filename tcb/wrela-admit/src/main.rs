@@ -2,10 +2,11 @@
 
 //! Standalone Tier 0A Wrela Admission Binary (`wrela-admit`).
 //!
-//! Keeps `challenge` and `comparator` strictly private to this binary so Tier 2 tooling
-//! (`wrela-cli`, `wrela-policy`, etc.) can only admit, refute, lift, try-proof, or verify
-//! stdlib modules by executing this audited process boundary.
+//! Keeps `cas_write`, `challenge`, and `comparator` strictly private to this binary so Tier 2
+//! tooling (`wrela-cli`, `wrela-policy`, etc.) can only mutate `.cas/`, admit, refute, lift,
+//! promote, recover, try-proof, or verify/install stdlib modules through this audited boundary.
 
+mod cas_write;
 mod challenge;
 mod comparator;
 
@@ -19,9 +20,12 @@ use std::time::Instant;
 use wrela_admit::cas::{
     AdmissionReceipt, CasStore, CompositionStyle, ControlStyle, CostBound, IsaProfile,
     LiftReceipt, NicheKey, ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SizeBucket,
-    classify_rv64_niche,
+    classify_rv64_niche, validate_stdlib_module_name,
 };
-use wrela_admit::elf::{decode_program_bytes, read_program_file, read_program_file_with_zkr, run_pure_qemu};
+use wrela_admit::elf::{
+    MAX_INPUT_WORDS, decode_program_bytes, encode_program_bytes, read_program_file,
+    read_program_file_with_zkr, run_compiler_qemu, run_pure_qemu,
+};
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{
     CoreKernelId, TargetConeId, compute_core_kernel_identity, compute_target_cone_identity,
@@ -29,16 +33,21 @@ use wrela_admit::kernel_id::{
 };
 use wrela_admit::sha256::{BehaviorId, DeployId, Digest, sha256};
 
+use crate::cas_write::StdlibModulePayload;
 use crate::challenge::{
-    CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES,
-    COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, LIFT_DEF_NAMES, LIFT_THEOREM_NAMES,
-    REFUTE_DEF_NAMES, REFUTE_THEOREM_NAMES, emit_checker_challenge_lean,
-    emit_compiler_challenge_lean, format_words_lean_list,
+    ALLOWED_REFUTE_CONSTS, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CHECKER_DEF_NAMES,
+    CHECKER_THEOREM_NAMES, COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, LIFT_DEF_NAMES,
+    LIFT_THEOREM_NAMES, REFUTE_DEF_NAMES, REFUTE_THEOREM_NAMES, decode_compiler_out_wire,
+    emit_checker_challenge_lean, emit_compiler_challenge_lean, skip_spec_wire_prefix,
+    validate_k1_checker_wire, validate_stage2_cost_ceiling,
 };
 use crate::comparator::{
-    ComparatorVerdict, OleanTarget, StdlibMount, export_references_any_const_from_roots,
-    resolve_trusted_lean_env, run_try_proof, sync_trusted_oleans,
-    verify_challenge_and_solution_impl, verify_stdlib_module,
+    ComparatorVerdict, OleanTarget, StdlibMount, TempWorkspace,
+    export_references_any_const_from_roots, resolve_trusted_lean_env, run_try_proof,
+    sync_trusted_oleans, validate_admit_challenge_source, validate_lift_challenge_source,
+    validate_refute_challenge_source, verify_app_challenge_export,
+    verify_challenge_and_solution_impl, verify_lift_challenge_export,
+    verify_refute_challenge_export, verify_stdlib_module,
 };
 
 fn main() -> ExitCode {
@@ -76,6 +85,12 @@ fn parse_u64(s: &str, label: &str) -> Result<u64, String> {
     let t = s.trim();
     if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) { u64::from_str_radix(h, 16) } else { t.parse::<u64>() }
         .map_err(|e| format!("invalid {label} '{s}': {e}"))
+}
+
+fn read_u64_wire_file(path: &str, label: &str) -> Result<Vec<u64>, String> {
+    let raw = fs::read(path).map_err(|e| format!("read {label}: {e}"))?;
+    if !raw.len().is_multiple_of(8) { return Err(format!("{label} must be 8-byte aligned")); }
+    Ok(raw.as_chunks::<8>().0.iter().map(|&c| u64::from_le_bytes(c)).collect())
 }
 
 fn resolve_root(flag: Option<&str>) -> PathBuf {
@@ -131,15 +146,18 @@ fn verdict_receipt(
 
 fn run(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("usage: wrela-admit <admit|admit-checker|admit-compiler|refute|lift|verify-stdlib|verify-challenge|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
+        return Err("usage: wrela-admit <admit|admit-stage2-app|admit-checker|admit-compiler|refute|lift|install-stdlib|promote|recover|recover-stdlib|verify-stdlib|verify-challenge|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
     };
     if first.starts_with("--") { return cmd_admit(args); }
     let rest = &args[1..];
     match first {
-        "admit" => cmd_admit(rest), "admit-checker" => cmd_admit_checker(rest), "admit-compiler" => cmd_admit_compiler(rest),
-        "refute" => cmd_refute(rest), "lift" => cmd_lift(rest), "verify-stdlib" => cmd_verify_stdlib(rest),
-        "verify-challenge" => cmd_verify_challenge(rest), "sync-oleans" => cmd_sync_oleans(rest),
-        "try-proof" => cmd_try_proof(rest), "resolve-env" => cmd_resolve_env(rest), "kernel-id" => cmd_kernel_id(rest),
+        "admit" => cmd_admit(rest), "admit-stage2-app" => cmd_admit_stage2_app(rest),
+        "admit-checker" => cmd_admit_checker(rest), "admit-compiler" => cmd_admit_compiler(rest),
+        "refute" => cmd_refute(rest), "lift" => cmd_lift(rest), "install-stdlib" => cmd_install_stdlib(rest),
+        "promote" => cmd_promote(rest), "recover" => cmd_recover(rest, false), "recover-stdlib" => cmd_recover(rest, true),
+        "verify-stdlib" => cmd_verify_stdlib(rest), "verify-challenge" => cmd_verify_challenge(rest),
+        "sync-oleans" => cmd_sync_oleans(rest), "try-proof" => cmd_try_proof(rest),
+        "resolve-env" => cmd_resolve_env(rest), "kernel-id" => cmd_kernel_id(rest),
         other => Err(format!("unknown wrela-admit subcommand '{other}'")),
     }
 }
@@ -223,37 +241,46 @@ fn cmd_verify_challenge(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn emit_app_json(
+    out: &cas_write::AppAdmissionOutcome, bid: BehaviorId, bin_d: Digest, kid: CoreKernelId,
+    style: CompositionStyle, niche: NicheKey, mut extra: Vec<(&'static str, JsonValue)>,
+) {
+    let mut fields = vec![
+        ("receipt_id", JsonValue::Str(out.receipt_id.to_hex())), ("behavior_id", JsonValue::Str(bid.to_hex())),
+        ("bin_digest", JsonValue::Str(bin_d.to_hex())), ("core_kernel_id", JsonValue::Str(kid.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())), ("was_genesis", JsonValue::Bool(out.was_genesis)),
+        ("promoted_head_record", out.promoted_head_record.map_or(JsonValue::Null, |d| JsonValue::Str(d.to_hex()))),
+        ("archive_outcome", JsonValue::from(format!("{:?}", out.archive_outcome))),
+        ("composition_style", JsonValue::from(style.as_str())), ("niche", niche.to_json()),
+    ];
+    fields.append(&mut extra);
+    println!("{}", JsonValue::object(fields).to_pretty_string());
+}
+
 fn cmd_admit(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(
         args,
-        &[
-            "--spec", "--bin", "--cost", "--challenge-lean", "--solution-lean", "--solution-export",
-            "--behavior-id", "--deploy-id", "--min-n", "--rep-n", "--composition-style",
-            "--checker", "--checker-wire-file", "--stdlib-olean", "--stdlib-source",
-            "--stdlib-digest", "--stdlib-oob-blob", "--stdlib-const-name", "--stdlib-target-module", "--cas", "--root",
-        ],
+        &["--spec", "--bin", "--cost", "--challenge-lean", "--solution-lean", "--solution-export", "--behavior-id", "--deploy-id", "--min-n", "--rep-n", "--composition-style", "--checker", "--checker-wire-file", "--stdlib-olean", "--stdlib-source", "--stdlib-digest", "--stdlib-oob-blob", "--stdlib-const-name", "--stdlib-target-module", "--cas", "--root"],
         &["--promote", "--strict-5d", "--allow-zkr", "--json"],
     )?;
-    let root = resolve_root(f.get("--root"));
-    let cas = resolve_cas(f.get("--cas"), &root);
-    let kid = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-    let spec_bytes = fs::read(f.req("--spec")?).map_err(|e| format!("read --spec: {e}"))?;
-    let (bin_bytes, words) = read_program_file_with_zkr(Path::new(f.req("--bin")?), f.has("--allow-zkr")).map_err(|e| e.to_string())?;
+    let (root, spec_bytes) = (resolve_root(f.get("--root")), fs::read(f.req("--spec")?).map_err(|e| format!("read --spec: {e}"))?);
+    let (cas, kid) = (resolve_cas(f.get("--cas"), &root), core_kernel_identity_digest(&root).map_err(|e| e.to_string())?);
     let cost = CostBound::parse(f.req("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
     let bid = BehaviorId::from_hex(f.req("--behavior-id")?).map_err(|e| format!("invalid --behavior-id: {e}"))?;
     let did = DeployId::from_hex(f.req("--deploy-id")?).map_err(|e| format!("invalid --deploy-id: {e}"))?;
     let (min_n, rep_n) = (parse_u64(f.get("--min-n").unwrap_or("1"), "--min-n")?, parse_u64(f.get("--rep-n").unwrap_or("1"), "--rep-n")?);
-    let style = CompositionStyle::parse(f.get("--composition-style").unwrap_or("standalone"))?;
-    let (spec_d, bin_d) = (sha256(&spec_bytes), sha256(&bin_bytes));
-
+    let (style, spec_d) = (CompositionStyle::parse(f.get("--composition-style").unwrap_or("standalone"))?, sha256(&spec_bytes));
     let checker_raw = f.get("--checker").unwrap_or("root").trim();
     if !checker_raw.eq_ignore_ascii_case("root") {
+        if f.has("--allow-zkr") { return Err("--allow-zkr is forbidden in K1 checker mode".into()); }
+        if style == CompositionStyle::Modular { return Err("--composition-style 'modular' is forbidden in K1 checker mode (requires root 6-kernel verification)".into()); }
+        let (bin_bytes, words) = read_program_file_with_zkr(Path::new(f.req("--bin")?), false).map_err(|e| e.to_string())?;
+        let bin_d = sha256(&bin_bytes);
         let k1 = Digest::from_hex(checker_raw).map_err(|e| format!("invalid --checker '{checker_raw}': {e}"))?;
         let crcpt = cas.verify_checker_head(k1, kid).map_err(|e| e.to_string())?;
         let k1_words = decode_program_bytes(&cas.get_verified_object(k1).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let raw_wire = fs::read(f.req("--checker-wire-file")?).map_err(|e| format!("read --checker-wire-file: {e}"))?;
-        if !raw_wire.len().is_multiple_of(8) { return Err("checker wire file must be 8-byte aligned".into()); }
-        let wire: Vec<u64> = raw_wire.as_chunks::<8>().0.iter().map(|&c| u64::from_le_bytes(c)).collect();
+        let wire = read_u64_wire_file(f.req("--checker-wire-file")?, "--checker-wire-file")?;
+        validate_k1_checker_wire(&wire, &words, &cost)?;
         let t0 = Instant::now();
         let rc = run_pure_qemu(&k1_words, &wire, 0).map_err(|e| format!("K1 checker {k1} failed: {e}"))?;
         if rc != 0 { return Err(format!("verified Stage-2 K1 checker {k1} REJECTED candidate (x10={rc})")); }
@@ -267,34 +294,25 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             cost_bound: cost, min_n, representative_n: rep_n, representative_cost: cost.eval(rep_n), code_bytes: bin_bytes.len() as u64,
             composition_style: style, niche, kernels_ok: crcpt.body.kernels_ok, kernels_total: crcpt.body.kernels_total, kernel_names: crcpt.body.kernel_names,
         }, ReceiptTelemetry::now(t0.elapsed().as_millis() as u64));
-        let out = cas.admit_verified_app_with_repo_root(&receipt, &[&spec_bytes, &bin_bytes], f.has("--promote"), f.has("--strict-5d"), Some(&root)).map_err(|e| e.to_string())?;
-        println!("{}", JsonValue::object(vec![
-            ("receipt_id", JsonValue::Str(out.receipt_id.to_hex())), ("behavior_id", JsonValue::Str(bid.to_hex())),
-            ("bin_digest", JsonValue::Str(bin_d.to_hex())), ("core_kernel_id", JsonValue::Str(kid.to_hex())), ("kernel_id", JsonValue::Str(kid.to_hex())),
-            ("checker_mode", JsonValue::Str(format!("k1:{k1}"))), ("checker_return_code", JsonValue::Uint(rc)), ("sandboxed", JsonValue::Bool(true)),
-            ("was_genesis", JsonValue::Bool(out.was_genesis)), ("promoted_head_record", out.promoted_head_record.map_or(JsonValue::Null, |d| JsonValue::Str(d.to_hex()))),
-            ("archive_outcome", JsonValue::from(format!("{:?}", out.archive_outcome))), ("composition_style", JsonValue::from(style.as_str())), ("niche", niche.to_json()),
-        ]).to_pretty_string());
+        let out = cas_write::admit_verified_app_with_repo_root(&cas, &receipt, &[&spec_bytes, &bin_bytes], f.has("--promote"), f.has("--strict-5d"), Some(&root)).map_err(|e| e.to_string())?;
+        emit_app_json(&out, bid, bin_d, kid, style, niche, vec![("checker_mode", JsonValue::Str(format!("k1:{k1}"))), ("checker_return_code", JsonValue::Uint(rc)), ("sandboxed", JsonValue::Bool(true))]);
         return Ok(());
     }
-
+    let (bin_bytes, words) = read_program_file_with_zkr(Path::new(f.req("--bin")?), f.has("--allow-zkr")).map_err(|e| e.to_string())?;
+    let bin_d = sha256(&bin_bytes);
     let ch = fs::read_to_string(f.req("--challenge-lean")?).map_err(|e| format!("read --challenge-lean: {e}"))?;
-    if !ch.contains(&format_words_lean_list(&words)) || !ch.contains(&cost.to_lean_literal()) {
-        return Err("Challenge.lean does not match exact --bin words and --cost bound".into());
-    }
+    let is_ext = validate_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
     let sol = f.get("--solution-lean").map(fs::read_to_string).transpose().map_err(|e| format!("read --solution-lean: {e}"))?;
     let exp = f.get("--solution-export").map(fs::read).transpose().map_err(|e| format!("read --solution-export: {e}"))?;
     let mounts = parse_stdlib_mounts(f.all("--stdlib-olean"), f.all("--stdlib-source"))?;
     let std_d = f.get("--stdlib-digest").map(Digest::from_hex).transpose().map_err(|e| format!("invalid --stdlib-digest: {e}"))?;
     let std_oob = f.get("--stdlib-oob-blob").map(fs::read).transpose().map_err(|e| format!("read --stdlib-oob-blob: {e}"))?;
-    let mod_req: Option<&[&str]> = (style == CompositionStyle::Modular).then_some(&[
-        "WrelaCore.Constitution.RelocatableContract", "WrelaCore.Constitution.relocatable_call_lemma", "WrelaCore.Constitution.relocatable_call_lemma_getReg",
-    ]);
+    let mod_req: Option<&[&str]> = (style == CompositionStyle::Modular).then_some(&["WrelaCore.Constitution.RelocatableContract", "WrelaCore.Constitution.relocatable_call_lemma", "WrelaCore.Constitution.relocatable_call_lemma_getReg"]);
     let t0 = Instant::now();
     let art = verify_challenge_and_solution_impl(&root, &ch, sol.as_deref(), exp.as_deref(), &mounts, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, true, mod_req).map_err(|e| e.to_string())?;
     let wall_ms = t0.elapsed().as_millis() as u64;
+    verify_app_challenge_export(&art.challenge_export, is_ext).map_err(|e| e.to_string())?;
     check_kid_unchanged(&root, kid)?;
-
     let uses_std = !f.all("--stdlib-const-name").is_empty() && export_references_any_const_from_roots(&art.solution_export, CHALLENGE_THEOREM_NAMES, f.all("--stdlib-const-name"));
     let niche = classify_rv64_niche(&words, uses_std, style);
     let (cone_id, tmods) = if uses_std && !f.all("--stdlib-target-module").is_empty() {
@@ -303,7 +321,6 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
         let cone = compute_target_cone_identity(&root, &merged.into_iter().collect::<Vec<_>>()).map_err(|e| e.to_string())?;
         (cone.target_cone_id, cone.modules)
     } else { (art.target_cone_id, art.target_modules.clone()) };
-
     let receipt = verdict_receipt(
         ReceiptKind::AppAdmission, Some(bid), Some(did), kid, cone_id, tmods.clone(), "root".into(),
         Some(spec_d), bin_d, Some(sha256(&art.challenge_export)), Some(sha256(&art.solution_export)),
@@ -312,24 +329,56 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     let mut blobs: Vec<&[u8]> = vec![&spec_bytes, &bin_bytes, &art.challenge_export, &art.solution_export];
     if let Some(ref s) = sol { blobs.push(s.as_bytes()); }
     if let Some(ref b) = std_oob { blobs.push(b.as_slice()); }
-    let out = cas.admit_verified_app_with_repo_root(&receipt, &blobs, f.has("--promote"), f.has("--strict-5d"), Some(&root)).map_err(|e| e.to_string())?;
-    println!("{}", JsonValue::object(vec![
-        ("receipt_id", JsonValue::Str(out.receipt_id.to_hex())), ("behavior_id", JsonValue::Str(bid.to_hex())),
-        ("bin_digest", JsonValue::Str(bin_d.to_hex())), ("core_kernel_id", JsonValue::Str(kid.to_hex())), ("kernel_id", JsonValue::Str(kid.to_hex())),
-        ("target_cone_id", JsonValue::Str(cone_id.to_hex())), ("target_modules", JsonValue::Array(tmods.into_iter().map(JsonValue::Str).collect())),
-        ("was_genesis", JsonValue::Bool(out.was_genesis)), ("promoted_head_record", out.promoted_head_record.map_or(JsonValue::Null, |d| JsonValue::Str(d.to_hex()))),
-        ("archive_outcome", JsonValue::from(format!("{:?}", out.archive_outcome))), ("composition_style", JsonValue::from(style.as_str())),
-        ("niche", niche.to_json()), ("verdict", art.verdict.to_json()),
-    ]).to_pretty_string());
+    let out = cas_write::admit_verified_app_with_repo_root(&cas, &receipt, &blobs, f.has("--promote"), f.has("--strict-5d"), Some(&root)).map_err(|e| e.to_string())?;
+    emit_app_json(&out, bid, bin_d, kid, style, niche, vec![("target_cone_id", JsonValue::Str(cone_id.to_hex())), ("target_modules", JsonValue::Array(tmods.into_iter().map(JsonValue::Str).collect())), ("verdict", art.verdict.to_json())]);
+    Ok(())
+}
+
+fn cmd_admit_stage2_app(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(args, &["--spec", "--spec-wire-file", "--behavior-id", "--deploy-id", "--min-n", "--rep-n", "--composition-style", "--cas", "--root"], &["--promote", "--strict-5d", "--json"])?;
+    let (root, spec_bytes) = (resolve_root(f.get("--root")), fs::read(f.req("--spec")?).map_err(|e| format!("read --spec: {e}"))?);
+    let (cas, kid) = (resolve_cas(f.get("--cas"), &root), core_kernel_identity_digest(&root).map_err(|e| e.to_string())?);
+    let spec_wire = read_u64_wire_file(f.req("--spec-wire-file")?, "--spec-wire-file")?;
+    if spec_wire.is_empty() || spec_wire.len() > MAX_INPUT_WORDS || skip_spec_wire_prefix(&spec_wire) != Some(spec_wire.len()) {
+        return Err("invalid or truncated WrelaSpec wire payload for Stage-2 compiler".into());
+    }
+    let bid = BehaviorId::from_hex(f.req("--behavior-id")?).map_err(|e| format!("invalid --behavior-id: {e}"))?;
+    let did = DeployId::from_hex(f.req("--deploy-id")?).map_err(|e| format!("invalid --deploy-id: {e}"))?;
+    let (min_n, rep_n) = (parse_u64(f.get("--min-n").unwrap_or("1"), "--min-n")?, parse_u64(f.get("--rep-n").unwrap_or("1"), "--rep-n")?);
+    let style = CompositionStyle::parse(f.get("--composition-style").unwrap_or("standalone"))?;
+    if style == CompositionStyle::Modular { return Err("--composition-style 'modular' is forbidden in Stage-2 compiler mode".into()); }
+    let (comp_rcpt, comp_words) = cas.verify_compiler_head_for_admit(kid).map_err(|e| e.to_string())?;
+    let t0 = Instant::now();
+    let run_out = run_compiler_qemu(&comp_words, &spec_wire).map_err(|e| format!("verified Stage-2 compiler QEMU failed: {e}"))?;
+    let wall_ms = t0.elapsed().as_millis() as u64;
+    if run_out.status != 0 { return Err(format!("verified Stage-2 compiler rejected spec (x10={})", run_out.status)); }
+    let out_len = usize::try_from(run_out.out_len).map_err(|_| "Stage-2 compiler out_len overflow")?;
+    if out_len > run_out.out_words.len() { return Err(format!("Stage-2 compiler out_len {out_len} exceeds OUT_BASE")); }
+    let (out_words, out_bound) = decode_compiler_out_wire(&run_out.out_words[..out_len])?;
+    check_kid_unchanged(&root, kid)?;
+    let out_bin = encode_program_bytes(&out_words);
+    let (spec_d, bin_d, niche, checker_mode) = (sha256(&spec_bytes), sha256(&out_bin), classify_rv64_niche(&out_words, false, style), format!("compiler:{}", comp_rcpt.body.bin_digest));
+    let receipt = AdmissionReceipt::new(ReceiptBody {
+        schema_version: 3, kind: ReceiptKind::AppAdmission, behavior_id: Some(bid), deploy_id: Some(did),
+        core_kernel_id: kid, target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
+        checker_mode: checker_mode.clone(), sandboxed: true, spec_digest: Some(spec_d), bin_digest: bin_d,
+        challenge_export_digest: None, proof_export_digest: None, solution_source_digest: None, stdlib_digest: None,
+        cost_bound: out_bound, min_n, representative_n: rep_n, representative_cost: out_bound.eval(rep_n), code_bytes: out_bin.len() as u64,
+        composition_style: style, niche, kernels_ok: comp_rcpt.body.kernels_ok, kernels_total: comp_rcpt.body.kernels_total, kernel_names: comp_rcpt.body.kernel_names,
+    }, ReceiptTelemetry::now(wall_ms));
+    let out = cas_write::admit_verified_app_with_repo_root(&cas, &receipt, &[&spec_bytes, &out_bin], f.has("--promote"), f.has("--strict-5d"), Some(&root)).map_err(|e| e.to_string())?;
+    emit_app_json(&out, bid, bin_d, kid, style, niche, vec![("cost_bound", JsonValue::Str(out_bound.to_csv())), ("word_count", JsonValue::from(out_words.len())), ("wall_time_ms", JsonValue::Uint(wall_ms)), ("checker_mode", JsonValue::Str(checker_mode))]);
     Ok(())
 }
 
 fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(args, &["--bin", "--cost", "--solution-lean", "--cas", "--root"], &["--json"])?;
-    let (root, cas) = (resolve_root(f.get("--root")), resolve_cas(f.get("--cas"), &resolve_root(f.get("--root"))));
+    let root = resolve_root(f.get("--root"));
+    let cas = resolve_cas(f.get("--cas"), &root);
     let kid = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (bin_bytes, words) = read_program_file(Path::new(f.req("--bin")?)).map_err(|e| e.to_string())?;
     let cost = CostBound::parse(f.req("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+    validate_stage2_cost_ceiling(&cost, "checker")?;
     let sol = fs::read_to_string(f.req("--solution-lean")?).map_err(|e| format!("read --solution-lean: {e}"))?;
     let t0 = Instant::now();
     let art = verify_challenge_and_solution_impl(&root, &emit_checker_challenge_lean(&words, &cost)?, Some(&sol), None, &[], CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, true, None).map_err(|e| e.to_string())?;
@@ -341,7 +390,7 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
         None, cost, 1, 1, bin_bytes.len() as u64, CompositionStyle::Standalone, classify_rv64_niche(&words, false, CompositionStyle::Standalone),
         &art.verdict, t0.elapsed().as_millis() as u64,
     );
-    let rec = cas.admit_verified_checker(&receipt, &[&bin_bytes, &art.challenge_export, &art.solution_export, sol.as_bytes()]).map_err(|e| e.to_string())?;
+    let rec = cas_write::admit_verified_checker(&cas, &receipt, &[&bin_bytes, &art.challenge_export, &art.solution_export, sol.as_bytes()]).map_err(|e| e.to_string())?;
     println!("{}", JsonValue::object(vec![
         ("checker_bin_digest", JsonValue::Str(bin_d.to_hex())), ("receipt_id", JsonValue::Str(receipt.receipt_id.to_hex())),
         ("install_record_digest", JsonValue::Str(rec.to_hex())), ("core_kernel_id", JsonValue::Str(kid.to_hex())),
@@ -358,6 +407,7 @@ fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
     let bin_p = Path::new(f.req("--bin")?);
     let (bin_bytes, words) = read_program_file(bin_p).map_err(|e| e.to_string())?;
     let cost = CostBound::parse(f.req("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+    validate_stage2_cost_ceiling(&cost, "compiler")?;
     let sol = fs::read_to_string(f.req("--solution-lean")?).map_err(|e| format!("read --solution-lean: {e}"))?;
     let t0 = Instant::now();
     let art = verify_challenge_and_solution_impl(&root, &emit_compiler_challenge_lean(&words, &cost)?, Some(&sol), None, &[], COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, true, None).map_err(|e| e.to_string())?;
@@ -371,7 +421,7 @@ fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
         CompositionStyle::Standalone, classify_rv64_niche(&words, false, CompositionStyle::Standalone), &art.verdict, wall_ms,
     );
     let reason = format!("verified Stage-2 CompilerSound admission '{cname}' ({}/{} kernels, wall_ms={wall_ms}, receipt={}, bin={bin_d})", art.verdict.kernels_ok, art.verdict.kernels_total, receipt.receipt_id);
-    let rec = cas.admit_verified_compiler(&receipt, &[&bin_bytes, &art.challenge_export, &art.solution_export, sol.as_bytes()], reason).map_err(|e| e.to_string())?;
+    let rec = cas_write::admit_verified_compiler(&cas, &receipt, &[&bin_bytes, &art.challenge_export, &art.solution_export, sol.as_bytes()], reason).map_err(|e| e.to_string())?;
     println!("{}", JsonValue::object(vec![
         ("compiler_name", JsonValue::Str(cname)), ("receipt_id", JsonValue::Str(receipt.receipt_id.to_hex())),
         ("compiler_bin_digest", JsonValue::Str(bin_d.to_hex())), ("challenge_export_digest", JsonValue::Str(ch_d.to_hex())),
@@ -395,7 +445,11 @@ fn cmd_refute(args: &[String]) -> Result<(), String> {
     let spec_bytes = fs::read(f.req("--spec")?).map_err(|e| format!("read --spec: {e}"))?;
     let bid = BehaviorId::from_hex(f.req("--behavior-id")?).map_err(|e| format!("invalid --behavior-id: {e}"))?;
     let ch = fs::read_to_string(f.req("--challenge-lean")?).map_err(|e| format!("read --challenge-lean: {e}"))?;
-    let req_const = f.get("--required-const").unwrap_or("WrelaCore.Constitution.Lift.SpecImpossible");
+    let req_const = f.get("--required-const").unwrap_or(ALLOWED_REFUTE_CONSTS[0]);
+    if !ALLOWED_REFUTE_CONSTS.contains(&req_const) {
+        return Err(format!("forbidden --required-const '{req_const}' for refute (allowed: {})", ALLOWED_REFUTE_CONSTS.join(", ")));
+    }
+    validate_refute_challenge_source(&ch, req_const).map_err(|e| e.to_string())?;
     let sol = f.get("--solution-lean").map(fs::read_to_string).transpose().map_err(|e| format!("read --solution-lean: {e}"))?;
     let exp = f.get("--solution-export").map(fs::read).transpose().map_err(|e| format!("read --solution-export: {e}"))?;
     let mounts = parse_stdlib_mounts(f.all("--stdlib-olean"), f.all("--stdlib-source"))?;
@@ -403,6 +457,7 @@ fn cmd_refute(args: &[String]) -> Result<(), String> {
     let std_oob = f.get("--stdlib-oob-blob").map(fs::read).transpose().map_err(|e| format!("read --stdlib-oob-blob: {e}"))?;
     let t0 = Instant::now();
     let art = verify_challenge_and_solution_impl(&root, &ch, sol.as_deref(), exp.as_deref(), &mounts, REFUTE_DEF_NAMES, REFUTE_THEOREM_NAMES, true, Some(&[req_const])).map_err(|e| e.to_string())?;
+    verify_refute_challenge_export(&art.challenge_export, req_const).map_err(|e| e.to_string())?;
     check_kid_unchanged(&root, kid)?;
     let spec_d = sha256(&spec_bytes);
     let niche = NicheKey { control_style: ControlStyle::Branchless, isa_profile: IsaProfile::Rv64I, size_bucket: SizeBucket::Tiny, reuse_bucket: ReuseBucket::Standalone, composition_style: CompositionStyle::Standalone };
@@ -415,7 +470,7 @@ fn cmd_refute(args: &[String]) -> Result<(), String> {
     let mut blobs: Vec<&[u8]> = vec![&spec_bytes, &art.challenge_export, &art.solution_export];
     if let Some(ref s) = sol { blobs.push(s.as_bytes()); }
     if let Some(ref b) = std_oob { blobs.push(b.as_slice()); }
-    let out = cas.admit_verified_refutation(&receipt, &blobs, format!("verified {req_const} refutation for {bid} (receipt {})", receipt.receipt_id)).map_err(|e| e.to_string())?;
+    let out = cas_write::admit_verified_refutation(&cas, &receipt, &blobs, format!("verified {req_const} refutation for {bid} (receipt {})", receipt.receipt_id)).map_err(|e| e.to_string())?;
     println!("{}", JsonValue::object(vec![
         ("receipt_id", JsonValue::Str(out.receipt_id.to_hex())), ("record_digest", JsonValue::Str(out.record_digest.to_hex())),
         ("behavior_id", JsonValue::Str(bid.to_hex())), ("core_kernel_id", JsonValue::Str(kid.to_hex())), ("kernel_id", JsonValue::Str(kid.to_hex())),
@@ -442,11 +497,10 @@ fn cmd_lift(args: &[String]) -> Result<(), String> {
     if !trusted.contains(&src.body.core_kernel_id) { return Err(format!("source receipt {src_id} core_kernel_id {} not in trusted epochs", src.body.core_kernel_id)); }
     if src.body.deploy_id != Some(did) { return Err(format!("source receipt {src_id} deploy_id {:?} != --deploy-id {did}", src.body.deploy_id)); }
     let words = decode_program_bytes(&cas.get_verified_object(src.body.bin_digest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    if !ch.contains(&format_words_lean_list(&words)) || !ch.contains(&src.body.cost_bound.to_lean_literal()) {
-        return Err("lift Challenge.lean does not match source receipt binary words and cost bound".into());
-    }
+    validate_lift_challenge_source(&ch, &words, &src.body.cost_bound).map_err(|e| e.to_string())?;
     let t0 = Instant::now();
     let art = verify_challenge_and_solution_impl(&root, &ch, Some(&sol), None, &[], LIFT_DEF_NAMES, LIFT_THEOREM_NAMES, true, Some(&["WrelaCore.Constitution.Lift.totalCorrect_lift"])).map_err(|e| e.to_string())?;
+    verify_lift_challenge_export(&art.challenge_export).map_err(|e| e.to_string())?;
     check_kid_unchanged(&root, kid)?;
     let (ch_d, sol_d, src_d) = (sha256(&art.challenge_export), sha256(&art.solution_export), sha256(sol.as_bytes()));
     let manifest = LiftReceipt {
@@ -461,7 +515,7 @@ fn cmd_lift(args: &[String]) -> Result<(), String> {
         Some(manifest.digest()), None, src.body.cost_bound, src.body.min_n, src.body.representative_n,
         src.body.code_bytes, src.body.composition_style, src.body.niche, &art.verdict, t0.elapsed().as_millis() as u64,
     );
-    let out = cas.admit_verified_lift(&receipt, &manifest, &[&art.challenge_export, &art.solution_export, sol.as_bytes()], format!("lifted v2 receipt {src_id} (epoch {}) to epoch {kid} via totalCorrect_lift", src.body.core_kernel_id)).map_err(|e| e.to_string())?;
+    let out = cas_write::admit_verified_lift(&cas, &receipt, &manifest, &[&art.challenge_export, &art.solution_export, sol.as_bytes()], format!("lifted v2 receipt {src_id} (epoch {}) to epoch {kid} via totalCorrect_lift", src.body.core_kernel_id)).map_err(|e| e.to_string())?;
     println!("{}", JsonValue::object(vec![
         ("receipt_id", JsonValue::Str(out.receipt_id.to_hex())), ("lift_manifest_digest", JsonValue::Str(out.lift_manifest_digest.to_hex())),
         ("record_digest", JsonValue::Str(out.record_digest.to_hex())), ("behavior_id", JsonValue::Str(bid.to_hex())),
@@ -470,5 +524,104 @@ fn cmd_lift(args: &[String]) -> Result<(), String> {
         ("target_kernel_id", JsonValue::Str(kid.to_hex())), ("target_cone_id", JsonValue::Str(art.target_cone_id.to_hex())),
         ("slot", JsonValue::Str(format!("lift/{bid}"))), ("verdict", art.verdict.to_json()),
     ]).to_pretty_string());
+    Ok(())
+}
+
+fn cmd_install_stdlib(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(
+        args,
+        &["--name", "--source", "--spec-behavior-id", "--lib-label", "--library-size", "--mdl-before", "--mdl-after", "--mdl-saved", "--expected-parent-record", "--cas", "--root"],
+        &["--append", "--json"],
+    )?;
+    let root = resolve_root(f.get("--root"));
+    let cas = resolve_cas(f.get("--cas"), &root);
+    let kid = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let name = f.req("--name")?;
+    validate_stdlib_module_name(name)?;
+    let src = fs::read_to_string(f.req("--source")?).map_err(|e| format!("read --source: {e}"))?;
+    let bids: Vec<BehaviorId> = f.all("--spec-behavior-id").iter().map(|s| BehaviorId::from_hex(s).map_err(|e| format!("invalid --spec-behavior-id: {e}"))).collect::<Result<_, _>>()?;
+    let label = f.get("--lib-label").unwrap_or(name);
+    let lib_sz = parse_u64(f.get("--library-size").unwrap_or("0"), "--library-size")?;
+    let mdl_b = parse_u64(f.get("--mdl-before").unwrap_or("0"), "--mdl-before")?;
+    let mdl_a = parse_u64(f.get("--mdl-after").unwrap_or("0"), "--mdl-after")?;
+    let mdl_s = parse_u64(f.get("--mdl-saved").unwrap_or("0"), "--mdl-saved")?;
+    let append = f.has("--append");
+    let exp_parent = f.get("--expected-parent-record").map(Digest::from_hex).transpose().map_err(|e| format!("invalid --expected-parent-record: {e}"))?;
+
+    let (parent_ws, mut parent_mounts, mut parent_tmods) = (TempWorkspace::create("inst_stdlib_par").map_err(|e| e.to_string())?, Vec::new(), Vec::new());
+    if append {
+        let l = cas.lock_exclusive().map_err(|e| e.to_string())?;
+        let parent = cas_write::verify_parent_stdlib_locked(&cas, &l, kid, Some(&root)).map_err(|e| e.to_string())?;
+        if parent.as_ref().map(|(rd, _, _)| *rd) != exp_parent {
+            return Err("concurrent modification on heads/stdlib during --append".into());
+        }
+        if let Some((_, pr, man)) = parent {
+            parent_tmods = pr.body.target_modules;
+            for pm in &man.modules {
+                let op = parent_ws.path().join(format!("{}.olean", pm.module_name));
+                fs::write(&op, cas.get_verified_object(pm.olean_digest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                parent_mounts.push(StdlibMount { module_name: pm.module_name.clone(), olean_path: Some(op), source_bytes: Some(cas.get_verified_object(pm.source_digest).map_err(|e| e.to_string())?) });
+            }
+        }
+    }
+
+    let art = verify_stdlib_module(&root, name, &src, &parent_mounts).map_err(|e| e.to_string())?;
+    check_kid_unchanged(&root, kid)?;
+    let mut merged: BTreeSet<String> = art.target_modules.into_iter().collect();
+    merged.extend(parent_tmods);
+    let cone = compute_target_cone_identity(&root, &merged.into_iter().collect::<Vec<_>>()).map_err(|e| e.to_string())?;
+    let k_names: Vec<String> = art.verdict.kernel_details.iter().map(|k| k.name.clone()).collect();
+    let (rd, rid, man) = cas_write::install_verified_stdlib(
+        &cas, StdlibModulePayload { module_name: name, source_bytes: src.as_bytes(), olean_bytes: &art.olean_bytes, export_bytes: &art.export_bytes, const_names: art.const_names, deps: art.deps, library_size: lib_sz },
+        bids, label, mdl_b, mdl_a, mdl_s, k_names, kid, cone.target_cone_id, cone.modules.clone(), Some(&root), append, exp_parent,
+    ).map_err(|e| e.to_string())?;
+    println!("{}", JsonValue::object(vec![
+        ("install_record_digest", JsonValue::Str(rd.to_hex())), ("receipt_id", JsonValue::Str(rid.to_hex())),
+        ("module_count", JsonValue::from(man.modules.len())), ("core_kernel_id", JsonValue::Str(kid.to_hex())),
+        ("target_cone_id", JsonValue::Str(cone.target_cone_id.to_hex())), ("target_modules", JsonValue::Array(cone.modules.into_iter().map(JsonValue::Str).collect())),
+        ("verdict", art.verdict.to_json()),
+    ]).to_pretty_string());
+    Ok(())
+}
+
+fn cmd_promote(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(args, &["--behavior-id", "--receipt", "--cas", "--root"], &["--strict-5d", "--json"])?;
+    let root = resolve_root(f.get("--root"));
+    let cas = resolve_cas(f.get("--cas"), &root);
+    let kid = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let bid = BehaviorId::from_hex(f.req("--behavior-id")?).map_err(|e| format!("invalid --behavior-id: {e}"))?;
+    let rid = Digest::from_hex(f.req("--receipt")?).map_err(|e| format!("invalid --receipt: {e}"))?;
+    let rec = cas_write::promote_verified_app(&cas, bid, rid, kid, Some(&root), f.has("--strict-5d")).map_err(|e| e.to_string())?;
+    println!("{}", JsonValue::object(vec![("behavior_id", JsonValue::Str(bid.to_hex())), ("receipt_id", JsonValue::Str(rid.to_hex())), ("install_record_digest", JsonValue::Str(rec.to_hex()))]).to_pretty_string());
+    Ok(())
+}
+
+fn cmd_recover(args: &[String], force_stdlib: bool) -> Result<(), String> {
+    let f = Flags::parse(args, &["--receipt", "--behavior-id", "--refutation-behavior-id", "--lift-behavior-id", "--reason", "--cas", "--root"], &["--compiler", "--stdlib", "--force-rollback", "--json"])?;
+    let root = resolve_root(f.get("--root"));
+    let cas = resolve_cas(f.get("--cas"), &root);
+    let kid = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let rid = Digest::from_hex(f.req("--receipt")?).map_err(|e| format!("invalid --receipt: {e}"))?;
+    let force = f.has("--force-rollback");
+    let (slot, rec) = if force_stdlib || f.has("--stdlib") {
+        let r = f.get("--reason").unwrap_or("explicit operator stdlib recovery");
+        ("stdlib".into(), cas_write::recover_stdlib_head(&cas, rid, kid, Some(&root), r, force).map_err(|e| e.to_string())?)
+    } else if f.has("--compiler") {
+        let r = f.get("--reason").unwrap_or("explicit operator Stage-2 compiler recovery");
+        ("compiler".into(), cas_write::recover_compiler_head(&cas, rid, kid, r, force).map_err(|e| e.to_string())?)
+    } else if let Some(b) = f.get("--refutation-behavior-id") {
+        let bid = BehaviorId::from_hex(b).map_err(|e| format!("invalid --refutation-behavior-id: {e}"))?;
+        let r = f.get("--reason").unwrap_or("explicit operator refutation recovery");
+        (format!("refutation/{bid}"), cas_write::recover_refutation_head(&cas, bid, rid, kid, Some(&root), r, force).map_err(|e| e.to_string())?)
+    } else if let Some(b) = f.get("--lift-behavior-id") {
+        let bid = BehaviorId::from_hex(b).map_err(|e| format!("invalid --lift-behavior-id: {e}"))?;
+        let r = f.get("--reason").unwrap_or("explicit operator lift recovery");
+        (format!("lift/{bid}"), cas_write::recover_lift_head(&cas, bid, rid, kid, Some(&root), r, force).map_err(|e| e.to_string())?)
+    } else {
+        let bid = BehaviorId::from_hex(f.req("--behavior-id")?).map_err(|e| format!("invalid --behavior-id: {e}"))?;
+        let r = f.get("--reason").unwrap_or("explicit operator recovery");
+        (format!("app/{bid}"), cas_write::recover_app_head(&cas, bid, rid, kid, Some(&root), r, force).map_err(|e| e.to_string())?)
+    };
+    println!("{}", JsonValue::object(vec![("slot", JsonValue::Str(slot)), ("receipt_id", JsonValue::Str(rid.to_hex())), ("install_record_digest", JsonValue::Str(rec.to_hex()))]).to_pretty_string());
     Ok(())
 }

@@ -13,8 +13,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use wrela_admit::cas::{CompositionStyle, validate_stdlib_module_name};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::TargetConeId;
+use wrela_admit::sha256::{BehaviorId, DeployId, Digest};
 use wrela_policy::challenge::StdlibMount;
 use wrela_policy::scratch::TempDirGuard;
 
@@ -132,6 +134,7 @@ pub fn push_stdlib_mount_args(
     mounts: &[StdlibMount],
 ) -> Result<(), String> {
     for m in mounts {
+        validate_stdlib_module_name(&m.module_name)?;
         if let Some(ref op) = m.olean_path {
             args.push(format!("--{flag_prefix}-olean"));
             args.push(format!("{}={}", m.module_name, op.display()));
@@ -204,6 +207,7 @@ pub fn verify_stdlib_via_admit(
     lib_src: &str,
     parents: &[StdlibMount],
 ) -> Result<VerifiedStdlibViaAdmit, String> {
+    validate_stdlib_module_name(lib_name)?;
     let tmp = TempDirGuard::create("cli_verify_stdlib")?;
     let src_path = tmp.path().join(format!("{lib_name}.lean"));
     let out_olean = tmp.path().join(format!("{lib_name}.olean"));
@@ -372,4 +376,246 @@ pub fn try_proof_via_admit(
         stdout: val.req_str("stdout")?.to_string(),
         stderr: val.req_str("stderr")?.to_string(),
     })
+}
+
+#[derive(Debug, Clone)]
+pub struct Stage2AdmitOutcome {
+    pub receipt_id: Digest,
+    pub bin_digest: Digest,
+    pub was_genesis: bool,
+    pub promoted_head_record: Option<Digest>,
+    pub archive_outcome: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn admit_stage2_app_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    spec_bytes: &[u8],
+    spec_wire: &[u64],
+    behavior_id: BehaviorId,
+    deploy_id: DeployId,
+    min_n: u64,
+    rep_n: u64,
+    composition_style: CompositionStyle,
+    promote: bool,
+    strict_5d: bool,
+) -> Result<Stage2AdmitOutcome, String> {
+    let tmp = TempDirGuard::create("cli_stage2_admit")?;
+    let spec_path = tmp.path().join("spec.wrela");
+    let wire_path = tmp.path().join("spec_wire.bin");
+    fs::write(&spec_path, spec_bytes).map_err(|e| format!("failed to stage spec: {e}"))?;
+    let mut wire_bytes = Vec::with_capacity(spec_wire.len() * 8);
+    for &w in spec_wire {
+        wire_bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    fs::write(&wire_path, &wire_bytes).map_err(|e| format!("failed to stage spec wire: {e}"))?;
+    let mut args = vec![
+        "admit-stage2-app".to_string(),
+        "--spec".to_string(),
+        spec_path.display().to_string(),
+        "--spec-wire-file".to_string(),
+        wire_path.display().to_string(),
+        "--behavior-id".to_string(),
+        behavior_id.to_hex(),
+        "--deploy-id".to_string(),
+        deploy_id.to_hex(),
+        "--min-n".to_string(),
+        min_n.to_string(),
+        "--rep-n".to_string(),
+        rep_n.to_string(),
+        "--composition-style".to_string(),
+        composition_style.as_str().to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if promote {
+        args.push("--promote".to_string());
+    }
+    if strict_5d {
+        args.push("--strict-5d".to_string());
+    }
+    let val = run_wrela_admit_json(&args)?;
+    let promoted_head_record = match val.get("promoted_head_record") {
+        Some(JsonValue::Str(s)) => Some(Digest::from_hex(s).map_err(|e| e.to_string())?),
+        _ => None,
+    };
+    Ok(Stage2AdmitOutcome {
+        receipt_id: Digest::from_hex(val.req_str("receipt_id")?).map_err(|e| e.to_string())?,
+        bin_digest: Digest::from_hex(val.req_str("bin_digest")?).map_err(|e| e.to_string())?,
+        was_genesis: val.req_bool("was_genesis")?,
+        promoted_head_record,
+        archive_outcome: val.req_str("archive_outcome")?.to_string(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn install_stdlib_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    lib_name: &str,
+    lib_bytes: &[u8],
+    spec_behavior_ids: &[BehaviorId],
+    lib_label: &str,
+    library_size: u64,
+    mdl_before: u64,
+    mdl_after: u64,
+    mdl_saved: u64,
+    append: bool,
+    expected_parent_record: Option<Digest>,
+) -> Result<(Digest, Digest, usize), String> {
+    validate_stdlib_module_name(lib_name)?;
+    let tmp = TempDirGuard::create("cli_install_stdlib")?;
+    let src_path = tmp.path().join(format!("{lib_name}.lean"));
+    fs::write(&src_path, lib_bytes)
+        .map_err(|e| format!("failed to stage stdlib source: {e}"))?;
+    let mut args = vec![
+        "install-stdlib".to_string(),
+        "--name".to_string(),
+        lib_name.to_string(),
+        "--source".to_string(),
+        src_path.display().to_string(),
+        "--lib-label".to_string(),
+        lib_label.to_string(),
+        "--library-size".to_string(),
+        library_size.to_string(),
+        "--mdl-before".to_string(),
+        mdl_before.to_string(),
+        "--mdl-after".to_string(),
+        mdl_after.to_string(),
+        "--mdl-saved".to_string(),
+        mdl_saved.to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    for bid in spec_behavior_ids {
+        args.push("--spec-behavior-id".to_string());
+        args.push(bid.to_hex());
+    }
+    if append {
+        args.push("--append".to_string());
+    }
+    if let Some(p) = expected_parent_record {
+        args.push("--expected-parent-record".to_string());
+        args.push(p.to_hex());
+    }
+    let val = run_wrela_admit_json(&args)?;
+    let rec = Digest::from_hex(val.req_str("install_record_digest")?).map_err(|e| e.to_string())?;
+    let rid = Digest::from_hex(val.req_str("receipt_id")?).map_err(|e| e.to_string())?;
+    let cnt = usize::try_from(val.req_u64("module_count")?).map_err(|_| "module_count overflow")?;
+    Ok((rec, rid, cnt))
+}
+
+pub fn promote_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    behavior_id: BehaviorId,
+    receipt_id: Digest,
+    strict_5d: bool,
+) -> Result<Digest, String> {
+    let mut args = vec![
+        "promote".to_string(),
+        "--behavior-id".to_string(),
+        behavior_id.to_hex(),
+        "--receipt".to_string(),
+        receipt_id.to_hex(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if strict_5d {
+        args.push("--strict-5d".to_string());
+    }
+    let val = run_wrela_admit_json(&args)?;
+    Digest::from_hex(val.req_str("install_record_digest")?).map_err(|e| e.to_string())
+}
+
+pub fn recover_app_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    behavior_id: BehaviorId,
+    receipt_id: Digest,
+    reason: &str,
+    force_rollback: bool,
+) -> Result<Digest, String> {
+    let mut args = vec![
+        "recover".to_string(),
+        "--behavior-id".to_string(),
+        behavior_id.to_hex(),
+        "--receipt".to_string(),
+        receipt_id.to_hex(),
+        "--reason".to_string(),
+        reason.to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if force_rollback {
+        args.push("--force-rollback".to_string());
+    }
+    let val = run_wrela_admit_json(&args)?;
+    Digest::from_hex(val.req_str("install_record_digest")?).map_err(|e| e.to_string())
+}
+
+pub fn recover_compiler_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    receipt_id: Digest,
+    reason: &str,
+    force_rollback: bool,
+) -> Result<Digest, String> {
+    let mut args = vec![
+        "recover".to_string(),
+        "--compiler".to_string(),
+        "--receipt".to_string(),
+        receipt_id.to_hex(),
+        "--reason".to_string(),
+        reason.to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if force_rollback {
+        args.push("--force-rollback".to_string());
+    }
+    let val = run_wrela_admit_json(&args)?;
+    Digest::from_hex(val.req_str("install_record_digest")?).map_err(|e| e.to_string())
+}
+
+pub fn recover_stdlib_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    receipt_id: Digest,
+    reason: &str,
+    force_rollback: bool,
+) -> Result<Digest, String> {
+    let mut args = vec![
+        "recover-stdlib".to_string(),
+        "--receipt".to_string(),
+        receipt_id.to_hex(),
+        "--reason".to_string(),
+        reason.to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if force_rollback {
+        args.push("--force-rollback".to_string());
+    }
+    let val = run_wrela_admit_json(&args)?;
+    Digest::from_hex(val.req_str("install_record_digest")?).map_err(|e| e.to_string())
 }

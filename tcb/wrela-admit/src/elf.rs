@@ -387,7 +387,7 @@ fn find_exe(bin: &str) -> Option<PathBuf> {
 pub fn exec_raw_elf_in_seccomp_bwrap(elf_bytes: &[u8], cpu_flags: &str, timeout: Duration) -> Result<Vec<u8>, ElfError> {
     let bwrap = find_exe("bwrap").ok_or_else(|| ElfError::Io { path: None, message: "`bwrap` not found on PATH".into() })?;
     let qemu = find_exe("qemu-riscv64").ok_or_else(|| ElfError::Io { path: None, message: "`qemu-riscv64` not found on PATH".into() })?;
-    let prlimit = find_exe("prlimit");
+    let prlimit = find_exe("prlimit").ok_or_else(|| ElfError::Io { path: None, message: "`prlimit` not found on PATH".into() })?;
     let bpf_bytes = build_qemu_seccomp_bpf()?;
     let (bpf_path, mut bpf_fd) = alloc_temp_file("seccomp", "bpf", 0o600, true)?;
     let bpf_res = bpf_fd.write_all(&bpf_bytes).and_then(|()| bpf_fd.seek(SeekFrom::Start(0)));
@@ -401,7 +401,7 @@ pub fn exec_raw_elf_in_seccomp_bwrap(elf_bytes: &[u8], cpu_flags: &str, timeout:
     let mut bargs: Vec<OsString> = Vec::new();
     for d in ["/usr", "/lib", "/lib64", "/bin"] { if Path::new(d).exists() { bargs.extend(["--ro-bind".into(), d.into(), d.into()]); } }
     bargs.extend(["--size".into(), "16777216".into(), "--tmpfs".into(), "/tmp".into(), "--dev".into(), "/dev".into(), "--proc".into(), "/proc".into(), "--clearenv".into()]);
-    for extra in [Some(qemu.clone()), fs::canonicalize(&qemu).ok().filter(|c| c != &qemu), prlimit.clone()].into_iter().flatten() {
+    for extra in [Some(qemu.clone()), fs::canonicalize(&qemu).ok().filter(|c| c != &qemu), Some(prlimit.clone()), fs::canonicalize(&prlimit).ok().filter(|c| c != &prlimit)].into_iter().flatten() {
         if !["/usr", "/lib", "/lib64", "/bin"].iter().any(|d| extra.starts_with(d)) && let Some(p) = extra.parent() {
             bargs.extend(["--ro-bind".into(), p.as_os_str().to_os_string(), p.as_os_str().to_os_string()]);
         }
@@ -411,19 +411,13 @@ pub fn exec_raw_elf_in_seccomp_bwrap(elf_bytes: &[u8], cpu_flags: &str, timeout:
         "--setenv".into(), "PATH".into(), "/usr/bin:/bin".into(),
         "--unshare-all".into(), "--cap-drop".into(), "ALL".into(), "--hostname".into(), "wrela-sandbox".into(),
         "--new-session".into(), "--die-with-parent".into(), "--seccomp".into(), "0".into(), "--".into(),
+        prlimit.as_os_str().to_os_string(), "--as=8589934592".into(), "--fsize=16777216".into(), "--nproc=64".into(), "--".into(),
+        qemu.as_os_str().to_os_string(), "-cpu".into(), cpu_flags.into(), "/tmp/prog.elf".into(),
     ]);
-    if let Some(ref prl) = prlimit {
-        bargs.extend([prl.as_os_str().to_os_string(), "--as=8589934592".into(), "--fsize=16777216".into(), "--nproc=64".into(), "--".into()]);
-    }
-    bargs.extend([qemu.as_os_str().to_os_string(), "-cpu".into(), cpu_flags.into(), "/tmp/prog.elf".into()]);
     let refs: Vec<&OsStr> = bargs.iter().map(OsString::as_os_str).collect();
     let res = run_cmd_with_stdin(bwrap.as_os_str(), &refs, Stdio::from(bpf_fd), timeout);
     let _ = fs::remove_file(&elf_path);
     res
-}
-
-pub fn run_command_with_timeout(program: &OsStr, args: &[&OsStr], timeout: Duration) -> Result<Vec<u8>, ElfError> {
-    run_cmd_with_stdin(program, args, Stdio::null(), timeout)
 }
 
 fn run_cmd_with_stdin(program: &OsStr, args: &[&OsStr], stdin: Stdio, timeout: Duration) -> Result<Vec<u8>, ElfError> {
