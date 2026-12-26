@@ -14,20 +14,33 @@
 //!   scores.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use wrela_gate::cas::CasStore;
 use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::KernelId;
-use wrela_spec::{BehaviorId, CheckedSpec, CostBound, CostVec, DeployId, Digest, LoweredSpec};
+use wrela_spec::{
+    BehaviorId, CheckedSpec, CostBound, CostVec, DeployId, Digest, LoweredSpec, StateFieldMeta,
+};
 
+use crate::outbox::PersistedShadowState;
 use crate::scrub::{REDACTED_SECRET_MARKER, SecretScrubber};
-use crate::telemetry::{CostHeadroom, unix_now_secs};
-use crate::{default_init_state, validate_state_domain_with_scrubber};
+use crate::telemetry::{CostHeadroom, HandlerOutcomeKind, unix_now_secs};
+use crate::{
+    default_init_state, extract_durable_words, reconstruct_state_from_durable,
+    validate_state_domain_with_scrubber,
+};
 
 /// Mode tag stamped onto every shadow manifest and diff record.
 pub const SHADOW_CAPTURE_ONLY_MODE: &str = "CAPTURE_ONLY";
+
+/// Bounded async shadow queue capacity preventing shadow execution from ever stalling primary.
+pub const SHADOW_QUEUE_CAPACITY: usize = 256;
 
 /// Parsed `--shadow <spec_path>` or `--shadow <spec_path>@<receipt_id>` CLI argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,21 +211,29 @@ pub struct CapturedEffect {
 
 impl CapturedEffect {
     pub fn to_json(&self) -> JsonValue {
+        self.to_json_scrubbed(&SecretScrubber::new())
+    }
+
+    pub fn to_json_scrubbed(&self, scrubber: &SecretScrubber) -> JsonValue {
+        let scrubbed_raw_arg = |idx: usize, val: u64| {
+            if scrubber.is_secret_effect_arg(&self.port, idx) {
+                JsonValue::from(REDACTED_SECRET_MARKER)
+            } else {
+                JsonValue::Uint(val)
+            }
+        };
         JsonValue::object(vec![
             ("index", JsonValue::from(self.index)),
             ("tag", JsonValue::Uint(self.tag)),
             ("port", JsonValue::from(self.port.as_str())),
-            (
-                "args",
-                JsonValue::Array(self.args.iter().copied().map(JsonValue::Uint).collect()),
-            ),
+            ("args", scrubber.scrub_effect_args(&self.port, &self.args)),
             (
                 "raw",
                 JsonValue::object(vec![
                     ("tag", JsonValue::Uint(self.raw.tag)),
-                    ("arg0", JsonValue::Uint(self.raw.arg0)),
-                    ("arg1", JsonValue::Uint(self.raw.arg1)),
-                    ("arg2", JsonValue::Uint(self.raw.arg2)),
+                    ("arg0", scrubbed_raw_arg(0, self.raw.arg0)),
+                    ("arg1", scrubbed_raw_arg(1, self.raw.arg1)),
+                    ("arg2", scrubbed_raw_arg(2, self.raw.arg2)),
                 ]),
             ),
         ])
@@ -231,16 +252,36 @@ pub struct EffectSequenceDiff {
 
 impl EffectSequenceDiff {
     pub fn compare(primary: Vec<CapturedEffect>, shadow: Vec<CapturedEffect>) -> Self {
+        Self::compare_scrubbed(primary, shadow, &SecretScrubber::new())
+    }
+
+    pub fn compare_scrubbed(
+        primary: Vec<CapturedEffect>,
+        shadow: Vec<CapturedEffect>,
+        scrubber: &SecretScrubber,
+    ) -> Self {
         let min_len = primary.len().min(shadow.len());
         for idx in 0..min_len {
             let p = &primary[idx];
             let s = &shadow[idx];
-            if p.port != s.port || p.args != s.args || p.raw != s.raw {
+            let port_or_tag_diff = p.port != s.port || p.tag != s.tag || p.args.len() != s.args.len();
+            let public_arg_diff = p
+                .args
+                .iter()
+                .zip(s.args.iter())
+                .enumerate()
+                .any(|(aidx, (pa, sa))| !scrubber.is_secret_effect_arg(&p.port, aidx) && pa != sa);
+            if port_or_tag_diff || public_arg_diff {
+                let p_args_str = scrubber.scrub_effect_args_strings(&p.port, &p.args);
+                let s_args_str = scrubber.scrub_effect_args_strings(&s.port, &s.args);
                 return Self {
                     diverged: true,
                     reason: Some(format!(
-                        "effect #{idx} mismatch: primary={}({:?}) vs shadow={}({:?})",
-                        p.port, p.args, s.port, s.args
+                        "effect #{idx} mismatch: primary={}([{}]) vs shadow={}([{}])",
+                        p.port,
+                        p_args_str.join(", "),
+                        s.port,
+                        s_args_str.join(", ")
                     )),
                     primary_effects: primary,
                     shadow_effects: shadow,
@@ -271,6 +312,10 @@ impl EffectSequenceDiff {
     }
 
     pub fn to_json(&self) -> JsonValue {
+        self.to_json_scrubbed(&SecretScrubber::new())
+    }
+
+    pub fn to_json_scrubbed(&self, scrubber: &SecretScrubber) -> JsonValue {
         JsonValue::object(vec![
             ("diverged", JsonValue::Bool(self.diverged)),
             (
@@ -289,20 +334,32 @@ impl EffectSequenceDiff {
             ),
             (
                 "primary_effects",
-                JsonValue::Array(self.primary_effects.iter().map(CapturedEffect::to_json).collect()),
+                JsonValue::Array(
+                    self.primary_effects
+                        .iter()
+                        .map(|e| e.to_json_scrubbed(scrubber))
+                        .collect(),
+                ),
             ),
             (
                 "shadow_effects",
-                JsonValue::Array(self.shadow_effects.iter().map(CapturedEffect::to_json).collect()),
+                JsonValue::Array(
+                    self.shadow_effects
+                        .iter()
+                        .map(|e| e.to_json_scrubbed(scrubber))
+                        .collect(),
+                ),
             ),
         ])
     }
 }
 
-/// One diverging word in structured post-state comparison.
+/// One word entry in structured post-state comparison.
 ///
-/// Whenever `redacted == true`, BOTH `primary_value` and `shadow_value` are strictly `None`
-/// and serialize to `"[REDACTED_SECRET]"` so Core #3 secrets NEVER touch disk.
+/// Whenever `redacted == true`, BOTH `primary_value` and `shadow_value` are strictly `None`,
+/// serialize to `"[REDACTED_SECRET]"`, and `"diverged"` serializes to `null` (emitted
+/// unconditionally for every secret word index regardless of equality so zero bits of secret
+/// equality are ever leaked!).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateWordDiff {
     pub word_index: usize,
@@ -314,13 +371,15 @@ pub struct StateWordDiff {
 
 impl StateWordDiff {
     pub fn to_json(&self) -> JsonValue {
-        let (p_val, s_val) = if self.redacted {
+        let (diverged_val, p_val, s_val) = if self.redacted {
             (
+                JsonValue::Null,
                 JsonValue::from(REDACTED_SECRET_MARKER),
                 JsonValue::from(REDACTED_SECRET_MARKER),
             )
         } else {
             (
+                JsonValue::Bool(true),
                 match self.primary_value {
                     Some(v) => JsonValue::Uint(v),
                     None => JsonValue::Null,
@@ -341,7 +400,7 @@ impl StateWordDiff {
                 },
             ),
             ("redacted", JsonValue::Bool(self.redacted)),
-            ("diverged", JsonValue::Bool(true)),
+            ("diverged", diverged_val),
             ("primary", p_val),
             ("shadow", s_val),
         ])
@@ -383,11 +442,23 @@ pub struct ShadowDiffRecord {
     pub primary_headroom: CostHeadroom,
     pub shadow_headroom: CostHeadroom,
     pub critic_comparison: Option<CriticComparison>,
+    pub replay_digest: Option<String>,
     pub error: Option<String>,
 }
 
 impl ShadowDiffRecord {
     pub fn to_json(&self, scrubber: &SecretScrubber) -> JsonValue {
+        let reply_is_secret = scrubber.is_secret_reply(self.cmd, &self.handler);
+        let p_reply_val = if reply_is_secret {
+            JsonValue::from(REDACTED_SECRET_MARKER)
+        } else {
+            JsonValue::Uint(self.primary_reply)
+        };
+        let s_reply_val = if reply_is_secret {
+            JsonValue::from(REDACTED_SECRET_MARKER)
+        } else {
+            JsonValue::Uint(self.shadow_reply)
+        };
         let raw = JsonValue::object(vec![
             ("schema_version", JsonValue::Uint(self.schema_version)),
             ("run_id", JsonValue::from(self.run_id.as_str())),
@@ -442,10 +513,16 @@ impl ShadowDiffRecord {
                     None => JsonValue::Null,
                 },
             ),
-            ("reply_diff", JsonValue::Bool(self.reply_diff)),
-            ("primary_reply", JsonValue::Uint(self.primary_reply)),
-            ("shadow_reply", JsonValue::Uint(self.shadow_reply)),
-            ("effect_sequence_diff", self.effect_sequence_diff.to_json()),
+            (
+                "reply_diff",
+                JsonValue::Bool(if reply_is_secret { false } else { self.reply_diff }),
+            ),
+            ("primary_reply", p_reply_val),
+            ("shadow_reply", s_reply_val),
+            (
+                "effect_sequence_diff",
+                self.effect_sequence_diff.to_json_scrubbed(scrubber),
+            ),
             ("state_diff_diverged", JsonValue::Bool(self.state_diff_diverged)),
             (
                 "state_diff",
@@ -465,6 +542,13 @@ impl ShadowDiffRecord {
                 "critic",
                 match &self.critic_comparison {
                     Some(c) => c.to_json(),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "replay_digest",
+                match &self.replay_digest {
+                    Some(d) => JsonValue::Str(d.clone()),
                     None => JsonValue::Null,
                 },
             ),
@@ -532,6 +616,7 @@ impl ShadowInstanceSummary {
 
 /// Single verified shadow instance executing strictly in zero-capability `CAPTURE_ONLY` mode
 /// with its own completely disjoint `state: Vec<u64>`.
+#[derive(Clone)]
 pub struct ShadowInstance {
     id: String,
     checked: CheckedSpec,
@@ -650,8 +735,68 @@ impl ShadowInstance {
         &self.id
     }
 
+    pub fn behavior_id(&self) -> BehaviorId {
+        self.checked.behavior_id
+    }
+
     pub fn state(&self) -> &[u64] {
         &self.state
+    }
+
+    pub fn state_fields(&self) -> &[StateFieldMeta] {
+        self.checked.state_fields()
+    }
+
+    pub fn durable_words(&self) -> Vec<u64> {
+        extract_durable_words(&self.state, self.checked.state_fields())
+    }
+
+    pub fn restore_durable_state(
+        &mut self,
+        durable_words: &[u64],
+    ) -> Result<(), String> {
+        let restored = reconstruct_state_from_durable(durable_words, self.checked.state_fields())?;
+        validate_state_domain_with_scrubber(&self.checked.lowered, &restored, &self.scrubber)?;
+        self.state = restored;
+        Ok(())
+    }
+
+    pub fn try_sync_state_from_primary(&mut self, primary_state: &[u64]) {
+        if primary_state.len() == self.checked.lowered.state_word_count()
+            && validate_state_domain_with_scrubber(
+                &self.checked.lowered,
+                primary_state,
+                &self.scrubber,
+            )
+            .is_ok()
+        {
+            self.state = primary_state.to_vec();
+        }
+    }
+
+    pub(crate) fn apply_mirror_update(&mut self, mirror: ShadowInstanceMirror) {
+        self.state = mirror.state;
+        self.total_events = mirror.total_events;
+        self.divergent_events = mirror.divergent_events;
+        self.decision_diffs = mirror.decision_diffs;
+        self.reply_diffs = mirror.reply_diffs;
+        self.effect_diffs = mirror.effect_diffs;
+        self.state_diffs = mirror.state_diffs;
+        self.captured_effects_total = mirror.captured_effects_total;
+    }
+
+    pub(crate) fn to_mirror(&self) -> ShadowInstanceMirror {
+        ShadowInstanceMirror {
+            id: self.id.clone(),
+            state: self.state.clone(),
+            total_events: self.total_events,
+            divergent_events: self.divergent_events,
+            decision_diffs: self.decision_diffs,
+            reply_diffs: self.reply_diffs,
+            effect_diffs: self.effect_diffs,
+            state_diffs: self.state_diffs,
+            captured_effects_total: self.captured_effects_total,
+        }
     }
 
     pub fn scrubber(&self) -> &SecretScrubber {
@@ -770,6 +915,30 @@ impl ShadowRuntime {
         &self.instances
     }
 
+    pub(crate) fn apply_mirrors(&mut self, mirrors: Vec<ShadowInstanceMirror>) {
+        for m in mirrors {
+            if let Some(inst) = self.instances.iter_mut().find(|i| i.id == m.id) {
+                inst.apply_mirror_update(m);
+            }
+        }
+    }
+
+    pub(crate) fn persisted_states(&self, seq: u64) -> Vec<(String, PersistedShadowState)> {
+        self.instances
+            .iter()
+            .map(|inst| {
+                (
+                    inst.id.clone(),
+                    PersistedShadowState {
+                        behavior_id: inst.behavior_id(),
+                        seq,
+                        durable_words: inst.durable_words(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub fn set_critic(&mut self, critic: Box<dyn ShadowCritic>) {
         self.critic = Some(critic);
     }
@@ -782,6 +951,10 @@ impl ShadowRuntime {
     ) -> Result<(), String> {
         let idx = self.instances.len();
         let inst = ShadowInstance::load(idx, target, cas, kernel_id)?;
+        self.push_loaded_instance(inst)
+    }
+
+    pub(crate) fn push_loaded_instance(&mut self, inst: ShadowInstance) -> Result<(), String> {
         if self.instances.iter().any(|existing| existing.id == inst.id) {
             return Err(format!("duplicate shadow_id '{}'", inst.id));
         }
@@ -834,23 +1007,64 @@ impl ShadowRuntime {
                 match exec_res {
                     Ok(VerifiedRunOutput::Machine(out)) => {
                         if out.status != 0 {
-                            // Rejected shadow transition: keep shadow state rolled back, capture zero effects.
-                            ("reject".to_string(), Some(out.status), 0u64, pre_state, Vec::new(), None)
+                            // Rejected shadow transition: validate constitutional reject invariants
+                            // (no state mutation and no emitted effects) instead of swallowing violations!
+                            let violation = if out.post_state != pre_state {
+                                Some(format!(
+                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={}) mutated state",
+                                    shadow.id, out.status
+                                ))
+                            } else if !out.effects.is_empty() {
+                                Some(format!(
+                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={}) emitted {} effect(s)",
+                                    shadow.id,
+                                    out.status,
+                                    out.effects.len()
+                                ))
+                            } else {
+                                None
+                            };
+                            (
+                                "reject".to_string(),
+                                Some(out.status),
+                                0u64,
+                                pre_state,
+                                Vec::new(),
+                                violation,
+                            )
                         } else {
+                            let undeclared_tag = out.effects.iter().find_map(|rec| {
+                                if shadow.checked.effect_decls().iter().any(|d| d.tag == rec.tag) {
+                                    None
+                                } else {
+                                    Some(rec.tag)
+                                }
+                            });
                             let resolved = resolve_captured_effects(&shadow.checked, &out.effects);
                             shadow.captured_effects_total = shadow
                                 .captured_effects_total
                                 .saturating_add(resolved.len() as u64);
-                            // Commit ONLY to shadow's own disjoint in-memory state buffer.
-                            // NEVER writes WAL, NEVER writes out_log, NEVER dispatches adapters!
-                            shadow.state = out.post_state.clone();
+                            // Commit ONLY to shadow's own disjoint in-memory state buffer, AND keep
+                            // shadow state rolled back when primary hit host-side `capability_denied`
+                            // so shadows never permanently desync from primary after a capability denial!
+                            let violation = undeclared_tag.map(|tag| {
+                                format!(
+                                    "CONSTITUTIONAL VIOLATION: shadow '{}' emitted undeclared effect tag {tag}",
+                                    shadow.id
+                                )
+                            });
+                            if violation.is_none()
+                                && primary.primary_decision != "capability_denied"
+                            {
+                                shadow.state = out.post_state.clone();
+                            }
                             (
                                 "ok".to_string(),
                                 Some(out.status),
                                 out.reply,
                                 out.post_state,
                                 resolved,
-                                None,
+                                violation,
                             )
                         }
                     }
@@ -874,9 +1088,17 @@ impl ShadowRuntime {
 
             let decision_diff = primary.primary_decision != shadow_decision
                 || shadow_status != Some(primary.primary_status);
-            let reply_diff = primary.primary_reply != shadow_reply;
-            let effect_sequence_diff =
-                EffectSequenceDiff::compare(primary.primary_effects.clone(), shadow_effects.clone());
+            let reply_is_secret = union_scrubber.is_secret_reply(primary.cmd, primary.handler_name);
+            let reply_diff = if reply_is_secret {
+                false
+            } else {
+                primary.primary_reply != shadow_reply
+            };
+            let effect_sequence_diff = EffectSequenceDiff::compare_scrubbed(
+                primary.primary_effects.clone(),
+                shadow_effects.clone(),
+                &union_scrubber,
+            );
             let state_diff = compute_scrubbed_state_diff(
                 primary.primary_checked,
                 primary.primary_post_state,
@@ -884,7 +1106,8 @@ impl ShadowRuntime {
                 &shadow_post_state,
                 &union_scrubber,
             );
-            let state_diff_diverged = !state_diff.is_empty();
+            // NEVER reveal `state_diff_diverged` or `diverged` from secret word indices!
+            let state_diff_diverged = state_diff.iter().any(|d| !d.redacted);
             let diverged = decision_diff
                 || reply_diff
                 || effect_sequence_diff.diverged
@@ -956,10 +1179,18 @@ impl ShadowRuntime {
                         None => JsonValue::Null,
                     },
                 ),
-                ("reply", JsonValue::Uint(shadow_reply)),
+                (
+                    "reply",
+                    union_scrubber.scrub_reply(shadow_cmd, primary.handler_name, shadow_reply),
+                ),
                 (
                     "captured_effects",
-                    JsonValue::Array(shadow_effects.iter().map(CapturedEffect::to_json).collect()),
+                    JsonValue::Array(
+                        shadow_effects
+                            .iter()
+                            .map(|e| e.to_json_scrubbed(&union_scrubber))
+                            .collect(),
+                    ),
                 ),
                 ("external_effects_dispatched", JsonValue::Uint(0)),
                 (
@@ -1003,6 +1234,7 @@ impl ShadowRuntime {
                 primary_headroom: primary.primary_headroom,
                 shadow_headroom: shadow.headroom,
                 critic_comparison,
+                replay_digest: None,
                 error: err_opt,
             });
         }
@@ -1011,6 +1243,187 @@ impl ShadowRuntime {
             diffs,
             scrubbed_outcomes,
             any_diverged,
+        }
+    }
+}
+
+/// Owned snapshot of one primary event dispatched asynchronously to the bounded shadow worker.
+pub(crate) struct OwnedShadowStepJob {
+    pub run_id: String,
+    pub event_seq: u64,
+    pub handler_name: String,
+    pub handler_by_name: Option<String>,
+    pub handler_arity: usize,
+    pub cmd: u64,
+    pub args: [u64; 3],
+    pub explicit_entropy_seed: Option<u64>,
+    pub primary_checked: Arc<CheckedSpec>,
+    pub primary_receipt_id: Digest,
+    pub primary_decision: String,
+    pub primary_status: u64,
+    pub primary_reply: u64,
+    pub primary_durable_seq: u64,
+    pub primary_pre_state: Vec<u64>,
+    pub primary_post_state: Vec<u64>,
+    pub primary_effects: Vec<CapturedEffect>,
+    pub primary_latency_us: u64,
+    pub primary_headroom: CostHeadroom,
+    pub primary_scrubber: SecretScrubber,
+    pub outcome_kind: HandlerOutcomeKind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ShadowInstanceMirror {
+    pub id: String,
+    pub state: Vec<u64>,
+    pub total_events: u64,
+    pub divergent_events: u64,
+    pub decision_diffs: u64,
+    pub reply_diffs: u64,
+    pub effect_diffs: u64,
+    pub state_diffs: u64,
+    pub captured_effects_total: u64,
+}
+
+pub(crate) struct CompletedShadowJob {
+    pub job: OwnedShadowStepJob,
+    pub output: ShadowStepOutput,
+    pub mirrors: Vec<ShadowInstanceMirror>,
+}
+
+enum ShadowWorkerCommand {
+    Step(Box<OwnedShadowStepJob>),
+    Attach(Box<ShadowInstance>),
+    SetCritic(Box<dyn ShadowCritic>),
+    Flush(Sender<Vec<ShadowInstanceMirror>>),
+    Shutdown,
+}
+
+/// Bounded background worker executing `CAPTURE_ONLY` shadows off the primary critical path.
+pub(crate) struct AsyncShadowWorker {
+    cmd_tx: SyncSender<ShadowWorkerCommand>,
+    done_rx: Receiver<CompletedShadowJob>,
+    dropped_events: Arc<AtomicU64>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl AsyncShadowWorker {
+    pub(crate) fn spawn(
+        initial_instances: Vec<ShadowInstance>,
+        queue_capacity: usize,
+    ) -> Self {
+        let cap = queue_capacity.max(1);
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<ShadowWorkerCommand>(cap);
+        let (done_tx, done_rx) = mpsc::channel::<CompletedShadowJob>();
+        let dropped_events = Arc::new(AtomicU64::new(0));
+
+        let handle = thread::spawn(move || {
+            let mut runtime = ShadowRuntime {
+                instances: initial_instances,
+                critic: None,
+            };
+            while let Ok(cmd) = cmd_rx.recv() {
+                match cmd {
+                    ShadowWorkerCommand::Step(job) => {
+                        let snap = PrimaryExecutionSnapshot {
+                            run_id: &job.run_id,
+                            event_seq: job.event_seq,
+                            handler_name: &job.handler_name,
+                            handler_by_name: job.handler_by_name.as_deref(),
+                            cmd: job.cmd,
+                            args: job.args,
+                            primary_checked: &job.primary_checked,
+                            primary_receipt_id: job.primary_receipt_id,
+                            primary_decision: &job.primary_decision,
+                            primary_status: job.primary_status,
+                            primary_reply: job.primary_reply,
+                            primary_post_state: &job.primary_post_state,
+                            primary_effects: job.primary_effects.clone(),
+                            primary_latency_us: job.primary_latency_us,
+                            primary_headroom: job.primary_headroom,
+                            primary_scrubber: &job.primary_scrubber,
+                        };
+                        let output = runtime.run_step(&snap);
+                        let mirrors: Vec<ShadowInstanceMirror> =
+                            runtime.instances.iter().map(ShadowInstance::to_mirror).collect();
+                        let _ = done_tx.send(CompletedShadowJob {
+                            job: *job,
+                            output,
+                            mirrors,
+                        });
+                    }
+                    ShadowWorkerCommand::Attach(inst) => {
+                        let _ = runtime.push_loaded_instance(*inst);
+                    }
+                    ShadowWorkerCommand::SetCritic(critic) => {
+                        runtime.set_critic(critic);
+                    }
+                    ShadowWorkerCommand::Flush(ack_tx) => {
+                        let mirrors: Vec<ShadowInstanceMirror> =
+                            runtime.instances.iter().map(ShadowInstance::to_mirror).collect();
+                        let _ = ack_tx.send(mirrors);
+                    }
+                    ShadowWorkerCommand::Shutdown => break,
+                }
+            }
+        });
+
+        Self {
+            cmd_tx,
+            done_rx,
+            dropped_events,
+            join_handle: Some(handle),
+        }
+    }
+
+    /// Enqueues a shadow job WITHOUT blocking the primary request path; increments
+    /// `dropped_events` if the bounded queue is full.
+    pub(crate) fn try_enqueue(&self, job: OwnedShadowStepJob) -> bool {
+        match self.cmd_tx.try_send(ShadowWorkerCommand::Step(Box::new(job))) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn dropped_events(&self) -> u64 {
+        self.dropped_events.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn attach_instance(&self, inst: ShadowInstance) {
+        let _ = self.cmd_tx.send(ShadowWorkerCommand::Attach(Box::new(inst)));
+    }
+
+    pub(crate) fn set_critic(&self, critic: Box<dyn ShadowCritic>) {
+        let _ = self.cmd_tx.send(ShadowWorkerCommand::SetCritic(critic));
+    }
+
+    pub(crate) fn drain_ready(&self) -> Vec<CompletedShadowJob> {
+        let mut out = Vec::new();
+        while let Ok(item) = self.done_rx.try_recv() {
+            out.push(item);
+        }
+        out
+    }
+
+    /// Waits deterministically for all previously enqueued shadow jobs to finish and returns
+    /// every completed batch plus the latest shadow instance mirrors.
+    pub(crate) fn flush(&self) -> (Vec<CompletedShadowJob>, Vec<ShadowInstanceMirror>) {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        let _ = self.cmd_tx.send(ShadowWorkerCommand::Flush(ack_tx));
+        let mirrors = ack_rx.recv().unwrap_or_default();
+        let completed = self.drain_ready();
+        (completed, mirrors)
+    }
+}
+
+impl Drop for AsyncShadowWorker {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(ShadowWorkerCommand::Shutdown);
+        if let Some(handle) = self.join_handle.take() {
+            let _ = handle.join();
         }
     }
 }
@@ -1070,11 +1483,6 @@ fn compute_scrubbed_state_diff(
     let max_len = primary_post.len().max(shadow_post.len());
     let mut diffs = Vec::new();
     for idx in 0..max_len {
-        let p = primary_post.get(idx).copied();
-        let s = shadow_post.get(idx).copied();
-        if p == s {
-            continue;
-        }
         let primary_field_name = primary_field_name_at_word(primary_checked, idx);
         let shadow_field_name = shadow.field_name_at_word(idx);
         let redacted = scrubber.is_secret_word(idx)
@@ -1085,12 +1493,28 @@ fn compute_scrubbed_state_diff(
                 .as_deref()
                 .is_some_and(|n| scrubber.is_secret_field_name(n));
         let field_name = primary_field_name.or(shadow_field_name);
+        if redacted {
+            // NEVER branch on `p == s` for secret words (eliminates 1-bit secret equality oracle)!
+            diffs.push(StateWordDiff {
+                word_index: idx,
+                field_name,
+                redacted: true,
+                primary_value: None,
+                shadow_value: None,
+            });
+            continue;
+        }
+        let p = primary_post.get(idx).copied();
+        let s = shadow_post.get(idx).copied();
+        if p == s {
+            continue;
+        }
         diffs.push(StateWordDiff {
             word_index: idx,
             field_name,
-            redacted,
-            primary_value: if redacted { None } else { p },
-            shadow_value: if redacted { None } else { s },
+            redacted: false,
+            primary_value: p,
+            shadow_value: s,
         });
     }
     diffs

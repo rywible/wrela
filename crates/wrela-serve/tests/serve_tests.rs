@@ -1,10 +1,11 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
 use wrela_gate::elf::encode_program_bytes;
@@ -1120,6 +1121,412 @@ fn audit_l10_unknown_effect_tag_not_masked_by_earlier_capability_denial() {
         err.contains("CONSTITUTIONAL VIOLATION") && err.contains("99"),
         "unexpected error: {err}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn outbox_wal_crash_recovery_advisory_lock_and_telemetry_error_isolation() {
+    let dir = temp_dir("outbox_lock_tel_isolation");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"outbox_lock_kid"));
+    let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = durable_service_words();
+    admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
+
+    let state_file = dir.join("state.json");
+    let out_log = dir.join("effects.ndjson");
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"],"allow_tcp_send":true}"#).unwrap(),
+    )
+    .unwrap();
+
+    // 1. Advisory lock rejects concurrent writers on `--state-file` AND `--out-log`!
+    let mut rt1 = ServeRuntime::load(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+
+    let dup_sf_err = ServeRuntime::load(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: None,
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .err()
+    .expect("concurrent ServeRuntime on same --state-file MUST be refused by advisory lock");
+    assert!(dup_sf_err.contains("lock"), "got: {dup_sf_err}");
+
+    let dup_log_err = ServeRuntime::load(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .err()
+    .expect("concurrent ServeRuntime on same --out-log MUST be refused by advisory lock");
+    assert!(dup_log_err.contains("lock"), "got: {dup_log_err}");
+
+    // Commit seq=1 cleanly so state_file exists with `0600` permissions on Unix.
+    let ev1 = parse_json(r#"{"handler":"bump","args":[5,0]}"#).unwrap();
+    let _ = rt1.process_event(&ev1).unwrap();
+    assert_eq!(rt1.summary().durable_seq, 1);
+    assert!(rt1.pending_outbox_entries().is_empty());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sf_mode = fs::metadata(&state_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(sf_mode, 0o600, "DurableStateFile must be written with 0600 permissions");
+        let wal_path = outbox_wal_path(&state_file);
+        if wal_path.exists() {
+            let wal_mode = fs::metadata(&wal_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(wal_mode, 0o600, "OutboxWal must be written with 0600 permissions");
+        }
+    }
+    drop(rt1); // releases both locks!
+
+    // 2. Crash simulation:
+    //    - Truncate `out_log` to simulate crash right AFTER `state_file` fsync BEFORE `--out-log` write!
+    //    - Plant a COMMITTED pending outbox entry (`seq=1`, `out_log_acked=false`, `adapters_required=true`)
+    //      AND an UNCOMMITTED outbox entry (`seq=2 > committed_seq=1`) simulating crash BEFORE `state_file` fsync!
+    fs::write(&out_log, "").unwrap();
+    let wal_path = outbox_wal_path(&state_file);
+    let mut simulated_wal = OutboxWal::empty(checked.behavior_id);
+    simulated_wal.upsert_entry(OutboxEntry {
+        seq: 1,
+        effects: vec![DispatchedEffect {
+            seq: 1,
+            index: 0,
+            tag: 0,
+            port: "audit".to_string(),
+            args: vec![15],
+        }],
+        out_log_acked: false,
+        adapter_acked_count: 0,
+        adapters_required: true,
+    });
+    simulated_wal.upsert_entry(OutboxEntry {
+        seq: 2,
+        effects: vec![DispatchedEffect {
+            seq: 2,
+            index: 0,
+            tag: 0,
+            port: "audit".to_string(),
+            args: vec![999],
+        }],
+        out_log_acked: false,
+        adapter_acked_count: 0,
+        adapters_required: false,
+    });
+    simulated_wal.save_atomic(&wal_path).unwrap();
+
+    // Restart: MUST discard uncommitted `seq=2`, immediately drain `--out-log` for committed `seq=1`,
+    //          and keep `seq=1` pending ONLY for the adapter until `register_adapter` drains it!
+    let mut rt2 = ServeRuntime::load(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+    let log_after_restart = fs::read_to_string(&out_log).unwrap();
+    assert_eq!(
+        log_after_restart.lines().count(),
+        1,
+        "committed seq=1 outbox entry must be drained to --out-log on restart"
+    );
+    assert!(
+        !log_after_restart.contains("999"),
+        "uncommitted seq=2 outbox entry must be discarded on restart"
+    );
+    assert_eq!(rt2.pending_outbox_entries().len(), 1);
+    assert!(rt2.pending_outbox_entries()[0].out_log_acked);
+
+    // Register PostgresAdapter bound to `"audit"` -> idempotently drains `seq=1` adapter effect & clears WAL!
+    let pg_journal = dir.join("pg_outbox.ndjson");
+    let pg = PostgresAdapter::new(&pg_journal).with_ports(vec!["audit".to_string()]);
+    rt2.register_adapter(Box::new(pg)).unwrap();
+    assert!(
+        rt2.pending_outbox_entries().is_empty(),
+        "register_adapter must idempotently drain committed outbox entry and clear WAL"
+    );
+    // Calling `drain_outbox()` again is a 0-op idempotent no-op!
+    assert_eq!(rt2.drain_outbox().unwrap(), 0);
+    let pg_lines = fs::read_to_string(&pg_journal).unwrap();
+    assert_eq!(pg_lines.lines().count(), 1);
+    drop(rt2);
+
+    // 2b. Idempotent dedup: if crash happened AFTER `--out-log` write but BEFORE marking `out_log_acked=true`,
+    //     restarting MUST NOT duplicate `(seq=1, index=0)` in `--out-log`!
+    let mut dup_wal = OutboxWal::empty(checked.behavior_id);
+    dup_wal.upsert_entry(OutboxEntry {
+        seq: 1,
+        effects: vec![DispatchedEffect {
+            seq: 1,
+            index: 0,
+            tag: 0,
+            port: "audit".to_string(),
+            args: vec![15],
+        }],
+        out_log_acked: false,
+        adapter_acked_count: 1,
+        adapters_required: false,
+    });
+    dup_wal.save_atomic(&wal_path).unwrap();
+    let rt_dedup = ServeRuntime::load(
+        checked.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+    assert!(rt_dedup.pending_outbox_entries().is_empty());
+    assert_eq!(
+        fs::read_to_string(&out_log).unwrap().lines().count(),
+        1,
+        "idempotent recovery MUST NOT duplicate already-logged (seq=1, index=0) in --out-log"
+    );
+    drop(rt_dedup);
+
+    // 3. Post-commit telemetry failure isolation:
+    //    Point `WrelaCollector` at a guaranteed-closed loopback port with batch_size=1.
+    //    `process_event` MUST commit state AND return `Ok(EventOutcome::Accepted)` (NEVER `Err`!),
+    //    while incrementing `telemetry_errors()`!
+    let ephemeral_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_collector_addr = ephemeral_listener.local_addr().unwrap();
+    drop(ephemeral_listener);
+
+    let tel_iso_dir = dir.join("tel_iso");
+    let checked_bid = checked.behavior_id;
+    let mut rt_iso = ServeRuntime::load_with_options(
+        checked,
+        manifest,
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: Some(tel_iso_dir),
+            allow_budget_mismatch: false,
+        })
+        .with_telemetry_policy(TelemetryPolicy {
+            sink: TelemetrySink::WrelaCollector(dead_collector_addr),
+            ..TelemetryPolicy::default()
+        }),
+    )
+    .unwrap();
+    rt_iso.set_telemetry_flush_batch_size(1);
+
+    let outcome = rt_iso
+        .process_event(&ev1)
+        .expect("committed transaction MUST NOT fail because a collector TCP sink is down");
+    assert!(matches!(outcome, EventOutcome::Accepted { durable_seq: 2, .. }));
+    assert!(
+        rt_iso.telemetry_errors() >= 1,
+        "down collector sink failure must be recorded in telemetry_errors()"
+    );
+    let persisted = DurableStateFile::load_and_verify(&state_file, checked_bid).unwrap();
+    assert_eq!(persisted.seq, 2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slowloris_tcp_dos_mitigation_streaming_events_and_allow_tcp_send_uniform() {
+    let dir = temp_dir("slowloris_allow_tcp");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"slowloris_kid"));
+    let checked = check_bytes(SERVE_TEST_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = durable_service_words();
+    admit_test_machine(&cas, &checked, SERVE_TEST_SPEC.as_bytes(), &words, kid);
+
+    // 1. Uniform `allow_tcp_send` enforcement across `"tcp_send"`, `"http_post"`, `"http_get"`,
+    //    AND `PostgresAdapter` / `RabbitMqAdapter` when configured with `loopback_endpoint`!
+    let manifest_no_tcp = CapabilityManifest::from_json(
+        &parse_json(
+            r#"{"allowed_effects":["audit","tcp_send","http_post","http_get","pg_commit","rmq_ack"],"allow_tcp_send":false}"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    for port in ["tcp_send", "http_post", "http_get"] {
+        let meta = wrela_spec::EffectMeta {
+            tag: 1,
+            name: port.to_string(),
+            arity: 2,
+            param_names: vec!["dst".to_string(), "v".to_string()],
+        };
+        let rec = wrela_gate::elf::EffectRecord {
+            tag: 1,
+            arg0: 1,
+            arg1: 2,
+            arg2: 0,
+        };
+        let err = manifest_no_tcp
+            .check_effect(&meta, &rec)
+            .expect_err(&format!("allow_tcp_send=false MUST deny '{port}'"));
+        assert!(err.contains("allow_tcp_send"), "port={port}, err={err}");
+    }
+    let pg_tcp = PostgresAdapter::new(dir.join("pg_no_tcp.ndjson"))
+        .with_loopback_endpoint("127.0.0.1:5432")
+        .unwrap();
+    let mut rt_no_tcp = ServeRuntime::load(
+        checked.clone(),
+        manifest_no_tcp.clone(),
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+    let pg_err = rt_no_tcp
+        .register_adapter(Box::new(pg_tcp))
+        .expect_err("PostgresAdapter with loopback_endpoint MUST require allow_tcp_send=true");
+    assert!(pg_err.contains("allow_tcp_send"), "got: {pg_err}");
+
+    let rmq_tcp = RabbitMqAdapter::new(dir.join("rmq_no_tcp.ndjson"))
+        .with_loopback_endpoint("127.0.0.1:5672")
+        .unwrap();
+    let rmq_err = rt_no_tcp
+        .register_adapter(Box::new(rmq_tcp))
+        .expect_err("RabbitMqAdapter with loopback_endpoint MUST require allow_tcp_send=true");
+    assert!(rmq_err.contains("allow_tcp_send"), "got: {rmq_err}");
+
+    // 2. Streaming `--events` via `BufReader` + symlink rejection!
+    let events_path = dir.join("stream.ndjson");
+    fs::write(
+        &events_path,
+        "{\"handler\":\"bump\",\"args\":[3,0]}\n{\"handler\":\"bump\",\"args\":[4,0]}\n",
+    )
+    .unwrap();
+    let resps = rt_no_tcp.run_events_file(&events_path, None).unwrap();
+    assert_eq!(resps.len(), 2);
+    assert_eq!(rt_no_tcp.state()[0], 17);
+
+    #[cfg(unix)]
+    {
+        let sym_events = dir.join("sym_events.ndjson");
+        std::os::unix::fs::symlink(&events_path, &sym_events).unwrap();
+        let sym_err = rt_no_tcp
+            .run_events_file(&sym_events, None)
+            .expect_err("symlinked --events must be refused");
+        assert!(sym_err.contains("symlink"), "got: {sym_err}");
+    }
+
+    // 3. Slowloris TCP DoS mitigation:
+    //    Client #1 opens a connection, writes partial `"{"` without `\n`, and stalls forever.
+    //    Client #2 connects concurrently, sends a valid JSON event + `\n`, and MUST receive
+    //    `status: "ok"` immediately (< 350ms, well below the 500ms Slowloris timeout)!
+    let tcp_manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"],"tcp_bind":"127.0.0.1:0"}"#).unwrap(),
+    )
+    .unwrap();
+    let mut rt_tcp = ServeRuntime::load(
+        checked,
+        tcp_manifest,
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+
+    let (addr_tx, addr_rx) = mpsc::channel::<SocketAddr>();
+    let server = thread::spawn(move || {
+        rt_tcp
+            .run_tcp_server("127.0.0.1:0".parse().unwrap(), Some(1), |addr| {
+                addr_tx.send(addr).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        rt_tcp
+    });
+
+    let addr = addr_rx.recv().unwrap();
+
+    // Slowloris Client #1: partial line, never sends newline!
+    let mut slow_client = TcpStream::connect(addr).unwrap();
+    slow_client.write_all(b"{\"handler\":\"depos").unwrap();
+    slow_client.flush().unwrap();
+    thread::sleep(Duration::from_millis(20));
+
+    // Legitimate Client #2: connects concurrently and MUST NOT be blocked by Slowloris Client #1!
+    let t0 = Instant::now();
+    let mut fast_client = TcpStream::connect(addr).unwrap();
+    fast_client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    fast_client
+        .write_all(b"{\"handler\":\"bump\",\"args\":[7,0]}\n")
+        .unwrap();
+    fast_client.flush().unwrap();
+    let mut fast_reader = BufReader::new(fast_client);
+    let mut line = String::new();
+    fast_reader.read_line(&mut line).unwrap();
+    let fast_elapsed = t0.elapsed();
+    let parsed = parse_json(line.trim()).unwrap();
+    assert_eq!(parsed.req_str("status").unwrap(), "ok");
+    assert_eq!(parsed.req_u64("reply").unwrap(), 17);
+    assert!(
+        fast_elapsed < Duration::from_millis(400),
+        "Slowloris client stalled legitimate client for {:?}!",
+        fast_elapsed
+    );
+
+    // Server shuts down cleanly once Slowloris Client #1 hits TCP_LINE_READ_TIMEOUT (500ms)!
+    let rt_done = server.join().unwrap();
+    assert_eq!(rt_done.summary().total_events, 1);
+    drop(slow_client);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -8,7 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use wrela_gate::json::JsonValue;
-use wrela_spec::{CheckedSpec, HandlerMeta, LoweredSpec, StateFieldMeta, TopItem};
+use wrela_spec::{
+    CheckedSpec, Expr, HandlerMeta, HandlerStmt, LoweredMachineSpec, LoweredSpec, ReplyKind,
+    StateFieldMeta, TopItem, WExpr, WPred,
+};
 
 /// Canonical redaction marker substituted for every scrubbed Core #3 `secret` value.
 pub const REDACTED_SECRET_MARKER: &str = "[REDACTED_SECRET]";
@@ -42,6 +45,10 @@ pub struct SecretScrubber {
     field_names_lower: BTreeSet<String>,
     handler_args: BTreeSet<(u64, usize)>,
     handler_name_args: BTreeSet<(String, usize)>,
+    secret_reply_cmds: BTreeSet<u64>,
+    secret_reply_handlers: BTreeSet<String>,
+    secret_effect_args: BTreeSet<(String, usize)>,
+    secret_effect_ports: BTreeSet<String>,
 }
 
 impl SecretScrubber {
@@ -131,6 +138,35 @@ impl SecretScrubber {
             return;
         }
         self.handler_name_args.insert((owned, arg_idx));
+    }
+
+    /// Marks the reply of handler `cmd_id` as secret so telemetry/diffs redact it.
+    pub fn add_secret_reply_cmd(&mut self, cmd_id: u64) {
+        self.secret_reply_cmds.insert(cmd_id);
+    }
+
+    /// Marks the reply of `handler_name` as secret so telemetry/diffs redact it.
+    pub fn add_secret_reply_handler(&mut self, handler_name: impl Into<String>) {
+        let owned = handler_name.into();
+        if !owned.is_empty() {
+            self.secret_reply_handlers.insert(owned);
+        }
+    }
+
+    /// Marks argument `arg_idx` of outbound effect port `port` as secret/tainted.
+    pub fn add_secret_effect_arg(&mut self, port: impl Into<String>, arg_idx: usize) {
+        let owned = port.into();
+        if !owned.is_empty() {
+            self.secret_effect_args.insert((owned, arg_idx));
+        }
+    }
+
+    /// Marks ALL arguments of outbound effect port `port` as secret/tainted.
+    pub fn add_secret_effect_port(&mut self, port: impl Into<String>) {
+        let owned = port.into();
+        if !owned.is_empty() {
+            self.secret_effect_ports.insert(owned);
+        }
     }
 
     /// Populates secret state word indices, field names, and handler arguments from a
@@ -241,6 +277,254 @@ impl SecretScrubber {
                 self.add_field_meta(f);
             }
         }
+
+        // 6. Propagate secret taint to handler replies and outbound `emit` effect arguments
+        //    from AST declarations (`effect ... secret`, `on ... -> Result<... secret, ...>`,
+        //    `emit`/`reply` statements respecting `declassify`) AND from lowered `WExpr` IR
+        //    (covering `--secret-fields <idx>` even on v2 specs!).
+        self.propagate_reply_and_effect_taint(checked);
+    }
+
+    fn propagate_reply_and_effect_taint(&mut self, checked: &CheckedSpec) {
+        // 6a. Declared effect port names & parameter names/types.
+        for eff_meta in checked.effect_decls() {
+            if self.is_secret_field_name(&eff_meta.name) {
+                self.add_secret_effect_port(eff_meta.name.clone());
+            }
+            for (idx, pname) in eff_meta.param_names.iter().enumerate() {
+                if self.is_secret_field_name(pname) {
+                    self.add_secret_effect_arg(eff_meta.name.clone(), idx);
+                }
+            }
+        }
+        for h in checked.handlers() {
+            if self.is_secret_field_name(&h.name) {
+                self.add_secret_reply_cmd(h.cmd_id);
+                self.add_secret_reply_handler(h.name.clone());
+            }
+            for (idx, pname) in h.arg_names.iter().enumerate() {
+                if self.is_secret_field_name(pname) {
+                    self.add_handler_arg(h.cmd_id, idx);
+                    self.add_handler_name_arg(h.name.clone(), idx);
+                }
+            }
+        }
+
+        // 6b. AST-level taint propagation on `TopItem::Machine` (honors `declassify`).
+        let fields = checked.state_fields();
+        let handlers = checked.handlers();
+        for item in &checked.ast.items {
+            if let TopItem::Machine(m) = item {
+                for eff in &m.effects {
+                    for (idx, p) in eff.params.iter().enumerate() {
+                        if p.ty.node.is_secret() || self.is_secret_field_name(&p.name.node) {
+                            self.add_secret_effect_arg(eff.name.node.clone(), idx);
+                        }
+                    }
+                }
+                let mut machine_secret_vars: BTreeSet<String> = BTreeSet::new();
+                for st in &m.states {
+                    let spans_secret_word = fields.iter().any(|f| {
+                        (f.name == st.name.node
+                            || f.name
+                                .rsplit_once('.')
+                                .is_some_and(|(_, leaf)| leaf == st.name.node))
+                            && (f.offset..f.offset.saturating_add(f.word_count))
+                                .any(|idx| self.is_secret_word(idx))
+                    });
+                    if st.ty.node.is_secret()
+                        || self.is_secret_field_name(&st.name.node)
+                        || spans_secret_word
+                    {
+                        machine_secret_vars.insert(st.name.node.clone());
+                    }
+                }
+                for h in &m.handlers {
+                    let matching_cmd = handlers
+                        .iter()
+                        .find(|hm| {
+                            hm.name == h.name.node
+                                || hm
+                                    .name
+                                    .rsplit_once('.')
+                                    .is_some_and(|(_, leaf)| leaf == h.name.node)
+                        })
+                        .map(|hm| hm.cmd_id);
+                    if h.ok_type.node.is_secret() {
+                        self.add_secret_reply_handler(h.name.node.clone());
+                        if let Some(cid) = matching_cmd {
+                            self.add_secret_reply_cmd(cid);
+                        }
+                    }
+                    let mut local_secrets = machine_secret_vars.clone();
+                    for (arg_idx, p) in h.params.iter().enumerate() {
+                        let param_secret = p.ty.node.is_secret()
+                            || self.is_secret_field_name(&p.name.node)
+                            || self.is_secret_handler_name_arg(&h.name.node, arg_idx)
+                            || matching_cmd.is_some_and(|cid| self.is_secret_handler_arg(cid, arg_idx));
+                        if param_secret {
+                            local_secrets.insert(p.name.node.clone());
+                        }
+                    }
+                    let mut declassified_vars: BTreeSet<String> = BTreeSet::new();
+                    self.scan_handler_stmts_taint(
+                        &h.body,
+                        &mut local_secrets,
+                        &mut declassified_vars,
+                        &h.name.node,
+                        matching_cmd,
+                    );
+                }
+            }
+        }
+
+        // 6c. Lowered `WExpr` IR taint propagation (catches `--secret-fields <idx>` flows into
+        //     `reply` and `emit` args even when v2 `.wrela` AST has no `secret` keyword).
+        match &checked.lowered {
+            LoweredSpec::Machine(m) => self.propagate_lowered_machine_taint(m, 0, None),
+            LoweredSpec::Compose(c) => {
+                let mut offset = 0usize;
+                for (child_idx, child) in c.children.iter().enumerate() {
+                    let alias = c
+                        .child_aliases
+                        .get(child_idx)
+                        .map(String::as_str)
+                        .unwrap_or(&child.name);
+                    self.propagate_lowered_machine_taint(child, offset, Some(alias));
+                    offset = offset.saturating_add(child.state_word_count);
+                }
+                for eh in &c.exposed_handlers {
+                    if let Some(child) = c.children.get(eh.dst_child)
+                        && let Some(ch) = child.handlers.iter().find(|h| h.cmd_id == eh.dst_cmd_id)
+                        && self.is_secret_reply(ch.cmd_id, &ch.name)
+                    {
+                        self.add_secret_reply_cmd(eh.cmd_id);
+                        self.add_secret_reply_handler(eh.name.clone());
+                    }
+                }
+            }
+            LoweredSpec::Pure(_) => {}
+        }
+    }
+
+    fn scan_handler_stmts_taint(
+        &mut self,
+        stmts: &[HandlerStmt],
+        local_secrets: &mut BTreeSet<String>,
+        declassified: &mut BTreeSet<String>,
+        handler_name: &str,
+        cmd_id: Option<u64>,
+    ) {
+        for stmt in stmts {
+            match stmt {
+                HandlerStmt::Let { name, value, .. } => {
+                    if expr_uses_secret(&value.node, local_secrets, declassified) {
+                        local_secrets.insert(name.node.clone());
+                    }
+                }
+                HandlerStmt::Declassify { expr, .. } => {
+                    if let Expr::Var(v) = &expr.node {
+                        declassified.insert(v.clone());
+                    }
+                }
+                HandlerStmt::Emit { port, args, .. } => {
+                    for (idx, arg) in args.iter().enumerate() {
+                        if expr_uses_secret(&arg.node, local_secrets, declassified) {
+                            self.add_secret_effect_arg(port.node.clone(), idx);
+                        }
+                    }
+                }
+                HandlerStmt::Reply {
+                    kind: ReplyKind::Ok(expr),
+                    ..
+                } => {
+                    if expr_uses_secret(&expr.node, local_secrets, declassified) {
+                        self.add_secret_reply_handler(handler_name.to_string());
+                        if let Some(cid) = cmd_id {
+                            self.add_secret_reply_cmd(cid);
+                        }
+                    }
+                }
+                HandlerStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let mut then_sec = local_secrets.clone();
+                    let mut then_dec = declassified.clone();
+                    self.scan_handler_stmts_taint(
+                        then_body,
+                        &mut then_sec,
+                        &mut then_dec,
+                        handler_name,
+                        cmd_id,
+                    );
+                    if let Some(eb) = else_body {
+                        let mut else_sec = local_secrets.clone();
+                        let mut else_dec = declassified.clone();
+                        self.scan_handler_stmts_taint(
+                            eb,
+                            &mut else_sec,
+                            &mut else_dec,
+                            handler_name,
+                            cmd_id,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn propagate_lowered_machine_taint(
+        &mut self,
+        m: &LoweredMachineSpec,
+        word_offset: usize,
+        alias: Option<&str>,
+    ) {
+        let mut secret_field_indices: BTreeSet<usize> = BTreeSet::new();
+        for (fidx, f) in m.fields.iter().enumerate() {
+            let abs_start = word_offset.saturating_add(f.offset);
+            let abs_end = abs_start.saturating_add(f.word_count);
+            let spans_secret = (abs_start..abs_end).any(|w| self.is_secret_word(w));
+            let qualified_name = match alias {
+                Some(a) => format!("{a}.{}", f.name),
+                None => f.name.clone(),
+            };
+            if spans_secret
+                || self.is_secret_field_name(&f.name)
+                || self.is_secret_field_name(&qualified_name)
+            {
+                secret_field_indices.insert(fidx);
+            }
+        }
+
+        for h in &m.handlers {
+            let mut secret_scalars: BTreeSet<usize> = BTreeSet::new();
+            for aidx in 0..h.arg_count {
+                if self.is_secret_handler_arg_for(h.cmd_id, &h.name, aidx) {
+                    secret_scalars.insert(aidx);
+                }
+            }
+            if wexpr_uses_secret(&h.reply, &secret_field_indices, &secret_scalars, &[]) {
+                self.add_secret_reply_cmd(h.cmd_id);
+                self.add_secret_reply_handler(h.name.clone());
+            }
+            for em in &h.emits {
+                let port_name = m
+                    .effects
+                    .iter()
+                    .find(|e| e.tag == em.tag)
+                    .map(|e| e.name.as_str());
+                if let Some(pname) = port_name {
+                    for (arg_idx, aexpr) in em.args.iter().enumerate() {
+                        if wexpr_uses_secret(aexpr, &secret_field_indices, &secret_scalars, &[]) {
+                            self.add_secret_effect_arg(pname.to_string(), arg_idx);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Scans raw `.wrela` source for `state ... secret` declarations and `on` / `expose on`
@@ -286,6 +570,9 @@ impl SecretScrubber {
                     &detected.compose_aliases,
                 );
             }
+        }
+        for (port_name, arg_idx) in &detected.effect_args {
+            self.add_secret_effect_arg(port_name.clone(), *arg_idx);
         }
     }
 
@@ -354,8 +641,8 @@ impl SecretScrubber {
         }
     }
 
-    /// Returns the union of two scrubbers so diffing primary and shadow never leaks a word
-    /// or handler argument marked secret in either spec.
+    /// Returns the union of two scrubbers so diffing primary and shadow never leaks a word,
+    /// handler argument, reply, or effect argument marked secret in either spec.
     pub fn merge(&self, other: &Self) -> Self {
         let mut out = self.clone();
         out.word_indices.extend(other.word_indices.iter().copied());
@@ -365,6 +652,14 @@ impl SecretScrubber {
         out.handler_args.extend(other.handler_args.iter().copied());
         out.handler_name_args
             .extend(other.handler_name_args.iter().cloned());
+        out.secret_reply_cmds
+            .extend(other.secret_reply_cmds.iter().copied());
+        out.secret_reply_handlers
+            .extend(other.secret_reply_handlers.iter().cloned());
+        out.secret_effect_args
+            .extend(other.secret_effect_args.iter().cloned());
+        out.secret_effect_ports
+            .extend(other.secret_effect_ports.iter().cloned());
         out
     }
 
@@ -373,6 +668,87 @@ impl SecretScrubber {
             && self.field_names.is_empty()
             && self.handler_args.is_empty()
             && self.handler_name_args.is_empty()
+            && self.secret_reply_cmds.is_empty()
+            && self.secret_reply_handlers.is_empty()
+            && self.secret_effect_args.is_empty()
+            && self.secret_effect_ports.is_empty()
+    }
+
+    pub fn is_secret_reply(&self, cmd_id: u64, handler_name: &str) -> bool {
+        if self.secret_reply_cmds.contains(&cmd_id)
+            || self.secret_reply_handlers.contains(handler_name)
+            || self.is_secret_field_name(handler_name)
+        {
+            return true;
+        }
+        if let Some((_, leaf)) = handler_name.rsplit_once('.')
+            && (self.secret_reply_handlers.contains(leaf) || self.is_secret_field_name(leaf))
+        {
+            return true;
+        }
+        false
+    }
+
+    pub fn is_secret_effect_arg(&self, port: &str, arg_idx: usize) -> bool {
+        if self.secret_effect_ports.contains(port)
+            || self.is_secret_field_name(port)
+            || self
+                .secret_effect_args
+                .iter()
+                .any(|(p, idx)| *idx == arg_idx && p == port)
+        {
+            return true;
+        }
+        if let Some((_, leaf)) = port.rsplit_once('.')
+            && (self.secret_effect_ports.contains(leaf)
+                || self.is_secret_field_name(leaf)
+                || self
+                    .secret_effect_args
+                    .iter()
+                    .any(|(p, idx)| *idx == arg_idx && p == leaf))
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Serializes a handler reply, substituting `"[REDACTED_SECRET]"` if the reply is secret-tainted.
+    pub fn scrub_reply(&self, cmd_id: u64, handler_name: &str, reply: u64) -> JsonValue {
+        if self.is_secret_reply(cmd_id, handler_name) {
+            JsonValue::from(REDACTED_SECRET_MARKER)
+        } else {
+            JsonValue::Uint(reply)
+        }
+    }
+
+    /// Serializes outbound effect arguments, substituting `"[REDACTED_SECRET]"` for any secret arg.
+    pub fn scrub_effect_args(&self, port: &str, args: &[u64]) -> JsonValue {
+        JsonValue::Array(
+            args.iter()
+                .enumerate()
+                .map(|(idx, &v)| {
+                    if self.is_secret_effect_arg(port, idx) {
+                        JsonValue::from(REDACTED_SECRET_MARKER)
+                    } else {
+                        JsonValue::Uint(v)
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Formats outbound effect arguments into scrubbed human-readable strings (for `EffectSequenceDiff.reason`).
+    pub fn scrub_effect_args_strings(&self, port: &str, args: &[u64]) -> Vec<String> {
+        args.iter()
+            .enumerate()
+            .map(|(idx, &v)| {
+                if self.is_secret_effect_arg(port, idx) {
+                    REDACTED_SECRET_MARKER.to_string()
+                } else {
+                    v.to_string()
+                }
+            })
+            .collect()
     }
 
     pub fn is_secret_word(&self, idx: usize) -> bool {
@@ -523,25 +899,58 @@ impl SecretScrubber {
     }
 
     /// Recursively scrubs any JSON object key matching built-in credential/secret patterns
-    /// OR registered Core #3 secret field names to `"[REDACTED_SECRET]"`.
+    /// OR registered Core #3 secret field names to `"[REDACTED_SECRET]"`, while preserving
+    /// non-secret `topology` placement/replica service-name maps.
     pub fn scrub_json(&self, val: &JsonValue) -> JsonValue {
+        self.scrub_json_inner(val, false)
+    }
+
+    fn scrub_json_inner(&self, val: &JsonValue, in_topology_service_map: bool) -> JsonValue {
         match val {
-            JsonValue::Array(items) => {
-                JsonValue::Array(items.iter().map(|it| self.scrub_json(it)).collect())
-            }
+            JsonValue::Array(items) => JsonValue::Array(
+                items
+                    .iter()
+                    .map(|it| self.scrub_json_inner(it, in_topology_service_map))
+                    .collect(),
+            ),
             JsonValue::Object(entries) => JsonValue::Object(
                 entries
                     .iter()
                     .map(|(k, v)| {
-                        if self.is_secret_field_name(k) {
+                        if in_topology_service_map {
+                            (k.clone(), self.scrub_json_inner(v, true))
+                        } else if k == "topology" {
+                            (k.clone(), self.scrub_topology_json(v))
+                        } else if self.is_secret_field_name(k) {
                             (k.clone(), JsonValue::from(REDACTED_SECRET_MARKER))
                         } else {
-                            (k.clone(), self.scrub_json(v))
+                            (k.clone(), self.scrub_json_inner(v, false))
                         }
                     })
                     .collect(),
             ),
             other => other.clone(),
+        }
+    }
+
+    fn scrub_topology_json(&self, val: &JsonValue) -> JsonValue {
+        match val {
+            JsonValue::Object(entries) => JsonValue::Object(
+                entries
+                    .iter()
+                    .map(|(k, v)| {
+                        if k == "replicas" {
+                            // Topology `replicas` maps non-secret service names -> replica counts.
+                            (k.clone(), self.scrub_json_inner(v, true))
+                        } else if self.is_secret_field_name(k) {
+                            (k.clone(), JsonValue::from(REDACTED_SECRET_MARKER))
+                        } else {
+                            (k.clone(), self.scrub_json_inner(v, false))
+                        }
+                    })
+                    .collect(),
+            ),
+            other => self.scrub_json_inner(other, false),
         }
     }
 }
@@ -563,14 +972,278 @@ fn strip_brackets_from_path(s: &str) -> String {
 }
 
 pub(crate) fn is_builtin_secret_key(lower: &str) -> bool {
-    lower == "secret"
-        || lower.starts_with("secret_")
+    matches!(
+        lower,
+        "secret"
+            | "secrets"
+            | "password"
+            | "passwd"
+            | "api_key"
+            | "apikey"
+            | "private_key"
+            | "signing_key"
+            | "session_key"
+            | "access_key"
+            | "client_secret"
+            | "access_token"
+            | "refresh_token"
+            | "auth_token"
+            | "bearer_token"
+            | "session_token"
+            | "api_token"
+            | "secret_token"
+            | "auth_secret"
+            | "auth_key"
+            | "auth_pin"
+            | "auth_bearer"
+            | "auth_header"
+            | "auth_cookie"
+            | "authorization"
+            | "credential"
+            | "credentials"
+            | "cookie"
+    ) || lower.starts_with("secret_")
         || lower.ends_with("_secret")
-        || lower == "password"
         || lower.ends_with("_password")
-        || lower == "token"
+        || lower.ends_with("_passwd")
+        || lower.ends_with("_api_key")
+        || lower.ends_with("_apikey")
+        || lower.ends_with("_private_key")
+        || lower.ends_with("_signing_key")
         || lower.ends_with("_token")
-        || lower.starts_with("auth_")
+        || lower.ends_with("_credential")
+        || lower.ends_with("_credentials")
+        || lower.starts_with("private_")
+        || lower.starts_with("bearer_")
+}
+
+fn expr_uses_secret(
+    expr: &Expr,
+    secrets: &BTreeSet<String>,
+    declassified: &BTreeSet<String>,
+) -> bool {
+    match expr {
+        Expr::Var(v) => secrets.contains(v) && !declassified.contains(v),
+        Expr::OldVar(v) | Expr::Sum(v) | Expr::Len(v) => {
+            secrets.contains(&v.node) && !declassified.contains(&v.node)
+        }
+        Expr::FieldAccess { alias, field }
+        | Expr::OldField { alias, field }
+        | Expr::SumField { alias, field } => {
+            let q = format!("{}.{}", alias.node, field.node);
+            (secrets.contains(&field.node) || secrets.contains(&q))
+                && !declassified.contains(&field.node)
+                && !declassified.contains(&q)
+        }
+        Expr::Index { array, index } | Expr::OldIndex { array, index } => {
+            (secrets.contains(&array.node) && !declassified.contains(&array.node))
+                || expr_uses_secret(&index.node, secrets, declassified)
+        }
+        Expr::FieldIndex {
+            alias,
+            field,
+            index,
+        }
+        | Expr::OldFieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            let q = format!("{}.{}", alias.node, field.node);
+            ((secrets.contains(&field.node) || secrets.contains(&q))
+                && !declassified.contains(&field.node)
+                && !declassified.contains(&q))
+                || expr_uses_secret(&index.node, secrets, declassified)
+        }
+        Expr::Bit { target, index }
+        | Expr::SetBit { target, index }
+        | Expr::ClearBit { target, index } => {
+            expr_uses_secret(&target.node, secrets, declassified)
+                || expr_uses_secret(&index.node, secrets, declassified)
+        }
+        Expr::Popcount(e)
+        | Expr::Not(e)
+        | Expr::Neg(e)
+        | Expr::BitNot(e)
+        | Expr::Log2(e)
+        | Expr::LenExpr(e)
+        | Expr::OldExpr(e)
+        | Expr::SumExpr(e)
+        | Expr::Prob(e)
+        | Expr::Expected(e)
+        | Expr::Always(e)
+        | Expr::Eventually(e)
+        | Expr::Fair(e)
+        | Expr::CommonKnowledge(e)
+        | Expr::FrameOwns(e) => expr_uses_secret(&e.node, secrets, declassified),
+        Expr::Min { lhs, rhs }
+        | Expr::Max { lhs, rhs }
+        | Expr::Binary { lhs, rhs, .. }
+        | Expr::Until { lhs, rhs }
+        | Expr::FrameDisjoint { lhs, rhs } => {
+            expr_uses_secret(&lhs.node, secrets, declassified)
+                || expr_uses_secret(&rhs.node, secrets, declassified)
+        }
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_uses_secret(&cond.node, secrets, declassified)
+                || expr_uses_secret(&then_branch.node, secrets, declassified)
+                || expr_uses_secret(&else_branch.node, secrets, declassified)
+        }
+        Expr::Let { var, value, body } => {
+            let val_sec = expr_uses_secret(&value.node, secrets, declassified);
+            let mut inner = secrets.clone();
+            let mut inner_dec = declassified.clone();
+            if val_sec {
+                inner.insert(var.node.clone());
+                inner_dec.remove(&var.node);
+            } else {
+                inner.remove(&var.node);
+            }
+            expr_uses_secret(&body.node, &inner, &inner_dec)
+        }
+        Expr::SumRange { lo, hi, body, .. }
+        | Expr::Count { lo, hi, body, .. }
+        | Expr::Forall { lo, hi, body, .. }
+        | Expr::Exists { lo, hi, body, .. } => {
+            expr_uses_secret(&lo.node, secrets, declassified)
+                || expr_uses_secret(&hi.node, secrets, declassified)
+                || expr_uses_secret(&body.node, secrets, declassified)
+        }
+        Expr::ArrayLit(items) => items
+            .iter()
+            .any(|it| expr_uses_secret(&it.node, secrets, declassified)),
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|(_, v)| expr_uses_secret(&v.node, secrets, declassified)),
+        Expr::EnumVariant { args, .. } | Expr::Call { args, .. } => args
+            .iter()
+            .any(|a| expr_uses_secret(&a.node, secrets, declassified)),
+        Expr::PostfixField { base, .. } => expr_uses_secret(&base.node, secrets, declassified),
+        Expr::PostfixIndex { base, index } => {
+            expr_uses_secret(&base.node, secrets, declassified)
+                || expr_uses_secret(&index.node, secrets, declassified)
+        }
+        Expr::ForallTyped { body, .. } | Expr::ExistsTyped { body, .. } => {
+            expr_uses_secret(&body.node, secrets, declassified)
+        }
+        Expr::DistOver { target, over } => {
+            expr_uses_secret(&target.node, secrets, declassified)
+                || over
+                    .iter()
+                    .any(|o| expr_uses_secret(&o.node, secrets, declassified))
+        }
+        Expr::DoIntervene { value, .. } => expr_uses_secret(&value.node, secrets, declassified),
+        Expr::HappensBefore { first, second } => {
+            expr_uses_secret(&first.node, secrets, declassified)
+                || expr_uses_secret(&second.node, secrets, declassified)
+        }
+        Expr::Knows { pred, .. } => expr_uses_secret(&pred.node, secrets, declassified),
+        Expr::FrameRegion { base, len } => {
+            expr_uses_secret(&base.node, secrets, declassified)
+                || expr_uses_secret(&len.node, secrets, declassified)
+        }
+        Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::NewChan(_) | Expr::FrameEmp => false,
+    }
+}
+
+fn wexpr_uses_secret(
+    expr: &WExpr,
+    secret_fields: &BTreeSet<usize>,
+    secret_scalars: &BTreeSet<usize>,
+    bvar_secrets: &[bool],
+) -> bool {
+    match expr {
+        WExpr::Lit(_) | WExpr::ArrLen(_) | WExpr::OutWord(_) => false,
+        WExpr::Scalar(idx) => secret_scalars.contains(idx),
+        WExpr::State { field_idx, idx } | WExpr::OldState { field_idx, idx } => {
+            secret_fields.contains(field_idx)
+                || wexpr_uses_secret(idx, secret_fields, secret_scalars, bvar_secrets)
+        }
+        WExpr::ArrElem { idx, .. } => {
+            wexpr_uses_secret(idx, secret_fields, secret_scalars, bvar_secrets)
+        }
+        WExpr::BVar(depth) => {
+            let len = bvar_secrets.len();
+            *depth < len && bvar_secrets[len - 1 - *depth]
+        }
+        WExpr::BinOp { lhs, rhs, .. } => {
+            wexpr_uses_secret(lhs, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(rhs, secret_fields, secret_scalars, bvar_secrets)
+        }
+        WExpr::Bit { word, bit_idx }
+        | WExpr::SetBit { word, bit_idx }
+        | WExpr::ClearBit { word, bit_idx } => {
+            wexpr_uses_secret(word, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(bit_idx, secret_fields, secret_scalars, bvar_secrets)
+        }
+        WExpr::Popcount(w) => wexpr_uses_secret(w, secret_fields, secret_scalars, bvar_secrets),
+        WExpr::Ite {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            wpred_uses_secret(cond, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(then_expr, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(else_expr, secret_fields, secret_scalars, bvar_secrets)
+        }
+        WExpr::LetIn { val, body } => {
+            let vsec = wexpr_uses_secret(val, secret_fields, secret_scalars, bvar_secrets);
+            let mut next_bvars = bvar_secrets.to_vec();
+            next_bvars.push(vsec);
+            wexpr_uses_secret(body, secret_fields, secret_scalars, &next_bvars)
+        }
+        WExpr::SumRange { lo, hi, body } => {
+            let bound_sec = wexpr_uses_secret(lo, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(hi, secret_fields, secret_scalars, bvar_secrets);
+            let mut next_bvars = bvar_secrets.to_vec();
+            next_bvars.push(bound_sec);
+            bound_sec || wexpr_uses_secret(body, secret_fields, secret_scalars, &next_bvars)
+        }
+        WExpr::CountRange { lo, hi, body } => {
+            let bound_sec = wexpr_uses_secret(lo, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(hi, secret_fields, secret_scalars, bvar_secrets);
+            let mut next_bvars = bvar_secrets.to_vec();
+            next_bvars.push(bound_sec);
+            bound_sec || wpred_uses_secret(body, secret_fields, secret_scalars, &next_bvars)
+        }
+    }
+}
+
+fn wpred_uses_secret(
+    pred: &WPred,
+    secret_fields: &BTreeSet<usize>,
+    secret_scalars: &BTreeSet<usize>,
+    bvar_secrets: &[bool],
+) -> bool {
+    match pred {
+        WPred::Tt | WPred::Ff => false,
+        WPred::Cmp { lhs, rhs, .. } => {
+            wexpr_uses_secret(lhs, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(rhs, secret_fields, secret_scalars, bvar_secrets)
+        }
+        WPred::Not(p) => wpred_uses_secret(p, secret_fields, secret_scalars, bvar_secrets),
+        WPred::And(p, q) | WPred::Or(p, q) | WPred::Imp(p, q) | WPred::Iff(p, q) => {
+            wpred_uses_secret(p, secret_fields, secret_scalars, bvar_secrets)
+                || wpred_uses_secret(q, secret_fields, secret_scalars, bvar_secrets)
+        }
+        WPred::ForallR { lo, hi, body } | WPred::ExistsR { lo, hi, body } => {
+            let bound_sec = wexpr_uses_secret(lo, secret_fields, secret_scalars, bvar_secrets)
+                || wexpr_uses_secret(hi, secret_fields, secret_scalars, bvar_secrets);
+            let mut next_bvars = bvar_secrets.to_vec();
+            next_bvars.push(bound_sec);
+            bound_sec || wpred_uses_secret(body, secret_fields, secret_scalars, &next_bvars)
+        }
+        WPred::LetIn { val, body } => {
+            let vsec = wexpr_uses_secret(val, secret_fields, secret_scalars, bvar_secrets);
+            let mut next_bvars = bvar_secrets.to_vec();
+            next_bvars.push(vsec);
+            wpred_uses_secret(body, secret_fields, secret_scalars, &next_bvars)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -588,6 +1261,8 @@ struct DetectedWrelaSecrets {
     state_fields: Vec<(Option<String>, String)>,
     /// `(enclosing_machine_name, handler_name, arg_index)` pairs for `on` / `expose on` secret params.
     handler_args: Vec<(Option<String>, String, usize)>,
+    /// `(effect_port_name, arg_index)` pairs for `effect <port>(..., x: T secret)` params.
+    effect_args: Vec<(String, usize)>,
     /// `alias -> machine_name` mappings extracted from `compose` `use alias : Machine` declarations.
     compose_aliases: BTreeMap<String, String>,
     /// `expose on <ext>(...) -> <alias>.<handler>(...)` forwarding clauses in `compose`.
@@ -1064,6 +1739,23 @@ fn detect_secrets_in_wrela_source(source: &str) -> DetectedWrelaSecrets {
                     }
                 }
                 i = end;
+            }
+            // Effect declarations: `effect <port>(p0: U64, p1: U64 secret)`
+            ScanToken::Ident(kw) if !in_compose && brace_depth <= 1 && kw == "effect" => {
+                if let (Some(ScanToken::Ident(ename)), Some(ScanToken::LParen)) =
+                    (tokens.get(i + 1), tokens.get(i + 2))
+                    && let Some((after_params, param_slices)) =
+                        parse_paren_param_slices(&tokens, i + 2)
+                {
+                    for (arg_idx, pslice) in param_slices.iter().enumerate() {
+                        if param_slice_is_secret(pslice) {
+                            detected.effect_args.push((ename.clone(), arg_idx));
+                        }
+                    }
+                    i = after_params;
+                    continue;
+                }
+                i += 1;
             }
             // Handler declarations (single- or multi-line): `on <name>(p0: U64, p1: U64 secret)`
             ScanToken::Ident(kw) if !in_compose && brace_depth <= 1 && kw == "on" => {

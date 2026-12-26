@@ -13,11 +13,14 @@ use std::path::{Path, PathBuf};
 
 use wrela_dst::{DstConfig, DstReport, run_dst};
 use wrela_gate::cas::CasStore;
-use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_gate::elf::{
+    EffectRecord, ElfMode, VerifiedRunOutput, is_zkr_seed_word, run_verified_binary,
+};
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
+use wrela_gate::procgen::SplitMix64;
 use wrela_serve::{default_init_state, validate_state_domain};
-use wrela_spec::{BehaviorId, CheckedSpec, Digest, Hasher, LoweredSpec, check_bytes};
+use wrela_spec::{BehaviorId, CheckedSpec, Digest, Hasher, LoweredSpec, TopItem, check_bytes};
 
 use crate::storage::{TelemetryLayout, is_redacted_marker};
 
@@ -704,7 +707,15 @@ impl ReplayReport {
             (
                 "dst_replay",
                 match &self.dst_report {
-                    Some(rep) => rep.to_json(),
+                    Some(rep) => {
+                        let verified = self.verified_sha256
+                            && self
+                                .original_run
+                                .as_ref()
+                                .and_then(|r| r.matches_recorded_production)
+                                != Some(false);
+                        set_json_verified(rep.to_json(), verified)
+                    }
                     None => JsonValue::Null,
                 },
             ),
@@ -907,6 +918,36 @@ pub fn replay_slice(
             _ => None,
         };
 
+        // Populate `dst_replay` cleanly from the verified deterministic event replay so
+        // `dst_replay.verified` is always accurately `true`/`false` (never `null`)!
+        let dst_report = original_run
+            .as_ref()
+            .or(candidate_run.as_ref())
+            .map(|run| DstReport {
+                spec_name: run
+                    .spec_name
+                    .clone()
+                    .unwrap_or_else(|| "verified_replay".to_string()),
+                behavior_id: run.behavior_id,
+                receipt_id: run.receipt_id,
+                kernel_id: trusted_kid,
+                seed: run.entropy_seed,
+                steps: run.steps.len(),
+                executed: run.steps.len() as u64,
+                accepted: run.accepted_count,
+                rejected: run.rejected_count,
+                dropped: 0,
+                duplicated: 0,
+                reordered: 0,
+                timer_skews: 0,
+                pre_fsync_crashes: 0,
+                post_fsync_crashes: 0,
+                effects_dispatched: run.effects_count,
+                invariants_checked: run.steps.len() as u64,
+                trace_digest: run.replay_digest,
+                final_state: run.final_state.clone(),
+            });
+
         return Ok(ReplayReport {
             slice_digest,
             slice_path,
@@ -915,7 +956,7 @@ pub fn replay_slice(
             original_run,
             candidate_run,
             comparison,
-            dst_report: None,
+            dst_report,
         });
     }
 
@@ -936,12 +977,15 @@ pub fn replay_slice(
         } else {
             None
         };
+        let deterministic_seed = if raw_slice.get("entropy_seed").is_some()
+            || raw_slice.get("seed").is_some()
+        {
+            slice.entropy_seed
+        } else {
+            derive_fallback_entropy_seed(slice_digest, spec.behavior_id)
+        };
         let cfg = DstConfig {
-            seed: if slice.entropy_seed == 0 {
-                1
-            } else {
-                slice.entropy_seed
-            },
+            seed: deterministic_seed,
             steps,
             init_state,
             allow_budget_mismatch: opts.allow_budget_mismatch,
@@ -1036,6 +1080,13 @@ pub fn execute_verified_replay_with_overrides(
         }
     }
 
+    // Refuse non-deterministic live hardware Zkr `seed` instructions during deterministic replay.
+    if verified.words.iter().any(|&w| is_zkr_seed_word(w)) {
+        return Err(format!(
+            "cannot replay binary {behavior_id} deterministically: binary executes unseeded hardware Zkr `seed` instruction (non-deterministic under qemu-riscv64)"
+        ));
+    }
+
     // Attempt to recover checked spec from CAS `spec_digest` when caller did not pass `--spec`,
     // enabling automatic handler-name resolution, domain validation, and exact `max_effects`.
     let recovered_spec = if checked_override.is_none() {
@@ -1047,10 +1098,24 @@ pub fn execute_verified_replay_with_overrides(
 
     let pre_state = resolve_replay_pre_state(slice, effective_spec, secret_overrides)?;
 
-    // Resolve all event args up front so redacted arg slots fail closed before any execution.
+    // Resolve all event args up front so redacted arg slots fail closed before any execution,
+    // deterministically deriving any omitted `Entropy`-typed handler arguments from
+    // `SplitMix64::new(slice.entropy_seed)`!
+    let mut step_rng = SplitMix64::new(slice.entropy_seed ^ 0x517c_c1b7_2722_0a95);
     let mut resolved_event_args: Vec<[u64; 3]> = Vec::with_capacity(slice.events.len());
     for (idx, ev) in slice.events.iter().enumerate() {
-        resolved_event_args.push(resolve_replay_event_args(idx, ev, arg_secret_overrides)?);
+        let mut args = resolve_replay_event_args(idx, ev, arg_secret_overrides)?;
+        let step_entropy = step_rng.next_u64();
+        if let Some(spec) = effective_spec
+            && let Ok(cmd) = ev.resolve_cmd(Some(spec))
+        {
+            for ent_arg_idx in entropy_param_indices(spec, cmd) {
+                if ent_arg_idx < 3 && args[ent_arg_idx] == 0 && slice.entropy_seed != 0 {
+                    args[ent_arg_idx] = step_entropy;
+                }
+            }
+        }
+        resolved_event_args.push(args);
     }
 
     let out_words = pre_state.len();
@@ -1508,4 +1573,54 @@ fn effect_to_json(eff: EffectRecord) -> JsonValue {
         ("arg1", JsonValue::Uint(eff.arg1)),
         ("arg2", JsonValue::Uint(eff.arg2)),
     ])
+}
+
+fn set_json_verified(val: JsonValue, verified: bool) -> JsonValue {
+    match val {
+        JsonValue::Object(mut entries) => {
+            if let Some((_, v)) = entries.iter_mut().find(|(k, _)| k == "verified") {
+                *v = JsonValue::Bool(verified);
+            } else {
+                entries.push(("verified".to_string(), JsonValue::Bool(verified)));
+            }
+            JsonValue::Object(entries)
+        }
+        other => other,
+    }
+}
+
+fn derive_fallback_entropy_seed(slice_digest: Digest, behavior_id: BehaviorId) -> u64 {
+    let mut h = Hasher::new();
+    h.update_domain("wrela.obs.replay.seed.v1");
+    h.update_len_prefixed(slice_digest.as_bytes());
+    h.update_len_prefixed(behavior_id.as_bytes());
+    let dig = h.finalize();
+    let b = dig.as_bytes();
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+
+fn entropy_param_indices(spec: &CheckedSpec, cmd_id: u64) -> Vec<usize> {
+    let Some(hm) = spec.handlers().iter().find(|h| h.cmd_id == cmd_id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in &spec.ast.items {
+        if let TopItem::Machine(m) = item {
+            for h in &m.handlers {
+                if h.name.node == hm.name
+                    || hm
+                        .name
+                        .rsplit_once('.')
+                        .is_some_and(|(_, leaf)| leaf == h.name.node)
+                {
+                    for (idx, p) in h.params.iter().enumerate() {
+                        if matches!(p.ty.node, wrela_spec::TypeExpr::Entropy) {
+                            out.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -446,6 +446,7 @@ fn live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_seman
     //   Shadow 2 ACCEPTS identically (zero behavioral diff, strictly better critic score due to lower CostVec!).
     let ev1 = parse_json(r#"{"handler":"bump","args":[2,0],"entropy_seed":777}"#).unwrap();
     let out1 = rt.process_event(&ev1).unwrap();
+    rt.flush_shadows().unwrap();
     assert!(matches!(
         out1,
         EventOutcome::Accepted {
@@ -492,6 +493,7 @@ fn live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_seman
     //   ZERO shadow `notify` or `audit` effects ever touch Primary's `--out-log` or WAL!
     let ev2 = parse_json(r#"{"handler":"bump","args":[6,0],"entropy_seed":888}"#).unwrap();
     let out2 = rt.process_event(&ev2).unwrap();
+    let _ = rt.flush_telemetry().unwrap();
     assert!(matches!(
         out2,
         EventOutcome::Accepted {
@@ -730,6 +732,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
     .unwrap();
     let out1 = rt.process_event(&ev1).unwrap();
     assert!(matches!(out1, EventOutcome::Accepted { reply: 13, .. }));
+    let _ = rt.flush_telemetry().unwrap();
 
     // Switch sink to PrometheusFile and process Event 2 (rejected!)
     rt.set_telemetry_policy(TelemetryPolicy {
@@ -745,6 +748,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
     .unwrap();
     let out2 = rt.process_event(&ev2).unwrap();
     assert!(matches!(out2, EventOutcome::Rejected { .. }));
+    let _ = rt.flush_telemetry().unwrap();
 
     // Switch sink to live loopback `wrela_collector:<addr>` and process 2 more events!
     rt.set_telemetry_policy(TelemetryPolicy {
@@ -755,7 +759,9 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
     })
     .unwrap();
     let _ = rt.process_event(&ev1).unwrap();
+    let _ = rt.flush_telemetry().unwrap();
     let _ = rt.process_event(&ev2).unwrap();
+    let _ = rt.flush_telemetry().unwrap();
 
     let collector_lines = collector_thread.join().unwrap();
     assert_eq!(collector_lines.len(), 2);
@@ -1542,6 +1548,7 @@ fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
     let ev = parse_json(r#"{"handler":"bump","args":[4,999999],"entropy_seed":1234}"#).unwrap();
     let out = rt.process_event(&ev).unwrap();
     assert!(matches!(out, EventOutcome::Accepted { reply: 14, .. }));
+    let _ = rt.flush_telemetry().unwrap();
 
     // 1. Verify `runs/<run_id>.json` contains 4-axis `cost_bound` (`{alu, mem, branch, mul_div, total}`) and `timestamp_unix_secs`.
     let run_id = rt.run_id().unwrap().to_string();
@@ -1576,13 +1583,17 @@ fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
 
     // 3. Verify `replays/<sha256>` emits plural `events` with `recorded`, `pre_state`,
     //    `redacted_word_indices`, `redacted_arg_indices`, `spec_name`, `behavior_id`,
-    //    `receipt_id`, `timestamp_unix_secs`, AND preserves `primary_outcome`.
+    //    `receipt_id`, preserves `primary_outcome`, AND omits wall-clock `timestamp_unix_secs`
+    //    so identical replay slices deduplicate to the exact same content-addressed SHA-256!
     let dig = rt.last_replay_digest().unwrap();
     let slice = read_replay_slice(&telemetry_dir, dig).unwrap();
     assert_eq!(slice.req_str("spec_name").unwrap(), "vault_primary");
     assert_eq!(slice.req_str("behavior_id").unwrap(), checked.behavior_id.to_hex());
     assert_eq!(slice.req_str("receipt_id").unwrap(), receipt_id.to_hex());
-    assert!(slice.req_u64("timestamp_unix_secs").unwrap() > 0);
+    assert!(
+        slice.get("timestamp_unix_secs").is_none(),
+        "content-addressed replay slices must omit wall-clock timestamp_unix_secs for dedup"
+    );
     let pre = slice.req_array("pre_state").unwrap();
     assert_eq!(pre[0].as_u64(), Some(10));
     assert_eq!(pre[1].as_str(), Some(REDACTED_SECRET_MARKER));
@@ -1615,7 +1626,7 @@ fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
 
     // 4. Verify exact TTL boundary `age >= retention_secs` (600s).
     let ts_file = telemetry_dir.join("replays").join(sha256(b"boundary_test").to_hex());
-    let base_secs = slice.req_u64("timestamp_unix_secs").unwrap();
+    let base_secs = run_doc.req_u64("timestamp_unix_secs").unwrap();
     fs::write(
         &ts_file,
         format!(r#"{{"timestamp_unix_secs":{base_secs}}}"#),
@@ -2157,6 +2168,7 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     let _ = rt_shift
         .process_event(&parse_json(r#"{"handler":"bump","args":[3,555666777]}"#).unwrap())
         .unwrap();
+    rt_shift.flush_shadows().unwrap();
 
     // State diff MUST redact word 1 even though Primary calls it public `slot_b` (Shadow calls it `auth_pin`)!
     let diffs = rt_shift.last_shadow_diffs();
@@ -2344,6 +2356,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
         let ev = parse_json(&format!(r#"{{"handler":"bump","args":[{step},0]}}"#)).unwrap();
         let _ = rt.process_event(&ev).unwrap();
     }
+    let _ = rt.flush_telemetry().unwrap();
     let diffs_path = tel_trim.join("shadow_diffs.zst");
     let before_trim_recs = read_zst_ndjson(&diffs_path).unwrap();
     assert_eq!(before_trim_recs.len(), 25);
@@ -2357,10 +2370,13 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     .unwrap()
     .len();
     let metrics_size = fs::metadata(tel_trim.join("metrics.zst")).unwrap().len();
+    let events_size = fs::metadata(tel_trim.join("events.zst"))
+        .map(|m| m.len())
+        .unwrap_or(0);
     let diffs_size = fs::metadata(&diffs_path).unwrap().len();
     assert!(diffs_size > 200);
-    // Pick a tight budget that leaves room for run manifest + metrics + roughly half of diffs.
-    let tight_cap = run_manifest_size + metrics_size + (diffs_size * 2 / 3);
+    // Pick a tight budget that leaves room for run manifest + metrics + events + roughly 2/3 of diffs.
+    let tight_cap = run_manifest_size + metrics_size + events_size + (diffs_size * 2 / 3);
     rt.set_telemetry_policy(TelemetryPolicy {
         retention_secs: 3600,
         max_size_bytes: tight_cap,
@@ -2391,6 +2407,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     let _ = rt
         .process_event(&parse_json(r#"{"handler":"bump","args":[26,0]}"#).unwrap())
         .unwrap();
+    let _ = rt.flush_telemetry().unwrap();
 
     let post_flush_recs = read_zst_ndjson(&diffs_path).unwrap();
     assert_eq!(
@@ -2706,6 +2723,787 @@ fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
         Some(REDACTED_SECRET_MARKER)
     );
     assert_eq!(scrubbed.req_array("final_state").unwrap()[0].as_u64(), Some(10));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// Audit Closure Regression Tests (Items 7, 8, 9, 10)
+// ===========================================================================
+
+#[test]
+fn async_shadows_restart_sync_capability_denied_replay_digest_and_dedup() {
+    let dir = temp_dir("async_shadow_sync_dedup");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"async_shadow_kid"));
+
+    let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let shadow_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let primary_words = build_vault_words(1, 0, false, 0, 0);
+    let shadow_words = build_vault_words(5, 1, true, 0, 0);
+
+    admit_machine_with_cost(
+        &cas,
+        &primary_checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &primary_words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec { alu: 40, mem: 16, branch: 6, mul_div: 0 },
+    );
+    admit_machine_with_cost(
+        &cas,
+        &shadow_checked,
+        VAULT_SHADOW_STRICT_SPEC.as_bytes(),
+        &shadow_words,
+        kid,
+        CostBound::from_linear(0, 72, 0, 28, 0, 10, 0, 0),
+        CostVec { alu: 52, mem: 22, branch: 6, mul_div: 0 },
+    );
+
+    let state_file = dir.join("vault.state.json");
+    let tel_dir = dir.join("telemetry");
+    let manifest_ok = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+
+    // 1. Run 2 events -> `flush_telemetry()` writes replay slice BEFORE `shadow_diffs.zst` so
+    //    `shadow_diffs.zst` carries REAL non-empty `replay_digest` AND persists `<state_file>.shadows.json`!
+    {
+        let mut rt = ServeRuntime::load_with_options(
+            primary_checked.clone(),
+            manifest_ok.clone(),
+            &cas,
+            kid,
+            ServeOptions::from_config(ServeConfig {
+                state_file: Some(state_file.clone()),
+                init_state: None,
+                out_log: None,
+                telemetry_dir: Some(tel_dir.clone()),
+                allow_budget_mismatch: false,
+            })
+            .with_telemetry_policy(TelemetryPolicy {
+                replays: ReplayCapturePolicy::OnDivergenceOrReject,
+                ..TelemetryPolicy::default()
+            })
+            .with_shadow(ShadowTarget::new(shadow_checked.clone()).with_id("shad_sync")),
+        )
+        .unwrap();
+
+        let _ = rt
+            .process_event(&parse_json(r#"{"handler":"bump","args":[6,0]}"#).unwrap())
+            .unwrap();
+        let _ = rt.flush_telemetry().unwrap();
+        assert_eq!(rt.state()[0], 16);
+        assert_eq!(rt.shadow_runtime().instances()[0].state()[0], 16);
+
+        let diffs = read_zst_ndjson(&tel_dir.join("shadow_diffs.zst")).unwrap();
+        assert_eq!(diffs.len(), 1);
+        let rd = diffs[0]
+            .req_str("replay_digest")
+            .expect("shadow_diffs.zst MUST carry real non-empty replay_digest!");
+        assert_eq!(rd.len(), 64);
+        let dig = Digest::from_hex(rd).unwrap();
+        assert!(read_replay_slice(&tel_dir, dig).is_ok());
+
+        let sp = shadow_state_path(&state_file);
+        assert!(sp.is_file(), "<state_file>.shadows.json must be persisted");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&sp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    // 2. Restart `ServeRuntime`: shadow MUST resume at persisted state `[16, 0]`, NOT reset to `[10, 0]`!
+    {
+        let rt_restarted = ServeRuntime::load_with_options(
+            primary_checked.clone(),
+            manifest_ok.clone(),
+            &cas,
+            kid,
+            ServeOptions::from_config(ServeConfig {
+                state_file: Some(state_file.clone()),
+                init_state: None,
+                out_log: None,
+                telemetry_dir: None,
+                allow_budget_mismatch: false,
+            })
+            .with_shadow(ShadowTarget::new(shadow_checked.clone()).with_id("shad_sync")),
+        )
+        .unwrap();
+        assert_eq!(rt_restarted.state()[0], 16);
+        assert_eq!(
+            rt_restarted.shadow_runtime().instances()[0].state()[0],
+            16,
+            "shadow state MUST stay synchronized across restart!"
+        );
+    }
+
+    // 3. Primary `CapabilityDenied`: shadow reports `decision_diff` AND rolls back its own state
+    //    so it does NOT stay permanently desynced on subsequent events!
+    {
+        let manifest_deny = CapabilityManifest::from_json(
+            &parse_json(r#"{"allowed_effects":[]}"#).unwrap(),
+        )
+        .unwrap();
+        let mut rt_cap = ServeRuntime::load_with_options(
+            primary_checked.clone(),
+            manifest_deny,
+            &cas,
+            kid,
+            ServeOptions::from_config(ServeConfig {
+                state_file: None,
+                init_state: Some(vec![10, 0]),
+                out_log: None,
+                telemetry_dir: None,
+                allow_budget_mismatch: false,
+            })
+            .with_shadow(
+                ShadowTarget::new(shadow_checked.clone())
+                    .with_id("shad_cap")
+                    .with_init_state(vec![10, 0]),
+            ),
+        )
+        .unwrap();
+        let out = rt_cap
+            .process_event(&parse_json(r#"{"handler":"bump","args":[6,0]}"#).unwrap())
+            .unwrap();
+        assert!(matches!(out, EventOutcome::CapabilityDenied { .. }));
+        rt_cap.flush_shadows().unwrap();
+        let diffs = rt_cap.last_shadow_diffs();
+        assert_eq!(diffs.len(), 1);
+        assert!(diffs[0].decision_diff);
+        assert_eq!(diffs[0].primary_decision, "capability_denied");
+        assert_eq!(diffs[0].shadow_decision, "ok");
+        assert_eq!(rt_cap.state(), &[10, 0]);
+        assert_eq!(
+            rt_cap.shadow_runtime().instances()[0].state(),
+            &[10, 0],
+            "shadow state must roll back on primary CapabilityDenied to avoid permanent desync"
+        );
+    }
+
+    // 4. Content-addressed replay deduplication: two identical events at different times produce
+    //    the EXACT SAME SHA-256 replay slice digest (zero wall-clock timestamp in hash)!
+    {
+        let tel_dedup = dir.join("tel_dedup");
+        let run_once = |tel_path: &Path| -> Digest {
+            let mut rt = ServeRuntime::load_with_options(
+                primary_checked.clone(),
+                manifest_ok.clone(),
+                &cas,
+                kid,
+                ServeOptions::from_config(ServeConfig {
+                    state_file: None,
+                    init_state: Some(vec![10, 0]),
+                    out_log: None,
+                    telemetry_dir: Some(tel_path.to_path_buf()),
+                    allow_budget_mismatch: false,
+                })
+                .with_telemetry_policy(TelemetryPolicy {
+                    replays: ReplayCapturePolicy::Always,
+                    ..TelemetryPolicy::default()
+                }),
+            )
+            .unwrap();
+            let _ = rt
+                .process_event(&parse_json(r#"{"handler":"bump","args":[3,0],"entropy_seed":99}"#).unwrap())
+                .unwrap();
+            let _ = rt.flush_telemetry().unwrap();
+            rt.last_replay_digest().unwrap()
+        };
+        let dig1 = run_once(&tel_dedup);
+        let dig2 = run_once(&tel_dedup);
+        assert_eq!(
+            dig1, dig2,
+            "identical replay slices MUST deduplicate to the exact same content-addressed SHA-256!"
+        );
+    }
+
+    // 5. Non-blocking bounded async shadow queue overflow:
+    //    Block shadow worker on event #0 until primary submits `SHADOW_QUEUE_CAPACITY + 10` events ->
+    //    primary MUST NEVER stall, and overflow MUST increment `shadow_dropped_events() >= 1`!
+    {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering as AtomicOrd},
+        };
+        let release = Arc::new(AtomicBool::new(false));
+        let release_c = Arc::clone(&release);
+        let blocked_once = Arc::new(AtomicBool::new(false));
+        let mut rt_ovf = ServeRuntime::load_with_options(
+            primary_checked,
+            manifest_ok,
+            &cas,
+            kid,
+            ServeOptions::from_config(ServeConfig {
+                state_file: None,
+                init_state: Some(vec![10, 0]),
+                out_log: None,
+                telemetry_dir: None,
+                allow_budget_mismatch: false,
+            })
+            .with_shadow(
+                ShadowTarget::new(shadow_checked)
+                    .with_id("shad_overflow")
+                    .with_init_state(vec![10, 0]),
+            ),
+        )
+        .unwrap();
+        rt_ovf.set_critic(Box::new(FnCritic(move |_ctx: &CriticContext<'_>| {
+            if !blocked_once.swap(true, AtomicOrd::AcqRel) {
+                let start = std::time::Instant::now();
+                while !release_c.load(AtomicOrd::Acquire)
+                    && start.elapsed() < Duration::from_secs(5)
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            0
+        })));
+
+        let ev = parse_json(r#"{"handler":"bump","args":[1,0]}"#).unwrap();
+        let burst = SHADOW_QUEUE_CAPACITY + 10;
+        for _ in 0..burst {
+            let _ = rt_ovf.process_event(&ev).unwrap();
+        }
+        assert!(
+            rt_ovf.shadow_dropped_events() >= 1,
+            "exceeding SHADOW_QUEUE_CAPACITY ({SHADOW_QUEUE_CAPACITY}) while worker is busy MUST drop non-blockingly and increment shadow_dropped_events"
+        );
+        release.store(true, AtomicOrd::Release);
+        rt_ovf.flush_shadows().unwrap();
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn secret_scrubbing_completeness_zero_1bit_oracle_and_topology_preservation() {
+    const SECRET_A: u64 = 0x1122_3344_5566_7788;
+    const SECRET_B: u64 = 0x99AA_BBCC_DDEE_FF00;
+
+    let dir = temp_dir("secret_oracle_and_taint");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"secret_oracle_kid"));
+
+    // 1. Zero 1-bit secret equality oracle in `state_diff`:
+    //    Equal secret words vs unequal secret words MUST produce byte-for-byte identical
+    //    `state_diff`, `state_diff_diverged == false`, and `diverged == false`!
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = build_vault_words(1, 0, false, 0, 0);
+    admit_machine_with_cost(
+        &cas,
+        &checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec { alu: 40, mem: 16, branch: 6, mul_div: 0 },
+    );
+
+    let run_shadow_compare = |shadow_secret: u64| -> (bool, bool, String) {
+        let manifest = CapabilityManifest::from_json(
+            &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+        )
+        .unwrap();
+        let scrubber = SecretScrubber::from_indices([1]);
+        let mut rt = ServeRuntime::load_with_options(
+            checked.clone(),
+            manifest,
+            &cas,
+            kid,
+            ServeOptions::from_config(ServeConfig {
+                state_file: None,
+                init_state: Some(vec![10, SECRET_A]),
+                out_log: None,
+                telemetry_dir: None,
+                allow_budget_mismatch: false,
+            })
+            .with_secret_scrubber(scrubber.clone())
+            .with_shadow(
+                ShadowTarget::new(checked.clone())
+                    .with_id("shad_oracle")
+                    .with_init_state(vec![10, shadow_secret]),
+            ),
+        )
+        .unwrap();
+        let _ = rt
+            .process_event(&parse_json(r#"{"handler":"bump","args":[2,0]}"#).unwrap())
+            .unwrap();
+        rt.flush_shadows().unwrap();
+        let d = &rt.last_shadow_diffs()[0];
+        let sd_json = d.to_json(&scrubber).get("state_diff").unwrap().to_canonical_string();
+        (d.diverged, d.state_diff_diverged, sd_json)
+    };
+
+    let (eq_div, eq_sdiv, eq_sd_json) = run_shadow_compare(SECRET_A);
+    let (neq_div, neq_sdiv, neq_sd_json) = run_shadow_compare(SECRET_B);
+    assert!(!eq_div && !neq_div, "secret-only equality must NOT flip `diverged`");
+    assert!(
+        !eq_sdiv && !neq_sdiv,
+        "secret-only equality must NOT flip `state_diff_diverged`"
+    );
+    assert_eq!(
+        eq_sd_json, neq_sd_json,
+        "1-BIT ORACLE LEAK: state_diff differed between equal and unequal secret words!"
+    );
+    assert!(eq_sd_json.contains(REDACTED_SECRET_MARKER));
+    assert!(eq_sd_json.contains("\"diverged\":null"));
+
+    // 2. Secret-tainted `reply`, `effects[*].args`, `EffectSequenceDiff.reason`, `--out-log`,
+    //    AND adapter journals MUST ALL be scrubbed!
+    const TAINTED_REPLY_EFFECT_SPEC: &str = r#"
+machine tainted_vault {
+  state durable count : U64 = 10
+  state durable secret_key : U64 secret = 0
+  effect audit(v : U64 secret)
+  invariant count >= 0
+
+  on leak_test(delta : U64) -> Result<U64 secret, Reject> {
+    require delta > 0
+    next count = count + delta
+    emit audit(secret_key)
+    reply ok(secret_key)
+  }
+
+  budget steps <= 256
+  budget effects <= 4
+}
+"#;
+    let tainted_checked = check_bytes(TAINTED_REPLY_EFFECT_SPEC.as_bytes(), DEFAULTS).unwrap();
+    // Binary emits audit(secret_key) and replies ok(secret_key)!
+    let build_tainted_words = |mutate_eff_arg: bool| -> Vec<u32> {
+        let mut w = vec![
+            enc_ld(5, 10, 0),    // 0: t0 = count
+            enc_ld(6, 10, 8),    // 1: t1 = secret_key
+            enc_add(5, 5, 13),   // 2: count += delta
+            enc_sd(16, 5, 0),    // 3: OUT[0] = count
+            enc_sd(16, 6, 8),    // 4: OUT[1] = secret_key
+            enc_sd(17, 0, 0),    // 5: eff0.tag = 0 (audit)
+        ];
+        if mutate_eff_arg {
+            // Mutate eff0.arg0 slightly so EffectSequenceDiff triggers a `reason` string!
+            w.push(enc_addi(7, 6, 1)); // t2 = secret_key + 1
+            w.push(enc_sd(17, 7, 8));  // eff0.arg0 = secret_key + 1
+        } else {
+            w.push(enc_sd(17, 6, 8));  // eff0.arg0 = secret_key
+        }
+        w.push(enc_addi(10, 0, 0));    // status = 0
+        w.push(enc_addi(11, 6, 0));    // reply = secret_key
+        w.push(enc_addi(12, 0, 1));    // effect_count = 1
+        w.push(RET);
+        w
+    };
+    let p_taint_words = build_tainted_words(false);
+    let s_taint_words = build_tainted_words(true);
+    let tainted_shadow_spec = TAINTED_REPLY_EFFECT_SPEC.replace("machine tainted_vault", "machine tainted_vault_shadow");
+    let tainted_shadow_checked = check_bytes(tainted_shadow_spec.as_bytes(), DEFAULTS).unwrap();
+    let p_taint_rcpt = admit_machine_with_cost(
+        &cas,
+        &tainted_checked,
+        TAINTED_REPLY_EFFECT_SPEC.as_bytes(),
+        &p_taint_words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec { alu: 24, mem: 10, branch: 4, mul_div: 0 },
+    );
+    let s_taint_rcpt = admit_machine_with_cost(
+        &cas,
+        &tainted_shadow_checked,
+        tainted_shadow_spec.as_bytes(),
+        &s_taint_words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec { alu: 18, mem: 8, branch: 2, mul_div: 0 },
+    );
+
+    let out_log = dir.join("tainted_out.ndjson");
+    let pg_journal = dir.join("tainted_pg.ndjson");
+    let tel_taint = dir.join("tel_taint");
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+    let mut rt_taint = ServeRuntime::load_with_options(
+        tainted_checked.clone(),
+        manifest,
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: Some(vec![10, SECRET_A]),
+            out_log: Some(out_log.clone()),
+            telemetry_dir: Some(tel_taint.clone()),
+            allow_budget_mismatch: false,
+        })
+        .with_primary_receipt_id(p_taint_rcpt)
+        .with_primary_source(TAINTED_REPLY_EFFECT_SPEC)
+        .with_telemetry_policy(TelemetryPolicy {
+            replays: ReplayCapturePolicy::Always,
+            ..TelemetryPolicy::default()
+        })
+        .with_shadow(
+            ShadowTarget::new(tainted_shadow_checked)
+                .with_id("shad_taint")
+                .with_receipt_id(s_taint_rcpt)
+                .with_init_state(vec![10, SECRET_A]),
+        ),
+    )
+    .unwrap();
+    rt_taint
+        .register_adapter(Box::new(
+            PostgresAdapter::new(&pg_journal).with_ports(vec!["audit".to_string()]),
+        ))
+        .unwrap();
+
+    let _ = rt_taint
+        .process_event(&parse_json(r#"{"handler":"leak_test","args":[1]}"#).unwrap())
+        .unwrap();
+    let _ = rt_taint.flush_telemetry().unwrap();
+
+    let secret_a_str = SECRET_A.to_string();
+    let secret_a_plus1_str = SECRET_A.wrapping_add(1).to_string();
+    let mut check_paths = vec![out_log, pg_journal];
+    collect_all_files_recursively(&tel_taint, &mut check_paths);
+    for p in &check_paths {
+        let raw = fs::read(p).unwrap();
+        let decomp = maybe_decompress_zstd(&raw).unwrap();
+        let text = String::from_utf8_lossy(&decomp);
+        assert!(
+            !text.contains(&secret_a_str) && !text.contains(&secret_a_plus1_str),
+            "SECRET LEAK in {}:\n{text}",
+            p.display()
+        );
+    }
+
+    // 3. Non-secret topology service names (`"token"`, `"auth_service"`) MUST NOT be corrupted
+    //    in `runs/*.json`, while real secret fields (`"access_token"`, `"api_key"`) ARE scrubbed!
+    let topo = TopologyBinding::from_json(
+        &parse_json(
+            r#"{
+                "cluster_name": "prod",
+                "nodes": 5,
+                "replicas": {"token": 2, "auth_service": 3},
+                "failure_domains": {"policy": "single_zone"},
+                "placement": [
+                    {"service": "token", "target_isa": "rv64im", "zone": "us-east-1a"},
+                    {"service": "auth_service", "target_isa": "rv64im", "zone": "us-east-1a"}
+                ]
+            }"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let scrubber = SecretScrubber::new();
+    let scrubbed_doc = scrubber.scrub_json(&wrela_gate::json::JsonValue::object(vec![
+        ("topology", topo.to_json()),
+        ("access_token", wrela_gate::json::JsonValue::from("super_secret_tok")),
+        ("api_key", wrela_gate::json::JsonValue::from("super_secret_key")),
+    ]));
+    let topo_replicas = scrubbed_doc
+        .req_object("topology")
+        .unwrap()
+        .req_object("replicas")
+        .unwrap();
+    assert_eq!(topo_replicas.req_u64("token").unwrap(), 2);
+    assert_eq!(topo_replicas.req_u64("auth_service").unwrap(), 3);
+    assert_eq!(
+        scrubbed_doc.req_str("access_token").unwrap(),
+        REDACTED_SECRET_MARKER
+    );
+    assert_eq!(
+        scrubbed_doc.req_str("api_key").unwrap(),
+        REDACTED_SECRET_MARKER
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topology() {
+    let dir = temp_dir("cardinality_batch_otlp_adapters");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"card_batch_kid"));
+
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = build_vault_words(1, 0, false, 0, 0);
+    admit_machine_with_cost(
+        &cas,
+        &checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec { alu: 40, mem: 16, branch: 6, mul_div: 0 },
+    );
+
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit","pg_commit","rmq_ack"],"allow_tcp_send":true}"#)
+            .unwrap(),
+    )
+    .unwrap();
+
+    // 1. Batched zstd (0 mid-stream flushes for 20 events < batch size 32) + cardinality cap (<= 256)
+    //    + valid OTLP `resourceMetrics` JSON schema!
+    let tel_dir = dir.join("tel_batch");
+    let otlp_path = dir.join("otlp_valid.json");
+    let mut rt = ServeRuntime::load_with_options(
+        checked,
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeOptions::from_config(ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: Some(tel_dir.clone()),
+            allow_budget_mismatch: false,
+        })
+        .with_telemetry_policy(TelemetryPolicy {
+            sink: TelemetrySink::OtlpFile(otlp_path.clone()),
+            ..TelemetryPolicy::default()
+        }),
+    )
+    .unwrap();
+
+    // 20 normal events -> 0 zstd flushes mid-stream!
+    for i in 1..=20u64 {
+        let _ = rt
+            .process_event(&parse_json(&format!(r#"{{"handler":"bump","args":[{i},0]}}"#)).unwrap())
+            .unwrap();
+    }
+    assert_eq!(
+        rt.telemetry_zstd_flush_count(),
+        0,
+        "20 events (< batch size 32) MUST perform 0 mid-stream zstd spawns!"
+    );
+
+    // Flood 320 unknown numeric cmd IDs -> handler cardinality MUST stay <= 256 (`__unknown__` bucket)!
+    for cmd_id in 1000..1320u64 {
+        let _ = rt.process_command(cmd_id, [1, 0, 0]).unwrap();
+    }
+    assert!(
+        rt.telemetry_handler_count() <= MAX_TELEMETRY_HANDLERS,
+        "handler cardinality exceeded cap: {}",
+        rt.telemetry_handler_count()
+    );
+
+    let _ = rt.flush_telemetry().unwrap();
+    assert!(rt.telemetry_zstd_flush_count() >= 1);
+
+    // Verify valid OTLP/JSON `resourceMetrics` schema!
+    let otlp_doc = parse_json(&fs::read_to_string(&otlp_path).unwrap()).unwrap();
+    let rm = otlp_doc
+        .req_array("resourceMetrics")
+        .expect("OTLP export must contain top-level `resourceMetrics`");
+    assert_eq!(rm.len(), 1);
+    assert!(rm[0].req_object("resource").unwrap().req_array("attributes").is_ok());
+    let sm = rm[0].req_array("scopeMetrics").unwrap();
+    assert_eq!(sm.len(), 1);
+    let otlp_metrics = sm[0].req_array("metrics").unwrap();
+    assert!(!otlp_metrics.is_empty());
+    let first_m = &otlp_metrics[0];
+    assert!(first_m.req_str("name").is_ok());
+    let dps = first_m
+        .get("sum")
+        .or_else(|| first_m.get("gauge"))
+        .expect("OTLP metric must carry sum or gauge")
+        .req_array("dataPoints")
+        .unwrap();
+    assert!(!dps.is_empty());
+    assert!(dps[0].req_str("timeUnixNano").is_ok());
+    assert!(dps[0].req_str("asInt").is_ok());
+
+    // 2. `PostgresAdapter`: persists `committed_rows` across restart AND emits real PG v3 TCP frames!
+    let pg_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let pg_addr = pg_listener.local_addr().unwrap();
+    let pg_server = thread::spawn(move || {
+        let (mut s, _) = pg_listener.accept().unwrap();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        buf
+    });
+    let pg_journal = dir.join("pg_persist.ndjson");
+    let eff_pg = DispatchedEffect {
+        seq: 1,
+        index: 0,
+        tag: 0,
+        port: "pg_commit".to_string(),
+        args: vec![42, 777, 0],
+    };
+    {
+        let mut pg = PostgresAdapter::new(&pg_journal)
+            .with_loopback_endpoint(&pg_addr.to_string())
+            .unwrap();
+        pg.preflight(&eff_pg, &manifest).unwrap();
+        pg.dispatch(&eff_pg, 1).unwrap();
+        assert_eq!(pg.committed_rows().get(&42), Some(&777));
+    }
+    let pg_wire = pg_server.join().unwrap();
+    // PG v3 StartupMessage protocol version 0x00030000 at bytes 4..8, followed by 'Q' SimpleQuery and 'X' Terminate!
+    assert!(pg_wire.len() >= 13);
+    assert_eq!(&pg_wire[4..8], &196_608u32.to_be_bytes());
+    assert!(pg_wire.contains(&b'Q'), "PG v3 SimpleQuery ('Q') frame missing");
+    assert!(pg_wire.ends_with(&[b'X', 0, 0, 0, 4]), "PG v3 Terminate ('X') frame missing");
+
+    // Reload PostgresAdapter from disk on restart -> `committed_rows` preserved!
+    let pg_reloaded = PostgresAdapter::new(&pg_journal);
+    assert_eq!(
+        pg_reloaded.committed_rows().get(&42),
+        Some(&777),
+        "PostgresAdapter must reload committed_rows across restart!"
+    );
+
+    // 3. `RabbitMqAdapter`: bounded `acked_deliveries` ring + real AMQP 0-9-1 wire frames!
+    let rmq_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let rmq_addr = rmq_listener.local_addr().unwrap();
+    let rmq_server = thread::spawn(move || {
+        let (mut s, _) = rmq_listener.accept().unwrap();
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        buf
+    });
+    let mut rmq = RabbitMqAdapter::new(dir.join("rmq_ring.ndjson"))
+        .with_max_acked_ring(4)
+        .with_loopback_endpoint(&rmq_addr.to_string())
+        .unwrap();
+    let eff_rmq = DispatchedEffect {
+        seq: 1,
+        index: 0,
+        tag: 1,
+        port: "rmq_ack".to_string(),
+        args: vec![101, 0, 0],
+    };
+    rmq.preflight(&eff_rmq, &manifest).unwrap();
+    rmq.dispatch(&eff_rmq, 1).unwrap();
+    let rmq_wire = rmq_server.join().unwrap();
+    assert!(
+        rmq_wire.starts_with(b"AMQP\x00\x00\x09\x01"),
+        "AMQP 0-9-1 protocol header missing"
+    );
+    assert_eq!(rmq_wire[8], 1, "AMQP Method frame type (1) missing");
+    assert_eq!(*rmq_wire.last().unwrap(), 0xCE, "AMQP frame-end octet (0xCE) missing");
+
+    let mut rmq_mem = RabbitMqAdapter::new(dir.join("rmq_ring2.ndjson")).with_max_acked_ring(4);
+    for seq in 1..=10u64 {
+        rmq_mem
+            .dispatch(
+                &DispatchedEffect {
+                    seq,
+                    index: 0,
+                    tag: 1,
+                    port: "rmq_ack".to_string(),
+                    args: vec![100 + seq, 0, 0],
+                },
+                seq,
+            )
+            .unwrap();
+    }
+    assert_eq!(rmq_mem.total_acked_count(), 10);
+    assert_eq!(
+        rmq_mem.acked_deliveries().len(),
+        4,
+        "RabbitMqAdapter acked_deliveries ring MUST stay bounded!"
+    );
+    assert_eq!(rmq_mem.acked_deliveries(), &[107, 108, 109, 110]);
+
+    // 4. `TopologyBinding` zone count validation against `min_zones`, `SingleZone`, colocation,
+    //    AND `deploy_topology`!
+    let bad_min_zones = TopologyBinding::from_json(
+        &parse_json(
+            r#"{
+                "cluster_name": "prod",
+                "nodes": 3,
+                "replicas": {"api": 1, "db": 1, "cache": 1},
+                "failure_domains": {"policy": "distinct_zones", "min_zones": 3},
+                "placement": [
+                    {"service": "api", "target_isa": "rv64im", "zone": "az-1"},
+                    {"service": "db", "target_isa": "rv64im", "zone": "az-1"},
+                    {"service": "cache", "target_isa": "rv64im", "zone": "az-2"}
+                ]
+            }"#,
+        )
+        .unwrap(),
+    )
+    .expect_err("2 explicit zones MUST fail distinct_zones: 3");
+    assert!(
+        bad_min_zones.contains("distinct_zones(min=3)") || bad_min_zones.contains("min_zones"),
+        "got: {bad_min_zones}"
+    );
+
+    let bad_single_zone = TopologyBinding::from_json(
+        &parse_json(
+            r#"{
+                "cluster_name": "prod",
+                "nodes": 2,
+                "replicas": {"api": 1, "db": 1},
+                "failure_domains": {"policy": "single_zone"},
+                "placement": [
+                    {"service": "api", "target_isa": "rv64im", "zone": "az-1"},
+                    {"service": "db", "target_isa": "rv64im", "zone": "az-2"}
+                ]
+            }"#,
+        )
+        .unwrap(),
+    )
+    .expect_err("2 explicit zones MUST fail single_zone");
+    assert!(bad_single_zone.contains("single_zone"), "got: {bad_single_zone}");
+
+    let bad_colocate_zone = TopologyBinding::from_json(
+        &parse_json(
+            r#"{
+                "cluster_name": "prod",
+                "nodes": 2,
+                "replicas": {"api": 1, "db": 1},
+                "failure_domains": {"policy": "single_zone"},
+                "placement": [
+                    {"service": "api", "target_isa": "rv64im", "colocate_with": "db", "zone": "az-1"},
+                    {"service": "db", "target_isa": "rv64im", "zone": "az-2"}
+                ]
+            }"#,
+        )
+        .unwrap(),
+    )
+    .expect_err("colocated services in different zones MUST fail");
+    assert!(
+        bad_colocate_zone.contains("colocated") || bad_colocate_zone.contains("single_zone"),
+        "got: {bad_colocate_zone}"
+    );
+
+    let topo_no_wal = TopologyBinding::from_json(
+        &parse_json(
+            r#"{
+                "cluster_name": "prod",
+                "nodes": 1,
+                "replicas": {"api": 1},
+                "failure_domains": {"policy": "single_zone"},
+                "placement": [{"service": "api", "target_isa": "rv64im", "zone": "az-1", "durable_wal": false}]
+            }"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let deploy_req = wrela_spec::DeployTopologyConfig {
+        nodes: None,
+        replicas: vec![("api".to_string(), 1)],
+        failure_domains: Some("distinct_zones".to_string()),
+        placements: vec![("api".to_string(), "durable_wal".to_string())],
+        transports: Vec::new(),
+        coord: None,
+        neighborhood: None,
+        max_wire_length: None,
+    };
+    let deploy_err = topo_no_wal
+        .validate_against_deploy_topology(&deploy_req)
+        .expect_err("topology mismatching deploy_topology MUST fail validation");
+    assert!(
+        deploy_err.contains("failure_domains") || deploy_err.contains("durable_wal"),
+        "got: {deploy_err}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

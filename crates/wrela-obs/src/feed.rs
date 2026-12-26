@@ -7,22 +7,45 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use wrela_gate::cas::{CasStore, atomic_write};
+use wrela_gate::cas::{CasStore, HeadSlot, atomic_write};
 use wrela_gate::json::JsonValue;
+use wrela_gate::procgen::SplitMix64;
 use wrela_gate::scratch::{TempDirGuard, next_scratch_seq, reject_path_overlapping_cas};
+use wrela_spec::{BehaviorId, Digest, check_bytes};
 
 use crate::storage::{
-    TelemetryLayout, current_unix_secs, parse_u64_token, scrub_and_verify_secrets,
-    scrub_secret_fields, verify_no_unredacted_secrets,
+    TelemetryLayout, current_unix_secs, parse_u64_csv, parse_u64_token, scrub_and_verify_secrets,
+    scrub_secret_fields, verify_no_unredacted_secret_indices, verify_no_unredacted_secrets,
 };
 
-/// Default reserved `eval-compiler` and statistical promotion seeds that MUST NEVER leak into
-/// exported `obs feed` bundles (includes `2026`, the canonical `wrela eval-compiler` default seed).
+/// Default reserved `eval-compiler` and statistical promotion base seeds that MUST NEVER leak
+/// into exported `obs feed` bundles (includes `2026`, the canonical `wrela eval-compiler` default seed).
 pub const DEFAULT_RESERVED_HELD_OUT_SEEDS: &[u64] = &[2026, 2027, 2028, 314_159, 271_828, 999_999];
+
+/// Default number of derived `procgen::SplitMix64` held-out seeds reserved per base seed.
+pub const DEFAULT_DERIVED_PROCGEN_SEED_COUNT: usize = 32;
 
 /// Inclusive reserved seed band (`0x7E1D_0000..=0x7E1D_FFFF`, mnemonic "HELD") dedicated to
 /// held-out promotion evaluation suites.
 pub const RESERVED_HELD_OUT_SEED_RANGE: (u64, u64) = (0x7E1D_0000, 0x7E1D_FFFF);
+
+/// Derives the deterministic family of held-out seeds associated with a `procgen` / `policy`
+/// `base_seed` (matching `wrela_gate::procgen::generate_specs` and `generate_pure_test_inputs`
+/// `SplitMix64` XOR salt streams plus consecutive seed offsets `base_seed..base_seed + count`).
+pub fn derive_procgen_held_out_seeds(base_seed: u64, count: usize) -> Vec<u64> {
+    let mut out = BTreeSet::new();
+    out.insert(base_seed);
+    for offset in 0..count as u64 {
+        out.insert(base_seed.wrapping_add(offset));
+    }
+    let mut spec_rng = SplitMix64::new(base_seed ^ 0xa5a5_5a5a_f00d_cafe);
+    let mut input_rng = SplitMix64::new(base_seed ^ 0x1234_5678_9abc_def0);
+    for _ in 0..count {
+        out.insert(spec_rng.next_u64());
+        out.insert(input_rng.next_u64());
+    }
+    out.into_iter().collect()
+}
 
 /// Policy action when a telemetry slice matches a reserved held-out promotion seed or dataset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,8 +69,15 @@ pub struct HeldOutSeedPolicy {
 
 impl Default for HeldOutSeedPolicy {
     fn default() -> Self {
+        let mut reserved_seeds: BTreeSet<u64> =
+            DEFAULT_RESERVED_HELD_OUT_SEEDS.iter().copied().collect();
+        // Reserve derived `procgen::SplitMix64` held-out seeds matching `wrela eval-compiler`!
+        reserved_seeds.extend(derive_procgen_held_out_seeds(
+            2026,
+            DEFAULT_DERIVED_PROCGEN_SEED_COUNT,
+        ));
         Self {
-            reserved_seeds: DEFAULT_RESERVED_HELD_OUT_SEEDS.iter().copied().collect(),
+            reserved_seeds,
             reserved_ranges: vec![RESERVED_HELD_OUT_SEED_RANGE],
             reject_held_out_markers: true,
             action: HeldOutSeedAction::Reject,
@@ -56,9 +86,60 @@ impl Default for HeldOutSeedPolicy {
 }
 
 impl HeldOutSeedPolicy {
+    /// Constructs a `HeldOutSeedPolicy` augmented with optional `WRELA_HELD_OUT_SEEDS` (CSV)
+    /// and `WRELA_HELD_OUT_PROCGEN_BASE` (`"<seed>[:<count>]"`) environment configuration.
+    pub fn from_env_and_defaults() -> Self {
+        let mut policy = Self::default();
+        if let Ok(csv) = std::env::var("WRELA_HELD_OUT_SEEDS")
+            && let Ok(seeds) = parse_u64_csv(&csv)
+        {
+            policy.reserved_seeds.extend(seeds);
+        }
+        if let Ok(raw) = std::env::var("WRELA_HELD_OUT_PROCGEN_BASE") {
+            for entry in raw.split(',') {
+                let trimmed = entry.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let (base_s, count) = match trimmed.split_once(':') {
+                    Some((b, c)) => (
+                        b.trim(),
+                        c.trim()
+                            .parse::<usize>()
+                            .unwrap_or(DEFAULT_DERIVED_PROCGEN_SEED_COUNT),
+                    ),
+                    None => (trimmed, DEFAULT_DERIVED_PROCGEN_SEED_COUNT),
+                };
+                if let Ok(base) = parse_u64_token(base_s) {
+                    policy
+                        .reserved_seeds
+                        .extend(derive_procgen_held_out_seeds(base, count));
+                }
+            }
+        }
+        policy
+    }
+
     /// Appends additional operator-specified reserved held-out seeds.
     pub fn with_extra_seeds(mut self, seeds: impl IntoIterator<Item = u64>) -> Self {
         self.reserved_seeds.extend(seeds);
+        self
+    }
+
+    /// Appends an inclusive reserved held-out seed range `(lo, hi)`.
+    pub fn with_extra_range(mut self, lo: u64, hi: u64) -> Self {
+        if lo <= hi {
+            self.reserved_ranges.push((lo, hi));
+        } else {
+            self.reserved_ranges.push((hi, lo));
+        }
+        self
+    }
+
+    /// Appends all `procgen::SplitMix64` held-out seeds derived from `(base_seed, count)`.
+    pub fn with_procgen_base_seed(mut self, base_seed: u64, count: usize) -> Self {
+        self.reserved_seeds
+            .extend(derive_procgen_held_out_seeds(base_seed, count));
         self
     }
 
@@ -212,6 +293,8 @@ pub struct FeedExportOptions {
     pub policy: HeldOutSeedPolicy,
     /// When `true`, export only semantically divergent shadow diff records.
     pub only_divergences: bool,
+    /// Additional Core #3 secret word indices verified across integer state arrays.
+    pub extra_secret_word_indices: BTreeSet<usize>,
 }
 
 /// Structured report returned by `export_obs_feed`.
@@ -272,6 +355,7 @@ impl FeedExportReport {
                 "scrubbing_verified",
                 JsonValue::Bool(self.scrubbing_verified),
             ),
+            ("bundle", self.bundle.clone()),
         ])
     }
 }
@@ -438,6 +522,158 @@ fn collect_referenced_run_ids(val: &JsonValue, out: &mut BTreeSet<String>) {
     }
 }
 
+struct SecretWordIndexRegistry {
+    by_run_id: BTreeMap<String, BTreeSet<usize>>,
+    by_behavior_id: BTreeMap<String, BTreeSet<usize>>,
+    global: BTreeSet<usize>,
+    cas_defaults: Option<Vec<u8>>,
+}
+
+impl SecretWordIndexRegistry {
+    fn build(
+        runs: &[(String, JsonValue)],
+        repo_root: &Path,
+        cas: &CasStore,
+        extra: &BTreeSet<usize>,
+    ) -> Self {
+        let cas_defaults = fs::read(repo_root.join("wrela").join("defaults.wrela")).ok();
+        let mut reg = Self {
+            by_run_id: BTreeMap::new(),
+            by_behavior_id: BTreeMap::new(),
+            global: extra.clone(),
+            cas_defaults,
+        };
+
+        for (stem, manifest) in runs {
+            let mut run_indices = BTreeSet::new();
+            collect_usize_field(manifest, "redacted_word_indices", &mut run_indices);
+            collect_usize_field(manifest, "secret_word_indices", &mut run_indices);
+
+            for bid_key in ["primary_behavior_id", "behavior_id"] {
+                if let Some(bid_hex) = manifest.get(bid_key).and_then(JsonValue::as_str) {
+                    let rcpt_hex = manifest
+                        .get("primary_receipt_id")
+                        .or_else(|| manifest.get("receipt_id"))
+                        .and_then(JsonValue::as_str);
+                    reg.load_cas_spec_secret_indices(cas, bid_hex, rcpt_hex);
+                    if let Some(cas_set) = reg.by_behavior_id.get(&bid_hex.to_ascii_lowercase()) {
+                        run_indices.extend(cas_set.iter().copied());
+                    }
+                    reg.by_behavior_id
+                        .entry(bid_hex.to_ascii_lowercase())
+                        .or_default()
+                        .extend(run_indices.iter().copied());
+                }
+            }
+            if let Some(shadows) = manifest.get("shadows").and_then(JsonValue::as_array) {
+                for sh in shadows {
+                    if let Some(bid_hex) = sh.get("behavior_id").and_then(JsonValue::as_str) {
+                        let rcpt_hex = sh.get("receipt_id").and_then(JsonValue::as_str);
+                        reg.load_cas_spec_secret_indices(cas, bid_hex, rcpt_hex);
+                    }
+                }
+            }
+            if !run_indices.is_empty() {
+                reg.by_run_id.insert(stem.clone(), run_indices.clone());
+                if let Some(rid) = manifest.get("run_id").and_then(JsonValue::as_str) {
+                    reg.by_run_id.insert(rid.to_string(), run_indices);
+                }
+            }
+        }
+        reg
+    }
+
+    fn load_cas_spec_secret_indices(
+        &mut self,
+        cas: &CasStore,
+        bid_hex: &str,
+        receipt_hex: Option<&str>,
+    ) {
+        let key = bid_hex.to_ascii_lowercase();
+        let Some(ref defaults_bytes) = self.cas_defaults else {
+            return;
+        };
+        let receipt_opt = receipt_hex
+            .and_then(|h| Digest::from_hex(h).ok())
+            .and_then(|d| cas.get_verified_receipt(d).ok())
+            .or_else(|| {
+                let bid = BehaviorId::from_hex(bid_hex).ok()?;
+                let head = cas.read_head(&HeadSlot::App(bid)).ok()??;
+                cas.get_verified_receipt(head.record_digest).ok()
+            });
+        let Some(receipt) = receipt_opt else {
+            return;
+        };
+        let Some(spec_digest) = receipt.body.spec_digest else {
+            return;
+        };
+        let Ok(spec_bytes) = cas.get_verified_object(spec_digest) else {
+            return;
+        };
+        let Ok(checked) = check_bytes(&spec_bytes, defaults_bytes) else {
+            return;
+        };
+        let spec_src = String::from_utf8(spec_bytes).ok();
+        let scrubber =
+            wrela_serve::SecretScrubber::from_checked_spec(&checked, spec_src.as_deref());
+        let mut set = BTreeSet::new();
+        set.extend(checked.secret_word_indices().iter().copied());
+        set.extend(scrubber.secret_word_indices());
+        if !set.is_empty() {
+            self.by_behavior_id.entry(key).or_default().extend(set);
+        }
+    }
+
+    fn indices_for_record(
+        &mut self,
+        rec: &JsonValue,
+        cas: &CasStore,
+    ) -> (BTreeSet<usize>, BTreeSet<usize>) {
+        let mut words = self.global.clone();
+        let mut args = BTreeSet::new();
+        collect_usize_field(rec, "redacted_word_indices", &mut words);
+        collect_usize_field(rec, "secret_word_indices", &mut words);
+        collect_usize_field(rec, "redacted_arg_indices", &mut args);
+
+        let mut referenced_runs = BTreeSet::new();
+        collect_referenced_run_ids(rec, &mut referenced_runs);
+        for rid in &referenced_runs {
+            if let Some(set) = self.by_run_id.get(rid) {
+                words.extend(set.iter().copied());
+            }
+        }
+        for (bid_key, rcpt_key) in [
+            ("behavior_id", "receipt_id"),
+            ("primary_behavior_id", "primary_receipt_id"),
+            ("shadow_behavior_id", "shadow_receipt_id"),
+        ] {
+            if let Some(bid_hex) = rec.get(bid_key).and_then(JsonValue::as_str) {
+                let low = bid_hex.to_ascii_lowercase();
+                if !self.by_behavior_id.contains_key(&low) {
+                    let rcpt_hex = rec.get(rcpt_key).and_then(JsonValue::as_str);
+                    self.load_cas_spec_secret_indices(cas, bid_hex, rcpt_hex);
+                }
+                if let Some(set) = self.by_behavior_id.get(&low) {
+                    words.extend(set.iter().copied());
+                }
+            }
+        }
+        (words, args)
+    }
+}
+
+fn collect_usize_field(val: &JsonValue, key: &str, out: &mut BTreeSet<usize>) {
+    if let Some(arr) = val.get(key).and_then(JsonValue::as_array) {
+        for item in arr {
+            if let Some(n) = item.as_u64()
+                && let Ok(idx) = usize::try_from(n)
+            {
+                out.insert(idx);
+            }
+        }
+    }
+}
+
 /// Exports scrubbed, held-out-isolated divergence slices and content-addressed replay fixtures
 /// to `--out` or ephemeral `.scratch/obs_feed_<ts>/` (strictly outside `.cas/`).
 pub fn export_obs_feed(
@@ -448,6 +684,12 @@ pub fn export_obs_feed(
 ) -> Result<FeedExportReport, String> {
     let run_manifests = layout.list_run_manifests()?;
     let tainted_runs = TaintedRunIndex::build(&run_manifests, &opts.policy);
+    let mut secret_index_reg = SecretWordIndexRegistry::build(
+        &run_manifests,
+        repo_root,
+        cas,
+        &opts.extra_secret_word_indices,
+    );
     let raw_diffs = layout.read_shadow_diffs_ndjson()?;
     let replay_digests = layout.list_replay_digests()?;
 
@@ -476,6 +718,9 @@ pub fn export_obs_feed(
         }
         let scrubbed = scrub_and_verify_secrets(diff)
             .map_err(|e| format!("shadow_diffs[{idx}] failed secret verification: {e}"))?;
+        let (sec_words, sec_args) = secret_index_reg.indices_for_record(&scrubbed, cas);
+        verify_no_unredacted_secret_indices(&scrubbed, &sec_words, &sec_args)
+            .map_err(|e| format!("shadow_diffs[{idx}] failed secret index verification: {e}"))?;
         exported_diffs.push(tag_held_out_isolated(scrubbed));
     }
 
@@ -503,6 +748,9 @@ pub fn export_obs_feed(
         }
         let scrubbed_slice = scrub_and_verify_secrets(&slice)
             .map_err(|e| format!("replay slice {dig} failed secret verification: {e}"))?;
+        let (sec_words, sec_args) = secret_index_reg.indices_for_record(&scrubbed_slice, cas);
+        verify_no_unredacted_secret_indices(&scrubbed_slice, &sec_words, &sec_args)
+            .map_err(|e| format!("replay slice {dig} failed secret index verification: {e}"))?;
         let tagged_slice = tag_held_out_isolated(scrubbed_slice);
         exported_replays.push(JsonValue::object(vec![
             ("digest", JsonValue::Str(dig_hex)),
@@ -727,6 +975,10 @@ fn is_divergent_diff_record(rec: &JsonValue) -> bool {
     }
     if let Some(arr) = rec.get("state_diff").and_then(JsonValue::as_array)
         && arr.iter().any(|entry| {
+            let is_redacted = entry.get("redacted").and_then(JsonValue::as_bool) == Some(true);
+            if is_redacted {
+                return false;
+            }
             entry
                 .get("diverged")
                 .and_then(JsonValue::as_bool)

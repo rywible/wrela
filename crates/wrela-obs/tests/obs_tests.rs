@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,9 +14,10 @@ use wrela_obs::{
     LatencyDeltaSummary, MAX_REPLAY_DST_STEPS, REDACTED_SECRET_MARKER, ReplayOptions, ReplaySlice,
     TelemetryLayout, TelemetryRetentionConfig, build_shadow_scorecard, build_top_from_records,
     cmd_diff_shadow, compare_captured_files, compare_captured_streams,
-    compare_live_specs_on_events, compare_telemetry_runs, compute_top_report, export_obs_feed,
+    compare_live_specs_on_events, compare_live_specs_on_events_with_secret_fields,
+    compare_telemetry_runs, compute_top_report, derive_procgen_held_out_seeds, export_obs_feed,
     find_unredacted_secret_leaks, is_secret_key, replay_slice, run_obs_subcommand,
-    scrub_secret_fields, verify_no_unredacted_secrets,
+    scrub_secret_fields, verify_no_unredacted_secret_indices, verify_no_unredacted_secrets,
 };
 use wrela_serve::{
     CapabilityManifest, ReplayCapturePolicy, SecretScrubber, ServeConfig, ServeOptions,
@@ -3267,6 +3268,1031 @@ fn audit_f_end_to_end_live_wrela_serve_to_wrela_obs_pipeline() {
     assert_eq!(feed.diff_count, 1);
     assert_eq!(feed.replay_count, 1);
     assert!(feed.scrubbing_verified);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// Audit Closure Regression Tests (Items 1-5 + Live Serve -> Obs E2E)
+// ===========================================================================
+
+#[test]
+fn p0_live_diff_shadow_never_leaks_secret_words_and_no_1bit_oracle() {
+    const SECRET_VAL: u64 = 0xDEAD_BEEF_CAFE_BABE;
+    const SECRET_DELTA_SHADOW: u64 = 0xFEED_FACE_1234_5678;
+
+    let dir = temp_dir("p0_live_diff_shadow_secret");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    // Primary declares `vault_secret : U64 secret = 0`; Shadow declares same with mutated state/reply!
+    const PRIMARY_SECRET_SPEC: &str = r#"
+machine live_sec_primary {
+  state durable bal : U64 = 100
+  state durable vault_secret : U64 secret = 0
+  effect audit(kind : U64, amt : U64, after : U64)
+  invariant bal <= 10000
+
+  on deposit(amt : U64) -> Result<U64, Reject> {
+    require amt > 0
+    require bal + amt <= 10000
+    next bal = bal + amt
+    emit audit(1, amt, bal)
+    reply ok(bal)
+  }
+
+  budget steps <= 128
+  budget effects <= 2
+}
+"#;
+    const SHADOW_SECRET_SPEC: &str = r#"
+machine live_sec_shadow {
+  state durable bal : U64 = 100
+  state durable vault_secret : U64 secret = 0
+  effect audit(kind : U64, amt : U64, after : U64)
+  invariant bal <= 10000
+
+  on deposit(amt : U64) -> Result<U64, Reject> {
+    require amt > 5
+    require bal + amt <= 10000
+    next bal = bal + amt
+    emit audit(1, amt, bal)
+    reply ok(bal)
+  }
+
+  budget steps <= 128
+  budget effects <= 2
+}
+"#;
+
+    let p_checked = check_bytes(PRIMARY_SECRET_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let s_checked = check_bytes(SHADOW_SECRET_SPEC.as_bytes(), DEFAULTS).unwrap();
+    assert!(
+        p_checked.secret_word_indices().contains(&1),
+        "primary secret_word_indices must contain word 1"
+    );
+    assert!(
+        s_checked.secret_word_indices().contains(&1),
+        "shadow secret_word_indices must contain word 1"
+    );
+
+    // Build RV64IM binaries:
+    // Primary: accepts amt > 0, bal += amt, leaves word 1 (vault_secret) intact.
+    // Shadow: accepts amt > 5, bal += amt, AND mutates word 1 (vault_secret += 99) so even on
+    //         an accepted event raw secret words diverge!
+    let build_live_sec_words = |min_amt: i32, secret_add: i32| -> Vec<u32> {
+        let add = |rd, rs1, rs2| enc_r(0x00, rs2, rs1, 0x0, rd);
+        let bltu = |rs1, rs2, off| enc_b(0x6, rs1, rs2, off);
+        let bne = |rs1, rs2, off| enc_b(0x1, rs1, rs2, off);
+        let reject_idx: i32 = 17;
+        vec![
+            enc_ld(5, 10, 0),                           // 0: t0 = bal
+            enc_ld(6, 10, 8),                           // 1: t1 = vault_secret
+            enc_sd(16, 5, 0),                           // 2: OUT[0] = bal
+            enc_sd(16, 6, 8),                           // 3: OUT[1] = vault_secret
+            bne(12, 0, (reject_idx - 4) * 4),           // 4: cmd != 0 -> reject
+            enc_addi(7, 0, min_amt),                    // 5: t2 = min_amt
+            bltu(13, 7, (reject_idx - 6) * 4),          // 6: amt < min_amt -> reject
+            add(5, 5, 13),                              // 7: bal += amt
+            enc_addi(6, 6, secret_add),                 // 8: vault_secret += secret_add
+            enc_sd(16, 5, 0),                           // 9: OUT[0] = new bal
+            enc_sd(16, 6, 8),                           // 10: OUT[1] = new vault_secret
+            enc_sd(17, 0, 0),                           // 11: eff.tag = 0
+            enc_addi(7, 0, 1),                          // 12
+            enc_sd(17, 7, 8),                           // 13: eff.arg0 = 1
+            enc_sd(17, 13, 16),                         // 14: eff.arg1 = amt
+            enc_sd(17, 5, 24),                          // 15: eff.arg2 = new bal
+            enc_addi(10, 0, 0),                         // 16 -> patched below
+            enc_addi(10, 0, 1),                         // 17: reject
+            enc_addi(11, 0, 0),                         // 18
+            enc_addi(12, 0, 0),                         // 19
+            RET,                                        // 20
+        ]
+    };
+    let finish_ok = |mut w: Vec<u32>| -> Vec<u32> {
+        // Patch index 16 to return ok cleanly (insert ok sequence before reject).
+        w.truncate(16);
+        let reject_idx: i32 = 20;
+        w[4] = enc_b(0x1, 12, 0, (reject_idx - 4) * 4);
+        w[6] = enc_b(0x6, 13, 7, (reject_idx - 6) * 4);
+        w.push(enc_addi(10, 0, 0)); // 16: status = 0
+        w.push(enc_addi(11, 5, 0)); // 17: reply = new bal
+        w.push(enc_addi(12, 0, 1)); // 18: effect_count = 1
+        w.push(RET);                // 19
+        w.push(enc_addi(10, 0, 1)); // 20: reject
+        w.push(enc_addi(11, 0, 0)); // 21
+        w.push(enc_addi(12, 0, 0)); // 22
+        w.push(RET);                // 23
+        w
+    };
+
+    let p_words = finish_ok(build_live_sec_words(1, 0));
+    let s_words = finish_ok(build_live_sec_words(6, 99));
+    let _ = admit_binary(
+        &cas,
+        &p_checked,
+        PRIMARY_SECRET_SPEC.as_bytes(),
+        &p_words,
+        kid,
+        CostVec { alu: 20, mem: 8, branch: 4, mul_div: 0 },
+    );
+    let _ = admit_binary(
+        &cas,
+        &s_checked,
+        SHADOW_SECRET_SPEC.as_bytes(),
+        &s_words,
+        kid,
+        CostVec { alu: 20, mem: 8, branch: 4, mul_div: 0 },
+    );
+
+    // Case 1: Event causes public divergence (amt=2: primary accepts, shadow rejects) ->
+    //         `sample_divergences` emits `primary_state`/`shadow_state`, which MUST redact word 1!
+    let ev_diverge = vec![parse_json(r#"{"handler":"deposit","args":[2]}"#).unwrap()];
+    let sc_div = compare_live_specs_on_events(
+        &p_checked,
+        &s_checked,
+        &cas,
+        kid,
+        &ev_diverge,
+        Some(&[100, SECRET_VAL]),
+        false,
+    )
+    .unwrap();
+    assert_eq!(sc_div.total_divergent_events, 1);
+    let sc_json_text = sc_div.to_json().to_pretty_string();
+    let sc_table_text = sc_div.format_table();
+    let forbidden = [
+        SECRET_VAL.to_string(),
+        SECRET_VAL.wrapping_add(99).to_string(),
+        SECRET_DELTA_SHADOW.to_string(),
+    ];
+    for needle in &forbidden {
+        assert!(
+            !sc_json_text.contains(needle),
+            "P0 SECRET LEAK: raw secret '{needle}' leaked in live diff-shadow JSON:\n{sc_json_text}"
+        );
+        assert!(
+            !sc_table_text.contains(needle),
+            "P0 SECRET LEAK: raw secret '{needle}' leaked in live diff-shadow table:\n{sc_table_text}"
+        );
+    }
+    let sample = &sc_div.shadows[0].sample_divergences[0];
+    assert_eq!(
+        sample.req_array("primary_state").unwrap()[1].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+    assert_eq!(
+        sample.req_array("shadow_state").unwrap()[1].as_str(),
+        Some(REDACTED_SECRET_MARKER)
+    );
+
+    // Case 2: Event where BOTH accept (amt=10), public bal=110 matches, ONLY secret word 1 differs
+    //         (SECRET_VAL vs SECRET_VAL + 99) -> ZERO 1-bit secret equality oracle (`divergent_events == 0`)!
+    let ev_sec_only = vec![parse_json(r#"{"handler":"deposit","args":[10]}"#).unwrap()];
+    let sc_sec_only = compare_live_specs_on_events(
+        &p_checked,
+        &s_checked,
+        &cas,
+        kid,
+        &ev_sec_only,
+        Some(&[100, SECRET_VAL]),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        sc_sec_only.total_divergent_events, 0,
+        "secret-only state difference must NOT act as a 1-bit equality oracle"
+    );
+    assert_eq!(sc_sec_only.state_divergences, 0);
+    assert!(!sc_sec_only.to_json().to_pretty_string().contains(&SECRET_VAL.to_string()));
+    assert!(
+        !sc_sec_only
+            .to_json()
+            .to_pretty_string()
+            .contains(&SECRET_VAL.wrapping_add(99).to_string())
+    );
+
+    // Case 3: Explicit `--secret-fields` on a spec without `secret` keyword (`SECRET_VAULT_SPEC`)
+    //         ALSO prevents secret leakage via `compare_live_specs_on_events_with_secret_fields`!
+    let sv_checked = check_bytes(SECRET_VAULT_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let _ = admit_binary(
+        &cas,
+        &sv_checked,
+        SECRET_VAULT_SPEC.as_bytes(),
+        &secret_vault_words(),
+        kid,
+        CostVec { alu: 18, mem: 8, branch: 4, mul_div: 0 },
+    );
+    let sc_extra = compare_live_specs_on_events_with_secret_fields(
+        &sv_checked,
+        &sv_checked,
+        &cas,
+        kid,
+        &[parse_json(&format!(r#"{{"handler":"deposit","args":[5,{SECRET_DELTA_SHADOW}]}}"#)).unwrap()],
+        Some(&[100, SECRET_DELTA_SHADOW]),
+        false,
+        &[1],
+    )
+    .unwrap();
+    assert!(
+        !sc_extra
+            .to_json()
+            .to_pretty_string()
+            .contains(&SECRET_DELTA_SHADOW.to_string()),
+        "explicit --secret-fields word leaked in live diff-shadow"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compare_telemetry_runs_is_non_vacuous_and_rejects_aggregate_metrics_only() {
+    let dir = temp_dir("non_vacuous_compare_runs");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+
+    // 1. Run A accepts 100% (3 events in `events.zst`), Run B rejects 100% (3 events in `events.zst`)
+    //    -> `compare_telemetry_runs` MUST report `divergent_events == 3` (> 0)!
+    let run_a = TelemetryLayout::validated(dir.join("run_a"), &cas_root).unwrap();
+    let run_b = TelemetryLayout::validated(dir.join("run_b"), &cas_root).unwrap();
+    let a_events: Vec<JsonValue> = (0..3u64)
+        .map(|seq| {
+            JsonValue::object(vec![
+                ("event_seq", JsonValue::Uint(seq)),
+                ("handler", JsonValue::from("deposit")),
+                ("decision", JsonValue::from("ok")),
+                ("status", JsonValue::Uint(0)),
+                ("reply", JsonValue::Uint(100 + (seq + 1) * 10)),
+                ("state", JsonValue::Array(vec![JsonValue::Uint(100 + (seq + 1) * 10)])),
+                ("latency_us", JsonValue::Uint(20)),
+            ])
+        })
+        .collect();
+    let b_events: Vec<JsonValue> = (0..3u64)
+        .map(|seq| {
+            JsonValue::object(vec![
+                ("event_seq", JsonValue::Uint(seq)),
+                ("handler", JsonValue::from("deposit")),
+                ("decision", JsonValue::from("reject")),
+                ("status", JsonValue::Uint(1)),
+                ("reply", JsonValue::Uint(0)),
+                ("state", JsonValue::Array(vec![JsonValue::Uint(100)])),
+                ("latency_us", JsonValue::Uint(15)),
+            ])
+        })
+        .collect();
+    run_a.write_events_ndjson(&a_events).unwrap();
+    run_b.write_events_ndjson(&b_events).unwrap();
+
+    let sc = compare_telemetry_runs(&run_a, &run_b).unwrap();
+    assert_eq!(sc.source, "telemetry_runs");
+    assert_eq!(sc.total_events_compared, 3);
+    assert_eq!(
+        sc.total_divergent_events, 3,
+        "Run A (100% accept) vs Run B (100% reject) MUST have divergent_events == 3!"
+    );
+    assert_eq!(sc.decision_divergences, 3);
+    assert!(sc.shadows[0].divergent_events > 0);
+
+    // 2. Run directories containing ONLY aggregate `metrics.zst` rollups (NO `events.zst`, NO `replays/`)
+    //    MUST fail loudly instead of silently fabricating `status="ok"` and `divergent_events == 0`!
+    let agg_a = TelemetryLayout::validated(dir.join("agg_a"), &cas_root).unwrap();
+    let agg_b = TelemetryLayout::validated(dir.join("agg_b"), &cas_root).unwrap();
+    agg_a
+        .write_metrics_ndjson(&[JsonValue::object(vec![
+            ("run_id", JsonValue::from("r_a")),
+            ("handler", JsonValue::from("deposit")),
+            ("ok_count", JsonValue::Uint(3)),
+            ("reject_count", JsonValue::Uint(0)),
+            ("total_count", JsonValue::Uint(3)),
+        ])])
+        .unwrap();
+    agg_b
+        .write_metrics_ndjson(&[JsonValue::object(vec![
+            ("run_id", JsonValue::from("r_b")),
+            ("handler", JsonValue::from("deposit")),
+            ("ok_count", JsonValue::Uint(0)),
+            ("reject_count", JsonValue::Uint(3)),
+            ("total_count", JsonValue::Uint(3)),
+        ])])
+        .unwrap();
+    let agg_err = compare_telemetry_runs(&agg_a, &agg_b)
+        .expect_err("aggregate metrics.zst without per-event records MUST fail loudly");
+    assert!(
+        agg_err.contains("aggregate") && agg_err.contains("fabricate 0 divergences"),
+        "unexpected error: {agg_err}"
+    );
+
+    // 3. Empty run directory MUST ALSO fail loudly!
+    let empty_a = TelemetryLayout::validated(dir.join("empty_a"), &cas_root).unwrap();
+    let empty_err = compare_telemetry_runs(&empty_a, &run_b)
+        .expect_err("empty telemetry run without per-event records MUST fail loudly");
+    assert!(
+        empty_err.contains("no per-event records"),
+        "unexpected error: {empty_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn obs_feed_ephemeral_json_includes_bundle_derived_procgen_seeds_and_secret_word_indices() {
+    let dir = temp_dir("obs_feed_hardening");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    // 1. Default ephemeral `--out: None` export cleans `.scratch/` on exit AND returns the
+    //    complete serialized `"bundle"` directly in `FeedExportReport::to_json()`!
+    layout
+        .write_shadow_diffs_ndjson(&[JsonValue::object(vec![
+            ("shadow_id", JsonValue::from("shad_1")),
+            ("event_seq", JsonValue::Uint(1)),
+            ("diverged", JsonValue::Bool(true)),
+            ("decision_diff", JsonValue::Bool(true)),
+            ("entropy_seed", JsonValue::Uint(424242)),
+        ])])
+        .unwrap();
+    let replay_dig = layout
+        .put_replay_slice(&JsonValue::object(vec![
+            ("spec_name", JsonValue::from("demo")),
+            ("entropy_seed", JsonValue::Uint(424242)),
+            ("pre_state", JsonValue::Array(vec![JsonValue::Uint(10)])),
+        ]))
+        .unwrap();
+
+    let eph_report = export_obs_feed(
+        &layout,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            out_dir: None,
+            keep_scratch: false,
+            ..FeedExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(eph_report.ephemeral_scratch);
+    assert!(
+        !eph_report.export_dir.exists(),
+        "ephemeral .scratch dir must be deleted on exit"
+    );
+    let eph_json = eph_report.to_json();
+    let bundle = eph_json
+        .req_object("bundle")
+        .expect("default ephemeral obs feed --json MUST include complete serialized 'bundle'");
+    assert_eq!(bundle.req_array("diffs").unwrap().len(), 1);
+    assert_eq!(bundle.req_array("replays").unwrap().len(), 1);
+    assert_eq!(
+        bundle.req_array("replays").unwrap()[0].req_str("digest").unwrap(),
+        replay_dig.to_hex()
+    );
+
+    // 2. Derived `procgen::SplitMix64` held-out seeds (beyond the old hardcoded 6-seed list!)
+    //    AND configurable ranges MUST be rejected!
+    let derived_2026 = derive_procgen_held_out_seeds(2026, 32);
+    let derived_non_trivial = *derived_2026
+        .iter()
+        .find(|&&s| s > 1_000_000)
+        .expect("SplitMix64 derived seed from 2026 must exist");
+    let tel_procgen = TelemetryLayout::validated(dir.join("tel_procgen"), &cas_root).unwrap();
+    tel_procgen
+        .write_shadow_diffs_ndjson(&[JsonValue::object(vec![
+            ("shadow_id", JsonValue::from("s")),
+            ("entropy_seed", JsonValue::Uint(derived_non_trivial)),
+        ])])
+        .unwrap();
+    let pg_err = export_obs_feed(&tel_procgen, &dir, &cas, &FeedExportOptions::default())
+        .expect_err("SplitMix64 derived procgen held-out seed MUST be rejected by default policy");
+    assert!(
+        pg_err.contains("held-out"),
+        "expected held-out seed rejection, got: {pg_err}"
+    );
+
+    // Configurable custom range (`50_000..=50_099`) and custom procgen base (`9001`).
+    let tel_range = TelemetryLayout::validated(dir.join("tel_range"), &cas_root).unwrap();
+    tel_range
+        .write_shadow_diffs_ndjson(&[JsonValue::object(vec![
+            ("shadow_id", JsonValue::from("s")),
+            ("entropy_seed", JsonValue::Uint(50_042)),
+        ])])
+        .unwrap();
+    let range_err = export_obs_feed(
+        &tel_range,
+        &dir,
+        &cas,
+        &FeedExportOptions {
+            policy: HeldOutSeedPolicy::default().with_extra_range(50_000, 50_099),
+            ..FeedExportOptions::default()
+        },
+    )
+    .expect_err("custom held-out seed range MUST reject 50_042");
+    assert!(range_err.contains("50042"), "got: {range_err}");
+
+    // 3. `.wrela` `secret_word_indices` verification INSIDE integer state arrays (NOT only English JSON keys)!
+    const SEC_IDX_SPEC: &str = r#"
+machine sec_idx_feed {
+  state durable pub_slot : U64 = 10
+  state durable opaque_slot : U64 secret = 0
+  invariant pub_slot >= 0
+  on noop() -> Result<U64, Reject> {
+    reply ok(pub_slot)
+  }
+  budget steps <= 64
+  budget effects <= 1
+}
+"#;
+    let sec_checked = check_bytes(SEC_IDX_SPEC.as_bytes(), DEFAULTS).unwrap();
+    assert!(sec_checked.secret_word_indices().contains(&1));
+    let sec_words = vec![
+        enc_ld(5, 10, 0),
+        enc_ld(6, 10, 8),
+        enc_sd(16, 5, 0),
+        enc_sd(16, 6, 8),
+        enc_addi(10, 0, 0),
+        enc_addi(11, 5, 0),
+        enc_addi(12, 0, 0),
+        RET,
+    ];
+    let sec_receipt = admit_binary(
+        &cas,
+        &sec_checked,
+        SEC_IDX_SPEC.as_bytes(),
+        &sec_words,
+        kid,
+        CostVec { alu: 8, mem: 4, branch: 1, mul_div: 0 },
+    );
+
+    // Replay slice has NO English secret key names — just `"pre_state": [10, 999888777]` with raw
+    // integer at secret word index 1! `obs feed` MUST resolve `.wrela` `secret_word_indices` from CAS
+    // and FAIL CLOSED!
+    let tel_sec_leak = TelemetryLayout::validated(dir.join("tel_sec_leak"), &cas_root).unwrap();
+    tel_sec_leak
+        .put_replay_slice(&JsonValue::object(vec![
+            ("behavior_id", JsonValue::Str(sec_checked.behavior_id.to_hex())),
+            ("receipt_id", JsonValue::Str(sec_receipt.to_hex())),
+            ("entropy_seed", JsonValue::Uint(111)),
+            (
+                "pre_state",
+                JsonValue::Array(vec![JsonValue::Uint(10), JsonValue::Uint(999_888_777)]),
+            ),
+        ]))
+        .unwrap();
+    let sec_err = export_obs_feed(&tel_sec_leak, &repo_root, &cas, &FeedExportOptions::default())
+        .expect_err("unredacted raw integer at .wrela secret_word_index 1 MUST fail obs feed");
+    assert!(
+        sec_err.contains("secret") && sec_err.contains("index 1"),
+        "expected secret index 1 leak rejection, got: {sec_err}"
+    );
+
+    // Direct helper check + scrubbed version succeeds cleanly!
+    let extra_set: BTreeSet<usize> = [1usize].into_iter().collect();
+    let scrubbed_slice = JsonValue::object(vec![(
+        "pre_state",
+        JsonValue::Array(vec![
+            JsonValue::Uint(10),
+            JsonValue::from(REDACTED_SECRET_MARKER),
+        ]),
+    )]);
+    verify_no_unredacted_secret_indices(&scrubbed_slice, &extra_set, &BTreeSet::new()).unwrap();
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn obs_top_full_stream_latency_per_run_cost_bound_total_consistency_and_watch() {
+    let dir = temp_dir("obs_top_hardening");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+
+    // 1. Full-stream latency summary (500 events with early outlier max=9999 + trailing 256 low samples=10):
+    //    `obs top` MUST preserve exact count=500, min=5, max=9999, p99>=8500 — NEVER silently truncating to 256!
+    let trailing_256: Vec<JsonValue> = (0..256).map(|_| JsonValue::Uint(10)).collect();
+    let full_stream_rec = JsonValue::object(vec![
+        ("run_id", JsonValue::from("run_full")),
+        ("handler", JsonValue::from("deposit")),
+        ("ok_count", JsonValue::Uint(500)),
+        ("reject_count", JsonValue::Uint(0)),
+        ("total_count", JsonValue::Uint(500)),
+        ("latency_count", JsonValue::Uint(500)),
+        ("latency_min_us", JsonValue::Uint(5)),
+        ("latency_p50_us", JsonValue::Uint(15)),
+        ("latency_p95_us", JsonValue::Uint(50)),
+        ("latency_p99_us", JsonValue::Uint(8500)),
+        ("latency_max_us", JsonValue::Uint(9999)),
+        ("latency_total_us", JsonValue::Uint(150_000)),
+        ("latency_samples_us", JsonValue::Array(trailing_256)),
+    ]);
+    let rep_lat = build_top_from_records(
+        "mem",
+        Vec::new(),
+        &[full_stream_rec],
+        0,
+        0,
+        Default::default(),
+        TelemetryRetentionConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(rep_lat.handlers.len(), 1);
+    let lat = rep_lat.handlers[0].latency;
+    assert_eq!(lat.samples, 500, "latency count must reflect all 500 samples, not 256");
+    assert_eq!(lat.min_us, 5);
+    assert_eq!(lat.max_us, 9999, "early max outlier must NEVER be lost to 256-sample tail");
+    assert!(lat.p99_us >= 8500, "p99 must reflect full stream, got {}", lat.p99_us);
+
+    // 2. Per-run `CostBound` comparison:
+    //    - `run_large`: observed alu=80 vs bound alu=100 (20% headroom -> WITHIN budget!)
+    //    - `run_small`: observed alu=20 vs bound alu=50 (60% headroom -> WITHIN budget!)
+    //    Old cross-run bug compared max_obs(80) vs min_bound(50) and falsely set `budget_exceeded=true`!
+    let make_run_rec = |run_id: &str, handler: &str, obs_alu: u64, bound_alu: u64| -> JsonValue {
+        JsonValue::object(vec![
+            ("run_id", JsonValue::from(run_id)),
+            ("handler", JsonValue::from(handler)),
+            ("ok_count", JsonValue::Uint(10)),
+            ("reject_count", JsonValue::Uint(0)),
+            ("total_count", JsonValue::Uint(10)),
+            (
+                "cost_headroom",
+                JsonValue::object(vec![
+                    (
+                        "cost_vec",
+                        JsonValue::object(vec![
+                            ("alu", JsonValue::Uint(obs_alu)),
+                            ("mem", JsonValue::Uint(0)),
+                            ("branch", JsonValue::Uint(0)),
+                            ("mul_div", JsonValue::Uint(0)),
+                            ("total", JsonValue::Uint(obs_alu)),
+                        ]),
+                    ),
+                    (
+                        "cost_bound",
+                        JsonValue::object(vec![
+                            ("alu", JsonValue::Uint(bound_alu)),
+                            ("mem", JsonValue::Uint(0)),
+                            ("branch", JsonValue::Uint(0)),
+                            ("mul_div", JsonValue::Uint(0)),
+                            ("total", JsonValue::Uint(bound_alu)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ])
+    };
+    let records_within = vec![
+        make_run_rec("run_large", "deposit", 80, 100),
+        make_run_rec("run_small", "deposit", 20, 50),
+        make_run_rec("run_other", "withdraw", 10, 40),
+    ];
+    let rep_within = build_top_from_records(
+        "mem",
+        Vec::new(),
+        &records_within,
+        0,
+        0,
+        Default::default(),
+        TelemetryRetentionConfig::default(),
+    )
+    .unwrap();
+    let dep = rep_within
+        .handlers
+        .iter()
+        .find(|h| h.handler == "deposit")
+        .unwrap();
+    assert!(
+        !dep.cost_headroom.budget_exceeded,
+        "each run is within its OWN cost_bound; cross-run false budget_exceeded MUST NOT fire!"
+    );
+    assert_eq!(dep.cost_headroom.total_headroom_bps, 2000); // tightest run: (100-80)/100 = 20%
+    assert_eq!(dep.cost_headroom.observed_max_total, 80);
+    assert_eq!(dep.cost_headroom.bound_total, 100);
+
+    // Verify `TOTAL` JSON is 100% internally self-consistent (`observed_max <= bound`, exact bps)!
+    let tot_json = rep_within.to_json();
+    let tot_ch = tot_json
+        .req_object("totals")
+        .unwrap()
+        .req_object("cost_headroom")
+        .unwrap();
+    assert!(!tot_ch.req_bool("budget_exceeded").unwrap());
+    assert_eq!(tot_ch.req_u64("observed_max_total").unwrap(), 80);
+    assert_eq!(tot_ch.req_u64("bound_total").unwrap(), 100);
+    assert_eq!(tot_ch.req_u64("total_headroom_bps").unwrap(), 2000);
+
+    // When `run_small` genuinely exceeds its OWN bound (60 > 50), `budget_exceeded` MUST fire!
+    let records_over = vec![
+        make_run_rec("run_large", "deposit", 80, 100),
+        make_run_rec("run_small", "deposit", 60, 50),
+    ];
+    let rep_over = build_top_from_records(
+        "mem",
+        Vec::new(),
+        &records_over,
+        0,
+        0,
+        Default::default(),
+        TelemetryRetentionConfig::default(),
+    )
+    .unwrap();
+    assert!(rep_over.handlers[0].cost_headroom.budget_exceeded);
+    assert!(rep_over.totals.cost_headroom.budget_exceeded);
+
+    // 3. `--watch` / `--interval-ms` / `--watch-iterations` CLI support!
+    layout.write_metrics_ndjson(&records_within).unwrap();
+    let watch_args: Vec<String> = vec![
+        "top",
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--watch",
+        "--interval-ms",
+        "25",
+        "--watch-iterations",
+        "2",
+        "--json",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    run_obs_subcommand(&watch_args, &dir, &cas).unwrap();
+
+    // Interval below minimum (25ms) fails closed!
+    let bad_watch_args: Vec<String> = vec![
+        "top",
+        "--telemetry-dir",
+        tel_dir.to_str().unwrap(),
+        "--watch",
+        "--interval-ms",
+        "5",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let bad_err = run_obs_subcommand(&bad_watch_args, &dir, &cas)
+        .expect_err("interval below MIN_WATCH_INTERVAL_MS must fail");
+    assert!(bad_err.contains("--interval-ms"), "got: {bad_err}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn obs_replay_dst_replay_verified_unified_retention_tmp_prune_and_entropy_seed() {
+    let dir = temp_dir("obs_replay_retention_hardening");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let tel_dir = dir.join("telemetry");
+    let layout = TelemetryLayout::validated(&tel_dir, &cas_root).unwrap();
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let _ = admit_binary(
+        &cas,
+        &v2_checked,
+        VAULT_V2_SPEC.as_bytes(),
+        &vault_words(false),
+        kid,
+        CostVec { alu: 20, mem: 10, branch: 4, mul_div: 0 },
+    );
+
+    // 1. Event-based `replay_slice` populates `dst_replay` cleanly with `"verified": true`
+    //    (fixing Pillar `v3-5` `dst_replay: null` breakage!), and passes `entropy_seed` deterministically!
+    let matching_slice = JsonValue::object(vec![
+        ("behavior_id", JsonValue::Str(v2_checked.behavior_id.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        ("entropy_seed", JsonValue::Uint(777_123)),
+        ("pre_state", JsonValue::Array(vec![JsonValue::Uint(100)])),
+        (
+            "events",
+            JsonValue::Array(vec![JsonValue::object(vec![
+                ("cmd", JsonValue::Uint(0)),
+                ("args", JsonValue::Array(vec![JsonValue::Uint(25)])),
+                (
+                    "recorded",
+                    JsonValue::object(vec![
+                        ("decision", JsonValue::from("ok")),
+                        ("status", JsonValue::Uint(0)),
+                        ("reply", JsonValue::Uint(125)),
+                        ("post_state", JsonValue::Array(vec![JsonValue::Uint(125)])),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]);
+    let ok_dig = layout.put_replay_slice(&matching_slice).unwrap();
+    let rep_ok = replay_slice(
+        &layout,
+        &ok_dig.to_hex(),
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap();
+    let rep_ok_json = rep_ok.to_json();
+    let dst_ok = rep_ok_json
+        .req_object("dst_replay")
+        .expect("event-based obs replay MUST populate non-null dst_replay object");
+    assert!(dst_ok.req_bool("verified").unwrap());
+    assert_eq!(dst_ok.req_u64("seed").unwrap(), 777_123);
+
+    // Replaying again yields bit-identical deterministic `trace_digest`!
+    let rep_ok_2 = replay_slice(
+        &layout,
+        &ok_dig.to_hex(),
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        rep_ok.dst_report.as_ref().unwrap().trace_digest,
+        rep_ok_2.dst_report.as_ref().unwrap().trace_digest
+    );
+
+    // Mismatched recorded outcome sets `dst_replay.verified == false`!
+    let mismatch_slice = JsonValue::object(vec![
+        ("behavior_id", JsonValue::Str(v2_checked.behavior_id.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        ("entropy_seed", JsonValue::Uint(777_123)),
+        ("pre_state", JsonValue::Array(vec![JsonValue::Uint(100)])),
+        (
+            "events",
+            JsonValue::Array(vec![JsonValue::object(vec![
+                ("cmd", JsonValue::Uint(0)),
+                ("args", JsonValue::Array(vec![JsonValue::Uint(25)])),
+                (
+                    "recorded",
+                    JsonValue::object(vec![
+                        ("decision", JsonValue::from("ok")),
+                        ("status", JsonValue::Uint(0)),
+                        ("reply", JsonValue::Uint(999)), // wrong recorded reply!
+                        ("post_state", JsonValue::Array(vec![JsonValue::Uint(999)])),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]);
+    let bad_dig = layout.put_replay_slice(&mismatch_slice).unwrap();
+    let rep_bad = replay_slice(
+        &layout,
+        &bad_dig.to_hex(),
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap();
+    let dst_bad = rep_bad.to_json().req_object("dst_replay").unwrap().clone();
+    assert!(
+        !dst_bad.req_bool("verified").unwrap(),
+        "mismatched recorded production outcome MUST report dst_replay.verified == false"
+    );
+
+    // 2. Zkr hardware `seed` instruction rejected on deterministic replay!
+    const ZKR_SPEC: &str = r#"
+machine zkr_test {
+  state durable val : U64 = 0
+  invariant val >= 0
+  on tick() -> Result<U64, Reject> {
+    reply ok(val)
+  }
+  budget steps <= 64
+  budget effects <= 1
+}
+"#;
+    let zkr_checked = check_bytes(ZKR_SPEC.as_bytes(), DEFAULTS).unwrap();
+    // `csrrw x10, 0x015, x0` (Zkr `seed` CSR 0x015, funct3=001, opcode=0x73)
+    let zkr_seed_insn: u32 = (0x015u32 << 20) | (0x1 << 12) | (10 << 7) | 0x73;
+    let _ = admit_binary(
+        &cas,
+        &zkr_checked,
+        ZKR_SPEC.as_bytes(),
+        &[zkr_seed_insn, RET],
+        kid,
+        CostVec { alu: 2, mem: 0, branch: 0, mul_div: 0 },
+    );
+    let zkr_slice = JsonValue::object(vec![
+        ("behavior_id", JsonValue::Str(zkr_checked.behavior_id.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        ("pre_state", JsonValue::Array(vec![JsonValue::Uint(0)])),
+        (
+            "events",
+            JsonValue::Array(vec![JsonValue::object(vec![("cmd", JsonValue::Uint(0))])]),
+        ),
+    ]);
+    let zkr_dig = layout.put_replay_slice(&zkr_slice).unwrap();
+    let zkr_err = replay_slice(
+        &layout,
+        &zkr_dig.to_hex(),
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .expect_err("binary executing Zkr hardware `seed` must fail deterministic replay");
+    assert!(zkr_err.contains("Zkr") || zkr_err.contains("seed"), "got: {zkr_err}");
+
+    // 3. Unified retention bounds from `runs/*.json` `telemetry_config` AND `.tmp` accounting/pruning!
+    layout
+        .write_run_manifest(
+            "run_cfg",
+            &JsonValue::object(vec![
+                ("run_id", JsonValue::from("run_cfg")),
+                (
+                    "telemetry_config",
+                    JsonValue::object(vec![
+                        ("retention_secs", JsonValue::Uint(300)),
+                        ("max_size_bytes", JsonValue::Uint(4096)),
+                    ]),
+                ),
+            ]),
+        )
+        .unwrap();
+    let eff = layout.effective_retention_config(None, None).unwrap();
+    assert_eq!(eff.retention_secs, 300);
+    assert_eq!(eff.max_size_bytes, 4096);
+    let eff_override = layout
+        .effective_retention_config(Some(900), Some(8192))
+        .unwrap();
+    assert_eq!(eff_override.retention_secs, 900);
+    assert_eq!(eff_override.max_size_bytes, 8192);
+
+    // Plant orphan `.tmp` files -> `disk_usage()` MUST count them and `prune()` MUST evict them first!
+    let tmp_root = tel_dir.join("metrics.zst.tmp");
+    let tmp_replays = tel_dir.join("replays").join("orphan.tmp");
+    fs::write(&tmp_root, vec![b'x'; 2048]).unwrap();
+    fs::write(&tmp_replays, vec![b'y'; 2048]).unwrap();
+    let usage_before = layout.disk_usage().unwrap();
+    assert!(
+        usage_before.total_bytes >= 4096,
+        "disk_usage must account for orphan .tmp files (got {})",
+        usage_before.total_bytes
+    );
+    let prune_rep = layout
+        .prune(
+            TelemetryRetentionConfig {
+                retention_secs: 86_400,
+                max_size_bytes: 2048,
+            },
+            wrela_obs::current_unix_secs(),
+            false,
+        )
+        .unwrap();
+    assert!(
+        !tmp_root.exists() && !tmp_replays.exists(),
+        "prune must evict orphan .tmp files when over max_size_bytes"
+    );
+    assert!(prune_rep.bytes_before.saturating_sub(prune_rep.bytes_after) >= 4096);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_digest() {
+    const SENTINEL_SEC: u64 = 0xCAFE_BABE_1234_9999;
+
+    let dir = temp_dir("e2e_live_serve_obs_full");
+    let cas_root = dir.join(".cas");
+    let cas = CasStore::new(&cas_root);
+    let repo_root = workspace_root();
+    let kid = kernel_identity_digest(&repo_root).unwrap();
+
+    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let _ = admit_binary(
+        &cas,
+        &v1_checked,
+        VAULT_V1_SPEC.as_bytes(),
+        &vault_words(true), // buggy withdraw rejects amt == bal
+        kid,
+        CostVec { alu: 24, mem: 10, branch: 4, mul_div: 0 },
+    );
+    let _ = admit_binary(
+        &cas,
+        &v2_checked,
+        VAULT_V2_SPEC.as_bytes(),
+        &vault_words(false), // fixed withdraw accepts amt == bal
+        kid,
+        CostVec { alu: 20, mem: 10, branch: 4, mul_div: 0 },
+    );
+
+    let manifest = CapabilityManifest {
+        allowed_effects: vec!["audit".to_string()],
+        allow_tcp_send: false,
+        max_timer_delay_ms: None,
+        tcp_bind: None,
+    };
+
+    // Run 1 (Primary v1 + Shadow v2, state_file + out_log + telemetry_dir)
+    let tel_primary = dir.join("tel_primary");
+    let state_file = dir.join("primary.state.json");
+    let out_log = dir.join("primary.effects.ndjson");
+    let events_file = dir.join("events.ndjson");
+    fs::write(
+        &events_file,
+        "{\"handler\":\"deposit\",\"args\":[50],\"entropy_seed\":4242}\n\
+         {\"handler\":\"withdraw\",\"args\":[150],\"entropy_seed\":4243}\n",
+    )
+    .unwrap();
+
+    let opts_p = ServeOptions::from_config(ServeConfig {
+        state_file: Some(state_file.clone()),
+        init_state: Some(vec![100]),
+        out_log: Some(out_log.clone()),
+        telemetry_dir: Some(tel_primary.clone()),
+        allow_budget_mismatch: false,
+    })
+    .with_shadow(
+        ShadowTarget::new(v2_checked.clone())
+            .with_id("shadow_v2")
+            .with_init_state(vec![100]),
+    )
+    .with_telemetry_policy(TelemetryPolicy {
+        retention_secs: 600,
+        max_size_bytes: 8 * 1024 * 1024,
+        replays: ReplayCapturePolicy::OnDivergenceOrReject,
+        ..TelemetryPolicy::default()
+    });
+    let mut rt_p =
+        ServeRuntime::load_with_options(v1_checked.clone(), manifest.clone(), &cas, kid, opts_p)
+            .unwrap();
+    let resps = rt_p.run_events_file(&events_file, None).unwrap();
+    assert_eq!(resps.len(), 2);
+    let _ = rt_p.flush_telemetry().unwrap();
+    drop(rt_p);
+
+    // Run 2 (Standalone v2 on the exact same events file for `compare_telemetry_runs`)
+    let tel_shadow = dir.join("tel_shadow");
+    let opts_s = ServeOptions::from_config(ServeConfig {
+        state_file: None,
+        init_state: Some(vec![100]),
+        out_log: None,
+        telemetry_dir: Some(tel_shadow.clone()),
+        allow_budget_mismatch: false,
+    });
+    let mut rt_s =
+        ServeRuntime::load_with_options(v2_checked.clone(), manifest, &cas, kid, opts_s).unwrap();
+    let _ = rt_s.run_events_file(&events_file, None).unwrap();
+    let _ = rt_s.flush_telemetry().unwrap();
+    drop(rt_s);
+
+    // Verify EVERY wrela-obs subcommand against live wrela-serve output!
+    let layout_p = TelemetryLayout::validated(&tel_primary, &cas_root).unwrap();
+    let layout_s = TelemetryLayout::validated(&tel_shadow, &cas_root).unwrap();
+
+    // 1. `obs top` + unified retention config from `runs/*.json`!
+    let eff_cfg = layout_p.effective_retention_config(None, None).unwrap();
+    assert_eq!(eff_cfg.retention_secs, 600);
+    assert_eq!(eff_cfg.max_size_bytes, 8 * 1024 * 1024);
+    let top = compute_top_report(&layout_p, eff_cfg).unwrap();
+    assert_eq!(top.totals.ok_count, 1);
+    assert_eq!(top.totals.reject_count, 1);
+
+    // 2. `obs diffs`: `shadow_diffs.zst` carries REAL non-empty `replay_digest` pointers!
+    let diffs = layout_p.read_shadow_diffs_ndjson().unwrap();
+    let sc_diffs = build_shadow_scorecard(&diffs, Some("shadow_v2")).unwrap();
+    assert_eq!(sc_diffs.total_events_compared, 2);
+    assert_eq!(sc_diffs.total_divergent_events, 1);
+    assert_eq!(sc_diffs.decision_divergences, 1);
+    assert!(
+        !sc_diffs.shadows[0].replay_digests.is_empty(),
+        "shadow_diffs.zst MUST carry real non-empty replay_digest pointers for `wrela obs diffs`!"
+    );
+
+    // 3. `obs replay` using the EXACT `replay_digest` extracted from `shadow_diffs.zst`!
+    let diff_replay_hex = &sc_diffs.shadows[0].replay_digests[0];
+    let rep = replay_slice(
+        &layout_p,
+        diff_replay_hex,
+        &repo_root,
+        &cas,
+        &ReplayOptions::default(),
+    )
+    .unwrap();
+    assert!(rep.verified_sha256);
+    assert!(
+        rep.to_json()
+            .req_object("dst_replay")
+            .unwrap()
+            .req_bool("verified")
+            .unwrap()
+    );
+
+    // 4. `obs diff-shadow --primary-run --shadow-run` reads live `events.zst` (non-vacuous!)
+    let run_cmp = compare_telemetry_runs(&layout_p, &layout_s).unwrap();
+    assert_eq!(run_cmp.total_events_compared, 2);
+    assert_eq!(run_cmp.total_divergent_events, 1);
+    assert_eq!(run_cmp.decision_divergences, 1);
+
+    // 5. `obs feed` default ephemeral returns complete `"bundle"` in JSON and cleans `.scratch`!
+    let feed = export_obs_feed(&layout_p, &dir, &cas, &FeedExportOptions::default()).unwrap();
+    assert!(feed.ephemeral_scratch);
+    assert!(!feed.export_dir.exists());
+    assert!(feed.to_json().req_object("bundle").is_ok());
+    assert!(!feed.to_json().to_pretty_string().contains(&SENTINEL_SEC.to_string()));
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -20,29 +20,38 @@
 //! `durable_on_ack` and capability TCB.
 
 pub mod adapters;
+pub mod outbox;
 pub mod scrub;
 pub mod shadow;
 pub mod telemetry;
 pub mod topology;
 
 pub use adapters::{
-    AdapterReceipt, AdapterRegistry, ExternAdapter, LoopbackTcpAdapter, PostgresAdapter,
-    RabbitMqAdapter,
+    AdapterReceipt, AdapterRegistry, ExternAdapter, LoopbackTcpAdapter, MAX_ACKED_DELIVERIES_RING,
+    PostgresAdapter, RabbitMqAdapter, encode_amqp_basic_ack_frame, encode_amqp_basic_nack_frame,
+    encode_amqp_basic_publish_frame, encode_amqp_protocol_header, encode_pg_v3_simple_query,
+    encode_pg_v3_startup_message, encode_pg_v3_terminate,
+};
+pub use outbox::{
+    ExclusiveFileLock, OutboxEntry, OutboxWal, PersistedShadowState, ShadowStateFile,
+    advisory_lock_path, atomic_write_private, outbox_wal_path, shadow_state_path,
 };
 pub use scrub::{REDACTED_SECRET_MARKER, SecretScrubber, parse_secret_fields_csv};
 pub use shadow::{
     CapturedEffect, CriticComparison, CriticContext, EffectSequenceDiff, FnCritic,
-    PrimaryExecutionSnapshot, SHADOW_CAPTURE_ONLY_MODE, ShadowArg, ShadowCritic, ShadowDiffRecord,
-    ShadowInstance, ShadowInstanceSummary, ShadowRuntime, ShadowStepOutput, ShadowTarget,
-    StateWordDiff,
+    PrimaryExecutionSnapshot, SHADOW_CAPTURE_ONLY_MODE, SHADOW_QUEUE_CAPACITY, ShadowArg,
+    ShadowCritic, ShadowDiffRecord, ShadowInstance, ShadowInstanceSummary, ShadowRuntime,
+    ShadowStepOutput, ShadowTarget, StateWordDiff,
 };
 pub use telemetry::{
-    CostHeadroom, DEFAULT_TELEMETRY_MAX_SIZE_BYTES, DEFAULT_TELEMETRY_RETENTION_SECS,
-    HandlerMetrics, HandlerOutcomeKind, MAX_IN_MEMORY_TELEMETRY_RECORDS, PrimaryTelemetryMeta,
+    CostHeadroom, DEFAULT_TELEMETRY_FLUSH_BATCH_SIZE, DEFAULT_TELEMETRY_MAX_SIZE_BYTES,
+    DEFAULT_TELEMETRY_RETENTION_SECS, HandlerMetrics, HandlerOutcomeKind, LatencyHistogram,
+    MAX_IN_MEMORY_TELEMETRY_RECORDS, MAX_TELEMETRY_HANDLERS, PrimaryTelemetryMeta,
     ReplayCapturePolicy, TelemetryInitConfig, TelemetryPolicy, TelemetryPruneReport,
-    TelemetrySink, TelemetryWriter, enforce_telemetry_bounds, enforce_telemetry_bounds_at,
-    enforce_telemetry_bounds_at_with_cas, nearest_rank_percentile, prom_escape, read_replay_slice,
-    read_zst_ndjson, telemetry_dir_size_bytes, validate_telemetry_tree,
+    TelemetrySink, TelemetryWriter, UNKNOWN_HANDLER_BUCKET, UNKNOWN_HANDLER_CMD_ID,
+    enforce_telemetry_bounds, enforce_telemetry_bounds_at, enforce_telemetry_bounds_at_with_cas,
+    nearest_rank_percentile, prom_escape, read_replay_slice, read_zst_ndjson,
+    telemetry_dir_size_bytes, validate_telemetry_tree,
 };
 pub use topology::{
     FailureDomainPolicy, PlacementRule, TopologyBinding, TransportBinding, TransportKind,
@@ -53,10 +62,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use wrela_gate::cas::{CasStore, atomic_write};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+use wrela_gate::cas::CasStore;
 use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
 use wrela_gate::json::{JsonValue, parse_json};
 use wrela_gate::kernel_id::KernelId;
@@ -67,14 +81,26 @@ use wrela_spec::{
     Type, WExpr, WPred,
 };
 
+use crate::shadow::{AsyncShadowWorker, CompletedShadowJob, OwnedShadowStepJob};
+
 /// Default runtime telemetry directory relative to repository root (strictly outside `.cas/`).
 pub const DEFAULT_TELEMETRY_DIR: &str = ".wrela-runtime/telemetry";
 
 /// Maximum permitted byte length for a single newline-delimited TCP JSON event line.
 pub const MAX_TCP_LINE_BYTES: usize = 64 * 1024;
 
-/// Finite read/write timeout applied to every accepted TCP client stream.
-const TCP_IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum permitted byte length for a single newline-delimited `--events` NDJSON file line.
+pub const MAX_EVENTS_LINE_BYTES: usize = 1024 * 1024;
+
+/// Maximum concurrent active TCP client connections accepted by `run_tcp_server`.
+pub const MAX_CONCURRENT_TCP_CONNECTIONS: usize = 16;
+
+/// Strict per-line read timeout enforced on TCP client streams (mitigates Slowloris DoS).
+pub const TCP_LINE_READ_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Socket poll slice used inside TCP connection readers so shutdown completes rapidly while
+/// still enforcing `TCP_LINE_READ_TIMEOUT` per line.
+const TCP_POLL_SLICE: Duration = Duration::from_millis(100);
 
 /// Maximum expression/predicate recursion depth for `validate_state_domain`.
 const MAX_DOMAIN_EVAL_DEPTH: usize = 128;
@@ -184,8 +210,13 @@ impl CapabilityManifest {
                 port.name
             ));
         }
-        if port.name == "tcp_send" && !self.allow_tcp_send {
-            return Err("effect port 'tcp_send' requires allow_tcp_send=true".to_string());
+        if matches!(port.name.as_str(), "tcp_send" | "http_post" | "http_get")
+            && !self.allow_tcp_send
+        {
+            return Err(format!(
+                "effect port '{}' requires allow_tcp_send=true",
+                port.name
+            ));
         }
         if port.name == "set_timer"
             && let Some(max_ms) = self.max_timer_delay_ms
@@ -795,6 +826,7 @@ impl DurableStateFile {
     }
 
     pub fn load_and_verify(path: &Path, expected_behavior_id: BehaviorId) -> Result<Self, String> {
+        let _ = reject_symlink_or_non_regular(path, "durable state file")?;
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read state file {}: {e}", path.display()))?;
         let val = parse_json(&text)
@@ -812,7 +844,8 @@ impl DurableStateFile {
 
     pub fn save_atomic(&self, path: &Path) -> Result<(), String> {
         let bytes = self.to_json().to_pretty_string().into_bytes();
-        atomic_write(path, &bytes).map_err(|e| format!("atomic state persistence failed: {e}"))
+        atomic_write_private(path, &bytes)
+            .map_err(|e| format!("atomic state persistence failed: {e}"))
     }
 }
 
@@ -838,16 +871,17 @@ pub struct DispatchedEffect {
 
 impl DispatchedEffect {
     pub fn to_json(&self) -> JsonValue {
-        JsonValue::object(vec![
+        self.to_json_scrubbed(&SecretScrubber::new())
+    }
+
+    pub fn to_json_scrubbed(&self, scrubber: &SecretScrubber) -> JsonValue {
+        scrubber.scrub_json(&JsonValue::object(vec![
             ("seq", JsonValue::Uint(self.seq)),
             ("index", JsonValue::from(self.index)),
             ("tag", JsonValue::Uint(self.tag)),
             ("port", JsonValue::from(self.port.as_str())),
-            (
-                "args",
-                JsonValue::Array(self.args.iter().copied().map(JsonValue::Uint).collect()),
-            ),
-        ])
+            ("args", scrubber.scrub_effect_args(&self.port, &self.args)),
+        ]))
     }
 }
 
@@ -1158,11 +1192,12 @@ impl ServeCliExtFlags {
 }
 
 /// Audited host runtime executing ONLY a cryptographically verified RV64IM `Machine`/`Compose`
-/// binary from `.cas/` with capability gating, strict `durable_on_ack` persistence,
-/// zero-side-effect `CAPTURE_ONLY` shadows, Core #3 secret scrubbing, bounded zstd telemetry,
-/// audited external adapters, and optional `deploy topology` binding.
+/// binary from `.cas/` with capability gating, strict `durable_on_ack` persistence + transactional
+/// outbox WAL, advisory file lockfiles, non-blocking bounded async `CAPTURE_ONLY` shadows, Core #3
+/// secret scrubbing, bounded batched zstd telemetry, audited external adapters, and optional
+/// `deploy topology` binding.
 pub struct ServeRuntime {
-    checked: CheckedSpec,
+    checked: Arc<CheckedSpec>,
     manifest: CapabilityManifest,
     words: Vec<u32>,
     receipt_id: Digest,
@@ -1171,11 +1206,20 @@ pub struct ServeRuntime {
     headroom: CostHeadroom,
     state_file: Option<PathBuf>,
     out_log: Option<PathBuf>,
+    _state_lock: Option<ExclusiveFileLock>,
+    _out_log_lock: Option<ExclusiveFileLock>,
+    outbox_path: Option<PathBuf>,
+    outbox_wal: Option<OutboxWal>,
+    shadow_state_file_path: Option<PathBuf>,
     telemetry_dir: Option<PathBuf>,
     telemetry: Option<TelemetryWriter>,
     telemetry_policy: TelemetryPolicy,
+    telemetry_errors: u64,
+    last_telemetry_error: Option<String>,
     scrubber: SecretScrubber,
     shadows: ShadowRuntime,
+    shadow_worker: Option<AsyncShadowWorker>,
+    shadow_queue_capacity: usize,
     adapters: AdapterRegistry,
     topology: Option<TopologyBinding>,
     last_shadow_diffs: Vec<ShadowDiffRecord>,
@@ -1194,7 +1238,9 @@ pub struct ServeRuntime {
 impl ServeRuntime {
     /// Verifies and loads a `Machine` or `Compose` binary strictly from `.cas/`,
     /// restores durable state (resetting ephemeral fields), validates `--state-file`,
-    /// `--out-log`, and `--telemetry-dir` against `.cas/` overlap, and initializes the runtime.
+    /// `--out-log`, and `--telemetry-dir` against `.cas/` overlap, acquires exclusive advisory
+    /// locks, recovers/drains any committed transactional outbox WAL entries, and initializes
+    /// the runtime.
     pub fn load(
         checked: CheckedSpec,
         manifest: CapabilityManifest,
@@ -1205,8 +1251,8 @@ impl ServeRuntime {
         Self::load_with_options(checked, manifest, cas, kernel_id, ServeOptions::from_config(config))
     }
 
-    /// Extended loader supporting zero-side-effect `CAPTURE_ONLY` shadows, Core #3 `SecretScrubber`,
-    /// bounded `TelemetryPolicy`, and `deploy topology` binding.
+    /// Extended loader supporting non-blocking bounded `CAPTURE_ONLY` shadows, Core #3
+    /// `SecretScrubber`, bounded `TelemetryPolicy`, and `deploy topology` binding.
     pub fn load_with_options(
         checked: CheckedSpec,
         manifest: CapabilityManifest,
@@ -1224,6 +1270,15 @@ impl ServeRuntime {
 
         if let Some(ref topo) = options.topology {
             topo.validate()?;
+            if let Some(ref deploy_topo) = checked.v3_meta.deploy_topology {
+                topo.validate_against_deploy_topology(deploy_topo)?;
+            }
+            if topo.requires_durable_wal(checked.name()) && config.state_file.is_none() {
+                return Err(format!(
+                    "topology placement requires durable_wal=true for '{}', but --state-file was not configured",
+                    checked.name()
+                ));
+            }
         }
 
         let cas_root = cas.root();
@@ -1270,10 +1325,54 @@ impl ServeRuntime {
             ));
         }
 
+        // Validate outbox WAL and shadow state sidecar paths against symlinks and `.cas/` overlap.
+        let outbox_path = match config.state_file.as_ref() {
+            Some(sf) => {
+                let p = outbox_wal_path(sf);
+                let _ = validate_serve_file_path(&p, "outbox WAL", cas_root)?;
+                Some(p)
+            }
+            None => None,
+        };
+        let shadow_state_file_path = match config.state_file.as_ref() {
+            Some(sf) => {
+                let p = shadow_state_path(sf);
+                let _ = validate_serve_file_path(&p, "shadow state sidecar", cas_root)?;
+                Some(p)
+            }
+            None => None,
+        };
+
+        // Pre-validate and pre-create/open `--out-log` BEFORE acquiring locks / writing `--state-file`
+        // so unwritable `--out-log` fails cleanly before mutating disk.
+        if let Some(ref log_path) = config.out_log {
+            let _ = open_effect_log_for_append(log_path)?;
+            let (canon_log_post, _) = validate_serve_file_path(log_path, "--out-log", cas_root)?;
+            if let Some((ref canon_sf, _)) = validated_state_file
+                && &canon_log_post == canon_sf
+            {
+                return Err(format!(
+                    "refusing overlapping --state-file and --out-log paths (both resolve to {})",
+                    canon_sf.display()
+                ));
+            }
+        }
+
+        // Acquire exclusive advisory file locks guarding `--state-file` and `--out-log` against
+        // concurrent server corruption!
+        let state_lock = match config.state_file.as_ref() {
+            Some(sf) => Some(ExclusiveFileLock::acquire(sf, "--state-file")?),
+            None => None,
+        };
+        let out_log_lock = match config.out_log.as_ref() {
+            Some(lp) => Some(ExclusiveFileLock::acquire(lp, "--out-log")?),
+            None => None,
+        };
+
         // Build primary secret scrubber BEFORE state domain validation so error diagnostics
         // never print raw Core #3 secret words. Auto-populates from verified CAS `spec_digest`
         // source, optional explicit `primary_source`, `CheckedSpec` AST/`v3_meta`/`arg_map`,
-        // and built-in secret state field names.
+        // lowered `WExpr` taint propagation, and built-in secret state field names.
         let mut scrubber = options.secret_scrubber;
         let cas_source = verified
             .receipt
@@ -1289,7 +1388,7 @@ impl ServeRuntime {
         let fields = checked.state_fields();
         let state_word_count = checked.lowered.state_word_count();
 
-        let (state, seq, need_initial_persist) =
+        let (state, seq, need_initial_persist, restarted_from_state_file) =
             match (config.state_file.as_ref(), &validated_state_file) {
                 (Some(sf), Some((_, true))) => {
                     if config.init_state.is_some() {
@@ -1301,7 +1400,7 @@ impl ServeRuntime {
                     let loaded = DurableStateFile::load_and_verify(sf, checked.behavior_id)?;
                     let restored = reconstruct_state_from_durable(&loaded.durable_words, fields)?;
                     validate_state_domain_with_scrubber(&checked.lowered, &restored, &scrubber)?;
-                    (restored, loaded.seq, false)
+                    (restored, loaded.seq, false, true)
                 }
                 (Some(_), Some((_, false))) => {
                     let init = match config.init_state {
@@ -1317,7 +1416,7 @@ impl ServeRuntime {
                         None => default_init_state(fields),
                     };
                     validate_state_domain_with_scrubber(&checked.lowered, &init, &scrubber)?;
-                    (init, 0, true)
+                    (init, 0, true, false)
                 }
                 (None, None) => {
                     let init = match config.init_state {
@@ -1333,30 +1432,49 @@ impl ServeRuntime {
                         None => default_init_state(fields),
                     };
                     validate_state_domain_with_scrubber(&checked.lowered, &init, &scrubber)?;
-                    (init, 0, false)
+                    (init, 0, false, false)
                 }
                 _ => unreachable!("validated_state_file mirrors config.state_file"),
             };
 
-        // Pre-validate and pre-create/open `--out-log` for writing at startup so log errors
-        // cannot happen mid-commit after `save_atomic`.
-        if let Some(ref log_path) = config.out_log {
-            let _ = open_effect_log_for_append(log_path)?;
-            let (canon_log_post, _) = validate_serve_file_path(log_path, "--out-log", cas_root)?;
-            if let Some((ref canon_sf, _)) = validated_state_file
-                && &canon_log_post == canon_sf
-            {
-                return Err(format!(
-                    "refusing overlapping --state-file and --out-log paths (both resolve to {})",
-                    canon_sf.display()
-                ));
+        // Load and reconcile transactional OutboxWal on startup!
+        let mut outbox_wal = match outbox_path.as_ref() {
+            Some(wp) => {
+                let mut wal = OutboxWal::load_or_empty(wp, checked.behavior_id)?;
+                // Discard any uncommitted entries (`entry.seq > committed_seq`) left over from a
+                // crash before `state_file` commit.
+                let discarded = wal.discard_uncommitted(seq);
+                if discarded > 0 {
+                    wal.save_atomic(wp)?;
+                }
+                Some(wal)
             }
-        }
+            None => None,
+        };
+
+        // Load persisted shadow states (if restarting from `--state-file`) so shadow states stay
+        // synchronized across restarts!
+        let saved_shadows = match (restarted_from_state_file, shadow_state_file_path.as_ref()) {
+            (true, Some(sp)) => ShadowStateFile::load_or_empty(sp)?,
+            _ => ShadowStateFile::default(),
+        };
 
         // Load all verified `CAPTURE_ONLY` shadow instances with strictly disjoint state buffers.
         let mut shadows = ShadowRuntime::new();
         for shadow_target in options.shadows {
-            shadows.attach(shadow_target, cas, kernel_id)?;
+            let had_explicit_init = shadow_target.init_state.is_some();
+            let idx = shadows.len();
+            let mut inst = ShadowInstance::load(idx, shadow_target, cas, kernel_id)?;
+            if restarted_from_state_file && !had_explicit_init {
+                if let Some(saved) = saved_shadows.shadows.get(inst.id())
+                    && saved.behavior_id == inst.behavior_id()
+                {
+                    let _ = inst.restore_durable_state(&saved.durable_words);
+                } else {
+                    inst.try_sync_state_from_primary(&state);
+                }
+            }
+            shadows.push_loaded_instance(inst)?;
         }
 
         let headroom = CostHeadroom::compute(
@@ -1412,8 +1530,55 @@ impl ServeRuntime {
             snapshot.save_atomic(sf)?;
         }
 
+        // Idempotently drain committed `--out-log` outbox entries on startup!
+        let mut recovered_effects_dispatched = 0u64;
+        if let (Some(wal), Some(wp)) = (outbox_wal.as_mut(), outbox_path.as_ref()) {
+            let mut changed = false;
+            if let Some(ref log_path) = config.out_log {
+                let existing_keys = read_existing_out_log_keys(log_path)?;
+                for entry in &mut wal.entries {
+                    if !entry.out_log_acked {
+                        let missing: Vec<DispatchedEffect> = entry
+                            .effects
+                            .iter()
+                            .filter(|e| !existing_keys.contains(&(e.seq, e.index)))
+                            .cloned()
+                            .collect();
+                        if !missing.is_empty() {
+                            append_effect_log_scrubbed(log_path, &missing, &scrubber)?;
+                            recovered_effects_dispatched =
+                                recovered_effects_dispatched.saturating_add(missing.len() as u64);
+                        }
+                        entry.out_log_acked = true;
+                        changed = true;
+                    }
+                }
+            }
+            let before = wal.entries.len();
+            wal.entries.retain(|e| {
+                let need_log = config.out_log.is_some() && !e.out_log_acked;
+                let need_adapters = e.adapters_required && e.adapter_acked_count < e.effects.len();
+                need_log || need_adapters
+            });
+            if changed || wal.entries.len() != before {
+                wal.save_atomic(wp)?;
+            }
+        }
+
+        let shadow_worker = if !shadows.is_empty() {
+            Some(AsyncShadowWorker::spawn(
+                shadows.instances().to_vec(),
+                SHADOW_QUEUE_CAPACITY,
+            ))
+        } else {
+            None
+        };
+
+        let mut adapters = AdapterRegistry::new();
+        adapters.set_scrubber(scrubber.clone());
+
         Ok(Self {
-            checked,
+            checked: Arc::new(checked),
             manifest,
             words: verified.words,
             receipt_id: verified.receipt.receipt_id,
@@ -1422,12 +1587,21 @@ impl ServeRuntime {
             headroom,
             state_file: config.state_file,
             out_log: config.out_log,
+            _state_lock: state_lock,
+            _out_log_lock: out_log_lock,
+            outbox_path,
+            outbox_wal,
+            shadow_state_file_path,
             telemetry_dir: config.telemetry_dir,
             telemetry,
             telemetry_policy: options.telemetry_policy,
+            telemetry_errors: 0,
+            last_telemetry_error: None,
             scrubber,
             shadows,
-            adapters: AdapterRegistry::new(),
+            shadow_worker,
+            shadow_queue_capacity: SHADOW_QUEUE_CAPACITY,
+            adapters,
             topology: options.topology,
             last_shadow_diffs: Vec::new(),
             all_shadow_diffs: Vec::new(),
@@ -1439,7 +1613,7 @@ impl ServeRuntime {
             accepted_events: 0,
             rejected_events: 0,
             capability_denials: 0,
-            effects_dispatched: 0,
+            effects_dispatched: recovered_effects_dispatched,
         })
     }
 
@@ -1469,6 +1643,61 @@ impl ServeRuntime {
 
     pub fn shadow_runtime(&self) -> &ShadowRuntime {
         &self.shadows
+    }
+
+    pub fn shadow_dropped_events(&self) -> u64 {
+        self.shadow_worker
+            .as_ref()
+            .map_or(0, AsyncShadowWorker::dropped_events)
+    }
+
+    pub fn telemetry_errors(&self) -> u64 {
+        self.telemetry_errors
+    }
+
+    pub fn last_telemetry_error(&self) -> Option<&str> {
+        self.last_telemetry_error.as_deref()
+    }
+
+    pub fn pending_outbox_entries(&self) -> &[OutboxEntry] {
+        self.outbox_wal
+            .as_ref()
+            .map_or(&[], |w| w.entries.as_slice())
+    }
+
+    pub fn outbox_wal_path(&self) -> Option<&Path> {
+        self.outbox_path.as_deref()
+    }
+
+    pub fn set_telemetry_flush_batch_size(&mut self, batch_size: usize) {
+        if let Some(ref mut tel) = self.telemetry {
+            tel.set_flush_batch_size(batch_size);
+        }
+    }
+
+    pub fn telemetry_zstd_flush_count(&self) -> u64 {
+        self.telemetry
+            .as_ref()
+            .map_or(0, TelemetryWriter::zstd_flush_count)
+    }
+
+    pub fn telemetry_handler_count(&self) -> usize {
+        self.telemetry
+            .as_ref()
+            .map_or(0, TelemetryWriter::handler_count)
+    }
+
+    /// Reconfigures the bounded async shadow queue capacity (flushing pending jobs first).
+    pub fn set_shadow_queue_capacity(&mut self, capacity: usize) -> Result<(), String> {
+        self.flush_shadows()?;
+        self.shadow_queue_capacity = capacity.max(1);
+        if !self.shadows.is_empty() {
+            self.shadow_worker = Some(AsyncShadowWorker::spawn(
+                self.shadows.instances().to_vec(),
+                self.shadow_queue_capacity,
+            ));
+        }
+        Ok(())
     }
 
     pub fn last_shadow_diffs(&self) -> &[ShadowDiffRecord] {
@@ -1503,16 +1732,102 @@ impl ServeRuntime {
             .map_or(&[], TelemetryWriter::replay_digests)
     }
 
+    /// Idempotently replays and acknowledges any pending committed outbox WAL entries
+    /// (`--out-log` and registered external adapters), returning the number of entries cleared.
+    pub fn drain_outbox(&mut self) -> Result<usize, String> {
+        let Some(wp) = self.outbox_path.clone() else {
+            return Ok(0);
+        };
+        let mut drained = 0usize;
+        let entries_snapshot = match self.outbox_wal.as_ref() {
+            Some(wal) if !wal.entries.is_empty() => wal.entries.clone(),
+            _ => return Ok(0),
+        };
+        let mut updated_entries = Vec::new();
+        for mut entry in entries_snapshot {
+            if entry.seq > self.seq {
+                // Uncommitted entry: discard safely.
+                continue;
+            }
+            if !entry.out_log_acked
+                && let Some(ref log_path) = self.out_log
+            {
+                let existing = read_existing_out_log_keys(log_path)?;
+                let missing: Vec<DispatchedEffect> = entry
+                    .effects
+                    .iter()
+                    .filter(|e| !existing.contains(&(e.seq, e.index)))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    append_effect_log_scrubbed(log_path, &missing, &self.scrubber)?;
+                    self.effects_dispatched =
+                        self.effects_dispatched.saturating_add(missing.len() as u64);
+                }
+                entry.out_log_acked = true;
+            }
+            if entry.adapters_required && !self.adapters.is_empty() {
+                let all_ports_ready = entry.effects[entry.adapter_acked_count..]
+                    .iter()
+                    .all(|e| self.adapters.has_adapter_for_port(&e.port));
+                if all_ports_ready {
+                    while entry.adapter_acked_count < entry.effects.len() {
+                        let eff = &entry.effects[entry.adapter_acked_count];
+                        if let Some(receipt) = self.adapters.dispatch_single(eff)? {
+                            self.all_adapter_receipts.push(receipt.clone());
+                            self.last_adapter_receipts.push(receipt);
+                            if self.all_adapter_receipts.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
+                                let excess = self.all_adapter_receipts.len()
+                                    - MAX_IN_MEMORY_TELEMETRY_RECORDS;
+                                self.all_adapter_receipts.drain(0..excess);
+                            }
+                        }
+                        entry.adapter_acked_count += 1;
+                    }
+                }
+            }
+            let still_needs_log = self.out_log.is_some() && !entry.out_log_acked;
+            let still_needs_adapters =
+                entry.adapters_required && entry.adapter_acked_count < entry.effects.len();
+            if still_needs_log || still_needs_adapters {
+                updated_entries.push(entry);
+            } else {
+                drained += 1;
+            }
+        }
+        if let Some(ref mut wal) = self.outbox_wal {
+            wal.entries = updated_entries;
+            wal.save_atomic(&wp)?;
+        }
+        Ok(drained)
+    }
+
     /// Attaches a verified `CAPTURE_ONLY` shadow binary to this runtime and refreshes `runs/<run_id>.json`.
     pub fn attach_shadow(&mut self, target: ShadowTarget, cas: &CasStore) -> Result<(), String> {
-        self.shadows.attach(target, cas, self.kernel_id)?;
+        self.flush_shadows()?;
+        let idx = self.shadows.len();
+        let inst = ShadowInstance::load(idx, target, cas, self.kernel_id)?;
+        let inst_clone = inst.clone();
+        self.shadows.push_loaded_instance(inst)?;
+        if let Some(ref worker) = self.shadow_worker {
+            worker.attach_instance(inst_clone);
+        } else {
+            self.shadow_worker = Some(AsyncShadowWorker::spawn(
+                self.shadows.instances().to_vec(),
+                self.shadow_queue_capacity,
+            ));
+        }
         self.refresh_run_manifest()?;
         Ok(())
     }
 
     /// Sets an optional `[CRITIC]` scorer used for Primary vs. Shadow score comparisons.
     pub fn set_critic(&mut self, critic: Box<dyn ShadowCritic>) {
-        self.shadows.set_critic(critic);
+        if let Some(ref worker) = self.shadow_worker {
+            worker.set_critic(critic);
+        } else {
+            self.shadows.set_critic(critic);
+        }
     }
 
     /// Updates `deploy telemetry` bounds (`retention_secs`, `max_size_bytes`, `replays`, `sink`)
@@ -1524,6 +1839,11 @@ impl ServeRuntime {
             self.telemetry_dir.as_deref(),
         )?;
         policy.validate_collector_capability(self.manifest.allow_tcp_send)?;
+        // Flush buffered records under the outgoing policy before switching sinks/caps.
+        let _ = self.flush_shadows();
+        if self.telemetry.as_ref().is_some_and(TelemetryWriter::has_dirty_events) {
+            let _ = self.flush_telemetry();
+        }
         self.telemetry_policy = policy.clone();
         if let Some(ref mut tel) = self.telemetry {
             tel.set_policy(policy);
@@ -1535,6 +1855,7 @@ impl ServeRuntime {
     /// Updates the Core #3 `SecretScrubber` applied before every telemetry serialization/export.
     pub fn set_secret_scrubber(&mut self, scrubber: SecretScrubber) -> Result<(), String> {
         self.scrubber = scrubber.clone();
+        self.adapters.set_scrubber(scrubber.clone());
         if let Some(ref mut tel) = self.telemetry {
             tel.set_scrubber(scrubber);
         }
@@ -1545,20 +1866,90 @@ impl ServeRuntime {
     /// Binds a validated `deploy topology` placement/transport specification to this runtime.
     pub fn set_topology(&mut self, topology: TopologyBinding) -> Result<(), String> {
         topology.validate()?;
+        if let Some(ref deploy_topo) = self.checked.v3_meta.deploy_topology {
+            topology.validate_against_deploy_topology(deploy_topo)?;
+        }
+        if topology.requires_durable_wal(self.checked.name()) && self.state_file.is_none() {
+            return Err(format!(
+                "topology placement requires durable_wal=true for '{}', but --state-file was not configured",
+                self.checked.name()
+            ));
+        }
         self.topology = Some(topology);
         self.refresh_run_manifest()?;
         Ok(())
     }
 
     /// Registers an audited external service adapter (`PostgresAdapter`, `RabbitMqAdapter`, etc.)
-    /// after validating all backing paths against `.cas/` overlap.
+    /// after validating all backing paths against `.cas/` overlap, and drains any matching
+    /// pending outbox WAL entries from prior crashes.
     pub fn register_adapter(&mut self, adapter: Box<dyn ExternAdapter>) -> Result<(), String> {
-        self.adapters.register(adapter, &self.cas_root)
+        adapter.validate_manifest(&self.manifest)?;
+        self.adapters.register(adapter, &self.cas_root)?;
+        let _ = self.drain_outbox()?;
+        Ok(())
     }
 
-    /// Flushes `metrics.zst`, `shadow_diffs.zst`, remote sink exports, and enforces
-    /// `TelemetryPolicy` retention and hard disk cap.
+    /// Drains all in-flight async shadow jobs deterministically, persists shadow restart state,
+    /// writes content-addressed replay slices BEFORE recording `shadow_diffs.zst`, and syncs
+    /// `self.shadows`, `self.last_shadow_diffs`, and `self.all_shadow_diffs`.
+    pub fn flush_shadows(&mut self) -> Result<(), String> {
+        let Some(ref worker) = self.shadow_worker else {
+            return Ok(());
+        };
+        let (completed, mirrors) = worker.flush();
+        self.shadows.apply_mirrors(mirrors);
+        let mut first_err: Option<String> = None;
+        for item in completed {
+            if let Err(e) = self.apply_completed_shadow_job(item)
+                && first_err.is_none()
+            {
+                first_err = Some(e);
+            }
+        }
+        self.persist_shadow_states_if_configured()?;
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn drain_ready_shadows(&mut self) {
+        let ready = match self.shadow_worker.as_ref() {
+            Some(worker) => worker.drain_ready(),
+            None => return,
+        };
+        for item in ready {
+            if let Err(e) = self.apply_completed_shadow_job(item) {
+                self.record_telemetry_error(e);
+            }
+        }
+    }
+
+    fn persist_shadow_states_if_configured(&self) -> Result<(), String> {
+        if self.shadows.is_empty() {
+            return Ok(());
+        }
+        let Some(ref sp) = self.shadow_state_file_path else {
+            return Ok(());
+        };
+        let mut sf = ShadowStateFile::default();
+        for (sid, pst) in self.shadows.persisted_states(self.seq) {
+            sf.shadows.insert(sid, pst);
+        }
+        sf.save_atomic(sp)
+    }
+
+    fn record_telemetry_error(&mut self, err: String) {
+        eprintln!("wrela serve telemetry warning (transaction committed): {err}");
+        self.telemetry_errors = self.telemetry_errors.saturating_add(1);
+        self.last_telemetry_error = Some(err);
+    }
+
+    /// Flushes async shadows, `metrics.zst`, `shadow_diffs.zst`, `events.zst`, remote sink
+    /// exports, and enforces `TelemetryPolicy` retention and hard disk cap.
     pub fn flush_telemetry(&mut self) -> Result<Option<TelemetryPruneReport>, String> {
+        self.flush_shadows()?;
         let Some(ref mut tel) = self.telemetry else {
             return Ok(None);
         };
@@ -1570,6 +1961,7 @@ impl ServeRuntime {
         &mut self,
         now: SystemTime,
     ) -> Result<Option<TelemetryPruneReport>, String> {
+        self.flush_shadows()?;
         let Some(ref mut tel) = self.telemetry else {
             return Ok(None);
         };
@@ -1765,16 +2157,20 @@ impl ServeRuntime {
         self.last_shadow_diffs.clear();
         self.last_adapter_receipts.clear();
 
-        let (handler_name, handler_arity) = self
+        let (metric_cmd_id, handler_name, handler_arity) = self
             .checked
             .handlers()
             .iter()
             .find(|h| h.cmd_id == cmd)
             .map_or_else(
-                || (format!("cmd_{cmd}"), 3usize),
-                |h| (h.name.clone(), h.arg_count.min(3)),
+                || (UNKNOWN_HANDLER_CMD_ID, UNKNOWN_HANDLER_BUCKET.to_string(), 3usize),
+                |h| (cmd, h.name.clone(), h.arg_count.min(3)),
             );
-        let lookup_name = handler_by_name.or(Some(handler_name.as_str()));
+        let lookup_name = handler_by_name.or(if metric_cmd_id == UNKNOWN_HANDLER_CMD_ID {
+            None
+        } else {
+            Some(handler_name.as_str())
+        });
 
         // 1. Rejected transition (`status != 0`): assert atomic snapshot & zero effects, fail closed!
         if out.status != 0 {
@@ -1796,9 +2192,10 @@ impl ServeRuntime {
             let outcome = EventOutcome::Rejected {
                 durable_seq: self.seq,
             };
-            self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+            self.finalize_shadows_and_telemetry_isolated(FinalizeEventCtx {
                 event_seq,
                 cmd,
+                metric_cmd_id,
                 args,
                 handler_name: &handler_name,
                 handler_by_name: lookup_name,
@@ -1814,7 +2211,7 @@ impl ServeRuntime {
                 fsync_us: 0,
                 outbound_effects: 0,
                 outcome_kind: HandlerOutcomeKind::Reject,
-            })?;
+            });
             return Ok(outcome);
         }
 
@@ -1848,9 +2245,10 @@ impl ServeRuntime {
                     reason,
                     durable_seq: self.seq,
                 };
-                self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+                self.finalize_shadows_and_telemetry_isolated(FinalizeEventCtx {
                     event_seq,
                     cmd,
+                    metric_cmd_id,
                     args,
                     handler_name: &handler_name,
                     handler_by_name: lookup_name,
@@ -1866,7 +2264,7 @@ impl ServeRuntime {
                     fsync_us: 0,
                     outbound_effects: 0,
                     outcome_kind: HandlerOutcomeKind::CapabilityDenied,
-                })?;
+                });
                 return Ok(outcome);
             }
         }
@@ -1897,9 +2295,10 @@ impl ServeRuntime {
                 reason,
                 durable_seq: self.seq,
             };
-            self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+            self.finalize_shadows_and_telemetry_isolated(FinalizeEventCtx {
                 event_seq,
                 cmd,
+                metric_cmd_id,
                 args,
                 handler_name: &handler_name,
                 handler_by_name: lookup_name,
@@ -1915,7 +2314,7 @@ impl ServeRuntime {
                 fsync_us: 0,
                 outbound_effects: 0,
                 outcome_kind: HandlerOutcomeKind::CapabilityDenied,
-            })?;
+            });
             return Ok(outcome);
         }
 
@@ -1931,7 +2330,27 @@ impl ServeRuntime {
             })
             .collect();
 
-        // 3. `durable_on_ack`: Atomically persist durable words FIRST (write + sync_all + rename + dir_fsync)!
+        // 3a. Stage pending outbound effects into crash-safe transactional OutboxWal BEFORE
+        //     committing `state_file`: if we crash before `state_file` fsync, startup discards
+        //     `entry.seq > committed_seq`; if we crash AFTER `state_file` fsync, startup replays
+        //     and drains the committed entry idempotently!
+        let has_adapters = !self.adapters.is_empty();
+        let needs_outbox_entry =
+            !pending_effects.is_empty() && (self.out_log.is_some() || has_adapters);
+        if needs_outbox_entry
+            && let (Some(wal), Some(wp)) = (self.outbox_wal.as_mut(), self.outbox_path.as_ref())
+        {
+            wal.upsert_entry(OutboxEntry {
+                seq: next_seq,
+                effects: pending_effects.clone(),
+                out_log_acked: self.out_log.is_none(),
+                adapter_acked_count: 0,
+                adapters_required: has_adapters,
+            });
+            wal.save_atomic(wp)?;
+        }
+
+        // 3b. `durable_on_ack`: Atomically persist durable words (`0600` + fsync + rename + dir_fsync)!
         let fsync_us = if let Some(ref sf) = self.state_file {
             let fsync_start = Instant::now();
             let snapshot = DurableStateFile {
@@ -1951,13 +2370,43 @@ impl ServeRuntime {
         self.seq = next_seq;
         self.accepted_events += 1;
 
-        // 5. Dispatch outbound effects & audited adapters in exact emitted order strictly AFTER durable fsync!
+        // 5. Dispatch outbound effects & audited adapters in exact emitted order strictly AFTER
+        //    durable fsync, checkpointing OutboxWal progress so partial failures recover cleanly!
         if !pending_effects.is_empty() {
             if let Some(ref log_path) = self.out_log {
-                append_effect_log(log_path, &pending_effects)?;
+                append_effect_log_scrubbed(log_path, &pending_effects, &self.scrubber)?;
+                if needs_outbox_entry
+                    && let (Some(wal), Some(wp)) =
+                        (self.outbox_wal.as_mut(), self.outbox_path.as_ref())
+                    && let Some(entry) = wal.entries.iter_mut().find(|e| e.seq == next_seq)
+                {
+                    entry.out_log_acked = true;
+                    if !has_adapters {
+                        wal.remove_seq(next_seq);
+                    }
+                    wal.save_atomic(wp)?;
+                }
             }
-            if !self.adapters.is_empty() {
-                let receipts = self.adapters.dispatch_ordered(&pending_effects)?;
+            if has_adapters {
+                let mut receipts = Vec::new();
+                for (eff_idx, eff) in pending_effects.iter().enumerate() {
+                    if let Some(receipt) = self.adapters.dispatch_single(eff)? {
+                        receipts.push(receipt);
+                    }
+                    if needs_outbox_entry
+                        && let (Some(wal), Some(wp)) =
+                            (self.outbox_wal.as_mut(), self.outbox_path.as_ref())
+                        && let Some(entry) = wal.entries.iter_mut().find(|e| e.seq == next_seq)
+                    {
+                        entry.adapter_acked_count = eff_idx + 1;
+                        if entry.adapter_acked_count >= pending_effects.len()
+                            && entry.out_log_acked
+                        {
+                            wal.remove_seq(next_seq);
+                        }
+                        wal.save_atomic(wp)?;
+                    }
+                }
                 self.all_adapter_receipts.extend(receipts.iter().cloned());
                 if self.all_adapter_receipts.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
                     let excess =
@@ -1978,10 +2427,12 @@ impl ServeRuntime {
             effects: pending_effects,
         };
 
-        // 6. Execute zero-side-effect `CAPTURE_ONLY` shadows & write scrubbed content-addressed telemetry.
-        self.finalize_shadows_and_telemetry(FinalizeEventCtx {
+        // 6. Enqueue non-blocking async `CAPTURE_ONLY` shadows & record batched scrubbed telemetry
+        //    STRICTLY isolated from transaction commit status!
+        self.finalize_shadows_and_telemetry_isolated(FinalizeEventCtx {
             event_seq,
             cmd,
+            metric_cmd_id,
             args,
             handler_name: &handler_name,
             handler_by_name: lookup_name,
@@ -1997,9 +2448,17 @@ impl ServeRuntime {
             fsync_us,
             outbound_effects: outbound_count,
             outcome_kind: HandlerOutcomeKind::Ok,
-        })?;
+        });
 
         Ok(outcome)
+    }
+
+    /// Runs post-commit shadow enqueue & telemetry recording while guaranteeing post-commit
+    /// telemetry sink/IO errors NEVER convert a committed transaction into `Err`/`status: "error"`.
+    fn finalize_shadows_and_telemetry_isolated(&mut self, ctx: FinalizeEventCtx<'_>) {
+        if let Err(err) = self.finalize_shadows_and_telemetry(ctx) {
+            self.record_telemetry_error(err);
+        }
     }
 
     fn finalize_shadows_and_telemetry(&mut self, ctx: FinalizeEventCtx<'_>) -> Result<(), String> {
@@ -2008,43 +2467,45 @@ impl ServeRuntime {
             .as_ref()
             .map_or_else(|| "no_telemetry".to_string(), |t| t.run_id().to_string());
 
-        let shadow_step = if !self.shadows.is_empty() {
-            let snap = PrimaryExecutionSnapshot {
-                run_id: &run_id_owned,
+        let has_shadows = self.shadow_worker.is_some();
+        if has_shadows {
+            // Drain any already-finished shadow jobs without blocking primary.
+            self.drain_ready_shadows();
+
+            let job = OwnedShadowStepJob {
+                run_id: run_id_owned.clone(),
                 event_seq: ctx.event_seq,
-                handler_name: ctx.handler_name,
-                handler_by_name: ctx.handler_by_name,
+                handler_name: ctx.handler_name.to_string(),
+                handler_by_name: ctx.handler_by_name.map(ToOwned::to_owned),
+                handler_arity: ctx.handler_arity,
                 cmd: ctx.cmd,
                 args: ctx.args,
-                primary_checked: &self.checked,
+                explicit_entropy_seed: ctx.explicit_entropy_seed,
+                primary_checked: Arc::clone(&self.checked),
                 primary_receipt_id: self.receipt_id,
-                primary_decision: ctx.primary_decision,
+                primary_decision: ctx.primary_decision.to_string(),
                 primary_status: ctx.primary_status,
                 primary_reply: ctx.primary_reply,
-                primary_post_state: &self.state,
+                primary_durable_seq: self.seq,
+                primary_pre_state: ctx.pre_state.to_vec(),
+                primary_post_state: self.state.clone(),
                 primary_effects: ctx.primary_effects.clone(),
                 primary_latency_us: ctx.primary_exec_us,
                 primary_headroom: self.headroom,
-                primary_scrubber: &self.scrubber,
+                primary_scrubber: self.scrubber.clone(),
+                outcome_kind: ctx.outcome_kind,
             };
-            let step = self.shadows.run_step(&snap);
-            self.last_shadow_diffs = step.diffs.clone();
-            self.all_shadow_diffs.extend(step.diffs.iter().cloned());
-            if self.all_shadow_diffs.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
-                let excess = self.all_shadow_diffs.len() - MAX_IN_MEMORY_TELEMETRY_RECORDS;
-                self.all_shadow_diffs.drain(0..excess);
+            if let Some(ref worker) = self.shadow_worker {
+                let _ = worker.try_enqueue(job);
             }
-            Some(step)
-        } else {
-            None
-        };
+        }
 
         let Some(ref mut tel) = self.telemetry else {
             return Ok(());
         };
 
         tel.record_handler_event(
-            ctx.cmd,
+            ctx.metric_cmd_id,
             ctx.handler_name,
             ctx.outcome_kind,
             ctx.total_latency_us,
@@ -2052,147 +2513,206 @@ impl ServeRuntime {
             ctx.outbound_effects,
         );
 
-        let mut union_scrubber = self.scrubber.clone();
+        let mut captured_replay_hex: Option<String> = None;
+        if !has_shadows {
+            let rejected_or_denied = !matches!(ctx.outcome_kind, HandlerOutcomeKind::Ok);
+            if tel.policy().replays.should_capture(false, rejected_or_denied) {
+                let replay_slice = build_content_addressed_replay_slice(
+                    &self.checked,
+                    self.receipt_id,
+                    self.kernel_id,
+                    self.seq,
+                    &self.state,
+                    ctx.pre_state,
+                    ctx.cmd,
+                    ctx.handler_name,
+                    ctx.handler_arity,
+                    ctx.args,
+                    ctx.explicit_entropy_seed,
+                    ctx.primary_decision,
+                    ctx.primary_status,
+                    ctx.primary_reply,
+                    &ctx.primary_effects,
+                    &[],
+                    false,
+                    &self.scrubber,
+                );
+                let dig = tel.write_replay_slice(&replay_slice)?;
+                captured_replay_hex = Some(dig.to_hex());
+            }
+        }
+
+        // Emit real per-event `events.zst` record for `wrela obs diff-shadow --primary-run/--shadow-run`!
+        let run_event_rec = build_per_event_record(
+            &run_id_owned,
+            ctx.event_seq,
+            &self.checked,
+            ctx.cmd,
+            ctx.handler_name,
+            ctx.primary_decision,
+            ctx.primary_status,
+            ctx.primary_reply,
+            self.seq,
+            &ctx.primary_effects,
+            &self.state,
+            ctx.total_latency_us,
+            ctx.fsync_us,
+            &self.headroom,
+            captured_replay_hex.as_deref(),
+            &self.scrubber,
+        );
+        tel.record_run_event(&run_event_rec);
+        let _ = tel.maybe_flush_batch()?;
+        Ok(())
+    }
+
+    fn apply_completed_shadow_job(&mut self, completed: CompletedShadowJob) -> Result<(), String> {
+        let CompletedShadowJob {
+            job,
+            mut output,
+            mirrors,
+        } = completed;
+        self.shadows.apply_mirrors(mirrors);
+
+        let mut union_scrubber = job.primary_scrubber.clone();
         for inst in self.shadows.instances() {
             union_scrubber = union_scrubber.merge(inst.scrubber());
         }
 
-        let any_diverged = shadow_step.as_ref().is_some_and(|s| s.any_diverged);
-        if let Some(ref step) = shadow_step {
-            let diff_jsons: Vec<JsonValue> = step
+        // Write content-addressed replay slice FIRST so every `ShadowDiffRecord` in
+        // `shadow_diffs.zst` carries a real non-empty `replay_digest` pointer!
+        let mut replay_digest_hex: Option<String> = None;
+        if let Some(ref mut tel) = self.telemetry {
+            let rejected_or_denied = !matches!(job.outcome_kind, HandlerOutcomeKind::Ok);
+            if tel
+                .policy()
+                .replays
+                .should_capture(output.any_diverged, rejected_or_denied)
+            {
+                let replay_slice = build_content_addressed_replay_slice(
+                    &job.primary_checked,
+                    job.primary_receipt_id,
+                    self.kernel_id,
+                    job.primary_durable_seq,
+                    &job.primary_post_state,
+                    &job.primary_pre_state,
+                    job.cmd,
+                    &job.handler_name,
+                    job.handler_arity,
+                    job.args,
+                    job.explicit_entropy_seed,
+                    &job.primary_decision,
+                    job.primary_status,
+                    job.primary_reply,
+                    &job.primary_effects,
+                    &output.scrubbed_outcomes,
+                    output.any_diverged,
+                    &union_scrubber,
+                );
+                let dig = tel.write_replay_slice(&replay_slice)?;
+                replay_digest_hex = Some(dig.to_hex());
+            }
+        }
+
+        if let Some(ref dig_hex) = replay_digest_hex {
+            for diff in &mut output.diffs {
+                diff.replay_digest = Some(dig_hex.clone());
+            }
+        }
+
+        self.last_shadow_diffs = output.diffs.clone();
+        self.all_shadow_diffs.extend(output.diffs.iter().cloned());
+        if self.all_shadow_diffs.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
+            let excess = self.all_shadow_diffs.len() - MAX_IN_MEMORY_TELEMETRY_RECORDS;
+            self.all_shadow_diffs.drain(0..excess);
+        }
+
+        if let Some(ref mut tel) = self.telemetry {
+            let diff_jsons: Vec<JsonValue> = output
                 .diffs
                 .iter()
                 .map(|d| d.to_json(&union_scrubber))
                 .collect();
             tel.record_shadow_diffs(&diff_jsons);
+            let _ = tel.maybe_flush_batch()?;
         }
 
-        let rejected_or_denied = !matches!(ctx.outcome_kind, HandlerOutcomeKind::Ok);
-        if tel
-            .policy()
-            .replays
-            .should_capture(any_diverged, rejected_or_denied)
-        {
-            let now_secs = telemetry::unix_now_secs();
-            let entropy_seed = ctx.explicit_entropy_seed.unwrap_or_else(|| {
-                derive_deterministic_seed(
-                    self.checked.behavior_id,
-                    ctx.event_seq,
-                    ctx.cmd,
-                    ctx.args,
-                )
-            });
-            let redacted_word_indices: Vec<JsonValue> = (0..ctx.pre_state.len())
-                .filter(|&idx| union_scrubber.is_secret_word(idx))
-                .map(JsonValue::from)
-                .collect();
-            let redacted_arg_indices: Vec<JsonValue> = union_scrubber
-                .redacted_arg_indices_for_handler(ctx.cmd, ctx.handler_name, ctx.handler_arity)
-                .into_iter()
-                .map(JsonValue::from)
-                .collect();
-            let scrubbed_args = union_scrubber.scrub_event_args_for_handler(
-                ctx.cmd,
-                ctx.handler_name,
-                &ctx.args,
-                ctx.handler_arity,
-            );
-            let primary_outcome = JsonValue::object(vec![
-                ("decision", JsonValue::from(ctx.primary_decision)),
-                ("status", JsonValue::Uint(ctx.primary_status)),
-                ("reply", JsonValue::Uint(ctx.primary_reply)),
-                ("durable_seq", JsonValue::Uint(self.seq)),
-                (
-                    "effects",
-                    JsonValue::Array(
-                        ctx.primary_effects
-                            .iter()
-                            .map(CapturedEffect::to_json)
-                            .collect(),
-                    ),
-                ),
-                ("post_state", union_scrubber.scrub_state_slice(&self.state)),
-            ]);
-            let replay_slice = union_scrubber.scrub_json(&JsonValue::object(vec![
-                ("schema_version", JsonValue::Uint(1)),
-                ("spec_name", JsonValue::from(self.checked.name())),
-                (
-                    "behavior_id",
-                    JsonValue::Str(self.checked.behavior_id.to_hex()),
-                ),
-                ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
-                ("deploy_id", JsonValue::Str(self.checked.deploy_id.to_hex())),
-                ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
-                ("timestamp_unix_secs", JsonValue::Uint(now_secs)),
-                ("entropy_seed", JsonValue::Uint(entropy_seed)),
-                ("steps", JsonValue::Uint(1)),
-                ("pre_state", union_scrubber.scrub_state_slice(ctx.pre_state)),
-                (
-                    "events",
-                    JsonValue::Array(vec![JsonValue::object(vec![
-                        ("cmd", JsonValue::Uint(ctx.cmd)),
-                        ("handler", JsonValue::from(ctx.handler_name)),
-                        ("args", scrubbed_args),
-                        ("recorded", primary_outcome.clone()),
-                    ])]),
-                ),
-                ("primary_outcome", primary_outcome),
-                (
-                    "shadow_outcomes",
-                    JsonValue::Array(
-                        shadow_step
-                            .as_ref()
-                            .map_or_else(Vec::new, |s| s.scrubbed_outcomes.clone()),
-                    ),
-                ),
-                ("diverged", JsonValue::Bool(any_diverged)),
-                (
-                    "redacted_word_indices",
-                    JsonValue::Array(redacted_word_indices),
-                ),
-                (
-                    "redacted_arg_indices",
-                    JsonValue::Array(redacted_arg_indices),
-                ),
-            ]));
-            let _ = tel.write_replay_slice(&replay_slice)?;
-        }
-
-        let _ = tel.flush()?;
         Ok(())
     }
 
-    /// Processes an NDJSON file of event lines sequentially, stopping early if `max_events` is hit.
+    /// Streams an NDJSON file of event lines via `BufReader` (never reading the entire file
+    /// into RAM), stopping early if `max_events` is hit, and flushes all async shadows cleanly
+    /// on completion so batch runs are 100% deterministic.
     pub fn run_events_file(
         &mut self,
         events_path: &Path,
         max_events: Option<u64>,
     ) -> Result<Vec<JsonValue>, String> {
-        let content = fs::read_to_string(events_path)
-            .map_err(|e| format!("failed to read --events {}: {e}", events_path.display()))?;
+        let _ = reject_symlink_or_non_regular(events_path, "--events")?;
+        let file = File::open(events_path)
+            .map_err(|e| format!("failed to open --events {}: {e}", events_path.display()))?;
+        let mut reader = BufReader::new(file);
         let mut responses = Vec::new();
-        for (line_no, raw_line) in content.lines().enumerate() {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut line_no = 0usize;
+
+        loop {
+            if max_events.is_some_and(|limit| self.total_events >= limit) {
+                break;
+            }
+            buf.clear();
+            let n = reader
+                .by_ref()
+                .take((MAX_EVENTS_LINE_BYTES as u64) + 1)
+                .read_until(b'\n', &mut buf)
+                .map_err(|e| {
+                    format!(
+                        "failed to read --events {} line {}: {e}",
+                        events_path.display(),
+                        line_no + 1
+                    )
+                })?;
+            if n == 0 {
+                break;
+            }
+            line_no += 1;
+            if buf.len() > MAX_EVENTS_LINE_BYTES {
+                return Err(format!(
+                    "--events {} line {line_no} exceeds maximum line length ({MAX_EVENTS_LINE_BYTES} bytes)",
+                    events_path.display()
+                ));
+            }
+            let raw_line = std::str::from_utf8(&buf).map_err(|e| {
+                format!(
+                    "invalid UTF-8 at --events {} line {line_no}: {e}",
+                    events_path.display()
+                )
+            })?;
             let line = raw_line.trim();
             if line.is_empty() {
                 continue;
             }
-            if max_events.is_some_and(|limit| self.total_events >= limit) {
-                break;
-            }
             let val = parse_json(line).map_err(|e| {
                 format!(
-                    "malformed JSON event at {} line {}: {e}",
-                    events_path.display(),
-                    line_no + 1
+                    "malformed JSON event at {} line {line_no}: {e}",
+                    events_path.display()
                 )
             })?;
             let outcome = self.process_event(&val)?;
             responses.push(outcome.to_json());
         }
+
+        // Deterministically wait for all in-flight shadows to complete on batch file completion.
+        if let Err(err) = self.flush_shadows() {
+            self.record_telemetry_error(err);
+        }
         Ok(responses)
     }
 
-    /// Serves newline-delimited JSON event lines over a loopback-only `TcpListener`.
+    /// Serves newline-delimited JSON event lines over a loopback-only `TcpListener` using
+    /// bounded concurrent worker threads (max `MAX_CONCURRENT_TCP_CONNECTIONS = 16` active
+    /// connections), strict `TCP_LINE_READ_TIMEOUT` (500ms per line) mitigating Slowloris DoS,
+    /// and `MAX_TCP_LINE_BYTES` (64 KiB) max line length.
     /// Calls `on_listening(local_addr)` immediately after binding so callers/CLI can emit
     /// `LISTENING <addr>` before accepting the first connection.
     pub fn run_tcp_server<F>(
@@ -2210,114 +2730,267 @@ impl ServeRuntime {
         let local_addr = listener
             .local_addr()
             .map_err(|e| format!("failed to read bound TCP local_addr: {e}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("failed to set TCP listener nonblocking: {e}"))?;
         on_listening(local_addr)?;
 
-        for incoming in listener.incoming() {
-            if max_events.is_some_and(|limit| self.total_events >= limit) {
-                break;
-            }
-            let stream = match incoming {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("wrela serve TCP accept error on {local_addr}: {e}");
-                    continue;
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let active_conns = Arc::new(AtomicUsize::new(0));
+        let runtime_mutex = Mutex::new(self);
+
+        thread::scope(|scope| {
+            while !stop_flag.load(Ordering::Acquire) {
+                if let Ok(rt) = runtime_mutex.lock()
+                    && max_events.is_some_and(|limit| rt.total_events >= limit)
+                {
+                    stop_flag.store(true, Ordering::Release);
+                    break;
                 }
-            };
-            if let Err(e) = self.handle_tcp_connection(stream, max_events) {
-                eprintln!("wrela serve TCP client dropped on {local_addr}: {e}");
+
+                match listener.accept() {
+                    Ok((stream, _peer)) => {
+                        if !try_acquire_conn_slot(&active_conns, MAX_CONCURRENT_TCP_CONNECTIONS) {
+                            let mut rejected = stream;
+                            let _ = rejected.set_write_timeout(Some(TCP_LINE_READ_TIMEOUT));
+                            let err_json = JsonValue::object(vec![
+                                ("status", JsonValue::from("error")),
+                                (
+                                    "error",
+                                    JsonValue::Str(format!(
+                                        "too many concurrent TCP connections (max {MAX_CONCURRENT_TCP_CONNECTIONS})"
+                                    )),
+                                ),
+                            ]);
+                            let _ = write_tcp_json_line(&mut rejected, &err_json);
+                            continue;
+                        }
+                        let stop_c = Arc::clone(&stop_flag);
+                        let active_c = Arc::clone(&active_conns);
+                        let rt_ref = &runtime_mutex;
+                        scope.spawn(move || {
+                            struct ConnSlotGuard(Arc<AtomicUsize>);
+                            impl Drop for ConnSlotGuard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, Ordering::AcqRel);
+                                }
+                            }
+                            let _guard = ConnSlotGuard(active_c);
+                            if let Err(e) = handle_tcp_connection_concurrent(
+                                stream,
+                                rt_ref,
+                                max_events,
+                                &stop_c,
+                            ) {
+                                eprintln!("wrela serve TCP client dropped on {local_addr}: {e}");
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => {
+                        eprintln!("wrela serve TCP accept error on {local_addr}: {e}");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
             }
-            if max_events.is_some_and(|limit| self.total_events >= limit) {
-                break;
-            }
+        });
+
+        if let Ok(rt) = runtime_mutex.into_inner()
+            && let Err(err) = rt.flush_shadows()
+        {
+            rt.record_telemetry_error(err);
         }
         Ok(())
     }
+}
 
-    fn handle_tcp_connection(
-        &mut self,
-        stream: TcpStream,
-        max_events: Option<u64>,
-    ) -> Result<(), String> {
-        stream
-            .set_read_timeout(Some(TCP_IO_TIMEOUT))
-            .map_err(|e| format!("failed to set TCP read timeout: {e}"))?;
-        stream
-            .set_write_timeout(Some(TCP_IO_TIMEOUT))
-            .map_err(|e| format!("failed to set TCP write timeout: {e}"))?;
-        let mut writer = stream
-            .try_clone()
-            .map_err(|e| format!("failed to clone TCP stream: {e}"))?;
-        let mut reader = BufReader::new(stream);
-        let mut buf: Vec<u8> = Vec::new();
+impl Drop for ServeRuntime {
+    fn drop(&mut self) {
+        let _ = self.flush_shadows();
+        if self
+            .telemetry
+            .as_ref()
+            .is_some_and(TelemetryWriter::has_dirty_events)
+            && let Some(ref mut tel) = self.telemetry
+        {
+            let _ = tel.flush();
+        }
+    }
+}
 
-        loop {
-            if max_events.is_some_and(|limit| self.total_events >= limit) {
-                break;
+fn try_acquire_conn_slot(counter: &AtomicUsize, max_conns: usize) -> bool {
+    let mut cur = counter.load(Ordering::Acquire);
+    while cur < max_conns {
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(next) => cur = next,
+        }
+    }
+    false
+}
+
+fn read_tcp_line_with_deadline(
+    reader: &mut BufReader<TcpStream>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+    deadline: Duration,
+    stop_flag: &AtomicBool,
+) -> Result<usize, String> {
+    buf.clear();
+    let started = Instant::now();
+    loop {
+        if stop_flag.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        let remaining_cap = (max_bytes + 1).saturating_sub(buf.len());
+        if remaining_cap == 0 {
+            return Ok(buf.len());
+        }
+        match reader
+            .by_ref()
+            .take(remaining_cap as u64)
+            .read_until(b'\n', buf)
+        {
+            Ok(0) => return Ok(buf.len()),
+            Ok(_) => {
+                if buf.ends_with(b"\n") || buf.len() > max_bytes {
+                    return Ok(buf.len());
+                }
+                if started.elapsed() >= deadline {
+                    return Err(format!(
+                        "TCP line read timed out after {}ms",
+                        deadline.as_millis()
+                    ));
+                }
             }
-            buf.clear();
-            let n = reader
-                .by_ref()
-                .take((MAX_TCP_LINE_BYTES as u64) + 1)
-                .read_until(b'\n', &mut buf)
-                .map_err(|e| format!("TCP read error: {e}"))?;
-            if n == 0 {
-                break;
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                if stop_flag.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                if started.elapsed() >= deadline {
+                    return Err(format!(
+                        "TCP line read timed out after {}ms",
+                        deadline.as_millis()
+                    ));
+                }
             }
-            if buf.len() > MAX_TCP_LINE_BYTES {
+            Err(e) => return Err(format!("TCP read error: {e}")),
+        }
+    }
+}
+
+fn handle_tcp_connection_concurrent(
+    stream: TcpStream,
+    runtime_mutex: &Mutex<&mut ServeRuntime>,
+    max_events: Option<u64>,
+    stop_flag: &AtomicBool,
+) -> Result<(), String> {
+    stream
+        .set_nonblocking(false)
+        .map_err(|e| format!("failed to set TCP blocking mode: {e}"))?;
+    stream
+        .set_read_timeout(Some(TCP_POLL_SLICE))
+        .map_err(|e| format!("failed to set TCP read timeout: {e}"))?;
+    stream
+        .set_write_timeout(Some(TCP_LINE_READ_TIMEOUT))
+        .map_err(|e| format!("failed to set TCP write timeout: {e}"))?;
+    let mut writer = stream
+        .try_clone()
+        .map_err(|e| format!("failed to clone TCP stream: {e}"))?;
+    let mut reader = BufReader::new(stream);
+    let mut buf: Vec<u8> = Vec::new();
+
+    loop {
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        let n = read_tcp_line_with_deadline(
+            &mut reader,
+            &mut buf,
+            MAX_TCP_LINE_BYTES,
+            TCP_LINE_READ_TIMEOUT,
+            stop_flag,
+        )?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_TCP_LINE_BYTES {
+            let seq = runtime_mutex.lock().map(|rt| rt.seq).unwrap_or(0);
+            let err_json = JsonValue::object(vec![
+                ("status", JsonValue::from("error")),
+                (
+                    "error",
+                    JsonValue::Str(format!(
+                        "TCP event line exceeds maximum allowed size ({MAX_TCP_LINE_BYTES} bytes)"
+                    )),
+                ),
+                ("durable_seq", JsonValue::Uint(seq)),
+            ]);
+            let _ = write_tcp_json_line(&mut writer, &err_json);
+            break;
+        }
+        let line_str = match std::str::from_utf8(&buf) {
+            Ok(s) => s,
+            Err(e) => {
+                let seq = runtime_mutex.lock().map(|rt| rt.seq).unwrap_or(0);
                 let err_json = JsonValue::object(vec![
                     ("status", JsonValue::from("error")),
                     (
                         "error",
-                        JsonValue::Str(format!(
-                            "TCP event line exceeds maximum allowed size ({MAX_TCP_LINE_BYTES} bytes)"
-                        )),
+                        JsonValue::Str(format!("invalid UTF-8 in TCP event line: {e}")),
                     ),
-                    ("durable_seq", JsonValue::Uint(self.seq)),
+                    ("durable_seq", JsonValue::Uint(seq)),
                 ]);
-                let _ = write_tcp_json_line(&mut writer, &err_json);
-                break;
-            }
-            let line_str = match std::str::from_utf8(&buf) {
-                Ok(s) => s,
-                Err(e) => {
-                    let err_json = JsonValue::object(vec![
-                        ("status", JsonValue::from("error")),
-                        (
-                            "error",
-                            JsonValue::Str(format!("invalid UTF-8 in TCP event line: {e}")),
-                        ),
-                        ("durable_seq", JsonValue::Uint(self.seq)),
-                    ]);
-                    write_tcp_json_line(&mut writer, &err_json)?;
-                    if !buf.ends_with(b"\n") {
-                        break;
-                    }
-                    continue;
+                write_tcp_json_line(&mut writer, &err_json)?;
+                if !buf.ends_with(b"\n") {
+                    break;
                 }
-            };
-            let trimmed = line_str.trim();
-            if trimmed.is_empty() {
                 continue;
             }
-            let reply_json = match parse_json(trimmed) {
-                Ok(val) => match self.process_event(&val) {
+        };
+        let trimmed = line_str.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let (reply_json, reached_limit) = {
+            let mut rt = runtime_mutex
+                .lock()
+                .map_err(|_| "runtime mutex poisoned".to_string())?;
+            if max_events.is_some_and(|limit| rt.total_events >= limit) {
+                stop_flag.store(true, Ordering::Release);
+                break;
+            }
+            let reply = match parse_json(trimmed) {
+                Ok(val) => match rt.process_event(&val) {
                     Ok(outcome) => outcome.to_json(),
                     Err(err) => JsonValue::object(vec![
                         ("status", JsonValue::from("error")),
                         ("error", JsonValue::Str(err)),
-                        ("durable_seq", JsonValue::Uint(self.seq)),
+                        ("durable_seq", JsonValue::Uint(rt.seq)),
                     ]),
                 },
                 Err(err) => JsonValue::object(vec![
                     ("status", JsonValue::from("error")),
                     ("error", JsonValue::Str(format!("malformed JSON event: {err}"))),
-                    ("durable_seq", JsonValue::Uint(self.seq)),
+                    ("durable_seq", JsonValue::Uint(rt.seq)),
                 ]),
             };
-            write_tcp_json_line(&mut writer, &reply_json)?;
+            let hit = max_events.is_some_and(|limit| rt.total_events >= limit);
+            if hit {
+                stop_flag.store(true, Ordering::Release);
+            }
+            (reply, hit)
+        };
+
+        write_tcp_json_line(&mut writer, &reply_json)?;
+        if reached_limit {
+            break;
         }
-        Ok(())
     }
+    Ok(())
 }
 
 fn write_tcp_json_line(writer: &mut TcpStream, reply_json: &JsonValue) -> Result<(), String> {
@@ -2331,7 +3004,7 @@ fn write_tcp_json_line(writer: &mut TcpStream, reply_json: &JsonValue) -> Result
     Ok(())
 }
 
-fn reject_symlink_or_non_regular(path: &Path, label: &str) -> Result<bool, String> {
+pub(crate) fn reject_symlink_or_non_regular(path: &Path, label: &str) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -2396,11 +3069,15 @@ fn open_effect_log_for_append(path: &Path) -> Result<File, String> {
             )
         })?;
     }
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let file = opts
         .open(path)
         .map_err(|e| format!("failed to open --out-log {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     let meta = file
         .metadata()
         .map_err(|e| format!("failed to stat --out-log {}: {e}", path.display()))?;
@@ -2413,16 +3090,180 @@ fn open_effect_log_for_append(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn append_effect_log(path: &Path, effects: &[DispatchedEffect]) -> Result<(), String> {
+fn read_existing_out_log_keys(path: &Path) -> Result<BTreeSet<(u64, usize)>, String> {
+    if !reject_symlink_or_non_regular(path, "--out-log")? {
+        return Ok(BTreeSet::new());
+    }
+    let file = File::open(path)
+        .map_err(|e| format!("failed to read --out-log {}: {e}", path.display()))?;
+    let reader = BufReader::new(file);
+    let mut keys = BTreeSet::new();
+    for line_res in reader.lines() {
+        let Ok(line) = line_res else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = parse_json(trimmed)
+            && let (Some(seq), Some(idx)) = (
+                val.get("seq").and_then(JsonValue::as_u64),
+                val.get("index").and_then(JsonValue::as_u64),
+            )
+            && let Ok(idx_u) = usize::try_from(idx)
+        {
+            keys.insert((seq, idx_u));
+        }
+    }
+    Ok(keys)
+}
+
+fn append_effect_log_scrubbed(
+    path: &Path,
+    effects: &[DispatchedEffect],
+    scrubber: &SecretScrubber,
+) -> Result<(), String> {
     let mut file = open_effect_log_for_append(path)?;
     for eff in effects {
-        let line = format!("{}\n", eff.to_json().to_canonical_string());
+        let line = format!("{}\n", eff.to_json_scrubbed(scrubber).to_canonical_string());
         file.write_all(line.as_bytes())
             .map_err(|e| format!("failed to write --out-log {}: {e}", path.display()))?;
     }
     file.sync_all()
         .map_err(|e| format!("failed to fsync --out-log {}: {e}", path.display()))?;
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_content_addressed_replay_slice(
+    checked: &CheckedSpec,
+    receipt_id: Digest,
+    kernel_id: KernelId,
+    durable_seq: u64,
+    post_state: &[u64],
+    pre_state: &[u64],
+    cmd: u64,
+    handler_name: &str,
+    handler_arity: usize,
+    args: [u64; 3],
+    explicit_entropy_seed: Option<u64>,
+    primary_decision: &str,
+    primary_status: u64,
+    primary_reply: u64,
+    primary_effects: &[CapturedEffect],
+    shadow_outcomes: &[JsonValue],
+    any_diverged: bool,
+    scrubber: &SecretScrubber,
+) -> JsonValue {
+    // Deterministic content-addressed payload: NO `timestamp_unix_secs` and NO `event_seq` in
+    // fallback seed derivation so identical replay slices deduplicate to the exact same SHA-256!
+    let entropy_seed = explicit_entropy_seed.unwrap_or_else(|| {
+        derive_deterministic_seed(checked.behavior_id, cmd, args)
+    });
+    let redacted_word_indices: Vec<JsonValue> = (0..pre_state.len())
+        .filter(|&idx| scrubber.is_secret_word(idx))
+        .map(JsonValue::from)
+        .collect();
+    let redacted_arg_indices: Vec<JsonValue> = scrubber
+        .redacted_arg_indices_for_handler(cmd, handler_name, handler_arity)
+        .into_iter()
+        .map(JsonValue::from)
+        .collect();
+    let scrubbed_args =
+        scrubber.scrub_event_args_for_handler(cmd, handler_name, &args, handler_arity);
+    let primary_outcome = JsonValue::object(vec![
+        ("decision", JsonValue::from(primary_decision)),
+        ("status", JsonValue::Uint(primary_status)),
+        ("reply", scrubber.scrub_reply(cmd, handler_name, primary_reply)),
+        ("durable_seq", JsonValue::Uint(durable_seq)),
+        (
+            "effects",
+            JsonValue::Array(
+                primary_effects
+                    .iter()
+                    .map(|e| e.to_json_scrubbed(scrubber))
+                    .collect(),
+            ),
+        ),
+        ("post_state", scrubber.scrub_state_slice(post_state)),
+    ]);
+    scrubber.scrub_json(&JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("spec_name", JsonValue::from(checked.name())),
+        ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+        ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
+        ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
+        ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
+        ("entropy_seed", JsonValue::Uint(entropy_seed)),
+        ("steps", JsonValue::Uint(1)),
+        ("pre_state", scrubber.scrub_state_slice(pre_state)),
+        (
+            "events",
+            JsonValue::Array(vec![JsonValue::object(vec![
+                ("cmd", JsonValue::Uint(cmd)),
+                ("handler", JsonValue::from(handler_name)),
+                ("args", scrubbed_args),
+                ("recorded", primary_outcome.clone()),
+            ])]),
+        ),
+        ("primary_outcome", primary_outcome),
+        ("shadow_outcomes", JsonValue::Array(shadow_outcomes.to_vec())),
+        ("diverged", JsonValue::Bool(any_diverged)),
+        ("redacted_word_indices", JsonValue::Array(redacted_word_indices)),
+        ("redacted_arg_indices", JsonValue::Array(redacted_arg_indices)),
+    ]))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_per_event_record(
+    run_id: &str,
+    event_seq: u64,
+    checked: &CheckedSpec,
+    cmd: u64,
+    handler_name: &str,
+    decision: &str,
+    status: u64,
+    reply: u64,
+    durable_seq: u64,
+    effects: &[CapturedEffect],
+    post_state: &[u64],
+    latency_us: u64,
+    fsync_us: u64,
+    headroom: &CostHeadroom,
+    replay_digest: Option<&str>,
+    scrubber: &SecretScrubber,
+) -> JsonValue {
+    scrubber.scrub_json(&JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("run_id", JsonValue::from(run_id)),
+        ("event_seq", JsonValue::Uint(event_seq)),
+        ("timestamp_unix_secs", JsonValue::Uint(telemetry::unix_now_secs())),
+        ("spec", JsonValue::from(checked.name())),
+        ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+        ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
+        ("cmd", JsonValue::Uint(cmd)),
+        ("handler", JsonValue::from(handler_name)),
+        ("decision", JsonValue::from(decision)),
+        ("status", JsonValue::Uint(status)),
+        ("reply", scrubber.scrub_reply(cmd, handler_name, reply)),
+        ("durable_seq", JsonValue::Uint(durable_seq)),
+        (
+            "effects",
+            JsonValue::Array(effects.iter().map(|e| e.to_json_scrubbed(scrubber)).collect()),
+        ),
+        ("post_state", scrubber.scrub_state_slice(post_state)),
+        ("latency_us", JsonValue::Uint(latency_us)),
+        ("fsync_us", JsonValue::Uint(fsync_us)),
+        ("cost_headroom", headroom.to_json()),
+        (
+            "replay_digest",
+            match replay_digest {
+                Some(d) => JsonValue::from(d),
+                None => JsonValue::Null,
+            },
+        ),
+    ]))
 }
 
 struct ParsedEvent {
@@ -2435,6 +3276,7 @@ struct ParsedEvent {
 struct FinalizeEventCtx<'a> {
     event_seq: u64,
     cmd: u64,
+    metric_cmd_id: u64,
     args: [u64; 3],
     handler_name: &'a str,
     handler_by_name: Option<&'a str>,
@@ -2452,16 +3294,10 @@ struct FinalizeEventCtx<'a> {
     outcome_kind: HandlerOutcomeKind,
 }
 
-fn derive_deterministic_seed(
-    behavior_id: BehaviorId,
-    event_seq: u64,
-    cmd: u64,
-    args: [u64; 3],
-) -> u64 {
+fn derive_deterministic_seed(behavior_id: BehaviorId, cmd: u64, args: [u64; 3]) -> u64 {
     let mut h = Hasher::new();
     h.update_domain("wrela.serve.replay_seed.v1");
     h.update_len_prefixed(behavior_id.as_bytes());
-    h.update_len_prefixed(&event_seq.to_le_bytes());
     h.update_len_prefixed(&cmd.to_le_bytes());
     for a in args {
         h.update_len_prefixed(&a.to_le_bytes());

@@ -18,22 +18,29 @@ use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_bin
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_gate::policy::{DominanceVerdict, compare_runtime_cost};
-use wrela_serve::{DEFAULT_TELEMETRY_DIR, default_init_state, validate_state_domain};
+use wrela_serve::{
+    DEFAULT_TELEMETRY_DIR, REDACTED_SECRET_MARKER, SecretScrubber, default_init_state,
+    parse_secret_fields_csv, validate_state_domain_with_scrubber,
+};
 use wrela_spec::{CheckedSpec, CostVec, LoweredSpec, check_bytes};
 
 use crate::storage::{
-    TelemetryLayout, parse_u64_csv, percentile_nearest_rank, read_ndjson_file, scrub_secret_fields,
+    TelemetryLayout, is_redacted_marker, parse_u64_csv, percentile_nearest_rank, read_ndjson_file,
+    scrub_secret_fields,
 };
 use crate::top::{cost_vec_to_json, parse_cost_vec_obj};
 
 const MAX_SAMPLE_DIVERGENCES: usize = 16;
 
 /// Canonical normalized outbound effect record for order-sensitive sequence comparison.
+///
+/// Redacted secret arguments are stored as `None` (serializing to `"[REDACTED_SECRET]"`) so
+/// secret arguments never leak and never form a 1-bit equality oracle.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CapturedEffect {
     pub tag: u64,
     pub port: Option<String>,
-    pub args: Vec<u64>,
+    pub args: Vec<Option<u64>>,
 }
 
 impl CapturedEffect {
@@ -41,7 +48,36 @@ impl CapturedEffect {
         Self {
             tag: rec.tag,
             port: None,
-            args: vec![rec.arg0, rec.arg1, rec.arg2],
+            args: vec![Some(rec.arg0), Some(rec.arg1), Some(rec.arg2)],
+        }
+    }
+
+    pub fn from_effect_record_scrubbed(
+        rec: EffectRecord,
+        checked: &CheckedSpec,
+        scrubber: &SecretScrubber,
+    ) -> Self {
+        let raw_args = [rec.arg0, rec.arg1, rec.arg2];
+        let (port, arity) = match checked.effect_decls().iter().find(|d| d.tag == rec.tag) {
+            Some(d) => (Some(d.name.clone()), d.arity.min(3)),
+            None => (None, 3),
+        };
+        let port_str = port.as_deref().unwrap_or("");
+        let args = raw_args[..arity]
+            .iter()
+            .enumerate()
+            .map(|(idx, &v)| {
+                if !port_str.is_empty() && scrubber.is_secret_effect_arg(port_str, idx) {
+                    None
+                } else {
+                    Some(v)
+                }
+            })
+            .collect();
+        Self {
+            tag: rec.tag,
+            port,
+            args,
         }
     }
 
@@ -54,18 +90,28 @@ impl CapturedEffect {
             .get("port")
             .and_then(JsonValue::as_str)
             .map(ToOwned::to_owned);
+        let parse_arg = |v: &JsonValue| -> Result<Option<u64>, String> {
+            if let Some(n) = v.as_u64() {
+                Ok(Some(n))
+            } else if v.as_str().is_some_and(is_redacted_marker) {
+                Ok(None)
+            } else {
+                Err("effect 'args' entries must be u64 or redaction marker".to_string())
+            }
+        };
         let args = if let Some(arr) = val.get("args").and_then(JsonValue::as_array) {
             arr.iter()
-                .map(|v| {
-                    v.as_u64()
-                        .ok_or_else(|| "effect 'args' entries must be u64".to_string())
-                })
-                .collect::<Result<Vec<u64>, String>>()?
+                .map(parse_arg)
+                .collect::<Result<Vec<Option<u64>>, String>>()?
         } else {
-            let a0 = val.get("arg0").and_then(JsonValue::as_u64).unwrap_or(0);
-            let a1 = val.get("arg1").and_then(JsonValue::as_u64).unwrap_or(0);
-            let a2 = val.get("arg2").and_then(JsonValue::as_u64).unwrap_or(0);
-            vec![a0, a1, a2]
+            let mut out = Vec::with_capacity(3);
+            for k in ["arg0", "arg1", "arg2"] {
+                match val.get(k) {
+                    Some(v) => out.push(parse_arg(v)?),
+                    None => out.push(Some(0)),
+                }
+            }
+            out
         };
         Ok(Self { tag, port, args })
     }
@@ -77,7 +123,15 @@ impl CapturedEffect {
         }
         fields.push((
             "args",
-            JsonValue::Array(self.args.iter().copied().map(JsonValue::Uint).collect()),
+            JsonValue::Array(
+                self.args
+                    .iter()
+                    .map(|a| match a {
+                        Some(v) => JsonValue::Uint(*v),
+                        None => JsonValue::from(REDACTED_SECRET_MARKER),
+                    })
+                    .collect(),
+            ),
         ));
         JsonValue::object(fields)
     }
@@ -98,8 +152,26 @@ pub struct CapturedRunEvent {
     pub replay_digest: Option<String>,
 }
 
+fn is_aggregate_metrics_rollup(val: &JsonValue) -> bool {
+    let has_rollup_key = val.get("ok_count").is_some()
+        || val.get("reject_count").is_some()
+        || val.get("capability_denied_count").is_some()
+        || val.get("latency_p50_us").is_some()
+        || val.get("latency_p99_us").is_some()
+        || val.get("latency_samples_us").is_some()
+        || val.get("latency_histogram").is_some();
+    let has_per_event_status = val.get("decision").is_some() || val.get("status").is_some();
+    has_rollup_key && !has_per_event_status
+}
+
 impl CapturedRunEvent {
     pub fn from_json(val: &JsonValue, fallback_seq: u64) -> Result<Self, String> {
+        if is_aggregate_metrics_rollup(val) {
+            return Err(
+                "cannot compare aggregate handler rollup record from metrics.zst as a per-event outcome (missing per-event 'decision'/'status')"
+                    .to_string(),
+            );
+        }
         let seq = val
             .get("event_seq")
             .or_else(|| rec_seq_field(val))
@@ -111,7 +183,11 @@ impl CapturedRunEvent {
             .map(ToOwned::to_owned);
         let status = normalize_status_opt(val.get("decision"))
             .or_else(|| normalize_status_opt(val.get("status")))
-            .unwrap_or_else(|| "ok".to_string());
+            .ok_or_else(|| {
+                format!(
+                    "captured event record #{fallback_seq} missing required per-event 'decision' or 'status' field"
+                )
+            })?;
         let reply = val
             .get("reply")
             .cloned()
@@ -857,6 +933,13 @@ pub fn build_shadow_scorecard(
                     .and_then(JsonValue::as_array)
                     .is_some_and(|arr| {
                         arr.iter().any(|entry| {
+                            let is_redacted = entry
+                                .get("redacted")
+                                .and_then(JsonValue::as_bool)
+                                == Some(true);
+                            if is_redacted {
+                                return false;
+                            }
                             entry
                                 .get("diverged")
                                 .and_then(JsonValue::as_bool)
@@ -1122,15 +1205,16 @@ pub fn compare_captured_streams(
     assemble_scorecard("captured_streams", map)
 }
 
-/// Compares two telemetry directories by reading their `metrics.zst` event records.
+/// Compares two telemetry directories using real per-event outcomes (`events.zst`,
+/// captured `replays/` slices, or per-event NDJSON records), failing loudly if a run
+/// directory has no per-event records (never vacuously parsing aggregate `metrics.zst`
+/// rollups as `status="ok"` with 0 divergences!).
 pub fn compare_telemetry_runs(
     primary_layout: &TelemetryLayout,
     shadow_layout: &TelemetryLayout,
 ) -> Result<ShadowScorecard, String> {
-    let primary_raw = primary_layout.read_metrics_ndjson()?;
-    let shadow_raw = shadow_layout.read_metrics_ndjson()?;
-    let primary_events = parse_captured_events(&primary_raw)?;
-    let shadow_events = parse_captured_events(&shadow_raw)?;
+    let primary_events = load_per_event_records_from_run(primary_layout, "primary")?;
+    let shadow_events = load_per_event_records_from_run(shadow_layout, "shadow")?;
     let mut sc = compare_captured_streams(
         &primary_layout.root().display().to_string(),
         &shadow_layout.root().display().to_string(),
@@ -1139,6 +1223,124 @@ pub fn compare_telemetry_runs(
     );
     sc.source = "telemetry_runs".to_string();
     Ok(sc)
+}
+
+fn load_per_event_records_from_run(
+    layout: &TelemetryLayout,
+    role: &str,
+) -> Result<Vec<CapturedRunEvent>, String> {
+    // 1. Canonical per-event NDJSON log written by `wrela-serve`: `events.zst`.
+    let raw_events = layout.read_events_ndjson()?;
+    if !raw_events.is_empty() {
+        return parse_captured_events(&raw_events).map_err(|e| {
+            format!(
+                "{role} telemetry run '{}' events.zst parse failed: {e}",
+                layout.root().display()
+            )
+        });
+    }
+
+    // 2. Fallback: captured replay slices under `replays/` carrying per-event outcomes.
+    let replay_digests = layout.list_replay_digests()?;
+    if !replay_digests.is_empty() {
+        let mut replay_events = Vec::new();
+        for dig in &replay_digests {
+            let slice = layout.get_replay_slice(*dig)?;
+            if let Some(ev) = replay_slice_to_captured_event(&slice, &dig.to_hex())? {
+                replay_events.push(ev);
+            }
+        }
+        if !replay_events.is_empty() {
+            replay_events.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.replay_digest.cmp(&b.replay_digest)));
+            return Ok(replay_events);
+        }
+    }
+
+    // 3. Legacy fallback ONLY when `metrics.zst` contains explicit per-event records
+    //    (every record carries explicit `decision`/`status` and is NOT an aggregate rollup).
+    let raw_metrics = layout.read_metrics_ndjson()?;
+    if !raw_metrics.is_empty() {
+        if raw_metrics.iter().any(is_aggregate_metrics_rollup) {
+            return Err(format!(
+                "{role} telemetry run '{}' contains only aggregate handler rollup records in metrics.zst and no per-event records (events.zst / replays/); refusing to fabricate 0 divergences",
+                layout.root().display()
+            ));
+        }
+        return parse_captured_events(&raw_metrics).map_err(|e| {
+            format!(
+                "{role} telemetry run '{}' has no valid per-event records in events.zst/replays/metrics.zst: {e}",
+                layout.root().display()
+            )
+        });
+    }
+
+    Err(format!(
+        "{role} telemetry run '{}' has no per-event records (events.zst, replays/, or per-event NDJSON); refusing to fabricate 0 divergences",
+        layout.root().display()
+    ))
+}
+
+fn replay_slice_to_captured_event(
+    slice: &JsonValue,
+    digest_hex: &str,
+) -> Result<Option<CapturedRunEvent>, String> {
+    let outcome = match slice.get("primary_outcome") {
+        Some(po) if po.as_object().is_some() => po,
+        _ => match slice
+            .get("events")
+            .and_then(JsonValue::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|ev| ev.get("recorded").or_else(|| ev.get("expected")))
+        {
+            Some(rec) if rec.as_object().is_some() => rec,
+            _ => return Ok(None),
+        },
+    };
+    let status = match normalize_status_opt(outcome.get("decision"))
+        .or_else(|| normalize_status_opt(outcome.get("status")))
+    {
+        Some(s) => s,
+        None => return Ok(None),
+    };
+    let seq = outcome
+        .get("durable_seq")
+        .or_else(|| slice.get("event_seq"))
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(0);
+    let handler = slice
+        .get("events")
+        .and_then(JsonValue::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|ev| ev.get("handler"))
+        .and_then(JsonValue::as_str)
+        .map(ToOwned::to_owned);
+    let reply = outcome
+        .get("reply")
+        .map(scrub_secret_fields)
+        .unwrap_or(JsonValue::Null);
+    let effects = match outcome.get("effects") {
+        Some(JsonValue::Array(arr)) => arr
+            .iter()
+            .map(CapturedEffect::from_json)
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => Vec::new(),
+    };
+    let state = outcome
+        .get("post_state")
+        .map(scrub_secret_fields)
+        .unwrap_or(JsonValue::Null);
+    Ok(Some(CapturedRunEvent {
+        seq,
+        handler,
+        status,
+        reply,
+        effects,
+        state,
+        latency_us: None,
+        cost: None,
+        critic_score: None,
+        replay_digest: Some(digest_hex.to_string()),
+    }))
 }
 
 /// Compares two captured NDJSON/zstd event-outcome files directly.
@@ -1162,7 +1364,8 @@ pub fn compare_captured_files(
 
 /// Executes TWO verified binaries strictly from `.cas/` over the exact same sequence of
 /// captured events with disjoint state buffers and ZERO external side effects, producing a
-/// live Primary vs. Shadow scorecard.
+/// live Primary vs. Shadow scorecard with ALL Core #3 secrets from BOTH primary and shadow
+/// scrubbed BEFORE any state, reply, effect, or diff is emitted!
 #[allow(clippy::too_many_arguments)]
 pub fn compare_live_specs_on_events(
     primary_spec: &CheckedSpec,
@@ -1172,6 +1375,31 @@ pub fn compare_live_specs_on_events(
     events: &[JsonValue],
     init_state: Option<&[u64]>,
     allow_budget_mismatch: bool,
+) -> Result<ShadowScorecard, String> {
+    compare_live_specs_on_events_with_secret_fields(
+        primary_spec,
+        shadow_spec,
+        cas,
+        kernel_id,
+        events,
+        init_state,
+        allow_budget_mismatch,
+        &[],
+    )
+}
+
+/// Variant of `compare_live_specs_on_events` accepting additional explicit secret word indices
+/// (e.g. from `--secret-fields`).
+#[allow(clippy::too_many_arguments)]
+pub fn compare_live_specs_on_events_with_secret_fields(
+    primary_spec: &CheckedSpec,
+    shadow_spec: &CheckedSpec,
+    cas: &CasStore,
+    kernel_id: KernelId,
+    events: &[JsonValue],
+    init_state: Option<&[u64]>,
+    allow_budget_mismatch: bool,
+    extra_secret_words: &[usize],
 ) -> Result<ShadowScorecard, String> {
     if matches!(primary_spec.lowered, LoweredSpec::Pure(_))
         || matches!(shadow_spec.lowered, LoweredSpec::Pure(_))
@@ -1214,6 +1442,32 @@ pub fn compare_live_specs_on_events(
         }
     }
 
+    // Build union Core #3 secret scrubber from BOTH `primary_spec` and `shadow_spec`
+    // (`secret_word_indices()`, AST/lowered taint, built-in secret field names, CAS `spec_digest`
+    // source, and optional explicit `--secret-fields`) BEFORE domain checks or emitting any output!
+    let p_cas_src = p_ver
+        .receipt
+        .body
+        .spec_digest
+        .and_then(|d| cas.get_verified_object(d).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let s_cas_src = s_ver
+        .receipt
+        .body
+        .spec_digest
+        .and_then(|d| cas.get_verified_object(d).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+
+    let mut p_scrubber = SecretScrubber::from_indices(extra_secret_words.iter().copied());
+    p_scrubber.add_word_indices(primary_spec.secret_word_indices().iter().copied());
+    p_scrubber.add_from_checked_spec(primary_spec, p_cas_src.as_deref());
+
+    let mut s_scrubber = SecretScrubber::from_indices(extra_secret_words.iter().copied());
+    s_scrubber.add_word_indices(shadow_spec.secret_word_indices().iter().copied());
+    s_scrubber.add_from_checked_spec(shadow_spec, s_cas_src.as_deref());
+
+    let union_scrubber = p_scrubber.merge(&s_scrubber);
+
     let p_words_len = primary_spec.lowered.state_word_count();
     let s_words_len = shadow_spec.lowered.state_word_count();
     let mut p_state = match init_state {
@@ -1242,18 +1496,20 @@ pub fn compare_live_specs_on_events(
         }
         None => default_init_state(shadow_spec.state_fields()),
     };
-    validate_state_domain(&primary_spec.lowered, &p_state).map_err(|e| {
-        format!(
-            "primary '{}' initial state domain validation failed: {e}",
-            primary_spec.name()
-        )
-    })?;
-    validate_state_domain(&shadow_spec.lowered, &s_state).map_err(|e| {
-        format!(
-            "shadow '{}' initial state domain validation failed: {e}",
-            shadow_spec.name()
-        )
-    })?;
+    validate_state_domain_with_scrubber(&primary_spec.lowered, &p_state, &union_scrubber)
+        .map_err(|e| {
+            format!(
+                "primary '{}' initial state domain validation failed: {e}",
+                primary_spec.name()
+            )
+        })?;
+    validate_state_domain_with_scrubber(&shadow_spec.lowered, &s_state, &union_scrubber)
+        .map_err(|e| {
+            format!(
+                "shadow '{}' initial state domain validation failed: {e}",
+                shadow_spec.name()
+            )
+        })?;
 
     let p_max_eff = primary_spec.max_effects() as usize;
     let s_max_eff = shadow_spec.max_effects() as usize;
@@ -1266,6 +1522,18 @@ pub fn compare_live_specs_on_events(
     for (idx, ev) in events.iter().enumerate() {
         let (p_cmd, args) = parse_event_for_spec(ev, primary_spec)?;
         let (s_cmd, _) = parse_event_for_spec(ev, shadow_spec)?;
+        let handler_name = ev
+            .get("handler")
+            .and_then(JsonValue::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                primary_spec
+                    .handlers()
+                    .iter()
+                    .find(|h| h.cmd_id == p_cmd)
+                    .map(|h| h.name.clone())
+            });
+        let handler_str = handler_name.as_deref().unwrap_or("");
 
         let p_t0 = Instant::now();
         let VerifiedRunOutput::Machine(p_out) = run_verified_binary(
@@ -1307,24 +1575,30 @@ pub fn compare_live_specs_on_events(
             s_state = s_out.post_state.clone();
         }
 
+        let p_scrubbed_state = scrub_secret_fields(&union_scrubber.scrub_state_slice(&p_state));
+        let s_scrubbed_state = scrub_secret_fields(&union_scrubber.scrub_state_slice(&s_state));
+        let p_scrubbed_reply =
+            scrub_secret_fields(&union_scrubber.scrub_reply(p_cmd, handler_str, p_out.reply));
+        let s_scrubbed_reply =
+            scrub_secret_fields(&union_scrubber.scrub_reply(s_cmd, handler_str, s_out.reply));
+
         primary_stream.push(CapturedRunEvent {
             seq: idx as u64,
-            handler: ev
-                .get("handler")
-                .and_then(JsonValue::as_str)
-                .map(ToOwned::to_owned),
+            handler: handler_name.clone(),
             status: if p_out.status == 0 {
                 "ok".to_string()
             } else {
                 "reject".to_string()
             },
-            reply: JsonValue::Uint(p_out.reply),
+            reply: p_scrubbed_reply,
             effects: p_out
                 .effects
                 .into_iter()
-                .map(CapturedEffect::from_effect_record)
+                .map(|r| {
+                    CapturedEffect::from_effect_record_scrubbed(r, primary_spec, &union_scrubber)
+                })
                 .collect(),
-            state: JsonValue::Array(p_state.iter().copied().map(JsonValue::Uint).collect()),
+            state: p_scrubbed_state,
             latency_us: Some(p_us),
             cost: Some(p_cost),
             critic_score: None,
@@ -1332,22 +1606,21 @@ pub fn compare_live_specs_on_events(
         });
         shadow_stream.push(CapturedRunEvent {
             seq: idx as u64,
-            handler: ev
-                .get("handler")
-                .and_then(JsonValue::as_str)
-                .map(ToOwned::to_owned),
+            handler: handler_name,
             status: if s_out.status == 0 {
                 "ok".to_string()
             } else {
                 "reject".to_string()
             },
-            reply: JsonValue::Uint(s_out.reply),
+            reply: s_scrubbed_reply,
             effects: s_out
                 .effects
                 .into_iter()
-                .map(CapturedEffect::from_effect_record)
+                .map(|r| {
+                    CapturedEffect::from_effect_record_scrubbed(r, shadow_spec, &union_scrubber)
+                })
                 .collect(),
-            state: JsonValue::Array(s_state.iter().copied().map(JsonValue::Uint).collect()),
+            state: s_scrubbed_state,
             latency_us: Some(s_us),
             cost: Some(s_cost),
             critic_score: None,
@@ -1378,11 +1651,17 @@ pub fn cmd_diff_shadow(args: &[String], repo_root: &Path, cas: &CasStore) -> Res
             "--shadow-spec",
             "--events",
             "--init-state",
+            "--secret-fields",
             "--cas",
             "--root",
         ],
         &["--allow-budget-mismatch", "--json"],
     )?;
+
+    let extra_secret_words = match f.flag_str("--secret-fields") {
+        Some(csv) => parse_secret_fields_csv(csv)?,
+        None => Vec::new(),
+    };
 
     let scorecard = if let (Some(p_spec_s), Some(s_spec_s)) =
         (f.flag_str("--primary-spec"), f.flag_str("--shadow-spec"))
@@ -1407,7 +1686,7 @@ pub fn cmd_diff_shadow(args: &[String], repo_root: &Path, cas: &CasStore) -> Res
             .flag_str("--init-state")
             .map(parse_u64_csv)
             .transpose()?;
-        compare_live_specs_on_events(
+        compare_live_specs_on_events_with_secret_fields(
             &p_checked,
             &s_checked,
             cas,
@@ -1415,6 +1694,7 @@ pub fn cmd_diff_shadow(args: &[String], repo_root: &Path, cas: &CasStore) -> Res
             &events,
             init_state.as_deref(),
             f.flag_bool("--allow-budget-mismatch"),
+            &extra_secret_words,
         )?
     } else if let (Some(p_run), Some(s_run)) =
         (f.flag_str("--primary-run"), f.flag_str("--shadow-run"))
@@ -1445,10 +1725,10 @@ pub fn cmd_diff_shadow(args: &[String], repo_root: &Path, cas: &CasStore) -> Res
     };
 
     if f.flag_bool("--json") {
-        let out = JsonValue::object(vec![
+        let out = scrub_secret_fields(&JsonValue::object(vec![
             ("command", JsonValue::from("diff-shadow")),
             ("scorecard", scorecard.to_json()),
-        ]);
+        ]));
         println!("{}", out.to_pretty_string());
     } else {
         print!("{}", scorecard.format_table());

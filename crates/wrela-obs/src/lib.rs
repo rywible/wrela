@@ -23,23 +23,33 @@ pub mod replay;
 pub mod storage;
 pub mod top;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use wrela_gate::cas::CasStore;
 use wrela_gate::json::JsonValue;
 use wrela_serve::DEFAULT_TELEMETRY_DIR;
 use wrela_spec::Digest;
 
+/// Default refresh interval for `wrela obs top --watch` (1 second).
+pub const DEFAULT_WATCH_INTERVAL_MS: u64 = 1_000;
+/// Minimum allowed refresh interval for `wrela obs top --watch` (25 ms).
+pub const MIN_WATCH_INTERVAL_MS: u64 = 25;
+
 pub use diff::{
     CapturedEffect, CapturedRunEvent, CostVecDeltaSummary, CriticScoreSummary,
     LatencyDeltaSummary, ShadowPairScorecard, ShadowScorecard, build_shadow_scorecard,
     cmd_diff_shadow, compare_captured_files, compare_captured_streams,
-    compare_live_specs_on_events, compare_telemetry_runs,
+    compare_live_specs_on_events, compare_live_specs_on_events_with_secret_fields,
+    compare_telemetry_runs,
 };
 pub use feed::{
-    DEFAULT_RESERVED_HELD_OUT_SEEDS, FeedExportOptions, FeedExportReport, HeldOutSeedAction,
-    HeldOutSeedPolicy, RESERVED_HELD_OUT_SEED_RANGE, export_obs_feed,
+    DEFAULT_DERIVED_PROCGEN_SEED_COUNT, DEFAULT_RESERVED_HELD_OUT_SEEDS, FeedExportOptions,
+    FeedExportReport, HeldOutSeedAction, HeldOutSeedPolicy, RESERVED_HELD_OUT_SEED_RANGE,
+    derive_procgen_held_out_seeds, export_obs_feed,
 };
 pub use replay::{
     MAX_REPLAY_DST_STEPS, REPLAY_TRACE_DOMAIN, RecordedStepOutcome, ReplayComparison, ReplayEvent,
@@ -50,9 +60,10 @@ pub use replay::{
 pub use storage::{
     DEFAULT_MAX_SIZE_BYTES, DEFAULT_RETENTION_SECS, PruneReport, REDACTED_MARKER,
     REDACTED_SECRET_MARKER, TelemetryDiskUsage, TelemetryLayout, TelemetryRetentionConfig,
-    current_unix_secs, find_unredacted_secret_leaks, format_bps_pct, format_bytes_human,
-    is_redacted_marker, is_secret_key, parse_u64_csv, parse_u64_token, percentile_nearest_rank,
-    read_ndjson_file, scrub_and_verify_secrets, scrub_secret_fields, verify_no_unredacted_secrets,
+    current_unix_secs, find_unredacted_secret_index_leaks, find_unredacted_secret_leaks,
+    format_bps_pct, format_bytes_human, is_redacted_marker, is_secret_key, parse_u64_csv,
+    parse_u64_token, percentile_nearest_rank, read_ndjson_file, scrub_and_verify_secrets,
+    scrub_secret_fields, verify_no_unredacted_secret_indices, verify_no_unredacted_secrets,
     write_zst_ndjson_file,
 };
 pub use top::{
@@ -70,13 +81,15 @@ USAGE:
 
 SUBCOMMANDS:
   top [--telemetry-dir <dir>] [--max-size-bytes <size>] [--retention-secs <dur>]
+      [--watch] [--interval-ms <ms>] [--watch-iterations <n>]
       [--cas <dir>] [--root <dir>] [--json]
-      Aggregate runs/*.json + metrics.zst: per-handler ok/reject, p50/p95/p99 latency,
-      fsync overhead, CostVec vs. CostBound headroom, effect rates, and disk usage vs. cap.
+      Aggregate runs/*.json + metrics.zst: per-handler ok/reject, full-stream p50/p95/p99
+      latency, fsync overhead, per-run CostVec vs. CostBound headroom, effect rates, and disk usage.
   diffs [--telemetry-dir <dir>] [--shadow <id>]
       [--primary-run <dir|file> --shadow-run <dir|file>]
       [--primary-spec <spec.wrela> --shadow-spec <spec.wrela> --events <events.ndjson>]
-      [--init-state <csv>] [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
+      [--init-state <csv>] [--secret-fields <idx_csv>] [--allow-budget-mismatch]
+      [--cas <dir>] [--root <dir>] [--json]
       Build a structured Primary vs. Shadow scorecard across decisions, replies, EffectRecord
       sequences, scrubbed state, p50/p99 latency deltas, CostVec deltas, and [CRITIC] scores.
   diff-shadow [same options as diffs]
@@ -87,8 +100,11 @@ SUBCOMMANDS:
       Verify SHA-256 integrity of replays/<sha256>[.json] and replay deterministically against
       the verified RV64IM binary in .cas/ (and optionally side-by-side against --spec <alt.wrela>).
   feed [--out <dir> | --scratch-dir <dir>] [--keep-scratch] [--held-out-seeds <csv>]
-      [--strip-held-out] [--only-divergences] [--telemetry-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
+      [--held-out-seed-range <lo..hi>] [--held-out-procgen-base <seed[:count]>]
+      [--secret-fields <idx_csv>] [--strip-held-out] [--only-divergences]
+      [--telemetry-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Export scrubbed, held-out-isolated divergence & replay fixtures to --out or ephemeral .scratch/.
+      When --out is omitted with --json, the complete serialized \"bundle\" is included in JSON output.
   prune [--retention-secs <dur>] [--max-size-bytes <size>] [--dry-run]
       [--telemetry-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Enforce TelemetryRetentionConfig (TTL + hard disk size cap) on --telemetry-dir."
@@ -186,15 +202,19 @@ fn resolve_layout(
     TelemetryLayout::validated(dir, cas.root())
 }
 
-fn parse_retention_flags(f: &ObsFlags) -> Result<TelemetryRetentionConfig, String> {
-    let mut cfg = TelemetryRetentionConfig::default();
-    if let Some(raw) = f.flag_str("--retention-secs") {
-        cfg.retention_secs = TelemetryRetentionConfig::parse_duration_secs(raw)?;
-    }
-    if let Some(raw) = f.flag_str("--max-size-bytes") {
-        cfg.max_size_bytes = TelemetryRetentionConfig::parse_byte_size(raw)?;
-    }
-    Ok(cfg)
+fn parse_retention_flags(
+    f: &ObsFlags,
+    layout: &TelemetryLayout,
+) -> Result<TelemetryRetentionConfig, String> {
+    let retention_override = f
+        .flag_str("--retention-secs")
+        .map(TelemetryRetentionConfig::parse_duration_secs)
+        .transpose()?;
+    let max_size_override = f
+        .flag_str("--max-size-bytes")
+        .map(TelemetryRetentionConfig::parse_byte_size)
+        .transpose()?;
+    layout.effective_retention_config(retention_override, max_size_override)
 }
 
 /// Dispatches `wrela obs <top|diffs|diff-shadow|replay|feed|prune>`.
@@ -228,19 +248,76 @@ fn cmd_obs_top(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(), 
             "--telemetry-dir",
             "--max-size-bytes",
             "--retention-secs",
+            "--interval-ms",
+            "--watch-iterations",
             "--cas",
             "--root",
         ],
-        &["--json"],
+        &["--watch", "--json"],
     )?;
     let layout = resolve_layout(&f, repo_root, cas)?;
-    let retention = parse_retention_flags(&f)?;
-    let report = compute_top_report(&layout, retention)?;
+    let retention = parse_retention_flags(&f, &layout)?;
 
-    if f.flag_bool("--json") {
-        println!("{}", report.to_json().to_pretty_string());
-    } else {
-        print!("{}", report.format_table());
+    let interval_ms = match f.flag_str("--interval-ms") {
+        Some(raw) => {
+            let parsed = raw
+                .trim()
+                .parse::<u64>()
+                .map_err(|e| format!("invalid --interval-ms '{raw}': {e}"))?;
+            if parsed < MIN_WATCH_INTERVAL_MS {
+                return Err(format!(
+                    "--interval-ms must be at least {MIN_WATCH_INTERVAL_MS} ms (got {parsed})"
+                ));
+            }
+            parsed
+        }
+        None => DEFAULT_WATCH_INTERVAL_MS,
+    };
+    let watch_iterations = match f.flag_str("--watch-iterations") {
+        Some(raw) => {
+            let parsed = raw
+                .trim()
+                .parse::<u64>()
+                .map_err(|e| format!("invalid --watch-iterations '{raw}': {e}"))?;
+            if parsed == 0 {
+                return Err("--watch-iterations must be >= 1".to_string());
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+    let watch = f.flag_bool("--watch") || f.flag_str("--interval-ms").is_some();
+
+    let emit_once = |iteration: u64, is_watch: bool| -> Result<(), String> {
+        let report = compute_top_report(&layout, retention)?;
+        if f.flag_bool("--json") {
+            if is_watch {
+                // Emit one compact NDJSON object per watch tick so callers can stream updates.
+                println!("{}", report.to_json().to_compact_string());
+            } else {
+                println!("{}", report.to_json().to_pretty_string());
+            }
+        } else {
+            if is_watch && iteration > 0 {
+                println!("---");
+            }
+            print!("{}", report.format_table());
+        }
+        let _ = std::io::stdout().flush();
+        Ok(())
+    };
+
+    if !watch {
+        return emit_once(0, false);
+    }
+
+    let max_iters = watch_iterations.unwrap_or(u64::MAX);
+    for iter in 0..max_iters {
+        emit_once(iter, true)?;
+        if iter + 1 >= max_iters {
+            break;
+        }
+        thread::sleep(Duration::from_millis(interval_ms));
     }
     Ok(())
 }
@@ -257,6 +334,7 @@ fn cmd_obs_diffs(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<()
             "--shadow-spec",
             "--events",
             "--init-state",
+            "--secret-fields",
             "--cas",
             "--root",
         ],
@@ -396,6 +474,62 @@ fn cmd_obs_replay(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(
     Ok(())
 }
 
+fn parse_seed_range(raw: &str) -> Result<(u64, u64), String> {
+    let s = raw.trim();
+    let (lhs, rhs) = if let Some(pair) = s.split_once("..=") {
+        pair
+    } else if let Some(pair) = s.split_once("..") {
+        pair
+    } else if let Some(pair) = s.split_once('-') {
+        pair
+    } else {
+        return Err(format!(
+            "invalid --held-out-seed-range '{raw}' (expected <lo>..<hi> or <lo>..=<hi>)"
+        ));
+    };
+    let lo = parse_u64_token(lhs)
+        .map_err(|e| format!("invalid lower bound in --held-out-seed-range '{raw}': {e}"))?;
+    let hi = parse_u64_token(rhs)
+        .map_err(|e| format!("invalid upper bound in --held-out-seed-range '{raw}': {e}"))?;
+    Ok((lo, hi))
+}
+
+fn parse_procgen_base_spec(raw: &str) -> Result<(u64, usize), String> {
+    let s = raw.trim();
+    let (base_s, count) = match s.split_once(':') {
+        Some((b, c)) => {
+            let cnt = c.trim().parse::<usize>().map_err(|e| {
+                format!("invalid count in --held-out-procgen-base '{raw}': {e}")
+            })?;
+            if cnt == 0 {
+                return Err(format!(
+                    "--held-out-procgen-base '{raw}' count must be >= 1"
+                ));
+            }
+            (b, cnt)
+        }
+        None => (s, DEFAULT_DERIVED_PROCGEN_SEED_COUNT),
+    };
+    let base = parse_u64_token(base_s)
+        .map_err(|e| format!("invalid seed in --held-out-procgen-base '{raw}': {e}"))?;
+    Ok((base, count))
+}
+
+fn parse_usize_csv(raw: &str) -> Result<BTreeSet<usize>, String> {
+    let mut out = BTreeSet::new();
+    for tok in raw.split(',') {
+        let trimmed = tok.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let idx = trimmed
+            .parse::<usize>()
+            .map_err(|e| format!("invalid secret word index '{trimmed}': {e}"))?;
+        out.insert(idx);
+    }
+    Ok(out)
+}
+
 fn cmd_obs_feed(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(), String> {
     let f = ObsFlags::parse(
         args,
@@ -403,6 +537,9 @@ fn cmd_obs_feed(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(),
             "--out",
             "--scratch-dir",
             "--held-out-seeds",
+            "--held-out-seed-range",
+            "--held-out-procgen-base",
+            "--secret-fields",
             "--telemetry-dir",
             "--cas",
             "--root",
@@ -411,13 +548,26 @@ fn cmd_obs_feed(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(),
     )?;
     let layout = resolve_layout(&f, repo_root, cas)?;
 
-    let mut policy = HeldOutSeedPolicy::default();
-    if let Some(raw_seeds) = f.flag_str("--held-out-seeds") {
+    let mut policy = HeldOutSeedPolicy::from_env_and_defaults();
+    for raw_seeds in f.flag_strs("--held-out-seeds") {
         let extra = parse_u64_csv(raw_seeds)?;
         policy = policy.with_extra_seeds(extra);
     }
+    for raw_range in f.flag_strs("--held-out-seed-range") {
+        let (lo, hi) = parse_seed_range(raw_range)?;
+        policy = policy.with_extra_range(lo, hi);
+    }
+    for raw_base in f.flag_strs("--held-out-procgen-base") {
+        let (base, count) = parse_procgen_base_spec(raw_base)?;
+        policy = policy.with_procgen_base_seed(base, count);
+    }
     if f.flag_bool("--strip-held-out") {
         policy = policy.with_action(HeldOutSeedAction::Strip);
+    }
+
+    let mut extra_secret_word_indices = BTreeSet::new();
+    for raw_sf in f.flag_strs("--secret-fields") {
+        extra_secret_word_indices.extend(parse_usize_csv(raw_sf)?);
     }
 
     let opts = FeedExportOptions {
@@ -426,6 +576,7 @@ fn cmd_obs_feed(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<(),
         keep_scratch: f.flag_bool("--keep-scratch"),
         policy,
         only_divergences: f.flag_bool("--only-divergences"),
+        extra_secret_word_indices,
     };
     let report = export_obs_feed(&layout, repo_root, cas, &opts)?;
 
@@ -463,7 +614,7 @@ fn cmd_obs_prune(args: &[String], repo_root: &Path, cas: &CasStore) -> Result<()
         &["--dry-run", "--json"],
     )?;
     let layout = resolve_layout(&f, repo_root, cas)?;
-    let retention = parse_retention_flags(&f)?;
+    let retention = parse_retention_flags(&f, &layout)?;
     let report = layout.prune_now(retention, f.flag_bool("--dry-run"))?;
 
     if f.flag_bool("--json") {

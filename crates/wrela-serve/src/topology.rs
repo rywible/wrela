@@ -12,6 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use wrela_gate::json::{JsonValue, parse_json};
+use wrela_spec::DeployTopologyConfig;
 
 /// Inter-service transport binding selected by `deploy topology`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +394,131 @@ impl TopologyBinding {
             }
         }
 
+        // Validate explicit zone assignments against colocation rules and `failure_domains`.
+        let mut group_zone: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut explicit_zones: BTreeSet<&str> = BTreeSet::new();
+        let mut all_groups: BTreeSet<&str> = BTreeSet::new();
+        for rule in &self.placement {
+            let root = self.colocation_root(&rule.service);
+            all_groups.insert(root);
+            if let Some(ref z) = rule.zone {
+                explicit_zones.insert(z.as_str());
+                if let Some(&prev) = group_zone.get(root)
+                    && prev != z.as_str()
+                {
+                    return Err(format!(
+                        "colocated service '{}' (root '{}') assigned conflicting zones '{prev}' and '{z}'",
+                        rule.service, root
+                    ));
+                }
+                group_zone.insert(root, z.as_str());
+            }
+        }
+        // Any service present in `replicas` without a placement rule is an unpinned group.
+        for svc in self.replicas.keys() {
+            all_groups.insert(self.colocation_root(svc.as_str()));
+        }
+
+        match self.failure_domains {
+            FailureDomainPolicy::SingleZone => {
+                if explicit_zones.len() > 1 {
+                    return Err(format!(
+                        "failure_domains single_zone violated: placement rules specify {} distinct zones ({:?})",
+                        explicit_zones.len(),
+                        explicit_zones
+                    ));
+                }
+            }
+            FailureDomainPolicy::DistinctZones { min_zones } => {
+                let pinned_groups = group_zone.len();
+                let unpinned_groups = all_groups.len().saturating_sub(pinned_groups);
+                if !explicit_zones.is_empty() {
+                    // 1. If every service/group has an explicit zone and distinct zones < min_zones, reject!
+                    if unpinned_groups == 0 && explicit_zones.len() < min_zones as usize {
+                        return Err(format!(
+                            "failure_domains distinct_zones(min={min_zones}) violated: only {} distinct zone(s) ({:?}) assigned across all placed services",
+                            explicit_zones.len(),
+                            explicit_zones
+                        ));
+                    }
+                    // 2. Pigeonhole bound: extra pinned groups forced into already-used zones reduce
+                    //    the maximum distinct zones achievable across `self.nodes`.
+                    let pinned_extra = pinned_groups.saturating_sub(explicit_zones.len());
+                    let max_achievable = self.nodes.saturating_sub(pinned_extra as u32);
+                    if max_achievable < min_zones {
+                        return Err(format!(
+                            "failure_domains distinct_zones(min={min_zones}) cannot be satisfied: {pinned_groups} placement group(s) pinned to {} zone(s) on {} node(s) allow at most {max_achievable} distinct zone(s)",
+                            explicit_zones.len(),
+                            self.nodes
+                        ));
+                    }
+                }
+            }
+            FailureDomainPolicy::Custom(_) => {}
+        }
+
+        Ok(())
+    }
+
+    /// Validates this runtime `TopologyBinding` against a `.wrela` `deploy topology { ... }` block.
+    pub fn validate_against_deploy_topology(
+        &self,
+        deploy: &DeployTopologyConfig,
+    ) -> Result<(), String> {
+        self.validate()?;
+        if let Some(req_nodes) = deploy.nodes
+            && u64::from(self.nodes) < req_nodes
+        {
+            return Err(format!(
+                "topology nodes ({}) is below deploy topology requirement (nodes >= {req_nodes})",
+                self.nodes
+            ));
+        }
+        for (svc, req_replicas) in &deploy.replicas {
+            let actual = self.replicas.get(svc).copied().unwrap_or(0);
+            if u64::from(actual) < *req_replicas {
+                return Err(format!(
+                    "topology replicas for '{svc}' ({actual}) is below deploy topology requirement ({req_replicas})"
+                ));
+            }
+        }
+        if let Some(ref fd_raw) = deploy.failure_domains {
+            let lower = fd_raw.to_ascii_lowercase();
+            if lower.contains("distinct_zones") {
+                let req_min = parse_distinct_zones_min(&lower).unwrap_or(2);
+                match self.failure_domains {
+                    FailureDomainPolicy::DistinctZones { min_zones }
+                        if min_zones >= req_min => {}
+                    FailureDomainPolicy::DistinctZones { min_zones } => {
+                        return Err(format!(
+                            "topology failure_domains distinct_zones(min={min_zones}) is weaker than deploy topology requirement '{fd_raw}' (min >= {req_min})"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "topology failure_domains ({:?}) violates deploy topology requirement '{fd_raw}'",
+                            self.failure_domains
+                        ));
+                    }
+                }
+            } else if lower.contains("single_zone")
+                && !matches!(self.failure_domains, FailureDomainPolicy::SingleZone)
+            {
+                return Err(format!(
+                    "topology failure_domains ({:?}) does not match deploy topology requirement 'single_zone'",
+                    self.failure_domains
+                ));
+            }
+        }
+        for (svc, directive) in &deploy.placements {
+            let lower = directive.to_ascii_lowercase();
+            let rule = self.placement.iter().find(|r| r.service == *svc);
+            if lower.contains("durable_wal") && !rule.is_some_and(|r| r.durable_wal) {
+                return Err(format!(
+                    "topology placement for '{svc}' violates deploy topology requirement 'durable_wal'"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -551,5 +677,18 @@ impl TopologyBinding {
         let val = parse_json(&text)
             .map_err(|e| format!("malformed topology JSON {}: {e}", path.display()))?;
         Self::from_json(&val)
+    }
+}
+
+fn parse_distinct_zones_min(lower: &str) -> Option<u32> {
+    let digits: String = lower
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u32>().ok()
     }
 }

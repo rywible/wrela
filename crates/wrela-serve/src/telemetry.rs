@@ -35,15 +35,35 @@ pub const DEFAULT_TELEMETRY_RETENTION_SECS: u64 = 7 * 24 * 3600;
 /// Default telemetry hard disk cap (2 GiB), matching `docs/V3_PLUS_ROADMAP.md`.
 pub const DEFAULT_TELEMETRY_MAX_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// Maximum per-handler latency samples retained in memory for exact nearest-rank p50/p99.
+/// Maximum per-handler latency samples retained in memory for exact nearest-rank p50/p99
+/// before transitioning seamlessly to the full-stream log-linear `LatencyHistogram`.
 const MAX_LATENCY_SAMPLES: usize = 4096;
 
-/// Maximum latency/fsync samples serialized per handler into `metrics.zst` so `wrela-obs`
-/// computes exact cross-run percentiles while keeping ring files bounded.
+/// Maximum latency/fsync raw samples serialized per handler into `metrics.zst` (only emitted
+/// when total count <= this threshold; larger streams emit full-stream histogram + exact stats).
 const MAX_SERIALIZED_SAMPLES: usize = 256;
 
+/// Maximum distinct handler keys retained in `TelemetryWriter::handlers` to prevent unbounded
+/// cardinality exhaustion from arbitrary numeric `cmd` IDs.
+pub const MAX_TELEMETRY_HANDLERS: usize = 256;
+
+/// Bucket name used for unknown numeric command IDs or cardinality overflow in `TelemetryWriter`.
+pub const UNKNOWN_HANDLER_BUCKET: &str = "__unknown__";
+
+/// Reserved command ID key for the `"__unknown__"` telemetry bucket.
+pub const UNKNOWN_HANDLER_CMD_ID: u64 = u64::MAX;
+
+/// Default batch size (number of events) buffered before automatic zstd compression flush.
+pub const DEFAULT_TELEMETRY_FLUSH_BATCH_SIZE: usize = 32;
+
+/// Number of log2-scale bucket groups in `LatencyHistogram` (covers full `u64` range).
+const HIST_EXPONENTS: usize = 64;
+
+/// Number of linear sub-buckets per power-of-two exponent (16 sub-buckets => <= 6.25% error).
+const HIST_SUB_BUCKETS: usize = 16;
+
 /// Maximum telemetry records retained in memory per ring buffer (`prior_*`, `run_shadow_diffs`,
-/// `replay_digests`) to prevent unbounded RAM growth.
+/// `run_events`, `replay_digests`) to prevent unbounded RAM growth.
 pub const MAX_IN_MEMORY_TELEMETRY_RECORDS: usize = 4096;
 
 /// Short timeout applied to optional remote `wrela_collector:<addr>` TCP pushes.
@@ -417,7 +437,129 @@ impl CostHeadroom {
     }
 }
 
-/// Per-handler counters and latency distributions tracked live by `ServeRuntime`.
+/// O(1)-memory full-stream exact-integer log-linear latency histogram covering `0..=u64::MAX`.
+///
+/// Values `0..16` map to exact 1us buckets; higher values map into 16 equal sub-buckets per
+/// power-of-two octave (`<= 6.25%` worst-case bucket width).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatencyHistogram {
+    buckets: Vec<u64>,
+    count: u64,
+    min_us: u64,
+    max_us: u64,
+    total_us: u128,
+}
+
+impl Default for LatencyHistogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LatencyHistogram {
+    pub fn new() -> Self {
+        Self {
+            buckets: vec![0u64; HIST_EXPONENTS * HIST_SUB_BUCKETS],
+            count: 0,
+            min_us: u64::MAX,
+            max_us: 0,
+            total_us: 0,
+        }
+    }
+
+    fn bucket_index(val: u64) -> usize {
+        if val < HIST_SUB_BUCKETS as u64 {
+            return val as usize;
+        }
+        let bit_len = 64 - val.leading_zeros() as usize; // >= 5
+        let exp = bit_len - 4; // >= 1
+        let shift = bit_len - 5; // >= 0
+        let sub = ((val >> shift) & 0x0F) as usize;
+        let idx = exp * HIST_SUB_BUCKETS + sub;
+        idx.min(HIST_EXPONENTS * HIST_SUB_BUCKETS - 1)
+    }
+
+    fn bucket_upper_bound(idx: usize) -> u64 {
+        if idx < HIST_SUB_BUCKETS {
+            return idx as u64;
+        }
+        let exp = idx / HIST_SUB_BUCKETS;
+        let sub = (idx % HIST_SUB_BUCKETS) as u64;
+        let bit_len = exp + 4;
+        if bit_len >= 64 {
+            return u64::MAX;
+        }
+        let shift = bit_len - 5;
+        let base = (1u64 << (bit_len - 1)).saturating_add(sub << shift);
+        let step = 1u64 << shift;
+        base.saturating_add(step.saturating_sub(1))
+    }
+
+    pub fn record(&mut self, val: u64) {
+        let idx = Self::bucket_index(val);
+        self.buckets[idx] = self.buckets[idx].saturating_add(1);
+        self.count = self.count.saturating_add(1);
+        if val < self.min_us {
+            self.min_us = val;
+        }
+        if val > self.max_us {
+            self.max_us = val;
+        }
+        self.total_us = self.total_us.saturating_add(u128::from(val));
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub fn min_us(&self) -> u64 {
+        if self.count == 0 { 0 } else { self.min_us }
+    }
+
+    pub fn max_us(&self) -> u64 {
+        self.max_us
+    }
+
+    pub fn total_us(&self) -> u64 {
+        u64::try_from(self.total_us).unwrap_or(u64::MAX)
+    }
+
+    pub fn percentile(&self, pct: u64) -> u64 {
+        if self.count == 0 {
+            return 0;
+        }
+        let clamped_pct = pct.clamp(1, 100) as u128;
+        let target_rank = (u128::from(self.count) * clamped_pct).div_ceil(100);
+        let mut seen: u128 = 0;
+        for (idx, &c) in self.buckets.iter().enumerate() {
+            if c == 0 {
+                continue;
+            }
+            seen += u128::from(c);
+            if seen >= target_rank {
+                return Self::bucket_upper_bound(idx).min(self.max_us).max(self.min_us);
+            }
+        }
+        self.max_us
+    }
+
+    /// Encodes non-zero histogram buckets as `[[upper_us, count], ...]` for compact serialization.
+    pub fn to_sparse_json(&self) -> JsonValue {
+        let mut out = Vec::new();
+        for (idx, &c) in self.buckets.iter().enumerate() {
+            if c > 0 {
+                let upper = Self::bucket_upper_bound(idx).min(self.max_us).max(self.min_us);
+                out.push(JsonValue::Array(vec![
+                    JsonValue::Uint(upper),
+                    JsonValue::Uint(c),
+                ]));
+            }
+        }
+        JsonValue::Array(out)
+    }
+}
+
+/// Per-handler counters and full-stream latency distributions tracked live by `ServeRuntime`.
 #[derive(Debug, Clone)]
 pub struct HandlerMetrics {
     pub cmd_id: u64,
@@ -429,6 +571,8 @@ pub struct HandlerMetrics {
     pub fsync_total_us: u64,
     latencies_us: Vec<u64>,
     fsync_latencies_us: Vec<u64>,
+    latency_hist: LatencyHistogram,
+    fsync_hist: LatencyHistogram,
 }
 
 impl HandlerMetrics {
@@ -443,6 +587,8 @@ impl HandlerMetrics {
             fsync_total_us: 0,
             latencies_us: Vec::new(),
             fsync_latencies_us: Vec::new(),
+            latency_hist: LatencyHistogram::new(),
+            fsync_hist: LatencyHistogram::new(),
         }
     }
 
@@ -460,9 +606,15 @@ impl HandlerMetrics {
         }
         self.outbound_effect_count = self.outbound_effect_count.saturating_add(outbound_effects);
         self.fsync_total_us = self.fsync_total_us.saturating_add(fsync_us);
-        push_bounded_sample(&mut self.latencies_us, latency_us);
+        self.latency_hist.record(latency_us);
+        if self.latencies_us.len() < MAX_LATENCY_SAMPLES {
+            self.latencies_us.push(latency_us);
+        }
         if fsync_us > 0 || matches!(status_kind, HandlerOutcomeKind::Ok) {
-            push_bounded_sample(&mut self.fsync_latencies_us, fsync_us);
+            self.fsync_hist.record(fsync_us);
+            if self.fsync_latencies_us.len() < MAX_LATENCY_SAMPLES {
+                self.fsync_latencies_us.push(fsync_us);
+            }
         }
     }
 
@@ -472,37 +624,96 @@ impl HandlerMetrics {
             .saturating_add(self.capability_denied_count)
     }
 
+    pub fn latency_min_us(&self) -> u64 {
+        self.latency_hist.min_us()
+    }
+
     pub fn latency_p50_us(&self) -> u64 {
-        nearest_rank_percentile(&self.latencies_us, 50)
+        if self.latency_hist.count() <= MAX_LATENCY_SAMPLES as u64 {
+            nearest_rank_percentile(&self.latencies_us, 50)
+        } else {
+            self.latency_hist.percentile(50)
+        }
+    }
+
+    pub fn latency_p95_us(&self) -> u64 {
+        if self.latency_hist.count() <= MAX_LATENCY_SAMPLES as u64 {
+            nearest_rank_percentile(&self.latencies_us, 95)
+        } else {
+            self.latency_hist.percentile(95)
+        }
     }
 
     pub fn latency_p99_us(&self) -> u64 {
-        nearest_rank_percentile(&self.latencies_us, 99)
+        if self.latency_hist.count() <= MAX_LATENCY_SAMPLES as u64 {
+            nearest_rank_percentile(&self.latencies_us, 99)
+        } else {
+            self.latency_hist.percentile(99)
+        }
     }
 
     pub fn latency_max_us(&self) -> u64 {
-        self.latencies_us.iter().copied().max().unwrap_or(0)
+        self.latency_hist.max_us()
+    }
+
+    pub fn latency_total_us(&self) -> u64 {
+        self.latency_hist.total_us()
+    }
+
+    pub fn latency_count(&self) -> u64 {
+        self.latency_hist.count()
+    }
+
+    pub fn fsync_min_us(&self) -> u64 {
+        self.fsync_hist.min_us()
     }
 
     pub fn fsync_p50_us(&self) -> u64 {
-        nearest_rank_percentile(&self.fsync_latencies_us, 50)
+        if self.fsync_hist.count() <= MAX_LATENCY_SAMPLES as u64 {
+            nearest_rank_percentile(&self.fsync_latencies_us, 50)
+        } else {
+            self.fsync_hist.percentile(50)
+        }
+    }
+
+    pub fn fsync_p95_us(&self) -> u64 {
+        if self.fsync_hist.count() <= MAX_LATENCY_SAMPLES as u64 {
+            nearest_rank_percentile(&self.fsync_latencies_us, 95)
+        } else {
+            self.fsync_hist.percentile(95)
+        }
     }
 
     pub fn fsync_p99_us(&self) -> u64 {
-        nearest_rank_percentile(&self.fsync_latencies_us, 99)
+        if self.fsync_hist.count() <= MAX_LATENCY_SAMPLES as u64 {
+            nearest_rank_percentile(&self.fsync_latencies_us, 99)
+        } else {
+            self.fsync_hist.percentile(99)
+        }
+    }
+
+    pub fn fsync_max_us(&self) -> u64 {
+        self.fsync_hist.max_us()
+    }
+
+    pub fn fsync_count(&self) -> u64 {
+        self.fsync_hist.count()
     }
 
     pub fn latency_samples_bounded(&self) -> &[u64] {
-        let start = self.latencies_us.len().saturating_sub(MAX_SERIALIZED_SAMPLES);
-        &self.latencies_us[start..]
+        if self.latency_hist.count() <= MAX_SERIALIZED_SAMPLES as u64 {
+            &self.latencies_us
+        } else {
+            &[]
+        }
     }
 
     pub fn fsync_samples_bounded(&self) -> &[u64] {
-        let start = self
-            .fsync_latencies_us
-            .len()
-            .saturating_sub(MAX_SERIALIZED_SAMPLES);
-        &self.fsync_latencies_us[start..]
+        if self.fsync_hist.count() <= MAX_SERIALIZED_SAMPLES as u64 {
+            &self.fsync_latencies_us
+        } else {
+            &[]
+        }
     }
 }
 
@@ -511,13 +722,6 @@ pub enum HandlerOutcomeKind {
     Ok,
     Reject,
     CapabilityDenied,
-}
-
-fn push_bounded_sample(buf: &mut Vec<u64>, val: u64) {
-    if buf.len() >= MAX_LATENCY_SAMPLES {
-        buf.remove(0);
-    }
-    buf.push(val);
 }
 
 /// Exact integer nearest-rank percentile (`pct` in `1..=100`).
@@ -646,6 +850,11 @@ pub fn validate_telemetry_tree(
         "telemetry shadow_diffs.zst",
         cas_root,
     )?;
+    let _ = validate_no_symlink_file(
+        &telemetry_dir.join("events.zst"),
+        "telemetry events.zst",
+        cas_root,
+    )?;
 
     let mut stack = vec![telemetry_dir.to_path_buf()];
     while let Some(cur) = stack.pop() {
@@ -680,8 +889,9 @@ pub fn validate_telemetry_tree(
     Ok(())
 }
 
-/// Computes the total regular-file byte size of `dir` recursively (skipping `.tmp` files)
-/// while strictly refusing symlinks anywhere beneath `dir`.
+/// Computes the total regular-file byte size of `dir` recursively (including `.tmp` files
+/// and stray subdirectories so orphan temp files can never bypass `max_size_bytes`) while
+/// strictly refusing symlinks anywhere beneath `dir`.
 pub fn telemetry_dir_size_bytes(dir: &Path) -> Result<u64, String> {
     if !validate_no_symlink_dir(dir, "--telemetry-dir", None)? {
         return Ok(0);
@@ -711,10 +921,6 @@ pub fn telemetry_dir_size_bytes(dir: &Path) -> Result<u64, String> {
             if meta.file_type().is_dir() {
                 stack.push(path);
             } else if meta.file_type().is_file() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".tmp") {
-                    continue;
-                }
                 total = total.saturating_add(meta.len());
             }
         }
@@ -727,6 +933,7 @@ struct PrunableFile {
     path: PathBuf,
     size: u64,
     modified: SystemTime,
+    is_tmp: bool,
 }
 
 fn collect_dir_files(
@@ -763,9 +970,6 @@ fn collect_dir_files(
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".tmp") {
-            continue;
-        }
         if protected_file_name.is_some_and(|p| p == name) {
             continue;
         }
@@ -774,7 +978,86 @@ fn collect_dir_files(
             path,
             size: meta.len(),
             modified,
+            is_tmp: name.ends_with(".tmp"),
         });
+    }
+    Ok(out)
+}
+
+fn collect_root_extra_files(
+    telemetry_dir: &Path,
+    cas_root: Option<&Path>,
+) -> Result<Vec<PrunableFile>, String> {
+    let mut out = Vec::new();
+    for entry_res in fs::read_dir(telemetry_dir)
+        .map_err(|e| format!("failed to read telemetry dir {}: {e}", telemetry_dir.display()))?
+    {
+        let entry = entry_res
+            .map_err(|e| format!("failed to read entry in {}: {e}", telemetry_dir.display()))?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if matches!(
+            name.as_str(),
+            "runs" | "replays" | "metrics.zst" | "shadow_diffs.zst" | "events.zst"
+        ) {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("failed to stat {}: {e}", path.display())),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlink in telemetry directory: {}",
+                path.display()
+            ));
+        }
+        if meta.file_type().is_file() {
+            out.push(PrunableFile {
+                path,
+                size: meta.len(),
+                modified: meta.modified().unwrap_or(UNIX_EPOCH),
+                is_tmp: name.ends_with(".tmp"),
+            });
+        } else if meta.file_type().is_dir() {
+            let mut stack = vec![path];
+            while let Some(sub) = stack.pop() {
+                for sub_res in fs::read_dir(&sub)
+                    .map_err(|e| format!("failed to read {}: {e}", sub.display()))?
+                {
+                    let se = sub_res.map_err(|e| format!("failed to read entry: {e}"))?;
+                    let sp = se.path();
+                    let sm = fs::symlink_metadata(&sp)
+                        .map_err(|e| format!("failed to stat {}: {e}", sp.display()))?;
+                    if sm.file_type().is_symlink() {
+                        return Err(format!(
+                            "refusing symlink in telemetry directory: {}",
+                            sp.display()
+                        ));
+                    }
+                    if let Some(cas) = cas_root {
+                        let _ = reject_path_overlapping_cas(
+                            &sp,
+                            "telemetry entry",
+                            cas,
+                            sm.file_type().is_dir(),
+                        )?;
+                    }
+                    if sm.file_type().is_dir() {
+                        stack.push(sp);
+                    } else if sm.file_type().is_file() {
+                        let sname = se.file_name().to_string_lossy().into_owned();
+                        out.push(PrunableFile {
+                            path: sp,
+                            size: sm.len(),
+                            modified: sm.modified().unwrap_or(UNIX_EPOCH),
+                            is_tmp: sname.ends_with(".tmp"),
+                        });
+                    }
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -881,22 +1164,26 @@ pub fn enforce_telemetry_bounds_at_with_cas(
     let mut pruned_size_files = 0usize;
     let mut pruned_bytes = 0u64;
 
-    // Phase 1a: Prune expired files (`age >= retention_secs`) across `replays/` and `runs/`.
+    // Phase 1a: Prune expired files (`age >= retention_secs`) across `replays/`, `runs/`,
+    // orphan `.tmp` files, and stray root/subdir files.
     let mut candidates = collect_dir_files(&telemetry_dir.join("replays"), None, cas_root)?;
     candidates.extend(collect_dir_files(
         &telemetry_dir.join("runs"),
         protected_run_file.as_deref(),
         cas_root,
     )?);
+    candidates.extend(collect_root_extra_files(telemetry_dir, cas_root)?);
 
-    // Only `replays/` and non-protected `runs/` enter Phase 2 whole-file eviction.
-    // `metrics.zst` and `shadow_diffs.zst` are NEVER whole-file deleted in Phase 2; they are
-    // handled strictly by Phase 1 TTL expiration and Phase 3 ring-trimming.
+    // Only `replays/`, non-protected `runs/`, and orphan `.tmp`/stray files enter Phase 2
+    // whole-file eviction. `events.zst`, `metrics.zst`, and `shadow_diffs.zst` are NEVER
+    // whole-file deleted in Phase 2; they are handled strictly by Phase 1 TTL expiration and
+    // Phase 3 ring-trimming.
     let mut surviving = Vec::with_capacity(candidates.len());
     for file in candidates {
         let mtime_expired = now.duration_since(file.modified).unwrap_or(Duration::ZERO) >= retention;
-        let json_expired = extract_file_json_timestamp(&file.path)
-            .is_some_and(|ts| now_secs.saturating_sub(ts) >= policy.retention_secs);
+        let json_expired = !file.is_tmp
+            && extract_file_json_timestamp(&file.path)
+                .is_some_and(|ts| now_secs.saturating_sub(ts) >= policy.retention_secs);
         if mtime_expired || json_expired {
             let _ = validate_no_symlink_file(&file.path, "telemetry file", cas_root)?;
             if fs::remove_file(&file.path).is_ok() {
@@ -908,59 +1195,105 @@ pub fn enforce_telemetry_bounds_at_with_cas(
         }
     }
 
-    // Phase 1b: Expire aged records (`age >= retention_secs`) inside `shadow_diffs.zst` and
-    // `metrics.zst` (removing the file if all records expired or, for untimestamped legacy files
-    // when no run is protected, if file mtime expired).
-    for zst_name in ["shadow_diffs.zst", "metrics.zst"] {
-        let zst_path = telemetry_dir.join(zst_name);
-        if !validate_no_symlink_file(&zst_path, zst_name, cas_root)? {
-            continue;
-        }
-        let meta = match fs::symlink_metadata(&zst_path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("failed to stat {}: {e}", zst_path.display())),
-        };
-        let old_len = meta.len();
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-        let mut records = read_zst_ndjson(&zst_path)?;
-        let any_ts = records.iter().any(|r| extract_record_timestamp(r).is_some());
-        if any_ts {
-            let pruned = filter_expired_records(&mut records, now_secs, policy.retention_secs);
-            if pruned > 0 {
-                let _ = validate_no_symlink_file(&zst_path, zst_name, cas_root)?;
-                if records.is_empty() {
-                    if fs::remove_file(&zst_path).is_ok() {
-                        pruned_expired_files += 1;
-                        pruned_bytes = pruned_bytes.saturating_add(old_len);
-                    }
-                } else {
-                    let compressed = encode_zst_ndjson_bytes(&records)?;
-                    atomic_write(&zst_path, &compressed).map_err(|e| {
-                        format!("failed to write TTL-pruned {}: {e}", zst_path.display())
-                    })?;
-                    pruned_bytes =
-                        pruned_bytes.saturating_add(old_len.saturating_sub(compressed.len() as u64));
-                }
+    // Phase 1b: Expire aged records (`age >= retention_secs`) inside `events.zst`,
+    // `shadow_diffs.zst`, and `metrics.zst` (skipping redundant zstd decompression when
+    // the caller just filtered & rewrote the zst files in memory at `now`).
+    enforce_zst_phase1_and_phase3(
+        telemetry_dir,
+        policy,
+        now,
+        now_secs,
+        retention,
+        protected_run_id,
+        cas_root,
+        &mut surviving,
+        false,
+        &mut pruned_expired_files,
+        &mut pruned_size_files,
+        &mut pruned_bytes,
+    )?;
+
+    let remaining_bytes = telemetry_dir_size_bytes(telemetry_dir)?;
+    Ok(TelemetryPruneReport {
+        pruned_expired_files,
+        pruned_size_files,
+        pruned_bytes,
+        remaining_bytes,
+        within_cap: remaining_bytes <= policy.max_size_bytes,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enforce_zst_phase1_and_phase3(
+    telemetry_dir: &Path,
+    policy: &TelemetryPolicy,
+    now: SystemTime,
+    now_secs: u64,
+    retention: Duration,
+    protected_run_id: Option<&str>,
+    cas_root: Option<&Path>,
+    surviving: &mut [PrunableFile],
+    skip_zst_ttl_reread: bool,
+    pruned_expired_files: &mut usize,
+    pruned_size_files: &mut usize,
+    pruned_bytes: &mut u64,
+) -> Result<(), String> {
+    if !skip_zst_ttl_reread {
+        for zst_name in ["events.zst", "shadow_diffs.zst", "metrics.zst"] {
+            let zst_path = telemetry_dir.join(zst_name);
+            if !validate_no_symlink_file(&zst_path, zst_name, cas_root)? {
+                continue;
             }
-        } else if protected_run_id.is_none()
-            && now.duration_since(modified).unwrap_or(Duration::ZERO) >= retention
-        {
-            let _ = validate_no_symlink_file(&zst_path, zst_name, cas_root)?;
-            if fs::remove_file(&zst_path).is_ok() {
-                pruned_expired_files += 1;
-                pruned_bytes = pruned_bytes.saturating_add(old_len);
+            let meta = match fs::symlink_metadata(&zst_path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("failed to stat {}: {e}", zst_path.display())),
+            };
+            let old_len = meta.len();
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            let mut records = read_zst_ndjson(&zst_path)?;
+            let any_ts = records.iter().any(|r| extract_record_timestamp(r).is_some());
+            if any_ts {
+                let pruned = filter_expired_records(&mut records, now_secs, policy.retention_secs);
+                if pruned > 0 {
+                    let _ = validate_no_symlink_file(&zst_path, zst_name, cas_root)?;
+                    if records.is_empty() {
+                        if fs::remove_file(&zst_path).is_ok() {
+                            *pruned_expired_files += 1;
+                            *pruned_bytes = pruned_bytes.saturating_add(old_len);
+                        }
+                    } else {
+                        let compressed = encode_zst_ndjson_bytes(&records)?;
+                        atomic_write(&zst_path, &compressed).map_err(|e| {
+                            format!("failed to write TTL-pruned {}: {e}", zst_path.display())
+                        })?;
+                        *pruned_bytes = pruned_bytes
+                            .saturating_add(old_len.saturating_sub(compressed.len() as u64));
+                    }
+                }
+            } else if protected_run_id.is_none()
+                && now.duration_since(modified).unwrap_or(Duration::ZERO) >= retention
+            {
+                let _ = validate_no_symlink_file(&zst_path, zst_name, cas_root)?;
+                if fs::remove_file(&zst_path).is_ok() {
+                    *pruned_expired_files += 1;
+                    *pruned_bytes = pruned_bytes.saturating_add(old_len);
+                }
             }
         }
     }
 
-    // Phase 2: Enforce hard disk ceiling `max_size_bytes` by pruning oldest replays and old runs
-    // (never whole-file deleting `metrics.zst` or `shadow_diffs.zst`).
+    // Phase 2: Enforce hard disk ceiling `max_size_bytes` by evicting orphan `.tmp` files first,
+    // then oldest replays and old runs (never whole-file deleting `events.zst`/`metrics.zst`/`shadow_diffs.zst`).
     let mut total_bytes = telemetry_dir_size_bytes(telemetry_dir)?;
     if total_bytes > policy.max_size_bytes {
-        // Sort oldest first (mtime ASC, then path ASC for deterministic eviction).
-        surviving.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| a.path.cmp(&b.path)));
-        for file in surviving {
+        surviving.sort_by(|a, b| {
+            b.is_tmp
+                .cmp(&a.is_tmp)
+                .then_with(|| a.modified.cmp(&b.modified))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        for file in surviving.iter() {
             if total_bytes <= policy.max_size_bytes {
                 break;
             }
@@ -968,17 +1301,17 @@ pub fn enforce_telemetry_bounds_at_with_cas(
                 continue;
             }
             if fs::remove_file(&file.path).is_ok() {
-                pruned_size_files += 1;
-                pruned_bytes = pruned_bytes.saturating_add(file.size);
+                *pruned_size_files += 1;
+                *pruned_bytes = pruned_bytes.saturating_add(file.size);
                 total_bytes = total_bytes.saturating_sub(file.size);
             }
         }
     }
 
-    // Phase 3: If STILL over hard disk cap after pruning all replays/old runs, ring-trim zstd
+    // Phase 3: If STILL over hard disk cap after pruning replays/runs/`.tmp`, ring-trim zstd
     // files (keeping the maximum newest suffix that fits) so total directory size stays bounded.
     if total_bytes > policy.max_size_bytes {
-        for zst_name in ["shadow_diffs.zst", "metrics.zst"] {
+        for zst_name in ["shadow_diffs.zst", "events.zst", "metrics.zst"] {
             if total_bytes <= policy.max_size_bytes {
                 break;
             }
@@ -996,21 +1329,13 @@ pub fn enforce_telemetry_bounds_at_with_cas(
             let allowed_for_file = policy.max_size_bytes.saturating_sub(overhead);
             let trimmed = trim_zst_ndjson_to_cap(&zst_path, allowed_for_file, cas_root)?;
             if trimmed < before_len {
-                pruned_size_files += 1;
-                pruned_bytes = pruned_bytes.saturating_add(before_len - trimmed);
+                *pruned_size_files += 1;
+                *pruned_bytes = pruned_bytes.saturating_add(before_len - trimmed);
                 total_bytes = overhead.saturating_add(trimmed);
             }
         }
     }
-
-    let remaining_bytes = telemetry_dir_size_bytes(telemetry_dir)?;
-    Ok(TelemetryPruneReport {
-        pruned_expired_files,
-        pruned_size_files,
-        pruned_bytes,
-        remaining_bytes,
-        within_cap: remaining_bytes <= policy.max_size_bytes,
-    })
+    Ok(())
 }
 
 fn trim_zst_ndjson_to_cap(
@@ -1171,9 +1496,14 @@ pub struct TelemetryWriter {
     prior_metrics: Vec<JsonValue>,
     prior_shadow_diffs: Vec<JsonValue>,
     run_shadow_diffs: Vec<JsonValue>,
+    prior_events: Vec<JsonValue>,
+    run_events: Vec<JsonValue>,
     handlers: BTreeMap<u64, HandlerMetrics>,
     replay_digests: Vec<Digest>,
     last_replay_digest: Option<Digest>,
+    dirty_events: usize,
+    flush_batch_size: usize,
+    zstd_flush_count: u64,
 }
 
 impl TelemetryWriter {
@@ -1196,6 +1526,7 @@ impl TelemetryWriter {
         // Propagate corruption errors on existing `.zst` files (only `NotFound` yields empty).
         let mut prior_metrics = read_zst_ndjson(&cfg.dir.join("metrics.zst"))?;
         let mut prior_shadow_diffs = read_zst_ndjson(&cfg.dir.join("shadow_diffs.zst"))?;
+        let mut prior_events = read_zst_ndjson(&cfg.dir.join("events.zst"))?;
         let _ = filter_expired_records(
             &mut prior_metrics,
             cfg.started_unix_secs,
@@ -1206,8 +1537,14 @@ impl TelemetryWriter {
             cfg.started_unix_secs,
             cfg.policy.retention_secs,
         );
+        let _ = filter_expired_records(
+            &mut prior_events,
+            cfg.started_unix_secs,
+            cfg.policy.retention_secs,
+        );
         cap_oldest(&mut prior_metrics, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         cap_oldest(&mut prior_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        cap_oldest(&mut prior_events, MAX_IN_MEMORY_TELEMETRY_RECORDS);
 
         let writer = Self {
             dir: cfg.dir,
@@ -1221,9 +1558,14 @@ impl TelemetryWriter {
             prior_metrics,
             prior_shadow_diffs,
             run_shadow_diffs: Vec::new(),
+            prior_events,
+            run_events: Vec::new(),
             handlers: BTreeMap::new(),
             replay_digests: Vec::new(),
             last_replay_digest: None,
+            dirty_events: 0,
+            flush_batch_size: DEFAULT_TELEMETRY_FLUSH_BATCH_SIZE,
+            zstd_flush_count: 0,
         };
         writer.write_run_manifest(cfg.shadows_meta, cfg.topology)?;
         Ok(writer)
@@ -1243,6 +1585,22 @@ impl TelemetryWriter {
 
     pub fn set_policy(&mut self, policy: TelemetryPolicy) {
         self.policy = policy;
+    }
+
+    pub fn set_flush_batch_size(&mut self, batch_size: usize) {
+        self.flush_batch_size = batch_size.max(1);
+    }
+
+    pub fn zstd_flush_count(&self) -> u64 {
+        self.zstd_flush_count
+    }
+
+    pub fn handler_count(&self) -> usize {
+        self.handlers.len()
+    }
+
+    pub fn has_dirty_events(&self) -> bool {
+        self.dirty_events > 0
     }
 
     pub fn scrubber(&self) -> &SecretScrubber {
@@ -1338,11 +1696,38 @@ impl TelemetryWriter {
         fsync_us: u64,
         outbound_effects: u64,
     ) {
+        // Bound `self.handlers` to `MAX_TELEMETRY_HANDLERS` (256), reserving 1 slot for
+        // `UNKNOWN_HANDLER_BUCKET` (`"__unknown__"`) so arbitrary numeric `cmd` floods can never
+        // exhaust RAM or disk!
+        let (eff_cmd, eff_name) = if self.handlers.contains_key(&cmd_id) {
+            (cmd_id, handler_name)
+        } else {
+            let has_unknown = self.handlers.contains_key(&UNKNOWN_HANDLER_CMD_ID);
+            let reserved = usize::from(!has_unknown);
+            if cmd_id == UNKNOWN_HANDLER_CMD_ID
+                || self.handlers.len().saturating_add(reserved) >= MAX_TELEMETRY_HANDLERS
+            {
+                (UNKNOWN_HANDLER_CMD_ID, UNKNOWN_HANDLER_BUCKET)
+            } else {
+                (cmd_id, handler_name)
+            }
+        };
         let entry = self
             .handlers
-            .entry(cmd_id)
-            .or_insert_with(|| HandlerMetrics::new(cmd_id, handler_name.to_string()));
+            .entry(eff_cmd)
+            .or_insert_with(|| HandlerMetrics::new(eff_cmd, eff_name.to_string()));
         entry.record(kind, latency_us, fsync_us, outbound_effects);
+        self.dirty_events = self.dirty_events.saturating_add(1);
+    }
+
+    /// Buffers one scrubbed per-event run record written to `events.zst` for
+    /// `wrela obs diff-shadow --primary-run/--shadow-run`.
+    pub fn record_run_event(&mut self, event: &JsonValue) {
+        self.run_events.push(self.scrubber.scrub_json(event));
+        cap_oldest(&mut self.run_events, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        if self.dirty_events == 0 {
+            self.dirty_events = 1;
+        }
     }
 
     pub fn record_shadow_diffs(&mut self, diffs: &[JsonValue]) {
@@ -1350,6 +1735,18 @@ impl TelemetryWriter {
             self.run_shadow_diffs.push(self.scrubber.scrub_json(d));
         }
         cap_oldest(&mut self.run_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        if !diffs.is_empty() && self.dirty_events == 0 {
+            self.dirty_events = 1;
+        }
+    }
+
+    /// Flushes buffered telemetry when the batch threshold is reached (eliminating per-event
+    /// zstd process storms).
+    pub fn maybe_flush_batch(&mut self) -> Result<Option<TelemetryPruneReport>, String> {
+        if self.dirty_events >= self.flush_batch_size {
+            return Ok(Some(self.flush()?));
+        }
+        Ok(None)
     }
 
     /// Writes a scrubbed, content-addressed deterministic replay slice at
@@ -1377,27 +1774,25 @@ impl TelemetryWriter {
         self.last_replay_digest = Some(digest);
         self.replay_digests.push(digest);
         cap_oldest(&mut self.replay_digests, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+
+        // Enforce hard disk cap immediately if writing this replay slice pushed total footprint
+        // above `max_size_bytes` (without spawning unnecessary zstd compressions!).
+        if telemetry_dir_size_bytes(&self.dir)? > self.policy.max_size_bytes {
+            let _ = enforce_telemetry_bounds_at_with_cas(
+                &self.dir,
+                &self.policy,
+                SystemTime::now(),
+                Some(&self.run_id),
+                cas,
+            )?;
+        }
         Ok(digest)
     }
 
     fn build_current_metric_records_at(&self, now_secs: u64) -> Vec<JsonValue> {
         let mut out = Vec::with_capacity(self.handlers.len());
         for m in self.handlers.values() {
-            let latency_samples = JsonValue::Array(
-                m.latency_samples_bounded()
-                    .iter()
-                    .copied()
-                    .map(JsonValue::Uint)
-                    .collect(),
-            );
-            let fsync_samples = JsonValue::Array(
-                m.fsync_samples_bounded()
-                    .iter()
-                    .copied()
-                    .map(JsonValue::Uint)
-                    .collect(),
-            );
-            let rec = JsonValue::object(vec![
+            let mut fields = vec![
                 ("schema_version", JsonValue::Uint(1)),
                 ("run_id", JsonValue::from(self.run_id.as_str())),
                 ("timestamp_unix_secs", JsonValue::Uint(now_secs)),
@@ -1416,27 +1811,50 @@ impl TelemetryWriter {
                     JsonValue::Uint(m.capability_denied_count),
                 ),
                 ("total_count", JsonValue::Uint(m.total_count())),
+                ("latency_count", JsonValue::Uint(m.latency_count())),
+                ("latency_min_us", JsonValue::Uint(m.latency_min_us())),
                 ("latency_p50_us", JsonValue::Uint(m.latency_p50_us())),
+                ("latency_p95_us", JsonValue::Uint(m.latency_p95_us())),
                 ("latency_p99_us", JsonValue::Uint(m.latency_p99_us())),
                 ("latency_max_us", JsonValue::Uint(m.latency_max_us())),
-                ("latency_samples_us", latency_samples),
+                ("latency_total_us", JsonValue::Uint(m.latency_total_us())),
+                ("latency_histogram", m.latency_hist.to_sparse_json()),
+                ("fsync_count", JsonValue::Uint(m.fsync_count())),
+                ("fsync_min_us", JsonValue::Uint(m.fsync_min_us())),
                 ("fsync_p50_us", JsonValue::Uint(m.fsync_p50_us())),
+                ("fsync_p95_us", JsonValue::Uint(m.fsync_p95_us())),
                 ("fsync_p99_us", JsonValue::Uint(m.fsync_p99_us())),
+                ("fsync_max_us", JsonValue::Uint(m.fsync_max_us())),
                 ("fsync_total_us", JsonValue::Uint(m.fsync_total_us)),
-                ("fsync_samples_us", fsync_samples),
+                ("fsync_histogram", m.fsync_hist.to_sparse_json()),
                 (
                     "outbound_effect_count",
                     JsonValue::Uint(m.outbound_effect_count),
                 ),
                 ("cost_headroom", self.primary.headroom.to_json()),
-            ]);
+            ];
+            let lat_samples = m.latency_samples_bounded();
+            if !lat_samples.is_empty() {
+                fields.push((
+                    "latency_samples_us",
+                    JsonValue::Array(lat_samples.iter().copied().map(JsonValue::Uint).collect()),
+                ));
+            }
+            let fsync_samples = m.fsync_samples_bounded();
+            if !fsync_samples.is_empty() {
+                fields.push((
+                    "fsync_samples_us",
+                    JsonValue::Array(fsync_samples.iter().copied().map(JsonValue::Uint).collect()),
+                ));
+            }
+            let rec = JsonValue::object(fields);
             out.push(self.scrubber.scrub_json(&rec));
         }
         out
     }
 
-    /// Compresses and atomically persists `metrics.zst` and `shadow_diffs.zst`, exports to
-    /// any configured remote sink (strictly scrubbed and capability-gated), enforces
+    /// Compresses and atomically persists `metrics.zst`, `shadow_diffs.zst`, and `events.zst`,
+    /// exports to any configured remote sink (strictly scrubbed and capability-gated), enforces
     /// `TelemetryPolicy` bounds, and syncs in-memory buffers to match post-trim disk state
     /// so pruned records are NEVER resurrected.
     pub fn flush(&mut self) -> Result<TelemetryPruneReport, String> {
@@ -1459,9 +1877,13 @@ impl TelemetryWriter {
         let _ = filter_expired_records(&mut self.prior_metrics, now_secs, retention_secs);
         let _ = filter_expired_records(&mut self.prior_shadow_diffs, now_secs, retention_secs);
         let _ = filter_expired_records(&mut self.run_shadow_diffs, now_secs, retention_secs);
+        let _ = filter_expired_records(&mut self.prior_events, now_secs, retention_secs);
+        let _ = filter_expired_records(&mut self.run_events, now_secs, retention_secs);
         cap_oldest(&mut self.prior_metrics, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         cap_oldest(&mut self.prior_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         cap_oldest(&mut self.run_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        cap_oldest(&mut self.prior_events, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        cap_oldest(&mut self.run_events, MAX_IN_MEMORY_TELEMETRY_RECORDS);
 
         let cur_metrics = self.build_current_metric_records_at(now_secs);
         let metrics_path = self.dir.join("metrics.zst");
@@ -1477,6 +1899,7 @@ impl TelemetryWriter {
             let compressed = encode_zst_ndjson_bytes(&all_metrics)?;
             atomic_write(&metrics_path, &compressed)
                 .map_err(|e| format!("failed to write {}: {e}", metrics_path.display()))?;
+            self.zstd_flush_count = self.zstd_flush_count.saturating_add(1);
         } else if validate_no_symlink_file(&metrics_path, "telemetry metrics.zst", cas)? {
             let _ = fs::remove_file(&metrics_path);
         }
@@ -1496,42 +1919,125 @@ impl TelemetryWriter {
             let compressed = encode_zst_ndjson_bytes(&all_diffs)?;
             atomic_write(&diffs_path, &compressed)
                 .map_err(|e| format!("failed to write {}: {e}", diffs_path.display()))?;
+            self.zstd_flush_count = self.zstd_flush_count.saturating_add(1);
         } else if validate_no_symlink_file(&diffs_path, "telemetry shadow_diffs.zst", cas)? {
             let _ = fs::remove_file(&diffs_path);
         }
 
-        self.export_to_sink(&cur_metrics)?;
-        let report = enforce_telemetry_bounds_at_with_cas(
+        let events_path = self.dir.join("events.zst");
+        let prior_events_len = self.prior_events.len();
+        let run_events_len = self.run_events.len();
+        if !self.prior_events.is_empty() || !self.run_events.is_empty() {
+            let mut all_events = Vec::with_capacity(prior_events_len + run_events_len);
+            for rec in &self.prior_events {
+                all_events.push(self.scrubber.scrub_json(rec));
+            }
+            for rec in &self.run_events {
+                all_events.push(self.scrubber.scrub_json(rec));
+            }
+            let _ = validate_no_symlink_file(&events_path, "telemetry events.zst", cas)?;
+            let compressed = encode_zst_ndjson_bytes(&all_events)?;
+            atomic_write(&events_path, &compressed)
+                .map_err(|e| format!("failed to write {}: {e}", events_path.display()))?;
+            self.zstd_flush_count = self.zstd_flush_count.saturating_add(1);
+        } else if validate_no_symlink_file(&events_path, "telemetry events.zst", cas)? {
+            let _ = fs::remove_file(&events_path);
+        }
+
+        self.dirty_events = 0;
+
+        // Enforce bounds without redundantly re-decompressing the zst files we literally just
+        // filtered & compressed at `now`!
+        let protected_run_file = format!("{}.json", self.run_id);
+        let retention = Duration::from_secs(self.policy.retention_secs);
+        let mut pruned_expired_files = 0usize;
+        let mut pruned_size_files = 0usize;
+        let mut pruned_bytes = 0u64;
+        let mut candidates = collect_dir_files(&self.dir.join("replays"), None, cas)?;
+        candidates.extend(collect_dir_files(
+            &self.dir.join("runs"),
+            Some(protected_run_file.as_str()),
+            cas,
+        )?);
+        candidates.extend(collect_root_extra_files(&self.dir, cas)?);
+        let mut surviving = Vec::with_capacity(candidates.len());
+        for file in candidates {
+            let mtime_expired =
+                now.duration_since(file.modified).unwrap_or(Duration::ZERO) >= retention;
+            let json_expired = !file.is_tmp
+                && extract_file_json_timestamp(&file.path)
+                    .is_some_and(|ts| now_secs.saturating_sub(ts) >= self.policy.retention_secs);
+            if mtime_expired || json_expired {
+                let _ = validate_no_symlink_file(&file.path, "telemetry file", cas)?;
+                if fs::remove_file(&file.path).is_ok() {
+                    pruned_expired_files += 1;
+                    pruned_bytes = pruned_bytes.saturating_add(file.size);
+                }
+            } else {
+                surviving.push(file);
+            }
+        }
+        enforce_zst_phase1_and_phase3(
             &self.dir,
             &self.policy,
             now,
+            now_secs,
+            retention,
             Some(&self.run_id),
             cas,
+            &mut surviving,
+            true,
+            &mut pruned_expired_files,
+            &mut pruned_size_files,
+            &mut pruned_bytes,
         )?;
+        let remaining_bytes = telemetry_dir_size_bytes(&self.dir)?;
+        let report = TelemetryPruneReport {
+            pruned_expired_files,
+            pruned_size_files,
+            pruned_bytes,
+            remaining_bytes,
+            within_cap: remaining_bytes <= self.policy.max_size_bytes,
+        };
 
-        // Sync in-memory ring buffers to match post-trim on-disk files so pruned records are
-        // NEVER resurrected on subsequent flushes.
-        let surviving_metrics = read_zst_ndjson(&metrics_path)?;
-        let total_metrics_written = prior_metrics_len + cur_metrics_len;
-        let dropped_metrics = total_metrics_written.saturating_sub(surviving_metrics.len());
-        let kept_prior_metrics = prior_metrics_len
-            .saturating_sub(dropped_metrics)
-            .min(surviving_metrics.len());
-        self.prior_metrics = surviving_metrics[..kept_prior_metrics].to_vec();
+        // Sync in-memory ring buffers ONLY when Phase 3 actually ring-trimmed zst files
+        // (avoiding redundant zstd -d spawns on every normal flush while still preventing
+        // pruned records from ever resurrecting!).
+        if report.pruned_size_files > 0 {
+            let surviving_metrics = read_zst_ndjson(&metrics_path)?;
+            let total_metrics_written = prior_metrics_len + cur_metrics_len;
+            let dropped_metrics = total_metrics_written.saturating_sub(surviving_metrics.len());
+            let kept_prior_metrics = prior_metrics_len
+                .saturating_sub(dropped_metrics)
+                .min(surviving_metrics.len());
+            self.prior_metrics = surviving_metrics[..kept_prior_metrics].to_vec();
 
-        let surviving_diffs = read_zst_ndjson(&diffs_path)?;
-        let total_diffs_written = prior_diffs_len + run_diffs_len;
-        let dropped_diffs = total_diffs_written.saturating_sub(surviving_diffs.len());
-        let kept_prior_diffs = prior_diffs_len
-            .saturating_sub(dropped_diffs)
-            .min(surviving_diffs.len());
-        self.prior_shadow_diffs = surviving_diffs[..kept_prior_diffs].to_vec();
-        self.run_shadow_diffs = surviving_diffs[kept_prior_diffs..].to_vec();
+            let surviving_diffs = read_zst_ndjson(&diffs_path)?;
+            let total_diffs_written = prior_diffs_len + run_diffs_len;
+            let dropped_diffs = total_diffs_written.saturating_sub(surviving_diffs.len());
+            let kept_prior_diffs = prior_diffs_len
+                .saturating_sub(dropped_diffs)
+                .min(surviving_diffs.len());
+            self.prior_shadow_diffs = surviving_diffs[..kept_prior_diffs].to_vec();
+            self.run_shadow_diffs = surviving_diffs[kept_prior_diffs..].to_vec();
+
+            let surviving_events = read_zst_ndjson(&events_path)?;
+            let total_events_written = prior_events_len + run_events_len;
+            let dropped_events = total_events_written.saturating_sub(surviving_events.len());
+            let kept_prior_events = prior_events_len
+                .saturating_sub(dropped_events)
+                .min(surviving_events.len());
+            self.prior_events = surviving_events[..kept_prior_events].to_vec();
+            self.run_events = surviving_events[kept_prior_events..].to_vec();
+        }
+
+        // Export to external sink last so local durable ring & bounds are already updated.
+        self.export_to_sink(&cur_metrics, now_secs)?;
 
         Ok(report)
     }
 
-    fn export_to_sink(&self, cur_metrics: &[JsonValue]) -> Result<(), String> {
+    fn export_to_sink(&self, cur_metrics: &[JsonValue], now_secs: u64) -> Result<(), String> {
         self.policy
             .validate_with_telemetry_dir(self.cas_root.as_deref(), Some(&self.dir))?;
         self.policy
@@ -1540,34 +2046,132 @@ impl TelemetryWriter {
         match &self.policy.sink {
             TelemetrySink::LocalRing => Ok(()),
             TelemetrySink::OtlpFile(path) => {
-                let scrubbed_diffs: Vec<JsonValue> = self
-                    .run_shadow_diffs
-                    .iter()
-                    .map(|d| self.scrubber.scrub_json(d))
-                    .collect();
-                let doc = JsonValue::object(vec![
-                    ("schema_version", JsonValue::Uint(1)),
-                    ("format", JsonValue::from("otlp_json")),
-                    ("run_id", JsonValue::from(self.run_id.as_str())),
-                    (
-                        "resource",
-                        JsonValue::object(vec![
-                            ("spec", JsonValue::from(self.primary.spec_name.as_str())),
-                            ("kernel_id", JsonValue::Str(self.primary.kernel_id.to_hex())),
-                            (
-                                "behavior_id",
-                                JsonValue::Str(self.primary.behavior_id.to_hex()),
-                            ),
-                            ("deploy_id", JsonValue::Str(self.primary.deploy_id.to_hex())),
-                        ]),
+                let time_unix_nano = (u128::from(now_secs) * 1_000_000_000u128).to_string();
+                let str_attr = |k: &str, v: &str| {
+                    JsonValue::object(vec![
+                        ("key", JsonValue::from(k)),
+                        (
+                            "value",
+                            JsonValue::object(vec![("stringValue", JsonValue::from(v))]),
+                        ),
+                    ])
+                };
+                let int_dp = |handler: Option<&str>, val: u64| {
+                    let attrs = match handler {
+                        Some(h) => vec![str_attr("handler", h)],
+                        None => Vec::new(),
+                    };
+                    JsonValue::object(vec![
+                        ("attributes", JsonValue::Array(attrs)),
+                        ("timeUnixNano", JsonValue::Str(time_unix_nano.clone())),
+                        ("asInt", JsonValue::Str(val.to_string())),
+                    ])
+                };
+                let sum_metric = |name: &str, unit: &str, dps: Vec<JsonValue>| {
+                    JsonValue::object(vec![
+                        ("name", JsonValue::from(name)),
+                        ("unit", JsonValue::from(unit)),
+                        (
+                            "sum",
+                            JsonValue::object(vec![
+                                ("isMonotonic", JsonValue::Bool(true)),
+                                ("aggregationTemporality", JsonValue::Uint(2)),
+                                ("dataPoints", JsonValue::Array(dps)),
+                            ]),
+                        ),
+                    ])
+                };
+                let gauge_metric = |name: &str, unit: &str, dps: Vec<JsonValue>| {
+                    JsonValue::object(vec![
+                        ("name", JsonValue::from(name)),
+                        ("unit", JsonValue::from(unit)),
+                        (
+                            "gauge",
+                            JsonValue::object(vec![("dataPoints", JsonValue::Array(dps))]),
+                        ),
+                    ])
+                };
+
+                let mut ok_dps = Vec::new();
+                let mut rej_dps = Vec::new();
+                let mut denied_dps = Vec::new();
+                let mut eff_dps = Vec::new();
+                let mut p50_dps = Vec::new();
+                let mut p99_dps = Vec::new();
+                let mut max_dps = Vec::new();
+                let mut fsync_p99_dps = Vec::new();
+                for m in self.handlers.values() {
+                    let h = Some(m.handler_name.as_str());
+                    ok_dps.push(int_dp(h, m.ok_count));
+                    rej_dps.push(int_dp(h, m.reject_count));
+                    denied_dps.push(int_dp(h, m.capability_denied_count));
+                    eff_dps.push(int_dp(h, m.outbound_effect_count));
+                    p50_dps.push(int_dp(h, m.latency_p50_us()));
+                    p99_dps.push(int_dp(h, m.latency_p99_us()));
+                    max_dps.push(int_dp(h, m.latency_max_us()));
+                    fsync_p99_dps.push(int_dp(h, m.fsync_p99_us()));
+                }
+
+                let otlp_metrics = vec![
+                    sum_metric("wrela.handler.ok_total", "1", ok_dps),
+                    sum_metric("wrela.handler.reject_total", "1", rej_dps),
+                    sum_metric("wrela.handler.capability_denied_total", "1", denied_dps),
+                    sum_metric("wrela.handler.outbound_effects_total", "1", eff_dps),
+                    gauge_metric("wrela.handler.latency_p50_us", "us", p50_dps),
+                    gauge_metric("wrela.handler.latency_p99_us", "us", p99_dps),
+                    gauge_metric("wrela.handler.latency_max_us", "us", max_dps),
+                    gauge_metric("wrela.handler.fsync_p99_us", "us", fsync_p99_dps),
+                    gauge_metric(
+                        "wrela.cost.headroom_steps",
+                        "1",
+                        vec![int_dp(None, self.primary.headroom.total_headroom)],
                     ),
-                    ("metrics", JsonValue::Array(cur_metrics.to_vec())),
-                    ("shadow_diffs", JsonValue::Array(scrubbed_diffs)),
-                    (
-                        "replay_count",
-                        JsonValue::from(self.replay_digests.len()),
+                    sum_metric(
+                        "wrela.shadow.diffs_total",
+                        "1",
+                        vec![int_dp(None, self.run_shadow_diffs.len() as u64)],
                     ),
-                ]);
+                    sum_metric(
+                        "wrela.replay.slices_total",
+                        "1",
+                        vec![int_dp(None, self.replay_digests.len() as u64)],
+                    ),
+                ];
+
+                let doc = JsonValue::object(vec![(
+                    "resourceMetrics",
+                    JsonValue::Array(vec![JsonValue::object(vec![
+                        (
+                            "resource",
+                            JsonValue::object(vec![(
+                                "attributes",
+                                JsonValue::Array(vec![
+                                    str_attr("service.name", &self.primary.spec_name),
+                                    str_attr("wrela.run_id", &self.run_id),
+                                    str_attr("wrela.kernel_id", &self.primary.kernel_id.to_hex()),
+                                    str_attr(
+                                        "wrela.behavior_id",
+                                        &self.primary.behavior_id.to_hex(),
+                                    ),
+                                    str_attr("wrela.deploy_id", &self.primary.deploy_id.to_hex()),
+                                ]),
+                            )]),
+                        ),
+                        (
+                            "scopeMetrics",
+                            JsonValue::Array(vec![JsonValue::object(vec![
+                                (
+                                    "scope",
+                                    JsonValue::object(vec![
+                                        ("name", JsonValue::from("wrela-serve")),
+                                        ("version", JsonValue::from("1.0")),
+                                    ]),
+                                ),
+                                ("metrics", JsonValue::Array(otlp_metrics)),
+                            ])]),
+                        ),
+                    ])]),
+                )]);
                 let scrubbed = self.scrubber.scrub_json(&doc);
                 atomic_write(path, scrubbed.to_pretty_string().as_bytes()).map_err(|e| {
                     format!("failed to export OTLP telemetry to {}: {e}", path.display())

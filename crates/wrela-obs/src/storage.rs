@@ -157,6 +157,7 @@ pub struct TelemetryDiskUsage {
     pub runs_bytes: u64,
     pub metrics_bytes: u64,
     pub shadow_diffs_bytes: u64,
+    pub events_bytes: u64,
     pub replays_bytes: u64,
     pub other_bytes: u64,
     pub file_count: usize,
@@ -206,6 +207,7 @@ impl TelemetryDiskUsage {
                 "shadow_diffs_bytes",
                 JsonValue::Uint(self.shadow_diffs_bytes),
             ),
+            ("events_bytes", JsonValue::Uint(self.events_bytes)),
             ("replays_bytes", JsonValue::Uint(self.replays_bytes)),
             ("other_bytes", JsonValue::Uint(self.other_bytes)),
             ("file_count", JsonValue::from(self.file_count)),
@@ -327,8 +329,60 @@ impl TelemetryLayout {
         self.root.join("shadow_diffs.zst")
     }
 
+    pub fn events_path(&self) -> PathBuf {
+        self.root.join("events.zst")
+    }
+
     pub fn replays_dir(&self) -> PathBuf {
         self.root.join("replays")
+    }
+
+    /// Resolves effective `TelemetryRetentionConfig` by reading `deploy telemetry` bounds
+    /// persisted in `runs/*.json` (`telemetry_config`), selecting the tightest configured
+    /// bounds across active run manifests, and applying any explicit CLI flag overrides on top.
+    pub fn effective_retention_config(
+        &self,
+        cli_retention_secs: Option<u64>,
+        cli_max_size_bytes: Option<u64>,
+    ) -> Result<TelemetryRetentionConfig, String> {
+        let mut cfg = TelemetryRetentionConfig::default();
+        let mut manifest_retention: Option<u64> = None;
+        let mut manifest_max_bytes: Option<u64> = None;
+
+        if self.runs_dir().is_dir() {
+            for (_, manifest) in self.list_run_manifests()? {
+                if let Some(tc) = manifest.get("telemetry_config")
+                    && let Ok(parsed) = TelemetryRetentionConfig::from_json(tc)
+                {
+                    if parsed.retention_secs > 0 {
+                        manifest_retention = Some(match manifest_retention {
+                            Some(cur) => cur.min(parsed.retention_secs),
+                            None => parsed.retention_secs,
+                        });
+                    }
+                    if parsed.max_size_bytes > 0 {
+                        manifest_max_bytes = Some(match manifest_max_bytes {
+                            Some(cur) => cur.min(parsed.max_size_bytes),
+                            None => parsed.max_size_bytes,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(r) = manifest_retention {
+            cfg.retention_secs = r;
+        }
+        if let Some(m) = manifest_max_bytes {
+            cfg.max_size_bytes = m;
+        }
+        if let Some(r) = cli_retention_secs {
+            cfg.retention_secs = r;
+        }
+        if let Some(m) = cli_max_size_bytes {
+            cfg.max_size_bytes = m;
+        }
+        Ok(cfg)
     }
 
     /// Canonical content-addressed replay slice path (`replays/<sha256>`).
@@ -437,6 +491,18 @@ impl TelemetryLayout {
     /// (returns empty vec if absent).
     pub fn read_shadow_diffs_ndjson(&self) -> Result<Vec<JsonValue>, String> {
         read_ndjson_file(&self.shadow_diffs_path())
+    }
+
+    /// Compresses `records` as NDJSON using `/usr/bin/zstd -q -3` and atomically writes `events.zst`.
+    pub fn write_events_ndjson(&self, records: &[JsonValue]) -> Result<(), String> {
+        self.ensure_layout()?;
+        write_zst_ndjson_file(&self.events_path(), records)
+    }
+
+    /// Transparently reads zstd-compressed OR plain NDJSON per-event records from `events.zst`
+    /// (returns empty vec if absent).
+    pub fn read_events_ndjson(&self) -> Result<Vec<JsonValue>, String> {
+        read_ndjson_file(&self.events_path())
     }
 
     /// Stores a content-addressed deterministic replay slice under `replays/<sha256>`.
@@ -638,6 +704,11 @@ impl TelemetryLayout {
             usage.total_bytes = usage.total_bytes.saturating_add(sz);
             usage.file_count += 1;
         }
+        if let Some(sz) = regular_file_size(&self.events_path())? {
+            usage.events_bytes = sz;
+            usage.total_bytes = usage.total_bytes.saturating_add(sz);
+            usage.file_count += 1;
+        }
         let (runs_b, runs_n) = dir_regular_bytes(&self.runs_dir())?;
         usage.runs_bytes = runs_b;
         usage.total_bytes = usage.total_bytes.saturating_add(runs_b);
@@ -648,7 +719,7 @@ impl TelemetryLayout {
         usage.total_bytes = usage.total_bytes.saturating_add(replays_b);
         usage.file_count += replays_n;
 
-        // Account for any other top-level regular files in telemetry root.
+        // Account for any other regular files and subdirectories in telemetry root (including `.tmp`).
         if self.root.is_dir() {
             for entry_res in fs::read_dir(&self.root).map_err(|e| {
                 format!(
@@ -660,21 +731,31 @@ impl TelemetryLayout {
                     .map_err(|e| format!("failed to read telemetry entry: {e}"))?;
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name == "metrics.zst"
-                    || name == "shadow_diffs.zst"
-                    || name == "runs"
-                    || name == "replays"
-                {
+                if matches!(
+                    name.as_str(),
+                    "metrics.zst" | "shadow_diffs.zst" | "events.zst" | "runs" | "replays"
+                ) {
                     continue;
                 }
                 let meta = fs::symlink_metadata(&path).map_err(|e| {
                     format!("failed to inspect {}: {e}", path.display())
                 })?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "refusing symlink in telemetry directory: {}",
+                        path.display()
+                    ));
+                }
                 if meta.file_type().is_file() {
                     let sz = meta.len();
                     usage.other_bytes = usage.other_bytes.saturating_add(sz);
                     usage.total_bytes = usage.total_bytes.saturating_add(sz);
                     usage.file_count += 1;
+                } else if meta.file_type().is_dir() {
+                    let (sub_b, sub_n) = dir_regular_bytes(&path)?;
+                    usage.other_bytes = usage.other_bytes.saturating_add(sub_b);
+                    usage.total_bytes = usage.total_bytes.saturating_add(sub_b);
+                    usage.file_count += sub_n;
                 }
             }
         }
@@ -682,7 +763,8 @@ impl TelemetryLayout {
     }
 
     /// Enforces `TelemetryRetentionConfig` (`retention_secs` TTL + `max_size_bytes` hard cap)
-    /// deterministically relative to `now_unix_secs`. Reusable by `wrela obs prune` and runtime checks.
+    /// deterministically relative to `now_unix_secs`, accounting for `.tmp` files, stray
+    /// subdirectories, and `events.zst`/`shadow_diffs.zst`/`metrics.zst`.
     pub fn prune(
         &self,
         config: TelemetryRetentionConfig,
@@ -710,8 +792,10 @@ impl TelemetryLayout {
             });
         }
 
-        // Phase 1: Age-based TTL pruning (`now_unix_secs - ts >= retention_secs`).
-        let mut survivors: Vec<(u64, String, PathBuf, u64)> = Vec::new();
+        // Phase 1: Age-based TTL pruning (`now_unix_secs - ts >= retention_secs`) across
+        // `runs/`, `replays/`, orphan `.tmp` files, and any stray root/subdir files.
+        // Tuple: `(is_tmp, ts, rel_path, full_path, size)`.
+        let mut survivors: Vec<(bool, u64, String, PathBuf, u64)> = Vec::new();
         for (dir, kind_label) in [(self.runs_dir(), "runs"), (self.replays_dir(), "replays")] {
             if !dir.is_dir() {
                 continue;
@@ -735,17 +819,19 @@ impl TelemetryLayout {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".tmp") {
-                    continue;
-                }
+                let is_tmp = name.ends_with(".tmp");
                 let size = meta.len();
-                let ts = extract_file_timestamp(&path, &meta);
+                let ts = if is_tmp {
+                    file_mtime_secs(&meta)
+                } else {
+                    extract_file_timestamp(&path, &meta)
+                };
                 let rel = format!("{kind_label}/{name}");
-                entries.push((ts, rel, path, size));
+                entries.push((is_tmp, ts, rel, path, size));
             }
-            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
 
-            for (ts, rel, path, size) in entries {
+            for (is_tmp, ts, rel, path, size) in entries {
                 let expired = now_unix_secs.saturating_sub(ts) >= config.retention_secs;
                 if expired {
                     if !dry_run {
@@ -757,14 +843,64 @@ impl TelemetryLayout {
                     removed_paths.push(rel);
                     simulated_bytes = simulated_bytes.saturating_sub(size);
                 } else {
-                    survivors.push((ts, rel, path, size));
+                    survivors.push((is_tmp, ts, rel, path, size));
                 }
             }
         }
 
-        // Age-prune timestamped NDJSON records inside `metrics.zst` and `shadow_diffs.zst`.
+        // Collect stray root files (`.tmp`, etc.) and files in any unexpected subdirectories.
+        if self.root.is_dir() {
+            let mut extra_entries = Vec::new();
+            for entry_res in fs::read_dir(&self.root)
+                .map_err(|e| format!("failed to read {}: {e}", self.root.display()))?
+            {
+                let entry = entry_res.map_err(|e| format!("failed to read dir entry: {e}"))?;
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if matches!(
+                    name.as_str(),
+                    "runs" | "replays" | "metrics.zst" | "shadow_diffs.zst" | "events.zst"
+                ) {
+                    continue;
+                }
+                let meta = fs::symlink_metadata(&path)
+                    .map_err(|e| format!("failed to inspect {}: {e}", path.display()))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "refusing symlink in telemetry directory: {}",
+                        path.display()
+                    ));
+                }
+                if meta.file_type().is_file() {
+                    let is_tmp = name.ends_with(".tmp");
+                    let ts = file_mtime_secs(&meta);
+                    extra_entries.push((is_tmp, ts, name, path, meta.len()));
+                } else if meta.file_type().is_dir() {
+                    collect_extra_subdir_files(&path, &name, &mut extra_entries)?;
+                }
+            }
+            extra_entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+            for (is_tmp, ts, rel, path, size) in extra_entries {
+                let expired = now_unix_secs.saturating_sub(ts) >= config.retention_secs;
+                if expired {
+                    if !dry_run {
+                        fs::remove_file(&path).map_err(|e| {
+                            format!("failed to remove expired telemetry file {}: {e}", path.display())
+                        })?;
+                    }
+                    files_removed += 1;
+                    removed_paths.push(rel);
+                    simulated_bytes = simulated_bytes.saturating_sub(size);
+                } else {
+                    survivors.push((is_tmp, ts, rel, path, size));
+                }
+            }
+        }
+
+        // Age-prune timestamped NDJSON records inside `events.zst`, `metrics.zst`, and `shadow_diffs.zst`.
         let mut ndjson_phase1_state: Vec<(&str, PathBuf, u64, Vec<JsonValue>)> = Vec::new();
         for (path, rel_name) in [
+            (self.events_path(), "events.zst"),
             (self.metrics_path(), "metrics.zst"),
             (self.shadow_diffs_path(), "shadow_diffs.zst"),
         ] {
@@ -830,15 +966,20 @@ impl TelemetryLayout {
             }
         }
 
-        // Phase 2: Enforce hard `max_size_bytes` cap by evicting oldest files first.
+        // Phase 2: Enforce hard `max_size_bytes` cap by evicting orphan `.tmp` files first,
+        // then oldest files.
         let mut cur_bytes = if dry_run {
             simulated_bytes
         } else {
             self.disk_usage()?.total_bytes
         };
         if cur_bytes > config.max_size_bytes {
-            survivors.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            for (_, rel, path, size) in survivors {
+            survivors.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for (_, _, rel, path, size) in survivors {
                 if cur_bytes <= config.max_size_bytes {
                     break;
                 }
@@ -856,10 +997,14 @@ impl TelemetryLayout {
             }
         }
 
-        // If STILL above `max_size_bytes`, ring-trim oldest records from `shadow_diffs.zst`, then `metrics.zst`.
+        // If STILL above `max_size_bytes`, ring-trim oldest records from `shadow_diffs.zst`,
+        // then `events.zst`, then `metrics.zst` (matching `wrela-serve` Phase 3 order).
         if cur_bytes > config.max_size_bytes {
-            // Order: shadow_diffs.zst first, then metrics.zst.
-            ndjson_phase1_state.sort_by_key(|(rel, _, _, _)| if *rel == "shadow_diffs.zst" { 0u8 } else { 1u8 });
+            ndjson_phase1_state.sort_by_key(|(rel, _, _, _)| match *rel {
+                "shadow_diffs.zst" => 0u8,
+                "events.zst" => 1u8,
+                _ => 2u8,
+            });
             for (rel_name, path, file_size, recs) in ndjson_phase1_state {
                 if cur_bytes <= config.max_size_bytes {
                     break;
@@ -1009,25 +1154,64 @@ fn dir_regular_bytes(dir: &Path) -> Result<(u64, usize), String> {
     reject_symlink_dir(dir, "telemetry subdirectory")?;
     let mut bytes = 0u64;
     let mut count = 0usize;
-    for entry_res in fs::read_dir(dir)
-        .map_err(|e| format!("failed to read telemetry subdir {}: {e}", dir.display()))?
-    {
-        let entry = entry_res.map_err(|e| format!("failed to read subdir entry: {e}"))?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|e| format!("failed to inspect {}: {e}", path.display()))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "refusing symlink in telemetry directory: {}",
-                path.display()
-            ));
-        }
-        if meta.file_type().is_file() {
-            bytes = bytes.saturating_add(meta.len());
-            count += 1;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        for entry_res in fs::read_dir(&cur)
+            .map_err(|e| format!("failed to read telemetry subdir {}: {e}", cur.display()))?
+        {
+            let entry = entry_res.map_err(|e| format!("failed to read subdir entry: {e}"))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("failed to inspect {}: {e}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing symlink in telemetry directory: {}",
+                    path.display()
+                ));
+            }
+            if meta.file_type().is_dir() {
+                stack.push(path);
+            } else if meta.file_type().is_file() {
+                bytes = bytes.saturating_add(meta.len());
+                count += 1;
+            }
         }
     }
     Ok((bytes, count))
+}
+
+fn collect_extra_subdir_files(
+    dir: &Path,
+    rel_prefix: &str,
+    out: &mut Vec<(bool, u64, String, PathBuf, u64)>,
+) -> Result<(), String> {
+    let mut stack = vec![(dir.to_path_buf(), rel_prefix.to_string())];
+    while let Some((cur, prefix)) = stack.pop() {
+        for entry_res in fs::read_dir(&cur)
+            .map_err(|e| format!("failed to read {}: {e}", cur.display()))?
+        {
+            let entry = entry_res.map_err(|e| format!("failed to read dir entry: {e}"))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = format!("{prefix}/{name}");
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("failed to inspect {}: {e}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing symlink in telemetry directory: {}",
+                    path.display()
+                ));
+            }
+            if meta.file_type().is_dir() {
+                stack.push((path, rel));
+            } else if meta.file_type().is_file() {
+                let is_tmp = name.ends_with(".tmp");
+                let ts = file_mtime_secs(&meta);
+                out.push((is_tmp, ts, rel, path, meta.len()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn file_mtime_secs(meta: &fs::Metadata) -> u64 {
@@ -1314,6 +1498,147 @@ pub fn scrub_and_verify_secrets(val: &JsonValue) -> Result<JsonValue, String> {
     let scrubbed = scrub_secret_fields(val);
     verify_no_unredacted_secrets(&scrubbed)?;
     Ok(scrubbed)
+}
+
+const STATE_ARRAY_KEYS: &[&str] = &[
+    "pre_state",
+    "post_state",
+    "primary_state",
+    "shadow_state",
+    "primary_post_state",
+    "shadow_post_state",
+    "final_state",
+    "expected_final_state",
+    "recorded_final_state",
+    "durable_words",
+];
+
+fn collect_secret_index_leaks(
+    val: &JsonValue,
+    path: &str,
+    secret_word_indices: &BTreeSet<usize>,
+    secret_arg_indices: &BTreeSet<usize>,
+    out: &mut Vec<String>,
+) {
+    match val {
+        JsonValue::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                collect_secret_index_leaks(
+                    item,
+                    &format!("{path}[{idx}]"),
+                    secret_word_indices,
+                    secret_arg_indices,
+                    out,
+                );
+            }
+        }
+        JsonValue::Object(entries) => {
+            for (k, v) in entries {
+                let child_path = format!("{path}.{k}");
+                if !secret_word_indices.is_empty()
+                    && STATE_ARRAY_KEYS.contains(&k.as_str())
+                    && let Some(arr) = v.as_array()
+                {
+                    for &widx in secret_word_indices {
+                        if let Some(slot) = arr.get(widx) {
+                            let is_safe = matches!(slot, JsonValue::Null)
+                                || slot.as_str().is_some_and(is_redacted_marker);
+                            if !is_safe {
+                                out.push(format!(
+                                    "{child_path}[{widx}]: unredacted value at Core #3 secret word index {widx}"
+                                ));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if !secret_word_indices.is_empty()
+                    && k == "state_diff"
+                    && let Some(arr) = v.as_array()
+                {
+                    for (eidx, entry) in arr.iter().enumerate() {
+                        if let Some(widx_u64) =
+                            entry.get("word_index").and_then(JsonValue::as_u64)
+                            && let Ok(widx) = usize::try_from(widx_u64)
+                            && secret_word_indices.contains(&widx)
+                        {
+                            for side in ["primary", "shadow"] {
+                                if let Some(sv) = entry.get(side) {
+                                    let is_safe = matches!(sv, JsonValue::Null)
+                                        || sv.as_str().is_some_and(is_redacted_marker);
+                                    if !is_safe {
+                                        out.push(format!(
+                                            "{child_path}[{eidx}].{side}: unredacted secret word_index {widx}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if !secret_arg_indices.is_empty()
+                    && k == "args"
+                    && let Some(arr) = v.as_array()
+                {
+                    for &aidx in secret_arg_indices {
+                        if let Some(slot) = arr.get(aidx) {
+                            let is_safe = matches!(slot, JsonValue::Null)
+                                || slot.as_str().is_some_and(is_redacted_marker);
+                            if !is_safe {
+                                out.push(format!(
+                                    "{child_path}[{aidx}]: unredacted value at Core #3 secret arg index {aidx}"
+                                ));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                collect_secret_index_leaks(
+                    v,
+                    &child_path,
+                    secret_word_indices,
+                    secret_arg_indices,
+                    out,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Scans `val` recursively for any unredacted integer/raw values sitting at `.wrela` Core #3
+/// `secret_word_indices` inside state arrays / `state_diff` or `secret_arg_indices` inside
+/// event `args`.
+pub fn find_unredacted_secret_index_leaks(
+    val: &JsonValue,
+    secret_word_indices: &BTreeSet<usize>,
+    secret_arg_indices: &BTreeSet<usize>,
+) -> Vec<String> {
+    if secret_word_indices.is_empty() && secret_arg_indices.is_empty() {
+        return Vec::new();
+    }
+    let mut leaks = Vec::new();
+    collect_secret_index_leaks(val, "$", secret_word_indices, secret_arg_indices, &mut leaks);
+    leaks
+}
+
+/// Verifies zero unredacted values appear at `.wrela` `secret_word_indices` or `secret_arg_indices`.
+pub fn verify_no_unredacted_secret_indices(
+    val: &JsonValue,
+    secret_word_indices: &BTreeSet<usize>,
+    secret_arg_indices: &BTreeSet<usize>,
+) -> Result<(), String> {
+    let leaks = find_unredacted_secret_index_leaks(val, secret_word_indices, secret_arg_indices);
+    if leaks.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Core #3 secret_word_indices verification failed ({} unredacted slot(s)): {}",
+            leaks.len(),
+            leaks.join("; ")
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------
