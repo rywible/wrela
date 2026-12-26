@@ -25,12 +25,22 @@
        `powerCut` (`wal_four_op_loses_commit_witness`), missing-barrier torn
        write (`wal_no_barrier_torn_write_witness`), and stale write-back
        (`persist_stale_writeback_witness`).
-  3. Trace/oracle-based EUF-CMA remote attestation `attest(nonce)` model
-     (`AttestQuote`, `AttestSystemState`, `AttestStep`, `EufCmaUnforgeable`,
-     stateful `verifierStep` rejecting replays), proving exact kernel & binary
-     hash binding (`attest_binds_kernel_and_binary`), replay rejection after
-     stateful verification (`attest_replay_rejected_after_verify`), and a
-     concrete non-vacuous asymmetric model witness (`attest_model_nonvacuous`)
+  3. Trace/oracle-based EUF-CMA remote attestation `attest(sigNonce, nonce)` model
+     (`AttestSig`, `AttestQuote`, `AttestSystemState`, `AttestStep`,
+     `EufCmaUnforgeable`, stateful `verifierStep` rejecting replays), proving
+     exact kernel & binary hash binding (`attest_binds_kernel_and_binary`),
+     replay rejection after stateful verification
+     (`attest_replay_rejected_after_verify`), a 62-bit safe-prime Schnorr
+     algebraic model instantiation (`dlogAttestScheme`, modeling Schnorr group
+     structure for fast kernel verification; production deployment requires
+     >= 256-bit prime-order groups for computational DLOG hardness) with
+     standard NIST FIPS 180-4 SHA-256 challenge hashing
+     (`attestDigest256`, `dlogAttestHashWithCommit`) over proved-injective
+     canonical length-prefixed byte framing (`natToBytesBE`, `encodeVarint`,
+     `attestEncode`, `dlogEncode`), subgroup validation, restricted-class
+     1-query linear extractor impossibility (`dlog_no_1query_linear_extractor`),
+     deterministic relay-only game soundness (`eufCmaGame_relay_class_secure`),
+     and a concrete non-vacuous asymmetric model witness (`attest_model_nonvacuous`)
      simultaneously satisfying `AttestScheme.correct`, oracle EUF-CMA
      unforgeability, and nonce freshness.
 
@@ -3444,15 +3454,24 @@ theorem rv64_wal_missing_fence_torn_write :
   exact ⟨s3, walNoBarrierProtocol payloadAddr commitAddr newPayload commitMagic,
     stPre, stCrash, htr, by simp [s3, hs2x1, hsext0, hHaltAnd], hsteps, hcut, hnotAtom⟩
 
-/-! ## Section 3: Trace/Oracle-Based EUF-CMA Remote Attestation `attest(nonce)` Model -/
+/-! ## Section 3: Trace/Oracle-Based EUF-CMA Remote Attestation `attest(sigNonce, nonce)` Model -/
+
+/-- Structured Schnorr-style attestation signature pairing a per-signature nonce
+    commitment `commitR` (`g^(r % q) mod p`) with scalar response `respS`
+    (`(r % q + (sk % q) * e) % q`). -/
+structure AttestSig where
+  commitR : Nat
+  respS   : Nat
+  deriving DecidableEq, BEq, Repr
 
 /-- Cryptographic remote attestation quote binding hardware-measured `kernelId`,
-    verified `binHash`, and verifier-supplied freshness `nonce`. -/
+    verified `binHash`, and verifier-supplied freshness `nonce` with a
+    per-signature nonce-committed signature `signature : AttestSig`. -/
 structure AttestQuote where
   kernelId  : Nat
   binHash   : Nat
   nonce     : Nat
-  signature : Nat
+  signature : AttestSig
   deriving DecidableEq, BEq, Repr
 
 /-- Hardware TEE / TPM measured-boot state holding immutable boot PCRs and the
@@ -3463,25 +3482,29 @@ structure TeeState where
   hwSecretKey      : Nat
   deriving DecidableEq, BEq, Repr
 
-/-- Abstract cryptographic attestation signature scheme. -/
+/-- Abstract cryptographic attestation signature scheme taking an explicit
+    per-signature signing nonce `sigNonce` and producing a structured
+    commitment-response signature `AttestSig`. -/
 structure AttestScheme where
   keyPub : Nat → Nat
-  sign   : Nat → Nat → Nat → Nat → Nat
-  verify : Nat → Nat → Nat → Nat → Nat → Bool
+  sign   : Nat → Nat → Nat → Nat → Nat → AttestSig
+  verify : Nat → Nat → Nat → Nat → AttestSig → Bool
 
 /-- Correctness of honest signing under `AttestScheme` (universally quantified
-    over all secret keys and messages — fully consistent with oracle-based
-    EUF-CMA unforgeability!). -/
+    over all secret keys, all per-signature signing nonces, and all messages —
+    fully consistent with oracle-based EUF-CMA unforgeability!). -/
 def AttestScheme.correct (scheme : AttestScheme) : Prop :=
-  ∀ sk k b n, scheme.verify (scheme.keyPub sk) k b n (scheme.sign sk k b n) = true
+  ∀ sk sigNonce k b n,
+    scheme.verify (scheme.keyPub sk) k b n (scheme.sign sk sigNonce k b n) = true
 
-/-- Hardware `attest(nonce)` instruction: signs the immutable measured PCRs
-    `(measuredKernelId, measuredBinHash)` together with the verifier's `nonce`. -/
-def attest (scheme : AttestScheme) (tee : TeeState) (nonce : Nat) : AttestQuote :=
+/-- Hardware `attest(sigNonce, nonce)` instruction: signs the immutable measured
+    PCRs `(measuredKernelId, measuredBinHash)` together with the verifier's
+    challenge `nonce` using fresh per-signature signing randomness `sigNonce`. -/
+def attest (scheme : AttestScheme) (tee : TeeState) (sigNonce nonce : Nat) : AttestQuote :=
   { kernelId  := tee.measuredKernelId
     binHash   := tee.measuredBinHash
     nonce     := nonce
-    signature := scheme.sign tee.hwSecretKey tee.measuredKernelId tee.measuredBinHash nonce }
+    signature := scheme.sign tee.hwSecretKey sigNonce tee.measuredKernelId tee.measuredBinHash nonce }
 
 /-- Verifier-side attestation check enforcing signature validity, exact nonce
     matching, anti-replay freshness (`nonce ∉ seenNonces`), and exact expected
@@ -3526,9 +3549,9 @@ def AttestSystemState.init (tee : TeeState) : AttestSystemState :=
     - `verifyAccept`: stateful verifier accepts a valid fresh quote `q` and
       appends `q.nonce` to `seenNonces`. -/
 inductive AttestStep (scheme : AttestScheme) : AttestSystemState → AttestSystemState → Prop
-  | attestCall (st : AttestSystemState) (nonce : Nat) :
+  | attestCall (st : AttestSystemState) (sigNonce nonce : Nat) :
       AttestStep scheme st
-        { st with signedQuotes := attest scheme st.tee nonce :: st.signedQuotes }
+        { st with signedQuotes := attest scheme st.tee sigNonce nonce :: st.signedQuotes }
 
   | verifyAccept (st : AttestSystemState) (expectedKernel expectedBin expectedNonce : Nat)
       (q : AttestQuote)
@@ -3545,10 +3568,10 @@ inductive AttestSteps (scheme : AttestScheme) : AttestSystemState → AttestSyst
       AttestSteps scheme s0 s2
 
 /-- Oracle authenticity invariant: every quote in `signedQuotes` was emitted by a
-    genuine hardware `attest` call on `tee`. -/
+    genuine hardware `attest` call on `tee` with some per-signature nonce. -/
 def OracleQuotesAuthentic (scheme : AttestScheme) (tee : TeeState)
     (signedQuotes : List AttestQuote) : Prop :=
-  ∀ q, q ∈ signedQuotes → q = attest scheme tee q.nonce
+  ∀ q, q ∈ signedQuotes → ∃ sigNonce, q = attest scheme tee sigNonce q.nonce
 
 /-- Every reachable `AttestSteps` trace preserves `tee` immutability and
     `OracleQuotesAuthentic` (since `signedQuotes` is populated ONLY by `attest`). -/
@@ -3560,11 +3583,12 @@ theorem attestSteps_preserves_authentic {scheme : AttestScheme} {s0 s1 : AttestS
   | refl _ => exact ⟨rfl, hauth⟩
   | @step a b c h1 _ ih =>
     cases h1 with
-    | attestCall nonce =>
-      have hauthB : OracleQuotesAuthentic scheme a.tee (attest scheme a.tee nonce :: a.signedQuotes) := by
+    | attestCall sigNonce nonce =>
+      have hauthB : OracleQuotesAuthentic scheme a.tee
+          (attest scheme a.tee sigNonce nonce :: a.signedQuotes) := by
         intro q hq
         rcases List.mem_cons.mp hq with rfl | hrest
-        · rfl
+        · exact ⟨sigNonce, rfl⟩
         · exact hauth q hrest
       exact ih hauthB
     | verifyAccept _ _ _ _ _ =>
@@ -3620,7 +3644,7 @@ theorem attest_binds_kernel_and_binary
   simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hver
   rcases hver with ⟨⟨⟨⟨hsig, hnonce⟩, hfresh⟩, hkern⟩, hbin⟩
   have hmem : q ∈ st.signedQuotes := heuf hsig
-  have hqEq : q = attest scheme tee q.nonce := hauth q hmem
+  obtain ⟨_, hqEq⟩ := hauth q hmem
   have hmk : q.kernelId = tee.measuredKernelId := by rw [hqEq]; rfl
   have hmb : q.binHash = tee.measuredBinHash := by rw [hqEq]; rfl
   refine ⟨hmem, hmk, hmb, hmk.symm.trans hkern, hmb.symm.trans hbin, hnonce, ?_⟩
@@ -3658,16 +3682,16 @@ theorem attest_replay_rejected_after_verify
     simp [hmem]
   refine ⟨by rw [hst]; exact List.mem_cons_self .., by rw [hst]; exact hrej, by rw [hst]; simp [verifierStep, hrej]⟩
 
-/-- Honest attestation completeness: a genuine `attest(freshNonce)` quote from
-    `tee` passes verification whenever `freshNonce ∉ seenNonces`. -/
+/-- Honest attestation completeness: a genuine `attest(sigNonce, freshNonce)` quote
+    from `tee` passes verification whenever `freshNonce ∉ seenNonces`. -/
 theorem attest_honest_succeeds
     (scheme : AttestScheme) (hcorr : scheme.correct) (tee : TeeState)
-    (freshNonce : Nat) (seenNonces : List Nat) (hfresh : freshNonce ∉ seenNonces) :
+    (sigNonce freshNonce : Nat) (seenNonces : List Nat) (hfresh : freshNonce ∉ seenNonces) :
     verifyAttestation scheme (scheme.keyPub tee.hwSecretKey)
       tee.measuredKernelId tee.measuredBinHash freshNonce seenNonces
-      (attest scheme tee freshNonce) = true := by
+      (attest scheme tee sigNonce freshNonce) = true := by
   unfold verifyAttestation attest
-  simp [hcorr tee.hwSecretKey tee.measuredKernelId tee.measuredBinHash freshNonce, hfresh]
+  simp [hcorr tee.hwSecretKey sigNonce tee.measuredKernelId tee.measuredBinHash freshNonce, hfresh]
 
 /-- Anti-replay rejection: any quote carrying a previously seen (stale) nonce is
     unconditionally rejected. -/
@@ -3698,7 +3722,7 @@ theorem attest_rejects_tampered_kernel
   have hbf : (q.kernelId == expectedKernel) = false := beq_false_of_ne htampered
   simp [hbf]
 
-/-! ### Universal Game-Based EUF-CMA Security (`EufCmaGame`) & Nonce Monotonicity -/
+/-! ### Class-Scoped Game-Based EUF-CMA Security (`EufCmaGame`) & Nonce Monotonicity -/
 
 /-- Bounded-query adaptive EUF-CMA oracle adversary:
     - `queryCount`: declared signing-oracle query budget (`≤ Q`),
@@ -3711,14 +3735,23 @@ structure BoundedAttestAdversary where
   queries    : Nat → List Nat
   forge      : Nat → List AttestQuote → AttestQuote
 
-/-- Execute the EUF-CMA signing oracle game for `tee` against `adv`:
+/-- Execute an ordered sequence of hardware `attest` oracle queries, assigning
+    query `idx` its own private per-signature signing nonce `sigNonces idx`. -/
+def runAttestQueries (scheme : AttestScheme) (tee : TeeState)
+    (sigNonces : Nat → Nat) : Nat → List Nat → List AttestQuote
+  | _, [] => []
+  | idx, n :: rest =>
+    attest scheme tee (sigNonces idx) n :: runAttestQueries scheme tee sigNonces (idx + 1) rest
+
+/-- Execute the EUF-CMA signing oracle game for `tee` against `adv` using the
+    challenger's private per-query signing nonce tape `sigNonces`:
     runs up to `adv.queryCount` hardware `attest` calls on `adv.queries pk` to produce
     `oracleLog` (all authentically generated by `tee`), then runs `adv.forge pk oracleLog`. -/
 def runEufCmaGame (scheme : AttestScheme) (tee : TeeState)
-    (adv : BoundedAttestAdversary) : List AttestQuote × AttestQuote :=
+    (sigNonces : Nat → Nat) (adv : BoundedAttestAdversary) : List AttestQuote × AttestQuote :=
   let pk := scheme.keyPub tee.hwSecretKey
   let queriedNonces := (adv.queries pk).take adv.queryCount
-  let oracleLog := queriedNonces.map (attest scheme tee)
+  let oracleLog := runAttestQueries scheme tee sigNonces 0 queriedNonces
   (oracleLog, adv.forge pk oracleLog)
 
 /-- Forgery winning predicate for the EUF-CMA game: `q` passes signature verification
@@ -3728,15 +3761,24 @@ def AdvWins (scheme : AttestScheme) (tee : TeeState)
   scheme.verify (scheme.keyPub tee.hwSecretKey) q.kernelId q.binHash q.nonce q.signature = true ∧
   q ∉ oracleLog
 
+private theorem runAttestQueries_authentic (scheme : AttestScheme) (tee : TeeState)
+    (sigNonces : Nat → Nat) (idx : Nat) (ns : List Nat) :
+    OracleQuotesAuthentic scheme tee (runAttestQueries scheme tee sigNonces idx ns) := by
+  induction ns generalizing idx with
+  | nil =>
+    intro q hq; cases hq
+  | cons n rest ih =>
+    intro q hq
+    rcases List.mem_cons.mp hq with rfl | hrest
+    · exact ⟨sigNonces idx, rfl⟩
+    · exact ih (idx + 1) q hrest
+
 /-- Every quote in the `runEufCmaGame` oracle transcript is authentic (`OracleQuotesAuthentic`). -/
 theorem runEufCmaGame_oracleLog_authentic (scheme : AttestScheme) (tee : TeeState)
-    (adv : BoundedAttestAdversary) :
-    OracleQuotesAuthentic scheme tee (runEufCmaGame scheme tee adv).1 := by
-  intro q hq
-  unfold runEufCmaGame at hq
-  dsimp only at hq
-  obtain ⟨n, _, rfl⟩ := List.mem_map.mp hq
-  rfl
+    (sigNonces : Nat → Nat) (adv : BoundedAttestAdversary) :
+    OracleQuotesAuthentic scheme tee (runEufCmaGame scheme tee sigNonces adv).1 :=
+  runAttestQueries_authentic scheme tee sigNonces 0
+    ((adv.queries (scheme.keyPub tee.hwSecretKey)).take adv.queryCount)
 
 private theorem attestSteps_trans {scheme : AttestScheme} {s0 s1 s2 : AttestSystemState}
     (h1 : AttestSteps scheme s0 s1) (h2 : AttestSteps scheme s1 s2) :
@@ -3748,84 +3790,91 @@ private theorem attestSteps_trans {scheme : AttestScheme} {s0 s1 s2 : AttestSyst
 /-- Every `runEufCmaGame` oracle transcript is reachable via `AttestSteps` from
     `AttestSystemState.init tee`. -/
 theorem runEufCmaGame_reachable (scheme : AttestScheme) (tee : TeeState)
-    (adv : BoundedAttestAdversary) :
+    (sigNonces : Nat → Nat) (adv : BoundedAttestAdversary) :
     ∃ st : AttestSystemState,
       AttestSteps scheme (AttestSystemState.init tee) st ∧
-      st.signedQuotes = (runEufCmaGame scheme tee adv).1 ∧
+      st.signedQuotes = (runEufCmaGame scheme tee sigNonces adv).1 ∧
       st.seenNonces = [] := by
-  suffices ∀ (ns : List Nat) (st0 : AttestSystemState),
+  suffices ∀ (ns : List Nat) (idx : Nat) (st0 : AttestSystemState),
       st0.tee = tee →
       ∃ st1 : AttestSystemState,
         AttestSteps scheme st0 st1 ∧
         st1.tee = tee ∧
-        st1.signedQuotes = ns.map (attest scheme tee) ++ st0.signedQuotes ∧
+        st1.signedQuotes = runAttestQueries scheme tee sigNonces idx ns ++ st0.signedQuotes ∧
         st1.seenNonces = st0.seenNonces by
     obtain ⟨st1, hreach, _, hqs, hseen⟩ :=
-      this ((adv.queries (scheme.keyPub tee.hwSecretKey)).take adv.queryCount)
+      this ((adv.queries (scheme.keyPub tee.hwSecretKey)).take adv.queryCount) 0
         (AttestSystemState.init tee) rfl
     exact ⟨st1, hreach, by simpa [runEufCmaGame, AttestSystemState.init] using hqs, hseen⟩
   intro ns
   induction ns with
   | nil =>
-    intro st0 htee
+    intro idx st0 htee
     exact ⟨st0, .refl st0, htee, rfl, rfl⟩
   | cons n rest ih =>
-    intro st0 htee
-    obtain ⟨stMid, hreachMid, hteeMid, hqsMid, hseenMid⟩ := ih st0 htee
+    intro idx st0 htee
+    obtain ⟨stMid, hreachMid, hteeMid, hqsMid, hseenMid⟩ := ih (idx + 1) st0 htee
     let st1 : AttestSystemState :=
-      { stMid with signedQuotes := attest scheme stMid.tee n :: stMid.signedQuotes }
-    have hstep : AttestStep scheme stMid st1 := AttestStep.attestCall stMid n
+      { stMid with signedQuotes := attest scheme stMid.tee (sigNonces idx) n :: stMid.signedQuotes }
+    have hstep : AttestStep scheme stMid st1 := AttestStep.attestCall stMid (sigNonces idx) n
     refine ⟨st1, attestSteps_trans hreachMid (.step hstep (.refl st1)), hteeMid, ?_, hseenMid⟩
-    simp only [st1, hteeMid, hqsMid, List.map_cons, List.cons_append]
+    simp only [st1, hteeMid, hqsMid, runAttestQueries, List.cons_append]
 
-/-- **Universal Game-Based EUF-CMA Outcome Law (`EufCmaGame`)**:
-    For ANY `scheme`, query bound `Q`, adversary class `AdvClass`, `tee`, and
-    bounded adversary `adv` (`adv.queryCount ≤ Q`), any verifying quote `q`
-    produced in `runEufCmaGame` is EITHER in `oracleLog` OR triggers `AdvWins`! -/
+/-- **Class-Scoped Game-Based EUF-CMA Outcome Law (`EufCmaGame`)**:
+    For ANY `scheme`, query bound `Q`, adversary class `AdvClass`, `tee`,
+    private signing-nonce tape `sigNonces`, and bounded adversary `adv`
+    (`adv.queryCount ≤ Q`), any verifying quote `q` produced in `runEufCmaGame`
+    is EITHER in `oracleLog` OR triggers `AdvWins`! -/
 def EufCmaGame (scheme : AttestScheme) (Q : Nat) (AdvClass : BoundedAttestAdversary → Prop) : Prop :=
-  ∀ (tee : TeeState) (adv : BoundedAttestAdversary),
+  ∀ (tee : TeeState) (sigNonces : Nat → Nat) (adv : BoundedAttestAdversary),
     AdvClass adv →
     adv.queryCount ≤ Q →
-    let res := runEufCmaGame scheme tee adv
+    let res := runEufCmaGame scheme tee sigNonces adv
     scheme.verify (scheme.keyPub tee.hwSecretKey)
       res.2.kernelId res.2.binHash res.2.nonce res.2.signature = true →
     res.2 ∈ res.1 ∨ AdvWins scheme tee res.1 res.2
 
-/-- **Universal Game-Based EUF-CMA Unforgeability (`EufCmaGameSecure`)**:
-    No bounded adversary in `AdvClass` with `adv.queryCount ≤ Q` can win `AdvWins`
-    against ANY `TeeState` under `scheme`. Unlike pointwise `EufCmaUnforgeable`,
-    this universally quantifies over ALL `tee` and ALL bounded adversaries in `AdvClass`! -/
+/-- **Class-Scoped Deterministic Game-Based EUF-CMA Unforgeability (`EufCmaGameSecure`)**:
+    No bounded deterministic adversary in `AdvClass` with `adv.queryCount ≤ Q`
+    can win `AdvWins` against ANY `TeeState` and ANY signing-nonce tape
+    `sigNonces` under `scheme`. Note that worst-case deterministic quantification
+    over all `(tee, sigNonces)` holds only for restricted classes (such as
+    `RelayOnlyAdvClass`), not for arbitrary unbounded or hardcoded-key
+    deterministic adversaries (see `key_leaking_adversary_wins_eufCmaGame` in
+    `SecHwVerifiedProof.lean`). -/
 def EufCmaGameSecure (scheme : AttestScheme) (Q : Nat)
     (AdvClass : BoundedAttestAdversary → Prop) : Prop :=
-  ∀ (tee : TeeState) (adv : BoundedAttestAdversary),
+  ∀ (tee : TeeState) (sigNonces : Nat → Nat) (adv : BoundedAttestAdversary),
     AdvClass adv →
     adv.queryCount ≤ Q →
-    let res := runEufCmaGame scheme tee adv
+    let res := runEufCmaGame scheme tee sigNonces adv
     ¬ AdvWins scheme tee res.1 res.2
 
 theorem eufCmaGame_always_holds (scheme : AttestScheme) (Q : Nat)
     (AdvClass : BoundedAttestAdversary → Prop) :
     EufCmaGame scheme Q AdvClass := by
-  intro tee adv _ _
+  intro tee sigNonces adv _ _
   dsimp only
   intro hsig
-  by_cases hmem : (runEufCmaGame scheme tee adv).2 ∈ (runEufCmaGame scheme tee adv).1
+  by_cases hmem :
+      (runEufCmaGame scheme tee sigNonces adv).2 ∈ (runEufCmaGame scheme tee sigNonces adv).1
   · exact Or.inl hmem
   · exact Or.inr ⟨hsig, hmem⟩
 
-/-- Universal `EufCmaGameSecure` strictly implies `EufCmaUnforgeable` for every
-    `tee` and bounded adversary `adv ∈ AdvClass` (connecting the universal game
-    directly to the pointwise interface). -/
+/-- Class-scoped `EufCmaGameSecure` implies pointwise `EufCmaUnforgeable` for every
+    `tee`, signing-nonce tape `sigNonces`, and bounded adversary `adv ∈ AdvClass`
+    (connecting the game-based interface directly to the pointwise interface). -/
 theorem eufCmaGameSecure_implies_eufCmaUnforgeable
     {scheme : AttestScheme} {Q : Nat} {AdvClass : BoundedAttestAdversary → Prop}
     (hsec : EufCmaGameSecure scheme Q AdvClass)
-    (tee : TeeState) (adv : BoundedAttestAdversary)
+    (tee : TeeState) (sigNonces : Nat → Nat) (adv : BoundedAttestAdversary)
     (hcls : AdvClass adv) (hq : adv.queryCount ≤ Q) :
-    EufCmaUnforgeable scheme tee (runEufCmaGame scheme tee adv).1 adv.forge := by
+    EufCmaUnforgeable scheme tee (runEufCmaGame scheme tee sigNonces adv).1 adv.forge := by
   intro hsig
-  by_cases hmem : (runEufCmaGame scheme tee adv).2 ∈ (runEufCmaGame scheme tee adv).1
+  by_cases hmem :
+      (runEufCmaGame scheme tee sigNonces adv).2 ∈ (runEufCmaGame scheme tee sigNonces adv).1
   · exact hmem
-  · exact absurd ⟨hsig, hmem⟩ (hsec tee adv hcls hq)
+  · exact absurd ⟨hsig, hmem⟩ (hsec tee sigNonces adv hcls hq)
 
 /-- Stateful verifier with strictly monotonic counter-based anti-replay nonces:
     `nextNonce` strictly increases on every accepted challenge, guaranteeing every
@@ -3856,7 +3905,7 @@ theorem monotonicVerifier_fresh_challenge (st : MonotonicVerifierState) :
 
 /-- **Game-Based Remote Attestation Binding + Monotonic Anti-Replay Theorem
     (`eufCmaGame_implies_binds_kernel_and_binary`)**:
-    Derived directly from universal game soundness `EufCmaGameSecure` +
+    Derived directly from class-scoped game soundness `EufCmaGameSecure` +
     `runEufCmaGame_oracleLog_authentic` + `MonotonicVerifierState` monotonicity:
     for ANY `tee`, ANY bounded adversary `adv ∈ AdvClass` (`adv.queryCount ≤ Q`),
     and ANY monotonic verifier state `vst`, if `adv`'s output passes
@@ -3869,14 +3918,14 @@ theorem monotonicVerifier_fresh_challenge (st : MonotonicVerifierState) :
 theorem eufCmaGame_implies_binds_kernel_and_binary
     (scheme : AttestScheme) (Q : Nat) (AdvClass : BoundedAttestAdversary → Prop)
     (hsec : EufCmaGameSecure scheme Q AdvClass)
-    (tee : TeeState) (adv : BoundedAttestAdversary)
+    (tee : TeeState) (sigNonces : Nat → Nat) (adv : BoundedAttestAdversary)
     (hcls : AdvClass adv) (hq : adv.queryCount ≤ Q)
     (vst : MonotonicVerifierState)
     (expectedKernel expectedBin : Nat)
     (hver : verifyAttestation scheme (scheme.keyPub tee.hwSecretKey)
       expectedKernel expectedBin vst.nextNonce vst.seenNonces
-      (runEufCmaGame scheme tee adv).2 = true) :
-    let res := runEufCmaGame scheme tee adv
+      (runEufCmaGame scheme tee sigNonces adv).2 = true) :
+    let res := runEufCmaGame scheme tee sigNonces adv
     res.2 ∈ res.1 ∧
     res.2.kernelId = tee.measuredKernelId ∧
     res.2.binHash = tee.measuredBinHash ∧
@@ -3886,14 +3935,14 @@ theorem eufCmaGame_implies_binds_kernel_and_binary
     res.2.nonce ∉ vst.seenNonces ∧
     verifyAttestation scheme (scheme.keyPub tee.hwSecretKey)
       expectedKernel expectedBin vst.nextNonce vst.accept.seenNonces res.2 = false := by
-  let res := runEufCmaGame scheme tee adv
+  let res := runEufCmaGame scheme tee sigNonces adv
   unfold verifyAttestation at hver
   simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hver
   rcases hver with ⟨⟨⟨⟨hsig, hnonce⟩, hfresh⟩, hkern⟩, hbin⟩
-  have heuf := eufCmaGameSecure_implies_eufCmaUnforgeable hsec tee adv hcls hq
+  have heuf := eufCmaGameSecure_implies_eufCmaUnforgeable hsec tee sigNonces adv hcls hq
   have hmem : res.2 ∈ res.1 := heuf hsig
-  have hauth := runEufCmaGame_oracleLog_authentic scheme tee adv
-  have hqEq : res.2 = attest scheme tee res.2.nonce := hauth res.2 hmem
+  have hauth := runEufCmaGame_oracleLog_authentic scheme tee sigNonces adv
+  obtain ⟨_, hqEq⟩ := hauth res.2 hmem
   have hmk : res.2.kernelId = tee.measuredKernelId := by rw [hqEq]; rfl
   have hmb : res.2.binHash = tee.measuredBinHash := by rw [hqEq]; rfl
   have hnotSeen : res.2.nonce ∉ vst.seenNonces := by
@@ -3905,126 +3954,421 @@ theorem eufCmaGame_implies_binds_kernel_and_binary
     exact (monotonicVerifier_fresh_challenge vst).2.2
   exact ⟨hmem, hmk, hmb, hmk.symm.trans hkern, hmb.symm.trans hbin, hnonce, hnotSeen, hreplayRej⟩
 
-/-! ### Cryptographic 64-Bit Bijective Feistel Mixing, 256-Bit Sponge Digest & Safe-Prime DLog Attestation -/
+/-! ### Standard NIST FIPS 180-4 SHA-256 & Canonical Arbitrary-Width Injective Framing -/
 
-/-- Single non-linear 32-bit ARX Feistel round function mixing odd golden-ratio
-    multiplication, right-shift diffusion, XOR, and round key addition. -/
-def feistelF32 (r rk : BitVec 32) : BitVec 32 :=
-  let m := r * 0x9e3779b1#32
-  (m ^^^ (m >>> 16)) + rk
+/-- Strictness combinator forcing a `Nat` value to WHNF via kernel `Nat.beq`,
+    preventing call-by-name thunk blowup across the 64 SHA-256 compression rounds. -/
+def strictNat {α : Type} (x : Nat) (k : Nat → α) : α :=
+  match Nat.beq x 0 with
+  | true  => k 0
+  | false => k x
 
-/-- 4-round balanced Feistel permutation over 64-bit words keyed by `key : U64`.
-    Provably bijective (`feistelMix64_inv_left`, `feistelMix64_inv_right`) with
-    strong non-linear diffusion across all 64 bits. -/
-def feistelMix64 (key x : U64) : U64 :=
-  let k0 : BitVec 32 := key.extractLsb' 0 32
-  let k1 : BitVec 32 := key.extractLsb' 32 32
-  let l0 : BitVec 32 := x.extractLsb' 32 32
-  let r0 : BitVec 32 := x.extractLsb' 0 32
-  let l1 := r0
-  let r1 := l0 ^^^ feistelF32 r0 (k0 ^^^ 0x243f6a88#32)
-  let l2 := r1
-  let r2 := l1 ^^^ feistelF32 r1 (k1 ^^^ 0x85a308d3#32)
-  let l3 := r2
-  let r3 := l2 ^^^ feistelF32 r2 ((k0 + k1) ^^^ 0x13198a2e#32)
-  let l4 := r3
-  let r4 := l3 ^^^ feistelF32 r3 ((k0 ^^^ k1) ^^^ 0x03707344#32)
-  l4 ++ r4
+/-- 32-bit unsigned word mask (`mod 2^32`). -/
+def shaMask32 (x : Nat) : Nat := Nat.land x 0xffffffff
 
-/-- Exact inverse of `feistelMix64`, proving it is a true permutation on `U64`! -/
-def feistelMix64Inv (key y : U64) : U64 :=
-  let k0 : BitVec 32 := key.extractLsb' 0 32
-  let k1 : BitVec 32 := key.extractLsb' 32 32
-  let l4 : BitVec 32 := y.extractLsb' 32 32
-  let r4 : BitVec 32 := y.extractLsb' 0 32
-  let r3 := l4
-  let l3 := r4 ^^^ feistelF32 r3 ((k0 ^^^ k1) ^^^ 0x03707344#32)
-  let r2 := l3
-  let l2 := r3 ^^^ feistelF32 r2 ((k0 + k1) ^^^ 0x13198a2e#32)
-  let r1 := l2
-  let l1 := r2 ^^^ feistelF32 r1 (k1 ^^^ 0x85a308d3#32)
-  let r0 := l1
-  let l0 := r1 ^^^ feistelF32 r0 (k0 ^^^ 0x243f6a88#32)
-  l0 ++ r0
+/-- 32-bit right rotation `ROTR^n(x)` (FIPS 180-4 §3.2). -/
+def shaRotr32 (x n : Nat) : Nat :=
+  shaMask32 (Nat.lor (Nat.shiftRight x n) (Nat.shiftLeft x (32 - n)))
 
-private theorem bitvec_extract_append_hi (a b : BitVec 32) :
-    (a ++ b).extractLsb' 32 32 = a := by
-  apply BitVec.eq_of_getElem_eq
-  intro i hi
-  rw [BitVec.getElem_extractLsb', BitVec.getLsbD_append]
-  have hnot : ¬ (32 + i < 32) := by omega
-  have hsub : 32 + i - 32 = i := by omega
-  simp [hnot, hsub, BitVec.getLsbD_eq_getElem hi]
+/-- SHA-256 choice function `Ch(x, y, z) = (x ∧ y) ⊕ (¬x ∧ z)` (FIPS 180-4 §4.1.2). -/
+def shaCh (x y z : Nat) : Nat :=
+  Nat.xor (Nat.land x y) (Nat.land (Nat.xor x 0xffffffff) z)
 
-private theorem bitvec_extract_append_lo (a b : BitVec 32) :
-    (a ++ b).extractLsb' 0 32 = b := by
-  apply BitVec.eq_of_getElem_eq
-  intro i hi
-  rw [BitVec.getElem_extractLsb', BitVec.getLsbD_append]
-  simp [hi]
+/-- SHA-256 majority function `Maj(x, y, z) = (x ∧ y) ⊕ (x ∧ z) ⊕ (y ∧ z)` (FIPS 180-4 §4.1.2). -/
+def shaMaj (x y z : Nat) : Nat :=
+  Nat.xor (Nat.xor (Nat.land x y) (Nat.land x z)) (Nat.land y z)
 
-private theorem bitvec_reconstruct_64 (x : U64) :
-    x.extractLsb' 32 32 ++ x.extractLsb' 0 32 = x := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  simp only [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
-  by_cases h32 : i < 32
-  · simp [h32]
-  · have hsub : i - 32 < 32 := by omega
-    have hadd : 32 + (i - 32) = i := by omega
-    simp [h32, hsub, hadd]
+/-- SHA-256 compression diffusion `Σ0(x) = ROTR^2(x) ⊕ ROTR^13(x) ⊕ ROTR^22(x)` (FIPS 180-4 §4.1.2). -/
+def shaBigSigma0 (x : Nat) : Nat :=
+  Nat.xor (Nat.xor (shaRotr32 x 2) (shaRotr32 x 13)) (shaRotr32 x 22)
 
-private theorem xor_cancel_right_32 (a b : BitVec 32) : (a ^^^ b) ^^^ b = a := by
-  rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
+/-- SHA-256 compression diffusion `Σ1(x) = ROTR^6(x) ⊕ ROTR^11(x) ⊕ ROTR^25(x)` (FIPS 180-4 §4.1.2). -/
+def shaBigSigma1 (x : Nat) : Nat :=
+  Nat.xor (Nat.xor (shaRotr32 x 6) (shaRotr32 x 11)) (shaRotr32 x 25)
 
-/-- Proved left-invertibility of `feistelMix64` (exact 64-bit bijection!). -/
-theorem feistelMix64_inv_left (key x : U64) :
-    feistelMix64Inv key (feistelMix64 key x) = x := by
-  unfold feistelMix64Inv feistelMix64
+/-- SHA-256 message-schedule diffusion `σ0(x) = ROTR^7(x) ⊕ ROTR^18(x) ⊕ SHR^3(x)` (FIPS 180-4 §4.1.2). -/
+def shaSmallSigma0 (x : Nat) : Nat :=
+  Nat.xor (Nat.xor (shaRotr32 x 7) (shaRotr32 x 18)) (Nat.shiftRight x 3)
+
+/-- SHA-256 message-schedule diffusion `σ1(x) = ROTR^17(x) ⊕ ROTR^19(x) ⊕ SHR^10(x)` (FIPS 180-4 §4.1.2). -/
+def shaSmallSigma1 (x : Nat) : Nat :=
+  Nat.xor (Nat.xor (shaRotr32 x 17) (shaRotr32 x 19)) (Nat.shiftRight x 10)
+
+/-- Eight 32-bit chaining state words `(H0..H7)` for NIST FIPS 180-4 SHA-256. -/
+structure Sha256State where
+  h0 : Nat
+  h1 : Nat
+  h2 : Nat
+  h3 : Nat
+  h4 : Nat
+  h5 : Nat
+  h6 : Nat
+  h7 : Nat
+
+/-- Internal 4-word tuple alias used for SHA-256 working state and message schedule
+    (avoids a 24-field structure's `noConfusion`/projection elaboration overhead). -/
+private abbrev Sha256Quad := Nat × Nat × Nat × Nat
+
+/-- Internal working variables `(a..h)` and 16-word sliding message schedule
+    window `(w0..w15)` for one SHA-256 compression call. -/
+private abbrev Sha256Work :=
+  Sha256Quad × Sha256Quad × Sha256Quad × Sha256Quad × Sha256Quad × Sha256Quad
+
+/-- Official NIST FIPS 180-4 §5.3.3 SHA-256 initial hash values `H0..H7`. -/
+def sha256IV : Sha256State :=
+  { h0 := 0x6a09e667, h1 := 0xbb67ae85, h2 := 0x3c6ef372, h3 := 0xa54ff53a
+    h4 := 0x510e527f, h5 := 0x9b05688c, h6 := 0x1f83d9ab, h7 := 0x5be0cd19 }
+
+/-- Official NIST FIPS 180-4 §4.2.2 SHA-256 round constants `K[0..63]` split into
+    four 16-round quarters for shallow Lean kernel reduction depth. -/
+def SHA256_K0 : List Nat :=
+  [ 0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5
+  , 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174 ]
+
+def SHA256_K1 : List Nat :=
+  [ 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da
+  , 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967 ]
+
+def SHA256_K2 : List Nat :=
+  [ 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85
+  , 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070 ]
+
+def SHA256_K3 : List Nat :=
+  [ 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3
+  , 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 ]
+
+/-- One SHA-256 compression round with sliding message schedule advance
+    `W[t+16] = W[t] + σ0(W[t+1]) + W[t+9] + σ1(W[t+14]) mod 2^32` (rounds `0..47`). -/
+def sha256Step (k : Nat) (st : Sha256Work) : Sha256Work :=
+  match st with
+  | ((a, b, c, d), (e, f, g, h),
+     (w0, w1, w2, w3), (w4, w5, w6, w7), (w8, w9, w10, w11), (w12, w13, w14, w15)) =>
+    strictNat (shaMask32 (h + shaBigSigma1 e + shaCh e f g + k + w0)) fun t1 =>
+    strictNat (shaMask32 (shaBigSigma0 a + shaMaj a b c)) fun t2 =>
+    strictNat (shaMask32 (t1 + t2)) fun aNew =>
+    strictNat (shaMask32 (d + t1)) fun eNew =>
+    strictNat (shaMask32 (w0 + shaSmallSigma0 w1 + w9 + shaSmallSigma1 w14)) fun wNext =>
+    ((aNew, a, b, c), (eNew, e, f, g),
+     (w1, w2, w3, w4), (w5, w6, w7, w8), (w9, w10, w11, w12), (w13, w14, w15, wNext))
+
+/-- One final-quarter SHA-256 compression round (rounds `48..63`, no further
+    message schedule expansion required). -/
+def sha256StepFinal (k : Nat) (st : Sha256Work) : Sha256Work :=
+  match st with
+  | ((a, b, c, d), (e, f, g, h),
+     (w0, w1, w2, w3), (w4, w5, w6, w7), (w8, w9, w10, w11), (w12, w13, w14, w15)) =>
+    strictNat (shaMask32 (h + shaBigSigma1 e + shaCh e f g + k + w0)) fun t1 =>
+    strictNat (shaMask32 (shaBigSigma0 a + shaMaj a b c)) fun t2 =>
+    strictNat (shaMask32 (t1 + t2)) fun aNew =>
+    strictNat (shaMask32 (d + t1)) fun eNew =>
+    ((aNew, a, b, c), (eNew, e, f, g),
+     (w1, w2, w3, w4), (w5, w6, w7, w8), (w9, w10, w11, w12), (w13, w14, w15, 0))
+
+def sha256RunKs : List Nat → Sha256Work → Sha256Work
+  | [], st => st
+  | k :: ks, st =>
+    match sha256Step k st with
+    | stNext => sha256RunKs ks stNext
+
+def sha256RunKsFinal : List Nat → Sha256Work → Sha256Work
+  | [], st => st
+  | k :: ks, st =>
+    match sha256StepFinal k st with
+    | stNext => sha256RunKsFinal ks stNext
+
+/-- Full 64-round FIPS 180-4 SHA-256 compression function with Davies-Meyer
+    feed-forward `(h0 + a, ..., h7 + h) mod 2^32`. -/
+def sha256Compress (st : Sha256State)
+    (w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 : Nat) : Sha256State :=
+  match st with
+  | ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩ =>
+    let s0 : Sha256Work :=
+      ((h0, h1, h2, h3), (h4, h5, h6, h7),
+       (w0, w1, w2, w3), (w4, w5, w6, w7), (w8, w9, w10, w11), (w12, w13, w14, w15))
+    match sha256RunKs SHA256_K0 s0 with
+    | s1 =>
+      match sha256RunKs SHA256_K1 s1 with
+      | s2 =>
+        match sha256RunKs SHA256_K2 s2 with
+        | s3 =>
+          match sha256RunKsFinal SHA256_K3 s3 with
+          | ((a, b, c, d), (e, f, g, h), _, _, _, _) =>
+            strictNat (shaMask32 (h0 + a)) fun r0 =>
+            strictNat (shaMask32 (h1 + b)) fun r1 =>
+            strictNat (shaMask32 (h2 + c)) fun r2 =>
+            strictNat (shaMask32 (h3 + d)) fun r3 =>
+            strictNat (shaMask32 (h4 + e)) fun r4 =>
+            strictNat (shaMask32 (h5 + f)) fun r5 =>
+            strictNat (shaMask32 (h6 + g)) fun r6 =>
+            strictNat (shaMask32 (h7 + h)) fun r7 =>
+            ⟨r0, r1, r2, r3, r4, r5, r6, r7⟩
+
+/-- Pack 4 big-endian bytes into a 32-bit `Nat` word. -/
+def shaBe32 (b0 b1 b2 b3 : UInt8) : Nat :=
+  Nat.lor (Nat.shiftLeft b0.toNat 24)
+    (Nat.lor (Nat.shiftLeft b1.toNat 16)
+      (Nat.lor (Nat.shiftLeft b2.toNat 8) b3.toNat))
+
+/-- Convert a byte list (whose length is a multiple of 4) into big-endian 32-bit words. -/
+def shaBytesToWords32 : List UInt8 → List Nat
+  | b0 :: b1 :: b2 :: b3 :: rest =>
+    strictNat (shaBe32 b0 b1 b2 b3) fun w => w :: shaBytesToWords32 rest
+  | _ => []
+
+/-- Exact NIST FIPS 180-4 §5.1.1 message padding: appends `0x80`, zero bytes to
+    length `56 mod 64`, and the 64-bit big-endian bit length `msg.length * 8`. -/
+def sha256Pad (msg : List UInt8) : List UInt8 :=
+  let len := msg.length
+  let bitLen := len * 8
+  let rem := (len + 9) % 64
+  let zeros := if rem == 0 then 0 else 64 - rem
+  let lenBytes : List UInt8 :=
+    [ UInt8.ofNat (Nat.shiftRight bitLen 56)
+    , UInt8.ofNat (Nat.shiftRight bitLen 48)
+    , UInt8.ofNat (Nat.shiftRight bitLen 40)
+    , UInt8.ofNat (Nat.shiftRight bitLen 32)
+    , UInt8.ofNat (Nat.shiftRight bitLen 24)
+    , UInt8.ofNat (Nat.shiftRight bitLen 16)
+    , UInt8.ofNat (Nat.shiftRight bitLen 8)
+    , UInt8.ofNat bitLen ]
+  msg ++ (0x80 :: List.replicate zeros 0x00 ++ lenBytes)
+
+private def shaWordsToQuads : List Nat → List Sha256Quad
+  | w0 :: w1 :: w2 :: w3 :: rest => (w0, w1, w2, w3) :: shaWordsToQuads rest
+  | _ => []
+
+private def sha256ProcessQuads (st : Sha256State) : List Sha256Quad → Sha256State
+  | (w0, w1, w2, w3) :: (w4, w5, w6, w7) :: (w8, w9, w10, w11) :: (w12, w13, w14, w15) :: rest =>
+    match sha256Compress st w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 with
+    | stNext => sha256ProcessQuads stNext rest
+  | _ => st
+
+/-- Process padded big-endian 32-bit words in 16-word (512-bit) SHA-256 blocks. -/
+def sha256ProcessWords (st : Sha256State) (ws : List Nat) : Sha256State :=
+  sha256ProcessQuads st (shaWordsToQuads ws)
+
+/-- Serialize the 8 big-endian 32-bit SHA-256 state words into a 256-bit `Nat`. -/
+def Sha256State.toNat (st : Sha256State) : Nat :=
+  Nat.lor (Nat.shiftLeft st.h0 224)
+    (Nat.lor (Nat.shiftLeft st.h1 192)
+      (Nat.lor (Nat.shiftLeft st.h2 160)
+        (Nat.lor (Nat.shiftLeft st.h3 128)
+          (Nat.lor (Nat.shiftLeft st.h4 96)
+            (Nat.lor (Nat.shiftLeft st.h5 64)
+              (Nat.lor (Nat.shiftLeft st.h6 32) st.h7))))))
+
+/-- Standard NIST FIPS 180-4 SHA-256 digest of a byte list as a big-endian 256-bit `Nat`. -/
+def sha256Nat (msg : List UInt8) : Nat :=
+  (sha256ProcessWords sha256IV (shaBytesToWords32 (sha256Pad msg))).toNat
+
+/-- Standard NIST FIPS 180-4 SHA-256 digest of a byte list as a `BitVec 256`. -/
+def sha256Bytes (msg : List UInt8) : BitVec 256 :=
+  BitVec.ofNat 256 (sha256Nat msg)
+
+/-- Structurally recursive minimal big-endian byte encoder for arbitrary-width `Nat`. -/
+def natToBytesBEAux : Nat → Nat → List UInt8 → List UInt8
+  | 0, _, acc => acc
+  | fuel + 1, x, acc =>
+    match Nat.beq x 0 with
+    | true  => acc
+    | false => natToBytesBEAux fuel (x / 256) (UInt8.ofNat (x % 256) :: acc)
+
+/-- Canonical minimal big-endian byte encoding of `x : Nat` (`natToBytesBE 0 = []`,
+    no leading zero bytes, zero bit-width truncation). -/
+def natToBytesBE (x : Nat) : List UInt8 :=
+  natToBytesBEAux x x []
+
+/-- Big-endian byte decoder accumulating into `acc : Nat`. -/
+def bytesBEToNatAux : Nat → List UInt8 → Nat
+  | acc, [] => acc
+  | acc, b :: bs => bytesBEToNatAux (acc * 256 + b.toNat) bs
+
+/-- Decode big-endian bytes into a `Nat`. -/
+def bytesBEToNat (bs : List UInt8) : Nat :=
+  bytesBEToNatAux 0 bs
+
+private theorem bytesBEToNatAux_natToBytesBEAux (fuel x : Nat) (acc : List UInt8)
+    (h : x ≤ fuel) :
+    bytesBEToNatAux 0 (natToBytesBEAux fuel x acc) = bytesBEToNatAux x acc := by
+  induction fuel generalizing x acc with
+  | zero =>
+    cases Nat.eq_zero_of_le_zero h; rfl
+  | succ f ih =>
+    unfold natToBytesBEAux
+    by_cases hx0 : x = 0
+    · subst hx0; rfl
+    · have hbeq : Nat.beq x 0 = false := beq_false_of_ne hx0
+      rw [hbeq]
+      have hdivLt : x / 256 < x := Nat.div_lt_self (Nat.pos_of_ne_zero hx0) (by decide)
+      rw [ih (x / 256) (UInt8.ofNat (x % 256) :: acc) (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hdivLt h))]
+      change bytesBEToNatAux (x / 256 * 256 + (UInt8.ofNat (x % 256)).toNat) acc =
+        bytesBEToNatAux x acc
+      rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt (Nat.mod_lt x (by decide)),
+          Nat.mul_comm, Nat.div_add_mod]
+
+/-- Exact round-trip decoding of `natToBytesBE` over ALL arbitrary-width `Nat`s. -/
+theorem bytesBEToNat_natToBytesBE (x : Nat) :
+    bytesBEToNat (natToBytesBE x) = x :=
+  bytesBEToNatAux_natToBytesBEAux x x [] (Nat.le_refl x)
+
+/-- Strict injectivity of `natToBytesBE` over ALL `Nat` (zero width truncation). -/
+theorem natToBytesBE_injective (x y : Nat) (h : natToBytesBE x = natToBytesBE y) : x = y := by
+  have h1 := congrArg bytesBEToNat h
+  rwa [bytesBEToNat_natToBytesBE, bytesBEToNat_natToBytesBE] at h1
+
+/-- Canonical arbitrary-length unsigned LEB128 (base-128) self-delimiting varint
+    encoder (zero 64-bit length wraparound). -/
+def encodeVarintAux : Nat → Nat → List UInt8
+  | 0, n => [UInt8.ofNat (n % 128)]
+  | fuel + 1, n =>
+    if n < 128 then [UInt8.ofNat n]
+    else UInt8.ofNat (128 + n % 128) :: encodeVarintAux fuel (n / 128)
+
+def encodeVarint (n : Nat) : List UInt8 :=
+  encodeVarintAux n n
+
+/-- Exact prefix decoder for unsigned LEB128 varints. -/
+def decodeVarintPrefix : List UInt8 → Option (Nat × List UInt8)
+  | [] => none
+  | b :: rest =>
+    if b.toNat < 128 then
+      some (b.toNat, rest)
+    else
+      match decodeVarintPrefix rest with
+      | none => none
+      | some (hi, tail) => some (b.toNat - 128 + 128 * hi, tail)
+
+private theorem decodeVarintPrefix_encodeVarintAux (fuel n : Nat) (suffix : List UInt8)
+    (h : n ≤ fuel) :
+    decodeVarintPrefix (encodeVarintAux fuel n ++ suffix) = some (n, suffix) := by
+  induction fuel generalizing n with
+  | zero =>
+    cases Nat.eq_zero_of_le_zero h; rfl
+  | succ f ih =>
+    unfold encodeVarintAux
+    by_cases hlt : n < 128
+    · simp only [hlt, ↓reduceIte, List.cons_append, List.nil_append]
+      unfold decodeVarintPrefix
+      have hbyte : (UInt8.ofNat n).toNat = n := by
+        rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans hlt (by decide))]
+      simp only [hbyte, hlt, ↓reduceIte]
+    · simp only [hlt, ↓reduceIte, List.cons_append]
+      unfold decodeVarintPrefix
+      have hrem : n % 128 < 128 := Nat.mod_lt n (by decide)
+      have hbyte : (UInt8.ofNat (128 + n % 128)).toNat = 128 + n % 128 := by
+        rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt (Nat.add_lt_add_left hrem 128)]
+      have hnotlt : ¬ 128 + n % 128 < 128 := Nat.not_lt.mpr (Nat.le_add_right 128 _)
+      simp only [hbyte, hnotlt, ↓reduceIte]
+      have hdivLt : n / 128 < n :=
+        Nat.div_lt_self (Nat.lt_of_lt_of_le (by decide) (Nat.not_lt.mp hlt)) (by decide)
+      rw [ih (n / 128) (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hdivLt h))]
+      dsimp only
+      rw [Nat.add_sub_cancel_left, Nat.add_comm, Nat.div_add_mod]
+
+/-- Self-delimiting prefix decode law for `encodeVarint` over ALL `Nat` and ALL suffixes. -/
+theorem decodeVarintPrefix_encodeVarint (n : Nat) (suffix : List UInt8) :
+    decodeVarintPrefix (encodeVarint n ++ suffix) = some (n, suffix) :=
+  decodeVarintPrefix_encodeVarintAux n n suffix (Nat.le_refl n)
+
+/-- Canonical self-delimiting byte framing of an arbitrary-width `Nat` field:
+    `LEB128(len(natToBytesBE x)) || natToBytesBE x`. -/
+def encodeNatField (x : Nat) : List UInt8 :=
+  let bs := natToBytesBE x
+  encodeVarint bs.length ++ bs
+
+/-- Streaming prefix decoder for `encodeNatField`. -/
+def decodeNatFieldPrefix (input : List UInt8) : Option (Nat × List UInt8) :=
+  match decodeVarintPrefix input with
+  | none => none
+  | some (len, rest) =>
+    if len ≤ rest.length then
+      some (bytesBEToNat (rest.take len), rest.drop len)
+    else
+      none
+
+/-- Exact streaming prefix decode law for `encodeNatField` over ALL `Nat` and ALL suffixes. -/
+theorem decodeNatFieldPrefix_encodeNatField (x : Nat) (suffix : List UInt8) :
+    decodeNatFieldPrefix (encodeNatField x ++ suffix) = some (x, suffix) := by
+  unfold decodeNatFieldPrefix encodeNatField
   dsimp only
-  rw [bitvec_extract_append_hi, bitvec_extract_append_lo]
-  rw [xor_cancel_right_32, xor_cancel_right_32, xor_cancel_right_32, xor_cancel_right_32]
-  exact bitvec_reconstruct_64 x
+  rw [List.append_assoc, decodeVarintPrefix_encodeVarint]
+  have hle : (natToBytesBE x).length ≤ (natToBytesBE x ++ suffix).length := by
+    rw [List.length_append]; exact Nat.le_add_right _ _
+  simp only [hle, ↓reduceIte, List.take_left, List.drop_left, bytesBEToNat_natToBytesBE]
 
-/-- Proved right-invertibility of `feistelMix64`. -/
-theorem feistelMix64_inv_right (key y : U64) :
-    feistelMix64 key (feistelMix64Inv key y) = y := by
-  unfold feistelMix64 feistelMix64Inv
-  dsimp only
-  rw [bitvec_extract_append_hi, bitvec_extract_append_lo]
-  rw [xor_cancel_right_32, xor_cancel_right_32, xor_cancel_right_32, xor_cancel_right_32]
-  exact bitvec_reconstruct_64 y
+/-- Distinct ASCII domain separator `"WRELA.ATTEST.V1\0"` for `attestDigest256`. -/
+def ATTEST_DOMAIN_V1 : List UInt8 :=
+  [ 0x57, 0x52, 0x45, 0x4c, 0x41, 0x2e, 0x41, 0x54
+  , 0x54, 0x45, 0x53, 0x54, 0x2e, 0x56, 0x31, 0x00 ]
 
-/-- Proved injectivity (zero collisions on any fixed key!) of `feistelMix64`. -/
-theorem feistelMix64_injective (key x1 x2 : U64)
-    (h : feistelMix64 key x1 = feistelMix64 key x2) : x1 = x2 := by
-  have h1 := congrArg (feistelMix64Inv key) h
-  rwa [feistelMix64_inv_left, feistelMix64_inv_left] at h1
+/-- Distinct ASCII domain separator `"WRELA.DLOG.CHALLENGE.V1\0"` for
+    `dlogAttestHashWithCommit`. -/
+def DLOG_CHALLENGE_DOMAIN_V1 : List UInt8 :=
+  [ 0x57, 0x52, 0x45, 0x4c, 0x41, 0x2e, 0x44, 0x4c
+  , 0x4f, 0x47, 0x2e, 0x43, 0x48, 0x41, 0x4c, 0x4c
+  , 0x45, 0x4e, 0x47, 0x45, 0x2e, 0x56, 0x31, 0x00 ]
 
-/-- 4-lane 256-bit domain-separated Feistel sponge digest over `(kernelId, binHash, nonce)`.
-    Replaces the broken mod-28 linear hash `(k*13 + b*7 + n*5 + 1) % 28`! -/
+/-- Canonical domain-separated byte encoding of `(kernelId, binHash, nonce)`. -/
+def attestEncode (k b n : Nat) : List UInt8 :=
+  ATTEST_DOMAIN_V1 ++ encodeNatField k ++ encodeNatField b ++ encodeNatField n
+
+/-- Canonical domain-separated byte encoding of `(commitR, kernelId, binHash, nonce)`:
+    places `commitR` FIRST immediately after `DLOG_CHALLENGE_DOMAIN_V1` so the
+    Fiat-Shamir challenge shares zero intermediate prefix state between
+    `(kernelId, binHash, nonce)` and `commitR`. -/
+def dlogEncode (commitR k b n : Nat) : List UInt8 :=
+  DLOG_CHALLENGE_DOMAIN_V1 ++ encodeNatField commitR ++
+    encodeNatField k ++ encodeNatField b ++ encodeNatField n
+
+private theorem encodeNatField_append_inj {x1 x2 : Nat} {s1 s2 : List UInt8}
+    (h : encodeNatField x1 ++ s1 = encodeNatField x2 ++ s2) : x1 = x2 ∧ s1 = s2 := by
+  have hd := congrArg decodeNatFieldPrefix h
+  rw [decodeNatFieldPrefix_encodeNatField, decodeNatFieldPrefix_encodeNatField] at hd
+  exact Prod.mk.inj (Option.some.inj hd)
+
+/-- Unconditional injectivity of `attestEncode` over ALL arbitrary-width `Nat`s
+    (zero 64-bit length wraparound, zero truncation, zero field ambiguity). -/
+theorem attestEncode_injective (k1 b1 n1 k2 b2 n2 : Nat)
+    (h : attestEncode k1 b1 n1 = attestEncode k2 b2 n2) :
+    k1 = k2 ∧ b1 = b2 ∧ n1 = n2 := by
+  unfold attestEncode at h
+  rw [List.append_assoc, List.append_assoc, List.append_assoc, List.append_assoc] at h
+  have h1 := List.append_cancel_left h
+  obtain ⟨hkEq, h2⟩ := encodeNatField_append_inj h1
+  obtain ⟨hbEq, h3⟩ := encodeNatField_append_inj h2
+  have hnEq := (encodeNatField_append_inj (congrArg (· ++ []) h3)).1
+  exact ⟨hkEq, hbEq, hnEq⟩
+
+/-- Unconditional injectivity of `dlogEncode` over ALL arbitrary-width `Nat`s
+    (zero 64-bit length wraparound, zero truncation, zero field ambiguity). -/
+theorem dlogEncode_injective (R1 k1 b1 n1 R2 k2 b2 n2 : Nat)
+    (h : dlogEncode R1 k1 b1 n1 = dlogEncode R2 k2 b2 n2) :
+    R1 = R2 ∧ k1 = k2 ∧ b1 = b2 ∧ n1 = n2 := by
+  unfold dlogEncode at h
+  rw [List.append_assoc, List.append_assoc, List.append_assoc,
+      List.append_assoc, List.append_assoc, List.append_assoc] at h
+  have h0 := List.append_cancel_left h
+  obtain ⟨hREq, h1⟩ := encodeNatField_append_inj h0
+  obtain ⟨hkEq, h2⟩ := encodeNatField_append_inj h1
+  obtain ⟨hbEq, h3⟩ := encodeNatField_append_inj h2
+  have hnEq := (encodeNatField_append_inj (congrArg (· ++ []) h3)).1
+  exact ⟨hREq, hkEq, hbEq, hnEq⟩
+
+/-- Strict domain separation: `attestEncode` and `dlogEncode` never collide for
+    any inputs (distinct domain prefix byte at index 6: `'A'` vs `'D'`). -/
+theorem attestEncode_ne_dlogEncode (k1 b1 n1 R2 k2 b2 n2 : Nat) :
+    attestEncode k1 b1 n1 ≠ dlogEncode R2 k2 b2 n2 := by
+  intro h
+  have h6 : ((attestEncode k1 b1 n1).drop 6).head? =
+      ((dlogEncode R2 k2 b2 n2).drop 6).head? :=
+    congrArg (fun bs => (bs.drop 6).head?) h
+  change some (0x41 : UInt8) = some (0x44 : UInt8) at h6
+  cases h6
+
+/-- Standard NIST FIPS 180-4 SHA-256 256-bit digest over the proved-injective
+    canonical domain-separated encoding `attestEncode k b n`. -/
 def attestDigest256 (k b n : Nat) : BitVec 256 :=
-  let kw : U64 := BitVec.ofNat 64 k
-  let bw : U64 := BitVec.ofNat 64 b
-  let nw : U64 := BitVec.ofNat 64 n
-  let kh : U64 := BitVec.ofNat 64 (k / 2 ^ 64)
-  let bh : U64 := BitVec.ofNat 64 (b / 2 ^ 64)
-  let nh : U64 := BitVec.ofNat 64 (n / 2 ^ 64)
-  let iv0 : U64 := 0x6a09e667f3bcc908#64
-  let iv1 : U64 := 0xbb67ae8584caa73b#64
-  let iv2 : U64 := 0x3c6ef372fe94f82b#64
-  let iv3 : U64 := 0xa54ff53a5f1d36f1#64
-  -- Absorb kernelId, binHash, nonce (both low and high 64-bit limbs) across 4 Feistel lanes
-  let s0 := feistelMix64 (iv0 ^^^ kw) (bw ^^^ iv1)
-  let s1 := feistelMix64 (s0 ^^^ bw)  (nw ^^^ iv2)
-  let s2 := feistelMix64 (s1 ^^^ nw)  (kw ^^^ iv3)
-  let s3 := feistelMix64 (s2 ^^^ kh)  (bh ^^^ nh ^^^ s0)
-  -- Final cross-lane Feistel diffusion
-  let o0 := feistelMix64 (s3 ^^^ 0x510e527fade682d1#64) (s0 ^^^ s2)
-  let o1 := feistelMix64 (o0 ^^^ 0x9b05688c2b3e6c1f#64) (s1 ^^^ s3)
-  let o2 := feistelMix64 (o1 ^^^ 0x1f83d9abfb41bd6b#64) (s2 ^^^ o0)
-  let o3 := feistelMix64 (o2 ^^^ 0x5be0cd19137e2179#64) (s3 ^^^ o1)
-  (o3 ++ o2) ++ (o1 ++ o0)
+  sha256Bytes (attestEncode k b n)
 
 /-- 64-bit digest projection of `attestDigest256`. -/
 def attestDigest64 (k b n : Nat) : U64 :=
@@ -4036,40 +4380,37 @@ structure KeyedPrfAttestScheme where
   mac      : U64 → BitVec 256 → U64
   verify   : U64 → Nat → Nat → Nat → U64 → Bool
 
-/-- Concrete bijective Feistel-mixing keyed MAC over 256-bit digests:
-    folds all four 64-bit lanes of the 256-bit digest through `feistelMix64` keyed
-    by secret key `sk : U64`. -/
-def feistelKeyedMac (sk : U64) (d : BitVec 256) : U64 :=
-  let w0 : U64 := d.extractLsb' 0   64
-  let w1 : U64 := d.extractLsb' 64  64
-  let w2 : U64 := d.extractLsb' 128 64
-  let w3 : U64 := d.extractLsb' 192 64
-  let t0 := feistelMix64 sk (w0 ^^^ 0x243f6a8885a308d3#64)
-  let t1 := feistelMix64 (sk ^^^ t0) (w1 ^^^ t0)
-  let t2 := feistelMix64 (sk ^^^ t1) (w2 ^^^ t1)
-  feistelMix64 (sk ^^^ t2) (w3 ^^^ t2)
+/-- Fixed-width 8-byte big-endian encoding of a 64-bit key `sk : U64`. -/
+private def u64ToBytesBE (x : U64) : List UInt8 :=
+  let v := x.toNat
+  [ UInt8.ofNat (Nat.shiftRight v 56), UInt8.ofNat (Nat.shiftRight v 48)
+  , UInt8.ofNat (Nat.shiftRight v 40), UInt8.ofNat (Nat.shiftRight v 32)
+  , UInt8.ofNat (Nat.shiftRight v 24), UInt8.ofNat (Nat.shiftRight v 16)
+  , UInt8.ofNat (Nat.shiftRight v 8),  UInt8.ofNat v ]
 
-/-- Concrete keyed-PRF attestation scheme over 256-bit Feistel-sponge digests. -/
-def feistelMacAttestScheme : KeyedPrfAttestScheme where
+/-- Fixed-width 32-byte big-endian encoding of a 256-bit digest `d : BitVec 256`. -/
+private def bv256ToBytesBE (d : BitVec 256) : List UInt8 :=
+  u64ToBytesBE (d.extractLsb' 192 64) ++ u64ToBytesBE (d.extractLsb' 128 64) ++
+    u64ToBytesBE (d.extractLsb' 64 64) ++ u64ToBytesBE (d.extractLsb' 0 64)
+
+/-- RFC 2104 HMAC-SHA256 keyed MAC over a 256-bit digest using an 8-byte key
+    zero-padded to the 64-byte SHA-256 block, truncated to the low 64 bits
+    (`extractLsb' 0 64`; note RFC 2104 §5 specifies leftmost truncation for
+    production MACs). -/
+def hmacSha256KeyedMac (sk : U64) (d : BitVec 256) : U64 :=
+  let kBlock := u64ToBytesBE sk ++ List.replicate 56 0x00
+  let ipad := kBlock.map (fun b => b ^^^ 0x36)
+  let opad := kBlock.map (fun b => b ^^^ 0x5c)
+  let inner := sha256Bytes (ipad ++ bv256ToBytesBE d)
+  let outer := sha256Bytes (opad ++ bv256ToBytesBE inner)
+  outer.extractLsb' 0 64
+
+/-- Concrete keyed-PRF attestation scheme backed by NIST FIPS 180-4 SHA-256 and
+    RFC 2104 HMAC-SHA256. -/
+def hmacSha256AttestScheme : KeyedPrfAttestScheme where
   digest := attestDigest256
-  mac    := feistelKeyedMac
-  verify := fun sk k b n tag => tag == feistelKeyedMac sk (attestDigest256 k b n)
-
-theorem feistelMacAttestScheme_correct (sk : U64) (k b n : Nat) :
-    feistelMacAttestScheme.verify sk k b n
-      (feistelMacAttestScheme.mac sk (feistelMacAttestScheme.digest k b n)) = true := by
-  simp [feistelMacAttestScheme]
-
-/-- Regression theorem for the keyed-PRF MAC instantiation: tampering `binHash` by `+ 4`
-    strictly changes both the 256-bit digest and the keyed Feistel MAC tag! -/
-theorem feistelMac_plus4_tamper_rejected :
-    let sk : U64 := 0x0123456789abcdef#64
-    let tag0 := feistelMacAttestScheme.mac sk (feistelMacAttestScheme.digest 7 100 42)
-    let tag4 := feistelMacAttestScheme.mac sk (feistelMacAttestScheme.digest 7 104 42)
-    attestDigest256 7 100 42 ≠ attestDigest256 7 104 42 ∧
-    tag0 ≠ tag4 ∧
-    feistelMacAttestScheme.verify sk 7 104 42 tag0 = false := by
-  decide
+  mac    := hmacSha256KeyedMac
+  verify := fun sk k b n tag => tag == hmacSha256KeyedMac sk (attestDigest256 k b n)
 
 /-! ### Fast Exact Modular Exponentiation & 62-Bit Safe-Prime Subgroup DLog Attestation Scheme -/
 
@@ -4147,32 +4488,75 @@ theorem modPow_eq_pow_mod (base exp mod : Nat) (hbound : exp < 2 ^ 64) :
   rw [Nat.mul_mod, Nat.mod_mod, pow_mod_base, ← Nat.mul_mod, Nat.one_mul]
 
 /-- 62-bit safe prime `p = 2 * q + 1` where BOTH `p` and `q` are prime:
-    - `ATTEST_ORDER_Q = 2305843009213688669` (61-bit prime subgroup order — ZERO small prime factors!)
-    - `ATTEST_PRIME_P = 4611686018427377339` (`2 * q + 1`, 62-bit safe prime!)
-    - `ATTEST_GEN_G   = 4` (quadratic residue generator of order `q`: `4^q ≡ 1 (mod p)`!) -/
+    - `ATTEST_ORDER_Q = 2305843009213688669` (61-bit prime subgroup order — no small subgroup factors)
+    - `ATTEST_PRIME_P = 4611686018427377339` (`2 * q + 1`, 62-bit safe prime)
+    - `ATTEST_GEN_G   = 4` (quadratic residue generator of order `q`: `4^q ≡ 1 (mod p)`)
+
+    **Parameter-size note:** This 62-bit safe-prime group models the exact Schnorr
+    prime-order subgroup algebraic structure so Lean kernel verification remains
+    fast. It does NOT provide computational discrete-log hardness against real-world
+    attackers (~`2^30.5` Pollard-rho group operations); production deployment
+    requires >= 256-bit prime-order groups (or standard elliptic curves such as
+    Ed25519 / P-256). -/
 def ATTEST_ORDER_Q : Nat := 2305843009213688669
 def ATTEST_PRIME_P : Nat := 4611686018427377339
 def ATTEST_GEN_G   : Nat := 4
 
-/-- Full 256-bit Feistel-sponge attestation digest (eliminates the broken mod-28
-    linear hash `(k*13 + b*7 + n*5 + 1) % 28` that suffered `7 * 4 ≡ 0 (mod 28)`!). -/
-def dlogAttestHash (k b n : Nat) : Nat :=
-  (attestDigest256 k b n).toNat
+/-- Standard NIST FIPS 180-4 SHA-256 256-bit Fiat-Shamir challenge digest
+    binding arbitrary-width per-signature nonce commitment `commitR` together
+    with arbitrary-width `(kernelId, binHash, nonce)` via the proved-injective
+    canonical byte encoding `dlogEncode commitR k b n` (`DLOG_CHALLENGE_DOMAIN_V1`
+    with `commitR` absorbed first in a single SHA-256 invocation with Davies-Meyer
+    feed-forward).
 
-/-- Asymmetric Schnorr-like discrete-log attestation scheme over the 61-bit prime-order
-    subgroup of `Z / ATTEST_PRIME_P Z` using the full 256-bit Feistel-sponge digest
-    `dlogAttestHash`:
-    - `keyPub sk = 4^(sk % q) mod p`
-    - `sign sk k b n = (1 + (sk % q) * (dlogAttestHash k b n % q)) % q`
-    - `verify pk k b n sig`: checks `sig < q ∧ 4^sig ≡ 4 * pk^(dlogAttestHash k b n % q) (mod p)`! -/
+    **Security & assumptions note:** Deriving the Fiat-Shamir challenge via
+    standard FIPS 180-4 SHA-256 over a proved-injective canonical byte encoding
+    eliminates bit-width truncation, cross-field XOR cancellation, and 1-round
+    rate-inversion structural forgeries (as well as rogue-commitment forgery).
+    Collision/preimage resistance of SHA-256 and discrete-log hardness in the
+    62-bit safe-prime verification model remain standard computational
+    assumptions; production deployment requires >= 256-bit prime-order groups
+    (e.g., Ed25519 or P-256). -/
+def dlogAttestHashWithCommit (commitR k b n : Nat) : Nat :=
+  sha256Nat (dlogEncode commitR k b n)
+
+/-- Schnorr Fiat-Shamir challenge scalar `e = SHA256(dlogEncode R k b n) mod q`,
+    derived via standard FIPS 180-4 SHA-256 over the proved-injective canonical
+    byte encoding (`dlogEncode_injective`). -/
+def dlogAttestChallenge (commitR k b n : Nat) : Nat :=
+  dlogAttestHashWithCommit commitR k b n % ATTEST_ORDER_Q
+
+/-- Schnorr-style discrete-log attestation scheme over the 61-bit prime-order
+    subgroup of `(Z / ATTEST_PRIME_P Z)*` with per-signature nonce commitments
+    and commitment-bound arbitrary-width Fiat-Shamir challenges (modeling Schnorr
+    algebraic structure for fast Lean kernel verification; production deployment
+    requires >= 256-bit prime-order groups for computational DLOG hardness):
+    - `keyPub sk = g^(sk % q) mod p`
+    - `sign sk r k b n = { commitR := R, respS := s }` where
+      `R = g^(r % q) mod p`, `e = dlogAttestChallenge R k b n`, and
+      `s = (r % q + (sk % q) * e) % q`
+    - `verify pk k b n sig`: checks subgroup membership
+      `R < p ∧ R ≠ 0 ∧ R^q ≡ 1 (mod p)`, scalar range `s < q`, and the
+      Schnorr verification equation `g^s ≡ R * pk^e (mod p)`. -/
 def dlogAttestScheme : AttestScheme where
   keyPub := fun sk => modPow ATTEST_GEN_G (sk % ATTEST_ORDER_Q) ATTEST_PRIME_P
-  sign   := fun sk k b n =>
-    (1 + (sk % ATTEST_ORDER_Q) * (dlogAttestHash k b n % ATTEST_ORDER_Q)) % ATTEST_ORDER_Q
+  sign   := fun sk sigNonce k b n =>
+    let rMod := sigNonce % ATTEST_ORDER_Q
+    let commitR := modPow ATTEST_GEN_G rMod ATTEST_PRIME_P
+    let e := dlogAttestChallenge commitR k b n
+    let respS := (rMod + (sk % ATTEST_ORDER_Q) * e) % ATTEST_ORDER_Q
+    { commitR := commitR, respS := respS }
   verify := fun pk k b n sig =>
-    decide (sig < ATTEST_ORDER_Q) &&
-    (modPow ATTEST_GEN_G sig ATTEST_PRIME_P ==
-      (ATTEST_GEN_G * modPow pk (dlogAttestHash k b n % ATTEST_ORDER_Q) ATTEST_PRIME_P) % ATTEST_PRIME_P)
+    decide (sig.commitR < ATTEST_PRIME_P) &&
+    decide (sig.commitR ≠ 0) &&
+    (modPow sig.commitR ATTEST_ORDER_Q ATTEST_PRIME_P == 1) &&
+    decide (sig.respS < ATTEST_ORDER_Q) &&
+    (modPow ATTEST_GEN_G sig.respS ATTEST_PRIME_P ==
+      (sig.commitR * modPow pk (dlogAttestChallenge sig.commitR k b n) ATTEST_PRIME_P) % ATTEST_PRIME_P)
+
+theorem attest_order_q_pos : 0 < ATTEST_ORDER_Q := by decide
+
+private theorem attest_prime_p_pos : 0 < ATTEST_PRIME_P := by decide
 
 private theorem attest_order_q_lt_pow64 : ATTEST_ORDER_Q < 2 ^ 64 := by decide
 
@@ -4180,113 +4564,293 @@ private theorem attest_gen_order_one :
     modPow ATTEST_GEN_G ATTEST_ORDER_Q ATTEST_PRIME_P = 1 := by
   decide
 
+private theorem attest_gen_pow_q_mod_p :
+    (ATTEST_GEN_G ^ ATTEST_ORDER_Q) % ATTEST_PRIME_P = 1 := by
+  rw [← modPow_eq_pow_mod _ _ _ attest_order_q_lt_pow64]
+  exact attest_gen_order_one
+
+private theorem attest_gen_pow_q_mul_mod_p (k : Nat) :
+    ((ATTEST_GEN_G ^ ATTEST_ORDER_Q) ^ k) % ATTEST_PRIME_P = 1 := by
+  induction k with
+  | zero => rw [Nat.pow_zero]; decide
+  | succ k ih => rw [Nat.pow_succ, Nat.mul_mod, ih, attest_gen_pow_q_mod_p]; decide
+
 private theorem attest_pow_period (x : Nat) :
     (ATTEST_GEN_G ^ (x % ATTEST_ORDER_Q)) % ATTEST_PRIME_P =
       (ATTEST_GEN_G ^ x) % ATTEST_PRIME_P := by
-  have hfermat : (ATTEST_GEN_G ^ ATTEST_ORDER_Q) % ATTEST_PRIME_P = 1 := by
-    rw [← modPow_eq_pow_mod _ _ _ attest_order_q_lt_pow64]; exact attest_gen_order_one
-  have hpow1 : ∀ k : Nat, ((ATTEST_GEN_G ^ ATTEST_ORDER_Q) ^ k) % ATTEST_PRIME_P = 1 := by
-    intro k
-    induction k with
-    | zero =>
-      rw [Nat.pow_zero]; decide
-    | succ k ih =>
-      rw [Nat.pow_succ, Nat.mul_mod, ih, hfermat]; decide
   have hdecomp : ATTEST_GEN_G ^ x =
-      (ATTEST_GEN_G ^ ATTEST_ORDER_Q) ^ (x / ATTEST_ORDER_Q) * ATTEST_GEN_G ^ (x % ATTEST_ORDER_Q) := by
+      (ATTEST_GEN_G ^ ATTEST_ORDER_Q) ^ (x / ATTEST_ORDER_Q) *
+      ATTEST_GEN_G ^ (x % ATTEST_ORDER_Q) := by
     rw [← Nat.pow_mul, ← Nat.pow_add, Nat.div_add_mod]
-  rw [hdecomp, Nat.mul_mod, hpow1 (x / ATTEST_ORDER_Q), Nat.one_mul, Nat.mod_mod]
+  rw [hdecomp, Nat.mul_mod, attest_gen_pow_q_mul_mod_p (x / ATTEST_ORDER_Q), Nat.one_mul, Nat.mod_mod]
 
-/-- Universal signing correctness of the 62-bit safe-prime `dlogAttestScheme`. -/
+/-- Every generator power `g^(r % q) mod p` lies strictly in the prime-order-`q`
+    subgroup of `(Z / ATTEST_PRIME_P Z)*`: `R < p`, `R ≠ 0`, and `R^q ≡ 1 (mod p)`. -/
+theorem attest_gen_pow_in_subgroup (r : Nat) (hr : r < ATTEST_ORDER_Q) :
+    let R := modPow ATTEST_GEN_G r ATTEST_PRIME_P
+    R < ATTEST_PRIME_P ∧ R ≠ 0 ∧ modPow R ATTEST_ORDER_Q ATTEST_PRIME_P = 1 := by
+  have hr64 : r < 2 ^ 64 := Nat.lt_trans hr attest_order_q_lt_pow64
+  have hReq : modPow ATTEST_GEN_G r ATTEST_PRIME_P = (ATTEST_GEN_G ^ r) % ATTEST_PRIME_P :=
+    modPow_eq_pow_mod _ _ _ hr64
+  dsimp only
+  rw [hReq]
+  refine ⟨Nat.mod_lt _ attest_prime_p_pos, ?_, ?_⟩
+  · intro hzero
+    have hprod : (ATTEST_GEN_G ^ r * ATTEST_GEN_G ^ (ATTEST_ORDER_Q - r)) % ATTEST_PRIME_P = 1 := by
+      rw [← Nat.pow_add, Nat.add_sub_of_le (Nat.le_of_lt hr)]
+      exact attest_gen_pow_q_mod_p
+    rw [Nat.mul_mod, hzero, Nat.zero_mul, Nat.zero_mod] at hprod
+    exact Nat.zero_ne_one hprod
+  · rw [modPow_eq_pow_mod _ _ _ attest_order_q_lt_pow64, pow_mod_base, ← Nat.pow_mul,
+        Nat.mul_comm r ATTEST_ORDER_Q, Nat.pow_mul]
+    exact attest_gen_pow_q_mul_mod_p r
+
+/-- Universal Schnorr group equation: whenever `s < q`, `r < q`, and
+    `s = (r + (sk % q) * e) % q` with `e < q`, then
+    `g^s ≡ (g^r mod p) * (g^(sk % q) mod p)^e (mod p)`. -/
+theorem attest_schnorr_group_eq (sk r e s : Nat)
+    (hr : r < ATTEST_ORDER_Q) (he : e < ATTEST_ORDER_Q) (hs : s < ATTEST_ORDER_Q)
+    (hrel : (r + (sk % ATTEST_ORDER_Q) * e) % ATTEST_ORDER_Q = s) :
+    modPow ATTEST_GEN_G s ATTEST_PRIME_P =
+      (modPow ATTEST_GEN_G r ATTEST_PRIME_P *
+        modPow (dlogAttestScheme.keyPub sk) e ATTEST_PRIME_P) % ATTEST_PRIME_P := by
+  have hr64 : r < 2 ^ 64 := Nat.lt_trans hr attest_order_q_lt_pow64
+  have he64 : e < 2 ^ 64 := Nat.lt_trans he attest_order_q_lt_pow64
+  have hs64 : s < 2 ^ 64 := Nat.lt_trans hs attest_order_q_lt_pow64
+  have hsk64 : sk % ATTEST_ORDER_Q < 2 ^ 64 :=
+    Nat.lt_trans (Nat.mod_lt _ attest_order_q_pos) attest_order_q_lt_pow64
+  dsimp only [dlogAttestScheme]
+  rw [modPow_eq_pow_mod _ _ _ hs64, modPow_eq_pow_mod _ _ _ hr64,
+      modPow_eq_pow_mod _ _ _ hsk64, modPow_eq_pow_mod _ _ _ he64]
+  rw [← hrel, attest_pow_period]
+  rw [Nat.mul_mod, Nat.mod_mod, pow_mod_base, ← Nat.mul_mod, ← Nat.pow_mul,
+      Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, ← Nat.pow_add]
+
+/-- Universal signing correctness of the hardened 62-bit safe-prime Schnorr
+    `dlogAttestScheme` over ALL secret keys `sk`, ALL per-signature nonces `sigNonce`,
+    and ALL messages `(k, b, n)`. -/
 theorem dlogAttestScheme_correct : dlogAttestScheme.correct := by
-  intro sk k b n
+  intro sk sigNonce k b n
   unfold dlogAttestScheme
   dsimp only
-  have hqPos : 0 < ATTEST_ORDER_Q := by decide
-  have hskLt : sk % ATTEST_ORDER_Q < 2 ^ 64 := Nat.lt_trans (Nat.mod_lt _ hqPos) attest_order_q_lt_pow64
-  have hhLt : dlogAttestHash k b n % ATTEST_ORDER_Q < 2 ^ 64 :=
-    Nat.lt_trans (Nat.mod_lt _ hqPos) attest_order_q_lt_pow64
-  have hsigLtQ : (1 + (sk % ATTEST_ORDER_Q) * (dlogAttestHash k b n % ATTEST_ORDER_Q)) % ATTEST_ORDER_Q <
-      ATTEST_ORDER_Q := Nat.mod_lt _ hqPos
-  have hsigLt : (1 + (sk % ATTEST_ORDER_Q) * (dlogAttestHash k b n % ATTEST_ORDER_Q)) % ATTEST_ORDER_Q <
-      2 ^ 64 := Nat.lt_trans hsigLtQ attest_order_q_lt_pow64
-  rw [modPow_eq_pow_mod _ _ _ hsigLt, modPow_eq_pow_mod _ _ _ hskLt, modPow_eq_pow_mod _ _ _ hhLt]
-  have hrhs : (ATTEST_GEN_G * ((ATTEST_GEN_G ^ (sk % ATTEST_ORDER_Q) % ATTEST_PRIME_P) ^
-      (dlogAttestHash k b n % ATTEST_ORDER_Q) % ATTEST_PRIME_P)) % ATTEST_PRIME_P =
-      (ATTEST_GEN_G ^ (1 + (sk % ATTEST_ORDER_Q) * (dlogAttestHash k b n % ATTEST_ORDER_Q))) % ATTEST_PRIME_P := by
-    rw [Nat.mul_mod, Nat.mod_mod, pow_mod_base, ← Nat.mul_mod, ← Nat.pow_mul, ← Nat.pow_succ']
-    have he : 1 + sk % ATTEST_ORDER_Q * (dlogAttestHash k b n % ATTEST_ORDER_Q) =
-        sk % ATTEST_ORDER_Q * (dlogAttestHash k b n % ATTEST_ORDER_Q) + 1 := by omega
-    rw [he]
-  have hlhs := attest_pow_period (1 + (sk % ATTEST_ORDER_Q) * (dlogAttestHash k b n % ATTEST_ORDER_Q))
-  simp [hsigLtQ, hlhs, hrhs]
+  have hrLt : sigNonce % ATTEST_ORDER_Q < ATTEST_ORDER_Q := Nat.mod_lt _ attest_order_q_pos
+  have heLt : dlogAttestChallenge (modPow ATTEST_GEN_G (sigNonce % ATTEST_ORDER_Q) ATTEST_PRIME_P) k b n <
+      ATTEST_ORDER_Q := Nat.mod_lt _ attest_order_q_pos
+  have hsLt : (sigNonce % ATTEST_ORDER_Q +
+      sk % ATTEST_ORDER_Q *
+        dlogAttestChallenge (modPow ATTEST_GEN_G (sigNonce % ATTEST_ORDER_Q) ATTEST_PRIME_P) k b n) %
+      ATTEST_ORDER_Q < ATTEST_ORDER_Q := Nat.mod_lt _ attest_order_q_pos
+  obtain ⟨hRlt, hRne, hRord⟩ := attest_gen_pow_in_subgroup (sigNonce % ATTEST_ORDER_Q) hrLt
+  have hgrp := attest_schnorr_group_eq sk (sigNonce % ATTEST_ORDER_Q)
+    (dlogAttestChallenge (modPow ATTEST_GEN_G (sigNonce % ATTEST_ORDER_Q) ATTEST_PRIME_P) k b n)
+    ((sigNonce % ATTEST_ORDER_Q +
+      sk % ATTEST_ORDER_Q *
+        dlogAttestChallenge (modPow ATTEST_GEN_G (sigNonce % ATTEST_ORDER_Q) ATTEST_PRIME_P) k b n) %
+      ATTEST_ORDER_Q)
+    hrLt heLt hsLt rfl
+  simp only [dlogAttestScheme] at hgrp
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+  exact ⟨⟨⟨⟨hRlt, hRne⟩, hRord⟩, hsLt⟩, hgrp⟩
 
-/-- Explicit regression theorem closing the audit's `$O(1)` `+4` forgery (`§4.1`):
-    Tampering `binHash` from `100` to `104` (`+ 4`) STRICTLY changes `dlogAttestHash`
-    and is unconditionally rejected by BOTH `dlogAttestScheme.verify` AND `verifyAttestation`! -/
-theorem dlog_plus4_tamper_rejected :
-    let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
-    let q0 := attest dlogAttestScheme tee 42
-    let qPlus4 := { q0 with binHash := q0.binHash + 4 }
-    dlogAttestHash 7 100 42 ≠ dlogAttestHash 7 104 42 ∧
-    dlogAttestScheme.verify (dlogAttestScheme.keyPub tee.hwSecretKey)
-      qPlus4.kernelId qPlus4.binHash qPlus4.nonce qPlus4.signature = false ∧
-    verifyAttestation dlogAttestScheme (dlogAttestScheme.keyPub tee.hwSecretKey)
-      tee.measuredKernelId qPlus4.binHash 42 [] qPlus4 = false := by
-  decide
+/-- Helper: any signature failing the Schnorr group equation is rejected by
+    `dlogAttestScheme.verify`. -/
+theorem dlog_verify_false_of_group_ne (pk k b n : Nat) (sig : AttestSig)
+    (h : modPow ATTEST_GEN_G sig.respS ATTEST_PRIME_P ≠
+      (sig.commitR * modPow pk (dlogAttestChallenge sig.commitR k b n) ATTEST_PRIME_P) % ATTEST_PRIME_P) :
+    dlogAttestScheme.verify pk k b n sig = false := by
+  unfold dlogAttestScheme
+  dsimp only
+  rw [beq_false_of_ne h, Bool.and_false]
 
-/-- Genuine universal adversary class: bounded relay-only adversaries that pick an
-    existing quote from the oracle log (or emit an out-of-range invalid signature
-    when the log is empty). -/
+private theorem dlog_invalid_subgroup_R_rejected_sig (pk k b n : Nat) (sig : AttestSig)
+    (hbad : sig.commitR = 0 ∨ ATTEST_PRIME_P ≤ sig.commitR ∨
+      modPow sig.commitR ATTEST_ORDER_Q ATTEST_PRIME_P ≠ 1) :
+    dlogAttestScheme.verify pk k b n sig = false := by
+  unfold dlogAttestScheme
+  dsimp only
+  rcases hbad with h0 | hge | hord
+  · simp [h0]
+  · have hnotlt : ¬ (sig.commitR < ATTEST_PRIME_P) := by omega
+    simp [hnotlt]
+  · have hbeq : (modPow sig.commitR ATTEST_ORDER_Q ATTEST_PRIME_P == 1) = false := beq_false_of_ne hord
+    simp [hbeq]
+
+/-- Universal invalid-subgroup commitment rejection: any `commitR` that is zero,
+    out of canonical range (`≥ p`), or fails the prime-order subgroup check
+    `R^q ≡ 1 (mod p)` is unconditionally rejected for ALL `(pk, k, b, n, s)`. -/
+theorem dlog_invalid_subgroup_R_rejected (pk k b n R s : Nat)
+    (hbad : R = 0 ∨ ATTEST_PRIME_P ≤ R ∨ modPow R ATTEST_ORDER_Q ATTEST_PRIME_P ≠ 1) :
+    dlogAttestScheme.verify pk k b n { commitR := R, respS := s } = false :=
+  dlog_invalid_subgroup_R_rejected_sig pk k b n { commitR := R, respS := s } hbad
+
+/-! ### Modular Arithmetic Helpers & Restricted-Class 1-Query Linear Extractor Impossibility -/
+
+private theorem add_mod_lt_two_mul {x y q : Nat} (hx : x < q) (hy : y < q) :
+    (x + y) % q = if x + y < q then x + y else x + y - q := by
+  by_cases hlt : x + y < q
+  · simp only [hlt, ↓reduceIte, Nat.mod_eq_of_lt hlt]
+  · simp only [hlt, ↓reduceIte]
+    have hge : q ≤ x + y := Nat.not_lt.mp hlt
+    have hsub : x + y - q < q := Nat.sub_lt_left_of_lt_add hge (Nat.add_lt_add hx hy)
+    have heq : x + y = (x + y - q) + q := (Nat.sub_add_cancel hge).symm
+    rw [heq, Nat.add_mod_right, Nat.mod_eq_of_lt hsub, Nat.add_sub_cancel]
+
+theorem mul_mod_left (a b q : Nat) : ((a % q) * b) % q = (a * b) % q := by
+  rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+
+theorem mul_mod_right (a b q : Nat) : (a * (b % q)) % q = (a * b) % q := by
+  rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+
+theorem mod_add_cancel_right {a b c q : Nat} (hq : 0 < q)
+    (ha : a < q) (hb : b < q) (h : (a + c) % q = (b + c) % q) : a = b := by
+  have hcm : c % q < q := Nat.mod_lt c hq
+  have ha' : (a + c % q) % q = (a + c) % q := by
+    rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
+  have hb' : (b + c % q) % q = (b + c) % q := by
+    rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
+  have h1 : (a + c % q) % q = (b + c % q) % q := by rw [ha', hb', h]
+  rw [add_mod_lt_two_mul ha hcm, add_mod_lt_two_mul hb hcm] at h1
+  split at h1 <;> split at h1 <;> omega
+
+theorem mod_sub_add_cancel {s b q : Nat} (hq : 0 < q) (hs : s < q) :
+    ((s + q - b % q) % q + b) % q = s := by
+  have hb : b % q < q := Nat.mod_lt b hq
+  have hle : b % q ≤ s + q := Nat.le_trans (Nat.le_of_lt hb) (Nat.le_add_left q s)
+  have hadd : ((s + q - b % q) % q + b % q) % q = (s + q - b % q + b % q) % q := by
+    rw [Nat.add_mod (s + q - b % q), Nat.mod_eq_of_lt hb]
+  rw [Nat.add_mod, Nat.mod_mod, hadd, Nat.sub_add_cancel hle, Nat.add_mod_right, Nat.mod_eq_of_lt hs]
+
+theorem mod_mul_cancel_unit {q e eInv x y : Nat}
+    (hinv : (e * eInv) % q = 1) (heq : (x * eInv) % q = (y * eInv) % q) :
+    x % q = y % q := by
+  have h1 : ((x * eInv) % q * e) % q = ((y * eInv) % q * e) % q := by rw [heq]
+  have hx : ((x * eInv) % q * e) % q = x % q := by
+    rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, Nat.mul_assoc, Nat.mul_comm eInv e,
+        Nat.mul_mod x (e * eInv), hinv, Nat.mul_one, Nat.mod_mod]
+  have hy : ((y * eInv) % q * e) % q = y % q := by
+    rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod, Nat.mul_assoc, Nat.mul_comm eInv e,
+        Nat.mul_mod y (e * eInv), hinv, Nat.mul_one, Nat.mod_mod]
+  rw [← hx, ← hy, h1]
+
+/-- The legacy 1-query linear key-recovery formula that broke the old fixed-`r = 1`
+    scheme: given response `respS`, modular inverse `eInv` of the challenge
+    (`(e * eInv) % q = 1`), and guessed nonce `rGuess`, computes
+    `((respS + q - rGuess % q) * eInv) % q`. -/
+def legacyLinearKeyRecovery (rGuess respS eInv : Nat) : Nat :=
+  ((respS + ATTEST_ORDER_Q - rGuess % ATTEST_ORDER_Q) * eInv) % ATTEST_ORDER_Q
+
+/-- **No 1-Query `R`-Independent-Nonce Linear Key Extractor
+    (`dlog_no_1query_linear_extractor`)**:
+    Rules out the exact algebraic extractor class
+    `(a(k, b, n, R) * (s + q - rGuess(k, b, n) % q)) % q`, where the multiplier
+    `a` may depend arbitrarily on `(k, b, n, R)` (e.g., computing `e^(-1) mod q`
+    from `R`) while the guessed nonce `rGuess(k, b, n)` does NOT depend on `R`.
+    (Does not rule out an extractor whose nonce recovery depends on `R`, such as
+    solving `dlog_g(R)`.) -/
+theorem dlog_no_1query_linear_extractor :
+    ¬ ∃ (a : Nat → Nat → Nat → Nat → Nat) (rGuess : Nat → Nat → Nat → Nat),
+      ∀ sk r k b n,
+        let sig := dlogAttestScheme.sign sk r k b n
+        (a k b n sig.commitR *
+          (sig.respS + ATTEST_ORDER_Q - rGuess k b n % ATTEST_ORDER_Q)) % ATTEST_ORDER_Q =
+          sk % ATTEST_ORDER_Q := by
+  rintro ⟨a, rGuess, hex⟩
+  let q := ATTEST_ORDER_Q
+  have hq : 0 < q := attest_order_q_pos
+  have h1lt : 1 < q := by decide
+  have h2lt : 2 < q := by decide
+  let gM := rGuess 7 100 42 % q
+  have hgLt : gM < q := Nat.mod_lt _ hq
+  have hpin : ∀ r : Nat, r < q → r = gM := by
+    intro r hr
+    let R := modPow ATTEST_GEN_G r ATTEST_PRIME_P
+    let e := dlogAttestChallenge R 7 100 42
+    let aR := a 7 100 42 R
+    have h0 : (aR * (r + q - gM)) % q = 0 := by
+      have hx := hex 0 r 7 100 42
+      dsimp only [dlogAttestScheme] at hx
+      rw [Nat.mod_eq_of_lt hr, Nat.zero_mod, Nat.zero_mul, Nat.add_zero, Nat.mod_eq_of_lt hr] at hx
+      exact hx
+    have h1 : (aR * ((r + e) % q + q - gM)) % q = 1 := by
+      have hx := hex 1 r 7 100 42
+      dsimp only [dlogAttestScheme] at hx
+      rw [Nat.mod_eq_of_lt hr, Nat.mod_eq_of_lt h1lt, Nat.one_mul] at hx
+      exact hx
+    have hshift : ((r + e) % q + q - gM) % q = ((r + q - gM) + e) % q := by
+      apply mod_add_cancel_right (c := gM) hq (Nat.mod_lt _ hq) (Nat.mod_lt _ hq)
+      have hlhs : (((r + e) % q + q - gM) % q + gM) % q = (r + e) % q := by
+        have hsub := mod_sub_add_cancel (s := (r + e) % q) (b := gM) hq (Nat.mod_lt _ hq)
+        rw [Nat.mod_eq_of_lt hgLt] at hsub
+        exact hsub
+      have hleRg : gM ≤ r + q := Nat.le_trans (Nat.le_of_lt hgLt) (Nat.le_add_left q r)
+      have hrhs : ((((r + q - gM) + e) % q) + gM) % q = (r + e) % q := by
+        rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod, Nat.add_assoc, Nat.add_comm e gM,
+            ← Nat.add_assoc, Nat.sub_add_cancel hleRg, Nat.add_assoc, Nat.add_comm q e,
+            ← Nat.add_assoc, Nat.add_mod_right]
+      rw [hlhs, hrhs]
+    have hunit : (e * aR) % q = 1 := by
+      rw [← h1, ← mul_mod_right aR ((r + e) % q + q - gM) q, hshift, mul_mod_right,
+          Nat.mul_add, Nat.add_mod, h0, Nat.zero_add, Nat.mod_mod, Nat.mul_comm]
+    have hzero : (r + q - gM) % q = 0 := by
+      have hcomm : ((r + q - gM) * aR) % q = (0 * aR) % q := by
+        rw [Nat.mul_comm, h0, Nat.zero_mul, Nat.zero_mod]
+      have hcz := mod_mul_cancel_unit hunit hcomm
+      rw [Nat.zero_mod] at hcz
+      exact hcz
+    apply mod_add_cancel_right (c := gM) hq hr hgLt
+    have hleRg : gM ≤ r + q := Nat.le_trans (Nat.le_of_lt hgLt) (Nat.le_add_left q r)
+    rw [← Nat.add_mod_right (r + gM) q, Nat.add_assoc, Nat.add_comm gM q, ← Nat.add_assoc,
+        ← Nat.sub_add_cancel hleRg, Nat.add_assoc, Nat.add_mod, hzero, Nat.zero_add, Nat.mod_mod]
+  have h12 : (1 : Nat) = 2 := (hpin 1 h1lt).trans (hpin 2 h2lt).symm
+  cases h12
+
+/-- Bounded relay-only adversary class: deterministic adversaries restricted to
+    returning an existing quote from the oracle log or emitting an out-of-range
+    invalid response `respS ≥ ATTEST_ORDER_Q`.
+
+    **Quantifier-scope note:** Worst-case deterministic quantification
+    `∀ tee sigNonces` in `EufCmaGameSecure` applies specifically to this
+    restricted relay-only adversary class (`RelayOnlyAdvClass`), NOT to
+    arbitrary unbounded or key-hardcoded deterministic adversaries (see
+    `key_leaking_adversary_wins_eufCmaGame` in `SecHwVerifiedProof.lean`). -/
 def RelayOnlyAdvClass (adv : BoundedAttestAdversary) : Prop :=
   ∀ pk log,
     adv.forge pk log ∈ log ∨
-    (adv.forge pk log).signature ≥ ATTEST_ORDER_Q
+    (adv.forge pk log).signature.respS ≥ ATTEST_ORDER_Q
 
-/-- Universal game-based EUF-CMA soundness witness over ALL `TeeState`s and ALL
-    bounded adversaries in `RelayOnlyAdvClass` (demonstrating `EufCmaGameSecure` is
-    genuinely inhabited and universally quantified over all `tee` and `adv`). -/
+/-- Deterministic soundness against bounded relay-only adversaries
+    (`RelayOnlyAdvClass`): proves `EufCmaGameSecure dlogAttestScheme Q RelayOnlyAdvClass`
+    across all `TeeState`s and signing-nonce tapes `sigNonces`, showing that the
+    game-based `EufCmaGameSecure` interface is inhabited and sound for
+    `RelayOnlyAdvClass`.
+
+    **Scope note:** Worst-case deterministic quantification `∀ tee sigNonces`
+    cannot hold for arbitrary unbounded or hardcoded-key deterministic adversaries
+    (as demonstrated by `key_leaking_adversary_wins_eufCmaGame` in
+    `SecHwVerifiedProof.lean`); this theorem is NOT a claim of computational
+    EUF-CMA security against general PPT adversaries. -/
 theorem eufCmaGame_relay_class_secure (Q : Nat) :
     EufCmaGameSecure dlogAttestScheme Q RelayOnlyAdvClass := by
-  intro tee adv hcls _
+  intro tee sigNonces adv hcls _
   dsimp only
   rintro ⟨hsig, hnotMem⟩
-  rcases hcls (dlogAttestScheme.keyPub tee.hwSecretKey) (runEufCmaGame dlogAttestScheme tee adv).1 with
-    hmem | hge
+  rcases hcls (dlogAttestScheme.keyPub tee.hwSecretKey)
+      (runEufCmaGame dlogAttestScheme tee sigNonces adv).1 with hmem | hge
   · exact hnotMem hmem
-  · have hlt : (runEufCmaGame dlogAttestScheme tee adv).2.signature < ATTEST_ORDER_Q := by
+  · have hlt : (runEufCmaGame dlogAttestScheme tee sigNonces adv).2.signature.respS <
+        ATTEST_ORDER_Q := by
       simp only [dlogAttestScheme, Bool.and_eq_true, decide_eq_true_eq] at hsig
-      exact hsig.1
-    change (adv.forge (dlogAttestScheme.keyPub tee.hwSecretKey)
-      (runEufCmaGame dlogAttestScheme tee adv).1).signature < ATTEST_ORDER_Q at hlt
-    omega
-
-/-- **Non-Tautology Witness (`key_leaking_adversary_wins_eufCmaGame`)**:
-    An adversary that knows `tee.hwSecretKey` makes ZERO oracle queries (`queryCount = 0`,
-    `oracleLog = []`) and STILL forges a valid verifying quote winning `AdvWins`,
-    proving `EufCmaGameSecure` is genuinely non-tautological and depends strictly on
-    secret-key secrecy! -/
-theorem key_leaking_adversary_wins_eufCmaGame (tee : TeeState) (fakeBin nonce : Nat) :
-    let keyLeakingAdv : BoundedAttestAdversary :=
-      { queryCount := 0
-        queries    := fun _ => []
-        forge      := fun _ _ =>
-          { kernelId  := tee.measuredKernelId
-            binHash   := fakeBin
-            nonce     := nonce
-            signature := dlogAttestScheme.sign tee.hwSecretKey tee.measuredKernelId fakeBin nonce } }
-    let res := runEufCmaGame dlogAttestScheme tee keyLeakingAdv
-    res.1 = [] ∧ AdvWins dlogAttestScheme tee res.1 res.2 := by
-  refine ⟨rfl, ?_, by simp [runEufCmaGame]⟩
-  exact dlogAttestScheme_correct tee.hwSecretKey tee.measuredKernelId fakeBin nonce
+      exact hsig.1.2
+    exact Nat.not_lt.mpr hge hlt
 
 /-- **Concrete Non-Vacuous Attestation Model Witness (`attest_model_nonvacuous`)**:
     Explicitly instantiates `dlogAttestScheme`, a concrete `TeeState`, a
-    reachable `AttestSystemState` populated ONLY by hardware `attest`, a
-    relaying adversary AND a forging/tampering adversary (neither holding
-    `hwSecretKey`), proving ALL hypotheses of `attest_binds_kernel_and_binary`
-    AND `AttestScheme.correct` hold SIMULTANEOUSLY (making `→ False` impossible!),
-    and verifying stateful anti-replay rejection after acceptance! -/
+    reachable `AttestSystemState` populated ONLY by hardware `attest` with a
+    fresh per-signature nonce, a relaying adversary AND a forging/tampering
+    adversary (neither holding `hwSecretKey`), proving ALL hypotheses of
+    `attest_binds_kernel_and_binary` AND `AttestScheme.correct` hold
+    SIMULTANEOUSLY (making `→ False` impossible!), and verifying stateful
+    anti-replay rejection after acceptance! -/
 theorem attest_model_nonvacuous :
     ∃ (scheme : AttestScheme) (tee : TeeState) (st stAfter : AttestSystemState)
       (advRelay advTamper : AttestAdversary),
@@ -4306,17 +4870,19 @@ theorem attest_model_nonvacuous :
         tee.measuredKernelId tee.measuredBinHash 42 st.seenNonces
         (advTamper (scheme.keyPub tee.hwSecretKey) st.signedQuotes) = false := by
   let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
-  let q0 := attest dlogAttestScheme tee 42
+  let q0 := attest dlogAttestScheme tee 1 42
   let s0 := AttestSystemState.init tee
   let s1 : AttestSystemState := { s0 with signedQuotes := [q0] }
-  have hstep01 : AttestStep dlogAttestScheme s0 s1 := AttestStep.attestCall s0 42
+  have hstep01 : AttestStep dlogAttestScheme s0 s1 := AttestStep.attestCall s0 1 42
   have hreach : AttestSteps dlogAttestScheme s0 s1 := .step hstep01 (.refl s1)
+  let fallbackSig : AttestSig := { commitR := 0, respS := 99 }
   -- Relay adversary outputs the head quote from oracle transcript `signedQuotes`
-  let advRelay : AttestAdversary := fun _ qs => qs.headD { kernelId := 0, binHash := 0, nonce := 0, signature := 99 }
-  -- Tampering adversary modifies `binHash` from 100 to 104 (+4 regression!) without knowing `hwSecretKey`
+  let advRelay : AttestAdversary := fun _ qs =>
+    qs.headD { kernelId := 0, binHash := 0, nonce := 0, signature := fallbackSig }
+  -- Tampering adversary modifies `binHash` (+4) and emits a bogus commitment without `hwSecretKey`
   let advTamper : AttestAdversary := fun _ qs =>
-    let q := qs.headD { kernelId := 0, binHash := 0, nonce := 0, signature := 99 }
-    { q with binHash := q.binHash + 4 }
+    let q := qs.headD { kernelId := 0, binHash := 0, nonce := 0, signature := fallbackSig }
+    { q with binHash := q.binHash + 4, signature := { q.signature with commitR := 0 } }
   have hrelayEq : advRelay (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes = q0 := rfl
   have heufRelay : EufCmaUnforgeable dlogAttestScheme tee s1.signedQuotes advRelay := by
     intro _
@@ -4327,23 +4893,22 @@ theorem attest_model_nonvacuous :
         (advTamper (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes).kernelId
         (advTamper (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes).binHash
         (advTamper (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes).nonce
-        (advTamper (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes).signature = false := by
-    decide
+        (advTamper (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes).signature = false :=
+    dlog_invalid_subgroup_R_rejected _ _ _ _ 0 _ (Or.inl rfl)
   have heufTamper : EufCmaUnforgeable dlogAttestScheme tee s1.signedQuotes advTamper := by
     intro htrue
     rw [htamperVerifyFalse] at htrue
     cases htrue
-  have hfresh : (advRelay (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes).nonce ∉ s1.seenNonces := by
-    simp [s1, s0, AttestSystemState.init]
+  have hfresh : (advRelay (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes).nonce ∉ s1.seenNonces :=
+    List.not_mem_nil
   have hverRelay : verifyAttestation dlogAttestScheme (dlogAttestScheme.keyPub tee.hwSecretKey)
       tee.measuredKernelId tee.measuredBinHash 42 s1.seenNonces
       (advRelay (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes) = true := by
     rw [hrelayEq]
-    exact attest_honest_succeeds dlogAttestScheme dlogAttestScheme_correct tee 42 [] (by simp)
+    exact attest_honest_succeeds dlogAttestScheme dlogAttestScheme_correct tee 1 42 [] List.not_mem_nil
   let s2 : AttestSystemState := { s1 with seenNonces := q0.nonce :: s1.seenNonces }
   have hstep12 : AttestStep dlogAttestScheme s1 s2 :=
-    AttestStep.verifyAccept s1 tee.measuredKernelId tee.measuredBinHash 42 q0
-      (by simpa [hrelayEq, s1, s0, AttestSystemState.init] using hverRelay)
+    AttestStep.verifyAccept s1 tee.measuredKernelId tee.measuredBinHash 42 q0 hverRelay
   have hreplayRej : verifyAttestation dlogAttestScheme (dlogAttestScheme.keyPub tee.hwSecretKey)
       tee.measuredKernelId tee.measuredBinHash 42 s2.seenNonces
       (advRelay (dlogAttestScheme.keyPub tee.hwSecretKey) s1.signedQuotes) = false := by

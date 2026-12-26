@@ -20,7 +20,7 @@ def replayPubKey : Nat :=
   dlogAttestScheme.keyPub replayTee.hwSecretKey
 
 def replayQuote : AttestQuote :=
-  attest dlogAttestScheme replayTee 42
+  attest dlogAttestScheme replayTee 0x1337beef 42
 
 def replayStep1 : Bool × List Nat :=
   verifierStep dlogAttestScheme replayPubKey 7 100 42 [] replayQuote
