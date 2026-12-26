@@ -1514,3 +1514,84 @@ fn b2_cone_only_bwrap_olean_mount_hides_unverified_and_out_of_cone_oleans() {
         "verify_stdlib_module MUST reject guillemet-obfuscated `WrelaTargets` import"
     );
 }
+
+#[test]
+fn full_core_olean_cone_allows_spec_bridge_with_extended_spec_in_try_proof() {
+    if find_exe_on_path("bwrap").is_none() || find_exe_on_path("lean").is_none() {
+        return;
+    }
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    if !repo_root.join("lean/core/WrelaCore.lean").is_file() {
+        return;
+    }
+
+    let challenge = concat!(
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := sorry\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := sorry\n",
+        "theorem goal_ok : candidateWords.length = 1 := sorry\n",
+    );
+
+    let solution = concat!(
+        "import WrelaCore.Constitution.Bridge\n",
+        "import WrelaCore.Constitution.SpecBridge\n",
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := [0x00008067#32]\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n",
+        "theorem goal_ok : candidateWords.length = 1 := by\n",
+        "  have _ : WrelaCore.Constitution.SpecBridge.MAX_EXT_CODE_WORDS = 4096 := rfl\n",
+        "  rfl\n",
+    );
+
+    let report = run_try_proof(repo_root, challenge, solution, &[])
+        .expect("run_try_proof with SpecBridge + ExtendedSpec must not error");
+    assert!(
+        report.ok,
+        "Solution importing Bridge + SpecBridge + ExtendedSpec must pass run_try_proof; stderr={} stdout={}",
+        report.stderr, report.stdout
+    );
+}
+
+#[test]
+fn full_core_olean_cone_allows_lift_with_extended_spec_in_try_proof() {
+    if find_exe_on_path("bwrap").is_none() || find_exe_on_path("lean").is_none() {
+        return;
+    }
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    if !repo_root.join("lean/core/WrelaCore.lean").is_file() {
+        return;
+    }
+
+    let challenge = concat!(
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := sorry\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := sorry\n",
+        "theorem goal_ok : candidateWords.length = 1 := sorry\n",
+    );
+
+    let solution = concat!(
+        "import WrelaCore.Constitution.Lift\n",
+        "import WrelaCore.Constitution.ExtendedSpec\n",
+        "def candidateWords : List (BitVec 32) := [0x00008067#32]\n",
+        "theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n",
+        "theorem goal_ok : candidateWords.length = 1 := by\n",
+        "  have _ := @WrelaCore.Constitution.Lift.validTraceFromInit_implies_reachable\n",
+        "  rfl\n",
+    );
+
+    let report = run_try_proof(repo_root, challenge, solution, &[])
+        .expect("run_try_proof with Lift + ExtendedSpec must not error");
+    assert!(
+        report.ok,
+        "Solution importing Lift + ExtendedSpec must pass run_try_proof; stderr={} stdout={}",
+        report.stderr, report.stdout
+    );
+}

@@ -1505,6 +1505,7 @@ pub enum OleanTarget {
     Wrela,
     Lift,
     V3Semantics,
+    FullCore,
     TargetCone(Vec<String>),
 }
 
@@ -1532,6 +1533,7 @@ impl OleanTarget {
             Self::Wrela => "wrela".to_string(),
             Self::Lift => "lift".to_string(),
             Self::V3Semantics => "v3_semantics".to_string(),
+            Self::FullCore => "full_core".to_string(),
             Self::TargetCone(mods) => {
                 let mut sorted: Vec<&str> = mods.iter().map(String::as_str).collect();
                 sorted.sort_unstable();
@@ -1551,6 +1553,12 @@ impl OleanTarget {
             ],
             Self::V3Semantics => vec![
                 "WrelaCore".to_string(),
+                "WrelaCore.Constitution.ExtendedSpec".to_string(),
+            ],
+            Self::FullCore => vec![
+                "WrelaCore".to_string(),
+                "WrelaCore.Constitution.Lift".to_string(),
+                "WrelaCore.Constitution.SpecBridge".to_string(),
                 "WrelaCore.Constitution.ExtendedSpec".to_string(),
             ],
             Self::TargetCone(mods) => {
@@ -2021,26 +2029,30 @@ fn collect_and_validate_target_imports(sources: &[&str]) -> Result<Vec<String>, 
 /// Selects the minimal Tier 0A `WrelaCore` `.olean` target required by the tokenized Lean 4
 /// imports across `sources` (zero naive substring matching).
 fn select_core_olean_target(sources: &[&str]) -> OleanTarget {
-    let mut needs_v3 = false;
+    let mut needs_spec_bridge = false;
+    let mut needs_v3_semantics = false;
     let mut needs_lift = false;
+    let mut needs_lift_or_v3 = false;
     for src in sources {
         for imp in parse_wrela_lean_imports(src) {
-            if imp == "WrelaCore.Constitution.ExtendedSpec"
-                || imp == "WrelaCore.Constitution.SpecBridge"
-                || imp == "WrelaCore.Core.RelationsAndOwnership"
-            {
-                needs_v3 = true;
-            } else if imp == "WrelaCore.Constitution.Lift"
-                || imp == "WrelaCore.Core.DataAndStreams"
+            if imp == "WrelaCore.Constitution.SpecBridge" {
+                needs_spec_bridge = true;
+            } else if imp == "WrelaCore.Constitution.ExtendedSpec" {
+                needs_v3_semantics = true;
+            } else if imp == "WrelaCore.Constitution.Lift" {
+                needs_lift = true;
+            } else if imp == "WrelaCore.Core.DataAndStreams"
                 || imp == "WrelaCore.Core.HyperProbReflect"
             {
-                needs_lift = true;
+                needs_lift_or_v3 = true;
             }
         }
     }
-    if needs_v3 {
+    if needs_spec_bridge || (needs_lift && needs_v3_semantics) {
+        OleanTarget::FullCore
+    } else if needs_v3_semantics {
         OleanTarget::V3Semantics
-    } else if needs_lift {
+    } else if needs_lift || needs_lift_or_v3 {
         OleanTarget::Lift
     } else {
         OleanTarget::Wrela
@@ -2161,9 +2173,10 @@ fn compute_manifest_identity_hexes(
     };
 
     let target_cone_hex = match target {
-        OleanTarget::Wrela | OleanTarget::Lift | OleanTarget::V3Semantics => {
-            TargetConeId::empty().to_hex()
-        }
+        OleanTarget::Wrela
+        | OleanTarget::Lift
+        | OleanTarget::V3Semantics
+        | OleanTarget::FullCore => TargetConeId::empty().to_hex(),
         OleanTarget::TargetCone(mods) => {
             if mods.is_empty() {
                 TargetConeId::empty().to_hex()
@@ -2479,8 +2492,23 @@ pub fn purge_unverified_oleans_before_build(repo_root: &Path, target: &OleanTarg
                 trusted_core_oleans = wrela_oleans;
             }
         }
+        OleanTarget::FullCore => {
+            for core_target in [
+                OleanTarget::V3Semantics,
+                OleanTarget::Lift,
+                OleanTarget::Wrela,
+            ] {
+                if verify_olean_manifest(repo_root, &core_target)
+                    && let Ok((_, core_oleans)) =
+                        collect_target_olean_closure(repo_root, &core_target)
+                {
+                    trusted_core_oleans.extend(core_oleans);
+                }
+            }
+        }
         OleanTarget::TargetCone(_) => {
             for core_target in [
+                OleanTarget::FullCore,
                 OleanTarget::V3Semantics,
                 OleanTarget::Lift,
                 OleanTarget::Wrela,
@@ -2737,6 +2765,59 @@ pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), Co
     record_trusted_olean_manifest(repo_root, &OleanTarget::Wrela)?;
     record_trusted_olean_manifest(repo_root, &OleanTarget::Lift)?;
     record_trusted_olean_manifest(repo_root, &OleanTarget::V3Semantics)?;
+    if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
+        let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&key);
+    }
+    Ok(())
+}
+
+/// Returns `true` iff the cryptographic HMAC-SHA256 `.olean` manifest for the full Tier 0A
+/// `WrelaCore` union (`WrelaCore`, `Lift`, `SpecBridge`, `ExtendedSpec`) exists, matches
+/// `(core_kernel_id, TargetConeId::empty())`, and every transitive `.lean`, `.olean`, and
+/// sibling sidecar on disk matches its digest.
+pub fn wrela_full_core_oleans_fresh(repo_root: &Path) -> bool {
+    verify_olean_manifest(repo_root, &OleanTarget::FullCore)
+}
+
+/// Synchronizes all 4 Tier 0A `WrelaCore` roots (`WrelaCore`, `WrelaCore.Constitution.Lift`,
+/// `WrelaCore.Constitution.SpecBridge`, `WrelaCore.Constitution.ExtendedSpec`) so proofs
+/// importing `SpecBridge` or combining `Lift` + `ExtendedSpec` have their complete verified
+/// Tier 0A `.olean` closure mounted inside `bwrap`.
+/// Serialized intra- and cross-process via `acquire_lake_build_lock`.
+pub fn sync_trusted_wrela_full_core_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
+    let _guard = acquire_lake_build_lock(repo_root)?;
+    if wrela_full_core_oleans_fresh(repo_root) {
+        return Ok(());
+    }
+    purge_unverified_oleans_before_build(repo_root, &OleanTarget::FullCore);
+    let output = trusted_lake_command(Path::new("lake"), None)
+        .args([
+            "build",
+            "WrelaCore",
+            "WrelaCore.Constitution.Lift",
+            "WrelaCore.Constitution.SpecBridge",
+            "WrelaCore.Constitution.ExtendedSpec",
+        ])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| ComparatorError::Io {
+            path: Some(repo_root.to_path_buf()),
+            message: format!(
+                "failed to invoke `lake build WrelaCore WrelaCore.Constitution.Lift WrelaCore.Constitution.SpecBridge WrelaCore.Constitution.ExtendedSpec`: {e}"
+            ),
+        })?;
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: "lake build WrelaCore WrelaCore.Constitution.Lift WrelaCore.Constitution.SpecBridge WrelaCore.Constitution.ExtendedSpec".to_string(),
+            stderr: combine_process_output(&output),
+        });
+    }
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Wrela)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::Lift)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::V3Semantics)?;
+    record_trusted_olean_manifest(repo_root, &OleanTarget::FullCore)?;
     if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
         let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
         let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -4240,6 +4321,7 @@ pub fn verify_stdlib_module(
         .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute target_cone_id: {e}")))?;
 
     match core_target {
+        OleanTarget::FullCore => sync_trusted_wrela_full_core_oleans(repo_root)?,
         OleanTarget::V3Semantics => sync_trusted_wrela_v3_semantics_oleans(repo_root)?,
         OleanTarget::Lift => sync_trusted_wrela_lift_oleans(repo_root)?,
         OleanTarget::Wrela | OleanTarget::TargetCone(_) => sync_trusted_wrela_oleans(repo_root)?,
@@ -4496,6 +4578,11 @@ fn verify_challenge_and_solution_impl(
     let target_imports = collect_and_validate_target_imports(&target_scan_sources)?;
     let core_target = select_core_olean_target(&target_scan_sources);
     match core_target {
+        OleanTarget::FullCore => {
+            if !wrela_full_core_oleans_fresh(repo_root) {
+                sync_trusted_wrela_full_core_oleans(repo_root)?;
+            }
+        }
         OleanTarget::V3Semantics => sync_trusted_wrela_v3_semantics_oleans(repo_root)?,
         OleanTarget::Lift => {
             if !wrela_lift_oleans_fresh(repo_root) {
@@ -5037,6 +5124,11 @@ pub fn run_try_proof(
     let target_imports = collect_and_validate_target_imports(&target_scan_sources)?;
     let core_target = select_core_olean_target(&target_scan_sources);
     match core_target {
+        OleanTarget::FullCore => {
+            if !wrela_full_core_oleans_fresh(repo_root) {
+                sync_trusted_wrela_full_core_oleans(repo_root)?;
+            }
+        }
         OleanTarget::V3Semantics => {
             if !wrela_v3_semantics_oleans_fresh(repo_root) {
                 sync_trusted_wrela_v3_semantics_oleans(repo_root)?;

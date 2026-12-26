@@ -851,6 +851,46 @@ fn b2_token_level_lean_import_lexer_handles_all_six_syntax_forms_and_rejects_gui
 }
 
 #[test]
+fn header_lexer_fails_closed_on_unexpected_chars_attached_to_import_name() {
+    // Non-whitespace, non-comment characters attached directly to an imported module name
+    // MUST fail closed instead of terminating header scanning early and dropping later imports.
+    for malicious in [
+        "import Foo?Bar\nimport WrelaTargets.Isa.Simt\n",
+        "import Foo!Bar\nimport WrelaCI.DiffRunner\n",
+        "import Foo\u{2118}Bar\nimport WrelaTargets.Isa.Simt\n",
+        "import Foo\u{03F6}Bar\nimport WrelaTargets.Isa.Simt\n",
+        "import all?Bar\nimport WrelaTargets.Isa.Simt\n",
+    ] {
+        assert!(
+            parse_lean_header_imports(malicious).is_err(),
+            "parse_lean_header_imports MUST fail closed on attached special char in '{malicious}'"
+        );
+        assert!(
+            collect_target_imports_from_sources(malicious, None).is_err(),
+            "collect_target_imports_from_sources MUST fail closed on '{malicious}'"
+        );
+    }
+
+    // Valid immediate comment delimiters (`--` and `/-`) and EOF after a module name remain accepted.
+    assert_eq!(
+        collect_target_imports_from_sources(
+            "import WrelaCore.Constitution.Bridge--inline comment\nimport WrelaTargets.Isa.Simt",
+            None,
+        )
+        .unwrap(),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+    assert_eq!(
+        collect_target_imports_from_sources(
+            "import WrelaCore.Constitution.Bridge/-block-/import WrelaTargets.Isa.Simt",
+            None,
+        )
+        .unwrap(),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+}
+
+#[test]
 fn shadowing_build_and_toolchain_configs_fail_closed() {
     for shadowing_rel in SHADOWING_CONFIG_FILES {
         let repo = make_fake_tcb_repo();

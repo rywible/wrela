@@ -704,6 +704,17 @@ fn read_lean_header_ident(
     Ok(Some((out, has_guillemet, i)))
 }
 
+fn is_lean_import_boundary(src: &str, pos: usize) -> bool {
+    if pos >= src.len() {
+        return true;
+    }
+    let rest = &src[pos..];
+    if rest.starts_with("--") || rest.starts_with("/-") {
+        return true;
+    }
+    rest.chars().next().is_some_and(char::is_whitespace)
+}
+
 /// Token-level Lean 4 module header import parser.
 ///
 /// Accurately lexes:
@@ -714,7 +725,9 @@ fn read_lean_header_ident(
 /// - French guillemet identifiers (`«WrelaTargets».Isa.Simt`, `WrelaTargets.«Isa».Simt`,
 ///   `«WrelaCI».DiffRunner`), unwrapping every segment and flagging `has_guillemet = true`
 ///
-/// Fails closed on unclosed block comments, unclosed guillemets, or malformed `import` syntax.
+/// Fails closed on unclosed block comments, unclosed guillemets, unexpected characters attached
+/// to an imported module name (e.g. `?`, `!`, or Unicode letter-like symbols), or malformed
+/// `import` syntax so subsequent `import` lines can never be silently dropped.
 pub fn parse_lean_header_imports(src: &str) -> Result<Vec<ParsedLeanImport>, KernelIdError> {
     let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
     let len = src.len();
@@ -734,6 +747,7 @@ pub fn parse_lean_header_imports(src: &str) -> Result<Vec<ParsedLeanImport>, Ker
                 tok.as_str(),
                 "module" | "prelude" | "public" | "private" | "meta"
             )
+            && is_lean_import_boundary(src, next_i)
         {
             i = next_i;
             continue;
@@ -749,6 +763,15 @@ pub fn parse_lean_header_imports(src: &str) -> Result<Vec<ParsedLeanImport>, Ker
                     });
                 };
                 if !mod_guil && matches!(mod_tok.as_str(), "all" | "public" | "private" | "meta") {
+                    if !is_lean_import_boundary(src, mod_next) {
+                        let bad = src[mod_next..].chars().next().unwrap_or('\0');
+                        return Err(KernelIdError::InvalidTargetModule {
+                            module: format!("{mod_tok}{bad}"),
+                            reason: format!(
+                                "unexpected character '{bad}' immediately following Lean import modifier '{mod_tok}'"
+                            ),
+                        });
+                    }
                     i = mod_next;
                     continue;
                 }
@@ -756,6 +779,15 @@ pub fn parse_lean_header_imports(src: &str) -> Result<Vec<ParsedLeanImport>, Ker
                     return Err(KernelIdError::InvalidTargetModule {
                         module: format!("{mod_tok}."),
                         reason: "malformed trailing '.' in Lean import module name".to_string(),
+                    });
+                }
+                if !is_lean_import_boundary(src, mod_next) {
+                    let bad = src[mod_next..].chars().next().unwrap_or('\0');
+                    return Err(KernelIdError::InvalidTargetModule {
+                        module: format!("{mod_tok}{bad}"),
+                        reason: format!(
+                            "unexpected character '{bad}' immediately following Lean import module name '{mod_tok}'"
+                        ),
                     });
                 }
                 imports.push(ParsedLeanImport {
