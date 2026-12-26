@@ -3,7 +3,6 @@
   and constitutional proof obligations (`TotalCorrectExtSpec`, `WithinBudgetExtSpec`,
   `NonVacuousExt`, `SpecImpossibleExt`) for ALL v3, v4, and v5+ `.wrela` specifications
   (`pure`, `machine`, `stream`, `relate`, `protocol`, `compose`, `crn`).
-
   Design & Soundness Invariants:
     - Exact frozen data schema matching `crates/wrela-spec/src/lean_emit.rs` character-for-character,
       with ZERO deploy-only fields inside `ExtSpec` (strict `BehaviorId` / `DeployId` separation).
@@ -24,9 +23,7 @@ import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
-
 namespace WrelaCore.Constitution.ExtendedSpec
-
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
@@ -34,13 +31,9 @@ open WrelaCore.Constitution.SpecBridge
 open WrelaCore.Core.DataAndStreams
 open WrelaCore.Core.HyperProbReflect
 
-/-! ============================================================================
-    Section 1: Exact Frozen Data Schema (Matching `crates/wrela-spec/src/lean_emit.rs`)
-    ============================================================================ -/
-
+/-! Section 1: Exact Frozen Data Schema (Matching `crates/wrela-spec/src/lean_emit.rs`) -/
 inductive ExtSecrecy where | pub | sec deriving DecidableEq, BEq, Repr
 inductive ExtDurability where | durable | ephemeral deriving DecidableEq, BEq, Repr
-
 inductive ExtType where
   | u64 | i64 | u8 | bool | unit | rat
   | fixed (scale : Nat)
@@ -60,7 +53,6 @@ inductive ExtType where
   | chan (inner : ExtType)
   | graded (isLinear : Bool) (secrecy : ExtSecrecy) (inner : ExtType)
   deriving DecidableEq, BEq, Repr
-
 inductive ExtUnOp where | not | neg | bitNot deriving DecidableEq, BEq, Repr
 inductive ExtBinOp where
   | add | sub | mul | div | rem
@@ -68,7 +60,6 @@ inductive ExtBinOp where
   | eq | ne | lt | le | gt | ge
   | and | or | implies | iff
   deriving DecidableEq, BEq, Repr
-
 inductive ExtExpr where
   | u64Lit (v : BitVec 64)
   | i64Lit (v : Int)
@@ -98,73 +89,61 @@ inductive ExtExpr where
   | causalDo (varName : String) (val target : ExtExpr)
   | hyperField (runVar fieldName : String)
   deriving Repr
-
 structure ExtParamDecl where
   name : String
   ty   : ExtType
   val  : ExtExpr
   deriving Repr
-
 structure ExtStructDecl where
   name     : String
   isLinear : Bool
   fields   : List (String × ExtType)
   deriving Repr
-
 structure ExtEnumDecl where
   name     : String
   variants : List (String × List ExtType)
   deriving Repr
-
 structure ExtDefDecl where
   name   : String
   params : List (String × ExtType)
   retTy  : ExtType
   body   : ExtExpr
   deriving Repr
-
 structure ExtVarDecl where
   name : String
   ty   : ExtType
   deriving Repr
-
 structure ExtStateDecl where
   name       : String
   durability : ExtDurability
   ty         : ExtType
   init       : Option ExtExpr
   deriving Repr
-
 structure ExtEffectDecl where
   name   : String
   tag    : Nat
   params : List ExtVarDecl
   deriving Repr
-
 structure ExtExternPort where
   name        : String
   effects     : List String
   events      : List String
   assumptions : List ExtExpr
   deriving Repr
-
 structure ExtHyperClause where
   run1 : String
   run2 : String
   body : ExtExpr
   deriving Repr
-
 structure ExtRecoverClause where
   steps      : Nat
   viaHandler : Option String
   deriving Repr
-
 inductive ExtLValue where
   | var (name : String)
   | index (base : ExtLValue) (idx : ExtExpr)
   | field (base : ExtLValue) (fieldName : String)
   deriving Repr
-
 inductive ExtStmt where
   | req (cond : ExtExpr)
   | ens (cond : ExtExpr)
@@ -178,7 +157,6 @@ inductive ExtStmt where
   | replyOk (val : ExtExpr)
   | replyReject
   deriving Repr
-
 structure ExtHandlerDef where
   name   : String
   cmdId  : Nat
@@ -186,12 +164,10 @@ structure ExtHandlerDef where
   okTy   : ExtType
   stmts  : List ExtStmt
   deriving Repr
-
 structure ExtRoundtrip where
   name : String
   body : ExtExpr
   deriving Repr
-
 structure ExtRouteEdge where
   srcAlias : String
   srcEff   : String
@@ -199,7 +175,6 @@ structure ExtRouteEdge where
   dstCmd   : String
   argMap   : List Nat := []
   deriving Repr
-
 structure ExtExposedHandler where
   name        : String
   cmdId       : Nat
@@ -208,14 +183,12 @@ structure ExtExposedHandler where
   targetCmd   : String
   argExprs    : List ExtExpr
   deriving Repr
-
 structure ExtCrnRule where
   reactants : List String
   products  : List String
   rateNum   : Int
   rateDen   : Nat
   deriving Repr
-
 structure ExtPureSpec where
   name      : String
   params    : List ExtParamDecl
@@ -231,7 +204,6 @@ structure ExtPureSpec where
   tie       : WrelaCore.Semantics.TiePolicy
   hypers    : List ExtHyperClause
   deriving Repr
-
 structure ExtMachineSpec where
   name        : String
   params      : List ExtParamDecl
@@ -248,7 +220,6 @@ structure ExtMachineSpec where
   hypers      : List ExtHyperClause
   handlers    : List ExtHandlerDef
   deriving Repr
-
 structure ExtStreamSpec where
   name       : String
   params     : List ExtParamDecl
@@ -267,7 +238,6 @@ structure ExtStreamSpec where
   hypers     : List ExtHyperClause
   productive : Bool
   deriving Repr
-
 structure ExtRelateSpec where
   name       : String
   params     : List ExtParamDecl
@@ -281,7 +251,6 @@ structure ExtRelateSpec where
   ensures    : List ExtExpr
   roundtrips : List ExtRoundtrip
   deriving Repr
-
 structure ExtProtocolSpec where
   name       : String
   params     : List ExtParamDecl
@@ -295,7 +264,6 @@ structure ExtProtocolSpec where
   invariants : List ExtExpr
   steps      : List ExtHandlerDef
   deriving Repr
-
 structure ExtComposeSpec where
   name            : String
   isAsync         : Bool
@@ -313,7 +281,6 @@ structure ExtComposeSpec where
   ensures         : List ExtExpr
   maxHops         : Nat
   deriving Repr
-
 structure ExtCrnSpec where
   name        : String
   params      : List ExtParamDecl
@@ -328,7 +295,6 @@ structure ExtCrnSpec where
   ensures     : List ExtExpr
   handlers    : List ExtHandlerDef
   deriving Repr
-
 inductive ExtSpec where
   | pure (d : ExtPureSpec)
   | machine (d : ExtMachineSpec)
@@ -338,7 +304,6 @@ inductive ExtSpec where
   | compose (d : ExtComposeSpec)
   | crn (d : ExtCrnSpec)
   deriving Repr
-
 structure DeployBudgetExtSpec where
   stepBudget         : WrelaCore.Semantics.BudgetExpr
   maxEffects         : Nat := 0
@@ -350,65 +315,47 @@ structure DeployBudgetExtSpec where
   expectedStepBudget : Option WrelaCore.Semantics.BudgetExpr := none
   deriving Repr
 
-/-! ============================================================================
-    Section 2: Canonical Constants, Type Helpers, `ExtVal`, and `ExtVal.hasType`
-    ============================================================================ -/
-
+/-! Section 2: Canonical Constants, Type Helpers, `ExtVal`, and `ExtVal.hasType` -/
 /-- Canonical fixed slot count for `Map<U64, V>` ABI tables (`keys 0..3`). -/
 def EXT_MAP_SLOTS : Nat := 4
-
 /-- Canonical non-zero entropy word count for unsized `entropy rng : Entropy` (`len = 0`). -/
 def DEFAULT_EXT_ENTROPY_WORDS : Nat := 16
-
 /-- Effective word count of an entropy declaration (`len` when positive, else `DEFAULT_EXT_ENTROPY_WORDS`). -/
 def effectiveEntropyWordLen (len : Nat) : Nat :=
   if 0 < len then len else DEFAULT_EXT_ENTROPY_WORDS
-
 /-- Maximum 64-bit input words fitting inside `[IN_BASE, OUT_BASE)` (`0x4000 / 8 = 2048`). -/
 def EXT_IN_MAX_WORDS : Nat := 2048
-
 /-- Maximum 64-bit output words fitting inside `[OUT_BASE, EFFECT_BASE)` (`0x2000 / 8 = 1024`). -/
 def EXT_OUT_MAX_WORDS : Nat := 1024
-
 /-- Maximum 64-bit stream output words fitting inside `[OUT_BASE, ENTROPY_BASE)` (`0x6000 / 8 = 3072`). -/
 def EXT_STREAM_OUT_MAX_WORDS : Nat := 3072
-
 /-- Maximum dynamic collection length for `.set` and `.dist` values (prevents unbounded RAM reads). -/
 def EXT_MAX_COLLECTION_LEN : Nat := 256
-
 /-- Default recursion fuel for type checking and ABI encoding/decoding. -/
 def EXT_TYPE_FUEL : Nat := 32
-
 /-- Default recursion fuel for fail-closed expression and predicate evaluation. -/
 def EXT_EVAL_FUEL : Nat := 256
-
 /-- Default recursion fuel for handler statement execution. -/
 def EXT_STMT_FUEL : Nat := 128
-
 /-- Default `def`-expansion scan depth for detecting typed quantifiers inside helper definitions. -/
 def EXT_QUANT_SCAN_FUEL : Nat := 16
-
 /-- Strip outer `graded` wrappers to inspect the underlying base `ExtType`. -/
 def ExtType.unwrapGraded : ExtType → ExtType
   | .graded _ _ inner => inner.unwrapGraded
   | ty                => ty
-
 /-- Returns `true` iff the outermost grade wrapper(s) of a `ExtType` mark the whole value `.sec`. -/
 def ExtType.isOutermostSecret : ExtType → Bool
   | .graded _ .sec _     => true
   | .graded _ .pub inner => inner.isOutermostSecret
   | _                    => false
-
-/-- Fuel-bounded recursive confidentiality check across containers, structs, and enum variants.
-    Fails closed (`true`) on fuel exhaustion so deeply nested secret types can never bypass NI. -/
+/-- Fuel-bounded recursive confidentiality check across containers, structs, and enum variants. Fails closed (`true`) on fuel exhaustion so deeply nested secret types can never bypass NI. -/
 def ExtType.isSecretAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → Bool
   | 0, _ => true
   | _ + 1, .graded _ .sec _ => true
   | fuel + 1, .graded _ .pub inner => ExtType.isSecretAux structs enums fuel inner
   | fuel + 1, .array elem _ _ => ExtType.isSecretAux structs enums fuel elem
-  | fuel + 1, .map kTy vTy =>
-    ExtType.isSecretAux structs enums fuel kTy || ExtType.isSecretAux structs enums fuel vTy
+  | fuel + 1, .map kTy vTy => ExtType.isSecretAux structs enums fuel kTy || ExtType.isSecretAux structs enums fuel vTy
   | fuel + 1, .set elem => ExtType.isSecretAux structs enums fuel elem
   | fuel + 1, .option inner => ExtType.isSecretAux structs enums fuel inner
   | fuel + 1, .result okTy errTy =>
@@ -424,25 +371,20 @@ def ExtType.isSecretAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl
       | some ed => ed.variants.any (fun v => v.2.any (ExtType.isSecretAux structs enums fuel))
       | none    => false
   | _ + 1, _ => false
-
 /-- Returns `true` iff a `ExtType` contains ANY `.sec` confidentiality grade (top-level or nested). -/
 def ExtType.isSecretIn (structs : List ExtStructDecl) (enums : List ExtEnumDecl) (ty : ExtType) : Bool :=
   ExtType.isSecretAux structs enums EXT_TYPE_FUEL ty
-
 /-- Returns `true` iff a `ExtType` carries a `.sec` grade (recursive over built-in containers). -/
 def ExtType.isSecret (ty : ExtType) : Bool :=
   ExtType.isSecretAux [] [] EXT_TYPE_FUEL ty
-
-/-- Fuel-bounded recursive linearity check across `graded`, `linear struct`, and containers.
-    Fails closed (`true`) on fuel exhaustion so deeply nested linear types can never bypass linearity. -/
+/-- Fuel-bounded recursive linearity check across `graded`, `linear struct`, and containers. Fails closed (`true`) on fuel exhaustion so deeply nested linear types can never bypass linearity. -/
 def ExtType.isLinearAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → Bool
   | 0, _ => true
   | _ + 1, .graded true _ _ => true
   | fuel + 1, .graded false _ inner => ExtType.isLinearAux structs enums fuel inner
   | fuel + 1, .array elem _ _ => ExtType.isLinearAux structs enums fuel elem
-  | fuel + 1, .map kTy vTy =>
-    ExtType.isLinearAux structs enums fuel kTy || ExtType.isLinearAux structs enums fuel vTy
+  | fuel + 1, .map kTy vTy => ExtType.isLinearAux structs enums fuel kTy || ExtType.isLinearAux structs enums fuel vTy
   | fuel + 1, .set elem => ExtType.isLinearAux structs enums fuel elem
   | fuel + 1, .option inner => ExtType.isLinearAux structs enums fuel inner
   | fuel + 1, .result okTy errTy =>
@@ -458,15 +400,12 @@ def ExtType.isLinearAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl
       | some ed => ed.variants.any (fun v => v.2.any (ExtType.isLinearAux structs enums fuel))
       | none    => false
   | _ + 1, _ => false
-
 /-- Returns `true` iff a `ExtType` carries linear ownership (top-level or nested). -/
 def ExtType.isLinearIn (structs : List ExtStructDecl) (enums : List ExtEnumDecl) (ty : ExtType) : Bool :=
   ExtType.isLinearAux structs enums EXT_TYPE_FUEL ty
-
 /-- Returns `true` iff a `ExtType` carries a linear usage grade. -/
 def ExtType.isLinear (ty : ExtType) : Bool :=
   ExtType.isLinearAux [] [] EXT_TYPE_FUEL ty
-
 /-- Float-free mathematical value domain for all v3/v4/v5+ Wrela specifications. -/
 inductive ExtVal where
   | u64       (v : U64)
@@ -483,46 +422,36 @@ inductive ExtVal where
   | enumVal   (enumName variantName : String) (args : List ExtVal)
   | err
   deriving Repr
-
 /-- Look up a key in an association list keyed by `String`. -/
 def lookupStr {α : Type} (xs : List (String × α)) (k : String) : Option α :=
   (xs.find? (fun p => p.1 == k)).map Prod.snd
-
 /-- Update or insert a binding in a `String`-keyed association list. -/
 def updateStr {α : Type} (xs : List (String × α)) (k : String) (v : α) : List (String × α) :=
   match xs with
   | [] => [(k, v)]
   | (k', v') :: rest =>
     if k' == k then (k, v) :: rest else (k', v') :: updateStr rest k v
-
 /-- Look up a key in a `U64`-keyed map entry list. -/
 def lookupMapU64 (entries : List (U64 × ExtVal)) (k : U64) : Option ExtVal :=
   (entries.find? (fun p => p.1 == k)).map Prod.snd
-
 /-- Update or insert a key-value pair in a `U64`-keyed map entry list. -/
 def updateMapU64 (entries : List (U64 × ExtVal)) (k : U64) (v : ExtVal) : List (U64 × ExtVal) :=
   match entries with
   | [] => [(k, v)]
   | (k', v') :: rest =>
     if k' == k then (k, v) :: rest else (k', v') :: updateMapU64 rest k v
-
 /-- Check whether `n : Int` lies within signed two's-complement 64-bit bounds `[-2^63, 2^63)`. -/
 def inI64RangeBool (n : Int) : Bool :=
   decide (-(2 ^ 63 : Int) ≤ n ∧ n < (2 ^ 63 : Int))
-
 theorem inI64RangeBool_eq_true_iff (n : Int) :
     inI64RangeBool n = true ↔ -(2 ^ 63 : Int) ≤ n ∧ n < (2 ^ 63 : Int) := by
-  unfold inI64RangeBool
-  exact decide_eq_true_iff
-
+  unfold inI64RangeBool; exact decide_eq_true_iff
 /-- Check whether a list of `(key, val)` pairs satisfies a boolean predicate pointwise. -/
 def allZip2 {α β : Type} (f : α → β → Bool) : List α → List β → Bool
   | [], [] => true
   | a :: as, b :: bs => f a b && allZip2 f as bs
   | _, _ => false
-
-/-- Check canonical fixed-slot map representation: exact length `k` with ordered keys
-    `[idx, idx + 1, ..., idx + k - 1]` and pointwise key/value type predicates. -/
+/-- Check canonical fixed-slot map representation: exact length `k` with ordered keys `[idx, idx + 1, ..., idx + k - 1]` and pointwise key/value type predicates. -/
 private def checkCanonicalMapSlots (chkKey : U64 → Bool) (chkVal : ExtVal → Bool) :
     Nat → Nat → List (U64 × ExtVal) → Bool
   | 0, _, [] => true
@@ -530,41 +459,25 @@ private def checkCanonicalMapSlots (chkKey : U64 → Bool) (chkVal : ExtVal → 
     (key == BitVec.ofNat 64 idx) && chkKey key && chkVal val &&
     checkCanonicalMapSlots chkKey chkVal k (idx + 1) rest
   | _, _, _ => false
-
-/-- Strict, fail-closed, fuel-bounded, ABI-canonical type checker for `ExtVal` against `ExtType`.
-    - `.err` NEVER satisfies any type.
-    - Enforces canonical bijective representations matching `encodeExtVal` / `decodeExtVal` 1-to-1:
-      * `u8 < 256`, `-2^63 ≤ i64 < 2^63`, `0 < fixed.scale`
-      * `.rat` / `.realEps`: canonical `.rat` ONLY with `inI64RangeBool num ∧ 0 < den < 2^64`
-      * `.map`: canonical fixed 4-slot ordered keys `[0#64, 1#64, 2#64, 3#64]`
-      * `.entropy len`: canonical `.arr` of `effectiveEntropyWordLen len` `U64` words ONLY
-      * `.set` / `.dist`: bounded length `≤ EXT_MAX_COLLECTION_LEN`
-      * `minLen ≤ bytes.length ≤ maxLen`, `minLen ≤ arr.length ≤ maxLen`,
-        `bitset` width bounds, struct field match, and enum variant match. -/
+/-- Strict, fail-closed, fuel-bounded, ABI-canonical type checker for `ExtVal` against `ExtType`. - `.err` NEVER satisfies any type. - Enforces canonical bijective representations matching `encodeExtVal` / `decodeExtVal` 1-to-1: * `u8 < 256`, `-2^63 ≤ i64 < 2^63`, `0 < fixed.scale` * `.rat` / `.realEps`: canonical `.rat` ONLY with `inI64RangeBool num ∧ 0 < den < 2^64` * `.map`: canonical fixed 4-slot ordered keys `[0#64, 1#64, 2#64, 3#64]` * `.entropy len`: canonical `.arr` of `effectiveEntropyWordLen len` `U64` words ONLY * `.set` / `.dist`: bounded length `≤ EXT_MAX_COLLECTION_LEN` * `minLen ≤ bytes.length ≤ maxLen`, `minLen ≤ arr.length ≤ maxLen`, `bitset` width bounds, struct field match, and enum variant match. -/
 def ExtVal.hasTypeBool (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtVal → ExtType → Bool
   | 0, _, _ => false
   | _ + 1, .err, _ => false
-  | fuel + 1, v, .graded _ _ inner =>
-    ExtVal.hasTypeBool structs enums fuel v inner
+  | fuel + 1, v, .graded _ _ inner => ExtVal.hasTypeBool structs enums fuel v inner
   | _ + 1, .u64 _, .u64 => true
   | _ + 1, .i64 n, .i64 => inI64RangeBool n
   | _ + 1, .u8 b, .u8 => decide (b < 256)
   | _ + 1, .bool _, .bool => true
   | _ + 1, .unit, .unit => true
-  | _ + 1, .rat num den, .rat =>
-    inI64RangeBool num && decide (0 < den ∧ den < 2 ^ 64)
-  | _ + 1, .fixed s r, .fixed scale =>
-    decide (0 < scale ∧ s = scale) && inI64RangeBool r
-  | _ + 1, .rat num den, .realEps _ epsDen =>
-    inI64RangeBool num && decide (0 < den ∧ den < 2 ^ 64 ∧ 0 < epsDen)
-  | _ + 1, .bytes bs, .bytes minLen maxLen =>
-    decide (minLen ≤ bs.length ∧ bs.length ≤ maxLen)
+  | _ + 1, .rat num den, .rat => inI64RangeBool num && decide (0 < den ∧ den < 2 ^ 64)
+  | _ + 1, .fixed s r, .fixed scale => decide (0 < scale ∧ s = scale) && inI64RangeBool r
+  | _ + 1, .rat num den, .realEps _ epsDen => inI64RangeBool num && decide (0 < den ∧ den < 2 ^ 64 ∧ 0 < epsDen)
+  | _ + 1, .bytes bs, .bytes minLen maxLen => decide (minLen ≤ bs.length ∧ bs.length ≤ maxLen)
   | fuel + 1, .arr xs, .array elem minLen maxLen =>
     decide (minLen ≤ xs.length ∧ xs.length ≤ maxLen) &&
     xs.all (fun x => ExtVal.hasTypeBool structs enums fuel x elem)
-  | _ + 1, .u64 w, .bitset width =>
-    decide (width ≤ 64 ∧ (width < 64 → w.toNat < 2 ^ width))
+  | _ + 1, .u64 w, .bitset width => decide (width ≤ 64 ∧ (width < 64 → w.toNat < 2 ^ width))
   | fuel + 1, .map entries, .map keyTy valTy =>
     checkCanonicalMapSlots
       (fun k => ExtVal.hasTypeBool structs enums fuel (.u64 k) keyTy)
@@ -574,12 +487,9 @@ def ExtVal.hasTypeBool (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     decide (xs.length ≤ EXT_MAX_COLLECTION_LEN) &&
     xs.all (fun x => ExtVal.hasTypeBool structs enums fuel x elem)
   | _ + 1, .enumVal "Option" "None" [], .option _ => true
-  | fuel + 1, .enumVal "Option" "Some" [x], .option inner =>
-    ExtVal.hasTypeBool structs enums fuel x inner
-  | fuel + 1, .enumVal "Result" "Ok" [x], .result okTy _ =>
-    ExtVal.hasTypeBool structs enums fuel x okTy
-  | fuel + 1, .enumVal "Result" "Err" [e], .result _ errTy =>
-    ExtVal.hasTypeBool structs enums fuel e errTy
+  | fuel + 1, .enumVal "Option" "Some" [x], .option inner => ExtVal.hasTypeBool structs enums fuel x inner
+  | fuel + 1, .enumVal "Result" "Ok" [x], .result okTy _ => ExtVal.hasTypeBool structs enums fuel x okTy
+  | fuel + 1, .enumVal "Result" "Err" [e], .result _ errTy => ExtVal.hasTypeBool structs enums fuel e errTy
   | fuel + 1, .structVal sname fvals, .named name =>
     match structs.find? (fun s => s.name == name) with
     | none => false
@@ -594,8 +504,7 @@ def ExtVal.hasTypeBool (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
       (ename == name) &&
       match ed.variants.find? (fun p => p.1 == vname) with
       | none => false
-      | some (_, argTys) =>
-        allZip2 (fun a t => ExtVal.hasTypeBool structs enums fuel a t) args argTys
+      | some (_, argTys) => allZip2 (fun a t => ExtVal.hasTypeBool structs enums fuel a t) args argTys
   | _ + 1, .arr xs, .entropy len =>
     decide (xs.length = effectiveEntropyWordLen len) &&
     xs.all (fun x => match x with | .u64 _ => true | _ => false)
@@ -610,30 +519,22 @@ def ExtVal.hasTypeBool (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
       | some ed =>
         decide (xs.length = ed.variants.length) &&
         xs.all (fun x => match x with | .u64 _ => true | _ => false)
-      | none =>
-        xs.all (fun x => match x with | .u64 _ => true | _ => false)
-    | _ =>
-      xs.all (fun x => match x with | .u64 _ => true | _ => false)
+      | none => xs.all (fun x => match x with | .u64 _ => true | _ => false)
+    | _ => xs.all (fun x => match x with | .u64 _ => true | _ => false)
   | _ + 1, .u64 _, .chan _ => true
   | _, _, _ => false
-
 /-- Propositional typing judgment for `ExtVal` against `ExtType`. -/
 def ExtVal.hasType (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (v : ExtVal) (ty : ExtType) : Prop :=
   ExtVal.hasTypeBool structs enums EXT_TYPE_FUEL v ty = true
-
 instance (structs : List ExtStructDecl) (enums : List ExtEnumDecl) (v : ExtVal) (ty : ExtType) :
     Decidable (ExtVal.hasType structs enums v ty) :=
   inferInstanceAs (Decidable (ExtVal.hasTypeBool structs enums EXT_TYPE_FUEL v ty = true))
-
 @[simp]
 theorem ExtVal.hasType_err_false (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (ty : ExtType) : ¬ ExtVal.hasType structs enums .err ty := by
-  intro ht
-  exact Bool.noConfusion ht
-
-/-- Canonical default value for a `ExtType` (used when an explicit state initializer is omitted
-    or when materializing canonical 4-slot map defaults). -/
+  intro ht; exact Bool.noConfusion ht
+/-- Canonical default value for a `ExtType` (used when an explicit state initializer is omitted or when materializing canonical 4-slot map defaults). -/
 def defaultExtVal (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → ExtVal
   | 0, _ => .err
@@ -699,9 +600,7 @@ def defaultExtVal (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
       | none => .arr []
     | _ => .arr []
   | _ + 1, .chan _ => .u64 0#64
-
-/-- Coerce an unscaled `fixed_raw(r)` value (`.fixed 0 r`) to its declared `Fixed<scale>` scale
-    when initializing parameters, state fields, or struct literals. -/
+/-- Coerce an unscaled `fixed_raw(r)` value (`.fixed 0 r`) to its declared `Fixed<scale>` scale when initializing parameters, state fields, or struct literals. -/
 def coerceExtValToType (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtVal → ExtType → ExtVal
   | 0, v, _ => v
@@ -725,37 +624,25 @@ def coerceExtValToType (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
         | some fv => (ft.1, coerceExtValToType structs enums fuel fv ft.2)
         | none => (ft.1, .err))
       .structVal sname coerced
-  | fuel + 1, .arr xs, .array elem _ _ =>
-    .arr (xs.map (fun x => coerceExtValToType structs enums fuel x elem))
-  | fuel + 1, .map es, .map _ valTy =>
-    .map (es.map (fun p => (p.1, coerceExtValToType structs enums fuel p.2 valTy)))
+  | fuel + 1, .arr xs, .array elem _ _ => .arr (xs.map (fun x => coerceExtValToType structs enums fuel x elem))
+  | fuel + 1, .map es, .map _ valTy => .map (es.map (fun p => (p.1, coerceExtValToType structs enums fuel p.2 valTy)))
   | _, v, _ => v
 
-/-! ============================================================================
-    Section 3: Fail-Closed Operational Evaluator (`evalExtExpr`, `evalExtPred`)
-    ============================================================================ -/
-
+/-! Section 3: Fail-Closed Operational Evaluator (`evalExtExpr`, `evalExtPred`) -/
 /-- Canonical effect event recorded in an execution trace. -/
 structure ExtEffectEvent where
   name : String
   tag  : Nat
   args : List ExtVal
   deriving Repr
-
-/-- Typed domain plugin evaluator hook injected by `WrelaTargets` domain plugins
-    (e.g. `WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks` and
-    `WrelaTargets.Domains.PopulationCrn.crnDomainHooks`).
-    Defaults to `DomainHooks.none` (no-op, fail-closed) so `WrelaCore` has ZERO
-    imports of `WrelaTargets`. -/
+/-- Typed domain plugin evaluator hook injected by `WrelaTargets` domain plugins (e.g. `WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks` and `WrelaTargets.Domains.PopulationCrn.crnDomainHooks`). Defaults to `DomainHooks.none` (no-op, fail-closed) so `WrelaCore` has ZERO imports of `WrelaTargets`. -/
 structure DomainHooks where
   evalBuiltin  : List ExtEnumDecl → List ExtCrnRule → String → List ExtVal → Option ExtVal :=
     fun _ _ _ _ => none
   applyCrnRule : List String → ExtCrnRule → ExtVal → Option ExtVal :=
     fun _ _ _ => none
-
 /-- Default empty domain plugin hook (fail-closed for unknown domain builtins). -/
 def DomainHooks.none : DomainHooks := {}
-
 /-- Left-biased composition of two `DomainHooks` plugins (e.g. Physics + CRN). -/
 def DomainHooks.compose (a b : DomainHooks) : DomainHooks where
   evalBuiltin := fun enums rules fnName args =>
@@ -766,10 +653,7 @@ def DomainHooks.compose (a b : DomainHooks) : DomainHooks where
     match a.applyCrnRule species rule bagVal with
     | .some v => .some v
     | .none   => b.applyCrnRule species rule bagVal
-
-/-- Evaluation environment for v3/v4/v5+ expressions and predicates.
-    Separates lexical `locals` (`forall`/`let`/handler params/`def` params) from mutable
-    `vars` / `oldVars` so `ExtExpr.old` swaps ONLY `vars → oldVars` and NEVER shadows locals. -/
+/-- Evaluation environment for v3/v4/v5+ expressions and predicates. Separates lexical `locals` (`forall`/`let`/handler params/`def` params) from mutable `vars` / `oldVars` so `ExtExpr.old` swaps ONLY `vars → oldVars` and NEVER shadows locals. -/
 structure ExtEnv where
   locals       : List (String × ExtVal) := []
   vars         : List (String × ExtVal) := []
@@ -782,25 +666,20 @@ structure ExtEnv where
   relateFwd    : Option (ExtVal → Option ExtVal) := none
   relateInv    : Option (ExtVal → Option ExtVal) := none
   hooks        : DomainHooks := {}
-
 /-- Look up a variable in `ExtEnv`: lexical `locals` take strict precedence over mutable `vars`. -/
 def ExtEnv.lookup (env : ExtEnv) (name : String) : Option ExtVal :=
   match lookupStr env.locals name with
   | some v => some v
   | none   => lookupStr env.vars name
-
 /-- Bind a lexical variable in `ExtEnv.locals`, shadowing prior local and state bindings. -/
 def ExtEnv.bind (env : ExtEnv) (name : String) (v : ExtVal) : ExtEnv :=
   { env with locals := (name, v) :: env.locals }
-
 /-- Bind multiple lexical `(name, value)` pairs in `ExtEnv.locals`. -/
 def ExtEnv.bindMany (env : ExtEnv) (bs : List (String × ExtVal)) : ExtEnv :=
   { env with locals := bs ++ env.locals }
-
 /-- Evaluate inside `old(...)`: swaps mutable `vars → oldVars` while preserving all lexical `locals`. -/
 def ExtEnv.toOld (env : ExtEnv) : ExtEnv :=
   { env with vars := env.oldVars }
-
 /-- Exact binary modular exponentiation `base^exp mod m` (`exp` capped at 64 bits). -/
 def powModNatAux : Nat → Nat → Nat → Nat → Nat → Nat
   | 0, _, _, _, acc => acc
@@ -810,24 +689,20 @@ def powModNatAux : Nat → Nat → Nat → Nat → Nat → Nat
       let acc' := if exp % 2 == 1 then (acc * base) % m else acc
       let base' := (base * base) % m
       powModNatAux k base' (exp / 2) m acc'
-
 def powModNat (base exp m : Nat) : Nat :=
   if m == 0 then 0 else powModNatAux 65 (base % m) exp m (1 % m)
-
 /-- Extract a non-negative `Nat` index/bound from a numeric `ExtVal` (fail-closed on negative or non-int). -/
 def extValToNat? : ExtVal → Option Nat
   | .u64 w => some w.toNat
   | .u8 b => if b < 256 then some b else none
   | .i64 n => if 0 ≤ n then some n.toNat else none
   | _ => none
-
 /-- Extract an exact `Int` from integer-like `ExtVal`s (fail-closed on non-integers). -/
 def extValToInt? : ExtVal → Option Int
   | .u64 w => some (Int.ofNat w.toNat)
   | .u8 b => if b < 256 then some (Int.ofNat b) else none
   | .i64 n => some n
   | _ => none
-
 /-- Convert any numeric `ExtVal` (`u64`, `i64`, `u8`, `fixed`, `rat`) into exact `WRat` (fail-closed). -/
 def extValToWRat? : ExtVal → Option WRat
   | .u64 w => some (WRat.ofNat w.toNat)
@@ -836,9 +711,7 @@ def extValToWRat? : ExtVal → Option WRat
   | .rat n d => if h : 0 < d then some ⟨n, d, h⟩ else none
   | .fixed s r => if h : 0 < s then some ⟨r, s, h⟩ else some (WRat.ofInt r)
   | _ => none
-
-/-- Fuel-bounded fail-closed equality check between two `ExtVal`s.
-    Returns `none` on `.err` or incompatible types (strictly fail-closed!). -/
+/-- Fuel-bounded fail-closed equality check between two `ExtVal`s. Returns `none` on `.err` or incompatible types (strictly fail-closed!). -/
 def extValEqAux : Nat → ExtVal → ExtVal → Option Bool
   | 0, _, _ => none
   | _ + 1, .err, _ => none
@@ -907,7 +780,6 @@ where
         | some false => some false
         | some true => extMapEqAux fuel r1 r2
     | _, _, _ => some false
-
 /-- Fail-closed total order comparison (`lt`, `le`, `gt`, `ge`) on numeric `ExtVal`s. -/
 def extValOrd (op : ExtBinOp) (lv rv : ExtVal) : ExtVal :=
   let cmpInt (a b : Int) : ExtVal :=
@@ -944,9 +816,7 @@ def extValOrd (op : ExtBinOp) (lv rv : ExtVal) : ExtVal :=
   | .i64 a, .rat n2 d2 =>
     if 0 < d2 then cmpInt (a * (d2 : Int)) n2 else .err
   | _, _ => .err
-
-/-- Fail-closed exact arithmetic & bitwise binary evaluation (matching `Semantics.evalArith`
-    on `U64`, exact `Int` on `I64`, scaled fixed-point `Fixed<S>`, and exact `WRat`). -/
+/-- Fail-closed exact arithmetic & bitwise binary evaluation (matching `Semantics.evalArith` on `U64`, exact `Int` on `I64`, scaled fixed-point `Fixed<S>`, and exact `WRat`). -/
 def extEvalArithBit (op : ExtBinOp) (lv rv : ExtVal) : ExtVal :=
   let evalU64 (a b : U64) : ExtVal :=
     match op with
@@ -1045,15 +915,12 @@ def extEvalArithBit (op : ExtBinOp) (lv rv : ExtVal) : ExtVal :=
   | .rat n1 d1, .i64 b => evalRat n1 d1 b 1
   | .i64 a, .rat n2 d2 => evalRat a 1 n2 d2
   | _, _ => .err
-
 /-- Helper comparing two `ExtVal` values for `argmax` / `argmin` (returns `some true` iff `a < b`). -/
 def extValLtBool (a b : ExtVal) : Option Bool :=
   match extValOrd .lt a b with
   | .bool res => some res
   | _         => none
-
-/-- Compute `argmax` or `argmin` over a list of `(key : U64, val : ExtVal)` entries,
-    breaking ties by smallest key (fail-closed on empty or non-comparable entries). -/
+/-- Compute `argmax` or `argmin` over a list of `(key : U64, val : ExtVal)` entries, breaking ties by smallest key (fail-closed on empty or non-comparable entries). -/
 def extArgExtremum (isMax : Bool) : List (U64 × ExtVal) → ExtVal
   | [] => .err
   | (k0, v0) :: rest =>
@@ -1070,10 +937,7 @@ def extArgExtremum (isMax : Bool) : List (U64 × ExtVal) → ExtVal
     match rest.foldl step (some (k0, v0)) with
     | some (bk, _) => .u64 bk
     | none         => .err
-
-/-- Check whether `e1` strictly happens-before `e2` across `traceEffects`:
-    for every index `j` where `traceEffects[j]` matches `(name2, args2)`, there exists
-    an earlier index `i < j` where `traceEffects[i]` matches `(name1, args1)`. -/
+/-- Check whether `e1` strictly happens-before `e2` across `traceEffects`: for every index `j` where `traceEffects[j]` matches `(name2, args2)`, there exists an earlier index `i < j` where `traceEffects[i]` matches `(name1, args1)`. -/
 def checkHappensBeforeEvents (trace : List ExtEffectEvent)
     (name1 : String) (args1 : List ExtVal) (name2 : String) (args2 : List ExtVal) : Bool :=
   let matchEv (ev : ExtEffectEvent) (nm : String) (as : List ExtVal) : Bool :=
@@ -1090,12 +954,7 @@ def checkHappensBeforeEvents (trace : List ExtEffectEvent)
       else
         go rest seen1'
   go trace false
-
-/-- Evaluate a builtin function call (after evaluating arguments).
-    Evaluates core builtins first (strictly fail-closed on malformed core calls so target plugins
-    can never shadow or hijack core semantics), then consults `env.hooks.evalBuiltin` for
-    `WrelaTargets` domain plugins (Physics, PopulationCrn).
-    Returns `none` if `fnName` is not a known builtin so caller fails closed to `.err`. -/
+/-- Evaluate a builtin function call (after evaluating arguments). Evaluates core builtins first (strictly fail-closed on malformed core calls so target plugins can never shadow or hijack core semantics), then consults `env.hooks.evalBuiltin` for `WrelaTargets` domain plugins (Physics, PopulationCrn). Returns `none` if `fnName` is not a known builtin so caller fails closed to `.err`. -/
 def evalExtBuiltin (env : ExtEnv) (fnName : String) (args : List ExtVal) : Option ExtVal :=
   match fnName with
   | "popcount" =>
@@ -1149,8 +1008,7 @@ def evalExtBuiltin (env : ExtEnv) (fnName : String) (args : List ExtVal) : Optio
     | [.structVal "__MemRange" f1, .structVal "__MemRange" f2] =>
       match lookupStr f1 "base" >>= extValToNat?, lookupStr f1 "len" >>= extValToNat?,
             lookupStr f2 "base" >>= extValToNat?, lookupStr f2 "len" >>= extValToNat? with
-      | some b1, some l1, some b2, some l2 =>
-        some (.bool (decide (l1 = 0 ∨ l2 = 0 ∨ b1 + l1 ≤ b2 ∨ b2 + l2 ≤ b1)))
+      | some b1, some l1, some b2, some l2 => some (.bool (decide (l1 = 0 ∨ l2 = 0 ∨ b1 + l1 ≤ b2 ∨ b2 + l2 ≤ b1)))
       | _, _, _, _ => some .err
     | _ => some .err
   | "emp" =>
@@ -1293,13 +1151,11 @@ def evalExtBuiltin (env : ExtEnv) (fnName : String) (args : List ExtVal) : Optio
       match extValToNat? elem with
       | some n => some (.bool (bs.any (fun b => b.toNat == n)))
       | none   => some .err
-    | [.map entries, .u64 k] =>
-      some (.bool (entries.any (fun p => p.1 == k)))
+    | [.map entries, .u64 k] => some (.bool (entries.any (fun p => p.1 == k)))
     | _ => some .err
   | "has_key" =>
     match args with
-    | [.map entries, .u64 k] =>
-      some (.bool (entries.any (fun p => p.1 == k)))
+    | [.map entries, .u64 k] => some (.bool (entries.any (fun p => p.1 == k)))
     | [.arr xs, elem] =>
       let rec checkAnyKey : List ExtVal → ExtVal
         | [] => .bool false
@@ -1342,13 +1198,11 @@ def evalExtBuiltin (env : ExtEnv) (fnName : String) (args : List ExtVal) : Optio
           | .u8 b => if b < 256 then .u64 (BitVec.ofNat 64 b) else .err
           | _     => x0
         some (rest.foldl (fun acc v => extEvalArithBit .add acc v) init)
-    | [.bytes bs] =>
-      some (.u64 (BitVec.ofNat 64 (bs.foldl (fun acc b => acc + b.toNat) 0)))
+    | [.bytes bs] => some (.u64 (BitVec.ofNat 64 (bs.foldl (fun acc b => acc + b.toNat) 0)))
     | [.map entries] =>
       match entries with
       | [] => some (.u64 0#64)
-      | (_, v0) :: rest =>
-        some (rest.foldl (fun acc p => extEvalArithBit .add acc p.2) v0)
+      | (_, v0) :: rest => some (rest.foldl (fun acc p => extEvalArithBit .add acc p.2) v0)
     | _ => some .err
   | "pow_mod" =>
     match args with
@@ -1404,14 +1258,12 @@ def evalExtBuiltin (env : ExtEnv) (fnName : String) (args : List ExtVal) : Optio
     | [v] => some (.enumVal "Option" "Some" [v])
     | _   => some .err
   | _ => env.hooks.evalBuiltin env.enums env.crnRules fnName args
-
 /-- Look up a nullary enum variant by bare variant name across declared enums. -/
 def lookupNullaryEnumVar (enums : List ExtEnumDecl) (name : String) : Option ExtVal :=
   enums.findSome? (fun ed =>
     match ed.variants.find? (fun p => p.1 == name && p.2.isEmpty) with
     | some _ => some (.enumVal ed.name name [])
     | none   => none)
-
 /-- Map an option-returning function across a list, failing closed on the first `none`. -/
 private def mapOptionM {α β : Type} (f : α → Option β) : List α → Option (List β)
   | [] => some []
@@ -1419,7 +1271,6 @@ private def mapOptionM {α β : Type} (f : α → Option β) : List α → Optio
     match f x with
     | none => none
     | some y => (mapOptionM f xs).map (y :: ·)
-
 private def evalForallRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → ExtVal
   | 0, _ => .bool true
   | k + 1, cur =>
@@ -1427,7 +1278,6 @@ private def evalForallRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → Ext
     | .bool true  => evalForallRangeAux evalStep k (cur + 1)
     | .bool false => .bool false
     | _           => .err
-
 private def evalExistsRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → ExtVal
   | 0, _ => .bool false
   | k + 1, cur =>
@@ -1435,7 +1285,6 @@ private def evalExistsRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → Ext
     | .bool true  => .bool true
     | .bool false => evalExistsRangeAux evalStep k (cur + 1)
     | _           => .err
-
 private def evalSumRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → Option ExtVal → ExtVal
   | 0, _, none       => .u64 0#64
   | 0, _, some acc   => acc
@@ -1452,7 +1301,6 @@ private def evalSumRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → Option
         match extEvalArithBit .add acc vNorm with
         | .err => .err
         | acc' => evalSumRangeAux evalStep k (cur + 1) (some acc')
-
 private def evalCountRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → Nat → ExtVal
   | 0, _, acc => .u64 (BitVec.ofNat 64 acc)
   | k + 1, cur, acc =>
@@ -1460,12 +1308,7 @@ private def evalCountRangeAux (evalStep : Nat → ExtVal) : Nat → Nat → Nat 
     | .bool true  => evalCountRangeAux evalStep k (cur + 1) (acc + 1)
     | .bool false => evalCountRangeAux evalStep k (cur + 1) acc
     | _           => .err
-
-/-- Exact, total, fail-closed fuel-bounded operational evaluator for `ExtExpr`.
-    - Fuel exhaustion, unknown variables/functions, out-of-bounds indices, and type errors
-      ALL return `ExtVal.err`.
-    - Short-circuits boolean `&&`, `||`, `->`, and `ite` ONLY after the guard evaluates to
-      a genuine `.bool b` (never on `.err`!). -/
+/-- Exact, total, fail-closed fuel-bounded operational evaluator for `ExtExpr`. - Fuel exhaustion, unknown variables/functions, out-of-bounds indices, and type errors ALL return `ExtVal.err`. - Short-circuits boolean `&&`, `||`, `->`, and `ite` ONLY after the guard evaluates to a genuine `.bool b` (never on `.err`!). -/
 def evalExtExpr : Nat → ExtEnv → ExtExpr → ExtVal
   | 0, _, _ => .err
   | _ + 1, _, .u64Lit v => .u64 v
@@ -1478,8 +1321,7 @@ def evalExtExpr : Nat → ExtEnv → ExtExpr → ExtVal
     match env.lookup name with
     | some v => v
     | none   => (lookupNullaryEnumVar env.enums name).getD .err
-  | fuel + 1, env, .old inner =>
-    evalExtExpr fuel env.toOld inner
+  | fuel + 1, env, .old inner => evalExtExpr fuel env.toOld inner
   | fuel + 1, env, .unOp op e =>
     match op, evalExtExpr fuel env e with
     | .not, .bool b => .bool (!b)
@@ -1530,8 +1372,7 @@ def evalExtExpr : Nat → ExtEnv → ExtExpr → ExtVal
   | fuel + 1, env, .binOp .le lhs rhs => extValOrd .le (evalExtExpr fuel env lhs) (evalExtExpr fuel env rhs)
   | fuel + 1, env, .binOp .gt lhs rhs => extValOrd .gt (evalExtExpr fuel env lhs) (evalExtExpr fuel env rhs)
   | fuel + 1, env, .binOp .ge lhs rhs => extValOrd .ge (evalExtExpr fuel env lhs) (evalExtExpr fuel env rhs)
-  | fuel + 1, env, .binOp op lhs rhs =>
-    extEvalArithBit op (evalExtExpr fuel env lhs) (evalExtExpr fuel env rhs)
+  | fuel + 1, env, .binOp op lhs rhs => extEvalArithBit op (evalExtExpr fuel env lhs) (evalExtExpr fuel env rhs)
   | fuel + 1, env, .ite cond thenE elseE =>
     match evalExtExpr fuel env cond with
     | .bool true  => evalExtExpr fuel env thenE
@@ -1663,8 +1504,7 @@ def evalExtExpr : Nat → ExtEnv → ExtExpr → ExtVal
             let res := evalExtExpr fuel { env with locals := bindings } defDecl.body
             coerceExtValToType env.structs env.enums EXT_TYPE_FUEL res defDecl.retTy
           else .err
-        | none =>
-          (evalExtBuiltin env fnName argVals).getD .err
+        | none => (evalExtBuiltin env fnName argVals).getD .err
   | fuel + 1, env, .forallRange varName lo hi body =>
     match extValToNat? (evalExtExpr fuel env lo), extValToNat? (evalExtExpr fuel env hi) with
     | some l, some h =>
@@ -1689,11 +1529,9 @@ def evalExtExpr : Nat → ExtEnv → ExtExpr → ExtVal
     match evalExtExpr fuel env val with
     | .err => .err
     | v    => evalExtExpr fuel (env.bind varName v) target
-  | _ + 1, env, .hyperField runVar fieldName =>
-    (env.lookup (runVar ++ "." ++ fieldName)).getD .err
+  | _ + 1, env, .hyperField runVar fieldName => (env.lookup (runVar ++ "." ++ fieldName)).getD .err
   | _ + 1, _, .forallTyped _ _ _ => .err
   | _ + 1, _, .existsTyped _ _ _ => .err
-
 private def extExprHasTypedQuantScan (onCall : String → Bool) : ExtExpr → Bool
   | .forallTyped _ _ _ => true
   | .existsTyped _ _ _ => true
@@ -1720,9 +1558,7 @@ where
   extExprListHasTypedQuantScan (onCall : String → Bool) : List ExtExpr → Bool
     | [] => false
     | x :: xs => extExprHasTypedQuantScan onCall x || extExprListHasTypedQuantScan onCall xs
-
-/-- Detects whether an expression contains a non-finite typed quantifier (`forallTyped` / `existsTyped`)
-    either directly or transitively through `def` calls in `defs`. -/
+/-- Detects whether an expression contains a non-finite typed quantifier (`forallTyped` / `existsTyped`) either directly or transitively through `def` calls in `defs`. -/
 def extExprHasTypedQuantIn (defs : List ExtDefDecl) : Nat → ExtExpr → Bool
   | 0, _ => true
   | defFuel + 1, e =>
@@ -1730,17 +1566,10 @@ def extExprHasTypedQuantIn (defs : List ExtDefDecl) : Nat → ExtExpr → Bool
       match defs.find? (fun d => d.name == fnName) with
       | some dd => extExprHasTypedQuantIn defs defFuel dd.body
       | none    => false) e
-
 /-- Syntactic typed-quantifier detector (without `def` expansion). -/
 def extExprHasTypedQuant (e : ExtExpr) : Bool :=
   extExprHasTypedQuantIn [] EXT_QUANT_SCAN_FUEL e
-
-/-- Complete, strictly fail-closed 3-valued propositional predicate denotation for `ExtExpr`:
-    - `target = true`: holds IFF `e` cleanly evaluates to `.bool true` (never `.err`!).
-    - `target = false`: holds IFF `e` cleanly evaluates to `.bool false` (never `.err`!).
-    - Supports ALL boolean connectives (`.not`, `.and`, `.or`, `.implies`, `.iff`), `.ite`,
-      `.letIn`, `.causalDo`, `.old` (preserving lexical `locals`), `.forallRange`, `.existsRange`,
-      `.forallTyped`, `.existsTyped`, `.call "always"`, and `.call` expansion into `env.defs`! -/
+/-- Complete, strictly fail-closed 3-valued propositional predicate denotation for `ExtExpr`: - `target = true`: holds IFF `e` cleanly evaluates to `.bool true` (never `.err`!). - `target = false`: holds IFF `e` cleanly evaluates to `.bool false` (never `.err`!). - Supports ALL boolean connectives (`.not`, `.and`, `.or`, `.implies`, `.iff`), `.ite`, `.letIn`, `.causalDo`, `.old` (preserving lexical `locals`), `.forallRange`, `.existsRange`, `.forallTyped`, `.existsTyped`, `.call "always"`, and `.call` expansion into `env.defs`! -/
 def evalExtPredValAux : Nat → ExtEnv → ExtExpr → Bool → Prop
   | 0, _, _, _ => False
   | fuel + 1, env, e, target =>
@@ -1782,8 +1611,7 @@ def evalExtPredValAux : Nat → ExtEnv → ExtExpr → Bool → Prop
           else
             ∀ j : Nat, l ≤ j → j < h →
               evalExtPredValAux fuel (env.bind varName (.u64 (BitVec.ofNat 64 j))) body false
-      | .unOp .not inner =>
-        evalExtPredValAux fuel env inner (!target)
+      | .unOp .not inner => evalExtPredValAux fuel env inner (!target)
       | .binOp .and lhs rhs =>
         if target then
           evalExtPredValAux fuel env lhs true ∧ evalExtPredValAux fuel env rhs true
@@ -1818,10 +1646,8 @@ def evalExtPredValAux : Nat → ExtEnv → ExtExpr → Bool → Prop
       | .causalDo varName val targetE =>
         let v := evalExtExpr fuel env val
         v ≠ .err ∧ evalExtPredValAux fuel (env.bind varName v) targetE target
-      | .old inner =>
-        evalExtPredValAux fuel env.toOld inner target
-      | .call "always" [p] =>
-        evalExtPredValAux fuel env p target
+      | .old inner => evalExtPredValAux fuel env.toOld inner target
+      | .call "always" [p] => evalExtPredValAux fuel env p target
       | .call fnName args =>
         match env.defs.find? (fun d => d.name == fnName) with
         | some defDecl =>
@@ -1836,29 +1662,21 @@ def evalExtPredValAux : Nat → ExtEnv → ExtExpr → Bool → Prop
             let bindings := defDecl.params.zipWith (fun p v =>
               (p.1, coerceExtValToType env.structs env.enums EXT_TYPE_FUEL v p.2)) argVals
             evalExtPredValAux fuel { env with locals := bindings } defDecl.body target
-        | none =>
-          evalExtExpr (fuel + 1) env e = .bool target
-      | _ =>
-        evalExtExpr (fuel + 1) env e = .bool target
-
+        | none => evalExtExpr (fuel + 1) env e = .bool target
+      | _ => evalExtExpr (fuel + 1) env e = .bool target
 /-- Legacy alias for positive predicate denotation at arbitrary fuel. -/
 def evalExtPredAux (fuel : Nat) (env : ExtEnv) (e : ExtExpr) : Prop :=
   evalExtPredValAux fuel env e true
-
 /-- Top-level fail-closed positive predicate denotation (`e` cleanly evaluates to `true`). -/
 def evalExtPred (env : ExtEnv) (e : ExtExpr) : Prop :=
   evalExtPredValAux EXT_EVAL_FUEL env e true
-
 /-- Top-level fail-closed negative predicate denotation (`e` cleanly evaluates to `false`, NEVER `.err`). -/
 def evalExtPredFalse (env : ExtEnv) (e : ExtExpr) : Prop :=
   evalExtPredValAux EXT_EVAL_FUEL env e false
-
 /-- Clean boolean totality predicate: `e` cleanly evaluates to either `true` or `false` (never `.err`). -/
 def evalExtPredTotal (env : ExtEnv) (e : ExtExpr) : Prop :=
   evalExtPred env e ∨ evalExtPredFalse env e
-
-/-- Fail-closed soundness lemma: any quantifier-free expression evaluating to `.err`
-    ALWAYS evaluates to `False` under BOTH `evalExtPred` and `evalExtPredFalse`. -/
+/-- Fail-closed soundness lemma: any quantifier-free expression evaluating to `.err` ALWAYS evaluates to `False` under BOTH `evalExtPred` and `evalExtPredFalse`. -/
 theorem evalExtPred_of_err_false (env : ExtEnv) (e : ExtExpr)
     (hnoq : extExprHasTypedQuantIn env.defs EXT_QUANT_SCAN_FUEL e = false)
     (herr : evalExtExpr EXT_EVAL_FUEL env e = .err) :
@@ -1868,9 +1686,7 @@ theorem evalExtPred_of_err_false (env : ExtEnv) (e : ExtExpr)
     evalExtExpr EXT_EVAL_FUEL env e = .bool true else _) at hp
   rw [hnoq] at hp
   change evalExtExpr EXT_EVAL_FUEL env e = .bool true at hp
-  rw [herr] at hp
-  cases hp
-
+  rw [herr] at hp; cases hp
 /-- Evaluate a list of `ExtParamDecl`s sequentially into `(name, val)` bindings. -/
 def evalExtParams (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (defs : List ExtDefDecl) (params : List ExtParamDecl)
@@ -1880,7 +1696,6 @@ def evalExtParams (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     let raw := evalExtExpr EXT_EVAL_FUEL env p.val
     let v := coerceExtValToType structs enums EXT_TYPE_FUEL raw p.ty
     (p.name, v) :: acc) []
-
 /-- Check that every parameter in `params` evaluates cleanly and satisfies its declared type. -/
 def extParamsValid (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (defs : List ExtDefDecl) (params : List ExtParamDecl)
@@ -1888,10 +1703,7 @@ def extParamsValid (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
   let envVars := evalExtParams structs enums defs params hooks
   ∀ p ∈ params, ∃ v, lookupStr envVars p.name = some v ∧ ExtVal.hasType structs enums v p.ty
 
-/-! ============================================================================
-    Section 4: Fixed, Spec-Derived RV64IM ABI (ZERO Existential Caller-Chosen Codec!)
-    ============================================================================ -/
-
+/-! Section 4: Fixed, Spec-Derived RV64IM ABI (ZERO Existential Caller-Chosen Codec!) -/
 /-- Returns `true` iff a `ExtType` fits in a single scalar RV64 register (`x10`/`x11`). -/
 def isExtSingleScalarType (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → Bool
@@ -1904,22 +1716,10 @@ def isExtSingleScalarType (structs : List ExtStructDecl) (enums : List ExtEnumDe
     | some ed => ed.variants.all (fun p => p.2.isEmpty)
     | none    => false
   | _, _ => false
-
 /-- Returns `true` iff a `ExtType` is passed in RAM (`IN_BASE`) rather than scalar metadata registers. -/
 def isExtMemoryArgType (structs : List ExtStructDecl) (enums : List ExtEnumDecl) (ty : ExtType) : Bool :=
   !isExtSingleScalarType structs enums EXT_TYPE_FUEL ty
-
-/-- Deterministic, spec-derived RV64IM word serializer for `ExtVal`.
-    - `Bytes` -> `WrelaCore.Core.DataAndStreams.packBytesToU64` (`[len] ++ packChunksLE bs`)
-    - `U64` / `Bitset<W>` -> `[w]`
-    - `U8` -> `[BitVec.ofNat 64 b]`
-    - `I64` / `Fixed<S>` -> `[I64.ofSignedInt n]`
-    - `Bool` -> `[0#64 | 1#64]`, `Unit` -> `[0#64]`
-    - `Enum` -> `[variantIdx] ++ args`
-    - `Struct` -> field concatenation in declaration order
-    - Fixed `Array<T>[N]` (`min = max`) -> element concatenation
-    - Variable `Array<T>[min..max]` -> `[len] ++ elements`
-    - `Map<U64, V>` -> canonical fixed 4-slot table (`EXT_MAP_SLOTS = 4` values for keys `0..3`). -/
+/-- Deterministic, spec-derived RV64IM word serializer for `ExtVal`. - `Bytes` -> `WrelaCore.Core.DataAndStreams.packBytesToU64` (`[len] ++ packChunksLE bs`) - `U64` / `Bitset<W>` -> `[w]` - `U8` -> `[BitVec.ofNat 64 b]` - `I64` / `Fixed<S>` -> `[I64.ofSignedInt n]` - `Bool` -> `[0#64 | 1#64]`, `Unit` -> `[0#64]` - `Enum` -> `[variantIdx] ++ args` - `Struct` -> field concatenation in declaration order - Fixed `Array<T>[N]` (`min = max`) -> element concatenation - Variable `Array<T>[min..max]` -> `[len] ++ elements` - `Map<U64, V>` -> canonical fixed 4-slot table (`EXT_MAP_SLOTS = 4` values for keys `0..3`). -/
 def encodeExtValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → ExtVal → List Word
   | 0, _, _ => []
@@ -1945,12 +1745,9 @@ def encodeExtValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
   | fuel + 1, .set elem, .arr xs =>
     BitVec.ofNat 64 xs.length :: (xs.map (encodeExtValAux structs enums fuel elem)).flatten
   | _ + 1, .option _, .enumVal "Option" "None" [] => [0#64]
-  | fuel + 1, .option inner, .enumVal "Option" "Some" [v] =>
-    1#64 :: encodeExtValAux structs enums fuel inner v
-  | fuel + 1, .result okTy _, .enumVal "Result" "Ok" [v] =>
-    0#64 :: encodeExtValAux structs enums fuel okTy v
-  | fuel + 1, .result _ errTy, .enumVal "Result" "Err" [e] =>
-    1#64 :: encodeExtValAux structs enums fuel errTy e
+  | fuel + 1, .option inner, .enumVal "Option" "Some" [v] => 1#64 :: encodeExtValAux structs enums fuel inner v
+  | fuel + 1, .result okTy _, .enumVal "Result" "Ok" [v] => 0#64 :: encodeExtValAux structs enums fuel okTy v
+  | fuel + 1, .result _ errTy, .enumVal "Result" "Err" [e] => 1#64 :: encodeExtValAux structs enums fuel errTy e
   | fuel + 1, .named name, .structVal _ fvals =>
     match structs.find? (fun s => s.name == name) with
     | none => []
@@ -1968,21 +1765,17 @@ def encodeExtValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
       | some idx, some (_, argTys) =>
         BitVec.ofNat 64 idx :: (argTys.zipWith (encodeExtValAux structs enums fuel) args).flatten
       | _, _ => []
-  | _ + 1, .entropy _, .arr xs =>
-    xs.map (fun x => match x with | .u64 w => w | _ => 0#64)
+  | _ + 1, .entropy _, .arr xs => xs.map (fun x => match x with | .u64 w => w | _ => 0#64)
   | fuel + 1, .dist inner, .arr xs =>
     BitVec.ofNat 64 xs.length :: (xs.map (encodeExtValAux structs enums fuel inner)).flatten
   | _ + 1, .specLevel _, .u64 w => [w]
-  | _ + 1, .bag _, .arr xs =>
-    xs.map (fun x => match x with | .u64 w => w | _ => 0#64)
+  | _ + 1, .bag _, .arr xs => xs.map (fun x => match x with | .u64 w => w | _ => 0#64)
   | _ + 1, .chan _, .u64 w => [w]
   | _, _, _ => []
-
 /-- Top-level fixed RV64IM encoder for a `ExtVal` at its declared `ExtType`. -/
 def encodeExtVal (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (ty : ExtType) (v : ExtVal) : List Word :=
   encodeExtValAux structs enums EXT_TYPE_FUEL ty v
-
 private def decSeqN {α σ : Type} (step : σ → Option (α × σ)) : Nat → σ → Option (List α × σ)
   | 0, cur => some ([], cur)
   | k + 1, cur =>
@@ -1992,7 +1785,6 @@ private def decSeqN {α σ : Type} (step : σ → Option (α × σ)) : Nat → �
       match decSeqN step k cur' with
       | none => none
       | some (vs, fin) => some (v :: vs, fin)
-
 private def decSeqMapSlots {σ : Type} (step : σ → Option (ExtVal × σ)) :
     Nat → Nat → σ → Option (List (U64 × ExtVal) × σ)
   | 0, _, cur => some ([], cur)
@@ -2003,7 +1795,6 @@ private def decSeqMapSlots {σ : Type} (step : σ → Option (ExtVal × σ)) :
       match decSeqMapSlots step k (idx + 1) cur' with
       | none => none
       | some (es, fin) => some ((BitVec.ofNat 64 idx, v) :: es, fin)
-
 private def decSeqFields {σ : Type} (step : ExtType → σ → Option (ExtVal × σ)) :
     List (String × ExtType) → σ → Option (List (String × ExtVal) × σ)
   | [], cur => some ([], cur)
@@ -2014,7 +1805,6 @@ private def decSeqFields {σ : Type} (step : ExtType → σ → Option (ExtVal �
       match decSeqFields step restF cur' with
       | none => none
       | some (fvs, fin) => some ((fn, v) :: fvs, fin)
-
 private def decSeqTypes {σ : Type} (step : ExtType → σ → Option (ExtVal × σ)) :
     List ExtType → σ → Option (List ExtVal × σ)
   | [], cur => some ([], cur)
@@ -2025,10 +1815,7 @@ private def decSeqTypes {σ : Type} (step : ExtType → σ → Option (ExtVal ×
       match decSeqTypes step restT cur' with
       | none => none
       | some (vs, fin) => some (v :: vs, fin)
-
-/-- Deterministic, spec-derived, canonical prefix-free RV64IM word decoder for `ExtVal`.
-    Enforces `.unit` zero word (`w == 0#64`), canonical zero-padded `Bytes` tail bits,
-    key typing for `.map`, bounded `.set`/`.dist` lengths, and `effectiveEntropyWordLen`. -/
+/-- Deterministic, spec-derived, canonical prefix-free RV64IM word decoder for `ExtVal`. Enforces `.unit` zero word (`w == 0#64`), canonical zero-padded `Bytes` tail bits, key typing for `.map`, bounded `.set`/`.dist` lengths, and `effectiveEntropyWordLen`. -/
 def decodeExtValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → List Word → Option (ExtVal × List Word)
   | 0, _, _ => none
@@ -2128,25 +1915,19 @@ def decodeExtValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     else none
   | _ + 1, .chan _, w :: rest => some (.u64 w, rest)
   | _, _, _ => none
-
 /-- Top-level fixed RV64IM decoder for a `ExtVal` from a word list. -/
 def decodeExtVal (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (ty : ExtType) (ws : List Word) : Option (ExtVal × List Word) :=
   decodeExtValAux structs enums EXT_TYPE_FUEL ty ws
-
 /-- Check that `[base, base + 8 * maxWords)` lies strictly inside `[RAM_BASE, EXT_RAM_END)` with zero wraparound. -/
 private def extMemRegionValid (base : Word) (maxWords : Nat) : Bool :=
   decide (RAM_BASE.toNat ≤ base.toNat ∧ base.toNat + 8 * maxWords ≤ EXT_RAM_END.toNat)
-
-/-- Deterministic, region-bounded, cursor-driven RV64IM memory decoder directly from flat byte
-    RAM `m` at word cursor `base + 8 * off`, enforcing `off < maxWords` and `[base, base + 8*maxWords) ⊆ [RAM_BASE, RAM_END)`
-    so no `.set`/`.dist`/`.bytes`/`.array` read can ever wrap around 64-bit addresses or alias into another region. -/
+/-- Deterministic, region-bounded, cursor-driven RV64IM memory decoder directly from flat byte RAM `m` at word cursor `base + 8 * off`, enforcing `off < maxWords` and `[base, base + 8*maxWords) ⊆ [RAM_BASE, RAM_END)` so no `.set`/`.dist`/`.bytes`/`.array` read can ever wrap around 64-bit addresses or alias into another region. -/
 def decodeExtValFromMemAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (base : Word) (m : Word → BitVec 8) (maxWords : Nat := EXT_OUT_MAX_WORDS) :
     Nat → ExtType → Nat → Option (ExtVal × Nat)
   | 0, _, _ => none
-  | fuel + 1, .graded _ _ inner, off =>
-    decodeExtValFromMemAux structs enums base m maxWords fuel inner off
+  | fuel + 1, .graded _ _ inner, off => decodeExtValFromMemAux structs enums base m maxWords fuel inner off
   | _ + 1, .u64, off =>
     if extMemRegionValid base maxWords && off < maxWords then
       some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
@@ -2308,7 +2089,6 @@ def decodeExtValFromMemAux (structs : List ExtStructDecl) (enums : List ExtEnumD
     if extMemRegionValid base maxWords && off < maxWords then
       some (.u64 (readDword m (base + BitVec.ofNat 64 (8 * off))), off + 1)
     else none
-
 /-- Decode a list of typed values sequentially starting at `base + 8 * off` within `maxWords`. -/
 def decodeExtValsFromMem (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (base : Word) (m : Word → BitVec 8) (tys : List ExtType) (off : Nat)
@@ -2323,9 +2103,7 @@ def decodeExtValsFromMem (structs : List ExtStructDecl) (enums : List ExtEnumDec
         | none => none
         | some (vs, fin) => some (v :: vs, fin)
   go tys off
-
-/-- Exact fixed word count of a state vector when encoded with `encodeExtVal` (deterministic
-    upper bound / exact width for fixed-size states). -/
+/-- Exact fixed word count of a state vector when encoded with `encodeExtVal` (deterministic upper bound / exact width for fixed-size states). -/
 def extTypeWordWidth (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → Nat
   | 0, _ => 0
@@ -2360,12 +2138,10 @@ def extTypeWordWidth (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
       | some ed => ed.variants.length
       | none    => 1
     | _ => 1
-
 /-- Encode an entire state vector in declared `states` order. -/
 def encodeExtState (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (states : List ExtStateDecl) (st : List ExtVal) : List Word :=
   (states.zipWith (fun decl v => encodeExtVal structs enums decl.ty v) st).flatten
-
 /-- Decode an entire state vector from a word list. -/
 def decodeExtState (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (states : List ExtStateDecl) (ws : List Word) : Option (List ExtVal × List Word) :=
@@ -2379,28 +2155,21 @@ def decodeExtState (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
         | none => none
         | some (vs, fin) => some (v :: vs, fin)
   go states ws
-
 /-- Decode an entire state vector directly from RV64 RAM starting at `base` within `maxWords`. -/
 def decodeExtStateFromMem (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (states : List ExtStateDecl) (base : Word) (m : Word → BitVec 8)
     (maxWords : Nat := EXT_OUT_MAX_WORDS) : Option (List ExtVal × Nat) :=
   decodeExtValsFromMem structs enums base m (states.map (·.ty)) 0 maxWords
-
-/-- Total word count of an entropy declaration list: every declared entropy (including unsized
-    `len = 0`) receives a canonical non-zero word slice (`effectiveEntropyWordLen`), so
-    `entropies ≠ [] → 0 < totalEntropyWords entropies`. -/
+/-- Total word count of an entropy declaration list: every declared entropy (including unsized `len = 0`) receives a canonical non-zero word slice (`effectiveEntropyWordLen`), so `entropies ≠ [] → 0 < totalEntropyWords entropies`. -/
 def totalEntropyWords (entropies : List (String × Nat)) : Nat :=
   (entropies.map (fun p => effectiveEntropyWordLen p.2)).sum
-
 theorem totalEntropyWords_pos_of_nonempty {es : List (String × Nat)} (hne : es ≠ []) :
     0 < totalEntropyWords es := by
   cases es with
   | nil => exact absurd rfl hne
   | cons p rest =>
     unfold totalEntropyWords effectiveEntropyWordLen DEFAULT_EXT_ENTROPY_WORDS
-    simp only [List.map_cons, List.sum_cons]
-    split <;> omega
-
+    simp only [List.map_cons, List.sum_cons]; split <;> omega
 /-- Bind every declared entropy variable name in `entropies` to its contiguous slice of `tape`. -/
 def extEntropyBindingsAux (t : EntropyTape) : Nat → List (String × Nat) → List (String × ExtVal)
   | _, [] => []
@@ -2408,14 +2177,12 @@ def extEntropyBindingsAux (t : EntropyTape) : Nat → List (String × Nat) → L
     let wLen := effectiveEntropyWordLen len
     let ws := (List.range wLen).map (fun k => ExtVal.u64 (t (off + k)))
     (nm, .arr ws) :: extEntropyBindingsAux t (off + wLen) rest
-
 /-- Build variable bindings for all declared `entropies` from an `Option EntropyTape`. -/
 def extEntropyBindings (entropies : List (String × Nat)) (tape : Option EntropyTape) :
     List (String × ExtVal) :=
   match tape with
   | none   => []
   | some t => extEntropyBindingsAux t 0 entropies
-
 /-- Canonical `exogenous` entropy-tape vector value for 2-run hyperproperty evaluation. -/
 def extEntropyExogenousVal (entropies : List (String × Nat)) (tape : Option EntropyTape) : ExtVal :=
   match tape with
@@ -2425,15 +2192,7 @@ def extEntropyExogenousVal (entropies : List (String × Nat)) (tape : Option Ent
     .arr ((List.range n).map (fun k => ExtVal.u64 (t k)))
 
 /-! ### Pure Specification Fixed RV64IM ABI (`initExtPureState` / `decodeExtPureOut`) -/
-
-/-- Build fixed `(memWords, metaArgs)` for a `ExtPureSpec` input vector:
-    - Memory-resident inputs (`Bytes`, `Array`, `Struct`, `Map`, etc.) are concatenated at `IN_BASE`;
-      each `Bytes` or variable `Array` appends its logical length to `metaArgs`.
-    - Scalar inputs (`U64`, `I64`, `U8`, `Bool`, `Fixed`, `Bitset`, etc.) append their single-word
-      encoding to `metaArgs` (placed in `x11..x15`).
-    For `bytes_filter.wrela` (`data : Bytes[1..1024]`, `threshold : U8`), this yields EXACTLY:
-    `IN_BASE = packBytesToU64 data`, `x10 = IN_BASE`, `x11 = data.length`, `x12 = threshold`,
-    `x16 = OUT_BASE`! -/
+/-- Build fixed `(memWords, metaArgs)` for a `ExtPureSpec` input vector: - Memory-resident inputs (`Bytes`, `Array`, `Struct`, `Map`, etc.) are concatenated at `IN_BASE`; each `Bytes` or variable `Array` appends its logical length to `metaArgs`. - Scalar inputs (`U64`, `I64`, `U8`, `Bool`, `Fixed`, `Bitset`, etc.) append their single-word encoding to `metaArgs` (placed in `x11..x15`). For `bytes_filter.wrela` (`data : Bytes[1..1024]`, `threshold : U8`), this yields EXACTLY: `IN_BASE = packBytesToU64 data`, `x10 = IN_BASE`, `x11 = data.length`, `x12 = threshold`, `x16 = OUT_BASE`! -/
 def extPureEncodeInputs (d : ExtPureSpec) (inputs : List ExtVal) : List Word × List Word :=
   let rec go : List ExtVarDecl → List ExtVal → List Word × List Word
     | [], _ => ([], [])
@@ -2451,10 +2210,7 @@ def extPureEncodeInputs (d : ExtPureSpec) (inputs : List ExtVal) : List Word × 
         let scWord := (encodeExtVal d.structs d.enums decl.ty v).headD 0#64
         (memRest, scWord :: metaRest)
   go d.inputs inputs
-
-/-- Initial RV64IM machine state for a `ExtPureSpec`, with optional `EntropyTape` at
-    `ENTROPY_BASE` (`0x40014000`), `ramEnd := EXT_RAM_END` (`0x40030000`), and explicit
-    Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
+/-- Initial RV64IM machine state for a `ExtPureSpec`, with optional `EntropyTape` at `ENTROPY_BASE` (`0x40014000`), `ramEnd := EXT_RAM_END` (`0x40030000`), and explicit Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def initExtPureState (d : ExtPureSpec) (words : List InstWord) (inputs : List ExtVal)
     (tape : Option EntropyTape := none)
     (hwEnt : Nat → Word := fun _ => 0#64)
@@ -2485,11 +2241,7 @@ def initExtPureState (d : ExtPureSpec) (words : List InstWord) (inputs : List Ex
     entropyTape  := hwEnt
     seedOpstTape := hwOpst
     ramEnd       := EXT_RAM_END }
-
-/-- Deterministic RV64IM output decoder for `ExtPureSpec`:
-    - Single scalar output: decoded from `x10`.
-    - `Bytes` / `Array` / `Struct` / multi-output: decoded sequentially from `OUT_BASE`
-      (using `unpackU64ToBytes` for `Bytes`). -/
+/-- Deterministic RV64IM output decoder for `ExtPureSpec`: - Single scalar output: decoded from `x10`. - `Bytes` / `Array` / `Struct` / multi-output: decoded sequentially from `OUT_BASE` (using `unpackU64ToBytes` for `Bytes`). -/
 def decodeExtPureOut (d : ExtPureSpec) (s' : MachineState) : Option (List ExtVal) :=
   match d.outputs with
   | [decl] =>
@@ -2502,7 +2254,6 @@ def decodeExtPureOut (d : ExtPureSpec) (s' : MachineState) : Option (List ExtVal
     (decodeExtValsFromMem d.structs d.enums OUT_BASE s'.mem (outs.map (·.ty)) 0 EXT_OUT_MAX_WORDS).map Prod.fst
 
 /-! ### Machine Specification Fixed RV64IM ABI (`initExtMachineState` / `decodeExtMachineOut`) -/
-
 /-- Decoded observable result of one v3+ machine/protocol/compose/crn transition. -/
 structure ExtMachineOut where
   status    : U64
@@ -2510,13 +2261,10 @@ structure ExtMachineOut where
   postState : List ExtVal
   effects   : List ExtEffectEvent
   deriving Repr
-
 /-- Look up the `ExtHandlerDef` matching `cmd.toNat`. -/
 def lookupExtHandler (handlers : List ExtHandlerDef) (cmdId : Nat) : Option ExtHandlerDef :=
   handlers.find? (fun h => h.cmdId == cmdId)
-
-/-- Encode handler arguments into `(a0, a1, a2, extraMemWords)`:
-    up to 3 single-word scalar arguments go into `(x13, x14, x15)`, matching `initMachineState`. -/
+/-- Encode handler arguments into `(a0, a1, a2, extraMemWords)`: up to 3 single-word scalar arguments go into `(x13, x14, x15)`, matching `initMachineState`. -/
 def encodeExtHandlerArgs (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (params : List ExtVarDecl) (args : List ExtVal) : Word × Word × Word × List Word :=
   let allScalar := params.all (fun p => isExtSingleScalarType structs enums EXT_TYPE_FUEL p.ty)
@@ -2526,11 +2274,7 @@ def encodeExtHandlerArgs (structs : List ExtStructDecl) (enums : List ExtEnumDec
   else
     let flat := (params.zipWith (fun p v => encodeExtVal structs enums p.ty v) args).flatten
     (flat.getD 0 0#64, flat.getD 1 0#64, flat.getD 2 0#64, flat)
-
-/-- Initial RV64IM machine state for a `ExtMachineSpec`:
-    directly uses `initMachineState words (encodeExtState ...) cmd a0 a1 a2 hwEnt hwOpst`,
-    sets `ramEnd := EXT_RAM_END` (`0x40030000`), and overlays `ENTROPY_BASE` at `x18/x19`
-    when `d.entropies ≠ []`. -/
+/-- Initial RV64IM machine state for a `ExtMachineSpec`: directly uses `initMachineState words (encodeExtState ...) cmd a0 a1 a2 hwEnt hwOpst`, sets `ramEnd := EXT_RAM_END` (`0x40030000`), and overlays `ENTROPY_BASE` at `x18/x19` when `d.entropies ≠ []`. -/
 def initExtMachineState (d : ExtMachineSpec) (words : List InstWord) (st : List ExtVal)
     (cmd : Word) (args : List ExtVal) (tape : Option EntropyTape := none)
     (hwEnt : Nat → Word := fun _ => 0#64)
@@ -2552,7 +2296,6 @@ def initExtMachineState (d : ExtMachineSpec) (words : List InstWord) (st : List 
         mem  := writeEntropyWords ENTROPY_BASE t entWords baseSt.mem }
     else baseSt
   | none => baseSt
-
 private theorem mapOptionM_length {α β : Type} (f : α → Option β) :
     ∀ {xs : List α} {ys : List β}, mapOptionM f xs = some ys → ys.length = xs.length
   | [], ys, h => by
@@ -2571,12 +2314,7 @@ private theorem mapOptionM_length {α β : Type} (f : α → Option β) :
         simp only [Option.map_some, Option.some.injEq] at h
         subst h
         simp [mapOptionM_length f hrest]
-
-/-- Strictly fail-closed decoder for a canonical 4-word `EffectRecord` into a `ExtEffectEvent`:
-    - Unknown effect tags return `none`.
-    - Arity `> 3` returns `none`.
-    - Any argument failing 1-word canonical `decodeExtVal` returns `none`.
-    - Non-zero unused argument slots return `none` (prevents unused-bit smuggling). -/
+/-- Strictly fail-closed decoder for a canonical 4-word `EffectRecord` into a `ExtEffectEvent`: - Unknown effect tags return `none`. - Arity `> 3` returns `none`. - Any argument failing 1-word canonical `decodeExtVal` returns `none`. - Non-zero unused argument slots return `none` (prevents unused-bit smuggling). -/
 def decodeExtEffectRecord? (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (effects : List ExtEffectDecl) (rec : EffectRecord) : Option ExtEffectEvent :=
   match effects.find? (fun ed => ed.tag == rec.tag.toNat) with
@@ -2594,12 +2332,7 @@ def decodeExtEffectRecord? (structs : List ExtStructDecl) (enums : List ExtEnumD
         | _ :: _, [] => none
       (decArgs ed.params rawWs).map (fun args =>
         { name := ed.name, tag := ed.tag, args := args })
-
-/-- Deterministic, strictly fail-closed RV64IM output decoder for a `ExtMachineSpec`:
-    - `status := x10` (`0#64` = accept, `1#64` = reject)
-    - `postState` decoded from `OUT_BASE` (bounded by `EXT_OUT_MAX_WORDS`)
-    - `reply` decoded from `x11` (when scalar) or `OUT_BASE` immediately after `postState`
-    - `effects` strictly decoded from `EFFECT_BASE` via `decodeExtEffectRecord?` (`x12` count `≤ MAX_EFFECTS`). -/
+/-- Deterministic, strictly fail-closed RV64IM output decoder for a `ExtMachineSpec`: - `status := x10` (`0#64` = accept, `1#64` = reject) - `postState` decoded from `OUT_BASE` (bounded by `EXT_OUT_MAX_WORDS`) - `reply` decoded from `x11` (when scalar) or `OUT_BASE` immediately after `postState` - `effects` strictly decoded from `EFFECT_BASE` via `decodeExtEffectRecord?` (`x12` count `≤ MAX_EFFECTS`). -/
 def decodeExtMachineOut (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState) :
     Option ExtMachineOut :=
   let status := s'.getReg .x10
@@ -2622,32 +2355,25 @@ def decodeExtMachineOut (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState
                 EXT_TYPE_FUEL okTy nextOff).map Prod.fst
           match repOpt with
           | none => none
-          | some repV =>
-            some { status := status, reply := some repV, postState := postSt, effects := effs }
+          | some repV => some { status := status, reply := some repV, postState := postSt, effects := effs }
         else if status == 1#64 then
           some { status := status, reply := none, postState := postSt, effects := effs }
         else
           none
-
 theorem decodeExtMachineOut_effects_length {d : ExtMachineSpec} {okTy : ExtType}
     {s' : MachineState} {out : ExtMachineOut}
     (h : decodeExtMachineOut d okTy s' = some out) :
     out.effects.length = (s'.getReg .x12).toNat := by
-  unfold decodeExtMachineOut at h
-  dsimp only at h
-  split at h
+  unfold decodeExtMachineOut at h; dsimp only at h; split at h
   · cases h
   · cases hst : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS with
     | none => rw [hst] at h; cases h
     | some p =>
-      rw [hst] at h
-      dsimp only at h
-      cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
+      rw [hst] at h; dsimp only at h; cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
           (readEffects s'.mem (s'.getReg .x12).toNat) with
       | none => rw [heff] at h; cases h
       | some effs =>
-        rw [heff] at h
-        dsimp only at h
+        rw [heff] at h; dsimp only at h
         have hlen : effs.length = (s'.getReg .x12).toNat := by
           have hm := mapOptionM_length (decodeExtEffectRecord? d.structs d.enums d.effects) heff
           simpa [readEffects, readEffectsAt] using hm
@@ -2658,27 +2384,16 @@ theorem decodeExtMachineOut_effects_length {d : ExtMachineSpec} {okTy : ExtType}
               (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
                 EXT_TYPE_FUEL okTy p.2).map Prod.fst) with
           | none => rw [hrep] at h; cases h
-          | some repV =>
-            rw [hrep] at h
-            simp only [Option.some.injEq] at h
-            subst h
-            exact hlen
+          | some repV => rw [hrep] at h; simp only [Option.some.injEq] at h; subst h; exact hlen
         · split at h
-          · simp only [Option.some.injEq] at h
-            subst h
-            exact hlen
+          · simp only [Option.some.injEq] at h; subst h; exact hlen
           · cases h
 
 /-! ### Stream Specification Fixed RV64IM ABI (`initExtStreamState` / `decodeExtStreamOut`) -/
-
 /-- Encode a stream input chunk in `d.inputs` declaration order. -/
 def encodeExtChunk (d : ExtStreamSpec) (inp : List ExtVal) : List Word :=
   (d.inputs.zipWith (fun decl v => encodeExtVal d.structs d.enums decl.ty v) inp).flatten
-
-/-- Initial RV64IM machine state for a `ExtStreamSpec` chunk step:
-    places `encodeExtState d st ++ encodeExtChunk d inp` at `IN_BASE` via `initMachineState`,
-    sets `ramEnd := EXT_RAM_END` (`0x40030000`), threads explicit Zkr hardware entropy tapes
-    `(hwEnt, hwOpst)`, and overlays optional `EntropyTape` at `ENTROPY_BASE`. -/
+/-- Initial RV64IM machine state for a `ExtStreamSpec` chunk step: places `encodeExtState d st ++ encodeExtChunk d inp` at `IN_BASE` via `initMachineState`, sets `ramEnd := EXT_RAM_END` (`0x40030000`), threads explicit Zkr hardware entropy tapes `(hwEnt, hwOpst)`, and overlays optional `EntropyTape` at `ENTROPY_BASE`. -/
 def initExtStreamState (d : ExtStreamSpec) (words : List InstWord) (st : List ExtVal)
     (inp : List ExtVal) (tape : Option EntropyTape := none)
     (hwEnt : Nat → Word := fun _ => 0#64)
@@ -2701,10 +2416,7 @@ def initExtStreamState (d : ExtStreamSpec) (words : List InstWord) (st : List Ex
         mem  := writeEntropyWords ENTROPY_BASE t entWords baseSt.mem }
     else baseSt
   | none => baseSt
-
-/-- Deterministic RV64IM output decoder for a `ExtStreamSpec` chunk step:
-    decodes updated `d.states` followed immediately by `d.outputs` from `OUT_BASE`
-    strictly bounded within `[OUT_BASE, ENTROPY_BASE)` (`EXT_STREAM_OUT_MAX_WORDS`). -/
+/-- Deterministic RV64IM output decoder for a `ExtStreamSpec` chunk step: decodes updated `d.states` followed immediately by `d.outputs` from `OUT_BASE` strictly bounded within `[OUT_BASE, ENTROPY_BASE)` (`EXT_STREAM_OUT_MAX_WORDS`). -/
 def decodeExtStreamOut (d : ExtStreamSpec) (s' : MachineState) :
     Option (List ExtVal × List ExtVal) :=
   match decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_STREAM_OUT_MAX_WORDS with
@@ -2716,11 +2428,7 @@ def decodeExtStreamOut (d : ExtStreamSpec) (s' : MachineState) :
     | some (outs, _) => some (postSt, outs)
 
 /-! ### Relate Specification Fixed RV64IM ABI (`initExtRelateState` / `decodeExtRelateOut`) -/
-
-/-- Initial RV64IM machine state for a unified bidirectional `ExtRelateSpec` binary,
-    setting `ramEnd := EXT_RAM_END` (`0x40030000`) and explicit Zkr hardware entropy tapes:
-    - `isInverse = false` (`cmd = 0#64`): forward direction `lhs → rhs`
-    - `isInverse = true` (`cmd = 1#64`): inverse direction `rhs → lhs`. -/
+/-- Initial RV64IM machine state for a unified bidirectional `ExtRelateSpec` binary, setting `ramEnd := EXT_RAM_END` (`0x40030000`) and explicit Zkr hardware entropy tapes: - `isInverse = false` (`cmd = 0#64`): forward direction `lhs → rhs` - `isInverse = true` (`cmd = 1#64`): inverse direction `rhs → lhs`. -/
 def initExtRelateState (d : ExtRelateSpec) (words : List InstWord) (isInverse : Bool)
     (v : ExtVal)
     (hwEnt : Nat → Word := fun _ => 0#64)
@@ -2730,9 +2438,7 @@ def initExtRelateState (d : ExtRelateSpec) (words : List InstWord) (isInverse : 
   let inWords := encodeExtVal d.structs d.enums ty v
   { initMachineState words inWords cmd (BitVec.ofNat 64 inWords.length) 0#64 0#64 hwEnt hwOpst with
     ramEnd := EXT_RAM_END }
-
-/-- Deterministic RV64IM output decoder for a unified `ExtRelateSpec` binary:
-    returns `some (0#64, some outVal)` on accepted transform, `some (1#64, none)` on reject. -/
+/-- Deterministic RV64IM output decoder for a unified `ExtRelateSpec` binary: returns `some (0#64, some outVal)` on accepted transform, `some (1#64, none)` on reject. -/
 def decodeExtRelateOut (d : ExtRelateSpec) (isInverse : Bool) (s' : MachineState) :
     Option (Word × Option ExtVal) :=
   let status := s'.getReg .x10
@@ -2744,7 +2450,6 @@ def decodeExtRelateOut (d : ExtRelateSpec) (isInverse : Bool) (s' : MachineState
     some (1#64, none)
   else
     none
-
 private theorem packChunksLE_length (xs : List UInt8) :
     (packChunksLE xs).length = (xs.length + 7) / 8 := by
   match xs with
@@ -2757,10 +2462,7 @@ private theorem packChunksLE_length (xs : List UInt8) :
   | [_, _, _, _, _, _] => simp [packChunksLE]
   | [_, _, _, _, _, _, _] => simp [packChunksLE]
   | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: rest =>
-    unfold packChunksLE
-    simp only [List.length_cons, packChunksLE_length rest]
-    omega
-
+    unfold packChunksLE; simp only [List.length_cons, packChunksLE_length rest]; omega
 /-- Proved `Bytes` ABI round-trip theorem via `WrelaCore.Core.DataAndStreams.unpackU64ToBytes_packBytesToU64`. -/
 theorem decodeExtVal_encodeExtVal_bytes (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (minLen maxLen : Nat) (bs : List UInt8)
@@ -2770,8 +2472,7 @@ theorem decodeExtVal_encodeExtVal_bytes (structs : List ExtStructDecl) (enums : 
       some (.bytes bs, []) := by
   dsimp only [decodeExtVal, encodeExtVal, EXT_TYPE_FUEL, encodeExtValAux, decodeExtValAux, packBytesToU64]
   have htoNat : (BitVec.ofNat 64 bs.length).toNat = bs.length := by
-    rw [BitVec.toNat_ofNat]
-    exact Nat.mod_eq_of_lt hlt
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hlt
   have htake : (packChunksLE bs).take ((bs.length + 7) / 8) = packChunksLE bs :=
     List.take_of_length_le (by rw [packChunksLE_length bs]; exact Nat.le_refl _)
   have hdrop : (packChunksLE bs).drop ((bs.length + 7) / 8) = [] :=
@@ -2779,12 +2480,8 @@ theorem decodeExtVal_encodeExtVal_bytes (structs : List ExtStructDecl) (enums : 
   rw [htoNat, packChunksLE_length bs]
   simp only [hmin, hmax, Nat.le_refl, decide_true, Bool.and_self, ↓reduceIte, htake, hdrop]
   have hrt := unpackU64ToBytes_packBytesToU64 bs hlt
-  unfold packBytesToU64 at hrt
-  rw [hrt]
-  simp
-
-/-- Proved `Rat` ABI round-trip bijection theorem: every well-typed `.rat num den` encodes
-    and decodes losslessly with zero truncation or ambiguity. -/
+  unfold packBytesToU64 at hrt; rw [hrt]; simp
+/-- Proved `Rat` ABI round-trip bijection theorem: every well-typed `.rat num den` encodes and decodes losslessly with zero truncation or ambiguity. -/
 theorem decodeExtVal_encodeExtVal_rat (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (num : Int) (den : Nat)
     (hty : ExtVal.hasType structs enums (.rat num den) .rat) :
@@ -2795,13 +2492,10 @@ theorem decodeExtVal_encodeExtVal_rat (structs : List ExtStructDecl) (enums : Li
   obtain ⟨⟨hlo, hhi⟩, hpos, hlt⟩ := hty
   dsimp only [decodeExtVal, encodeExtVal, EXT_TYPE_FUEL, encodeExtValAux, decodeExtValAux]
   have hden : (BitVec.ofNat 64 den).toNat = den := by
-    rw [BitVec.toNat_ofNat]
-    exact Nat.mod_eq_of_lt hlt
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hlt
   have hnum : I64.toSignedInt (I64.ofSignedInt num) = num :=
     I64.toSignedInt_ofSignedInt num ⟨hlo, by unfold I64.MAX_INT; omega⟩
-  rw [hden, hnum]
-  simp [hpos]
-
+  rw [hden, hnum]; simp [hpos]
 /-- Proved `Real` (`realEps`) ABI round-trip bijection theorem. -/
 theorem decodeExtVal_encodeExtVal_realEps (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (epsNum : Int) (epsDen : Nat) (num : Int) (den : Nat)
@@ -2814,16 +2508,11 @@ theorem decodeExtVal_encodeExtVal_realEps (structs : List ExtStructDecl) (enums 
   obtain ⟨⟨hlo, hhi⟩, hpos, hlt, heps⟩ := hty
   dsimp only [decodeExtVal, encodeExtVal, EXT_TYPE_FUEL, encodeExtValAux, decodeExtValAux]
   have hden : (BitVec.ofNat 64 den).toNat = den := by
-    rw [BitVec.toNat_ofNat]
-    exact Nat.mod_eq_of_lt hlt
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hlt
   have hnum : I64.toSignedInt (I64.ofSignedInt num) = num :=
     I64.toSignedInt_ofSignedInt num ⟨hlo, by unfold I64.MAX_INT; omega⟩
-  rw [hden, hnum]
-  simp [heps, hpos]
-
-/-- Proved canonical 4-slot `Map` ABI round-trip bijection theorem: for ANY `keyTy`, `valTy`
-    whose value codec round-trips prefix-freely, every well-typed `.map entries` encodes
-    and decodes bit-for-bit identically (`decodeExtVal (encodeExtVal (.map entries)) = some (.map entries, [])`). -/
+  rw [hden, hnum]; simp [heps, hpos]
+/-- Proved canonical 4-slot `Map` ABI round-trip bijection theorem: for ANY `keyTy`, `valTy` whose value codec round-trips prefix-freely, every well-typed `.map entries` encodes and decodes bit-for-bit identically (`decodeExtVal (encodeExtVal (.map entries)) = some (.map entries, [])`). -/
 theorem decodeExtVal_encodeExtVal_map (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (keyTy valTy : ExtType) (entries : List (U64 × ExtVal))
     (hty : ExtVal.hasType structs enums (.map entries) (.map keyTy valTy))
@@ -2841,8 +2530,7 @@ theorem decodeExtVal_encodeExtVal_map (structs : List ExtStructDecl) (enums : Li
     obtain ⟨⟨⟨hk0, hk0t⟩, hv0⟩, ⟨⟨hk1, hk1t⟩, hv1⟩, ⟨⟨hk2, hk2t⟩, hv2⟩, ⟨⟨hk3, hk3t⟩, hv3⟩⟩ := hty
     change k0 = 0#64 at hk0; change k1 = 1#64 at hk1
     change k2 = 2#64 at hk2; change k3 = 3#64 at hk3
-    subst hk0; subst hk1; subst hk2; subst hk3
-    simp only [EXT_TYPE_FUEL] at hvalRT
+    subst hk0; subst hk1; subst hk2; subst hk3; simp only [EXT_TYPE_FUEL] at hvalRT
     dsimp only [decodeExtVal, encodeExtVal, EXT_TYPE_FUEL, encodeExtValAux, decodeExtValAux, EXT_MAP_SLOTS]
     have hkeysOk :
         ((List.range 4).all (fun k =>
@@ -2865,19 +2553,9 @@ theorem decodeExtVal_encodeExtVal_map (structs : List ExtStructDecl) (enums : Li
         (encodeExtValAux structs enums 31 valTy v2 ++
         (encodeExtValAux structs enums 31 valTy v3 ++ []))) := by
       simp [List.range_succ, hlu0, hlu1, hlu2, hlu3]
-    rw [hflat]
-    simp only [decSeqMapSlots]
-    rw [hvalRT v0 _ hv0]
-    dsimp only
-    rw [hvalRT v1 _ hv1]
-    dsimp only
-    rw [hvalRT v2 _ hv2]
-    dsimp only
-    rw [hvalRT v3 _ hv3]
-    rfl
-  | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ =>
-    simp [checkCanonicalMapSlots] at hty
-
+    rw [hflat]; simp only [decSeqMapSlots]; rw [hvalRT v0 _ hv0]; dsimp only; rw [hvalRT v1 _ hv1]; dsimp only
+    rw [hvalRT v2 _ hv2]; dsimp only; rw [hvalRT v3 _ hv3]; rfl
+  | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ => simp [checkCanonicalMapSlots] at hty
 /-- Concrete `Map<U64, U64>` ABI round-trip bijection corollary (directly covering `SealedAuction`). -/
 theorem decodeExtVal_encodeExtVal_map_u64 (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (entries : List (U64 × ExtVal))
@@ -2885,16 +2563,12 @@ theorem decodeExtVal_encodeExtVal_map_u64 (structs : List ExtStructDecl) (enums 
     decodeExtVal structs enums (.map .u64 .u64)
       (encodeExtVal structs enums (.map .u64 .u64) (.map entries)) =
       some (.map entries, []) := by
-  apply decodeExtVal_encodeExtVal_map structs enums .u64 .u64 entries hty
-  intro v rest hv
+  apply decodeExtVal_encodeExtVal_map structs enums .u64 .u64 entries hty; intro v rest hv
   cases v with
   | u64 _ => rfl
   | _ => cases hv
 
-/-! ============================================================================
-    Section 5: Operational Statement Semantics (`ExtStmt`) & Domain Relations
-    ============================================================================ -/
-
+/-! Section 5: Operational Statement Semantics (`ExtStmt`) & Domain Relations -/
 private def readExtLValue (env : ExtEnv) : ExtLValue → Option ExtVal
   | .var nm => lookupStr env.vars nm
   | .index b iE =>
@@ -2910,7 +2584,6 @@ private def readExtLValue (env : ExtEnv) : ExtLValue → Option ExtVal
     match readExtLValue env b with
     | some (.structVal _ fs) => lookupStr fs fn
     | _ => none
-
 /-- Apply an assignment to a nested `ExtLValue` inside `env.vars` (fail-closed -> `none`). -/
 def applyExtLValueUpdate (env : ExtEnv) : ExtLValue → ExtVal → Option (List (String × ExtVal))
   | .var name, val =>
@@ -2945,18 +2618,13 @@ def applyExtLValueUpdate (env : ExtEnv) : ExtLValue → ExtVal → Option (List 
     | .err => none
     | _ =>
       match readExtLValue env base with
-      | some (.structVal sname fs) =>
-        applyExtLValueUpdate env base (.structVal sname (updateStr fs fieldName val))
+      | some (.structVal sname fs) => applyExtLValueUpdate env base (.structVal sname (updateStr fs fieldName val))
       | _ => none
-
-/-- Outcome of executing a `ExtStmt` block during a handler or stream chunk transition.
-    `viaGuard = true` indicates rejection at an explicit guard (`.req`, `.pick`, `.replyReject`),
-    distinguishing genuine guard rejection from out-of-bounds `.nextAssign` failure (`viaGuard = false`). -/
+/-- Outcome of executing a `ExtStmt` block during a handler or stream chunk transition. `viaGuard = true` indicates rejection at an explicit guard (`.req`, `.pick`, `.replyReject`), distinguishing genuine guard rejection from out-of-bounds `.nextAssign` failure (`viaGuard = false`). -/
 inductive ExtStmtResult where
   | cont (env : ExtEnv) (emitted : List ExtEffectEvent) (declassified : List ExtVal) (persisted : Bool)
   | ok   (env : ExtEnv) (replyVal : ExtVal) (emitted : List ExtEffectEvent) (declassified : List ExtVal) (persisted : Bool)
   | reject (declassified : List ExtVal) (viaGuard : Bool := true)
-
 /-- Pick predicate holds at candidate `k : Nat` within `[lo, hi)`. -/
 def extPickCandHolds (env : ExtEnv) (varName : String) (lo hi pred : ExtExpr) (k : Nat) : Prop :=
   ∃ l h : Nat,
@@ -2964,7 +2632,6 @@ def extPickCandHolds (env : ExtEnv) (varName : String) (lo hi pred : ExtExpr) (k
     extValToNat? (evalExtExpr EXT_EVAL_FUEL env hi) = some h ∧
     l ≤ k ∧ k < h ∧
     evalExtPred (env.bind varName (.u64 (BitVec.ofNat 64 k))) pred
-
 /-- Candidate `k : Nat` satisfies `pick` together with `TiePolicy`. -/
 def extValidPick (env : ExtEnv) (varName : String) (lo hi pred : ExtExpr)
     (tie : TiePolicy) (k : Nat) : Prop :=
@@ -2973,24 +2640,17 @@ def extValidPick (env : ExtEnv) (varName : String) (lo hi pred : ExtExpr)
   | .any      => True
   | .smallest => ∀ j : Nat, j < k → ¬ extPickCandHolds env varName lo hi pred j
   | .largest  => ∀ j : Nat, k < j → ¬ extPickCandHolds env varName lo hi pred j
-
-/-- Relational, fuel-bounded, strictly fail-closed operational semantics of a `ExtStmt` list.
-    - `.req` rejects ONLY when `evalExtPredFalse env cond` holds (`.err` yields `False`, NEVER a silent reject!).
-    - `.ifElse` and `.declassify ... (some wc)` use `evalExtPred` / `evalExtPredFalse` (fail-closed on `.err`).
-    - `.pick` rejects ONLY when `lo`/`hi` evaluate cleanly and EVERY candidate in `[l, h)` evaluates cleanly to `false`.
-    - `.nextAssign` out-of-bounds sets `viaGuard := false`. -/
+/-- Relational, fuel-bounded, strictly fail-closed operational semantics of a `ExtStmt` list. - `.req` rejects ONLY when `evalExtPredFalse env cond` holds (`.err` yields `False`, NEVER a silent reject!). - `.ifElse` and `.declassify ... (some wc)` use `evalExtPred` / `evalExtPredFalse` (fail-closed on `.err`). - `.pick` rejects ONLY when `lo`/`hi` evaluate cleanly and EVERY candidate in `[l, h)` evaluates cleanly to `false`. - `.nextAssign` out-of-bounds sets `viaGuard := false`. -/
 def ExecExtStmtsAux : Nat → ExtEnv → List ExtEffectEvent → List ExtVal → Bool →
     List ExtStmt → ExtStmtResult → Prop
   | 0, _, _, _, _, _, _ => False
-  | _ + 1, env, em, dec, pers, [], res =>
-    res = .cont env em dec pers
+  | _ + 1, env, em, dec, pers, [], res => res = .cont env em dec pers
   | fuel + 1, env, em, dec, pers, stmt :: rest, res =>
     match stmt with
     | .req cond =>
       (evalExtPred env cond ∧ ExecExtStmtsAux fuel env em dec pers rest res) ∨
       (evalExtPredFalse env cond ∧ res = .reject dec true)
-    | .ens cond =>
-      evalExtPred env cond ∧ ExecExtStmtsAux fuel env em dec pers rest res
+    | .ens cond => evalExtPred env cond ∧ ExecExtStmtsAux fuel env em dec pers rest res
     | .letBind name val =>
       let v := evalExtExpr EXT_EVAL_FUEL env val
       v ≠ .err ∧ ExecExtStmtsAux fuel (env.bind name v) em dec pers rest res
@@ -3026,8 +2686,7 @@ def ExecExtStmtsAux : Nat → ExtEnv → List ExtEffectEvent → List ExtVal →
           v ≠ .err ∧ ExecExtStmtsAux fuel env em (dec ++ [v]) pers rest res) ∨
         (evalExtPredFalse env wc ∧
           ExecExtStmtsAux fuel env em dec pers rest res)
-    | .persistBarrier =>
-      ExecExtStmtsAux fuel env em dec true rest res
+    | .persistBarrier => ExecExtStmtsAux fuel env em dec true rest res
     | .ifElse cond thenStmts elseStmts =>
       (evalExtPred env cond ∧
         ExecExtStmtsAux fuel env em dec pers (thenStmts ++ rest) res) ∨
@@ -3036,20 +2695,16 @@ def ExecExtStmtsAux : Nat → ExtEnv → List ExtEffectEvent → List ExtVal →
     | .replyOk val =>
       let v := evalExtExpr EXT_EVAL_FUEL env val
       v ≠ .err ∧ res = .ok env v em dec pers
-    | .replyReject =>
-      res = .reject dec true
-
+    | .replyReject => res = .reject dec true
 /-- Top-level statement block execution relation at default fuel `EXT_STMT_FUEL`. -/
 def ExecExtStmts (env : ExtEnv) (stmts : List ExtStmt) (res : ExtStmtResult) : Prop :=
   ExecExtStmtsAux EXT_STMT_FUEL env [] [] false stmts res
-
 private theorem execExtStmtsAux_req (fuel : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
     (dec : List ExtVal) (pers : Bool) (cond : ExtExpr) (rest : List ExtStmt) (res : ExtStmtResult) :
     ExecExtStmtsAux (fuel + 1) env em dec pers (.req cond :: rest) res ↔
       (evalExtPred env cond ∧ ExecExtStmtsAux fuel env em dec pers rest res) ∨
       (evalExtPredFalse env cond ∧ res = .reject dec true) :=
   Iff.rfl
-
 private theorem execExtStmtsAux_nextAssign_var (fuel : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
     (dec : List ExtVal) (pers : Bool) (name : String) (val : ExtExpr) (rest : List ExtStmt)
     (res : ExtStmtResult) :
@@ -3060,14 +2715,12 @@ private theorem execExtStmtsAux_nextAssign_var (fuel : Nat) (env : ExtEnv) (em :
        | some vars' => ExecExtStmtsAux fuel { env with vars := vars' } em dec pers rest res
        | none       => res = .reject dec false) :=
   Iff.rfl
-
 private theorem execExtStmtsAux_replyOk (fuel : Nat) (env : ExtEnv) (em : List ExtEffectEvent)
     (dec : List ExtVal) (pers : Bool) (val : ExtExpr) (rest : List ExtStmt) (res : ExtStmtResult) :
     ExecExtStmtsAux (fuel + 1) env em dec pers (.replyOk val :: rest) res ↔
       (let v := evalExtExpr EXT_EVAL_FUEL env val
        v ≠ .err ∧ res = .ok env v em dec pers) :=
   Iff.rfl
-
 /-- Extract the post-state `List ExtVal` in `states` declaration order from `env.vars`. -/
 def extractExtStateVals (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (states : List ExtStateDecl) (vars : List (String × ExtVal)) : Option (List ExtVal) :=
@@ -3082,7 +2735,6 @@ def extractExtStateVals (structs : List ExtStructDecl) (enums : List ExtEnumDecl
           (go rest).map (vc :: ·)
         else none
   go states
-
 /-- Returns `true` iff a statement list contains at least one rejecting guard (`req`, `pick`, or `replyReject`). -/
 def extStmtsHaveGuards : List ExtStmt → Bool
   | [] => false
@@ -3091,24 +2743,20 @@ def extStmtsHaveGuards : List ExtStmt → Bool
   | .replyReject :: _ => true
   | .ifElse _ t e :: rest => extStmtsHaveGuards t || extStmtsHaveGuards e || extStmtsHaveGuards rest
   | _ :: rest => extStmtsHaveGuards rest
-
 /-- Returns `true` iff handler `h` contains a guard capable of rejecting. -/
 def extHandlerHasGuards (h : ExtHandlerDef) : Bool :=
   extStmtsHaveGuards h.stmts
-
 /-- Collect the root variable name mutated by a `ExtLValue`. -/
 def extLValueRootName : ExtLValue → String
   | .var nm    => nm
   | .index b _ => extLValueRootName b
   | .field b _ => extLValueRootName b
-
 /-- Collect all state variable names assigned via `.nextAssign` in a statement list. -/
 def extStmtsAssignedVars : List ExtStmt → List String
   | [] => []
   | .nextAssign lv _ :: rest => extLValueRootName lv :: extStmtsAssignedVars rest
   | .ifElse _ t e :: rest => extStmtsAssignedVars t ++ extStmtsAssignedVars e ++ extStmtsAssignedVars rest
   | _ :: rest => extStmtsAssignedVars rest
-
 /-- Returns `true` iff a statement list contains at least one `.emitEff` statement. -/
 def extStmtsHasEmit : List ExtStmt → Bool
   | [] => false
@@ -3117,180 +2765,277 @@ def extStmtsHasEmit : List ExtStmt → Bool
   | _ :: rest => extStmtsHasEmit rest
 
 /-! ### Core #3 Linear Resource Enforcement (`ExtLinCtx`, `extHandlerLinearOk`, `extSpecLinearOk`) -/
-
-/-- Linear ownership context tracked across expressions and statements:
-    - `locals`: `(varName, wholeMoves, fieldTransfers)` for linear parameters & `let` bindings
-    - `states`: `(stateName, isConsumed)` for linear state fields
-    - `fieldProv`: `(nonLinearLocal, linearRoots)` provenance of scalar copies from linear values
-    - `taintedStates`: non-linear state fields assigned from linear value fields across handlers. -/
+/-- Linear ownership context tracked across expressions and statements: - `locals`: `(varName, wholeMoves, fieldTransfers)` for linear parameters & `let` bindings - `states`: `(stateName, isConsumed)` for linear state fields - `fieldProv`: `(nonLinearLocal, linearRoots)` provenance of scalar copies from linear values - `taintedStates`: non-linear state fields assigned from linear value fields across handlers. -/
 structure ExtLinCtx where
   locals        : List (String × Nat × Nat) := []
   states        : List (String × Bool) := []
   fieldProv     : List (String × List String) := []
   taintedStates : List String := []
+  varTypes      : List (String × ExtType) := []
   deriving Repr
-
-/-- Exact, fail-closed Core #3 linear resource checker for expressions and statement blocks.
-    Enforces that every linear parameter, linear local, and linear state transition is consumed
-    EXACTLY ONCE on every accepting path (forbidding whole-value duplication, double field-transfer,
-    use-after-whole-move, silent drop, shadowing an unconsumed linear local, overwriting an unconsumed
-    linear state, and cross-handler linear field laundering through non-linear state). -/
+/-- Exact, fail-closed, 27-constructor-exhaustive Core #3 linear resource checker for expressions and statement blocks. Enforces exact single-use consumption across lexical `letIn`/`causalDo` scoping, type-directed struct field projection, `pick` predicates, quantifiers/aggregators, and cross-handler non-linear state tainting. -/
 private def extCheckLinearCore (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (defs : List ExtDefDecl) :
     (ExtLinCtx → ExtExpr → Bool → Bool → Option ExtLinCtx) ×
     (ExtLinCtx → List ExtStmt → Bool) ×
-    (ExtLinCtx → ExtExpr → List String) :=
+    (ExtLinCtx → ExtExpr → List String) ×
+    (ExtLinCtx → ExtExpr → Bool) :=
   (fun ctx e predMode consume => checkExpr EXT_EVAL_FUEL predMode consume ctx e,
    fun ctx stmts => checkStmts EXT_STMT_FUEL ctx stmts,
-   fun ctx e => fieldProv EXT_EVAL_FUEL ctx e)
+   fun ctx e => fieldProv EXT_EVAL_FUEL ctx e,
+   fun ctx e => exprProducesLinear EXT_EVAL_FUEL ctx e)
 where
   dedupStr (xs : List String) : List String :=
     xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
-  isLinLocal (ctx : ExtLinCtx) (nm : String) : Bool :=
-    ctx.locals.any (fun p => p.1 == nm)
-  isLinState (ctx : ExtLinCtx) (nm : String) : Bool :=
-    ctx.states.any (fun p => p.1 == nm)
-  isLinVar (ctx : ExtLinCtx) (nm : String) : Bool :=
-    isLinLocal ctx nm || isLinState ctx nm
+  isLinLocal (ctx : ExtLinCtx) (nm : String) : Bool := ctx.locals.any (fun p => p.1 == nm)
+  isLinState (ctx : ExtLinCtx) (nm : String) : Bool := ctx.states.any (fun p => p.1 == nm)
+  isLinVar (ctx : ExtLinCtx) (nm : String) : Bool := isLinLocal ctx nm || isLinState ctx nm
+  sameMap {α : Type} [BEq α] (a b : List (String × α)) : Bool :=
+    a.length == b.length && a.all (fun p => lookupStr b p.1 == some p.2)
+  restoreOpt {α : Type} (xs : List (String × α)) (nm : String) : Option α → List (String × α)
+    | some v => (nm, v) :: xs.filter (fun p => p.1 != nm)
+    | none   => xs.filter (fun p => p.1 != nm)
+  shadowLocal (ctx : ExtLinCtx) (nm : String) (isLin : Bool) (prov : List String)
+      (tyOpt : Option ExtType) : ExtLinCtx :=
+    let locs  := ctx.locals.filter (fun p => p.1 != nm)
+    let fprov := ctx.fieldProv.filter (fun p => p.1 != nm)
+    let vt    := ctx.varTypes.filter (fun p => p.1 != nm)
+    { locals        := if isLin then (nm, 0, 0) :: locs else locs
+      states        := ctx.states.filter (fun p => p.1 != nm)
+      fieldProv     := if !isLin && !prov.isEmpty then (nm, prov) :: fprov else fprov
+      taintedStates := ctx.taintedStates.filter (fun s => s != nm)
+      varTypes      := match tyOpt with | some ty => (nm, ty) :: vt | none => vt }
   checkNotWholeMoved (ctx : ExtLinCtx) (nm : String) : Bool :=
     match lookupStr ctx.locals nm with
     | some (w, _) => w == 0
-    | none =>
-      match lookupStr ctx.states nm with
-      | some consumed => !consumed
-      | none          => true
+    | none => match lookupStr ctx.states nm with | some c => !c | none => true
   consumeVar (isWhole : Bool) (ctx : ExtLinCtx) (nm : String) : Option ExtLinCtx :=
     match lookupStr ctx.locals nm with
     | some (w, f) =>
       if w + f > 0 then none
-      else
-        let nxt := if isWhole then (w + 1, f) else (w, f + 1)
-        some { ctx with locals := updateStr ctx.locals nm nxt }
+      else some { ctx with locals := updateStr ctx.locals nm (if isWhole then (w + 1, f) else (w, f + 1)) }
     | none =>
       match lookupStr ctx.states nm with
-      | some consumed =>
-        if consumed then none
-        else some { ctx with states := updateStr ctx.states nm true }
-      | none =>
-        if !isWhole && ctx.taintedStates.contains nm then none
-        else some ctx
+      | some consumed => if consumed then none else some { ctx with states := updateStr ctx.states nm true }
+      | none => if !isWhole && ctx.taintedStates.contains nm then none else some ctx
   allConsumed (ctx : ExtLinCtx) : Bool :=
-    ctx.locals.all (fun p => p.2.1 + p.2.2 == 1) &&
-    ctx.states.all (fun p => !p.2)
-  bindLocal (ctx : ExtLinCtx) (nm : String) (isLin : Bool) (prov : List String) : Option ExtLinCtx :=
-    match lookupStr ctx.locals nm with
-    | some (w, f) =>
-      if w + f != 1 then none
+    ctx.locals.all (fun p => p.2.1 + p.2.2 == 1) && ctx.states.all (fun p => !p.2)
+  bindLocal (ctx : ExtLinCtx) (nm : String) (isLin : Bool) (prov : List String)
+      (tyOpt : Option ExtType) : Option ExtLinCtx :=
+    if isLinState ctx nm then none
+    else
+      let okPrev := match lookupStr ctx.locals nm with | some (w, f) => w + f == 1 | none => true
+      if !okPrev then none
       else
-        let locs := ctx.locals.filter (fun p => p.1 != nm)
+        let locs  := ctx.locals.filter (fun p => p.1 != nm)
         let fprov := ctx.fieldProv.filter (fun p => p.1 != nm)
+        let vt    := ctx.varTypes.filter (fun p => p.1 != nm)
         some { ctx with
           locals    := if isLin then (nm, 0, 0) :: locs else locs
-          fieldProv := if !isLin && !prov.isEmpty then (nm, prov) :: fprov else fprov }
-    | none =>
-      let fprov := ctx.fieldProv.filter (fun p => p.1 != nm)
-      some { ctx with
-        locals    := if isLin then (nm, 0, 0) :: ctx.locals else ctx.locals
-        fieldProv := if !isLin && !prov.isEmpty then (nm, prov) :: fprov else fprov }
-  isLinearFieldName (fn : String) : Bool :=
-    structs.any (fun sd =>
-      sd.fields.any (fun ft => ft.1 == fn && ExtType.isLinearIn structs enums ft.2))
-  isSingleLinearFieldContainer (fn : String) : Bool :=
-    let owners := structs.filter (fun sd =>
-      sd.fields.any (fun ft => ft.1 == fn && ExtType.isLinearIn structs enums ft.2))
-    !owners.isEmpty && owners.all (fun sd =>
-      (sd.fields.filter (fun ft => ExtType.isLinearIn structs enums ft.2)).length == 1)
+          fieldProv := if !isLin && !prov.isEmpty then (nm, prov) :: fprov else fprov
+          varTypes  := match tyOpt with | some ty => (nm, ty) :: vt | none => vt }
+  inferExprType : Nat → ExtLinCtx → ExtExpr → Option ExtType
+    | 0, _, _ | _ + 1, _, .hyperField _ _ => none
+    | _ + 1, _, .u64Lit _ | _ + 1, _, .len _ | _ + 1, _, .countRange _ _ _ _ => some .u64
+    | _ + 1, _, .i64Lit _ => some .i64
+    | _ + 1, _, .ratLit _ _ => some .rat
+    | _ + 1, _, .boolLit _ | _ + 1, _, .forallRange _ _ _ _ | _ + 1, _, .existsRange _ _ _ _
+    | _ + 1, _, .forallTyped _ _ _ | _ + 1, _, .existsTyped _ _ _ => some .bool
+    | _ + 1, _, .unitLit => some .unit
+    | _ + 1, _, .strLit _ => some (.bytes 0 0)
+    | _ + 1, ctx, .var nm => lookupStr ctx.varTypes nm
+    | fuel + 1, ctx, .old e => inferExprType fuel ctx e
+    | fuel + 1, ctx, .unOp op e => match op with | .not => some .bool | _ => inferExprType fuel ctx e
+    | fuel + 1, ctx, .binOp op l _ =>
+      match op with
+      | .eq | .ne | .lt | .le | .gt | .ge | .and | .or | .implies | .iff => some .bool
+      | _ => inferExprType fuel ctx l
+    | fuel + 1, ctx, .ite _ t f => inferExprType fuel ctx t <|> inferExprType fuel ctx f
+    | fuel + 1, ctx, .letIn nm v b | fuel + 1, ctx, .causalDo nm v b =>
+      inferExprType fuel (shadowLocal ctx nm false [] (inferExprType fuel ctx v)) b
+    | fuel + 1, ctx, .index base _ =>
+      match (inferExprType fuel ctx base).map ExtType.unwrapGraded with
+      | some (.array elem _ _) => some elem | some (.map _ vTy) => some vTy
+      | some (.bytes _ _) => some .u8 | _ => none
+    | fuel + 1, ctx, .field base fn =>
+      match (inferExprType fuel ctx base).map ExtType.unwrapGraded with
+      | some (.named sn) => (structs.find? (fun s => s.name == sn)).bind (fun sd => lookupStr sd.fields fn)
+      | _ => none
+    | _ + 1, _, .structLit sn _ => some (.named sn)
+    | fuel + 1, ctx, .arrayLit es =>
+      (es.head?.bind (inferExprType fuel ctx)).map (fun t => .array t es.length es.length)
+    | _ + 1, _, .enumLit en _ _ => some (.named en)
+    | fuel + 1, ctx, .call fnName args =>
+      match defs.find? (fun d => d.name == fnName) with
+      | some dd => some dd.retTy
+      | none =>
+        if fnName == "some" then (args.head?.bind (inferExprType fuel ctx)).map .option
+        else if fnName == "ok" then (args.head?.bind (inferExprType fuel ctx)).map (fun t => .result t .unit)
+        else none
+    | fuel + 1, ctx, .sumRange v _ _ b => inferExprType fuel (shadowLocal ctx v false [] (some .u64)) b
+  resolveStructField (fuel : Nat) (ctx : ExtLinCtx) (base : ExtExpr) (fn : String) :
+      Option (ExtStructDecl × ExtType) :=
+    match (inferExprType fuel ctx base).map ExtType.unwrapGraded with
+    | some (.named sn) =>
+      (structs.find? (fun s => s.name == sn)).bind (fun sd => (lookupStr sd.fields fn).map (sd, ·))
+    | _ => none
   exprProducesLinear : Nat → ExtLinCtx → ExtExpr → Bool
     | 0, _, _ => true
+    | _ + 1, _, .u64Lit _ | _ + 1, _, .i64Lit _ | _ + 1, _, .ratLit _ _ | _ + 1, _, .boolLit _
+    | _ + 1, _, .unitLit | _ + 1, _, .strLit _ | _ + 1, _, .unOp _ _ | _ + 1, _, .binOp _ _ _
+    | _ + 1, _, .len _ | _ + 1, _, .forallRange _ _ _ _ | _ + 1, _, .existsRange _ _ _ _
+    | _ + 1, _, .countRange _ _ _ _ | _ + 1, _, .forallTyped _ _ _ | _ + 1, _, .existsTyped _ _ _
+    | _ + 1, _, .hyperField _ _ => false
     | _ + 1, ctx, .var nm => isLinVar ctx nm
     | fuel + 1, ctx, .old e => exprProducesLinear fuel ctx e
-    | _ + 1, _, .structLit sname _ => ExtType.isLinearIn structs enums (.named sname)
+    | _ + 1, _, .structLit sn _ => ExtType.isLinearIn structs enums (.named sn)
     | fuel + 1, ctx, .arrayLit es => es.any (exprProducesLinear fuel ctx)
-    | fuel + 1, ctx, .enumLit ename _ args =>
-      ExtType.isLinearIn structs enums (.named ename) || args.any (exprProducesLinear fuel ctx)
+    | fuel + 1, ctx, .enumLit en _ args =>
+      ExtType.isLinearIn structs enums (.named en) || args.any (exprProducesLinear fuel ctx)
     | fuel + 1, ctx, .ite _ t f => exprProducesLinear fuel ctx t || exprProducesLinear fuel ctx f
-    | fuel + 1, ctx, .letIn nm v b =>
-      let vLin := exprProducesLinear fuel ctx v
-      let locs := ctx.locals.filter (fun p => p.1 != nm)
-      let ctx' := { ctx with locals := if vLin then (nm, 0, 0) :: locs else locs }
-      exprProducesLinear fuel ctx' b
-    | fuel + 1, ctx, .index base _ => exprProducesLinear fuel ctx base
-    | _ + 1, _, .field _ fn => isLinearFieldName fn
+    | fuel + 1, ctx, .letIn nm v b | fuel + 1, ctx, .causalDo nm v b =>
+      exprProducesLinear fuel (shadowLocal ctx nm (exprProducesLinear fuel ctx v) [] (inferExprType fuel ctx v)) b
+    | fuel + 1, ctx, .index base _ =>
+      match (inferExprType fuel ctx base).map ExtType.unwrapGraded with
+      | some (.array elem _ _) => ExtType.isLinearIn structs enums elem
+      | some (.map _ vTy) => ExtType.isLinearIn structs enums vTy
+      | some (.bytes _ _) => false | _ => exprProducesLinear fuel ctx base
+    | fuel + 1, ctx, .field base fn =>
+      match resolveStructField fuel ctx base fn with
+      | some (_, fTy) => ExtType.isLinearIn structs enums fTy
+      | none => exprProducesLinear fuel ctx base
     | fuel + 1, ctx, .call fnName args =>
       match defs.find? (fun d => d.name == fnName) with
       | some dd => ExtType.isLinearIn structs enums dd.retTy
-      | none    => (fnName == "ok" || fnName == "some") && args.any (exprProducesLinear fuel ctx)
-    | _ + 1, _, _ => false
+      | none => (fnName == "ok" || fnName == "some") && args.any (exprProducesLinear fuel ctx)
+    | fuel + 1, ctx, .sumRange v _ _ b => exprProducesLinear fuel (shadowLocal ctx v false [] (some .u64)) b
   fieldProv : Nat → ExtLinCtx → ExtExpr → List String
-    | 0, _, _ => []
+    | 0, ctx, _ => dedupStr (ctx.locals.map (·.1) ++ ctx.states.map (·.1) ++ ctx.taintedStates)
+    | _ + 1, _, .u64Lit _ | _ + 1, _, .i64Lit _ | _ + 1, _, .ratLit _ _ | _ + 1, _, .boolLit _
+    | _ + 1, _, .unitLit | _ + 1, _, .strLit _ | _ + 1, _, .hyperField _ _ => []
     | _ + 1, ctx, .var nm =>
-      if ctx.taintedStates.contains nm || isLinVar ctx nm then [nm]
-      else (lookupStr ctx.fieldProv nm).getD []
-    | fuel + 1, ctx, .field (.var nm) _ =>
-      if isLinVar ctx nm then [nm] else fieldProv fuel ctx (.var nm)
-    | fuel + 1, ctx, .field base _ => fieldProv fuel ctx base
-    | fuel + 1, ctx, .old e => fieldProv fuel ctx e
-    | fuel + 1, ctx, .unOp _ e => fieldProv fuel ctx e
-    | fuel + 1, ctx, .len e => fieldProv fuel ctx e
-    | fuel + 1, ctx, .binOp _ l r => dedupStr (fieldProv fuel ctx l ++ fieldProv fuel ctx r)
-    | fuel + 1, ctx, .index l r => dedupStr (fieldProv fuel ctx l ++ fieldProv fuel ctx r)
-    | fuel + 1, ctx, .ite c t f =>
-      dedupStr (fieldProv fuel ctx c ++ fieldProv fuel ctx t ++ fieldProv fuel ctx f)
-    | fuel + 1, ctx, .letIn _ v b => dedupStr (fieldProv fuel ctx v ++ fieldProv fuel ctx b)
-    | fuel + 1, ctx, .arrayLit es => dedupStr (es.map (fieldProv fuel ctx)).flatten
-    | fuel + 1, ctx, .enumLit _ _ es => dedupStr (es.map (fieldProv fuel ctx)).flatten
-    | fuel + 1, ctx, .call _ es => dedupStr (es.map (fieldProv fuel ctx)).flatten
+      if ctx.taintedStates.contains nm || isLinVar ctx nm then [nm] else (lookupStr ctx.fieldProv nm).getD []
+    | fuel + 1, ctx, .field e _ | fuel + 1, ctx, .old e | fuel + 1, ctx, .unOp _ e | fuel + 1, ctx, .len e =>
+      fieldProv fuel ctx e
+    | fuel + 1, ctx, .binOp _ l r | fuel + 1, ctx, .index l r =>
+      dedupStr (fieldProv fuel ctx l ++ fieldProv fuel ctx r)
+    | fuel + 1, ctx, .ite c t f => dedupStr (fieldProv fuel ctx c ++ fieldProv fuel ctx t ++ fieldProv fuel ctx f)
+    | fuel + 1, ctx, .letIn nm v b | fuel + 1, ctx, .causalDo nm v b =>
+      let pv := fieldProv fuel ctx v
+      dedupStr (pv ++ fieldProv fuel (shadowLocal ctx nm false pv (inferExprType fuel ctx v)) b)
+    | fuel + 1, ctx, .arrayLit es | fuel + 1, ctx, .enumLit _ _ es | fuel + 1, ctx, .call _ es =>
+      dedupStr (es.map (fieldProv fuel ctx)).flatten
     | fuel + 1, ctx, .structLit _ fs => dedupStr (fs.map (fun p => fieldProv fuel ctx p.2)).flatten
-    | _ + 1, _, _ => []
+    | fuel + 1, ctx, .forallRange v lo hi b | fuel + 1, ctx, .existsRange v lo hi b
+    | fuel + 1, ctx, .sumRange v lo hi b | fuel + 1, ctx, .countRange v lo hi b =>
+      dedupStr (fieldProv fuel ctx lo ++ fieldProv fuel ctx hi ++
+        fieldProv fuel (shadowLocal ctx v false [] (some .u64)) b)
+    | fuel + 1, ctx, .forallTyped v ty b | fuel + 1, ctx, .existsTyped v ty b =>
+      fieldProv fuel (shadowLocal ctx v false [] (some ty)) b
   transferRoots (ctx : ExtLinCtx) : List String → Option ExtLinCtx
     | [] => some ctx
-    | r :: rs =>
-      match consumeVar false ctx r with
-      | none      => none
-      | some ctx' => transferRoots ctx' rs
+    | r :: rs => match consumeVar false ctx r with | none => none | some ctx' => transferRoots ctx' rs
   isArithBitOp : ExtBinOp → Bool
     | .add | .sub | .mul | .div | .rem | .bitAnd | .bitOr | .bitXor | .shl | .shr => true
     | _ => false
+  checkLetLike (go : Bool → Bool → ExtLinCtx → ExtExpr → Option ExtLinCtx)
+      (fuel : Nat) (predMode consume : Bool) (ctx : ExtLinCtx)
+      (nm : String) (val body : ExtExpr) : Option ExtLinCtx :=
+    let vLin := exprProducesLinear fuel ctx val
+    let vTy  := inferExprType fuel ctx val
+    let bindLin := !predMode && vLin
+    match go predMode bindLin ctx val with
+    | none => none
+    | some ctx1 =>
+      let savedLoc   := lookupStr ctx1.locals nm
+      let savedSt    := lookupStr ctx1.states nm
+      let savedProv  := lookupStr ctx1.fieldProv nm
+      let savedTaint := ctx1.taintedStates.contains nm
+      let savedTy    := lookupStr ctx1.varTypes nm
+      let prov := if vLin then [] else fieldProv fuel ctx val
+      let ctx2 := shadowLocal ctx1 nm bindLin prov vTy
+      match go predMode consume ctx2 body with
+      | none => none
+      | some ctx3 =>
+        let innerOk :=
+          if bindLin then
+            match lookupStr ctx3.locals nm with | some (w, f) => w + f == 1 | none => false
+          else true
+        if !innerOk then none
+        else
+          let ts3 := ctx3.taintedStates.filter (fun s => s != nm)
+          some {
+            locals        := restoreOpt ctx3.locals nm savedLoc
+            states        := restoreOpt ctx3.states nm savedSt
+            fieldProv     := restoreOpt ctx3.fieldProv nm savedProv
+            taintedStates := if savedTaint then nm :: ts3 else ts3
+            varTypes      := restoreOpt ctx3.varTypes nm savedTy }
+  checkRangeQ (go : Bool → Bool → ExtLinCtx → ExtExpr → Option ExtLinCtx)
+      (fuel : Nat) (predMode consume isSum : Bool) (ctx : ExtLinCtx)
+      (v : String) (lo hi body : ExtExpr) : Option ExtLinCtx :=
+    if !predMode && consume then none
+    else if !predMode && (exprProducesLinear fuel ctx lo || exprProducesLinear fuel ctx hi) then none
+    else
+      match go predMode false ctx lo with
+      | none => none
+      | some c1 =>
+        match go predMode false c1 hi with
+        | none => none
+        | some c2 =>
+          let c3 := shadowLocal c2 v false [] (some .u64)
+          if !predMode && exprProducesLinear fuel c3 body then none
+          else
+            let bodyPred := if isSum then predMode else true
+            match go bodyPred false c3 body with
+            | none => none
+            | some c4 =>
+              if !predMode && isSum && !(sameMap c4.locals c3.locals && sameMap c4.states c3.states) then none
+              else some c2
   checkExpr : Nat → Bool → Bool → ExtLinCtx → ExtExpr → Option ExtLinCtx
     | 0, _, _, _, _ => none
-    | _ + 1, _, _, ctx, .u64Lit _ => some ctx
-    | _ + 1, _, _, ctx, .i64Lit _ => some ctx
-    | _ + 1, _, _, ctx, .ratLit _ _ => some ctx
-    | _ + 1, _, _, ctx, .boolLit _ => some ctx
-    | _ + 1, _, _, ctx, .unitLit => some ctx
-    | _ + 1, _, _, ctx, .strLit _ => some ctx
-    | _ + 1, _, _, ctx, .hyperField _ _ => some ctx
-    | _ + 1, _, consume, ctx, .var nm =>
+    | _ + 1, predMode, consume, ctx, .u64Lit _ | _ + 1, predMode, consume, ctx, .i64Lit _
+    | _ + 1, predMode, consume, ctx, .ratLit _ _ | _ + 1, predMode, consume, ctx, .boolLit _
+    | _ + 1, predMode, consume, ctx, .unitLit | _ + 1, predMode, consume, ctx, .strLit _
+    | _ + 1, predMode, consume, ctx, .hyperField _ _ => if !predMode && consume then none else some ctx
+    | _ + 1, predMode, consume, ctx, .var nm =>
       if isLinVar ctx nm then
         if consume then consumeVar true ctx nm
         else if checkNotWholeMoved ctx nm then some ctx else none
+      else if !predMode && consume then none
       else some ctx
-    | fuel + 1, predMode, _, ctx, .old inner =>
-      if !predMode && (exprProducesLinear fuel ctx inner || !(fieldProv fuel ctx inner).isEmpty) then none
+    | fuel + 1, predMode, consume, ctx, .old inner =>
+      if !predMode && (consume || exprProducesLinear fuel ctx inner || !(fieldProv fuel ctx inner).isEmpty) then none
       else checkExpr fuel true false ctx inner
-    | fuel + 1, predMode, _, ctx, .unOp _ e =>
-      if exprProducesLinear fuel ctx e then none else checkExpr fuel predMode false ctx e
-    | fuel + 1, predMode, _, ctx, .binOp op l r =>
-      if (!predMode || isArithBitOp op) && (exprProducesLinear fuel ctx l || exprProducesLinear fuel ctx r) then none
-      else
-        match checkExpr fuel predMode false ctx l with
-        | none      => none
-        | some ctx1 => checkExpr fuel predMode false ctx1 r
-    | fuel + 1, _, _, ctx, .len inner => checkExpr fuel true false ctx inner
+    | fuel + 1, predMode, consume, ctx, .unOp _ e =>
+      if (!predMode && consume) || exprProducesLinear fuel ctx e then none
+      else checkExpr fuel predMode false ctx e
+    | fuel + 1, predMode, consume, ctx, .binOp op l r =>
+      if (!predMode && consume) || ((!predMode || isArithBitOp op) &&
+          (exprProducesLinear fuel ctx l || exprProducesLinear fuel ctx r)) then none
+      else match checkExpr fuel predMode false ctx l with
+        | none => none | some ctx1 => checkExpr fuel predMode false ctx1 r
+    | fuel + 1, predMode, consume, ctx, .len inner =>
+      if !predMode && consume then none else checkExpr fuel true false ctx inner
     | fuel + 1, predMode, consume, ctx, .field base fn =>
-      if isLinearFieldName fn then
-        if consume then
-          if isSingleLinearFieldContainer fn then checkExpr fuel false true ctx base
-          else none
+      match resolveStructField fuel ctx base fn with
+      | some (sd, fTy) =>
+        if ExtType.isLinearIn structs enums fTy then
+          if !predMode && consume then
+            let linCnt := (sd.fields.filter (fun ft => ExtType.isLinearIn structs enums ft.2)).length
+            if linCnt == 1 then checkExpr fuel false true ctx base else none
+          else checkExpr fuel predMode false ctx base
+        else if !predMode && consume then none
         else checkExpr fuel predMode false ctx base
-      else checkExpr fuel predMode false ctx base
+      | none =>
+        if !predMode && (consume || exprProducesLinear fuel ctx base) then none
+        else checkExpr fuel predMode false ctx base
     | fuel + 1, predMode, consume, ctx, .index base idx =>
       match checkExpr fuel predMode false ctx idx with
       | none => none
       | some ctx1 =>
         if exprProducesLinear fuel ctx1 base then
-          if predMode && !consume then checkExpr fuel true false ctx1 base
-          else none
+          if predMode && !consume then checkExpr fuel true false ctx1 base else none
+        else if !predMode && consume then none
         else checkExpr fuel predMode false ctx1 base
     | fuel + 1, predMode, consume, ctx, .ite c t f =>
       match checkExpr fuel true false ctx c with
@@ -3298,157 +3043,106 @@ where
       | some ctx0 =>
         match checkExpr fuel predMode consume ctx0 t, checkExpr fuel predMode consume ctx0 f with
         | some ctxT, some ctxF =>
-          if ctxT.locals == ctxF.locals && ctxT.states == ctxF.states then some ctxT else none
+          if sameMap ctxT.locals ctxF.locals && sameMap ctxT.states ctxF.states then some ctxT else none
         | _, _ => none
     | fuel + 1, predMode, consume, ctx, .letIn nm val body =>
-      let vLin := exprProducesLinear fuel ctx val
-      let bindLin := !predMode && vLin
-      match checkExpr fuel predMode bindLin ctx val with
-      | none => none
-      | some ctx1 =>
-        let prov := if vLin then [] else fieldProv fuel ctx val
-        match bindLocal ctx1 nm bindLin prov with
+      checkLetLike (checkExpr fuel) fuel predMode consume ctx nm val body
+    | fuel + 1, predMode, consume, ctx, .structLit sn fields =>
+      let isLinS := ExtType.isLinearIn structs enums (.named sn)
+      if !predMode && consume && !isLinS then none
+      else
+        match fields.foldlM (fun c (_, fe) =>
+            checkExpr fuel predMode (!predMode && exprProducesLinear fuel c fe) c fe) ctx with
         | none => none
-        | some ctx2 =>
-          match checkExpr fuel predMode consume ctx2 body with
-          | none => none
-          | some ctx3 =>
-            if bindLin then
-              match lookupStr ctx3.locals nm with
-              | some (w, f) =>
-                if w + f == 1 then
-                  some { ctx3 with locals := ctx3.locals.filter (fun p => p.1 != nm) }
-                else none
-              | none => none
-            else
-              some { ctx3 with fieldProv := ctx3.fieldProv.filter (fun p => p.1 != nm) }
-    | fuel + 1, predMode, _, ctx, .structLit sname fields =>
-      match fields.foldlM (fun c (_, fe) =>
-          checkExpr fuel predMode (!predMode && exprProducesLinear fuel c fe) c fe) ctx with
-      | none => none
-      | some ctx1 =>
-        if !predMode && ExtType.isLinearIn structs enums (.named sname) then
-          let roots := dedupStr (fields.map (fun p =>
-            if exprProducesLinear fuel ctx p.2 then [] else fieldProv fuel ctx p.2)).flatten
-          transferRoots ctx1 roots
-        else some ctx1
+        | some ctx1 =>
+          if !predMode && isLinS then
+            let roots := dedupStr (fields.map (fun p =>
+              if exprProducesLinear fuel ctx p.2 then [] else fieldProv fuel ctx p.2)).flatten
+            transferRoots ctx1 roots
+          else some ctx1
     | fuel + 1, predMode, consume, ctx, .arrayLit elems =>
-      elems.foldlM (fun c e =>
-        checkExpr fuel predMode (!predMode && (consume || exprProducesLinear fuel c e)) c e) ctx
-    | fuel + 1, predMode, consume, ctx, .enumLit ename _ args =>
-      match args.foldlM (fun c a =>
-          checkExpr fuel predMode (!predMode && (consume || exprProducesLinear fuel c a)) c a) ctx with
-      | none => none
-      | some ctx1 =>
-        if !predMode && ExtType.isLinearIn structs enums (.named ename) then
-          let roots := dedupStr (args.map (fun a =>
-            if exprProducesLinear fuel ctx a then [] else fieldProv fuel ctx a)).flatten
-          transferRoots ctx1 roots
-        else some ctx1
-    | fuel + 1, predMode, _, ctx, .call fnName args =>
-      if predMode then
-        args.foldlM (fun c a => checkExpr fuel true false c a) ctx
+      if !predMode && consume && !elems.any (exprProducesLinear fuel ctx) then none
+      else elems.foldlM (fun c e =>
+        checkExpr fuel predMode (!predMode && exprProducesLinear fuel c e) c e) ctx
+    | fuel + 1, predMode, consume, ctx, .enumLit en _ args =>
+      let isLinE := ExtType.isLinearIn structs enums (.named en)
+      if !predMode && consume && !(isLinE || args.any (exprProducesLinear fuel ctx)) then none
+      else
+        match args.foldlM (fun c a =>
+            checkExpr fuel predMode (!predMode && exprProducesLinear fuel c a) c a) ctx with
+        | none => none
+        | some ctx1 =>
+          if !predMode && isLinE then
+            let roots := dedupStr (args.map (fun a =>
+              if exprProducesLinear fuel ctx a then [] else fieldProv fuel ctx a)).flatten
+            transferRoots ctx1 roots
+          else some ctx1
+    | fuel + 1, predMode, consume, ctx, .call fnName args =>
+      if predMode then args.foldlM (fun c a => checkExpr fuel true false c a) ctx
       else
         match defs.find? (fun d => d.name == fnName) with
         | some dd =>
-          if args.length != dd.params.length then none
+          let retLin := ExtType.isLinearIn structs enums dd.retTy
+          if args.length != dd.params.length || (consume && !retLin) then none
           else
             let isPred := dd.retTy.unwrapGraded == .bool
             match (args.zip dd.params).foldlM (fun c (a, (_, pTy)) =>
                 let pLin := ExtType.isLinearIn structs enums pTy
                 let aLin := exprProducesLinear fuel c a
-                if isPred then
-                  if aLin && !pLin then none else checkExpr fuel true false c a
-                else
-                  if aLin != pLin then none else checkExpr fuel false pLin c a) ctx with
+                if isPred then (if aLin && !pLin then none else checkExpr fuel true false c a)
+                else (if aLin != pLin then none else checkExpr fuel false pLin c a)) ctx with
             | none => none
             | some ctx1 =>
-              if ExtType.isLinearIn structs enums dd.retTy then
+              if retLin then
                 let roots := dedupStr (args.map (fun a =>
                   if exprProducesLinear fuel ctx a then [] else fieldProv fuel ctx a)).flatten
                 transferRoots ctx1 roots
               else some ctx1
         | none =>
           if fnName == "ok" || fnName == "some" then
-            args.foldlM (fun c a => checkExpr fuel false (exprProducesLinear fuel c a) c a) ctx
-          else
-            args.foldlM (fun c a =>
-              if exprProducesLinear fuel c a then none else checkExpr fuel false false c a) ctx
-    | fuel + 1, _, _, ctx, .forallRange v lo hi body =>
-      match checkExpr fuel true false ctx lo with
-      | none => none
-      | some c1 =>
-        match checkExpr fuel true false c1 hi with
-        | none => none
-        | some c2 =>
-          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
-          (checkExpr fuel true false c3 body).map (fun _ => c2)
-    | fuel + 1, _, _, ctx, .existsRange v lo hi body =>
-      match checkExpr fuel true false ctx lo with
-      | none => none
-      | some c1 =>
-        match checkExpr fuel true false c1 hi with
-        | none => none
-        | some c2 =>
-          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
-          (checkExpr fuel true false c3 body).map (fun _ => c2)
-    | fuel + 1, _, _, ctx, .sumRange v lo hi body =>
-      match checkExpr fuel true false ctx lo with
-      | none => none
-      | some c1 =>
-        match checkExpr fuel true false c1 hi with
-        | none => none
-        | some c2 =>
-          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
-          (checkExpr fuel true false c3 body).map (fun _ => c2)
-    | fuel + 1, _, _, ctx, .countRange v lo hi body =>
-      match checkExpr fuel true false ctx lo with
-      | none => none
-      | some c1 =>
-        match checkExpr fuel true false c1 hi with
-        | none => none
-        | some c2 =>
-          let c3 := { c2 with locals := c2.locals.filter (fun p => p.1 != v) }
-          (checkExpr fuel true false c3 body).map (fun _ => c2)
-    | fuel + 1, _, _, ctx, .forallTyped v _ body =>
-      let c1 := { ctx with locals := ctx.locals.filter (fun p => p.1 != v) }
-      (checkExpr fuel true false c1 body).map (fun _ => ctx)
-    | fuel + 1, _, _, ctx, .existsTyped v _ body =>
-      let c1 := { ctx with locals := ctx.locals.filter (fun p => p.1 != v) }
-      (checkExpr fuel true false c1 body).map (fun _ => ctx)
-    | fuel + 1, _, _, ctx, .causalDo _ val target =>
-      match checkExpr fuel true false ctx val with
-      | none    => none
-      | some c1 => checkExpr fuel true false c1 target
+            if consume && !args.any (exprProducesLinear fuel ctx) then none
+            else args.foldlM (fun c a => checkExpr fuel false (exprProducesLinear fuel c a) c a) ctx
+          else if consume then none
+          else args.foldlM (fun c a =>
+            if exprProducesLinear fuel c a then none else checkExpr fuel false false c a) ctx
+    | fuel + 1, predMode, consume, ctx, .forallRange v lo hi body
+    | fuel + 1, predMode, consume, ctx, .existsRange v lo hi body
+    | fuel + 1, predMode, consume, ctx, .countRange v lo hi body =>
+      checkRangeQ (checkExpr fuel) fuel predMode consume false ctx v lo hi body
+    | fuel + 1, predMode, consume, ctx, .sumRange v lo hi body =>
+      checkRangeQ (checkExpr fuel) fuel predMode consume true ctx v lo hi body
+    | fuel + 1, predMode, consume, ctx, .forallTyped v ty body
+    | fuel + 1, predMode, consume, ctx, .existsTyped v ty body =>
+      if !predMode && consume then none
+      else
+        let c1 := shadowLocal ctx v false [] (some ty)
+        if !predMode && exprProducesLinear fuel c1 body then none
+        else (checkExpr fuel true false c1 body).map (fun _ => ctx)
+    | fuel + 1, predMode, consume, ctx, .causalDo v val target =>
+      checkLetLike (checkExpr fuel) fuel predMode consume ctx v val target
   checkLValueIdx (ctx : ExtLinCtx) : ExtLValue → Option ExtLinCtx
     | .var _ => some ctx
     | .field b _ => checkLValueIdx ctx b
     | .index b iE =>
       match checkLValueIdx ctx b with
-      | none    => none
-      | some c1 => checkExpr EXT_EVAL_FUEL false false c1 iE
+      | none => none | some c1 => checkExpr EXT_EVAL_FUEL false false c1 iE
   checkStmts : Nat → ExtLinCtx → List ExtStmt → Bool
     | 0, _, _ => false
     | _ + 1, ctx, [] => allConsumed ctx
     | fuel + 1, ctx, stmt :: rest =>
       match stmt with
-      | .req cond =>
+      | .req cond | .ens cond =>
         match checkExpr EXT_EVAL_FUEL true false ctx cond with
-        | some c1 => checkStmts fuel c1 rest
-        | none    => false
-      | .ens cond =>
-        match checkExpr EXT_EVAL_FUEL true false ctx cond with
-        | some c1 => checkStmts fuel c1 rest
-        | none    => false
+        | some c1 => checkStmts fuel c1 rest | none => false
       | .letBind nm val =>
         let vLin := exprProducesLinear EXT_EVAL_FUEL ctx val
+        let vTy  := inferExprType EXT_EVAL_FUEL ctx val
         match checkExpr EXT_EVAL_FUEL false vLin ctx val with
         | none => false
         | some c1 =>
           let prov := if vLin then [] else fieldProv EXT_EVAL_FUEL ctx val
-          match bindLocal c1 nm vLin prov with
-          | some c2 => checkStmts fuel c2 rest
-          | none    => false
+          match bindLocal c1 nm vLin prov vTy with
+          | some c2 => checkStmts fuel c2 rest | none => false
       | .pick nm lo hi pred _ =>
         match checkExpr EXT_EVAL_FUEL true false ctx lo with
         | none => false
@@ -3456,13 +3150,14 @@ where
           match checkExpr EXT_EVAL_FUEL true false c1 hi with
           | none => false
           | some c2 =>
-            let prov := dedupStr (fieldProv EXT_EVAL_FUEL ctx lo ++ fieldProv EXT_EVAL_FUEL c1 hi)
-            match bindLocal c2 nm false prov with
+            let ctxP := shadowLocal c2 nm false [] (some .u64)
+            match checkExpr EXT_EVAL_FUEL true false ctxP pred with
             | none => false
-            | some c3 =>
-              match checkExpr EXT_EVAL_FUEL true false c3 pred with
-              | some c4 => checkStmts fuel c4 rest
-              | none    => false
+            | some _ =>
+              let prov := dedupStr (fieldProv EXT_EVAL_FUEL ctx lo ++
+                fieldProv EXT_EVAL_FUEL c1 hi ++ fieldProv EXT_EVAL_FUEL ctxP pred)
+              match bindLocal c2 nm false prov (some .u64) with
+              | some c3 => checkStmts fuel c3 rest | none => false
       | .nextAssign target val =>
         match checkLValueIdx ctx target with
         | none => false
@@ -3473,21 +3168,16 @@ where
             match target with
             | .var _ =>
               if !vLin then false
-              else
-                match checkExpr EXT_EVAL_FUEL false true c0 val with
+              else match checkExpr EXT_EVAL_FUEL false true c0 val with
                 | none => false
                 | some c1 =>
                   match lookupStr c1.states root with
-                  | some true =>
-                    checkStmts fuel { c1 with states := updateStr c1.states root false } rest
-                  | _ => false
+                  | some true => checkStmts fuel { c1 with states := updateStr c1.states root false } rest
+                  | _         => false
             | _ => false
-          else
-            if vLin then false
-            else
-              match checkExpr EXT_EVAL_FUEL false false c0 val with
-              | some c1 => checkStmts fuel c1 rest
-              | none    => false
+          else if vLin then false
+          else match checkExpr EXT_EVAL_FUEL false false c0 val with
+            | some c1 => checkStmts fuel c1 rest | none => false
       | .emitEff _ _ args =>
         match args.foldlM (fun c a =>
             checkExpr EXT_EVAL_FUEL false (exprProducesLinear EXT_EVAL_FUEL c a) c a) ctx with
@@ -3496,53 +3186,41 @@ where
           let roots := dedupStr (args.map (fun a =>
             if exprProducesLinear EXT_EVAL_FUEL ctx a then [] else fieldProv EXT_EVAL_FUEL ctx a)).flatten
           match transferRoots c1 roots with
-          | some c2 => checkStmts fuel c2 rest
-          | none    => false
+          | some c2 => checkStmts fuel c2 rest | none => false
       | .declassify e whenCond _ =>
         if exprProducesLinear EXT_EVAL_FUEL ctx e then false
-        else
-          match checkExpr EXT_EVAL_FUEL false false ctx e with
+        else match checkExpr EXT_EVAL_FUEL false false ctx e with
           | none => false
           | some c1 =>
             match whenCond with
             | none => checkStmts fuel c1 rest
             | some wc =>
               match checkExpr EXT_EVAL_FUEL true false c1 wc with
-              | some c2 => checkStmts fuel c2 rest
-              | none    => false
+              | some c2 => checkStmts fuel c2 rest | none => false
       | .persistBarrier => checkStmts fuel ctx rest
       | .ifElse cond t e =>
         match checkExpr EXT_EVAL_FUEL true false ctx cond with
-        | none    => false
+        | none => false
         | some c1 => checkStmts fuel c1 (t ++ rest) && checkStmts fuel c1 (e ++ rest)
       | .replyOk val =>
         let vLin := exprProducesLinear EXT_EVAL_FUEL ctx val
         match checkExpr EXT_EVAL_FUEL false vLin ctx val with
-        | some c1 => allConsumed c1
-        | none    => false
+        | some c1 => allConsumed c1 | none => false
       | .replyReject => true
-
-/-- Check linear resource discipline for all helper `def` declarations:
-    - Read-only `Bool` predicate defs (`is_unit_state`) borrow linear parameters without moving them;
-    - Value-producing defs consume every linear parameter exactly once. -/
+/-- Check linear resource discipline for all helper `def` declarations. -/
 def extDefsLinearOk (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (defs : List ExtDefDecl) : Bool :=
-  let (chkExpr, _, _) := extCheckLinearCore structs enums defs
+  let (chkExpr, _, _, _) := extCheckLinearCore structs enums defs
   defs.all (fun dd =>
     let linLocs := dd.params.filterMap (fun p =>
       if ExtType.isLinearIn structs enums p.2 then some (p.1, 0, 0) else none)
-    let ctx0 : ExtLinCtx := { locals := linLocs }
-    if dd.retTy.unwrapGraded == .bool then
-      (chkExpr ctx0 dd.body true false).isSome
+    let ctx0 : ExtLinCtx := { locals := linLocs, varTypes := dd.params }
+    if dd.retTy.unwrapGraded == .bool then (chkExpr ctx0 dd.body true false).isSome
     else
-      let consume := ExtType.isLinearIn structs enums dd.retTy
-      match chkExpr ctx0 dd.body false consume with
+      match chkExpr ctx0 dd.body false (ExtType.isLinearIn structs enums dd.retTy) with
       | some ctx1 => ctx1.locals.all (fun p => p.2.1 + p.2.2 == 1)
       | none      => false)
-
-/-- Bounded-fixpoint taint collector across statement blocks (machines & streams), propagating
-    `let`/`pick` bindings through `if`/`else` branches into continuations and across multi-hop
-    state-to-state assignments (`c1 := t.id; c2 := c1`) in `states.length + 1` iterations. -/
+/-- Bounded-fixpoint taint collector across statement blocks (machines & streams), propagating `let`/`pick` (including `pick` predicate!) through `if`/`else` and multi-hop state assignments. -/
 private def extTaintedStatesFixpoint (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (defs : List ExtDefDecl) (states : List ExtStateDecl)
     (blocks : List (List ExtVarDecl × List ExtStmt)) : List String :=
@@ -3552,7 +3230,7 @@ private def extTaintedStatesFixpoint (structs : List ExtStructDecl) (enums : Lis
     blocks.any (fun (ps, _) => ps.any (fun p => ExtType.isLinearIn structs enums p.ty))
   if !hasAnyLin || states.isEmpty then []
   else
-    let (_, _, getProv) := extCheckLinearCore structs enums defs
+    let (_, _, getProv, _) := extCheckLinearCore structs enums defs
     let dedup (xs : List String) : List String :=
       xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
     let mergeProv (p1 p2 : List (String × List String)) : List (String × List String) :=
@@ -3560,6 +3238,13 @@ private def extTaintedStatesFixpoint (structs : List ExtStructDecl) (enums : Lis
         match lookupStr acc k with
         | some vs1 => updateStr acc k (dedup (vs1 ++ vs))
         | none     => (k, vs) :: acc) p1
+    let shadowTaint (ctx : ExtLinCtx) (nm : String) : ExtLinCtx :=
+      { ctx with
+        locals        := ctx.locals.filter (fun p => p.1 != nm)
+        states        := ctx.states.filter (fun p => p.1 != nm)
+        fieldProv     := ctx.fieldProv.filter (fun p => p.1 != nm)
+        taintedStates := ctx.taintedStates.filter (fun s => s != nm)
+        varTypes      := (nm, .u64) :: ctx.varTypes.filter (fun p => p.1 != nm) }
     let rec scanStmts : Nat → ExtLinCtx → List ExtStmt → List String × List (String × List String)
       | 0, ctx, _ => ([], ctx.fieldProv)
       | _ + 1, ctx, [] => ([], ctx.fieldProv)
@@ -3570,8 +3255,9 @@ private def extTaintedStatesFixpoint (structs : List ExtStructDecl) (enums : Lis
           let fprov := if p.isEmpty then ctx.fieldProv.filter (fun q => q.1 != nm)
                        else updateStr ctx.fieldProv nm p
           scanStmts fuel { ctx with fieldProv := fprov } rest
-        | .pick nm lo hi _ _ =>
-          let p := dedup (getProv ctx lo ++ getProv ctx hi)
+        | .pick nm lo hi pred _ =>
+          let ctxP := shadowTaint ctx nm
+          let p := dedup (getProv ctx lo ++ getProv ctx hi ++ getProv ctxP pred)
           let fprov := if p.isEmpty then ctx.fieldProv.filter (fun q => q.1 != nm)
                        else updateStr ctx.fieldProv nm p
           scanStmts fuel { ctx with fieldProv := fprov } rest
@@ -3590,143 +3276,187 @@ private def extTaintedStatesFixpoint (structs : List ExtStructDecl) (enums : Lis
           let (rT, rP) := scanStmts fuel { ctx with fieldProv := mergeProv tP eP, taintedStates := mT } rest
           (dedup (tT ++ eT ++ rT), rP)
         | _ => scanStmts fuel ctx rest
+    let stTypes := states.map (fun sd => (sd.name, sd.ty))
     let step (cur : List String) : List String :=
       let newly := (blocks.map (fun (ps, stmts) =>
         let linLocs := ps.filterMap (fun p =>
           if ExtType.isLinearIn structs enums p.ty then some (p.name, 0, 0) else none)
-        (scanStmts EXT_STMT_FUEL { locals := linLocs, states := linStates, taintedStates := cur } stmts).1)).flatten
+        let vt := ps.map (fun p => (p.name, p.ty)) ++ stTypes
+        (scanStmts EXT_STMT_FUEL
+          { locals := linLocs, states := linStates, taintedStates := cur, varTypes := vt } stmts).1)).flatten
       dedup (cur ++ newly)
     let rec fix : Nat → List String → List String
       | 0, cur => cur
-      | k + 1, cur =>
-        let nxt := step cur
-        if nxt.length == cur.length then cur else fix k nxt
+      | k + 1, cur => let nxt := step cur; if nxt.length == cur.length then cur else fix k nxt
     fix (states.length + 1) []
-
 /-- Collect non-linear state fields transitively tainted by linear value fields across handlers. -/
 def extMachineTaintedStates (d : ExtMachineSpec) : List String :=
   extTaintedStatesFixpoint d.structs d.enums d.defs d.states
     (d.handlers.map (fun h => (h.params, h.stmts)))
-
-/-- Anti-aliasing & no-cloning check for declarative `ensures` in `ExtPureSpec` and `ExtRelateSpec`:
-    forbids equating a linear input to two distinct linear outputs (`a == t ∧ b == t`), direct
-    linear output aliasing (`a == b`), and linear-duplicating constructors (`[t, t]`, `W{a:t,b:t}`). -/
+/-- Strictly fail-closed anti-aliasing & no-cloning check for declarative `ensures` in `ExtPureSpec` and `ExtRelateSpec`. Exhaustive over all 27 `ExtExpr` constructors: any unrecognized combinator (`or`, `not`, `ne`, `iff`, quantifiers, predicate `def` calls, etc.) relating a linear output to a linear input or >=2 distinct linear outputs fails closed. -/
 private def extPureRelateEnsuresOk (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
-    (defs : List ExtDefDecl) (linIns linOuts : List String) (ensExprs : List ExtExpr) : Bool :=
+    (defs : List ExtDefDecl) (varTypes : List (String × ExtType))
+    (linIns linOuts : List String) (ensExprs : List ExtExpr) : Bool :=
   if linIns.isEmpty && linOuts.isEmpty then true
   else
-    let (chkExpr, _, _) := extCheckLinearCore structs enums defs
-    let inCtx : ExtLinCtx := { locals := linIns.map (fun n => (n, 0, 0)) }
+    let (chkExpr, _, _, prodLin) := extCheckLinearCore structs enums defs
+    let dedup (xs : List String) : List String :=
+      xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+    let baseInCtx : ExtLinCtx := { locals := linIns.map (fun n => (n, 0, 0)), varTypes := varTypes }
     let isLinField (fn : String) : Bool :=
       structs.any (fun sd =>
         sd.fields.any (fun ft => ft.1 == fn && ExtType.isLinearIn structs enums ft.2))
-    let rec isDirectLinOut : Nat → ExtExpr → Option String
+    let rec isDirectLinOut (outPathAl : List (String × Option String)) : Nat → ExtExpr → Option String
       | 0, _ => none
-      | _ + 1, .var nm => if linOuts.contains nm then some nm else none
+      | _ + 1, .var nm =>
+        match lookupStr outPathAl nm with
+        | some p => p
+        | none   => if linOuts.contains nm then some nm else none
       | fuel + 1, .field base fn =>
-        if isLinField fn then (isDirectLinOut fuel base).map (fun p => p ++ "." ++ fn)
-        else none
+        if isLinField fn then (isDirectLinOut outPathAl fuel base).map (fun p => p ++ "." ++ fn) else none
       | _, _ => none
-    let rec linOutPath : Nat → ExtExpr → Option String
+    let rec linOutPath (outPathAl : List (String × Option String)) : Nat → ExtExpr → Option (String × String)
       | 0, _ => none
-      | _ + 1, .var nm => if linOuts.contains nm then some nm else none
+      | _ + 1, .var nm =>
+        match lookupStr outPathAl nm with
+        | some (some p) => some (p, (p.splitOn ".").headD p)
+        | some none     => none
+        | none          => if linOuts.contains nm then some (nm, nm) else none
       | fuel + 1, .field base fn =>
-        (linOutPath fuel base).map (fun p => if isLinField fn then p ++ "." ++ fn else p)
+        (linOutPath outPathAl fuel base).map (fun (p, rt) => (if isLinField fn then p ++ "." ++ fn else p, rt))
       | fuel + 1, .index base idx =>
-        match isDirectLinOut fuel base, idx with
-        | some p, .u64Lit w => some (p ++ "[" ++ toString w.toNat ++ "]")
-        | _, _ => linOutPath fuel base
+        match isDirectLinOut outPathAl fuel base, idx with
+        | some p, .u64Lit w => some (p ++ "[" ++ toString w.toNat ++ "]", (p.splitOn ".").headD p)
+        | _, _ => linOutPath outPathAl fuel base
       | _, _ => none
-    let rec collectInRefs : Nat → ExtExpr → List String
-      | 0, _ => []
-      | _ + 1, .var nm => if linIns.contains nm then [nm] else []
-      | fuel + 1, .old e => collectInRefs fuel e
-      | fuel + 1, .unOp _ e => collectInRefs fuel e
-      | fuel + 1, .len e => collectInRefs fuel e
-      | fuel + 1, .field b _ => collectInRefs fuel b
-      | fuel + 1, .binOp _ l r => collectInRefs fuel l ++ collectInRefs fuel r
-      | fuel + 1, .index l r => collectInRefs fuel l ++ collectInRefs fuel r
-      | fuel + 1, .ite c t f => collectInRefs fuel c ++ collectInRefs fuel t ++ collectInRefs fuel f
-      | fuel + 1, .letIn _ v b => collectInRefs fuel v ++ collectInRefs fuel b
-      | fuel + 1, .arrayLit es => (es.map (collectInRefs fuel)).flatten
-      | fuel + 1, .enumLit _ _ es => (es.map (collectInRefs fuel)).flatten
-      | fuel + 1, .call _ es => (es.map (collectInRefs fuel)).flatten
-      | fuel + 1, .structLit _ fs => (fs.map (fun p => collectInRefs fuel p.2)).flatten
-      | _, _ => []
-    let rec scanEqs : Nat → ExtExpr → Option (List (String × String))
+    let rec collectRefs (baseSet : List String) (aliases : List (String × List String)) :
+        Nat → ExtExpr → List String
+      | 0, _ => baseSet
+      | _ + 1, .u64Lit _ | _ + 1, .i64Lit _ | _ + 1, .ratLit _ _ | _ + 1, .boolLit _
+      | _ + 1, .unitLit | _ + 1, .strLit _ | _ + 1, .hyperField _ _ => []
+      | _ + 1, .var nm =>
+        match lookupStr aliases nm with
+        | some rs => rs
+        | none    => if baseSet.contains nm then [nm] else []
+      | fuel + 1, .old e | fuel + 1, .unOp _ e | fuel + 1, .len e | fuel + 1, .field e _ =>
+        collectRefs baseSet aliases fuel e
+      | fuel + 1, .binOp _ l r | fuel + 1, .index l r =>
+        collectRefs baseSet aliases fuel l ++ collectRefs baseSet aliases fuel r
+      | fuel + 1, .ite c t f =>
+        collectRefs baseSet aliases fuel c ++ collectRefs baseSet aliases fuel t ++ collectRefs baseSet aliases fuel f
+      | fuel + 1, .letIn nm v b | fuel + 1, .causalDo nm v b =>
+        let rv := collectRefs baseSet aliases fuel v
+        rv ++ collectRefs baseSet (updateStr aliases nm rv) fuel b
+      | fuel + 1, .arrayLit es | fuel + 1, .enumLit _ _ es | fuel + 1, .call _ es =>
+        (es.map (collectRefs baseSet aliases fuel)).flatten
+      | fuel + 1, .structLit _ fs => (fs.map (fun p => collectRefs baseSet aliases fuel p.2)).flatten
+      | fuel + 1, .forallRange v lo hi b | fuel + 1, .existsRange v lo hi b
+      | fuel + 1, .sumRange v lo hi b | fuel + 1, .countRange v lo hi b =>
+        collectRefs baseSet aliases fuel lo ++ collectRefs baseSet aliases fuel hi ++
+        collectRefs baseSet (updateStr aliases v []) fuel b
+      | fuel + 1, .forallTyped v _ b | fuel + 1, .existsTyped v _ b =>
+        collectRefs baseSet (updateStr aliases v []) fuel b
+    let failClosedCheck (inAl outAl : List (String × List String)) (fuel : Nat) (e : ExtExpr) :
+        Option (List (String × String)) :=
+      let oRefs := dedup (collectRefs linOuts outAl fuel e)
+      let iRefs := dedup (collectRefs linIns inAl fuel e)
+      if (!oRefs.isEmpty && !iRefs.isEmpty) || oRefs.length > 1 then none else some []
+    let rec scanEqs (inCtx : ExtLinCtx) (inAl outAl : List (String × List String))
+        (outPathAl : List (String × Option String)) : Nat → ExtExpr → Option (List (String × String))
       | 0, _ => none
       | fuel + 1, .binOp .and l r =>
-        match scanEqs fuel l, scanEqs fuel r with
-        | some a, some b => some (a ++ b)
-        | _, _ => none
-      | fuel + 1, .binOp .implies _ r => scanEqs fuel r
-      | fuel + 1, .ite _ t f =>
-        match scanEqs fuel t, scanEqs fuel f with
-        | some a, some b => some (a ++ b)
-        | _, _ => none
-      | fuel + 1, .letIn _ _ b => scanEqs fuel b
+        match scanEqs inCtx inAl outAl outPathAl fuel l, scanEqs inCtx inAl outAl outPathAl fuel r with
+        | some a, some b => some (a ++ b) | _, _ => none
+      | fuel + 1, .binOp .implies p r =>
+        if !(dedup (collectRefs linOuts outAl fuel p)).isEmpty then none
+        else scanEqs inCtx inAl outAl outPathAl fuel r
+      | fuel + 1, .ite c t f =>
+        if !(dedup (collectRefs linOuts outAl fuel c)).isEmpty then none
+        else match scanEqs inCtx inAl outAl outPathAl fuel t, scanEqs inCtx inAl outAl outPathAl fuel f with
+          | some a, some b => some (a ++ b) | _, _ => none
+      | fuel + 1, .letIn nm v b | fuel + 1, .causalDo nm v b =>
+        let vIns  := dedup (collectRefs linIns inAl fuel v)
+        let vOuts := dedup (collectRefs linOuts outAl fuel v)
+        if (!vOuts.isEmpty && !vIns.isEmpty) || vOuts.length > 1 then none
+        else
+          let inCtxOpt : Option ExtLinCtx :=
+            if !vIns.isEmpty && prodLin inCtx v then
+              (chkExpr inCtx v false true).map (fun c1 =>
+                { c1 with locals := (nm, 0, 0) :: c1.locals.filter (fun p => p.1 != nm) })
+            else some { inCtx with locals := inCtx.locals.filter (fun p => p.1 != nm) }
+          match inCtxOpt with
+          | none => none
+          | some inCtx' =>
+            let opV := (linOutPath outPathAl fuel v).map Prod.fst
+            scanEqs inCtx' (updateStr inAl nm vIns) (updateStr outAl nm vOuts)
+              (updateStr outPathAl nm opV) fuel b
       | fuel + 1, .binOp .eq l r =>
-        match isDirectLinOut fuel l, isDirectLinOut fuel r with
+        match isDirectLinOut outPathAl fuel l, isDirectLinOut outPathAl fuel r with
         | some p1, some p2 => if p1 != p2 then none else some []
         | _, _ =>
-          let ctorOk (e : ExtExpr) : Bool :=
-            match e with
-            | .structLit sn _ =>
-              if ExtType.isLinearIn structs enums (.named sn) then (chkExpr inCtx e false true).isSome else true
-            | .arrayLit _ | .enumLit _ _ _ =>
-              if (collectInRefs fuel e).isEmpty then true else (chkExpr inCtx e false true).isSome
-            | _ => true
-          if !ctorOk l || !ctorOk r then none
+          let lOp   := linOutPath outPathAl fuel l
+          let rOp   := linOutPath outPathAl fuel r
+          let lOuts := dedup (collectRefs linOuts outAl fuel l)
+          let rOuts := dedup (collectRefs linOuts outAl fuel r)
+          let lIns  := dedup (collectRefs linIns inAl fuel l)
+          let rIns  := dedup (collectRefs linIns inAl fuel r)
+          let nonPathBad :=
+            (lOp.isNone && !lOuts.isEmpty && (!lIns.isEmpty || !rIns.isEmpty || lOuts.length > 1 || !rOuts.isEmpty)) ||
+            (rOp.isNone && !rOuts.isEmpty && (!rIns.isEmpty || !lIns.isEmpty || rOuts.length > 1 || !lOuts.isEmpty))
+          if nonPathBad then none
           else
-            let psL := match linOutPath fuel l with
-              | some op => (collectInRefs fuel r).map (fun ip => (ip, op))
-              | none    => []
-            let psR := match linOutPath fuel r with
-              | some op => (collectInRefs fuel l).map (fun ip => (ip, op))
-              | none    => []
-            some (psL ++ psR)
-      | _, _ => some []
+            let sideOk (opOpt : Option (String × String)) (other : ExtExpr)
+                (otherOuts otherIns : List String) : Option (List (String × String)) :=
+              match opOpt with
+              | none => some []
+              | some (op, rt) =>
+                if otherOuts.any (fun o => o != rt) then none
+                else if !otherIns.isEmpty && (chkExpr inCtx other false (prodLin inCtx other)).isNone then none
+                else some (otherIns.map (fun ip => (ip, op)))
+            match sideOk lOp r rOuts rIns, sideOk rOp l lOuts lIns with
+            | some psL, some psR => some (psL ++ psR)
+            | _, _ => none
+      | fuel + 1, e => failClosedCheck inAl outAl fuel e
     match ensExprs.foldl (fun acc e =>
-      match acc, scanEqs EXT_EVAL_FUEL e with
+      match acc, scanEqs baseInCtx [] [] [] EXT_EVAL_FUEL e with
       | some ps, some ps' => some (ps ++ ps')
       | _, _              => none) (some []) with
     | none => false
     | some pairs =>
       pairs.all (fun (ip1, op1) =>
         pairs.all (fun (ip2, op2) => ip1 != ip2 || op1 == op2))
-
 /-- Core #3 linear resource well-formedness check for a single `ExtMachineSpec` handler `h`. -/
 def extHandlerLinearOk (d : ExtMachineSpec) (h : ExtHandlerDef) : Bool :=
-  let (_, chkStmts, _) := extCheckLinearCore d.structs d.enums d.defs
+  let (_, chkStmts, _, _) := extCheckLinearCore d.structs d.enums d.defs
   let linLocs := h.params.filterMap (fun p =>
     if ExtType.isLinearIn d.structs d.enums p.ty then some (p.name, 0, 0) else none)
   let linStates := d.states.filterMap (fun sd =>
     if ExtType.isLinearIn d.structs d.enums sd.ty then some (sd.name, false) else none)
+  let vt := h.params.map (fun p => (p.name, p.ty)) ++
+    d.states.map (fun s => (s.name, s.ty)) ++ d.params.map (fun p => (p.name, p.ty))
   let ctx0 : ExtLinCtx :=
-    { locals := linLocs, states := linStates, taintedStates := extMachineTaintedStates d }
+    { locals := linLocs, states := linStates, taintedStates := extMachineTaintedStates d, varTypes := vt }
   chkStmts ctx0 h.stmts
-
 /-- Core #3 linear resource well-formedness check for a `ExtMachineSpec`. -/
 def extMachineLinearOk (d : ExtMachineSpec) : Bool :=
-  extDefsLinearOk d.structs d.enums d.defs &&
-  d.handlers.all (extHandlerLinearOk d)
-
+  extDefsLinearOk d.structs d.enums d.defs && d.handlers.all (extHandlerLinearOk d)
 /-- Core #3 linear resource well-formedness check for a `ExtPureSpec`. -/
 def extPureLinearOk (d : ExtPureSpec) : Bool :=
-  let (chkExpr, _, _) := extCheckLinearCore d.structs d.enums d.defs
+  let (chkExpr, _, _, _) := extCheckLinearCore d.structs d.enums d.defs
   let linIns := d.inputs.filterMap (fun p =>
     if ExtType.isLinearIn d.structs d.enums p.ty then some p.name else none)
   let linOuts := d.outputs.filterMap (fun p =>
     if ExtType.isLinearIn d.structs d.enums p.ty then some p.name else none)
-  let ctx0 : ExtLinCtx := { locals := (linIns ++ linOuts).map (fun n => (n, 0, 0)) }
+  let vt := d.outputs.map (fun p => (p.name, p.ty)) ++
+    d.inputs.map (fun p => (p.name, p.ty)) ++ d.params.map (fun p => (p.name, p.ty))
+  let ctx0 : ExtLinCtx := { locals := (linIns ++ linOuts).map (fun n => (n, 0, 0)), varTypes := vt }
   extDefsLinearOk d.structs d.enums d.defs &&
   d.requires.all (fun e => (chkExpr ctx0 e true false).isSome) &&
   d.ensures.all (fun e => (chkExpr ctx0 e true false).isSome) &&
-  extPureRelateEnsuresOk d.structs d.enums d.defs linIns linOuts d.ensures
-
+  extPureRelateEnsuresOk d.structs d.enums d.defs vt linIns linOuts d.ensures
 /-- Core #3 linear resource well-formedness check for a `ExtStreamSpec`. -/
 def extStreamLinearOk (d : ExtStreamSpec) : Bool :=
-  let (chkExpr, chkStmts, _) := extCheckLinearCore d.structs d.enums d.defs
+  let (chkExpr, chkStmts, _, _) := extCheckLinearCore d.structs d.enums d.defs
   let linLocs := d.inputs.filterMap (fun p =>
     if ExtType.isLinearIn d.structs d.enums p.ty then some (p.name, 0, 0) else none)
   let linOuts := d.outputs.filterMap (fun p =>
@@ -3734,34 +3464,35 @@ def extStreamLinearOk (d : ExtStreamSpec) : Bool :=
   let linStates := d.states.filterMap (fun sd =>
     if ExtType.isLinearIn d.structs d.enums sd.ty then some (sd.name, false) else none)
   let tainted := extTaintedStatesFixpoint d.structs d.enums d.defs d.states [(d.inputs, d.chunkStmts)]
-  let ctx0 : ExtLinCtx := { locals := linLocs, states := linStates, taintedStates := tainted }
-  let ctxEns : ExtLinCtx := { locals := linLocs ++ linOuts, states := linStates, taintedStates := tainted }
+  let vt0 := d.inputs.map (fun p => (p.name, p.ty)) ++
+    d.states.map (fun s => (s.name, s.ty)) ++ d.params.map (fun p => (p.name, p.ty))
+  let vtEns := d.outputs.map (fun p => (p.name, p.ty)) ++ vt0
+  let ctx0 : ExtLinCtx := { locals := linLocs, states := linStates, taintedStates := tainted, varTypes := vt0 }
+  let ctxEns : ExtLinCtx := { locals := linLocs ++ linOuts, states := linStates, taintedStates := tainted, varTypes := vtEns }
   extDefsLinearOk d.structs d.enums d.defs &&
   d.requires.all (fun e => (chkExpr ctx0 e true false).isSome) &&
   d.ensures.all (fun e => (chkExpr ctxEns e true false).isSome) &&
   chkStmts ctx0 d.chunkStmts
-
 /-- Core #3 linear resource well-formedness check for a `ExtRelateSpec`. -/
 def extRelateLinearOk (d : ExtRelateSpec) : Bool :=
-  let (chkExpr, _, _) := extCheckLinearCore d.structs d.enums d.defs
+  let (chkExpr, _, _, _) := extCheckLinearCore d.structs d.enums d.defs
   let linIns := if ExtType.isLinearIn d.structs d.enums d.lhs.ty then [d.lhs.name] else []
   let linOuts := if ExtType.isLinearIn d.structs d.enums d.rhs.ty then [d.rhs.name] else []
-  let ctx0 : ExtLinCtx := { locals := (linIns ++ linOuts).map (fun n => (n, 0, 0)) }
+  let vt := [(d.rhs.name, d.rhs.ty), (d.lhs.name, d.lhs.ty)] ++ d.params.map (fun p => (p.name, p.ty))
+  let ctx0 : ExtLinCtx := { locals := (linIns ++ linOuts).map (fun n => (n, 0, 0)), varTypes := vt }
   extDefsLinearOk d.structs d.enums d.defs &&
   d.requires.all (fun e => (chkExpr ctx0 e true false).isSome) &&
   d.ensures.all (fun e => (chkExpr ctx0 e true false).isSome) &&
-  extPureRelateEnsuresOk d.structs d.enums d.defs linIns linOuts d.ensures &&
-  extPureRelateEnsuresOk d.structs d.enums d.defs linOuts linIns d.ensures
+  extPureRelateEnsuresOk d.structs d.enums d.defs vt linIns linOuts d.ensures &&
+  extPureRelateEnsuresOk d.structs d.enums d.defs vt linOuts linIns d.ensures
 
 /-! ### Pure Specification Semantics (`extPureDomain`, `extPureEnsuresHolds`, `extPureSpecHolds`) -/
-
 /-- Check that a value list matches a list of declared `ExtVarDecl`s in length and strict types. -/
 def extDeclsMatchVals (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (decls : List ExtVarDecl) (vals : List ExtVal) : Prop :=
   decls.length = vals.length ∧
   ∀ (i : Nat) (hd : i < decls.length) (hv : i < vals.length),
     ExtVal.hasType structs enums (vals[i]'hv) (decls[i]'hd).ty
-
 /-- Build evaluation environment for a `ExtPureSpec` given inputs, candidate outputs, and optional `EntropyTape`. -/
 def extPureEnv (d : ExtPureSpec) (inputs outputs : List ExtVal)
     (tape : Option EntropyTape := none) (hooks : DomainHooks := {}) : ExtEnv :=
@@ -3776,20 +3507,17 @@ def extPureEnv (d : ExtPureSpec) (inputs outputs : List ExtVal)
     structs := d.structs
     enums   := d.enums
     hooks   := hooks }
-
 /-- Admissible input domain for a `ExtPureSpec`. -/
 def extPureDomain (d : ExtPureSpec) (inp : List ExtVal) (hooks : DomainHooks := {}) : Prop :=
   d.outputs ≠ [] ∧
   extParamsValid d.structs d.enums d.defs d.params hooks ∧
   extDeclsMatchVals d.structs d.enums d.inputs inp ∧
   ∀ req ∈ d.requires, evalExtPred (extPureEnv d inp [] none hooks) req
-
 /-- Postcondition ensures relation for a `ExtPureSpec` (strict output typing + every `ensure`). -/
 def extPureEnsuresHolds (d : ExtPureSpec) (inp out : List ExtVal)
     (tape : Option EntropyTape := none) (hooks : DomainHooks := {}) : Prop :=
   extDeclsMatchVals d.structs d.enums d.outputs out ∧
   ∀ ens ∈ d.ensures, evalExtPred (extPureEnv d inp out tape hooks) ens
-
 /-- Full input-output validity relation for a `ExtPureSpec` including `TiePolicy`. -/
 def extPureSpecHolds (d : ExtPureSpec) (inp out : List ExtVal)
     (tape : Option EntropyTape := none) (hooks : DomainHooks := {}) : Prop :=
@@ -3805,7 +3533,6 @@ def extPureSpecHolds (d : ExtPureSpec) (inp out : List ExtVal)
     match out with
     | [v] => ∀ v' : ExtVal, extValOrd .lt v v' = .bool true → ¬ extPureEnsuresHolds d inp [v'] tape hooks
     | _   => False
-
 theorem extPureSpecHolds_implies_ensures {d : ExtPureSpec} {inp out : List ExtVal}
     {tape : Option EntropyTape} {hooks : DomainHooks}
     (h : extPureSpecHolds d inp out tape hooks) : extPureEnsuresHolds d inp out tape hooks := by
@@ -3814,7 +3541,6 @@ theorem extPureSpecHolds_implies_ensures {d : ExtPureSpec} {inp out : List ExtVa
   | any => rw [htie] at h; exact h
   | smallest => rw [htie] at h; exact h.1
   | largest => rw [htie] at h; exact h.1
-
 /-- Canonical input size `n` for cost/budget evaluation of a `ExtPureSpec`. -/
 def extPureInputSize (d : ExtPureSpec) (inp : List ExtVal) : Nat :=
   let rec go : List ExtVarDecl → List ExtVal → Nat
@@ -3828,7 +3554,6 @@ def extPureInputSize (d : ExtPureSpec) (inp : List ExtVal) : Nat :=
   go d.inputs inp
 
 /-! ### Machine Specification Semantics (`extMachineInitState`, `extMachineDomain`, `ReachableFromInitExt`) -/
-
 /-- Build state-only evaluation environment for checking machine invariants (with optional trace & entropy). -/
 def extMachineStateEnv (d : ExtMachineSpec) (st : List ExtVal)
     (traceEffs : List ExtEffectEvent := [])
@@ -3847,16 +3572,13 @@ def extMachineStateEnv (d : ExtMachineSpec) (st : List ExtVal)
     traceEffects := traceEffs
     crnRules     := crnRules
     hooks        := hooks }
-
 /-- Check that `st` matches `d.states` in length and strict types. -/
 def extStatesMatchVals (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (states : List ExtStateDecl) (st : List ExtVal) : Prop :=
   states.length = st.length ∧
   ∀ (i : Nat) (hs : i < states.length) (hv : i < st.length),
     ExtVal.hasType structs enums (st[i]'hv) (states[i]'hs).ty
-
-/-- Construct the canonical initial state of a `ExtMachineSpec` from `ExtStateDecl.init`
-    (falling back to `defaultExtVal` when `init = none`, fail-closed -> `none` on error). -/
+/-- Construct the canonical initial state of a `ExtMachineSpec` from `ExtStateDecl.init` (falling back to `defaultExtVal` when `init = none`, fail-closed -> `none` on error). -/
 def extMachineInitState (d : ExtMachineSpec) (hooks : DomainHooks := {}) : Option (List ExtVal) :=
   let paramBs := evalExtParams d.structs d.enums d.defs d.params hooks
   let env0 : ExtEnv :=
@@ -3872,10 +3594,7 @@ def extMachineInitState (d : ExtMachineSpec) (hooks : DomainHooks := {}) : Optio
         (go rest).map (raw :: ·)
       else none
   go d.states
-
-/-- Compute the post-crash reboot state of a `ExtMachineSpec` after a power loss:
-    every `.durable` state field retains its persisted value from `st`, while every `.ephemeral`
-    state field resets to its declared initializer / canonical default. -/
+/-- Compute the post-crash reboot state of a `ExtMachineSpec` after a power loss: every `.durable` state field retains its persisted value from `st`, while every `.ephemeral` state field resets to its declared initializer / canonical default. -/
 def extCrashResetState (d : ExtMachineSpec) (st : List ExtVal)
     (hooks : DomainHooks := {}) : Option (List ExtVal) :=
   let paramBs := evalExtParams d.structs d.enums d.defs d.params hooks
@@ -3896,35 +3615,26 @@ def extCrashResetState (d : ExtMachineSpec) (st : List ExtVal)
         else none
     | _, _ => none
   go d.states st
-
-/-- Trace-aware admissible state domain for a `ExtMachineSpec`: valid params, well-typed state fields,
-    and every declared invariant holds with the actual cumulative `trace` (enforcing `happens_before`!). -/
+/-- Trace-aware admissible state domain for a `ExtMachineSpec`: valid params, well-typed state fields, and every declared invariant holds with the actual cumulative `trace` (enforcing `happens_before`!). -/
 def extMachineDomainTrace (d : ExtMachineSpec) (st : List ExtVal)
     (trace : List ExtEffectEvent) (hooks : DomainHooks := {}) : Prop :=
   extParamsValid d.structs d.enums d.defs d.params hooks ∧
   extStatesMatchVals d.structs d.enums d.states st ∧
   ∀ inv ∈ d.invariants, evalExtPred (extMachineStateEnv d st trace none [] hooks) inv
-
 /-- Admissible state domain for a `ExtMachineSpec` (at empty prefix trace). -/
 def extMachineDomain (d : ExtMachineSpec) (st : List ExtVal) (hooks : DomainHooks := {}) : Prop :=
   extMachineDomainTrace d st [] hooks
-
-/-- Admissible arguments for command `cmd` on `ExtMachineSpec`:
-    if `cmd` matches a handler `h`, `args` must strictly match `h.params`;
-    if `cmd` is unknown, any `args` is allowed (and must atomically reject). -/
+/-- Admissible arguments for command `cmd` on `ExtMachineSpec`: if `cmd` matches a handler `h`, `args` must strictly match `h.params`; if `cmd` is unknown, any `args` is allowed (and must atomically reject). -/
 def extCmdArgsValid (d : ExtMachineSpec) (cmd : Word) (args : List ExtVal) : Prop :=
   match lookupExtHandler d.handlers cmd.toNat with
   | some h => extDeclsMatchVals d.structs d.enums h.params args
   | none   => True
-
 /-- Expected reply `okTy` for command `cmd` (defaults to `.unit` on unknown commands). -/
 def extCmdOkTy (d : ExtMachineSpec) (cmd : Word) : ExtType :=
   match lookupExtHandler d.handlers cmd.toNat with
   | some h => h.okTy
   | none   => .unit
-
-/-- Initial handler execution environment placing handler parameters in lexical `locals`
-    and mutable state + entropy + params in `vars`/`oldVars` (so `old(...)` never shadows args!). -/
+/-- Initial handler execution environment placing handler parameters in lexical `locals` and mutable state + entropy + params in `vars`/`oldVars` (so `old(...)` never shadows args!). -/
 def extHandlerEnv0 (d : ExtMachineSpec) (h : ExtHandlerDef) (st args : List ExtVal)
     (tape : Option EntropyTape := none) (crnRules : List ExtCrnRule := [])
     (hooks : DomainHooks := {}) : ExtEnv :=
@@ -3940,18 +3650,14 @@ def extHandlerEnv0 (d : ExtMachineSpec) (h : ExtHandlerDef) (st args : List ExtV
     enums    := d.enums
     crnRules := crnRules
     hooks    := hooks }
-
-/-- Single-step transition validity relation for a `ExtMachineSpec`.
-    Enforces Core #3 linear resource discipline (`extHandlerLinearOk`) and `persistBarrier`
-    crash-safety over `.durable` vs `.ephemeral` state fields. -/
+/-- Single-step transition validity relation for a `ExtMachineSpec`. Enforces Core #3 linear resource discipline (`extHandlerLinearOk`) and `persistBarrier` crash-safety over `.durable` vs `.ephemeral` state fields. -/
 def denoteExtMachineValid (d : ExtMachineSpec) (st : List ExtVal) (cmd : Word)
     (args : List ExtVal) (out : ExtMachineOut)
     (tape : Option EntropyTape := none)
     (crnRules : List ExtCrnRule := [])
     (hooks : DomainHooks := {}) : Prop :=
   match lookupExtHandler d.handlers cmd.toNat with
-  | none =>
-    out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
+  | none => out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
   | some h =>
     extHandlerLinearOk d h = true ∧
     let env0 := extHandlerEnv0 d h st args tape crnRules hooks
@@ -3975,18 +3681,13 @@ def denoteExtMachineValid (d : ExtMachineSpec) (st : List ExtVal) (cmd : Word)
         out.effects = em ∧
         (pers = true → ∃ crashSt, extCrashResetState d out.postState hooks = some crashSt ∧
           extMachineDomain d crashSt hooks)
-      | .reject _ _ =>
-        out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
-
-/-- Witness that handler `h` rejects at an explicit guard (`.req`, `.pick`, or `.replyReject`),
-    NOT merely via out-of-bounds `.nextAssign` failure. -/
+      | .reject _ _ => out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
+/-- Witness that handler `h` rejects at an explicit guard (`.req`, `.pick`, or `.replyReject`), NOT merely via out-of-bounds `.nextAssign` failure. -/
 def denoteExtMachineRejectViaGuard (d : ExtMachineSpec) (st : List ExtVal) (h : ExtHandlerDef)
     (args : List ExtVal) (tape : Option EntropyTape := none)
     (hooks : DomainHooks := {}) : Prop :=
   ∃ dec, ExecExtStmts (extHandlerEnv0 d h st args tape [] hooks) h.stmts (.reject dec true)
-
-/-- Inductive reachability from `extMachineInitState d` via valid accepting transitions
-    whose intermediate states all satisfy `extMachineDomain d` (aligned with `d.entropies`). -/
+/-- Inductive reachability from `extMachineInitState d` via valid accepting transitions whose intermediate states all satisfy `extMachineDomain d` (aligned with `d.entropies`). -/
 inductive ReachableFromInitExt (d : ExtMachineSpec) :
     List ExtVal → (hooks : DomainHooks := {}) → Prop where
   | init {st0 : List ExtVal} {hooks : DomainHooks}
@@ -4003,10 +3704,7 @@ inductive ReachableFromInitExt (d : ExtMachineSpec) :
       (hpost : out.postState = st')
       (hdom' : extMachineDomain d st' hooks) :
       ReachableFromInitExt d st' hooks
-
-/-- Trace-carrying inductive reachability from `extMachineInitState d`, accumulating emitted
-    `ExtEffectEvent`s across multi-step executions so `happens_before(...)` invariants are
-    genuinely enforced across both single-step and multi-step traces! -/
+/-- Trace-carrying inductive reachability from `extMachineInitState d`, accumulating emitted `ExtEffectEvent`s across multi-step executions so `happens_before(...)` invariants are genuinely enforced across both single-step and multi-step traces! -/
 inductive ReachableTraceFromInitExt (d : ExtMachineSpec) :
     List ExtVal → List ExtEffectEvent → (hooks : DomainHooks := {}) → Prop where
   | init {st0 : List ExtVal} {hooks : DomainHooks}
@@ -4024,74 +3722,60 @@ inductive ReachableTraceFromInitExt (d : ExtMachineSpec) :
       (hpost : out.postState = st')
       (hdom' : extMachineDomainTrace d st' (tr ++ out.effects) hooks) :
       ReachableTraceFromInitExt d st' (tr ++ out.effects) hooks
-
 /-- Every state reachable via `ReachableFromInitExt` satisfies `extMachineDomain d`. -/
 theorem reachableFromInitExt_domain {d : ExtMachineSpec} {st : List ExtVal} {hooks : DomainHooks}
     (h : ReachableFromInitExt d st hooks) : extMachineDomain d st hooks := by
   cases h with
   | init _ hdom => exact hdom
   | step _ _ _ _ _ _ hdom' => exact hdom'
-
 /-- Canonical encoded state size parameter for `ExtMachineSpec`. -/
 def extMachineStateSize (d : ExtMachineSpec) : Nat :=
   max 1 (d.states.map (fun sd => extTypeWordWidth d.structs d.enums EXT_TYPE_FUEL sd.ty)).sum
-
 /-- Exact encoded word width of a `ExtMachineSpec` state vector (for self-stabilization). -/
 def extMachineStateWordLen (d : ExtMachineSpec) : Nat :=
   (d.states.map (fun sd => extTypeWordWidth d.structs d.enums EXT_TYPE_FUEL sd.ty)).sum
 
 /-! ### Secrecy, Declassification, Hyperproperties, Self-Stabilization, & Extern Ports -/
-
-/-- Returns `true` iff a `ExtMachineSpec` declares ANY top-level or nested secret state field,
-    handler parameter, OR handler reply type (`h.okTy`). -/
+/-- Returns `true` iff a `ExtMachineSpec` declares ANY top-level or nested secret state field, handler parameter, OR handler reply type (`h.okTy`). -/
 def extMachineHasSecret (d : ExtMachineSpec) : Bool :=
   d.states.any (fun s => ExtType.isSecretIn d.structs d.enums s.ty) ||
   d.handlers.any (fun h =>
     h.params.any (fun p => ExtType.isSecretIn d.structs d.enums p.ty) ||
     ExtType.isSecretIn d.structs d.enums h.okTy)
-
 /-- Returns `true` iff a `ExtPureSpec` declares ANY top-level or nested secret input or output. -/
 def extPureHasSecret (d : ExtPureSpec) : Bool :=
   d.inputs.any (fun p => ExtType.isSecretIn d.structs d.enums p.ty) ||
   d.outputs.any (fun p => ExtType.isSecretIn d.structs d.enums p.ty)
-
 /-- Returns `true` iff a `ExtStreamSpec` declares ANY top-level or nested secret state, input, or output. -/
 def extStreamHasSecret (d : ExtStreamSpec) : Bool :=
   d.states.any (fun s => ExtType.isSecretIn d.structs d.enums s.ty) ||
   d.inputs.any (fun p => ExtType.isSecretIn d.structs d.enums p.ty) ||
   d.outputs.any (fun p => ExtType.isSecretIn d.structs d.enums p.ty)
-
 /-- Call input bundle for a `ExtMachineSpec`. -/
 structure ExtMachineCall where
   st   : List ExtVal
   cmd  : Word
   args : List ExtVal
   deriving Repr
-
-/-- Deep value-level public projection: recursively scrubs ALL top-level and nested `.sec`
-    fields, array elements, map entries, option/result payloads, and enum variant arguments
-    to canonical sentinel `.unit` while preserving every public subfield/element intact! -/
+/-- Deep value-level public projection: recursively scrubs ALL top-level and nested `.sec` fields, array elements, map entries, option/result payloads, and enum variant arguments to canonical sentinel `.unit` while preserving every public subfield/element intact! -/
 def projectPublicValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl) :
     Nat → ExtType → ExtVal → ExtVal
   | 0, _, _ => .unit
   | _ + 1, .graded _ .sec _, _ => .unit
   | fuel + 1, .graded _ .pub inner, v => projectPublicValAux structs enums fuel inner v
-  | fuel + 1, .array elem _ _, .arr xs =>
-    .arr (xs.map (projectPublicValAux structs enums fuel elem))
+  | fuel + 1, .array elem _ _, .arr xs => .arr (xs.map (projectPublicValAux structs enums fuel elem))
   | fuel + 1, .map keyTy valTy, .map es =>
     .map (es.map (fun p =>
       let k' := if ExtType.isSecretAux structs enums fuel keyTy then 0#64 else p.1
       (k', projectPublicValAux structs enums fuel valTy p.2)))
-  | fuel + 1, .set elem, .arr xs =>
-    .arr (xs.map (projectPublicValAux structs enums fuel elem))
+  | fuel + 1, .set elem, .arr xs => .arr (xs.map (projectPublicValAux structs enums fuel elem))
   | fuel + 1, .option inner, .enumVal "Option" "Some" [x] =>
     .enumVal "Option" "Some" [projectPublicValAux structs enums fuel inner x]
   | fuel + 1, .result okTy _, .enumVal "Result" "Ok" [x] =>
     .enumVal "Result" "Ok" [projectPublicValAux structs enums fuel okTy x]
   | fuel + 1, .result _ errTy, .enumVal "Result" "Err" [e] =>
     .enumVal "Result" "Err" [projectPublicValAux structs enums fuel errTy e]
-  | fuel + 1, .dist inner, .arr xs =>
-    .arr (xs.map (projectPublicValAux structs enums fuel inner))
+  | fuel + 1, .dist inner, .arr xs => .arr (xs.map (projectPublicValAux structs enums fuel inner))
   | fuel + 1, .named name, .structVal sname fvals =>
     match structs.find? (fun s => s.name == name) with
     | some sd =>
@@ -4104,33 +3788,26 @@ def projectPublicValAux (structs : List ExtStructDecl) (enums : List ExtEnumDecl
     match enums.find? (fun e => e.name == name) with
     | some ed =>
       match ed.variants.find? (fun p => p.1 == vname) with
-      | some (_, argTys) =>
-        .enumVal ename vname (argTys.zipWith (projectPublicValAux structs enums fuel) args)
+      | some (_, argTys) => .enumVal ename vname (argTys.zipWith (projectPublicValAux structs enums fuel) args)
       | none => .enumVal ename vname args
     | none => .enumVal ename vname args
   | _ + 1, _, v => v
-
 /-- Top-level deep public value projection at `EXT_TYPE_FUEL`. -/
 def projectPublicVal (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (ty : ExtType) (v : ExtVal) : ExtVal :=
   projectPublicValAux structs enums EXT_TYPE_FUEL ty v
-
-/-- Project a state vector to its public observation: drops outermost-secret fields and
-    recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
+/-- Project a state vector to its public observation: drops outermost-secret fields and recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
 def projectPublicState (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (states : List ExtStateDecl) (st : List ExtVal) : List ExtVal :=
   (states.zip st).filterMap (fun p =>
     if p.1.ty.isOutermostSecret then none
     else some (projectPublicVal structs enums p.1.ty p.2))
-
-/-- Project a list of typed values to its public observation: drops outermost-secret decls
-    and recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
+/-- Project a list of typed values to its public observation: drops outermost-secret decls and recursively scrubs nested secret fields/elements via `projectPublicVal`. -/
 def projectPublicDecls (structs : List ExtStructDecl) (enums : List ExtEnumDecl)
     (decls : List ExtVarDecl) (vals : List ExtVal) : List ExtVal :=
   (decls.zip vals).filterMap (fun p =>
     if p.1.ty.isOutermostSecret then none
     else some (projectPublicVal structs enums p.1.ty p.2))
-
 /-- Public input equivalence for a `ExtMachineSpec` (using deep recursive `projectPublicVal`). -/
 def extMachinePublicEq (d : ExtMachineSpec) (c1 c2 : ExtMachineCall)
     (hooks : DomainHooks := {}) : Prop :=
@@ -4146,9 +3823,7 @@ def extMachinePublicEq (d : ExtMachineSpec) (c1 c2 : ExtMachineCall)
     projectPublicDecls d.structs d.enums h.params c1.args =
       projectPublicDecls d.structs d.enums h.params c2.args
   | none   => True
-
-/-- Collect the deterministic `(toPrincipal, value)` items released by `.declassify` statements,
-    handling `.pick` binding and lexical `locals` properly. -/
+/-- Collect the deterministic `(toPrincipal, value)` items released by `.declassify` statements, handling `.pick` binding and lexical `locals` properly. -/
 def evalExtDeclassifiedAux : Nat → ExtEnv → List ExtStmt → List (Option String × ExtVal)
   | 0, _, _ => []
   | _, _, [] => []
@@ -4203,19 +3878,13 @@ def evalExtDeclassifiedAux : Nat → ExtEnv → List ExtStmt → List (Option St
       | _           => []
     | .replyOk _ | .replyReject => []
     | _ => evalExtDeclassifiedAux fuel env rest
-
 /-- Declassification projection for a `ExtMachineCall` (preserving target `toPrincipal` and entropy). -/
 def extMachineDeclassify (d : ExtMachineSpec) (c : ExtMachineCall)
     (tape : Option EntropyTape := none) (hooks : DomainHooks := {}) : List (Option String × ExtVal) :=
   match lookupExtHandler d.handlers c.cmd.toNat with
   | none => []
   | some h => evalExtDeclassifiedAux EXT_STMT_FUEL (extHandlerEnv0 d h c.st c.args tape [] hooks) h.stmts
-
-/-- Public output extractor for a halted RV64IM machine state at handler reply type `okTy`:
-    - Decodes scalar replies from `x11` OR non-scalar replies from `OUT_BASE + 8 * nextOff`
-    - Scrubs secret/nested-secret reply components via `projectPublicVal d.structs d.enums okTy`
-    - Scrubs secret/nested-secret post-state fields via `projectPublicState`
-    - Extracts status (`x10`), effect count (`x12`), and bounded emitted `EffectRecord`s. -/
+/-- Public output extractor for a halted RV64IM machine state at handler reply type `okTy`: - Decodes scalar replies from `x11` OR non-scalar replies from `OUT_BASE + 8 * nextOff` - Scrubs secret/nested-secret reply components via `projectPublicVal d.structs d.enums okTy` - Scrubs secret/nested-secret post-state fields via `projectPublicState` - Extracts status (`x10`), effect count (`x12`), and bounded emitted `EffectRecord`s. -/
 def extMachineExtractPub (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineState) :
     U64 × Option ExtVal × U64 × Option (List ExtVal) × List EffectRecord :=
   let status := s'.getReg .x10
@@ -4237,31 +3906,24 @@ def extMachineExtractPub (d : ExtMachineSpec) (okTy : ExtType) (s' : MachineStat
     else none
   let effs := if effCnt ≤ MAX_EFFECTS then readEffects s'.mem effCnt else []
   (status, pubRep, s'.getReg .x12, pubPost, effs)
-
 /-- Encode an RV64IM `ObsEvent` trace's PC sequence as a `ExtVal.arr` for `hyperField _ "branch_trace"`. -/
 def obsBranchTraceVal (tr : List ObsEvent) : ExtVal :=
   .arr (tr.map (fun ev => .u64 ev.pc))
-
 /-- Encode an RV64IM `ObsEvent` trace's memory-address sequence as a `ExtVal.arr` for `hyperField _ "mem_trace"`. -/
 def obsMemTraceVal (tr : List ObsEvent) : ExtVal :=
   .arr (tr.map (fun ev => match ev.memAddr with
     | some a => .u64 a
     | none   => .u64 0#64))
-
 /-- Encode an RV64IM `ObsEvent` trace's 64-byte cache-line sequence for `hyperField _ "cache_line_trace"`. -/
 def obsCacheLineTraceVal (tr : List ObsEvent) : ExtVal :=
   .arr (tr.map (fun ev => match ev.memAddr with
     | some a => .u64 (a >>> 6)
     | none   => .u64 0#64))
-
 /-- Encode an RV64IM `CostVec` as a `ExtVal.arr` for `hyperField _ "cost"` / `"cost_vec"`. -/
 def costVecVal (c : CostVec) : ExtVal :=
   .arr [.u64 (BitVec.ofNat 64 c.alu), .u64 (BitVec.ofNat 64 c.mem),
         .u64 (BitVec.ofNat 64 c.branch), .u64 (BitVec.ofNat 64 c.mulDiv)]
-
-/-- Build `runVar.*` bindings AND the structured `runVar` binding (`__HyperRun`) for evaluating
-    2-run `ExtHyperClause`s (including `constant_time(run1, run2)`, `exogenous`, `public_state`,
-    `speculative_pc_trace`, and `cache_line_trace`). -/
+/-- Build `runVar.*` bindings AND the structured `runVar` binding (`__HyperRun`) for evaluating 2-run `ExtHyperClause`s (including `constant_time(run1, run2)`, `exogenous`, `public_state`, `speculative_pc_trace`, and `cache_line_trace`). -/
 def extHyperRunBindings (runVar : String) (pubIn declassified pubOut : List ExtVal)
     (namedFields : List (String × ExtVal)) (tr : List ObsEvent) (cost : CostVec)
     (pubState : List ExtVal := []) (exogenous : ExtVal := .arr []) :
@@ -4281,9 +3943,7 @@ def extHyperRunBindings (runVar : String) (pubIn declassified pubOut : List ExtV
     , ("cost_vec", costVecVal cost) ] ++ namedFields
   (runVar, .structVal "__HyperRun" coreFields) ::
   coreFields.map (fun p => (pref ++ p.1, p.2))
-
-/-- Helper: evaluate a single 2-run machine hyperclause over two halted runs at exact tapes `t1, t2`
-    and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
+/-- Helper: evaluate a single 2-run machine hyperclause over two halted runs at exact tapes `t1, t2` and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
 private def extMachineHyperClauseHolds (d : ExtMachineSpec) (words : List InstWord)
     (hc : ExtHyperClause) (t1 t2 : Option EntropyTape) (hooks : DomainHooks := {}) : Prop :=
   ∀ (hwEnt1 hwEnt2 : Nat → Word) (hwOpst1 hwOpst2 : Nat → SeedOpst)
@@ -4325,14 +3985,7 @@ private def extMachineHyperClauseHolds (d : ExtMachineSpec) (words : List InstWo
         enums   := d.enums
         hooks   := hooks }
     evalExtPred envH hc.body
-
-/-- Additive 2-run secrecy/declassification/hyperproperty obligation for `ExtMachineSpec`:
-    - Universally quantifies over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1);
-    - Quantifies over `tape : EntropyTape` matching the EXACT `if d.entropies.isEmpty then none else some tape`
-      path used in functional correctness (eliminating the `x18 = 0` vs `x18 = ENTROPY_BASE` 1-instruction bypass!).
-    - Enforces trace-level `DeclassifyingNI` over `stepNWithObs` (with deep public projection & reply decoding)
-      whenever the machine declares ANY top-level/nested `secret` type OR any `hyper` clause.
-    - Evaluates EVERY `hc ∈ d.hypers` across all pairs of halted `stepNWithObs` runs! -/
+/-- Additive 2-run secrecy/declassification/hyperproperty obligation for `ExtMachineSpec`: - Universally quantifies over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1); - Quantifies over `tape : EntropyTape` matching the EXACT `if d.entropies.isEmpty then none else some tape` path used in functional correctness (eliminating the `x18 = 0` vs `x18 = ENTROPY_BASE` 1-instruction bypass!). - Enforces trace-level `DeclassifyingNI` over `stepNWithObs` (with deep public projection & reply decoding) whenever the machine declares ANY top-level/nested `secret` type OR any `hyper` clause. - Evaluates EVERY `hc ∈ d.hypers` across all pairs of halted `stepNWithObs` runs! -/
 def extMachineHyperObligation (d : ExtMachineSpec) (words : List InstWord)
     (hooks : DomainHooks := {}) : Prop :=
   (if d.hypers.isEmpty && !extMachineHasSecret d then True
@@ -4360,9 +4013,7 @@ def extMachineHyperObligation (d : ExtMachineSpec) (words : List InstWord)
     else
       ∀ tape1 tape2 : EntropyTape,
         extMachineHyperClauseHolds d words hc (some tape1) (some tape2) hooks
-
-/-- Helper: evaluate a single 2-run pure hyperclause over two halted runs at exact tapes `t1, t2`
-    and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
+/-- Helper: evaluate a single 2-run pure hyperclause over two halted runs at exact tapes `t1, t2` and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
 private def extPureHyperClauseHolds (d : ExtPureSpec) (words : List InstWord)
     (hc : ExtHyperClause) (t1 t2 : Option EntropyTape) (hooks : DomainHooks := {}) : Prop :=
   ∀ (hwEnt1 hwEnt2 : Nat → Word) (hwOpst1 hwOpst2 : Nat → SeedOpst)
@@ -4396,10 +4047,7 @@ private def extPureHyperClauseHolds (d : ExtPureSpec) (words : List InstWord)
         enums   := d.enums
         hooks   := hooks }
     evalExtPred envH hc.body
-
-/-- Additive 2-run secrecy/hyperproperty obligation for `ExtPureSpec`, strictly aligned on
-    `tape := if d.entropies.isEmpty then none else some tape` with functional correctness
-    and universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
+/-- Additive 2-run secrecy/hyperproperty obligation for `ExtPureSpec`, strictly aligned on `tape := if d.entropies.isEmpty then none else some tape` with functional correctness and universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def extPureHyperObligation (d : ExtPureSpec) (words : List InstWord)
     (hooks : DomainHooks := {}) : Prop :=
   (if !extPureHasSecret d then True
@@ -4431,9 +4079,7 @@ def extPureHyperObligation (d : ExtPureSpec) (words : List InstWord)
     else
       ∀ tape1 tape2 : EntropyTape,
         extPureHyperClauseHolds d words hc (some tape1) (some tape2) hooks
-
-/-- Initial raw RV64IM state for self-stabilization recovery steps (`ramEnd := EXT_RAM_END`,
-    explicit Zkr hardware entropy tapes, and `ENTROPY_BASE` overlay when `d.entropies ≠ []`). -/
+/-- Initial raw RV64IM state for self-stabilization recovery steps (`ramEnd := EXT_RAM_END`, explicit Zkr hardware entropy tapes, and `ENTROPY_BASE` overlay when `d.entropies ≠ []`). -/
 def initExtRecoverState (d : ExtMachineSpec) (words : List InstWord) (ws : List Word)
     (recoverCmd : Word) (tape : Option EntropyTape := none)
     (hwEnt : Nat → Word := fun _ => 0#64)
@@ -4452,13 +4098,7 @@ def initExtRecoverState (d : ExtMachineSpec) (words : List InstWord) (ws : List 
         mem  := writeEntropyWords ENTROPY_BASE t entWords baseSt.mem }
     else baseSt
   | none => baseSt
-
-/-- Additive self-stabilization (`recover within K steps`) obligation for `ExtMachineSpec`:
-    - ALWAYS requires `∃ h ∈ d.handlers, recoverCmd = BitVec.ofNat 64 h.cmdId` (even when `viaHandler = none`),
-      eliminating arbitrary backdoor `recoverCmd` commands!
-    - Supports variable-length states via prefix decoding with canonical zero-padded remainder.
-    - Grounded directly in `WrelaCore.Core.RelationsAndOwnership.SelfStabilizing` and RV64IM `stepN`,
-      universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- Additive self-stabilization (`recover within K steps`) obligation for `ExtMachineSpec`: - ALWAYS requires `∃ h ∈ d.handlers, recoverCmd = BitVec.ofNat 64 h.cmdId` (even when `viaHandler = none`), eliminating arbitrary backdoor `recoverCmd` commands! - Supports variable-length states via prefix decoding with canonical zero-padded remainder. - Grounded directly in `WrelaCore.Core.RelationsAndOwnership.SelfStabilizing` and RV64IM `stepN`, universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 def extMachineRecoverObligation (d : ExtMachineSpec) (words : List InstWord) (cb : CostBound)
     (hooks : DomainHooks := {}) : Prop :=
   ∀ rc ∈ d.recovers,
@@ -4490,10 +4130,7 @@ def extMachineRecoverObligation (d : ExtMachineSpec) (words : List InstWord) (cb
               s'.pc = HALT_ADDR ∧
               s'.cost.le (cb.eval (extMachineStateSize d)) ∧
               readOutWords s'.mem (extMachineStateWordLen d) = stepFn ws
-
-/-- Predicate determining when an external port `ep` is triggered by a machine transition:
-    handles outbound `ep.effects`, inbound `ep.events` (both exact name and `on_<event>`),
-    and machine-level `assume` ports (`effects = [] ∧ events = [] ∧ assumptions ≠ []`). -/
+/-- Predicate determining when an external port `ep` is triggered by a machine transition: handles outbound `ep.effects`, inbound `ep.events` (both exact name and `on_<event>`), and machine-level `assume` ports (`effects = [] ∧ events = [] ∧ assumptions ≠ []`). -/
 def extExternPortTriggered (d : ExtMachineSpec) (ep : ExtExternPort) (cmd : Word)
     (out : ExtMachineOut) : Prop :=
   if ep.effects.isEmpty && ep.events.isEmpty then
@@ -4502,10 +4139,7 @@ def extExternPortTriggered (d : ExtMachineSpec) (ep : ExtExternPort) (cmd : Word
     (∃ eff ∈ out.effects, eff.name ∈ ep.effects) ∨
     (∃ h, lookupExtHandler d.handlers cmd.toNat = some h ∧
       (h.name ∈ ep.events ∨ ep.events.any (fun ev => h.name == "on_" ++ ev)))
-
-/-- Additive external service port obligation (`externPorts`) enforcing assumption satisfaction,
-    post-state domain preservation, and redelivery safety/idempotence on every port effect, event,
-    or machine-level assumption clause (aligned with `d.entropies`). -/
+/-- Additive external service port obligation (`externPorts`) enforcing assumption satisfaction, post-state domain preservation, and redelivery safety/idempotence on every port effect, event, or machine-level assumption clause (aligned with `d.entropies`). -/
 def extMachineExternObligation (d : ExtMachineSpec) (hooks : DomainHooks := {}) : Prop :=
   ∀ ep ∈ d.externPorts,
     (ep.effects ≠ [] ∨ ep.events ≠ [] ∨ ep.assumptions ≠ []) ∧
@@ -4537,28 +4171,22 @@ def extMachineExternObligation (d : ExtMachineSpec) (hooks : DomainHooks := {}) 
             evalExtPred (extMachineStateEnv d out2.postState (out.effects ++ out2.effects) (some tape2) [] hooks) p)
 
 /-! ### Stream, Relate, Protocol, Compose, and CRN Domain & Step Relations -/
-
-/-- Split leading `.req` clauses from a stream `chunkStmts` block so they lift cleanly into
-    input admissibility (`extStreamInputsAdmissible`). -/
+/-- Split leading `.req` clauses from a stream `chunkStmts` block so they lift cleanly into input admissibility (`extStreamInputsAdmissible`). -/
 def extStreamSplitLeadingReqs : List ExtStmt → List ExtExpr × List ExtStmt
   | .req cond :: rest =>
     let (reqs, rem) := extStreamSplitLeadingReqs rest
     (cond :: reqs, rem)
   | stmts => ([], stmts)
-
 /-- Extract top-level declarative `.ens` clauses from a stream chunk body. -/
 def extStreamTopEns : List ExtStmt → List ExtExpr
   | [] => []
   | .ens c :: rest => c :: extStreamTopEns rest
   | _ :: rest      => extStreamTopEns rest
-
-/-- Filter out top-level declarative `.ens` clauses to obtain the imperative chunk statements
-    executed starting from pre-state `st`. -/
+/-- Filter out top-level declarative `.ens` clauses to obtain the imperative chunk statements executed starting from pre-state `st`. -/
 def extStreamImperativeStmts : List ExtStmt → List ExtStmt
   | [] => []
   | .ens _ :: rest => extStreamImperativeStmts rest
   | s :: rest      => s :: extStreamImperativeStmts rest
-
 /-- Build state-only evaluation environment for a `ExtStreamSpec`. -/
 def extStreamStateEnv (d : ExtStreamSpec) (st : List ExtVal)
     (tape : Option EntropyTape := none) (hooks : DomainHooks := {}) : ExtEnv :=
@@ -4572,7 +4200,6 @@ def extStreamStateEnv (d : ExtStreamSpec) (st : List ExtVal)
     structs := d.structs
     enums   := d.enums
     hooks   := hooks }
-
 /-- Canonical initial state of a `ExtStreamSpec`. -/
 def extStreamInitState (d : ExtStreamSpec) (hooks : DomainHooks := {}) : Option (List ExtVal) :=
   let paramBs := evalExtParams d.structs d.enums d.defs d.params hooks
@@ -4589,16 +4216,12 @@ def extStreamInitState (d : ExtStreamSpec) (hooks : DomainHooks := {}) : Option 
         (go rest).map (raw :: ·)
       else none
   go d.states
-
 /-- Admissible state domain for a `ExtStreamSpec`. -/
 def extStreamDomain (d : ExtStreamSpec) (st : List ExtVal) (hooks : DomainHooks := {}) : Prop :=
   extParamsValid d.structs d.enums d.defs d.params hooks ∧
   extStatesMatchVals d.structs d.enums d.states st ∧
   ∀ inv ∈ d.invariants, evalExtPred (extStreamStateEnv d st none hooks) inv
-
-/-- Admissible input chunk for a `ExtStreamSpec` at pre-state `st`:
-    enforces both top-level `d.requires` AND leading `.req` clauses of `d.chunkStmts`
-    (making `dbsp_running_sum.wrela` and all guarded stream chunks genuinely satisfiable!). -/
+/-- Admissible input chunk for a `ExtStreamSpec` at pre-state `st`: enforces both top-level `d.requires` AND leading `.req` clauses of `d.chunkStmts` (making `dbsp_running_sum.wrela` and all guarded stream chunks genuinely satisfiable!). -/
 def extStreamInputsAdmissible (d : ExtStreamSpec) (st inp : List ExtVal)
     (tape : Option EntropyTape := none) (hooks : DomainHooks := {}) : Prop :=
   extDeclsMatchVals d.structs d.enums d.inputs inp ∧
@@ -4614,9 +4237,7 @@ def extStreamInputsAdmissible (d : ExtStreamSpec) (st inp : List ExtVal)
       hooks   := hooks }
   (∀ req ∈ d.requires, evalExtPred envReq req) ∧
   (∀ req ∈ (extStreamSplitLeadingReqs d.chunkStmts).1, evalExtPred envReq req)
-
-/-- Check that imperative final state `envFinal.vars` matches `st'` on every imperatively assigned
-    state variable (and on ALL state variables when no declarative `.ens` clauses appear). -/
+/-- Check that imperative final state `envFinal.vars` matches `st'` on every imperatively assigned state variable (and on ALL state variables when no declarative `.ens` clauses appear). -/
 private def extStreamPostStateMatches (d : ExtStreamSpec) (assigned : List String)
     (hasDeclEns : Bool) (finalVars : List (String × ExtVal)) (st' : List ExtVal) : Prop :=
   let rec go : List ExtStateDecl → List ExtVal → Prop
@@ -4629,17 +4250,13 @@ private def extStreamPostStateMatches (d : ExtStreamSpec) (assigned : List Strin
       go restD restV
     | _, _ => False
   go d.states st'
-
 /-- Check that a stream `.replyOk repVal` matches the stream's output vector `out`. -/
 private def extStreamReplyMatches (d : ExtStreamSpec) (repVal : ExtVal) (out : List ExtVal) : Prop :=
   match d.outputs, out with
-  | [oDecl], [oVal] =>
-    coerceExtValToType d.structs d.enums EXT_TYPE_FUEL repVal oDecl.ty = oVal
+  | [oDecl], [oVal] => coerceExtValToType d.structs d.enums EXT_TYPE_FUEL repVal oDecl.ty = oVal
   | [], [] => repVal = .unit
   | _, _ => repVal = .arr out
-
-/-- Check emitted stream chunk effects against raw RV64IM `EffectRecord`s strictly (zero smuggling
-    when `em = []`: `em.length = recs.length` forces `recs = []`). -/
+/-- Check emitted stream chunk effects against raw RV64IM `EffectRecord`s strictly (zero smuggling when `em = []`: `em.length = recs.length` forces `recs = []`). -/
 private def extStreamEmittedMatches
     (em : List ExtEffectEvent) (recs : List EffectRecord) : Prop :=
   em.length = recs.length ∧
@@ -4658,12 +4275,7 @@ private def extStreamEmittedMatches
      effRec.arg0 = wArgs.getD 0 0#64 ∧
      effRec.arg1 = wArgs.getD 1 0#64 ∧
      effRec.arg2 = wArgs.getD 2 0#64)
-
-/-- Chunk transition validity relation for `ExtStreamSpec`:
-    - Executes imperative `chunkStmts` starting from **pre-state `st`** (NOT post-state `st'`!).
-    - Checks declarative `.ens` clauses (and `d.ensures`) against post-state `st'` and `old(...) = st`.
-    - Equates `.replyOk` value directly to `out` (blocking arbitrary bogus outputs!).
-    - Strictly checks emitted `EffectRecord`s (requiring `emittedRecs = []` whenever no `.emitEff` runs). -/
+/-- Chunk transition validity relation for `ExtStreamSpec`: - Executes imperative `chunkStmts` starting from **pre-state `st`** (NOT post-state `st'`!). - Checks declarative `.ens` clauses (and `d.ensures`) against post-state `st'` and `old(...) = st`. - Equates `.replyOk` value directly to `out` (blocking arbitrary bogus outputs!). - Strictly checks emitted `EffectRecord`s (requiring `emittedRecs = []` whenever no `.emitEff` runs). -/
 def extStreamStepValid (d : ExtStreamSpec) (st inp st' out : List ExtVal)
     (tape : Option EntropyTape := none)
     (emittedRecs : List EffectRecord := [])
@@ -4711,9 +4323,7 @@ def extStreamStepValid (d : ExtStreamSpec) (st inp st' out : List ExtVal)
         extStreamPostStateMatches d assigned (!declEns.isEmpty) envFinal.vars st' ∧
         extStreamEmittedMatches em emittedRecs
       | .reject _ _ => False)
-
-/-- Inductive reachability from `extStreamInitState d` via valid admissible chunk transitions
-    (aligned with `d.entropies`). -/
+/-- Inductive reachability from `extStreamInitState d` via valid admissible chunk transitions (aligned with `d.entropies`). -/
 inductive ReachableStreamFromInitExt (d : ExtStreamSpec) :
     List ExtVal → (hooks : DomainHooks := {}) → Prop where
   | init {st0 : List ExtVal} {hooks : DomainHooks}
@@ -4727,9 +4337,7 @@ inductive ReachableStreamFromInitExt (d : ExtStreamSpec) :
       (hstep : extStreamStepValid d st inp st' out tape [] hooks)
       (hdom' : extStreamDomain d st' hooks) :
       ReachableStreamFromInitExt d st' hooks
-
-/-- Helper: evaluate a single 2-run stream hyperclause over two halted chunk runs at exact tapes `t1, t2`
-    and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
+/-- Helper: evaluate a single 2-run stream hyperclause over two halted chunk runs at exact tapes `t1, t2` and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
 private def extStreamHyperClauseHolds (d : ExtStreamSpec) (words : List InstWord)
     (hc : ExtHyperClause) (t1 t2 : Option EntropyTape) (hooks : DomainHooks := {}) : Prop :=
   ∀ (hwEnt1 hwEnt2 : Nat → Word) (hwOpst1 hwOpst2 : Nat → SeedOpst)
@@ -4773,11 +4381,7 @@ private def extStreamHyperClauseHolds (d : ExtStreamSpec) (words : List InstWord
         enums   := d.enums
         hooks   := hooks }
     evalExtPred envH hc.body
-
-/-- Additive 2-run secrecy & hyperproperty obligation for `ExtStreamSpec`:
-    universally quantifies over all Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1),
-    quantifies over `tape` matching functional correctness, AND evaluates EVERY `hc ∈ d.hypers`
-    across all halted chunk runs! -/
+/-- Additive 2-run secrecy & hyperproperty obligation for `ExtStreamSpec`: universally quantifies over all Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1), quantifies over `tape` matching functional correctness, AND evaluates EVERY `hc ∈ d.hypers` across all halted chunk runs! -/
 def extStreamHyperObligation (d : ExtStreamSpec) (words : List InstWord)
     (hooks : DomainHooks := {}) : Prop :=
   (if !extStreamHasSecret d && d.hypers.isEmpty then True
@@ -4820,7 +4424,6 @@ def extStreamHyperObligation (d : ExtStreamSpec) (words : List InstWord)
     else
       ∀ tape1 tape2 : EntropyTape,
         extStreamHyperClauseHolds d words hc (some tape1) (some tape2) hooks
-
 /-- Canonical input chunk size `n` for cost/budget evaluation of a `ExtStreamSpec`. -/
 def extStreamInputSize (d : ExtStreamSpec) (inp : List ExtVal) : Nat :=
   let rec go : List ExtVarDecl → List ExtVal → Nat
@@ -4832,7 +4435,6 @@ def extStreamInputSize (d : ExtStreamSpec) (inp : List ExtVal) : Nat :=
       | .array _ _ _, .arr xs => xs.length
       | _, _                  => go restD restV
   go d.inputs inp
-
 /-- Bidirectional relation validity predicate for `ExtRelateSpec`. -/
 def extRelateHolds (d : ExtRelateSpec) (a b : ExtVal) (hooks : DomainHooks := {}) : Prop :=
   extParamsValid d.structs d.enums d.defs d.params hooks ∧
@@ -4848,20 +4450,17 @@ def extRelateHolds (d : ExtRelateSpec) (a b : ExtVal) (hooks : DomainHooks := {}
       hooks   := hooks }
   (∀ req ∈ d.requires, evalExtPred env req) ∧
   (∀ ens ∈ d.ensures, evalExtPred env ens)
-
 /-- Canonical size metric for a `ExtRelateSpec` value. -/
 def extRelateValSize : ExtVal → Nat
   | .bytes bs => bs.length
   | .arr xs   => xs.length
   | _         => 1
-
 /-- Extract the admissible size range `(lo, hi)` of a `ExtType` for deploy budget checking. -/
 def extTypeSizeRange : ExtType → Nat × Nat
   | .graded _ _ inner => extTypeSizeRange inner
   | .bytes minLen maxLen => (minLen, maxLen)
   | .array _ minLen maxLen => (minLen, maxLen)
   | _ => (1, 1)
-
 /-- Deterministic bounded RV64IM execution until `HALT_ADDR` (computable, zero `Classical.choice`). -/
 def runUntilHaltAux : Nat → MachineState → Option MachineState
   | 0, s => if s.pc == HALT_ADDR then some s else none
@@ -4871,10 +4470,7 @@ def runUntilHaltAux : Nat → MachineState → Option MachineState
       match step s with
       | none => none
       | some s' => runUntilHaltAux k s'
-
-/-- Direct binary-backed forward/inverse function for `ExtRelateSpec` derived deterministically
-    from executing `words` up to `cb.totalSteps` under Zkr hardware entropy tapes
-    `(hwEnt, hwOpst)` and decoding via `decodeExtRelateOut`. -/
+/-- Direct binary-backed forward/inverse function for `ExtRelateSpec` derived deterministically from executing `words` up to `cb.totalSteps` under Zkr hardware entropy tapes `(hwEnt, hwOpst)` and decoding via `decodeExtRelateOut`. -/
 def extRelateRunBin (d : ExtRelateSpec) (words : List InstWord) (cb : CostBound)
     (isInverse : Bool) (v : ExtVal)
     (hwEnt : Nat → Word := fun _ => 0#64)
@@ -4891,9 +4487,7 @@ def extRelateRunBin (d : ExtRelateSpec) (words : List InstWord) (cb : CostBound)
       match decodeExtRelateOut d isInverse s' with
       | some (0#64, some outVal) => some outVal
       | _ => none
-
-/-- Lossless desugaring of a `ExtProtocolSpec` into its underlying `ExtMachineSpec`
-    (matching Core #4 multiparty session desugaring). -/
+/-- Lossless desugaring of a `ExtProtocolSpec` into its underlying `ExtMachineSpec` (matching Core #4 multiparty session desugaring). -/
 def ExtProtocolSpec.toMachineSpec (d : ExtProtocolSpec) : ExtMachineSpec :=
   { name        := d.name
     params      := d.params
@@ -4909,9 +4503,7 @@ def ExtProtocolSpec.toMachineSpec (d : ExtProtocolSpec) : ExtMachineSpec :=
     recovers    := []
     hypers      := []
     handlers    := d.steps }
-
-/-- Lift a child machine inside `ExtComposeSpec` so it inherits top-level parent `params`,
-    `structs`, `enums`, and `defs` whenever its local decls omit them (while preserving child overrides). -/
+/-- Lift a child machine inside `ExtComposeSpec` so it inherits top-level parent `params`, `structs`, `enums`, and `defs` whenever its local decls omit them (while preserving child overrides). -/
 def extComposeChildSpec (d : ExtComposeSpec) (child : ExtMachineSpec) : ExtMachineSpec :=
   let parentParams := d.params.filter (fun p => !child.params.any (fun cp => cp.name == p.name))
   let parentStructs := d.structs.filter (fun s => !child.structs.any (fun cs => cs.name == s.name))
@@ -4922,9 +4514,7 @@ def extComposeChildSpec (d : ExtComposeSpec) (child : ExtMachineSpec) : ExtMachi
     structs := child.structs ++ parentStructs
     enums   := child.enums ++ parentEnums
     defs    := child.defs ++ parentDefs }
-
-/-- Synthesize canonical compose-level exposed effect declarations (unique external tag `k`
-    matching 0-indexed position in `d.exposedEffects`). -/
+/-- Synthesize canonical compose-level exposed effect declarations (unique external tag `k` matching 0-indexed position in `d.exposedEffects`). -/
 def extComposeExposedEffectDecls (d : ExtComposeSpec) : List ExtEffectDecl :=
   let rec go : Nat → List (String × String × String) → List ExtEffectDecl
     | _, [] => []
@@ -4938,13 +4528,10 @@ def extComposeExposedEffectDecls (d : ExtComposeSpec) : List ExtEffectDecl :=
           | some ed => [{ ed with name := extName, tag := k }]
       cur ++ go (k + 1) rest
   go 0 d.exposedEffects
-
 /-- Flattened state list across all children of a `ExtComposeSpec`. -/
 def extComposeAllStates (d : ExtComposeSpec) : List ExtStateDecl :=
   (d.children.map (fun c => c.2.states)).flatten
-
-/-- Canonical initial composite state across all children of a `ExtComposeSpec`
-    (with parent declaration inheritance via `extComposeChildSpec`). -/
+/-- Canonical initial composite state across all children of a `ExtComposeSpec` (with parent declaration inheritance via `extComposeChildSpec`). -/
 def extComposeInitState (d : ExtComposeSpec) (hooks : DomainHooks := {}) : Option (List (List ExtVal)) :=
   let rec go : List (String × ExtMachineSpec) → Option (List (List ExtVal))
     | [] => some []
@@ -4953,7 +4540,6 @@ def extComposeInitState (d : ExtComposeSpec) (hooks : DomainHooks := {}) : Optio
       | some cSt, some rSt => some (cSt :: rSt)
       | _, _               => none
   go d.children
-
 /-- Build evaluation environment for `ExtComposeSpec` invariants and ensures. -/
 def extComposeEnv (d : ExtComposeSpec) (st : List (List ExtVal))
     (traceEffs : List ExtEffectEvent := []) (hooks : DomainHooks := {}) : ExtEnv :=
@@ -4969,7 +4555,6 @@ def extComposeEnv (d : ExtComposeSpec) (st : List (List ExtVal))
     enums        := d.enums
     traceEffects := traceEffs
     hooks        := hooks }
-
 /-- Admissible composite state domain for a `ExtComposeSpec` (using `extComposeChildSpec`). -/
 def extComposeDomain (d : ExtComposeSpec) (st : List (List ExtVal))
     (hooks : DomainHooks := {}) : Prop :=
@@ -4980,17 +4565,14 @@ def extComposeDomain (d : ExtComposeSpec) (st : List (List ExtVal))
   (∀ (i : Nat) (hc : i < d.children.length) (hs : i < st.length),
     extMachineDomain (extComposeChildSpec d (d.children[i]'hc).2) (st[i]'hs) hooks) ∧
   ∀ inv ∈ d.invariants, evalExtPred (extComposeEnv d st [] hooks) inv
-
 /-- Look up an exposed handler on `ExtComposeSpec` by `cmdId`. -/
 def lookupExtExposedHandler (ehs : List ExtExposedHandler) (cmdId : Nat) : Option ExtExposedHandler :=
   ehs.find? (fun eh => eh.cmdId == cmdId)
-
 /-- Admissible command arguments for a `ExtComposeSpec`. -/
 def extComposeCmdArgsValid (d : ExtComposeSpec) (cmd : Word) (args : List ExtVal) : Prop :=
   match lookupExtExposedHandler d.exposedHandlers cmd.toNat with
   | some eh => extDeclsMatchVals d.structs d.enums eh.params args
   | none    => True
-
 /-- Expected reply `okTy` for a `ExtComposeSpec` command (from target child handler). -/
 def extComposeCmdOkTy (d : ExtComposeSpec) (cmd : Word) : ExtType :=
   match lookupExtExposedHandler d.exposedHandlers cmd.toNat with
@@ -5002,13 +4584,11 @@ def extComposeCmdOkTy (d : ExtComposeSpec) (cmd : Word) : ExtType :=
       match child.handlers.find? (fun h => h.name == eh.targetCmd) with
       | some h => h.okTy
       | none   => .unit
-
 /-- Encode a composite state into flat RV64IM words (concatenation of child states). -/
 def encodeExtComposeState (d : ExtComposeSpec) (st : List (List ExtVal)) : List Word :=
   (d.children.zipWith (fun c cSt =>
     let ch := extComposeChildSpec d c.2
     encodeExtState ch.structs ch.enums ch.states cSt) st).flatten
-
 /-- Decode a composite state from RV64IM memory starting at `OUT_BASE` (bounded by `EXT_OUT_MAX_WORDS`). -/
 def decodeExtComposeStateFromMem (d : ExtComposeSpec) (m : Word → BitVec 8) :
     Option (List (List ExtVal) × Nat) :=
@@ -5024,7 +4604,6 @@ def decodeExtComposeStateFromMem (d : ExtComposeSpec) (m : Word → BitVec 8) :
         | none => none
         | some (rSt, fin) => some (cSt :: rSt, fin)
   go d.children 0
-
 /-- Decoded observable result of one `ExtComposeSpec` transition (exact typed `reply` and decoded `effects`). -/
 structure ExtComposeOut where
   status    : U64
@@ -5032,11 +4611,7 @@ structure ExtComposeOut where
   postState : List (List ExtVal)
   effects   : List ExtEffectEvent
   deriving Repr
-
-/-- Strictly fail-closed RV64IM output decoder for `ExtComposeSpec`:
-    - Decodes composite `postState` from `OUT_BASE`
-    - Decodes `reply` from `x11` (when scalar) or `OUT_BASE + 8 * nextOff` (when non-scalar)
-    - Decodes EVERY emitted `EffectRecord` via fail-closed `decodeExtEffectRecord?` against `extComposeExposedEffectDecls d`. -/
+/-- Strictly fail-closed RV64IM output decoder for `ExtComposeSpec`: - Decodes composite `postState` from `OUT_BASE` - Decodes `reply` from `x11` (when scalar) or `OUT_BASE + 8 * nextOff` (when non-scalar) - Decodes EVERY emitted `EffectRecord` via fail-closed `decodeExtEffectRecord?` against `extComposeExposedEffectDecls d`. -/
 def decodeExtComposeOut (d : ExtComposeSpec) (cmd : Word) (s' : MachineState) :
     Option ExtComposeOut :=
   let status := s'.getReg .x10
@@ -5060,32 +4635,26 @@ def decodeExtComposeOut (d : ExtComposeSpec) (cmd : Word) (s' : MachineState) :
                 EXT_TYPE_FUEL okTy nextOff).map Prod.fst
           match repOpt with
           | none => none
-          | some repV =>
-            some { status := status, reply := some repV, postState := postSt, effects := effs }
+          | some repV => some { status := status, reply := some repV, postState := postSt, effects := effs }
         else if status == 1#64 then
           some { status := status, reply := none, postState := postSt, effects := effs }
         else
           none
-
 theorem decodeExtComposeOut_effects_length {d : ExtComposeSpec} {cmd : Word}
     {s' : MachineState} {out : ExtComposeOut}
     (h : decodeExtComposeOut d cmd s' = some out) :
     out.effects.length = (s'.getReg .x12).toNat := by
-  unfold decodeExtComposeOut at h
-  dsimp only at h
-  split at h
+  unfold decodeExtComposeOut at h; dsimp only at h; split at h
   · cases h
   · cases hst : decodeExtComposeStateFromMem d s'.mem with
     | none => rw [hst] at h; cases h
     | some p =>
-      rw [hst] at h
-      dsimp only at h
+      rw [hst] at h; dsimp only at h
       cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums (extComposeExposedEffectDecls d))
           (readEffects s'.mem (s'.getReg .x12).toNat) with
       | none => rw [heff] at h; cases h
       | some effs =>
-        rw [heff] at h
-        dsimp only at h
+        rw [heff] at h; dsimp only at h
         have hlen : effs.length = (s'.getReg .x12).toNat := by
           have hm := mapOptionM_length
             (decodeExtEffectRecord? d.structs d.enums (extComposeExposedEffectDecls d)) heff
@@ -5097,31 +4666,20 @@ theorem decodeExtComposeOut_effects_length {d : ExtComposeSpec} {cmd : Word}
               (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
                 EXT_TYPE_FUEL (extComposeCmdOkTy d cmd) p.2).map Prod.fst) with
           | none => rw [hrep] at h; cases h
-          | some repV =>
-            rw [hrep] at h
-            simp only [Option.some.injEq] at h
-            subst h
-            exact hlen
+          | some repV => rw [hrep] at h; simp only [Option.some.injEq] at h; subst h; exact hlen
         · split at h
-          · simp only [Option.some.injEq] at h
-            subst h
-            exact hlen
+          · simp only [Option.some.injEq] at h; subst h; exact hlen
           · cases h
-
-/-- Project routed effect arguments onto a destination handler's parameters using `edge.argMap`
-    (or prefix projection when `edge.argMap` is empty, strictly validated by `extDeclsMatchVals`). -/
+/-- Project routed effect arguments onto a destination handler's parameters using `edge.argMap` (or prefix projection when `edge.argMap` is empty, strictly validated by `extDeclsMatchVals`). -/
 private def extRouteCallArgs (edge : ExtRouteEdge) (evArgs : List ExtVal) (dstArity : Nat) :
     List ExtVal :=
   if edge.argMap.isEmpty then evArgs.take dstArity
   else edge.argMap.map (fun i => evArgs.getD i .err)
-
-/-- Fan-out execution of ALL matching `ExtRouteEdge`s for a single emitted event `(srcAlias, ev)`.
-    Sets `rejected = true` if ANY routed child rejects (`dstOut.status = 1#64`) for atomic rollback! -/
+/-- Fan-out execution of ALL matching `ExtRouteEdge`s for a single emitted event `(srcAlias, ev)`. Sets `rejected = true` if ANY routed child rejects (`dstOut.status = 1#64`) for atomic rollback! -/
 def RouteExtEdgeFanout (d : ExtComposeSpec) (ev : ExtEffectEvent) (hooks : DomainHooks := {}) :
     List ExtRouteEdge → List (List ExtVal) → List (String × ExtEffectEvent) →
     List (List ExtVal) → List (String × ExtEffectEvent) → Bool → Prop
-  | [], st, accPending, stOut, outPending, rejected =>
-    stOut = st ∧ outPending = accPending ∧ rejected = false
+  | [], st, accPending, stOut, outPending, rejected => stOut = st ∧ outPending = accPending ∧ rejected = false
   | edge :: restEdges, st, accPending, stOut, outPending, rejected =>
     match d.children.findIdx? (fun c => c.1 == edge.dstAlias) with
     | none => False
@@ -5144,7 +4702,6 @@ def RouteExtEdgeFanout (d : ExtComposeSpec) (ev : ExtEffectEvent) (hooks : Domai
               let acc' := accPending ++ dstOut.effects.map (fun e => (edge.dstAlias, e))
               RouteExtEdgeFanout d ev hooks restEdges st' acc' stOut outPending rejected
       | _, _ => False
-
 /-- Look up all exposed external effects matching `(srcAlias, ev.name)` with canonical external tag `k`. -/
 private def extComposeMatchExposed (d : ExtComposeSpec) (srcAlias : String) (ev : ExtEffectEvent) :
     List ExtEffectEvent :=
@@ -5156,16 +4713,11 @@ private def extComposeMatchExposed (d : ExtComposeSpec) (srcAlias : String) (ev 
       else []
       cur ++ go (k + 1) rest
   go 0 d.exposedEffects
-
-/-- Bounded routed effect propagation (`≤ hops` hops) across `ExtComposeSpec.children`:
-    - Fans out across ALL matching edges (`d.routes.filter`, NOT just `find?`!).
-    - Tracks `rejected : Bool` and aborts atomically if ANY routed child returns `status = 1#64`!
-    - Preserves exact external `(name, tag, args)` for every exposed effect! -/
+/-- Bounded routed effect propagation (`≤ hops` hops) across `ExtComposeSpec.children`: - Fans out across ALL matching edges (`d.routes.filter`, NOT just `find?`!). - Tracks `rejected : Bool` and aborts atomically if ANY routed child returns `status = 1#64`! - Preserves exact external `(name, tag, args)` for every exposed effect! -/
 def RouteExtEffects (d : ExtComposeSpec) (hooks : DomainHooks := {}) :
     Nat → List (List ExtVal) → List (String × ExtEffectEvent) →
     List (List ExtVal) → List ExtEffectEvent → Bool → Prop
-  | _, st, [], stFin, expEffs, rejected =>
-    stFin = st ∧ expEffs = [] ∧ rejected = false
+  | _, st, [], stFin, expEffs, rejected => stFin = st ∧ expEffs = [] ∧ rejected = false
   | 0, _, _ :: _, _, _, _ => False
   | hops + 1, st, (srcAlias, ev) :: pending, stFin, expEffs, rejected =>
     let exposed := extComposeMatchExposed d srcAlias ev
@@ -5178,17 +4730,11 @@ def RouteExtEffects (d : ExtComposeSpec) (hooks : DomainHooks := {}) :
         ∃ restExp,
           RouteExtEffects d hooks hops stMid (pending ++ fanPending) stFin restExp rejected ∧
           expEffs = if rejected then [] else exposed ++ restExp
-
-/-- Single-step composite transition validity relation for a `ExtComposeSpec`:
-    - Strictly constrains `out.reply = targetOut.reply` (never unconstrained!).
-    - Enforces EXACT per-record equality `out.effects = expEffs` (name, tag, AND decoded args!).
-    - Rejects atomically (`status = 1#64, reply = none, postState = st, effects = []`) whenever
-      the target child OR ANY routed fan-out child rejects! -/
+/-- Single-step composite transition validity relation for a `ExtComposeSpec`: - Strictly constrains `out.reply = targetOut.reply` (never unconstrained!). - Enforces EXACT per-record equality `out.effects = expEffs` (name, tag, AND decoded args!). - Rejects atomically (`status = 1#64, reply = none, postState = st, effects = []`) whenever the target child OR ANY routed fan-out child rejects! -/
 def denoteExtComposeValid (d : ExtComposeSpec) (st : List (List ExtVal)) (cmd : Word)
     (args : List ExtVal) (out : ExtComposeOut) (hooks : DomainHooks := {}) : Prop :=
   match lookupExtExposedHandler d.exposedHandlers cmd.toNat with
-  | none =>
-    out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
+  | none => out.status = 1#64 ∧ out.reply = none ∧ out.postState = st ∧ out.effects = []
   | some eh =>
     match d.children.findIdx? (fun c => c.1 == eh.targetAlias) with
     | none => False
@@ -5229,7 +4775,6 @@ def denoteExtComposeValid (d : ExtComposeSpec) (st : List (List ExtVal)) (cmd : 
                   out.effects = expEffs ∧
                   (∀ ens ∈ d.ensures, evalExtPred (extComposeEnv d out.postState out.effects hooks) ens)
       | _, _ => False
-
 /-- Inductive reachability from `extComposeInitState d` via valid accepting composite transitions. -/
 inductive ReachableComposeFromInitExt (d : ExtComposeSpec) :
     List (List ExtVal) → (hooks : DomainHooks := {}) → Prop where
@@ -5246,17 +4791,14 @@ inductive ReachableComposeFromInitExt (d : ExtComposeSpec) :
       (hpost : out.postState = st')
       (hdom' : extComposeDomain d st' hooks) :
       ReachableComposeFromInitExt d st' hooks
-
 /-- Canonical state size for `ExtComposeSpec` (using `extComposeChildSpec`). -/
 def extComposeStateSize (d : ExtComposeSpec) : Nat :=
   max 1 (d.children.map (fun c => extMachineStateWordLen (extComposeChildSpec d c.2))).sum
-
 /-- Species names of a `ExtCrnSpec` (from its primary species enum). -/
 def extCrnSpeciesNames (d : ExtCrnSpec) : List String :=
   match d.enums.head? with
   | some ed => ed.variants.map Prod.fst
   | none    => []
-
 /-- Check that every rule in `d.rules` has positive rational rate AND valid declared species names. -/
 def extCrnRulesWellFormed (d : ExtCrnSpec) : Prop :=
   let species := extCrnSpeciesNames d
@@ -5264,7 +4806,6 @@ def extCrnRulesWellFormed (d : ExtCrnSpec) : Prop :=
     0 < r.rateNum ∧ 0 < r.rateDen ∧
     (species ≠ [] →
       (∀ s ∈ r.reactants, s ∈ species) ∧ (∀ s ∈ r.products, s ∈ species))
-
 /-- Synthesize `ExtStateDecl`s combining CRN populations (as `Bag`) and declared `states`. -/
 def extCrnAllStates (d : ExtCrnSpec) : List ExtStateDecl :=
   let popStates : List ExtStateDecl := d.populations.map (fun p =>
@@ -5273,7 +4814,6 @@ def extCrnAllStates (d : ExtCrnSpec) : List ExtStateDecl :=
       | none    => .bag .u64
     { name := p.1, durability := .durable, ty := popTy, init := none })
   popStates ++ d.states
-
 /-- Canonical initial state of a `ExtCrnSpec`. -/
 def extCrnInitState (d : ExtCrnSpec) (hooks : DomainHooks := {}) : Option (List ExtVal) :=
   let paramBs := evalExtParams d.structs d.enums d.defs d.params hooks
@@ -5297,7 +4837,6 @@ def extCrnInitState (d : ExtCrnSpec) (hooks : DomainHooks := {}) : Option (List 
         (go rest).map (raw :: ·)
       else none
   (go d.states).map (popInits ++ ·)
-
 /-- Convert a `ExtCrnSpec` into its underlying `ExtMachineSpec` view for handler execution. -/
 def ExtCrnSpec.toMachineView (d : ExtCrnSpec) : ExtMachineSpec :=
   { name        := d.name
@@ -5314,14 +4853,12 @@ def ExtCrnSpec.toMachineView (d : ExtCrnSpec) : ExtMachineSpec :=
     recovers    := []
     hypers      := []
     handlers    := d.handlers }
-
 /-- Admissible state domain for a `ExtCrnSpec`: positive CRN rates, valid species, populations, & invariants. -/
 def extCrnDomain (d : ExtCrnSpec) (st : List ExtVal) (hooks : DomainHooks := {}) : Prop :=
   d.populations ≠ [] ∧
   d.rules ≠ [] ∧
   extCrnRulesWellFormed d ∧
   extMachineDomain d.toMachineView st hooks
-
 /-- Detect whether a `ExtExpr` calls `bag_from_counts` (identifying explicit population seeding handlers). -/
 private def extExprUsesBagSeed : ExtExpr → Bool
   | .call "bag_from_counts" _ => true
@@ -5336,17 +4873,13 @@ where
   extExprListUsesBagSeed : List ExtExpr → Bool
     | [] => false
     | x :: xs => extExprUsesBagSeed x || extExprListUsesBagSeed xs
-
 private def extStmtsUsesBagSeed : List ExtStmt → Bool
   | [] => false
   | .nextAssign _ val :: rest => extExprUsesBagSeed val || extStmtsUsesBagSeed rest
   | .letBind _ val :: rest => extExprUsesBagSeed val || extStmtsUsesBagSeed rest
   | .ifElse _ t e :: rest => extStmtsUsesBagSeed t || extStmtsUsesBagSeed e || extStmtsUsesBagSeed rest
   | _ :: rest => extStmtsUsesBagSeed rest
-
-/-- Validate that every population bag transition `(st[pi] → postSt[pi])` of a non-seeding CRN
-    handler is either unchanged OR the exact result of firing a declared CRN rule `r ∈ d.rules`
-    via the injected `hooks.applyCrnRule` domain evaluator! -/
+/-- Validate that every population bag transition `(st[pi] → postSt[pi])` of a non-seeding CRN handler is either unchanged OR the exact result of firing a declared CRN rule `r ∈ d.rules` via the injected `hooks.applyCrnRule` domain evaluator! -/
 def extCrnPopTransitionValid (d : ExtCrnSpec) (st postSt : List ExtVal)
     (hooks : DomainHooks := {}) : Prop :=
   let species := extCrnSpeciesNames d
@@ -5359,10 +4892,7 @@ def extCrnPopTransitionValid (d : ExtCrnSpec) (st postSt : List ExtVal)
         r ∈ d.rules ∧
         hooks.applyCrnRule species r v1 = some v2
     | _, _ => False
-
-/-- Single-step transition validity for a `ExtCrnSpec`:
-    binds `crnRules := d.rules` (enabling `crn_step` via `hooks`), enforces `d.ensures`, AND validates
-    population bag transitions directly against `d.rules` via `hooks.applyCrnRule`! -/
+/-- Single-step transition validity for a `ExtCrnSpec`: binds `crnRules := d.rules` (enabling `crn_step` via `hooks`), enforces `d.ensures`, AND validates population bag transitions directly against `d.rules` via `hooks.applyCrnRule`! -/
 def denoteExtCrnValid (d : ExtCrnSpec) (st : List ExtVal) (cmd : Word)
     (args : List ExtVal) (out : ExtMachineOut) (hooks : DomainHooks := {}) : Prop :=
   denoteExtMachineValid d.toMachineView st cmd args out none d.rules hooks ∧
@@ -5371,7 +4901,6 @@ def denoteExtCrnValid (d : ExtCrnSpec) (st : List ExtVal) (cmd : Word)
     (match lookupExtHandler d.handlers cmd.toNat with
      | some h => if extStmtsUsesBagSeed h.stmts then True else extCrnPopTransitionValid d st out.postState hooks
      | none   => True))
-
 /-- Inductive reachability from `extCrnInitState d` via valid accepting CRN transitions. -/
 inductive ReachableCrnFromInitExt (d : ExtCrnSpec) :
     List ExtVal → (hooks : DomainHooks := {}) → Prop where
@@ -5388,20 +4917,81 @@ inductive ReachableCrnFromInitExt (d : ExtCrnSpec) :
       (hpost : out.postState = st')
       (hdom' : extCrnDomain d st' hooks) :
       ReachableCrnFromInitExt d st' hooks
-
 /-- Canonical state size for `ExtCrnSpec`. -/
 def extCrnStateSize (d : ExtCrnSpec) : Nat :=
   extMachineStateSize d.toMachineView
-
-/-- Core #3 linear resource well-formedness check for a `ExtComposeSpec`. -/
+/-- Core #3 linear resource well-formedness check for a `ExtComposeSpec`: enforces child linearity, exact single-destination routing/exposure for linear effects (forbidding fan-out, double exposure, route+expose duplication, and silent drops), exact 1-to-1 linear `argMap` mapping, and consuming linear discipline on every `exposedHandlers` argument expression. -/
 def extComposeLinearOk (d : ExtComposeSpec) : Bool :=
+  let lookupChild (al : String) : Option ExtMachineSpec :=
+    (d.children.find? (fun c => c.1 == al)).map (fun c => extComposeChildSpec d c.2)
+  let childEffLinearOk : Bool :=
+    d.children.all (fun (al, rawC) =>
+      let c := extComposeChildSpec d rawC
+      c.effects.all (fun ed =>
+        if ed.params.any (fun p => ExtType.isLinearIn c.structs c.enums p.ty) then
+          let rCnt := (d.routes.filter (fun r => r.srcAlias == al && r.srcEff == ed.name)).length
+          let eCnt := (d.exposedEffects.filter (fun (sa, se, _) => sa == al && se == ed.name)).length
+          rCnt + eCnt == 1
+        else true))
+  let routesOk : Bool :=
+    d.routes.all (fun r =>
+      match lookupChild r.srcAlias, lookupChild r.dstAlias with
+      | some srcC, some dstC =>
+        match srcC.effects.find? (fun e => e.name == r.srcEff),
+              dstC.handlers.find? (fun h => h.name == r.dstCmd) with
+        | some srcEff, some dstH =>
+          let idxs := if r.argMap.isEmpty then List.range dstH.params.length else r.argMap
+          let srcLinIdxs := (List.range srcEff.params.length).filter (fun i =>
+            match srcEff.params[i]? with
+            | some p => ExtType.isLinearIn srcC.structs srcC.enums p.ty
+            | none   => false)
+          idxs.length == dstH.params.length &&
+          idxs.all (fun i => i < srcEff.params.length) &&
+          srcLinIdxs.all (fun i => (idxs.filter (· == i)).length == 1) &&
+          (idxs.zip dstH.params).all (fun (i, dp) =>
+            match srcEff.params[i]? with
+            | some sp =>
+              ExtType.isLinearIn srcC.structs srcC.enums sp.ty ==
+              ExtType.isLinearIn dstC.structs dstC.enums dp.ty
+            | none => false)
+        | _, _ => false
+      | _, _ => false)
+  let exposedEffsOk : Bool :=
+    d.exposedEffects.all (fun (sa, se, _) =>
+      match lookupChild sa with
+      | some sc => sc.effects.any (fun e => e.name == se)
+      | none    => false)
+  let exposedHandlersOk : Bool :=
+    d.exposedHandlers.all (fun eh =>
+      match lookupChild eh.targetAlias with
+      | none => false
+      | some tc =>
+        match tc.handlers.find? (fun h => h.name == eh.targetCmd) with
+        | none => false
+        | some th =>
+          if eh.argExprs.isEmpty then
+            eh.params.length == th.params.length &&
+            (eh.params.zip th.params).all (fun (ep, tp) =>
+              ExtType.isLinearIn tc.structs tc.enums ep.ty ==
+              ExtType.isLinearIn tc.structs tc.enums tp.ty)
+          else if eh.argExprs.length != th.params.length then false
+          else
+            let (chkExpr, _, _, prodLin) := extCheckLinearCore tc.structs tc.enums tc.defs
+            let linLocs := eh.params.filterMap (fun p =>
+              if ExtType.isLinearIn tc.structs tc.enums p.ty then some (p.name, 0, 0) else none)
+            let vt := eh.params.map (fun p => (p.name, p.ty)) ++ d.params.map (fun p => (p.name, p.ty))
+            let ctx0 : ExtLinCtx := { locals := linLocs, varTypes := vt }
+            match (eh.argExprs.zip th.params).foldlM (fun c (ae, tp) =>
+                let tLin := ExtType.isLinearIn tc.structs tc.enums tp.ty
+                if prodLin c ae != tLin then none else chkExpr c ae false tLin) ctx0 with
+            | some cFin => cFin.locals.all (fun p => p.2.1 + p.2.2 == 1)
+            | none      => false)
   extDefsLinearOk d.structs d.enums d.defs &&
-  d.children.all (fun c => extMachineLinearOk (extComposeChildSpec d c.2))
-
+  d.children.all (fun c => extMachineLinearOk (extComposeChildSpec d c.2)) &&
+  childEffLinearOk && routesOk && exposedEffsOk && exposedHandlersOk
 /-- Core #3 linear resource well-formedness check for a `ExtCrnSpec`. -/
 def extCrnLinearOk (d : ExtCrnSpec) : Bool :=
   extMachineLinearOk d.toMachineView
-
 /-- Unified Core #3 linear resource well-formedness predicate across all 7 `ExtSpec` kinds. -/
 def extSpecLinearOk : ExtSpec → Bool
   | .pure d     => extPureLinearOk d
@@ -5412,13 +5002,8 @@ def extSpecLinearOk : ExtSpec → Bool
   | .compose d  => extComposeLinearOk d
   | .crn d      => extCrnLinearOk d
 
-/-! ============================================================================
-    Section 6: Top-Level Constitutional Predicates
-    (`TotalCorrectExtSpec`, `WithinBudgetExtSpec`, `NonVacuousExt`, `SpecImpossibleExt`)
-    ============================================================================ -/
-
-/-- Initial RV64IM machine state for a `ExtComposeSpec` step, setting `ramEnd := EXT_RAM_END`
-    (`0x40030000`) and threading explicit Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
+/-! Section 6: Top-Level Constitutional Predicates (`TotalCorrectExtSpec`, `WithinBudgetExtSpec`, `NonVacuousExt`, `SpecImpossibleExt`) -/
+/-- Initial RV64IM machine state for a `ExtComposeSpec` step, setting `ramEnd := EXT_RAM_END` (`0x40030000`) and threading explicit Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def initExtComposeState (d : ExtComposeSpec) (words : List InstWord)
     (st : List (List ExtVal)) (cmd : Word) (args : List ExtVal)
     (hwEnt : Nat → Word := fun _ => 0#64)
@@ -5427,12 +5012,7 @@ def initExtComposeState (d : ExtComposeSpec) (words : List InstWord)
   let (a0, a1, a2, extraWords) := encodeExtHandlerArgs d.structs d.enums ehParams args
   { initMachineState words (encodeExtComposeState d st ++ extraWords) cmd a0 a1 a2 hwEnt hwOpst with
     ramEnd := EXT_RAM_END }
-
-/-- Behavioral total correctness obligation for a `ExtMachineSpec`:
-    enforces Core #3 linear resource discipline (`extMachineLinearOk`), hyperproperties & DeclassifyingNI
-    (aligned on `tape`), backdoor-free self-stabilization, external port contracts, multi-step trace
-    invariance (`happens_before`), and per-step RV64IM execution universally quantified over ALL Zkr
-    hardware entropy tapes `(hwEnt, hwOpst)`. -/
+/-- Behavioral total correctness obligation for a `ExtMachineSpec`: enforces Core #3 linear resource discipline (`extMachineLinearOk`), hyperproperties & DeclassifyingNI (aligned on `tape`), backdoor-free self-stabilization, external port contracts, multi-step trace invariance (`happens_before`), and per-step RV64IM execution universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def TotalCorrectExtMachine (d : ExtMachineSpec) (words : List InstWord) (cb : CostBound)
     (hooks : DomainHooks := {}) : Prop :=
   cb.valid ∧
@@ -5480,12 +5060,7 @@ def TotalCorrectExtMachine (d : ExtMachineSpec) (words : List InstWord) (cb : Co
           decodeExtMachineOut d (extCmdOkTy d cmd) s' = some out ∧
           extMachineDomain d out.postState hooks ∧
           denoteExtMachineValid d st cmd args out (some tape) [] hooks)
-
-/-- Unified behavioral total correctness obligation (`BehaviorId` layer) across ALL
-    v3, v4, and v5+ specification kinds (`pure`, `machine`, `stream`, `relate`, `protocol`,
-    `compose`, `crn`), strictly grounded in deterministic RV64IM execution (`stepN` & `stepNWithObs`),
-    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1),
-    with extended `EXT_RAM_END` (`0x40030000`) frames (closing H-1) and ZERO deploy-only bounds! -/
+/-- Unified behavioral total correctness obligation (`BehaviorId` layer) across ALL v3, v4, and v5+ specification kinds (`pure`, `machine`, `stream`, `relate`, `protocol`, `compose`, `crn`), strictly grounded in deterministic RV64IM execution (`stepN` & `stepNWithObs`), universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1), with extended `EXT_RAM_END` (`0x40030000`) frames (closing H-1) and ZERO deploy-only bounds! -/
 def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound)
     (hooks : DomainHooks := {}) : Prop :=
   match spec with
@@ -5644,7 +5219,6 @@ def TotalCorrectExtSpec (spec : ExtSpec) (words : List InstWord) (cb : CostBound
         decodeExtMachineOut d.toMachineView (extCmdOkTy d.toMachineView cmd) s' = some out ∧
         extCrnDomain d out.postState hooks ∧
         denoteExtCrnValid d st cmd args out hooks)
-
 /-- Universal Core #3 linearity soundness: any `TotalCorrectExtSpec` proof implies `extSpecLinearOk = true`. -/
 theorem totalCorrectExtSpec_implies_linearOk {spec : ExtSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks} (h : TotalCorrectExtSpec spec words cb hooks) :
@@ -5657,9 +5231,7 @@ theorem totalCorrectExtSpec_implies_linearOk {spec : ExtSpec} {words : List Inst
   | protocol _ => exact h.2.2.2.1
   | compose _ => exact h.2.2.2.2.1
   | crn _ => exact h.2.2.2.2.2.1
-
-/-- Canonical `[lo, hi]` input/state size range for deploy-layer budget evaluation.
-    For `.relate d`, spans `(min loL loR, max hiL hiR)` matching `max(|a|, |b|)`. -/
+/-- Canonical `[lo, hi]` input/state size range for deploy-layer budget evaluation. For `.relate d`, spans `(min loL loR, max hiL hiR)` matching `max(|a|, |b|)`. -/
 def extSpecSizeRange : ExtSpec → Nat × Nat
   | .pure d =>
     match d.inputs.find? (fun p =>
@@ -5691,15 +5263,7 @@ def extSpecSizeRange : ExtSpec → Nat × Nat
   | .crn d =>
     let sz := extCrnStateSize d
     (sz, sz)
-
-/-- Strictly deploy-layer budget admissibility obligation (`DeployId` layer).
-    Preserves the exact 3-argument signature `(spec, deploy, cb)` for all emitted `Challenge.lean`
-    files while genuinely enforcing:
-    - `deploy.stepBudget`, `streamWithinSteps`, `encodeStepBudget`, `decodeStepBudget` over `[lo, hi]`
-    - `expectedStepsNum / expectedStepsDen` (`cb.totalSteps n * den ≤ num` over `[lo, hi]`) and optional `expectedStepBudget`
-    - Semantic effect count bound (`out.effects.length ≤ deploy.maxEffects`) across every valid
-      machine/protocol/compose/crn transition (which together with `TotalCorrectExtSpec` proves
-      `(s'.getReg .x12).toNat ≤ deploy.maxEffects` on `words`!). -/
+/-- Strictly deploy-layer budget admissibility obligation (`DeployId` layer). Preserves the exact 3-argument signature `(spec, deploy, cb)` for all emitted `Challenge.lean` files while genuinely enforcing: - `deploy.stepBudget`, `streamWithinSteps`, `encodeStepBudget`, `decodeStepBudget` over `[lo, hi]` - `expectedStepsNum / expectedStepsDen` (`cb.totalSteps n * den ≤ num` over `[lo, hi]`) and optional `expectedStepBudget` - Semantic effect count bound (`out.effects.length ≤ deploy.maxEffects`) across every valid machine/protocol/compose/crn transition (which together with `TotalCorrectExtSpec` proves `(s'.getReg .x12).toNat ≤ deploy.maxEffects` on `words`!). -/
 def WithinBudgetExtSpec (spec : ExtSpec) (deploy : DeployBudgetExtSpec) (cb : CostBound)
     (hooks : DomainHooks := {}) : Prop :=
   let (lo, hi) := extSpecSizeRange spec
@@ -5717,8 +5281,7 @@ def WithinBudgetExtSpec (spec : ExtSpec) (deploy : DeployBudgetExtSpec) (cb : Co
    | some db => db.valid ∧ ∀ n, lo ≤ n → n ≤ hi → cb.totalSteps n ≤ db.eval n
    | none    => True) ∧
   (match deploy.expectedStepsNum, deploy.expectedStepsDen with
-   | some num, some den =>
-     0 < num ∧ 0 < den ∧ ∀ n, lo ≤ n → n ≤ hi → cb.totalSteps n * den ≤ num
+   | some num, some den => 0 < num ∧ 0 < den ∧ ∀ n, lo ≤ n → n ≤ hi → cb.totalSteps n * den ≤ num
    | none, none         => True
    | _, _               => False) ∧
   (match deploy.expectedStepBudget with
@@ -5752,10 +5315,7 @@ def WithinBudgetExtSpec (spec : ExtSpec) (deploy : DeployBudgetExtSpec) (cb : Co
        denoteExtCrnValid d st cmd args out hooks →
        out.effects.length ≤ deploy.maxEffects
    | _ => True)
-
-/-- Direct binary-level effect-count deploy budget obligation: asserts that every halted RV64IM
-    transition of `words` emits at most `deploy.maxEffects` effects (`(s'.getReg .x12).toNat ≤ deploy.maxEffects`)
-    across ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
+/-- Direct binary-level effect-count deploy budget obligation: asserts that every halted RV64IM transition of `words` emits at most `deploy.maxEffects` effects (`(s'.getReg .x12).toNat ≤ deploy.maxEffects`) across ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def WithinEffectBudgetExtSpec (spec : ExtSpec) (deploy : DeployBudgetExtSpec)
     (words : List InstWord) (hooks : DomainHooks := {}) : Prop :=
   match spec with
@@ -5799,10 +5359,7 @@ def WithinEffectBudgetExtSpec (spec : ExtSpec) (deploy : DeployBudgetExtSpec)
         s'.pc = HALT_ADDR ∧
         (s'.getReg .x12).toNat ≤ deploy.maxEffects
   | _ => True
-
-/-- Direct randomized expected-step deploy budget obligation over any `FinDist EntropyTape`
-    grounded in `WrelaCore.Core.HyperProbReflect.expectedSteps` and `NNRat.le`, universally
-    quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
+/-- Direct randomized expected-step deploy budget obligation over any `FinDist EntropyTape` grounded in `WrelaCore.Core.HyperProbReflect.expectedSteps` and `NNRat.le`, universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def WithinExpectedStepsExtSpec (spec : ExtSpec) (deploy : DeployBudgetExtSpec)
     (words : List InstWord) (tapeD : FinDist EntropyTape)
     (hooks : DomainHooks := {}) : Prop :=
@@ -5816,12 +5373,7 @@ def WithinExpectedStepsExtSpec (spec : ExtSpec) (deploy : DeployBudgetExtSpec)
           s'.pc = HALT_ADDR) ∧
       ExpectedStepsBound (fun inp => extPureDomain d inp hooks) tapeD stepsOf (fun _ => ⟨num, den, hden⟩)
   | _, _, _ => True
-
-/-- Per-guard non-tautology & per-branch non-deadness witness for a `ExtMachineSpec` handler:
-    - Every individual `.req cond` must fail cleanly (`evalExtPredFalse`) on some well-typed `(st, args)`
-      reaching it (blocking dead `require true` guards!).
-    - Every `.ifElse cond t e` must reach BOTH `true` and `false` branches on well-typed `(st, args)`
-      (blocking dead branches while preserving `recover` branches unreachable from clean `init`!). -/
+/-- Per-guard non-tautology & per-branch non-deadness witness for a `ExtMachineSpec` handler: - Every individual `.req cond` must fail cleanly (`evalExtPredFalse`) on some well-typed `(st, args)` reaching it (blocking dead `require true` guards!). - Every `.ifElse cond t e` must reach BOTH `true` and `false` branches on well-typed `(st, args)` (blocking dead branches while preserving `recover` branches unreachable from clean `init`!). -/
 def extStmtsGuardsNonDead (d : ExtMachineSpec) (h : ExtHandlerDef)
     (hooks : DomainHooks := {}) (pfx : List ExtStmt) : List ExtStmt → Prop
   | [] => True
@@ -5849,14 +5401,8 @@ def extStmtsGuardsNonDead (d : ExtMachineSpec) (h : ExtHandlerDef)
     extStmtsGuardsNonDead d h hooks (pfx ++ [.req cond]) t ∧
     extStmtsGuardsNonDead d h hooks (pfx ++ [.req (.unOp .not cond)]) e ∧
     extStmtsGuardsNonDead d h hooks (pfx ++ [.ifElse cond t e]) rest
-  | s :: rest =>
-    extStmtsGuardsNonDead d h hooks (pfx ++ [s]) rest
-
-/-- Anti-vacuity obligation for a `ExtMachineSpec`:
-    - Domain-totality on `d.invariants` (no `.err`/fuel exhaustion silently dropping states!)
-    - Reachable accepting witness for every handler (aligned with `d.entropies`)
-    - Reachable explicit guard-rejection witness (`denoteExtMachineRejectViaGuard`) AND
-      per-guard/branch non-deadness (`extStmtsGuardsNonDead`) for every guarded handler! -/
+  | s :: rest => extStmtsGuardsNonDead d h hooks (pfx ++ [s]) rest
+/-- Anti-vacuity obligation for a `ExtMachineSpec`: - Domain-totality on `d.invariants` (no `.err`/fuel exhaustion silently dropping states!) - Reachable accepting witness for every handler (aligned with `d.entropies`) - Reachable explicit guard-rejection witness (`denoteExtMachineRejectViaGuard`) AND per-guard/branch non-deadness (`extStmtsGuardsNonDead`) for every guarded handler! -/
 def NonVacuousExtMachine (d : ExtMachineSpec) (hooks : DomainHooks := {}) : Prop :=
   d.handlers ≠ [] ∧
   (∀ st, extStatesMatchVals d.structs d.enums d.states st →
@@ -5877,7 +5423,6 @@ def NonVacuousExtMachine (d : ExtMachineSpec) (hooks : DomainHooks := {}) : Prop
         extDeclsMatchVals d.structs d.enums h.params args ∧
         denoteExtMachineRejectViaGuard d st h args tape hooks) ∧
       extStmtsGuardsNonDead d h hooks [] h.stmts)
-
 /-- Helper: check if an exposed handler on `ExtComposeSpec` delegates to a guarded child handler. -/
 private def extComposeExposedHasGuards (d : ExtComposeSpec) (eh : ExtExposedHandler) : Bool :=
   match d.children.find? (fun c => c.1 == eh.targetAlias) with
@@ -5886,12 +5431,7 @@ private def extComposeExposedHasGuards (d : ExtComposeSpec) (eh : ExtExposedHand
     match child.handlers.find? (fun h => h.name == eh.targetCmd) with
     | some h => extHandlerHasGuards h
     | none   => false
-
-/-- Constitutional anti-vacuity obligation (`NonVacuousExt`) across all 7 spec kinds:
-    - Enforces domain-totality (`evalExtPredTotal`, blocking `.err` domain shrinking) on all 7 kinds.
-    - Enforces reachability (`Reachable*FromInitExt`) across `machine`, `stream`, `protocol`, `compose`, `crn`.
-    - Blocks dead `require true` guards, dead `if` branches, tautological `relate` specs,
-      unexercised CRN rules, non-productive streams, and empty/tautological `ensures`. -/
+/-- Constitutional anti-vacuity obligation (`NonVacuousExt`) across all 7 spec kinds: - Enforces domain-totality (`evalExtPredTotal`, blocking `.err` domain shrinking) on all 7 kinds. - Enforces reachability (`Reachable*FromInitExt`) across `machine`, `stream`, `protocol`, `compose`, `crn`. - Blocks dead `require true` guards, dead `if` branches, tautological `relate` specs, unexercised CRN rules, non-productive streams, and empty/tautological `ensures`. -/
 def NonVacuousExt (spec : ExtSpec) (hooks : DomainHooks := {}) : Prop :=
   match spec with
   | .pure d =>
@@ -6037,9 +5577,7 @@ def NonVacuousExt (spec : ExtSpec) (hooks : DomainHooks := {}) : Prop :=
          st[pi]? = some v1 ∧
          out.postState[pi]? = some v2 ∧
          hooks.applyCrnRule species r v1 = some v2)
-
-/-- CAS refutation predicate for a `ExtMachineSpec` (covering unsatisfiable transitions,
-    unsatisfiable extern port obligations, secrecy/declassification conflicts, and vacuity). -/
+/-- CAS refutation predicate for a `ExtMachineSpec` (covering unsatisfiable transitions, unsatisfiable extern port obligations, secrecy/declassification conflicts, and vacuity). -/
 def SpecImpossibleExtMachine (d : ExtMachineSpec) (hooks : DomainHooks := {}) : Prop :=
   (∃ (st : List ExtVal) (cmd : Word) (args : List ExtVal),
     extMachineDomain d st hooks ∧
@@ -6075,9 +5613,7 @@ def SpecImpossibleExtMachine (d : ExtMachineSpec) (hooks : DomainHooks := {}) : 
             out1.reply.map (projectPublicVal d.structs d.enums (extCmdOkTy d c1.cmd)) ≠
               out2.reply.map (projectPublicVal d.structs d.enums (extCmdOkTy d c1.cmd))) ∨
   ¬ NonVacuousExtMachine d hooks
-
-/-- Constitutional CAS refutation predicate (`SpecImpossibleExt`) across all 7 spec kinds
-    (including `¬ NonVacuousExt (.pure d)` and secrecy conflicts!). -/
+/-- Constitutional CAS refutation predicate (`SpecImpossibleExt`) across all 7 spec kinds (including `¬ NonVacuousExt (.pure d)` and secrecy conflicts!). -/
 def SpecImpossibleExt (spec : ExtSpec) (hooks : DomainHooks := {}) : Prop :=
   match spec with
   | .pure d =>
@@ -6125,8 +5661,7 @@ def SpecImpossibleExt (spec : ExtSpec) (hooks : DomainHooks := {}) : Prop :=
     (∃ a b1 b2 : ExtVal, extRelateHolds d a b1 hooks ∧ extRelateHolds d a b2 hooks ∧ b1 ≠ b2) ∨
     (∃ a1 a2 b : ExtVal, extRelateHolds d a1 b hooks ∧ extRelateHolds d a2 b hooks ∧ a1 ≠ a2) ∨
     ¬ NonVacuousExt (.relate d) hooks
-  | .protocol d =>
-    SpecImpossibleExtMachine d.toMachineSpec hooks ∨ d.roles = [] ∨ ¬ NonVacuousExt (.protocol d) hooks
+  | .protocol d => SpecImpossibleExtMachine d.toMachineSpec hooks ∨ d.roles = [] ∨ ¬ NonVacuousExt (.protocol d) hooks
   | .compose d =>
     (∃ (st : List (List ExtVal)) (cmd : Word) (args : List ExtVal),
       extComposeDomain d st hooks ∧
@@ -6140,10 +5675,7 @@ def SpecImpossibleExt (spec : ExtSpec) (hooks : DomainHooks := {}) : Prop :=
       ∀ out : ExtMachineOut, ¬ (denoteExtCrnValid d st cmd args out hooks ∧ extCrnDomain d out.postState hooks)) ∨
     ¬ NonVacuousExt (.crn d) hooks
 
-/-! ============================================================================
-    Section 7: Proved Soundness & Anti-Vacuity Meta-Theorems (Zero `sorry`, Zero Custom Axioms)
-    ============================================================================ -/
-
+/-! Section 7: Proved Soundness & Anti-Vacuity Meta-Theorems (Zero `sorry`, Zero Custom Axioms) -/
 /-- Any loaded program within `MAX_CODE_WORDS` has `none` at `HALT_ADDR`. -/
 theorem loadWords_haltAddr_none (words : List InstWord) (hlen : words.length ≤ MAX_CODE_WORDS) :
     loadWords CODE_BASE words HALT_ADDR = none := by
@@ -6153,9 +5685,7 @@ theorem loadWords_haltAddr_none (words : List InstWord) (hlen : words.length ≤
   have hge : words.length ≤ 4096 / 4 := by
     unfold MAX_CODE_WORDS at hlen; omega
   simp [List.getElem?_eq_none hge]
-
-/-- Determinism of RV64IM halting states: if `s.code HALT_ADDR = none`, any two executions
-    halting at `HALT_ADDR` take identical step counts and reach the exact same state. -/
+/-- Determinism of RV64IM halting states: if `s.code HALT_ADDR = none`, any two executions halting at `HALT_ADDR` take identical step counts and reach the exact same state. -/
 theorem stepN_halt_unique {s s1 s2 : MachineState} {k1 k2 : Nat}
     (hcode : s.code HALT_ADDR = none)
     (h1 : stepN k1 s = some s1) (hh1 : s1.pc = HALT_ADDR)
@@ -6163,44 +5693,31 @@ theorem stepN_halt_unique {s s1 s2 : MachineState} {k1 k2 : Nat}
     k1 = k2 ∧ s1 = s2 := by
   induction k1 generalizing k2 s with
   | zero =>
-    simp only [stepN_zero, Option.some.injEq] at h1
-    subst h1
+    simp only [stepN_zero, Option.some.injEq] at h1; subst h1
     cases k2 with
-    | zero =>
-      simp only [stepN_zero, Option.some.injEq] at h2
-      exact ⟨rfl, h2⟩
+    | zero => simp only [stepN_zero, Option.some.injEq] at h2; exact ⟨rfl, h2⟩
     | succ m =>
       unfold stepN at h2
       have hnone : step s = none := by
-        unfold step
-        rw [hh1, hcode]
-      rw [hnone] at h2
-      cases h2
+        unfold step; rw [hh1, hcode]
+      rw [hnone] at h2; cases h2
   | succ n ih =>
     unfold stepN at h1
     cases hstep : step s with
     | none => rw [hstep] at h1; cases h1
     | some s' =>
-      rw [hstep] at h1
-      dsimp only at h1
+      rw [hstep] at h1; dsimp only at h1
       cases k2 with
       | zero =>
-        simp only [stepN_zero, Option.some.injEq] at h2
-        subst h2
+        simp only [stepN_zero, Option.some.injEq] at h2; subst h2
         have hnone : step s = none := by
-          unfold step
-          rw [hh2, hcode]
-        rw [hnone] at hstep
-        cases hstep
+          unfold step; rw [hh2, hcode]
+        rw [hnone] at hstep; cases hstep
       | succ m =>
-        unfold stepN at h2
-        rw [hstep] at h2
-        dsimp only at h2
+        unfold stepN at h2; rw [hstep] at h2; dsimp only at h2
         have hcode' : s'.code HALT_ADDR = none := by
           rw [step_code hstep]; exact hcode
-        obtain ⟨hnm, hsEq⟩ := ih hcode' h1 h2
-        exact ⟨congrArg Nat.succ hnm, hsEq⟩
-
+        obtain ⟨hnm, hsEq⟩ := ih hcode' h1 h2; exact ⟨congrArg Nat.succ hnm, hsEq⟩
 /-- Every `stepN` trace lifts to a matching `stepNWithObs` trace. -/
 private theorem exists_stepNWithObs_of_stepN {k : Nat} {s s' : MachineState}
     (h : stepN k s = some s') :
@@ -6210,12 +5727,9 @@ private theorem exists_stepNWithObs_of_stepN {k : Nat} {s s' : MachineState}
   cases hobs : stepNWithObs k s with
   | none => rw [hobs] at hfst; cases hfst
   | some p =>
-    rw [hobs] at hfst
-    simp only [Option.map_some, Option.some.injEq] at hfst
+    rw [hobs] at hfst; simp only [Option.map_some, Option.some.injEq] at hfst
     exact ⟨p.2, by rw [← hfst]⟩
-
-/-- Bridge lemma: `decodeExtMachineOut` matches `extMachineExtractPub` on status, public post-state,
-    and public projected reply! -/
+/-- Bridge lemma: `decodeExtMachineOut` matches `extMachineExtractPub` on status, public post-state, and public projected reply! -/
 private theorem decodeExtMachineOut_matches_extractPub {d : ExtMachineSpec} {okTy : ExtType}
     {s' : MachineState} {out : ExtMachineOut}
     (hdec : decodeExtMachineOut d okTy s' = some out) :
@@ -6224,22 +5738,17 @@ private theorem decodeExtMachineOut_matches_extractPub {d : ExtMachineSpec} {okT
       out.reply.map (projectPublicVal d.structs d.enums okTy) ∧
     (extMachineExtractPub d okTy s').2.2.2.1 =
       some (projectPublicState d.structs d.enums d.states out.postState) := by
-  unfold decodeExtMachineOut at hdec
-  unfold extMachineExtractPub
-  dsimp only at hdec ⊢
-  split at hdec
+  unfold decodeExtMachineOut at hdec; unfold extMachineExtractPub; dsimp only at hdec ⊢; split at hdec
   · cases hdec
   · cases hst : decodeExtStateFromMem d.structs d.enums d.states OUT_BASE s'.mem EXT_OUT_MAX_WORDS with
     | none => rw [hst] at hdec; cases hdec
     | some p =>
-      rw [hst] at hdec
-      dsimp only at hdec ⊢
+      rw [hst] at hdec; dsimp only at hdec ⊢
       cases heff : mapOptionM (decodeExtEffectRecord? d.structs d.enums d.effects)
           (readEffects s'.mem (s'.getReg .x12).toNat) with
       | none => rw [heff] at hdec; cases hdec
       | some effs =>
-        rw [heff] at hdec
-        dsimp only at hdec
+        rw [heff] at hdec; dsimp only at hdec
         by_cases hst0 : (s'.getReg .x10 == 0#64) = true
         · simp only [hst0, ↓reduceIte] at hdec ⊢
           cases hrep : (if isExtSingleScalarType d.structs d.enums EXT_TYPE_FUEL okTy then
@@ -6248,18 +5757,11 @@ private theorem decodeExtMachineOut_matches_extractPub {d : ExtMachineSpec} {okT
               (decodeExtValFromMemAux d.structs d.enums OUT_BASE s'.mem EXT_OUT_MAX_WORDS
                 EXT_TYPE_FUEL okTy p.2).map Prod.fst) with
           | none => rw [hrep] at hdec; cases hdec
-          | some repV =>
-            rw [hrep] at hdec
-            simp only [Option.some.injEq] at hdec
-            subst hdec
-            simp
+          | some repV => rw [hrep] at hdec; simp only [Option.some.injEq] at hdec; subst hdec; simp
         · simp only [hst0, Bool.false_eq_true, ↓reduceIte] at hdec ⊢
           by_cases hst1 : (s'.getReg .x10 == 1#64) = true
-          · simp only [hst1, ↓reduceIte, Option.some.injEq] at hdec
-            subst hdec
-            simp
+          · simp only [hst1, ↓reduceIte, Option.some.injEq] at hdec; subst hdec; simp
           · simp [hst1] at hdec
-
 private theorem specImpossibleExtMachine_blocks
     (d : ExtMachineSpec) {hooks : DomainHooks} (himp : SpecImpossibleExtMachine d hooks)
     (words : List InstWord) (cb : CostBound) :
@@ -6270,29 +5772,23 @@ private theorem specImpossibleExtMachine_blocks
     have hstep := hrun st cmd args (fun _ => 0#64) (fun _ => .es16) hdom hargs
     cases hent : d.entropies.isEmpty with
     | true =>
-      simp only [hent, ↓reduceIte] at hstep hno
-      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hstep
+      simp only [hent, ↓reduceIte] at hstep hno; obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hstep
       exact hno out ⟨hval, hpostDom⟩
     | false =>
-      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno
-      obtain ⟨tape, hnoT⟩ := hno
-      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hstep tape
-      exact hnoT out ⟨hval, hpostDom⟩
+      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno; obtain ⟨tape, hnoT⟩ := hno
+      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hstep tape; exact hnoT out ⟨hval, hpostDom⟩
   · exact hnotExt htc.2.2.2.2.2.1
   · obtain ⟨_, _, _, hhyp, _, _, _, hrun⟩ := htc
     have hniAll := hhyp.1
     simp only [hsec, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hniAll
     cases hent : d.entropies.isEmpty with
     | true =>
-      simp only [hent, ↓reduceIte] at hniAll hconf
-      obtain ⟨hdeclEq, hdiff⟩ := hconf
+      simp only [hent, ↓reduceIte] at hniAll hconf; obtain ⟨hdeclEq, hdiff⟩ := hconf
       have hstep1 := hrun c1.st c1.cmd c1.args (fun _ => 0#64) (fun _ => .es16) hpub.1 hpub.2.2.1
       have hstep2 := hrun c2.st c2.cmd c2.args (fun _ => 0#64) (fun _ => .es16) hpub.2.1 hpub.2.2.2.1
-      simp only [hent, ↓reduceIte] at hstep1 hstep2
-      obtain ⟨k1, s1, out1, hr1, hh1, _, _, hd1, _, hv1⟩ := hstep1
+      simp only [hent, ↓reduceIte] at hstep1 hstep2; obtain ⟨k1, s1, out1, hr1, hh1, _, _, hd1, _, hv1⟩ := hstep1
       obtain ⟨k2, s2, out2, hr2, hh2, _, _, hd2, _, hv2⟩ := hstep2
-      obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
-      obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
+      obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1; obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
       have hni := (hniAll (fun _ => 0#64) (fun _ => .es16) c1.cmd).2 c1 c2
         { pubOut := extMachineExtractPub d (extCmdOkTy d c1.cmd) s1, trace := tr1, cost := s1.cost }
         { pubOut := extMachineExtractPub d (extCmdOkTy d c1.cmd) s2, trace := tr2, cost := s2.cost }
@@ -6309,21 +5805,18 @@ private theorem specImpossibleExtMachine_blocks
         rw [hm1.1, hm2.1] at h1; exact h1
       · apply hneP
         have h1 := congrArg (fun p => p.2.2.2.1) hpubEq
-        rw [hm1.2.2, hm2.2.2] at h1
-        exact Option.some.inj h1
+        rw [hm1.2.2, hm2.2.2] at h1; exact Option.some.inj h1
       · apply hneR
         have h1 := congrArg (fun p => p.2.1) hpubEq
         rw [hm1.2.1, hm2.2.1] at h1; exact h1
     | false =>
-      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hniAll hconf
-      obtain ⟨tape, hdeclEq, hdiff⟩ := hconf
+      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hniAll hconf; obtain ⟨tape, hdeclEq, hdiff⟩ := hconf
       have hstep1 := hrun c1.st c1.cmd c1.args (fun _ => 0#64) (fun _ => .es16) hpub.1 hpub.2.2.1
       have hstep2 := hrun c2.st c2.cmd c2.args (fun _ => 0#64) (fun _ => .es16) hpub.2.1 hpub.2.2.2.1
       simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep1 hstep2
       obtain ⟨k1, s1, out1, hr1, hh1, _, _, hd1, _, hv1⟩ := hstep1 tape
       obtain ⟨k2, s2, out2, hr2, hh2, _, _, hd2, _, hv2⟩ := hstep2 tape
-      obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
-      obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
+      obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1; obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
       have hni := (hniAll (fun _ => 0#64) (fun _ => .es16) tape c1.cmd).2 c1 c2
         { pubOut := extMachineExtractPub d (extCmdOkTy d c1.cmd) s1, trace := tr1, cost := s1.cost }
         { pubOut := extMachineExtractPub d (extCmdOkTy d c1.cmd) s2, trace := tr2, cost := s2.cost }
@@ -6340,17 +5833,12 @@ private theorem specImpossibleExtMachine_blocks
         rw [hm1.1, hm2.1] at h1; exact h1
       · apply hneP
         have h1 := congrArg (fun p => p.2.2.2.1) hpubEq
-        rw [hm1.2.2, hm2.2.2] at h1
-        exact Option.some.inj h1
+        rw [hm1.2.2, hm2.2.2] at h1; exact Option.some.inj h1
       · apply hneR
         have h1 := congrArg (fun p => p.2.1) hpubEq
         rw [hm1.2.1, hm2.2.1] at h1; exact h1
   · exact hnotNv hnv
-
-/-- **Meta-Theorem 1 (`specImpossibleExt_blocks_totalCorrectExtSpec`):**
-    If `SpecImpossibleExt spec` holds for ANY v3/v4/v5+ specification `spec`, then NO RV64IM
-    binary `words` and NO `CostBound` `cb` can ever simultaneously satisfy
-    `TotalCorrectExtSpec spec words cb ∧ NonVacuousExt spec`. -/
+/-- **Meta-Theorem 1 (`specImpossibleExt_blocks_totalCorrectExtSpec`):** If `SpecImpossibleExt spec` holds for ANY v3/v4/v5+ specification `spec`, then NO RV64IM binary `words` and NO `CostBound` `cb` can ever simultaneously satisfy `TotalCorrectExtSpec spec words cb ∧ NonVacuousExt spec`. -/
 theorem specImpossibleExt_blocks_totalCorrectExtSpec
     (spec : ExtSpec) {hooks : DomainHooks} (himp : SpecImpossibleExt spec hooks)
     (words : List InstWord) (cb : CostBound) :
@@ -6359,18 +5847,14 @@ theorem specImpossibleExt_blocks_totalCorrectExtSpec
   cases spec with
   | pure d =>
     rcases himp with ⟨inp, hdom, hno⟩ | ⟨hsec, in1, in2, hd1, hd2, hpubEq, hdiff⟩ | hnotNv
-    · obtain ⟨_, _, _, _, hrun⟩ := htc
-      obtain ⟨_, _, hstep⟩ := hrun inp (fun _ => 0#64) (fun _ => .es16) hdom
+    · obtain ⟨_, _, _, _, hrun⟩ := htc; obtain ⟨_, _, hstep⟩ := hrun inp (fun _ => 0#64) (fun _ => .es16) hdom
       cases hent : d.entropies.isEmpty with
       | true =>
-        simp only [hent, ↓reduceIte] at hstep hno
-        obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep
+        simp only [hent, ↓reduceIte] at hstep hno; obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep
         exact hno out hvalid
       | false =>
-        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno
-        obtain ⟨tape, hnoT⟩ := hno
-        obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep tape
-        exact hnoT out hvalid
+        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno; obtain ⟨tape, hnoT⟩ := hno
+        obtain ⟨_, _, out, _, _, _, _, hvalid⟩ := hstep tape; exact hnoT out hvalid
     · obtain ⟨_, _, _, hhyp, hrun⟩ := htc
       have hni := hhyp.1
       simp only [hsec, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hni
@@ -6392,11 +5876,9 @@ theorem specImpossibleExt_blocks_totalCorrectExtSpec
           ⟨k1, s1, hobs1, hh1, rfl, rfl⟩
           ⟨k2, s2, hobs2, hh2, rfl, rfl⟩
         have hp := hres.1
-        rw [hdec1, hdec2] at hp
-        exact hdiff out1 out2 hv1 hv2 (Option.some.inj hp)
+        rw [hdec1, hdec2] at hp; exact hdiff out1 out2 hv1 hv2 (Option.some.inj hp)
       | false =>
-        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hni hstep1 hstep2 hdiff
-        obtain ⟨tape, hdiffT⟩ := hdiff
+        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hni hstep1 hstep2 hdiff; obtain ⟨tape, hdiffT⟩ := hdiff
         obtain ⟨k1, s1, out1, hr1, hh1, _, hdec1, hv1⟩ := hstep1 tape
         obtain ⟨k2, s2, out2, hr2, hh2, _, hdec2, hv2⟩ := hstep2 tape
         obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
@@ -6410,27 +5892,21 @@ theorem specImpossibleExt_blocks_totalCorrectExtSpec
           ⟨k1, s1, hobs1, hh1, rfl, rfl⟩
           ⟨k2, s2, hobs2, hh2, rfl, rfl⟩
         have hp := hres.1
-        rw [hdec1, hdec2] at hp
-        exact hdiffT out1 out2 hv1 hv2 (Option.some.inj hp)
+        rw [hdec1, hdec2] at hp; exact hdiffT out1 out2 hv1 hv2 (Option.some.inj hp)
     · exact hnotNv hnv
-  | machine d =>
-    exact specImpossibleExtMachine_blocks d himp words cb ⟨htc, hnv⟩
+  | machine d => exact specImpossibleExtMachine_blocks d himp words cb ⟨htc, hnv⟩
   | stream d =>
     rcases himp with hnonProd | ⟨st, inp, hdom, hno⟩ | hnotNv
     · have hprod : d.productive = true := htc.2.2.2.1
-      rw [hnonProd] at hprod
-      exact Bool.noConfusion hprod
+      rw [hnonProd] at hprod; exact Bool.noConfusion hprod
     · obtain ⟨_, _, _, _, _, _, hrun⟩ := htc
       have hstep := hrun st inp (fun _ => 0#64) (fun _ => .es16) hdom
       cases hent : d.entropies.isEmpty with
       | true =>
-        simp only [hent, ↓reduceIte] at hstep hno
-        obtain ⟨hadm, hnoE⟩ := hno
-        obtain ⟨_, s', st', out, _, _, _, _, _, _, hdom', hvalid⟩ := hstep hadm
-        exact hnoE st' out _ ⟨hvalid, hdom'⟩
+        simp only [hent, ↓reduceIte] at hstep hno; obtain ⟨hadm, hnoE⟩ := hno
+        obtain ⟨_, s', st', out, _, _, _, _, _, _, hdom', hvalid⟩ := hstep hadm; exact hnoE st' out _ ⟨hvalid, hdom'⟩
       | false =>
-        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno
-        obtain ⟨tape, hadm, hnoE⟩ := hno
+        simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep hno; obtain ⟨tape, hadm, hnoE⟩ := hno
         obtain ⟨_, s', st', out, _, _, _, _, _, _, hdom', hvalid⟩ := hstep tape hadm
         exact hnoE st' out _ ⟨hvalid, hdom'⟩
     · exact hnotNv hnv
@@ -6438,28 +5914,20 @@ theorem specImpossibleExt_blocks_totalCorrectExtSpec
     obtain ⟨_, hlen, _, hbi, _⟩ := htc
     have hcodeNone : ∀ isInv v,
         (initExtRelateState d words isInv v (fun _ => 0#64) (fun _ => .es16)).code HALT_ADDR = none := by
-      intro isInv v
-      exact loadWords_haltAddr_none words hlen
+      intro isInv v; exact loadWords_haltAddr_none words hlen
     rcases himp with ⟨a, b1, b2, h1, h2, hne⟩ | ⟨a1, a2, b, h1, h2, hne⟩ | hnotNv
     · obtain ⟨⟨k1, s1, hr1, hh1, _, hd1⟩, _⟩ := hbi a b1 (fun _ => 0#64) (fun _ => .es16) h1
       obtain ⟨⟨k2, s2, hr2, hh2, _, hd2⟩, _⟩ := hbi a b2 (fun _ => 0#64) (fun _ => .es16) h2
       have ⟨_, hsEq⟩ := stepN_halt_unique (hcodeNone false a) hr1 hh1 hr2 hh2
-      rw [hsEq] at hd1
-      rw [hd1] at hd2
-      simp only [Option.some.injEq, Prod.mk.injEq] at hd2
-      exact hne hd2.2
+      rw [hsEq] at hd1; rw [hd1] at hd2; simp only [Option.some.injEq, Prod.mk.injEq] at hd2; exact hne hd2.2
     · obtain ⟨_, ⟨k1, s1, hr1, hh1, _, hd1⟩⟩ := hbi a1 b (fun _ => 0#64) (fun _ => .es16) h1
       obtain ⟨_, ⟨k2, s2, hr2, hh2, _, hd2⟩⟩ := hbi a2 b (fun _ => 0#64) (fun _ => .es16) h2
       have ⟨_, hsEq⟩ := stepN_halt_unique (hcodeNone true b) hr1 hh1 hr2 hh2
-      rw [hsEq] at hd1
-      rw [hd1] at hd2
-      simp only [Option.some.injEq, Prod.mk.injEq] at hd2
-      exact hne hd2.2
+      rw [hsEq] at hd1; rw [hd1] at hd2; simp only [Option.some.injEq, Prod.mk.injEq] at hd2; exact hne hd2.2
     · exact hnotNv hnv
   | protocol d =>
     rcases himp with himpM | hnoRoles | hnotNv
-    · obtain ⟨_, htcM⟩ := htc
-      obtain ⟨_, hnvM⟩ := hnv
+    · obtain ⟨_, htcM⟩ := htc; obtain ⟨_, hnvM⟩ := hnv
       exact specImpossibleExtMachine_blocks d.toMachineSpec himpM words cb ⟨htcM, hnvM⟩
     · exact htc.1 hnoRoles
     · exact hnotNv hnv
@@ -6477,12 +5945,7 @@ theorem specImpossibleExt_blocks_totalCorrectExtSpec
         hrun st cmd args (fun _ => 0#64) (fun _ => .es16) hdom hargs
       exact hno out ⟨hval, hpostDom⟩
     · exact hnotNv hnv
-
-/-- **Proved Deploy Effect-Budget Soundness Theorem (`totalCorrect_and_withinBudget_implies_withinEffectBudget`):**
-    For EVERY v3/v4/v5+ specification `spec`, combining `TotalCorrectExtSpec spec words cb` with
-    `WithinBudgetExtSpec spec deploy cb` mathematically guarantees `WithinEffectBudgetExtSpec spec deploy words`:
-    every halted RV64IM transition of `words` emits at most `deploy.maxEffects` effects
-    across ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- **Proved Deploy Effect-Budget Soundness Theorem (`totalCorrect_and_withinBudget_implies_withinEffectBudget`):** For EVERY v3/v4/v5+ specification `spec`, combining `TotalCorrectExtSpec spec words cb` with `WithinBudgetExtSpec spec deploy cb` mathematically guarantees `WithinEffectBudgetExtSpec spec deploy words`: every halted RV64IM transition of `words` emits at most `deploy.maxEffects` effects across ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrect_and_withinBudget_implies_withinEffectBudget
     (spec : ExtSpec) (deploy : DeployBudgetExtSpec)
     (words : List InstWord) (cb : CostBound) {hooks : DomainHooks}
@@ -6499,14 +5962,12 @@ theorem totalCorrect_and_withinBudget_implies_withinEffectBudget
     have hstep := htc.2.2.2.2.2.2.2 st cmd args hwEnt hwOpst hdom hargs
     cases hent : d.entropies.isEmpty with
     | true =>
-      simp only [hent, ↓reduceIte] at hstep heffBound ⊢
-      obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := hstep
+      simp only [hent, ↓reduceIte] at hstep heffBound ⊢; obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := hstep
       have hlen := decodeExtMachineOut_effects_length hdec
       have hle := heffBound st cmd args out hdom hargs hval
       exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
     | false =>
-      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep heffBound ⊢
-      intro tape
+      simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep heffBound ⊢; intro tape
       obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := hstep tape
       have hlen := decodeExtMachineOut_effects_length hdec
       have hle := heffBound tape st cmd args out hdom hargs hval
@@ -6535,54 +5996,25 @@ theorem totalCorrect_and_withinBudget_implies_withinEffectBudget
     exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
 
 /-! ### Meta-Theorem 2: Secret-Branching Binary Unprovable on Hyper CT Machine -/
-
-/-- Concrete constant-time `ExtMachineSpec` taking a secret `U64` argument (`sec : U64 secret`)
-    and enforcing a 2-run constant-time `hyper` clause. -/
+/-- Concrete constant-time `ExtMachineSpec` taking a secret `U64` argument (`sec : U64 secret`) and enforcing a 2-run constant-time `hyper` clause. -/
 def extSecretBranchMachine : ExtMachineSpec where
-  name := "secret_branch_ct"
-  params := []
-  structs := []
-  enums := []
-  defs := []
-  vocabs := []
-  states :=
-    [{ name := "x", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }]
-  effects := []
-  externPorts := []
-  entropies := []
-  invariants := []
-  recovers := []
-  hypers :=
-    [{ run1 := "run1"
-       run2 := "run2"
-       body := .binOp .implies
-         (.binOp .and
-           (.binOp .eq (.hyperField "run1" "public_inputs") (.hyperField "run2" "public_inputs"))
-           (.binOp .eq (.hyperField "run1" "declassified") (.hyperField "run2" "declassified")))
-         (.binOp .and
-           (.binOp .eq (.hyperField "run1" "public_outputs") (.hyperField "run2" "public_outputs"))
-           (.binOp .and
-             (.binOp .eq (.hyperField "run1" "branch_trace") (.hyperField "run2" "branch_trace"))
-             (.binOp .eq (.hyperField "run1" "cost") (.hyperField "run2" "cost")))) }]
-  handlers :=
-    [{ name   := "check"
-       cmdId  := 0
-       params := [{ name := "sec", ty := .graded false .sec .u64 }]
-       okTy   := .unit
-       stmts  := [.replyOk .unitLit] }]
-
-/-- Secret-branching RV64IM machine binary: branches directly on secret argument `a0` in `x13`
-    (`BEQ x13, x0, +8; ADDI x10, x0, 0; JALR x0, x1, 0`). -/
+  name := "secret_branch_ct"; params := []; structs := []; enums := []; defs := []; vocabs := []
+  states := [{ name := "x", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }]
+  effects := []; externPorts := []; entropies := []; invariants := []; recovers := []
+  hypers := [{ run1 := "run1", run2 := "run2", body := (.binOp .implies
+    (.binOp .and (.binOp .eq (.hyperField "run1" "public_inputs") (.hyperField "run2" "public_inputs"))
+                 (.binOp .eq (.hyperField "run1" "declassified") (.hyperField "run2" "declassified")))
+    (.binOp .and (.binOp .eq (.hyperField "run1" "public_outputs") (.hyperField "run2" "public_outputs"))
+      (.binOp .and (.binOp .eq (.hyperField "run1" "branch_trace") (.hyperField "run2" "branch_trace"))
+                   (.binOp .eq (.hyperField "run1" "cost") (.hyperField "run2" "cost"))))) }]
+  handlers := [{ name := "check", cmdId := 0, params := [{ name := "sec", ty := .graded false .sec .u64 }],
+                 okTy := .unit, stmts := [.replyOk .unitLit] }]
+/-- Secret-branching RV64IM machine binary: branches directly on secret argument `a0` in `x13` (`BEQ x13, x0, +8; ADDI x10, x0, 0; JALR x0, x1, 0`). -/
 def extLeakyMachineProg : List InstWord :=
   [ encode (.BEQ .x13 .x0 8#13)
   , encode (.ADDI .x10 .x0 0#12)
   , encode (.JALR .x0 .x1 0#12) ]
-
-/-- **Meta-Theorem 2 (`ext_secret_branch_leak_unprovable`):**
-    Concrete secret-branching RV64IM binary `extLeakyMachineProg` CANNOT satisfy
-    `TotalCorrectExtSpec (.machine extSecretBranchMachine)` for ANY `CostBound`, because
-    branching on secret `x13` produces distinct `ObsEvent` traces and `CostVec`s under
-    identical public inputs and declassifications, violating `DeclassifyingNI` over `stepNWithObs`! -/
+/-- **Meta-Theorem 2 (`ext_secret_branch_leak_unprovable`):** Concrete secret-branching RV64IM binary `extLeakyMachineProg` CANNOT satisfy `TotalCorrectExtSpec (.machine extSecretBranchMachine)` for ANY `CostBound`, because branching on secret `x13` produces distinct `ObsEvent` traces and `CostVec`s under identical public inputs and declassifications, violating `DeclassifyingNI` over `stepNWithObs`! -/
 theorem ext_secret_branch_leak_unprovable (cb : CostBound) :
     ¬ TotalCorrectExtSpec (.machine extSecretBranchMachine) extLeakyMachineProg cb := by
   intro htc
@@ -6600,26 +6032,22 @@ theorem ext_secret_branch_leak_unprovable (cb : CostBound) :
     refine ⟨?_, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
     · intro p hp; simp [extSecretBranchMachine] at hp
     · have hi0 : i = 0 := by simp [extSecretBranchMachine] at hi; omega
-      subst hi0
-      rfl
+      subst hi0; rfl
     · intro inv hinv; simp [extSecretBranchMachine] at hinv
   have hargs0 : extCmdArgsValid extSecretBranchMachine 0#64 [.u64 0#64] := by
     unfold extCmdArgsValid lookupExtHandler
     simp only [extSecretBranchMachine, BitVec.toNat_ofNat, Nat.zero_mod, List.find?_cons, beq_self_eq_true]
     refine ⟨rfl, fun i hi _ => ?_⟩
     have hi0 : i = 0 := by simp at hi; omega
-    subst hi0
-    rfl
+    subst hi0; rfl
   have hargs1 : extCmdArgsValid extSecretBranchMachine 0#64 [.u64 1#64] := by
     unfold extCmdArgsValid lookupExtHandler
     simp only [extSecretBranchMachine, BitVec.toNat_ofNat, Nat.zero_mod, List.find?_cons, beq_self_eq_true]
     refine ⟨rfl, fun i hi _ => ?_⟩
     have hi0 : i = 0 := by simp at hi; omega
-    subst hi0
-    rfl
+    subst hi0; rfl
   have hpubEq : c0.cmd = 0#64 ∧ extMachinePublicEq extSecretBranchMachine c0 c1 := by
-    refine ⟨rfl, hdom0, hdom0, hargs0, hargs1, rfl, rfl, ?_⟩
-    unfold lookupExtHandler
+    refine ⟨rfl, hdom0, hdom0, hargs0, hargs1, rfl, rfl, ?_⟩; unfold lookupExtHandler
     simp [c0, c1, extSecretBranchMachine, projectPublicDecls, ExtType.isOutermostSecret]
   have hdeclEq : extMachineDeclassify extSecretBranchMachine c0 none =
       extMachineDeclassify extSecretBranchMachine c1 none := rfl
@@ -6719,8 +6147,7 @@ theorem ext_secret_branch_leak_unprovable (cb : CostBound) :
     refine ⟨sEnd1, ?_, ?_, rfl⟩
     · exact stepNWithObs_cons hobs0 (stepNWithObs_cons hobs1 (stepNWithObs_cons hobs2 rfl))
     · simp only [sEnd1, MachineState.pc_addCost, MachineState.pc_setPC, hstBx1]; decide
-  obtain ⟨s0, hr0, hh0, hc0⟩ := hrun0
-  obtain ⟨s1f, hr1, hh1, hc1⟩ := hrun1
+  obtain ⟨s0, hr0, hh0, hc0⟩ := hrun0; obtain ⟨s1f, hr1, hh1, hc1⟩ := hrun1
   have hres := hni.2 c0 c1
     { pubOut := extMachineExtractPub extSecretBranchMachine (extCmdOkTy extSecretBranchMachine 0#64) s0
       trace  := [{ pc := CODE_BASE, memAddr := none, cost := { branch := 1 } },
@@ -6740,49 +6167,19 @@ theorem ext_secret_branch_leak_unprovable (cb : CostBound) :
   exact absurd (congrArg CostVec.alu hcostEq) (by decide)
 
 /-! ### Meta-Theorem 3: Garden-of-Eden Machine Fails `NonVacuousExt` AND Satisfies `SpecImpossibleExt` -/
-
-/-- Concrete Garden-of-Eden `ExtMachineSpec`:
-    - State: `phase : U64 = 0`, invariant `phase <= 1`.
-    - Handler `0` (`stay`): requires `phase == 0`, keeps `phase = 0`, replies `ok(0)`.
-    - Handler `1` (`eden`): requires `phase == 1`, keeps `phase = 1`, replies `ok(42)`.
-    State `[.u64 1#64]` satisfies the invariant, yet is unreachable from `init = [.u64 0#64]`! -/
+/-- Concrete Garden-of-Eden `ExtMachineSpec`: - State: `phase : U64 = 0`, invariant `phase <= 1`. - Handler `0` (`stay`): requires `phase == 0`, keeps `phase = 0`, replies `ok(0)`. - Handler `1` (`eden`): requires `phase == 1`, keeps `phase = 1`, replies `ok(42)`. State `[.u64 1#64]` satisfies the invariant, yet is unreachable from `init = [.u64 0#64]`! -/
 def extGardenOfEdenMachine : ExtMachineSpec where
-  name := "garden_of_eden_v3"
-  params := []
-  structs := []
-  enums := []
-  defs := []
-  vocabs := []
-  states :=
-    [{ name := "phase", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }]
-  effects := []
-  externPorts := []
-  entropies := []
-  invariants :=
-    [.binOp .le (.var "phase") (.u64Lit 1#64)]
-  recovers := []
-  hypers := []
+  name := "garden_of_eden_v3"; params := []; structs := []; enums := []; defs := []; vocabs := []
+  states := [{ name := "phase", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }]
+  effects := []; externPorts := []; entropies := []
+  invariants := [.binOp .le (.var "phase") (.u64Lit 1#64)]; recovers := []; hypers := []
   handlers :=
-    [{ name   := "stay"
-       cmdId  := 0
-       params := []
-       okTy   := .u64
-       stmts  :=
-         [ .req (.binOp .eq (.var "phase") (.u64Lit 0#64))
-         , .nextAssign (.var "phase") (.u64Lit 0#64)
-         , .replyOk (.u64Lit 0#64) ] },
-     { name   := "eden"
-       cmdId  := 1
-       params := []
-       okTy   := .u64
-       stmts  :=
-         [ .req (.binOp .eq (.var "phase") (.u64Lit 1#64))
-         , .nextAssign (.var "phase") (.u64Lit 1#64)
-         , .replyOk (.u64Lit 42#64) ] }]
-
+    [{ name := "stay", cmdId := 0, params := [], okTy := .u64,
+       stmts := [.req (.binOp .eq (.var "phase") (.u64Lit 0#64)), .nextAssign (.var "phase") (.u64Lit 0#64), .replyOk (.u64Lit 0#64)] },
+     { name := "eden", cmdId := 1, params := [], okTy := .u64,
+       stmts := [.req (.binOp .eq (.var "phase") (.u64Lit 1#64)), .nextAssign (.var "phase") (.u64Lit 1#64), .replyOk (.u64Lit 42#64)] }]
 private theorem extGardenOfEden_init_eq (hooks : DomainHooks) :
     extMachineInitState extGardenOfEdenMachine hooks = some [.u64 0#64] := rfl
-
 private theorem extGardenOfEden_eval_phase_eq_1_false (hooks : DomainHooks) :
     ¬ evalExtPred
       { locals := [], vars := [("phase", .u64 0#64)], oldVars := [("phase", .u64 0#64)],
@@ -6793,66 +6190,48 @@ private theorem extGardenOfEden_eval_phase_eq_1_false (hooks : DomainHooks) :
           | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true at h
   have heq : extValEqAux 32 (.u64 0#64) (.u64 1#64) = some false := by
     unfold extValEqAux; rfl
-  rw [heq] at h
-  cases h
-
+  rw [heq] at h; cases h
 private theorem extGardenOfEden_reachable_eq_zero (st : List ExtVal) (hooks : DomainHooks)
     (h : ReachableFromInitExt extGardenOfEdenMachine st hooks) :
     st = [.u64 0#64] := by
   induction h with
-  | init hinit _ =>
-    rw [extGardenOfEden_init_eq, Option.some.injEq] at hinit
-    exact hinit.symm
+  | init hinit _ => rw [extGardenOfEden_init_eq, Option.some.injEq] at hinit; exact hinit.symm
   | @step s s' cmd args out tape hk htape _ _ hval hok hpost _ ih =>
     cases tape with
     | some _ => simp [extGardenOfEdenMachine] at htape
     | none =>
-      subst ih
-      subst hpost
+      subst ih; subst hpost
       by_cases hc0 : cmd.toNat = 0
       · unfold denoteExtMachineValid lookupExtHandler extHandlerEnv0 at hval
         simp only [extGardenOfEdenMachine, hc0, List.find?_cons, beq_self_eq_true,
                    List.zipWith_nil_left, List.zipWith_cons_cons,
                    List.zipWith_nil_right, evalExtParams, List.foldl_nil, List.append_nil,
                    extEntropyBindings] at hval
-        obtain ⟨_, res, hexec, hmatch⟩ := hval
-        rw [ExecExtStmts, EXT_STMT_FUEL, execExtStmtsAux_req] at hexec
+        obtain ⟨_, res, hexec, hmatch⟩ := hval; rw [ExecExtStmts, EXT_STMT_FUEL, execExtStmtsAux_req] at hexec
         rcases hexec with ⟨_, hexec1⟩ | ⟨_, rfl⟩
-        · rw [execExtStmtsAux_nextAssign_var] at hexec1
-          obtain ⟨_, hexec2⟩ := hexec1
+        · rw [execExtStmtsAux_nextAssign_var] at hexec1; obtain ⟨_, hexec2⟩ := hexec1
           change ExecExtStmtsAux 254 _ [] [] false [.replyOk (.u64Lit 0#64)] res at hexec2
-          rw [execExtStmtsAux_replyOk] at hexec2
-          obtain ⟨_, rfl⟩ := hexec2
+          rw [execExtStmtsAux_replyOk] at hexec2; obtain ⟨_, rfl⟩ := hexec2
           have hstEq : some [.u64 0#64] = some out.postState := hmatch.2.2.2.1
           exact (Option.some.inj hstEq).symm
-        · rw [hmatch.1] at hok
-          exact absurd hok (by decide)
+        · rw [hmatch.1] at hok; exact absurd hok (by decide)
       · by_cases hc1 : cmd.toNat = 1
         · unfold denoteExtMachineValid lookupExtHandler extHandlerEnv0 at hval
           simp only [extGardenOfEdenMachine, hc1, List.find?_cons,
                      List.zipWith_cons_cons,
                      List.zipWith_nil_right, evalExtParams, List.foldl_nil, List.append_nil,
                      extEntropyBindings] at hval
-          obtain ⟨_, res, hexec, hmatch⟩ := hval
-          rw [ExecExtStmts, EXT_STMT_FUEL, execExtStmtsAux_req] at hexec
+          obtain ⟨_, res, hexec, hmatch⟩ := hval; rw [ExecExtStmts, EXT_STMT_FUEL, execExtStmtsAux_req] at hexec
           rcases hexec with ⟨hpred, _⟩ | ⟨_, rfl⟩
           · exact absurd hpred (extGardenOfEden_eval_phase_eq_1_false hk)
-          · rw [hmatch.1] at hok
-            exact absurd hok (by decide)
+          · rw [hmatch.1] at hok; exact absurd hok (by decide)
         · have hlu : lookupExtHandler extGardenOfEdenMachine.handlers cmd.toNat = none := by
-            unfold lookupExtHandler
-            simp only [extGardenOfEdenMachine, List.find?_cons, List.find?_nil]
+            unfold lookupExtHandler; simp only [extGardenOfEdenMachine, List.find?_cons, List.find?_nil]
             have b0 : (0 == cmd.toNat) = false := beq_false_of_ne (fun heq => hc0 heq.symm)
             have b1 : (1 == cmd.toNat) = false := beq_false_of_ne (fun heq => hc1 heq.symm)
             simp [b0, b1]
-          unfold denoteExtMachineValid at hval
-          rw [hlu] at hval
-          rw [hval.1] at hok
-          exact absurd hok (by decide)
-
-/-- **Meta-Theorem 3 (`ext_garden_of_eden_fails_nonVacuous`):**
-    The concrete Garden-of-Eden `ExtMachineSpec` FAILS `NonVacuousExt` (because handler `eden`
-    cannot accept from any state reachable from `init`) AND satisfies `SpecImpossibleExt`! -/
+          unfold denoteExtMachineValid at hval; rw [hlu] at hval; rw [hval.1] at hok; exact absurd hok (by decide)
+/-- **Meta-Theorem 3 (`ext_garden_of_eden_fails_nonVacuous`):** The concrete Garden-of-Eden `ExtMachineSpec` FAILS `NonVacuousExt` (because handler `eden` cannot accept from any state reachable from `init`) AND satisfies `SpecImpossibleExt`! -/
 theorem ext_garden_of_eden_fails_nonVacuous :
     ¬ NonVacuousExt (.machine extGardenOfEdenMachine) ∧
     SpecImpossibleExt (.machine extGardenOfEdenMachine) := by
@@ -6873,45 +6252,26 @@ theorem ext_garden_of_eden_fails_nonVacuous :
     | some _ => simp [extGardenOfEdenMachine] at htape
     | none =>
       have hst0 := extGardenOfEden_reachable_eq_zero st {} hreach
-      subst hst0
-      unfold denoteExtMachineValid lookupExtHandler extHandlerEnv0 at hval
+      subst hst0; unfold denoteExtMachineValid lookupExtHandler extHandlerEnv0 at hval
       simp only [extGardenOfEdenMachine, BitVec.toNat_ofNat, List.find?_cons,
                  List.zipWith_cons_cons,
                  List.zipWith_nil_right, evalExtParams, List.foldl_nil, List.append_nil,
                  extEntropyBindings] at hval
-      obtain ⟨_, res, hexec, hmatch⟩ := hval
-      rw [ExecExtStmts, EXT_STMT_FUEL, execExtStmtsAux_req] at hexec
+      obtain ⟨_, res, hexec, hmatch⟩ := hval; rw [ExecExtStmts, EXT_STMT_FUEL, execExtStmtsAux_req] at hexec
       rcases hexec with ⟨hpred, _⟩ | ⟨_, rfl⟩
       · exact absurd hpred (extGardenOfEden_eval_phase_eq_1_false {})
-      · rw [hmatch.1] at hok
-        exact absurd hok (by decide)
+      · rw [hmatch.1] at hok; exact absurd hok (by decide)
   exact ⟨hnotNv, Or.inr (Or.inr (Or.inr hnotNv))⟩
 
 /-! ### Meta-Theorem 4: Non-Productive Stream Fails `TotalCorrectExtSpec` AND `NonVacuousExt` -/
-
 /-- Concrete non-productive `ExtStreamSpec` (`productive := false`). -/
 def extNonProductiveStream : ExtStreamSpec where
-  name := "non_productive_stream_v3"
-  params := []
-  structs := []
-  enums := []
-  defs := []
-  vocabs := []
-  states :=
-    [{ name := "acc", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }]
-  inputs := [{ name := "x", ty := .u64 }]
-  outputs := [{ name := "y", ty := .u64 }]
-  entropies := []
-  invariants := []
-  chunkStmts := []
-  requires := []
-  ensures := [.binOp .eq (.var "y") (.var "x")]
-  hypers := []
-  productive := false
-
-/-- **Meta-Theorem 4 (`ext_non_productive_stream_fails_totalCorrect`):**
-    Any `ExtStreamSpec` with `productive = false` unconditionally FAILS BOTH
-    `TotalCorrectExtSpec` (for every binary and cost bound) AND `NonVacuousExt`! -/
+  name := "non_productive_stream_v3"; params := []; structs := []; enums := []; defs := []; vocabs := []
+  states := [{ name := "acc", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }]
+  inputs := [{ name := "x", ty := .u64 }]; outputs := [{ name := "y", ty := .u64 }]
+  entropies := []; invariants := []; chunkStmts := []; requires := []
+  ensures := [.binOp .eq (.var "y") (.var "x")]; hypers := []; productive := false
+/-- **Meta-Theorem 4 (`ext_non_productive_stream_fails_totalCorrect`):** Any `ExtStreamSpec` with `productive = false` unconditionally FAILS BOTH `TotalCorrectExtSpec` (for every binary and cost bound) AND `NonVacuousExt`! -/
 theorem ext_non_productive_stream_fails_totalCorrect
     (words : List InstWord) (cb : CostBound) :
     ¬ TotalCorrectExtSpec (.stream extNonProductiveStream) words cb ∧
@@ -6925,71 +6285,37 @@ theorem ext_non_productive_stream_fails_totalCorrect
     exact Bool.noConfusion hprod
 
 /-! ### Meta-Theorem 5: Empty / Tautological Pure Specs Fail `NonVacuousExt` AND Satisfy `SpecImpossibleExt` -/
-
 /-- Concrete empty-ensures `ExtPureSpec` (`ensures := []`). -/
 def extEmptyEnsuresPure : ExtPureSpec where
-  name := "empty_ensures_pure_v3"
-  params := []
-  structs := []
-  enums := []
-  defs := []
-  vocabs := []
-  inputs := [{ name := "x", ty := .u64 }]
-  outputs := [{ name := "y", ty := .u64 }]
-  entropies := []
-  requires := []
-  ensures := []
-  tie := .any
-  hypers := []
-
+  name := "empty_ensures_pure_v3"; params := []; structs := []; enums := []; defs := []; vocabs := []
+  inputs := [{ name := "x", ty := .u64 }]; outputs := [{ name := "y", ty := .u64 }]
+  entropies := []; requires := []; ensures := []; tie := .any; hypers := []
 /-- Concrete tautological `ExtPureSpec` (`ensures := [.boolLit true]`). -/
 def extTautologyPure : ExtPureSpec where
-  name := "tautology_pure_v3"
-  params := []
-  structs := []
-  enums := []
-  defs := []
-  vocabs := []
-  inputs := [{ name := "x", ty := .u64 }]
-  outputs := [{ name := "y", ty := .u64 }]
-  entropies := []
-  requires := []
-  ensures := [.boolLit true]
-  tie := .any
-  hypers := []
-
-/-- **Meta-Theorem 5 (`ext_tautology_pure_fails_nonVacuous`):**
-    BOTH an empty-ensures `ExtPureSpec` (`ensures := []`) AND a tautological `ExtPureSpec`
-    (`ensures := [.boolLit true]`) unconditionally FAIL `NonVacuousExt`! -/
+  name := "tautology_pure_v3"; params := []; structs := []; enums := []; defs := []; vocabs := []
+  inputs := [{ name := "x", ty := .u64 }]; outputs := [{ name := "y", ty := .u64 }]
+  entropies := []; requires := []; ensures := [.boolLit true]; tie := .any; hypers := []
+/-- **Meta-Theorem 5 (`ext_tautology_pure_fails_nonVacuous`):** BOTH an empty-ensures `ExtPureSpec` (`ensures := []`) AND a tautological `ExtPureSpec` (`ensures := [.boolLit true]`) unconditionally FAIL `NonVacuousExt`! -/
 theorem ext_tautology_pure_fails_nonVacuous :
     ¬ NonVacuousExt (.pure extEmptyEnsuresPure) ∧
     ¬ NonVacuousExt (.pure extTautologyPure) := by
   constructor
-  · intro ⟨hne, _, _, _, _⟩
-    exact hne rfl
-  · intro ⟨_, _, _, _, inp, tape, outBad, _, _, hmatch, hnotEns⟩
-    apply hnotEns
-    refine ⟨hmatch, ?_⟩
-    intro ens hens
-    simp only [extTautologyPure, List.mem_singleton] at hens
-    subst hens
-    rfl
+  · intro ⟨hne, _, _, _, _⟩; exact hne rfl
+  · intro ⟨_, _, _, _, inp, tape, outBad, _, _, hmatch, hnotEns⟩; apply hnotEns; refine ⟨hmatch, ?_⟩; intro ens hens
+    simp only [extTautologyPure, List.mem_singleton] at hens; subst hens; rfl
 
 /-! ### Additional Audit-J1 Regression Soundness Proofs (C1, C7, M1, M4) -/
-
 /-- M1 regression proof: BOTH `extEmptyEnsuresPure` and `extTautologyPure` are refutable via `SpecImpossibleExt`. -/
 theorem ext_vacuous_pure_specImpossible :
     SpecImpossibleExt (.pure extEmptyEnsuresPure) ∧
     SpecImpossibleExt (.pure extTautologyPure) :=
   ⟨Or.inr (Or.inr ext_tautology_pure_fails_nonVacuous.1),
    Or.inr (Or.inr ext_tautology_pure_fails_nonVacuous.2)⟩
-
 /-- M4 regression proof: `ExtExpr.old` NEVER shadows inner lexical `let`/`forall` binders. -/
 theorem ext_old_preserves_lexical_locals :
     evalExtExpr EXT_EVAL_FUEL
       { locals := [], vars := [("i", .u64 1#64)], oldVars := [("i", .u64 99#64)] }
       (.letIn "i" (.u64Lit 7#64) (.old (.var "i"))) = .u64 7#64 := rfl
-
 /-- C7 regression proof: `ExtType.isSecretIn` detects nested secrets inside arrays, options, maps, and structs. -/
 theorem ext_nested_secret_detected :
     let kpStruct : ExtStructDecl :=
@@ -7001,18 +6327,13 @@ theorem ext_nested_secret_detected :
     ExtType.isSecretIn [kpStruct] [] (.named "KeyPair") = true :=
   ⟨rfl, rfl, rfl, rfl⟩
 
-/-! ============================================================================
-    Section 7: Zkr Entropy-Independence Helpers (`stepNWithObs`, `*_of_noSeed`),
-    C-1 Zkr Trojan Rejection, & H-1 Live `ENTROPY_BASE` Execution Witness
-    ============================================================================ -/
-
+/-! Section 7: Zkr Entropy-Independence Helpers (`stepNWithObs`, `*_of_noSeed`), C-1 Zkr Trojan Rejection, & H-1 Live `ENTROPY_BASE` Execution Witness -/
 private theorem sameNonEntropy_symm {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
     SameNonEntropyState s2 s1 :=
   ⟨h.1.symm, h.2.1.symm, h.2.2.1.symm, h.2.2.2.1.symm, h.2.2.2.2.1.symm,
    h.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.1.symm,
    h.2.2.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.2.2.1.symm,
    h.2.2.2.2.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.2.2.2.2.symm⟩
-
 private theorem obs_eq_of_sameNonEntropy {s1 s2 : MachineState}
     (h : SameNonEntropyState s1 s2) :
     (∀ i, WrelaCore.Core.HyperProbReflect.instrMemAddr s2 i =
@@ -7025,12 +6346,8 @@ private theorem obs_eq_of_sameNonEntropy {s1 s2 : MachineState}
   refine ⟨fun i => ?_, fun i => ?_, hget⟩
   · unfold WrelaCore.Core.HyperProbReflect.instrMemAddr instrReadFootprint instrWriteFootprint
     cases i <;> simp [hget]
-  · unfold WrelaCore.Core.HyperProbReflect.instrVarLatencyObs
-    cases i <;> simp [hget]
-
-/-- Single-step trace-emitting Zkr entropy independence: for any seed-free code,
-    `stepWithObs` emits the exact same `ObsEvent` and preserves `SameNonEntropyState`
-    regardless of `entropyTape` and `seedOpstTape`. -/
+  · unfold WrelaCore.Core.HyperProbReflect.instrVarLatencyObs; cases i <;> simp [hget]
+/-- Single-step trace-emitting Zkr entropy independence: for any seed-free code, `stepWithObs` emits the exact same `ObsEvent` and preserves `SameNonEntropyState` regardless of `entropyTape` and `seedOpstTape`. -/
 theorem stepWithObs_independent_of_entropy {s1 s2 s1' : MachineState} {ev : ObsEvent}
     (hnoSeed : CodeNoSeed s1.code)
     (h : SameNonEntropyState s1 s2)
@@ -7040,31 +6357,23 @@ theorem stepWithObs_independent_of_entropy {s1 s2 s1' : MachineState} {ev : ObsE
   cases hs1 : step s1 with
   | none => simp [hs1] at hstep
   | some t1 =>
-    simp only [hs1, Option.some.injEq, Prod.mk.injEq] at hstep
-    obtain ⟨rfl, rfl⟩ := hstep
-    obtain ⟨t2, hs2, hsame'⟩ := step_independent_of_entropy hnoSeed h hs1
-    rw [hs2]
-    dsimp only
+    simp only [hs1, Option.some.injEq, Prod.mk.injEq] at hstep; obtain ⟨rfl, rfl⟩ := hstep
+    obtain ⟨t2, hs2, hsame'⟩ := step_independent_of_entropy hnoSeed h hs1; rw [hs2]; dsimp only
     have ⟨hmemAddr, hvarLat, hget⟩ := obs_eq_of_sameNonEntropy h
     have hcodeEq : s2.code = s1.code := h.2.2.1.symm
     have hpcEq : s2.pc = s1.pc := h.2.2.2.1.symm
-    refine ⟨t2, ?_, hsame'⟩
-    rw [hcodeEq, hpcEq]
+    refine ⟨t2, ?_, hsame'⟩; rw [hcodeEq, hpcEq]
     cases hw : s1.code s1.pc with
     | none => rfl
     | some w =>
       dsimp only
       cases hd : decode w with
-      | some i =>
-        dsimp only
-        rw [hmemAddr i, hvarLat i]
+      | some i => dsimp only; rw [hmemAddr i, hvarLat i]
       | none =>
         dsimp only
         cases hx : decodeExt w with
         | none => rfl
-        | some ext =>
-          cases ext <;> simp [hget]
-
+        | some ext => cases ext <;> simp [hget]
 private theorem stepNWithObs_independent_of_entropy_same {n : Nat}
     {s1 s2 s1' : MachineState} {tr : List ObsEvent}
     (hnoSeed : CodeNoSeed s1.code)
@@ -7073,9 +6382,7 @@ private theorem stepNWithObs_independent_of_entropy_same {n : Nat}
     ∃ s2', stepNWithObs n s2 = some (s2', tr) ∧ SameNonEntropyState s1' s2' := by
   induction n generalizing s1 s2 tr with
   | zero =>
-    simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hrun
-    obtain ⟨rfl, rfl⟩ := hrun
-    exact ⟨s2, rfl, h⟩
+    simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hrun; obtain ⟨rfl, rfl⟩ := hrun; exact ⟨s2, rfl, h⟩
   | succ m ih =>
     unfold stepNWithObs at hrun ⊢
     cases h1 : stepWithObs s1 with
@@ -7087,23 +6394,14 @@ private theorem stepNWithObs_independent_of_entropy_same {n : Nat}
       | none => simp [h2] at hrun
       | some p2 =>
         rcases p2 with ⟨f1, trRest⟩
-        simp only [h2, Option.some.injEq, Prod.mk.injEq] at hrun
-        obtain ⟨rfl, rfl⟩ := hrun
+        simp only [h2, Option.some.injEq, Prod.mk.injEq] at hrun; obtain ⟨rfl, rfl⟩ := hrun
         obtain ⟨t2, hobs2, htsame⟩ := stepWithObs_independent_of_entropy hnoSeed h h1
         have hstep1 : step s1 = some t1 := by
           have hf := stepWithObs_fst_eq_step s1
-          rw [h1] at hf
-          exact hf.symm
+          rw [h1] at hf; exact hf.symm
         have hns1 : CodeNoSeed t1.code := by rw [step_code hstep1]; exact hnoSeed
-        obtain ⟨s2', hrest2, hfin⟩ := ih hns1 htsame h2
-        rw [hobs2]
-        dsimp only
-        rw [hrest2]
-        exact ⟨s2', rfl, hfin⟩
-
-/-- Multi-step trace-emitting Zkr entropy independence: for any seed-free program
-    (`CodeNoSeed s.code`), `stepNWithObs` produces bit-identical `(regs, mem, pc, cost)`
-    AND identical `ObsEvent` traces for ALL hardware entropy tapes `(hwEnt, hwOpst)`! -/
+        obtain ⟨s2', hrest2, hfin⟩ := ih hns1 htsame h2; rw [hobs2]; dsimp only; rw [hrest2]; exact ⟨s2', rfl, hfin⟩
+/-- Multi-step trace-emitting Zkr entropy independence: for any seed-free program (`CodeNoSeed s.code`), `stepNWithObs` produces bit-identical `(regs, mem, pc, cost)` AND identical `ObsEvent` traces for ALL hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem stepNWithObs_independent_of_entropy {n : Nat} {s s' : MachineState} {tr : List ObsEvent}
     (hnoSeed : CodeNoSeed s.code)
     (hrun : stepNWithObs n s = some (s', tr))
@@ -7119,7 +6417,6 @@ theorem stepNWithObs_independent_of_entropy {n : Nat} {s s' : MachineState} {tr 
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨s2', hrun2, hsame⟩ := stepNWithObs_independent_of_entropy_same hnoSeed hinit hrun
   exact ⟨s2', hrun2, hsame.1.symm, hsame.2.1.symm, hsame.2.2.2.1.symm, hsame.2.2.2.2.1.symm, hsame⟩
-
 private theorem runUntilHaltAux_independent_of_entropy_same {k : Nat} {s1 s2 : MachineState}
     (hnoSeed : CodeNoSeed s1.code) (hsame : SameNonEntropyState s1 s2) :
     (∀ s1', runUntilHaltAux k s1 = some s1' →
@@ -7129,43 +6426,28 @@ private theorem runUntilHaltAux_independent_of_entropy_same {k : Nat} {s1 s2 : M
   | zero =>
     have hpc : s2.pc = s1.pc := hsame.2.2.2.1.symm
     constructor
-    · intro s1' h
-      unfold runUntilHaltAux at h ⊢
-      rw [hpc]
-      split at h
+    · intro s1' h; unfold runUntilHaltAux at h ⊢; rw [hpc]; split at h
       · next hH => simp only [Option.some.injEq] at h; subst h; simp [hH]; exact hsame
       · cases h
-    · intro h
-      unfold runUntilHaltAux at h ⊢
-      rw [hpc]
-      split at h
+    · intro h; unfold runUntilHaltAux at h ⊢; rw [hpc]; split at h
       · cases h
       · next hH => simp [hH]
   | succ m ih =>
     have hpc : s2.pc = s1.pc := hsame.2.2.2.1.symm
     have hnoSeed2 : CodeNoSeed s2.code := by rw [hsame.2.2.1.symm]; exact hnoSeed
     constructor
-    · intro s1' h
-      unfold runUntilHaltAux at h ⊢
-      rw [hpc]
-      split at h
+    · intro s1' h; unfold runUntilHaltAux at h ⊢; rw [hpc]; split at h
       · next hH => simp only [Option.some.injEq] at h; subst h; simp [hH]; exact hsame
       · next hH =>
         simp only [hH]
         cases hs1 : step s1 with
         | none => rw [hs1] at h; cases h
         | some t1 =>
-          rw [hs1] at h
-          dsimp only at h
-          obtain ⟨t2, hs2, htsame⟩ := step_independent_of_entropy hnoSeed hsame hs1
-          rw [hs2]
-          dsimp only
+          rw [hs1] at h; dsimp only at h; obtain ⟨t2, hs2, htsame⟩ := step_independent_of_entropy hnoSeed hsame hs1
+          rw [hs2]; dsimp only
           have hns1 : CodeNoSeed t1.code := by rw [step_code hs1]; exact hnoSeed
           exact (ih hns1 htsame).1 s1' h
-    · intro h
-      unfold runUntilHaltAux at h ⊢
-      rw [hpc]
-      split at h
+    · intro h; unfold runUntilHaltAux at h ⊢; rw [hpc]; split at h
       · cases h
       · next hH =>
         simp only [hH]
@@ -7177,62 +6459,45 @@ private theorem runUntilHaltAux_independent_of_entropy_same {k : Nat} {s1 s2 : M
             obtain ⟨t1, ht1, _⟩ := step_independent_of_entropy hnoSeed2 (sameNonEntropy_symm hsame) hs2
             rw [hs1] at ht1; cases ht1
         | some t1 =>
-          rw [hs1] at h
-          dsimp only at h
-          obtain ⟨t2, hs2, htsame⟩ := step_independent_of_entropy hnoSeed hsame hs1
-          rw [hs2]
-          dsimp only
+          rw [hs1] at h; dsimp only at h; obtain ⟨t2, hs2, htsame⟩ := step_independent_of_entropy hnoSeed hsame hs1
+          rw [hs2]; dsimp only
           have hns1 : CodeNoSeed t1.code := by rw [step_code hs1]; exact hnoSeed
           exact (ih hns1 htsame).2 h
-
 private theorem decodeExtPureOut_sameNonEntropy {d : ExtPureSpec} {s1 s2 : MachineState}
     (h : SameNonEntropyState s1 s2) :
     decodeExtPureOut d s2 = decodeExtPureOut d s1 := by
   have hget : s2.getReg .x10 = s1.getReg .x10 := by unfold MachineState.getReg; rw [h.1]
-  unfold decodeExtPureOut
-  rw [hget, h.2.1]
-
+  unfold decodeExtPureOut; rw [hget, h.2.1]
 private theorem decodeExtMachineOut_sameNonEntropy {d : ExtMachineSpec} {okTy : ExtType}
     {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
     decodeExtMachineOut d okTy s2 = decodeExtMachineOut d okTy s1 := by
   have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [h.1]
-  unfold decodeExtMachineOut
-  rw [hget .x10, hget .x11, hget .x12, h.2.1]
-
+  unfold decodeExtMachineOut; rw [hget .x10, hget .x11, hget .x12, h.2.1]
 private theorem extMachineExtractPub_sameNonEntropy {d : ExtMachineSpec} {okTy : ExtType}
     {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
     extMachineExtractPub d okTy s2 = extMachineExtractPub d okTy s1 := by
   have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [h.1]
-  unfold extMachineExtractPub
-  rw [hget .x10, hget .x11, hget .x12, h.2.1]
-
+  unfold extMachineExtractPub; rw [hget .x10, hget .x11, hget .x12, h.2.1]
 private theorem decodeExtStreamOut_sameNonEntropy {d : ExtStreamSpec} {s1 s2 : MachineState}
     (h : SameNonEntropyState s1 s2) :
     decodeExtStreamOut d s2 = decodeExtStreamOut d s1 := by
-  unfold decodeExtStreamOut
-  rw [h.2.1]
-
+  unfold decodeExtStreamOut; rw [h.2.1]
 private theorem decodeExtRelateOut_sameNonEntropy {d : ExtRelateSpec} {isInv : Bool}
     {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
     decodeExtRelateOut d isInv s2 = decodeExtRelateOut d isInv s1 := by
   have hget : s2.getReg .x10 = s1.getReg .x10 := by unfold MachineState.getReg; rw [h.1]
-  unfold decodeExtRelateOut
-  rw [hget, h.2.1]
-
+  unfold decodeExtRelateOut; rw [hget, h.2.1]
 private theorem decodeExtComposeOut_sameNonEntropy {d : ExtComposeSpec} {cmd : Word}
     {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
     decodeExtComposeOut d cmd s2 = decodeExtComposeOut d cmd s1 := by
   have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [h.1]
-  unfold decodeExtComposeOut
-  rw [hget .x10, hget .x11, hget .x12, h.2.1]
-
+  unfold decodeExtComposeOut; rw [hget .x10, hget .x11, hget .x12, h.2.1]
 private theorem extRelateRunBin_independent_of_entropy
     {d : ExtRelateSpec} {words : List InstWord} {cb : CostBound}
     (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
     (isInv : Bool) (v : ExtVal) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
     extRelateRunBin d words cb isInv v hwEnt hwOpst = extRelateRunBin d words cb isInv v := by
-  unfold extRelateRunBin
-  dsimp only
+  unfold extRelateRunBin; dsimp only
   by_cases hty : (!ExtVal.hasTypeBool d.structs d.enums EXT_TYPE_FUEL v (if isInv then d.rhs.ty else d.lhs.ty)) = true
   · simp only [hty, ↓reduceIte]
   · simp only [hty]
@@ -7248,11 +6513,8 @@ private theorem extRelateRunBin_independent_of_entropy
       have hhw := (runUntilHaltAux_independent_of_entropy_same hcode hsame).2 hdef
       rw [hhw]
     | some s1 =>
-      obtain ⟨s2, hhw, hfin⟩ := (runUntilHaltAux_independent_of_entropy_same hcode hsame).1 s1 hdef
-      rw [hhw]
-      dsimp only
-      rw [decodeExtRelateOut_sameNonEntropy hfin]
-
+      obtain ⟨s2, hhw, hfin⟩ := (runUntilHaltAux_independent_of_entropy_same hcode hsame).1 s1 hdef; rw [hhw]
+      dsimp only; rw [decodeExtRelateOut_sameNonEntropy hfin]
 private theorem rv64RunOutcome_iff_of_sameNonEntropy {In PubOut : Type}
     {init1 init2 : In → MachineState} {haltAddr : Word} {extractPub : MachineState → PubOut}
     (hnoSeed : ∀ inp, CodeNoSeed (init1 inp).code)
@@ -7261,8 +6523,7 @@ private theorem rv64RunOutcome_iff_of_sameNonEntropy {In PubOut : Type}
     ∀ inp out,
       Rv64RunOutcome init1 haltAddr extractPub inp out ↔
       Rv64RunOutcome init2 haltAddr extractPub inp out := by
-  intro inp out
-  constructor
+  intro inp out; constructor
   · rintro ⟨steps, s1', hrun1, hh1, hout1, hcost1⟩
     obtain ⟨s2', hrun2, hfin⟩ :=
       stepNWithObs_independent_of_entropy_same (hnoSeed inp) (hsame inp) hrun1
@@ -7275,7 +6536,6 @@ private theorem rv64RunOutcome_iff_of_sameNonEntropy {In PubOut : Type}
       stepNWithObs_independent_of_entropy_same hns2 (sameNonEntropy_symm (hsame inp)) hrun2
     exact ⟨steps, s1', hrun1, hfin.2.2.2.1.symm.trans hh2,
       hout2.trans (hextract _ _ hfin).symm, hcost2.trans hfin.2.2.2.2.1⟩
-
 private theorem declassifyingNI_of_outcome_iff {In PubOut Decl : Type}
     {publicEq : In → In → Prop} {declFn : In → Decl}
     {R1 R2 : In → RunOutcome PubOut → Prop}
@@ -7286,13 +6546,10 @@ private theorem declassifyingNI_of_outcome_iff {In PubOut Decl : Type}
   · have ht := h.1 i1 i2 hp hd
     constructor
     · rintro ⟨o1, ho1⟩
-      obtain ⟨o2, ho2⟩ := ht.mp ⟨o1, (hiff i1 o1).mpr ho1⟩
-      exact ⟨o2, (hiff i2 o2).mp ho2⟩
+      obtain ⟨o2, ho2⟩ := ht.mp ⟨o1, (hiff i1 o1).mpr ho1⟩; exact ⟨o2, (hiff i2 o2).mp ho2⟩
     · rintro ⟨o2, ho2⟩
-      obtain ⟨o1, ho1⟩ := ht.mpr ⟨o2, (hiff i2 o2).mpr ho2⟩
-      exact ⟨o1, (hiff i1 o1).mp ho1⟩
+      obtain ⟨o1, ho1⟩ := ht.mpr ⟨o2, (hiff i2 o2).mpr ho2⟩; exact ⟨o1, (hiff i1 o1).mp ho1⟩
   · exact h.2 i1 i2 o1 o2 hp hd ((hiff i1 o1).mpr h1) ((hiff i2 o2).mpr h2)
-
 private theorem constantTimeNI_of_outcome_iff {In PubOut : Type}
     {publicEq : In → In → Prop}
     {R1 R2 : In → RunOutcome PubOut → Prop}
@@ -7303,20 +6560,16 @@ private theorem constantTimeNI_of_outcome_iff {In PubOut : Type}
   · have ht := h.1 i1 i2 hp
     constructor
     · rintro ⟨o1, ho1⟩
-      obtain ⟨o2, ho2⟩ := ht.mp ⟨o1, (hiff i1 o1).mpr ho1⟩
-      exact ⟨o2, (hiff i2 o2).mp ho2⟩
+      obtain ⟨o2, ho2⟩ := ht.mp ⟨o1, (hiff i1 o1).mpr ho1⟩; exact ⟨o2, (hiff i2 o2).mp ho2⟩
     · rintro ⟨o2, ho2⟩
-      obtain ⟨o1, ho1⟩ := ht.mpr ⟨o2, (hiff i2 o2).mpr ho2⟩
-      exact ⟨o1, (hiff i1 o1).mp ho1⟩
+      obtain ⟨o1, ho1⟩ := ht.mpr ⟨o2, (hiff i2 o2).mpr ho2⟩; exact ⟨o1, (hiff i1 o1).mp ho1⟩
   · exact h.2 i1 i2 o1 o2 hp ((hiff i1 o1).mpr h1) ((hiff i2 o2).mpr h2)
-
 private theorem initExtPureState_sameNonEntropy (d : ExtPureSpec) (words : List InstWord)
     (inp : List ExtVal) (t : Option EntropyTape)
     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
     SameNonEntropyState (initExtPureState d words inp t)
       (initExtPureState d words inp t hwEnt hwOpst) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
 private theorem initExtMachineState_sameNonEntropy (d : ExtMachineSpec) (words : List InstWord)
     (st : List ExtVal) (cmd : Word) (args : List ExtVal) (t : Option EntropyTape)
     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
@@ -7325,10 +6578,7 @@ private theorem initExtMachineState_sameNonEntropy (d : ExtMachineSpec) (words :
   unfold initExtMachineState
   cases t with
   | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  | some tape =>
-    dsimp only
-    split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
+  | some tape => dsimp only; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 private theorem initExtMachineState_code (d : ExtMachineSpec) (words : List InstWord)
     (st : List ExtVal) (cmd : Word) (args : List ExtVal) (t : Option EntropyTape)
     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
@@ -7336,10 +6586,7 @@ private theorem initExtMachineState_code (d : ExtMachineSpec) (words : List Inst
   unfold initExtMachineState
   cases t with
   | none => rfl
-  | some tape =>
-    dsimp only
-    split <;> rfl
-
+  | some tape => dsimp only; split <;> rfl
 private theorem initExtStreamState_sameNonEntropy (d : ExtStreamSpec) (words : List InstWord)
     (st inp : List ExtVal) (t : Option EntropyTape)
     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
@@ -7348,10 +6595,7 @@ private theorem initExtStreamState_sameNonEntropy (d : ExtStreamSpec) (words : L
   unfold initExtStreamState
   cases t with
   | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  | some tape =>
-    dsimp only
-    split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
+  | some tape => dsimp only; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 private theorem initExtStreamState_code (d : ExtStreamSpec) (words : List InstWord)
     (st inp : List ExtVal) (t : Option EntropyTape)
     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
@@ -7359,10 +6603,7 @@ private theorem initExtStreamState_code (d : ExtStreamSpec) (words : List InstWo
   unfold initExtStreamState
   cases t with
   | none => rfl
-  | some tape =>
-    dsimp only
-    split <;> rfl
-
+  | some tape => dsimp only; split <;> rfl
 private theorem initExtRecoverState_sameNonEntropy (d : ExtMachineSpec) (words : List InstWord)
     (ws : List Word) (recoverCmd : Word) (t : Option EntropyTape)
     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
@@ -7371,10 +6612,7 @@ private theorem initExtRecoverState_sameNonEntropy (d : ExtMachineSpec) (words :
   unfold initExtRecoverState
   cases t with
   | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  | some tape =>
-    dsimp only
-    split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
+  | some tape => dsimp only; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 private theorem initExtRecoverState_code (d : ExtMachineSpec) (words : List InstWord)
     (ws : List Word) (recoverCmd : Word) (t : Option EntropyTape)
     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
@@ -7382,12 +6620,9 @@ private theorem initExtRecoverState_code (d : ExtMachineSpec) (words : List Inst
   unfold initExtRecoverState
   cases t with
   | none => rfl
-  | some tape =>
-    dsimp only
-    split <;> rfl
+  | some tape => dsimp only; split <;> rfl
 
 /-! ### Seed-Free (`CodeNoSeed`) Constructor Helpers for All 7 `ExtSpec` Kinds -/
-
 /-- Lift any seed-free default-tape pure hyperproperty proof to universal `(hwEnt, hwOpst)`. -/
 theorem extPureHyperObligation_of_noSeed {d : ExtPureSpec} {words : List InstWord}
     {hooks : DomainHooks}
@@ -7518,9 +6753,7 @@ theorem extPureHyperObligation_of_noSeed {d : ExtPureSpec} {words : List InstWor
         ((decodeExtPureOut_sameNonEntropy hfin1).trans hdec1)
         ((decodeExtPureOut_sameNonEntropy hfin2).trans hdec2)
       simpa [hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
-
-/-- Lift any seed-free default-tape `ExtPureSpec` proof to `TotalCorrectExtSpec (.pure d)`
-    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- Lift any seed-free default-tape `ExtPureSpec` proof to `TotalCorrectExtSpec (.pure d)` universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrectExtSpec_pure_of_noSeed {d : ExtPureSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks}
     (hvalid : cb.valid)
@@ -7566,7 +6799,6 @@ theorem totalCorrectExtSpec_pure_of_noSeed {d : ExtPureSpec} {words : List InstW
       stepN_independent_of_entropy hcode hr hwEnt hwOpst
     exact ⟨steps, s2', out, hr2, hh2.trans hh, by rw [hcost2]; exact hcost,
       (decodeExtPureOut_sameNonEntropy hfin).trans hdec, hsem⟩
-
 /-- Lift any seed-free default-tape machine hyperproperty proof to universal `(hwEnt, hwOpst)`. -/
 theorem extMachineHyperObligation_of_noSeed {d : ExtMachineSpec} {words : List InstWord}
     {hooks : DomainHooks}
@@ -7718,7 +6950,6 @@ theorem extMachineHyperObligation_of_noSeed {d : ExtMachineSpec} {words : List I
       have he1 := extMachineExtractPub_sameNonEntropy (d := d) (okTy := extCmdOkTy d c1.cmd) hfin1
       have he2 := extMachineExtractPub_sameNonEntropy (d := d) (okTy := extCmdOkTy d c2.cmd) hfin2
       simpa [he1, he2, hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
-
 /-- Lift any seed-free default-tape recovery obligation to universal `(hwEnt, hwOpst)`. -/
 theorem extMachineRecoverObligation_of_noSeed {d : ExtMachineSpec} {words : List InstWord}
     {cb : CostBound} {hooks : DomainHooks}
@@ -7781,9 +7012,7 @@ theorem extMachineRecoverObligation_of_noSeed {d : ExtMachineSpec} {words : List
     obtain ⟨s2', hr2, _, hmem, hh2, hcost2, _⟩ := stepN_independent_of_entropy hns hr hwEnt hwOpst
     exact ⟨steps, s2', by rw [hEq]; exact hr2, hh2.trans hh,
       by rw [hcost2]; exact hcost, by rw [hmem]; exact hout⟩
-
-/-- Lift any seed-free default-tape `ExtMachineSpec` proof to `TotalCorrectExtMachine d words cb`
-    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- Lift any seed-free default-tape `ExtMachineSpec` proof to `TotalCorrectExtMachine d words cb` universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrectExtMachine_of_noSeed {d : ExtMachineSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks}
     (hvalid : cb.valid)
@@ -7891,7 +7120,6 @@ theorem totalCorrectExtMachine_of_noSeed {d : ExtMachineSpec} {words : List Inst
       exact ⟨steps, s2', out, by rw [hEq]; exact hr2, hh2.trans hh,
         by rw [hcost2]; exact hcost, by rw [hx12]; exact heff,
         (decodeExtMachineOut_sameNonEntropy hfin).trans hdec, hpostDom, hval⟩
-
 /-- Lift any seed-free default-tape stream hyperproperty proof to universal `(hwEnt, hwOpst)`. -/
 theorem extStreamHyperObligation_of_noSeed {d : ExtStreamSpec} {words : List InstWord}
     {hooks : DomainHooks}
@@ -8058,9 +7286,7 @@ theorem extStreamHyperObligation_of_noSeed {d : ExtStreamSpec} {words : List Ins
         ((decodeExtStreamOut_sameNonEntropy hfin1).trans hdec1)
         ((decodeExtStreamOut_sameNonEntropy hfin2).trans hdec2)
       simpa [hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
-
-/-- Lift any seed-free default-tape `ExtStreamSpec` proof to `TotalCorrectExtSpec (.stream d)`
-    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- Lift any seed-free default-tape `ExtStreamSpec` proof to `TotalCorrectExtSpec (.stream d)` universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrectExtSpec_stream_of_noSeed {d : ExtStreamSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks}
     (hvalid : cb.valid)
@@ -8136,9 +7362,7 @@ theorem totalCorrectExtSpec_stream_of_noSeed {d : ExtStreamSpec} {words : List I
       fun hne => by rw [hx12]; exact hx12Zero hne,
       (decodeExtStreamOut_sameNonEntropy hfin).trans hdec, hdom',
       by rw [hx12, hmem]; exact hval⟩
-
-/-- Lift any seed-free default-tape `ExtRelateSpec` proof to `TotalCorrectExtSpec (.relate d)`
-    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- Lift any seed-free default-tape `ExtRelateSpec` proof to `TotalCorrectExtSpec (.relate d)` universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrectExtSpec_relate_of_noSeed {d : ExtRelateSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks}
     (hvalid : cb.valid)
@@ -8232,7 +7456,6 @@ theorem totalCorrectExtSpec_relate_of_noSeed {d : ExtRelateSpec} {words : List I
         (fun v => extRelateRunBin d words cb true v) := by
       funext v; exact extRelateRunBin_independent_of_entropy hnoSeed true v hwEnt hwOpst
     simpa [hF, hI] using hrtsDef rt hrt
-
 /-- Lift any seed-free default-tape `ExtProtocolSpec` proof to `TotalCorrectExtSpec (.protocol d)`. -/
 theorem totalCorrectExtSpec_protocol_of_noSeed {d : ExtProtocolSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks}
@@ -8265,9 +7488,7 @@ theorem totalCorrectExtSpec_protocol_of_noSeed {d : ExtProtocolSpec} {words : Li
         denoteExtMachineValid d.toMachineSpec st cmd args out none [] hooks) :
     TotalCorrectExtSpec (.protocol d) words cb hooks :=
   ⟨hroles, totalCorrectExtMachine_of_noSeed hvalid hlen hlin hnoSeed hhyp hrec hext htraceDef hdef⟩
-
-/-- Lift any seed-free default-tape `ExtComposeSpec` proof to `TotalCorrectExtSpec (.compose d)`
-    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- Lift any seed-free default-tape `ExtComposeSpec` proof to `TotalCorrectExtSpec (.compose d)` universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrectExtSpec_compose_of_noSeed {d : ExtComposeSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks}
     (hvalid : cb.valid)
@@ -8296,9 +7517,7 @@ theorem totalCorrectExtSpec_compose_of_noSeed {d : ExtComposeSpec} {words : List
   have hx12 : s2'.getReg .x12 = s'.getReg .x12 := by unfold MachineState.getReg; rw [hregs]
   exact ⟨steps, s2', out, hr2, hh2.trans hh, by rw [hcost2]; exact hcost,
     by rw [hx12]; exact heff, (decodeExtComposeOut_sameNonEntropy hfin).trans hdec, hpostDom, hval⟩
-
-/-- Lift any seed-free default-tape `ExtCrnSpec` proof to `TotalCorrectExtSpec (.crn d)`
-    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- Lift any seed-free default-tape `ExtCrnSpec` proof to `TotalCorrectExtSpec (.crn d)` universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrectExtSpec_crn_of_noSeed {d : ExtCrnSpec} {words : List InstWord} {cb : CostBound}
     {hooks : DomainHooks}
     (hvalid : cb.valid)
@@ -8335,7 +7554,6 @@ theorem totalCorrectExtSpec_crn_of_noSeed {d : ExtCrnSpec} {words : List InstWor
     by rw [hx12]; exact heff, (decodeExtMachineOut_sameNonEntropy hfin).trans hdec, hpostDom, hval⟩
 
 /-! ### H-1 Live Execution Witness: `ENTROPY_BASE = 0x40014000` Load Under `initExtPureState` -/
-
 /-- Concrete `ExtPureSpec` declaring 1 entropy word (`ENTROPY_BASE = 0x40014000`) and 1 `U64` output. -/
 def extEntropyLoadWitnessSpec : ExtPureSpec where
   name      := "v3_entropy_base_load_witness"
@@ -8351,12 +7569,7 @@ def extEntropyLoadWitnessSpec : ExtPureSpec where
   ensures   := [.binOp .eq (.var "out") (.index (.var "rng") (.u64Lit 0#64))]
   tie       := .any
   hypers    := []
-
-/-- **H-1 Live Execution Witness (`extendedSpec_entropy_base_load_succeeds`):**
-    A binary executing `LD x10, 0(x17); RET` under `initExtPureState` with `some tape`
-    against `ENTROPY_BASE = 0x4001_4000#64` succeeds WITHOUT trapping (because `initExtPureState`
-    sets `ramEnd := EXT_RAM_END = 0x4003_0000#64`), halts cleanly at `HALT_ADDR`, and returns
-    `s'.getReg .x10 = tape 0` for ALL `tape`, `hwEnt`, and `hwOpst`! -/
+/-- **H-1 Live Execution Witness (`extendedSpec_entropy_base_load_succeeds`):** A binary executing `LD x10, 0(x17); RET` under `initExtPureState` with `some tape` against `ENTROPY_BASE = 0x4001_4000#64` succeeds WITHOUT trapping (because `initExtPureState` sets `ramEnd := EXT_RAM_END = 0x4003_0000#64`), halts cleanly at `HALT_ADDR`, and returns `s'.getReg .x10 = tape 0` for ALL `tape`, `hwEnt`, and `hwOpst`! -/
 theorem extendedSpec_entropy_base_load_succeeds
     (tape : EntropyTape) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
     let prog : List InstWord :=
@@ -8377,8 +7590,7 @@ theorem extendedSpec_entropy_base_load_succeeds
   have hram0 : s0.ramEnd = EXT_RAM_END := rfl
   have hse0 : ENTROPY_BASE + BitVec.signExtend 64 0#12 = ENTROPY_BASE := rfl
   have haddr : isValidAlignedAddrIn s0.ramEnd (s0.getReg .x17 + BitVec.signExtend 64 0#12) 8 = true := by
-    rw [hram0, hx17, hse0]
-    decide
+    rw [hram0, hx17, hse0]; decide
   have hst0 := step_LD_in s0 .x10 .x17 0#12 (by rw [hpc0]; exact hc0) haddr
   let s1 := ((s0.setReg .x10 (readDword s0.mem (s0.getReg .x17 + BitVec.signExtend 64 0#12))).setPC
     (s0.pc + 4#64)).addCost { mem := 1 }
@@ -8403,27 +7615,12 @@ theorem extendedSpec_entropy_base_load_succeeds
   · simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]; decide
 
 /-! ### C-1 Negative Security Theorem: Zkr `seed` Trojan Blocked by `TotalCorrectExtSpec` -/
-
 /-- Simple `ExtPureSpec` demanding constant output `y == 0`. -/
 def extZkrTrojanPureSpec : ExtPureSpec where
-  name      := "v3_zkr_trojan_pure"
-  params    := []
-  structs   := []
-  enums     := []
-  defs      := []
-  vocabs    := []
-  inputs    := []
-  outputs   := [{ name := "y", ty := .u64 }]
-  entropies := []
-  requires  := []
-  ensures   := [.binOp .eq (.var "y") (.u64Lit 0#64)]
-  tie       := .any
-  hypers    := []
-
-/-- Concrete Zkr `seed` Trojan RV64 binary:
-    executes `csrrw x5, seed, x0`, extracts `(seed & 0xffff)` via `slli x5, x5, 48; srli x5, x5, 48`,
-    returns benign `0#64` when `(seed & 0xffff) == 0`, and branches to a backdoor returning
-    `1#64` (violating `y == 0`) whenever `(seed & 0xffff) != 0`! -/
+  name := "v3_zkr_trojan_pure"; params := []; structs := []; enums := []; defs := []; vocabs := []
+  inputs := []; outputs := [{ name := "y", ty := .u64 }]; entropies := []; requires := []
+  ensures := [.binOp .eq (.var "y") (.u64Lit 0#64)]; tie := .any; hypers := []
+/-- Concrete Zkr `seed` Trojan RV64 binary: executes `csrrw x5, seed, x0`, extracts `(seed & 0xffff)` via `slli x5, x5, 48; srli x5, x5, 48`, returns benign `0#64` when `(seed & 0xffff) == 0`, and branches to a backdoor returning `1#64` (violating `y == 0`) whenever `(seed & 0xffff) != 0`! -/
 def extZkrSeedTrojanProg : List InstWord :=
   [ encodeExt (.seed .x5)          -- +0:  csrrw x5, seed, x0
   , encode (.SLLI .x5 .x5 48#6)    -- +4:  shift low 16 bits into [63:48]
@@ -8433,15 +7630,11 @@ def extZkrSeedTrojanProg : List InstWord :=
   , encode (.JALR .x0 .x1 0#12)    -- +20: return to HALT_ADDR
   , encode (.ADDI .x10 .x0 1#12)   -- +24: backdoor path: x10 := 1 (wrong answer!)
   , encode (.JALR .x0 .x1 0#12) ]  -- +28: return to HALT_ADDR
-
 private theorem extZkrTrojanPureSpec_dom_nil :
     extPureDomain extZkrTrojanPureSpec [] :=
   ⟨by decide, (fun p hp => by cases hp), ⟨rfl, fun i hi _ => by cases hi⟩,
    (fun req hreq => by cases hreq)⟩
-
-/-- Demonstration of why the old hardcoded zero-tape `initExtPureState` was exploitable:
-    on the fixed zero hardware entropy tape (`hwEnt = fun _ => 0#64`), `extZkrSeedTrojanProg`
-    halts cleanly in 6 steps at `HALT_ADDR` returning `0#64` and passing `extPureSpecHolds`! -/
+/-- Demonstration of why the old hardcoded zero-tape `initExtPureState` was exploitable: on the fixed zero hardware entropy tape (`hwEnt = fun _ => 0#64`), `extZkrSeedTrojanProg` halts cleanly in 6 steps at `HALT_ADDR` returning `0#64` and passing `extPureSpecHolds`! -/
 theorem extZkrSeedTrojanProg_passes_zero_tape :
     ∃ s',
       stepN 6 (initExtPureState extZkrTrojanPureSpec extZkrSeedTrojanProg [] none
@@ -8491,8 +7684,7 @@ theorem extZkrSeedTrojanProg_passes_zero_tape :
     (fun h => by rw [hs3x5] at h; exact absurd h (by decide))
   let s4 := (s3.setPC (if (s3.getReg .x5 != s3.getReg .x0) = true then s3.pc + BitVec.signExtend 64 12#13 else s3.pc + 4#64)).addCost { branch := 1 }
   have hs4pc : s4.pc = CODE_BASE + 16#64 := by
-    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3x5, MachineState.getReg_x0, hs3pc]
-    decide
+    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3x5, MachineState.getReg_x0, hs3pc]; decide
   have hst4 := step_ADDI s4 .x10 .x0 0#12 (by rw [hs4pc]; exact hc4)
   let s5 := ((s4.setReg .x10 (s4.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s4.pc + 4#64)).addCost { alu := 1 }
   have hs5pc : s5.pc = CODE_BASE + 20#64 := by
@@ -8512,27 +7704,19 @@ theorem extZkrSeedTrojanProg_passes_zero_tape :
         have hi0 : i = 0 := by simp [extZkrTrojanPureSpec] at hi; omega
         subst hi0; rfl⟩,
       fun ens hens => ?_⟩
-    simp only [extZkrTrojanPureSpec, List.mem_singleton] at hens
-    subst hens
+    simp only [extZkrTrojanPureSpec, List.mem_singleton] at hens; subst hens
     change (match extValEqAux 32 (.u64 0#64) (.u64 0#64) with
             | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true
     have heq : extValEqAux 32 (.u64 0#64) (.u64 0#64) = some true := by
       unfold extValEqAux; rfl
     rw [heq]
-
-/-- **C-1 Negative Security Theorem (`ext_zkr_seed_trojan_blocked_by_totalCorrectExtSpec`):**
-    Although `extZkrSeedTrojanProg` passes on the fixed zero tape (`extZkrSeedTrojanProg_passes_zero_tape`),
-    it **CANNOT** satisfy `TotalCorrectExtSpec (.pure extZkrTrojanPureSpec) extZkrSeedTrojanProg cb`
-    for ANY `CostBound` `cb`, because `TotalCorrectExtSpec` universally quantifies over all
-    Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+/-- **C-1 Negative Security Theorem (`ext_zkr_seed_trojan_blocked_by_totalCorrectExtSpec`):** Although `extZkrSeedTrojanProg` passes on the fixed zero tape (`extZkrSeedTrojanProg_passes_zero_tape`), it **CANNOT** satisfy `TotalCorrectExtSpec (.pure extZkrTrojanPureSpec) extZkrSeedTrojanProg cb` for ANY `CostBound` `cb`, because `TotalCorrectExtSpec` universally quantifies over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem ext_zkr_seed_trojan_blocked_by_totalCorrectExtSpec (cb : CostBound) :
     ¬ TotalCorrectExtSpec (.pure extZkrTrojanPureSpec) extZkrSeedTrojanProg cb := by
-  intro htc
-  obtain ⟨_, hlen, _, _, hrun⟩ := htc
+  intro htc; obtain ⟨_, hlen, _, _, hrun⟩ := htc
   obtain ⟨_, _, hstep⟩ := hrun [] (fun _ => 1#64) (fun _ => .es16) extZkrTrojanPureSpec_dom_nil
   have hemp : extZkrTrojanPureSpec.entropies.isEmpty = true := rfl
-  simp only [hemp, ↓reduceIte] at hstep
-  obtain ⟨steps, s', out, hrunS, hhalt, _, hdec, hsem⟩ := hstep
+  simp only [hemp, ↓reduceIte] at hstep; obtain ⟨steps, s', out, hrunS, hhalt, _, hdec, hsem⟩ := hstep
   let s0 := initExtPureState extZkrTrojanPureSpec extZkrSeedTrojanProg [] none
               (fun _ => 1#64) (fun _ => .es16)
   have hs0pc : s0.pc = CODE_BASE := rfl
@@ -8574,8 +7758,7 @@ theorem ext_zkr_seed_trojan_blocked_by_totalCorrectExtSpec (cb : CostBound) :
     (fun _ => by rw [hs3pc]; decide)
   let s4 := (s3.setPC (if (s3.getReg .x5 != s3.getReg .x0) = true then s3.pc + BitVec.signExtend 64 12#13 else s3.pc + 4#64)).addCost { branch := 1 }
   have hs4pc : s4.pc = CODE_BASE + 24#64 := by
-    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3x5, MachineState.getReg_x0, hs3pc]
-    decide
+    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3x5, MachineState.getReg_x0, hs3pc]; decide
   have hst4 := step_ADDI s4 .x10 .x0 1#12 (by rw [hs4pc]; exact hc6)
   let s5 := ((s4.setReg .x10 (s4.getReg .x0 + BitVec.signExtend 64 1#12)).setPC (s4.pc + 4#64)).addCost { alu := 1 }
   have hs5pc : s5.pc = CODE_BASE + 28#64 := by
@@ -8596,32 +7779,24 @@ theorem ext_zkr_seed_trojan_blocked_by_totalCorrectExtSpec (cb : CostBound) :
   have hdec6 : decodeExtPureOut extZkrTrojanPureSpec s6 = some [.u64 1#64] := by
     change (decodeExtValAux [] [] 32 .u64 [s6.getReg .x10]).map (fun p => [p.1]) = some [.u64 1#64]
     rw [hs6x10]; rfl
-  rw [hdec6, Option.some.injEq] at hdec
-  subst hdec
+  rw [hdec6, Option.some.injEq] at hdec; subst hdec
   have hens := hsem.2 (.binOp .eq (.var "y") (.u64Lit 0#64)) (by simp [extZkrTrojanPureSpec])
   change (match extValEqAux 32 (.u64 1#64) (.u64 0#64) with
           | some b => ExtVal.bool b | none => ExtVal.err) = ExtVal.bool true at hens
   have heq : extValEqAux 32 (.u64 1#64) (.u64 0#64) = some false := by
     unfold extValEqAux; rfl
-  rw [heq] at hens
-  cases hens
+  rw [heq] at hens; cases hens
 
-/-! ============================================================================
-    Section 8: Fail-Closed `BehaviorWire` TLV Decoder & Soundness Witnesses
-    ============================================================================ -/
-
+/-! Section 8: Fail-Closed `BehaviorWire` TLV Decoder & Soundness Witnesses -/
 /-- Full 256-bit SHA-256 digest encoded as 4 little-endian `U64` words in `BehaviorWire` TLV. -/
 abbrev TlvHash256 := U64 × U64 × U64 × U64
-
 /-- Decoded top-level behavioral item from a `BehaviorWire` TLV frame. -/
 structure DecodedTlvItem where
   tag      : U64
   nameHash : Option TlvHash256
   words    : List U64
   deriving DecidableEq, Repr
-
-/-- Decoded, structurally validated `BehaviorWire` TLV envelope matching `encode_behavior_wire_tlv`
-    in `crates/wrela-spec/src/lean_emit.rs` tag-for-tag and length-prefix-for-length-prefix. -/
+/-- Decoded, structurally validated `BehaviorWire` TLV envelope matching `encode_behavior_wire_tlv` in `crates/wrela-spec/src/lean_emit.rs` tag-for-tag and length-prefix-for-length-prefix. -/
 structure DecodedBehaviorTlv where
   specKindTag       : U64
   stratLevel        : U64
@@ -8635,9 +7810,7 @@ structure DecodedBehaviorTlv where
   externPorts       : List (TlvHash256 × U64)
   items             : List DecodedTlvItem
   deriving DecidableEq, Repr
-
-/-- Convert little-endian serialized bytes into `U64` wire words; fails closed (`none`) if
-    byte length is not a multiple of 8 (rejecting truncated or trailing-byte frames). -/
+/-- Convert little-endian serialized bytes into `U64` wire words; fails closed (`none`) if byte length is not a multiple of 8 (rejecting truncated or trailing-byte frames). -/
 def decodeTlvBytesToWords : List UInt8 → Option (List U64)
   | [] => some []
   | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: rest =>
@@ -8652,7 +7825,6 @@ def decodeTlvBytesToWords : List UInt8 → Option (List U64)
       (b7.toNat <<< 56)
     (decodeTlvBytesToWords rest).map (BitVec.ofNat 64 n :: ·)
   | _ => none
-
 /-- Encode `U64` wire words into little-endian bytes (matching `compute_behavior_id_v3`). -/
 def encodeTlvWordsToBytes (ws : List U64) : List UInt8 :=
   (ws.map (fun w =>
@@ -8664,15 +7836,7 @@ def encodeTlvWordsToBytes (ws : List U64) : List UInt8 :=
     , UInt8.ofNat ((w.toNat >>> 40) % 256)
     , UInt8.ofNat ((w.toNat >>> 48) % 256)
     , UInt8.ofNat ((w.toNat >>> 56) % 256) ])).flatten
-
-/-- Strictly fail-closed structural `BehaviorWire` TLV word-stream decoder matching
-    `encode_behavior_wire_tlv` (`crates/wrela-spec/src/lean_emit.rs`):
-    - Validates `specKindTag ∈ 3..9`, boolean flags `∈ {0, 1}`, type grades `∈ {0, 1, 4, 5}`,
-      `TypeWire` tags `0..21`, `Expr` tags `0..57`, `BinOp` `0..19`, `LValue` `0..2`,
-      `HandlerStmt` `0..10`, `ChunkStmt` `0..5`, `VocabItem` `0..8`, `HyperBody` `0..2`,
-      top-level item tags `{3..8, 100..113}`, and strictly positive rational denominators;
-    - Rejects truncated frames, length-prefix overflow (`n > rem.length`), unknown tags,
-      and trailing unconsumed words inside any item frame or at the top level. -/
+/-- Strictly fail-closed structural `BehaviorWire` TLV word-stream decoder matching `encode_behavior_wire_tlv` (`crates/wrela-spec/src/lean_emit.rs`): - Validates `specKindTag ∈ 3..9`, boolean flags `∈ {0, 1}`, type grades `∈ {0, 1, 4, 5}`, `TypeWire` tags `0..21`, `Expr` tags `0..57`, `BinOp` `0..19`, `LValue` `0..2`, `HandlerStmt` `0..10`, `ChunkStmt` `0..5`, `VocabItem` `0..8`, `HyperBody` `0..2`, top-level item tags `{3..8, 100..113}`, and strictly positive rational denominators; - Rejects truncated frames, length-prefix overflow (`n > rem.length`), unknown tags, and trailing unconsumed words inside any item frame or at the top level. -/
 def decodeBehaviorTlvWords (ws : List U64) : Option DecodedBehaviorTlv :=
   match ws with
   | specKindTag :: stratLevel :: prodW :: recoverSteps :: hypW :: pbW :: odeW :: ws =>
@@ -8725,7 +7889,7 @@ where
     | 6 => ptags == [6#64]
     | 7 => ptags == [7#64]
     | 8 => ptags == [8#64]
-    | 9 => ptags.isEmpty && items.any (fun it => it.tag == 105#64)
+    | 9 => ptags.isEmpty && items.any (fun it => it.tag == 105#64 || it.tag == 113#64)
     | _ => false
   stratLevelOk (stratLevel : U64) (items : List DecodedTlvItem) : Bool :=
     match items.filter (fun it => it.tag == 102#64) with
@@ -8843,8 +8007,7 @@ where
       | 17 | 25 | 37 | 38 =>
         Option.bind (skipHash s) (fun s =>
           Option.bind (decExpr fuel s) (fun s => Option.bind (decExpr fuel s) (decExpr fuel)))
-      | 18 | 19 | 20 | 22 | 23 | 34 | 46 | 49 | 54 | 56 =>
-        Option.bind (decExpr fuel s) (decExpr fuel)
+      | 18 | 19 | 20 | 22 | 23 | 34 | 46 | 49 | 54 | 56 => Option.bind (decExpr fuel s) (decExpr fuel)
       | 29 => skipMany (decExpr fuel) s
       | 30 => Option.bind (skipHash s) (skipMany (fun r => Option.bind (skipHash r) (decExpr fuel)))
       | 31 => Option.bind (seq [skipHash, skipHash] s) (skipMany (decExpr fuel))
@@ -9022,34 +8185,18 @@ where
         | some item => some (item, rest.drop frameLen.toNat)
         | none      => none
     | [] => none
-
 /-- Top-level fail-closed byte-level `BehaviorWire` TLV decoder (`List UInt8 → Option DecodedBehaviorTlv`). -/
 def decodeBehaviorTlv (bs : List UInt8) : Option DecodedBehaviorTlv :=
   decodeTlvBytesToWords bs >>= decodeBehaviorTlvWords
-
-/-- Sample valid `Pure` TLV wire frame (`spec id_u64 { input x : U64; output y : U64; ensure y == x }`)
-    matching `encode_behavior_wire_tlv` word-for-word. -/
+/-- Sample valid `Pure` TLV wire frame (`spec id_u64 { input x : U64; output y : U64; ensure y == x }`) matching `encode_behavior_wire_tlv` word-for-word. -/
 private def samplePureTlvItemWords : List U64 :=
-  [ 3#64                           -- TopItem::Pure tag
-  , 1#64, 2#64, 3#64, 4#64         -- name hash
-  , 0#64                           -- vocab_uses len = 0
-  , 0#64                           -- params len = 0
-  , 1#64, 10#64, 0#64, 0#64, 0#64, 0#64, 0#64  -- inputs: [x : U64 (grade=0, tag=0)]
-  , 0#64                           -- entropies len = 0
-  , 1#64, 11#64, 0#64, 0#64, 0#64, 0#64, 0#64  -- outputs: [y : U64 (grade=0, tag=0)]
-  , 0#64                           -- requires len = 0
-  , 1#64, 57#64, 4#64, 3#64, 11#64, 0#64, 0#64, 0#64, 3#64, 10#64, 0#64, 0#64, 0#64  -- ensures: [y == x]
-  , 0#64                           -- hypers len = 0
-  , 0#64 ]                         -- tie = Any
-
+  [ 3#64, 1#64, 2#64, 3#64, 4#64, 0#64, 0#64, 1#64, 10#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64,
+    1#64, 11#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64,
+    1#64, 57#64, 4#64, 3#64, 11#64, 0#64, 0#64, 0#64, 3#64, 10#64, 0#64, 0#64, 0#64, 0#64, 0#64 ]
 private def samplePureTlvWords : List U64 :=
   [ 3#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 1#64
   , BitVec.ofNat 64 samplePureTlvItemWords.length ] ++ samplePureTlvItemWords
-
-/-- Unit theorems proving `decodeBehaviorTlv` accepts valid encoded TLV frames and fails closed
-    (`none`) on truncated frames, non-8-byte alignment, trailing bytes, unknown tags, bad grades,
-    length-prefix overflow, header-kind mismatch, 0 primary spec items, duplicate primary spec
-    items, and header/item stratification-level mismatch. -/
+/-- Unit theorems proving `decodeBehaviorTlv` accepts valid encoded TLV frames and fails closed (`none`) on truncated frames, non-8-byte alignment, trailing bytes, unknown tags, bad grades, length-prefix overflow, header-kind mismatch, 0 primary spec items, duplicate primary spec items, and header/item stratification-level mismatch. -/
 theorem decodeBehaviorTlv_valid_and_fail_closed :
     (decodeBehaviorTlv (encodeTlvWordsToBytes samplePureTlvWords)).isSome = true ∧
     (decodeBehaviorTlv (encodeTlvWordsToBytes samplePureTlvWords)).map (·.specKindTag) = some 3#64 ∧
@@ -9080,77 +8227,37 @@ theorem decodeBehaviorTlv_valid_and_fail_closed :
           rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### Core #3 Linear Resource Witnesses (Negative Duplication & Positive DMA Lifecycle) -/
-
 /-- Canonical linear `DmaBuf` struct matching `specs/v4/linear_dma_buffer.wrela`. -/
 def extLinearDmaBufStruct : ExtStructDecl where
   name := "DmaBuf"
   isLinear := true
   fields := [("slot", .u64), ("phys_addr", .u64), ("cap", .u64), ("used_len", .u64), ("ticket", .u64)]
-
 /-- Adversarial `ExtMachineSpec` whose handler duplicates a `linear DmaBuf` (`[buf, buf]`). -/
 def extLinearDupMachine : ExtMachineSpec where
-  name := "linear_dup_cheat"
-  params := []
-  structs := [extLinearDmaBufStruct]
-  enums := []
-  defs := []
-  vocabs := []
-  states := []
-  effects := []
-  externPorts := []
-  entropies := []
-  invariants := []
-  recovers := []
-  hypers := []
-  handlers :=
-    [{ name   := "dup_buf"
-       cmdId  := 0
-       params := [{ name := "buf", ty := .graded true .pub (.named "DmaBuf") }]
-       okTy   := .array (.graded true .pub (.named "DmaBuf")) 2 2
-       stmts  := [.replyOk (.arrayLit [.var "buf", .var "buf"])] }]
-
+  name := "linear_dup_cheat"; params := []; structs := [extLinearDmaBufStruct]; enums := []; defs := []; vocabs := []
+  states := []; effects := []; externPorts := []; entropies := []; invariants := []; recovers := []; hypers := []
+  handlers := [{ name := "dup_buf", cmdId := 0, params := [{ name := "buf", ty := .graded true .pub (.named "DmaBuf") }],
+                 okTy := .array (.graded true .pub (.named "DmaBuf")) 2 2,
+                 stmts := [.replyOk (.arrayLit [.var "buf", .var "buf"])] }]
 /-- Valid linear DMA machine mirroring `specs/v4/linear_dma_buffer.wrela` (`acquire`, `fill`, `submit`). -/
 def extLinearValidDmaMachine : ExtMachineSpec where
-  name := "linear_dma_valid"
-  params := []
-  structs := [extLinearDmaBufStruct]
-  enums := []
-  defs := []
-  vocabs := []
+  name := "linear_dma_valid"; params := []; structs := [extLinearDmaBufStruct]; enums := []; defs := []; vocabs := []
   states := [{ name := "owners", durability := .durable, ty := .array .u64 8 8, init := none }]
-  effects := [{ name := "dma_submit_hw", tag := 0,
-                params := [⟨"phys_addr", .u64⟩, ⟨"byte_len", .u64⟩, ⟨"ticket", .u64⟩] }]
-  externPorts := []
-  entropies := []
-  invariants := []
-  recovers := []
-  hypers := []
+  effects := [{ name := "dma_submit_hw", tag := 0, params := [⟨"phys_addr", .u64⟩, ⟨"byte_len", .u64⟩, ⟨"ticket", .u64⟩] }]
+  externPorts := []; entropies := []; invariants := []; recovers := []; hypers := []
   handlers :=
-    [ { name := "fill", cmdId := 0
-        params := [⟨"buf", .graded true .pub (.named "DmaBuf")⟩]
-        okTy := .graded true .pub (.named "DmaBuf")
-        stmts :=
-          [ .req (.binOp .lt (.field (.var "buf") "slot") (.u64Lit 8#64))
-          , .replyOk (.structLit "DmaBuf"
-              [ ("slot", .field (.var "buf") "slot")
-              , ("phys_addr", .field (.var "buf") "phys_addr")
-              , ("cap", .field (.var "buf") "cap")
-              , ("used_len", .u64Lit 16#64)
-              , ("ticket", .field (.var "buf") "ticket") ]) ] }
-    , { name := "submit", cmdId := 1
-        params := [⟨"buf", .graded true .pub (.named "DmaBuf")⟩]
-        okTy := .u64
-        stmts :=
-          [ .req (.binOp .lt (.field (.var "buf") "slot") (.u64Lit 8#64))
-          , .nextAssign (.index (.var "owners") (.field (.var "buf") "slot")) (.u64Lit 2#64)
-          , .emitEff "dma_submit_hw" 0
-              [.field (.var "buf") "phys_addr", .field (.var "buf") "used_len", .field (.var "buf") "ticket"]
-          , .replyOk (.field (.var "buf") "ticket") ] } ]
-
-/-- **Negative Linear Soundness Witness (`ext_linear_dup_fails_denote_and_totalCorrect`):**
-    A linear-duplicating handler CANNOT satisfy `denoteExtMachineValid` OR `TotalCorrectExtSpec`
-    for ANY RV64IM binary and ANY `CostBound`, while the valid DMA lifecycle (`fill`/`submit`)
-    passes `extMachineLinearOk`! -/
+    [ { name := "fill", cmdId := 0, params := [⟨"buf", .graded true .pub (.named "DmaBuf")⟩],
+        okTy := .graded true .pub (.named "DmaBuf"),
+        stmts := [.req (.binOp .lt (.field (.var "buf") "slot") (.u64Lit 8#64)),
+          .replyOk (.structLit "DmaBuf" [("slot", .field (.var "buf") "slot"),
+            ("phys_addr", .field (.var "buf") "phys_addr"), ("cap", .field (.var "buf") "cap"),
+            ("used_len", .u64Lit 16#64), ("ticket", .field (.var "buf") "ticket")])] }
+    , { name := "submit", cmdId := 1, params := [⟨"buf", .graded true .pub (.named "DmaBuf")⟩], okTy := .u64,
+        stmts := [.req (.binOp .lt (.field (.var "buf") "slot") (.u64Lit 8#64)),
+          .nextAssign (.index (.var "owners") (.field (.var "buf") "slot")) (.u64Lit 2#64),
+          .emitEff "dma_submit_hw" 0 [.field (.var "buf") "phys_addr", .field (.var "buf") "used_len", .field (.var "buf") "ticket"],
+          .replyOk (.field (.var "buf") "ticket")] } ]
+/-- **Negative Linear Soundness Witness (`ext_linear_dup_fails_denote_and_totalCorrect`):** A linear-duplicating handler CANNOT satisfy `denoteExtMachineValid` OR `TotalCorrectExtSpec` for ANY RV64IM binary and ANY `CostBound`, while the valid DMA lifecycle (`fill`/`submit`) passes `extMachineLinearOk`! -/
 theorem ext_linear_dup_fails_denote_and_totalCorrect
     (words : List InstWord) (cb : CostBound) (st args : List ExtVal) (out : ExtMachineOut) :
     ¬ denoteExtMachineValid extLinearDupMachine st 0#64 args out ∧
@@ -9161,51 +8268,31 @@ theorem ext_linear_dup_fails_denote_and_totalCorrect
     have hlin : extHandlerLinearOk extLinearDupMachine (extLinearDupMachine.handlers[0]'(by decide)) = true :=
       hval.1
     have hfalse : extHandlerLinearOk extLinearDupMachine (extLinearDupMachine.handlers[0]'(by decide)) = false := rfl
-    rw [hfalse] at hlin
-    exact Bool.noConfusion hlin
+    rw [hfalse] at hlin; exact Bool.noConfusion hlin
   · intro htc
     have hlin : extMachineLinearOk extLinearDupMachine = true := htc.2.2.1
     have hfalse : extMachineLinearOk extLinearDupMachine = false := rfl
-    rw [hfalse] at hlin
-    exact Bool.noConfusion hlin
+    rw [hfalse] at hlin; exact Bool.noConfusion hlin
 
 /-! ### Effect-Free Stream `x12 = 0` Negative Witness -/
-
 /-- Effect-free productive stream (`extStmtsHasEmit = false`) updating `acc := x` and replying `x`. -/
 def extEffectFreeStream : ExtStreamSpec where
-  name := "effect_free_stream"
-  params := []
-  structs := []
-  enums := []
-  defs := []
-  vocabs := []
+  name := "effect_free_stream"; params := []; structs := []; enums := []; defs := []; vocabs := []
   states := [{ name := "acc", durability := .durable, ty := .u64, init := some (.u64Lit 0#64) }]
-  inputs := [{ name := "x", ty := .u64 }]
-  outputs := [{ name := "y", ty := .u64 }]
-  entropies := []
-  invariants := []
-  chunkStmts := [.nextAssign (.var "acc") (.var "x"), .replyOk (.var "x")]
-  requires := []
-  ensures := []
-  hypers := []
-  productive := true
-
-/-- Rogue RV64IM stream binary that computes the exact valid post-state and output (`acc' = x, y = x`),
-    yet smuggles an undeclared effect by returning `x12 = 1#64`! -/
+  inputs := [{ name := "x", ty := .u64 }]; outputs := [{ name := "y", ty := .u64 }]
+  entropies := []; invariants := []; chunkStmts := [.nextAssign (.var "acc") (.var "x"), .replyOk (.var "x")]
+  requires := []; ensures := []; hypers := []; productive := true
+/-- Rogue RV64IM stream binary that computes the exact valid post-state and output (`acc' = x, y = x`), yet smuggles an undeclared effect by returning `x12 = 1#64`! -/
 def extRogueStreamX12Prog : List InstWord :=
   [ encode (.LD   .x5 .x10 8#12)   -- +0:  x5 := mem[IN_BASE + 8] (input x)
   , encode (.SD   .x16 .x5 0#12)   -- +4:  mem[OUT_BASE + 0] := x (post-state acc')
   , encode (.SD   .x16 .x5 8#12)   -- +8:  mem[OUT_BASE + 8] := x (output y)
   , encode (.ADDI .x12 .x0 1#12)   -- +12: ROGUE: x12 := 1 (undeclared effect smuggling!)
   , encode (.JALR .x0 .x1 0#12) ]  -- +16: return to HALT_ADDR
-
-/-- **Negative Stream Effect-Smuggling Witness (`ext_stream_nonzero_x12_fails_totalCorrect`):**
-    An effect-free stream binary leaving `x12 = 1#64` CANNOT satisfy `TotalCorrectExtSpec`
-    for ANY `CostBound`, even when its post-state and outputs match the specification! -/
+/-- **Negative Stream Effect-Smuggling Witness (`ext_stream_nonzero_x12_fails_totalCorrect`):** An effect-free stream binary leaving `x12 = 1#64` CANNOT satisfy `TotalCorrectExtSpec` for ANY `CostBound`, even when its post-state and outputs match the specification! -/
 theorem ext_stream_nonzero_x12_fails_totalCorrect (cb : CostBound) :
     ¬ TotalCorrectExtSpec (.stream extEffectFreeStream) extRogueStreamX12Prog cb := by
-  intro htc
-  obtain ⟨_, hlen, _, _, _, _, hrun⟩ := htc
+  intro htc; obtain ⟨_, hlen, _, _, _, _, hrun⟩ := htc
   have hdom : extStreamDomain extEffectFreeStream [.u64 0#64] := by
     refine ⟨(fun _ h => nomatch h), ⟨rfl, fun i hi _ => ?_⟩, (fun _ h => nomatch h)⟩
     have h0 : i = 0 := by simp [extEffectFreeStream] at hi; omega
@@ -9217,8 +8304,7 @@ theorem ext_stream_nonzero_x12_fails_totalCorrect (cb : CostBound) :
     subst h0; rfl
   have hstep := hrun [.u64 0#64] [.u64 7#64] (fun _ => 0#64) (fun _ => .es16) hdom
   have hemp : extEffectFreeStream.entropies.isEmpty = true := rfl
-  simp only [hemp, ↓reduceIte] at hstep
-  obtain ⟨steps, s', _, _, hrS, hhalt, _, _, hx12Zero, _, _, _⟩ := hstep hadm
+  simp only [hemp, ↓reduceIte] at hstep; obtain ⟨steps, s', _, _, hrS, hhalt, _, _, hx12Zero, _, _, _⟩ := hstep hadm
   let s0 := initExtStreamState extEffectFreeStream extRogueStreamX12Prog [.u64 0#64] [.u64 7#64] none
   have hs0pc : s0.pc = CODE_BASE := rfl
   have hs0x10 : s0.getReg .x10 = IN_BASE := rfl
@@ -9268,14 +8354,10 @@ theorem ext_stream_nonzero_x12_fails_totalCorrect (cb : CostBound) :
   have hnoEmit : extStmtsHasEmit extEffectFreeStream.chunkStmts = false := by
     simp [extEffectFreeStream, extStmtsHasEmit]
   have hz : s5.getReg .x12 = 0#64 := hx12Zero hnoEmit
-  rw [hs5x12] at hz
-  exact absurd hz (by decide)
+  rw [hs5x12] at hz; exact absurd hz (by decide)
 
 /-! ### Core Builtins Exact & Fail-Closed Unit Witness -/
-
-/-- Unit theorems verifying exact integer/bitvector Core builtins (`clamp`, `has_key`, `sample_u64`,
-    `sample_range`, `forward`/`inverse`) and strict fail-closed rejection of `new_chan`, OOB
-    `bag_count`, malformed Core arity, and unknown builtins. -/
+/-- Unit theorems verifying exact integer/bitvector Core builtins (`clamp`, `has_key`, `sample_u64`, `sample_range`, `forward`/`inverse`) and strict fail-closed rejection of `new_chan`, OOB `bag_count`, malformed Core arity, and unknown builtins. -/
 theorem ext_core_builtins_exact_and_fail_closed :
     evalExtBuiltin {} "clamp" [.i64 15, .i64 0, .i64 10] = some (.i64 10) ∧
     evalExtBuiltin {} "clamp" [.i64 (-5), .i64 0, .i64 10] = some (.i64 0) ∧
@@ -9296,5 +8378,4 @@ theorem ext_core_builtins_exact_and_fail_closed :
     evalExtExpr 8 { relateFwd := some (fun v => some v), relateInv := some (fun v => some v) }
       (.call "inverse" [.u64Lit 7#64]) = .u64 7#64 :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
 end WrelaCore.Constitution.ExtendedSpec
