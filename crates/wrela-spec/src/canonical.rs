@@ -3,24 +3,26 @@ use std::fmt::Write;
 
 use crate::ast::{
     AssumeClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm, ChannelMode,
-    ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DeadlineClause, DefDecl, DeployBlock,
-    DeployMetricValue, DimExpr, Durability, EntropyDecl, EnumDecl, Expr, ExternPortDecl,
-    FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock, InductiveDecl, LValue,
-    LValueSegment, MachineSpec, NetworkModel, OnHandler, ParamDecl, PickTiePolicy, ProtocolBlock,
-    PureSpec, PureTiePolicy, RelateSpec, ReplyKind, Secrecy, SpecError, SpecFile, Spanned,
-    StateDecl, StreamSpec, StructDecl, TargetClause, TargetOpt, TargetOptValue, TopItem, TypeExpr,
-    UseVocabDecl, VocabBlock, VocabItem, WithinStepsBound,
+    ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DeadlineClause, DefDecl, DefaultKind,
+    DefaultsBlock, DeployBlock, DeployMetricValue, DimExpr, Durability, EntropyDecl, EnumDecl,
+    Expr, ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
+    InductiveDecl, LValue, LValueSegment, MachineSpec, NetworkModel, OnHandler, ParamDecl,
+    PickTiePolicy, ProtocolBlock, PureSpec, PureTiePolicy, RelateSpec, ReplyKind, Secrecy,
+    SpecError, SpecFile, Spanned, StateDecl, StreamSpec, StructDecl, TargetClause, TargetOpt,
+    TargetOptValue, TopItem, TypeExpr, UseVocabDecl, VocabBlock, VocabItem, WithinStepsBound,
 };
 use crate::checker::{
     BudgetExpr, DeployBudgetV3Spec, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind,
     ExternPortMeta, HandlerMeta, LoweredSpec, LoweredSpecV3, SpecV3Metadata, StateFieldMeta,
+    gcd_u128,
 };
 use crate::lean_emit::{
     CostBound, emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
-    emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean, encode_behavior_wire,
-    encode_deploy_wire,
+    emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean,
+    encode_behavior_wire_tlv, encode_deploy_wire,
 };
 use crate::sha256::{BehaviorId, DeployId, Hasher};
+use crate::vocab::resolve_vocabs_for_file;
 
 const BEHAVIOR_DOMAIN_TAG: &str = "wrela.behavior.v2";
 const DEPLOY_DOMAIN_TAG: &str = "wrela.deploy.v2";
@@ -117,9 +119,14 @@ impl CheckedSpec {
         )
     }
 
-    /// Encodes behavioral semantics strictly without `budget`, numeric `within B steps`, or `deploy`.
+    /// Encodes behavioral semantics structurally as TLV strictly without `budget`, numeric
+    /// `within B steps`, or `deploy`.
     pub fn encode_behavior_wire(&self) -> Vec<u64> {
-        encode_behavior_wire(&self.canonical_behavior, &self.v3_meta)
+        let (child_bids, max_hops): (&[(String, BehaviorId)], Option<u64>) = match &self.lowered {
+            LoweredSpec::Compose(c) => (&c.child_behavior_ids, Some(c.max_hops)),
+            _ => (&[], None),
+        };
+        encode_behavior_wire_tlv(&self.ast, &self.v3_meta, child_bids, max_hops)
     }
 
     /// Encodes all deployment, budget, numeric `within B steps`, topology, telemetry, and critic clauses.
@@ -263,39 +270,48 @@ pub fn compute_deploy_id_v3(
 fn type_is_secret_with_structs(
     ty: &TypeExpr,
     structs: &HashMap<&str, &StructDecl>,
-    visited: &mut HashSet<String>,
+    memo: &mut HashMap<String, bool>,
+    visiting: &mut HashSet<String>,
 ) -> bool {
     if ty.is_secret() {
         return true;
     }
     match ty {
-        TypeExpr::Graded { inner, .. } => type_is_secret_with_structs(&inner.node, structs, visited),
+        TypeExpr::Graded { inner, .. } => {
+            type_is_secret_with_structs(&inner.node, structs, memo, visiting)
+        }
         TypeExpr::Array { elem, .. }
         | TypeExpr::Set { elem, .. }
-        | TypeExpr::Chan { elem } => type_is_secret_with_structs(&elem.node, structs, visited),
+        | TypeExpr::Chan { elem } => {
+            type_is_secret_with_structs(&elem.node, structs, memo, visiting)
+        }
         TypeExpr::Map { key, val, .. } => {
-            type_is_secret_with_structs(&key.node, structs, visited)
-                || type_is_secret_with_structs(&val.node, structs, visited)
+            type_is_secret_with_structs(&key.node, structs, memo, visiting)
+                || type_is_secret_with_structs(&val.node, structs, memo, visiting)
         }
         TypeExpr::Option { inner } | TypeExpr::Dist { inner } => {
-            type_is_secret_with_structs(&inner.node, structs, visited)
+            type_is_secret_with_structs(&inner.node, structs, memo, visiting)
         }
         TypeExpr::Result { ok, err } => {
-            type_is_secret_with_structs(&ok.node, structs, visited)
+            type_is_secret_with_structs(&ok.node, structs, memo, visiting)
                 || err
                     .as_ref()
-                    .is_some_and(|e| type_is_secret_with_structs(&e.node, structs, visited))
+                    .is_some_and(|e| type_is_secret_with_structs(&e.node, structs, memo, visiting))
         }
         TypeExpr::Named(name) => {
-            if !visited.insert(name.clone()) {
+            if let Some(&cached) = memo.get(name.as_str()) {
+                return cached;
+            }
+            if !visiting.insert(name.clone()) {
                 return false;
             }
             let res = structs.get(name.as_str()).is_some_and(|st| {
                 st.fields
                     .iter()
-                    .any(|f| type_is_secret_with_structs(&f.ty.node, structs, visited))
+                    .any(|f| type_is_secret_with_structs(&f.ty.node, structs, memo, visiting))
             });
-            visited.remove(name);
+            visiting.remove(name.as_str());
+            memo.insert(name.clone(), res);
             res
         }
         _ => false,
@@ -329,29 +345,90 @@ fn push_unique_str(list: &mut Vec<String>, item: &str) {
     }
 }
 
-fn compute_child_machine_v3_meta(file: &SpecFile, m: &MachineSpec) -> SpecV3Metadata {
+fn build_child_machine_slice(file: &SpecFile, m: &MachineSpec) -> SpecFile {
+    let mut items = Vec::new();
+    for item in &file.items {
+        match item {
+            TopItem::Import(_)
+            | TopItem::UseVocab(_)
+            | TopItem::Stratified(_)
+            | TopItem::Param(_)
+            | TopItem::Principal(_)
+            | TopItem::Vocab(_)
+            | TopItem::ExternPort(_)
+            | TopItem::Struct(_)
+            | TopItem::Enum(_)
+            | TopItem::Def(_)
+            | TopItem::Inductive(_) => items.push(item.clone()),
+            TopItem::Hyperproperty(hp) if hp.target.node == m.name.node => {
+                items.push(item.clone());
+            }
+            TopItem::Machine(cand) if cand.name.node == m.name.node => {
+                items.push(item.clone());
+            }
+            _ => {}
+        }
+    }
+    SpecFile { items }
+}
+
+fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> SpecV3Metadata {
     let mut strat_level = 0u64;
     let mut structs: HashMap<&str, &StructDecl> = HashMap::new();
     let mut linear_structs: HashSet<&str> = HashSet::new();
-    for item in &file.items {
+    let mut has_top_hyper = false;
+    let mut linear_types: Vec<String> = Vec::new();
+    let mut extern_ports: Vec<ExternPortMeta> = Vec::new();
+
+    for item in &child_file.items {
         match item {
             TopItem::Stratified(s) => strat_level = s.level,
             TopItem::Struct(st) => {
                 structs.insert(st.name.node.as_str(), st);
                 if st.is_linear {
                     linear_structs.insert(st.name.node.as_str());
+                    push_unique_str(&mut linear_types, &st.name.node);
                 }
+            }
+            TopItem::ExternPort(ep) => {
+                extern_ports.push(ExternPortMeta {
+                    name: ep.name.node.clone(),
+                    effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
+                    events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
+                    assumptions: ep
+                        .assumes
+                        .iter()
+                        .map(|a| canonical_expr_string(&a.expr.node))
+                        .collect(),
+                });
             }
             TopItem::Vocab(vb) => {
                 for vi in &vb.items {
-                    if let VocabItem::Struct(st) = vi {
-                        structs.insert(st.name.node.as_str(), st);
-                        if st.is_linear {
-                            linear_structs.insert(st.name.node.as_str());
+                    match vi {
+                        VocabItem::Struct(st) => {
+                            structs.insert(st.name.node.as_str(), st);
+                            if st.is_linear {
+                                linear_structs.insert(st.name.node.as_str());
+                                push_unique_str(&mut linear_types, &st.name.node);
+                            }
                         }
+                        VocabItem::ExternPort(ep) => {
+                            extern_ports.push(ExternPortMeta {
+                                name: ep.name.node.clone(),
+                                effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
+                                events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
+                                assumptions: ep
+                                    .assumes
+                                    .iter()
+                                    .map(|a| canonical_expr_string(&a.expr.node))
+                                    .collect(),
+                            });
+                        }
+                        _ => {}
                     }
                 }
             }
+            TopItem::Hyperproperty(_) => has_top_hyper = true,
             _ => {}
         }
     }
@@ -362,18 +439,21 @@ fn compute_child_machine_v3_meta(file: &SpecFile, m: &MachineSpec) -> SpecV3Meta
         spec_kind: ExtendedSpecKind::Machine,
         stratification_level: strat_level,
         recover_steps: m.recovers.iter().map(|r| r.steps).min(),
-        has_hyperproperty: !m.hypers.is_empty(),
+        has_hyperproperty: has_top_hyper || !m.hypers.is_empty(),
         has_persist_barrier: m
             .handlers
             .iter()
             .any(|h| stmts_have_persist_barrier(&h.body)),
         has_ode: !m.odes.is_empty(),
+        linear_types,
+        extern_ports,
         ..SpecV3Metadata::default()
     };
 
+    let mut secret_memo: HashMap<String, bool> = HashMap::new();
+    let mut visiting: HashSet<String> = HashSet::new();
     for st in &m.states {
-        let mut visited = HashSet::new();
-        if type_is_secret_with_structs(&st.ty.node, &structs, &mut visited) {
+        if type_is_secret_with_structs(&st.ty.node, &structs, &mut secret_memo, &mut visiting) {
             push_unique_str(&mut meta.secret_fields, &st.name.node);
         }
     }
@@ -430,13 +510,14 @@ fn compute_child_machine_behavior_id(
     m: &MachineSpec,
     defaults_bytes: &[u8],
 ) -> BehaviorId {
-    let mut m_canon = String::new();
-    write_canonical_machine(&mut m_canon, m);
-    if m.is_v3_plus_behavior() {
-        let child_meta = compute_child_machine_v3_meta(file, m);
-        let beh_wire = encode_behavior_wire(&m_canon, &child_meta);
+    let child_file = build_child_machine_slice(file, m);
+    if child_file.has_v3_plus_behavior() {
+        let child_meta = compute_child_machine_v3_meta(&child_file, m);
+        let beh_wire = encode_behavior_wire_tlv(&child_file, &child_meta, &[], None);
         compute_behavior_id_v3(defaults_bytes, &beh_wire)
     } else {
+        let mut m_canon = String::new();
+        write_canonical_machine(&mut m_canon, m);
         compute_behavior_id(defaults_bytes, &m_canon)
     }
 }
@@ -564,6 +645,7 @@ pub fn canonicalize_behavior(
             }
             TopItem::Crn(crn) => write_canonical_crn(&mut out, crn),
             TopItem::Hyperproperty(hp) => write_canonical_hyperproperty(&mut out, hp),
+            TopItem::Defaults(d) => write_canonical_defaults(&mut out, d),
             TopItem::Deploy(_) => {
                 // STRICTLY EXCLUDED from BehaviorId!
             }
@@ -881,16 +963,21 @@ fn write_canonical_target_opts(out: &mut String, opts: &[TargetOpt]) {
     }
 }
 
-pub(crate) fn canonical_budget_expr_string(expr: &BudgetExprAst) -> String {
-    let mut out = String::new();
-    write_canonical_budget_expr(&mut out, expr);
-    out
-}
-
 pub(crate) fn canonical_expr_string(expr: &Expr) -> String {
     let mut out = String::new();
     write_canonical_expr(&mut out, expr);
     out
+}
+
+fn normalize_budget_rat(num: u64, den: u64) -> (u64, u64) {
+    if den == 0 {
+        return (num, 0);
+    }
+    if num == 0 {
+        return (0, 1);
+    }
+    let g = gcd_u128(u128::from(num), u128::from(den)) as u64;
+    (num / g, den / g)
 }
 
 pub(crate) fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst) {
@@ -900,7 +987,8 @@ pub(crate) fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst
         }
         match &term.node {
             BudgetTerm::Linear { num, den, array } => {
-                let _ = write!(out, "{num}/{den}*len({})", array.node);
+                let (rn, rd) = normalize_budget_rat(*num, *den);
+                let _ = write!(out, "{rn}/{rd}*len({})", array.node);
             }
             BudgetTerm::Quadratic {
                 coeff,
@@ -916,7 +1004,8 @@ pub(crate) fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst
                 let _ = write!(out, "{c}");
             }
             BudgetTerm::DimLinear { num, den, dim } => {
-                let _ = write!(out, "{num}/{den}*");
+                let (rn, rd) = normalize_budget_rat(*num, *den);
+                let _ = write!(out, "{rn}/{rd}*");
                 write_canonical_budget_dim(out, dim);
             }
             BudgetTerm::DimQuadratic { coeff, dim1, dim2 } => {
@@ -936,7 +1025,8 @@ pub(crate) fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst
                 dim1,
                 dim2,
             } => {
-                let _ = write!(out, "{num}/{den}*");
+                let (rn, rd) = normalize_budget_rat(*num, *den);
+                let _ = write!(out, "{rn}/{rd}*");
                 write_canonical_budget_dim(out, dim1);
                 out.push_str("*log2(");
                 write_canonical_budget_dim(out, dim2);
@@ -944,6 +1034,19 @@ pub(crate) fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst
             }
         }
     }
+}
+
+fn write_canonical_defaults(out: &mut String, d: &DefaultsBlock) {
+    let _ = writeln!(out, "defaults {} {{", d.name.node);
+    for e in &d.entries {
+        let kind = match e.kind {
+            DefaultKind::Core => "core",
+            DefaultKind::Default => "default",
+        };
+        let val = if e.value { "true" } else { "false" };
+        let _ = writeln!(out, "  {kind} {} = {val}", e.name.node);
+    }
+    out.push_str("}\n");
 }
 
 fn write_canonical_budget_dim(out: &mut String, dim: &BudgetDim) {
@@ -2508,7 +2611,19 @@ fn render_summary_english(
                     ));
                 }
             }
+            TopItem::Defaults(d) => {
+                deploy_sla_lines.push(format!(
+                    "Constitutional defaults \"{}\" ({} flag(s); configuration only, not an executable proof target).",
+                    d.name.node,
+                    d.entries.len()
+                ));
+            }
             TopItem::Vocab(vb) => {
+                deploy_sla_lines.push(format!(
+                    "Domain vocabulary \"{}\" ({} declaration(s); trust boundaries and reusable definitions).",
+                    vb.name.node,
+                    vb.items.len()
+                ));
                 for vi in &vb.items {
                     match vi {
                         VocabItem::UseVocab(uv) => push_unique_str(&mut vocabs, &uv.name.node),
@@ -2614,6 +2729,16 @@ fn render_summary_english(
             TopItem::Compose(c) => {
                 for uv in &c.vocab_uses {
                     push_unique_str(&mut vocabs, &uv.name.node);
+                }
+                for am in &c.at_most {
+                    let among_s = am
+                        .among
+                        .as_ref()
+                        .map_or_else(String::new, |p| format!(" among {}", p.node));
+                    assumed_lines.push(format!(
+                        "[ASSUMED] Fault bound: at most {} of {} faulty{among_s}.",
+                        am.faulty, am.total
+                    ));
                 }
                 proved_lines.push(format!(
                     "[PROVED] {}Composition \"{}\" enforces {} invariant(s) across {} child machine(s).",
@@ -2749,12 +2874,82 @@ fn render_full_english(
     let mut out = String::new();
     let is_v3_behavior = file.has_v3_plus_behavior();
 
-    // Render top-level external ports, imported vocab boundaries, and non-primary vocab [ASSUMED] blocks.
+    // Render top-level metadata, defaults, parameters, principals, ADTs, defs, inductives,
+    // and external ports so Zoom Level 1 is strictly a superset of Zoom Level 0.
     let mut imported_vocabs: Vec<String> = Vec::new();
     for item in &file.items {
         match item {
             TopItem::Import(imp) => push_unique_str(&mut imported_vocabs, &imp.name.node),
             TopItem::UseVocab(uv) => push_unique_str(&mut imported_vocabs, &uv.name.node),
+            TopItem::Stratified(s) => {
+                let _ = writeln!(out, "Stratification level: {}.", s.level);
+            }
+            TopItem::Defaults(d) => {
+                render_defaults_english(&mut out, d);
+            }
+            TopItem::Param(p) if is_v3_behavior => {
+                let _ = writeln!(
+                    out,
+                    "Top-level parameter \"{}\": {} = {}.",
+                    p.name.node,
+                    describe_type(&p.ty.node),
+                    describe_expr(&p.expr.node)
+                );
+            }
+            TopItem::Principal(pr) => {
+                if let Some(ref c) = pr.count {
+                    let _ = writeln!(
+                        out,
+                        "Principal role \"{}\"[{}].",
+                        pr.name.node,
+                        describe_dim(&c.node)
+                    );
+                } else {
+                    let _ = writeln!(out, "Principal role \"{}\".", pr.name.node);
+                }
+            }
+            TopItem::Struct(st) => {
+                let lin = if st.is_linear { "Linear struct" } else { "Struct" };
+                let fields_s = st
+                    .fields
+                    .iter()
+                    .map(|f| format!("{}: {}", f.name.node, describe_type_short(&f.ty.node)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(out, "{lin} \"{}\" {{ {fields_s} }}.", st.name.node);
+            }
+            TopItem::Enum(en) => {
+                let vars_s = en
+                    .variants
+                    .iter()
+                    .map(|v| v.name.node.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(out, "Enum \"{}\" {{ {vars_s} }}.", en.name.node);
+            }
+            TopItem::Def(d) => {
+                let params_s = d
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.name.node, describe_type_short(&p.ty.node)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(
+                    out,
+                    "Definition \"{}\"({params_s}) -> {} = {}.",
+                    d.name.node,
+                    describe_type_short(&d.ret_ty.node),
+                    describe_expr(&d.body.node)
+                );
+            }
+            TopItem::Inductive(ind) => {
+                let _ = writeln!(
+                    out,
+                    "Inductive predicate \"{}\" ({} rule(s)).",
+                    ind.name.node,
+                    ind.rules.len()
+                );
+            }
             TopItem::ExternPort(ep) => render_extern_port_english(&mut out, ep),
             TopItem::Vocab(vb) => {
                 for vi in &vb.items {
@@ -2767,36 +2962,50 @@ fn render_full_english(
         }
     }
 
-    // Check v3+ primary block kinds first when applicable.
+    // Track which behavioral blocks have already been rendered as primary (or as compose children)
+    // so secondary specs in multi-spec files are never hidden in Zoom Level 1!
     let mut rendered_primary = false;
+    let mut rendered_primary_name: Option<String> = None;
     let mut rendered_vocab_primary: Option<&str> = None;
+    let mut rendered_compose_children: HashSet<&str> = HashSet::new();
+
     if is_v3_behavior {
         for item in &file.items {
             match item {
                 TopItem::Stream(s) if s.name.node == lowered.name() => {
                     render_stream_english(&mut out, s, lowered, explicit_step_budget);
                     rendered_primary = true;
+                    rendered_primary_name = Some(s.name.node.clone());
                     break;
                 }
                 TopItem::Relate(r) if r.name.node == lowered.name() => {
                     render_relate_english(&mut out, r, lowered, explicit_step_budget);
                     rendered_primary = true;
+                    rendered_primary_name = Some(r.name.node.clone());
                     break;
                 }
                 TopItem::Protocol(pr) if pr.name.node == lowered.name() => {
                     render_protocol_english(&mut out, pr, lowered, explicit_step_budget);
                     rendered_primary = true;
+                    rendered_primary_name = Some(pr.name.node.clone());
                     break;
                 }
                 TopItem::Crn(crn) if crn.name.node == lowered.name() => {
                     render_crn_english(&mut out, crn, lowered, explicit_step_budget);
                     rendered_primary = true;
+                    rendered_primary_name = Some(crn.name.node.clone());
                     break;
                 }
                 TopItem::Vocab(vb) if vb.name.node == lowered.name() => {
                     render_vocab_english(&mut out, vb);
                     rendered_primary = true;
+                    rendered_primary_name = Some(vb.name.node.clone());
                     rendered_vocab_primary = Some(vb.name.node.as_str());
+                    break;
+                }
+                TopItem::Defaults(d) if d.name.node == lowered.name() => {
+                    rendered_primary = true;
+                    rendered_primary_name = Some(d.name.node.clone());
                     break;
                 }
                 _ => {}
@@ -2812,6 +3021,7 @@ fn render_full_english(
                     _ => None,
                 }) {
                     render_pure_english(&mut out, p, lowered, explicit_step_budget, is_v3_behavior);
+                    rendered_primary_name = Some(p.name.node.clone());
                 }
             }
             LoweredSpec::Machine(_) => {
@@ -2826,6 +3036,7 @@ fn render_full_english(
                         explicit_step_budget,
                         is_v3_behavior,
                     );
+                    rendered_primary_name = Some(m.name.node.clone());
                 }
             }
             LoweredSpec::Compose(_) => {
@@ -2833,6 +3044,12 @@ fn render_full_english(
                     TopItem::Compose(c) if c.name.node == lowered.name() => Some(c),
                     _ => None,
                 }) {
+                    for u in &c.uses {
+                        rendered_compose_children.insert(u.machine.node.as_str());
+                    }
+                    for sp in &c.spawns {
+                        rendered_compose_children.insert(sp.machine.node.as_str());
+                    }
                     render_compose_english(
                         &mut out,
                         file,
@@ -2841,44 +3058,61 @@ fn render_full_english(
                         explicit_step_budget,
                         is_v3_behavior,
                     );
+                    rendered_primary_name = Some(c.name.node.clone());
                 }
             }
         }
     }
 
-    // Always render ALL TopItem::Vocab [ASSUMED] / extern port blocks even when another block is primary.
+    // Render all secondary behavioral specs in multi-spec files so Zoom Level 1 stays consistent
+    // with Zoom Level 0!
+    if is_v3_behavior {
+        for item in &file.items {
+            match item {
+                TopItem::Pure(p) if rendered_primary_name.as_deref() != Some(p.name.node.as_str()) => {
+                    render_pure_english(&mut out, p, lowered, explicit_step_budget, true);
+                }
+                TopItem::Machine(m)
+                    if rendered_primary_name.as_deref() != Some(m.name.node.as_str())
+                        && !rendered_compose_children.contains(m.name.node.as_str()) =>
+                {
+                    render_machine_english(&mut out, m, lowered, explicit_step_budget, true);
+                }
+                TopItem::Stream(s)
+                    if rendered_primary_name.as_deref() != Some(s.name.node.as_str()) =>
+                {
+                    render_stream_english(&mut out, s, lowered, explicit_step_budget);
+                }
+                TopItem::Relate(r)
+                    if rendered_primary_name.as_deref() != Some(r.name.node.as_str()) =>
+                {
+                    render_relate_english(&mut out, r, lowered, explicit_step_budget);
+                }
+                TopItem::Protocol(pr)
+                    if rendered_primary_name.as_deref() != Some(pr.name.node.as_str()) =>
+                {
+                    render_protocol_english(&mut out, pr, lowered, explicit_step_budget);
+                }
+                TopItem::Crn(crn)
+                    if rendered_primary_name.as_deref() != Some(crn.name.node.as_str()) =>
+                {
+                    render_crn_english(&mut out, crn, lowered, explicit_step_budget);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Always render ALL TopItem::Vocab blocks even when another block is primary.
     for item in &file.items {
         if let TopItem::Vocab(vb) = item
             && rendered_vocab_primary != Some(vb.name.node.as_str())
         {
-            for vi in &vb.items {
-                match vi {
-                    VocabItem::ExternPort(ep) => {
-                        let _ = writeln!(
-                            out,
-                            "[ASSUMED] Vocab \"{}\" external port \"{}\":",
-                            vb.name.node, ep.name.node
-                        );
-                        for a in &ep.assumes {
-                            let _ =
-                                writeln!(out, "  - [ASSUMED] {}.", describe_expr(&a.expr.node));
-                        }
-                    }
-                    VocabItem::Assume(a) => {
-                        let _ = writeln!(
-                            out,
-                            "[ASSUMED] Vocab \"{}\": {}.",
-                            vb.name.node,
-                            describe_expr(&a.expr.node)
-                        );
-                    }
-                    _ => {}
-                }
-            }
+            render_vocab_english(&mut out, vb);
         }
     }
 
-    // Collect vocab imports declared inside primary blocks too.
+    // Collect vocab imports declared inside primary/secondary blocks too.
     for item in &file.items {
         let uvs: &[crate::ast::UseVocabDecl] = match item {
             TopItem::Pure(p) => &p.vocab_uses,
@@ -2905,12 +3139,23 @@ fn render_full_english(
             _ => None,
         })
         .collect();
+    let resolved_ext_vocabs: HashMap<String, VocabBlock> = resolve_vocabs_for_file(file, None)
+        .map(|rv| {
+            rv.external_vocabs
+                .into_iter()
+                .map(|vb| (vb.name.node.clone(), vb))
+                .collect()
+        })
+        .unwrap_or_default();
     for v in &imported_vocabs {
         if !local_vocabs.contains(&v.as_str()) {
             let _ = writeln!(
                 out,
                 "[ASSUMED] External vocabulary trust boundary \"{v}\" imported."
             );
+            if let Some(ext_vb) = resolved_ext_vocabs.get(v.as_str()) {
+                render_vocab_english(&mut out, ext_vb);
+            }
         }
     }
 
@@ -2939,6 +3184,26 @@ fn render_full_english(
     out
 }
 
+fn render_defaults_english(out: &mut String, d: &DefaultsBlock) {
+    let _ = writeln!(
+        out,
+        "Constitutional defaults \"{}\" (configuration only; not an executable proof target):",
+        d.name.node
+    );
+    for e in &d.entries {
+        let kind = match e.kind {
+            DefaultKind::Core => "core",
+            DefaultKind::Default => "default",
+        };
+        let _ = writeln!(
+            out,
+            "  - {kind} {} = {}.",
+            e.name.node,
+            if e.value { "true" } else { "false" }
+        );
+    }
+}
+
 fn render_extern_port_english(out: &mut String, ep: &ExternPortDecl) {
     let _ = writeln!(out, "[ASSUMED] External port \"{}\":", ep.name.node);
     for a in &ep.assumes {
@@ -2955,10 +3220,32 @@ fn render_vocab_english(out: &mut String, vb: &VocabBlock) {
                 let _ = writeln!(out, "[ASSUMED] {}.", describe_expr(&a.expr.node));
             }
             VocabItem::Invariant(inv) => {
-                let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
+                let _ = writeln!(
+                    out,
+                    "Vocabulary invariant obligation (checked when imported by an executable spec): {}.",
+                    describe_expr(&inv.node)
+                );
+            }
+            VocabItem::Struct(st) => {
+                let lin = if st.is_linear { "Linear struct" } else { "Struct" };
+                let _ = writeln!(out, "{lin} \"{}\" ({} field(s)).", st.name.node, st.fields.len());
+            }
+            VocabItem::Enum(en) => {
+                let _ = writeln!(
+                    out,
+                    "Enum \"{}\" ({} variant(s)).",
+                    en.name.node,
+                    en.variants.len()
+                );
             }
             VocabItem::Def(d) => {
-                let _ = writeln!(out, "Definition \"{}\" returning {}.", d.name.node, describe_type_short(&d.ret_ty.node));
+                let _ = writeln!(
+                    out,
+                    "Definition \"{}\" returning {} = {}.",
+                    d.name.node,
+                    describe_type_short(&d.ret_ty.node),
+                    describe_expr(&d.body.node)
+                );
             }
             _ => {}
         }
@@ -3114,7 +3401,7 @@ fn render_pure_english(
     if is_v3_behavior {
         let _ = writeln!(
             out,
-            "[PROVED] Static frontend checks (wrela): type, linearity, secrecy, and stratification verified; semantic postconditions and pointwise non-vacuity are discharged by SMT/Lean."
+            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic postconditions and pointwise non-vacuity are lowered to V3Semantics and discharged by SMT/Lean."
         );
     } else {
         let _ = writeln!(
@@ -3372,7 +3659,7 @@ fn render_machine_english(
     if is_v3_behavior {
         let _ = writeln!(
             out,
-            "[PROVED] Static frontend checks (wrela): type, linearity, secrecy, and stratification verified; semantic invariants, per-handler non-vacuity, and rollback are discharged by SMT/Lean."
+            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic invariants, per-handler non-vacuity, and rollback are lowered to V3Semantics and discharged by SMT/Lean."
         );
     } else {
         let mut guarantees = vec![
@@ -3873,7 +4160,7 @@ fn render_compose_english(
     if is_v3_behavior {
         let _ = writeln!(
             out,
-            "[PROVED] Static frontend checks (wrela): composition structure and boundaries verified; semantic invariants, per-handler non-vacuity, and product-state rollback are discharged by SMT/Lean."
+            "[PROVED] Static frontend checks (wrela): composition routes, exposes, acyclicity, secrecy, and boundaries verified; semantic invariants, per-handler non-vacuity, and product-state rollback are lowered to V3Semantics and discharged by SMT/Lean."
         );
     } else {
         let _ = writeln!(

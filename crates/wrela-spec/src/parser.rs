@@ -1,7 +1,8 @@
 use crate::ast::{
     AssumeClause, AtMostClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm,
     ChannelDecl, ChannelMode, ChunkStmt, ComposeEnsureClause, ComposeSpec, CriticBlock,
-    CriticMetric, CrnRuleDecl, CrnSpec, DeadlineClause, DefDecl, DeployBlock, DeployMetricValue,
+    CriticMetric, CrnRuleDecl, CrnSpec, DeadlineClause, DefDecl, DefaultEntry, DefaultKind,
+    DefaultsBlock, DeployBlock, DeployMetricValue,
     DeployRequireClause, DimExpr, Durability, DurationLit, DurationUnit, EffectDecl, EnumDecl,
     EnumVariantDecl, EntropyDecl, EventDecl, ExposeEffectDecl, ExposeHandlerDecl, Expr,
     ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
@@ -386,6 +387,9 @@ impl<'a> Parser<'a> {
         self.skip_semicolons();
         while !self.check(&TokenKind::Eof) {
             match self.peek().kind {
+                TokenKind::KwDefaults => {
+                    items.push(TopItem::Defaults(self.parse_defaults_block()?))
+                }
                 TokenKind::KwImport => items.push(TopItem::Import(self.parse_import_decl()?)),
                 TokenKind::KwUse => items.push(TopItem::UseVocab(self.parse_use_vocab_clause()?)),
                 TokenKind::KwStratified => {
@@ -427,7 +431,7 @@ impl<'a> Parser<'a> {
                     return Err(SpecError::Parse {
                         span: tok.span,
                         message: format!(
-                            "expected top-level declaration ('spec', 'machine', 'compose', 'deploy', 'stream', 'relate', 'protocol', 'crn', 'vocab', 'struct', 'enum', 'def', 'inductive', 'param', 'extern', 'import', 'use vocab', 'principal', 'stratified', or 'hyperproperty'), found {:?}",
+                            "expected top-level declaration ('defaults', 'spec', 'machine', 'compose', 'deploy', 'stream', 'relate', 'protocol', 'crn', 'vocab', 'struct', 'enum', 'def', 'inductive', 'param', 'extern', 'import', 'use vocab', 'principal', 'stratified', or 'hyperproperty'), found {:?}",
                             tok.kind
                         ),
                     });
@@ -443,6 +447,58 @@ impl<'a> Parser<'a> {
             });
         }
         Ok(SpecFile { items })
+    }
+
+    fn parse_defaults_block(&mut self) -> Result<DefaultsBlock, SpecError> {
+        let start = self.expect(&TokenKind::KwDefaults, "'defaults'")?;
+        let name = self.expect_ident("defaults block")?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut entries = Vec::new();
+        self.skip_semicolons();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            let kind_tok = self.expect_ident("defaults entry kind ('core' or 'default')")?;
+            let kind = match kind_tok.node.as_str() {
+                "core" => DefaultKind::Core,
+                "default" => DefaultKind::Default,
+                other => {
+                    return Err(SpecError::Parse {
+                        span: kind_tok.span,
+                        message: format!(
+                            "expected 'core' or 'default' inside 'defaults' block, found '{other}'"
+                        ),
+                    });
+                }
+            };
+            let entry_name = self.expect_ident("defaults flag")?;
+            self.expect(&TokenKind::Eq, "'='")?;
+            let (value, val_span) = if let Some(s) = self.eat(&TokenKind::KwTrue) {
+                (true, s)
+            } else if let Some(s) = self.eat(&TokenKind::KwFalse) {
+                (false, s)
+            } else {
+                let tok = self.peek();
+                return Err(SpecError::Parse {
+                    span: tok.span,
+                    message: format!(
+                        "expected boolean literal ('true' or 'false') for defaults entry '{}', found {:?}",
+                        entry_name.node, tok.kind
+                    ),
+                });
+            };
+            entries.push(DefaultEntry {
+                kind,
+                name: entry_name,
+                value,
+                span: kind_tok.span.merge(val_span),
+            });
+            self.skip_semicolons();
+        }
+        let end = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(DefaultsBlock {
+            name,
+            entries,
+            span: start.merge(end),
+        })
     }
 
     fn parse_import_decl(&mut self) -> Result<ImportDecl, SpecError> {

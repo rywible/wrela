@@ -1008,7 +1008,8 @@ fn collect_file_top_context(ast: &SpecFile) -> Result<FileTopContext<'_>, SpecEr
             TopItem::Deploy(d) => {
                 deploys_by_name.insert(d.name.node.clone(), d);
             }
-            TopItem::Pure(_)
+            TopItem::Defaults(_)
+            | TopItem::Pure(_)
             | TopItem::Stream(_)
             | TopItem::Relate(_)
             | TopItem::Protocol(_)

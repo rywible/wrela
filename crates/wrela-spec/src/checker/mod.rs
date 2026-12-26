@@ -1,10 +1,15 @@
 mod lower;
 mod v3;
+mod v3_linearity;
 pub mod v3_lower;
+mod v3_secrecy;
+mod v3_strat;
+mod v3_typecheck;
 mod validate;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
 
 use crate::ast::{
     BinOp, BudgetExprAst, ComposeSpec, DeployBlock, Durability, MachineSpec, PickTiePolicy,
@@ -800,8 +805,17 @@ pub struct CheckOutput {
 /// Typechecks `file`, runs dead-guard, vacuity, budget, composition, linearity, secrecy,
 /// productivity, and stratification checks, and directly lowers into `LoweredSpec` + `SpecV3Metadata`.
 pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
+    check_file_with_dir(file, None)
+}
+
+/// Same as `check_file`, additionally searching `vocab_dir` for sibling `vocab_*.wrela` files
+/// before falling back to built-in standard vocab contracts.
+pub fn check_file_with_dir(
+    file: &SpecFile,
+    vocab_dir: Option<&Path>,
+) -> Result<CheckOutput, SpecError> {
     if file.has_v3_plus_behavior() {
-        return v3::check_v3_file(file);
+        return v3::check_v3_file_with_dir(file, vocab_dir);
     }
 
     let mut pures: Vec<&PureSpec> = Vec::new();
@@ -840,7 +854,7 @@ pub fn check_file(file: &SpecFile) -> Result<CheckOutput, SpecError> {
                 composes.push(c);
             }
             TopItem::Deploy(d) => deploys.push(d),
-            _ => return v3::check_v3_file(file),
+            _ => return v3::check_v3_file_with_dir(file, vocab_dir),
         }
     }
 

@@ -114,6 +114,11 @@ pub(super) fn resolve_type(
     params: &HashMap<String, u64>,
 ) -> Result<Type, SpecError> {
     match &ty.node {
+        TypeExpr::Graded {
+            linear: false,
+            inner,
+            secrecy: None | Some(crate::ast::Secrecy::Public),
+        } => resolve_type(inner, params),
         TypeExpr::U64 => Ok(Type::U64),
         TypeExpr::Bool => Ok(Type::Bool),
         TypeExpr::Unit => Ok(Type::Unit),

@@ -1562,29 +1562,1434 @@ fn encode_compose_def_wire(out: &mut Vec<u64>, c: &LoweredComposeSpec) {
 }
 
 // ---------------------------------------------------------------------------
-// Split v3/v4/v5 Wire Encoders (`encode_behavior_wire` vs `encode_deploy_wire`)
+// Split v3/v4/v5 Structural TLV Wire Encoders
+// (`encode_behavior_wire_tlv` vs `encode_deploy_wire`)
 // ---------------------------------------------------------------------------
 
-use crate::ast::{
-    BudgetClause, DeadlineClause, DeployBlock, DeployMetricValue, SpecFile, TargetOptValue,
-    TopItem, WithinStepsBound,
-};
-use crate::canonical::{canonical_budget_expr_string, canonical_expr_string};
-use crate::checker::{ExtendedSpecKind, SpecV3Metadata, target_wire_id};
-use crate::sha256::sha256;
+use std::collections::{HashMap, HashSet};
 
-fn hash_str_u64(s: &str) -> u64 {
-    let d = sha256(s.as_bytes());
-    let b = d.as_bytes();
-    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+use crate::ast::{
+    AssumeClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm, ChannelMode,
+    ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DeadlineClause, DefDecl, DefaultKind,
+    DefaultsBlock, DeployBlock, DeployMetricValue, DimExpr, Durability, EntropyDecl, EnumDecl,
+    Expr, ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
+    InductiveDecl, LValue, LValueSegment, MachineSpec, NetworkModel, OnHandler, ParamDecl,
+    PickTiePolicy, ProtocolBlock, PureSpec, PureTiePolicy, RelateSpec, ReplyKind, Secrecy,
+    SpecFile, StateDecl, StreamSpec, StructDecl, TargetOptValue, TopItem, TypeExpr, UseVocabDecl,
+    VarDecl, VocabBlock, VocabItem, WithinStepsBound,
+};
+use crate::checker::{ExtendedSpecKind, SpecV3Metadata, target_wire_id};
+use crate::sha256::{BehaviorId, sha256};
+
+/// Pushes all 4 little-endian `u64` words of a full 256-bit SHA-256 digest (zero truncation!).
+fn push_digest_256(out: &mut Vec<u64>, bytes: &[u8; 32]) {
+    out.push(u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]));
+    out.push(u64::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]));
+    out.push(u64::from_le_bytes([
+        bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
+    ]));
+    out.push(u64::from_le_bytes([
+        bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30], bytes[31],
+    ]));
 }
 
-/// Encodes ONLY behavioral semantics (`BehaviorWire` tags `3..8` + `9` for standalone `vocab`),
-/// strictly excluding ALL `budget`, numeric `within B steps`, and `deploy` fields so that
-/// `BehaviorId` and Core #8 `Spec<L>` are structurally invariant under deployment changes.
-pub fn encode_behavior_wire(
-    canonical_behavior: &str,
+/// Pushes the full 256-bit SHA-256 digest of a UTF-8 string as 4 little-endian `u64` words.
+fn push_hash_256(out: &mut Vec<u64>, s: &str) {
+    let d = sha256(s.as_bytes());
+    push_digest_256(out, d.as_bytes());
+}
+
+fn push_opt_hash_256(out: &mut Vec<u64>, opt: Option<&str>) {
+    match opt {
+        Some(s) => {
+            out.push(1);
+            push_hash_256(out, s);
+        }
+        None => out.push(0),
+    }
+}
+
+fn encode_dim_wire(out: &mut Vec<u64>, dim: &DimExpr) {
+    match dim {
+        DimExpr::Lit(v) => {
+            out.push(0);
+            out.push(*v);
+        }
+        DimExpr::Param(name) => {
+            out.push(1);
+            push_hash_256(out, name);
+        }
+    }
+}
+
+fn encode_opt_dim_wire(out: &mut Vec<u64>, opt: Option<&crate::ast::Spanned<DimExpr>>) {
+    match opt {
+        Some(d) => {
+            out.push(1);
+            encode_dim_wire(out, &d.node);
+        }
+        None => out.push(0),
+    }
+}
+
+/// Encodes `TypeExpr` structurally using `TypeWire` tags `0..21` with grade header
+/// `(qty << 2) | sec` (`qty: 0=Unrestricted, 1=Linear`; `sec: 0=Public, 1=Secret`),
+/// per `docs/V3_V4_GRAMMAR_SPEC.md` §6.1–§6.2.
+fn encode_type_wire(out: &mut Vec<u64>, ty: &TypeExpr) {
+    let mut is_linear = false;
+    let mut is_secret = false;
+    let mut cur = ty;
+    while let TypeExpr::Graded {
+        linear,
+        inner,
+        secrecy,
+    } = cur
+    {
+        if *linear {
+            is_linear = true;
+        }
+        if matches!(secrecy, Some(Secrecy::Secret)) {
+            is_secret = true;
+        }
+        cur = &inner.node;
+    }
+    let grade = (u64::from(is_linear) << 2) | u64::from(is_secret);
+    out.push(grade);
+
+    match cur {
+        TypeExpr::U64 => out.push(0),
+        TypeExpr::Bool => out.push(1),
+        TypeExpr::Unit => out.push(2),
+        TypeExpr::U8 => out.push(3),
+        TypeExpr::I64 => out.push(4),
+        TypeExpr::Rat => out.push(5),
+        TypeExpr::Real { eps } => {
+            out.push(6);
+            match eps {
+                None => out.push(0),
+                Some(r) => {
+                    let (n, den) = r.normalized_parts();
+                    out.push(1);
+                    out.push(n as u64);
+                    out.push(den);
+                }
+            }
+        }
+        TypeExpr::Fixed { scale } => {
+            out.push(7);
+            out.push(*scale);
+        }
+        TypeExpr::Entropy => out.push(8),
+        TypeExpr::Bytes { min_len, max_len } => {
+            out.push(9);
+            encode_opt_dim_wire(out, min_len.as_ref());
+            encode_opt_dim_wire(out, max_len.as_ref());
+        }
+        TypeExpr::ArrayU64 { min_len, max_len } => {
+            out.push(10);
+            encode_type_wire(out, &TypeExpr::U64);
+            encode_dim_wire(out, &min_len.node);
+            encode_dim_wire(out, &max_len.node);
+        }
+        TypeExpr::Array {
+            elem,
+            min_len,
+            max_len,
+        } => {
+            out.push(10);
+            encode_type_wire(out, &elem.node);
+            encode_dim_wire(out, &min_len.node);
+            encode_dim_wire(out, &max_len.node);
+        }
+        TypeExpr::Bitset { width } => {
+            out.push(11);
+            encode_dim_wire(out, &width.node);
+        }
+        TypeExpr::Map { key, val, cap } => {
+            out.push(12);
+            encode_type_wire(out, &key.node);
+            encode_type_wire(out, &val.node);
+            encode_opt_dim_wire(out, cap.as_ref());
+        }
+        TypeExpr::Set { elem, cap } => {
+            out.push(13);
+            encode_type_wire(out, &elem.node);
+            encode_opt_dim_wire(out, cap.as_ref());
+        }
+        TypeExpr::Option { inner } => {
+            out.push(14);
+            encode_type_wire(out, &inner.node);
+        }
+        TypeExpr::Result { ok, err } => {
+            out.push(15);
+            encode_type_wire(out, &ok.node);
+            match err {
+                Some(e) => {
+                    out.push(1);
+                    encode_type_wire(out, &e.node);
+                }
+                None => out.push(0),
+            }
+        }
+        TypeExpr::Dist { inner } => {
+            out.push(16);
+            encode_type_wire(out, &inner.node);
+        }
+        TypeExpr::Bag { species, cap } => {
+            out.push(17);
+            push_hash_256(out, &species.node);
+            encode_opt_dim_wire(out, cap.as_ref());
+        }
+        TypeExpr::Chan { elem } => {
+            out.push(18);
+            encode_type_wire(out, &elem.node);
+        }
+        TypeExpr::Spec { level } => {
+            out.push(19);
+            match level {
+                Some(l) => {
+                    out.push(1);
+                    out.push(*l);
+                }
+                None => out.push(0),
+            }
+        }
+        TypeExpr::Cert => out.push(20),
+        TypeExpr::Named(name) => {
+            out.push(21);
+            push_hash_256(out, name);
+        }
+        TypeExpr::Graded { .. } => unreachable!("graded stripped above"),
+    }
+}
+
+fn encode_var_decl_wire(out: &mut Vec<u64>, v: &VarDecl) {
+    push_hash_256(out, &v.name.node);
+    encode_type_wire(out, &v.ty.node);
+}
+
+fn encode_binop_wire(op: BinOp) -> u64 {
+    match op {
+        BinOp::Iff => 0,
+        BinOp::Implies => 1,
+        BinOp::Or => 2,
+        BinOp::And => 3,
+        BinOp::Eq => 4,
+        BinOp::Ne => 5,
+        BinOp::Lt => 6,
+        BinOp::Le => 7,
+        BinOp::Gt => 8,
+        BinOp::Ge => 9,
+        BinOp::BitOr => 10,
+        BinOp::BitXor => 11,
+        BinOp::BitAnd => 12,
+        BinOp::Shl => 13,
+        BinOp::Shr => 14,
+        BinOp::Add => 15,
+        BinOp::Sub => 16,
+        BinOp::Mul => 17,
+        BinOp::Div => 18,
+        BinOp::Mod => 19,
+    }
+}
+
+fn encode_ast_expr_wire(out: &mut Vec<u64>, expr: &Expr) {
+    match expr {
+        Expr::Int(v) => {
+            out.push(0);
+            out.push(*v);
+        }
+        Expr::Bool(b) => {
+            out.push(1);
+            out.push(u64::from(*b));
+        }
+        Expr::Unit => out.push(2),
+        Expr::Var(v) => {
+            out.push(3);
+            push_hash_256(out, v);
+        }
+        Expr::FieldAccess { alias, field } => {
+            out.push(4);
+            push_hash_256(out, &alias.node);
+            push_hash_256(out, &field.node);
+        }
+        Expr::Index { array, index } => {
+            out.push(5);
+            push_hash_256(out, &array.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::FieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            out.push(6);
+            push_hash_256(out, &alias.node);
+            push_hash_256(out, &field.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::Len(a) => {
+            out.push(7);
+            push_hash_256(out, &a.node);
+        }
+        Expr::LenExpr(e) => {
+            out.push(8);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::OldVar(v) => {
+            out.push(9);
+            push_hash_256(out, &v.node);
+        }
+        Expr::OldField { alias, field } => {
+            out.push(10);
+            push_hash_256(out, &alias.node);
+            push_hash_256(out, &field.node);
+        }
+        Expr::OldIndex { array, index } => {
+            out.push(11);
+            push_hash_256(out, &array.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::OldFieldIndex {
+            alias,
+            field,
+            index,
+        } => {
+            out.push(12);
+            push_hash_256(out, &alias.node);
+            push_hash_256(out, &field.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::OldExpr(e) => {
+            out.push(13);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::Sum(a) => {
+            out.push(14);
+            push_hash_256(out, &a.node);
+        }
+        Expr::SumField { alias, field } => {
+            out.push(15);
+            push_hash_256(out, &alias.node);
+            push_hash_256(out, &field.node);
+        }
+        Expr::SumExpr(e) => {
+            out.push(16);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::SumRange { var, lo, hi, body } => {
+            out.push(17);
+            push_hash_256(out, &var.node);
+            encode_ast_expr_wire(out, &lo.node);
+            encode_ast_expr_wire(out, &hi.node);
+            encode_ast_expr_wire(out, &body.node);
+        }
+        Expr::Bit { target, index } => {
+            out.push(18);
+            encode_ast_expr_wire(out, &target.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::SetBit { target, index } => {
+            out.push(19);
+            encode_ast_expr_wire(out, &target.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::ClearBit { target, index } => {
+            out.push(20);
+            encode_ast_expr_wire(out, &target.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::Popcount(target) => {
+            out.push(21);
+            encode_ast_expr_wire(out, &target.node);
+        }
+        Expr::Min { lhs, rhs } => {
+            out.push(22);
+            encode_ast_expr_wire(out, &lhs.node);
+            encode_ast_expr_wire(out, &rhs.node);
+        }
+        Expr::Max { lhs, rhs } => {
+            out.push(23);
+            encode_ast_expr_wire(out, &lhs.node);
+            encode_ast_expr_wire(out, &rhs.node);
+        }
+        Expr::Log2(inner) => {
+            out.push(24);
+            encode_ast_expr_wire(out, &inner.node);
+        }
+        Expr::Count { var, lo, hi, body } => {
+            out.push(25);
+            push_hash_256(out, &var.node);
+            encode_ast_expr_wire(out, &lo.node);
+            encode_ast_expr_wire(out, &hi.node);
+            encode_ast_expr_wire(out, &body.node);
+        }
+        Expr::Not(inner) => {
+            out.push(26);
+            encode_ast_expr_wire(out, &inner.node);
+        }
+        Expr::Neg(inner) => {
+            out.push(27);
+            encode_ast_expr_wire(out, &inner.node);
+        }
+        Expr::BitNot(inner) => {
+            out.push(28);
+            encode_ast_expr_wire(out, &inner.node);
+        }
+        Expr::ArrayLit(elems) => {
+            out.push(29);
+            out.push(elems.len() as u64);
+            for e in elems {
+                encode_ast_expr_wire(out, &e.node);
+            }
+        }
+        Expr::StructLit { name, fields } => {
+            out.push(30);
+            push_hash_256(out, &name.node);
+            out.push(fields.len() as u64);
+            for (k, v) in fields {
+                push_hash_256(out, &k.node);
+                encode_ast_expr_wire(out, &v.node);
+            }
+        }
+        Expr::EnumVariant {
+            enum_name,
+            variant,
+            args,
+        } => {
+            out.push(31);
+            push_hash_256(out, &enum_name.node);
+            push_hash_256(out, &variant.node);
+            out.push(args.len() as u64);
+            for a in args {
+                encode_ast_expr_wire(out, &a.node);
+            }
+        }
+        Expr::Call { name, args } => {
+            out.push(32);
+            push_hash_256(out, &name.node);
+            out.push(args.len() as u64);
+            for a in args {
+                encode_ast_expr_wire(out, &a.node);
+            }
+        }
+        Expr::PostfixField { base, field } => {
+            out.push(33);
+            encode_ast_expr_wire(out, &base.node);
+            push_hash_256(out, &field.node);
+        }
+        Expr::PostfixIndex { base, index } => {
+            out.push(34);
+            encode_ast_expr_wire(out, &base.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            out.push(35);
+            encode_ast_expr_wire(out, &cond.node);
+            encode_ast_expr_wire(out, &then_branch.node);
+            encode_ast_expr_wire(out, &else_branch.node);
+        }
+        Expr::Let { var, value, body } => {
+            out.push(36);
+            push_hash_256(out, &var.node);
+            encode_ast_expr_wire(out, &value.node);
+            encode_ast_expr_wire(out, &body.node);
+        }
+        Expr::Forall { var, lo, hi, body } => {
+            out.push(37);
+            push_hash_256(out, &var.node);
+            encode_ast_expr_wire(out, &lo.node);
+            encode_ast_expr_wire(out, &hi.node);
+            encode_ast_expr_wire(out, &body.node);
+        }
+        Expr::Exists { var, lo, hi, body } => {
+            out.push(38);
+            push_hash_256(out, &var.node);
+            encode_ast_expr_wire(out, &lo.node);
+            encode_ast_expr_wire(out, &hi.node);
+            encode_ast_expr_wire(out, &body.node);
+        }
+        Expr::ForallTyped { binders, body } => {
+            out.push(39);
+            out.push(binders.len() as u64);
+            for (v, t) in binders {
+                push_hash_256(out, &v.node);
+                encode_type_wire(out, &t.node);
+            }
+            encode_ast_expr_wire(out, &body.node);
+        }
+        Expr::ExistsTyped { binders, body } => {
+            out.push(40);
+            out.push(binders.len() as u64);
+            for (v, t) in binders {
+                push_hash_256(out, &v.node);
+                encode_type_wire(out, &t.node);
+            }
+            encode_ast_expr_wire(out, &body.node);
+        }
+        Expr::NewChan(ty) => {
+            out.push(41);
+            encode_type_wire(out, &ty.node);
+        }
+        Expr::Prob(e) => {
+            out.push(42);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::Expected(e) => {
+            out.push(43);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::DistOver { target, over } => {
+            out.push(44);
+            encode_ast_expr_wire(out, &target.node);
+            out.push(over.len() as u64);
+            for o in over {
+                encode_ast_expr_wire(out, &o.node);
+            }
+        }
+        Expr::DoIntervene { run, var, value } => {
+            out.push(45);
+            push_opt_hash_256(out, run.as_ref().map(|r| r.node.as_str()));
+            push_hash_256(out, &var.node);
+            encode_ast_expr_wire(out, &value.node);
+        }
+        Expr::HappensBefore { first, second } => {
+            out.push(46);
+            encode_ast_expr_wire(out, &first.node);
+            encode_ast_expr_wire(out, &second.node);
+        }
+        Expr::Always(e) => {
+            out.push(47);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::Eventually(e) => {
+            out.push(48);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::Until { lhs, rhs } => {
+            out.push(49);
+            encode_ast_expr_wire(out, &lhs.node);
+            encode_ast_expr_wire(out, &rhs.node);
+        }
+        Expr::Fair(e) => {
+            out.push(50);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::Knows { principal, pred } => {
+            out.push(51);
+            push_hash_256(out, &principal.node);
+            encode_ast_expr_wire(out, &pred.node);
+        }
+        Expr::CommonKnowledge(e) => {
+            out.push(52);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::FrameOwns(e) => {
+            out.push(53);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        Expr::FrameRegion { base, len } => {
+            out.push(54);
+            encode_ast_expr_wire(out, &base.node);
+            encode_ast_expr_wire(out, &len.node);
+        }
+        Expr::FrameEmp => out.push(55),
+        Expr::FrameDisjoint { lhs, rhs } => {
+            out.push(56);
+            encode_ast_expr_wire(out, &lhs.node);
+            encode_ast_expr_wire(out, &rhs.node);
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            out.push(57);
+            out.push(encode_binop_wire(*op));
+            encode_ast_expr_wire(out, &lhs.node);
+            encode_ast_expr_wire(out, &rhs.node);
+        }
+    }
+}
+
+fn encode_lvalue_wire(out: &mut Vec<u64>, lv: &LValue) {
+    match lv {
+        LValue::Var(v) => {
+            out.push(0);
+            push_hash_256(out, &v.node);
+        }
+        LValue::Index { array, index, .. } => {
+            out.push(1);
+            push_hash_256(out, &array.node);
+            encode_ast_expr_wire(out, &index.node);
+        }
+        LValue::Chain { base, segments, .. } => {
+            out.push(2);
+            push_hash_256(out, &base.node);
+            out.push(segments.len() as u64);
+            for seg in segments {
+                match seg {
+                    LValueSegment::Field(f) => {
+                        out.push(0);
+                        push_hash_256(out, &f.node);
+                    }
+                    LValueSegment::Index(idx) => {
+                        out.push(1);
+                        encode_ast_expr_wire(out, &idx.node);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn encode_handler_stmts_wire(out: &mut Vec<u64>, stmts: &[HandlerStmt]) {
+    let semantic_count = stmts
+        .iter()
+        .filter(|s| !matches!(s, HandlerStmt::Label(_)))
+        .count();
+    out.push(semantic_count as u64);
+    for stmt in stmts {
+        match stmt {
+            HandlerStmt::Require(e) => {
+                out.push(0);
+                encode_ast_expr_wire(out, &e.node);
+            }
+            HandlerStmt::Ensure(e) => {
+                out.push(1);
+                encode_ast_expr_wire(out, &e.node);
+            }
+            HandlerStmt::Let { name, value, .. } => {
+                out.push(2);
+                push_hash_256(out, &name.node);
+                encode_ast_expr_wire(out, &value.node);
+            }
+            HandlerStmt::Pick {
+                var,
+                lo,
+                hi,
+                pred,
+                tie,
+                ..
+            } => {
+                out.push(3);
+                push_hash_256(out, &var.node);
+                encode_ast_expr_wire(out, &lo.node);
+                encode_ast_expr_wire(out, &hi.node);
+                encode_ast_expr_wire(out, &pred.node);
+                let tie_id = match tie {
+                    None | Some(PickTiePolicy::Any) => 0,
+                    Some(PickTiePolicy::Smallest) => 1,
+                    Some(PickTiePolicy::Largest) => 2,
+                };
+                out.push(tie_id);
+            }
+            HandlerStmt::Declassify {
+                expr,
+                to_principal,
+                when_cond,
+                ..
+            } => {
+                out.push(4);
+                encode_ast_expr_wire(out, &expr.node);
+                push_opt_hash_256(out, to_principal.as_ref().map(|p| p.node.as_str()));
+                match when_cond {
+                    Some(w) => {
+                        out.push(1);
+                        encode_ast_expr_wire(out, &w.node);
+                    }
+                    None => out.push(0),
+                }
+            }
+            HandlerStmt::PersistBarrier { .. } => {
+                out.push(5);
+            }
+            HandlerStmt::Next { target, value, .. } => {
+                out.push(6);
+                encode_lvalue_wire(out, target);
+                encode_ast_expr_wire(out, &value.node);
+            }
+            HandlerStmt::Emit { port, args, .. } => {
+                out.push(7);
+                push_hash_256(out, &port.node);
+                out.push(args.len() as u64);
+                for a in args {
+                    encode_ast_expr_wire(out, &a.node);
+                }
+            }
+            HandlerStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                out.push(8);
+                encode_ast_expr_wire(out, &cond.node);
+                encode_handler_stmts_wire(out, then_body);
+                match else_body {
+                    Some(eb) => {
+                        out.push(1);
+                        encode_handler_stmts_wire(out, eb);
+                    }
+                    None => out.push(0),
+                }
+            }
+            HandlerStmt::Reply { kind, .. } => match kind {
+                ReplyKind::Ok(e) => {
+                    out.push(9);
+                    encode_ast_expr_wire(out, &e.node);
+                }
+                ReplyKind::Reject => {
+                    out.push(10);
+                }
+            },
+            HandlerStmt::Label(_) => {
+                // Untrusted prose labels are strictly excluded from BehaviorWire.
+            }
+        }
+    }
+}
+
+fn encode_chunk_stmts_wire(out: &mut Vec<u64>, stmts: &[ChunkStmt]) {
+    let semantic_count = stmts
+        .iter()
+        .filter(|s| !matches!(s, ChunkStmt::Label(_)))
+        .count();
+    out.push(semantic_count as u64);
+    for stmt in stmts {
+        match stmt {
+            ChunkStmt::Require(e) => {
+                out.push(0);
+                encode_ast_expr_wire(out, &e.node);
+            }
+            ChunkStmt::Let { name, value, .. } => {
+                out.push(1);
+                push_hash_256(out, &name.node);
+                encode_ast_expr_wire(out, &value.node);
+            }
+            ChunkStmt::Next { target, value, .. } => {
+                out.push(2);
+                encode_lvalue_wire(out, target);
+                encode_ast_expr_wire(out, &value.node);
+            }
+            ChunkStmt::Ensure(e) => {
+                out.push(3);
+                encode_ast_expr_wire(out, &e.node);
+            }
+            ChunkStmt::Emit { port, args, .. } => {
+                out.push(4);
+                push_hash_256(out, &port.node);
+                out.push(args.len() as u64);
+                for a in args {
+                    encode_ast_expr_wire(out, &a.node);
+                }
+            }
+            ChunkStmt::Reply { value, .. } => {
+                out.push(5);
+                encode_ast_expr_wire(out, &value.node);
+            }
+            ChunkStmt::Label(_) => {}
+        }
+    }
+}
+
+fn encode_use_vocab_wire(out: &mut Vec<u64>, uv: &UseVocabDecl) {
+    push_hash_256(out, &uv.name.node);
+    push_opt_hash_256(out, uv.alias.as_ref().map(|a| a.node.as_str()));
+}
+
+fn encode_param_wire(out: &mut Vec<u64>, p: &ParamDecl) {
+    push_hash_256(out, &p.name.node);
+    encode_type_wire(out, &p.ty.node);
+    encode_ast_expr_wire(out, &p.expr.node);
+}
+
+fn encode_struct_wire(out: &mut Vec<u64>, st: &StructDecl) {
+    out.push(u64::from(st.is_linear));
+    push_hash_256(out, &st.name.node);
+    out.push(st.fields.len() as u64);
+    for f in &st.fields {
+        encode_var_decl_wire(out, f);
+    }
+}
+
+fn encode_enum_wire(out: &mut Vec<u64>, en: &EnumDecl) {
+    push_hash_256(out, &en.name.node);
+    out.push(en.variants.len() as u64);
+    for v in &en.variants {
+        push_hash_256(out, &v.name.node);
+        out.push(v.payload_types.len() as u64);
+        for pt in &v.payload_types {
+            encode_type_wire(out, &pt.node);
+        }
+    }
+}
+
+fn encode_def_wire(out: &mut Vec<u64>, d: &DefDecl) {
+    push_hash_256(out, &d.name.node);
+    out.push(d.params.len() as u64);
+    for p in &d.params {
+        encode_var_decl_wire(out, p);
+    }
+    encode_type_wire(out, &d.ret_ty.node);
+    encode_ast_expr_wire(out, &d.body.node);
+}
+
+fn encode_inductive_wire(out: &mut Vec<u64>, ind: &InductiveDecl) {
+    push_hash_256(out, &ind.name.node);
+    out.push(ind.params.len() as u64);
+    for p in &ind.params {
+        encode_var_decl_wire(out, p);
+    }
+    out.push(ind.rules.len() as u64);
+    for r in &ind.rules {
+        push_hash_256(out, &r.name.node);
+        encode_ast_expr_wire(out, &r.body.node);
+    }
+}
+
+fn encode_assume_wire(out: &mut Vec<u64>, a: &AssumeClause) {
+    // Untrusted `a.label` is strictly excluded from BehaviorWire!
+    encode_ast_expr_wire(out, &a.expr.node);
+}
+
+fn encode_extern_port_wire(out: &mut Vec<u64>, ep: &ExternPortDecl) {
+    push_hash_256(out, &ep.name.node);
+    out.push(ep.effects.len() as u64);
+    for eff in &ep.effects {
+        push_hash_256(out, &eff.name.node);
+        out.push(eff.params.len() as u64);
+        for p in &eff.params {
+            encode_var_decl_wire(out, p);
+        }
+    }
+    out.push(ep.events.len() as u64);
+    for ev in &ep.events {
+        push_hash_256(out, &ev.name.node);
+        out.push(ev.params.len() as u64);
+        for p in &ev.params {
+            encode_var_decl_wire(out, p);
+        }
+    }
+    out.push(ep.assumes.len() as u64);
+    for a in &ep.assumes {
+        encode_assume_wire(out, a);
+    }
+}
+
+fn encode_entropy_wire(out: &mut Vec<u64>, ent: &EntropyDecl) {
+    push_hash_256(out, &ent.name.node);
+    encode_opt_dim_wire(out, ent.len.as_ref());
+}
+
+fn encode_state_wire(out: &mut Vec<u64>, s: &StateDecl) {
+    out.push(match s.durability {
+        Durability::Durable => 0,
+        Durability::Ephemeral => 1,
+    });
+    push_hash_256(out, &s.name.node);
+    encode_type_wire(out, &s.ty.node);
+    match &s.init {
+        Some(e) => {
+            out.push(1);
+            encode_ast_expr_wire(out, &e.node);
+        }
+        None => out.push(0),
+    }
+}
+
+fn encode_hyper_body_wire(out: &mut Vec<u64>, body: &HyperBody) {
+    match body {
+        HyperBody::ForallRuns { run1, run2, body } => {
+            out.push(0);
+            push_hash_256(out, &run1.node);
+            push_hash_256(out, &run2.node);
+            encode_ast_expr_wire(out, &body.node);
+        }
+        HyperBody::ConstantTime => out.push(1),
+        HyperBody::DiffPrivate(r) => {
+            let (n, den) = r.normalized_parts();
+            out.push(2);
+            out.push(n as u64);
+            out.push(den);
+        }
+    }
+}
+
+fn encode_hyper_wire(out: &mut Vec<u64>, h: &HyperClause) {
+    encode_hyper_body_wire(out, &h.body);
+}
+
+fn encode_handler_wire(out: &mut Vec<u64>, h: &OnHandler) {
+    push_hash_256(out, &h.name.node);
+    out.push(h.params.len() as u64);
+    for p in &h.params {
+        encode_var_decl_wire(out, p);
+    }
+    encode_type_wire(out, &h.ok_type.node);
+    encode_handler_stmts_wire(out, &h.body);
+}
+
+fn encode_vocab_wire(out: &mut Vec<u64>, vb: &VocabBlock) {
+    push_hash_256(out, &vb.name.node);
+    let semantic_count = vb
+        .items
+        .iter()
+        .filter(|vi| !matches!(vi, VocabItem::Label(_)))
+        .count();
+    out.push(semantic_count as u64);
+    for vi in &vb.items {
+        match vi {
+            VocabItem::UseVocab(uv) => {
+                out.push(0);
+                encode_use_vocab_wire(out, uv);
+            }
+            VocabItem::Param(p) => {
+                out.push(1);
+                encode_param_wire(out, p);
+            }
+            VocabItem::Struct(st) => {
+                out.push(2);
+                encode_struct_wire(out, st);
+            }
+            VocabItem::Enum(en) => {
+                out.push(3);
+                encode_enum_wire(out, en);
+            }
+            VocabItem::Def(d) => {
+                out.push(4);
+                encode_def_wire(out, d);
+            }
+            VocabItem::Inductive(ind) => {
+                out.push(5);
+                encode_inductive_wire(out, ind);
+            }
+            VocabItem::ExternPort(ep) => {
+                out.push(6);
+                encode_extern_port_wire(out, ep);
+            }
+            VocabItem::Assume(a) => {
+                out.push(7);
+                encode_assume_wire(out, a);
+            }
+            VocabItem::Invariant(inv) => {
+                out.push(8);
+                encode_ast_expr_wire(out, &inv.node);
+            }
+            VocabItem::Label(_) => {}
+        }
+    }
+}
+
+fn encode_defaults_wire(out: &mut Vec<u64>, d: &DefaultsBlock) {
+    push_hash_256(out, &d.name.node);
+    out.push(d.entries.len() as u64);
+    for e in &d.entries {
+        out.push(match e.kind {
+            DefaultKind::Core => 0,
+            DefaultKind::Default => 1,
+        });
+        push_hash_256(out, &e.name.node);
+        out.push(u64::from(e.value));
+    }
+}
+
+fn encode_pure_wire(out: &mut Vec<u64>, p: &PureSpec) {
+    push_hash_256(out, &p.name.node);
+    out.push(p.vocab_uses.len() as u64);
+    for uv in &p.vocab_uses {
+        encode_use_vocab_wire(out, uv);
+    }
+    out.push(p.params.len() as u64);
+    for pr in &p.params {
+        encode_param_wire(out, pr);
+    }
+    out.push(p.inputs.len() as u64);
+    for inp in &p.inputs {
+        encode_var_decl_wire(out, inp);
+    }
+    out.push(p.entropies.len() as u64);
+    for ent in &p.entropies {
+        encode_entropy_wire(out, ent);
+    }
+    out.push(p.outputs.len() as u64);
+    for o in &p.outputs {
+        encode_var_decl_wire(out, o);
+    }
+    out.push(p.requires.len() as u64);
+    for req in &p.requires {
+        encode_ast_expr_wire(out, &req.node);
+    }
+    out.push(p.ensures.len() as u64);
+    for ens in &p.ensures {
+        encode_ast_expr_wire(out, &ens.node);
+    }
+    out.push(p.hypers.len() as u64);
+    for h in &p.hypers {
+        encode_hyper_wire(out, h);
+    }
+    let tie_id = match p.ties.first().map(|t| t.node) {
+        None | Some(PureTiePolicy::Any) => 0,
+        Some(PureTiePolicy::SmallestIndex) => 1,
+        Some(PureTiePolicy::LargestIndex) => 2,
+    };
+    out.push(tie_id);
+}
+
+fn encode_relate_wire(out: &mut Vec<u64>, r: &RelateSpec) {
+    push_hash_256(out, &r.name.node);
+    encode_var_decl_wire(out, &r.lhs);
+    encode_var_decl_wire(out, &r.rhs);
+    out.push(r.vocab_uses.len() as u64);
+    for uv in &r.vocab_uses {
+        encode_use_vocab_wire(out, uv);
+    }
+    out.push(r.params.len() as u64);
+    for pr in &r.params {
+        encode_param_wire(out, pr);
+    }
+    out.push(r.requires.len() as u64);
+    for req in &r.requires {
+        encode_ast_expr_wire(out, &req.node);
+    }
+    out.push(r.ensures.len() as u64);
+    for ens in &r.ensures {
+        encode_ast_expr_wire(out, &ens.node);
+    }
+    out.push(r.roundtrips.len() as u64);
+    for rt in &r.roundtrips {
+        push_hash_256(out, &rt.name.node);
+        encode_ast_expr_wire(out, &rt.expr.node);
+    }
+    out.push(r.hypers.len() as u64);
+    for h in &r.hypers {
+        encode_hyper_wire(out, h);
+    }
+}
+
+fn encode_stream_wire(out: &mut Vec<u64>, s: &StreamSpec) {
+    push_hash_256(out, &s.name.node);
+    out.push(s.vocab_uses.len() as u64);
+    for uv in &s.vocab_uses {
+        encode_use_vocab_wire(out, uv);
+    }
+    out.push(s.params.len() as u64);
+    for pr in &s.params {
+        encode_param_wire(out, pr);
+    }
+    out.push(s.states.len() as u64);
+    for st in &s.states {
+        encode_state_wire(out, st);
+    }
+    out.push(s.inputs.len() as u64);
+    for inp in &s.inputs {
+        encode_var_decl_wire(out, inp);
+    }
+    out.push(s.entropies.len() as u64);
+    for ent in &s.entropies {
+        encode_entropy_wire(out, ent);
+    }
+    out.push(s.outputs.len() as u64);
+    for o in &s.outputs {
+        encode_var_decl_wire(out, o);
+    }
+    out.push(s.invariants.len() as u64);
+    for inv in &s.invariants {
+        encode_ast_expr_wire(out, &inv.node);
+    }
+    out.push(s.requires.len() as u64);
+    for req in &s.requires {
+        encode_ast_expr_wire(out, &req.node);
+    }
+    out.push(s.ensures.len() as u64);
+    for ens in &s.ensures {
+        encode_ast_expr_wire(out, &ens.node);
+    }
+    match &s.chunk {
+        Some(ch) => {
+            out.push(1);
+            encode_chunk_stmts_wire(out, &ch.body);
+        }
+        None => out.push(0),
+    }
+    // STRICT BehaviorId separation: ONLY boolean existence flag (`productive`), NEVER numeric B!
+    let productive = matches!(
+        s.within_steps.as_ref().map(|w| &w.bound),
+        Some(WithinStepsBound::Finite(_))
+    );
+    out.push(u64::from(productive));
+    out.push(s.hypers.len() as u64);
+    for h in &s.hypers {
+        encode_hyper_wire(out, h);
+    }
+}
+
+fn encode_machine_wire(out: &mut Vec<u64>, m: &MachineSpec) {
+    push_hash_256(out, &m.name.node);
+    out.push(m.vocab_uses.len() as u64);
+    for uv in &m.vocab_uses {
+        encode_use_vocab_wire(out, uv);
+    }
+    out.push(m.params.len() as u64);
+    for pr in &m.params {
+        encode_param_wire(out, pr);
+    }
+    out.push(m.states.len() as u64);
+    for st in &m.states {
+        encode_state_wire(out, st);
+    }
+    out.push(m.entropies.len() as u64);
+    for ent in &m.entropies {
+        encode_entropy_wire(out, ent);
+    }
+    out.push(m.effects.len() as u64);
+    for eff in &m.effects {
+        push_hash_256(out, &eff.name.node);
+        out.push(eff.params.len() as u64);
+        for p in &eff.params {
+            encode_var_decl_wire(out, p);
+        }
+    }
+    out.push(m.extern_ports.len() as u64);
+    for ep in &m.extern_ports {
+        encode_extern_port_wire(out, ep);
+    }
+    out.push(m.assumes.len() as u64);
+    for a in &m.assumes {
+        encode_assume_wire(out, a);
+    }
+    out.push(m.odes.len() as u64);
+    for ode in &m.odes {
+        push_hash_256(out, &ode.var.node);
+        encode_ast_expr_wire(out, &ode.rhs.node);
+    }
+    out.push(m.recovers.len() as u64);
+    for rec in &m.recovers {
+        out.push(rec.steps);
+        push_opt_hash_256(out, rec.via_handler.as_ref().map(|v| v.node.as_str()));
+    }
+    out.push(m.invariants.len() as u64);
+    for inv in &m.invariants {
+        encode_ast_expr_wire(out, &inv.node);
+    }
+    out.push(m.hypers.len() as u64);
+    for h in &m.hypers {
+        encode_hyper_wire(out, h);
+    }
+    out.push(m.handlers.len() as u64);
+    for h in &m.handlers {
+        encode_handler_wire(out, h);
+    }
+}
+
+fn encode_protocol_wire(out: &mut Vec<u64>, pr: &ProtocolBlock) {
+    push_hash_256(out, &pr.name.node);
+    out.push(pr.vocab_uses.len() as u64);
+    for uv in &pr.vocab_uses {
+        encode_use_vocab_wire(out, uv);
+    }
+    out.push(pr.params.len() as u64);
+    for p in &pr.params {
+        encode_param_wire(out, p);
+    }
+    out.push(pr.roles.len() as u64);
+    for r in &pr.roles {
+        push_hash_256(out, &r.node);
+    }
+    out.push(pr.states.len() as u64);
+    for st in &pr.states {
+        encode_state_wire(out, st);
+    }
+    out.push(pr.effects.len() as u64);
+    for eff in &pr.effects {
+        push_hash_256(out, &eff.name.node);
+        out.push(eff.params.len() as u64);
+        for p in &eff.params {
+            encode_var_decl_wire(out, p);
+        }
+    }
+    out.push(pr.invariants.len() as u64);
+    for inv in &pr.invariants {
+        encode_ast_expr_wire(out, &inv.node);
+    }
+    out.push(pr.hypers.len() as u64);
+    for h in &pr.hypers {
+        encode_hyper_wire(out, h);
+    }
+    out.push(pr.steps.len() as u64);
+    for step in &pr.steps {
+        push_hash_256(out, &step.name.node);
+        push_hash_256(out, &step.from_role.node);
+        out.push(step.to_roles.len() as u64);
+        for tr in &step.to_roles {
+            push_hash_256(out, &tr.node);
+        }
+        out.push(step.params.len() as u64);
+        for p in &step.params {
+            encode_var_decl_wire(out, p);
+        }
+        encode_type_wire(out, &step.ok_type.node);
+        out.push(step.whens.len() as u64);
+        for w in &step.whens {
+            encode_ast_expr_wire(out, &w.node);
+        }
+        encode_handler_stmts_wire(out, &step.body);
+    }
+}
+
+fn encode_crn_wire(out: &mut Vec<u64>, crn: &CrnSpec) {
+    push_hash_256(out, &crn.name.node);
+    out.push(crn.vocab_uses.len() as u64);
+    for uv in &crn.vocab_uses {
+        encode_use_vocab_wire(out, uv);
+    }
+    out.push(crn.params.len() as u64);
+    for p in &crn.params {
+        encode_param_wire(out, p);
+    }
+    out.push(crn.enums.len() as u64);
+    for en in &crn.enums {
+        encode_enum_wire(out, en);
+    }
+    out.push(crn.populations.len() as u64);
+    for pop in &crn.populations {
+        push_hash_256(out, &pop.name.node);
+        push_hash_256(out, &pop.species.node);
+        encode_opt_dim_wire(out, pop.cap.as_ref());
+    }
+    out.push(crn.states.len() as u64);
+    for st in &crn.states {
+        encode_state_wire(out, st);
+    }
+    out.push(crn.rules.len() as u64);
+    for rule in &crn.rules {
+        push_hash_256(out, &rule.name.node);
+        out.push(rule.reactants.len() as u64);
+        for r in &rule.reactants {
+            push_hash_256(out, &r.node);
+        }
+        out.push(rule.products.len() as u64);
+        for p in &rule.products {
+            push_hash_256(out, &p.node);
+        }
+        let (rn, rd) = rule.rate.normalized_parts();
+        out.push(rn as u64);
+        out.push(rd);
+    }
+    out.push(crn.invariants.len() as u64);
+    for inv in &crn.invariants {
+        encode_ast_expr_wire(out, &inv.node);
+    }
+    out.push(crn.ensures.len() as u64);
+    for ens in &crn.ensures {
+        encode_ast_expr_wire(out, &ens.node);
+    }
+    out.push(crn.handlers.len() as u64);
+    for h in &crn.handlers {
+        encode_handler_wire(out, h);
+    }
+}
+
+fn encode_compose_wire(
+    out: &mut Vec<u64>,
+    c: &ComposeSpec,
+    child_bids: &[(String, BehaviorId)],
+    effective_max_hops: Option<u64>,
+) {
+    out.push(u64::from(c.is_async));
+    push_hash_256(out, &c.name.node);
+    out.push(c.vocab_uses.len() as u64);
+    for uv in &c.vocab_uses {
+        encode_use_vocab_wire(out, uv);
+    }
+    let use_count = c.uses.len().min(child_bids.len());
+    out.push(use_count as u64);
+    for (alias, bid) in &child_bids[..use_count] {
+        push_hash_256(out, alias);
+        push_digest_256(out, bid.as_bytes());
+    }
+    let spawn_bids: HashMap<&str, BehaviorId> = child_bids[use_count..]
+        .iter()
+        .map(|(a, b)| (a.as_str(), *b))
+        .collect();
+    out.push(c.principals.len() as u64);
+    for pr in &c.principals {
+        push_hash_256(out, &pr.name.node);
+        encode_opt_dim_wire(out, pr.count.as_ref());
+    }
+    out.push(c.channels.len() as u64);
+    for ch in &c.channels {
+        out.push(u64::from(ch.is_async));
+        push_hash_256(out, &ch.name.node);
+        encode_type_wire(out, &ch.elem_ty.node);
+        out.push(ch.modes.len() as u64);
+        for m in &ch.modes {
+            out.push(match m {
+                ChannelMode::Lossy => 0,
+                ChannelMode::Duplicating => 1,
+                ChannelMode::Reordering => 2,
+                ChannelMode::Reliable => 3,
+            });
+        }
+    }
+    out.push(c.new_channels.len() as u64);
+    for nch in &c.new_channels {
+        push_hash_256(out, &nch.name.node);
+        encode_type_wire(out, &nch.elem_ty.node);
+    }
+    out.push(c.spawns.len() as u64);
+    for sp in &c.spawns {
+        push_hash_256(out, &sp.alias.node);
+        push_hash_256(out, &sp.machine.node);
+        match spawn_bids.get(sp.alias.node.as_str()) {
+            Some(bid) => {
+                out.push(1);
+                push_digest_256(out, bid.as_bytes());
+            }
+            None => out.push(0),
+        }
+        out.push(sp.args.len() as u64);
+        for a in &sp.args {
+            encode_ast_expr_wire(out, &a.node);
+        }
+    }
+    match &c.fault_model {
+        Some(fm) => {
+            out.push(1);
+            out.push(match fm.node {
+                FaultModel::CrashStop => 0,
+                FaultModel::CrashRecovery => 1,
+                FaultModel::Byzantine => 2,
+            });
+        }
+        None => out.push(0),
+    }
+    match &c.network_model {
+        Some(nm) => {
+            out.push(1);
+            out.push(match nm.node {
+                NetworkModel::Synchronous => 0,
+                NetworkModel::PartialSynchrony => 1,
+                NetworkModel::Asynchronous => 2,
+            });
+        }
+        None => out.push(0),
+    }
+    out.push(c.at_most.len() as u64);
+    for am in &c.at_most {
+        out.push(am.faulty);
+        out.push(am.total);
+        push_opt_hash_256(out, am.among.as_ref().map(|p| p.node.as_str()));
+    }
+    out.push(c.routes.len() as u64);
+    for r in &c.routes {
+        push_hash_256(out, &r.src_alias.node);
+        push_hash_256(out, &r.src_effect.node);
+        out.push(r.src_params.len() as u64);
+        for sp in &r.src_params {
+            push_hash_256(out, &sp.node);
+        }
+        push_hash_256(out, &r.dst_alias.node);
+        push_hash_256(out, &r.dst_handler.node);
+        out.push(r.dst_args.len() as u64);
+        for da in &r.dst_args {
+            push_hash_256(out, &da.node);
+        }
+    }
+    out.push(c.exposed_handlers.len() as u64);
+    for eh in &c.exposed_handlers {
+        push_hash_256(out, &eh.name.node);
+        out.push(eh.params.len() as u64);
+        for p in &eh.params {
+            encode_var_decl_wire(out, p);
+        }
+        push_hash_256(out, &eh.dst_alias.node);
+        push_hash_256(out, &eh.dst_handler.node);
+        out.push(eh.dst_args.len() as u64);
+        for da in &eh.dst_args {
+            push_hash_256(out, &da.node);
+        }
+    }
+    out.push(c.exposed_effects.len() as u64);
+    for ee in &c.exposed_effects {
+        push_hash_256(out, &ee.src_alias.node);
+        push_hash_256(out, &ee.src_effect.node);
+        let ext = ee
+            .external_name
+            .as_ref()
+            .map_or(ee.src_effect.node.as_str(), |s| s.node.as_str());
+        push_hash_256(out, ext);
+    }
+    out.push(c.utilities.len() as u64);
+    for u in &c.utilities {
+        push_hash_256(out, &u.principal.node);
+        out.push(u.params.len() as u64);
+        for p in &u.params {
+            encode_var_decl_wire(out, p);
+        }
+        encode_ast_expr_wire(out, &u.expr.node);
+    }
+    out.push(c.ensures.len() as u64);
+    for ens in &c.ensures {
+        match ens {
+            ComposeEnsureClause::IncentiveCompatible { principal, .. } => {
+                out.push(0);
+                push_hash_256(out, &principal.node);
+            }
+            ComposeEnsureClause::NashEquilibrium { .. } => out.push(1),
+            ComposeEnsureClause::Accountable {
+                principal, pred, ..
+            } => {
+                out.push(2);
+                push_hash_256(out, &principal.node);
+                encode_ast_expr_wire(out, &pred.node);
+            }
+            ComposeEnsureClause::Expr(e) => {
+                out.push(3);
+                encode_ast_expr_wire(out, &e.node);
+            }
+        }
+    }
+    out.push(c.refines.len() as u64);
+    for rf in &c.refines {
+        push_hash_256(out, &rf.node);
+    }
+    out.push(c.invariants.len() as u64);
+    for inv in &c.invariants {
+        encode_ast_expr_wire(out, &inv.node);
+    }
+    out.push(c.hypers.len() as u64);
+    for h in &c.hypers {
+        encode_hyper_wire(out, h);
+    }
+    match effective_max_hops.or_else(|| c.max_hops.first().map(|m| m.node)) {
+        Some(mh) => {
+            out.push(1);
+            out.push(mh);
+        }
+        None => out.push(0),
+    }
+}
+
+fn encode_hyperproperty_wire(out: &mut Vec<u64>, hp: &HyperpropertyBlock) {
+    push_hash_256(out, &hp.name.node);
+    push_hash_256(out, &hp.target.node);
+    encode_hyper_body_wire(out, &hp.body);
+}
+
+/// Real structural TLV behavioral wire encoder (`BehaviorWire` tags `3..9`, `TypeWire` tags
+/// `0..21`, structural `Expr`/`Stmt`/`Item` TLV, full 256-bit SHA-256 hashes, ZERO packed raw
+/// ASCII text). Strictly excludes ALL `budget`, numeric `within B steps`, `deploy`, and `label`
+/// fields so `BehaviorId` and Core #8 `Spec<L>` are structurally invariant under deployment edits.
+pub fn encode_behavior_wire_tlv(
+    file: &SpecFile,
     v3_meta: &SpecV3Metadata,
+    child_bids: &[(String, BehaviorId)],
+    effective_max_hops: Option<u64>,
 ) -> Vec<u64> {
     let mut out = Vec::new();
     let tag: u64 = match v3_meta.spec_kind {
@@ -1606,32 +3011,271 @@ pub fn encode_behavior_wire(
 
     out.push(v3_meta.secret_fields.len() as u64);
     for sf in &v3_meta.secret_fields {
-        out.push(hash_str_u64(sf));
+        push_hash_256(&mut out, sf);
     }
     out.push(v3_meta.linear_types.len() as u64);
     for lt in &v3_meta.linear_types {
-        out.push(hash_str_u64(lt));
+        push_hash_256(&mut out, lt);
     }
     out.push(v3_meta.extern_ports.len() as u64);
     for ep in &v3_meta.extern_ports {
-        out.push(hash_str_u64(&ep.name));
+        push_hash_256(&mut out, &ep.name);
         out.push(ep.assumptions.len() as u64);
     }
 
-    // Length-prefixed canonical behavioral payload packed into little-endian U64 words.
-    let bytes = canonical_behavior.as_bytes();
-    out.push(bytes.len() as u64);
-    for chunk in bytes.chunks(8) {
-        let mut buf = [0u8; 8];
-        buf[..chunk.len()].copy_from_slice(chunk);
-        out.push(u64::from_le_bytes(buf));
+    let compose_used_machines: HashSet<&str> = file
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            TopItem::Compose(c) => Some(c),
+            _ => None,
+        })
+        .flat_map(|c| c.uses.iter().map(|u| u.machine.node.as_str()))
+        .collect();
+
+    let mut items_payload: Vec<Vec<u64>> = Vec::new();
+    for item in &file.items {
+        let mut buf = Vec::new();
+        match item {
+            TopItem::Deploy(_) => continue,
+            TopItem::Machine(m) if compose_used_machines.contains(m.name.node.as_str()) => continue,
+            TopItem::Import(imp) => {
+                buf.push(100);
+                push_hash_256(&mut buf, &imp.name.node);
+                push_opt_hash_256(&mut buf, imp.alias.as_ref().map(|a| a.node.as_str()));
+            }
+            TopItem::UseVocab(uv) => {
+                buf.push(101);
+                encode_use_vocab_wire(&mut buf, uv);
+            }
+            TopItem::Stratified(s) => {
+                buf.push(102);
+                buf.push(s.level);
+            }
+            TopItem::Param(p) => {
+                buf.push(103);
+                encode_param_wire(&mut buf, p);
+            }
+            TopItem::Principal(pr) => {
+                buf.push(104);
+                push_hash_256(&mut buf, &pr.name.node);
+                encode_opt_dim_wire(&mut buf, pr.count.as_ref());
+            }
+            TopItem::Vocab(vb) => {
+                buf.push(105);
+                encode_vocab_wire(&mut buf, vb);
+            }
+            TopItem::ExternPort(ep) => {
+                buf.push(106);
+                encode_extern_port_wire(&mut buf, ep);
+            }
+            TopItem::Struct(st) => {
+                buf.push(107);
+                encode_struct_wire(&mut buf, st);
+            }
+            TopItem::Enum(en) => {
+                buf.push(108);
+                encode_enum_wire(&mut buf, en);
+            }
+            TopItem::Def(d) => {
+                buf.push(109);
+                encode_def_wire(&mut buf, d);
+            }
+            TopItem::Inductive(ind) => {
+                buf.push(110);
+                encode_inductive_wire(&mut buf, ind);
+            }
+            TopItem::Pure(p) => {
+                buf.push(3);
+                encode_pure_wire(&mut buf, p);
+            }
+            TopItem::Machine(m) => {
+                buf.push(4);
+                encode_machine_wire(&mut buf, m);
+            }
+            TopItem::Stream(s) => {
+                buf.push(5);
+                encode_stream_wire(&mut buf, s);
+            }
+            TopItem::Relate(r) => {
+                buf.push(6);
+                encode_relate_wire(&mut buf, r);
+            }
+            TopItem::Compose(c) => {
+                buf.push(7);
+                encode_compose_wire(&mut buf, c, child_bids, effective_max_hops);
+            }
+            TopItem::Crn(crn) => {
+                buf.push(8);
+                encode_crn_wire(&mut buf, crn);
+            }
+            TopItem::Protocol(pr) => {
+                buf.push(111);
+                encode_protocol_wire(&mut buf, pr);
+            }
+            TopItem::Hyperproperty(hp) => {
+                buf.push(112);
+                encode_hyperproperty_wire(&mut buf, hp);
+            }
+            TopItem::Defaults(d) => {
+                buf.push(113);
+                encode_defaults_wire(&mut buf, d);
+            }
+        }
+        items_payload.push(buf);
+    }
+
+    out.push(items_payload.len() as u64);
+    for item_words in items_payload {
+        out.push(item_words.len() as u64);
+        out.extend_from_slice(&item_words);
     }
     out
 }
 
+/// Legacy string-based behavioral wire helper retained for API compatibility (upgraded to full
+/// 256-bit SHA-256 digests). Prefer [`encode_behavior_wire_tlv`] or [`CheckedSpec::encode_behavior_wire`].
+pub fn encode_behavior_wire(canonical_behavior: &str, v3_meta: &SpecV3Metadata) -> Vec<u64> {
+    let mut out = Vec::new();
+    let tag: u64 = match v3_meta.spec_kind {
+        ExtendedSpecKind::Pure => 3,
+        ExtendedSpecKind::Machine | ExtendedSpecKind::Protocol => 4,
+        ExtendedSpecKind::Stream => 5,
+        ExtendedSpecKind::Relate => 6,
+        ExtendedSpecKind::Compose | ExtendedSpecKind::AsyncCompose => 7,
+        ExtendedSpecKind::Crn => 8,
+        ExtendedSpecKind::Vocab => 9,
+    };
+    out.push(tag);
+    out.push(v3_meta.stratification_level);
+    out.push(u64::from(v3_meta.productive_stream));
+    out.push(v3_meta.recover_steps.unwrap_or(0));
+    out.push(u64::from(v3_meta.has_hyperproperty));
+    out.push(u64::from(v3_meta.has_persist_barrier));
+    out.push(u64::from(v3_meta.has_ode));
+
+    out.push(v3_meta.secret_fields.len() as u64);
+    for sf in &v3_meta.secret_fields {
+        push_hash_256(&mut out, sf);
+    }
+    out.push(v3_meta.linear_types.len() as u64);
+    for lt in &v3_meta.linear_types {
+        push_hash_256(&mut out, lt);
+    }
+    out.push(v3_meta.extern_ports.len() as u64);
+    for ep in &v3_meta.extern_ports {
+        push_hash_256(&mut out, &ep.name);
+        out.push(ep.assumptions.len() as u64);
+    }
+    push_hash_256(&mut out, canonical_behavior);
+    out
+}
+
+fn normalize_budget_rat(num: u64, den: u64) -> (u64, u64) {
+    if den == 0 {
+        return (num, 0);
+    }
+    if num == 0 {
+        return (0, 1);
+    }
+    let g = gcd_u128(u128::from(num), u128::from(den)) as u64;
+    (num / g, den / g)
+}
+
+fn encode_budget_dim_wire(out: &mut Vec<u64>, dim: &BudgetDim) {
+    match dim {
+        BudgetDim::Len(a) => {
+            out.push(0);
+            push_hash_256(out, &a.node);
+        }
+        BudgetDim::Param(p) => {
+            out.push(1);
+            push_hash_256(out, &p.node);
+        }
+    }
+}
+
+/// Structurally encodes a `BudgetExprAst` with GCD-reduced rational coefficients so
+/// `2/4 * len(xs)` and `1/2 * len(xs)` always produce identical wire words.
+fn encode_budget_expr_ast_wire(out: &mut Vec<u64>, expr: &BudgetExprAst) {
+    out.push(expr.terms.len() as u64);
+    for term in &expr.terms {
+        match &term.node {
+            BudgetTerm::Linear { num, den, array } => {
+                let (rn, rd) = normalize_budget_rat(*num, *den);
+                out.push(0);
+                out.push(rn);
+                out.push(rd);
+                push_hash_256(out, &array.node);
+            }
+            BudgetTerm::Quadratic {
+                coeff,
+                array1,
+                array2,
+            } => {
+                out.push(1);
+                out.push(*coeff);
+                push_hash_256(out, &array1.node);
+                push_hash_256(out, &array2.node);
+            }
+            BudgetTerm::Log2 { coeff, array } => {
+                out.push(2);
+                out.push(*coeff);
+                push_hash_256(out, &array.node);
+            }
+            BudgetTerm::Const(c) => {
+                out.push(3);
+                out.push(*c);
+            }
+            BudgetTerm::DimLinear { num, den, dim } => {
+                let (rn, rd) = normalize_budget_rat(*num, *den);
+                out.push(4);
+                out.push(rn);
+                out.push(rd);
+                encode_budget_dim_wire(out, dim);
+            }
+            BudgetTerm::DimQuadratic { coeff, dim1, dim2 } => {
+                out.push(5);
+                out.push(*coeff);
+                encode_budget_dim_wire(out, dim1);
+                encode_budget_dim_wire(out, dim2);
+            }
+            BudgetTerm::DimLog2 { coeff, dim } => {
+                out.push(6);
+                out.push(*coeff);
+                encode_budget_dim_wire(out, dim);
+            }
+            BudgetTerm::NLogN {
+                num,
+                den,
+                dim1,
+                dim2,
+            } => {
+                let (rn, rd) = normalize_budget_rat(*num, *den);
+                out.push(7);
+                out.push(rn);
+                out.push(rd);
+                encode_budget_dim_wire(out, dim1);
+                encode_budget_dim_wire(out, dim2);
+            }
+        }
+    }
+}
+
+fn encode_target_name_wire(out: &mut Vec<u64>, name: &str) {
+    if let Some(id) = target_wire_id(name) {
+        out.push(0);
+        out.push(id);
+    } else {
+        out.push(1);
+        push_hash_256(out, name);
+    }
+}
+
 /// Encodes ALL deployment, resource-bound, numeric `within B steps`, hardware target,
-/// SLA, critic, topology, and telemetry clauses using `DeployWire` tags `0..14`
-/// (`docs/V3_V4_GRAMMAR_SPEC.md` §6.5) — strictly outside `BehaviorId`, hashed only into `DeployId`.
+/// SLA, critic, topology, and telemetry clauses using unambiguous structural `DeployWire`
+/// tags `0..15` with full 256-bit SHA-256 digests and GCD-reduced rational budget terms —
+/// strictly outside `BehaviorId`, hashed only into `DeployId`.
 pub fn encode_deploy_wire(
     file: &SpecFile,
     lowered: &LoweredSpec,
@@ -1639,17 +3283,16 @@ pub fn encode_deploy_wire(
 ) -> Vec<u64> {
     let mut out = Vec::new();
 
-    // Tag 0: normalized step budget
+    // Tag 0: top-level normalized 5-word step budget (`BudgetExpr`).
     out.push(0);
     encode_budget_expr_wire(&mut out, lowered.budget_expr().normalize());
 
-    // Tag 1: max effects
+    // Tag 1: max effects.
     out.push(1);
     out.push(lowered.max_effects());
 
-    // Tag 13: single canonical self-framing schema for numeric stream `within B steps`
-    // (strictly in DeployWire, never in BehaviorWire!).
-    let finite_streams: Vec<(&str, &crate::ast::BudgetExprAst)> = file
+    // Tag 13: numeric stream `within B steps` (strictly in DeployWire, never in BehaviorWire!).
+    let finite_streams: Vec<(&str, &BudgetExprAst)> = file
         .items
         .iter()
         .filter_map(|item| match item {
@@ -1670,8 +3313,8 @@ pub fn encode_deploy_wire(
         }
         out.push(finite_streams.len() as u64);
         for (sname, expr) in finite_streams {
-            out.push(hash_str_u64(sname));
-            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
+            push_hash_256(&mut out, sname);
+            encode_budget_expr_ast_wire(&mut out, expr);
         }
     }
 
@@ -1704,7 +3347,7 @@ pub fn encode_deploy_wire(
         .collect();
     out.push(inline_budget_blocks.len() as u64);
     for (target_name, budgets) in inline_budget_blocks {
-        out.push(hash_str_u64(target_name));
+        push_hash_256(&mut out, target_name);
         out.push(budgets.len() as u64);
         for b in budgets {
             encode_budget_clause_wire(&mut out, b);
@@ -1730,9 +3373,10 @@ pub fn encode_deploy_wire(
 
 fn encode_budget_clause_wire(out: &mut Vec<u64>, b: &BudgetClause) {
     match b {
+        // Tag 15: structural `BudgetExprAst` steps clause (distinct from top-level 5-word Tag 0!).
         BudgetClause::Steps { expr, .. } => {
-            out.push(0);
-            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
+            out.push(15);
+            encode_budget_expr_ast_wire(out, expr);
         }
         BudgetClause::Effects { max_effects, .. } => {
             out.push(1);
@@ -1740,7 +3384,7 @@ fn encode_budget_clause_wire(out: &mut Vec<u64>, b: &BudgetClause) {
         }
         BudgetClause::ExpectedSteps { expr, .. } => {
             out.push(2);
-            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
+            encode_budget_expr_ast_wire(out, expr);
         }
         BudgetClause::Queries { max_queries, .. } => {
             out.push(3);
@@ -1748,7 +3392,7 @@ fn encode_budget_clause_wire(out: &mut Vec<u64>, b: &BudgetClause) {
         }
         BudgetClause::DeltaLen { name, max_len, .. } => {
             out.push(4);
-            out.push(hash_str_u64(&name.node));
+            push_hash_256(out, &name.node);
             out.push(*max_len);
         }
         BudgetClause::ErasedBits {
@@ -1757,15 +3401,20 @@ fn encode_budget_clause_wire(out: &mut Vec<u64>, b: &BudgetClause) {
             out.push(12);
             out.push(*max_erased_bits);
         }
+        // Tag 14: directional step budget with distinct IDs for forward/inverse/encode/decode/custom.
         BudgetClause::DirSteps { dir, expr, .. } => {
             out.push(14);
-            let dir_id = match dir.node.as_str() {
-                "forward" | "encode" => 0,
-                "inverse" | "decode" => 1,
-                other => hash_str_u64(other),
-            };
-            out.push(dir_id);
-            out.push(hash_str_u64(&canonical_budget_expr_string(expr)));
+            match dir.node.as_str() {
+                "forward" => out.push(0),
+                "inverse" => out.push(1),
+                "encode" => out.push(2),
+                "decode" => out.push(3),
+                other => {
+                    out.push(4);
+                    push_hash_256(out, other);
+                }
+            }
+            encode_budget_expr_ast_wire(out, expr);
         }
     }
 }
@@ -1783,10 +3432,10 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
     for t in &d.targets {
         let mut c = Vec::new();
         c.push(5);
-        c.push(target_wire_id(&t.name.node).unwrap_or_else(|| hash_str_u64(&t.name.node)));
+        encode_target_name_wire(&mut c, &t.name.node);
         c.push(t.options.len() as u64);
         for opt in &t.options {
-            c.push(hash_str_u64(&opt.key.node));
+            push_hash_256(&mut c, &opt.key.node);
             encode_target_opt_val_wire(&mut c, &opt.value);
         }
         clauses.push(c);
@@ -1807,7 +3456,7 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         c.push(o.goals.len() as u64);
         for g in &o.goals {
             c.push(u64::from(g.dir == crate::ast::OptDirection::Maximize));
-            c.push(hash_str_u64(&g.metric.node));
+            push_hash_256(&mut c, &g.metric.node);
         }
         clauses.push(c);
     }
@@ -1816,13 +3465,8 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
     for cr in &d.critics {
         let mut c = Vec::new();
         c.push(7);
-        c.push(hash_str_u64(&cr.name.node));
-        if let Some(ref ds) = cr.dataset {
-            c.push(1);
-            c.push(hash_str_u64(&ds.node));
-        } else {
-            c.push(0);
-        }
+        push_hash_256(&mut c, &cr.name.node);
+        push_opt_hash_256(&mut c, cr.dataset.as_ref().map(|ds| ds.node.as_str()));
         if let Some(ms) = cr.min_samples {
             c.push(1);
             c.push(ms);
@@ -1839,8 +3483,8 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         }
         c.push(cr.metrics.len() as u64);
         for m in &cr.metrics {
-            c.push(hash_str_u64(&m.name.node));
-            c.push(hash_str_u64(&canonical_expr_string(&m.expr.node)));
+            push_hash_256(&mut c, &m.name.node);
+            encode_ast_expr_wire(&mut c, &m.expr.node);
         }
         clauses.push(c);
     }
@@ -1849,7 +3493,7 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
     for req in &d.requires {
         let mut c = Vec::new();
         c.push(8);
-        c.push(hash_str_u64(&req.metric.node));
+        push_hash_256(&mut c, &req.metric.node);
         c.push(CmpOp::from_binop(req.op).map_or(u64::MAX, cmp_op_wire));
         match &req.value {
             DeployMetricValue::Duration(dl) => {
@@ -1875,12 +3519,7 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         } else {
             c.push(0);
         }
-        if let Some(ref u) = req.under {
-            c.push(1);
-            c.push(hash_str_u64(&u.node));
-        } else {
-            c.push(0);
-        }
+        push_opt_hash_256(&mut c, req.under.as_ref().map(|u| u.node.as_str()));
         clauses.push(c);
     }
 
@@ -1902,35 +3541,34 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         }
         if let Some(ref r) = tel.replays {
             c.push(1);
-            let replay_mode = match r.node.as_str() {
-                "none" => 0,
-                "on_divergence_or_reject" => 1,
-                "on_reject" => 2,
-                "all" => 3,
-                other => hash_str_u64(other),
-            };
-            c.push(replay_mode);
+            match r.node.as_str() {
+                "none" => c.push(0),
+                "on_divergence_or_reject" => c.push(1),
+                "on_reject" => c.push(2),
+                "all" => c.push(3),
+                other => {
+                    c.push(4);
+                    push_hash_256(&mut c, other);
+                }
+            }
         } else {
             c.push(0);
         }
         if let Some(ref s) = tel.sink {
             c.push(1);
-            let sink_kind = match s.node.as_str() {
-                "local_ring" => 0,
-                "otlp" => 1,
-                "wrela_collector" => 2,
-                other => hash_str_u64(other),
-            };
-            c.push(sink_kind);
+            match s.node.as_str() {
+                "local_ring" => c.push(0),
+                "otlp" => c.push(1),
+                "wrela_collector" => c.push(2),
+                other => {
+                    c.push(3);
+                    push_hash_256(&mut c, other);
+                }
+            }
         } else {
             c.push(0);
         }
-        if let Some(ref ep) = tel.sink_endpoint {
-            c.push(1);
-            c.push(hash_str_u64(&ep.node));
-        } else {
-            c.push(0);
-        }
+        push_opt_hash_256(&mut c, tel.sink_endpoint.as_ref().map(|ep| ep.node.as_str()));
         clauses.push(c);
     }
 
@@ -1966,15 +3604,15 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         }
         c.push(topo.replicas.len() as u64);
         for (k, v) in &topo.replicas {
-            c.push(hash_str_u64(&k.node));
+            push_hash_256(&mut c, &k.node);
             c.push(*v);
         }
         if let Some((ref fd, ref opts)) = topo.failure_domains {
             c.push(1);
-            c.push(hash_str_u64(&fd.node));
+            push_hash_256(&mut c, &fd.node);
             c.push(opts.len() as u64);
             for opt in opts {
-                c.push(hash_str_u64(&opt.key.node));
+                push_hash_256(&mut c, &opt.key.node);
                 encode_target_opt_val_wire(&mut c, &opt.value);
             }
         } else {
@@ -1982,24 +3620,21 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         }
         c.push(topo.placements.len() as u64);
         for p in &topo.placements {
-            c.push(hash_str_u64(&p.role.node));
-            c.push(
-                target_wire_id(&p.target.name.node)
-                    .unwrap_or_else(|| hash_str_u64(&p.target.name.node)),
-            );
+            push_hash_256(&mut c, &p.role.node);
+            encode_target_name_wire(&mut c, &p.target.name.node);
             c.push(p.target.options.len() as u64);
             for opt in &p.target.options {
-                c.push(hash_str_u64(&opt.key.node));
+                push_hash_256(&mut c, &opt.key.node);
                 encode_target_opt_val_wire(&mut c, &opt.value);
             }
         }
         c.push(topo.transports.len() as u64);
         for tr in &topo.transports {
-            c.push(hash_str_u64(&tr.scope.node));
-            c.push(hash_str_u64(&tr.protocol.node));
+            push_hash_256(&mut c, &tr.scope.node);
+            push_hash_256(&mut c, &tr.protocol.node);
             c.push(tr.options.len() as u64);
             for opt in &tr.options {
-                c.push(hash_str_u64(&opt.key.node));
+                push_hash_256(&mut c, &opt.key.node);
                 encode_target_opt_val_wire(&mut c, &opt.value);
             }
         }
@@ -2025,10 +3660,11 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         clauses.push(c);
     }
 
-    // Frame this deploy block by target name and clause count.
-    out.push(hash_str_u64(&d.name.node));
+    // Frame this deploy block by target name (256-bit digest) and clause count.
+    push_hash_256(out, &d.name.node);
     out.push(clauses.len() as u64);
     for c in clauses {
+        out.push(c.len() as u64);
         out.extend_from_slice(&c);
     }
 }
@@ -2037,7 +3673,7 @@ fn encode_target_opt_val_wire(out: &mut Vec<u64>, val: &TargetOptValue) {
     match val {
         TargetOptValue::Str(s) => {
             out.push(0);
-            out.push(hash_str_u64(s));
+            push_hash_256(out, s);
         }
         TargetOptValue::Bool(b) => {
             out.push(1);
@@ -2045,7 +3681,7 @@ fn encode_target_opt_val_wire(out: &mut Vec<u64>, val: &TargetOptValue) {
         }
         TargetOptValue::Ident(i) => {
             out.push(2);
-            out.push(hash_str_u64(i));
+            push_hash_256(out, i);
         }
         TargetOptValue::Duration(d) => {
             out.push(3);

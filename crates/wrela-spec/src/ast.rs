@@ -253,6 +253,7 @@ pub enum TopItem {
     Deploy(DeployBlock),
 
     // v3/v4/v5 top-level items
+    Defaults(DefaultsBlock),
     Import(ImportDecl),
     UseVocab(UseVocabDecl),
     Stratified(StratifiedDecl),
@@ -269,6 +270,31 @@ pub enum TopItem {
     Protocol(ProtocolBlock),
     Crn(CrnSpec),
     Hyperproperty(HyperpropertyBlock),
+}
+
+// ---------------------------------------------------------------------------
+// Constitutional Defaults Block (`wrela/defaults.wrela`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DefaultKind {
+    Core,
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultEntry {
+    pub kind: DefaultKind,
+    pub name: Spanned<String>,
+    pub value: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultsBlock {
+    pub name: Spanned<String>,
+    pub entries: Vec<DefaultEntry>,
+    pub span: Span,
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,11 +1571,20 @@ pub enum TypeExpr {
 }
 
 impl TypeExpr {
-    pub const fn is_v2_type(&self) -> bool {
-        matches!(
-            self,
-            Self::U64 | Self::Bool | Self::Unit | Self::ArrayU64 { .. } | Self::Bitset { .. }
-        )
+    pub fn is_v2_type(&self) -> bool {
+        match self {
+            Self::U64 | Self::Bool | Self::Unit | Self::ArrayU64 { .. } | Self::Bitset { .. } => {
+                true
+            }
+            // Bare `public` (the default v2 secrecy grade, non-linear) MUST NOT silently
+            // flip a v2 spec into v3 hollow lowering.
+            Self::Graded {
+                linear: false,
+                inner,
+                secrecy: None | Some(Secrecy::Public),
+            } => inner.node.is_v2_type(),
+            _ => false,
+        }
     }
 
     pub fn is_linear(&self) -> bool {

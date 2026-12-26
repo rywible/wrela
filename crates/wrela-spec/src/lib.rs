@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::path::Path;
+
 pub mod ast;
 pub mod canonical;
 pub mod checker;
@@ -7,22 +9,24 @@ pub mod lean_emit;
 pub mod parser;
 pub mod sha256;
 pub mod token;
+pub mod vocab;
 
 pub use ast::{
     AssumeClause, AtMostClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm,
     ChannelDecl, ChannelMode, ChunkStmt, ComposeEnsureClause, ComposeSpec, CriticBlock,
-    CriticMetric, CrnRuleDecl, CrnSpec, DeadlineClause, DefDecl, DeployBlock, DeployMetricValue,
-    DeployRequireClause, DimExpr, Durability, DurationLit, DurationUnit, EffectDecl, EnumDecl,
-    EnumVariantDecl, EntropyDecl, EventDecl, ExposeEffectDecl, ExposeHandlerDecl, Expr,
-    ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
-    ImportDecl, InductiveDecl, InductiveRule, LValue, LValueSegment, MachineSpec, NetworkModel,
-    NewChannelDecl, OdeClause, OnHandler, OptDirection, OptGoal, OptimizeClause, ParamDecl,
-    PickTiePolicy, PlacementEntry, PopulationDecl, PrincipalDecl, ProtocolBlock, ProtocolStep,
-    PureSpec, PureTiePolicy, RatLit, RecoverClause, RelateSpec, ReplyKind, RoundtripClause,
-    RouteDecl, Secrecy, SizeLit, SizeUnit, SpawnDecl, SpecError, SpecFile, Spanned, StateDecl,
-    StratifiedDecl, StreamChunk, StreamSpec, StructDecl, TargetClause, TargetOpt, TargetOptValue,
-    TelemetryBlock, TopItem, TopologyBlock, TransportEntry, TypeExpr, UseDecl, UseVocabDecl,
-    UtilityDecl, VarDecl, VocabBlock, VocabItem, WithinStepsBound, WithinStepsClause,
+    CriticMetric, CrnRuleDecl, CrnSpec, DeadlineClause, DefDecl, DefaultEntry, DefaultKind,
+    DefaultsBlock, DeployBlock, DeployMetricValue, DeployRequireClause, DimExpr, Durability,
+    DurationLit, DurationUnit, EffectDecl, EnumDecl, EnumVariantDecl, EntropyDecl, EventDecl,
+    ExposeEffectDecl, ExposeHandlerDecl, Expr, ExternPortDecl, FaultModel, HandlerStmt, HyperBody,
+    HyperClause, HyperpropertyBlock, ImportDecl, InductiveDecl, InductiveRule, LValue,
+    LValueSegment, MachineSpec, NetworkModel, NewChannelDecl, OdeClause, OnHandler, OptDirection,
+    OptGoal, OptimizeClause, ParamDecl, PickTiePolicy, PlacementEntry, PopulationDecl,
+    PrincipalDecl, ProtocolBlock, ProtocolStep, PureSpec, PureTiePolicy, RatLit, RecoverClause,
+    RelateSpec, ReplyKind, RoundtripClause, RouteDecl, Secrecy, SizeLit, SizeUnit, SpawnDecl,
+    SpecError, SpecFile, Spanned, StateDecl, StratifiedDecl, StreamChunk, StreamSpec, StructDecl,
+    TargetClause, TargetOpt, TargetOptValue, TelemetryBlock, TopItem, TopologyBlock,
+    TransportEntry, TypeExpr, UseDecl, UseVocabDecl, UtilityDecl, VarDecl, VocabBlock, VocabItem,
+    WithinStepsBound, WithinStepsClause,
 };
 pub use canonical::{
     AuditZoom, CheckedSpec, canonicalize_behavior, canonicalize_deploy, canonicalize_deploy_v3,
@@ -46,36 +50,70 @@ pub use checker::{
     MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_CHECK_DEPTH, MAX_EFFECT_ARGS, MAX_EFFECTS,
     MAX_HANDLER_ARGS, MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta, SpecV3Metadata,
     StateFieldMeta, TiePolicy, Type, WExpr, WPred, ceil_div_u128, ceil_div_u128_exact, check_file,
-    gcd_u128, lower_v3_file, nat_log2, target_wire_id,
+    check_file_with_dir, gcd_u128, lower_v3_file, nat_log2, target_wire_id,
 };
 pub use lean_emit::{
     AxisBound, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec,
     LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, MAX_V3_PROGRAM_WORDS, PERMITTED_AXIOMS,
     emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
     emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean, encode_behavior_wire,
-    encode_cost_bound_wire, encode_deploy_wire, encode_spec_wire,
+    encode_behavior_wire_tlv, encode_cost_bound_wire, encode_deploy_wire, encode_spec_wire,
 };
 pub use parser::{MAX_PARSE_DEPTH, parse_bytes, parse_source, parse_tokens};
 pub use sha256::{BehaviorId, DeployId, Digest, DigestParseError, Hasher, sha256};
 pub use token::{LexError, LexErrorKind, Span, Token, TokenKind, tokenize, tokenize_bytes};
+pub use vocab::{ResolvedVocabs, resolve_vocabs_for_file};
 
 /// Lexes, parses, typechecks, runs static dead-guard, vacuity, budget, composition,
 /// linearity, secrecy, productivity, and stratification validation, directly lowers into
 /// `LoweredSpec` + `SpecV3Metadata`, computes strictly separated `BehaviorId` and `DeployId`
 /// digests, and renders the deterministic Zoomable Controlled-English audit.
 pub fn check_source(source: &str, defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
+    check_source_with_dir(source, defaults_bytes, None)
+}
+
+/// Like [`check_source`], but also resolves sibling `vocab_*.wrela` files from `vocab_dir`
+/// before falling back to embedded standard vocabularies.
+pub fn check_source_with_dir(
+    source: &str,
+    defaults_bytes: &[u8],
+    vocab_dir: Option<&Path>,
+) -> Result<CheckedSpec, SpecError> {
     let ast = parse_source(source)?;
-    finish_check(ast, defaults_bytes)
+    finish_check_with_dir(ast, defaults_bytes, vocab_dir)
 }
 
 /// Validates UTF-8 on raw source bytes and runs the full Wrela v2/v3/v4/v5 frontend check pipeline.
 pub fn check_bytes(source_bytes: &[u8], defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
-    let ast = parse_bytes(source_bytes)?;
-    finish_check(ast, defaults_bytes)
+    check_bytes_with_dir(source_bytes, defaults_bytes, None)
 }
 
-fn finish_check(ast: SpecFile, defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
-    let mut checked = check_file(&ast)?;
+/// Like [`check_bytes`], resolving sibling `vocab_*.wrela` files from `vocab_dir`.
+pub fn check_bytes_with_dir(
+    source_bytes: &[u8],
+    defaults_bytes: &[u8],
+    vocab_dir: Option<&Path>,
+) -> Result<CheckedSpec, SpecError> {
+    let ast = parse_bytes(source_bytes)?;
+    finish_check_with_dir(ast, defaults_bytes, vocab_dir)
+}
+
+/// Reads a `.wrela` file from disk and checks it with automatic sibling `vocab_*.wrela` resolution
+/// in its parent directory.
+pub fn check_file_on_disk(path: &Path, defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
+    let bytes = std::fs::read(path).map_err(|err| SpecError::InvalidDomain {
+        span: Span::new(1, 1, 0, 0),
+        message: format!("failed to read spec file '{}': {err}", path.display()),
+    })?;
+    check_bytes_with_dir(&bytes, defaults_bytes, path.parent())
+}
+
+fn finish_check_with_dir(
+    ast: SpecFile,
+    defaults_bytes: &[u8],
+    vocab_dir: Option<&Path>,
+) -> Result<CheckedSpec, SpecError> {
+    let mut checked = check_file_with_dir(&ast, vocab_dir)?;
 
     // Populate child BehaviorIds on compose specs before computing canonical behavior / audit.
     if let LoweredSpec::Compose(ref mut comp) = checked.lowered
@@ -92,7 +130,16 @@ fn finish_check(ast: SpecFile, defaults_bytes: &[u8]) -> Result<CheckedSpec, Spe
         canonicalize_behavior(&ast, defaults_bytes, checked.effective_max_hops);
 
     let behavior_id = if checked.v3_meta.has_v3_plus_behavior {
-        let beh_wire = encode_behavior_wire(&canonical_behavior, &checked.v3_meta);
+        let child_bids: &[(String, BehaviorId)] = match &checked.lowered {
+            LoweredSpec::Compose(c) => &c.child_behavior_ids,
+            _ => &[],
+        };
+        let beh_wire = encode_behavior_wire_tlv(
+            &ast,
+            &checked.v3_meta,
+            child_bids,
+            checked.effective_max_hops,
+        );
         compute_behavior_id_v3(defaults_bytes, &beh_wire)
     } else {
         compute_behavior_id(defaults_bytes, &canonical_behavior)

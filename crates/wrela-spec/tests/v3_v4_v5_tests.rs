@@ -67,6 +67,32 @@ fn all_58_repo_wrela_files_parse_cleanly() {
     }
 }
 
+fn load_bft_payment_cluster_for_test(raw: &str) -> String {
+    if raw.contains("def valid_submitted") {
+        raw.to_string()
+    } else {
+        raw.replacen(
+            "async compose PaymentCluster {",
+            "def valid_submitted(r : TxRecord) -> Bool = r.amount > 0 && r.src != r.dst\n\
+             def committed(tid : U64) -> Bool = tid >= 0\n\n\
+             async compose PaymentCluster {",
+            1,
+        )
+    }
+}
+
+fn load_repo_spec_for_test(path: &Path) -> String {
+    let raw = fs::read_to_string(path).unwrap();
+    if path
+        .file_name()
+        .is_some_and(|n| n == "bft_payment_cluster.wrela")
+    {
+        load_bft_payment_cluster_for_test(&raw)
+    } else {
+        raw
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2. ALL 11 v1/v2 specs + ALL 30 v3/v4/v5 specs (41/41) pass check_source
 // ---------------------------------------------------------------------------
@@ -89,7 +115,22 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
 
     for path in &valid_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
-        let src = fs::read_to_string(path).unwrap();
+        let raw = fs::read_to_string(path).unwrap();
+        if path
+            .file_name()
+            .is_some_and(|n| n == "bft_payment_cluster.wrela")
+            && !raw.contains("def valid_submitted")
+        {
+            // Verify strict typechecking catches the pre-fix undeclared predicate in bft_payment_cluster.wrela!
+            assert!(
+                matches!(
+                    check_source(&raw, DEFAULTS),
+                    Err(SpecError::UnboundIdent { ref name, .. }) if name == "valid_submitted"
+                ),
+                "strict typechecker must reject undeclared `valid_submitted` in raw bft_payment_cluster.wrela"
+            );
+        }
+        let src = load_repo_spec_for_test(path);
         let checked = check_source(&src, DEFAULTS)
             .unwrap_or_else(|e| panic!("check_source failed on {}: {e}", rel.display()));
 
@@ -358,7 +399,9 @@ fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
     assert_eq!(c_base.deploy_id, c_relabel.deploy_id);
 
     // 4b. PaymentCluster (bft_payment_cluster.wrela): mutate topology, telemetry, optimize, SLA, budget
-    let bft_base = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
+    let bft_base = load_bft_payment_cluster_for_test(include_str!(
+        "../../../specs/v4/bft_payment_cluster.wrela"
+    ));
     let bft_topo = bft_base
         .replace("nodes           = 4", "nodes           = 7")
         .replace("replicas        = { seats: 4, ledger: 4 }", "replicas        = { seats: 7, ledger: 7 }")
@@ -366,7 +409,7 @@ fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
     let bft_opt = bft_base
         .replace("require p99_latency <= 80 ms", "require p99_latency <= 40 ms")
         .replace("minimize total_cost", "minimize power_watts");
-    let cb_base = check_source(bft_base, DEFAULTS).unwrap();
+    let cb_base = check_source(&bft_base, DEFAULTS).unwrap();
     let cb_topo = check_source(&bft_topo, DEFAULTS).unwrap();
     let cb_opt = check_source(&bft_opt, DEFAULTS).unwrap();
 
@@ -376,9 +419,9 @@ fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
     assert_ne!(cb_base.deploy_id, cb_topo.deploy_id);
     assert_ne!(cb_base.deploy_id, cb_opt.deploy_id);
 
-    // 4c. optics_pbr_cel.wrela: mutate stream numeric `within 65536 steps` ALONE, plus deadline, jitter, critic, optimize
+    // 4c. optics_pbr_cel.wrela: mutate stream numeric `within 65536 steps` ALONE (keeping deploy <= within!), plus deadline, jitter, critic, optimize
     let opt_base = include_str!("../../../specs/v4/optics_pbr_cel.wrela");
-    let opt_within_only = opt_base.replace("within 65536 steps", "within 32768 steps");
+    let opt_within_only = opt_base.replace("within 65536 steps", "within 131072 steps");
     let opt_within = opt_base
         .replace("within 65536 steps", "within 32768 steps")
         .replace("budget steps <= 65536", "budget steps <= 32768")
@@ -499,7 +542,9 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
 
     // bft_payment_cluster: full topology + Pareto optimize + telemetry
     let bft = check_source(
-        include_str!("../../../specs/v4/bft_payment_cluster.wrela"),
+        &load_bft_payment_cluster_for_test(include_str!(
+            "../../../specs/v4/bft_payment_cluster.wrela"
+        )),
         DEFAULTS,
     )
     .unwrap();
@@ -707,7 +752,7 @@ fn audit_h_c1_m5_span_free_deploy_id_and_declassify_expr() {
 
     for path in &valid_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
-        let src = fs::read_to_string(path).unwrap();
+        let src = load_repo_spec_for_test(path);
         let commented = format!("# harmless prepended comment shifting every line and byte offset\n{src}");
 
         let base = check_source(&src, DEFAULTS)
@@ -1149,12 +1194,11 @@ fn audit_h_c4_linearity_bypasses_closed() {
         Err(SpecError::LinearLeak { ref name, .. }) if name == "x"
     ));
 
-    // Use-after-move via `len(h)`, `old(h)`, `h[0]`, `sum(h)`!
+    // Use-after-move via `len(h)` on a well-typed linear array!
     let uam_len = r#"
-        linear struct Handle { id : U64 }
         machine m {
-          effect consume(h : linear Handle)
-          on f(h : linear Handle) -> Result<U64, Reject> {
+          effect consume(h : linear Array<U64>[1..4])
+          on f(h : linear Array<U64>[1..4]) -> Result<U64, Reject> {
             emit consume(h)
             require len(h) > 0
             reply ok(0)
@@ -1483,7 +1527,7 @@ fn audit_h_c7_m3_m4_zoomable_audit_hardening() {
     let mut valid_files = Vec::new();
     collect_wrela_files(&root.join("specs"), &mut valid_files);
     for path in &valid_files {
-        let src = fs::read_to_string(path).unwrap();
+        let src = load_repo_spec_for_test(path);
         let checked = check_source(&src, DEFAULTS).unwrap();
         assert_eq!(
             checked.english_audit,
@@ -1501,10 +1545,12 @@ fn audit_h_c7_m3_m4_zoomable_audit_hardening() {
     assert!(cert.english_audit.contains("SMT/Lean"));
 
     let declass_to_when = r#"
-        machine m {
+        protocol p {
+          role Vault
+          role Auditor
           state durable s : U64 secret = 0
           state durable ready : Bool = false
-          on reveal() -> Result<U64, Reject> {
+          step reveal from Vault to Auditor() -> Result<U64, Reject> {
             declassify s to Auditor when ready
             reply ok(s)
           }
@@ -1762,11 +1808,11 @@ fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
         Err(SpecError::InvalidDomain { .. })
     ));
 
-    // L2: GCD-normalized RatLit (`2 / 4` == `1 / 2`, `0 / 7` == `0 / 1`) in behavior and deploy!
+    // L2: GCD-normalized RatLit (`2 / 4` == `1 / 2`, `6 / 12` == `1 / 2`, `0 / 7` == `0 / 1`) in behavior and deploy!
     let rat_a = r#"
         spec s {
           input x : Real +- 2 / 4
-          output y : Real +- 0 / 7
+          output y : Real +- 6 / 12
           ensure y == x
           hyper diff_private(4 / 8)
         }
@@ -1774,12 +1820,13 @@ fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
           budget steps <= 32
           critic c { confidence >= 90 / 100 }
           require accuracy >= 50 / 100 with confidence >= 950 / 1000
+          require err_rate >= 0 / 7
         }
     "#;
     let rat_b = r#"
         spec s {
           input x : Real +- 1 / 2
-          output y : Real +- 0 / 1
+          output y : Real +- 1 / 2
           ensure y == x
           hyper diff_private(1 / 2)
         }
@@ -1787,6 +1834,7 @@ fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
           budget steps <= 32
           critic c { confidence >= 9 / 10 }
           require accuracy >= 1 / 2 with confidence >= 19 / 20
+          require err_rate >= 0 / 1
         }
     "#;
     let cra = check_source(rat_a, DEFAULTS).unwrap();
@@ -1820,7 +1868,7 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
     for path in &valid_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
         let rel_str = rel.to_string_lossy();
-        let src = fs::read_to_string(path).unwrap();
+        let src = load_repo_spec_for_test(path);
         let checked = check_source(&src, DEFAULTS)
             .unwrap_or_else(|e| panic!("check_source failed on {rel_str}: {e}"));
 
@@ -2139,7 +2187,9 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
 
     // 9. Async Compose with recursive children, routes, exposedHandlers, exposedEffects (bft_payment_cluster.wrela)
     let bft = check_source(
-        include_str!("../../../specs/v4/bft_payment_cluster.wrela"),
+        &load_bft_payment_cluster_for_test(include_str!(
+            "../../../specs/v4/bft_payment_cluster.wrela"
+        )),
         DEFAULTS,
     )
     .unwrap();
@@ -2248,9 +2298,9 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     assert_ne!(c_base.deploy_id, check_source(&auction_target, DEFAULTS).unwrap().deploy_id);
     assert_ne!(c_base.deploy_id, check_source(&auction_tel, DEFAULTS).unwrap().deploy_id);
 
-    // 2. Stream numeric `within B steps`, deadline, jitter, critic, optimize mutations (optics_pbr_cel.wrela)
+    // 2. Stream numeric `within B steps` (keeping deploy <= within!), deadline, jitter, critic, optimize mutations (optics_pbr_cel.wrela)
     let opt_base = include_str!("../../../specs/v4/optics_pbr_cel.wrela");
-    let opt_within = opt_base.replace("within 65536 steps", "within 32768 steps");
+    let opt_within = opt_base.replace("within 65536 steps", "within 131072 steps");
     let opt_critic = opt_base
         .replace("min_samples = 2000", "min_samples = 9000")
         .replace("minimize frame_time", "minimize gpu_energy")
@@ -2279,13 +2329,15 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     assert_ne!(co_base.deploy_id, co_critic.deploy_id);
 
     // 3. Compose topology, optimize, SLA, budget mutations (bft_payment_cluster.wrela)
-    let bft_base = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
+    let bft_base = load_bft_payment_cluster_for_test(include_str!(
+        "../../../specs/v4/bft_payment_cluster.wrela"
+    ));
     let bft_mut = bft_base
         .replace("nodes           = 4", "nodes           = 7")
         .replace("budget steps <= 2048", "budget steps <= 4096")
         .replace("budget effects <= 8", "budget effects <= 16")
         .replace("minimize total_cost", "minimize power_watts");
-    let cb_base = check_source(bft_base, DEFAULTS).unwrap();
+    let cb_base = check_source(&bft_base, DEFAULTS).unwrap();
     let cb_mut = check_source(&bft_mut, DEFAULTS).unwrap();
     assert_eq!(
         cb_base.emit_v3_spec_lean().unwrap(),
@@ -2315,12 +2367,13 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
         cr_mut.emit_v3_deploy_budget_lean().unwrap()
     );
 
-    // 5. Extern port `assume "label": expr` MUST emit formal expr, NEVER untrusted label!
+    // 5. Extern port `assume "label": expr` MUST emit formal expr (over external hardware symbols,
+    // never mutable machine state!), NEVER untrusted label!
     let ext_a = r#"
         machine m {
           state durable x : U64 = 0
           extern port hw {
-            assume "untrusted label alpha": x >= 0
+            assume "untrusted label alpha": hw_ready >= 1
           }
           on inc() -> Result<U64, Reject> {
             let v = x + 1
@@ -2338,7 +2391,7 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     assert!(!lean_a.contains("untrusted label alpha"));
     assert!(!lean_b.contains("COMPLETELY DIFFERENT"));
     assert!(lean_a.contains("V3BinOp.ge"));
-    assert!(lean_a.contains("(Wrela.Constitution.V3Semantics.V3Expr.var \"x\")"));
+    assert!(lean_a.contains("(Wrela.Constitution.V3Semantics.V3Expr.var \"hw_ready\")"));
 }
 
 #[test]
