@@ -35,10 +35,10 @@ use crate::comparator::{MIN_PARANOID_KERNELS, validate_stdlib_module_name};
 use crate::elf::{decode_program_bytes, decode_program_bytes_with_zkr};
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{CoreKernelId, TargetConeId, target_cone_identity_digest};
-use crate::policy::{compare_5d_cost_bound_range, compare_cost_bound_range_with_rep};
 use crate::tcb_policy::{
     CompositionStyle, ControlStyle, DominanceVerdict, IsaProfile, MapElitesArchive, MdlReport,
-    NicheKey, ReuseBucket, SizeBucket,
+    NicheKey, ReuseBucket, SizeBucket, compare_5d_cost_bound_range,
+    compare_cost_bound_range_with_rep,
 };
 use crate::zstd_codec::{
     DEFAULT_ZSTD_TIMEOUT, MAX_ZSTD_OUTPUT_BYTES, find_zstd_bin, is_zstd_bytes, zstd_compress,
@@ -745,6 +745,10 @@ impl CasStore {
     /// Persists an immutable admission receipt in `.cas/verified/receipts/<id>.json` AND stores
     /// its canonical body bytes in `.cas/verified/objects/<id>` so lineage tracing is self-contained.
     pub fn put_verified_receipt(&self, receipt: &AdmissionReceipt) -> Result<Digest, CasError> {
+        receipt
+            .body
+            .validate_target_cone_fields()
+            .map_err(CasError::InvalidInput)?;
         let canonical_bytes = receipt.body.canonical_json_bytes();
         let computed = sha256(&canonical_bytes);
         if computed != receipt.receipt_id {
@@ -1488,9 +1492,28 @@ impl CasStore {
         promote: bool,
         strict_5d: bool,
     ) -> Result<AppAdmissionOutcome, CasError> {
+        self.admit_verified_app_with_repo_root(receipt, blobs, promote, strict_5d, None)
+    }
+
+    /// Same as `admit_verified_app`, additionally accepting an optional live `repo_root` so
+    /// `--promote` can check whether an existing head's *own* `target_modules` have genuinely
+    /// been invalidated on disk (without allowing an unrelated `target_cone_id` difference on
+    /// a candidate to bypass monotone Pareto dominance).
+    pub fn admit_verified_app_with_repo_root(
+        &self,
+        receipt: &AdmissionReceipt,
+        blobs: &[&[u8]],
+        promote: bool,
+        strict_5d: bool,
+        repo_root: Option<&Path>,
+    ) -> Result<AppAdmissionOutcome, CasError> {
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
 
+        receipt
+            .body
+            .validate_target_cone_fields()
+            .map_err(CasError::InvalidInput)?;
         let behavior_id = receipt.body.behavior_id.ok_or_else(|| {
             CasError::InvalidInput("AppAdmission receipt must have behavior_id".to_string())
         })?;
@@ -1515,6 +1538,7 @@ impl CasStore {
                 behavior_id,
                 cur_head,
                 receipt,
+                repo_root,
                 strict_5d,
             )?;
         }
@@ -1570,8 +1594,13 @@ impl CasStore {
                 (true, Some(rec_dig))
             }
             Some(cur_head) if promote => {
-                let rec_dig =
-                    self.promote_app_locked(behavior_id, cur_head, receipt, strict_5d)?;
+                let rec_dig = self.promote_app_locked(
+                    behavior_id,
+                    cur_head,
+                    receipt,
+                    repo_root,
+                    strict_5d,
+                )?;
                 (false, Some(rec_dig))
             }
             Some(_) => (false, None),
@@ -1635,7 +1664,7 @@ impl CasStore {
         let cur_head = self.read_head(&app_slot)?.ok_or_else(|| CasError::NotFound {
             what: format!("verified app head for {behavior_id}"),
         })?;
-        self.promote_app_locked(behavior_id, cur_head, &receipt, strict_5d)
+        self.promote_app_locked(behavior_id, cur_head, &receipt, repo_root, strict_5d)
     }
 
     fn check_promotion_eligible_locked(
@@ -1643,6 +1672,7 @@ impl CasStore {
         behavior_id: BehaviorId,
         cur_head: &ChecksummedHead,
         candidate: &AdmissionReceipt,
+        repo_root: Option<&Path>,
         strict_5d: bool,
     ) -> Result<(Digest, bool), CasError> {
         let app_slot = HeadSlot::App(behavior_id);
@@ -1650,11 +1680,25 @@ impl CasStore {
         let old_receipt_id = chain[0].1.target_digest;
         let old_receipt = self.get_verified_receipt(old_receipt_id)?;
 
-        // Allow promotion when upgrading across a `(core_kernel_id, target_cone_id)` boundary so
-        // a stale epoch or stale target-cone receipt can never deadlock promotion.
-        if old_receipt.body.core_kernel_id != candidate.body.core_kernel_id
-            || old_receipt.body.target_cone_id != candidate.body.target_cone_id
-        {
+        // Allow an epoch upgrade bypassing monotone Pareto dominance ONLY when:
+        // 1. `old_receipt.core_kernel_id != candidate.core_kernel_id` (core epoch change), OR
+        // 2. `old_receipt` itself is invalidated because its OWN `target_modules` no longer match
+        //    `old_receipt.target_cone_id` under the live `repo_root`.
+        // NEVER treat a mere `old_receipt.target_cone_id != candidate.target_cone_id` mismatch as
+        // an epoch upgrade, so a dominated candidate carrying an extra dummy `WrelaTargets` import
+        // can NEVER displace a still-valid active head!
+        let old_core_stale = old_receipt.body.core_kernel_id != candidate.body.core_kernel_id;
+        let old_target_cone_invalidated = if old_receipt.body.target_cone_id.is_empty() {
+            false
+        } else if let Some(root) = repo_root {
+            match target_cone_identity_digest(root, &old_receipt.body.target_modules) {
+                Ok(live_cone) => live_cone != old_receipt.body.target_cone_id,
+                Err(_) => true,
+            }
+        } else {
+            false
+        };
+        if old_core_stale || old_target_cone_invalidated {
             return Ok((old_receipt_id, true));
         }
 
@@ -1706,11 +1750,17 @@ impl CasStore {
         behavior_id: BehaviorId,
         cur_head: ChecksummedHead,
         candidate: &AdmissionReceipt,
+        repo_root: Option<&Path>,
         strict_5d: bool,
     ) -> Result<Digest, CasError> {
         let app_slot = HeadSlot::App(behavior_id);
-        let (old_receipt_id, is_epoch_upgrade) =
-            self.check_promotion_eligible_locked(behavior_id, &cur_head, candidate, strict_5d)?;
+        let (old_receipt_id, is_epoch_upgrade) = self.check_promotion_eligible_locked(
+            behavior_id,
+            &cur_head,
+            candidate,
+            repo_root,
+            strict_5d,
+        )?;
 
         let reason = if is_epoch_upgrade {
             format!(
@@ -1770,6 +1820,10 @@ impl CasStore {
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
 
+        receipt
+            .body
+            .validate_target_cone_fields()
+            .map_err(CasError::InvalidInput)?;
         let behavior_id = receipt.body.behavior_id.ok_or_else(|| {
             CasError::InvalidInput("RefutationAdmission receipt must have behavior_id".to_string())
         })?;
@@ -2300,6 +2354,10 @@ impl CasStore {
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
 
+        receipt
+            .body
+            .validate_target_cone_fields()
+            .map_err(CasError::InvalidInput)?;
         let behavior_id = lift_manifest.behavior_id;
         self.check_lift_head_not_orphaned(behavior_id)?;
 
@@ -2737,6 +2795,10 @@ impl CasStore {
     ) -> Result<Digest, CasError> {
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
+        receipt
+            .body
+            .validate_target_cone_fields()
+            .map_err(CasError::InvalidInput)?;
         if receipt.body.kind != ReceiptKind::CheckerAdmission {
             return Err(CasError::InvalidInput(
                 "expected CheckerAdmission receipt".to_string(),
@@ -3285,6 +3347,10 @@ impl CasStore {
     ) -> Result<Digest, CasError> {
         let _lock = self.lock_exclusive()?;
         self.ensure_verified_layout()?;
+        receipt
+            .body
+            .validate_target_cone_fields()
+            .map_err(CasError::InvalidInput)?;
         if receipt.body.kind != ReceiptKind::CompilerAdmission {
             return Err(CasError::InvalidInput(
                 "expected CompilerAdmission receipt".to_string(),

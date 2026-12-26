@@ -1095,20 +1095,31 @@ fn p2_cost_bound_o1_popoviciu_critic_eval_procgen_v2_and_json_hardening() {
 fn audit_j2_c2_tcb_policy_eviction_and_soundness_isolation() {
     let root = repo_root();
 
-    // 1. `tcb_policy.rs` MUST remain tiny (pure zero-heuristic receipt structs only).
+    // 1. `tcb_policy.rs` MUST remain concise (<= 1000 LOC: receipt/archive structs plus ONLY
+    //    the deterministic Tier 0A niche classification, monotone dominance, Pareto, and
+    //    `MapElitesArchive::record` helpers directly called by admission/CAS/decoding paths),
+    //    while all non-TCB MDL / statistical / critic heuristics stay evicted in `policy.rs`.
     let tcb_policy_src =
         fs::read_to_string(root.join("crates/wrela-gate/src/tcb_policy.rs")).unwrap();
     let tcb_policy_loc = tcb_policy_src.lines().count();
     assert!(
-        tcb_policy_loc <= 500,
-        "PR-2A: tcb_policy.rs must remain tiny pure receipt data structs (<= 500 LOC, found {tcb_policy_loc})"
+        tcb_policy_loc <= 1000,
+        "PR-2A B1: tcb_policy.rs must remain concise Tier 0A code (<= 1000 LOC, found {tcb_policy_loc})"
     );
-    for forbidden_heuristic in [
-        "fn compare_runtime_cost",
+    for required_tcb_fn in [
+        "fn classify_rv64_niche",
         "fn compare_cost_bound_range_with_rep",
         "fn compare_5d_cost_bound_range",
         "fn pareto_frontier",
-        "fn classify_rv64_niche",
+        "pub fn record(",
+    ] {
+        assert!(
+            tcb_policy_src.contains(required_tcb_fn),
+            "PR-2A B1 VIOLATION: Tier 0A helper '{required_tcb_fn}' must live in hashed tcb_policy.rs"
+        );
+    }
+    for forbidden_heuristic in [
+        "fn compare_runtime_cost",
         "fn check_mdl_distill",
         "fn wilson_interval_ppm",
         "fn hoeffding_interval",
@@ -1122,15 +1133,18 @@ fn audit_j2_c2_tcb_policy_eviction_and_soundness_isolation() {
         );
     }
 
-    // 2. Soundness/runtime TCB files (`kernel_id.rs`, `comparator/`, `elf.rs`, `cas/records.rs`,
-    //    `tcb_policy.rs`, `wrela-spec/src/`, `wrela-serve/src/`) MUST NEVER import from excluded `policy::`.
+    // 2. Soundness/admission/CAS/decoding TCB files MUST NEVER import from excluded `policy::`.
     let soundness_files = [
         "crates/wrela-gate/src/kernel_id.rs",
         "crates/wrela-gate/src/tcb_policy.rs",
         "crates/wrela-gate/src/elf.rs",
+        "crates/wrela-gate/src/cas/mod.rs",
         "crates/wrela-gate/src/cas/records.rs",
         "crates/wrela-gate/src/comparator/mod.rs",
         "crates/wrela-gate/src/comparator/inspect.rs",
+        "crates/wrela-cli/src/cli.rs",
+        "crates/wrela-cli/src/compiler_exec.rs",
+        "crates/wrela-cli/src/cmd_v3.rs",
     ];
     let soundness_dirs = ["crates/wrela-spec/src", "crates/wrela-serve/src"];
 

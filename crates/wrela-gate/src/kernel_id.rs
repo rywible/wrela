@@ -93,6 +93,16 @@ const WORKSPACE_CRATES: &[&str] = &[
     "crates/wrela-cli",
 ];
 
+/// Shadowing build/toolchain configuration files that could silently override tracked
+/// `lakefile.toml`, `.cargo/config.toml`, or host Rust toolchain selection if present at
+/// repository root. Any presence (file, directory, or symlink) fails closed.
+pub const SHADOWING_CONFIG_FILES: &[&str] = &[
+    "lakefile.lean",
+    ".cargo/config",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+];
+
 /// Returns `true` when `rel_path` (normalized with forward slashes relative to
 /// repository root) is explicitly excluded from the audited Tier 0A `CoreKernelId`.
 ///
@@ -273,6 +283,7 @@ pub enum KernelIdError {
     MissingTcbFile { rel_path: String, full_path: PathBuf },
     EmptyCrateSrc { rel_dir: String },
     UnexpectedBuildScript { rel_path: String, full_path: PathBuf },
+    ShadowingConfigRejected { rel_path: String, full_path: PathBuf },
     SymlinkRejected { rel_path: String, full_path: PathBuf },
     InvalidTargetModule { module: String, reason: String },
     PathTraversalRejected { rel_path: String, full_path: PathBuf },
@@ -299,6 +310,14 @@ impl fmt::Display for KernelIdError {
             } => write!(
                 f,
                 "unexpected Cargo build script '{rel_path}' at {} (build.rs scripts are forbidden in audited workspace crates)",
+                full_path.display()
+            ),
+            Self::ShadowingConfigRejected {
+                rel_path,
+                full_path,
+            } => write!(
+                f,
+                "shadowing build/toolchain config '{rel_path}' at {} is forbidden (would shadow tracked config)",
                 full_path.display()
             ),
             Self::SymlinkRejected {
@@ -431,6 +450,21 @@ fn read_verified_tcb_file(
     Ok((full_path, bytes))
 }
 
+/// Rejects any shadowing build or toolchain config file (`lakefile.lean`, `.cargo/config`,
+/// `rust-toolchain`, `rust-toolchain.toml`) at `repo_root` via `fs::symlink_metadata`.
+pub fn reject_shadowing_configs(repo_root: &Path) -> Result<(), KernelIdError> {
+    for &rel in SHADOWING_CONFIG_FILES {
+        let full = repo_root.join(rel);
+        if fs::symlink_metadata(&full).is_ok() {
+            return Err(KernelIdError::ShadowingConfigRejected {
+                rel_path: rel.to_string(),
+                full_path: full,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Rejects any stray `build.rs` script under workspace crate roots (`crates/`, `tcb/`, `runtime/`,
 /// `tooling/`) using `fs::symlink_metadata` (zero symlink trust; fail closed so unhashed
 /// build-time codegen cannot alter the `wrela` binary without changing `core_kernel_id`).
@@ -537,252 +571,273 @@ pub fn validate_target_module_name(mod_name: &str) -> Result<String, KernelIdErr
     Ok(format!("lean/targets/{}.lean", mod_name.replace('.', "/")))
 }
 
-fn is_lean_ident_char(ch: char) -> bool {
+/// One `import` statement parsed from a Lean 4 module header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedLeanImport {
+    /// Canonical dot-separated module name with any French guillemet delimiters (`«...»`) unwrapped.
+    pub module: String,
+    /// `true` iff any segment of the imported module identifier used guillemet quoting (`«...»`).
+    pub has_guillemet: bool,
+}
+
+fn is_lean_ident_start(ch: char) -> bool {
+    ch.is_alphabetic() || ch == '_'
+}
+
+fn is_lean_ident_continue(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_' || ch == '\''
 }
 
-fn match_lean_raw_string(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    if bytes.first() != Some(&b'r') {
-        return None;
-    }
-    let mut hashes = 0usize;
-    while bytes.get(1 + hashes) == Some(&b'#') {
-        hashes += 1;
-    }
-    if bytes.get(1 + hashes) != Some(&b'"') {
-        return None;
-    }
-    let mut i = 1 + hashes + 1;
-    while i < bytes.len() {
-        if bytes[i] == b'"'
-            && i + 1 + hashes <= bytes.len()
-            && bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#')
-        {
-            return Some(i + 1 + hashes);
-        }
-        i += 1;
-    }
-    Some(bytes.len())
-}
-
-fn match_lean_guillemet_ident(s: &str) -> Option<usize> {
-    if !s.starts_with('«') {
-        return None;
-    }
-    let open_len = '«'.len_utf8();
-    match s[open_len..].find('»') {
-        Some(rel) => Some(open_len + rel + '»'.len_utf8()),
-        None => Some(s.len()),
-    }
-}
-
-fn match_lean_char_literal(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    if bytes.first() != Some(&b'\'') {
-        return None;
-    }
-    let rest = &s[1..];
-    let first = rest.chars().next()?;
-    if first == '\\' {
-        let after_bs = &rest[1..];
-        let esc = after_bs.chars().next()?;
-        match esc {
-            'x' => {
-                let hex = after_bs.get(1..3)?;
-                if hex.bytes().all(|b| b.is_ascii_hexdigit())
-                    && after_bs.as_bytes().get(3) == Some(&b'\'')
-                {
-                    return Some(6);
-                }
-                None
-            }
-            'u' => {
-                let hex = after_bs.get(1..5)?;
-                if hex.bytes().all(|b| b.is_ascii_hexdigit())
-                    && after_bs.as_bytes().get(5) == Some(&b'\'')
-                {
-                    return Some(8);
-                }
-                None
-            }
-            '\n' | '\r' => None,
-            c => {
-                let close_idx = 2 + c.len_utf8();
-                if bytes.get(close_idx) == Some(&b'\'') {
-                    Some(close_idx + 1)
-                } else {
-                    None
-                }
-            }
-        }
-    } else if first == '\'' || first == '\n' || first == '\r' {
-        None
-    } else {
-        let close_idx = 1 + first.len_utf8();
-        if bytes.get(close_idx) == Some(&b'\'') {
-            Some(close_idx + 1)
-        } else {
-            None
-        }
-    }
-}
-
-/// Strips Lean `--` line comments, nested `/- ... -/` block comments, string/raw-string/char
-/// literals, and returns all imported `WrelaCore*`, `WrelaTargets*`, and `WrelaCI*` module names
-/// in source order.
-pub fn parse_wrela_lean_imports(src: &str) -> Vec<String> {
+fn skip_lean_ws_and_comments(src: &str, mut i: usize) -> Result<usize, KernelIdError> {
     let bytes = src.as_bytes();
     let len = bytes.len();
-    let mut cleaned = String::with_capacity(len);
-    let mut i = 0usize;
-    let mut block_depth = 0usize;
-    let mut prev_is_ident = false;
-
     while i < len {
-        if block_depth > 0 {
-            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-                block_depth += 1;
-                i += 2;
-            } else if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'/' {
-                block_depth -= 1;
-                i += 2;
-                if block_depth == 0 {
-                    cleaned.push(' ');
-                    prev_is_ident = false;
-                }
-            } else {
-                let ch = src[i..].chars().next().unwrap();
-                if ch == '\n' {
-                    cleaned.push('\n');
-                }
-                i += ch.len_utf8();
-            }
-            continue;
-        }
+        // Line comment `-- ... \n`
         if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
             i += 2;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
-            cleaned.push('\n');
-            prev_is_ident = false;
             continue;
         }
+        // Arbitrarily nested block comment `/- ... -/` (also covers `/--` and `/-!`)
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
-            block_depth = 1;
+            let mut depth = 1usize;
             i += 2;
-            continue;
-        }
-        if let Some(glen) = match_lean_guillemet_ident(&src[i..]) {
-            cleaned.push_str(&src[i..i + glen]);
-            prev_is_ident = true;
-            i += glen;
-            continue;
-        }
-        if !prev_is_ident
-            && let Some(rlen) = match_lean_raw_string(&src[i..])
-        {
-            for ch in src[i..i + rlen].chars() {
-                if ch == '\n' {
-                    cleaned.push('\n');
+            while i < len && depth > 0 {
+                if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    let ch = src[i..].chars().next().unwrap();
+                    i += ch.len_utf8();
                 }
             }
-            cleaned.push(' ');
-            prev_is_ident = false;
-            i += rlen;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    let ch = src[i + 1..].chars().next().unwrap_or(' ');
-                    if ch == '\n' {
-                        cleaned.push('\n');
-                    }
-                    i += 1 + ch.len_utf8();
-                    continue;
-                }
-                let ch = src[i..].chars().next().unwrap();
-                if ch == '\n' {
-                    cleaned.push('\n');
-                }
-                i += ch.len_utf8();
-                if ch == '"' {
-                    break;
-                }
+            if depth > 0 {
+                return Err(KernelIdError::InvalidTargetModule {
+                    module: "<header>".to_string(),
+                    reason: "unclosed Lean block comment in module header".to_string(),
+                });
             }
-            cleaned.push(' ');
-            prev_is_ident = false;
-            continue;
-        }
-        if bytes[i] == b'\''
-            && !prev_is_ident
-            && let Some(clen) = match_lean_char_literal(&src[i..])
-        {
-            cleaned.push(' ');
-            prev_is_ident = false;
-            i += clen;
             continue;
         }
         let ch = src[i..].chars().next().unwrap();
-        cleaned.push(ch);
-        prev_is_ident = is_lean_ident_char(ch);
-        i += ch.len_utf8();
+        if ch.is_whitespace() {
+            i += ch.len_utf8();
+            continue;
+        }
+        break;
+    }
+    Ok(i)
+}
+
+/// Reads one Lean 4 dotted identifier / keyword token (supporting unquoted and `«...»`
+/// guillemet-quoted segments) starting at `start`. Returns `Ok(None)` when `src[start..]`
+/// does not begin with an identifier/keyword token.
+fn read_lean_header_ident(
+    src: &str,
+    start: usize,
+) -> Result<Option<(String, bool, usize)>, KernelIdError> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    if start >= len {
+        return Ok(None);
+    }
+    let first_ch = src[start..].chars().next().unwrap();
+    if first_ch != '«' && !is_lean_ident_start(first_ch) {
+        return Ok(None);
     }
 
-    let mut out = Vec::new();
-    for line in cleaned.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    let mut out = String::new();
+    let mut has_guillemet = false;
+    let mut i = start;
+
+    loop {
+        if src[i..].starts_with('«') {
+            has_guillemet = true;
+            let open_len = '«'.len_utf8();
+            let rest = &src[i + open_len..];
+            let Some(close_rel) = rest.find('»') else {
+                return Err(KernelIdError::InvalidTargetModule {
+                    module: src[start..].chars().take(48).collect(),
+                    reason: "unclosed Lean guillemet identifier in module header".to_string(),
+                });
+            };
+            out.push_str(&rest[..close_rel]);
+            i += open_len + close_rel + '»'.len_utf8();
+        } else if let Some(ch) = src[i..].chars().next()
+            && is_lean_ident_continue(ch)
+        {
+            while i < len {
+                let c = src[i..].chars().next().unwrap();
+                if is_lean_ident_continue(c) {
+                    out.push(c);
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        } else {
+            return Err(KernelIdError::InvalidTargetModule {
+                module: out,
+                reason: "empty or malformed segment after '.' in Lean module header".to_string(),
+            });
         }
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        let Some(imp_pos) = tokens.iter().position(|&t| t == "import") else {
-            continue;
+
+        if i < len && bytes[i] == b'.' {
+            let after_dot = i + 1;
+            if after_dot < len {
+                let next_ch = src[after_dot..].chars().next().unwrap();
+                if next_ch == '«' || is_lean_ident_continue(next_ch) {
+                    out.push('.');
+                    i = after_dot;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+
+    Ok(Some((out, has_guillemet, i)))
+}
+
+/// Token-level Lean 4 module header import parser.
+///
+/// Accurately lexes:
+/// - `-- ...` line comments and arbitrarily nested `/- ... -/` block comments
+/// - Multi-line `import\n  Module.Name` and multiple `import` statements on one line
+/// - Comments between `import` and the module name (`import -- c\n Mod`, `import /- c -/ Mod`)
+/// - Lean 4 header keywords and modifiers (`module`, `prelude`, `public`, `private`, `meta`, `all`)
+/// - French guillemet identifiers (`«WrelaTargets».Isa.Simt`, `WrelaTargets.«Isa».Simt`,
+///   `«WrelaCI».DiffRunner`), unwrapping every segment and flagging `has_guillemet = true`
+///
+/// Fails closed on unclosed block comments, unclosed guillemets, or malformed `import` syntax.
+pub fn parse_lean_header_imports(src: &str) -> Result<Vec<ParsedLeanImport>, KernelIdError> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    let len = src.len();
+    let mut i = 0usize;
+    let mut imports = Vec::new();
+
+    loop {
+        i = skip_lean_ws_and_comments(src, i)?;
+        if i >= len {
+            break;
+        }
+        let Some((tok, tok_guil, next_i)) = read_lean_header_ident(src, i)? else {
+            break;
         };
-        if !tokens[..imp_pos]
-            .iter()
-            .all(|&t| matches!(t, "private" | "public" | "meta"))
+        if !tok_guil
+            && matches!(
+                tok.as_str(),
+                "module" | "prelude" | "public" | "private" | "meta"
+            )
         {
+            i = next_i;
             continue;
         }
-        let mut idx = imp_pos + 1;
-        while idx < tokens.len() && matches!(tokens[idx], "public" | "all" | "meta" | "private") {
-            idx += 1;
+        if !tok_guil && tok == "import" {
+            i = next_i;
+            loop {
+                i = skip_lean_ws_and_comments(src, i)?;
+                let Some((mod_tok, mod_guil, mod_next)) = read_lean_header_ident(src, i)? else {
+                    return Err(KernelIdError::InvalidTargetModule {
+                        module: "<missing>".to_string(),
+                        reason: "expected module name after 'import' in Lean header".to_string(),
+                    });
+                };
+                if !mod_guil && matches!(mod_tok.as_str(), "all" | "public" | "private" | "meta") {
+                    i = mod_next;
+                    continue;
+                }
+                if mod_next < len && src.as_bytes()[mod_next] == b'.' {
+                    return Err(KernelIdError::InvalidTargetModule {
+                        module: format!("{mod_tok}."),
+                        reason: "malformed trailing '.' in Lean import module name".to_string(),
+                    });
+                }
+                imports.push(ParsedLeanImport {
+                    module: mod_tok,
+                    has_guillemet: mod_guil,
+                });
+                i = mod_next;
+                break;
+            }
+            continue;
         }
-        if let Some(&mod_name) = tokens.get(idx)
-            && (mod_name == "WrelaCore"
-                || mod_name.starts_with("WrelaCore.")
-                || mod_name == "WrelaTargets"
-                || mod_name.starts_with("WrelaTargets.")
-                || mod_name == "WrelaCI"
-                || mod_name.starts_with("WrelaCI."))
-        {
-            out.push(mod_name.to_string());
+        // First non-header declaration/command token reached.
+        break;
+    }
+
+    Ok(imports)
+}
+
+fn is_wrela_namespace_module(mod_name: &str) -> bool {
+    mod_name == "WrelaCore"
+        || mod_name.starts_with("WrelaCore.")
+        || mod_name == "WrelaTargets"
+        || mod_name.starts_with("WrelaTargets.")
+        || mod_name == "WrelaCI"
+        || mod_name.starts_with("WrelaCI.")
+}
+
+/// Parses Lean 4 module header imports strictly, failing closed on:
+/// - malformed header syntax (unclosed comments/guillemets, missing module name),
+/// - any guillemet-obfuscated import (`«...»`), and
+/// - any forbidden `WrelaCI` / `WrelaCI.*` import.
+///
+/// Returns all imported `WrelaCore*` and `WrelaTargets*` module names in source order.
+pub fn parse_wrela_lean_imports_strict(src: &str) -> Result<Vec<String>, KernelIdError> {
+    let parsed = parse_lean_header_imports(src)?;
+    let mut out = Vec::new();
+    for imp in parsed {
+        if imp.module == "WrelaCI" || imp.module.starts_with("WrelaCI.") {
+            return Err(KernelIdError::InvalidTargetModule {
+                module: imp.module,
+                reason: "Tier 2B WrelaCI modules may never be imported by proofs".to_string(),
+            });
+        }
+        if imp.has_guillemet {
+            return Err(KernelIdError::InvalidTargetModule {
+                module: imp.module,
+                reason: "guillemet-obfuscated Lean module imports («...») are forbidden"
+                    .to_string(),
+            });
+        }
+        if is_wrela_namespace_module(&imp.module) {
+            out.push(imp.module);
         }
     }
-    out
+    Ok(out)
+}
+
+/// Token-level parser returning all imported `WrelaCore*`, `WrelaTargets*`, and `WrelaCI*`
+/// module names (with any `«...»` guillemets unwrapped) in source order.
+pub fn parse_wrela_lean_imports(src: &str) -> Vec<String> {
+    match parse_lean_header_imports(src) {
+        Ok(parsed) => parsed
+            .into_iter()
+            .filter(|imp| is_wrela_namespace_module(&imp.module))
+            .map(|imp| imp.module)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Collects sorted, deduplicated `WrelaTargets.*` imports referenced by `challenge_lean`,
 /// optional `solution_lean`, and any extra Lean sources (e.g. mounted stdlib sources).
 ///
-/// Fails closed if any source imports `WrelaCI` / `WrelaCI.*` or bare `WrelaTargets`.
+/// Fails closed if any source has malformed header syntax, uses guillemet-obfuscated imports,
+/// imports `WrelaCI` / `WrelaCI.*`, or imports bare `WrelaTargets`.
 pub fn collect_target_imports_from_sources(
     challenge_lean: &str,
     solution_lean: Option<&str>,
 ) -> Result<Vec<String>, KernelIdError> {
     let mut set: BTreeSet<String> = BTreeSet::new();
     for src in std::iter::once(challenge_lean).chain(solution_lean) {
-        for imp in parse_wrela_lean_imports(src) {
-            if imp == "WrelaCI" || imp.starts_with("WrelaCI.") {
-                return Err(KernelIdError::InvalidTargetModule {
-                    module: imp,
-                    reason: "Tier 2B WrelaCI modules may never be imported by proofs".to_string(),
-                });
-            }
+        for imp in parse_wrela_lean_imports_strict(src)? {
             if imp == "WrelaTargets" || imp.starts_with("WrelaTargets.") {
                 let _ = validate_target_module_name(&imp)?;
                 set.insert(imp);
@@ -815,6 +870,7 @@ fn hash_file_entries(domain: &str, entries: &[TcbFileEntry]) -> Digest {
 /// Fails closed if any required TCB file is missing, any symlink is encountered, or any
 /// unexpected `build.rs` exists under workspace crate directories.
 pub fn compute_core_kernel_identity(repo_root: &Path) -> Result<CoreKernelIdentity, KernelIdError> {
+    reject_shadowing_configs(repo_root)?;
     reject_unexpected_build_scripts(repo_root)?;
 
     let mut verified_dirs = BTreeSet::new();
@@ -931,15 +987,7 @@ pub fn compute_target_cone_identity(
             path: full_path,
             message: format!("non-UTF-8 WrelaTargets source: {e}"),
         })?;
-        for imp in parse_wrela_lean_imports(src) {
-            if imp == "WrelaCI" || imp.starts_with("WrelaCI.") {
-                return Err(KernelIdError::InvalidTargetModule {
-                    module: imp,
-                    reason: format!(
-                        "WrelaTargets module '{mod_name}' illegally imports Tier 2B WrelaCI"
-                    ),
-                });
-            }
+        for imp in parse_wrela_lean_imports_strict(src)? {
             if imp == "WrelaTargets" || imp.starts_with("WrelaTargets.") {
                 let _ = validate_target_module_name(&imp)?;
                 if visited_mods.insert(imp.clone()) {
@@ -995,6 +1043,7 @@ pub fn compute_target_cone_from_sources(
 /// Completely decoupled from `CoreKernelId` so editing telemetry, shadow runners, or adapters in
 /// `crates/wrela-serve/src/` never invalidates `.cas/` admission proofs.
 pub fn compute_runtime_identity(repo_root: &Path) -> Result<RuntimeIdentity, KernelIdError> {
+    reject_shadowing_configs(repo_root)?;
     let build_rs = repo_root.join("crates/wrela-serve/build.rs");
     if fs::symlink_metadata(&build_rs).is_ok() {
         return Err(KernelIdError::UnexpectedBuildScript {

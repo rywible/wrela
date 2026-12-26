@@ -1602,3 +1602,163 @@ fn pr2a_uncompressed_export_digest_independent_of_zstd_compression_level() {
         "receipt_id must be completely independent of zstd compression level"
     );
 }
+
+#[test]
+fn m2_dummy_target_cone_cannot_bypass_monotone_promotion_and_write_side_validates_cone_fields() {
+    let (dir, store) = temp_cas();
+    let repo = dir.join("fake_repo");
+    fs::create_dir_all(repo.join("lean/targets/WrelaTargets/Isa")).unwrap();
+    fs::create_dir_all(repo.join("lean/targets/WrelaTargets/Domains")).unwrap();
+    fs::write(
+        repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"),
+        "-- quantum v1\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("lean/targets/WrelaTargets/Domains/SecHw.lean"),
+        "-- sechw v1\n",
+    )
+    .unwrap();
+
+    let kid = CoreKernelId::new(sha256(b"m2_promo_core_kid"));
+    let bid_pure = BehaviorId::new(sha256(b"m2_bid_pure"));
+    let bid_target = BehaviorId::new(sha256(b"m2_bid_target"));
+
+    let q_mods = vec!["WrelaTargets.Isa.Quantum".to_string()];
+    let s_mods = vec!["WrelaTargets.Domains.SecHw".to_string()];
+    let both_mods = vec![
+        "WrelaTargets.Domains.SecHw".to_string(),
+        "WrelaTargets.Isa.Quantum".to_string(),
+    ];
+    let q_cone = target_cone_identity_digest(&repo, &q_mods).unwrap();
+    let s_cone = target_cone_identity_digest(&repo, &s_mods).unwrap();
+    let both_cone = target_cone_identity_digest(&repo, &both_mods).unwrap();
+
+    // 1. Genesis valid pure RV64IM head with low cost (alu=4).
+    let (r_fast_pure, b_fast_pure) = make_app_receipt(
+        bid_pure,
+        kid,
+        &[0x0010_0513, 0x0000_8067],
+        CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
+    );
+    admit_helper(&store, &r_fast_pure, &b_fast_pure, false, false).unwrap();
+
+    // 2. Dominated candidate (alu=20) adds a dummy WrelaTargets.Isa.Quantum import!
+    //    MUST NOT displace the valid pure RV64IM head via `--promote` or `promote_verified_app`!
+    let (r_slow_dummy_target, b_slow_dummy_target) = make_app_receipt_with_cone(
+        bid_pure,
+        kid,
+        q_cone,
+        q_mods.clone(),
+        &[0x0020_0513, 0x0000_8067],
+        CostVec { alu: 20, mem: 0, branch: 1, mul_div: 0 },
+    );
+    let refs_slow: Vec<&[u8]> = b_slow_dummy_target.iter().map(Vec::as_slice).collect();
+    let err_admit = store
+        .admit_verified_app_with_repo_root(
+            &r_slow_dummy_target,
+            &refs_slow,
+            true,
+            false,
+            Some(&repo),
+        )
+        .expect_err("dominated candidate with dummy WrelaTargets import MUST fail promotion");
+    assert!(
+        matches!(err_admit, CasError::PromotionRejected { .. }),
+        "expected PromotionRejected, got: {err_admit:?}"
+    );
+    // Admit without --promote, then try explicit `promote_verified_app`: MUST ALSO reject!
+    store
+        .admit_verified_app_with_repo_root(
+            &r_slow_dummy_target,
+            &refs_slow,
+            false,
+            false,
+            Some(&repo),
+        )
+        .unwrap();
+    let err_promo = store
+        .promote_verified_app(
+            bid_pure,
+            r_slow_dummy_target.receipt_id,
+            kid,
+            Some(&repo),
+            false,
+        )
+        .expect_err("promote_verified_app MUST reject dominated dummy-target candidate");
+    assert!(
+        matches!(err_promo, CasError::PromotionRejected { .. }),
+        "expected PromotionRejected, got: {err_promo:?}"
+    );
+
+    // 3. Valid target-cone head (`SecHw`, alu=4) CANNOT be displaced by a dominated candidate
+    //    carrying an extra target module (`SecHw + Quantum`, alu=20) while `SecHw.lean` is intact!
+    let (r_sechw_fast, b_sechw_fast) = make_app_receipt_with_cone(
+        bid_target,
+        kid,
+        s_cone,
+        s_mods.clone(),
+        &[0x0030_0513, 0x0000_8067],
+        CostVec { alu: 4, mem: 0, branch: 1, mul_div: 0 },
+    );
+    admit_helper(&store, &r_sechw_fast, &b_sechw_fast, false, false).unwrap();
+
+    let (r_both_slow, b_both_slow) = make_app_receipt_with_cone(
+        bid_target,
+        kid,
+        both_cone,
+        both_mods.clone(),
+        &[0x0040_0513, 0x0000_8067],
+        CostVec { alu: 20, mem: 0, branch: 1, mul_div: 0 },
+    );
+    let refs_both: Vec<&[u8]> = b_both_slow.iter().map(Vec::as_slice).collect();
+    assert!(matches!(
+        store.admit_verified_app_with_repo_root(&r_both_slow, &refs_both, true, false, Some(&repo)),
+        Err(CasError::PromotionRejected { .. })
+    ));
+
+    // 4. Once `SecHw.lean` (the active head's OWN target module) IS edited on disk, the active
+    //    head is genuinely invalidated -> re-proved candidate under the new `SecHw` cone IS
+    //    allowed to upgrade the invalidated head!
+    fs::write(
+        repo.join("lean/targets/WrelaTargets/Domains/SecHw.lean"),
+        "-- sechw v2 edited\n",
+    )
+    .unwrap();
+    let s_cone_v2 = target_cone_identity_digest(&repo, &s_mods).unwrap();
+    assert_ne!(s_cone, s_cone_v2);
+    let (r_sechw_v2, b_sechw_v2) = make_app_receipt_with_cone(
+        bid_target,
+        kid,
+        s_cone_v2,
+        s_mods.clone(),
+        &[0x0050_0513, 0x0000_8067],
+        CostVec { alu: 8, mem: 0, branch: 1, mul_div: 0 },
+    );
+    let refs_v2: Vec<&[u8]> = b_sechw_v2.iter().map(Vec::as_slice).collect();
+    let upg = store
+        .admit_verified_app_with_repo_root(&r_sechw_v2, &refs_v2, true, false, Some(&repo))
+        .expect("genuinely invalidated head MUST allow target-cone epoch upgrade");
+    assert!(upg.promoted_head_record.is_some());
+
+    // 5. Write-side validation rejects inconsistent `(target_cone_id, target_modules)` BEFORE
+    //    writing objects or receipts.
+    let (mut bad_rcpt, bad_blobs) = make_app_receipt(
+        bid_pure,
+        kid,
+        &[0x0060_0513, 0x0000_8067],
+        CostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+    );
+    bad_rcpt.body.target_modules = vec!["WrelaTargets.Isa.Quantum".to_string()]; // empty cone_id + non-empty modules!
+    bad_rcpt.receipt_id = bad_rcpt.body.receipt_id();
+    assert!(
+        admit_helper(&store, &bad_rcpt, &bad_blobs, false, false).is_err(),
+        "admit_verified_app MUST reject empty target_cone_id with non-empty target_modules"
+    );
+    assert!(
+        store.put_verified_receipt(&bad_rcpt).is_err(),
+        "put_verified_receipt MUST reject inconsistent target_cone fields on write"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -44,8 +44,8 @@ use wrela_gate::kernel_id::{
     KERNEL_ID_DOMAIN, TargetConeId, compute_core_kernel_identity, compute_target_cone_identity,
     core_kernel_identity_digest, runtime_identity_digest,
 };
-use wrela_gate::policy::{classify_rv64_niche, evaluate_critic_eval_json};
-use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile};
+use wrela_gate::policy::evaluate_critic_eval_json;
+use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile, classify_rv64_niche};
 use wrela_gate::scratch::TempDirGuard;
 use wrela_gate::zstd_codec::{find_zstd_bin, is_zstd_bytes, zstd_decompress};
 use wrela_obs::{cmd_diff_shadow as obs_cmd_diff_shadow, run_obs_subcommand};
@@ -540,7 +540,11 @@ pub fn load_stdlib_modules_for_proof(
             let olean_path = dir.path().join(format!("{name}.olean"));
             fs::write(&olean_path, &art.olean_bytes)
                 .map_err(|e| format!("failed to write verified --stdlib .olean '{name}': {e}"))?;
-            mounts.push(StdlibMount::from_olean(name, olean_path));
+            mounts.push(StdlibMount::from_olean_with_source(
+                name,
+                olean_path,
+                bytes.clone(),
+            ));
             all_const_names.extend(art.const_names);
             target_mods.extend(art.target_modules);
             combined.extend_from_slice(name.as_bytes());
@@ -813,11 +817,12 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 
             let blobs: [&[u8]; 2] = [spec_bytes.as_slice(), bin_bytes.as_slice()];
             let outcome = cas
-                .admit_verified_app(
+                .admit_verified_app_with_repo_root(
                     &receipt,
                     &blobs,
                     f.flag_bool("--promote"),
                     f.flag_bool("--strict-5d"),
+                    Some(&root),
                 )
                 .map_err(|e| e.to_string())?;
 
@@ -1034,11 +1039,12 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             }
 
             let outcome = cas
-                .admit_verified_app(
+                .admit_verified_app_with_repo_root(
                     &receipt,
                     &blobs,
                     f.flag_bool("--promote"),
                     f.flag_bool("--strict-5d"),
+                    Some(&root),
                 )
                 .map_err(|e| e.to_string())?;
 

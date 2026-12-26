@@ -21,7 +21,7 @@ use wrela_gate::elf::{
 };
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
-use wrela_gate::policy::classify_rv64_niche;
+use wrela_gate::tcb_policy::classify_rv64_niche;
 use wrela_gate::procgen::{
     ProcgenFamily, check_generated_spec, eval_bounded_counter_trace, eval_dot_product_reference,
     generate_pure_test_inputs, generate_specs, generate_v2_specs, verify_pure_output,
@@ -640,11 +640,12 @@ fn compile_with_verified_stage2(
         )?;
         let blobs: [&[u8]; 2] = [spec_bytes, out_bin_bytes.as_slice()];
         Some(
-            cas.admit_verified_app(
+            cas.admit_verified_app_with_repo_root(
                 &receipt,
                 &blobs,
                 f.flag_bool("--promote"),
                 f.flag_bool("--strict-5d"),
+                Some(root),
             )
             .map_err(|e| e.to_string())?,
         )

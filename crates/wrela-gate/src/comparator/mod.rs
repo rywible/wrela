@@ -29,7 +29,8 @@ use crate::elf::{MAX_INPUT_WORDS, decode_program_bytes};
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{
     CoreKernelId, TargetConeId, compute_target_cone_identity, core_kernel_identity_digest,
-    parse_wrela_lean_imports, target_cone_identity_digest, validate_target_module_name,
+    parse_wrela_lean_imports, parse_wrela_lean_imports_strict, reject_shadowing_configs,
+    target_cone_identity_digest, validate_target_module_name,
 };
 use crate::tcb_policy::{
     CompositionStyle, ControlStyle, IsaProfile, NicheKey, ReuseBucket, SizeBucket,
@@ -170,6 +171,20 @@ impl StdlibMount {
             module_name: module_name.into(),
             olean_path: Some(olean_path),
             source_bytes: None,
+        }
+    }
+
+    /// Mounts a prebuilt verified `.olean` while also retaining its verified `.lean` source so
+    /// transitive `WrelaCore*` / `WrelaTargets.*` imports are included in the sandbox cone.
+    pub fn from_olean_with_source(
+        module_name: impl Into<String>,
+        olean_path: PathBuf,
+        source_bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            module_name: module_name.into(),
+            olean_path: Some(olean_path),
+            source_bytes: Some(source_bytes),
         }
     }
 
@@ -1177,9 +1192,111 @@ pub struct TrustedLeanEnv {
     pub lean_path: String,
     pub lean_sysroot: Option<PathBuf>,
     pub ld_library_path: Option<String>,
+    /// Project `.lake/build/lib/lean` directory to mask with `--tmpfs` inside `bwrap` so
+    /// untrusted Lean code can NEVER read unverified, stale, or out-of-cone `.olean`s on disk.
+    pub project_olean_dir: Option<PathBuf>,
+    /// Exact HMAC-verified `.olean` / `.olean.server` / `.olean.private` / `.ilean` files
+    /// individually `--ro-bind`ed inside `project_olean_dir` after the `--tmpfs` mask.
+    /// Defaults to `Some(Vec::new())` (fail-closed) when `project_olean_dir` is set until
+    /// explicitly scoped via `with_verified_olean_cone`.
+    pub allowed_project_olean_files: Option<Vec<PathBuf>>,
 }
 
 impl TrustedLeanEnv {
+    /// Returns a cloned `TrustedLeanEnv` whose `bwrap` sandbox masks `<repo>/.lake/build/lib/lean`
+    /// with `--tmpfs` and individually `--ro-bind`s ONLY the exact HMAC-verified `.olean`,
+    /// `.olean.server`, `.olean.private`, and `.ilean` files for `core_target` (`WrelaCore*`)
+    /// plus the exact sorted transitive `target_cone_modules` (`WrelaTargets.*`).
+    ///
+    /// Fails closed if either the core or target cone HMAC manifest is missing/unverified or
+    /// any mounted file is a symlink or non-regular file.
+    pub fn with_verified_olean_cone(
+        &self,
+        repo_root: &Path,
+        core_target: &OleanTarget,
+        target_cone_modules: &[String],
+    ) -> Result<Self, ComparatorError> {
+        if !verify_olean_manifest(repo_root, core_target) {
+            return Err(ComparatorError::InvalidInput(format!(
+                "refusing to mount unverified core .olean manifest '{}' into bwrap sandbox",
+                core_target.slug()
+            )));
+        }
+        let (_, mut expected_oleans) = collect_target_olean_closure(repo_root, core_target)?;
+
+        if !target_cone_modules.is_empty() {
+            let target_cone = OleanTarget::target_cone(target_cone_modules)?;
+            if !verify_olean_manifest(repo_root, &target_cone) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "refusing to mount unverified WrelaTargets .olean manifest '{}' into bwrap sandbox",
+                    target_cone.slug()
+                )));
+            }
+            let (_, target_oleans) = collect_target_olean_closure(repo_root, &target_cone)?;
+            expected_oleans.extend(target_oleans);
+        }
+
+        let canon_repo = canonical_repo_root_for_cache(repo_root);
+        let olean_root = canon_repo.join(".lake").join("build").join("lib").join("lean");
+        let mut allowed_files: Vec<PathBuf> = Vec::new();
+        for rel_olean in &expected_oleans {
+            let olean_path = olean_root.join(rel_olean);
+            ensure_regular_non_symlink(&olean_path)?;
+            allowed_files.push(olean_path);
+
+            let stem = rel_olean.strip_suffix(".olean").unwrap_or(rel_olean);
+            for suffix in [".olean.server", ".olean.private", ".ilean"] {
+                let sidecar_path = olean_root.join(format!("{stem}{suffix}"));
+                match fs::symlink_metadata(&sidecar_path) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                            return Err(ComparatorError::InvalidInput(format!(
+                                "refusing symlink or non-regular sidecar in bwrap mount: {}",
+                                sidecar_path.display()
+                            )));
+                        }
+                        allowed_files.push(sidecar_path);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(ComparatorError::Io {
+                            path: Some(sidecar_path),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut scoped = self.clone();
+        scoped.project_olean_dir = Some(olean_root);
+        scoped.allowed_project_olean_files = Some(allowed_files);
+        Ok(scoped)
+    }
+
+    /// Returns `<repo>/.lake/build/lib/lean` paths that must be masked with `--tmpfs` inside
+    /// `bwrap` BEFORE individually binding verified `.olean` files.
+    pub(crate) fn sandbox_masked_tmpfs_dirs(&self) -> Vec<PathBuf> {
+        let mut masks = Vec::new();
+        if let Some(ref olean_dir) = self.project_olean_dir {
+            if let Ok(canon) = fs::canonicalize(olean_dir)
+                && canon != *olean_dir
+            {
+                masks.push(canon);
+            }
+            masks.push(olean_dir.clone());
+        }
+        masks
+    }
+
+    /// Returns the exact verified `.olean` / sidecar files individually `--ro-bind`ed inside
+    /// `project_olean_dir` after the `--tmpfs` mask.
+    pub(crate) fn sandbox_verified_olean_files(&self) -> &[PathBuf] {
+        self.allowed_project_olean_files
+            .as_deref()
+            .unwrap_or(&[])
+    }
+
     /// Returns the trusted `LEAN_PATH` with optional read-only stdlib `.olean` dir and
     /// writable `<extra_dir>` APPENDED AFTER all trusted entries
     /// (`<sysroot/lib/lean>:<repo/.lake/build/lib/lean>[:<ro_stdlib_dir>]:<extra_dir>`),
@@ -1225,7 +1342,31 @@ impl TrustedLeanEnv {
 
     /// Returns ONLY the exact trusted host paths that must be `--ro-bind`ed back over the
     /// masked `/home`, `/root`, `/run`, `/var`, `/tmp` tmpfs mounts inside `bwrap`.
-    fn sandbox_readable_paths(&self, extra_readable: &[PathBuf]) -> Vec<PathBuf> {
+    ///
+    /// When `self.project_olean_dir` is set, NEVER binds `.lake/build/lib/lean` (or any parent
+    /// directory such as `.lake/build/lib`) wholesale; only individual HMAC-verified `.olean`
+    /// files in `self.allowed_project_olean_files` are bound after the `--tmpfs` mask.
+    pub(crate) fn sandbox_readable_paths(&self, extra_readable: &[PathBuf]) -> Vec<PathBuf> {
+        let masked_canon: Option<PathBuf> = self
+            .project_olean_dir
+            .as_ref()
+            .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+        let is_masked_or_ancestor = |p: &Path| -> bool {
+            let Some(ref olean_dir) = self.project_olean_dir else {
+                return false;
+            };
+            if p == olean_dir || olean_dir.starts_with(p) {
+                return true;
+            }
+            if let Some(ref mc) = masked_canon {
+                let pc = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                if pc == *mc || mc.starts_with(&pc) {
+                    return true;
+                }
+            }
+            false
+        };
+
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         let mut add_if_exists = |p: PathBuf| {
@@ -1252,13 +1393,13 @@ impl TrustedLeanEnv {
             add_if_exists(parent.to_path_buf());
         }
         for entry in std::env::split_paths(&self.lean_path) {
-            if !entry.as_os_str().is_empty() {
+            if !entry.as_os_str().is_empty() && !is_masked_or_ancestor(&entry) {
                 add_if_exists(entry);
             }
         }
         if let Some(ref ld) = self.ld_library_path {
             for entry in std::env::split_paths(ld) {
-                if !entry.as_os_str().is_empty() {
+                if !entry.as_os_str().is_empty() && !is_masked_or_ancestor(&entry) {
                     add_if_exists(entry);
                 }
             }
@@ -1855,18 +1996,18 @@ fn lean_module_rel_source_path(mod_name: &str) -> Option<String> {
     }
 }
 
-/// Validates that none of the provided Lean sources import internal CI modules (`WrelaCI*`),
-/// and returns all sorted, deduplicated `WrelaTargets.*` imports referenced across them.
+/// Validates that none of the provided Lean sources have malformed header syntax, use
+/// guillemet-obfuscated imports, or import internal CI modules (`WrelaCI*`) or bare
+/// `WrelaTargets`, and returns all sorted, deduplicated `WrelaTargets.*` imports referenced
+/// across them.
 fn collect_and_validate_target_imports(sources: &[&str]) -> Result<Vec<String>, ComparatorError> {
     let mut targets: BTreeSet<String> = BTreeSet::new();
     for src in sources {
-        for imp in parse_wrela_lean_imports(src) {
-            if imp == "WrelaCI" || imp.starts_with("WrelaCI.") {
-                return Err(ComparatorError::InvalidInput(format!(
-                    "refusing non-TCB WrelaCI module import '{imp}'"
-                )));
-            }
-            if imp.starts_with("WrelaTargets.") {
+        let imports = parse_wrela_lean_imports_strict(src).map_err(|e| {
+            ComparatorError::InvalidInput(format!("invalid Lean import header: {e}"))
+        })?;
+        for imp in imports {
+            if imp == "WrelaTargets" || imp.starts_with("WrelaTargets.") {
                 validate_target_module_name(&imp).map_err(|e| {
                     ComparatorError::InvalidInput(format!("invalid WrelaTargets import: {e}"))
                 })?;
@@ -1875,6 +2016,35 @@ fn collect_and_validate_target_imports(sources: &[&str]) -> Result<Vec<String>, 
         }
     }
     Ok(targets.into_iter().collect())
+}
+
+/// Selects the minimal Tier 0A `WrelaCore` `.olean` target required by the tokenized Lean 4
+/// imports across `sources` (zero naive substring matching).
+fn select_core_olean_target(sources: &[&str]) -> OleanTarget {
+    let mut needs_v3 = false;
+    let mut needs_lift = false;
+    for src in sources {
+        for imp in parse_wrela_lean_imports(src) {
+            if imp == "WrelaCore.Constitution.ExtendedSpec"
+                || imp == "WrelaCore.Constitution.SpecBridge"
+                || imp == "WrelaCore.Core.RelationsAndOwnership"
+            {
+                needs_v3 = true;
+            } else if imp == "WrelaCore.Constitution.Lift"
+                || imp == "WrelaCore.Core.DataAndStreams"
+                || imp == "WrelaCore.Core.HyperProbReflect"
+            {
+                needs_lift = true;
+            }
+        }
+    }
+    if needs_v3 {
+        OleanTarget::V3Semantics
+    } else if needs_lift {
+        OleanTarget::Lift
+    } else {
+        OleanTarget::Wrela
+    }
 }
 
 /// Collects the exact transitive `.lean` + build-config source SHA-256 map and expected
@@ -1888,6 +2058,9 @@ fn collect_modules_olean_closure(
     root_modules: &[String],
     allow_targets: bool,
 ) -> Result<(BTreeMap<String, Digest>, BTreeSet<String>), ComparatorError> {
+    reject_shadowing_configs(repo_root)
+        .map_err(|e| ComparatorError::InvalidInput(e.to_string()))?;
+
     let mut lean_hashes: BTreeMap<String, Digest> = BTreeMap::new();
     let mut expected_oleans: BTreeSet<String> = BTreeSet::new();
 
@@ -1927,11 +2100,16 @@ fn collect_modules_olean_closure(
         let rel_stem = mod_name.replace('.', "/");
         expected_oleans.insert(format!("{rel_stem}.olean"));
 
-        if let Ok(src) = std::str::from_utf8(&bytes) {
-            for imp in parse_wrela_lean_imports(src) {
-                if visited.insert(imp.clone()) {
-                    queue.push_back(imp);
-                }
+        let src = std::str::from_utf8(&bytes).map_err(|e| ComparatorError::Io {
+            path: Some(lean_path),
+            message: format!("non-UTF-8 Lean source in .olean closure: {e}"),
+        })?;
+        let imports = parse_wrela_lean_imports_strict(src).map_err(|e| {
+            ComparatorError::InvalidInput(format!("invalid Lean import in '{mod_name}': {e}"))
+        })?;
+        for imp in imports {
+            if visited.insert(imp.clone()) {
+                queue.push_back(imp);
             }
         }
     }
@@ -2708,6 +2886,8 @@ pub fn parse_trusted_lean_env_markers(stdout: &str) -> Result<TrustedLeanEnv, Co
         lean_path,
         lean_sysroot,
         ld_library_path: ld_library_path.filter(|s| !s.is_empty()),
+        project_olean_dir: None,
+        allowed_project_olean_files: None,
     })
 }
 
@@ -2765,6 +2945,8 @@ fn try_resolve_trusted_lean_env_fast(repo_root: &Path) -> Option<TrustedLeanEnv>
         lean_path,
         lean_sysroot: Some(sysroot),
         ld_library_path,
+        project_olean_dir: Some(project_olean_dir),
+        allowed_project_olean_files: Some(Vec::new()),
     })
 }
 
@@ -2778,7 +2960,7 @@ pub fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, Comp
         }
     }
 
-    let resolved = if let Some(fast) = try_resolve_trusted_lean_env_fast(&key) {
+    let mut resolved = if let Some(fast) = try_resolve_trusted_lean_env_fast(&key) {
         fast
     } else {
         let probe_script = concat!(
@@ -2813,6 +2995,8 @@ pub fn resolve_trusted_lean_env(repo_root: &Path) -> Result<TrustedLeanEnv, Comp
         let stdout = String::from_utf8_lossy(&output.stdout);
         parse_trusted_lean_env_markers(&stdout)?
     };
+    resolved.project_olean_dir = Some(key.join(".lake").join("build").join("lib").join("lean"));
+    resolved.allowed_project_olean_files = Some(Vec::new());
 
     let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
     guard.insert(key, resolved.clone());
@@ -2972,6 +3156,21 @@ pub fn build_bwrap_args(
     args: &[&OsStr],
     envs: &[(&str, &str)],
 ) -> Vec<OsString> {
+    build_bwrap_args_with_masks(work_dir, writable, readable_paths, &[], &[], args, envs)
+}
+
+/// Constructs hardened `bwrap` arguments with optional directory `--tmpfs` masks (e.g.
+/// `<repo>/.lake/build/lib/lean`) applied AFTER general readable directories and BEFORE
+/// individually `--ro-bind`ed HMAC-verified `.olean` / sidecar files.
+pub fn build_bwrap_args_with_masks(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    masked_tmpfs_dirs: &[PathBuf],
+    ro_bind_files_after_masks: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+) -> Vec<OsString> {
     let mut bwrap_args: Vec<OsString> = vec![
         "--ro-bind".into(),
         "/".into(),
@@ -3004,6 +3203,29 @@ pub fn build_bwrap_args(
             bwrap_args.push("--ro-bind".into());
             bwrap_args.push(p.as_os_str().to_os_string());
             bwrap_args.push(p.as_os_str().to_os_string());
+        }
+    }
+
+    // Explicitly mask project `.lake/build/lib/lean` with an empty size-capped tmpfs so NO
+    // unverified, stale, or out-of-cone `.olean` file on disk is ever visible inside `bwrap`
+    // (even when the repository lives outside `/home`).
+    let mut masked_set = BTreeSet::new();
+    for mask_dir in masked_tmpfs_dirs {
+        if mask_dir.exists() && masked_set.insert(mask_dir.clone()) {
+            bwrap_args.push("--size".into());
+            bwrap_args.push(BWRAP_TMPFS_SIZE_BYTES.into());
+            bwrap_args.push("--tmpfs".into());
+            bwrap_args.push(mask_dir.as_os_str().to_os_string());
+        }
+    }
+
+    // Individually `--ro-bind` ONLY the exact HMAC-verified `.olean`/sidecar files into the
+    // masked `.lake/build/lib/lean` tmpfs!
+    for f in ro_bind_files_after_masks {
+        if f.is_file() && bound.insert(f.clone()) {
+            bwrap_args.push("--ro-bind".into());
+            bwrap_args.push(f.as_os_str().to_os_string());
+            bwrap_args.push(f.as_os_str().to_os_string());
         }
     }
 
@@ -3234,12 +3456,45 @@ pub fn run_in_bwrap_sandbox_with_timeout_and_limit(
     timeout: Duration,
     max_capture_bytes: usize,
 ) -> Result<Output, ComparatorError> {
+    run_in_bwrap_sandbox_full(
+        work_dir,
+        writable,
+        readable_paths,
+        &[],
+        &[],
+        args,
+        envs,
+        timeout,
+        max_capture_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_in_bwrap_sandbox_full(
+    work_dir: &Path,
+    writable: bool,
+    readable_paths: &[PathBuf],
+    masked_tmpfs_dirs: &[PathBuf],
+    ro_bind_files_after_masks: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> Result<Output, ComparatorError> {
     let bwrap_bin = find_exe_on_path("bwrap").ok_or_else(|| ComparatorError::Io {
         path: Some(work_dir.to_path_buf()),
         message: "`bwrap` not found on PATH; refusing to run untrusted code unsandboxed"
             .to_string(),
     })?;
-    let bwrap_args = build_bwrap_args(work_dir, writable, readable_paths, args, envs);
+    let bwrap_args = build_bwrap_args_with_masks(
+        work_dir,
+        writable,
+        readable_paths,
+        masked_tmpfs_dirs,
+        ro_bind_files_after_masks,
+        args,
+        envs,
+    );
     let child = Command::new(&bwrap_bin)
         .env_clear()
         .args(&bwrap_args)
@@ -3252,6 +3507,33 @@ pub fn run_in_bwrap_sandbox_with_timeout_and_limit(
             message: format!("failed to invoke `bwrap` sandbox: {e}"),
         })?;
     wait_with_timeout_bounded(child, work_dir, timeout, max_capture_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_in_bwrap_sandbox_for_env(
+    env: &TrustedLeanEnv,
+    work_dir: &Path,
+    writable: bool,
+    extra_ro: &[PathBuf],
+    args: &[&OsStr],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> Result<Output, ComparatorError> {
+    let readable = env.sandbox_readable_paths(extra_ro);
+    let masks = env.sandbox_masked_tmpfs_dirs();
+    let olean_files = env.sandbox_verified_olean_files();
+    run_in_bwrap_sandbox_full(
+        work_dir,
+        writable,
+        &readable,
+        &masks,
+        olean_files,
+        args,
+        envs,
+        timeout,
+        max_capture_bytes,
+    )
 }
 
 /// Builds the exact `nanoda_bin` JSON configuration matching `Lake/CLI/Check.lean:565-573`.
@@ -3341,16 +3623,17 @@ fn run_bundled_kernel_sandboxed(
         env_owned.push(("LD_LIBRARY_PATH", ld.clone()));
     }
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let readable = env.sandbox_readable_paths(&[]);
 
     // Strictly read-only (`writable = false`) hardened `bwrap` sandbox.
-    match run_in_bwrap_sandbox_with_timeout(
+    match run_in_bwrap_sandbox_for_env(
+        env,
         work_dir,
         false,
-        &readable,
+        &[],
         &args,
         &env_refs,
         DEFAULT_COMPARATOR_TIMEOUT,
+        MAX_CAPTURE_BYTES,
     ) {
         Ok(output) => {
             if output.status.success() {
@@ -3590,10 +3873,18 @@ pub fn compile_lean_module_sandboxed(
         lean_file.as_os_str(),
     ];
     let extra_ro: Vec<PathBuf> = ro_stdlib_dir.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-    let readable = env.sandbox_readable_paths(&extra_ro);
     let env_owned = env.sandbox_env_vars(ro_stdlib_dir, sol_ws);
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let output = run_in_bwrap_sandbox(sol_ws, true, &readable, &args, &env_refs)?;
+    let output = run_in_bwrap_sandbox_for_env(
+        env,
+        sol_ws,
+        true,
+        &extra_ro,
+        &args,
+        &env_refs,
+        DEFAULT_SANDBOX_TIMEOUT,
+        MAX_CAPTURE_BYTES,
+    )?;
     if !output.status.success() {
         return Err(ComparatorError::LeanBuildFailed {
             stage: format!("compile {module_name} (sandboxed)"),
@@ -3637,15 +3928,15 @@ pub fn export_lean_module_sandboxed(
         }
     }
     let extra_ro: Vec<PathBuf> = ro_stdlib_dir.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-    let readable = env.sandbox_readable_paths(&extra_ro);
     let env_owned = env.sandbox_env_vars(ro_stdlib_dir, sol_ws);
     let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
     // Export runs with work_dir mounted strictly READ-ONLY (`writable == false`) and a
     // 256 MiB stdout cap aligned with `MAX_ZSTD_OUTPUT_BYTES` so large `V3Semantics` cones fit.
-    let output = run_in_bwrap_sandbox_with_timeout_and_limit(
+    let output = run_in_bwrap_sandbox_for_env(
+        env,
         sol_ws,
         false,
-        &readable,
+        &extra_ro,
         &args,
         &env_refs,
         DEFAULT_SANDBOX_TIMEOUT,
@@ -3943,15 +4234,24 @@ pub fn verify_stdlib_module(
         }
     }
 
+    let core_target = select_core_olean_target(&scan_sources);
     let source_target_imports = collect_and_validate_target_imports(&scan_sources)?;
     let target_cone_before = compute_target_cone_identity(repo_root, &source_target_imports)
         .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute target_cone_id: {e}")))?;
 
-    sync_trusted_wrela_oleans(repo_root)?;
+    match core_target {
+        OleanTarget::V3Semantics => sync_trusted_wrela_v3_semantics_oleans(repo_root)?,
+        OleanTarget::Lift => sync_trusted_wrela_lift_oleans(repo_root)?,
+        OleanTarget::Wrela | OleanTarget::TargetCone(_) => sync_trusted_wrela_oleans(repo_root)?,
+    }
     if !target_cone_before.modules.is_empty() {
         sync_trusted_wrela_target_oleans(repo_root, &target_cone_before.modules)?;
     }
-    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    let trusted_env = resolve_trusted_lean_env(repo_root)?.with_verified_olean_cone(
+        repo_root,
+        &core_target,
+        &target_cone_before.modules,
+    )?;
 
     let ro_ws = stage_stdlib_mounts(&trusted_env, Path::new(""), parent_mounts)?;
     let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
@@ -3974,25 +4274,42 @@ pub fn verify_stdlib_module(
     let olean_bytes = read_regular_non_symlink(&olean_path)?;
     let inspected =
         inspect_stdlib_module_sandboxed(&trusted_env, lib_ws.path(), ro_path, lib_name)?;
-    let mut all_target_imports: BTreeSet<String> =
-        target_cone_before.modules.iter().cloned().collect();
+    let verified_target_set: BTreeSet<&str> = target_cone_before
+        .modules
+        .iter()
+        .map(String::as_str)
+        .collect();
     for imp in &inspected.imports {
         if imp == "WrelaCI" || imp.starts_with("WrelaCI.") {
             return Err(ComparatorError::InvalidInput(format!(
                 "stdlib module '{lib_name}' imports forbidden non-TCB module '{imp}'"
             )));
         }
+        if imp == "WrelaTargets" {
+            return Err(ComparatorError::InvalidInput(format!(
+                "stdlib module '{lib_name}' imports invalid bare module 'WrelaTargets'"
+            )));
+        }
         if imp.starts_with("WrelaTargets.") {
-            all_target_imports.insert(imp.clone());
+            validate_target_module_name(imp).map_err(|e| {
+                ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' reported invalid WrelaTargets import '{imp}': {e}"
+                ))
+            })?;
+            if !verified_target_set.contains(imp.as_str()) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "stdlib module '{lib_name}' loaded unverified WrelaTargets import '{imp}' not present in pre-synced target cone {:?}",
+                    target_cone_before.modules
+                )));
+            }
         }
     }
-    let all_target_vec: Vec<String> = all_target_imports.into_iter().collect();
-    let target_cone_after = compute_target_cone_identity(repo_root, &all_target_vec).map_err(|e| {
-        ComparatorError::InvalidInput(format!("failed to recompute target_cone_id: {e}"))
-    })?;
-    if !target_cone_before.modules.is_empty()
-        && all_target_vec == target_cone_before.modules
-        && target_cone_after.target_cone_id != target_cone_before.target_cone_id
+    let target_cone_after = compute_target_cone_identity(repo_root, &target_cone_before.modules)
+        .map_err(|e| {
+            ComparatorError::InvalidInput(format!("failed to recompute target_cone_id: {e}"))
+        })?;
+    if target_cone_after.target_cone_id != target_cone_before.target_cone_id
+        || target_cone_after.modules != target_cone_before.modules
     {
         return Err(ComparatorError::InvalidInput(format!(
             "target_cone_id drifted during stdlib verification (before={}, after={})",
@@ -4165,13 +4482,6 @@ fn verify_challenge_and_solution_impl(
         verify_export_axioms_permitted(exp)?;
     }
 
-    let needs_v3_semantics = challenge_lean.contains("import WrelaCore.Constitution.ExtendedSpec")
-        || solution_lean.is_some_and(|s| s.contains("WrelaCore.Constitution.ExtendedSpec"));
-    if needs_v3_semantics {
-        sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
-    } else if do_wrela_sync {
-        sync_trusted_wrela_oleans(repo_root)?;
-    }
     let mut target_scan_sources: Vec<&str> = vec![challenge_lean];
     if let Some(sol) = solution_lean {
         target_scan_sources.push(sol);
@@ -4184,12 +4494,30 @@ fn verify_challenge_and_solution_impl(
         }
     }
     let target_imports = collect_and_validate_target_imports(&target_scan_sources)?;
+    let core_target = select_core_olean_target(&target_scan_sources);
+    match core_target {
+        OleanTarget::V3Semantics => sync_trusted_wrela_v3_semantics_oleans(repo_root)?,
+        OleanTarget::Lift => {
+            if !wrela_lift_oleans_fresh(repo_root) {
+                sync_trusted_wrela_lift_oleans(repo_root)?;
+            }
+        }
+        OleanTarget::Wrela | OleanTarget::TargetCone(_) => {
+            if do_wrela_sync || !wrela_oleans_fresh(repo_root) {
+                sync_trusted_wrela_oleans(repo_root)?;
+            }
+        }
+    }
     let target_cone_before = compute_target_cone_identity(repo_root, &target_imports)
         .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute target_cone_id: {e}")))?;
     if !target_cone_before.modules.is_empty() {
         sync_trusted_wrela_target_oleans(repo_root, &target_cone_before.modules)?;
     }
-    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    let trusted_env = resolve_trusted_lean_env(repo_root)?.with_verified_olean_cone(
+        repo_root,
+        &core_target,
+        &target_cone_before.modules,
+    )?;
 
     // 1 & 2. Parallelize Challenge.lean (trusted isolated dir, ZERO untrusted stdlib) AND
     // Solution.lean (hardened `bwrap` sandbox in a brand-new never-executed dir with
@@ -4698,21 +5026,6 @@ pub fn run_try_proof(
         });
     }
 
-    let needs_v3_semantics = challenge_lean.contains("import WrelaCore.Constitution.ExtendedSpec")
-        || solution_lean.contains("WrelaCore.Constitution.ExtendedSpec");
-    let needs_lift = challenge_lean.contains("import WrelaCore.Constitution.Lift")
-        || solution_lean.contains("WrelaCore.Constitution.Lift");
-    if needs_v3_semantics {
-        if !wrela_v3_semantics_oleans_fresh(repo_root) {
-            sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
-        }
-    } else if needs_lift {
-        if !wrela_lift_oleans_fresh(repo_root) {
-            sync_trusted_wrela_lift_oleans(repo_root)?;
-        }
-    } else if !wrela_oleans_fresh(repo_root) {
-        sync_trusted_wrela_oleans(repo_root)?;
-    }
     let mut target_scan_sources: Vec<&str> = vec![challenge_lean, solution_lean];
     for mount in stdlib_mounts {
         if let Some(ref src_bytes) = mount.source_bytes
@@ -4722,10 +5035,34 @@ pub fn run_try_proof(
         }
     }
     let target_imports = collect_and_validate_target_imports(&target_scan_sources)?;
-    if !target_imports.is_empty() {
-        sync_trusted_wrela_target_oleans(repo_root, &target_imports)?;
+    let core_target = select_core_olean_target(&target_scan_sources);
+    match core_target {
+        OleanTarget::V3Semantics => {
+            if !wrela_v3_semantics_oleans_fresh(repo_root) {
+                sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
+            }
+        }
+        OleanTarget::Lift => {
+            if !wrela_lift_oleans_fresh(repo_root) {
+                sync_trusted_wrela_lift_oleans(repo_root)?;
+            }
+        }
+        OleanTarget::Wrela | OleanTarget::TargetCone(_) => {
+            if !wrela_oleans_fresh(repo_root) {
+                sync_trusted_wrela_oleans(repo_root)?;
+            }
+        }
     }
-    let trusted_env = resolve_trusted_lean_env(repo_root)?;
+    let target_cone_before = compute_target_cone_identity(repo_root, &target_imports)
+        .map_err(|e| ComparatorError::InvalidInput(format!("failed to compute target_cone_id: {e}")))?;
+    if !target_cone_before.modules.is_empty() {
+        sync_trusted_wrela_target_oleans(repo_root, &target_cone_before.modules)?;
+    }
+    let trusted_env = resolve_trusted_lean_env(repo_root)?.with_verified_olean_cone(
+        repo_root,
+        &core_target,
+        &target_cone_before.modules,
+    )?;
 
     let ro_ws = stage_stdlib_mounts(&trusted_env, Path::new(""), stdlib_mounts)?;
     let ro_path = ro_ws.as_ref().map(TempWorkspace::path);
@@ -4749,10 +5086,18 @@ pub fn run_try_proof(
             sol_path.as_os_str(),
         ];
         let extra_ro: Vec<PathBuf> = ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-        let readable = trusted_env.sandbox_readable_paths(&extra_ro);
         let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
         let env_refs: Vec<(&str, &str)> = env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let sol_out = run_in_bwrap_sandbox(sol_ws.path(), true, &readable, &sol_args, &env_refs)?;
+        let sol_out = run_in_bwrap_sandbox_for_env(
+            &trusted_env,
+            sol_ws.path(),
+            true,
+            &extra_ro,
+            &sol_args,
+            &env_refs,
+            DEFAULT_SANDBOX_TIMEOUT,
+            MAX_CAPTURE_BYTES,
+        )?;
 
         let compile_stdout = String::from_utf8_lossy(&sol_out.stdout).into_owned();
         let compile_stderr = String::from_utf8_lossy(&sol_out.stderr).into_owned();
@@ -4776,7 +5121,6 @@ pub fn run_try_proof(
         if let Some(ro) = ro_path {
             check_ro.push(ro.to_path_buf());
         }
-        let check_readable = trusted_env.sandbox_readable_paths(&check_ro);
         let check_env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
         let check_env_refs: Vec<(&str, &str)> = check_env_owned
             .iter()
@@ -4788,12 +5132,15 @@ pub fn run_try_proof(
             check_file.as_os_str(),
         ];
         // Strictly READ-ONLY `bwrap` over `check_ws`, `sol_ws`, and `ro_ws`!
-        let check_out = run_in_bwrap_sandbox(
+        let check_out = run_in_bwrap_sandbox_for_env(
+            &trusted_env,
             check_ws.path(),
             false,
-            &check_readable,
+            &check_ro,
             &check_args,
             &check_env_refs,
+            DEFAULT_SANDBOX_TIMEOUT,
+            MAX_CAPTURE_BYTES,
         )?;
 
         let mut stdout = compile_stdout;
@@ -4862,11 +5209,19 @@ pub fn run_try_proof(
             ];
             let extra_ro: Vec<PathBuf> =
                 ro_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-            let readable = trusted_env.sandbox_readable_paths(&extra_ro);
             let env_owned = trusted_env.sandbox_env_vars(ro_path, sol_ws.path());
             let env_refs: Vec<(&str, &str)> =
                 env_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            run_in_bwrap_sandbox(sol_ws.path(), true, &readable, &args, &env_refs)
+            run_in_bwrap_sandbox_for_env(
+                &trusted_env,
+                sol_ws.path(),
+                true,
+                &extra_ro,
+                &args,
+                &env_refs,
+                DEFAULT_SANDBOX_TIMEOUT,
+                MAX_CAPTURE_BYTES,
+            )
         });
 
         let ch_r = ch_handle.join().unwrap_or_else(|_| {
@@ -5073,14 +5428,21 @@ pub fn run_try_proof(
     if let Some(ro) = ro_path {
         extra_ro.push(ro.to_path_buf());
     }
-    let readable = trusted_env.sandbox_readable_paths(&extra_ro);
     let check_args: Vec<&OsStr> = vec![
         trusted_env.lean_bin.as_os_str(),
         OsStr::new("--run"),
         script_path.as_os_str(),
     ];
-    let check_out =
-        run_in_bwrap_sandbox(check_ws.path(), false, &readable, &check_args, &env_refs)?;
+    let check_out = run_in_bwrap_sandbox_for_env(
+        &trusted_env,
+        check_ws.path(),
+        false,
+        &extra_ro,
+        &check_args,
+        &env_refs,
+        DEFAULT_SANDBOX_TIMEOUT,
+        MAX_CAPTURE_BYTES,
+    )?;
 
     let mut stdout = compile_stdout;
     let mut stderr = compile_stderr;

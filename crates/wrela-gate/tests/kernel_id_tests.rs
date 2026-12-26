@@ -690,3 +690,187 @@ fn real_repo_computes_core_target_and_runtime_identities_cleanly() {
         ]
     );
 }
+
+#[test]
+fn b1_tier0_paths_have_zero_calls_into_unhashed_policy_rs() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+
+    // Verify both: editing policy.rs preserves CoreKernelId, editing tcb_policy.rs alters it.
+    let fake = make_fake_tcb_repo();
+    let base = core_kernel_identity_digest(&fake).unwrap();
+    fs::write(fake.join(EXCLUDED_POLICY_PATH), "pub fn changed_heuristics() {}\n").unwrap();
+    assert_eq!(
+        base,
+        core_kernel_identity_digest(&fake).unwrap(),
+        "editing unhashed policy.rs MUST preserve core_kernel_id"
+    );
+    fs::write(
+        fake.join("crates/wrela-gate/src/tcb_policy.rs"),
+        "pub fn changed_tcb_policy() {}\n",
+    )
+    .unwrap();
+    assert_ne!(
+        base,
+        core_kernel_identity_digest(&fake).unwrap(),
+        "editing hashed tcb_policy.rs MUST alter core_kernel_id"
+    );
+    let _ = fs::remove_dir_all(&fake);
+
+    // Audit EVERY Tier 0 admission/CAS/ISA-decoding source file in the live repo for zero
+    // calls into unhashed `crate::policy` or `wrela_gate::policy`.
+    let tier0_sources = [
+        "crates/wrela-gate/src/cas/mod.rs",
+        "crates/wrela-gate/src/cas/records.rs",
+        "crates/wrela-gate/src/comparator/mod.rs",
+        "crates/wrela-gate/src/comparator/inspect.rs",
+        "crates/wrela-gate/src/kernel_id.rs",
+        "crates/wrela-gate/src/elf.rs",
+        "crates/wrela-gate/src/tcb_policy.rs",
+        "crates/wrela-cli/src/cli.rs",
+        "crates/wrela-cli/src/compiler_exec.rs",
+        "crates/wrela-cli/src/cmd_v3.rs",
+    ];
+    for rel in tier0_sources {
+        let src = fs::read_to_string(repo_root.join(rel))
+            .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+        for (idx, line) in src.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            assert!(
+                !code.contains("crate::policy") && !code.contains("wrela_gate::policy"),
+                "Tier 0 source '{rel}:{}' must NEVER reference unhashed `policy.rs`",
+                idx + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn b2_token_level_lean_import_lexer_handles_all_six_syntax_forms_and_rejects_guillemets() {
+    // 1. Multi-line `import\n  WrelaTargets.Isa.Simt`
+    let multiline = "import\n  WrelaTargets.Isa.Simt\ndef x := 1\n";
+    assert_eq!(
+        parse_wrela_lean_imports(multiline),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+    assert_eq!(
+        collect_target_imports_from_sources(multiline, None).unwrap(),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+
+    // 2. Multiple `import` statements on one line
+    let same_line = "import WrelaCore.Constitution.Bridge import WrelaTargets.Isa.Simt\n";
+    assert_eq!(
+        parse_wrela_lean_imports(same_line),
+        vec!["WrelaCore.Constitution.Bridge", "WrelaTargets.Isa.Simt"]
+    );
+    assert_eq!(
+        collect_target_imports_from_sources(same_line, None).unwrap(),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+
+    // 3. Line comment between `import` and module name (`import -- c\n WrelaTargets.Isa.Simt`)
+    let with_line_comment = "import -- c\n WrelaTargets.Isa.Simt\n";
+    assert_eq!(
+        parse_wrela_lean_imports(with_line_comment),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+    assert_eq!(
+        collect_target_imports_from_sources(with_line_comment, None).unwrap(),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+
+    // 4. Arbitrarily nested block comment between `import` and module name
+    let with_nested_block =
+        "/- outer /- inner -/ -/\nimport /- a /- b -/ -/ WrelaTargets.Isa.Simt\n";
+    assert_eq!(
+        parse_wrela_lean_imports(with_nested_block),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+    assert_eq!(
+        collect_target_imports_from_sources(with_nested_block, None).unwrap(),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+
+    // 5. Lean 4 header keywords (`module`, `prelude`, `public`, `private`, `meta`, `all`)
+    let with_header_kws =
+        "module\nprelude\npublic meta import all WrelaTargets.Isa.Simt\nprivate def foo := 1\n";
+    assert_eq!(
+        parse_wrela_lean_imports(with_header_kws),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+    assert_eq!(
+        collect_target_imports_from_sources(with_header_kws, None).unwrap(),
+        vec!["WrelaTargets.Isa.Simt"]
+    );
+
+    // 6. Guillemet-obfuscated `WrelaTargets` imports are unwrapped AND rejected fail-closed!
+    for guil_target in [
+        "import «WrelaTargets».Isa.Simt\n",
+        "import WrelaTargets.«Isa».Simt\n",
+        "import «WrelaTargets.Isa.Simt»\n",
+    ] {
+        assert_eq!(
+            parse_wrela_lean_imports(guil_target),
+            vec!["WrelaTargets.Isa.Simt"],
+            "guillemet import '{guil_target}' must unwrap accurately"
+        );
+        assert!(
+            collect_target_imports_from_sources(guil_target, None).is_err(),
+            "guillemet-obfuscated import '{guil_target}' MUST fail closed in strict collector"
+        );
+    }
+
+    // 7. `import «WrelaCI».DiffRunner` (and plain `WrelaCI`) MUST ALWAYS fail closed!
+    for ci_bypass in [
+        "import «WrelaCI».DiffRunner\n",
+        "import\n  «WrelaCI».DiffRunner\n",
+        "import WrelaCore.Constitution.Bridge import «WrelaCI».DiffRunner\n",
+        "import -- sneaky\n «WrelaCI».DiffRunner\n",
+        "import WrelaCI.DiffRunner\n",
+    ] {
+        assert_eq!(
+            parse_wrela_lean_imports(ci_bypass).last().map(String::as_str),
+            Some("WrelaCI.DiffRunner"),
+            "WrelaCI bypass '{ci_bypass}' must be detected"
+        );
+        let err = collect_target_imports_from_sources(ci_bypass, None)
+            .expect_err("WrelaCI import MUST fail closed");
+        assert!(
+            err.to_string().contains("WrelaCI"),
+            "expected WrelaCI rejection error for '{ci_bypass}', got: {err}"
+        );
+    }
+
+    // 8. Unclosed block comments / unclosed guillemets in header fail closed.
+    assert!(parse_lean_header_imports("/- unclosed\nimport WrelaTargets.Isa.Simt").is_err());
+    assert!(parse_lean_header_imports("import «WrelaTargets").is_err());
+}
+
+#[test]
+fn shadowing_build_and_toolchain_configs_fail_closed() {
+    for shadowing_rel in SHADOWING_CONFIG_FILES {
+        let repo = make_fake_tcb_repo();
+        let full = repo.join(shadowing_rel);
+        fs::write(&full, "-- shadowing config\n").unwrap();
+
+        let err_core = compute_core_kernel_identity(&repo)
+            .expect_err("shadowing config must fail compute_core_kernel_identity");
+        assert!(
+            matches!(err_core, KernelIdError::ShadowingConfigRejected { ref rel_path, .. } if rel_path == shadowing_rel),
+            "expected ShadowingConfigRejected for '{shadowing_rel}', got: {err_core:?}"
+        );
+
+        let err_rt = compute_runtime_identity(&repo)
+            .expect_err("shadowing config must fail compute_runtime_identity");
+        assert!(
+            matches!(err_rt, KernelIdError::ShadowingConfigRejected { ref rel_path, .. } if rel_path == shadowing_rel),
+            "expected ShadowingConfigRejected in runtime_id for '{shadowing_rel}', got: {err_rt:?}"
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+}

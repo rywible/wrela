@@ -9,9 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_gate::cas::{CasStore, VerifiedStdlibRecord};
 use wrela_gate::comparator::StdlibMount;
 use wrela_gate::kernel_id::{CoreKernelId, core_kernel_identity_digest};
-use wrela_gate::policy::classify_rv64_niche;
 use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
-use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile};
+use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile, classify_rv64_niche};
 use wrela_spec::{CheckedSpec, check_bytes};
 
 static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -431,7 +430,11 @@ pub fn materialize_verified_stdlib_mounts(
                 m.entry.module_name
             )
         })?;
-        mounts.push(StdlibMount::from_olean(&m.entry.module_name, olean_path));
+        mounts.push(StdlibMount::from_olean_with_source(
+            &m.entry.module_name,
+            olean_path,
+            m.source_bytes.clone(),
+        ));
     }
     Ok((mounts, dir))
 }
