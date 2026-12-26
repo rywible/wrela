@@ -18,17 +18,24 @@
        (`attest_replay_rejected_after_verify`) + concrete non-vacuous asymmetric
        model witness (`attest_model_nonvacuous`).
     4. `sechw_dlog_nonce_commit_and_key_recovery_verified`:
-       Per-signature nonce-commitment `dlogAttestScheme` (62-bit safe-prime
-       Schnorr algebraic model; production requires >= 256-bit prime-order
-       groups for computational DLOG hardness): universal signing correctness,
-       canonical arbitrary-width limb encoding & 4-lane sponge permutation
-       injectivity, `+4` / high-limb XOR (`2^64`) / `>= 2^128` truncation /
-       subgroup / rogue-commitment rejections, fixed-challenge algebraic
-       response equivocation (ROM SHVZK structure), restricted-class 1-query
-       extractor impossibility proofs (response-only, and linear/affine with
-       `R`-independent nonce guess / offset), nonce-reuse contrast law,
-       deterministic relay-only game soundness (`eufCmaGame_relay_class_secure`),
-       and hardcoded-key non-tautology witness (`key_leaking_adversary_wins_eufCmaGame`).
+       Per-signature nonce-commitment `dlogAttestScheme` backed by standard NIST
+       FIPS 180-4 SHA-256 with Davies-Meyer feed-forward over proved-injective
+       canonical length-prefixed byte framing (`natToBytesBE`, `encodeVarint`,
+       `attestEncode`, `dlogEncode`) in the 62-bit safe-prime Schnorr algebraic
+       verification model (production deployment requires >= 256-bit prime-order
+       groups for computational DLOG hardness):
+         - NIST FIPS 180-4 SHA-256 KATs (`""`, `"abc"`, 56-byte and 64-byte
+           2-block inputs),
+         - universal signing correctness and canonical encoding injectivity /
+           domain separation over ALL `Nat`,
+         - `+4` tamper, `2^64` limb-XOR, `>= 2^128` truncation, N1 1-round
+           rate-inversion (`badBin`/`forgedNonce` and `bA`/`bB`), tampered
+           `commitR`, invalid-subgroup, and rogue-commitment rejections,
+         - fixed-challenge algebraic response equivocation (ROM SHVZK structure),
+           restricted-class 1-query extractor impossibility proofs, nonce-reuse
+           contrast law, deterministic relay-only game soundness
+           (`eufCmaGame_relay_class_secure`), and hardcoded-key non-tautology
+           witness (`key_leaking_adversary_wins_eufCmaGame`).
 
   ZERO `sorry`, ZERO `admit`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`,
   ZERO `Float`, ZERO `unsafe`/`partial`.
@@ -186,23 +193,408 @@ theorem sechw_attest_binds_and_antireplay_verified :
        seenNonces q qReplay hacc hsameNonce,
    attest_model_nonvacuous⟩
 
-/-- Verified per-signature nonce-commitment Schnorr attestation scheme
-    (62-bit safe-prime algebraic verification model; production deployment
-    requires >= 256-bit prime-order groups for computational DLOG hardness):
-    universal signing correctness over all `(sk, sigNonce, k, b, n)`, canonical
-    limb & sponge permutation injectivity, `+4` tamper, `2^64` limb-XOR and
-    `>= 2^128` truncation forgery rejections, invalid-subgroup and
-    rogue-commitment rejections, fixed-challenge algebraic response equivocation
-    (ROM SHVZK structure, not standard-model concrete-hash forgery),
-    restricted-class 1-query extractor impossibility proofs (response-only, and
-    linear/affine with `R`-independent nonce guess / offset), nonce-reuse
-    contrast law, deterministic soundness against bounded relay-only adversaries
-    (`eufCmaGame_relay_class_secure`), and hardcoded-key non-tautology witness
-    (`key_leaking_adversary_wins_eufCmaGame`). -/
+/-! ### NIST FIPS 180-4 SHA-256 KATs & Concrete Forgery-Rejection Witnesses (6-Kernel Verified) -/
+
+/-- NIST FIPS 180-4 SHA-256 Known-Answer Tests: `""`, `"abc"`, the standard
+    56-byte 2-block NIST test message, and a 64-byte (`0x00..0x3f`) 2-block input. -/
+theorem sha256_nist_kats_verified :
+    sha256Nat [] =
+      0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ∧
+    sha256Nat [0x61, 0x62, 0x63] =
+      0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ∧
+    sha256Nat
+      [ 0x61, 0x62, 0x63, 0x64, 0x62, 0x63, 0x64, 0x65
+      , 0x63, 0x64, 0x65, 0x66, 0x64, 0x65, 0x66, 0x67
+      , 0x65, 0x66, 0x67, 0x68, 0x66, 0x67, 0x68, 0x69
+      , 0x67, 0x68, 0x69, 0x6a, 0x68, 0x69, 0x6a, 0x6b
+      , 0x69, 0x6a, 0x6b, 0x6c, 0x6a, 0x6b, 0x6c, 0x6d
+      , 0x6b, 0x6c, 0x6d, 0x6e, 0x6c, 0x6d, 0x6e, 0x6f
+      , 0x6d, 0x6e, 0x6f, 0x70, 0x6e, 0x6f, 0x70, 0x71 ] =
+      0x248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1 ∧
+    sha256Nat ((List.range 64).map UInt8.ofNat) =
+      0xfdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108 :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private theorem w_pk5 : dlogAttestScheme.keyPub 5 = 1024 := rfl
+private theorem w_R0 : modPow ATTEST_GEN_G 0x1337beef ATTEST_PRIME_P = 3904054509322869135 := rfl
+private theorem w_altR : modPow ATTEST_GEN_G (0x1337beef + 1) ATTEST_PRIME_P = 1781159982009344523 := rfl
+private theorem w_D_7_100_42 :
+    attestDigest256 7 100 42 =
+      0xcebeac9d8d902d1bdf6628ef31cd27a2b7fa83534f8825e7dcc70fa995f533de#256 := rfl
+private theorem w_H_R0_100 :
+    dlogAttestHashWithCommit 3904054509322869135 7 100 42 =
+      64704198112458389410922710705239325142917184358163852858263503313894556702298 := rfl
+private theorem w_H_R0_104 :
+    dlogAttestHashWithCommit 3904054509322869135 7 104 42 =
+      106240490328353061363592221117500962025538961244417032954526921909142709900013 := rfl
+private theorem w_H_altR_100 :
+    dlogAttestHashWithCommit 1781159982009344523 7 100 42 =
+      63095198922804795988049897542652032191265179225203233737597754367881284940927 := rfl
+private theorem w_sig0 :
+    dlogAttestScheme.sign 5 0x1337beef 7 100 42 =
+      { commitR := 3904054509322869135, respS := 1774272673610807437 } := by
+  unfold dlogAttestScheme dlogAttestChallenge
+  dsimp only
+  have hrm : 0x1337beef % ATTEST_ORDER_Q = 0x1337beef := rfl
+  rw [hrm, w_R0, w_H_R0_100]
+  rfl
+private theorem w_gs0 :
+    modPow ATTEST_GEN_G 1774272673610807437 ATTEST_PRIME_P = 545400896629533160 := by decide
+
+/-- Explicit `+4` tamper rejection under FIPS 180-4 SHA-256 `dlogAttestScheme`. -/
+theorem dlog_plus4_tamper_rejected :
+    let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
+    let q0 := attest dlogAttestScheme tee 0x1337beef 42
+    let qPlus4 := { q0 with binHash := q0.binHash + 4 }
+    dlogAttestHashWithCommit q0.signature.commitR 7 100 42 ≠
+      dlogAttestHashWithCommit q0.signature.commitR 7 104 42 ∧
+    dlogAttestScheme.verify (dlogAttestScheme.keyPub tee.hwSecretKey)
+      qPlus4.kernelId qPlus4.binHash qPlus4.nonce qPlus4.signature = false ∧
+    verifyAttestation dlogAttestScheme (dlogAttestScheme.keyPub tee.hwSecretKey)
+      tee.measuredKernelId qPlus4.binHash 42 [] qPlus4 = false := by
+  dsimp only [attest]
+  rw [w_sig0, w_pk5]
+  dsimp only
+  have hver :
+      dlogAttestScheme.verify 1024 7 (100 + 4) 42
+        { commitR := 3904054509322869135, respS := 1774272673610807437 } = false := by
+    apply dlog_verify_false_of_group_ne
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [w_gs0, show (100 + 4 : Nat) = 104 from rfl, w_H_R0_104]
+    have hrhs :
+        (3904054509322869135 *
+          modPow 1024
+            (106240490328353061363592221117500962025538961244417032954526921909142709900013 % ATTEST_ORDER_Q)
+            ATTEST_PRIME_P) % ATTEST_PRIME_P = 2289374282161473065 := by decide
+    rw [hrhs]
+    decide
+  refine ⟨?_, hver, ?_⟩
+  · rw [w_H_R0_100, w_H_R0_104]
+    decide
+  · unfold verifyAttestation
+    dsimp only
+    rw [hver]
+    rfl
+
+/-- High-limb XOR (`+ 2^64`) cancellation forgery rejection. -/
+theorem dlog_limb_xor_forgery_rejected :
+    let pk := dlogAttestScheme.keyPub 5
+    let sig0 := dlogAttestScheme.sign 5 0x1337beef 7 100 42
+    attestDigest256 7 100 42 ≠ attestDigest256 7 (100 + 2 ^ 64) (42 + 2 ^ 64) ∧
+    dlogAttestHashWithCommit sig0.commitR 7 100 42 ≠
+      dlogAttestHashWithCommit sig0.commitR 7 (100 + 2 ^ 64) (42 + 2 ^ 64) ∧
+    dlogAttestScheme.verify pk 7 (100 + 2 ^ 64) (42 + 2 ^ 64) sig0 = false := by
+  have hH :
+      dlogAttestHashWithCommit 3904054509322869135 7 (100 + 2 ^ 64) (42 + 2 ^ 64) =
+        23875025980110009320605697543019709519597778278914329714659510478070337467438 := rfl
+  refine ⟨?_, ?_, ?_⟩
+  · have hD :
+        attestDigest256 7 (100 + 2 ^ 64) (42 + 2 ^ 64) =
+          0xb42257f1bed69da5cc4ab35ba9da4821eefe40545450d3cfc70cc7a549c99423#256 := rfl
+    rw [w_D_7_100_42, hD]
+    decide
+  · rw [w_sig0]
+    dsimp only
+    rw [w_H_R0_100, hH]
+    decide
+  · apply dlog_verify_false_of_group_ne
+    rw [w_sig0, w_pk5]
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [w_gs0, hH]
+    have hrhs :
+        (3904054509322869135 *
+          modPow 1024
+            (23875025980110009320605697543019709519597778278914329714659510478070337467438 % ATTEST_ORDER_Q)
+            ATTEST_PRIME_P) % ATTEST_PRIME_P = 1697296866700000270 := by decide
+    rw [hrhs]
+    decide
+
+/-- `binHash >= 2^128` truncation forgery rejection. -/
+theorem dlog_binhash_hi128_forgery_rejected :
+    let pk := dlogAttestScheme.keyPub 5
+    let sig0 := dlogAttestScheme.sign 5 0x1337beef 7 100 42
+    attestDigest256 7 100 42 ≠ attestDigest256 7 (100 + 2 ^ 128) 42 ∧
+    dlogAttestHashWithCommit sig0.commitR 7 100 42 ≠
+      dlogAttestHashWithCommit sig0.commitR 7 (100 + 2 ^ 128) 42 ∧
+    dlogAttestScheme.verify pk 7 (100 + 2 ^ 128) 42 sig0 = false := by
+  have hH :
+      dlogAttestHashWithCommit 3904054509322869135 7 (100 + 2 ^ 128) 42 =
+        68794570101454513221649699520912049596883972777170402219796780165927216282251 := rfl
+  refine ⟨?_, ?_, ?_⟩
+  · have hD :
+        attestDigest256 7 (100 + 2 ^ 128) 42 =
+          0x66f71158684215cae190b7f018804ad48113c70fddea4043124c85c491814b46#256 := rfl
+    rw [w_D_7_100_42, hD]
+    decide
+  · rw [w_sig0]
+    dsimp only
+    rw [w_H_R0_100, hH]
+    decide
+  · apply dlog_verify_false_of_group_ne
+    rw [w_sig0, w_pk5]
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [w_gs0, hH]
+    have hrhs :
+        (3904054509322869135 *
+          modPow 1024
+            (68794570101454513221649699520912049596883972777170402219796780165927216282251 % ATTEST_ORDER_Q)
+            ATTEST_PRIME_P) % ATTEST_PRIME_P = 1070506824199535179 := by decide
+    rw [hrhs]
+    decide
+
+/-- `kernelId >= 2^128` truncation forgery rejection. -/
+theorem dlog_kernelid_hi128_forgery_rejected :
+    let pk := dlogAttestScheme.keyPub 5
+    let sig0 := dlogAttestScheme.sign 5 0x1337beef 7 100 42
+    attestDigest256 7 100 42 ≠ attestDigest256 (7 + 2 ^ 128) 100 42 ∧
+    dlogAttestHashWithCommit sig0.commitR 7 100 42 ≠
+      dlogAttestHashWithCommit sig0.commitR (7 + 2 ^ 128) 100 42 ∧
+    dlogAttestScheme.verify pk (7 + 2 ^ 128) 100 42 sig0 = false := by
+  have hH :
+      dlogAttestHashWithCommit 3904054509322869135 (7 + 2 ^ 128) 100 42 =
+        48469989682899140619734544304086524763405966288016730720260699636217527265509 := rfl
+  refine ⟨?_, ?_, ?_⟩
+  · have hD :
+        attestDigest256 (7 + 2 ^ 128) 100 42 =
+          0xa935215f87b42ff767e8627176c6cc9132eaa4e1808c539613036cdf02cea958#256 := rfl
+    rw [w_D_7_100_42, hD]
+    decide
+  · rw [w_sig0]
+    dsimp only
+    rw [w_H_R0_100, hH]
+    decide
+  · apply dlog_verify_false_of_group_ne
+    rw [w_sig0, w_pk5]
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [w_gs0, hH]
+    have hrhs :
+        (3904054509322869135 *
+          modPow 1024
+            (48469989682899140619734544304086524763405966288016730720260699636217527265509 % ATTEST_ORDER_Q)
+            ATTEST_PRIME_P) % ATTEST_PRIME_P = 2604905953515357237 := by decide
+    rw [hrhs]
+    decide
+
+/-- Regression theorem closing Defect N1 (1-round Feistel-sponge rate-inversion
+    forgeries):
+    1. `(badBin, forgedNonce)` — an exact zero-key closed-form collision against
+       honest `(7, 100 + 2^64, 42)` under the prior 1-round sponge — now yields
+       strictly distinct `attestDigest256` and `dlogAttestHashWithCommit` under
+       NIST FIPS 180-4 SHA-256 and is unconditionally rejected by
+       `dlogAttestScheme.verify`.
+    2. `(bA, bB)` — an exact 5-limb universal all-nonce collision pair under the
+       prior 1-round sponge — now yields strictly distinct digests and challenges
+       and is unconditionally rejected by `dlogAttestScheme.verify`. -/
+theorem dlog_rate_inversion_forgery_rejected :
+    let pk := dlogAttestScheme.keyPub 5
+    let bHonest : Nat := 18446744073709551716
+    let badBin : Nat := 144200817050176583998433244248314740840
+    let forgedNonce : Nat := 6204873119360138110
+    let sigN1 := dlogAttestScheme.sign 5 0x1337beef 7 bHonest 42
+    let bA : Nat := 463168356949264781713115245240911673705267871666027132333082598323981868073060
+    let bB : Nat := 1219949460225368438080321015214165803363614916031960833315949868760528037197188847811082288365672
+    let sigA := dlogAttestScheme.sign 5 0x1337beef 7 bA 42
+    attestDigest256 7 bHonest 42 ≠ attestDigest256 7 badBin forgedNonce ∧
+    dlogAttestHashWithCommit sigN1.commitR 7 bHonest 42 ≠
+      dlogAttestHashWithCommit sigN1.commitR 7 badBin forgedNonce ∧
+    dlogAttestScheme.verify pk 7 badBin forgedNonce sigN1 = false ∧
+    attestDigest256 7 bA 42 ≠ attestDigest256 7 bB 42 ∧
+    dlogAttestHashWithCommit sigA.commitR 7 bA 42 ≠
+      dlogAttestHashWithCommit sigA.commitR 7 bB 42 ∧
+    dlogAttestScheme.verify pk 7 bB 42 sigA = false := by
+  dsimp only
+  have hHn1Hon :
+      dlogAttestHashWithCommit 3904054509322869135 7 18446744073709551716 42 =
+        1839923622477605910739057953109479211594197334341819657088475960307210187983 := rfl
+  have hHn1Bad :
+      dlogAttestHashWithCommit 3904054509322869135 7 144200817050176583998433244248314740840 6204873119360138110 =
+        45384138936549548710087710012139056376638139517952882902400358741380624477138 := rfl
+  have hSigN1 :
+      dlogAttestScheme.sign 5 0x1337beef 7 18446744073709551716 42 =
+        { commitR := 3904054509322869135, respS := 1635526001087937570 } := by
+    unfold dlogAttestScheme dlogAttestChallenge
+    dsimp only
+    have hrm : 0x1337beef % ATTEST_ORDER_Q = 0x1337beef := rfl
+    rw [hrm, w_R0, hHn1Hon]
+    rfl
+  have hHbA :
+      dlogAttestHashWithCommit 3904054509322869135 7
+        463168356949264781713115245240911673705267871666027132333082598323981868073060 42 =
+        49072796609774826406593915221138476167981519022285503352354597385116096156881 := rfl
+  have hHbB :
+      dlogAttestHashWithCommit 3904054509322869135 7
+        1219949460225368438080321015214165803363614916031960833315949868760528037197188847811082288365672 42 =
+        5542392286113544598014265259905950400159775491296038909970566910869302564035 := rfl
+  have hSigA :
+      dlogAttestScheme.sign 5 0x1337beef 7
+        463168356949264781713115245240911673705267871666027132333082598323981868073060 42 =
+        { commitR := 3904054509322869135, respS := 1178988662337968107 } := by
+    unfold dlogAttestScheme dlogAttestChallenge
+    dsimp only
+    have hrm : 0x1337beef % ATTEST_ORDER_Q = 0x1337beef := rfl
+    rw [hrm, w_R0, hHbA]
+    rfl
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · have hD1 :
+        attestDigest256 7 18446744073709551716 42 =
+          0x2bb3fabf1336b8c8729aab64023840c9cc8a9335039fca4aa1355e60a1a82ed5#256 := rfl
+    have hD2 :
+        attestDigest256 7 144200817050176583998433244248314740840 6204873119360138110 =
+          0x9455e03df4615af35918646e319537f8d73987825f0d1b6876aa7bd4de5f4400#256 := rfl
+    rw [hD1, hD2]
+    decide
+  · rw [hSigN1]
+    dsimp only
+    rw [hHn1Hon, hHn1Bad]
+    decide
+  · apply dlog_verify_false_of_group_ne
+    rw [hSigN1, w_pk5]
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [hHn1Bad]
+    have hlhs : modPow ATTEST_GEN_G 1635526001087937570 ATTEST_PRIME_P = 1406844600928833902 := by decide
+    have hrhs :
+        (3904054509322869135 *
+          modPow 1024
+            (45384138936549548710087710012139056376638139517952882902400358741380624477138 % ATTEST_ORDER_Q)
+            ATTEST_PRIME_P) % ATTEST_PRIME_P = 2953336302570503911 := by decide
+    rw [hlhs, hrhs]
+    decide
+  · have hDA :
+        attestDigest256 7
+          463168356949264781713115245240911673705267871666027132333082598323981868073060 42 =
+          0xd6cf1bf8710a62975913fa2158f5d637429183cc23b290961d3a1b7acec9374d#256 := rfl
+    have hDB :
+        attestDigest256 7
+          1219949460225368438080321015214165803363614916031960833315949868760528037197188847811082288365672 42 =
+          0x1b0a041de3c4d20fb6ca1c7f4aaa0b0e586733bd8e3691328a4879966f70e634#256 := rfl
+    rw [hDA, hDB]
+    decide
+  · rw [hSigA]
+    dsimp only
+    rw [hHbA, hHbB]
+    decide
+  · apply dlog_verify_false_of_group_ne
+    rw [hSigA, w_pk5]
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [hHbB]
+    have hlhs : modPow ATTEST_GEN_G 1178988662337968107 ATTEST_PRIME_P = 3997383462718652292 := by decide
+    have hrhs :
+        (3904054509322869135 *
+          modPow 1024
+            (5542392286113544598014265259905950400159775491296038909970566910869302564035 % ATTEST_ORDER_Q)
+            ATTEST_PRIME_P) % ATTEST_PRIME_P = 2584741000639973144 := by decide
+    rw [hlhs, hrhs]
+    decide
+
+/-- Tampered `commitR` (both valid alternate subgroup element and non-canonical
+    `R + p`) rejection. -/
+theorem dlog_tampered_commitR_rejected :
+    let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
+    let pk := dlogAttestScheme.keyPub tee.hwSecretKey
+    let sig0 := dlogAttestScheme.sign tee.hwSecretKey 0x1337beef 7 100 42
+    let altR := modPow ATTEST_GEN_G (0x1337beef + 1) ATTEST_PRIME_P
+    let sigAltR : AttestSig := { commitR := altR, respS := sig0.respS }
+    let sigNonCanon : AttestSig := { commitR := sig0.commitR + ATTEST_PRIME_P, respS := sig0.respS }
+    dlogAttestChallenge sig0.commitR 7 100 42 ≠ dlogAttestChallenge altR 7 100 42 ∧
+    dlogAttestScheme.verify pk 7 100 42 sigAltR = false ∧
+    dlogAttestScheme.verify pk 7 100 42 sigNonCanon = false := by
+  refine ⟨?_, ?_, ?_⟩
+  · dsimp only
+    rw [w_sig0, w_altR]
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [w_H_R0_100, w_H_altR_100]
+    decide
+  · apply dlog_verify_false_of_group_ne
+    dsimp only
+    rw [w_sig0, w_pk5, w_altR]
+    dsimp only
+    unfold dlogAttestChallenge
+    rw [w_gs0, w_H_altR_100]
+    have hrhs :
+        (1781159982009344523 *
+          modPow 1024
+            (63095198922804795988049897542652032191265179225203233737597754367881284940927 % ATTEST_ORDER_Q)
+            ATTEST_PRIME_P) % ATTEST_PRIME_P = 814389965592667332 := by decide
+    rw [hrhs]
+    decide
+  · exact dlog_invalid_subgroup_R_rejected _ _ _ _ _ _ (Or.inr (Or.inl (Nat.le_add_left _ _)))
+
+/-- Rogue-commitment forgery rejection (`R_rogue = g^s * pk^(q - e0) mod p`). -/
+theorem dlog_rogue_commitment_blocked :
+    let pk := dlogAttestScheme.keyPub 5
+    let s := 100
+    let e0 := 15
+    let rogueR :=
+      (modPow ATTEST_GEN_G s ATTEST_PRIME_P *
+        modPow pk (ATTEST_ORDER_Q - e0) ATTEST_PRIME_P) % ATTEST_PRIME_P
+    rogueR < ATTEST_PRIME_P ∧
+    rogueR ≠ 0 ∧
+    modPow rogueR ATTEST_ORDER_Q ATTEST_PRIME_P = 1 ∧
+    modPow ATTEST_GEN_G s ATTEST_PRIME_P =
+      (rogueR * modPow pk e0 ATTEST_PRIME_P) % ATTEST_PRIME_P ∧
+    dlogAttestChallenge rogueR 7 100 42 ≠ e0 ∧
+    dlogAttestScheme.verify pk 7 100 42 { commitR := rogueR, respS := s } = false := by
+  dsimp only
+  have hR :
+      (modPow ATTEST_GEN_G 100 ATTEST_PRIME_P *
+        modPow (dlogAttestScheme.keyPub 5) (ATTEST_ORDER_Q - 15) ATTEST_PRIME_P) % ATTEST_PRIME_P =
+      1125899906842624 := by decide
+  have he25 : dlogAttestChallenge 1125899906842624 7 100 42 = 504028423500891526 := rfl
+  rw [hR]
+  refine ⟨by decide, by decide, by decide, by decide, by rw [he25]; decide, ?_⟩
+  apply dlog_verify_false_of_group_ne
+  dsimp only
+  rw [w_pk5, he25]
+  have hlhs : modPow ATTEST_GEN_G 100 ATTEST_PRIME_P = 19320948525056000 := by decide
+  have hrhs :
+      (1125899906842624 * modPow 1024 504028423500891526 ATTEST_PRIME_P) % ATTEST_PRIME_P =
+        2054044850222406852 := by decide
+  rw [hlhs, hrhs]
+  decide
+
+/-- Verified per-signature nonce-commitment Schnorr attestation scheme backed by
+    standard NIST FIPS 180-4 SHA-256 over proved-injective canonical byte
+    framing (62-bit safe-prime algebraic verification model; production
+    deployment requires >= 256-bit prime-order groups for computational DLOG
+    hardness): NIST SHA-256 KATs, universal signing correctness, canonical
+    encoding injectivity & domain separation over ALL `Nat`, `+4` tamper,
+    `2^64` limb-XOR, `>= 2^128` truncation, N1 1-round rate-inversion
+    (`badBin`/`forgedNonce` and `bA`/`bB`), tampered `commitR`, invalid-subgroup,
+    and rogue-commitment rejections, fixed-challenge algebraic response
+    equivocation (ROM SHVZK structure), restricted-class 1-query extractor
+    impossibility proofs, nonce-reuse contrast law, deterministic relay-only game
+    soundness (`eufCmaGame_relay_class_secure`), and hardcoded-key non-tautology
+    witness (`key_leaking_adversary_wins_eufCmaGame`). -/
 theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
+    (sha256Nat [] =
+       0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ∧
+     sha256Nat [0x61, 0x62, 0x63] =
+       0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ∧
+     sha256Nat
+       [ 0x61, 0x62, 0x63, 0x64, 0x62, 0x63, 0x64, 0x65
+       , 0x63, 0x64, 0x65, 0x66, 0x64, 0x65, 0x66, 0x67
+       , 0x65, 0x66, 0x67, 0x68, 0x66, 0x67, 0x68, 0x69
+       , 0x67, 0x68, 0x69, 0x6a, 0x68, 0x69, 0x6a, 0x6b
+       , 0x69, 0x6a, 0x6b, 0x6c, 0x6a, 0x6b, 0x6c, 0x6d
+       , 0x6b, 0x6c, 0x6d, 0x6e, 0x6c, 0x6d, 0x6e, 0x6f
+       , 0x6d, 0x6e, 0x6f, 0x70, 0x6e, 0x6f, 0x70, 0x71 ] =
+       0x248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1 ∧
+     sha256Nat ((List.range 64).map UInt8.ofNat) =
+       0xfdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108) ∧
     dlogAttestScheme.correct ∧
-    (∀ st1 st2, spongeStep st1 = spongeStep st2 → st1 = st2) ∧
-    (∀ x y, natLimbs64 x = natLimbs64 y → x = y) ∧
+    (∀ x y, natToBytesBE x = natToBytesBE y → x = y) ∧
+    (∀ k1 b1 n1 k2 b2 n2, attestEncode k1 b1 n1 = attestEncode k2 b2 n2 →
+      k1 = k2 ∧ b1 = b2 ∧ n1 = n2) ∧
+    (∀ R1 k1 b1 n1 R2 k2 b2 n2, dlogEncode R1 k1 b1 n1 = dlogEncode R2 k2 b2 n2 →
+      R1 = R2 ∧ k1 = k2 ∧ b1 = b2 ∧ n1 = n2) ∧
+    (∀ k1 b1 n1 R2 k2 b2 n2, attestEncode k1 b1 n1 ≠ dlogEncode R2 k2 b2 n2) ∧
     (let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
      let q0 := attest dlogAttestScheme tee 0x1337beef 42
      let qPlus4 := { q0 with binHash := q0.binHash + 4 }
@@ -230,6 +622,22 @@ theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
      dlogAttestHashWithCommit sig0.commitR 7 100 42 ≠
        dlogAttestHashWithCommit sig0.commitR (7 + 2 ^ 128) 100 42 ∧
      dlogAttestScheme.verify pk (7 + 2 ^ 128) 100 42 sig0 = false) ∧
+    (let pk := dlogAttestScheme.keyPub 5
+     let bHonest : Nat := 18446744073709551716
+     let badBin : Nat := 144200817050176583998433244248314740840
+     let forgedNonce : Nat := 6204873119360138110
+     let sigN1 := dlogAttestScheme.sign 5 0x1337beef 7 bHonest 42
+     let bA : Nat := 463168356949264781713115245240911673705267871666027132333082598323981868073060
+     let bB : Nat := 1219949460225368438080321015214165803363614916031960833315949868760528037197188847811082288365672
+     let sigA := dlogAttestScheme.sign 5 0x1337beef 7 bA 42
+     attestDigest256 7 bHonest 42 ≠ attestDigest256 7 badBin forgedNonce ∧
+     dlogAttestHashWithCommit sigN1.commitR 7 bHonest 42 ≠
+       dlogAttestHashWithCommit sigN1.commitR 7 badBin forgedNonce ∧
+     dlogAttestScheme.verify pk 7 badBin forgedNonce sigN1 = false ∧
+     attestDigest256 7 bA 42 ≠ attestDigest256 7 bB 42 ∧
+     dlogAttestHashWithCommit sigA.commitR 7 bA 42 ≠
+       dlogAttestHashWithCommit sigA.commitR 7 bB 42 ∧
+     dlogAttestScheme.verify pk 7 bB 42 sigA = false) ∧
     (let tee : TeeState := { measuredKernelId := 7, measuredBinHash := 100, hwSecretKey := 5 }
      let pk := dlogAttestScheme.keyPub tee.hwSecretKey
      let sig0 := dlogAttestScheme.sign tee.hwSecretKey 0x1337beef 7 100 42
@@ -341,13 +749,17 @@ theorem sechw_dlog_nonce_commit_and_key_recovery_verified :
                              tee.measuredKernelId fakeBin nonce } }
       let res := runEufCmaGame dlogAttestScheme tee sigNonces keyLeakingAdv
       res.1 = [] ∧ AdvWins dlogAttestScheme tee res.1 res.2) :=
-  ⟨ dlogAttestScheme_correct
-  , spongeStep_injective
-  , natLimbs64_injective
+  ⟨ sha256_nist_kats_verified
+  , dlogAttestScheme_correct
+  , natToBytesBE_injective
+  , attestEncode_injective
+  , dlogEncode_injective
+  , attestEncode_ne_dlogEncode
   , dlog_plus4_tamper_rejected
   , dlog_limb_xor_forgery_rejected
   , dlog_binhash_hi128_forgery_rejected
   , dlog_kernelid_hi128_forgery_rejected
+  , dlog_rate_inversion_forgery_rejected
   , dlog_tampered_commitR_rejected
   , fun pk k b n R s hbad => dlog_invalid_subgroup_R_rejected pk k b n R s hbad
   , dlog_invalid_subgroup_witnesses_rejected

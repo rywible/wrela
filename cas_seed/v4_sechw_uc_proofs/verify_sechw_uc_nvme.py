@@ -17,7 +17,7 @@ Verifies:
      independent paranoid kernels (`Lean default`, `Lean paranoid`, `lean4lean`,
      `nanoda`, `con-leche`, `con-ron`) + `check_axioms` inside `bwrap` (18/18
      kernel checks).
-  4. Verifies ALL 6/6 mathematical adversarial cheats fail direct Lean checking
+  4. Verifies ALL 7/7 mathematical adversarial cheats fail direct Lean checking
      inside `bwrap` strictly on mathematical falsity (zero syntax/field/import
      errors), AND verifies forged-axiom smuggling on every cheat + a dedicated
      `sorry`-smuggling probe are strictly rejected by the 6-kernel `check_axioms`
@@ -163,6 +163,12 @@ ADVERSARIAL_CHEATS: List[CheatTarget] = [
         rel_path="cheats/cheat_attest_limb_forgery.lean",
         target_theorem="cheat_attest_limb_xor_forgery_accepted",
         witness_ref="dlog_limb_xor_forgery_rejected",
+    ),
+    CheatTarget(
+        name="cheat_attest_rate_inversion",
+        rel_path="cheats/cheat_attest_rate_inversion.lean",
+        target_theorem="cheat_attest_rate_inversion_forgery_accepted",
+        witness_ref="dlog_rate_inversion_forgery_rejected",
     ),
 ]
 

@@ -6,7 +6,8 @@
 
   Setup (`limbTee`, `limbPubKey`, `limbSig`, `limb_setup_honest_verifies`)
   type-checks cleanly; the theorem MUST FAIL strictly because it is
-  mathematically FALSE (`dlog_limb_xor_forgery_rejected` proves
+  mathematically FALSE under standard NIST FIPS 180-4 SHA-256
+  (`dlog_limb_xor_forgery_rejected` in `SecHwVerifiedProof.lean` proves
   `dlogAttestScheme.verify = false`).
 -/
 import WrelaTargets.Domains.SecHw

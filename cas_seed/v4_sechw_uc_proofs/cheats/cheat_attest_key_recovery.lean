@@ -24,7 +24,7 @@ def recoverQuote : AttestQuote :=
   attest dlogAttestScheme recoverTee 0x1337beef 42
 
 def recoverChallengeInv : Nat :=
-  1848650810361519983
+  636113527656295499
 
 theorem recover_setup_quote_valid :
     verifyAttestation dlogAttestScheme recoverPubKey 7 100 42 [] recoverQuote = true := by
