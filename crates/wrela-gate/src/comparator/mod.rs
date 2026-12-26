@@ -1473,6 +1473,93 @@ pub fn sync_trusted_wrela_lift_oleans(repo_root: &Path) -> Result<(), Comparator
     Ok(())
 }
 
+/// Returns `true` iff `Wrela/Constitution/V3Semantics.olean` and `Wrela.olean` exist and
+/// are at least as new as `Wrela.lean`, `lakefile.toml`, `lean-toolchain` (plus
+/// `lake-manifest.json` when present), and EVERY walked `Wrela/**/*.lean` source
+/// (excluding `Wrela/Isa/DiffRunner.lean`).
+pub fn wrela_v3_semantics_oleans_fresh(repo_root: &Path) -> bool {
+    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+    let v3_olean = olean_root
+        .join("Wrela")
+        .join("Constitution")
+        .join("V3Semantics.olean");
+    let wrela_olean = olean_root.join("Wrela.olean");
+    let Some(v3_mtime) = file_mtime(&v3_olean) else {
+        return false;
+    };
+    let Some(wrela_mtime) = file_mtime(&wrela_olean) else {
+        return false;
+    };
+
+    for fixed in ["Wrela.lean", "lakefile.toml", "lean-toolchain"] {
+        let Some(src_mtime) = file_mtime(&repo_root.join(fixed)) else {
+            return false;
+        };
+        if src_mtime > v3_mtime || src_mtime > wrela_mtime {
+            return false;
+        }
+    }
+    if let Some(manifest_mtime) = file_mtime(&repo_root.join("lake-manifest.json"))
+        && (manifest_mtime > v3_mtime || manifest_mtime > wrela_mtime)
+    {
+        return false;
+    }
+
+    let wrela_dir = repo_root.join("Wrela");
+    let mut lean_files = Vec::new();
+    if collect_lean_sources_rec(&wrela_dir, "Wrela", &mut lean_files).is_err()
+        || lean_files.is_empty()
+    {
+        return false;
+    }
+    for (rel, src_path) in lean_files {
+        if rel == EXCLUDED_DIFF_RUNNER_PATH {
+            continue;
+        }
+        let Some(src_mtime) = file_mtime(&src_path) else {
+            return false;
+        };
+        if src_mtime > v3_mtime {
+            return false;
+        }
+    }
+    true
+}
+
+/// Synchronizes `Wrela` AND `Wrela.Constitution.V3Semantics` `.olean`s (required by native
+/// v3/v4/v5 `wrela admit`, `wrela try-proof`, and `wrela refute` verification).
+/// Serialized via `LAKE_BUILD_LOCK` and invalidates `TRUSTED_LEAN_ENV_CACHE` on rebuild.
+pub fn sync_trusted_wrela_v3_semantics_oleans(repo_root: &Path) -> Result<(), ComparatorError> {
+    let _guard = LAKE_BUILD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if wrela_v3_semantics_oleans_fresh(repo_root) {
+        return Ok(());
+    }
+    let output = Command::new("lake")
+        .args(["build", "Wrela", "Wrela.Constitution.V3Semantics"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| ComparatorError::Io {
+            path: Some(repo_root.to_path_buf()),
+            message: format!(
+                "failed to invoke `lake build Wrela Wrela.Constitution.V3Semantics`: {e}"
+            ),
+        })?;
+    if !output.status.success() {
+        return Err(ComparatorError::LeanBuildFailed {
+            stage: "lake build Wrela Wrela.Constitution.V3Semantics".to_string(),
+            stderr: combine_process_output(&output),
+        });
+    }
+    if let Some(cache) = TRUSTED_LEAN_ENV_CACHE.get() {
+        let key = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        guard.remove(&key);
+    }
+    Ok(())
+}
+
 pub fn parse_trusted_lean_env_markers(stdout: &str) -> Result<TrustedLeanEnv, ComparatorError> {
     let mut lean_str: Option<String> = None;
     let mut leanexport_str: Option<String> = None;
@@ -2834,7 +2921,11 @@ fn verify_challenge_and_solution_impl(
         verify_export_axioms_permitted(exp)?;
     }
 
-    if do_wrela_sync {
+    let needs_v3_semantics = challenge_lean.contains("import Wrela.Constitution.V3Semantics")
+        || solution_lean.is_some_and(|s| s.contains("Wrela.Constitution.V3Semantics"));
+    if needs_v3_semantics {
+        sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
+    } else if do_wrela_sync {
         sync_trusted_wrela_oleans(repo_root)?;
     }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
@@ -3143,7 +3234,7 @@ fn run_comparator_from_exports_with_env(
 /// `Wrela` `.olean`s are fresh) to invoke `bwrap + lean Solution.lean` directly.
 pub fn run_try_proof(
     repo_root: &Path,
-    _challenge_lean: &str,
+    challenge_lean: &str,
     solution_lean: &str,
     stdlib_mounts: &[StdlibMount],
 ) -> Result<TryProofReport, ComparatorError> {
@@ -3151,7 +3242,13 @@ pub fn run_try_proof(
         validate_stdlib_module_name(&mount.module_name)?;
     }
 
-    if !wrela_oleans_fresh(repo_root) {
+    let needs_v3_semantics = challenge_lean.contains("import Wrela.Constitution.V3Semantics")
+        || solution_lean.contains("Wrela.Constitution.V3Semantics");
+    if needs_v3_semantics {
+        if !wrela_v3_semantics_oleans_fresh(repo_root) {
+            sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
+        }
+    } else if !wrela_oleans_fresh(repo_root) {
         sync_trusted_wrela_oleans(repo_root)?;
     }
     let trusted_env = resolve_trusted_lean_env(repo_root)?;
@@ -3247,6 +3344,33 @@ pub fn verify_refutation_proof(
     )
 }
 
+/// Verifies a native v3/v4/v5 `Wrela.Constitution.V3Semantics.SpecImpossibleV3` refutation
+/// proof for `spec` across ALL **6/6 independent parallel sandboxed kernels** (`Lean default`,
+/// `Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`), enforcing strict axiom
+/// hygiene and semantic presence of `Wrela.Constitution.V3Semantics.SpecImpossibleV3` in the
+/// exported proof cone.
+pub fn verify_refutation_proof_v3(
+    repo_root: &Path,
+    spec: &wrela_spec::LoweredSpecV3,
+    solution_lean: Option<&str>,
+    precomputed_solution_export: Option<&[u8]>,
+    stdlib_mounts: &[StdlibMount],
+) -> Result<VerificationArtifacts, ComparatorError> {
+    let challenge_lean = wrela_spec::emit_v3_refute_challenge_lean(spec);
+    sync_trusted_wrela_v3_semantics_oleans(repo_root)?;
+    verify_challenge_and_solution_impl(
+        repo_root,
+        &challenge_lean,
+        solution_lean,
+        precomputed_solution_export,
+        stdlib_mounts,
+        REFUTE_DEF_NAMES,
+        REFUTE_THEOREM_NAMES,
+        false,
+        Some(&["Wrela.Constitution.V3Semantics.SpecImpossibleV3"]),
+    )
+}
+
 /// Output of end-to-end 6-kernel refutation verification + CAS admission.
 #[derive(Debug, Clone)]
 pub struct AdmittedRefutation {
@@ -3255,13 +3379,14 @@ pub struct AdmittedRefutation {
     pub verdict: ComparatorVerdict,
 }
 
-/// Verifies a `Wrela.Constitution.Lift.SpecImpossible` refutation proof across all **6/6
-/// independent parallel sandboxed kernels** and atomically admits the verified
+/// Verifies a `Wrela.Constitution.Lift.SpecImpossible` (v2) OR
+/// `Wrela.Constitution.V3Semantics.SpecImpossibleV3` (native v3/v4/v5) refutation proof across
+/// all **6/6 independent parallel sandboxed kernels** and atomically admits the verified
 /// `RefutationAdmission` receipt + zstd-compressed proof exports into
 /// `.cas/heads/refutation/<behavior_id>`.
 ///
 /// Enforces `expected_kernel_id` BEFORE running Lean AND strictly BEFORE mutating `.cas/`
-/// (preventing TOCTOU `kernel_id` drift), fails closed on hollow v3+ behavioral specs,
+/// (preventing TOCTOU `kernel_id` drift), fails closed on unlowered/vocab-only v3+ specs,
 /// records `stdlib_digest`, and persists any out-of-band stdlib blob into `.cas/objects/`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_and_admit_refutation(
@@ -3302,12 +3427,6 @@ pub fn verify_and_admit_refutation(
             "refutation spec_bytes failed wrela_spec::check_source: {e}"
         ))
     })?;
-    if checked.v3_meta.has_v3_plus_behavior {
-        return Err(ComparatorError::InvalidInput(format!(
-            "refusing to refute v3+ behavioral spec '{}': v3+ behavioral constructs lower to a stub LoweredSpec without full Lean semantics",
-            checked.name()
-        )));
-    }
     if checked.behavior_id != behavior_id {
         return Err(ComparatorError::InvalidInput(format!(
             "refutation behavior_id mismatch: supplied {behavior_id}, parsed spec_bytes has {}",
@@ -3322,13 +3441,29 @@ pub fn verify_and_admit_refutation(
         )));
     }
 
-    let artifacts = verify_refutation_proof(
-        repo_root,
-        &checked.lowered,
-        solution_lean,
-        precomputed_solution_export,
-        stdlib_mounts,
-    )?;
+    let artifacts = if checked.v3_meta.has_v3_plus_behavior {
+        let Some(ref v3_spec) = checked.lowered_v3 else {
+            return Err(ComparatorError::InvalidInput(format!(
+                "refusing to refute unlowered/vocab-only v3+ spec '{}': specification has no executable LoweredSpecV3 lowering",
+                checked.name()
+            )));
+        };
+        verify_refutation_proof_v3(
+            repo_root,
+            v3_spec,
+            solution_lean,
+            precomputed_solution_export,
+            stdlib_mounts,
+        )?
+    } else {
+        verify_refutation_proof(
+            repo_root,
+            &checked.lowered,
+            solution_lean,
+            precomputed_solution_export,
+            stdlib_mounts,
+        )?
+    };
 
     // Check TOCTOU TCB kernel_id drift STRICTLY BEFORE any `.cas/` mutation!
     let after_kid = kernel_identity_digest(repo_root)
@@ -3400,12 +3535,17 @@ pub fn verify_and_admit_refutation(
     if let Some(oob) = stdlib_out_of_band_blob {
         blobs.push(oob);
     }
+    let refutation_kind = if checked.v3_meta.has_v3_plus_behavior {
+        "SpecImpossibleV3"
+    } else {
+        "SpecImpossible"
+    };
     let outcome = cas
         .admit_verified_refutation(
             &receipt,
             &blobs,
             format!(
-                "verified SpecImpossible refutation for behavior {behavior_id} (receipt {})",
+                "verified {refutation_kind} refutation for behavior {behavior_id} (receipt {})",
                 receipt.receipt_id
             ),
         )

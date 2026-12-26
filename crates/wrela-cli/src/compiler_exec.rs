@@ -35,8 +35,8 @@ use wrela_spec::{
 use crate::{admit_internal, resolve_composition_style};
 use crate::cli::{
     ParsedFlags, find_on_path, load_and_check_spec, min_n_for_spec, next_tmp_seq, parse_u64_token,
-    reject_hollow_v3_behavior, reject_path_overlapping_any_cas, representative_n_for_spec,
-    resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
+    reject_path_overlapping_any_cas, reject_v3_behavior_for_v2_only_path,
+    representative_n_for_spec, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
 };
 
 const COMPILER_SANDBOX_TIMEOUT: Duration = Duration::from_secs(60);
@@ -559,7 +559,7 @@ fn compile_with_verified_stage2(
     cas: &CasStore,
     root: &Path,
 ) -> Result<(), String> {
-    reject_hollow_v3_behavior(checked, "compile")?;
+    reject_v3_behavior_for_v2_only_path(checked, "compile")?;
 
     let kernel_id = kernel_identity_digest(root).map_err(|e| e.to_string())?;
     let comp = cas

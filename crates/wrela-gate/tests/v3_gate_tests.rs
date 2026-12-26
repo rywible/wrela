@@ -12,7 +12,8 @@ use wrela_gate::cas::{
 use wrela_gate::comparator::{
     ComparatorError, emit_lift_challenge_lean, emit_lift_solution_lean, emit_refute_challenge_lean,
     verify_and_admit_refutation, verify_and_lift_receipt,
-    verify_and_lift_receipt_with_trusted_epochs, verify_refutation_proof, wrela_lift_oleans_fresh,
+    verify_and_lift_receipt_with_trusted_epochs, verify_refutation_proof,
+    verify_refutation_proof_v3, wrela_lift_oleans_fresh, wrela_v3_semantics_oleans_fresh,
 };
 use wrela_gate::elf::{
     ELF_HDR_SIZE, ElfError, ElfMode, QEMU_RISCV64_CPU_FLAGS, RAM_SIZE, build_static_elf64,
@@ -2429,4 +2430,202 @@ fn audit_g_m2_m3_l3_intent_parser_and_runner_hardening() {
     assert!(!mock_dir.join(".scratch").exists());
 
     let _ = fs::remove_dir_all(&mock_dir);
+}
+
+// ---------------------------------------------------------------------------
+// 13. Bridge-3: `wrela_v3_semantics_oleans_fresh` + Live 6/6-Kernel Native v3
+//     `SpecImpossibleV3` Refutation & Vocab-Only Fail-Closed Verification
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bridge3_wrela_v3_semantics_oleans_fresh_walks_all_sources_excluding_diff_runner() {
+    let dir = fresh_temp_dir("bridge3_v3_fresh");
+    let olean_root = dir.join(".lake/build/lib/lean");
+    fs::create_dir_all(dir.join("Wrela/Constitution")).unwrap();
+    fs::create_dir_all(dir.join("Wrela/Core")).unwrap();
+    fs::create_dir_all(dir.join("Wrela/Isa")).unwrap();
+    fs::create_dir_all(olean_root.join("Wrela/Constitution")).unwrap();
+
+    for f in [
+        "Wrela.lean",
+        "lakefile.toml",
+        "lean-toolchain",
+        "Wrela/Constitution/Bridge.lean",
+        "Wrela/Constitution/V3Semantics.lean",
+        "Wrela/Core/DataAndStreams.lean",
+        "Wrela/Isa/DiffRunner.lean",
+    ] {
+        fs::write(dir.join(f), b"-- lean\n").unwrap();
+    }
+    assert!(
+        !wrela_v3_semantics_oleans_fresh(&dir),
+        "missing V3Semantics.olean must not report fresh"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(olean_root.join("Wrela.olean"), b"olean").unwrap();
+    fs::write(
+        olean_root.join("Wrela/Constitution/V3Semantics.olean"),
+        b"olean",
+    )
+    .unwrap();
+    assert!(wrela_v3_semantics_oleans_fresh(&dir));
+
+    // Touching excluded `Wrela/Isa/DiffRunner.lean` MUST NOT invalidate freshness!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(dir.join("Wrela/Isa/DiffRunner.lean"), b"-- modified diff runner\n").unwrap();
+    assert!(wrela_v3_semantics_oleans_fresh(&dir));
+
+    // Modifying any non-excluded `Wrela/**/*.lean` source MUST invalidate freshness!
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(dir.join("Wrela/Core/DataAndStreams.lean"), b"-- modified core\n").unwrap();
+    assert!(
+        !wrela_v3_semantics_oleans_fresh(&dir),
+        "V3Semantics.olean older than Wrela/Core/DataAndStreams.lean MUST fail freshness check"
+    );
+
+    // Rebuilding `V3Semantics.olean` restores freshness.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(
+        olean_root.join("Wrela/Constitution/V3Semantics.olean"),
+        b"olean2",
+    )
+    .unwrap();
+    assert!(wrela_v3_semantics_oleans_fresh(&dir));
+
+    // Touching `lakefile.toml` invalidates freshness.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(dir.join("lakefile.toml"), b"name = \"wrela\"\n").unwrap();
+    assert!(!wrela_v3_semantics_oleans_fresh(&dir));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bridge3_live_six_kernel_native_v3_refutation_and_vocab_fail_closed() {
+    let root = repo_root();
+    let defaults_bytes = fs::read(root.join("wrela/defaults.wrela")).expect("read defaults.wrela");
+    let cas_dir = fresh_temp_dir("bridge3_v3_refute_cas");
+    let cas = CasStore::new(&cas_dir);
+    let kid = kernel_identity_digest(&root).unwrap();
+
+    // 13a. Vocab-only library (`specs/v3/vocab_postgres.wrela`) MUST fail closed with ZERO CAS mutation!
+    let vocab_bytes = fs::read(root.join("specs/v3/vocab_postgres.wrela")).unwrap();
+    let vocab_checked =
+        check_source(std::str::from_utf8(&vocab_bytes).unwrap(), &defaults_bytes).unwrap();
+    assert!(vocab_checked.v3_meta.has_v3_plus_behavior);
+    assert!(vocab_checked.lowered_v3.is_none());
+    let vocab_err = verify_and_admit_refutation(
+        &root,
+        &cas,
+        vocab_checked.behavior_id,
+        &vocab_checked.lowered,
+        &vocab_bytes,
+        Some("import Wrela.Constitution.V3Semantics\n"),
+        None,
+        &[],
+        None,
+        None,
+        kid,
+    )
+    .expect_err("vocab-only library MUST fail closed in verify_and_admit_refutation");
+    assert!(matches!(vocab_err, ComparatorError::InvalidInput(_)));
+    assert!(
+        !cas_dir.join("heads").exists(),
+        "rejected vocab refutation must NOT pollute .cas/"
+    );
+
+    // 13b. Real native v3 behavioral impossible spec (`Bytes[2..2]` with contradictory `b[0] < b[1] && b[1] < b[0]`)!
+    let v3_imp_src = r#"spec impossible_bytes_v3 {
+  label "Contradictory Bytes[2..2] ordering specification"
+  input b : Bytes[2..2]
+  output ok : U64
+  ensure b[0] < b[1] && b[1] < b[0]
+}
+
+deploy impossible_bytes_v3 {
+  budget steps <= 64
+}
+"#;
+    let v3_imp_bytes = v3_imp_src.as_bytes();
+    let checked = check_source(v3_imp_src, &defaults_bytes).expect("check impossible_bytes_v3");
+    assert!(checked.v3_meta.has_v3_plus_behavior);
+    let v3_spec = checked
+        .lowered_v3
+        .as_ref()
+        .expect("impossible_bytes_v3 must have lowered_v3");
+    let spec_term = checked.emit_v3_spec_lean().unwrap();
+
+    // Negative check: `sorry` cheat MUST fail 6-kernel verification!
+    let sorry_sol = format!(
+        "import Wrela.Constitution.V3Semantics\n\
+theorem spec_impossible :\n\
+    Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({spec_term}) := sorry\n"
+    );
+    assert!(
+        verify_refutation_proof_v3(&root, v3_spec, Some(&sorry_sol), None, &[]).is_err(),
+        "sorry v3 refutation cheat MUST be rejected"
+    );
+
+    // Positive live 6/6-kernel verification + atomic CAS admission into `.cas/heads/refutation/<bid>`!
+    let valid_sol = format!(
+        r#"import Wrela.Constitution.V3Semantics
+
+open Wrela.Constitution.V3Semantics
+
+theorem spec_impossible :
+    Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({spec_term}) := by
+  refine ⟨[.bytes [0, 0]], ?_, ?_⟩
+  · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
+    have hi0 : i = 0 := by simp at hi; omega
+    subst hi0
+    rfl
+  · intro out hvalid
+    have hens := v3PureSpecHolds_implies_ensures hvalid
+    rcases out with _ | ⟨ov, _ | _⟩
+    · cases hens.1.1
+    · have h0 := hens.2 _ (List.mem_singleton.mpr rfl)
+      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h0
+      simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr,
+            v3ValOrd, v3ValToNat?] at h0
+    · cases hens.1.1
+"#
+    );
+
+    let admitted = verify_and_admit_refutation(
+        &root,
+        &cas,
+        checked.behavior_id,
+        &checked.lowered,
+        v3_imp_bytes,
+        Some(&valid_sol),
+        None,
+        &[],
+        None,
+        None,
+        kid,
+    )
+    .expect("native v3 SpecImpossibleV3 proof MUST pass ALL 6/6 independent sandboxed kernels");
+
+    assert!(admitted.verdict.accepted);
+    assert!(admitted.verdict.sandboxed);
+    assert_eq!(admitted.verdict.kernels_ok, 6);
+    assert_eq!(admitted.verdict.kernels_total, 6);
+    assert_eq!(admitted.receipt.body.kind, ReceiptKind::RefutationAdmission);
+
+    let verified = cas
+        .verify_refutation_head(checked.behavior_id, Some(kid))
+        .expect("admitted v3 refutation head must verify");
+    assert_eq!(verified.receipt.receipt_id, admitted.outcome.receipt_id);
+    assert!(verified.proof_export.is_some());
+
+    // GC keeps v3 refutation receipt & exports intact while reclaiming orphan blobs!
+    let orphan = cas.put_verified_object(b"gc_orphan_v3_refute").unwrap();
+    let gc = cas.gc(false).unwrap();
+    assert_eq!(gc.deleted_objects, 1);
+    assert_eq!(gc.deleted_receipts, 0);
+    assert!(cas.get_verified_object(orphan).is_err());
+    assert!(cas.verify_refutation_head(checked.behavior_id, Some(kid)).is_ok());
+
+    let _ = fs::remove_dir_all(&cas_dir);
 }

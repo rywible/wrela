@@ -443,15 +443,34 @@ pub fn verify_kernel_id_unchanged(root: &Path, expected: KernelId) -> Result<(),
     Ok(())
 }
 
-/// Fails closed when a v3+ behavioral spec lowers to a hollow stub `LoweredSpec` without full
-/// Lean semantics (preventing bogus admission, Stage-2 compilation, or false 1-line refutations).
-/// Pure v2 behavioral specs with v3 `deploy` blocks (`has_v3_plus_behavior == false`) pass cleanly.
-pub fn reject_hollow_v3_behavior(checked: &CheckedSpec, subcommand: &str) -> Result<(), String> {
+/// Fails closed when a v3+ behavioral spec has no lossless executable `LoweredSpecV3` /
+/// `DeployBudgetV3Spec` lowering (e.g., vocab-only library specs such as `vocab_postgres.wrela`).
+/// Pure v2 specs, v2 specs with v3 `deploy` blocks, and executable v3/v4/v5 specs pass cleanly.
+pub fn reject_unlowered_v3_behavior(checked: &CheckedSpec, subcommand: &str) -> Result<(), String> {
+    if checked.v3_meta.has_v3_plus_behavior
+        && (checked.lowered_v3.is_none() || checked.deploy_budget_v3.is_none())
+    {
+        return Err(format!(
+            "`wrela {subcommand}` cannot verify unlowered/vocab-only v3+ behavioral specification '{}' (kind={}): \
+             specification has no executable LoweredSpecV3 / DeployBudgetV3Spec lowering",
+            checked.name(),
+            crate::cmd_v3::extended_spec_kind_str(checked.v3_meta.spec_kind)
+        ));
+    }
+    Ok(())
+}
+
+/// Fails closed on v3+ behavioral specs for paths strictly bound to v2 `encode_spec_wire`
+/// or v2 -> v3 `totalCorrect_v2_to_v3` lifting (`admit --checker <k1_hash>`, Stage-2 `compile`,
+/// and `lift-receipt`). Pure v2 specs and v2 specs with v3 `deploy` blocks pass cleanly.
+pub fn reject_v3_behavior_for_v2_only_path(
+    checked: &CheckedSpec,
+    subcommand: &str,
+) -> Result<(), String> {
     if checked.v3_meta.has_v3_plus_behavior {
         return Err(format!(
-            "`wrela {subcommand}` cannot verify or compile v3+ behavioral specification '{}' (kind={}): \
-             v3+ behavioral constructs currently lower to a stub LoweredSpec without full Lean semantics \
-             (v2 specs with v3 `deploy` blocks remain supported)",
+            "`wrela {subcommand}` only supports v2 behavioral specifications (including v2 specs with v3 `deploy` blocks): \
+             v3+ behavioral specification '{}' (kind={}) uses native Wrela.Constitution.V3Semantics and cannot use v2-only wire/lift paths",
             checked.name(),
             crate::cmd_v3::extended_spec_kind_str(checked.v3_meta.spec_kind)
         ));

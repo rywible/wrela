@@ -12,7 +12,8 @@ use wrela_gate::cas::{
 };
 use wrela_gate::comparator::{
     StdlibMount, app_challenge_names, export_references_any_const, sync_trusted_wrela_oleans,
-    validate_stdlib_module_name, verify_challenge_and_solution_presynced, verify_stdlib_module,
+    sync_trusted_wrela_v3_semantics_oleans, validate_stdlib_module_name,
+    verify_challenge_and_solution_presynced, verify_stdlib_module,
 };
 use wrela_gate::elf::read_program_file;
 use wrela_gate::json::JsonValue;
@@ -23,7 +24,7 @@ use wrela_spec::{BehaviorId, CheckedSpec, CostBound, Digest, sha256};
 
 use crate::cli::{
     ParsedFlags, load_and_check_spec, materialize_verified_stdlib_mounts, parse_u64_token,
-    resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
+    reject_unlowered_v3_behavior, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
 };
 
 fn parse_spec_proof_pairs(raw: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> {
@@ -315,6 +316,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
     for entry in &ref_entries {
         let (_, checked) = load_and_check_spec(&entry.spec_path, &root)?;
+        reject_unlowered_v3_behavior(&checked, "distill")?;
         let baseline_proof = base_map.get(&checked.behavior_id).ok_or_else(|| {
             format!(
                 "refactored spec {} ({}) has no matching entry in --baseline",
@@ -441,14 +443,17 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                     verified_baseline.receipt.body.cost_bound,
                 ),
             };
-            let ref_challenge = checked
-                .emit_challenge_lean(&ref_words, &ref_cost)
-                .map_err(|e| {
-                    format!(
-                        "failed to emit refactored Challenge.lean for '{}': {e}",
-                        checked.name()
-                    )
-                })?;
+            let ref_challenge = if checked.lowered_v3.is_some() {
+                checked.emit_v3_challenge_lean(&ref_words, &ref_cost)
+            } else {
+                checked.emit_challenge_lean(&ref_words, &ref_cost)
+            }
+            .map_err(|e| {
+                format!(
+                    "failed to emit refactored Challenge.lean for '{}': {e}",
+                    checked.name()
+                )
+            })?;
             verify_jobs.push(RefVerifyJob {
                 spec_name: checked.name().to_string(),
                 behavior_id: checked.behavior_id,
@@ -457,7 +462,14 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
             });
         }
 
-        sync_trusted_wrela_oleans(&root).map_err(|e| e.to_string())?;
+        if verify_jobs
+            .iter()
+            .any(|j| j.ref_challenge.contains("import Wrela.Constitution.V3Semantics"))
+        {
+            sync_trusted_wrela_v3_semantics_oleans(&root).map_err(|e| e.to_string())?;
+        } else {
+            sync_trusted_wrela_oleans(&root).map_err(|e| e.to_string())?;
+        }
 
         let worker_count = jobs.min(verify_jobs.len()).max(1);
         let next_idx = AtomicUsize::new(0);

@@ -1848,21 +1848,23 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
     let cas = CasStore::new(&cas_dir);
     let kid = kernel_identity_digest(&root).unwrap();
 
-    // 8a (C-2): Hollow v3+ behavioral spec (`specs/v3/sealed_auction.wrela` with `hyper constant_time`)
-    //     MUST be rejected fail-closed by `admit`, `refute`, `compile` (Stage-2), `lift-receipt`, and `try-proof`!
+    // 8a (C-2): Unlowered/vocab-only v3+ library (`specs/v3/vocab_postgres.wrela`) MUST be
+    //     rejected fail-closed by `admit`, `refute`, `compile`, `lift-receipt`, and `try-proof`!
+    //     Executable v3+ behavioral specs (`specs/v3/sealed_auction.wrela`) MUST still be rejected
+    //     fail-closed on v2-only wire/lift paths (`compile`, `lift-receipt`, `admit --checker <k1>`).
     let dummy_bin = tmp.join("dummy.bin");
     fs::write(&dummy_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
     let dummy_sol = tmp.join("dummy.lean");
     fs::write(&dummy_sol, "import Wrela.Constitution.Bridge\n").unwrap();
 
-    let v3_spec = "specs/v3/sealed_auction.wrela";
+    let vocab_spec = "specs/v3/vocab_postgres.wrela";
     for (label, args) in [
         (
             "admit",
             vec![
                 "admit",
                 "--spec",
-                v3_spec,
+                vocab_spec,
                 "--bin",
                 dummy_bin.to_str().unwrap(),
                 "--cost",
@@ -1880,7 +1882,7 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
             vec![
                 "refute",
                 "--spec",
-                v3_spec,
+                vocab_spec,
                 "--solution-lean",
                 dummy_sol.to_str().unwrap(),
                 "--cas",
@@ -1894,7 +1896,7 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
             vec![
                 "compile",
                 "--spec",
-                v3_spec,
+                vocab_spec,
                 "--cas",
                 cas_dir.to_str().unwrap(),
                 "--root",
@@ -1908,7 +1910,7 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
                 "--v2-receipt",
                 "0000000000000000000000000000000000000000000000000000000000000000",
                 "--spec",
-                v3_spec,
+                vocab_spec,
                 "--cas",
                 cas_dir.to_str().unwrap(),
                 "--root",
@@ -1920,7 +1922,7 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
             vec![
                 "try-proof",
                 "--spec",
-                v3_spec,
+                vocab_spec,
                 "--bin",
                 dummy_bin.to_str().unwrap(),
                 "--cost",
@@ -1935,12 +1937,53 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
         let out = run_wrela(&args);
         assert!(
             !out.status.success(),
-            "C-2: `wrela {label}` MUST reject hollow v3+ behavioral spec '{v3_spec}'"
+            "C-2: `wrela {label}` MUST reject unlowered/vocab-only v3+ spec '{vocab_spec}'"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("v3+ behavioral") || stderr.contains("stub LoweredSpec"),
-            "C-2: expected clear hollow-v3 error from `wrela {label}`, got: {stderr}"
+            stderr.contains("v3+ behavioral") || stderr.contains("unlowered/vocab-only"),
+            "C-2: expected clear unlowered-v3 error from `wrela {label}`, got: {stderr}"
+        );
+    }
+
+    let v3_exec_spec = "specs/v3/sealed_auction.wrela";
+    for (label, args) in [
+        (
+            "compile",
+            vec![
+                "compile",
+                "--spec",
+                v3_exec_spec,
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        ),
+        (
+            "lift-receipt",
+            vec![
+                "lift-receipt",
+                "--v2-receipt",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "--spec",
+                v3_exec_spec,
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ],
+        ),
+    ] {
+        let out = run_wrela(&args);
+        assert!(
+            !out.status.success(),
+            "C-2: v2-only `wrela {label}` MUST still reject executable v3+ spec '{v3_exec_spec}'"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("v3+ behavioral") && stderr.contains("v2"),
+            "C-2: expected clear v2-only path error from `wrela {label}`, got: {stderr}"
         );
     }
 
@@ -2145,6 +2188,667 @@ machine vault_deploy_shadow {
     ]);
     assert_eq!(feed.req_u64("diff_count").unwrap(), 2);
     assert!(feed.req_u64("replay_count").unwrap() >= 2);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Bridge-3: Native End-to-End v3/v4/v5 `try-proof`, `admit --promote`,
+//    `BehaviorId`/`DeployId` Separation, Adversarial Cheat Rejection,
+//    Vocab Fail-Closed, K1-Checker Fail-Closed, and Native v3 `refute`!
+// ---------------------------------------------------------------------------
+
+fn build_v3_bytes_len_solution_lean(
+    spec_term: &str,
+    deploy_term: &str,
+    cost: &CostBound,
+) -> String {
+    let cost_literal = cost.to_lean_literal();
+    format!(
+        r#"import Wrela.Constitution.V3Semantics
+
+open Wrela.Isa.Rv64
+open Wrela.Constitution
+open Wrela.Constitution.V3Semantics
+
+def candidateWords : List (BitVec 32) := [0x00058513#32, 0x00008067#32]
+
+def candidateCostBound : Wrela.Constitution.CostBound := {cost_literal}
+
+theorem candidate_words_exact :
+    candidateWords = [0x00058513#32, 0x00008067#32] := rfl
+
+theorem candidate_cost_exact :
+    candidateCostBound = {cost_literal} := rfl
+
+private theorem enc_addi_eq : encode (.ADDI .x10 .x11 0#12) = 0x00058513#32 := by decide
+private theorem enc_jalr_eq : encode (.JALR .x0 .x1 0#12) = 0x00008067#32 := by decide
+
+theorem candidate_total_correct :
+    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound := by
+  refine ⟨by decide, by decide, ⟨trivial, (fun _ hm => by cases hm)⟩, ?_⟩
+  intro inp hdom
+  rcases inp with _ | ⟨v, _ | _⟩
+  · cases hdom.2.2.1.1
+  · cases v with
+    | bytes bs =>
+      let d : V3PureSpec :=
+        {{ name := "bytes_len_v3", params := [], structs := [], enums := [], defs := [], vocabs := [],
+           inputs := [{{ name := "data", ty := .bytes 1 4 }}],
+           outputs := [{{ name := "n", ty := .u64 }}],
+           entropies := [], requires := [],
+           ensures := [.binOp .eq (.var "n") (.len (.var "data"))],
+           tie := .any, hypers := [] }}
+      let init0 := initV3PureState d candidateWords [.bytes bs] none
+      have hc0 : init0.code init0.pc = some (encode (.ADDI .x10 .x11 0#12)) := by
+        rw [enc_addi_eq]
+        simpa [init0, initV3PureState, candidateWords] using loadWords_at CODE_BASE candidateWords 0 (by decide)
+      have hc1 : init0.code (CODE_BASE + 4#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+        rw [enc_jalr_eq]
+        simpa [init0, initV3PureState, candidateWords] using loadWords_at CODE_BASE candidateWords 1 (by decide)
+      have hs0 := step_ADDI init0 .x10 .x11 0#12 hc0
+      let s1 := ((init0.setReg .x10 (init0.getReg .x11 + BitVec.signExtend 64 0#12)).setPC
+        (init0.pc + 4#64)).addCost {{ alu := 1 }}
+      have hs1pc : s1.pc = CODE_BASE + 4#64 := rfl
+      have hs1c : s1.code s1.pc = some (encode (.JALR .x0 .x1 0#12)) := by
+        rw [hs1pc]; simpa [s1] using hc1
+      have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
+        simp [s1, init0, initV3PureState, MachineState.getReg, MachineState.setReg]
+      have halign : isAlignedPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
+        rw [hs1x1]; decide
+      have hs1 := step_JALR s1 .x0 .x1 0#12 hs1c halign
+      let s2 := ((s1.setReg .x0 (s1.pc + 4#64)).setPC
+        ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost {{ branch := 1 }}
+      have hstepN : stepN 2 init0 = some s2 := by
+        unfold stepN
+        rw [hs0]
+        dsimp only
+        unfold stepN
+        rw [hs1]
+        rfl
+      have hpc2 : s2.pc = HALT_ADDR := by
+        simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]
+        decide
+      have hx11 : init0.regs .x11 = BitVec.ofNat 64 bs.length := rfl
+      have hx10 : s2.getReg .x10 = BitVec.ofNat 64 bs.length := by
+        have hse0 : BitVec.signExtend 64 0#12 = 0#64 := by decide
+        simp [s2, s1, MachineState.getReg, MachineState.setReg, hx11, hse0]
+      have hdec : decodeV3PureOut d s2 = some [.u64 (BitVec.ofNat 64 bs.length)] := by
+        simp [decodeV3PureOut, d, isV3SingleScalarType, V3_TYPE_FUEL, decodeV3Val, decodeV3ValAux,
+              hx10]
+      have hcost : s2.cost.le (candidateCostBound.eval (v3PureInputSize d [.bytes bs])) := by
+        unfold CostVec.le
+        simp [s2, s1, init0, initV3PureState, CostVec.zero, MachineState.addCost,
+              candidateCostBound, CostBound.eval, AxisBound.eval]
+      have hspec : v3PureSpecHolds d [.bytes bs] [.u64 (BitVec.ofNat 64 bs.length)] := by
+        refine ⟨⟨rfl, fun i hi _ => ?_⟩, ?_⟩
+        · have hi0 : i = 0 := by simp [d] at hi; omega
+          subst hi0
+          rfl
+        · intro ens hens
+          simp only [d, List.mem_singleton] at hens
+          subst hens
+          unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
+          simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, d, evalV3Params, lookupStr, v3ValEqAux]
+      exact ⟨2, s2, [.u64 (BitVec.ofNat 64 bs.length)], hstepN, hpc2, hcost, hdec, hspec⟩
+    | _ =>
+      have hty := hdom.2.2.1.2 0 (by simp) (by simp)
+      simp [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] at hty
+  · cases hdom.2.2.1.1
+
+theorem candidate_budget_ok :
+    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound := by
+  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial⟩
+  intro n hlo hhi
+  simp [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
+        Wrela.Semantics.BudgetExpr.eval, candidateCostBound, Wrela.Semantics.ceilDiv]
+
+theorem spec_non_vacuous :
+    Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · refine ⟨[.bytes [0]], [.u64 1#64], ?_, ?_⟩
+    · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
+      have hi0 : i = 0 := by simp at hi; omega
+      subst hi0
+      rfl
+    · refine ⟨⟨rfl, fun i hi _ => ?_⟩, ?_⟩
+      · have hi0 : i = 0 := by simp at hi; omega
+        subst hi0
+        rfl
+      · intro ens hens
+        simp only [List.mem_singleton] at hens
+        subst hens
+        unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
+        simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr, v3ValEqAux]
+  · refine ⟨[.bytes [0]], [.u64 0#64], ?_, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
+    · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
+      have hi0 : i = 0 := by simp at hi; omega
+      subst hi0
+      rfl
+    · have hi0 : i = 0 := by simp at hi; omega
+      subst hi0
+      rfl
+    · intro hbad
+      have h0 := hbad.2 _ (List.mem_singleton.mpr rfl)
+      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h0
+      simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr, v3ValEqAux] at h0
+"#
+    )
+}
+
+#[test]
+fn cli_live_v3_native_try_proof_admit_deploy_separation_cheats_and_refute() {
+    let root = repo_root();
+    let defaults = fs::read(root.join("wrela/defaults.wrela")).unwrap();
+    let tmp = fresh_temp_dir("bridge3_v3_native_e2e");
+    let cas_dir = tmp.join(".cas");
+    let cheat_cas_dir = tmp.join(".cas_cheats");
+    let kid = kernel_identity_digest(&root).unwrap();
+
+    // 9a. Vocab-only library (`specs/v3/vocab_postgres.wrela`) MUST be rejected fail-closed
+    //     by `admit`, `try-proof`, and `refute` with ZERO `.cas/` pollution!
+    let dummy_bin = tmp.join("dummy.bin");
+    fs::write(&dummy_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    let dummy_sol = tmp.join("dummy.lean");
+    fs::write(&dummy_sol, "import Wrela.Constitution.V3Semantics\n").unwrap();
+    for args in [
+        vec![
+            "admit",
+            "--spec",
+            "specs/v3/vocab_postgres.wrela",
+            "--bin",
+            dummy_bin.to_str().unwrap(),
+            "--cost",
+            "0,4,0,0,0,1,0,0",
+            "--solution-lean",
+            dummy_sol.to_str().unwrap(),
+            "--cas",
+            cheat_cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ],
+        vec![
+            "try-proof",
+            "--spec",
+            "specs/v3/vocab_postgres.wrela",
+            "--bin",
+            dummy_bin.to_str().unwrap(),
+            "--cost",
+            "0,4,0,0,0,1,0,0",
+            "--solution-lean",
+            dummy_sol.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ],
+        vec![
+            "refute",
+            "--spec",
+            "specs/v3/vocab_postgres.wrela",
+            "--solution-lean",
+            dummy_sol.to_str().unwrap(),
+            "--cas",
+            cheat_cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ],
+    ] {
+        let out = run_wrela(&args);
+        assert!(
+            !out.status.success(),
+            "vocab-only spec must fail closed for `wrela {}`",
+            args[0]
+        );
+    }
+    assert!(
+        !cheat_cas_dir.exists(),
+        "rejected vocab-only commands must not pollute .cas/"
+    );
+
+    // 9b. Real self-contained v3 `Bytes[1..4]` spec LIVE E2E: `try-proof`, `admit --promote`,
+    //     `wrela ls`, `wrela inspect`, and `BehaviorId`/`DeployId` separation!
+    let spec_v1_src = r#"spec bytes_len_v3 {
+  label "Return byte length of a Bytes[1..4] buffer"
+  input data : Bytes[1..4]
+  output n : U64
+  ensure n == len(data)
+}
+
+deploy bytes_len_v3 {
+  budget steps <= 64
+}
+"#;
+    let spec_v1_path = tmp.join("bytes_len_v3_d1.wrela");
+    fs::write(&spec_v1_path, spec_v1_src).unwrap();
+    let checked_v1 = check_bytes(spec_v1_src.as_bytes(), &defaults).unwrap();
+    assert!(checked_v1.v3_meta.has_v3_plus_behavior);
+    assert!(checked_v1.lowered_v3.is_some());
+
+    // RV64IM binary: `addi x10, x11, 0; ret`
+    let good_words = [0x0005_8513u32, RET];
+    let good_bin_path = tmp.join("bytes_len_v3.bin");
+    fs::write(&good_bin_path, encode_program_bytes(&good_words)).unwrap();
+
+    let cost1 = CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0);
+    let sol1_src = build_v3_bytes_len_solution_lean(
+        &checked_v1.emit_v3_spec_lean().unwrap(),
+        &checked_v1.emit_v3_deploy_budget_lean().unwrap(),
+        &cost1,
+    );
+    let sol1_path = tmp.join("BytesLenSol1.lean");
+    fs::write(&sol1_path, &sol1_src).unwrap();
+
+    // (i) `wrela try-proof` passes with zero `sorry` and fails when `sorry` is injected!
+    let tp_ok = run_wrela_ok_json(&[
+        "try-proof",
+        "--spec",
+        spec_v1_path.to_str().unwrap(),
+        "--bin",
+        good_bin_path.to_str().unwrap(),
+        "--cost",
+        "0,4,0,0,0,1,0,0",
+        "--solution-lean",
+        sol1_path.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(tp_ok.req_bool("ok").unwrap());
+
+    let sorry_sol_path = tmp.join("BytesLenSorry.lean");
+    let sorry_sol_src = format!(
+        "import Wrela.Constitution.V3Semantics\n\
+def candidateWords : List (BitVec 32) := [0x00058513#32, 0x00008067#32]\n\
+def candidateCostBound : Wrela.Constitution.CostBound := {}\n\
+theorem candidate_total_correct : Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({}) candidateWords candidateCostBound := sorry\n",
+        cost1.to_lean_literal(),
+        checked_v1.emit_v3_spec_lean().unwrap()
+    );
+    fs::write(&sorry_sol_path, &sorry_sol_src).unwrap();
+    let tp_sorry = run_wrela(&[
+        "try-proof",
+        "--spec",
+        spec_v1_path.to_str().unwrap(),
+        "--bin",
+        good_bin_path.to_str().unwrap(),
+        "--cost",
+        "0,4,0,0,0,1,0,0",
+        "--solution-lean",
+        sorry_sol_path.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        !tp_sorry.status.success(),
+        "wrela try-proof MUST fail when solution uses `sorry`"
+    );
+
+    // (ii) `wrela admit --promote` passes ALL 6/6 independent parallel sandboxed kernels!
+    let admit1 = run_wrela_ok_json(&[
+        "admit",
+        "--spec",
+        spec_v1_path.to_str().unwrap(),
+        "--bin",
+        good_bin_path.to_str().unwrap(),
+        "--cost",
+        "0,4,0,0,0,1,0,0",
+        "--solution-lean",
+        sol1_path.to_str().unwrap(),
+        "--promote",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    let v1_verdict = admit1.req_object("verdict").unwrap();
+    assert!(v1_verdict.req_bool("accepted").unwrap());
+    assert!(v1_verdict.req_bool("sandboxed").unwrap());
+    assert_eq!(v1_verdict.req_u64("kernels_ok").unwrap(), 6);
+    assert_eq!(v1_verdict.req_u64("kernels_total").unwrap(), 6);
+    assert!(admit1.req_bool("was_genesis").unwrap());
+    let bid_hex = checked_v1.behavior_id.to_hex();
+    assert_eq!(admit1.req_str("behavior_id").unwrap(), bid_hex);
+
+    // Verify via `wrela ls` and `wrela inspect app/<v3_behavior_id>`!
+    let ls1 = run_wrela_ok_json(&[
+        "ls",
+        "--spec",
+        spec_v1_path.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    let app_slot = format!("app/{bid_hex}");
+    assert!(
+        ls1.req_array("verified_heads")
+            .unwrap()
+            .iter()
+            .any(|h| h.get("slot").and_then(JsonValue::as_str) == Some(app_slot.as_str())),
+        "wrela ls must show admitted v3 head {app_slot}"
+    );
+    let insp1 = run_wrela_ok_json(&[
+        "inspect",
+        &app_slot,
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(insp1.req_str("slot").unwrap(), app_slot);
+    assert_eq!(insp1.req_array("lineage").unwrap().len(), 1);
+    assert_eq!(
+        insp1.req_object("target").unwrap().req_str("deploy_id").unwrap(),
+        checked_v1.deploy_id.to_hex()
+    );
+
+    // (iii) BehaviorId/DeployId separation in `.cas/`: mutate `deploy` budget (`64 -> 32`)
+    //       with strictly tighter cost bound (`0,1,0,0,0,1,0,0`) -> SAME BehaviorId slot, updated DeployId!
+    let spec_v2_src = spec_v1_src.replace("budget steps <= 64", "budget steps <= 32");
+    assert_ne!(spec_v1_src, spec_v2_src);
+    let spec_v2_path = tmp.join("bytes_len_v3_d2.wrela");
+    fs::write(&spec_v2_path, &spec_v2_src).unwrap();
+    let checked_v2 = check_bytes(spec_v2_src.as_bytes(), &defaults).unwrap();
+    assert_eq!(
+        checked_v2.behavior_id, checked_v1.behavior_id,
+        "mutating deploy budget MUST preserve v3 BehaviorId"
+    );
+    assert_ne!(
+        checked_v2.deploy_id, checked_v1.deploy_id,
+        "mutating deploy budget MUST change v3 DeployId"
+    );
+
+    let cost2 = CostBound::from_linear(0, 1, 0, 0, 0, 1, 0, 0);
+    let sol2_src = build_v3_bytes_len_solution_lean(
+        &checked_v2.emit_v3_spec_lean().unwrap(),
+        &checked_v2.emit_v3_deploy_budget_lean().unwrap(),
+        &cost2,
+    );
+    let sol2_path = tmp.join("BytesLenSol2.lean");
+    fs::write(&sol2_path, &sol2_src).unwrap();
+
+    let admit2 = run_wrela_ok_json(&[
+        "admit",
+        "--spec",
+        spec_v2_path.to_str().unwrap(),
+        "--bin",
+        good_bin_path.to_str().unwrap(),
+        "--cost",
+        "0,1,0,0,0,1,0,0",
+        "--solution-lean",
+        sol2_path.to_str().unwrap(),
+        "--promote",
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(!admit2.req_bool("was_genesis").unwrap());
+    assert_eq!(admit2.req_str("behavior_id").unwrap(), bid_hex);
+    assert!(admit2.get("promoted_head_record").is_some_and(|v| v.as_str().is_some()));
+
+    let insp2 = run_wrela_ok_json(&[
+        "inspect",
+        &app_slot,
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(insp2.req_str("slot").unwrap(), app_slot);
+    assert_eq!(
+        insp2.req_array("lineage").unwrap().len(),
+        2,
+        "monotone promotion under mutated deploy must append lineage on the SAME BehaviorId slot"
+    );
+    assert_eq!(
+        insp2.req_object("target").unwrap().req_str("deploy_id").unwrap(),
+        checked_v2.deploy_id.to_hex(),
+        "promoted head must record the updated DeployId"
+    );
+
+    // (iv) Adversarial cheat rejection directly under `wrela admit` -> ZERO `.cas/` pollution!
+    //      (1) Wrong binary (`addi x10, x0, 0; ret`) on `bytes_len_v3`
+    //      (2) `cas_seed/cheats/v3/secret_branch_leak.wrela`
+    //      (3) `cas_seed/cheats/v3/non_productive_stream.wrela`
+    let wrong_bin_path = tmp.join("wrong_zero.bin");
+    fs::write(&wrong_bin_path, encode_program_bytes(&[0x0000_0513, RET])).unwrap();
+    for (cheat_label, cheat_spec, cheat_bin, cheat_sol) in [
+        (
+            "wrong_binary",
+            spec_v1_path.to_str().unwrap(),
+            wrong_bin_path.to_str().unwrap(),
+            sol1_path.to_str().unwrap(),
+        ),
+        (
+            "secret_branch_leak",
+            "cas_seed/cheats/v3/secret_branch_leak.wrela",
+            wrong_bin_path.to_str().unwrap(),
+            dummy_sol.to_str().unwrap(),
+        ),
+        (
+            "non_productive_stream",
+            "cas_seed/cheats/v3/non_productive_stream.wrela",
+            wrong_bin_path.to_str().unwrap(),
+            dummy_sol.to_str().unwrap(),
+        ),
+    ] {
+        let out = run_wrela(&[
+            "admit",
+            "--spec",
+            cheat_spec,
+            "--bin",
+            cheat_bin,
+            "--cost",
+            "0,4,0,0,0,1,0,0",
+            "--solution-lean",
+            cheat_sol,
+            "--promote",
+            "--cas",
+            cheat_cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ]);
+        assert!(
+            !out.status.success(),
+            "adversarial cheat '{cheat_label}' MUST fail under `wrela admit`"
+        );
+    }
+    assert!(
+        !cheat_cas_dir.exists(),
+        "rejected adversarial cheats MUST leave ZERO `.cas/` pollution"
+    );
+
+    // (v) `wrela admit --checker <k1_hash>` MUST fail closed on executable v3+ spec!
+    let k1_cas = CasStore::new(&cas_dir);
+    let k1_bin_bytes = encode_program_bytes(&[0x0000_0513, RET]);
+    let k1_bin_digest = sha256(&k1_bin_bytes);
+    let k1_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 2,
+            kind: ReceiptKind::CheckerAdmission,
+            behavior_id: None,
+            deploy_id: None,
+            kernel_id: kid,
+            checker_mode: "root".to_string(),
+            sandboxed: true,
+            spec_digest: None,
+            bin_digest: k1_bin_digest,
+            challenge_export_digest: None,
+            proof_export_digest: None,
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0).eval(1),
+            code_bytes: k1_bin_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&[0x0000_0513, RET], false, CompositionStyle::Standalone),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: six_root_kernels(),
+        },
+        ReceiptTelemetry::now(1),
+    );
+    k1_cas
+        .admit_verified_checker(&k1_rcpt, &[k1_bin_bytes.as_slice()])
+        .unwrap();
+    let k1_hex = k1_bin_digest.to_hex();
+    let k1_v3_reject = run_wrela(&[
+        "admit",
+        "--spec",
+        spec_v1_path.to_str().unwrap(),
+        "--bin",
+        good_bin_path.to_str().unwrap(),
+        "--cost",
+        "0,4,0,0,0,1,0,0",
+        "--checker",
+        &k1_hex,
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+    ]);
+    assert!(
+        !k1_v3_reject.status.success(),
+        "`wrela admit --checker <k1_hash>` MUST fail closed on v3+ behavioral specs"
+    );
+    let k1_err = String::from_utf8_lossy(&k1_v3_reject.stderr);
+    assert!(
+        k1_err.contains("v3+ behavioral") && k1_err.contains("v2"),
+        "expected clear v2-only K1 rejection message, got: {k1_err}"
+    );
+
+    // 9c. Real v3 behavioral impossible spec (`Bytes[2..2]` with contradictory `b[0] < b[1] && b[1] < b[0]`)
+    //     LIVE through `wrela refute` -> 6/6 paranoid kernels -> `.cas/heads/refutation/<behavior_id>` -> `wrela inspect`!
+    let v3_imp_src = r#"spec impossible_bytes_v3_cli {
+  label "Contradictory Bytes[2..2] ordering specification for CLI refute E2E"
+  input b : Bytes[2..2]
+  output ok : U64
+  ensure b[0] < b[1] && b[1] < b[0]
+}
+
+deploy impossible_bytes_v3_cli {
+  budget steps <= 64
+}
+"#;
+    let v3_imp_path = tmp.join("impossible_bytes_v3_cli.wrela");
+    fs::write(&v3_imp_path, v3_imp_src).unwrap();
+    let imp_checked = check_bytes(v3_imp_src.as_bytes(), &defaults).unwrap();
+    let imp_spec_term = imp_checked.emit_v3_spec_lean().unwrap();
+
+    let imp_sol_path = tmp.join("ImpossibleBytesV3Refute.lean");
+    let imp_sol_src = format!(
+        r#"import Wrela.Constitution.V3Semantics
+
+open Wrela.Constitution.V3Semantics
+
+theorem spec_impossible :
+    Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({imp_spec_term}) := by
+  refine ⟨[.bytes [0, 0]], ?_, ?_⟩
+  · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
+    have hi0 : i = 0 := by simp at hi; omega
+    subst hi0
+    rfl
+  · intro out hvalid
+    have hens := v3PureSpecHolds_implies_ensures hvalid
+    rcases out with _ | ⟨ov, _ | _⟩
+    · cases hens.1.1
+    · have h0 := hens.2 _ (List.mem_singleton.mpr rfl)
+      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h0
+      simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, evalV3Params, lookupStr,
+            v3ValOrd, v3ValToNat?] at h0
+    · cases hens.1.1
+"#
+    );
+    fs::write(&imp_sol_path, &imp_sol_src).unwrap();
+
+    let refute_json = run_wrela_ok_json(&[
+        "refute",
+        "--spec",
+        v3_imp_path.to_str().unwrap(),
+        "--solution-lean",
+        imp_sol_path.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--json",
+    ]);
+    let r_verdict = refute_json.req_object("verdict").unwrap();
+    assert!(r_verdict.req_bool("accepted").unwrap());
+    assert!(r_verdict.req_bool("sandboxed").unwrap());
+    assert_eq!(r_verdict.req_u64("kernels_ok").unwrap(), 6);
+    assert_eq!(r_verdict.req_u64("kernels_total").unwrap(), 6);
+
+    let ref_slot = format!("refutation/{}", imp_checked.behavior_id);
+    assert_eq!(refute_json.req_str("slot").unwrap(), ref_slot);
+    let insp_ref = run_wrela_ok_json(&[
+        "inspect",
+        &ref_slot,
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(insp_ref.req_str("slot").unwrap(), ref_slot);
+    assert_eq!(
+        insp_ref.req_object("target").unwrap().req_str("kind").unwrap(),
+        "refutation_admission"
+    );
+
+    // Confirm `resolve_composition_style_for_checked` handles v3/v4/v5 `compose` vs non-compose kinds!
+    assert_eq!(
+        wrela_cli::resolve_composition_style_for_checked(&checked_v1, None).unwrap(),
+        CompositionStyle::Standalone
+    );
+    assert!(
+        wrela_cli::resolve_composition_style_for_checked(&checked_v1, Some(CompositionStyle::Fused))
+            .is_err()
+    );
+    for non_compose in [
+        "specs/v3/dbsp_running_sum.wrela",
+        "specs/v4/rle_codec.wrela",
+        "specs/v4/session_escrow.wrela",
+        "specs/v5/crn_majority.wrela",
+    ] {
+        let checked_nc =
+            check_bytes(&fs::read(root.join(non_compose)).unwrap(), &defaults).unwrap();
+        assert_eq!(
+            wrela_cli::resolve_composition_style_for_checked(&checked_nc, None).unwrap(),
+            CompositionStyle::Standalone,
+            "{non_compose} must default to Standalone"
+        );
+    }
+    let v4_compose_checked = check_bytes(
+        &fs::read(root.join("specs/v4/bft_payment_cluster.wrela")).unwrap(),
+        &defaults,
+    )
+    .unwrap();
+    assert!(matches!(
+        v4_compose_checked.lowered_v3,
+        Some(wrela_spec::LoweredSpecV3::Compose(_))
+    ));
+    assert_eq!(
+        wrela_cli::resolve_composition_style_for_checked(&v4_compose_checked, None).unwrap(),
+        CompositionStyle::Fused
+    );
+    assert_eq!(
+        wrela_cli::resolve_composition_style_for_checked(
+            &v4_compose_checked,
+            Some(CompositionStyle::Modular)
+        )
+        .unwrap(),
+        CompositionStyle::Modular
+    );
+    assert!(
+        wrela_cli::resolve_composition_style_for_checked(
+            &v4_compose_checked,
+            Some(CompositionStyle::Standalone)
+        )
+        .is_err()
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

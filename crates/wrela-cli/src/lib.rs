@@ -50,16 +50,16 @@ use wrela_serve::{
     default_telemetry_dir, validate_state_domain,
 };
 use wrela_spec::{
-    AuditZoom, BehaviorId, CostBound, DeployId, DeployTelemetryConfig, Digest, LoweredSpec,
-    MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
+    AuditZoom, BehaviorId, CheckedSpec, CostBound, DeployId, DeployTelemetryConfig, Digest,
+    LoweredSpec, LoweredSpecV3, MAX_PURE_ABI_ARGS, render_english_audit_zoomed, sha256,
 };
 
 use crate::cli::{
     ParsedFlags, find_on_path, load_and_check_spec, materialize_verified_stdlib_mounts,
     min_n_for_spec, parse_pure_arrays_from_flags, parse_pure_scalars_from_flags, parse_three_args,
-    parse_u64_csv, parse_u64_token, print_help, reject_hollow_v3_behavior,
-    reject_path_overlapping_any_cas, representative_n_for_spec, resolve_cas_store,
-    resolve_repo_root, verify_kernel_id_unchanged,
+    parse_u64_csv, parse_u64_token, print_help, reject_path_overlapping_any_cas,
+    reject_unlowered_v3_behavior, reject_v3_behavior_for_v2_only_path, representative_n_for_spec,
+    resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
 };
 use crate::cmd_distill::{cmd_distill, cmd_stdlib};
 use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
@@ -502,6 +502,35 @@ pub fn resolve_composition_style(
     }
 }
 
+pub fn resolve_composition_style_for_checked(
+    checked: &CheckedSpec,
+    requested: Option<CompositionStyle>,
+) -> Result<CompositionStyle, String> {
+    if let Some(ref v3) = checked.lowered_v3 {
+        match v3 {
+            LoweredSpecV3::Compose(_) => match requested {
+                None => Ok(CompositionStyle::Fused),
+                Some(CompositionStyle::Modular) => Ok(CompositionStyle::Modular),
+                Some(CompositionStyle::Fused) => Ok(CompositionStyle::Fused),
+                Some(CompositionStyle::Standalone) => Err(format!(
+                    "--composition-style 'standalone' is invalid for `compose` specification '{}'; use 'modular' or 'fused'",
+                    checked.name()
+                )),
+            },
+            _ => match requested {
+                None | Some(CompositionStyle::Standalone) => Ok(CompositionStyle::Standalone),
+                Some(other) => Err(format!(
+                    "--composition-style '{}' is only valid for `compose` specifications; '{}' requires 'standalone'",
+                    other.as_str(),
+                    checked.name()
+                )),
+            },
+        }
+    } else {
+        resolve_composition_style(&checked.lowered, requested)
+    }
+}
+
 pub fn verify_modular_composition_export(solution_export: &[u8]) -> Result<(), String> {
     let syms: Vec<String> = MODULAR_COMPOSITION_SYMBOLS
         .iter()
@@ -557,8 +586,8 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 
     let spec_path = Path::new(f.req_str("--spec")?);
     let (spec_bytes, checked) = load_and_check_spec(spec_path, &root)?;
-    reject_hollow_v3_behavior(&checked, "admit")?;
-    let composition_style = resolve_composition_style(&checked.lowered, requested_style)?;
+    reject_unlowered_v3_behavior(&checked, "admit")?;
+    let composition_style = resolve_composition_style_for_checked(&checked, requested_style)?;
 
     let bin_path = Path::new(f.req_str("--bin")?);
     let (bin_bytes, words) = read_program_file(bin_path).map_err(|e| e.to_string())?;
@@ -574,6 +603,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 
     match checker_mode {
         CheckerMode::VerifiedK1(k1_digest) => {
+            reject_v3_behavior_for_v2_only_path(&checked, "admit --checker <k1_hash>")?;
             if composition_style == CompositionStyle::Modular {
                 return Err(
                     "--composition-style 'modular' requires 6-kernel root verification (`--checker root`) to inspect exported RelocatableContract proof terms; it cannot be used with --checker <k1_hash>"
@@ -712,9 +742,15 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                 );
             }
 
-            let challenge_lean = checked
-                .emit_challenge_lean(&words, &cost_bound)
-                .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?;
+            let challenge_lean = if checked.lowered_v3.is_some() {
+                checked
+                    .emit_v3_challenge_lean(&words, &cost_bound)
+                    .map_err(|e| format!("failed to emit v3 Challenge.lean: {e}"))?
+            } else {
+                checked
+                    .emit_challenge_lean(&words, &cost_bound)
+                    .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?
+            };
 
             if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some()
             {
@@ -2334,14 +2370,20 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
     f.ensure_no_positionals("try-proof")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
-    reject_hollow_v3_behavior(&checked, "try-proof")?;
+    reject_unlowered_v3_behavior(&checked, "try-proof")?;
     let (_, words) = read_program_file(Path::new(f.req_str("--bin")?))
         .map_err(|e| e.to_string())?;
     let cost =
         CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
-    let challenge = checked
-        .emit_challenge_lean(&words, &cost)
-        .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?;
+    let challenge = if checked.lowered_v3.is_some() {
+        checked
+            .emit_v3_challenge_lean(&words, &cost)
+            .map_err(|e| format!("failed to emit v3 Challenge.lean: {e}"))?
+    } else {
+        checked
+            .emit_challenge_lean(&words, &cost)
+            .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?
+    };
     let solution = fs::read_to_string(f.req_str("--solution-lean")?)
         .map_err(|e| format!("failed to read --solution-lean: {e}"))?;
     let stdlib_mounts: Vec<StdlibMount> = match f.flag_str("--stdlib") {

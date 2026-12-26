@@ -23,8 +23,9 @@ use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
 use wrela_spec::{CostBound, Digest, ExtendedSpecKind, SpecV3Metadata, sha256};
 
 use crate::cli::{
-    ParsedFlags, load_and_check_spec, reject_hollow_v3_behavior, resolve_cas_store,
-    resolve_repo_root, verify_kernel_id_unchanged,
+    ParsedFlags, load_and_check_spec, reject_unlowered_v3_behavior,
+    reject_v3_behavior_for_v2_only_path, resolve_cas_store, resolve_repo_root,
+    verify_kernel_id_unchanged,
 };
 use crate::load_stdlib_modules_for_proof;
 
@@ -355,7 +356,7 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (spec_bytes, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
-    reject_hollow_v3_behavior(&checked, "refute")?;
+    reject_unlowered_v3_behavior(&checked, "refute")?;
     let loaded_stdlib =
         load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
 
@@ -396,8 +397,13 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
         ]);
         println!("{}", out.to_pretty_string());
     } else {
+        let ref_kind = if checked.v3_meta.has_v3_plus_behavior {
+            "SpecImpossibleV3"
+        } else {
+            "SpecImpossible"
+        };
         println!(
-            "Admitted verified SpecImpossible refutation {} for '{}' (slot {}, record {}, {}/{} kernels)",
+            "Admitted verified {ref_kind} refutation {} for '{}' (slot {}, record {}, {}/{} kernels)",
             admitted.outcome.receipt_id,
             checked.name(),
             slot,
@@ -459,7 +465,7 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
-    reject_hollow_v3_behavior(&checked, "lift-receipt")?;
+    reject_v3_behavior_for_v2_only_path(&checked, "lift-receipt")?;
 
     // Default to `&[kernel_id]` when `--trusted-source-kernel-id` is omitted so arbitrary
     // untrusted/revoked prior epochs are NEVER lifted without explicit operator attestation.
