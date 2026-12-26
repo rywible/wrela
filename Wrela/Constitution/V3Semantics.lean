@@ -2171,9 +2171,9 @@ def decodeV3Val (structs : List V3StructDecl) (enums : List V3EnumDecl)
     (ty : V3Type) (ws : List Word) : Option (V3Val × List Word) :=
   decodeV3ValAux structs enums V3_TYPE_FUEL ty ws
 
-/-- Check that `[base, base + 8 * maxWords)` lies strictly inside `[RAM_BASE, RAM_END)` with zero wraparound. -/
+/-- Check that `[base, base + 8 * maxWords)` lies strictly inside `[RAM_BASE, V3_RAM_END)` with zero wraparound. -/
 private def v3MemRegionValid (base : Word) (maxWords : Nat) : Bool :=
-  decide (RAM_BASE.toNat ≤ base.toNat ∧ base.toNat + 8 * maxWords ≤ RAM_END.toNat)
+  decide (RAM_BASE.toNat ≤ base.toNat ∧ base.toNat + 8 * maxWords ≤ V3_RAM_END.toNat)
 
 /-- Deterministic, region-bounded, cursor-driven RV64IM memory decoder directly from flat byte
     RAM `m` at word cursor `base + 8 * off`, enforcing `off < maxWords` and `[base, base + 8*maxWords) ⊆ [RAM_BASE, RAM_END)`
@@ -2489,9 +2489,13 @@ def v3PureEncodeInputs (d : V3PureSpec) (inputs : List V3Val) : List Word × Lis
         (memRest, scWord :: metaRest)
   go d.inputs inputs
 
-/-- Initial RV64IM machine state for a `V3PureSpec`, with optional `EntropyTape` at `ENTROPY_BASE`. -/
+/-- Initial RV64IM machine state for a `V3PureSpec`, with optional `EntropyTape` at
+    `ENTROPY_BASE` (`0x40014000`), `ramEnd := V3_RAM_END` (`0x40030000`), and explicit
+    Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def initV3PureState (d : V3PureSpec) (words : List InstWord) (inputs : List V3Val)
-    (tape : Option EntropyTape := none) : MachineState :=
+    (tape : Option EntropyTape := none)
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) : MachineState :=
   let (memWords, metaArgs) := v3PureEncodeInputs d inputs
   let entWords := totalEntropyWords d.entropies
   let baseMem := initMemWords IN_BASE memWords
@@ -2511,10 +2515,13 @@ def initV3PureState (d : V3PureSpec) (words : List InstWord) (inputs : List V3Va
       | .x17 => if tape.isSome && 0 < entWords then ENTROPY_BASE else 0#64
       | .x18 => if tape.isSome && 0 < entWords then BitVec.ofNat 64 entWords else 0#64
       | _    => 0#64
-    mem  := finalMem
-    code := loadWords CODE_BASE words
-    pc   := CODE_BASE
-    cost := CostVec.zero }
+    mem          := finalMem
+    code         := loadWords CODE_BASE words
+    pc           := CODE_BASE
+    cost         := CostVec.zero
+    entropyTape  := hwEnt
+    seedOpstTape := hwOpst
+    ramEnd       := V3_RAM_END }
 
 /-- Deterministic RV64IM output decoder for `V3PureSpec`:
     - Single scalar output: decoded from `x10`.
@@ -2558,14 +2565,18 @@ def encodeV3HandlerArgs (structs : List V3StructDecl) (enums : List V3EnumDecl)
     (flat.getD 0 0#64, flat.getD 1 0#64, flat.getD 2 0#64, flat)
 
 /-- Initial RV64IM machine state for a `V3MachineSpec`:
-    directly uses `initMachineState words (encodeV3State ...) cmd a0 a1 a2`
-    (plus optional `ENTROPY_BASE` overlay at `x18/x19` when `d.entropies ≠ []`). -/
+    directly uses `initMachineState words (encodeV3State ...) cmd a0 a1 a2 hwEnt hwOpst`,
+    sets `ramEnd := V3_RAM_END` (`0x40030000`), and overlays `ENTROPY_BASE` at `x18/x19`
+    when `d.entropies ≠ []`. -/
 def initV3MachineState (d : V3MachineSpec) (words : List InstWord) (st : List V3Val)
-    (cmd : Word) (args : List V3Val) (tape : Option EntropyTape := none) : MachineState :=
+    (cmd : Word) (args : List V3Val) (tape : Option EntropyTape := none)
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) : MachineState :=
   let stWords := encodeV3State d.structs d.enums d.states st
   let params := (lookupV3Handler d.handlers cmd.toNat).map (·.params) |>.getD []
   let (a0, a1, a2, extraWords) := encodeV3HandlerArgs d.structs d.enums params args
-  let baseSt := initMachineState words (stWords ++ extraWords) cmd a0 a1 a2
+  let baseSt := { initMachineState words (stWords ++ extraWords) cmd a0 a1 a2 hwEnt hwOpst with
+                  ramEnd := V3_RAM_END }
   let entWords := totalEntropyWords d.entropies
   match tape with
   | some t =>
@@ -2703,13 +2714,18 @@ def encodeV3Chunk (d : V3StreamSpec) (inp : List V3Val) : List Word :=
 
 /-- Initial RV64IM machine state for a `V3StreamSpec` chunk step:
     places `encodeV3State d st ++ encodeV3Chunk d inp` at `IN_BASE` via `initMachineState`,
-    with optional `EntropyTape` overlaid at `ENTROPY_BASE`. -/
+    sets `ramEnd := V3_RAM_END` (`0x40030000`), threads explicit Zkr hardware entropy tapes
+    `(hwEnt, hwOpst)`, and overlays optional `EntropyTape` at `ENTROPY_BASE`. -/
 def initV3StreamState (d : V3StreamSpec) (words : List InstWord) (st : List V3Val)
-    (inp : List V3Val) (tape : Option EntropyTape := none) : MachineState :=
+    (inp : List V3Val) (tape : Option EntropyTape := none)
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) : MachineState :=
   let stWords := encodeV3State d.structs d.enums d.states st
   let chunkWords := encodeV3Chunk d inp
-  let baseSt := initMachineState words (stWords ++ chunkWords) 0#64
-    (BitVec.ofNat 64 stWords.length) (BitVec.ofNat 64 chunkWords.length) 0#64
+  let baseSt := { initMachineState words (stWords ++ chunkWords) 0#64
+                    (BitVec.ofNat 64 stWords.length) (BitVec.ofNat 64 chunkWords.length) 0#64
+                    hwEnt hwOpst with
+                  ramEnd := V3_RAM_END }
   let entWords := totalEntropyWords d.entropies
   match tape with
   | some t =>
@@ -2738,15 +2754,19 @@ def decodeV3StreamOut (d : V3StreamSpec) (s' : MachineState) :
 
 /-! ### Relate Specification Fixed RV64IM ABI (`initV3RelateState` / `decodeV3RelateOut`) -/
 
-/-- Initial RV64IM machine state for a unified bidirectional `V3RelateSpec` binary:
+/-- Initial RV64IM machine state for a unified bidirectional `V3RelateSpec` binary,
+    setting `ramEnd := V3_RAM_END` (`0x40030000`) and explicit Zkr hardware entropy tapes:
     - `isInverse = false` (`cmd = 0#64`): forward direction `lhs → rhs`
     - `isInverse = true` (`cmd = 1#64`): inverse direction `rhs → lhs`. -/
 def initV3RelateState (d : V3RelateSpec) (words : List InstWord) (isInverse : Bool)
-    (v : V3Val) : MachineState :=
+    (v : V3Val)
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) : MachineState :=
   let ty := if isInverse then d.rhs.ty else d.lhs.ty
   let cmd : Word := if isInverse then 1#64 else 0#64
   let inWords := encodeV3Val d.structs d.enums ty v
-  initMachineState words inWords cmd (BitVec.ofNat 64 inWords.length) 0#64 0#64
+  { initMachineState words inWords cmd (BitVec.ofNat 64 inWords.length) 0#64 0#64 hwEnt hwOpst with
+    ramEnd := V3_RAM_END }
 
 /-- Deterministic RV64IM output decoder for a unified `V3RelateSpec` binary:
     returns `some (0#64, some outVal)` on accepted transform, `some (1#64, none)` on reject. -/
@@ -3618,17 +3638,19 @@ def v3HyperRunBindings (runVar : String) (pubIn declassified pubOut : List V3Val
   (runVar, .structVal "__HyperRun" coreFields) ::
   coreFields.map (fun p => (pref ++ p.1, p.2))
 
-/-- Helper: evaluate a single 2-run machine hyperclause over two halted runs at exact tapes `t1, t2`. -/
+/-- Helper: evaluate a single 2-run machine hyperclause over two halted runs at exact tapes `t1, t2`
+    and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
 private def v3MachineHyperClauseHolds (d : V3MachineSpec) (words : List InstWord)
     (hc : V3HyperClause) (t1 t2 : Option EntropyTape) : Prop :=
-  ∀ (c1 c2 : V3MachineCall) (steps1 steps2 : Nat)
+  ∀ (hwEnt1 hwEnt2 : Nat → Word) (hwOpst1 hwOpst2 : Nat → SeedOpst)
+    (c1 c2 : V3MachineCall) (steps1 steps2 : Nat)
     (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
     v3MachineDomain d c1.st →
     v3MachineDomain d c2.st →
     v3CmdArgsValid d c1.cmd c1.args →
     v3CmdArgsValid d c2.cmd c2.args →
-    stepNWithObs steps1 (initV3MachineState d words c1.st c1.cmd c1.args t1) = some (s1', tr1) →
-    stepNWithObs steps2 (initV3MachineState d words c2.st c2.cmd c2.args t2) = some (s2', tr2) →
+    stepNWithObs steps1 (initV3MachineState d words c1.st c1.cmd c1.args t1 hwEnt1 hwOpst1) = some (s1', tr1) →
+    stepNWithObs steps2 (initV3MachineState d words c2.st c2.cmd c2.args t2 hwEnt2 hwOpst2) = some (s2', tr2) →
     s1'.pc = HALT_ADDR →
     s2'.pc = HALT_ADDR →
     let pubSt1 := projectPublicState d.structs d.enums d.states c1.st
@@ -3660,6 +3682,7 @@ private def v3MachineHyperClauseHolds (d : V3MachineSpec) (words : List InstWord
     evalV3Pred envH hc.body
 
 /-- Additive 2-run secrecy/declassification/hyperproperty obligation for `V3MachineSpec`:
+    - Universally quantifies over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1);
     - Quantifies over `tape : EntropyTape` matching the EXACT `if d.entropies.isEmpty then none else some tape`
       path used in functional correctness (eliminating the `x18 = 0` vs `x18 = ENTROPY_BASE` 1-instruction bypass!).
     - Enforces trace-level `DeclassifyingNI` over `stepNWithObs` (with deep public projection & reply decoding)
@@ -3668,21 +3691,21 @@ private def v3MachineHyperClauseHolds (d : V3MachineSpec) (words : List InstWord
 def v3MachineHyperObligation (d : V3MachineSpec) (words : List InstWord) : Prop :=
   (if d.hypers.isEmpty && !v3MachineHasSecret d then True
    else if d.entropies.isEmpty then
-     ∀ cmd : Word,
+     ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (cmd : Word),
        DeclassifyingNI
          (fun c1 c2 => c1.cmd = cmd ∧ v3MachinePublicEq d c1 c2)
          (fun c => v3MachineDeclassify d c none)
          (Rv64RunOutcome
-           (fun c => initV3MachineState d words c.st c.cmd c.args none)
+           (fun c => initV3MachineState d words c.st c.cmd c.args none hwEnt hwOpst)
            HALT_ADDR
            (v3MachineExtractPub d (v3CmdOkTy d cmd)))
    else
-     ∀ (tape : EntropyTape) (cmd : Word),
+     ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (tape : EntropyTape) (cmd : Word),
        DeclassifyingNI
          (fun c1 c2 => c1.cmd = cmd ∧ v3MachinePublicEq d c1 c2)
          (fun c => v3MachineDeclassify d c (some tape))
          (Rv64RunOutcome
-           (fun c => initV3MachineState d words c.st c.cmd c.args (some tape))
+           (fun c => initV3MachineState d words c.st c.cmd c.args (some tape) hwEnt hwOpst)
            HALT_ADDR
            (v3MachineExtractPub d (v3CmdOkTy d cmd)))) ∧
   ∀ hc ∈ d.hypers,
@@ -3692,15 +3715,17 @@ def v3MachineHyperObligation (d : V3MachineSpec) (words : List InstWord) : Prop 
       ∀ tape1 tape2 : EntropyTape,
         v3MachineHyperClauseHolds d words hc (some tape1) (some tape2)
 
-/-- Helper: evaluate a single 2-run pure hyperclause over two halted runs at exact tapes `t1, t2`. -/
+/-- Helper: evaluate a single 2-run pure hyperclause over two halted runs at exact tapes `t1, t2`
+    and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
 private def v3PureHyperClauseHolds (d : V3PureSpec) (words : List InstWord)
     (hc : V3HyperClause) (t1 t2 : Option EntropyTape) : Prop :=
-  ∀ (in1 in2 : List V3Val) (steps1 steps2 : Nat)
+  ∀ (hwEnt1 hwEnt2 : Nat → Word) (hwOpst1 hwOpst2 : Nat → SeedOpst)
+    (in1 in2 : List V3Val) (steps1 steps2 : Nat)
     (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent) (out1 out2 : List V3Val),
     v3PureDomain d in1 →
     v3PureDomain d in2 →
-    stepNWithObs steps1 (initV3PureState d words in1 t1) = some (s1', tr1) →
-    stepNWithObs steps2 (initV3PureState d words in2 t2) = some (s2', tr2) →
+    stepNWithObs steps1 (initV3PureState d words in1 t1 hwEnt1 hwOpst1) = some (s1', tr1) →
+    stepNWithObs steps2 (initV3PureState d words in2 t2 hwEnt2 hwOpst2) = some (s2', tr2) →
     s1'.pc = HALT_ADDR →
     s2'.pc = HALT_ADDR →
     decodeV3PureOut d s1' = some out1 →
@@ -3726,28 +3751,30 @@ private def v3PureHyperClauseHolds (d : V3PureSpec) (words : List InstWord)
     evalV3Pred envH hc.body
 
 /-- Additive 2-run secrecy/hyperproperty obligation for `V3PureSpec`, strictly aligned on
-    `tape := if d.entropies.isEmpty then none else some tape` with functional correctness. -/
+    `tape := if d.entropies.isEmpty then none else some tape` with functional correctness
+    and universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def v3PureHyperObligation (d : V3PureSpec) (words : List InstWord) : Prop :=
   (if !v3PureHasSecret d then True
    else if d.entropies.isEmpty then
-     ConstantTimeNI
-       (fun in1 in2 =>
-         v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
-         projectPublicDecls d.structs d.enums d.inputs in1 =
-           projectPublicDecls d.structs d.enums d.inputs in2)
-       (Rv64RunOutcome
-         (fun inp => initV3PureState d words inp none)
-         HALT_ADDR
-         (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.structs d.enums d.outputs)))
-   else
-     ∀ tape : EntropyTape,
+     ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
        ConstantTimeNI
          (fun in1 in2 =>
            v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
            projectPublicDecls d.structs d.enums d.inputs in1 =
              projectPublicDecls d.structs d.enums d.inputs in2)
          (Rv64RunOutcome
-           (fun inp => initV3PureState d words inp (some tape))
+           (fun inp => initV3PureState d words inp none hwEnt hwOpst)
+           HALT_ADDR
+           (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.structs d.enums d.outputs)))
+   else
+     ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (tape : EntropyTape),
+       ConstantTimeNI
+         (fun in1 in2 =>
+           v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
+           projectPublicDecls d.structs d.enums d.inputs in1 =
+             projectPublicDecls d.structs d.enums d.inputs in2)
+         (Rv64RunOutcome
+           (fun inp => initV3PureState d words inp (some tape) hwEnt hwOpst)
            HALT_ADDR
            (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.structs d.enums d.outputs)))) ∧
   ∀ hc ∈ d.hypers,
@@ -3757,11 +3784,14 @@ def v3PureHyperObligation (d : V3PureSpec) (words : List InstWord) : Prop :=
       ∀ tape1 tape2 : EntropyTape,
         v3PureHyperClauseHolds d words hc (some tape1) (some tape2)
 
-/-- Initial raw RV64IM state for self-stabilization recovery steps (overlaying `ENTROPY_BASE`
-    consistently when `d.entropies ≠ []`). -/
+/-- Initial raw RV64IM state for self-stabilization recovery steps (`ramEnd := V3_RAM_END`,
+    explicit Zkr hardware entropy tapes, and `ENTROPY_BASE` overlay when `d.entropies ≠ []`). -/
 def initV3RecoverState (d : V3MachineSpec) (words : List InstWord) (ws : List Word)
-    (recoverCmd : Word) (tape : Option EntropyTape := none) : MachineState :=
-  let baseSt := initMachineState words ws recoverCmd 0#64 0#64 0#64
+    (recoverCmd : Word) (tape : Option EntropyTape := none)
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  let baseSt := { initMachineState words ws recoverCmd 0#64 0#64 0#64 hwEnt hwOpst with
+                  ramEnd := V3_RAM_END }
   let entWords := totalEntropyWords d.entropies
   match tape with
   | some t =>
@@ -3779,7 +3809,8 @@ def initV3RecoverState (d : V3MachineSpec) (words : List InstWord) (ws : List Wo
     - ALWAYS requires `∃ h ∈ d.handlers, recoverCmd = BitVec.ofNat 64 h.cmdId` (even when `viaHandler = none`),
       eliminating arbitrary backdoor `recoverCmd` commands!
     - Supports variable-length states via prefix decoding with canonical zero-padded remainder.
-    - Grounded directly in `Wrela.Core.RelationsAndOwnership.SelfStabilizing` and RV64IM `stepN`! -/
+    - Grounded directly in `Wrela.Core.RelationsAndOwnership.SelfStabilizing` and RV64IM `stepN`,
+      universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 def v3MachineRecoverObligation (d : V3MachineSpec) (words : List InstWord) (cb : CostBound) : Prop :=
   ∀ rc ∈ d.recovers,
     ∃ (recoverCmd : Word) (stepFn : List Word → List Word),
@@ -3795,18 +3826,18 @@ def v3MachineRecoverObligation (d : V3MachineSpec) (words : List InstWord) (cb :
         stepFn ∧
       (∀ ws : List Word, ws.length = v3MachineStateWordLen d →
         (stepFn ws).length = v3MachineStateWordLen d) ∧
-      ∀ ws : List Word,
+      ∀ (ws : List Word) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
         ws.length = v3MachineStateWordLen d →
         if d.entropies.isEmpty then
           ∃ steps s',
-            stepN steps (initV3RecoverState d words ws recoverCmd none) = some s' ∧
+            stepN steps (initV3RecoverState d words ws recoverCmd none hwEnt hwOpst) = some s' ∧
             s'.pc = HALT_ADDR ∧
             s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
             readOutWords s'.mem (v3MachineStateWordLen d) = stepFn ws
         else
           ∀ tape : EntropyTape,
             ∃ steps s',
-              stepN steps (initV3RecoverState d words ws recoverCmd (some tape)) = some s' ∧
+              stepN steps (initV3RecoverState d words ws recoverCmd (some tape) hwEnt hwOpst) = some s' ∧
               s'.pc = HALT_ADDR ∧
               s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
               readOutWords s'.mem (v3MachineStateWordLen d) = stepFn ws
@@ -4043,17 +4074,19 @@ inductive ReachableStreamFromInitV3 (d : V3StreamSpec) : List V3Val → Prop whe
       (hdom' : v3StreamDomain d st') :
       ReachableStreamFromInitV3 d st'
 
-/-- Helper: evaluate a single 2-run stream hyperclause over two halted chunk runs at exact tapes `t1, t2`. -/
+/-- Helper: evaluate a single 2-run stream hyperclause over two halted chunk runs at exact tapes `t1, t2`
+    and arbitrary Zkr hardware entropy tapes `(hwEnt1, hwOpst1)` and `(hwEnt2, hwOpst2)`. -/
 private def v3StreamHyperClauseHolds (d : V3StreamSpec) (words : List InstWord)
     (hc : V3HyperClause) (t1 t2 : Option EntropyTape) : Prop :=
-  ∀ (st1 inp1 st2 inp2 st1' out1 st2' out2 : List V3Val)
+  ∀ (hwEnt1 hwEnt2 : Nat → Word) (hwOpst1 hwOpst2 : Nat → SeedOpst)
+    (st1 inp1 st2 inp2 st1' out1 st2' out2 : List V3Val)
     (steps1 steps2 : Nat) (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
     v3StreamDomain d st1 →
     v3StreamDomain d st2 →
     v3StreamInputsAdmissible d st1 inp1 t1 →
     v3StreamInputsAdmissible d st2 inp2 t2 →
-    stepNWithObs steps1 (initV3StreamState d words st1 inp1 t1) = some (s1', tr1) →
-    stepNWithObs steps2 (initV3StreamState d words st2 inp2 t2) = some (s2', tr2) →
+    stepNWithObs steps1 (initV3StreamState d words st1 inp1 t1 hwEnt1 hwOpst1) = some (s1', tr1) →
+    stepNWithObs steps2 (initV3StreamState d words st2 inp2 t2 hwEnt2 hwOpst2) = some (s2', tr2) →
     s1'.pc = HALT_ADDR →
     s2'.pc = HALT_ADDR →
     decodeV3StreamOut d s1' = some (st1', out1) →
@@ -4087,27 +4120,29 @@ private def v3StreamHyperClauseHolds (d : V3StreamSpec) (words : List InstWord)
     evalV3Pred envH hc.body
 
 /-- Additive 2-run secrecy & hyperproperty obligation for `V3StreamSpec`:
-    quantifies over `tape` matching functional correctness (closing C1) AND evaluates
-    EVERY `hc ∈ d.hypers` across all halted chunk runs (closing H3)! -/
+    universally quantifies over all Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1),
+    quantifies over `tape` matching functional correctness, AND evaluates EVERY `hc ∈ d.hypers`
+    across all halted chunk runs! -/
 def v3StreamHyperObligation (d : V3StreamSpec) (words : List InstWord) : Prop :=
   (if !v3StreamHasSecret d && d.hypers.isEmpty then True
    else if d.entropies.isEmpty then
-     ConstantTimeNI
-       (fun (p1 p2 : List V3Val × List V3Val) =>
-         v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
-         v3StreamInputsAdmissible d p1.1 p1.2 none ∧ v3StreamInputsAdmissible d p2.1 p2.2 none ∧
-         projectPublicState d.structs d.enums d.states p1.1 =
-           projectPublicState d.structs d.enums d.states p2.1 ∧
-         projectPublicDecls d.structs d.enums d.inputs p1.2 =
-           projectPublicDecls d.structs d.enums d.inputs p2.2)
-       (Rv64RunOutcome
-         (fun p => initV3StreamState d words p.1 p.2 none)
-         HALT_ADDR
-         (fun s' => (decodeV3StreamOut d s').map (fun q =>
-           (projectPublicState d.structs d.enums d.states q.1,
-            projectPublicDecls d.structs d.enums d.outputs q.2))))
+     ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+       ConstantTimeNI
+         (fun (p1 p2 : List V3Val × List V3Val) =>
+           v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
+           v3StreamInputsAdmissible d p1.1 p1.2 none ∧ v3StreamInputsAdmissible d p2.1 p2.2 none ∧
+           projectPublicState d.structs d.enums d.states p1.1 =
+             projectPublicState d.structs d.enums d.states p2.1 ∧
+           projectPublicDecls d.structs d.enums d.inputs p1.2 =
+             projectPublicDecls d.structs d.enums d.inputs p2.2)
+         (Rv64RunOutcome
+           (fun p => initV3StreamState d words p.1 p.2 none hwEnt hwOpst)
+           HALT_ADDR
+           (fun s' => (decodeV3StreamOut d s').map (fun q =>
+             (projectPublicState d.structs d.enums d.states q.1,
+              projectPublicDecls d.structs d.enums d.outputs q.2))))
    else
-     ∀ tape : EntropyTape,
+     ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) (tape : EntropyTape),
        ConstantTimeNI
          (fun (p1 p2 : List V3Val × List V3Val) =>
            v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
@@ -4118,7 +4153,7 @@ def v3StreamHyperObligation (d : V3StreamSpec) (words : List InstWord) : Prop :=
            projectPublicDecls d.structs d.enums d.inputs p1.2 =
              projectPublicDecls d.structs d.enums d.inputs p2.2)
          (Rv64RunOutcome
-           (fun p => initV3StreamState d words p.1 p.2 (some tape))
+           (fun p => initV3StreamState d words p.1 p.2 (some tape) hwEnt hwOpst)
            HALT_ADDR
            (fun s' => (decodeV3StreamOut d s').map (fun q =>
              (projectPublicState d.structs d.enums d.states q.1,
@@ -4181,16 +4216,19 @@ def runUntilHaltAux : Nat → MachineState → Option MachineState
       | some s' => runUntilHaltAux k s'
 
 /-- Direct binary-backed forward/inverse function for `V3RelateSpec` derived deterministically
-    from executing `words` up to `cb.totalSteps` and decoding via `decodeV3RelateOut`. -/
+    from executing `words` up to `cb.totalSteps` under Zkr hardware entropy tapes
+    `(hwEnt, hwOpst)` and decoding via `decodeV3RelateOut`. -/
 def v3RelateRunBin (d : V3RelateSpec) (words : List InstWord) (cb : CostBound)
-    (isInverse : Bool) (v : V3Val) : Option V3Val :=
+    (isInverse : Bool) (v : V3Val)
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) : Option V3Val :=
   let inTy := if isInverse then d.rhs.ty else d.lhs.ty
   if !V3Val.hasTypeBool d.structs d.enums V3_TYPE_FUEL v inTy then none
   else
     let (_, hiL) := v3TypeSizeRange d.lhs.ty
     let (_, hiR) := v3TypeSizeRange d.rhs.ty
     let maxSteps := cb.totalSteps (max (v3RelateValSize v) (max hiL hiR))
-    match runUntilHaltAux maxSteps (initV3RelateState d words isInverse v) with
+    match runUntilHaltAux maxSteps (initV3RelateState d words isInverse v hwEnt hwOpst) with
     | none => none
     | some s' =>
       match decodeV3RelateOut d isInverse s' with
@@ -4696,36 +4734,50 @@ def v3CrnStateSize (d : V3CrnSpec) : Nat :=
     (`TotalCorrectV3Spec`, `WithinBudgetV3Spec`, `NonVacuousV3`, `SpecImpossibleV3`)
     ============================================================================ -/
 
+/-- Initial RV64IM machine state for a `V3ComposeSpec` step, setting `ramEnd := V3_RAM_END`
+    (`0x40030000`) and threading explicit Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
+def initV3ComposeState (d : V3ComposeSpec) (words : List InstWord)
+    (st : List (List V3Val)) (cmd : Word) (args : List V3Val)
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) : MachineState :=
+  let ehParams := (lookupV3ExposedHandler d.exposedHandlers cmd.toNat).map (·.params) |>.getD []
+  let (a0, a1, a2, extraWords) := encodeV3HandlerArgs d.structs d.enums ehParams args
+  { initMachineState words (encodeV3ComposeState d st ++ extraWords) cmd a0 a1 a2 hwEnt hwOpst with
+    ramEnd := V3_RAM_END }
+
 /-- Behavioral total correctness obligation for a `V3MachineSpec`:
     enforces hyperproperties & DeclassifyingNI (aligned on `tape`), backdoor-free self-stabilization,
-    external port contracts, multi-step trace invariance (`happens_before`), and per-step RV64IM execution. -/
+    external port contracts, multi-step trace invariance (`happens_before`), and per-step RV64IM
+    execution universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def TotalCorrectV3Machine (d : V3MachineSpec) (words : List InstWord) (cb : CostBound) : Prop :=
   cb.valid ∧
   words.length ≤ MAX_CODE_WORDS ∧
   v3MachineHyperObligation d words ∧
   v3MachineRecoverObligation d words cb ∧
   v3MachineExternObligation d ∧
-  (∀ (st : List V3Val) (tr : List V3EffectEvent) (cmd : Word) (args : List V3Val)
+  (∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst)
+     (st : List V3Val) (tr : List V3EffectEvent) (cmd : Word) (args : List V3Val)
      (steps : Nat) (s' : MachineState) (out : V3MachineOut),
     ReachableTraceFromInitV3 d st tr →
     v3CmdArgsValid d cmd args →
     if d.entropies.isEmpty then
-      stepN steps (initV3MachineState d words st cmd args none) = some s' →
+      stepN steps (initV3MachineState d words st cmd args none hwEnt hwOpst) = some s' →
       s'.pc = HALT_ADDR →
       decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out →
       v3MachineDomainTrace d out.postState (tr ++ out.effects)
     else
       ∀ tape : EntropyTape,
-        stepN steps (initV3MachineState d words st cmd args (some tape)) = some s' →
+        stepN steps (initV3MachineState d words st cmd args (some tape) hwEnt hwOpst) = some s' →
         s'.pc = HALT_ADDR →
         decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out →
         v3MachineDomainTrace d out.postState (tr ++ out.effects)) ∧
-  (∀ (st : List V3Val) (cmd : Word) (args : List V3Val),
+  (∀ (st : List V3Val) (cmd : Word) (args : List V3Val)
+     (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
     v3MachineDomain d st →
     v3CmdArgsValid d cmd args →
     if d.entropies.isEmpty then
       ∃ steps s' out,
-        stepN steps (initV3MachineState d words st cmd args none) = some s' ∧
+        stepN steps (initV3MachineState d words st cmd args none hwEnt hwOpst) = some s' ∧
         s'.pc = HALT_ADDR ∧
         s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
         (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
@@ -4735,7 +4787,7 @@ def TotalCorrectV3Machine (d : V3MachineSpec) (words : List InstWord) (cb : Cost
     else
       ∀ tape : EntropyTape,
         ∃ steps s' out,
-          stepN steps (initV3MachineState d words st cmd args (some tape)) = some s' ∧
+          stepN steps (initV3MachineState d words st cmd args (some tape) hwEnt hwOpst) = some s' ∧
           s'.pc = HALT_ADDR ∧
           s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
           (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
@@ -4745,21 +4797,22 @@ def TotalCorrectV3Machine (d : V3MachineSpec) (words : List InstWord) (cb : Cost
 
 /-- Unified behavioral total correctness obligation (`BehaviorId` layer) across ALL
     v3, v4, and v5+ specification kinds (`pure`, `machine`, `stream`, `relate`, `protocol`,
-    `compose`, `crn`), strictly grounded in deterministic RV64IM execution (`stepN` & `stepNWithObs`)
-    and fixed spec-derived ABIs with ZERO deploy-only numeric bounds! -/
+    `compose`, `crn`), strictly grounded in deterministic RV64IM execution (`stepN` & `stepNWithObs`),
+    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` (closing C-1),
+    with extended `V3_RAM_END` (`0x40030000`) frames (closing H-1) and ZERO deploy-only bounds! -/
 def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) : Prop :=
   match spec with
   | .pure d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
     v3PureHyperObligation d words ∧
-    (∀ (inp : List V3Val),
+    (∀ (inp : List V3Val) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3PureDomain d inp →
       (v3PureEncodeInputs d inp).1.length ≤ V3_IN_MAX_WORDS ∧
       (v3PureEncodeInputs d inp).2.length ≤ 5 ∧
       if d.entropies.isEmpty then
         ∃ steps s' out,
-          stepN steps (initV3PureState d words inp none) = some s' ∧
+          stepN steps (initV3PureState d words inp none hwEnt hwOpst) = some s' ∧
           s'.pc = HALT_ADDR ∧
           s'.cost.le (cb.eval (v3PureInputSize d inp)) ∧
           decodeV3PureOut d s' = some out ∧
@@ -4767,7 +4820,7 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
       else
         ∀ tape : EntropyTape,
           ∃ steps s' out,
-            stepN steps (initV3PureState d words inp (some tape)) = some s' ∧
+            stepN steps (initV3PureState d words inp (some tape) hwEnt hwOpst) = some s' ∧
             s'.pc = HALT_ADDR ∧
             s'.cost.le (cb.eval (v3PureInputSize d inp)) ∧
             decodeV3PureOut d s' = some out ∧
@@ -4779,12 +4832,12 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
     d.productive = true ∧
     (∃ initSt, v3StreamInitState d = some initSt ∧ v3StreamDomain d initSt) ∧
     v3StreamHyperObligation d words ∧
-    (∀ (st inp : List V3Val),
+    (∀ (st inp : List V3Val) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3StreamDomain d st →
       if d.entropies.isEmpty then
         v3StreamInputsAdmissible d st inp none →
         ∃ steps s' st' out,
-          stepN steps (initV3StreamState d words st inp none) = some s' ∧
+          stepN steps (initV3StreamState d words st inp none hwEnt hwOpst) = some s' ∧
           s'.pc = HALT_ADDR ∧
           s'.cost.le (cb.eval (v3StreamInputSize d inp)) ∧
           decodeV3StreamOut d s' = some (st', out) ∧
@@ -4795,7 +4848,7 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
         ∀ tape : EntropyTape,
           v3StreamInputsAdmissible d st inp (some tape) →
           ∃ steps s' st' out,
-            stepN steps (initV3StreamState d words st inp (some tape)) = some s' ∧
+            stepN steps (initV3StreamState d words st inp (some tape) hwEnt hwOpst) = some s' ∧
             s'.pc = HALT_ADDR ∧
             s'.cost.le (cb.eval (v3StreamInputSize d inp)) ∧
             decodeV3StreamOut d s' = some (st', out) ∧
@@ -4805,44 +4858,45 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
   | .relate d =>
     cb.valid ∧
     words.length ≤ MAX_CODE_WORDS ∧
-    -- 1. Forward & inverse execution on all related pairs
-    (∀ a b : V3Val,
+    -- 1. Forward & inverse execution on all related pairs across ALL Zkr hardware entropy tapes
+    (∀ (a b : V3Val) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3RelateHolds d a b →
       let sz := max (v3RelateValSize a) (v3RelateValSize b)
       (∃ stepsF sF,
-        stepN stepsF (initV3RelateState d words false a) = some sF ∧
+        stepN stepsF (initV3RelateState d words false a hwEnt hwOpst) = some sF ∧
         sF.pc = HALT_ADDR ∧
         sF.cost.le (cb.eval sz) ∧
         decodeV3RelateOut d false sF = some (0#64, some b)) ∧
       (∃ stepsI sI,
-        stepN stepsI (initV3RelateState d words true b) = some sI ∧
+        stepN stepsI (initV3RelateState d words true b hwEnt hwOpst) = some sI ∧
         sI.pc = HALT_ADDR ∧
         sI.cost.le (cb.eval sz) ∧
         decodeV3RelateOut d true sI = some (0#64, some a))) ∧
     -- 2. Mandatory clean rejection (`status = 1#64`) within `cb` on ALL invalid / non-canonical inputs
-    (∀ a : V3Val,
+    (∀ (a : V3Val) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       V3Val.hasType d.structs d.enums a d.lhs.ty →
       (¬ ∃ b : V3Val, v3RelateHolds d a b) →
       ∃ stepsF sF,
-        stepN stepsF (initV3RelateState d words false a) = some sF ∧
+        stepN stepsF (initV3RelateState d words false a hwEnt hwOpst) = some sF ∧
         sF.pc = HALT_ADDR ∧
         sF.cost.le (cb.eval (v3RelateValSize a)) ∧
         decodeV3RelateOut d false sF = some (1#64, none)) ∧
-    (∀ b : V3Val,
+    (∀ (b : V3Val) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       V3Val.hasType d.structs d.enums b d.rhs.ty →
       (¬ ∃ a : V3Val, v3RelateHolds d a b) →
       ∃ stepsI sI,
-        stepN stepsI (initV3RelateState d words true b) = some sI ∧
+        stepN stepsI (initV3RelateState d words true b hwEnt hwOpst) = some sI ∧
         sI.pc = HALT_ADDR ∧
         sI.cost.le (cb.eval (v3RelateValSize b)) ∧
         decodeV3RelateOut d true sI = some (1#64, none)) ∧
-    -- 3. `RoundTripSound` bound DIRECTLY to binary-backed `v3RelateRunBin` (zero existential disconnect!)
-    Wrela.Core.RelationsAndOwnership.RoundTripSound
-      { rel := v3RelateHolds d
-        fwd := v3RelateRunBin d words cb false
-        inv := v3RelateRunBin d words cb true } ∧
-    -- 4. Evaluate EVERY declared `roundtrip` clause against `words` (`encode := fwdBin`, `decode := invBin`)
-    (∀ rt ∈ d.roundtrips,
+    -- 3. `RoundTripSound` bound DIRECTLY to binary-backed `v3RelateRunBin` across ALL Zkr tapes
+    (∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+      Wrela.Core.RelationsAndOwnership.RoundTripSound
+        { rel := v3RelateHolds d
+          fwd := fun v => v3RelateRunBin d words cb false v hwEnt hwOpst
+          inv := fun v => v3RelateRunBin d words cb true v hwEnt hwOpst }) ∧
+    -- 4. Evaluate EVERY declared `roundtrip` clause against `words` across ALL Zkr tapes
+    (∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst), ∀ rt ∈ d.roundtrips,
       let paramBs := evalV3Params d.structs d.enums d.defs d.params
       let envRt : V3Env :=
         { vars      := paramBs
@@ -4850,8 +4904,8 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
           defs      := d.defs
           structs   := d.structs
           enums     := d.enums
-          relateFwd := some (v3RelateRunBin d words cb false)
-          relateInv := some (v3RelateRunBin d words cb true) }
+          relateFwd := some (fun v => v3RelateRunBin d words cb false v hwEnt hwOpst)
+          relateInv := some (fun v => v3RelateRunBin d words cb true v hwEnt hwOpst) }
       evalV3Pred envRt rt.body)
   | .protocol d =>
     d.roles ≠ [] ∧
@@ -4861,13 +4915,12 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
     words.length ≤ MAX_CODE_WORDS ∧
     d.children ≠ [] ∧
     d.maxHops ≤ MAX_HOPS_LIMIT ∧
-    (∀ (st : List (List V3Val)) (cmd : Word) (args : List V3Val),
+    (∀ (st : List (List V3Val)) (cmd : Word) (args : List V3Val)
+       (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3ComposeDomain d st →
       v3ComposeCmdArgsValid d cmd args →
-      let ehParams := (lookupV3ExposedHandler d.exposedHandlers cmd.toNat).map (·.params) |>.getD []
-      let (a0, a1, a2, extraWords) := encodeV3HandlerArgs d.structs d.enums ehParams args
       ∃ steps s' out,
-        stepN steps (initMachineState words (encodeV3ComposeState d st ++ extraWords) cmd a0 a1 a2) = some s' ∧
+        stepN steps (initV3ComposeState d words st cmd args hwEnt hwOpst) = some s' ∧
         s'.pc = HALT_ADDR ∧
         s'.cost.le (cb.eval (v3ComposeStateSize d)) ∧
         (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
@@ -4880,11 +4933,12 @@ def TotalCorrectV3Spec (spec : V3Spec) (words : List InstWord) (cb : CostBound) 
     d.populations ≠ [] ∧
     d.rules ≠ [] ∧
     v3CrnRulesWellFormed d ∧
-    (∀ (st : List V3Val) (cmd : Word) (args : List V3Val),
+    (∀ (st : List V3Val) (cmd : Word) (args : List V3Val)
+       (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3CrnDomain d st →
       v3CmdArgsValid d.toMachineView cmd args →
       ∃ steps s' out,
-        stepN steps (initV3MachineState d.toMachineView words st cmd args none) = some s' ∧
+        stepN steps (initV3MachineState d.toMachineView words st cmd args none hwEnt hwOpst) = some s' ∧
         s'.pc = HALT_ADDR ∧
         s'.cost.le (cb.eval (v3CrnStateSize d)) ∧
         (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
@@ -4987,59 +5041,64 @@ def WithinBudgetV3Spec (spec : V3Spec) (deploy : DeployBudgetV3Spec) (cb : CostB
    | _ => True)
 
 /-- Direct binary-level effect-count deploy budget obligation: asserts that every halted RV64IM
-    transition of `words` emits at most `deploy.maxEffects` effects (`(s'.getReg .x12).toNat ≤ deploy.maxEffects`). -/
+    transition of `words` emits at most `deploy.maxEffects` effects (`(s'.getReg .x12).toNat ≤ deploy.maxEffects`)
+    across ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def WithinEffectBudgetV3Spec (spec : V3Spec) (deploy : DeployBudgetV3Spec)
     (words : List InstWord) : Prop :=
   match spec with
   | .machine d =>
-    ∀ st cmd args,
+    ∀ (st : List V3Val) (cmd : Word) (args : List V3Val)
+      (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3MachineDomain d st → v3CmdArgsValid d cmd args →
       if d.entropies.isEmpty then
         ∃ steps s',
-          stepN steps (initV3MachineState d words st cmd args none) = some s' ∧
+          stepN steps (initV3MachineState d words st cmd args none hwEnt hwOpst) = some s' ∧
           s'.pc = HALT_ADDR ∧
           (s'.getReg .x12).toNat ≤ deploy.maxEffects
       else
         ∀ tape : EntropyTape,
           ∃ steps s',
-            stepN steps (initV3MachineState d words st cmd args (some tape)) = some s' ∧
+            stepN steps (initV3MachineState d words st cmd args (some tape) hwEnt hwOpst) = some s' ∧
             s'.pc = HALT_ADDR ∧
             (s'.getReg .x12).toNat ≤ deploy.maxEffects
   | .protocol d =>
-    ∀ st cmd args,
+    ∀ (st : List V3Val) (cmd : Word) (args : List V3Val)
+      (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3MachineDomain d.toMachineSpec st → v3CmdArgsValid d.toMachineSpec cmd args →
       ∃ steps s',
-        stepN steps (initV3MachineState d.toMachineSpec words st cmd args none) = some s' ∧
+        stepN steps (initV3MachineState d.toMachineSpec words st cmd args none hwEnt hwOpst) = some s' ∧
         s'.pc = HALT_ADDR ∧
         (s'.getReg .x12).toNat ≤ deploy.maxEffects
   | .compose d =>
-    ∀ st cmd args,
+    ∀ (st : List (List V3Val)) (cmd : Word) (args : List V3Val)
+      (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3ComposeDomain d st → v3ComposeCmdArgsValid d cmd args →
-      let ehParams := (lookupV3ExposedHandler d.exposedHandlers cmd.toNat).map (·.params) |>.getD []
-      let (a0, a1, a2, extraWords) := encodeV3HandlerArgs d.structs d.enums ehParams args
       ∃ steps s',
-        stepN steps (initMachineState words (encodeV3ComposeState d st ++ extraWords) cmd a0 a1 a2) = some s' ∧
+        stepN steps (initV3ComposeState d words st cmd args hwEnt hwOpst) = some s' ∧
         s'.pc = HALT_ADDR ∧
         (s'.getReg .x12).toNat ≤ deploy.maxEffects
   | .crn d =>
-    ∀ st cmd args,
+    ∀ (st : List V3Val) (cmd : Word) (args : List V3Val)
+      (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
       v3CrnDomain d st → v3CmdArgsValid d.toMachineView cmd args →
       ∃ steps s',
-        stepN steps (initV3MachineState d.toMachineView words st cmd args none) = some s' ∧
+        stepN steps (initV3MachineState d.toMachineView words st cmd args none hwEnt hwOpst) = some s' ∧
         s'.pc = HALT_ADDR ∧
         (s'.getReg .x12).toNat ≤ deploy.maxEffects
   | _ => True
 
 /-- Direct randomized expected-step deploy budget obligation over any `FinDist EntropyTape`
-    grounded in `Wrela.Core.HyperProbReflect.expectedSteps` and `NNRat.le`. -/
+    grounded in `Wrela.Core.HyperProbReflect.expectedSteps` and `NNRat.le`, universally
+    quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`. -/
 def WithinExpectedStepsV3Spec (spec : V3Spec) (deploy : DeployBudgetV3Spec)
     (words : List InstWord) (tapeD : FinDist EntropyTape) : Prop :=
   match spec, deploy.expectedStepsNum, deploy.expectedStepsDen with
   | .pure d, some num, some den =>
     ∃ (hden : 0 < den) (stepsOf : List V3Val → EntropyTape → Nat),
-      (∀ inp tape, v3PureDomain d inp →
+      (∀ (inp : List V3Val) (tape : EntropyTape) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+        v3PureDomain d inp →
         ∃ s', stepN (stepsOf inp tape)
-          (initV3PureState d words inp (if d.entropies.isEmpty then none else some tape)) = some s' ∧
+          (initV3PureState d words inp (if d.entropies.isEmpty then none else some tape) hwEnt hwOpst) = some s' ∧
           s'.pc = HALT_ADDR) ∧
       ExpectedStepsBound (v3PureDomain d) tapeD stepsOf (fun _ => ⟨num, den, hden⟩)
   | _, _, _ => True
@@ -5490,7 +5549,7 @@ private theorem specImpossibleV3Machine_blocks
   rintro ⟨htc, hnv⟩
   rcases himp with ⟨st, cmd, args, hdom, hargs, hno⟩ | hnotExt | ⟨hsec, c1, c2, hpub, hconf⟩ | hnotNv
   · obtain ⟨_, _, _, _, _, _, hrun⟩ := htc
-    have hstep := hrun st cmd args hdom hargs
+    have hstep := hrun st cmd args (fun _ => 0#64) (fun _ => .es16) hdom hargs
     cases hent : d.entropies.isEmpty with
     | true =>
       simp only [hent, ↓reduceIte] at hstep hno
@@ -5509,14 +5568,14 @@ private theorem specImpossibleV3Machine_blocks
     | true =>
       simp only [hent, ↓reduceIte] at hniAll hconf
       obtain ⟨hdeclEq, hdiff⟩ := hconf
-      have hstep1 := hrun c1.st c1.cmd c1.args hpub.1 hpub.2.2.1
-      have hstep2 := hrun c2.st c2.cmd c2.args hpub.2.1 hpub.2.2.2.1
+      have hstep1 := hrun c1.st c1.cmd c1.args (fun _ => 0#64) (fun _ => .es16) hpub.1 hpub.2.2.1
+      have hstep2 := hrun c2.st c2.cmd c2.args (fun _ => 0#64) (fun _ => .es16) hpub.2.1 hpub.2.2.2.1
       simp only [hent, ↓reduceIte] at hstep1 hstep2
       obtain ⟨k1, s1, out1, hr1, hh1, _, _, hd1, _, hv1⟩ := hstep1
       obtain ⟨k2, s2, out2, hr2, hh2, _, _, hd2, _, hv2⟩ := hstep2
       obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
       obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
-      have hni := (hniAll c1.cmd).2 c1 c2
+      have hni := (hniAll (fun _ => 0#64) (fun _ => .es16) c1.cmd).2 c1 c2
         { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s1, trace := tr1, cost := s1.cost }
         { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s2, trace := tr2, cost := s2.cost }
         ⟨rfl, hpub⟩ hdeclEq
@@ -5540,14 +5599,14 @@ private theorem specImpossibleV3Machine_blocks
     | false =>
       simp only [hent, Bool.false_eq_true, ↓reduceIte] at hniAll hconf
       obtain ⟨tape, hdeclEq, hdiff⟩ := hconf
-      have hstep1 := hrun c1.st c1.cmd c1.args hpub.1 hpub.2.2.1
-      have hstep2 := hrun c2.st c2.cmd c2.args hpub.2.1 hpub.2.2.2.1
+      have hstep1 := hrun c1.st c1.cmd c1.args (fun _ => 0#64) (fun _ => .es16) hpub.1 hpub.2.2.1
+      have hstep2 := hrun c2.st c2.cmd c2.args (fun _ => 0#64) (fun _ => .es16) hpub.2.1 hpub.2.2.2.1
       simp only [hent, Bool.false_eq_true, ↓reduceIte] at hstep1 hstep2
       obtain ⟨k1, s1, out1, hr1, hh1, _, _, hd1, _, hv1⟩ := hstep1 tape
       obtain ⟨k2, s2, out2, hr2, hh2, _, _, hd2, _, hv2⟩ := hstep2 tape
       obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
       obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
-      have hni := (hniAll tape c1.cmd).2 c1 c2
+      have hni := (hniAll (fun _ => 0#64) (fun _ => .es16) tape c1.cmd).2 c1 c2
         { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s1, trace := tr1, cost := s1.cost }
         { pubOut := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s2, trace := tr2, cost := s2.cost }
         ⟨rfl, hpub⟩ hdeclEq
@@ -5583,7 +5642,7 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
   | pure d =>
     rcases himp with ⟨inp, hdom, hno⟩ | ⟨hsec, in1, in2, hd1, hd2, hpubEq, hdiff⟩ | hnotNv
     · obtain ⟨_, _, _, hrun⟩ := htc
-      obtain ⟨_, _, hstep⟩ := hrun inp hdom
+      obtain ⟨_, _, hstep⟩ := hrun inp (fun _ => 0#64) (fun _ => .es16) hdom
       cases hent : d.entropies.isEmpty with
       | true =>
         simp only [hent, ↓reduceIte] at hstep hno
@@ -5597,8 +5656,8 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
     · obtain ⟨_, _, hhyp, hrun⟩ := htc
       have hni := hhyp.1
       simp only [hsec, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hni
-      obtain ⟨_, _, hstep1⟩ := hrun in1 hd1
-      obtain ⟨_, _, hstep2⟩ := hrun in2 hd2
+      obtain ⟨_, _, hstep1⟩ := hrun in1 (fun _ => 0#64) (fun _ => .es16) hd1
+      obtain ⟨_, _, hstep2⟩ := hrun in2 (fun _ => 0#64) (fun _ => .es16) hd2
       cases hent : d.entropies.isEmpty with
       | true =>
         simp only [hent, ↓reduceIte] at hni hstep1 hstep2 hdiff
@@ -5606,7 +5665,7 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
         obtain ⟨k2, s2, out2, hr2, hh2, _, hdec2, hv2⟩ := hstep2
         obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
         obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
-        have hres := hni.2 in1 in2
+        have hres := (hni (fun _ => 0#64) (fun _ => .es16)).2 in1 in2
           { pubOut := (decodeV3PureOut d s1).map (projectPublicDecls d.structs d.enums d.outputs)
             trace := tr1, cost := s1.cost }
           { pubOut := (decodeV3PureOut d s2).map (projectPublicDecls d.structs d.enums d.outputs)
@@ -5624,7 +5683,7 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
         obtain ⟨k2, s2, out2, hr2, hh2, _, hdec2, hv2⟩ := hstep2 tape
         obtain ⟨tr1, hobs1⟩ := exists_stepNWithObs_of_stepN hr1
         obtain ⟨tr2, hobs2⟩ := exists_stepNWithObs_of_stepN hr2
-        have hres := (hni tape).2 in1 in2
+        have hres := (hni (fun _ => 0#64) (fun _ => .es16) tape).2 in1 in2
           { pubOut := (decodeV3PureOut d s1).map (projectPublicDecls d.structs d.enums d.outputs)
             trace := tr1, cost := s1.cost }
           { pubOut := (decodeV3PureOut d s2).map (projectPublicDecls d.structs d.enums d.outputs)
@@ -5644,7 +5703,7 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
       rw [hnonProd] at hprod
       exact Bool.noConfusion hprod
     · obtain ⟨_, _, _, _, _, hrun⟩ := htc
-      have hstep := hrun st inp hdom
+      have hstep := hrun st inp (fun _ => 0#64) (fun _ => .es16) hdom
       cases hent : d.entropies.isEmpty with
       | true =>
         simp only [hent, ↓reduceIte] at hstep hno
@@ -5659,19 +5718,20 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
     · exact hnotNv hnv
   | relate d =>
     obtain ⟨_, hlen, hbi, _⟩ := htc
-    have hcodeNone : ∀ isInv v, (initV3RelateState d words isInv v).code HALT_ADDR = none := by
+    have hcodeNone : ∀ isInv v,
+        (initV3RelateState d words isInv v (fun _ => 0#64) (fun _ => .es16)).code HALT_ADDR = none := by
       intro isInv v
       exact loadWords_haltAddr_none words hlen
     rcases himp with ⟨a, b1, b2, h1, h2, hne⟩ | ⟨a1, a2, b, h1, h2, hne⟩ | hnotNv
-    · obtain ⟨⟨k1, s1, hr1, hh1, _, hd1⟩, _⟩ := hbi a b1 h1
-      obtain ⟨⟨k2, s2, hr2, hh2, _, hd2⟩, _⟩ := hbi a b2 h2
+    · obtain ⟨⟨k1, s1, hr1, hh1, _, hd1⟩, _⟩ := hbi a b1 (fun _ => 0#64) (fun _ => .es16) h1
+      obtain ⟨⟨k2, s2, hr2, hh2, _, hd2⟩, _⟩ := hbi a b2 (fun _ => 0#64) (fun _ => .es16) h2
       have ⟨_, hsEq⟩ := stepN_halt_unique (hcodeNone false a) hr1 hh1 hr2 hh2
       rw [hsEq] at hd1
       rw [hd1] at hd2
       simp only [Option.some.injEq, Prod.mk.injEq] at hd2
       exact hne hd2.2
-    · obtain ⟨_, ⟨k1, s1, hr1, hh1, _, hd1⟩⟩ := hbi a1 b h1
-      obtain ⟨_, ⟨k2, s2, hr2, hh2, _, hd2⟩⟩ := hbi a2 b h2
+    · obtain ⟨_, ⟨k1, s1, hr1, hh1, _, hd1⟩⟩ := hbi a1 b (fun _ => 0#64) (fun _ => .es16) h1
+      obtain ⟨_, ⟨k2, s2, hr2, hh2, _, hd2⟩⟩ := hbi a2 b (fun _ => 0#64) (fun _ => .es16) h2
       have ⟨_, hsEq⟩ := stepN_halt_unique (hcodeNone true b) hr1 hh1 hr2 hh2
       rw [hsEq] at hd1
       rw [hd1] at hd2
@@ -5688,20 +5748,23 @@ theorem specImpossibleV3_blocks_totalCorrectV3Spec
   | compose d =>
     rcases himp with ⟨st, cmd, args, hdom, hargs, hno⟩ | hnotNv
     · obtain ⟨_, _, _, _, hrun⟩ := htc
-      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hrun st cmd args hdom hargs
+      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ :=
+        hrun st cmd args (fun _ => 0#64) (fun _ => .es16) hdom hargs
       exact hno out ⟨hval, hpostDom⟩
     · exact hnotNv hnv
   | crn d =>
     rcases himp with ⟨st, cmd, args, hdom, hargs, hno⟩ | hnotNv
     · obtain ⟨_, _, _, _, _, hrun⟩ := htc
-      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ := hrun st cmd args hdom hargs
+      obtain ⟨_, _, out, _, _, _, _, _, hpostDom, hval⟩ :=
+        hrun st cmd args (fun _ => 0#64) (fun _ => .es16) hdom hargs
       exact hno out ⟨hval, hpostDom⟩
     · exact hnotNv hnv
 
 /-- **Proved Deploy Effect-Budget Soundness Theorem (`totalCorrect_and_withinBudget_implies_withinEffectBudget`):**
     For EVERY v3/v4/v5+ specification `spec`, combining `TotalCorrectV3Spec spec words cb` with
     `WithinBudgetV3Spec spec deploy cb` mathematically guarantees `WithinEffectBudgetV3Spec spec deploy words`:
-    every halted RV64IM transition of `words` emits at most `deploy.maxEffects` effects! -/
+    every halted RV64IM transition of `words` emits at most `deploy.maxEffects` effects
+    across ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem totalCorrect_and_withinBudget_implies_withinEffectBudget
     (spec : V3Spec) (deploy : DeployBudgetV3Spec)
     (words : List InstWord) (cb : CostBound)
@@ -5714,8 +5777,8 @@ theorem totalCorrect_and_withinBudget_implies_withinEffectBudget
   | stream _ => trivial
   | relate _ => trivial
   | machine d =>
-    intro st cmd args hdom hargs
-    have hstep := htc.2.2.2.2.2.2 st cmd args hdom hargs
+    intro st cmd args hwEnt hwOpst hdom hargs
+    have hstep := htc.2.2.2.2.2.2 st cmd args hwEnt hwOpst hdom hargs
     cases hent : d.entropies.isEmpty with
     | true =>
       simp only [hent, ↓reduceIte] at hstep heffBound ⊢
@@ -5731,22 +5794,24 @@ theorem totalCorrect_and_withinBudget_implies_withinEffectBudget
       have hle := heffBound tape st cmd args out hdom hargs hval
       exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
   | protocol d =>
-    intro st cmd args hdom hargs
-    have hstep := htc.2.2.2.2.2.2.2 st cmd args hdom hargs
+    intro st cmd args hwEnt hwOpst hdom hargs
+    have hstep := htc.2.2.2.2.2.2.2 st cmd args hwEnt hwOpst hdom hargs
     simp only [V3ProtocolSpec.toMachineSpec, List.isEmpty_nil, ↓reduceIte] at hstep
     obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := hstep
     have hlen := decodeV3MachineOut_effects_length hdec
     have hle := heffBound st cmd args out hdom hargs hval
     exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
   | compose d =>
-    intro st cmd args hdom hargs
-    obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := htc.2.2.2.2 st cmd args hdom hargs
+    intro st cmd args hwEnt hwOpst hdom hargs
+    obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ :=
+      htc.2.2.2.2 st cmd args hwEnt hwOpst hdom hargs
     have hlen := decodeV3ComposeOut_effects_length hdec
     have hle := heffBound st cmd args out hdom hargs hval
     exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
   | crn d =>
-    intro st cmd args hdom hargs
-    obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ := htc.2.2.2.2.2 st cmd args hdom hargs
+    intro st cmd args hwEnt hwOpst hdom hargs
+    obtain ⟨steps, s', out, hr, hh, _, _, hdec, _, hval⟩ :=
+      htc.2.2.2.2.2 st cmd args hwEnt hwOpst hdom hargs
     have hlen := decodeV3MachineOut_effects_length hdec
     have hle := heffBound st cmd args out hdom hargs hval
     exact ⟨steps, s', hr, hh, hlen ▸ hle⟩
@@ -5812,7 +5877,7 @@ theorem v3_secret_branch_leak_unprovable (cb : CostBound) :
         (v3MachineExtractPub v3SecretBranchMachine (v3CmdOkTy v3SecretBranchMachine 0#64))) := by
     have hh := htc.2.2.1.1
     simp [v3SecretBranchMachine, v3MachineHasSecret, V3Type.isSecretIn, V3_TYPE_FUEL, V3Type.isSecretAux] at hh
-    exact hh 0#64
+    exact hh (fun _ => 0#64) (fun _ => .es16) 0#64
   let c0 : V3MachineCall := { st := [.u64 0#64], cmd := 0#64, args := [.u64 0#64] }
   let c1 : V3MachineCall := { st := [.u64 0#64], cmd := 0#64, args := [.u64 1#64] }
   have hdom0 : v3MachineDomain v3SecretBranchMachine [.u64 0#64] := by
@@ -6214,5 +6279,1601 @@ theorem v3_nested_secret_detected :
     V3Type.isSecretIn [kpStruct] [] (.map .u64 (.graded false .sec .u64)) = true ∧
     V3Type.isSecretIn [kpStruct] [] (.named "KeyPair") = true :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-! ============================================================================
+    Section 7: Zkr Entropy-Independence Helpers (`stepNWithObs`, `*_of_noSeed`),
+    C-1 Zkr Trojan Rejection, & H-1 Live `ENTROPY_BASE` Execution Witness
+    ============================================================================ -/
+
+private theorem sameNonEntropy_symm {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
+    SameNonEntropyState s2 s1 :=
+  ⟨h.1.symm, h.2.1.symm, h.2.2.1.symm, h.2.2.2.1.symm, h.2.2.2.2.1.symm,
+   h.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.1.symm,
+   h.2.2.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.2.2.1.symm,
+   h.2.2.2.2.2.2.2.2.2.2.1.symm, h.2.2.2.2.2.2.2.2.2.2.2.symm⟩
+
+private theorem obs_eq_of_sameNonEntropy {s1 s2 : MachineState}
+    (h : SameNonEntropyState s1 s2) :
+    (∀ i, Wrela.Core.HyperProbReflect.instrMemAddr s2 i =
+          Wrela.Core.HyperProbReflect.instrMemAddr s1 i) ∧
+    (∀ i, Wrela.Core.HyperProbReflect.instrVarLatencyObs s2 i =
+          Wrela.Core.HyperProbReflect.instrVarLatencyObs s1 i) ∧
+    (∀ r, s2.getReg r = s1.getReg r) := by
+  have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by
+    unfold MachineState.getReg; rw [h.1]
+  refine ⟨fun i => ?_, fun i => ?_, hget⟩
+  · unfold Wrela.Core.HyperProbReflect.instrMemAddr instrReadFootprint instrWriteFootprint
+    cases i <;> simp [hget]
+  · unfold Wrela.Core.HyperProbReflect.instrVarLatencyObs
+    cases i <;> simp [hget]
+
+/-- Single-step trace-emitting Zkr entropy independence: for any seed-free code,
+    `stepWithObs` emits the exact same `ObsEvent` and preserves `SameNonEntropyState`
+    regardless of `entropyTape` and `seedOpstTape`. -/
+theorem stepWithObs_independent_of_entropy {s1 s2 s1' : MachineState} {ev : ObsEvent}
+    (hnoSeed : CodeNoSeed s1.code)
+    (h : SameNonEntropyState s1 s2)
+    (hstep : stepWithObs s1 = some (s1', ev)) :
+    ∃ s2', stepWithObs s2 = some (s2', ev) ∧ SameNonEntropyState s1' s2' := by
+  unfold stepWithObs at hstep ⊢
+  cases hs1 : step s1 with
+  | none => simp [hs1] at hstep
+  | some t1 =>
+    simp only [hs1, Option.some.injEq, Prod.mk.injEq] at hstep
+    obtain ⟨rfl, rfl⟩ := hstep
+    obtain ⟨t2, hs2, hsame'⟩ := step_independent_of_entropy hnoSeed h hs1
+    rw [hs2]
+    dsimp only
+    have ⟨hmemAddr, hvarLat, hget⟩ := obs_eq_of_sameNonEntropy h
+    have hcodeEq : s2.code = s1.code := h.2.2.1.symm
+    have hpcEq : s2.pc = s1.pc := h.2.2.2.1.symm
+    refine ⟨t2, ?_, hsame'⟩
+    rw [hcodeEq, hpcEq]
+    cases hw : s1.code s1.pc with
+    | none => rfl
+    | some w =>
+      dsimp only
+      cases hd : decode w with
+      | some i =>
+        dsimp only
+        rw [hmemAddr i, hvarLat i]
+      | none =>
+        dsimp only
+        cases hx : decodeExt w with
+        | none => rfl
+        | some ext =>
+          cases ext <;> simp [hget]
+
+private theorem stepNWithObs_independent_of_entropy_same {n : Nat}
+    {s1 s2 s1' : MachineState} {tr : List ObsEvent}
+    (hnoSeed : CodeNoSeed s1.code)
+    (h : SameNonEntropyState s1 s2)
+    (hrun : stepNWithObs n s1 = some (s1', tr)) :
+    ∃ s2', stepNWithObs n s2 = some (s2', tr) ∧ SameNonEntropyState s1' s2' := by
+  induction n generalizing s1 s2 tr with
+  | zero =>
+    simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hrun
+    obtain ⟨rfl, rfl⟩ := hrun
+    exact ⟨s2, rfl, h⟩
+  | succ m ih =>
+    unfold stepNWithObs at hrun ⊢
+    cases h1 : stepWithObs s1 with
+    | none => simp [h1] at hrun
+    | some p1 =>
+      rcases p1 with ⟨t1, ev⟩
+      simp only [h1] at hrun
+      cases h2 : stepNWithObs m t1 with
+      | none => simp [h2] at hrun
+      | some p2 =>
+        rcases p2 with ⟨f1, trRest⟩
+        simp only [h2, Option.some.injEq, Prod.mk.injEq] at hrun
+        obtain ⟨rfl, rfl⟩ := hrun
+        obtain ⟨t2, hobs2, htsame⟩ := stepWithObs_independent_of_entropy hnoSeed h h1
+        have hstep1 : step s1 = some t1 := by
+          have hf := stepWithObs_fst_eq_step s1
+          rw [h1] at hf
+          exact hf.symm
+        have hns1 : CodeNoSeed t1.code := by rw [step_code hstep1]; exact hnoSeed
+        obtain ⟨s2', hrest2, hfin⟩ := ih hns1 htsame h2
+        rw [hobs2]
+        dsimp only
+        rw [hrest2]
+        exact ⟨s2', rfl, hfin⟩
+
+/-- Multi-step trace-emitting Zkr entropy independence: for any seed-free program
+    (`CodeNoSeed s.code`), `stepNWithObs` produces bit-identical `(regs, mem, pc, cost)`
+    AND identical `ObsEvent` traces for ALL hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem stepNWithObs_independent_of_entropy {n : Nat} {s s' : MachineState} {tr : List ObsEvent}
+    (hnoSeed : CodeNoSeed s.code)
+    (hrun : stepNWithObs n s = some (s', tr))
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    ∃ s2',
+      stepNWithObs n { s with entropyTape := hwEnt, seedOpstTape := hwOpst } = some (s2', tr) ∧
+      s2'.regs = s'.regs ∧
+      s2'.mem = s'.mem ∧
+      s2'.pc = s'.pc ∧
+      s2'.cost = s'.cost ∧
+      SameNonEntropyState s' s2' := by
+  have hinit : SameNonEntropyState s { s with entropyTape := hwEnt, seedOpstTape := hwOpst } :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨s2', hrun2, hsame⟩ := stepNWithObs_independent_of_entropy_same hnoSeed hinit hrun
+  exact ⟨s2', hrun2, hsame.1.symm, hsame.2.1.symm, hsame.2.2.2.1.symm, hsame.2.2.2.2.1.symm, hsame⟩
+
+private theorem runUntilHaltAux_independent_of_entropy_same {k : Nat} {s1 s2 : MachineState}
+    (hnoSeed : CodeNoSeed s1.code) (hsame : SameNonEntropyState s1 s2) :
+    (∀ s1', runUntilHaltAux k s1 = some s1' →
+      ∃ s2', runUntilHaltAux k s2 = some s2' ∧ SameNonEntropyState s1' s2') ∧
+    (runUntilHaltAux k s1 = none → runUntilHaltAux k s2 = none) := by
+  induction k generalizing s1 s2 with
+  | zero =>
+    have hpc : s2.pc = s1.pc := hsame.2.2.2.1.symm
+    constructor
+    · intro s1' h
+      unfold runUntilHaltAux at h ⊢
+      rw [hpc]
+      split at h
+      · next hH => simp only [Option.some.injEq] at h; subst h; simp [hH]; exact hsame
+      · cases h
+    · intro h
+      unfold runUntilHaltAux at h ⊢
+      rw [hpc]
+      split at h
+      · cases h
+      · next hH => simp [hH]
+  | succ m ih =>
+    have hpc : s2.pc = s1.pc := hsame.2.2.2.1.symm
+    have hnoSeed2 : CodeNoSeed s2.code := by rw [hsame.2.2.1.symm]; exact hnoSeed
+    constructor
+    · intro s1' h
+      unfold runUntilHaltAux at h ⊢
+      rw [hpc]
+      split at h
+      · next hH => simp only [Option.some.injEq] at h; subst h; simp [hH]; exact hsame
+      · next hH =>
+        simp only [hH]
+        cases hs1 : step s1 with
+        | none => rw [hs1] at h; cases h
+        | some t1 =>
+          rw [hs1] at h
+          dsimp only at h
+          obtain ⟨t2, hs2, htsame⟩ := step_independent_of_entropy hnoSeed hsame hs1
+          rw [hs2]
+          dsimp only
+          have hns1 : CodeNoSeed t1.code := by rw [step_code hs1]; exact hnoSeed
+          exact (ih hns1 htsame).1 s1' h
+    · intro h
+      unfold runUntilHaltAux at h ⊢
+      rw [hpc]
+      split at h
+      · cases h
+      · next hH =>
+        simp only [hH]
+        cases hs1 : step s1 with
+        | none =>
+          cases hs2 : step s2 with
+          | none => rfl
+          | some t2 =>
+            obtain ⟨t1, ht1, _⟩ := step_independent_of_entropy hnoSeed2 (sameNonEntropy_symm hsame) hs2
+            rw [hs1] at ht1; cases ht1
+        | some t1 =>
+          rw [hs1] at h
+          dsimp only at h
+          obtain ⟨t2, hs2, htsame⟩ := step_independent_of_entropy hnoSeed hsame hs1
+          rw [hs2]
+          dsimp only
+          have hns1 : CodeNoSeed t1.code := by rw [step_code hs1]; exact hnoSeed
+          exact (ih hns1 htsame).2 h
+
+private theorem decodeV3PureOut_sameNonEntropy {d : V3PureSpec} {s1 s2 : MachineState}
+    (h : SameNonEntropyState s1 s2) :
+    decodeV3PureOut d s2 = decodeV3PureOut d s1 := by
+  have hget : s2.getReg .x10 = s1.getReg .x10 := by unfold MachineState.getReg; rw [h.1]
+  unfold decodeV3PureOut
+  rw [hget, h.2.1]
+
+private theorem decodeV3MachineOut_sameNonEntropy {d : V3MachineSpec} {okTy : V3Type}
+    {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
+    decodeV3MachineOut d okTy s2 = decodeV3MachineOut d okTy s1 := by
+  have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [h.1]
+  unfold decodeV3MachineOut
+  rw [hget .x10, hget .x11, hget .x12, h.2.1]
+
+private theorem v3MachineExtractPub_sameNonEntropy {d : V3MachineSpec} {okTy : V3Type}
+    {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
+    v3MachineExtractPub d okTy s2 = v3MachineExtractPub d okTy s1 := by
+  have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [h.1]
+  unfold v3MachineExtractPub
+  rw [hget .x10, hget .x11, hget .x12, h.2.1]
+
+private theorem decodeV3StreamOut_sameNonEntropy {d : V3StreamSpec} {s1 s2 : MachineState}
+    (h : SameNonEntropyState s1 s2) :
+    decodeV3StreamOut d s2 = decodeV3StreamOut d s1 := by
+  unfold decodeV3StreamOut
+  rw [h.2.1]
+
+private theorem decodeV3RelateOut_sameNonEntropy {d : V3RelateSpec} {isInv : Bool}
+    {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
+    decodeV3RelateOut d isInv s2 = decodeV3RelateOut d isInv s1 := by
+  have hget : s2.getReg .x10 = s1.getReg .x10 := by unfold MachineState.getReg; rw [h.1]
+  unfold decodeV3RelateOut
+  rw [hget, h.2.1]
+
+private theorem decodeV3ComposeOut_sameNonEntropy {d : V3ComposeSpec} {cmd : Word}
+    {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
+    decodeV3ComposeOut d cmd s2 = decodeV3ComposeOut d cmd s1 := by
+  have hget : ∀ r, s2.getReg r = s1.getReg r := fun r => by unfold MachineState.getReg; rw [h.1]
+  unfold decodeV3ComposeOut
+  rw [hget .x10, hget .x11, hget .x12, h.2.1]
+
+private theorem v3RelateRunBin_independent_of_entropy
+    {d : V3RelateSpec} {words : List InstWord} {cb : CostBound}
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (isInv : Bool) (v : V3Val) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    v3RelateRunBin d words cb isInv v hwEnt hwOpst = v3RelateRunBin d words cb isInv v := by
+  unfold v3RelateRunBin
+  dsimp only
+  by_cases hty : (!V3Val.hasTypeBool d.structs d.enums V3_TYPE_FUEL v (if isInv then d.rhs.ty else d.lhs.ty)) = true
+  · simp only [hty, ↓reduceIte]
+  · simp only [hty]
+    have hcode : CodeNoSeed (initV3RelateState d words isInv v).code :=
+      codeNoSeed_loadWords CODE_BASE words hnoSeed
+    have hsame : SameNonEntropyState (initV3RelateState d words isInv v)
+        (initV3RelateState d words isInv v hwEnt hwOpst) :=
+      ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    cases hdef : runUntilHaltAux
+        (cb.totalSteps (max (v3RelateValSize v) (max (v3TypeSizeRange d.lhs.ty).2 (v3TypeSizeRange d.rhs.ty).2)))
+        (initV3RelateState d words isInv v) with
+    | none =>
+      have hhw := (runUntilHaltAux_independent_of_entropy_same hcode hsame).2 hdef
+      rw [hhw]
+    | some s1 =>
+      obtain ⟨s2, hhw, hfin⟩ := (runUntilHaltAux_independent_of_entropy_same hcode hsame).1 s1 hdef
+      rw [hhw]
+      dsimp only
+      rw [decodeV3RelateOut_sameNonEntropy hfin]
+
+private theorem rv64RunOutcome_iff_of_sameNonEntropy {In PubOut : Type}
+    {init1 init2 : In → MachineState} {haltAddr : Word} {extractPub : MachineState → PubOut}
+    (hnoSeed : ∀ inp, CodeNoSeed (init1 inp).code)
+    (hsame : ∀ inp, SameNonEntropyState (init1 inp) (init2 inp))
+    (hextract : ∀ s1 s2, SameNonEntropyState s1 s2 → extractPub s2 = extractPub s1) :
+    ∀ inp out,
+      Rv64RunOutcome init1 haltAddr extractPub inp out ↔
+      Rv64RunOutcome init2 haltAddr extractPub inp out := by
+  intro inp out
+  constructor
+  · rintro ⟨steps, s1', hrun1, hh1, hout1, hcost1⟩
+    obtain ⟨s2', hrun2, hfin⟩ :=
+      stepNWithObs_independent_of_entropy_same (hnoSeed inp) (hsame inp) hrun1
+    exact ⟨steps, s2', hrun2, hfin.2.2.2.1.symm.trans hh1,
+      hout1.trans (hextract _ _ hfin).symm, hcost1.trans hfin.2.2.2.2.1⟩
+  · rintro ⟨steps, s2', hrun2, hh2, hout2, hcost2⟩
+    have hns2 : CodeNoSeed (init2 inp).code := by
+      rw [(hsame inp).2.2.1.symm]; exact hnoSeed inp
+    obtain ⟨s1', hrun1, hfin⟩ :=
+      stepNWithObs_independent_of_entropy_same hns2 (sameNonEntropy_symm (hsame inp)) hrun2
+    exact ⟨steps, s1', hrun1, hfin.2.2.2.1.symm.trans hh2,
+      hout2.trans (hextract _ _ hfin).symm, hcost2.trans hfin.2.2.2.2.1⟩
+
+private theorem declassifyingNI_of_outcome_iff {In PubOut Decl : Type}
+    {publicEq : In → In → Prop} {declFn : In → Decl}
+    {R1 R2 : In → RunOutcome PubOut → Prop}
+    (hiff : ∀ inp out, R1 inp out ↔ R2 inp out)
+    (h : DeclassifyingNI publicEq declFn R1) :
+    DeclassifyingNI publicEq declFn R2 := by
+  refine ⟨fun i1 i2 hp hd => ?_, fun i1 i2 o1 o2 hp hd h1 h2 => ?_⟩
+  · have ht := h.1 i1 i2 hp hd
+    constructor
+    · rintro ⟨o1, ho1⟩
+      obtain ⟨o2, ho2⟩ := ht.mp ⟨o1, (hiff i1 o1).mpr ho1⟩
+      exact ⟨o2, (hiff i2 o2).mp ho2⟩
+    · rintro ⟨o2, ho2⟩
+      obtain ⟨o1, ho1⟩ := ht.mpr ⟨o2, (hiff i2 o2).mpr ho2⟩
+      exact ⟨o1, (hiff i1 o1).mp ho1⟩
+  · exact h.2 i1 i2 o1 o2 hp hd ((hiff i1 o1).mpr h1) ((hiff i2 o2).mpr h2)
+
+private theorem constantTimeNI_of_outcome_iff {In PubOut : Type}
+    {publicEq : In → In → Prop}
+    {R1 R2 : In → RunOutcome PubOut → Prop}
+    (hiff : ∀ inp out, R1 inp out ↔ R2 inp out)
+    (h : ConstantTimeNI publicEq R1) :
+    ConstantTimeNI publicEq R2 := by
+  refine ⟨fun i1 i2 hp => ?_, fun i1 i2 o1 o2 hp h1 h2 => ?_⟩
+  · have ht := h.1 i1 i2 hp
+    constructor
+    · rintro ⟨o1, ho1⟩
+      obtain ⟨o2, ho2⟩ := ht.mp ⟨o1, (hiff i1 o1).mpr ho1⟩
+      exact ⟨o2, (hiff i2 o2).mp ho2⟩
+    · rintro ⟨o2, ho2⟩
+      obtain ⟨o1, ho1⟩ := ht.mpr ⟨o2, (hiff i2 o2).mpr ho2⟩
+      exact ⟨o1, (hiff i1 o1).mp ho1⟩
+  · exact h.2 i1 i2 o1 o2 hp ((hiff i1 o1).mpr h1) ((hiff i2 o2).mpr h2)
+
+private theorem initV3PureState_sameNonEntropy (d : V3PureSpec) (words : List InstWord)
+    (inp : List V3Val) (t : Option EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    SameNonEntropyState (initV3PureState d words inp t)
+      (initV3PureState d words inp t hwEnt hwOpst) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem initV3MachineState_sameNonEntropy (d : V3MachineSpec) (words : List InstWord)
+    (st : List V3Val) (cmd : Word) (args : List V3Val) (t : Option EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    SameNonEntropyState (initV3MachineState d words st cmd args t)
+      (initV3MachineState d words st cmd args t hwEnt hwOpst) := by
+  unfold initV3MachineState
+  cases t with
+  | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | some tape =>
+    dsimp only
+    split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem initV3MachineState_code (d : V3MachineSpec) (words : List InstWord)
+    (st : List V3Val) (cmd : Word) (args : List V3Val) (t : Option EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    (initV3MachineState d words st cmd args t hwEnt hwOpst).code = loadWords CODE_BASE words := by
+  unfold initV3MachineState
+  cases t with
+  | none => rfl
+  | some tape =>
+    dsimp only
+    split <;> rfl
+
+private theorem initV3StreamState_sameNonEntropy (d : V3StreamSpec) (words : List InstWord)
+    (st inp : List V3Val) (t : Option EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    SameNonEntropyState (initV3StreamState d words st inp t)
+      (initV3StreamState d words st inp t hwEnt hwOpst) := by
+  unfold initV3StreamState
+  cases t with
+  | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | some tape =>
+    dsimp only
+    split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem initV3StreamState_code (d : V3StreamSpec) (words : List InstWord)
+    (st inp : List V3Val) (t : Option EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    (initV3StreamState d words st inp t hwEnt hwOpst).code = loadWords CODE_BASE words := by
+  unfold initV3StreamState
+  cases t with
+  | none => rfl
+  | some tape =>
+    dsimp only
+    split <;> rfl
+
+private theorem initV3RecoverState_sameNonEntropy (d : V3MachineSpec) (words : List InstWord)
+    (ws : List Word) (recoverCmd : Word) (t : Option EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    SameNonEntropyState (initV3RecoverState d words ws recoverCmd t)
+      (initV3RecoverState d words ws recoverCmd t hwEnt hwOpst) := by
+  unfold initV3RecoverState
+  cases t with
+  | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | some tape =>
+    dsimp only
+    split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem initV3RecoverState_code (d : V3MachineSpec) (words : List InstWord)
+    (ws : List Word) (recoverCmd : Word) (t : Option EntropyTape)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    (initV3RecoverState d words ws recoverCmd t hwEnt hwOpst).code = loadWords CODE_BASE words := by
+  unfold initV3RecoverState
+  cases t with
+  | none => rfl
+  | some tape =>
+    dsimp only
+    split <;> rfl
+
+/-! ### Seed-Free (`CodeNoSeed`) Constructor Helpers for All 7 `V3Spec` Kinds -/
+
+/-- Lift any seed-free default-tape pure hyperproperty proof to universal `(hwEnt, hwOpst)`. -/
+theorem v3PureHyperObligation_of_noSeed {d : V3PureSpec} {words : List InstWord}
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hniDef :
+      if !v3PureHasSecret d then True
+      else if d.entropies.isEmpty then
+        ConstantTimeNI
+          (fun in1 in2 =>
+            v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
+            projectPublicDecls d.structs d.enums d.inputs in1 =
+              projectPublicDecls d.structs d.enums d.inputs in2)
+          (Rv64RunOutcome
+            (fun inp => initV3PureState d words inp none)
+            HALT_ADDR
+            (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.structs d.enums d.outputs)))
+      else
+        ∀ tape : EntropyTape,
+          ConstantTimeNI
+            (fun in1 in2 =>
+              v3PureDomain d in1 ∧ v3PureDomain d in2 ∧
+              projectPublicDecls d.structs d.enums d.inputs in1 =
+                projectPublicDecls d.structs d.enums d.inputs in2)
+            (Rv64RunOutcome
+              (fun inp => initV3PureState d words inp (some tape))
+              HALT_ADDR
+              (fun s' => (decodeV3PureOut d s').map (projectPublicDecls d.structs d.enums d.outputs))))
+    (hclausesDef : ∀ hc ∈ d.hypers,
+      if d.entropies.isEmpty then
+        ∀ (in1 in2 : List V3Val) (steps1 steps2 : Nat)
+          (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent) (out1 out2 : List V3Val),
+          v3PureDomain d in1 → v3PureDomain d in2 →
+          stepNWithObs steps1 (initV3PureState d words in1 none) = some (s1', tr1) →
+          stepNWithObs steps2 (initV3PureState d words in2 none) = some (s2', tr2) →
+          s1'.pc = HALT_ADDR → s2'.pc = HALT_ADDR →
+          decodeV3PureOut d s1' = some out1 → decodeV3PureOut d s2' = some out2 →
+          evalV3Pred
+            { vars    := v3HyperRunBindings hc.run1 (projectPublicDecls d.structs d.enums d.inputs in1) []
+                           (projectPublicDecls d.structs d.enums d.outputs out1)
+                           (d.inputs.zipWith (fun p v => (p.name, v)) in1 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out1 ++
+                            v3EntropyBindings d.entropies none)
+                           tr1 s1'.cost [] (v3EntropyExogenousVal d.entropies none) ++
+                         v3HyperRunBindings hc.run2 (projectPublicDecls d.structs d.enums d.inputs in2) []
+                           (projectPublicDecls d.structs d.enums d.outputs out2)
+                           (d.inputs.zipWith (fun p v => (p.name, v)) in2 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out2 ++
+                            v3EntropyBindings d.entropies none)
+                           tr2 s2'.cost [] (v3EntropyExogenousVal d.entropies none) ++
+                         evalV3Params d.structs d.enums d.defs d.params
+              defs    := d.defs
+              structs := d.structs
+              enums   := d.enums }
+            hc.body
+      else
+        ∀ (tape1 tape2 : EntropyTape) (in1 in2 : List V3Val) (steps1 steps2 : Nat)
+          (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent) (out1 out2 : List V3Val),
+          v3PureDomain d in1 → v3PureDomain d in2 →
+          stepNWithObs steps1 (initV3PureState d words in1 (some tape1)) = some (s1', tr1) →
+          stepNWithObs steps2 (initV3PureState d words in2 (some tape2)) = some (s2', tr2) →
+          s1'.pc = HALT_ADDR → s2'.pc = HALT_ADDR →
+          decodeV3PureOut d s1' = some out1 → decodeV3PureOut d s2' = some out2 →
+          evalV3Pred
+            { vars    := v3HyperRunBindings hc.run1 (projectPublicDecls d.structs d.enums d.inputs in1) []
+                           (projectPublicDecls d.structs d.enums d.outputs out1)
+                           (d.inputs.zipWith (fun p v => (p.name, v)) in1 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out1 ++
+                            v3EntropyBindings d.entropies (some tape1))
+                           tr1 s1'.cost [] (v3EntropyExogenousVal d.entropies (some tape1)) ++
+                         v3HyperRunBindings hc.run2 (projectPublicDecls d.structs d.enums d.inputs in2) []
+                           (projectPublicDecls d.structs d.enums d.outputs out2)
+                           (d.inputs.zipWith (fun p v => (p.name, v)) in2 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out2 ++
+                            v3EntropyBindings d.entropies (some tape2))
+                           tr2 s2'.cost [] (v3EntropyExogenousVal d.entropies (some tape2)) ++
+                         evalV3Params d.structs d.enums d.defs d.params
+              defs    := d.defs
+              structs := d.structs
+              enums   := d.enums }
+            hc.body) :
+    v3PureHyperObligation d words := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  constructor
+  · by_cases hsec : (!v3PureHasSecret d) = true
+    · simp only [hsec, ↓reduceIte]
+    · simp only [hsec] at hniDef ⊢
+      by_cases hent : d.entropies.isEmpty = true
+      · simp only [hent, ↓reduceIte] at hniDef ⊢
+        intro hwEnt hwOpst
+        exact constantTimeNI_of_outcome_iff
+          (rv64RunOutcome_iff_of_sameNonEntropy
+            (fun _ => hcode)
+            (fun inp => initV3PureState_sameNonEntropy d words inp none hwEnt hwOpst)
+            (fun _ _ h => by simp [decodeV3PureOut_sameNonEntropy h]))
+          hniDef
+      · simp only [hent] at hniDef ⊢
+        intro hwEnt hwOpst tape
+        exact constantTimeNI_of_outcome_iff
+          (rv64RunOutcome_iff_of_sameNonEntropy
+            (fun _ => hcode)
+            (fun inp => initV3PureState_sameNonEntropy d words inp (some tape) hwEnt hwOpst)
+            (fun _ _ h => by simp [decodeV3PureOut_sameNonEntropy h]))
+          (hniDef tape)
+  · intro hc hmem
+    have hcl := hclausesDef hc hmem
+    by_cases hent : d.entropies.isEmpty = true
+    · simp only [hent, ↓reduceIte] at hcl ⊢
+      intro hwEnt1 hwEnt2 hwOpst1 hwOpst2 in1 in2 k1 k2 s1' s2' tr1 tr2 out1 out2 hd1 hd2 hr1 hr2 hh1 hh2 hdec1 hdec2
+      obtain ⟨d1', hdr1, hfin1⟩ := stepNWithObs_independent_of_entropy_same hcode
+        (sameNonEntropy_symm (initV3PureState_sameNonEntropy d words in1 none hwEnt1 hwOpst1)) hr1
+      obtain ⟨d2', hdr2, hfin2⟩ := stepNWithObs_independent_of_entropy_same hcode
+        (sameNonEntropy_symm (initV3PureState_sameNonEntropy d words in2 none hwEnt2 hwOpst2)) hr2
+      have hres := hcl in1 in2 k1 k2 d1' d2' tr1 tr2 out1 out2 hd1 hd2 hdr1 hdr2
+        (hfin1.2.2.2.1.symm.trans hh1) (hfin2.2.2.2.1.symm.trans hh2)
+        ((decodeV3PureOut_sameNonEntropy hfin1).trans hdec1)
+        ((decodeV3PureOut_sameNonEntropy hfin2).trans hdec2)
+      simpa [hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
+    · simp only [hent] at hcl ⊢
+      intro tape1 tape2 hwEnt1 hwEnt2 hwOpst1 hwOpst2 in1 in2 k1 k2 s1' s2' tr1 tr2 out1 out2 hd1 hd2 hr1 hr2 hh1 hh2 hdec1 hdec2
+      obtain ⟨d1', hdr1, hfin1⟩ := stepNWithObs_independent_of_entropy_same hcode
+        (sameNonEntropy_symm (initV3PureState_sameNonEntropy d words in1 (some tape1) hwEnt1 hwOpst1)) hr1
+      obtain ⟨d2', hdr2, hfin2⟩ := stepNWithObs_independent_of_entropy_same hcode
+        (sameNonEntropy_symm (initV3PureState_sameNonEntropy d words in2 (some tape2) hwEnt2 hwOpst2)) hr2
+      have hres := hcl tape1 tape2 in1 in2 k1 k2 d1' d2' tr1 tr2 out1 out2 hd1 hd2 hdr1 hdr2
+        (hfin1.2.2.2.1.symm.trans hh1) (hfin2.2.2.2.1.symm.trans hh2)
+        ((decodeV3PureOut_sameNonEntropy hfin1).trans hdec1)
+        ((decodeV3PureOut_sameNonEntropy hfin2).trans hdec2)
+      simpa [hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
+
+/-- Lift any seed-free default-tape `V3PureSpec` proof to `TotalCorrectV3Spec (.pure d)`
+    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem totalCorrectV3Spec_pure_of_noSeed {d : V3PureSpec} {words : List InstWord} {cb : CostBound}
+    (hvalid : cb.valid)
+    (hlen : words.length ≤ MAX_CODE_WORDS)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hhyp : v3PureHyperObligation d words)
+    (hdef : ∀ (inp : List V3Val),
+      v3PureDomain d inp →
+      (v3PureEncodeInputs d inp).1.length ≤ V3_IN_MAX_WORDS ∧
+      (v3PureEncodeInputs d inp).2.length ≤ 5 ∧
+      if d.entropies.isEmpty then
+        ∃ steps s' out,
+          stepN steps (initV3PureState d words inp none) = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          s'.cost.le (cb.eval (v3PureInputSize d inp)) ∧
+          decodeV3PureOut d s' = some out ∧
+          v3PureSpecHolds d inp out none
+      else
+        ∀ tape : EntropyTape,
+          ∃ steps s' out,
+            stepN steps (initV3PureState d words inp (some tape)) = some s' ∧
+            s'.pc = HALT_ADDR ∧
+            s'.cost.le (cb.eval (v3PureInputSize d inp)) ∧
+            decodeV3PureOut d s' = some out ∧
+            v3PureSpecHolds d inp out (some tape)) :
+    TotalCorrectV3Spec (.pure d) words cb := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  refine ⟨hvalid, hlen, hhyp, fun inp hwEnt hwOpst hdom => ?_⟩
+  obtain ⟨hmemLen, hmetaLen, hrun⟩ := hdef inp hdom
+  refine ⟨hmemLen, hmetaLen, ?_⟩
+  by_cases hent : d.entropies.isEmpty = true
+  · simp only [hent, ↓reduceIte] at hrun ⊢
+    obtain ⟨steps, s', out, hr, hh, hcost, hdec, hsem⟩ := hrun
+    obtain ⟨s2', hr2, _, _, hh2, hcost2, hfin⟩ :=
+      stepN_independent_of_entropy hcode hr hwEnt hwOpst
+    exact ⟨steps, s2', out, hr2, hh2.trans hh, by rw [hcost2]; exact hcost,
+      (decodeV3PureOut_sameNonEntropy hfin).trans hdec, hsem⟩
+  · simp only [hent] at hrun ⊢
+    intro tape
+    obtain ⟨steps, s', out, hr, hh, hcost, hdec, hsem⟩ := hrun tape
+    obtain ⟨s2', hr2, _, _, hh2, hcost2, hfin⟩ :=
+      stepN_independent_of_entropy hcode hr hwEnt hwOpst
+    exact ⟨steps, s2', out, hr2, hh2.trans hh, by rw [hcost2]; exact hcost,
+      (decodeV3PureOut_sameNonEntropy hfin).trans hdec, hsem⟩
+
+/-- Lift any seed-free default-tape machine hyperproperty proof to universal `(hwEnt, hwOpst)`. -/
+theorem v3MachineHyperObligation_of_noSeed {d : V3MachineSpec} {words : List InstWord}
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hniDef :
+      if d.hypers.isEmpty && !v3MachineHasSecret d then True
+      else if d.entropies.isEmpty then
+        ∀ cmd : Word,
+          DeclassifyingNI
+            (fun c1 c2 => c1.cmd = cmd ∧ v3MachinePublicEq d c1 c2)
+            (fun c => v3MachineDeclassify d c none)
+            (Rv64RunOutcome
+              (fun c => initV3MachineState d words c.st c.cmd c.args none)
+              HALT_ADDR
+              (v3MachineExtractPub d (v3CmdOkTy d cmd)))
+      else
+        ∀ (tape : EntropyTape) (cmd : Word),
+          DeclassifyingNI
+            (fun c1 c2 => c1.cmd = cmd ∧ v3MachinePublicEq d c1 c2)
+            (fun c => v3MachineDeclassify d c (some tape))
+            (Rv64RunOutcome
+              (fun c => initV3MachineState d words c.st c.cmd c.args (some tape))
+              HALT_ADDR
+              (v3MachineExtractPub d (v3CmdOkTy d cmd))))
+    (hclausesDef : ∀ hc ∈ d.hypers,
+      if d.entropies.isEmpty then
+        ∀ (c1 c2 : V3MachineCall) (steps1 steps2 : Nat)
+          (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
+          v3MachineDomain d c1.st → v3MachineDomain d c2.st →
+          v3CmdArgsValid d c1.cmd c1.args → v3CmdArgsValid d c2.cmd c2.args →
+          stepNWithObs steps1 (initV3MachineState d words c1.st c1.cmd c1.args none) = some (s1', tr1) →
+          stepNWithObs steps2 (initV3MachineState d words c2.st c2.cmd c2.args none) = some (s2', tr2) →
+          s1'.pc = HALT_ADDR → s2'.pc = HALT_ADDR →
+          let pubSt1 := projectPublicState d.structs d.enums d.states c1.st
+          let pubSt2 := projectPublicState d.structs d.enums d.states c2.st
+          let pubIn1 := .u64 c1.cmd :: pubSt1 ++
+            ((lookupV3Handler d.handlers c1.cmd.toNat).map
+              (fun h => projectPublicDecls d.structs d.enums h.params c1.args)).getD []
+          let pubIn2 := .u64 c2.cmd :: pubSt2 ++
+            ((lookupV3Handler d.handlers c2.cmd.toNat).map
+              (fun h => projectPublicDecls d.structs d.enums h.params c2.args)).getD []
+          let ext1 := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s1'
+          let ext2 := v3MachineExtractPub d (v3CmdOkTy d c2.cmd) s2'
+          let pubOut1 := [.u64 ext1.1, ext1.2.1.getD .unit, .u64 ext1.2.2.1] ++ ext1.2.2.2.1.getD []
+          let pubOut2 := [.u64 ext2.1, ext2.2.1.getD .unit, .u64 ext2.2.2.1] ++ ext2.2.2.2.1.getD []
+          let named1 := d.states.zipWith (fun sd v => (sd.name, v)) c1.st ++
+                        v3EntropyBindings d.entropies none
+          let named2 := d.states.zipWith (fun sd v => (sd.name, v)) c2.st ++
+                        v3EntropyBindings d.entropies none
+          evalV3Pred
+            { vars    := v3HyperRunBindings hc.run1 pubIn1 ((v3MachineDeclassify d c1 none).map Prod.snd)
+                           pubOut1 named1 tr1 s1'.cost pubSt1 (v3EntropyExogenousVal d.entropies none) ++
+                         v3HyperRunBindings hc.run2 pubIn2 ((v3MachineDeclassify d c2 none).map Prod.snd)
+                           pubOut2 named2 tr2 s2'.cost pubSt2 (v3EntropyExogenousVal d.entropies none) ++
+                         evalV3Params d.structs d.enums d.defs d.params
+              defs    := d.defs
+              structs := d.structs
+              enums   := d.enums }
+            hc.body
+      else
+        ∀ (tape1 tape2 : EntropyTape) (c1 c2 : V3MachineCall) (steps1 steps2 : Nat)
+          (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
+          v3MachineDomain d c1.st → v3MachineDomain d c2.st →
+          v3CmdArgsValid d c1.cmd c1.args → v3CmdArgsValid d c2.cmd c2.args →
+          stepNWithObs steps1 (initV3MachineState d words c1.st c1.cmd c1.args (some tape1)) = some (s1', tr1) →
+          stepNWithObs steps2 (initV3MachineState d words c2.st c2.cmd c2.args (some tape2)) = some (s2', tr2) →
+          s1'.pc = HALT_ADDR → s2'.pc = HALT_ADDR →
+          let pubSt1 := projectPublicState d.structs d.enums d.states c1.st
+          let pubSt2 := projectPublicState d.structs d.enums d.states c2.st
+          let pubIn1 := .u64 c1.cmd :: pubSt1 ++
+            ((lookupV3Handler d.handlers c1.cmd.toNat).map
+              (fun h => projectPublicDecls d.structs d.enums h.params c1.args)).getD []
+          let pubIn2 := .u64 c2.cmd :: pubSt2 ++
+            ((lookupV3Handler d.handlers c2.cmd.toNat).map
+              (fun h => projectPublicDecls d.structs d.enums h.params c2.args)).getD []
+          let ext1 := v3MachineExtractPub d (v3CmdOkTy d c1.cmd) s1'
+          let ext2 := v3MachineExtractPub d (v3CmdOkTy d c2.cmd) s2'
+          let pubOut1 := [.u64 ext1.1, ext1.2.1.getD .unit, .u64 ext1.2.2.1] ++ ext1.2.2.2.1.getD []
+          let pubOut2 := [.u64 ext2.1, ext2.2.1.getD .unit, .u64 ext2.2.2.1] ++ ext2.2.2.2.1.getD []
+          let named1 := d.states.zipWith (fun sd v => (sd.name, v)) c1.st ++
+                        v3EntropyBindings d.entropies (some tape1)
+          let named2 := d.states.zipWith (fun sd v => (sd.name, v)) c2.st ++
+                        v3EntropyBindings d.entropies (some tape2)
+          evalV3Pred
+            { vars    := v3HyperRunBindings hc.run1 pubIn1 ((v3MachineDeclassify d c1 (some tape1)).map Prod.snd)
+                           pubOut1 named1 tr1 s1'.cost pubSt1 (v3EntropyExogenousVal d.entropies (some tape1)) ++
+                         v3HyperRunBindings hc.run2 pubIn2 ((v3MachineDeclassify d c2 (some tape2)).map Prod.snd)
+                           pubOut2 named2 tr2 s2'.cost pubSt2 (v3EntropyExogenousVal d.entropies (some tape2)) ++
+                         evalV3Params d.structs d.enums d.defs d.params
+              defs    := d.defs
+              structs := d.structs
+              enums   := d.enums }
+            hc.body) :
+    v3MachineHyperObligation d words := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  constructor
+  · by_cases hskip : (d.hypers.isEmpty && !v3MachineHasSecret d) = true
+    · simp only [hskip, ↓reduceIte]
+    · simp only [hskip] at hniDef ⊢
+      by_cases hent : d.entropies.isEmpty = true
+      · simp only [hent, ↓reduceIte] at hniDef ⊢
+        intro hwEnt hwOpst cmd
+        exact declassifyingNI_of_outcome_iff
+          (rv64RunOutcome_iff_of_sameNonEntropy
+            (fun c => by rw [initV3MachineState_code]; exact hcode)
+            (fun c => initV3MachineState_sameNonEntropy d words c.st c.cmd c.args none hwEnt hwOpst)
+            (fun _ _ h => v3MachineExtractPub_sameNonEntropy h))
+          (hniDef cmd)
+      · simp only [hent] at hniDef ⊢
+        intro hwEnt hwOpst tape cmd
+        exact declassifyingNI_of_outcome_iff
+          (rv64RunOutcome_iff_of_sameNonEntropy
+            (fun c => by rw [initV3MachineState_code]; exact hcode)
+            (fun c => initV3MachineState_sameNonEntropy d words c.st c.cmd c.args (some tape) hwEnt hwOpst)
+            (fun _ _ h => v3MachineExtractPub_sameNonEntropy h))
+          (hniDef tape cmd)
+  · intro hc hmem
+    have hcl := hclausesDef hc hmem
+    by_cases hent : d.entropies.isEmpty = true
+    · simp only [hent, ↓reduceIte] at hcl ⊢
+      intro hwEnt1 hwEnt2 hwOpst1 hwOpst2 c1 c2 k1 k2 s1' s2' tr1 tr2 hd1 hd2 ha1 ha2 hr1 hr2 hh1 hh2
+      have hns1 : CodeNoSeed (initV3MachineState d words c1.st c1.cmd c1.args none hwEnt1 hwOpst1).code := by
+        rw [initV3MachineState_code]; exact hcode
+      have hns2 : CodeNoSeed (initV3MachineState d words c2.st c2.cmd c2.args none hwEnt2 hwOpst2).code := by
+        rw [initV3MachineState_code]; exact hcode
+      obtain ⟨d1', hdr1, hfin1⟩ := stepNWithObs_independent_of_entropy_same hns1
+        (sameNonEntropy_symm (initV3MachineState_sameNonEntropy d words c1.st c1.cmd c1.args none hwEnt1 hwOpst1)) hr1
+      obtain ⟨d2', hdr2, hfin2⟩ := stepNWithObs_independent_of_entropy_same hns2
+        (sameNonEntropy_symm (initV3MachineState_sameNonEntropy d words c2.st c2.cmd c2.args none hwEnt2 hwOpst2)) hr2
+      have hres := hcl c1 c2 k1 k2 d1' d2' tr1 tr2 hd1 hd2 ha1 ha2 hdr1 hdr2
+        (hfin1.2.2.2.1.symm.trans hh1) (hfin2.2.2.2.1.symm.trans hh2)
+      have he1 := v3MachineExtractPub_sameNonEntropy (d := d) (okTy := v3CmdOkTy d c1.cmd) hfin1
+      have he2 := v3MachineExtractPub_sameNonEntropy (d := d) (okTy := v3CmdOkTy d c2.cmd) hfin2
+      simpa [he1, he2, hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
+    · simp only [hent] at hcl ⊢
+      intro tape1 tape2 hwEnt1 hwEnt2 hwOpst1 hwOpst2 c1 c2 k1 k2 s1' s2' tr1 tr2 hd1 hd2 ha1 ha2 hr1 hr2 hh1 hh2
+      have hns1 : CodeNoSeed (initV3MachineState d words c1.st c1.cmd c1.args (some tape1) hwEnt1 hwOpst1).code := by
+        rw [initV3MachineState_code]; exact hcode
+      have hns2 : CodeNoSeed (initV3MachineState d words c2.st c2.cmd c2.args (some tape2) hwEnt2 hwOpst2).code := by
+        rw [initV3MachineState_code]; exact hcode
+      obtain ⟨d1', hdr1, hfin1⟩ := stepNWithObs_independent_of_entropy_same hns1
+        (sameNonEntropy_symm (initV3MachineState_sameNonEntropy d words c1.st c1.cmd c1.args (some tape1) hwEnt1 hwOpst1)) hr1
+      obtain ⟨d2', hdr2, hfin2⟩ := stepNWithObs_independent_of_entropy_same hns2
+        (sameNonEntropy_symm (initV3MachineState_sameNonEntropy d words c2.st c2.cmd c2.args (some tape2) hwEnt2 hwOpst2)) hr2
+      have hres := hcl tape1 tape2 c1 c2 k1 k2 d1' d2' tr1 tr2 hd1 hd2 ha1 ha2 hdr1 hdr2
+        (hfin1.2.2.2.1.symm.trans hh1) (hfin2.2.2.2.1.symm.trans hh2)
+      have he1 := v3MachineExtractPub_sameNonEntropy (d := d) (okTy := v3CmdOkTy d c1.cmd) hfin1
+      have he2 := v3MachineExtractPub_sameNonEntropy (d := d) (okTy := v3CmdOkTy d c2.cmd) hfin2
+      simpa [he1, he2, hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
+
+/-- Lift any seed-free default-tape recovery obligation to universal `(hwEnt, hwOpst)`. -/
+theorem v3MachineRecoverObligation_of_noSeed {d : V3MachineSpec} {words : List InstWord}
+    {cb : CostBound}
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hdef : ∀ rc ∈ d.recovers,
+      ∃ (recoverCmd : Word) (stepFn : List Word → List Word),
+        (match rc.viaHandler with
+         | some hName => ∃ h ∈ d.handlers, h.name = hName ∧ recoverCmd = BitVec.ofNat 64 h.cmdId
+         | none       => ∃ h ∈ d.handlers, recoverCmd = BitVec.ofNat 64 h.cmdId) ∧
+        Wrela.Core.RelationsAndOwnership.SelfStabilizing rc.steps
+          (fun ws => ws.length = v3MachineStateWordLen d →
+            ∃ st rem,
+              decodeV3State d.structs d.enums d.states ws = some (st, rem) ∧
+              rem.all (· == 0#64) = true ∧
+              v3MachineDomain d st)
+          stepFn ∧
+        (∀ ws : List Word, ws.length = v3MachineStateWordLen d →
+          (stepFn ws).length = v3MachineStateWordLen d) ∧
+        ∀ ws : List Word,
+          ws.length = v3MachineStateWordLen d →
+          if d.entropies.isEmpty then
+            ∃ steps s',
+              stepN steps (initV3RecoverState d words ws recoverCmd none) = some s' ∧
+              s'.pc = HALT_ADDR ∧
+              s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
+              readOutWords s'.mem (v3MachineStateWordLen d) = stepFn ws
+          else
+            ∀ tape : EntropyTape,
+              ∃ steps s',
+                stepN steps (initV3RecoverState d words ws recoverCmd (some tape)) = some s' ∧
+                s'.pc = HALT_ADDR ∧
+                s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
+                readOutWords s'.mem (v3MachineStateWordLen d) = stepFn ws) :
+    v3MachineRecoverObligation d words cb := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  intro rc hrc
+  obtain ⟨recoverCmd, stepFn, hcmd, hstab, hlenFn, hrun⟩ := hdef rc hrc
+  refine ⟨recoverCmd, stepFn, hcmd, hstab, hlenFn, fun ws hwEnt hwOpst hwsLen => ?_⟩
+  have hstep := hrun ws hwsLen
+  by_cases hent : d.entropies.isEmpty = true
+  · simp only [hent, ↓reduceIte] at hstep ⊢
+    obtain ⟨steps, s', hr, hh, hcost, hout⟩ := hstep
+    have hns : CodeNoSeed (initV3RecoverState d words ws recoverCmd none).code := by
+      rw [initV3RecoverState_code]; exact hcode
+    have hEq : initV3RecoverState d words ws recoverCmd none hwEnt hwOpst =
+        { initV3RecoverState d words ws recoverCmd none with
+          entropyTape := hwEnt, seedOpstTape := hwOpst } := rfl
+    obtain ⟨s2', hr2, _, hmem, hh2, hcost2, _⟩ := stepN_independent_of_entropy hns hr hwEnt hwOpst
+    exact ⟨steps, s2', by rw [hEq]; exact hr2, hh2.trans hh,
+      by rw [hcost2]; exact hcost, by rw [hmem]; exact hout⟩
+  · simp only [hent] at hstep ⊢
+    intro tape
+    obtain ⟨steps, s', hr, hh, hcost, hout⟩ := hstep tape
+    have hns : CodeNoSeed (initV3RecoverState d words ws recoverCmd (some tape)).code := by
+      rw [initV3RecoverState_code]; exact hcode
+    have hEq : initV3RecoverState d words ws recoverCmd (some tape) hwEnt hwOpst =
+        { initV3RecoverState d words ws recoverCmd (some tape) with
+          entropyTape := hwEnt, seedOpstTape := hwOpst } := by
+      unfold initV3RecoverState; dsimp only; split <;> rfl
+    obtain ⟨s2', hr2, _, hmem, hh2, hcost2, _⟩ := stepN_independent_of_entropy hns hr hwEnt hwOpst
+    exact ⟨steps, s2', by rw [hEq]; exact hr2, hh2.trans hh,
+      by rw [hcost2]; exact hcost, by rw [hmem]; exact hout⟩
+
+/-- Lift any seed-free default-tape `V3MachineSpec` proof to `TotalCorrectV3Machine d words cb`
+    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem totalCorrectV3Machine_of_noSeed {d : V3MachineSpec} {words : List InstWord} {cb : CostBound}
+    (hvalid : cb.valid)
+    (hlen : words.length ≤ MAX_CODE_WORDS)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hhyp : v3MachineHyperObligation d words)
+    (hrec : v3MachineRecoverObligation d words cb)
+    (hext : v3MachineExternObligation d)
+    (htraceDef : ∀ (st : List V3Val) (tr : List V3EffectEvent) (cmd : Word) (args : List V3Val)
+       (steps : Nat) (s' : MachineState) (out : V3MachineOut),
+      ReachableTraceFromInitV3 d st tr →
+      v3CmdArgsValid d cmd args →
+      if d.entropies.isEmpty then
+        stepN steps (initV3MachineState d words st cmd args none) = some s' →
+        s'.pc = HALT_ADDR →
+        decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out →
+        v3MachineDomainTrace d out.postState (tr ++ out.effects)
+      else
+        ∀ tape : EntropyTape,
+          stepN steps (initV3MachineState d words st cmd args (some tape)) = some s' →
+          s'.pc = HALT_ADDR →
+          decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out →
+          v3MachineDomainTrace d out.postState (tr ++ out.effects))
+    (hdef : ∀ (st : List V3Val) (cmd : Word) (args : List V3Val),
+      v3MachineDomain d st →
+      v3CmdArgsValid d cmd args →
+      if d.entropies.isEmpty then
+        ∃ steps s' out,
+          stepN steps (initV3MachineState d words st cmd args none) = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
+          (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
+          decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out ∧
+          v3MachineDomain d out.postState ∧
+          denoteV3MachineValid d st cmd args out none
+      else
+        ∀ tape : EntropyTape,
+          ∃ steps s' out,
+            stepN steps (initV3MachineState d words st cmd args (some tape)) = some s' ∧
+            s'.pc = HALT_ADDR ∧
+            s'.cost.le (cb.eval (v3MachineStateSize d)) ∧
+            (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
+            decodeV3MachineOut d (v3CmdOkTy d cmd) s' = some out ∧
+            v3MachineDomain d out.postState ∧
+            denoteV3MachineValid d st cmd args out (some tape)) :
+    TotalCorrectV3Machine d words cb := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  refine ⟨hvalid, hlen, hhyp, hrec, hext, ?_, ?_⟩
+  · intro hwEnt hwOpst st tr cmd args steps s' out hreach hargs
+    by_cases hent : d.entropies.isEmpty = true
+    · simp only [hent, ↓reduceIte]
+      intro hr hh hdec
+      have hns : CodeNoSeed (initV3MachineState d words st cmd args none hwEnt hwOpst).code := by
+        rw [initV3MachineState_code]; exact hcode
+      have hEq : initV3MachineState d words st cmd args none =
+          { initV3MachineState d words st cmd args none hwEnt hwOpst with
+            entropyTape := fun _ => 0#64, seedOpstTape := fun _ => .es16 } := rfl
+      obtain ⟨d', hdr, _, _, hdh, _, hfin⟩ :=
+        stepN_independent_of_entropy hns hr (fun _ => 0#64) (fun _ => .es16)
+      have ht := htraceDef st tr cmd args steps d' out hreach hargs
+      simp only [hent, ↓reduceIte] at ht
+      exact ht (by rw [hEq]; exact hdr) (hdh.trans hh) ((decodeV3MachineOut_sameNonEntropy hfin).trans hdec)
+    · simp only [hent]
+      intro tape hr hh hdec
+      have hns : CodeNoSeed (initV3MachineState d words st cmd args (some tape) hwEnt hwOpst).code := by
+        rw [initV3MachineState_code]; exact hcode
+      have hEq : initV3MachineState d words st cmd args (some tape) =
+          { initV3MachineState d words st cmd args (some tape) hwEnt hwOpst with
+            entropyTape := fun _ => 0#64, seedOpstTape := fun _ => .es16 } := by
+        unfold initV3MachineState; dsimp only; split <;> rfl
+      obtain ⟨d', hdr, _, _, hdh, _, hfin⟩ :=
+        stepN_independent_of_entropy hns hr (fun _ => 0#64) (fun _ => .es16)
+      have ht := htraceDef st tr cmd args steps d' out hreach hargs
+      simp only [hent] at ht
+      exact ht tape (by rw [hEq]; exact hdr) (hdh.trans hh) ((decodeV3MachineOut_sameNonEntropy hfin).trans hdec)
+  · intro st cmd args hwEnt hwOpst hdom hargs
+    have hstep := hdef st cmd args hdom hargs
+    by_cases hent : d.entropies.isEmpty = true
+    · simp only [hent, ↓reduceIte] at hstep ⊢
+      obtain ⟨steps, s', out, hr, hh, hcost, heff, hdec, hpostDom, hval⟩ := hstep
+      have hns : CodeNoSeed (initV3MachineState d words st cmd args none).code := by
+        rw [initV3MachineState_code]; exact hcode
+      have hEq : initV3MachineState d words st cmd args none hwEnt hwOpst =
+          { initV3MachineState d words st cmd args none with
+            entropyTape := hwEnt, seedOpstTape := hwOpst } := rfl
+      obtain ⟨s2', hr2, hregs, _, hh2, hcost2, hfin⟩ :=
+        stepN_independent_of_entropy hns hr hwEnt hwOpst
+      have hx12 : s2'.getReg .x12 = s'.getReg .x12 := by unfold MachineState.getReg; rw [hregs]
+      exact ⟨steps, s2', out, by rw [hEq]; exact hr2, hh2.trans hh,
+        by rw [hcost2]; exact hcost, by rw [hx12]; exact heff,
+        (decodeV3MachineOut_sameNonEntropy hfin).trans hdec, hpostDom, hval⟩
+    · simp only [hent] at hstep ⊢
+      intro tape
+      obtain ⟨steps, s', out, hr, hh, hcost, heff, hdec, hpostDom, hval⟩ := hstep tape
+      have hns : CodeNoSeed (initV3MachineState d words st cmd args (some tape)).code := by
+        rw [initV3MachineState_code]; exact hcode
+      have hEq : initV3MachineState d words st cmd args (some tape) hwEnt hwOpst =
+          { initV3MachineState d words st cmd args (some tape) with
+            entropyTape := hwEnt, seedOpstTape := hwOpst } := by
+        unfold initV3MachineState; dsimp only; split <;> rfl
+      obtain ⟨s2', hr2, hregs, _, hh2, hcost2, hfin⟩ :=
+        stepN_independent_of_entropy hns hr hwEnt hwOpst
+      have hx12 : s2'.getReg .x12 = s'.getReg .x12 := by unfold MachineState.getReg; rw [hregs]
+      exact ⟨steps, s2', out, by rw [hEq]; exact hr2, hh2.trans hh,
+        by rw [hcost2]; exact hcost, by rw [hx12]; exact heff,
+        (decodeV3MachineOut_sameNonEntropy hfin).trans hdec, hpostDom, hval⟩
+
+/-- Lift any seed-free default-tape stream hyperproperty proof to universal `(hwEnt, hwOpst)`. -/
+theorem v3StreamHyperObligation_of_noSeed {d : V3StreamSpec} {words : List InstWord}
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hniDef :
+      if !v3StreamHasSecret d && d.hypers.isEmpty then True
+      else if d.entropies.isEmpty then
+        ConstantTimeNI
+          (fun (p1 p2 : List V3Val × List V3Val) =>
+            v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
+            v3StreamInputsAdmissible d p1.1 p1.2 none ∧ v3StreamInputsAdmissible d p2.1 p2.2 none ∧
+            projectPublicState d.structs d.enums d.states p1.1 =
+              projectPublicState d.structs d.enums d.states p2.1 ∧
+            projectPublicDecls d.structs d.enums d.inputs p1.2 =
+              projectPublicDecls d.structs d.enums d.inputs p2.2)
+          (Rv64RunOutcome
+            (fun p => initV3StreamState d words p.1 p.2 none)
+            HALT_ADDR
+            (fun s' => (decodeV3StreamOut d s').map (fun q =>
+              (projectPublicState d.structs d.enums d.states q.1,
+               projectPublicDecls d.structs d.enums d.outputs q.2))))
+      else
+        ∀ tape : EntropyTape,
+          ConstantTimeNI
+            (fun (p1 p2 : List V3Val × List V3Val) =>
+              v3StreamDomain d p1.1 ∧ v3StreamDomain d p2.1 ∧
+              v3StreamInputsAdmissible d p1.1 p1.2 (some tape) ∧
+              v3StreamInputsAdmissible d p2.1 p2.2 (some tape) ∧
+              projectPublicState d.structs d.enums d.states p1.1 =
+                projectPublicState d.structs d.enums d.states p2.1 ∧
+              projectPublicDecls d.structs d.enums d.inputs p1.2 =
+                projectPublicDecls d.structs d.enums d.inputs p2.2)
+            (Rv64RunOutcome
+              (fun p => initV3StreamState d words p.1 p.2 (some tape))
+              HALT_ADDR
+              (fun s' => (decodeV3StreamOut d s').map (fun q =>
+                (projectPublicState d.structs d.enums d.states q.1,
+                 projectPublicDecls d.structs d.enums d.outputs q.2)))))
+    (hclausesDef : ∀ hc ∈ d.hypers,
+      if d.entropies.isEmpty then
+        ∀ (st1 inp1 st2 inp2 st1' out1 st2' out2 : List V3Val)
+          (steps1 steps2 : Nat) (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
+          v3StreamDomain d st1 → v3StreamDomain d st2 →
+          v3StreamInputsAdmissible d st1 inp1 none → v3StreamInputsAdmissible d st2 inp2 none →
+          stepNWithObs steps1 (initV3StreamState d words st1 inp1 none) = some (s1', tr1) →
+          stepNWithObs steps2 (initV3StreamState d words st2 inp2 none) = some (s2', tr2) →
+          s1'.pc = HALT_ADDR → s2'.pc = HALT_ADDR →
+          decodeV3StreamOut d s1' = some (st1', out1) →
+          decodeV3StreamOut d s2' = some (st2', out2) →
+          let pubSt1 := projectPublicState d.structs d.enums d.states st1
+          let pubSt2 := projectPublicState d.structs d.enums d.states st2
+          evalV3Pred
+            { vars    := v3HyperRunBindings hc.run1 (pubSt1 ++ projectPublicDecls d.structs d.enums d.inputs inp1) []
+                           (projectPublicState d.structs d.enums d.states st1' ++
+                            projectPublicDecls d.structs d.enums d.outputs out1)
+                           (d.states.zipWith (fun sd v => (sd.name, v)) st1 ++
+                            d.inputs.zipWith (fun p v => (p.name, v)) inp1 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out1 ++
+                            v3EntropyBindings d.entropies none)
+                           tr1 s1'.cost pubSt1 (v3EntropyExogenousVal d.entropies none) ++
+                         v3HyperRunBindings hc.run2 (pubSt2 ++ projectPublicDecls d.structs d.enums d.inputs inp2) []
+                           (projectPublicState d.structs d.enums d.states st2' ++
+                            projectPublicDecls d.structs d.enums d.outputs out2)
+                           (d.states.zipWith (fun sd v => (sd.name, v)) st2 ++
+                            d.inputs.zipWith (fun p v => (p.name, v)) inp2 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out2 ++
+                            v3EntropyBindings d.entropies none)
+                           tr2 s2'.cost pubSt2 (v3EntropyExogenousVal d.entropies none) ++
+                         evalV3Params d.structs d.enums d.defs d.params
+              defs    := d.defs
+              structs := d.structs
+              enums   := d.enums }
+            hc.body
+      else
+        ∀ (tape1 tape2 : EntropyTape) (st1 inp1 st2 inp2 st1' out1 st2' out2 : List V3Val)
+          (steps1 steps2 : Nat) (s1' s2' : MachineState) (tr1 tr2 : List ObsEvent),
+          v3StreamDomain d st1 → v3StreamDomain d st2 →
+          v3StreamInputsAdmissible d st1 inp1 (some tape1) →
+          v3StreamInputsAdmissible d st2 inp2 (some tape2) →
+          stepNWithObs steps1 (initV3StreamState d words st1 inp1 (some tape1)) = some (s1', tr1) →
+          stepNWithObs steps2 (initV3StreamState d words st2 inp2 (some tape2)) = some (s2', tr2) →
+          s1'.pc = HALT_ADDR → s2'.pc = HALT_ADDR →
+          decodeV3StreamOut d s1' = some (st1', out1) →
+          decodeV3StreamOut d s2' = some (st2', out2) →
+          let pubSt1 := projectPublicState d.structs d.enums d.states st1
+          let pubSt2 := projectPublicState d.structs d.enums d.states st2
+          evalV3Pred
+            { vars    := v3HyperRunBindings hc.run1 (pubSt1 ++ projectPublicDecls d.structs d.enums d.inputs inp1) []
+                           (projectPublicState d.structs d.enums d.states st1' ++
+                            projectPublicDecls d.structs d.enums d.outputs out1)
+                           (d.states.zipWith (fun sd v => (sd.name, v)) st1 ++
+                            d.inputs.zipWith (fun p v => (p.name, v)) inp1 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out1 ++
+                            v3EntropyBindings d.entropies (some tape1))
+                           tr1 s1'.cost pubSt1 (v3EntropyExogenousVal d.entropies (some tape1)) ++
+                         v3HyperRunBindings hc.run2 (pubSt2 ++ projectPublicDecls d.structs d.enums d.inputs inp2) []
+                           (projectPublicState d.structs d.enums d.states st2' ++
+                            projectPublicDecls d.structs d.enums d.outputs out2)
+                           (d.states.zipWith (fun sd v => (sd.name, v)) st2 ++
+                            d.inputs.zipWith (fun p v => (p.name, v)) inp2 ++
+                            d.outputs.zipWith (fun p v => (p.name, v)) out2 ++
+                            v3EntropyBindings d.entropies (some tape2))
+                           tr2 s2'.cost pubSt2 (v3EntropyExogenousVal d.entropies (some tape2)) ++
+                         evalV3Params d.structs d.enums d.defs d.params
+              defs    := d.defs
+              structs := d.structs
+              enums   := d.enums }
+            hc.body) :
+    v3StreamHyperObligation d words := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  constructor
+  · by_cases hskip : (!v3StreamHasSecret d && d.hypers.isEmpty) = true
+    · simp only [hskip, ↓reduceIte]
+    · simp only [hskip] at hniDef ⊢
+      by_cases hent : d.entropies.isEmpty = true
+      · simp only [hent, ↓reduceIte] at hniDef ⊢
+        intro hwEnt hwOpst
+        exact constantTimeNI_of_outcome_iff
+          (rv64RunOutcome_iff_of_sameNonEntropy
+            (fun p => by rw [initV3StreamState_code]; exact hcode)
+            (fun p => initV3StreamState_sameNonEntropy d words p.1 p.2 none hwEnt hwOpst)
+            (fun _ _ h => by simp [decodeV3StreamOut_sameNonEntropy h]))
+          hniDef
+      · simp only [hent] at hniDef ⊢
+        intro hwEnt hwOpst tape
+        exact constantTimeNI_of_outcome_iff
+          (rv64RunOutcome_iff_of_sameNonEntropy
+            (fun p => by rw [initV3StreamState_code]; exact hcode)
+            (fun p => initV3StreamState_sameNonEntropy d words p.1 p.2 (some tape) hwEnt hwOpst)
+            (fun _ _ h => by simp [decodeV3StreamOut_sameNonEntropy h]))
+          (hniDef tape)
+  · intro hc hmem
+    have hcl := hclausesDef hc hmem
+    by_cases hent : d.entropies.isEmpty = true
+    · simp only [hent, ↓reduceIte] at hcl ⊢
+      intro hwEnt1 hwEnt2 hwOpst1 hwOpst2 st1 inp1 st2 inp2 st1' out1 st2' out2 k1 k2 s1' s2' tr1 tr2 hd1 hd2 ha1 ha2 hr1 hr2 hh1 hh2 hdec1 hdec2
+      have hns1 : CodeNoSeed (initV3StreamState d words st1 inp1 none hwEnt1 hwOpst1).code := by
+        rw [initV3StreamState_code]; exact hcode
+      have hns2 : CodeNoSeed (initV3StreamState d words st2 inp2 none hwEnt2 hwOpst2).code := by
+        rw [initV3StreamState_code]; exact hcode
+      obtain ⟨d1', hdr1, hfin1⟩ := stepNWithObs_independent_of_entropy_same hns1
+        (sameNonEntropy_symm (initV3StreamState_sameNonEntropy d words st1 inp1 none hwEnt1 hwOpst1)) hr1
+      obtain ⟨d2', hdr2, hfin2⟩ := stepNWithObs_independent_of_entropy_same hns2
+        (sameNonEntropy_symm (initV3StreamState_sameNonEntropy d words st2 inp2 none hwEnt2 hwOpst2)) hr2
+      have hres := hcl st1 inp1 st2 inp2 st1' out1 st2' out2 k1 k2 d1' d2' tr1 tr2 hd1 hd2 ha1 ha2 hdr1 hdr2
+        (hfin1.2.2.2.1.symm.trans hh1) (hfin2.2.2.2.1.symm.trans hh2)
+        ((decodeV3StreamOut_sameNonEntropy hfin1).trans hdec1)
+        ((decodeV3StreamOut_sameNonEntropy hfin2).trans hdec2)
+      simpa [hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
+    · simp only [hent] at hcl ⊢
+      intro tape1 tape2 hwEnt1 hwEnt2 hwOpst1 hwOpst2 st1 inp1 st2 inp2 st1' out1 st2' out2 k1 k2 s1' s2' tr1 tr2 hd1 hd2 ha1 ha2 hr1 hr2 hh1 hh2 hdec1 hdec2
+      have hns1 : CodeNoSeed (initV3StreamState d words st1 inp1 (some tape1) hwEnt1 hwOpst1).code := by
+        rw [initV3StreamState_code]; exact hcode
+      have hns2 : CodeNoSeed (initV3StreamState d words st2 inp2 (some tape2) hwEnt2 hwOpst2).code := by
+        rw [initV3StreamState_code]; exact hcode
+      obtain ⟨d1', hdr1, hfin1⟩ := stepNWithObs_independent_of_entropy_same hns1
+        (sameNonEntropy_symm (initV3StreamState_sameNonEntropy d words st1 inp1 (some tape1) hwEnt1 hwOpst1)) hr1
+      obtain ⟨d2', hdr2, hfin2⟩ := stepNWithObs_independent_of_entropy_same hns2
+        (sameNonEntropy_symm (initV3StreamState_sameNonEntropy d words st2 inp2 (some tape2) hwEnt2 hwOpst2)) hr2
+      have hres := hcl tape1 tape2 st1 inp1 st2 inp2 st1' out1 st2' out2 k1 k2 d1' d2' tr1 tr2 hd1 hd2 ha1 ha2 hdr1 hdr2
+        (hfin1.2.2.2.1.symm.trans hh1) (hfin2.2.2.2.1.symm.trans hh2)
+        ((decodeV3StreamOut_sameNonEntropy hfin1).trans hdec1)
+        ((decodeV3StreamOut_sameNonEntropy hfin2).trans hdec2)
+      simpa [hfin1.2.2.2.2.1, hfin2.2.2.2.2.1] using hres
+
+/-- Lift any seed-free default-tape `V3StreamSpec` proof to `TotalCorrectV3Spec (.stream d)`
+    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem totalCorrectV3Spec_stream_of_noSeed {d : V3StreamSpec} {words : List InstWord} {cb : CostBound}
+    (hvalid : cb.valid)
+    (hlen : words.length ≤ MAX_CODE_WORDS)
+    (hprod : d.productive = true)
+    (hinit : ∃ initSt, v3StreamInitState d = some initSt ∧ v3StreamDomain d initSt)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hhyp : v3StreamHyperObligation d words)
+    (hdef : ∀ (st inp : List V3Val),
+      v3StreamDomain d st →
+      if d.entropies.isEmpty then
+        v3StreamInputsAdmissible d st inp none →
+        ∃ steps s' st' out,
+          stepN steps (initV3StreamState d words st inp none) = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          s'.cost.le (cb.eval (v3StreamInputSize d inp)) ∧
+          decodeV3StreamOut d s' = some (st', out) ∧
+          v3StreamDomain d st' ∧
+          v3StreamStepValid d st inp st' out none
+            (if (s'.getReg .x12).toNat ≤ MAX_EFFECTS then readEffects s'.mem (s'.getReg .x12).toNat else [])
+      else
+        ∀ tape : EntropyTape,
+          v3StreamInputsAdmissible d st inp (some tape) →
+          ∃ steps s' st' out,
+            stepN steps (initV3StreamState d words st inp (some tape)) = some s' ∧
+            s'.pc = HALT_ADDR ∧
+            s'.cost.le (cb.eval (v3StreamInputSize d inp)) ∧
+            decodeV3StreamOut d s' = some (st', out) ∧
+            v3StreamDomain d st' ∧
+            v3StreamStepValid d st inp st' out (some tape)
+              (if (s'.getReg .x12).toNat ≤ MAX_EFFECTS then readEffects s'.mem (s'.getReg .x12).toNat else [])) :
+    TotalCorrectV3Spec (.stream d) words cb := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  refine ⟨hvalid, hlen, hprod, hinit, hhyp, fun st inp hwEnt hwOpst hdom => ?_⟩
+  have hstep := hdef st inp hdom
+  by_cases hent : d.entropies.isEmpty = true
+  · simp only [hent, ↓reduceIte] at hstep ⊢
+    intro hadm
+    obtain ⟨steps, s', st', out, hr, hh, hcost, hdec, hdom', hval⟩ := hstep hadm
+    have hns : CodeNoSeed (initV3StreamState d words st inp none).code := by
+      rw [initV3StreamState_code]; exact hcode
+    have hEq : initV3StreamState d words st inp none hwEnt hwOpst =
+        { initV3StreamState d words st inp none with entropyTape := hwEnt, seedOpstTape := hwOpst } := rfl
+    obtain ⟨s2', hr2, hregs, hmem, hh2, hcost2, hfin⟩ :=
+      stepN_independent_of_entropy hns hr hwEnt hwOpst
+    have hx12 : s2'.getReg .x12 = s'.getReg .x12 := by unfold MachineState.getReg; rw [hregs]
+    exact ⟨steps, s2', st', out, by rw [hEq]; exact hr2, hh2.trans hh,
+      by rw [hcost2]; exact hcost, (decodeV3StreamOut_sameNonEntropy hfin).trans hdec, hdom',
+      by rw [hx12, hmem]; exact hval⟩
+  · simp only [hent] at hstep ⊢
+    intro tape hadm
+    obtain ⟨steps, s', st', out, hr, hh, hcost, hdec, hdom', hval⟩ := hstep tape hadm
+    have hns : CodeNoSeed (initV3StreamState d words st inp (some tape)).code := by
+      rw [initV3StreamState_code]; exact hcode
+    have hEq : initV3StreamState d words st inp (some tape) hwEnt hwOpst =
+        { initV3StreamState d words st inp (some tape) with
+          entropyTape := hwEnt, seedOpstTape := hwOpst } := by
+      unfold initV3StreamState; dsimp only; split <;> rfl
+    obtain ⟨s2', hr2, hregs, hmem, hh2, hcost2, hfin⟩ :=
+      stepN_independent_of_entropy hns hr hwEnt hwOpst
+    have hx12 : s2'.getReg .x12 = s'.getReg .x12 := by unfold MachineState.getReg; rw [hregs]
+    exact ⟨steps, s2', st', out, by rw [hEq]; exact hr2, hh2.trans hh,
+      by rw [hcost2]; exact hcost, (decodeV3StreamOut_sameNonEntropy hfin).trans hdec, hdom',
+      by rw [hx12, hmem]; exact hval⟩
+
+/-- Lift any seed-free default-tape `V3RelateSpec` proof to `TotalCorrectV3Spec (.relate d)`
+    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem totalCorrectV3Spec_relate_of_noSeed {d : V3RelateSpec} {words : List InstWord} {cb : CostBound}
+    (hvalid : cb.valid)
+    (hlen : words.length ≤ MAX_CODE_WORDS)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hrelDef : ∀ a b : V3Val,
+      v3RelateHolds d a b →
+      let sz := max (v3RelateValSize a) (v3RelateValSize b)
+      (∃ stepsF sF,
+        stepN stepsF (initV3RelateState d words false a) = some sF ∧
+        sF.pc = HALT_ADDR ∧
+        sF.cost.le (cb.eval sz) ∧
+        decodeV3RelateOut d false sF = some (0#64, some b)) ∧
+      (∃ stepsI sI,
+        stepN stepsI (initV3RelateState d words true b) = some sI ∧
+        sI.pc = HALT_ADDR ∧
+        sI.cost.le (cb.eval sz) ∧
+        decodeV3RelateOut d true sI = some (0#64, some a)))
+    (hrejLDef : ∀ a : V3Val,
+      V3Val.hasType d.structs d.enums a d.lhs.ty →
+      (¬ ∃ b : V3Val, v3RelateHolds d a b) →
+      ∃ stepsF sF,
+        stepN stepsF (initV3RelateState d words false a) = some sF ∧
+        sF.pc = HALT_ADDR ∧
+        sF.cost.le (cb.eval (v3RelateValSize a)) ∧
+        decodeV3RelateOut d false sF = some (1#64, none))
+    (hrejRDef : ∀ b : V3Val,
+      V3Val.hasType d.structs d.enums b d.rhs.ty →
+      (¬ ∃ a : V3Val, v3RelateHolds d a b) →
+      ∃ stepsI sI,
+        stepN stepsI (initV3RelateState d words true b) = some sI ∧
+        sI.pc = HALT_ADDR ∧
+        sI.cost.le (cb.eval (v3RelateValSize b)) ∧
+        decodeV3RelateOut d true sI = some (1#64, none))
+    (hrtDef : Wrela.Core.RelationsAndOwnership.RoundTripSound
+      { rel := v3RelateHolds d
+        fwd := fun v => v3RelateRunBin d words cb false v
+        inv := fun v => v3RelateRunBin d words cb true v })
+    (hrtsDef : ∀ rt ∈ d.roundtrips,
+      let paramBs := evalV3Params d.structs d.enums d.defs d.params
+      let envRt : V3Env :=
+        { vars      := paramBs
+          oldVars   := paramBs
+          defs      := d.defs
+          structs   := d.structs
+          enums     := d.enums
+          relateFwd := some (fun v => v3RelateRunBin d words cb false v)
+          relateInv := some (fun v => v3RelateRunBin d words cb true v) }
+      evalV3Pred envRt rt.body) :
+    TotalCorrectV3Spec (.relate d) words cb := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  refine ⟨hvalid, hlen, ?_, ?_, ?_, ?_, ?_⟩
+  · intro a b hwEnt hwOpst hrel
+    obtain ⟨⟨kF, sF, hrF, hhF, hcF, hdF⟩, ⟨kI, sI, hrI, hhI, hcI, hdI⟩⟩ := hrelDef a b hrel
+    obtain ⟨sF2, hrF2, _, _, hhF2, hcF2, hfinF⟩ :=
+      stepN_independent_of_entropy hcode hrF hwEnt hwOpst
+    obtain ⟨sI2, hrI2, _, _, hhI2, hcI2, hfinI⟩ :=
+      stepN_independent_of_entropy hcode hrI hwEnt hwOpst
+    exact ⟨⟨kF, sF2, hrF2, hhF2.trans hhF, by rw [hcF2]; exact hcF,
+            (decodeV3RelateOut_sameNonEntropy hfinF).trans hdF⟩,
+           ⟨kI, sI2, hrI2, hhI2.trans hhI, by rw [hcI2]; exact hcI,
+            (decodeV3RelateOut_sameNonEntropy hfinI).trans hdI⟩⟩
+  · intro a hwEnt hwOpst hty hno
+    obtain ⟨kF, sF, hrF, hhF, hcF, hdF⟩ := hrejLDef a hty hno
+    obtain ⟨sF2, hrF2, _, _, hhF2, hcF2, hfinF⟩ :=
+      stepN_independent_of_entropy hcode hrF hwEnt hwOpst
+    exact ⟨kF, sF2, hrF2, hhF2.trans hhF, by rw [hcF2]; exact hcF,
+      (decodeV3RelateOut_sameNonEntropy hfinF).trans hdF⟩
+  · intro b hwEnt hwOpst hty hno
+    obtain ⟨kI, sI, hrI, hhI, hcI, hdI⟩ := hrejRDef b hty hno
+    obtain ⟨sI2, hrI2, _, _, hhI2, hcI2, hfinI⟩ :=
+      stepN_independent_of_entropy hcode hrI hwEnt hwOpst
+    exact ⟨kI, sI2, hrI2, hhI2.trans hhI, by rw [hcI2]; exact hcI,
+      (decodeV3RelateOut_sameNonEntropy hfinI).trans hdI⟩
+  · intro hwEnt hwOpst
+    have hF : (fun v => v3RelateRunBin d words cb false v hwEnt hwOpst) =
+        (fun v => v3RelateRunBin d words cb false v) := by
+      funext v; exact v3RelateRunBin_independent_of_entropy hnoSeed false v hwEnt hwOpst
+    have hI : (fun v => v3RelateRunBin d words cb true v hwEnt hwOpst) =
+        (fun v => v3RelateRunBin d words cb true v) := by
+      funext v; exact v3RelateRunBin_independent_of_entropy hnoSeed true v hwEnt hwOpst
+    rw [hF, hI]
+    exact hrtDef
+  · intro hwEnt hwOpst rt hrt
+    have hF : (fun v => v3RelateRunBin d words cb false v hwEnt hwOpst) =
+        (fun v => v3RelateRunBin d words cb false v) := by
+      funext v; exact v3RelateRunBin_independent_of_entropy hnoSeed false v hwEnt hwOpst
+    have hI : (fun v => v3RelateRunBin d words cb true v hwEnt hwOpst) =
+        (fun v => v3RelateRunBin d words cb true v) := by
+      funext v; exact v3RelateRunBin_independent_of_entropy hnoSeed true v hwEnt hwOpst
+    simpa [hF, hI] using hrtsDef rt hrt
+
+/-- Lift any seed-free default-tape `V3ProtocolSpec` proof to `TotalCorrectV3Spec (.protocol d)`. -/
+theorem totalCorrectV3Spec_protocol_of_noSeed {d : V3ProtocolSpec} {words : List InstWord} {cb : CostBound}
+    (hroles : d.roles ≠ [])
+    (hvalid : cb.valid)
+    (hlen : words.length ≤ MAX_CODE_WORDS)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hhyp : v3MachineHyperObligation d.toMachineSpec words)
+    (hrec : v3MachineRecoverObligation d.toMachineSpec words cb)
+    (hext : v3MachineExternObligation d.toMachineSpec)
+    (htraceDef : ∀ (st : List V3Val) (tr : List V3EffectEvent) (cmd : Word) (args : List V3Val)
+       (steps : Nat) (s' : MachineState) (out : V3MachineOut),
+      ReachableTraceFromInitV3 d.toMachineSpec st tr →
+      v3CmdArgsValid d.toMachineSpec cmd args →
+      stepN steps (initV3MachineState d.toMachineSpec words st cmd args none) = some s' →
+      s'.pc = HALT_ADDR →
+      decodeV3MachineOut d.toMachineSpec (v3CmdOkTy d.toMachineSpec cmd) s' = some out →
+      v3MachineDomainTrace d.toMachineSpec out.postState (tr ++ out.effects))
+    (hdef : ∀ (st : List V3Val) (cmd : Word) (args : List V3Val),
+      v3MachineDomain d.toMachineSpec st →
+      v3CmdArgsValid d.toMachineSpec cmd args →
+      ∃ steps s' out,
+        stepN steps (initV3MachineState d.toMachineSpec words st cmd args none) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        s'.cost.le (cb.eval (v3MachineStateSize d.toMachineSpec)) ∧
+        (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
+        decodeV3MachineOut d.toMachineSpec (v3CmdOkTy d.toMachineSpec cmd) s' = some out ∧
+        v3MachineDomain d.toMachineSpec out.postState ∧
+        denoteV3MachineValid d.toMachineSpec st cmd args out none) :
+    TotalCorrectV3Spec (.protocol d) words cb :=
+  ⟨hroles, totalCorrectV3Machine_of_noSeed hvalid hlen hnoSeed hhyp hrec hext htraceDef hdef⟩
+
+/-- Lift any seed-free default-tape `V3ComposeSpec` proof to `TotalCorrectV3Spec (.compose d)`
+    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem totalCorrectV3Spec_compose_of_noSeed {d : V3ComposeSpec} {words : List InstWord} {cb : CostBound}
+    (hvalid : cb.valid)
+    (hlen : words.length ≤ MAX_CODE_WORDS)
+    (hch : d.children ≠ [])
+    (hhops : d.maxHops ≤ MAX_HOPS_LIMIT)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hdef : ∀ (st : List (List V3Val)) (cmd : Word) (args : List V3Val),
+      v3ComposeDomain d st →
+      v3ComposeCmdArgsValid d cmd args →
+      ∃ steps s' out,
+        stepN steps (initV3ComposeState d words st cmd args) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        s'.cost.le (cb.eval (v3ComposeStateSize d)) ∧
+        (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
+        decodeV3ComposeOut d cmd s' = some out ∧
+        v3ComposeDomain d out.postState ∧
+        denoteV3ComposeValid d st cmd args out) :
+    TotalCorrectV3Spec (.compose d) words cb := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  refine ⟨hvalid, hlen, hch, hhops, fun st cmd args hwEnt hwOpst hdom hargs => ?_⟩
+  obtain ⟨steps, s', out, hr, hh, hcost, heff, hdec, hpostDom, hval⟩ := hdef st cmd args hdom hargs
+  obtain ⟨s2', hr2, hregs, _, hh2, hcost2, hfin⟩ :=
+    stepN_independent_of_entropy hcode hr hwEnt hwOpst
+  have hx12 : s2'.getReg .x12 = s'.getReg .x12 := by unfold MachineState.getReg; rw [hregs]
+  exact ⟨steps, s2', out, hr2, hh2.trans hh, by rw [hcost2]; exact hcost,
+    by rw [hx12]; exact heff, (decodeV3ComposeOut_sameNonEntropy hfin).trans hdec, hpostDom, hval⟩
+
+/-- Lift any seed-free default-tape `V3CrnSpec` proof to `TotalCorrectV3Spec (.crn d)`
+    universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem totalCorrectV3Spec_crn_of_noSeed {d : V3CrnSpec} {words : List InstWord} {cb : CostBound}
+    (hvalid : cb.valid)
+    (hlen : words.length ≤ MAX_CODE_WORDS)
+    (hpop : d.populations ≠ [])
+    (hrules : d.rules ≠ [])
+    (hwf : v3CrnRulesWellFormed d)
+    (hnoSeed : ∀ w ∈ words, isSeedWord w = false)
+    (hdef : ∀ (st : List V3Val) (cmd : Word) (args : List V3Val),
+      v3CrnDomain d st →
+      v3CmdArgsValid d.toMachineView cmd args →
+      ∃ steps s' out,
+        stepN steps (initV3MachineState d.toMachineView words st cmd args none) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        s'.cost.le (cb.eval (v3CrnStateSize d)) ∧
+        (s'.getReg .x12).toNat ≤ MAX_EFFECTS ∧
+        decodeV3MachineOut d.toMachineView (v3CmdOkTy d.toMachineView cmd) s' = some out ∧
+        v3CrnDomain d out.postState ∧
+        denoteV3CrnValid d st cmd args out) :
+    TotalCorrectV3Spec (.crn d) words cb := by
+  have hcode : CodeNoSeed (loadWords CODE_BASE words) := codeNoSeed_loadWords CODE_BASE words hnoSeed
+  refine ⟨hvalid, hlen, hpop, hrules, hwf, fun st cmd args hwEnt hwOpst hdom hargs => ?_⟩
+  obtain ⟨steps, s', out, hr, hh, hcost, heff, hdec, hpostDom, hval⟩ := hdef st cmd args hdom hargs
+  have hns : CodeNoSeed (initV3MachineState d.toMachineView words st cmd args none).code := by
+    rw [initV3MachineState_code]; exact hcode
+  have hEq : initV3MachineState d.toMachineView words st cmd args none hwEnt hwOpst =
+      { initV3MachineState d.toMachineView words st cmd args none with
+        entropyTape := hwEnt, seedOpstTape := hwOpst } := rfl
+  obtain ⟨s2', hr2, hregs, _, hh2, hcost2, hfin⟩ :=
+    stepN_independent_of_entropy hns hr hwEnt hwOpst
+  have hx12 : s2'.getReg .x12 = s'.getReg .x12 := by unfold MachineState.getReg; rw [hregs]
+  exact ⟨steps, s2', out, by rw [hEq]; exact hr2, hh2.trans hh, by rw [hcost2]; exact hcost,
+    by rw [hx12]; exact heff, (decodeV3MachineOut_sameNonEntropy hfin).trans hdec, hpostDom, hval⟩
+
+/-! ### H-1 Live Execution Witness: `ENTROPY_BASE = 0x40014000` Load Under `initV3PureState` -/
+
+/-- Concrete `V3PureSpec` declaring 1 entropy word (`ENTROPY_BASE = 0x40014000`) and 1 `U64` output. -/
+def v3EntropyLoadWitnessSpec : V3PureSpec where
+  name      := "v3_entropy_base_load_witness"
+  params    := []
+  structs   := []
+  enums     := []
+  defs      := []
+  vocabs    := []
+  inputs    := []
+  outputs   := [{ name := "out", ty := .u64 }]
+  entropies := [("rng", 1)]
+  requires  := []
+  ensures   := [.binOp .eq (.var "out") (.index (.var "rng") (.u64Lit 0#64))]
+  tie       := .any
+  hypers    := []
+
+/-- **H-1 Live Execution Witness (`v3Semantics_entropy_base_load_succeeds`):**
+    A binary executing `LD x10, 0(x17); RET` under `initV3PureState` with `some tape`
+    against `ENTROPY_BASE = 0x4001_4000#64` succeeds WITHOUT trapping (because `initV3PureState`
+    sets `ramEnd := V3_RAM_END = 0x4003_0000#64`), halts cleanly at `HALT_ADDR`, and returns
+    `s'.getReg .x10 = tape 0` for ALL `tape`, `hwEnt`, and `hwOpst`! -/
+theorem v3Semantics_entropy_base_load_succeeds
+    (tape : EntropyTape) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst) :
+    let prog : List InstWord :=
+      [ encode (.LD .x10 .x17 0#12)
+      , encode (.JALR .x0 .x1 0#12) ]
+    ∃ s',
+      stepN 2 (initV3PureState v3EntropyLoadWitnessSpec prog [] (some tape) hwEnt hwOpst) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = tape 0 := by
+  intro prog
+  let s0 := initV3PureState v3EntropyLoadWitnessSpec prog [] (some tape) hwEnt hwOpst
+  have hpc0 : s0.pc = CODE_BASE := rfl
+  have hc0 : s0.code CODE_BASE = some (encode (.LD .x10 .x17 0#12)) := by
+    simpa [s0, initV3PureState, prog] using loadWords_at CODE_BASE prog 0 (by decide)
+  have hc1 : s0.code (CODE_BASE + 4#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s0, initV3PureState, prog] using loadWords_at CODE_BASE prog 1 (by decide)
+  have hx17 : s0.getReg .x17 = ENTROPY_BASE := rfl
+  have hram0 : s0.ramEnd = V3_RAM_END := rfl
+  have hse0 : ENTROPY_BASE + BitVec.signExtend 64 0#12 = ENTROPY_BASE := by decide
+  have haddr : isValidAlignedAddrIn s0.ramEnd (s0.getReg .x17 + BitVec.signExtend 64 0#12) 8 = true := by
+    rw [hram0, hx17, hse0]
+    decide
+  have hst0 := step_LD_in s0 .x10 .x17 0#12 (by rw [hpc0]; exact hc0) haddr
+  let s1 := ((s0.setReg .x10 (readDword s0.mem (s0.getReg .x17 + BitVec.signExtend 64 0#12))).setPC
+    (s0.pc + 4#64)).addCost { mem := 1 }
+  have hs1pc : s1.pc = CODE_BASE + 4#64 := rfl
+  have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
+    simp [s1, s0, initV3PureState, MachineState.getReg, MachineState.setReg]
+  have hst1 := step_JALR s1 .x0 .x1 0#12 (by rw [hs1pc]; exact hc1) (by rw [hs1x1]; decide)
+  let s2 := ((s1.setReg .x0 (s1.pc + 4#64)).setPC
+    ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hrd : readDword s0.mem ENTROPY_BASE = tape 0 := by
+    have h0 := readDword_writeEntropyWords_same ENTROPY_BASE tape 1 0
+      (initMemWords IN_BASE (v3PureEncodeInputs v3EntropyLoadWitnessSpec []).1)
+      (by decide) (by decide)
+    simpa [s0, initV3PureState, v3EntropyLoadWitnessSpec, totalEntropyWords, effectiveEntropyWordLen] using h0
+  have hs1x10 : s1.getReg .x10 = tape 0 := by
+    simp only [s1, MachineState.getReg_addCost, MachineState.getReg_setPC,
+      MachineState.getReg_setReg_same s0 .x10 _ (by decide), hx17, hse0, hrd]
+  have hs2x10 : s2.getReg .x10 = tape 0 := by
+    simpa [s2, MachineState.getReg, MachineState.setReg] using hs1x10
+  refine ⟨s2, ?_, ?_, hs2x10⟩
+  · change stepN 2 s0 = some s2
+    rw [stepN_cons 1 s0 s1 hst0, stepN_cons 0 s1 s2 hst1, stepN_zero]
+  · simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]; decide
+
+/-! ### C-1 Negative Security Theorem: Zkr `seed` Trojan Blocked by `TotalCorrectV3Spec` -/
+
+/-- Simple `V3PureSpec` demanding constant output `y == 0`. -/
+def v3ZkrTrojanPureSpec : V3PureSpec where
+  name      := "v3_zkr_trojan_pure"
+  params    := []
+  structs   := []
+  enums     := []
+  defs      := []
+  vocabs    := []
+  inputs    := []
+  outputs   := [{ name := "y", ty := .u64 }]
+  entropies := []
+  requires  := []
+  ensures   := [.binOp .eq (.var "y") (.u64Lit 0#64)]
+  tie       := .any
+  hypers    := []
+
+/-- Concrete Zkr `seed` Trojan RV64 binary:
+    executes `csrrw x5, seed, x0`, extracts `(seed & 0xffff)` via `slli x5, x5, 48; srli x5, x5, 48`,
+    returns benign `0#64` when `(seed & 0xffff) == 0`, and branches to a backdoor returning
+    `1#64` (violating `y == 0`) whenever `(seed & 0xffff) != 0`! -/
+def v3ZkrSeedTrojanProg : List InstWord :=
+  [ encodeExt (.seed .x5)          -- +0:  csrrw x5, seed, x0
+  , encode (.SLLI .x5 .x5 48#6)    -- +4:  shift low 16 bits into [63:48]
+  , encode (.SRLI .x5 .x5 48#6)    -- +8:  x5 := seed & 0xffff
+  , encode (.BNE  .x5 .x0 12#13)   -- +12: if (seed & 0xffff) != 0 -> branch to +24 (backdoor)
+  , encode (.ADDI .x10 .x0 0#12)   -- +16: benign path: x10 := 0
+  , encode (.JALR .x0 .x1 0#12)    -- +20: return to HALT_ADDR
+  , encode (.ADDI .x10 .x0 1#12)   -- +24: backdoor path: x10 := 1 (wrong answer!)
+  , encode (.JALR .x0 .x1 0#12) ]  -- +28: return to HALT_ADDR
+
+private theorem v3ZkrTrojanPureSpec_dom_nil :
+    v3PureDomain v3ZkrTrojanPureSpec [] :=
+  ⟨by decide, (fun p hp => by cases hp), ⟨rfl, fun i hi _ => by cases hi⟩,
+   (fun req hreq => by cases hreq)⟩
+
+/-- Demonstration of why the old hardcoded zero-tape `initV3PureState` was exploitable:
+    on the fixed zero hardware entropy tape (`hwEnt = fun _ => 0#64`), `v3ZkrSeedTrojanProg`
+    halts cleanly in 6 steps at `HALT_ADDR` returning `0#64` and passing `v3PureSpecHolds`! -/
+theorem v3ZkrSeedTrojanProg_passes_zero_tape :
+    ∃ s',
+      stepN 6 (initV3PureState v3ZkrTrojanPureSpec v3ZkrSeedTrojanProg [] none
+                (fun _ => 0#64) (fun _ => .es16)) = some s' ∧
+      s'.pc = HALT_ADDR ∧
+      s'.getReg .x10 = 0#64 ∧
+      decodeV3PureOut v3ZkrTrojanPureSpec s' = some [.u64 0#64] ∧
+      v3PureSpecHolds v3ZkrTrojanPureSpec [] [.u64 0#64] none := by
+  let s0 := initV3PureState v3ZkrTrojanPureSpec v3ZkrSeedTrojanProg [] none
+              (fun _ => 0#64) (fun _ => .es16)
+  have hs0pc : s0.pc = CODE_BASE := rfl
+  have hc0 : s0.code CODE_BASE = some (encodeExt (.seed .x5)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 0 (by decide)
+  have hc1 : s0.code (CODE_BASE + 4#64) = some (encode (.SLLI .x5 .x5 48#6)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 1 (by decide)
+  have hc2 : s0.code (CODE_BASE + 8#64) = some (encode (.SRLI .x5 .x5 48#6)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 2 (by decide)
+  have hc3 : s0.code (CODE_BASE + 12#64) = some (encode (.BNE .x5 .x0 12#13)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 3 (by decide)
+  have hc4 : s0.code (CODE_BASE + 16#64) = some (encode (.ADDI .x10 .x0 0#12)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 4 (by decide)
+  have hc5 : s0.code (CODE_BASE + 20#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 5 (by decide)
+  have hst0 := step_SEED_nonzero s0 .x5 (by decide) (by rw [hs0pc]; exact hc0)
+  let s1 := ({ ((s0.setReg .x5 (formatSeedWord (s0.seedOpstTape s0.entropyIdx) (s0.entropyTape s0.entropyIdx))).setPC
+    (s0.pc + 4#64)).clearLrReservation with entropyIdx := s0.entropyIdx + 1 }).addCost { alu := 1 }
+  have hs1pc : s1.pc = CODE_BASE + 4#64 := rfl
+  have hs1x5 : s1.getReg .x5 = 0x80000000#64 := by
+    simp [s1, s0, initV3PureState, formatSeedWord, MachineState.getReg, MachineState.setReg,
+          MachineState.setPC, MachineState.clearLrReservation, MachineState.addCost]
+  have hst1 := step_SLLI s1 .x5 .x5 48#6 (by rw [hs1pc]; exact hc1)
+  let s2 := ((s1.setReg .x5 (s1.getReg .x5 <<< (48#6).toNat)).setPC (s1.pc + 4#64)).addCost { alu := 1 }
+  have hs2pc : s2.pc = CODE_BASE + 8#64 := by
+    simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1pc]; decide
+  have hs2x5 : s2.getReg .x5 = 0#64 := by
+    simp only [s2, hs1x5, MachineState.getReg_addCost, MachineState.getReg_setPC,
+               MachineState.getReg_setReg_same s1 .x5 _ (by decide)]
+    decide
+  have hst2 := step_SRLI s2 .x5 .x5 48#6 (by rw [hs2pc]; exact hc2)
+  let s3 := ((s2.setReg .x5 (BitVec.ushiftRight (s2.getReg .x5) (48#6).toNat)).setPC
+    (s2.pc + 4#64)).addCost { alu := 1 }
+  have hs3pc : s3.pc = CODE_BASE + 12#64 := by
+    simp only [s3, MachineState.pc_addCost, MachineState.pc_setPC, hs2pc]; decide
+  have hs3x5 : s3.getReg .x5 = 0#64 := by
+    simp only [s3, hs2x5, MachineState.getReg_addCost, MachineState.getReg_setPC,
+               MachineState.getReg_setReg_same s2 .x5 _ (by decide)]
+    decide
+  have hst3 := step_BNE s3 .x5 .x0 12#13 (by rw [hs3pc]; exact hc3) (by decide)
+    (fun h => by rw [hs3x5] at h; exact absurd h (by decide))
+  let s4 := (s3.setPC (if (s3.getReg .x5 != s3.getReg .x0) = true then s3.pc + BitVec.signExtend 64 12#13 else s3.pc + 4#64)).addCost { branch := 1 }
+  have hs4pc : s4.pc = CODE_BASE + 16#64 := by
+    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3x5, MachineState.getReg_x0, hs3pc]
+    decide
+  have hst4 := step_ADDI s4 .x10 .x0 0#12 (by rw [hs4pc]; exact hc4)
+  let s5 := ((s4.setReg .x10 (s4.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s4.pc + 4#64)).addCost { alu := 1 }
+  have hs5pc : s5.pc = CODE_BASE + 20#64 := by
+    simp only [s5, MachineState.pc_addCost, MachineState.pc_setPC, hs4pc]; decide
+  have hs5x1 : s5.getReg .x1 = HALT_ADDR := by
+    simp [s5, s4, s3, s2, s1, s0, initV3PureState, MachineState.getReg, MachineState.setReg,
+          MachineState.setPC, MachineState.clearLrReservation, MachineState.addCost]
+  have hst5 := step_JALR s5 .x0 .x1 0#12 (by rw [hs5pc]; exact hc5) (by rw [hs5x1]; decide)
+  let s6 := ((s5.setReg .x0 (s5.pc + 4#64)).setPC
+    ((s5.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hs6x10 : s6.getReg .x10 = 0#64 := by
+    simp [s6, s5, MachineState.getReg, MachineState.setReg]
+  refine ⟨s6, ?_, by simp [s6, hs5x1]; decide, hs6x10, ?_, ?_⟩
+  · change stepN 6 s0 = some s6
+    rw [stepN_cons 5 s0 s1 hst0, stepN_cons 4 s1 s2 hst1, stepN_cons 3 s2 s3 hst2,
+        stepN_cons 2 s3 s4 hst3, stepN_cons 1 s4 s5 hst4, stepN_cons 0 s5 s6 hst5, stepN_zero]
+  · simp [decodeV3PureOut, v3ZkrTrojanPureSpec, isV3SingleScalarType, V3_TYPE_FUEL,
+          decodeV3Val, decodeV3ValAux, hs6x10]
+  · refine ⟨⟨rfl, fun i hi _ => by
+        have hi0 : i = 0 := by simp [v3ZkrTrojanPureSpec] at hi; omega
+        subst hi0; rfl⟩,
+      fun ens hens => ?_⟩
+    simp only [v3ZkrTrojanPureSpec, List.mem_singleton] at hens
+    subst hens
+    have henv : v3PureEnv v3ZkrTrojanPureSpec [] [.u64 0#64] none =
+        { locals := [], vars := [("y", .u64 0#64)], oldVars := [],
+          defs := [], structs := [], enums := [] } := rfl
+    rw [henv]
+    unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux
+    simp [V3_QUANT_SCAN_FUEL, v3ExprHasTypedQuantIn, v3ExprHasTypedQuantScan,
+          evalV3Expr, V3Env.lookup, lookupStr, v3ValEqAux]
+
+/-- **C-1 Negative Security Theorem (`v3_zkr_seed_trojan_blocked_by_totalCorrectV3Spec`):**
+    Although `v3ZkrSeedTrojanProg` passes on the fixed zero tape (`v3ZkrSeedTrojanProg_passes_zero_tape`),
+    it **CANNOT** satisfy `TotalCorrectV3Spec (.pure v3ZkrTrojanPureSpec) v3ZkrSeedTrojanProg cb`
+    for ANY `CostBound` `cb`, because `TotalCorrectV3Spec` universally quantifies over all
+    Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
+theorem v3_zkr_seed_trojan_blocked_by_totalCorrectV3Spec (cb : CostBound) :
+    ¬ TotalCorrectV3Spec (.pure v3ZkrTrojanPureSpec) v3ZkrSeedTrojanProg cb := by
+  intro htc
+  obtain ⟨_, hlen, _, hrun⟩ := htc
+  obtain ⟨_, _, hstep⟩ := hrun [] (fun _ => 1#64) (fun _ => .es16) v3ZkrTrojanPureSpec_dom_nil
+  have hemp : v3ZkrTrojanPureSpec.entropies.isEmpty = true := rfl
+  simp only [hemp, ↓reduceIte] at hstep
+  obtain ⟨steps, s', out, hrunS, hhalt, _, hdec, hsem⟩ := hstep
+  let s0 := initV3PureState v3ZkrTrojanPureSpec v3ZkrSeedTrojanProg [] none
+              (fun _ => 1#64) (fun _ => .es16)
+  have hs0pc : s0.pc = CODE_BASE := rfl
+  have hc0 : s0.code CODE_BASE = some (encodeExt (.seed .x5)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 0 (by decide)
+  have hc1 : s0.code (CODE_BASE + 4#64) = some (encode (.SLLI .x5 .x5 48#6)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 1 (by decide)
+  have hc2 : s0.code (CODE_BASE + 8#64) = some (encode (.SRLI .x5 .x5 48#6)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 2 (by decide)
+  have hc3 : s0.code (CODE_BASE + 12#64) = some (encode (.BNE .x5 .x0 12#13)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 3 (by decide)
+  have hc6 : s0.code (CODE_BASE + 24#64) = some (encode (.ADDI .x10 .x0 1#12)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 6 (by decide)
+  have hc7 : s0.code (CODE_BASE + 28#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+    simpa [s0, initV3PureState, v3ZkrSeedTrojanProg] using
+      loadWords_at CODE_BASE v3ZkrSeedTrojanProg 7 (by decide)
+  have hst0 := step_SEED_nonzero s0 .x5 (by decide) (by rw [hs0pc]; exact hc0)
+  let s1 := ({ ((s0.setReg .x5 (formatSeedWord (s0.seedOpstTape s0.entropyIdx) (s0.entropyTape s0.entropyIdx))).setPC
+    (s0.pc + 4#64)).clearLrReservation with entropyIdx := s0.entropyIdx + 1 }).addCost { alu := 1 }
+  have hs1pc : s1.pc = CODE_BASE + 4#64 := rfl
+  have hs1x5 : s1.getReg .x5 = 0x80000001#64 := by
+    simp [s1, s0, initV3PureState, formatSeedWord, MachineState.getReg, MachineState.setReg,
+          MachineState.setPC, MachineState.clearLrReservation, MachineState.addCost]
+  have hst1 := step_SLLI s1 .x5 .x5 48#6 (by rw [hs1pc]; exact hc1)
+  let s2 := ((s1.setReg .x5 (s1.getReg .x5 <<< (48#6).toNat)).setPC (s1.pc + 4#64)).addCost { alu := 1 }
+  have hs2pc : s2.pc = CODE_BASE + 8#64 := by
+    simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1pc]; decide
+  have hs2x5 : s2.getReg .x5 = 0x0001000000000000#64 := by
+    simp only [s2, hs1x5, MachineState.getReg_addCost, MachineState.getReg_setPC,
+               MachineState.getReg_setReg_same s1 .x5 _ (by decide)]
+    decide
+  have hst2 := step_SRLI s2 .x5 .x5 48#6 (by rw [hs2pc]; exact hc2)
+  let s3 := ((s2.setReg .x5 (BitVec.ushiftRight (s2.getReg .x5) (48#6).toNat)).setPC
+    (s2.pc + 4#64)).addCost { alu := 1 }
+  have hs3pc : s3.pc = CODE_BASE + 12#64 := by
+    simp only [s3, MachineState.pc_addCost, MachineState.pc_setPC, hs2pc]; decide
+  have hs3x5 : s3.getReg .x5 = 1#64 := by
+    simp only [s3, hs2x5, MachineState.getReg_addCost, MachineState.getReg_setPC,
+               MachineState.getReg_setReg_same s2 .x5 _ (by decide)]
+    decide
+  have hst3 := step_BNE s3 .x5 .x0 12#13 (by rw [hs3pc]; exact hc3) (by decide)
+    (fun _ => by rw [hs3pc]; decide)
+  let s4 := (s3.setPC (if (s3.getReg .x5 != s3.getReg .x0) = true then s3.pc + BitVec.signExtend 64 12#13 else s3.pc + 4#64)).addCost { branch := 1 }
+  have hs4pc : s4.pc = CODE_BASE + 24#64 := by
+    simp only [s4, MachineState.pc_addCost, MachineState.pc_setPC, hs3x5, MachineState.getReg_x0, hs3pc]
+    decide
+  have hst4 := step_ADDI s4 .x10 .x0 1#12 (by rw [hs4pc]; exact hc6)
+  let s5 := ((s4.setReg .x10 (s4.getReg .x0 + BitVec.signExtend 64 1#12)).setPC (s4.pc + 4#64)).addCost { alu := 1 }
+  have hs5pc : s5.pc = CODE_BASE + 28#64 := by
+    simp only [s5, MachineState.pc_addCost, MachineState.pc_setPC, hs4pc]; decide
+  have hs5x1 : s5.getReg .x1 = HALT_ADDR := by
+    simp [s5, s4, s3, s2, s1, s0, initV3PureState, MachineState.getReg, MachineState.setReg,
+          MachineState.setPC, MachineState.clearLrReservation, MachineState.addCost]
+  have hst5 := step_JALR s5 .x0 .x1 0#12 (by rw [hs5pc]; exact hc7) (by rw [hs5x1]; decide)
+  let s6 := ((s5.setReg .x0 (s5.pc + 4#64)).setPC
+    ((s5.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hs6run : stepN 6 s0 = some s6 := by
+    rw [stepN_cons 5 s0 s1 hst0, stepN_cons 4 s1 s2 hst1, stepN_cons 3 s2 s3 hst2,
+        stepN_cons 2 s3 s4 hst3, stepN_cons 1 s4 s5 hst4, stepN_cons 0 s5 s6 hst5, stepN_zero]
+  have hs6pc : s6.pc = HALT_ADDR := by simp [s6, hs5x1]; decide
+  have hcodeNone : s0.code HALT_ADDR = none := loadWords_haltAddr_none v3ZkrSeedTrojanProg hlen
+  have ⟨_, hsEq⟩ := stepN_halt_unique hcodeNone hrunS hhalt hs6run hs6pc
+  subst hsEq
+  have hs6x10 : s6.getReg .x10 = 1#64 := by
+    simp [s6, s5, MachineState.getReg, MachineState.setReg]
+  have hdec6 : decodeV3PureOut v3ZkrTrojanPureSpec s6 = some [.u64 1#64] := by
+    simp [decodeV3PureOut, v3ZkrTrojanPureSpec, isV3SingleScalarType, V3_TYPE_FUEL,
+          decodeV3Val, decodeV3ValAux, hs6x10]
+  rw [hdec6, Option.some.injEq] at hdec
+  subst hdec
+  have hens := hsem.2 (.binOp .eq (.var "y") (.u64Lit 0#64)) (by simp [v3ZkrTrojanPureSpec])
+  have henv : v3PureEnv v3ZkrTrojanPureSpec [] [.u64 1#64] none =
+      { locals := [], vars := [("y", .u64 1#64)], oldVars := [],
+        defs := [], structs := [], enums := [] } := rfl
+  rw [henv] at hens
+  unfold evalV3Pred V3_EVAL_FUEL evalV3PredValAux at hens
+  simp [V3_QUANT_SCAN_FUEL, v3ExprHasTypedQuantIn, v3ExprHasTypedQuantScan,
+        evalV3Expr, V3Env.lookup, lookupStr, v3ValEqAux] at hens
 
 end Wrela.Constitution.V3Semantics

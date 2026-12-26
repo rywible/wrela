@@ -957,7 +957,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   match i with
   | .lr_d rd rs1 _aq _rl =>
     let addr := s.base.getReg rs1
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let val := readDword s.base.mem addr
       some { s with
         base := (s.base.setReg rd val).setPC pc4
@@ -965,7 +965,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
     else none
   | .sc_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       if s.lrReservation == some addr then
         let mem' := writeDword s.base.mem addr (s.base.getReg rs2)
         some { s with
@@ -979,7 +979,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   | .amoswap_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
     let src := s.base.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let old := readDword s.base.mem addr
       let mem' := writeDword s.base.mem addr src
       some { s with
@@ -989,7 +989,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   | .amoadd_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
     let src := s.base.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let old := readDword s.base.mem addr
       let mem' := writeDword s.base.mem addr (old + src)
       some { s with
@@ -999,7 +999,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   | .amoand_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
     let src := s.base.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let old := readDword s.base.mem addr
       let mem' := writeDword s.base.mem addr (old &&& src)
       some { s with
@@ -1009,7 +1009,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   | .amoor_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
     let src := s.base.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let old := readDword s.base.mem addr
       let mem' := writeDword s.base.mem addr (old ||| src)
       some { s with
@@ -1019,7 +1019,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   | .amoxor_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
     let src := s.base.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let old := readDword s.base.mem addr
       let mem' := writeDword s.base.mem addr (old ^^^ src)
       some { s with
@@ -1029,7 +1029,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   | .amominu_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
     let src := s.base.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let old := readDword s.base.mem addr
       let nextVal := if BitVec.ult old src then old else src
       let mem' := writeDword s.base.mem addr nextVal
@@ -1040,7 +1040,7 @@ def execA (s : AState) (i : AInstr) : Option AState :=
   | .amomaxu_d rd rs1 rs2 _aq _rl =>
     let addr := s.base.getReg rs1
     let src := s.base.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.base.ramEnd addr 8 then
       let old := readDword s.base.mem addr
       let nextVal := if BitVec.ult old src then src else old
       let mem' := writeDword s.base.mem addr nextVal
@@ -1260,7 +1260,7 @@ theorem execA_lr_d_sets_reservation (s : AState) (rd rs1 : Reg) (aq rl : Bool)
       some { s with
         base := (s.base.setReg rd (readDword s.base.mem (s.base.getReg rs1))).setPC (s.base.pc + 4#64)
         lrReservation := some (s.base.getReg rs1) } := by
-  simp [execA, haddr]
+  simp [execA, isValidAlignedAddr_implies_in haddr]
 
 theorem execA_sc_d_success (s : AState) (rd rs1 rs2 : Reg) (aq rl : Bool)
     (haddr : isValidAlignedAddr (s.base.getReg rs1) 8 = true)
@@ -1269,7 +1269,7 @@ theorem execA_sc_d_success (s : AState) (rd rs1 rs2 : Reg) (aq rl : Bool)
       some { s with
         base := ((s.base.setMem (writeDword s.base.mem (s.base.getReg rs1) (s.base.getReg rs2))).setReg rd 0#64).setPC (s.base.pc + 4#64)
         lrReservation := none } := by
-  simp [execA, haddr, hres]
+  simp [execA, isValidAlignedAddr_implies_in haddr, hres]
 
 theorem execA_sc_d_fail (s : AState) (rd rs1 rs2 : Reg) (aq rl : Bool)
     (haddr : isValidAlignedAddr (s.base.getReg rs1) 8 = true)
@@ -1282,7 +1282,7 @@ theorem execA_sc_d_fail (s : AState) (rd rs1 rs2 : Reg) (aq rl : Bool)
     cases h : (s.lrReservation == some (s.base.getReg rs1))
     · rfl
     · exact absurd (beq_iff_eq.mp h) hres
-  simp [execA, haddr, hbeq]
+  simp [execA, isValidAlignedAddr_implies_in haddr, hbeq]
 
 theorem execA_fence_clears_reservation (s : AState) (pred succ : BitVec 4) :
     execA s (.fence pred succ) =
@@ -1504,7 +1504,8 @@ theorem stepWithA_load_clears_reservation (s : AState) (rd rs1 : Reg) (imm : Bit
     (haddr : isValidAlignedAddr (s.base.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
     ∃ s', stepWithA s = some s' ∧ s'.lrReservation = none := by
   rw [stepWithA_of_decode s _ _ hfetch (decode_encode (.LD rd rs1 imm) trivial)]
-  simp only [execInstr, haddr, ↓reduceIte, Option.map_some, invalidatesLrReservation]
+  have haddrIn := isValidAlignedAddr_implies_in (ramEnd := s.base.ramEnd) haddr
+  simp only [execInstr, haddrIn, ↓reduceIte, Option.map_some, invalidatesLrReservation]
   exact ⟨_, rfl, rfl⟩
 
 /-- Conservative reservation invalidation: RV64M `MUL` clears `lrReservation := none` per A §8.3. -/
@@ -1559,9 +1560,9 @@ theorem encodeExt_toExt (i : AInstr) : encodeExt i.toExt = encodeA i := by
 theorem instrCostExt_toExt (i : AInstr) : instrCostExt i.toExt = instrCostA i := by
   cases i <;> rfl
 
-/-- Project the base RV64IM architectural fields of a unified `MachineState`. -/
+/-- Project the base RV64IM architectural fields (including `ramEnd`) of a unified `MachineState`. -/
 def stripABase (s : MachineState) : MachineState :=
-  { regs := s.regs, mem := s.mem, code := s.code, pc := s.pc, cost := s.cost }
+  { regs := s.regs, mem := s.mem, code := s.code, pc := s.pc, cost := s.cost, ramEnd := s.ramEnd }
 
 /-- Project a unified `MachineState` into a standalone `AState`. -/
 def toAState (s : MachineState) : AState :=
@@ -1633,7 +1634,9 @@ theorem execExt_toExt_toAState (s : MachineState) (i : AInstr) :
     unfold AInstr.toExt execExt execA
     dsimp only
     rw [hgetReg]
-    cases h1 : isValidAlignedAddr (s.getReg rs1) 8 with
+    have hram : (toAState s).base.ramEnd = s.ramEnd := rfl
+    rw [hram]
+    cases h1 : isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8 with
     | false => rfl
     | true =>
       simp only [↓reduceIte, Option.map_some]
@@ -1650,7 +1653,9 @@ theorem execExt_toExt_toAState (s : MachineState) (i : AInstr) :
     unfold AInstr.toExt execExt execA
     dsimp only
     rw [hgetReg, hgetReg]
-    cases h1 : isValidAlignedAddr (s.getReg rs1) 8 with
+    have hram : (toAState s).base.ramEnd = s.ramEnd := rfl
+    rw [hram]
+    cases h1 : isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8 with
     | false => rfl
     | true =>
       simp only [↓reduceIte]
@@ -1683,7 +1688,9 @@ theorem execExt_toExt_toAState (s : MachineState) (i : AInstr) :
     unfold AInstr.toExt execExt execA
     dsimp only
     rw [hgetReg, hgetReg]
-    cases h1 : isValidAlignedAddr (s.getReg rs1) 8 with
+    have hram : (toAState s).base.ramEnd = s.ramEnd := rfl
+    rw [hram]
+    cases h1 : isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8 with
     | false => rfl
     | true =>
       simp only [↓reduceIte, Option.map_some]

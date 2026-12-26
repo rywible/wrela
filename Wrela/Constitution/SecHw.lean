@@ -421,7 +421,7 @@ private theorem readDword_pubMemAgrees {len : Nat} {m1 m2 : Word → BitVec 8} {
 
 private theorem step_LD_invalid (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.LD rd rs1 imm)))
-    (hbad : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = false) :
+    (hbad : isValidAlignedAddrIn s.ramEnd (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = false) :
     step s = none := by
   rw [step_encode s (.LD rd rs1 imm) h trivial]
   simp [execInstr, hbad]
@@ -777,11 +777,10 @@ private theorem slh_arch_step_classify {len idx : U64}
       have hltF : BitVec.ult idx len = false := Bool.eq_false_iff.mpr hlt
       have hmAddr0 : (IN_BASE + (idx <<< 3)) &&& (0#64 - if BitVec.ult idx len then 1#64 else 0#64) = 0#64 := by
         simp [hltF]
-      have hnullBad : isValidAlignedAddr (0#64 : U64) 8 = false := by decide
-      have hb1 : isValidAlignedAddr (s1.getReg .x5 + BitVec.signExtend 64 0#12) 8 = false := by
-        rw [hx5_1, hmAddr0, hsext0, BitVec.add_zero]; exact hnullBad
-      have hb2 : isValidAlignedAddr (s2.getReg .x5 + BitVec.signExtend 64 0#12) 8 = false := by
-        rw [hx5_2, hmAddr0, hsext0, BitVec.add_zero]; exact hnullBad
+      have hb1 : isValidAlignedAddrIn s1.ramEnd (s1.getReg .x5 + BitVec.signExtend 64 0#12) 8 = false := by
+        rw [hx5_1, hmAddr0, hsext0, BitVec.add_zero]; exact isValidAlignedAddrIn_zero_false s1.ramEnd 8
+      have hb2 : isValidAlignedAddrIn s2.ramEnd (s2.getReg .x5 + BitVec.signExtend 64 0#12) 8 = false := by
+        rw [hx5_2, hmAddr0, hsext0, BitVec.add_zero]; exact isValidAlignedAddrIn_zero_false s2.ramEnd 8
       exact Or.inr (Or.inl ⟨_, _, hf1, hf2, decode_encode _ trivial, rfl, hleak,
         Or.inl ⟨step_LD_invalid s1 .x7 .x5 0#12 hf1 hb1, step_LD_invalid s2 .x7 .x5 0#12 hf2 hb2⟩⟩)
   · -- k=9 (+36): AND x10, x7, x6
@@ -1218,7 +1217,6 @@ theorem slh_branch_speculation_nonvacuous :
     simp [hft8, hal8]
   have hHaltAnd : HALT_ADDR &&& 0xfffffffffffffffe#64 = HALT_ADDR := by decide
   have halH    : isAlignedPC HALT_ADDR = true := by decide
-  have hnullBad : isValidAlignedAddr (0#64 : U64) 8 = false := by decide
   have hult00  : BitVec.ult (0#64 : U64) 0#64 = false := by decide
   have hsub1   : (0#64 : U64) - 1#64 = BitVec.allOnes 64 := by decide
   have h84     : CODE_BASE + 8#64  + 4#64 = CODE_BASE + 12#64 := by decide
@@ -1449,8 +1447,8 @@ theorem slh_branch_speculation_nonvacuous :
         some { arch := sav, checkpoints := [], trace := trAfterSquash } := by
       have hf := hcodeAt a8 8 (by omega) ha8_cd ha8_pc
       dsimp only [slhRoutineInstrs, List.getElem_cons_succ, List.getElem_cons_zero] at hf
-      have hbad : isValidAlignedAddr (a8.getReg .x5 + BitVec.signExtend 64 0#12) 8 = false := by
-        rw [ha8_x5, hsext0, BitVec.add_zero]; exact hnullBad
+      have hbad : isValidAlignedAddrIn a8.ramEnd (a8.getReg .x5 + BitVec.signExtend 64 0#12) 8 = false := by
+        rw [ha8_x5, hsext0, BitVec.add_zero]; exact isValidAlignedAddrIn_zero_false a8.ramEnd 8
       have hst : step a8 = none := step_LD_invalid a8 .x7 .x5 0#12 hf hbad
       dsimp only [specStep]
       rw [hf]

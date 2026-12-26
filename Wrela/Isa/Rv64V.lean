@@ -958,7 +958,7 @@ def execV (s : VState) (i : VInstr) : Option VState :=
       let act1 := s.laneActive vm 1
       let addr0 := s.base.getReg rs1
       let addr1 := addr0 + 8#64
-      if (act0 && !isValidAlignedAddr addr0 8) || (act1 && !isValidAlignedAddr addr1 8) then
+      if (act0 && !isValidAlignedAddrIn s.base.ramEnd addr0 8) || (act1 && !isValidAlignedAddrIn s.base.ramEnd addr1 8) then
         none
       else
         let old := s.getVReg vd
@@ -972,7 +972,7 @@ def execV (s : VState) (i : VInstr) : Option VState :=
       let act1 := s.laneActive vm 1
       let addr0 := s.base.getReg rs1
       let addr1 := addr0 + 8#64
-      if (act0 && !isValidAlignedAddr addr0 8) || (act1 && !isValidAlignedAddr addr1 8) then
+      if (act0 && !isValidAlignedAddrIn s.base.ramEnd addr0 8) || (act1 && !isValidAlignedAddrIn s.base.ramEnd addr1 8) then
         none
       else
         let src := s.getVReg vs3
@@ -2213,9 +2213,9 @@ theorem encodeExt_toExt (i : VInstr) : encodeExt i.toExt = encodeV i := by
 theorem instrCostExt_toExt (i : VInstr) : instrCostExt i.toExt = instrCostV i := by
   cases i <;> rfl
 
-/-- Project the base RV64IM architectural fields of a unified `MachineState`. -/
+/-- Project the base RV64IM architectural fields (including `ramEnd`) of a unified `MachineState`. -/
 def stripVBase (s : MachineState) : MachineState :=
-  { regs := s.regs, mem := s.mem, code := s.code, pc := s.pc, cost := s.cost }
+  { regs := s.regs, mem := s.mem, code := s.code, pc := s.pc, cost := s.cost, ramEnd := s.ramEnd }
 
 /-- Project a unified `MachineState` into a standalone `VState`. -/
 def toVState (s : MachineState) : VState :=
@@ -2331,6 +2331,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
     unfold VInstr.toExt execExt execV
     dsimp only
     rw [extIsConfigured_eq, hvd0, extLaneActive_eq, extLaneActive_eq, hgetReg]
+    have hram : (toVState s).base.ramEnd = s.ramEnd := rfl
+    rw [hram]
     cases h1 : (toVState s).isConfiguredE64M1 with
     | false => rfl
     | true =>
@@ -2339,8 +2341,8 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
       | true => rfl
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte]
-        cases h3 : ((toVState s).laneActive vm 0 && !isValidAlignedAddr (s.getReg rs1) 8 ||
-            (toVState s).laneActive vm 1 && !isValidAlignedAddr (s.getReg rs1 + 8#64) 8) with
+        cases h3 : ((toVState s).laneActive vm 0 && !isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8 ||
+            (toVState s).laneActive vm 1 && !isValidAlignedAddrIn s.ramEnd (s.getReg rs1 + 8#64) 8) with
         | true => rfl
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some,
@@ -2350,12 +2352,14 @@ theorem execExt_toExt_toVState (s : MachineState) (i : VInstr) :
     unfold VInstr.toExt execExt execV
     dsimp only
     rw [extIsConfigured_eq, extLaneActive_eq, extLaneActive_eq, hgetReg]
+    have hram : (toVState s).base.ramEnd = s.ramEnd := rfl
+    rw [hram]
     cases h1 : (toVState s).isConfiguredE64M1 with
     | false => rfl
     | true =>
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      cases h3 : ((toVState s).laneActive vm 0 && !isValidAlignedAddr (s.getReg rs1) 8 ||
-          (toVState s).laneActive vm 1 && !isValidAlignedAddr (s.getReg rs1 + 8#64) 8) with
+      cases h3 : ((toVState s).laneActive vm 0 && !isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8 ||
+          (toVState s).laneActive vm 1 && !isValidAlignedAddrIn s.ramEnd (s.getReg rs1 + 8#64) 8) with
       | true => rfl
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte, Option.map_some]

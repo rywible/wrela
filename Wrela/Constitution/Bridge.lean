@@ -735,7 +735,8 @@ def extWriteIn (s : MachineState) (e : ExtInstr) (writeRegion : Word → Bool) :
   ∀ fp ∈ extWriteFootprints s e, ∀ k : Nat, k < fp.2 → writeRegion (fp.1 + BitVec.ofNat 64 k) = true
 
 /-- Agreement of all extension architectural state fields (`vregs`, `vl`, `vtype`, `vill`,
-    `lrReservation`, `lrFresh`, `entropyTape`, `seedOpstTape`, `entropyIdx`) across two states. -/
+    `lrReservation`, `lrFresh`, `entropyTape`, `seedOpstTape`, `entropyIdx`) plus monotone
+    `effectiveRamEnd` containment across two states. -/
 def SameExtState (sA sB : MachineState) : Prop :=
   sB.vregs = sA.vregs ∧
   sB.vl = sA.vl ∧
@@ -745,7 +746,8 @@ def SameExtState (sA sB : MachineState) : Prop :=
   sB.lrFresh = sA.lrFresh ∧
   sB.entropyTape = sA.entropyTape ∧
   sB.seedOpstTape = sA.seedOpstTape ∧
-  sB.entropyIdx = sA.entropyIdx
+  sB.entropyIdx = sA.entropyIdx ∧
+  effectiveRamEnd sA.ramEnd ≤ effectiveRamEnd sB.ramEnd
 
 /-- Initial clean extension-state precondition for a host calling a relocatable child binary
     (matching the defaults of `initMachineStateAtFrame` for any `entropyTape`/`seedOpstTape`). -/
@@ -1005,40 +1007,60 @@ private theorem writeDword_frame_and_agree {writeRegion r : Word → Bool}
 
 private theorem sameExt_setReg {sA sB : MachineState} (h : SameExtState sA sB) (r : Reg) (v : Word) :
     SameExtState (sA.setReg r v) (sB.setReg r v) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [MachineState.setReg] <;> split <;> assumption
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [MachineState.setReg] <;> split <;> assumption
 
 private theorem sameExt_setPC {sA sB : MachineState} (h : SameExtState sA sB) (p : Word) :
     SameExtState (sA.setPC p) (sB.setPC p) := h
 
 private theorem sameExt_setMem {sA sB : MachineState} (h : SameExtState sA sB) (mA mB : Word → BitVec 8) :
     SameExtState (sA.setMem mA) (sB.setMem mB) := by
-  obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := h
-  exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+  obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9, h10⟩ := h
+  exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9, h10⟩
 
 private theorem sameExt_clearLr {sA sB : MachineState} (h : SameExtState sA sB) :
     SameExtState sA.clearLrReservation sB.clearLrReservation := by
-  obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := h
-  exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+  obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9, h10⟩ := h
+  exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9, h10⟩
 
 private theorem sameExt_setVReg {sA sB : MachineState} (h : SameExtState sA sB)
     (idx : BitVec 5) (val : Word × Word) :
     SameExtState (sA.setVReg idx val) (sB.setVReg idx val) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
-  refine ⟨?_, h2, h3, h4, h5, h6, h7, h8, h9⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  refine ⟨?_, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
   funext k; unfold MachineState.setVReg; dsimp only; rw [h1]
 
 private theorem sameExt_setVConfig {sA sB : MachineState} (h : SameExtState sA sB)
     (vt : BitVec 11) (vl : Nat) (vill : Bool) :
     SameExtState (sA.setVConfig vt vl vill) (sB.setVConfig vt vl vill) := by
-  obtain ⟨h1, _, _, _, h5, h6, h7, h8, h9⟩ := h
-  exact ⟨h1, rfl, rfl, rfl, h5, h6, h7, h8, h9⟩
+  obtain ⟨h1, _, _, _, h5, h6, h7, h8, h9, h10⟩ := h
+  exact ⟨h1, rfl, rfl, rfl, h5, h6, h7, h8, h9, h10⟩
 
 private theorem sameExt_addCost {sA sB : MachineState} (h : SameExtState sA sB) (c : CostVec) :
     SameExtState (sA.addCost c) (sB.addCost c) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
-  refine ⟨h1, h2, h3, h4, ?_, rfl, h7, h8, h9⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  refine ⟨h1, h2, h3, h4, ?_, rfl, h7, h8, h9, h10⟩
   unfold MachineState.addCost; dsimp only; rw [h5, h6]
+
+private theorem extValidPair_mono {act0 act1 : Bool} {rA rB addr0 addr1 : Word}
+    (hram : effectiveRamEnd rA ≤ effectiveRamEnd rB)
+    (h : ((act0 && !isValidAlignedAddrIn rA addr0 8) || (act1 && !isValidAlignedAddrIn rA addr1 8)) = false) :
+    ((act0 && !isValidAlignedAddrIn rB addr0 8) || (act1 && !isValidAlignedAddrIn rB addr1 8)) = false := by
+  have h0 : (act0 && !isValidAlignedAddrIn rA addr0 8) = false := by
+    cases h' : (act0 && !isValidAlignedAddrIn rA addr0 8) <;> simp_all
+  have h1 : (act1 && !isValidAlignedAddrIn rA addr1 8) = false := by
+    cases h' : (act1 && !isValidAlignedAddrIn rA addr1 8) <;> simp_all
+  have h0' : (act0 && !isValidAlignedAddrIn rB addr0 8) = false := by
+    cases act0
+    · rfl
+    · simp only [Bool.true_and, Bool.not_eq_false'] at h0 ⊢
+      exact isValidAlignedAddrIn_mono hram h0
+  have h1' : (act1 && !isValidAlignedAddrIn rB addr1 8) = false := by
+    cases act1
+    · rfl
+    · simp only [Bool.true_and, Bool.not_eq_false'] at h1 ⊢
+      exact isValidAlignedAddrIn_mono hram h1
+  simp [h0', h1']
 
 /-- Single-instruction congruence over disjoint/agreed memory footprints for all 62 RV64IM
     instructions, also preserving full extension architectural state `SameExtState`. -/
@@ -1046,6 +1068,7 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     {sA sA1 sB : MachineState} {i : Instr}
     (hpc : sB.pc = sA.pc)
     (hregs : ∀ r, sB.getReg r = sA.getReg r)
+    (hram : effectiveRamEnd sA.ramEnd ≤ effectiveRamEnd sB.ramEnd)
     (hmem : MemAgreesOn valid sA.mem sB.mem)
     (hread : instrReadIn sA i valid)
     (hwrite : instrWriteIn sA i writeRegion)
@@ -1090,12 +1113,13 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrb : readByte sB.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) =
           readByte sA.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) :=
         readByte_congr (fun k hk => hmem _ (hread k hk))
       have hexecB : execInstr sB (.LB rd rs1 imm) =
           some ((sB.setReg rd (BitVec.signExtend 64 (readByte sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrb]
         exact setReg_getReg_congr rd _ hregs
@@ -1107,12 +1131,13 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrb : readByte sB.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) =
           readByte sA.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) :=
         readByte_congr (fun k hk => hmem _ (hread k hk))
       have hexecB : execInstr sB (.LBU rd rs1 imm) =
           some ((sB.setReg rd (BitVec.zeroExtend 64 (readByte sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrb]
         exact setReg_getReg_congr rd _ hregs
@@ -1124,12 +1149,13 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrh : readHalf sB.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) =
           readHalf sA.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) :=
         readHalf_congr (fun k hk => hmem _ (hread k hk))
       have hexecB : execInstr sB (.LH rd rs1 imm) =
           some ((sB.setReg rd (BitVec.signExtend 64 (readHalf sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrh]
         exact setReg_getReg_congr rd _ hregs
@@ -1141,12 +1167,13 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrh : readHalf sB.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) =
           readHalf sA.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) :=
         readHalf_congr (fun k hk => hmem _ (hread k hk))
       have hexecB : execInstr sB (.LHU rd rs1 imm) =
           some ((sB.setReg rd (BitVec.zeroExtend 64 (readHalf sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrh]
         exact setReg_getReg_congr rd _ hregs
@@ -1158,12 +1185,13 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrw : readWord sB.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) =
           readWord sA.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) :=
         readWord_congr (fun k hk => hmem _ (hread k hk))
       have hexecB : execInstr sB (.LW rd rs1 imm) =
           some ((sB.setReg rd (BitVec.signExtend 64 (readWord sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrw]
         exact setReg_getReg_congr rd _ hregs
@@ -1175,12 +1203,13 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrw : readWord sB.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) =
           readWord sA.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) :=
         readWord_congr (fun k hk => hmem _ (hread k hk))
       have hexecB : execInstr sB (.LWU rd rs1 imm) =
           some ((sB.setReg rd (BitVec.zeroExtend 64 (readWord sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrw]
         exact setReg_getReg_congr rd _ hregs
@@ -1192,12 +1221,13 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrd : readDword sB.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) =
           readDword sA.mem (sA.getReg rs1 + BitVec.signExtend 64 imm) :=
         readDword_congr (fun k hk => hmem _ (hread k hk))
       have hexecB : execInstr sB (.LD rd rs1 imm) =
           some ((sB.setReg rd (readDword sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, by simp, by simp, by simp [framePreserves_refl], ?_, fun hext => ?_⟩
       · simp only [MachineState.getReg_setPC, hregs, hrd]
         exact setReg_getReg_congr rd _ hregs
@@ -1210,11 +1240,12 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hw0 : writeRegion (sA.getReg rs1 + BitVec.signExtend 64 imm) = true := by
         simpa [word_add_zero] using hwrite 0 (by decide)
       have hexecB : execInstr sB (.SB rs1 rs2 imm) =
           some ((sB.setMem (writeByte sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (BitVec.setWidth 8 (sB.getReg rs2)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simp only [MachineState.mem_setPC, MachineState.mem_setMem, hregs]
         exact writeByte_preserves_outside hw0
@@ -1234,10 +1265,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have ⟨hfr, hag⟩ := writeHalf_frame_and_agree (v := BitVec.setWidth 16 (sA.getReg rs2)) hwrite hmem
       have hexecB : execInstr sB (.SH rs1 rs2 imm) =
           some ((sB.setMem (writeHalf sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (BitVec.setWidth 16 (sB.getReg rs2)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simpa [hregs] using hfr
       · simpa [hregs, instrWritesByte, instrWriteFootprint] using hag
@@ -1248,10 +1280,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have ⟨hfr, hag⟩ := writeWord_frame_and_agree (v := BitVec.setWidth 32 (sA.getReg rs2)) hwrite hmem
       have hexecB : execInstr sB (.SW rs1 rs2 imm) =
           some ((sB.setMem (writeWord sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (BitVec.setWidth 32 (sB.getReg rs2)))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simpa [hregs] using hfr
       · simpa [hregs, instrWritesByte, instrWriteFootprint] using hag
@@ -1262,10 +1295,11 @@ theorem execInstr_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have ⟨hfr, hag⟩ := writeDword_frame_and_agree (v := sA.getReg rs2) hwrite hmem
       have hexecB : execInstr sB (.SD rs1 rs2 imm) =
           some ((sB.setMem (writeDword sB.mem (sB.getReg rs1 + BitVec.signExtend 64 imm) (sB.getReg rs2))).setPC (sB.pc + 4#64)) := by
-        simp only [execInstr, hregs, haddr, ↓reduceIte]
+        simp only [execInstr, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], by simp [hregs], by simp, by simp, ?_, ?_, fun hext => ?_⟩
       · simpa [hregs] using hfr
       · simpa [hregs, instrWritesByte, instrWriteFootprint] using hag
@@ -1357,7 +1391,8 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
   have hlr : sB.lrReservation = sA.lrReservation := hext.2.2.2.2.1
   have hent : sB.entropyTape = sA.entropyTape := hext.2.2.2.2.2.2.1
   have hopst : sB.seedOpstTape = sA.seedOpstTape := hext.2.2.2.2.2.2.2.1
-  have hidx : sB.entropyIdx = sA.entropyIdx := hext.2.2.2.2.2.2.2.2
+  have hidx : sB.entropyIdx = sA.entropyIdx := hext.2.2.2.2.2.2.2.2.1
+  have hram : effectiveRamEnd sA.ramEnd ≤ effectiveRamEnd sB.ramEnd := hext.2.2.2.2.2.2.2.2.2
   have hcfg : extIsConfiguredE64M1 sB = extIsConfiguredE64M1 sA := by
     unfold extIsConfiguredE64M1; rw [hvill, hvt, hvl]
   have hact : ∀ vm k, extLaneActive sB vm k = extLaneActive sA vm k := fun vm k => by
@@ -1444,6 +1479,7 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
         · cases hexec
         · next hvalidAddr =>
           simp only [Option.some.injEq] at hexec; subst hexec
+          have hvalidAddrB := extValidPair_mono hram (by simpa using hvalidAddr)
           have hl0 : (if extLaneActive sB vm 0 = true then readDword sB.mem (sB.getReg rs1) else (sB.getVReg vd).1) =
               (if extLaneActive sA vm 0 = true then readDword sA.mem (sA.getReg rs1) else (sA.getVReg vd).1) := by
             rw [hact, hregs, hvreg]
@@ -1463,7 +1499,7 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
                 (if extLaneActive sB vm 0 = true then readDword sB.mem (sB.getReg rs1) else (sB.getVReg vd).1,
                  if extLaneActive sB vm 1 = true then readDword sB.mem (sB.getReg rs1 + 8#64) else (sB.getVReg vd).2)).setPC
                   (sB.pc + 4#64)).clearLrReservation) := by
-            simp only [execExt, hcfg, hact, hregs, hcf, hmask, hvalidAddr, Bool.false_eq_true, ↓reduceIte]
+            simp only [execExt, hcfg, hact, hregs, hcf, hmask, hvalidAddrB, Bool.false_eq_true, ↓reduceIte]
           refine ⟨_, hexecB, by simp [hpc], by simp [hregs], ?_, by simp, by simp, by simp [framePreserves_refl],
             by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
           rw [hl0, hl1, hpc]
@@ -1478,11 +1514,12 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
       · cases hexec
       · next hvalidAddr =>
         simp only [Option.some.injEq] at hexec; subst hexec
+        have hvalidAddrB := extValidPair_mono hram (by simpa using hvalidAddr)
         have hexecB : execExt sB (.vse64 vs3 rs1 vm) =
             some ((sB.setMem
               (let m1 := if extLaneActive sB vm 0 = true then writeDword sB.mem (sB.getReg rs1) (sB.getVReg vs3).1 else sB.mem
                if extLaneActive sB vm 1 = true then writeDword m1 (sB.getReg rs1 + 8#64) (sB.getVReg vs3).2 else m1)).setPC (sB.pc + 4#64)) := by
-          simp only [execExt, hcfg, hact, hregs, hcf, hvalidAddr, Bool.false_eq_true, ↓reduceIte]
+          simp only [execExt, hcfg, hact, hregs, hcf, hvalidAddrB, Bool.false_eq_true, ↓reduceIte]
         have hstep0 :
             let mA1 := if extLaneActive sA vm 0 = true then writeDword sA.mem (sA.getReg rs1) (sA.getVReg vs3).1 else sA.mem
             let mB1 := if extLaneActive sA vm 0 = true then writeDword sB.mem (sA.getReg rs1) (sA.getVReg vs3).1 else sB.mem
@@ -1655,12 +1692,13 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrd : readDword sB.mem (sA.getReg rs1) = readDword sA.mem (sA.getReg rs1) :=
         readDword_congr (fun k hk => hmem _ (hread (sA.getReg rs1, 8) (by simp [extReadFootprints]) k hk))
       have hexecB : execExt sB (.lr_d rd rs1 aq rl) =
           some { (sB.setReg rd (readDword sB.mem (sB.getReg rs1))).setPC (sB.pc + 4#64) with
                  lrReservation := some (sB.getReg rs1), lrFresh := true } := by
-        simp only [execExt, hregs, haddr, ↓reduceIte]
+        simp only [execExt, hregs, haddrB, ↓reduceIte]
       refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
         by simpa [extWritesByte, extWriteFootprints] using hmemNoWrite hmem⟩
       · intro r
@@ -1669,15 +1707,16 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
         simp only [MachineState.getReg_setPC, hregs, hrd]
         exact setReg_getReg_congr rd _ hregs r
       · have hbase := sameExt_setPC (sameExt_setReg hext rd (readDword sA.mem (sA.getReg rs1))) (sA.pc + 4#64)
-        obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := hbase
+        obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9, h10⟩ := hbase
         simp only [hregs, hrd, hpc]
-        exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+        exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9, h10⟩
     · cases hexec
   -- RV64A sc_d
   | sc_d rd rs1 rs2 aq rl =>
     simp only [execExt] at hexec
     split at hexec
     · next haddr =>
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       split at hexec
       · next hres =>
         simp only [Option.some.injEq] at hexec; subst hexec
@@ -1685,7 +1724,7 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
           (fun k hk => hwrite (sA.getReg rs1, 8) (by simp [extWriteFootprints, hres]) k hk) hmem
         have hexecB : execExt sB (.sc_d rd rs1 rs2 aq rl) =
             some (((sB.setMem (writeDword sB.mem (sB.getReg rs1) (sB.getReg rs2))).setReg rd 0#64).setPC (sB.pc + 4#64)) := by
-          simp only [execExt, hregs, haddr, hlr, hres, ↓reduceIte]
+          simp only [execExt, hregs, haddrB, hlr, hres, ↓reduceIte]
         refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, ?_, ?_⟩
         · simp only [MachineState.getReg_setPC]
           exact setReg_getReg_congr rd 0#64 (fun r => by simp [hregs])
@@ -1696,7 +1735,7 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
         simp only [Option.some.injEq] at hexec; subst hexec
         have hexecB : execExt sB (.sc_d rd rs1 rs2 aq rl) =
             some { (sB.setReg rd 1#64).setPC (sB.pc + 4#64) with lrReservation := none, lrFresh := false } := by
-          simp only [execExt, hregs, haddr, hlr, hres, Bool.false_eq_true, ↓reduceIte]
+          simp only [execExt, hregs, haddrB, hlr, hres, Bool.false_eq_true, ↓reduceIte]
         refine ⟨_, hexecB, by simp [hpc], ?_, ?_, by simp, by simp, by simp [framePreserves_refl],
           by simpa [extWritesByte, extWriteFootprints, hres] using hmemNoWrite hmem⟩
         · intro r
@@ -1705,9 +1744,9 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
           simp only [MachineState.getReg_setPC]
           exact setReg_getReg_congr rd 1#64 hregs r
         · have hbase := sameExt_setPC (sameExt_setReg hext rd 1#64) (sA.pc + 4#64)
-          obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9⟩ := hbase
+          obtain ⟨h1, h2, h3, h4, _, _, h7, h8, h9, h10⟩ := hbase
           simp only [hpc]
-          exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9⟩
+          exact ⟨h1, h2, h3, h4, rfl, rfl, h7, h8, h9, h10⟩
     · cases hexec
   -- RV64A AMO*.D (7 instructions)
   | amoswap_d rd rs1 rs2 aq rl | amoadd_d rd rs1 rs2 aq rl | amoand_d rd rs1 rs2 aq rl
@@ -1717,14 +1756,15 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
     split at hexec
     · next haddr =>
       simp only [Option.some.injEq] at hexec; subst hexec
+      have haddrB := isValidAlignedAddrIn_mono hram haddr
       have hrd : readDword sB.mem (sA.getReg rs1) = readDword sA.mem (sA.getReg rs1) :=
         readDword_congr (fun k hk => hmem _ (hread (sA.getReg rs1, 8) (by simp [extReadFootprints]) k hk))
       have hw8 : ∀ k : Nat, k < 8 → writeRegion (sA.getReg rs1 + BitVec.ofNat 64 k) = true :=
         fun k hk => hwrite (sA.getReg rs1, 8) (by simp [extWriteFootprints]) k hk
       cases hB : execExt sB _ with
-      | none => simp [execExt, hregs, haddr] at hB
+      | none => simp [execExt, hregs, haddrB] at hB
       | some sB' =>
-        simp only [execExt, hregs, haddr, ↓reduceIte, Option.some.injEq] at hB
+        simp only [execExt, hregs, haddrB, ↓reduceIte, Option.some.injEq] at hB
         subst hB
         refine ⟨_, rfl, by simp [hpc], ?_, ?_, by simp, by simp, ?_, ?_⟩
         · simp only [MachineState.getReg_setPC, hrd]
@@ -1768,9 +1808,9 @@ theorem execExt_congr {writeRegion valid : Word → Bool}
         simp only [MachineState.getReg_clearLrReservation, MachineState.getReg_setPC, hopst, hent, hidx]
         exact setReg_getReg_congr rd _ hregs r
       · have hbase := sameExt_clearLr (sameExt_setPC (sameExt_setReg hext rd (formatSeedWord (sA.seedOpstTape sA.entropyIdx) (sA.entropyTape sA.entropyIdx))) (sA.pc + 4#64))
-        obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _⟩ := hbase
+        obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, _, h10⟩ := hbase
         simp only [hopst, hent, hidx, hpc]
-        exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, rfl⟩
+        exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, rfl, h10⟩
 
 /-- Multi-step congruence theorem lifting any `StepNConfined` trace (over ALL 89 RV64IM +
     Zbb + RVV 1.0 + RV64A/FENCE/Zkr instructions!) to an arbitrary host state `sB`
@@ -1807,7 +1847,7 @@ theorem stepN_congr {codeRegion writeRegion valid valid' : Word → Bool}
       simp only [hexec, Option.map_some, Option.some.injEq] at hstep
       have hs0'_cost : s0'.cost = s0.cost := execInstr_cost hexec
       have ⟨sB0', hexecB, hpc1, hregs1, hcode1, hcost1, hfr1, hmem1, hext1⟩ :=
-        execInstr_congr hpc hregs hmem hread hwrite hexec
+        execInstr_congr hpc hregs hext.2.2.2.2.2.2.2.2.2 hmem hread hwrite hexec
       have hfetchB : sB.code sB.pc = some w := by
         rw [hpc, hcode s0.pc hc, hfetch]
       have hstepB : step sB = some (sB0'.addCost (instrCost i)) := by
@@ -1979,7 +2019,8 @@ theorem stepNConfined_ext_witness :
     have hstep4 : step s4 = some (({ (s4.setReg .x8 (readDword s4.mem (s4.getReg .x10))).setPC (s4.pc + 4#64) with
         lrReservation := some (s4.getReg .x10), lrFresh := true }).addCost { mem := 1 }) := by
       rw [step_encodeExt s4 (.lr_d .x8 .x10 false false) (by rw [hs4pc, hs4code]; exact hf4)]
-      simp only [execExt, instrCostExt, hs4addr, ↓reduceIte, Option.map_some]
+      have hs4addrIn := isValidAlignedAddr_implies_in (ramEnd := s4.ramEnd) hs4addr
+      simp only [execExt, instrCostExt, hs4addrIn, ↓reduceIte, Option.map_some]
     refine ⟨_, hstep4, ?_, by simpa [MachineState.code_addCost] using hs4code,
       by simpa [MachineState.mem_addCost] using hs4mem, ?_, ?_, ?_, ?_⟩
     · simp only [MachineState.pc_addCost, MachineState.pc_setPC, hs4pc]; decide
@@ -2002,7 +2043,8 @@ theorem stepNConfined_ext_witness :
       rw [step_encodeExt s5 (.sc_d .x9 .x10 .x7 false false) (by rw [hs5pc, hs5code]; exact hf5)]
       have hlrEq : (s5.lrReservation == some (s5.getReg .x10)) = true := by
         rw [hs5lr, hs5x10]; rfl
-      simp only [execExt, instrCostExt, hs5addr, hlrEq, ↓reduceIte, Option.map_some]
+      have hs5addrIn := isValidAlignedAddr_implies_in (ramEnd := s5.ramEnd) hs5addr
+      simp only [execExt, instrCostExt, hs5addrIn, hlrEq, ↓reduceIte, Option.map_some]
     refine ⟨_, hstep5, ?_, ?_, ?_, ?_⟩
     · simpa [MachineState.getReg, MachineState.setReg] using hs5x7
     · simpa [MachineState.getReg, MachineState.setReg] using hs5x8
@@ -2185,7 +2227,8 @@ theorem relocatable_call_lemma_getReg
   have hextInit : SameExtState
       (initMachineStateAtFrame frame words st cmd a0 a1 a2 sHost.entropyTape sHost.seedOpstTape) sHost := by
     obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hclean
-    exact ⟨h1, h2, h3, h4, h5, h6, rfl, rfl, h7⟩
+    exact ⟨h1, h2, h3, h4, h5, h6, rfl, rfl, h7,
+      by simpa [initMachineStateAtFrame] using ramEnd_le_effectiveRamEnd sHost.ramEnd⟩
   have ⟨delta, sHost', hrunHost, hpc', hregs', _, hcode', hcostA, hcostB, hfr, hmem'⟩ :=
     stepN_congr hconf hpc hregsInit hextInit hcode hmem
   have hdeltaEq : delta = sChild'.cost := by

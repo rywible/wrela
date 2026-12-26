@@ -1737,6 +1737,80 @@ theorem isValidAlignedAddr_eq_true (addr : Word) (size : Nat) :
       addr.toNat % size = 0 := by
   simp [isValidAlignedAddr, Bool.and_eq_true, beq_iff_eq, and_assoc]
 
+/-- Effective exclusive RAM upper bound, clamped below by `RAM_END` (`0x40010000`) so every
+    v2 RAM address in `[RAM_BASE, RAM_END)` remains unconditionally valid for every
+    `MachineState` while extended v3+ frames may raise `ramEnd` (e.g. to `0x40030000`). -/
+def effectiveRamEnd (ramEnd : Word) : Nat :=
+  max RAM_END.toNat ramEnd.toNat
+
+@[simp]
+theorem effectiveRamEnd_RAM_END : effectiveRamEnd RAM_END = RAM_END.toNat := by
+  simp [effectiveRamEnd]
+
+theorem ramEnd_le_effectiveRamEnd (ramEnd : Word) :
+    RAM_END.toNat ≤ effectiveRamEnd ramEnd :=
+  Nat.le_max_left _ _
+
+theorem word_le_effectiveRamEnd (ramEnd : Word) :
+    ramEnd.toNat ≤ effectiveRamEnd ramEnd :=
+  Nat.le_max_right _ _
+
+/-- Check that `[addr, addr + size)` lies inside `[RAM_BASE, effectiveRamEnd ramEnd)`
+    and is naturally aligned (`addr % size == 0`). -/
+def isValidAlignedAddrIn (ramEnd addr : Word) (size : Nat) : Bool :=
+  decide (RAM_BASE.toNat ≤ addr.toNat) &&
+  decide (addr.toNat + size ≤ effectiveRamEnd ramEnd) &&
+  (addr.toNat % size == 0)
+
+/-- Alias for `isValidAlignedAddrIn` covering all load/store byte sizes. -/
+abbrev isValidAddrIn (ramEnd addr : Word) (size : Nat) : Bool :=
+  isValidAlignedAddrIn ramEnd addr size
+
+/-- Width-specialized address validators matching every RV64IM/V/A load & store width. -/
+abbrev isValidByteAddrIn (ramEnd addr : Word) : Bool := isValidAlignedAddrIn ramEnd addr 1
+abbrev isValidHalfAddrIn (ramEnd addr : Word) : Bool := isValidAlignedAddrIn ramEnd addr 2
+abbrev isValidWordAddrIn (ramEnd addr : Word) : Bool := isValidAlignedAddrIn ramEnd addr 4
+abbrev isValidDwordAddrIn (ramEnd addr : Word) : Bool := isValidAlignedAddrIn ramEnd addr 8
+
+theorem isValidAlignedAddrIn_eq_true (ramEnd addr : Word) (size : Nat) :
+    isValidAlignedAddrIn ramEnd addr size = true ↔
+      RAM_BASE.toNat ≤ addr.toNat ∧
+      addr.toNat + size ≤ effectiveRamEnd ramEnd ∧
+      addr.toNat % size = 0 := by
+  simp [isValidAlignedAddrIn, Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+@[simp]
+theorem isValidAlignedAddrIn_RAM_END (addr : Word) (size : Nat) :
+    isValidAlignedAddrIn RAM_END addr size = isValidAlignedAddr addr size := by
+  simp [isValidAlignedAddrIn, isValidAlignedAddr, effectiveRamEnd]
+
+theorem isValidAlignedAddrIn_mono {r1 r2 addr : Word} {size : Nat}
+    (hle : effectiveRamEnd r1 ≤ effectiveRamEnd r2)
+    (h : isValidAlignedAddrIn r1 addr size = true) :
+    isValidAlignedAddrIn r2 addr size = true := by
+  rw [isValidAlignedAddrIn_eq_true] at h ⊢
+  exact ⟨h.1, Nat.le_trans h.2.1 hle, h.2.2⟩
+
+@[simp]
+theorem isValidAlignedAddr_implies_in {ramEnd addr : Word} {size : Nat}
+    (h : isValidAlignedAddr addr size = true) :
+    isValidAlignedAddrIn ramEnd addr size = true := by
+  rw [isValidAlignedAddr_eq_true] at h
+  rw [isValidAlignedAddrIn_eq_true]
+  exact ⟨h.1, Nat.le_trans h.2.1 (ramEnd_le_effectiveRamEnd ramEnd), h.2.2⟩
+
+theorem isValidAlignedAddrIn_false_of_lt_ramBase {ramEnd addr : Word} {size : Nat}
+    (hlt : addr.toNat < RAM_BASE.toNat) :
+    isValidAlignedAddrIn ramEnd addr size = false := by
+  unfold isValidAlignedAddrIn
+  have hnot : ¬ (RAM_BASE.toNat ≤ addr.toNat) := by omega
+  simp [hnot]
+
+@[simp]
+theorem isValidAlignedAddrIn_zero_false (ramEnd : Word) (size : Nat) :
+    isValidAlignedAddrIn ramEnd 0#64 size = false :=
+  isValidAlignedAddrIn_false_of_lt_ramBase (by decide)
+
 def readByte (m : Word → BitVec 8) (addr : Word) : BitVec 8 :=
   m addr
 
@@ -2115,6 +2189,7 @@ structure MachineState where
   entropyTape   : Nat → Word        := fun _ => 0#64
   seedOpstTape  : Nat → SeedOpst    := fun _ => .es16
   entropyIdx    : Nat               := 0
+  ramEnd        : Word              := RAM_END
 
 /-- Read an architectural register (`x0` always reads as 0). -/
 def MachineState.getReg (s : MachineState) (r : Reg) : Word :=
@@ -2385,6 +2460,21 @@ theorem MachineState.clearLrReservation_eq_self (s : MachineState)
 @[simp] theorem MachineState.lrReservation_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
     (s.setVConfig vt vl vill).lrReservation = s.lrReservation := rfl
 
+@[simp] theorem MachineState.ramEnd_setReg (s : MachineState) (r : Reg) (v : Word) :
+    (s.setReg r v).ramEnd = s.ramEnd := by unfold MachineState.setReg; split <;> rfl
+@[simp] theorem MachineState.ramEnd_setPC (s : MachineState) (p : Word) :
+    (s.setPC p).ramEnd = s.ramEnd := rfl
+@[simp] theorem MachineState.ramEnd_setMem (s : MachineState) (m : Word → BitVec 8) :
+    (s.setMem m).ramEnd = s.ramEnd := rfl
+@[simp] theorem MachineState.ramEnd_addCost (s : MachineState) (c : CostVec) :
+    (s.addCost c).ramEnd = s.ramEnd := rfl
+@[simp] theorem MachineState.ramEnd_clearLrReservation (s : MachineState) :
+    s.clearLrReservation.ramEnd = s.ramEnd := rfl
+@[simp] theorem MachineState.ramEnd_setVReg (s : MachineState) (idx : BitVec 5) (val : Word × Word) :
+    (s.setVReg idx val).ramEnd = s.ramEnd := rfl
+@[simp] theorem MachineState.ramEnd_setVConfig (s : MachineState) (vt : BitVec 11) (vl : Nat) (vill : Bool) :
+    (s.setVConfig vt vl vill).ramEnd = s.ramEnd := rfl
+
 /-! ## RV64IM Execution Semantics -/
 
 /-- Sign-extend a 32-bit word to 64 bits. -/
@@ -2550,58 +2640,58 @@ def execInstr (s : MachineState) (i : Instr) : Option MachineState :=
   -- RV64I Loads (non-constrained per RISC-V A §8.3; reservation invalidated on `addCost { mem := 1 }` in `step`)
   | .LB rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 1 then
+    if isValidAlignedAddrIn s.ramEnd addr 1 then
       some ((s.setReg rd (BitVec.signExtend 64 (readByte s.mem addr))).setPC pc4)
     else none
   | .LH rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 2 then
+    if isValidAlignedAddrIn s.ramEnd addr 2 then
       some ((s.setReg rd (BitVec.signExtend 64 (readHalf s.mem addr))).setPC pc4)
     else none
   | .LW rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 4 then
+    if isValidAlignedAddrIn s.ramEnd addr 4 then
       some ((s.setReg rd (BitVec.signExtend 64 (readWord s.mem addr))).setPC pc4)
     else none
   | .LD rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       some ((s.setReg rd (readDword s.mem addr)).setPC pc4)
     else none
   | .LBU rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 1 then
+    if isValidAlignedAddrIn s.ramEnd addr 1 then
       some ((s.setReg rd (BitVec.zeroExtend 64 (readByte s.mem addr))).setPC pc4)
     else none
   | .LHU rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 2 then
+    if isValidAlignedAddrIn s.ramEnd addr 2 then
       some ((s.setReg rd (BitVec.zeroExtend 64 (readHalf s.mem addr))).setPC pc4)
     else none
   | .LWU rd rs1 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 4 then
+    if isValidAlignedAddrIn s.ramEnd addr 4 then
       some ((s.setReg rd (BitVec.zeroExtend 64 (readWord s.mem addr))).setPC pc4)
     else none
   -- RV64I Stores (setMem clears lrReservation)
   | .SB rs1 rs2 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 1 then
+    if isValidAlignedAddrIn s.ramEnd addr 1 then
       some ((s.setMem (writeByte s.mem addr (BitVec.setWidth 8 (s.getReg rs2)))).setPC pc4)
     else none
   | .SH rs1 rs2 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 2 then
+    if isValidAlignedAddrIn s.ramEnd addr 2 then
       some ((s.setMem (writeHalf s.mem addr (BitVec.setWidth 16 (s.getReg rs2)))).setPC pc4)
     else none
   | .SW rs1 rs2 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 4 then
+    if isValidAlignedAddrIn s.ramEnd addr 4 then
       some ((s.setMem (writeWord s.mem addr (BitVec.setWidth 32 (s.getReg rs2)))).setPC pc4)
     else none
   | .SD rs1 rs2 imm =>
     let addr := s.getReg rs1 + BitVec.signExtend 64 imm
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       some ((s.setMem (writeDword s.mem addr (s.getReg rs2))).setPC pc4)
     else none
   -- RV64I Branches (IALIGN=32: fault only when taken and target is misaligned;
@@ -4076,7 +4166,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       let act1 := extLaneActive s vm 1
       let addr0 := s.getReg rs1
       let addr1 := addr0 + 8#64
-      if (act0 && !isValidAlignedAddr addr0 8) || (act1 && !isValidAlignedAddr addr1 8) then
+      if (act0 && !isValidAlignedAddrIn s.ramEnd addr0 8) || (act1 && !isValidAlignedAddrIn s.ramEnd addr1 8) then
         none
       else
         let old := s.getVReg vd
@@ -4090,7 +4180,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
       let act1 := extLaneActive s vm 1
       let addr0 := s.getReg rs1
       let addr1 := addr0 + 8#64
-      if (act0 && !isValidAlignedAddr addr0 8) || (act1 && !isValidAlignedAddr addr1 8) then
+      if (act0 && !isValidAlignedAddrIn s.ramEnd addr0 8) || (act1 && !isValidAlignedAddrIn s.ramEnd addr1 8) then
         none
       else
         let src := s.getVReg vs3
@@ -4162,13 +4252,13 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   -- RV64A + FENCE / FENCE.TSO + Zkr (12)
   | .lr_d rd rs1 _aq _rl =>
     let addr := s.getReg rs1
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let val := readDword s.mem addr
       some { (s.setReg rd val).setPC pc4 with lrReservation := some addr, lrFresh := true }
     else none
   | .sc_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       if s.lrReservation == some addr then
         let mem' := writeDword s.mem addr (s.getReg rs2)
         some (((s.setMem mem').setReg rd 0#64).setPC pc4)
@@ -4178,7 +4268,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .amoswap_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
     let src := s.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let old := readDword s.mem addr
       let mem' := writeDword s.mem addr src
       some (((s.setMem mem').setReg rd old).setPC pc4)
@@ -4186,7 +4276,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .amoadd_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
     let src := s.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let old := readDword s.mem addr
       let mem' := writeDword s.mem addr (old + src)
       some (((s.setMem mem').setReg rd old).setPC pc4)
@@ -4194,7 +4284,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .amoand_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
     let src := s.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let old := readDword s.mem addr
       let mem' := writeDword s.mem addr (old &&& src)
       some (((s.setMem mem').setReg rd old).setPC pc4)
@@ -4202,7 +4292,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .amoor_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
     let src := s.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let old := readDword s.mem addr
       let mem' := writeDword s.mem addr (old ||| src)
       some (((s.setMem mem').setReg rd old).setPC pc4)
@@ -4210,7 +4300,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .amoxor_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
     let src := s.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let old := readDword s.mem addr
       let mem' := writeDword s.mem addr (old ^^^ src)
       some (((s.setMem mem').setReg rd old).setPC pc4)
@@ -4218,7 +4308,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .amominu_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
     let src := s.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let old := readDword s.mem addr
       let nextVal := if BitVec.ult old src then old else src
       let mem' := writeDword s.mem addr nextVal
@@ -4227,7 +4317,7 @@ def execExt (s : MachineState) (e : ExtInstr) : Option MachineState :=
   | .amomaxu_d rd rs1 rs2 _aq _rl =>
     let addr := s.getReg rs1
     let src := s.getReg rs2
-    if isValidAlignedAddr addr 8 then
+    if isValidAlignedAddrIn s.ramEnd addr 8 then
       let old := readDword s.mem addr
       let nextVal := if BitVec.ult old src then src else old
       let mem' := writeDword s.mem addr nextVal
@@ -4353,6 +4443,30 @@ theorem execExt_code {s s' : MachineState} {e : ExtInstr} (h : execExt s e = som
     all_goals
       cases h <;> simp
 
+theorem execInstr_ramEnd {s s' : MachineState} {i : Instr} (h : execInstr s i = some s') :
+    s'.ramEnd = s.ramEnd := by
+  cases i <;> simp only [execInstr] at h
+  all_goals
+    first
+    | (cases h; simp)
+    | (split at h
+       · first
+         | (cases h; simp)
+         | (split at h
+            · cases h; simp
+            · cases h)
+       · first
+         | (cases h; simp)
+         | cases h)
+
+theorem execExt_ramEnd {s s' : MachineState} {e : ExtInstr} (h : execExt s e = some s') :
+    s'.ramEnd = s.ramEnd := by
+  cases e <;> simp only [execExt] at h
+  all_goals
+    repeat (any_goals split at h)
+    all_goals
+      cases h <;> simp
+
 theorem step_cost {s s' : MachineState} (h : step s = some s') :
     ∃ i, s'.cost = s.cost + instrCost i := by
   unfold step at h
@@ -4471,6 +4585,50 @@ theorem stepN_code {n : Nat} {s s' : MachineState} (h : stepN n s = some s') :
     | some s1 =>
       simp only [hs] at h
       rw [ih h, step_code hs]
+
+theorem step_ramEnd {s s' : MachineState} (h : step s = some s') : s'.ramEnd = s.ramEnd := by
+  unfold step at h
+  cases hw : s.code s.pc with
+  | none => simp [hw] at h
+  | some w =>
+    simp only [hw] at h
+    cases hd : decode w with
+    | some i =>
+      simp only [hd] at h
+      cases he : execInstr s i with
+      | none => simp [he] at h
+      | some s1 =>
+        simp only [he, Option.some.injEq] at h
+        subst h
+        simp [execInstr_ramEnd he]
+    | none =>
+      simp only [hd] at h
+      cases hx : decodeExt w with
+      | none => simp [hx] at h
+      | some e =>
+        simp only [hx] at h
+        cases he : execExt s e with
+        | none => simp [he] at h
+        | some s1 =>
+          simp only [he, Option.some.injEq] at h
+          subst h
+          simp [execExt_ramEnd he]
+
+/-- Configured RAM upper bound `ramEnd` is invariant across any multi-step execution. -/
+theorem stepN_ramEnd {n : Nat} {s s' : MachineState} (h : stepN n s = some s') :
+    s'.ramEnd = s.ramEnd := by
+  induction n generalizing s with
+  | zero =>
+    simp only [stepN_zero, Option.some.injEq] at h
+    subst h
+    rfl
+  | succ n ih =>
+    unfold stepN at h
+    cases hs : step s with
+    | none => simp [hs] at h
+    | some s1 =>
+      simp only [hs] at h
+      rw [ih h, step_ramEnd hs]
 
 /-! ## Per-Instruction `step_*` Rewrite Lemmas -/
 
@@ -4603,19 +4761,31 @@ theorem step_lrFresh_false {s s' : MachineState} (h : step s = some s') :
         | none => simp [he] at h
         | some s1 => simp only [he, Option.some.injEq] at h; subst h; rfl
 
-theorem step_LD (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
+theorem step_LD_in (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.LD rd rs1 imm)))
-    (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
+    (haddr : isValidAlignedAddrIn s.ramEnd (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
     step s = some (((s.setReg rd (readDword s.mem (s.getReg rs1 + BitVec.signExtend 64 imm))).setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
   rw [step_encode s (.LD rd rs1 imm) h trivial]
   simp [execInstr, instrCost, haddr]
 
-theorem step_SD (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 12)
+theorem step_SD_in (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.SD rs1 rs2 imm)))
-    (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
+    (haddr : isValidAlignedAddrIn s.ramEnd (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
     step s = some (((s.setMem (writeDword s.mem (s.getReg rs1 + BitVec.signExtend 64 imm) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { mem := 1 }) := by
   rw [step_encode s (.SD rs1 rs2 imm) h trivial]
   simp [execInstr, instrCost, haddr]
+
+theorem step_LD (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
+    (h : s.code s.pc = some (encode (.LD rd rs1 imm)))
+    (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
+    step s = some (((s.setReg rd (readDword s.mem (s.getReg rs1 + BitVec.signExtend 64 imm))).setPC (s.pc + 4#64)).addCost { mem := 1 }) :=
+  step_LD_in s rd rs1 imm h (isValidAlignedAddr_implies_in haddr)
+
+theorem step_SD (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 12)
+    (h : s.code s.pc = some (encode (.SD rs1 rs2 imm)))
+    (haddr : isValidAlignedAddr (s.getReg rs1 + BitVec.signExtend 64 imm) 8 = true) :
+    step s = some (((s.setMem (writeDword s.mem (s.getReg rs1 + BitVec.signExtend 64 imm) (s.getReg rs2))).setPC (s.pc + 4#64)).addCost { mem := 1 }) :=
+  step_SD_in s rs1 rs2 imm h (isValidAlignedAddr_implies_in haddr)
 
 theorem step_BEQ (s : MachineState) (rs1 rs2 : Reg) (imm : BitVec 13)
     (h : s.code s.pc = some (encode (.BEQ rs1 rs2 imm))) (hv : imm.toNat % 2 = 0)
@@ -4785,6 +4955,30 @@ theorem step_VSETVLI_x0_x0_unconfigured (s : MachineState) (vtypei : BitVec 11)
   rw [step_encodeExt s (.vsetvli .x0 .x0 vtypei) h]
   cases hvt : extIsValidVTypeE64M1 vtypei <;> simp [execExt, instrCostExt, hvt, hcfg]
 
+theorem step_VLE64_unmasked_in (s : MachineState) (vd : BitVec 5) (rs1 : Reg)
+    (h : s.code s.pc = some (encodeExt (.vle64 vd rs1 true)))
+    (hcfg : extIsConfiguredE64M1 s = true)
+    (ha0 : 0 < s.vl → isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8 = true)
+    (ha1 : 1 < s.vl → isValidAlignedAddrIn s.ramEnd (s.getReg rs1 + 8#64) 8 = true) :
+    let old := s.getVReg vd
+    let l0 := if 0 < s.vl then readDword s.mem (s.getReg rs1) else old.1
+    let l1 := if 1 < s.vl then readDword s.mem (s.getReg rs1 + 8#64) else old.2
+    step s = some ((((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).clearLrReservation).addCost { mem := 1 }) := by
+  rw [step_encodeExt s (.vle64 vd rs1 true) h]
+  have hbad0 : (extLaneActive s true 0 && !isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8) = false := by
+    unfold extLaneActive
+    by_cases h0 : 0 < s.vl
+    · simp [h0, ha0 h0]
+    · simp [h0]
+  have hbad1 : (extLaneActive s true 1 && !isValidAlignedAddrIn s.ramEnd (s.getReg rs1 + 8#64) 8) = false := by
+    unfold extLaneActive
+    by_cases h1 : 1 < s.vl
+    · simp [h1, ha1 h1]
+    · simp [h1]
+  simp only [execExt, instrCostExt, hcfg, Bool.not_true, Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, hbad0, hbad1, Bool.or_self, Option.map_some]
+  simp [extLaneActive]
+
 theorem step_VLE64_unmasked (s : MachineState) (vd : BitVec 5) (rs1 : Reg)
     (h : s.code s.pc = some (encodeExt (.vle64 vd rs1 true)))
     (hcfg : extIsConfiguredE64M1 s = true)
@@ -4793,21 +4987,10 @@ theorem step_VLE64_unmasked (s : MachineState) (vd : BitVec 5) (rs1 : Reg)
     let old := s.getVReg vd
     let l0 := if 0 < s.vl then readDword s.mem (s.getReg rs1) else old.1
     let l1 := if 1 < s.vl then readDword s.mem (s.getReg rs1 + 8#64) else old.2
-    step s = some ((((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).clearLrReservation).addCost { mem := 1 }) := by
-  rw [step_encodeExt s (.vle64 vd rs1 true) h]
-  have hbad0 : (extLaneActive s true 0 && !isValidAlignedAddr (s.getReg rs1) 8) = false := by
-    unfold extLaneActive
-    by_cases h0 : 0 < s.vl
-    · simp [h0, ha0 h0]
-    · simp [h0]
-  have hbad1 : (extLaneActive s true 1 && !isValidAlignedAddr (s.getReg rs1 + 8#64) 8) = false := by
-    unfold extLaneActive
-    by_cases h1 : 1 < s.vl
-    · simp [h1, ha1 h1]
-    · simp [h1]
-  simp only [execExt, instrCostExt, hcfg, Bool.not_true, Bool.false_and, Bool.false_eq_true,
-    ↓reduceIte, hbad0, hbad1, Bool.or_self, Option.map_some]
-  simp [extLaneActive]
+    step s = some ((((s.setVReg vd (l0, l1)).setPC (s.pc + 4#64)).clearLrReservation).addCost { mem := 1 }) :=
+  step_VLE64_unmasked_in s vd rs1 h hcfg
+    (fun h0 => isValidAlignedAddr_implies_in (ha0 h0))
+    (fun h1 => isValidAlignedAddr_implies_in (ha1 h1))
 
 theorem step_VADD_VV_unmasked (s : MachineState) (vd vs2 vs1 : BitVec 5)
     (h : s.code s.pc = some (encodeExt (.vadd_vv vd vs2 vs1 true)))
@@ -4889,13 +5072,19 @@ theorem step_SEED_nonzero (s : MachineState) (rd : Reg) (hrd : rd ≠ .x0)
 
 /-! ## Conservative LR.D Reservation Invalidation Theorems on `Rv64.step` (Audit-B #4) -/
 
-theorem step_LR_D_sets_lrReservation (s : MachineState) (rd rs1 : Reg) (aq rl : Bool)
+theorem step_LR_D_sets_lrReservation_in (s : MachineState) (rd rs1 : Reg) (aq rl : Bool)
     (h : s.code s.pc = some (encodeExt (.lr_d rd rs1 aq rl)))
-    (haddr : isValidAlignedAddr (s.getReg rs1) 8 = true) :
+    (haddr : isValidAlignedAddrIn s.ramEnd (s.getReg rs1) 8 = true) :
     ∃ s', step s = some s' ∧ s'.lrReservation = some (s.getReg rs1) ∧ s'.lrFresh = false := by
   rw [step_encodeExt s (.lr_d rd rs1 aq rl) h]
   simp only [execExt, instrCostExt, haddr, ↓reduceIte, Option.map_some]
   exact ⟨_, rfl, rfl, rfl⟩
+
+theorem step_LR_D_sets_lrReservation (s : MachineState) (rd rs1 : Reg) (aq rl : Bool)
+    (h : s.code s.pc = some (encodeExt (.lr_d rd rs1 aq rl)))
+    (haddr : isValidAlignedAddr (s.getReg rs1) 8 = true) :
+    ∃ s', step s = some s' ∧ s'.lrReservation = some (s.getReg rs1) ∧ s'.lrFresh = false :=
+  step_LR_D_sets_lrReservation_in s rd rs1 aq rl h (isValidAlignedAddr_implies_in haddr)
 
 theorem step_ADDI_preserves_lrReservation (s : MachineState) (rd rs1 : Reg) (imm : BitVec 12)
     (h : s.code s.pc = some (encode (.ADDI rd rs1 imm))) :
@@ -5082,7 +5271,7 @@ theorem codeNoSeed_loadWords (base : Word) (words : List InstWord)
   · cases hfetch
 
 /-- Agreement of two `MachineState`s on every non-entropy architectural field
-    (GPRs, memory, code, PC, cost, vector registers/config, and LR/SC reservation). -/
+    (GPRs, memory, code, PC, cost, vector registers/config, LR/SC reservation, and `ramEnd`). -/
 def SameNonEntropyState (s1 s2 : MachineState) : Prop :=
   s1.regs = s2.regs ∧
   s1.mem = s2.mem ∧
@@ -5094,7 +5283,8 @@ def SameNonEntropyState (s1 s2 : MachineState) : Prop :=
   s1.vtype = s2.vtype ∧
   s1.vill = s2.vill ∧
   s1.lrReservation = s2.lrReservation ∧
-  s1.lrFresh = s2.lrFresh
+  s1.lrFresh = s2.lrFresh ∧
+  s1.ramEnd = s2.ramEnd
 
 private def withEntropy (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) : MachineState :=
   { s with entropyTape := e, seedOpstTape := o, entropyIdx := idx }
@@ -5102,14 +5292,14 @@ private def withEntropy (s : MachineState) (e : Nat → Word) (o : Nat → SeedO
 private theorem sameNonEntropy_eq_withEntropy {s1 s2 : MachineState} (h : SameNonEntropyState s1 s2) :
     s2 = withEntropy s1 s2.entropyTape s2.seedOpstTape s2.entropyIdx := by
   cases s1; cases s2
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := h
-  dsimp only at h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
-  subst h1; subst h2; subst h3; subst h4; subst h5; subst h6; subst h7; subst h8; subst h9; subst h10; subst h11
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := h
+  dsimp only at h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12
+  subst h1; subst h2; subst h3; subst h4; subst h5; subst h6; subst h7; subst h8; subst h9; subst h10; subst h11; subst h12
   rfl
 
 private theorem sameNonEntropy_withEntropy (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
     SameNonEntropyState s (withEntropy s e o idx) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem withEntropy_getReg (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (r : Reg) :
     (withEntropy s e o idx).getReg r = s.getReg r := rfl
@@ -5151,6 +5341,9 @@ private theorem withEntropy_vl (s : MachineState) (e : Nat → Word) (o : Nat �
 private theorem withEntropy_lrReservation (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
     (withEntropy s e o idx).lrReservation = s.lrReservation := rfl
 
+private theorem withEntropy_ramEnd (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) :
+    (withEntropy s e o idx).ramEnd = s.ramEnd := rfl
+
 private theorem withEntropy_addCost (s : MachineState) (e : Nat → Word) (o : Nat → SeedOpst) (idx : Nat) (c : CostVec) :
     (withEntropy s e o idx).addCost c = withEntropy (s.addCost c) e o idx := rfl
 
@@ -5164,7 +5357,7 @@ private theorem execInstr_withEntropy (s : MachineState) (e : Nat → Word) (o :
     execInstr (withEntropy s e o idx) i =
     (execInstr s i).map (fun t => withEntropy t e o idx) := by
   cases i <;>
-    simp only [execInstr, withEntropy_getReg, withEntropy_mem, withEntropy_pc,
+    simp only [execInstr, withEntropy_getReg, withEntropy_mem, withEntropy_pc, withEntropy_ramEnd,
       withEntropy_setReg, withEntropy_setPC, withEntropy_setMem] <;>
     (try rfl)
   all_goals
@@ -5182,7 +5375,7 @@ private theorem execExt_withEntropy_nonSeed (s : MachineState) (e : Nat → Word
   | seed rd => exact absurd rfl (hnotSeed rd)
   | _ =>
     simp only [execExt, withEntropy_getReg, withEntropy_getVReg, withEntropy_mem, withEntropy_pc,
-      withEntropy_vl, withEntropy_lrReservation, withEntropy_setReg, withEntropy_setPC,
+      withEntropy_vl, withEntropy_lrReservation, withEntropy_ramEnd, withEntropy_setReg, withEntropy_setPC,
       withEntropy_setMem, withEntropy_setVReg, withEntropy_setVConfig, withEntropy_clearLr,
       withEntropy_extIsCfg, withEntropy_extLaneActive, option_map_ite, Option.map_some, Option.map_none]
     all_goals try rfl
@@ -5276,7 +5469,7 @@ theorem stepN_independent_of_entropy {n : Nat} {s s' : MachineState}
         obtain ⟨s2', hrest, hfin⟩ := ih t1 t2 s1' hns1 htsame hstep
         exact ⟨s2', by rw [stepN_cons m s2 t2 hs2]; exact hrest, hfin⟩
   have hinit : SameNonEntropyState s { s with entropyTape := entropyTape, seedOpstTape := seedOpstTape } :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨s2', hrun2, hsame⟩ := hgen n s _ s' hnoSeed hinit hrun
   exact ⟨s2', hrun2, hsame.1.symm, hsame.2.1.symm, hsame.2.2.2.1.symm, hsame.2.2.2.2.1.symm, hsame⟩
 

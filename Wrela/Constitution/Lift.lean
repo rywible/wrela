@@ -1225,9 +1225,10 @@ theorem randomizedEntropyReader_passes_totalCorrectV3_and_fails_v2 :
       have hpc0 : s0.pc = CODE_BASE := rfl
       have hx17 : s0.getReg .x17 = 0#64 := rfl
       rw [step_encode s0 (.LD .x10 .x17 0#12) (by rw [hpc0]; exact hc0) trivial]
+      have hram0 : s0.ramEnd = RAM_END := rfl
       have hbad : isValidAlignedAddr (s0.getReg .x17) 8 = false := by
         rw [hx17]; decide
-      simp [execInstr, hbad]
+      simp [execInstr, hram0, hbad]
     change stepN steps s0 = some s' at hstep
     match steps with
     | 0 =>
