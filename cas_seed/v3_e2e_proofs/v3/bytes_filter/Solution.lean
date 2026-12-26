@@ -63,7 +63,7 @@ private abbrev targetSpec : V3Spec := .pure targetPure
 private abbrev targetDeploy : DeployBudgetV3Spec :=
   { stepBudget := { linNum := 16, linDen := 1, logMul := 0, quadMul := 0, constVal := 32 }
     maxEffects := 0, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none
-    expectedStepsNum := none, expectedStepsDen := none }
+    expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }
 
 /-! ## Flat Single-Constructor Opaque Step Combinators -/
 
@@ -508,11 +508,14 @@ private theorem bytesFilter_rv64_exec (data : Bytes) (hmin : 1 ≤ data.length) 
     have hchunks := outBase_chunks_eq_packChunksLE s4.mem expected hexpLe hbytes4 hpad4
     have hrt : unpackU64ToBytes (BitVec.ofNat 64 expected.length :: packChunksLE expected) = expected := by
       simpa [packBytesToU64] using unpackU64ToBytes_packBytesToU64 expected (by omega)
+    have hchunksBound : 0 + 1 + (expected.length + 7) / 8 ≤ V3_OUT_MAX_WORDS := by
+      unfold V3_OUT_MAX_WORDS; omega
     unfold decodeV3PureOut targetPure
     dsimp only [isV3SingleScalarType, V3_TYPE_FUEL, decodeV3ValFromMemAux]
     rw [hlenW, hlenNat]
-    simp only [Nat.zero_le, hexpLe, decide_true, Bool.and_self, Bool.false_eq_true, ↓reduceIte,
-               hchunks, hrt, Option.map_some]
+    simp only [Bool.false_eq_true, ↓reduceIte, hchunks, hrt, beq_self_eq_true,
+               Nat.zero_le, hexpLe, hchunksBound, decide_true, Bool.and_self]
+    rfl
   -- Loop induction over remaining input bytes `rem = data.length - k`
   have hloop : ∀ (rem : Nat) (s : MachineState) (k : Nat),
       k + rem = data.length → 1 ≤ rem →
@@ -915,8 +918,8 @@ private theorem countBoolRange_eq_filterBytes_take (data : Bytes) (thresh : UInt
     by_cases h : thresh.toNat ≤ (data[k]'hkLt).toNat <;> simp [h]
 
 private theorem eval_data_ge_thresh (env : V3Env) (data : Bytes) (tNat : Nat) (ht : tNat < 256)
-    (hdata : lookupStr env.vars "data" = some (.bytes data))
-    (hth : lookupStr env.vars "threshold" = some (.u8 tNat))
+    (hdata : env.lookup "data" = some (.bytes data))
+    (hth : env.lookup "threshold" = some (.u8 tNat))
     (vname : String) (hv1 : vname ≠ "data") (hv2 : vname ≠ "threshold")
     (fuel : Nat) (j : Nat) (hj : j < data.length) (hlt64 : j < 2 ^ 64) :
     evalV3Expr (fuel + 3) (env.bind vname (.u64 (BitVec.ofNat 64 j)))
@@ -928,16 +931,20 @@ private theorem eval_data_ge_thresh (env : V3Env) (data : Bytes) (tNat : Nat) (h
   have hget : data[j]? = some (data[j]'hj) := List.getElem?_eq_getElem hj
   have hgetD : data.getD j 0 = data[j]'hj := by rw [List.getD_eq_getElem?_getD, hget]; rfl
   have hlt256 : (data[j]'hj).toNat < 256 := (data[j]'hj).toNat_lt
-  unfold lookupStr at hdata hth
-  simp only [evalV3Expr, V3Env.bind, lookupStr, List.find?_cons, beq_self_eq_true, hb1, hb2,
-             hdata, hth, Option.map_some, v3ValToNat?, hjNat, hget, v3ValOrd, hlt256, ht,
-             decide_true, Bool.and_self, ↓reduceIte, hgetD]
+  have hluV : (env.bind vname (.u64 (BitVec.ofNat 64 j))).lookup vname = some (.u64 (BitVec.ofNat 64 j)) := by
+    simp [V3Env.lookup, V3Env.bind, lookupStr]
+  have hluD : (env.bind vname (.u64 (BitVec.ofNat 64 j))).lookup "data" = some (.bytes data) := by
+    simpa [V3Env.lookup, V3Env.bind, lookupStr, hb1] using hdata
+  have hluT : (env.bind vname (.u64 (BitVec.ofNat 64 j))).lookup "threshold" = some (.u8 tNat) := by
+    simpa [V3Env.lookup, V3Env.bind, lookupStr, hb2] using hth
+  simp only [evalV3Expr, hluV, hluD, hluT, Option.getD_some, v3ValToNat?, hjNat, hget,
+             v3ValOrd, hlt256, ht, decide_true, Bool.and_self, ↓reduceIte, hgetD]
   congr 1; apply decide_eq_decide.mpr; exact Int.ofNat_le
 
 private theorem eval_count_prefix (env : V3Env) (data : Bytes) (hlen : data.length ≤ 1024)
     (tNat : Nat) (ht : tNat < 256)
-    (hdata : lookupStr env.vars "data" = some (.bytes data))
-    (hth : lookupStr env.vars "threshold" = some (.u8 tNat))
+    (hdata : env.lookup "data" = some (.bytes data))
+    (hth : env.lookup "threshold" = some (.u8 tNat))
     (vname : String) (hv1 : vname ≠ "data") (hv2 : vname ≠ "threshold")
     (hiExpr : V3Expr) (hiNat : Nat) (hhiLe : hiNat ≤ data.length) (fuel : Nat)
     (hhiEval : evalV3Expr (fuel + 3) env hiExpr = .u64 (BitVec.ofNat 64 hiNat)) :
@@ -965,7 +972,7 @@ private theorem bytesFilter_ensures_hold (data : Bytes) (hmax : data.length ≤ 
     (tNat : Nat) (ht : tNat < 256) :
     let thresh := UInt8.ofNat tNat
     let expected := filterBytes data thresh
-    v3PureEnsuresHolds targetPure [.bytes data, .u8 tNat] [.bytes expected] := by
+    v3PureEnsuresHolds targetPure [.bytes data, .u8 tNat] [.bytes expected] none := by
   intro thresh expected
   have hthNat : thresh.toNat = tNat := by
     dsimp only [thresh]; rw [UInt8.toNat_ofNat']; exact Nat.mod_eq_of_lt ht
@@ -976,34 +983,31 @@ private theorem bytesFilter_ensures_hold (data : Bytes) (hmax : data.length ≤ 
     unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool
     simp [hexpLe]
   · intro ens hens
-    let env := v3PureEnv targetPure [.bytes data, .u8 tNat] [.bytes expected]
+    let env := v3PureEnv targetPure [.bytes data, .u8 tNat] [.bytes expected] none
+    have hloc : env.locals = [] := rfl
     have hvars : env.vars = [("out", .bytes expected), ("data", .bytes data), ("threshold", .u8 tNat)] := rfl
-    have houtL : lookupStr env.vars "out" = some (.bytes expected) := by rw [hvars]; rfl
-    have hdataL : lookupStr env.vars "data" = some (.bytes data) := by rw [hvars]; rfl
-    have hthL : lookupStr env.vars "threshold" = some (.u8 tNat) := by rw [hvars]; rfl
+    have houtL : env.lookup "out" = some (.bytes expected) := by simp [V3Env.lookup, hloc, hvars, lookupStr]
+    have hdataL : env.lookup "data" = some (.bytes data) := by simp [V3Env.lookup, hloc, hvars, lookupStr]
+    have hthL : env.lookup "threshold" = some (.u8 tNat) := by simp [V3Env.lookup, hloc, hvars, lookupStr]
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hens
     rcases hens with rfl | rfl | rfl
     · -- Ensure 1: len(out) == count(i in 0..len(data): data[i] >= threshold)
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp only [v3ExprHasTypedQuant]
-      change evalV3Expr 128 env _ = .bool true
-      have hlenData : evalV3Expr 126 env (.len (.var "data")) = .u64 (BitVec.ofNat 64 data.length) := by
+      change evalV3Expr 256 env _ = .bool true
+      have hlenData : evalV3Expr 254 env (.len (.var "data")) = .u64 (BitVec.ofNat 64 data.length) := by
         simp [evalV3Expr, hdataL]
       have hcnt := eval_count_prefix env data hmax tNat ht hdataL hthL "i" (by decide) (by decide)
-        (.len (.var "data")) data.length (Nat.le_refl _) 123 hlenData
+        (.len (.var "data")) data.length (Nat.le_refl _) 251 hlenData
       have htakeAll : data.take data.length = data := List.take_length
       rw [htakeAll] at hcnt
-      have hlenOut : evalV3Expr 127 env (.len (.var "out")) = .u64 (BitVec.ofNat 64 expected.length) := by
+      have hlenOut : evalV3Expr 255 env (.len (.var "out")) = .u64 (BitVec.ofNat 64 expected.length) := by
         simp [evalV3Expr, houtL]
-      change (match v3ValEqAux 32 (evalV3Expr 127 env (.len (.var "out"))) (evalV3Expr 127 env _) with
+      change (match v3ValEqAux 32 (evalV3Expr 255 env (.len (.var "out"))) (evalV3Expr 255 env _) with
         | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true
       rw [hlenOut, hcnt]
       simp [v3ValEqAux, expected, thresh]
     · -- Ensure 2: forall k in 0..len(out): out[k] >= threshold
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp only [v3ExprHasTypedQuant]
-      change evalV3Expr 128 env _ = .bool true
-      have hlenOut : evalV3Expr 127 env (.len (.var "out")) = .u64 (BitVec.ofNat 64 expected.length) := by
+      change evalV3Expr 256 env _ = .bool true
+      have hlenOut : evalV3Expr 255 env (.len (.var "out")) = .u64 (BitVec.ofNat 64 expected.length) := by
         simp [evalV3Expr, houtL]
       have hlenToNat : (BitVec.ofNat 64 expected.length).toNat = expected.length := by
         rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
@@ -1017,19 +1021,18 @@ private theorem bytesFilter_ensures_hold (data : Bytes) (hmax : data.length ≤ 
       have hlt256 : (expected[k]'hk).toNat < 256 := (expected[k]'hk).toNat_lt
       obtain ⟨_, _, hge, heq, _⟩ := filterBytes_index_witness data thresh k hk
       rw [← heq, hthNat] at hge
-      have hko : ("k" == "out") = false := rfl
-      have hkt : ("k" == "threshold") = false := rfl
-      have hod : ("out" == "threshold") = false := rfl
-      have hdt : ("data" == "threshold") = false := rfl
-      simp only [evalV3Expr, V3Env.bind, hvars, lookupStr, List.find?_cons, beq_self_eq_true,
-                 hko, hkt, hod, hdt, Option.map_some, v3ValToNat?, hkNat, hget, v3ValOrd,
-                 hlt256, ht, decide_true, Bool.and_self, ↓reduceIte]
+      have hluK : (env.bind "k" (.u64 (BitVec.ofNat 64 k))).lookup "k" = some (.u64 (BitVec.ofNat 64 k)) := by
+        simp [V3Env.lookup, V3Env.bind, lookupStr]
+      have hluO : (env.bind "k" (.u64 (BitVec.ofNat 64 k))).lookup "out" = some (.bytes expected) := by
+        simpa [V3Env.lookup, V3Env.bind, lookupStr] using houtL
+      have hluT : (env.bind "k" (.u64 (BitVec.ofNat 64 k))).lookup "threshold" = some (.u8 tNat) := by
+        simpa [V3Env.lookup, V3Env.bind, lookupStr] using hthL
+      simp only [evalV3Expr, hluK, hluO, hluT, Option.getD_some, v3ValToNat?, hkNat, hget,
+                 v3ValOrd, hlt256, ht, decide_true, Bool.and_self, ↓reduceIte]
       simp; exact hge
     · -- Ensure 3: forall k in 0..len(out): exists i in 0..len(data): ...
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp only [v3ExprHasTypedQuant]
-      change evalV3Expr 128 env _ = .bool true
-      have hlenOut : evalV3Expr 127 env (.len (.var "out")) = .u64 (BitVec.ofNat 64 expected.length) := by
+      change evalV3Expr 256 env _ = .bool true
+      have hlenOut : evalV3Expr 255 env (.len (.var "out")) = .u64 (BitVec.ofNat 64 expected.length) := by
         simp [evalV3Expr, houtL]
       have hlenToNat : (BitVec.ofNat 64 expected.length).toNat = expected.length := by
         rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
@@ -1039,13 +1042,19 @@ private theorem bytesFilter_ensures_hold (data : Bytes) (hmax : data.length ≤ 
       intro k hk
       simp only [Nat.zero_add]
       let envK := env.bind "k" (.u64 (BitVec.ofNat 64 k))
-      have hlenDataK : evalV3Expr 126 envK (.len (.var "data")) = .u64 (BitVec.ofNat 64 data.length) := by
-        simp [evalV3Expr, envK, V3Env.bind, hvars, lookupStr]
-      have hloK : evalV3Expr 126 envK (.u64Lit 0#64) = .u64 0#64 := rfl
+      have hdataK : envK.lookup "data" = some (.bytes data) := by
+        simpa [envK, V3Env.lookup, V3Env.bind, lookupStr] using hdataL
+      have houtK : envK.lookup "out" = some (.bytes expected) := by
+        simpa [envK, V3Env.lookup, V3Env.bind, lookupStr] using houtL
+      have hthK : envK.lookup "threshold" = some (.u8 tNat) := by
+        simpa [envK, V3Env.lookup, V3Env.bind, lookupStr] using hthL
+      have hlenDataK : evalV3Expr 254 envK (.len (.var "data")) = .u64 (BitVec.ofNat 64 data.length) := by
+        simp [evalV3Expr, hdataK]
+      have hloK : evalV3Expr 254 envK (.u64Lit 0#64) = .u64 0#64 := rfl
       have hlenDataNat : (BitVec.ofNat 64 data.length).toNat = data.length := by
         rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
       have hinner : ∀ (i : Nat) (hi : i < data.length),
-          evalV3Expr 126 (envK.bind "i" (.u64 (BitVec.ofNat 64 i)))
+          evalV3Expr 254 (envK.bind "i" (.u64 (BitVec.ofNat 64 i)))
             (.binOp .and
               (.binOp .and
                 (.binOp .ge (.index (.var "data") (.var "i")) (.var "threshold"))
@@ -1059,68 +1068,57 @@ private theorem bytesFilter_ensures_hold (data : Bytes) (hmax : data.length ≤ 
                    ((BitVec.ofNat 64 (filterBytes (data.take i) thresh).length) == (BitVec.ofNat 64 k))) := by
         intro i hi
         let envKI := envK.bind "i" (.u64 (BitVec.ofNat 64 i))
-        have hdataKI : lookupStr envKI.vars "data" = some (.bytes data) := by
-          simp [envKI, envK, V3Env.bind, hvars, lookupStr]
-        have hthKI : lookupStr envKI.vars "threshold" = some (.u8 tNat) := by
-          simp [envKI, envK, V3Env.bind, hvars, lookupStr]
-        have hiVar : evalV3Expr 123 envKI (.var "i") = .u64 (BitVec.ofNat 64 i) := by
-          simp [evalV3Expr, envKI, V3Env.bind, lookupStr]
+        have hiKI : envKI.lookup "i" = some (.u64 (BitVec.ofNat 64 i)) := by
+          simp [envKI, V3Env.lookup, V3Env.bind, lookupStr]
+        have hkKI : envKI.lookup "k" = some (.u64 (BitVec.ofNat 64 k)) := by
+          simp [envKI, envK, V3Env.lookup, V3Env.bind, lookupStr]
+        have hdataKI : envKI.lookup "data" = some (.bytes data) := by
+          simpa [envKI, V3Env.lookup, V3Env.bind, lookupStr] using hdataK
+        have houtKI : envKI.lookup "out" = some (.bytes expected) := by
+          simpa [envKI, V3Env.lookup, V3Env.bind, lookupStr] using houtK
+        have hthKI : envKI.lookup "threshold" = some (.u8 tNat) := by
+          simpa [envKI, V3Env.lookup, V3Env.bind, lookupStr] using hthK
+        have hiVar : evalV3Expr 251 envKI (.var "i") = .u64 (BitVec.ofNat 64 i) := by
+          simp [evalV3Expr, hiKI]
         have hcntJ := eval_count_prefix envKI data hmax tNat ht hdataKI hthKI "j" (by decide) (by decide)
-          (.var "i") i (by omega) 120 hiVar
+          (.var "i") i (by omega) 248 hiVar
         have hiNat : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         have hkNat : (BitVec.ofNat 64 k).toNat = k := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         have hgi : data[i]? = some (data[i]'hi) := List.getElem?_eq_getElem hi
         have hgk : expected[k]? = some (expected[k]'hk) := List.getElem?_eq_getElem hk
         have hltI : (data[i]'hi).toNat < 256 := (data[i]'hi).toNat_lt
         have hltK : (expected[k]'hk).toNat < 256 := (expected[k]'hk).toNat_lt
-        have he1 : evalV3Expr 124 envKI (.binOp .ge (.index (.var "data") (.var "i")) (.var "threshold")) =
+        have he1 : evalV3Expr 252 envKI (.binOp .ge (.index (.var "data") (.var "i")) (.var "threshold")) =
             .bool (decide (tNat ≤ (data[i]'hi).toNat)) := by
-          have hid : ("i" == "data") = false := rfl
-          have hkd : ("k" == "data") = false := rfl
-          have hod : ("out" == "data") = false := rfl
-          have hit : ("i" == "threshold") = false := rfl
-          have hkt : ("k" == "threshold") = false := rfl
-          have hot : ("out" == "threshold") = false := rfl
-          have hdt : ("data" == "threshold") = false := rfl
-          simp only [evalV3Expr, envKI, envK, V3Env.bind, hvars, lookupStr, List.find?_cons,
-                     beq_self_eq_true, hid, hkd, hod, hit, hkt, hot, hdt,
-                     Option.map_some, v3ValToNat?, hiNat, hgi, v3ValOrd, hltI, ht,
-                     decide_true, Bool.and_self, ↓reduceIte]
+          simp only [evalV3Expr, hiKI, hdataKI, hthKI, Option.getD_some, v3ValToNat?, hiNat, hgi,
+                     v3ValOrd, hltI, ht, decide_true, Bool.and_self, ↓reduceIte]
           congr 1; apply decide_eq_decide.mpr; exact Int.ofNat_le
-        have he2 : evalV3Expr 124 envKI (.binOp .eq (.index (.var "out") (.var "k")) (.index (.var "data") (.var "i"))) =
+        have he2 : evalV3Expr 252 envKI (.binOp .eq (.index (.var "out") (.var "k")) (.index (.var "data") (.var "i"))) =
             .bool ((expected[k]'hk).toNat == (data[i]'hi).toNat) := by
-          have hio : ("i" == "out") = false := rfl
-          have hko : ("k" == "out") = false := rfl
-          have hik : ("i" == "k") = false := rfl
-          have hid : ("i" == "data") = false := rfl
-          have hkd : ("k" == "data") = false := rfl
-          have hod : ("out" == "data") = false := rfl
-          simp only [evalV3Expr, envKI, envK, V3Env.bind, hvars, lookupStr, List.find?_cons,
-                     beq_self_eq_true, hio, hko, hik, hid, hkd, hod,
-                     Option.map_some, v3ValToNat?, hiNat, hkNat, hgi, hgk,
-                     v3ValEqAux, hltI, hltK, decide_true, Bool.and_self, ↓reduceIte]
-        have he3 : evalV3Expr 125 envKI (.binOp .eq
+          simp only [evalV3Expr, hiKI, hkKI, houtKI, hdataKI, Option.getD_some, v3ValToNat?,
+                     hiNat, hkNat, hgi, hgk, v3ValEqAux, hltI, hltK, decide_true, Bool.and_self, ↓reduceIte]
+        have he3 : evalV3Expr 253 envKI (.binOp .eq
             (.countRange "j" (.u64Lit 0#64) (.var "i")
               (.binOp .ge (.index (.var "data") (.var "j")) (.var "threshold")))
             (.var "k")) =
             .bool ((BitVec.ofNat 64 (filterBytes (data.take i) thresh).length) == (BitVec.ofNat 64 k)) := by
-          have hkVar : evalV3Expr 124 envKI (.var "k") = .u64 (BitVec.ofNat 64 k) := by
-            simp [evalV3Expr, envKI, envK, V3Env.bind, lookupStr]
-          change (match v3ValEqAux 32 (evalV3Expr 124 envKI _) (evalV3Expr 124 envKI (.var "k")) with
+          have hkVar : evalV3Expr 252 envKI (.var "k") = .u64 (BitVec.ofNat 64 k) := by
+            simp [evalV3Expr, hkKI]
+          change (match v3ValEqAux 32 (evalV3Expr 252 envKI _) (evalV3Expr 252 envKI (.var "k")) with
             | some b => V3Val.bool b | none => V3Val.err) = _
           rw [hcntJ, hkVar]
           simp only [v3ValEqAux]
           rfl
-        change (match (match evalV3Expr 124 envKI _ with
+        change (match (match evalV3Expr 252 envKI _ with
           | V3Val.bool false => V3Val.bool false
-          | V3Val.bool true => match evalV3Expr 124 envKI _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+          | V3Val.bool true => match evalV3Expr 252 envKI _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
           | _ => V3Val.err) with
           | V3Val.bool false => V3Val.bool false
-          | V3Val.bool true => match evalV3Expr 125 envKI _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+          | V3Val.bool true => match evalV3Expr 253 envKI _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
           | _ => V3Val.err) = _
         rw [he1, he2, he3]
         cases decide (tNat ≤ (data[i]'hi).toNat) <;> cases ((expected[k]'hk).toNat == (data[i]'hi).toNat) <;> rfl
-      change evalV3Expr 127 envK _ = V3Val.bool true
+      change evalV3Expr 255 envK _ = V3Val.bool true
       unfold evalV3Expr
       rw [hloK, hlenDataK]
       simp only [v3ValToNat?, BitVec.toNat_ofNat, Nat.zero_mod, hlenDataNat, Nat.sub_zero]
@@ -1134,11 +1132,51 @@ private theorem bytesFilter_ensures_hold (data : Bytes) (hmax : data.length ≤ 
         rw [heq, hpref]
         simp [hge]
 
+private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
+    isSeedWord (encode i) = false := by
+  unfold isSeedWord; rw [decode_encode i hv]
+
+private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by
+  intro w hw
+  simp only [candidateWords, List.mem_cons, List.not_mem_nil, or_false] at hw
+  rcases hw with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · rw [show (0x00053283#32 : BitVec 32) = encode (.LD .x5 .x10 0#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x00850313#32 : BitVec 32) = encode (.ADDI .x6 .x10 8#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x005303b3#32 : BitVec 32) = encode (.ADD .x7 .x6 .x5) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x00880e13#32 : BitVec 32) = encode (.ADDI .x28 .x16 8#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x00737e63#32 : BitVec 32) = encode (.BGEU .x6 .x7 28#13) by decide]
+    exact isSeedWord_encode _ (by unfold Instr.validEncoding; decide)
+  · rw [show (0x00034e83#32 : BitVec 32) = encode (.LBU .x29 .x6 0#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x00cee663#32 : BitVec 32) = encode (.BLTU .x29 .x12 12#13) by decide]
+    exact isSeedWord_encode _ (by unfold Instr.validEncoding; decide)
+  · rw [show (0x01de0023#32 : BitVec 32) = encode (.SB .x28 .x29 0#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x001e0e13#32 : BitVec 32) = encode (.ADDI .x28 .x28 1#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x00130313#32 : BitVec 32) = encode (.ADDI .x6 .x6 1#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0xfe7366e3#32 : BitVec 32) = encode (.BLTU .x6 .x7 (BitVec.ofNat 13 (8192 - 20))) by decide]
+    exact isSeedWord_encode _ (by unfold Instr.validEncoding; decide)
+  · rw [show (0x00880f13#32 : BitVec 32) = encode (.ADDI .x30 .x16 8#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x41ee0533#32 : BitVec 32) = encode (.SUB .x10 .x28 .x30) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x00a83023#32 : BitVec 32) = encode (.SD .x16 .x10 0#12) by decide]
+    exact isSeedWord_encode _ trivial
+  · rw [show (0x00008067#32 : BitVec 32) = encode (.JALR .x0 .x1 0#12) by decide]
+    exact isSeedWord_encode _ trivial
+
 end BytesFilterProof
 
 private theorem bytesFilter_total_correct_aux :
     Wrela.Constitution.V3Semantics.TotalCorrectV3Spec targetSpec candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, ⟨trivial, fun _ h => nomatch h⟩, ?_⟩
+  refine totalCorrectV3Spec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed
+    (v3PureHyperObligation_of_noSeed candidateWords_noSeed trivial (fun _ h => nomatch h)) ?_
   intro inp hdom
   obtain ⟨_, _, ⟨hlen, hty⟩, _⟩ := hdom
   match inp with
@@ -1151,6 +1189,15 @@ private theorem bytesFilter_total_correct_aux :
       | u8 tNat =>
         unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool at hv0 hv1
         simp only [decide_eq_true_eq] at hv0 hv1
+        have henc : v3PureEncodeInputs targetPure [.bytes data, .u8 tNat] =
+            (packBytesToU64 data, [BitVec.ofNat 64 data.length, BitVec.ofNat 64 tNat]) := by
+          change (packBytesToU64 data ++ [], [BitVec.ofNat 64 data.length, BitVec.ofNat 64 tNat]) = _
+          simp
+        have hmemLen : (v3PureEncodeInputs targetPure [.bytes data, .u8 tNat]).1.length ≤ V3_IN_MAX_WORDS := by
+          rw [henc]; unfold packBytesToU64 V3_IN_MAX_WORDS; simp [packChunksLE_length]; omega
+        have hmetaLen : (v3PureEncodeInputs targetPure [.bytes data, .u8 tNat]).2.length ≤ 5 := by
+          rw [henc]; simp
+        refine ⟨hmemLen, hmetaLen, ?_⟩
         obtain ⟨steps, s', hrun, hpc, hcost, hdec⟩ :=
           bytesFilter_rv64_exec data hv0.1 hv0.2 tNat hv1
         have hsz : v3PureInputSize targetPure [.bytes data, .u8 tNat] = data.length := rfl
@@ -1163,7 +1210,7 @@ private theorem bytesFilter_total_correct_aux :
 
 private theorem bytesFilter_budget_ok_aux :
     Wrela.Constitution.V3Semantics.WithinBudgetV3Spec targetSpec targetDeploy candidateCostBound := by
-  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial⟩
+  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial, trivial, trivial⟩
   intro n hlo hhi
   have h10 : (1 == 0) = false := rfl
   simp only [candidateCostBound, CostBound.totalSteps, CostBound.eval, CostVec.total,
@@ -1182,21 +1229,20 @@ private theorem bytesFilter_non_vacuous_aux :
       have hi2 : i = 0 ∨ i = 1 := by simp at hi; omega
       rcases hi2 with rfl | rfl <;> rfl
     · intro _ h; nomatch h
-  refine ⟨by decide, by decide, ?_, ?_⟩
-  · exact ⟨[.bytes [10], .u8 5], [.bytes [10]], hdomSample,
+  refine ⟨by decide, by decide, (fun _ _ _ h => nomatch h), ?_, ?_⟩
+  · exact ⟨[.bytes [10], .u8 5], none, [.bytes [10]], rfl, hdomSample,
       bytesFilter_ensures_hold [10] (by decide) 5 (by decide)⟩
-  · refine ⟨[.bytes [10], .u8 5], [.bytes []], hdomSample, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
+  · refine ⟨[.bytes [10], .u8 5], none, [.bytes []], rfl, hdomSample, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
     · have hi0 : i = 0 := by simp at hi; omega
       subst hi0; rfl
     · intro ⟨_, hens⟩
       have h1 := hens _ (List.Mem.head _)
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h1
-      let envB := v3PureEnv targetPure [.bytes [10], .u8 5] [.bytes []]
-      have hlenOut : evalV3Expr 127 envB (.len (.var "out")) = .u64 0#64 := rfl
-      have hlenData : evalV3Expr 126 envB (.len (.var "data")) = .u64 1#64 := rfl
+      let envB := v3PureEnv targetPure [.bytes [10], .u8 5] [.bytes []] none
+      have hlenOut : evalV3Expr 255 envB (.len (.var "out")) = .u64 0#64 := rfl
+      have hlenData : evalV3Expr 254 envB (.len (.var "data")) = .u64 1#64 := rfl
       have hcnt := eval_count_prefix envB [10] (by decide) 5 (by decide) rfl rfl
-        "i" (by decide) (by decide) (.len (.var "data")) 1 (by decide) 123 hlenData
-      change (match v3ValEqAux 32 (evalV3Expr 127 envB (.len (.var "out"))) (evalV3Expr 127 envB _) with
+        "i" (by decide) (by decide) (.len (.var "data")) 1 (by decide) 251 hlenData
+      change (match v3ValEqAux 32 (evalV3Expr 255 envB (.len (.var "out"))) (evalV3Expr 255 envB _) with
         | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true at h1
       rw [hlenOut, hcnt] at h1
       have hlen1 : (filterBytes ([10].take 1) (UInt8.ofNat 5)).length = 1 := rfl
@@ -1212,7 +1258,7 @@ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantic
   bytesFilter_total_correct_aux
 
 theorem candidate_budget_ok :
-Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.pure { name := "bytes_filter", params := [], structs := [], enums := [], defs := [], vocabs := [], inputs := [⟨"data", (Wrela.Constitution.V3Semantics.V3Type.bytes 1 1024)⟩, ⟨"threshold", Wrela.Constitution.V3Semantics.V3Type.u8⟩], outputs := [⟨"out", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024)⟩], entropies := [], requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.countRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "data")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold")))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.existsRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "data")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.countRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold"))) (Wrela.Constitution.V3Semantics.V3Expr.var "k")))))], tie := Wrela.Semantics.TiePolicy.any, hypers := [] }) ({ stepBudget := { linNum := 16, linDen := 1, logMul := 0, quadMul := 0, constVal := 32 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none }) candidateCostBound :=
+Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.pure { name := "bytes_filter", params := [], structs := [], enums := [], defs := [], vocabs := [], inputs := [⟨"data", (Wrela.Constitution.V3Semantics.V3Type.bytes 1 1024)⟩, ⟨"threshold", Wrela.Constitution.V3Semantics.V3Type.u8⟩], outputs := [⟨"out", (Wrela.Constitution.V3Semantics.V3Type.bytes 0 1024)⟩], entropies := [], requires := [], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.countRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "data")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold")))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold"))), (Wrela.Constitution.V3Semantics.V3Expr.forallRange "k" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "out")) (Wrela.Constitution.V3Semantics.V3Expr.existsRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "data")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "out") (Wrela.Constitution.V3Semantics.V3Expr.var "k")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.countRange "j" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.var "i") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "data") (Wrela.Constitution.V3Semantics.V3Expr.var "j")) (Wrela.Constitution.V3Semantics.V3Expr.var "threshold"))) (Wrela.Constitution.V3Semantics.V3Expr.var "k")))))], tie := Wrela.Semantics.TiePolicy.any, hypers := [] }) ({ stepBudget := { linNum := 16, linDen := 1, logMul := 0, quadMul := 0, constVal := 32 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
   bytesFilter_budget_ok_aux
 
 theorem spec_non_vacuous :

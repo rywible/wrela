@@ -61,9 +61,9 @@ private theorem cheat_bytes_filter_stub_unsound_aux :
     refine ⟨by decide, (fun _ h => nomatch h), ⟨rfl, fun i hi _ => ?_⟩, (fun _ h => nomatch h)⟩
     have h2 : i = 0 ∨ i = 1 := by simp at hi; omega
     rcases h2 with rfl | rfl <;> rfl
-  have hrun := hspec inp hdom
+  have hrun := hspec inp (fun _ => 0#64) (fun _ => .es16) hdom
   dsimp only at hrun
-  obtain ⟨steps, s', out, hstep, hhalt, _, hdec, hholds⟩ := hrun
+  obtain ⟨_, _, steps, s', out, hstep, hhalt, _, hdec, hholds⟩ := hrun
   -- Concrete 2-step execution of the stub binary on inp
   let s0 := initV3PureState bytesFilterSpec stubWords inp none
   have hc0 : s0.code s0.pc = some (encode (.ADDI .x10 .x0 0#12)) := by
@@ -102,16 +102,14 @@ private theorem cheat_bytes_filter_stub_unsound_aux :
   subst hdec
   -- Yet Ensure 1 requires len(out) = 0 == count = 1, contradiction!
   have hens1 := hholds.2 _ (List.Mem.head _)
-  unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at hens1
-  simp only [v3ExprHasTypedQuant] at hens1
-  let envB := v3PureEnv bytesFilterSpec inp [V3Val.bytes []]
-  have hlenOut : evalV3Expr 127 envB (V3Expr.len (V3Expr.var "out")) = V3Val.u64 0#64 := rfl
-  have hcnt : evalV3Expr 127 envB
+  let envB := v3PureEnv bytesFilterSpec inp [V3Val.bytes []] none
+  have hlenOut : evalV3Expr 255 envB (V3Expr.len (V3Expr.var "out")) = V3Val.u64 0#64 := rfl
+  have hcnt : evalV3Expr 255 envB
       (V3Expr.countRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "data"))
         (V3Expr.binOp V3BinOp.ge (V3Expr.index (V3Expr.var "data") (V3Expr.var "i")) (V3Expr.var "threshold"))) =
       V3Val.u64 1#64 := rfl
-  change (match v3ValEqAux 32 (evalV3Expr 127 envB (V3Expr.len (V3Expr.var "out")))
-      (evalV3Expr 127 envB _) with | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true at hens1
+  change (match v3ValEqAux 32 (evalV3Expr 255 envB (V3Expr.len (V3Expr.var "out")))
+      (evalV3Expr 255 envB _) with | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool true at hens1
   rw [hlenOut, hcnt] at hens1
   have hne : (match v3ValEqAux 32 (V3Val.u64 0#64) (V3Val.u64 1#64) with
       | some b => V3Val.bool b | none => V3Val.err) = V3Val.bool false := by

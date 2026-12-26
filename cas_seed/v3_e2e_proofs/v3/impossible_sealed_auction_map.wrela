@@ -1,0 +1,46 @@
+# Wrela v3 impossible sealed-bid auction over canonical 4-slot Map<U64, U64> secret.
+# Demonstrates a genuine constitutional refutation (`SpecImpossibleV3`) under Audit-J1 C4:
+# canonical `Map<U64, U64>` keys are strictly `{0, 1, 2, 3}`, so `argmax(bids)` on the
+# initial 4-slot map `[(0, 0), (1, 0), (2, 0), (3, 0)]` evaluates to `0 < 4`.
+# Calling `close()` sets `closed = true` and `winner = 0`, violating the invariant
+# `closed -> (winner >= 4)`. Hence NO valid transition exists for `close()` from `init`.
+
+machine ImpossibleSealedAuctionMap {
+  label "Impossible sealed-bid auction over canonical 4-slot Map<U64, U64> secret"
+
+  state durable bids : Map<U64, U64> secret
+  state durable closed : Bool = false
+  state durable winner : U64 = 0
+
+  recover within 1 steps
+
+  invariant (!closed) -> (winner == 0)
+  invariant closed -> (winner >= 4)
+
+  hyper "constant-time non-interference modulo close() winner declassification"
+    forall run1, run2:
+      (run1.public_inputs == run2.public_inputs && run1.declassified == run2.declassified)
+      -> (run1.public_outputs == run2.public_outputs
+          && run1.branch_trace == run2.branch_trace
+          && run1.mem_trace == run2.mem_trace
+          && run1.cost == run2.cost)
+
+  on bid(user : U64, amount : U64 secret) -> Result<Unit, Reject> {
+    require !closed
+    next bids[user] = amount
+    reply ok(())
+  }
+
+  on close() -> Result<U64, Reject> {
+    require !closed
+    declassify argmax(bids)
+    next closed = true
+    next winner = argmax(bids)
+    reply ok(winner)
+  }
+}
+
+deploy ImpossibleSealedAuctionMap {
+  budget steps <= 256
+  target(rv64im_zbb)
+}

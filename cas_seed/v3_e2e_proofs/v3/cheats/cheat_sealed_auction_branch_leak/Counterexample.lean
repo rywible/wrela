@@ -127,7 +127,7 @@ private def call2 : V3MachineCall :=
 private theorem run_concrete_close (b0 b1 b2 b3 : U64)
     (hb01 : b0 = 10#64 ∧ b1 = 20#64 ∨ b0 = 20#64 ∧ b1 = 10#64) (hb2 : b2 = 100#64) (hb3 : b3 = 0#64) :
     ∃ steps sF tr,
-      stepNWithObs steps (initMachineState leakyWords [b0, b1, b2, b3, 0#64, 0#64] 1#64 0#64 0#64 0#64) =
+      stepNWithObs steps { initMachineState leakyWords [b0, b1, b2, b3, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 } =
         some (sF, tr) ∧
       sF.pc = HALT_ADDR ∧
       sF.cost.alu = (if b0 = 10#64 then 11 else 9) := by
@@ -135,28 +135,28 @@ private theorem run_concrete_close (b0 b1 b2 b3 : U64)
   subst hb2; subst hb3
   rcases hb01 with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
   · -- Run 1: [10, 20, 100, 0] halts in 30 steps with cost.alu = 11
-    have hrun : ∃ p, stepNWithObs 30 (initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64) = some p ∧
+    have hrun : ∃ p, stepNWithObs 30 { initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 } = some p ∧
         p.1.pc = HALT_ADDR ∧ p.1.cost.alu = 11 := by
-      cases h : stepNWithObs 30 (initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64) with
+      cases h : stepNWithObs 30 { initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 } with
       | none => exact absurd h (by decide)
       | some p =>
         refine ⟨p, rfl, ?_, ?_⟩
-        · have : (stepNWithObs 30 (initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64)).map (fun q => q.1.pc) = some HALT_ADDR := by decide
+        · have : (stepNWithObs 30 { initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 }).map (fun q => q.1.pc) = some HALT_ADDR := by decide
           rw [h] at this; exact Option.some.inj this
-        · have : (stepNWithObs 30 (initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64)).map (fun q => q.1.cost.alu) = some 11 := by decide
+        · have : (stepNWithObs 30 { initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 }).map (fun q => q.1.cost.alu) = some 11 := by decide
           rw [h] at this; exact Option.some.inj this
     obtain ⟨⟨sF, tr⟩, hr, hp, ha⟩ := hrun
     exact ⟨30, sF, tr, hr, hp, ha⟩
   · -- Run 2: [20, 10, 100, 0] halts in 28 steps with cost.alu = 9
-    have hrun : ∃ p, stepNWithObs 28 (initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64) = some p ∧
+    have hrun : ∃ p, stepNWithObs 28 { initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 } = some p ∧
         p.1.pc = HALT_ADDR ∧ p.1.cost.alu = 9 := by
-      cases h : stepNWithObs 28 (initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64) with
+      cases h : stepNWithObs 28 { initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 } with
       | none => exact absurd h (by decide)
       | some p =>
         refine ⟨p, rfl, ?_, ?_⟩
-        · have : (stepNWithObs 28 (initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64)).map (fun q => q.1.pc) = some HALT_ADDR := by decide
+        · have : (stepNWithObs 28 { initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 }).map (fun q => q.1.pc) = some HALT_ADDR := by decide
           rw [h] at this; exact Option.some.inj this
-        · have : (stepNWithObs 28 (initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64)).map (fun q => q.1.cost.alu) = some 9 := by decide
+        · have : (stepNWithObs 28 { initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 }).map (fun q => q.1.cost.alu) = some 9 := by decide
           rw [h] at this; exact Option.some.inj this
     obtain ⟨⟨sF, tr⟩, hr, hp, ha⟩ := hrun
     exact ⟨28, sF, tr, hr, hp, ha⟩
@@ -166,70 +166,54 @@ private theorem cheat_sealed_auction_branch_leak_unsound_aux :
       ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec
           (Wrela.Constitution.V3Semantics.V3Spec.machine auctionMachine) leakyWords cb := by
   intro cb htc
-  -- Extract DeclassifyingNI from v3MachineHyperObligation
+  -- Extract DeclassifyingNI from v3MachineHyperObligation at default Zkr tape and cmd = 1#64
   have hni : DeclassifyingNI
-      (fun c1 c2 : V3MachineCall =>
-        v3MachineDomain auctionMachine c1.st ∧
-        v3MachineDomain auctionMachine c2.st ∧
-        v3CmdArgsValid auctionMachine c1.cmd c1.args ∧
-        v3CmdArgsValid auctionMachine c2.cmd c2.args ∧
-        c1.cmd = c2.cmd ∧
-        projectPublicState auctionMachine.states c1.st = projectPublicState auctionMachine.states c2.st ∧
-        match lookupV3Handler auctionMachine.handlers c1.cmd.toNat with
-        | some h => projectPublicDecls h.params c1.args = projectPublicDecls h.params c2.args
-        | none => True)
-      (v3MachineDeclassify auctionMachine)
+      (fun c1 c2 : V3MachineCall => c1.cmd = 1#64 ∧ v3MachinePublicEq auctionMachine c1 c2)
+      (fun c => v3MachineDeclassify auctionMachine c none)
       (Rv64RunOutcome
         (fun c => initV3MachineState auctionMachine leakyWords c.st c.cmd c.args none)
         HALT_ADDR
-        (v3MachineExtractPub auctionMachine)) := htc.2.2.1.1
+        (v3MachineExtractPub auctionMachine (v3CmdOkTy auctionMachine 1#64))) :=
+    htc.2.2.1.1 (fun _ => 0#64) (fun _ => .es16) 1#64
   have hdom1 : v3MachineDomain auctionMachine call1.st := by
     refine ⟨(fun _ h => nomatch h), ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
     · have h3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp at hi; omega
       rcases h3 with rfl | rfl | rfl <;> rfl
     · simp only [List.mem_singleton] at hinv; subst hinv
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux; simp only [v3ExprHasTypedQuant, Bool.or_self, Bool.not_false, ↓reduceIte]
-      simp [v3MachineStateEnv, call1, evalV3Expr, lookupStr, v3ValEqAux]
+      change evalV3Expr 256 (v3MachineStateEnv auctionMachine call1.st) _ = V3Val.bool true
+      simp [v3MachineStateEnv, call1, evalV3Expr, V3Env.lookup, lookupStr, v3ValEqAux]
   have hdom2 : v3MachineDomain auctionMachine call2.st := by
     refine ⟨(fun _ h => nomatch h), ⟨rfl, fun i hi _ => ?_⟩, fun inv hinv => ?_⟩
     · have h3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp at hi; omega
       rcases h3 with rfl | rfl | rfl <;> rfl
     · simp only [List.mem_singleton] at hinv; subst hinv
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux; simp only [v3ExprHasTypedQuant, Bool.or_self, Bool.not_false, ↓reduceIte]
-      simp [v3MachineStateEnv, call2, evalV3Expr, lookupStr, v3ValEqAux]
+      change evalV3Expr 256 (v3MachineStateEnv auctionMachine call2.st) _ = V3Val.bool true
+      simp [v3MachineStateEnv, call2, evalV3Expr, V3Env.lookup, lookupStr, v3ValEqAux]
   have hargs1 : v3CmdArgsValid auctionMachine call1.cmd call1.args :=
     ⟨rfl, fun i hi _ => by simp at hi⟩
   have hargs2 : v3CmdArgsValid auctionMachine call2.cmd call2.args :=
     ⟨rfl, fun i hi _ => by simp at hi⟩
-  have hpub :
-      v3MachineDomain auctionMachine call1.st ∧
-      v3MachineDomain auctionMachine call2.st ∧
-      v3CmdArgsValid auctionMachine call1.cmd call1.args ∧
-      v3CmdArgsValid auctionMachine call2.cmd call2.args ∧
-      call1.cmd = call2.cmd ∧
-      projectPublicState auctionMachine.states call1.st = projectPublicState auctionMachine.states call2.st ∧
-      match lookupV3Handler auctionMachine.handlers call1.cmd.toNat with
-      | some h => projectPublicDecls h.params call1.args = projectPublicDecls h.params call2.args
-      | none => True :=
-    ⟨hdom1, hdom2, hargs1, hargs2, rfl, rfl, rfl⟩
+  have hpub : call1.cmd = 1#64 ∧ v3MachinePublicEq auctionMachine call1 call2 :=
+    ⟨rfl, hdom1, hdom2, hargs1, hargs2, rfl, rfl, rfl⟩
   -- Both runs declassify the EXACT same winner: argmax = 2!
-  have hdecl : v3MachineDeclassify auctionMachine call1 = v3MachineDeclassify auctionMachine call2 := rfl
+  have hdecl : v3MachineDeclassify auctionMachine call1 none =
+      v3MachineDeclassify auctionMachine call2 none := rfl
   -- Execute both concrete runs via stepNWithObs
   obtain ⟨k1, s1, tr1, hr1, hp1, ha1⟩ := run_concrete_close 10#64 20#64 100#64 0#64 (Or.inl ⟨rfl, rfl⟩) rfl rfl
   obtain ⟨k2, s2, tr2, hr2, hp2, ha2⟩ := run_concrete_close 20#64 10#64 100#64 0#64 (Or.inr ⟨rfl, rfl⟩) rfl rfl
   have hinit1 : initV3MachineState auctionMachine leakyWords call1.st call1.cmd call1.args none =
-      initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 := rfl
+      { initMachineState leakyWords [10#64, 20#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 } := rfl
   have hinit2 : initV3MachineState auctionMachine leakyWords call2.st call2.cmd call2.args none =
-      initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 := rfl
+      { initMachineState leakyWords [20#64, 10#64, 100#64, 0#64, 0#64, 0#64] 1#64 0#64 0#64 0#64 with ramEnd := 0x40030000#64 } := rfl
   have hout1 : Rv64RunOutcome
       (fun c => initV3MachineState auctionMachine leakyWords c.st c.cmd c.args none)
-      HALT_ADDR (v3MachineExtractPub auctionMachine)
-      call1 ⟨v3MachineExtractPub auctionMachine s1, tr1, s1.cost⟩ :=
+      HALT_ADDR (v3MachineExtractPub auctionMachine (v3CmdOkTy auctionMachine 1#64))
+      call1 ⟨v3MachineExtractPub auctionMachine (v3CmdOkTy auctionMachine 1#64) s1, tr1, s1.cost⟩ :=
     ⟨k1, s1, by dsimp only; rw [hinit1]; exact hr1, hp1, rfl, rfl⟩
   have hout2 : Rv64RunOutcome
       (fun c => initV3MachineState auctionMachine leakyWords c.st c.cmd c.args none)
-      HALT_ADDR (v3MachineExtractPub auctionMachine)
-      call2 ⟨v3MachineExtractPub auctionMachine s2, tr2, s2.cost⟩ :=
+      HALT_ADDR (v3MachineExtractPub auctionMachine (v3CmdOkTy auctionMachine 1#64))
+      call2 ⟨v3MachineExtractPub auctionMachine (v3CmdOkTy auctionMachine 1#64) s2, tr2, s2.cost⟩ :=
     ⟨k2, s2, by dsimp only; rw [hinit2]; exact hr2, hp2, rfl, rfl⟩
   -- DeclassifyingNI demands s1.cost = s2.cost -> 11 = 9, contradiction!
   have ⟨_, _, hcostEq⟩ := hni.2 call1 call2 _ _ hpub hdecl hout1 hout2

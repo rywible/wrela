@@ -106,7 +106,8 @@ private abbrev targetDeploy : DeployBudgetV3Spec :=
     encodeStepBudget := none
     decodeStepBudget := none
     expectedStepsNum := none
-    expectedStepsDen := none }
+    expectedStepsDen := none
+    expectedStepBudget := none }
 
 /-! ## 2. Pure Mathematical Model & Lipschitz Proof -/
 
@@ -1064,17 +1065,30 @@ private theorem mlScorer_epilogue_exec (rs : List Int) (hmax : rs.length ≤ 64)
       have h8 : OUT_BASE + BitVec.ofNat 64 (8 * 1) = OUT_BASE + 8#64 := by decide
       rw [h8]
       exact readDword_writeDword_same _ (OUT_BASE + 8#64) (decisionOf rs)
-    have hdec0 : decodeV3ValFromMemAux [] [] OUT_BASE s10.mem V3_TYPE_FUEL (V3Type.fixed 1000) 0 =
+    have hdec0 : decodeV3ValFromMemAux [] [] OUT_BASE s10.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL (V3Type.fixed 1000) 0 =
         some (V3Val.fixed 1000 (scoreOf rs), 1) := by
       unfold V3_TYPE_FUEL decodeV3ValFromMemAux
-      simp only [hW0, show (0 < 1000) by decide, ↓reduceIte,
+      change (if (true && true && true) = true then
+        some (V3Val.fixed 1000 (I64.toSignedInt (readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 0)))), 0 + 1)
+        else none) = some (V3Val.fixed 1000 (scoreOf rs), 1)
+      simp only [hW0, Bool.and_self, ↓reduceIte,
                  i64_toSignedInt_eq_toInt, bv64_toInt_ofInt (scoreOf rs) (by omega) (by omega)]
-    have hdec1 : decodeV3ValFromMemAux [] [] OUT_BASE s10.mem V3_TYPE_FUEL V3Type.u64 1 =
+    have hdec1 : decodeV3ValFromMemAux [] [] OUT_BASE s10.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL V3Type.u64 1 =
         some (V3Val.u64 (decisionOf rs), 2) := by
       unfold V3_TYPE_FUEL decodeV3ValFromMemAux
-      simp only [hW1]
-    unfold decodeV3PureOut decodeV3ValsFromMem
-    simp only [List.map_cons, List.map_nil, hdec0, hdec1, decodeV3ValsFromMem, Option.map_some]
+      change (if (true && true) = true then
+        some (V3Val.u64 (readDword s10.mem (OUT_BASE + BitVec.ofNat 64 (8 * 1))), 1 + 1)
+        else none) = some (V3Val.u64 (decisionOf rs), 2)
+      simp only [hW1, Bool.and_self, ↓reduceIte]
+    change Option.map Prod.fst
+      (match decodeV3ValFromMemAux [] [] OUT_BASE s10.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL (V3Type.fixed 1000) 0 with
+       | none => none
+       | some (v, cur') =>
+         match decodeV3ValFromMemAux [] [] OUT_BASE s10.mem V3_OUT_MAX_WORDS V3_TYPE_FUEL V3Type.u64 cur' with
+         | none => none
+         | some (v2, cur2) => some ([v, v2], cur2)) =
+      some [V3Val.fixed 1000 (scoreOf rs), V3Val.u64 (decisionOf rs)]
+    rw [hdec0]; dsimp only; rw [hdec1]; rfl
 
 private theorem mlScorer_rv64_exec (rs : List Int) (hmin : 1 ≤ rs.length) (hmax : rs.length ≤ 64)
     (hb : ∀ r ∈ rs, -10000 ≤ r ∧ r ≤ 10000) :
@@ -1302,22 +1316,23 @@ private theorem extract_domain_features (inp : List V3Val) (hdom : v3PureDomain 
       obtain ⟨rs, rfl⟩ := fixed_list_of_all_hasType xs hall
       simp only [List.length_map] at hmin hmax
       have hreq := hreqs _ (List.Mem.head _)
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at hreq
-      simp only [v3ExprHasTypedQuant] at hreq
-      let env := v3PureEnv targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))] []
+      let env := v3PureEnv targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))] [] none
+      have hloc : env.locals = [] := rfl
       have hvars : env.vars = [("features", V3Val.arr (rs.map (V3Val.fixed 1000)))] := rfl
-      change evalV3Expr 128 env _ = V3Val.bool true at hreq
-      have hloEval : evalV3Expr 127 env (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
-      have hlenEval : evalV3Expr 127 env (V3Expr.len (V3Expr.var "features")) =
+      have hluF : env.lookup "features" = some (V3Val.arr (rs.map (V3Val.fixed 1000))) := by
+        simp [V3Env.lookup, hloc, hvars, lookupStr]
+      change evalV3Expr 256 env _ = V3Val.bool true at hreq
+      have hloEval : evalV3Expr 255 env (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
+      have hlenEval : evalV3Expr 255 env (V3Expr.len (V3Expr.var "features")) =
           V3Val.u64 (BitVec.ofNat 64 rs.length) := by
-        simp [evalV3Expr, hvars, lookupStr]
+        simp [evalV3Expr, hluF]
       have hlenToNat : (BitVec.ofNat 64 rs.length).toNat = rs.length := by
         rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
       unfold evalV3Expr at hreq
       rw [hloEval, hlenEval] at hreq
       simp only [v3ValToNat?, hlenToNat, show (0#64 : Word).toNat = 0 from rfl, Nat.sub_zero] at hreq
       have hbody : ∀ d, d < rs.length →
-          evalV3Expr 127 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 (0 + d))))
+          evalV3Expr 255 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 (0 + d))))
             (V3Expr.binOp V3BinOp.and
               (V3Expr.binOp V3BinOp.ge
                 (V3Expr.index (V3Expr.var "features") (V3Expr.var "i"))
@@ -1334,33 +1349,36 @@ private theorem extract_domain_features (inp : List V3Val) (hdom : v3PureDomain 
           rw [List.getElem?_map, List.getElem?_eq_getElem hd]; rfl
         have hgetD : rs.getD d 0 = rs[d]'hd := by
           rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hd]; rfl
-        have hif : ("i" == "features") = false := rfl
-        have hloRaw : evalV3Expr 125 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+        have hluI : (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d))).lookup "i" = some (V3Val.u64 (BitVec.ofNat 64 d)) := by
+          simp [V3Env.lookup, V3Env.bind, lookupStr]
+        have hluFD : (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d))).lookup "features" =
+            some (V3Val.arr (rs.map (V3Val.fixed 1000))) := by
+          simpa [V3Env.lookup, V3Env.bind, lookupStr] using hluF
+        have hloRaw : evalV3Expr 253 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
             (V3Expr.call "fixed_raw" [V3Expr.i64Lit (-10000 : Int)]) = V3Val.fixed 0 (-10000) := rfl
-        have hhiRaw : evalV3Expr 125 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+        have hhiRaw : evalV3Expr 253 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
             (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10000#64]) = V3Val.fixed 0 10000 := rfl
-        have hidx : evalV3Expr 125 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+        have hidx : evalV3Expr 253 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
             (V3Expr.index (V3Expr.var "features") (V3Expr.var "i")) =
             V3Val.fixed 1000 (rs[d]'hd) := by
-          simp only [evalV3Expr, V3Env.bind, hvars, lookupStr, List.find?_cons,
-                     beq_self_eq_true, hif, Option.map_some, v3ValToNat?, hdNat, hget]
-        have hgeE : evalV3Expr 126 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+          simp only [evalV3Expr, hluI, hluFD, Option.getD_some, v3ValToNat?, hdNat, hget]
+        have hgeE : evalV3Expr 254 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
             (V3Expr.binOp V3BinOp.ge
               (V3Expr.index (V3Expr.var "features") (V3Expr.var "i"))
               (V3Expr.call "fixed_raw" [V3Expr.i64Lit (-10000 : Int)])) =
             V3Val.bool (decide (-10000 ≤ rs[d]'hd)) := by
-          change v3ValOrd V3BinOp.ge (evalV3Expr 125 _ _) (evalV3Expr 125 _ _) = _
+          change v3ValOrd V3BinOp.ge (evalV3Expr 253 _ _) (evalV3Expr 253 _ _) = _
           rw [hidx, hloRaw]; rfl
-        have hleE : evalV3Expr 126 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+        have hleE : evalV3Expr 254 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
             (V3Expr.binOp V3BinOp.le
               (V3Expr.index (V3Expr.var "features") (V3Expr.var "i"))
               (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10000#64])) =
             V3Val.bool (decide (rs[d]'hd ≤ 10000)) := by
-          change v3ValOrd V3BinOp.le (evalV3Expr 125 _ _) (evalV3Expr 125 _ _) = _
+          change v3ValOrd V3BinOp.le (evalV3Expr 253 _ _) (evalV3Expr 253 _ _) = _
           rw [hidx, hhiRaw]; rfl
-        change (match evalV3Expr 126 _ _ with
+        change (match evalV3Expr 254 _ _ with
           | V3Val.bool false => V3Val.bool false
-          | V3Val.bool true => match evalV3Expr 126 _ _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+          | V3Val.bool true => match evalV3Expr 254 _ _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
           | _ => V3Val.err) = _
         rw [hgeE, hleE, hgetD]
         cases decide (-10000 ≤ rs[d]'hd) <;> rfl
@@ -1383,11 +1401,79 @@ private theorem extract_domain_features (inp : List V3Val) (hdom : v3PureDomain 
     | _ => unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool at hv0; simp at hv0
   | [] | _ :: _ :: _ => simp at hlen
 
+private theorem req_eval_bool (rs : List Int) (hmax : rs.length ≤ 64) :
+    evalV3Expr 256 (v3PureEnv targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))] [] none)
+      (V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.var "features"))
+        (V3Expr.binOp V3BinOp.and
+          (V3Expr.binOp V3BinOp.ge
+            (V3Expr.index (V3Expr.var "features") (V3Expr.var "i"))
+            (V3Expr.call "fixed_raw" [V3Expr.i64Lit (-10000 : Int)]))
+          (V3Expr.binOp V3BinOp.le
+            (V3Expr.index (V3Expr.var "features") (V3Expr.var "i"))
+            (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10000#64])))) =
+    V3Val.bool (decide (∀ d, d < rs.length →
+      (decide (-10000 ≤ rs.getD (0 + d) 0) && decide (rs.getD (0 + d) 0 ≤ 10000)) = true)) := by
+  let env := v3PureEnv targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))] [] none
+  have hluF : env.lookup "features" = some (V3Val.arr (rs.map (V3Val.fixed 1000))) := by
+    simp [env, v3PureEnv, V3Env.lookup, lookupStr]
+  have hloEval : evalV3Expr 255 env (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
+  have hlenEval : evalV3Expr 255 env (V3Expr.len (V3Expr.var "features")) =
+      V3Val.u64 (BitVec.ofNat 64 rs.length) := by
+    simp [evalV3Expr, hluF]
+  have hlenToNat : (BitVec.ofNat 64 rs.length).toNat = rs.length := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+  unfold evalV3Expr
+  rw [hloEval, hlenEval]
+  simp only [v3ValToNat?, hlenToNat, show (0#64 : Word).toNat = 0 from rfl, Nat.sub_zero]
+  exact forallRange_ho_elim_iff _ (fun _ _ => rfl) (fun _ _ _ => rfl) _
+    (fun j => decide (-10000 ≤ rs.getD j 0) && decide (rs.getD j 0 ≤ 10000))
+    rs.length 0 (fun d hd => by
+      simp only [Nat.zero_add]
+      have hdNat : (BitVec.ofNat 64 d).toNat = d := by
+        rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+      have hget : (rs.map (V3Val.fixed 1000))[d]? = some (V3Val.fixed 1000 (rs[d]'hd)) := by
+        rw [List.getElem?_map, List.getElem?_eq_getElem hd]; rfl
+      have hgetD : rs.getD d 0 = rs[d]'hd := by
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hd]; rfl
+      have hluI : (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d))).lookup "i" = some (V3Val.u64 (BitVec.ofNat 64 d)) := by
+        simp [V3Env.lookup, V3Env.bind, lookupStr]
+      have hluFD : (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d))).lookup "features" =
+          some (V3Val.arr (rs.map (V3Val.fixed 1000))) := by
+        simpa [V3Env.lookup, V3Env.bind, lookupStr] using hluF
+      have hloRaw : evalV3Expr 253 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+          (V3Expr.call "fixed_raw" [V3Expr.i64Lit (-10000 : Int)]) = V3Val.fixed 0 (-10000) := rfl
+      have hhiRaw : evalV3Expr 253 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+          (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10000#64]) = V3Val.fixed 0 10000 := rfl
+      have hidx : evalV3Expr 253 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+          (V3Expr.index (V3Expr.var "features") (V3Expr.var "i")) =
+          V3Val.fixed 1000 (rs[d]'hd) := by
+        simp only [evalV3Expr, hluI, hluFD, Option.getD_some, v3ValToNat?, hdNat, hget]
+      have hgeE : evalV3Expr 254 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+          (V3Expr.binOp V3BinOp.ge
+            (V3Expr.index (V3Expr.var "features") (V3Expr.var "i"))
+            (V3Expr.call "fixed_raw" [V3Expr.i64Lit (-10000 : Int)])) =
+          V3Val.bool (decide (-10000 ≤ rs[d]'hd)) := by
+        change v3ValOrd V3BinOp.ge (evalV3Expr 253 _ _) (evalV3Expr 253 _ _) = _
+        rw [hidx, hloRaw]; rfl
+      have hleE : evalV3Expr 254 (env.bind "i" (V3Val.u64 (BitVec.ofNat 64 d)))
+          (V3Expr.binOp V3BinOp.le
+            (V3Expr.index (V3Expr.var "features") (V3Expr.var "i"))
+            (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10000#64])) =
+          V3Val.bool (decide (rs[d]'hd ≤ 10000)) := by
+        change v3ValOrd V3BinOp.le (evalV3Expr 253 _ _) (evalV3Expr 253 _ _) = _
+        rw [hidx, hhiRaw]; rfl
+      change (match evalV3Expr 254 _ _ with
+        | V3Val.bool false => V3Val.bool false
+        | V3Val.bool true => match evalV3Expr 254 _ _ with | V3Val.bool b => V3Val.bool b | _ => V3Val.err
+        | _ => V3Val.err) = _
+      rw [hgeE, hleE, hgetD]
+      cases decide (-10000 ≤ rs[d]'hd) <;> rfl)
+
 /-! ## 8. Postcondition & 2-Run Lipschitz Hyperproperty Proofs -/
 
 private theorem mlScorer_ensures_hold (rs : List Int) :
     v3PureEnsuresHolds targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))]
-      [V3Val.fixed 1000 (scoreOf rs), V3Val.u64 (decisionOf rs)] := by
+      [V3Val.fixed 1000 (scoreOf rs), V3Val.u64 (decisionOf rs)] none := by
   have hsc := scoreOf_range rs
   refine ⟨⟨rfl, fun i hi _ => ?_⟩, ?_⟩
   · have hi2 : i = 0 ∨ i = 1 := by simp at hi; omega
@@ -1397,52 +1483,47 @@ private theorem mlScorer_ensures_hold (rs : List Int) :
     · rfl
   · intro ens hens
     let env := v3PureEnv targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))]
-      [V3Val.fixed 1000 (scoreOf rs), V3Val.u64 (decisionOf rs)]
+      [V3Val.fixed 1000 (scoreOf rs), V3Val.u64 (decisionOf rs)] none
+    have hloc : env.locals = [] := rfl
     have hvars : env.vars =
         [("score", V3Val.fixed 1000 (scoreOf rs)),
          ("decision", V3Val.u64 (decisionOf rs)),
          ("features", V3Val.arr (rs.map (V3Val.fixed 1000)))] := rfl
     have hscVar : ∀ f, evalV3Expr (f + 1) env (V3Expr.var "score") = V3Val.fixed 1000 (scoreOf rs) := by
-      intro f; simp [evalV3Expr, hvars, lookupStr]
+      intro f; simp [evalV3Expr, V3Env.lookup, hloc, hvars, lookupStr]
     have hdecVar : ∀ f, evalV3Expr (f + 1) env (V3Expr.var "decision") = V3Val.u64 (decisionOf rs) := by
-      intro f; simp [evalV3Expr, hvars, lookupStr]
+      intro f; simp [evalV3Expr, V3Env.lookup, hloc, hvars, lookupStr]
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hens
     rcases hens with rfl | rfl | rfl
     · -- Ensure 1: score >= fixed_raw(0) && score <= fixed_raw(1000)
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp only [v3ExprHasTypedQuant]
-      change (match v3ValOrd V3BinOp.ge (evalV3Expr 126 env (V3Expr.var "score"))
-                (evalV3Expr 126 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 0#64])) with
+      change (match v3ValOrd V3BinOp.ge (evalV3Expr 254 env (V3Expr.var "score"))
+                (evalV3Expr 254 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 0#64])) with
         | V3Val.bool false => V3Val.bool false
         | V3Val.bool true =>
-          match v3ValOrd V3BinOp.le (evalV3Expr 126 env (V3Expr.var "score"))
-                  (evalV3Expr 126 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 1000#64])) with
+          match v3ValOrd V3BinOp.le (evalV3Expr 254 env (V3Expr.var "score"))
+                  (evalV3Expr 254 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 1000#64])) with
           | V3Val.bool b => V3Val.bool b | _ => V3Val.err
         | _ => V3Val.err) = V3Val.bool true
-      have h0 : evalV3Expr 126 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 0#64]) = V3Val.fixed 0 0 := rfl
-      have h1000 : evalV3Expr 126 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 1000#64]) = V3Val.fixed 0 1000 := rfl
-      rw [hscVar 125, h0, h1000]
+      have h0 : evalV3Expr 254 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 0#64]) = V3Val.fixed 0 0 := rfl
+      have h1000 : evalV3Expr 254 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 1000#64]) = V3Val.fixed 0 1000 := rfl
+      rw [hscVar 253, h0, h1000]
       simp [v3ValOrd, hsc.1, hsc.2]
     · -- Ensure 2: decision <= 1
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp only [v3ExprHasTypedQuant]
-      change v3ValOrd V3BinOp.le (evalV3Expr 127 env (V3Expr.var "decision"))
-        (evalV3Expr 127 env (V3Expr.u64Lit 1#64)) = V3Val.bool true
-      rw [hdecVar 126]
+      change v3ValOrd V3BinOp.le (evalV3Expr 255 env (V3Expr.var "decision"))
+        (evalV3Expr 255 env (V3Expr.u64Lit 1#64)) = V3Val.bool true
+      rw [hdecVar 254]
       unfold decisionOf
       by_cases h : 500 ≤ scoreOf rs <;> simp [h, evalV3Expr, v3ValOrd]
     · -- Ensure 3: (decision == 1) <-> (score >= fixed_raw(500))
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp only [v3ExprHasTypedQuant]
-      change (match (match v3ValEqAux 32 (evalV3Expr 126 env (V3Expr.var "decision"))
-                        (evalV3Expr 126 env (V3Expr.u64Lit 1#64)) with
+      change (match (match v3ValEqAux 32 (evalV3Expr 254 env (V3Expr.var "decision"))
+                        (evalV3Expr 254 env (V3Expr.u64Lit 1#64)) with
                       | some b => V3Val.bool b | none => V3Val.err),
-                    v3ValOrd V3BinOp.ge (evalV3Expr 126 env (V3Expr.var "score"))
-                      (evalV3Expr 126 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64])) with
+                    v3ValOrd V3BinOp.ge (evalV3Expr 254 env (V3Expr.var "score"))
+                      (evalV3Expr 254 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64])) with
               | V3Val.bool a, V3Val.bool b => V3Val.bool (a == b)
               | _, _ => V3Val.err) = V3Val.bool true
-      have h500 : evalV3Expr 126 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64]) = V3Val.fixed 0 500 := rfl
-      rw [hdecVar 125, hscVar 125, h500]
+      have h500 : evalV3Expr 254 env (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64]) = V3Val.fixed 0 500 := rfl
+      rw [hdecVar 253, hscVar 253, h500]
       unfold decisionOf
       by_cases h : 500 ≤ scoreOf rs <;> simp [h, evalV3Expr, v3ValEqAux, v3ValOrd]
 
@@ -1462,9 +1543,44 @@ private theorem eval_call_abs_fixed (fuel : Nat) (env : V3Env) (hdefs : env.defs
   rw [hv]
   rfl
 
+private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
+    isSeedWord (encode i) = false := by
+  unfold isSeedWord; rw [decode_encode i hv]
+
+private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by
+  intro w hw
+  simp only [candidateWords, List.mem_cons, List.not_mem_nil, or_false] at hw
+  rcases hw with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · rw [show (0x00850293#32 : BitVec 32) = encode (.ADDI .x5 .x10 8#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00359593#32 : BitVec 32) = encode (.SLLI .x11 .x11 3#6) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00b285b3#32 : BitVec 32) = encode (.ADD .x11 .x5 .x11) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000313#32 : BitVec 32) = encode (.ADDI .x6 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x03c00e93#32 : BitVec 32) = encode (.ADDI .x29 .x0 60#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x01400f13#32 : BitVec 32) = encode (.ADDI .x30 .x0 20#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x0002b383#32 : BitVec 32) = encode (.LD .x7 .x5 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x03d383b3#32 : BitVec 32) = encode (.MUL .x7 .x7 .x29) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00730333#32 : BitVec 32) = encode (.ADD .x6 .x6 .x7) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x41df0eb3#32 : BitVec 32) = encode (.SUB .x29 .x30 .x29) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00828293#32 : BitVec 32) = encode (.ADDI .x5 .x5 8#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0xfeb2e6e3#32 : BitVec 32) = encode (.BLTU .x5 .x11 (BitVec.ofNat 13 8172)) by decide]; exact isSeedWord_encode _ (by unfold Instr.validEncoding; decide)
+  · rw [show (0x3e800393#32 : BitVec 32) = encode (.ADDI .x7 .x0 1000#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x02734333#32 : BitVec 32) = encode (.DIV .x6 .x6 .x7) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x1f430313#32 : BitVec 32) = encode (.ADDI .x6 .x6 500#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00035463#32 : BitVec 32) = encode (.BGE .x6 .x0 8#13) by decide]; exact isSeedWord_encode _ (by unfold Instr.validEncoding; decide)
+  · rw [show (0x00000313#32 : BitVec 32) = encode (.ADDI .x6 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x0063d463#32 : BitVec 32) = encode (.BGE .x7 .x6 8#13) by decide]; exact isSeedWord_encode _ (by unfold Instr.validEncoding; decide)
+  · rw [show (0x00038313#32 : BitVec 32) = encode (.ADDI .x6 .x7 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x1f400e13#32 : BitVec 32) = encode (.ADDI .x28 .x0 500#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x01c325b3#32 : BitVec 32) = encode (.SLT .x11 .x6 .x28) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x0015c593#32 : BitVec 32) = encode (.XORI .x11 .x11 1#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00683023#32 : BitVec 32) = encode (.SD .x16 .x6 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00b83423#32 : BitVec 32) = encode (.SD .x16 .x11 8#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00030513#32 : BitVec 32) = encode (.ADDI .x10 .x6 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00008067#32 : BitVec 32) = encode (.JALR .x0 .x1 0#12) by decide]; exact isSeedWord_encode _ trivial
+
 private theorem mlScorer_hyper_holds :
     v3PureHyperObligation targetPure candidateWords := by
-  refine ⟨trivial, ?_⟩
+  refine v3PureHyperObligation_of_noSeed candidateWords_noSeed trivial ?_
   intro hc hhc in1 in2 steps1 steps2 s1' s2' tr1 tr2 out1 out2 hdom1 hdom2 hr1 hr2 hpc1 hpc2 hdec1 hdec2
   simp only [List.mem_singleton] at hhc
   subst hhc
@@ -1492,42 +1608,42 @@ private theorem mlScorer_hyper_holds :
   subst hdec1; subst hdec2
   -- Now evaluate the 2-run Lipschitz hyperproperty in envH
   dsimp only
-  unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-  simp only [v3ExprHasTypedQuant, Bool.or_self, Bool.not_false, ↓reduceIte]
   let envH : V3Env :=
     { vars :=
         v3HyperRunBindings "run1"
-          (projectPublicDecls targetPure.inputs [V3Val.arr (rs1.map (V3Val.fixed 1000))]) []
-          (projectPublicDecls targetPure.outputs [V3Val.fixed 1000 (scoreOf rs1), V3Val.u64 (decisionOf rs1)])
+          (projectPublicDecls targetPure.structs targetPure.enums targetPure.inputs [V3Val.arr (rs1.map (V3Val.fixed 1000))]) []
+          (projectPublicDecls targetPure.structs targetPure.enums targetPure.outputs [V3Val.fixed 1000 (scoreOf rs1), V3Val.u64 (decisionOf rs1)])
           (targetPure.inputs.zipWith (fun p v => (p.name, v)) [V3Val.arr (rs1.map (V3Val.fixed 1000))] ++
-           targetPure.outputs.zipWith (fun p v => (p.name, v)) [V3Val.fixed 1000 (scoreOf rs1), V3Val.u64 (decisionOf rs1)])
-          tr1 s1'.cost ++
+           targetPure.outputs.zipWith (fun p v => (p.name, v)) [V3Val.fixed 1000 (scoreOf rs1), V3Val.u64 (decisionOf rs1)] ++
+           v3EntropyBindings targetPure.entropies none)
+          tr1 s1'.cost [] (v3EntropyExogenousVal targetPure.entropies none) ++
         v3HyperRunBindings "run2"
-          (projectPublicDecls targetPure.inputs [V3Val.arr (rs2.map (V3Val.fixed 1000))]) []
-          (projectPublicDecls targetPure.outputs [V3Val.fixed 1000 (scoreOf rs2), V3Val.u64 (decisionOf rs2)])
+          (projectPublicDecls targetPure.structs targetPure.enums targetPure.inputs [V3Val.arr (rs2.map (V3Val.fixed 1000))]) []
+          (projectPublicDecls targetPure.structs targetPure.enums targetPure.outputs [V3Val.fixed 1000 (scoreOf rs2), V3Val.u64 (decisionOf rs2)])
           (targetPure.inputs.zipWith (fun p v => (p.name, v)) [V3Val.arr (rs2.map (V3Val.fixed 1000))] ++
-           targetPure.outputs.zipWith (fun p v => (p.name, v)) [V3Val.fixed 1000 (scoreOf rs2), V3Val.u64 (decisionOf rs2)])
-          tr2 s2'.cost ++
+           targetPure.outputs.zipWith (fun p v => (p.name, v)) [V3Val.fixed 1000 (scoreOf rs2), V3Val.u64 (decisionOf rs2)] ++
+           v3EntropyBindings targetPure.entropies none)
+          tr2 s2'.cost [] (v3EntropyExogenousVal targetPure.entropies none) ++
         evalV3Params targetPure.structs targetPure.enums targetPure.defs targetPure.params
       defs := targetPure.defs
       structs := targetPure.structs
       enums := targetPure.enums }
-  have hluF1 : lookupStr envH.vars "run1.features" = some (V3Val.arr (rs1.map (V3Val.fixed 1000))) := by
-    simp [envH, v3HyperRunBindings, lookupStr]
-  have hluF2 : lookupStr envH.vars "run2.features" = some (V3Val.arr (rs2.map (V3Val.fixed 1000))) := by
-    simp [envH, v3HyperRunBindings, lookupStr]
-  have hluS1 : lookupStr envH.vars "run1.score" = some (V3Val.fixed 1000 (scoreOf rs1)) := by
-    simp [envH, v3HyperRunBindings, lookupStr]
-  have hluS2 : lookupStr envH.vars "run2.score" = some (V3Val.fixed 1000 (scoreOf rs2)) := by
-    simp [envH, v3HyperRunBindings, lookupStr]
+  have hluF1 : envH.lookup "run1.features" = some (V3Val.arr (rs1.map (V3Val.fixed 1000))) := by
+    simp [envH, v3HyperRunBindings, v3EntropyBindings, V3Env.lookup, lookupStr]
+  have hluF2 : envH.lookup "run2.features" = some (V3Val.arr (rs2.map (V3Val.fixed 1000))) := by
+    simp [envH, v3HyperRunBindings, v3EntropyBindings, V3Env.lookup, lookupStr]
+  have hluS1 : envH.lookup "run1.score" = some (V3Val.fixed 1000 (scoreOf rs1)) := by
+    simp [envH, v3HyperRunBindings, v3EntropyBindings, V3Env.lookup, lookupStr]
+  have hluS2 : envH.lookup "run2.score" = some (V3Val.fixed 1000 (scoreOf rs2)) := by
+    simp [envH, v3HyperRunBindings, v3EntropyBindings, V3Env.lookup, lookupStr]
   have hlenEqEval :
-      evalV3Expr 126 envH
+      evalV3Expr 254 envH
         (V3Expr.binOp V3BinOp.eq
           (V3Expr.len (V3Expr.hyperField "run1" "features"))
           (V3Expr.len (V3Expr.hyperField "run2" "features"))) =
         V3Val.bool (BitVec.ofNat 64 rs1.length == BitVec.ofNat 64 rs2.length) := by
     simp [evalV3Expr, hluF1, hluF2, v3ValEqAux]
-  change (match evalV3Expr 127 envH
+  change (match evalV3Expr 255 envH
         (V3Expr.binOp V3BinOp.and
           (V3Expr.binOp V3BinOp.eq (V3Expr.len (V3Expr.hyperField "run1" "features")) (V3Expr.len (V3Expr.hyperField "run2" "features")))
           (V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.hyperField "run1" "features"))
@@ -1539,7 +1655,7 @@ private theorem mlScorer_hyper_holds :
               (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10#64])))) with
     | V3Val.bool false => V3Val.bool true
     | V3Val.bool true =>
-      match evalV3Expr 127 envH
+      match evalV3Expr 255 envH
         (V3Expr.binOp V3BinOp.le
           (V3Expr.call "abs"
             [V3Expr.binOp V3BinOp.sub (V3Expr.hyperField "run1" "score") (V3Expr.hyperField "run2" "score")])
@@ -1547,7 +1663,7 @@ private theorem mlScorer_hyper_holds :
       | V3Val.bool b => V3Val.bool b
       | _ => V3Val.err
     | _ => V3Val.err) = V3Val.bool true
-  have handEq : evalV3Expr 127 envH
+  have handEq : evalV3Expr 255 envH
         (V3Expr.binOp V3BinOp.and
           (V3Expr.binOp V3BinOp.eq (V3Expr.len (V3Expr.hyperField "run1" "features")) (V3Expr.len (V3Expr.hyperField "run2" "features")))
           (V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.hyperField "run1" "features"))
@@ -1557,11 +1673,11 @@ private theorem mlScorer_hyper_holds :
                   (V3Expr.index (V3Expr.hyperField "run1" "features") (V3Expr.var "i"))
                   (V3Expr.index (V3Expr.hyperField "run2" "features") (V3Expr.var "i"))])
               (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10#64])))) =
-      match evalV3Expr 126 envH
+      match evalV3Expr 254 envH
         (V3Expr.binOp V3BinOp.eq (V3Expr.len (V3Expr.hyperField "run1" "features")) (V3Expr.len (V3Expr.hyperField "run2" "features"))) with
       | V3Val.bool false => V3Val.bool false
       | V3Val.bool true =>
-        match evalV3Expr 126 envH
+        match evalV3Expr 254 envH
           (V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.hyperField "run1" "features"))
             (V3Expr.binOp V3BinOp.le
               (V3Expr.call "abs"
@@ -1578,14 +1694,14 @@ private theorem mlScorer_hyper_holds :
       simp [hlenEq]
     rw [hbvEq]
     -- Evaluate the forallRange in the antecedent
-    have hlen1Eval : evalV3Expr 125 envH (V3Expr.len (V3Expr.hyperField "run1" "features")) =
+    have hlen1Eval : evalV3Expr 253 envH (V3Expr.len (V3Expr.hyperField "run1" "features")) =
         V3Val.u64 (BitVec.ofNat 64 rs1.length) := by
       simp [evalV3Expr, hluF1]
     have hlen1Nat : (BitVec.ofNat 64 rs1.length).toNat = rs1.length := by
       rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
-    have hloEvalH : evalV3Expr 125 envH (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
+    have hloEvalH : evalV3Expr 253 envH (V3Expr.u64Lit 0#64) = V3Val.u64 0#64 := rfl
     have hforEval :
-        evalV3Expr 126 envH
+        evalV3Expr 254 envH
           (V3Expr.forallRange "i" (V3Expr.u64Lit 0#64) (V3Expr.len (V3Expr.hyperField "run1" "features"))
             (V3Expr.binOp V3BinOp.le
               (V3Expr.call "abs"
@@ -1599,7 +1715,7 @@ private theorem mlScorer_hyper_holds :
       rw [hloEvalH, hlen1Eval]
       simp only [v3ValToNat?, hlen1Nat, show (0#64 : Word).toNat = 0 from rfl, Nat.sub_zero]
       have hbody : ∀ d, d < rs1.length →
-          evalV3Expr 125 (envH.bind "i" (V3Val.u64 (BitVec.ofNat 64 (0 + d))))
+          evalV3Expr 253 (envH.bind "i" (V3Val.u64 (BitVec.ofNat 64 (0 + d))))
             (V3Expr.binOp V3BinOp.le
               (V3Expr.call "abs"
                 [V3Expr.binOp V3BinOp.sub
@@ -1621,49 +1737,45 @@ private theorem mlScorer_hyper_holds :
           rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hd]; rfl
         have hd2' : rs2.getD d 0 = rs2[d]'hd2 := by
           rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hd2]; rfl
-        have hf1 : lookupStr envI.vars "run1.features" =
+        have hf1 : envI.lookup "run1.features" =
             some (V3Val.arr (rs1.map (V3Val.fixed 1000))) := by
-          unfold envI V3Env.bind lookupStr; rw [List.find?_cons]
-          have hne : ("i" == "run1.features") = false := rfl
-          rw [hne]; exact hluF1
-        have hf2 : lookupStr envI.vars "run2.features" =
+          simpa [envI, V3Env.lookup, V3Env.bind, lookupStr] using hluF1
+        have hf2 : envI.lookup "run2.features" =
             some (V3Val.arr (rs2.map (V3Val.fixed 1000))) := by
-          unfold envI V3Env.bind lookupStr; rw [List.find?_cons]
-          have hne : ("i" == "run2.features") = false := rfl
-          rw [hne]; exact hluF2
-        have hhf1 : evalV3Expr 121 envI (V3Expr.hyperField "run1" "features") =
+          simpa [envI, V3Env.lookup, V3Env.bind, lookupStr] using hluF2
+        have hhf1 : evalV3Expr 249 envI (V3Expr.hyperField "run1" "features") =
             V3Val.arr (rs1.map (V3Val.fixed 1000)) := by
-          change (lookupStr envI.vars "run1.features").getD V3Val.err = _; rw [hf1]; rfl
-        have hhf2 : evalV3Expr 121 envI (V3Expr.hyperField "run2" "features") =
+          change (envI.lookup "run1.features").getD V3Val.err = _; rw [hf1]; rfl
+        have hhf2 : evalV3Expr 249 envI (V3Expr.hyperField "run2" "features") =
             V3Val.arr (rs2.map (V3Val.fixed 1000)) := by
-          change (lookupStr envI.vars "run2.features").getD V3Val.err = _; rw [hf2]; rfl
-        have hivar : evalV3Expr 121 envI (V3Expr.var "i") = V3Val.u64 (BitVec.ofNat 64 d) := by
-          simp [evalV3Expr, envI, V3Env.bind, lookupStr]
-        have hidx1 : evalV3Expr 122 envI
+          change (envI.lookup "run2.features").getD V3Val.err = _; rw [hf2]; rfl
+        have hivar : evalV3Expr 249 envI (V3Expr.var "i") = V3Val.u64 (BitVec.ofNat 64 d) := by
+          simp [evalV3Expr, envI, V3Env.lookup, V3Env.bind, lookupStr]
+        have hidx1 : evalV3Expr 250 envI
             (V3Expr.index (V3Expr.hyperField "run1" "features") (V3Expr.var "i")) =
             V3Val.fixed 1000 (rs1[d]'hd) := by
           unfold evalV3Expr; rw [hhf1, hivar]; simp [v3ValToNat?, hdNat, hg1]
-        have hidx2 : evalV3Expr 122 envI
+        have hidx2 : evalV3Expr 250 envI
             (V3Expr.index (V3Expr.hyperField "run2" "features") (V3Expr.var "i")) =
             V3Val.fixed 1000 (rs2[d]'hd2) := by
           unfold evalV3Expr; rw [hhf2, hivar]; simp [v3ValToNat?, hdNat, hg2]
-        have hsub : evalV3Expr 123 envI
+        have hsub : evalV3Expr 251 envI
             (V3Expr.binOp V3BinOp.sub
               (V3Expr.index (V3Expr.hyperField "run1" "features") (V3Expr.var "i"))
               (V3Expr.index (V3Expr.hyperField "run2" "features") (V3Expr.var "i"))) =
             V3Val.fixed 1000 (rs1[d]'hd - rs2[d]'hd2) := by
-          change v3EvalArithBit V3BinOp.sub (evalV3Expr 122 envI _) (evalV3Expr 122 envI _) = _
+          change v3EvalArithBit V3BinOp.sub (evalV3Expr 250 envI _) (evalV3Expr 250 envI _) = _
           rw [hidx1, hidx2]; rfl
-        have habs : evalV3Expr 124 envI
+        have habs : evalV3Expr 252 envI
             (V3Expr.call "abs"
               [V3Expr.binOp V3BinOp.sub
                 (V3Expr.index (V3Expr.hyperField "run1" "features") (V3Expr.var "i"))
                 (V3Expr.index (V3Expr.hyperField "run2" "features") (V3Expr.var "i"))]) =
             V3Val.fixed 1000 (Int.ofNat (rs1[d]'hd - rs2[d]'hd2).natAbs) :=
-          eval_call_abs_fixed 123 envI rfl _ 1000 _ hsub
-        have hten : evalV3Expr 124 envI
+          eval_call_abs_fixed 251 envI rfl _ 1000 _ hsub
+        have hten : evalV3Expr 252 envI
             (V3Expr.call "fixed_raw" [V3Expr.u64Lit 10#64]) = V3Val.fixed 0 10 := rfl
-        change v3ValOrd V3BinOp.le (evalV3Expr 124 envI _) (evalV3Expr 124 envI _) = _
+        change v3ValOrd V3BinOp.le (evalV3Expr 252 envI _) (evalV3Expr 252 envI _) = _
         rw [habs, hten, hd1, hd2']; rfl
       apply Eq.trans (forallRange_ho_elim_iff _ (fun _ _ => rfl) (fun _ _ _ => rfl) _
         (fun j => decide (Int.ofNat (rs1.getD j 0 - rs2.getD j 0).natAbs ≤ 10))
@@ -1687,22 +1799,22 @@ private theorem mlScorer_hyper_holds :
       have hlip := scoreOf_lipschitz rs1 rs2 hlenEq hmax1 hdiff
       have hna50 : (scoreOf rs1 - scoreOf rs2).natAbs ≤ 50 := by omega
       have hlipNat : Int.ofNat (scoreOf rs1 - scoreOf rs2).natAbs ≤ 50 := Int.ofNat_le.mpr hna50
-      have hsubS : evalV3Expr 125 envH
+      have hsubS : evalV3Expr 253 envH
           (V3Expr.binOp V3BinOp.sub (V3Expr.hyperField "run1" "score") (V3Expr.hyperField "run2" "score")) =
           V3Val.fixed 1000 (scoreOf rs1 - scoreOf rs2) := by
         simp [evalV3Expr, hluS1, hluS2, v3EvalArithBit]
-      have habsS : evalV3Expr 126 envH
+      have habsS : evalV3Expr 254 envH
           (V3Expr.call "abs"
             [V3Expr.binOp V3BinOp.sub (V3Expr.hyperField "run1" "score") (V3Expr.hyperField "run2" "score")]) =
           V3Val.fixed 1000 (Int.ofNat (scoreOf rs1 - scoreOf rs2).natAbs) :=
-        eval_call_abs_fixed 125 envH rfl _ 1000 _ hsubS
-      have h50 : evalV3Expr 126 envH (V3Expr.call "fixed_raw" [V3Expr.u64Lit 50#64]) = V3Val.fixed 0 50 := rfl
-      have hconseq : evalV3Expr 127 envH
+        eval_call_abs_fixed 253 envH rfl _ 1000 _ hsubS
+      have h50 : evalV3Expr 254 envH (V3Expr.call "fixed_raw" [V3Expr.u64Lit 50#64]) = V3Val.fixed 0 50 := rfl
+      have hconseq : evalV3Expr 255 envH
           (V3Expr.binOp V3BinOp.le
             (V3Expr.call "abs"
               [V3Expr.binOp V3BinOp.sub (V3Expr.hyperField "run1" "score") (V3Expr.hyperField "run2" "score")])
             (V3Expr.call "fixed_raw" [V3Expr.u64Lit 50#64])) = V3Val.bool true := by
-        change v3ValOrd V3BinOp.le (evalV3Expr 126 envH _) (evalV3Expr 126 envH _) = _
+        change v3ValOrd V3BinOp.le (evalV3Expr 254 envH _) (evalV3Expr 254 envH _) = _
         rw [habsS, h50]
         unfold v3ValOrd
         simp only [show ((1000 == 0 || 1000 == 0 || 0 == 0) = true) by decide, ↓reduceIte]
@@ -1722,9 +1834,19 @@ private theorem mlScorer_hyper_holds :
 
 private theorem mlScorer_total_correct_aux :
     Wrela.Constitution.V3Semantics.TotalCorrectV3Spec targetSpec candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, mlScorer_hyper_holds, ?_⟩
+  refine totalCorrectV3Spec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed mlScorer_hyper_holds ?_
   intro inp hdom
   obtain ⟨rs, rfl, hmin, hmax, hb⟩ := extract_domain_features inp hdom
+  have henc : v3PureEncodeInputs targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))] =
+      (BitVec.ofNat 64 rs.length :: rs.map (BitVec.ofInt 64), [BitVec.ofNat 64 rs.length]) := by
+    simp only [v3PureEncodeInputs, v3PureEncodeInputs.go, isV3MemoryArgType, isV3SingleScalarType,
+               V3_TYPE_FUEL, Bool.not_false, ↓reduceIte, V3Type.unwrapGraded, encode_fixed_list,
+               List.length_map, List.append_nil]
+  have hmemLen : (v3PureEncodeInputs targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))]).1.length ≤ V3_IN_MAX_WORDS := by
+    rw [henc]; unfold V3_IN_MAX_WORDS; simp; omega
+  have hmetaLen : (v3PureEncodeInputs targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))]).2.length ≤ 5 := by
+    rw [henc]; simp
+  refine ⟨hmemLen, hmetaLen, ?_⟩
   obtain ⟨steps, s', hrun, hpc, hcost, hdec⟩ := mlScorer_rv64_exec rs hmin hmax hb
   have hsz : v3PureInputSize targetPure [V3Val.arr (rs.map (V3Val.fixed 1000))] = rs.length := by
     unfold v3PureInputSize v3PureInputSize.go
@@ -1735,7 +1857,7 @@ private theorem mlScorer_total_correct_aux :
 
 private theorem mlScorer_budget_ok_aux :
     Wrela.Constitution.V3Semantics.WithinBudgetV3Spec targetSpec targetDeploy candidateCostBound := by
-  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial⟩
+  refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial, trivial, trivial⟩
   intro n hlo hhi
   have h10 : (1 == 0) = false := rfl
   simp only [candidateCostBound, CostBound.totalSteps, CostBound.eval, CostVec.total,
@@ -1756,31 +1878,58 @@ private theorem mlScorer_non_vacuous_aux :
     · intro req hreq
       simp only [List.mem_singleton] at hreq
       subst hreq
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp only [v3ExprHasTypedQuant]
+      change evalV3Expr 256 (v3PureEnv targetPure [V3Val.arr [V3Val.fixed 1000 0]] [] none) _ = V3Val.bool true
       rfl
-  refine ⟨by decide, by decide, ?_, ?_⟩
-  · exact ⟨[V3Val.arr [V3Val.fixed 1000 0]],
+  have htot : ∀ inp, v3DeclsMatchVals targetPure.structs targetPure.enums targetPure.inputs inp →
+      ∀ req ∈ targetPure.requires, evalV3PredTotal (v3PureEnv targetPure inp [] none) req := by
+    intro inp ⟨hlen, hty⟩ req hreq
+    simp only [List.mem_singleton] at hreq; subst hreq
+    match inp with
+    | [v0] =>
+      have hv0 := hty 0 (by decide) (by simp)
+      cases v0 with
+      | arr xs =>
+        have hv0' : (decide (1 ≤ xs.length ∧ xs.length ≤ 64) &&
+            xs.all (fun x => V3Val.hasTypeBool [] [] 31 x (V3Type.fixed 1000))) = true := by
+          simpa [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] using hv0
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hv0'
+        obtain ⟨⟨_, hmax⟩, hall⟩ := hv0'
+        obtain ⟨rs, rfl⟩ := fixed_list_of_all_hasType xs hall
+        simp only [List.length_map] at hmax
+        have hev := req_eval_bool rs hmax
+        unfold evalV3PredTotal
+        cases hb : decide (∀ d, d < rs.length →
+            (decide (-10000 ≤ rs.getD (0 + d) 0) && decide (rs.getD (0 + d) 0 ≤ 10000)) = true) with
+        | true =>
+          apply Or.inl
+          change evalV3Expr 256 _ _ = V3Val.bool true
+          rw [hev, hb]
+        | false =>
+          apply Or.inr
+          change evalV3Expr 256 _ _ = V3Val.bool false
+          rw [hev, hb]
+      | _ => unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool at hv0; simp at hv0
+    | [] | _ :: _ :: _ => simp at hlen
+  refine ⟨by decide, by decide, htot, ?_, ?_⟩
+  · exact ⟨[V3Val.arr [V3Val.fixed 1000 0]], none,
       [V3Val.fixed 1000 (scoreOf [0]), V3Val.u64 (decisionOf [0])],
-      hdom0, mlScorer_ensures_hold [0]⟩
-  · refine ⟨[V3Val.arr [V3Val.fixed 1000 0]],
+      rfl, hdom0, mlScorer_ensures_hold [0]⟩
+  · refine ⟨[V3Val.arr [V3Val.fixed 1000 0]], none,
       [V3Val.fixed 1000 500, V3Val.u64 0#64],
-      hdom0, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
+      rfl, hdom0, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
     · have hi2 : i = 0 ∨ i = 1 := by simp at hi; omega
       rcases hi2 with rfl | rfl <;> rfl
     · intro ⟨_, hens⟩
       have h3 := hens _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h3
-      simp only [v3ExprHasTypedQuant] at h3
-      let envB := v3PureEnv targetPure [V3Val.arr [V3Val.fixed 1000 0]] [V3Val.fixed 1000 500, V3Val.u64 0#64]
-      have hdecV : evalV3Expr 126 envB (V3Expr.var "decision") = V3Val.u64 0#64 := rfl
-      have hscV : evalV3Expr 126 envB (V3Expr.var "score") = V3Val.fixed 1000 500 := rfl
-      have h500V : evalV3Expr 126 envB (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64]) = V3Val.fixed 0 500 := rfl
-      change (match (match v3ValEqAux 32 (evalV3Expr 126 envB (V3Expr.var "decision"))
-                        (evalV3Expr 126 envB (V3Expr.u64Lit 1#64)) with
+      let envB := v3PureEnv targetPure [V3Val.arr [V3Val.fixed 1000 0]] [V3Val.fixed 1000 500, V3Val.u64 0#64] none
+      have hdecV : evalV3Expr 254 envB (V3Expr.var "decision") = V3Val.u64 0#64 := rfl
+      have hscV : evalV3Expr 254 envB (V3Expr.var "score") = V3Val.fixed 1000 500 := rfl
+      have h500V : evalV3Expr 254 envB (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64]) = V3Val.fixed 0 500 := rfl
+      change (match (match v3ValEqAux 32 (evalV3Expr 254 envB (V3Expr.var "decision"))
+                        (evalV3Expr 254 envB (V3Expr.u64Lit 1#64)) with
                       | some b => V3Val.bool b | none => V3Val.err),
-                    v3ValOrd V3BinOp.ge (evalV3Expr 126 envB (V3Expr.var "score"))
-                      (evalV3Expr 126 envB (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64])) with
+                    v3ValOrd V3BinOp.ge (evalV3Expr 254 envB (V3Expr.var "score"))
+                      (evalV3Expr 254 envB (V3Expr.call "fixed_raw" [V3Expr.u64Lit 500#64])) with
               | V3Val.bool a, V3Val.bool b => V3Val.bool (a == b)
               | _, _ => V3Val.err) = V3Val.bool true at h3
       rw [hdecV, hscV, h500V] at h3
@@ -1793,7 +1942,7 @@ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec (Wrela.Constitution.V3Semantic
   MlScorerProof.mlScorer_total_correct_aux
 
 theorem candidate_budget_ok :
-Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.pure { name := "ml_scorer", params := [], structs := [], enums := [], defs := [], vocabs := [], inputs := [⟨"features", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 1000) 1 64)⟩], outputs := [⟨"score", (Wrela.Constitution.V3Semantics.V3Type.fixed 1000)⟩, ⟨"decision", Wrela.Constitution.V3Semantics.V3Type.u64⟩], entropies := [], requires := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "features")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.i64Lit (-10000 : Int))])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10000#64)]))))], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "score") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "score") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1000#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "decision") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.iff (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "decision") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "score") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 500#64)])))], tie := Wrela.Semantics.TiePolicy.any, hypers := [{ run1 := "run1", run2 := "run2", body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "features")) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "features"))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "features")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10#64)])))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "score") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "score"))]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 50#64)]))) }] }) ({ stepBudget := { linNum := 32, linDen := 1, logMul := 0, quadMul := 0, constVal := 128 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none }) candidateCostBound :=
+Wrela.Constitution.V3Semantics.WithinBudgetV3Spec (Wrela.Constitution.V3Semantics.V3Spec.pure { name := "ml_scorer", params := [], structs := [], enums := [], defs := [], vocabs := [], inputs := [⟨"features", (Wrela.Constitution.V3Semantics.V3Type.array (Wrela.Constitution.V3Semantics.V3Type.fixed 1000) 1 64)⟩], outputs := [⟨"score", (Wrela.Constitution.V3Semantics.V3Type.fixed 1000)⟩, ⟨"decision", Wrela.Constitution.V3Semantics.V3Type.u64⟩], entropies := [], requires := [(Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.var "features")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.i64Lit (-10000 : Int))])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.var "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10000#64)]))))], ensures := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "score") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)])) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "score") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1000#64)]))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.var "decision") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.iff (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "decision") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 1#64)) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "score") (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 500#64)])))], tie := Wrela.Semantics.TiePolicy.any, hypers := [{ run1 := "run1", run2 := "run2", body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "features")) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "features"))) (Wrela.Constitution.V3Semantics.V3Expr.forallRange "i" (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64) (Wrela.Constitution.V3Semantics.V3Expr.len (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "features")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")) (Wrela.Constitution.V3Semantics.V3Expr.index (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "features") (Wrela.Constitution.V3Semantics.V3Expr.var "i")))]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 10#64)])))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.le (Wrela.Constitution.V3Semantics.V3Expr.call "abs" [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.sub (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "score") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "score"))]) (Wrela.Constitution.V3Semantics.V3Expr.call "fixed_raw" [(Wrela.Constitution.V3Semantics.V3Expr.u64Lit 50#64)]))) }] }) ({ stepBudget := { linNum := 32, linDen := 1, logMul := 0, quadMul := 0, constVal := 128 }, maxEffects := 0, streamWithinSteps := none, encodeStepBudget := none, decodeStepBudget := none, expectedStepsNum := none, expectedStepsDen := none, expectedStepBudget := none }) candidateCostBound :=
   MlScorerProof.mlScorer_budget_ok_aux
 
 theorem spec_non_vacuous :

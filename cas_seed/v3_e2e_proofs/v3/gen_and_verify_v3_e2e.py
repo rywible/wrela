@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Bridge-4A-V3-E2E: Self-contained deterministic generator & 6-kernel + live-QEMU
-verification harness for v3 `.wrela` RV64IM binaries, refutations, and cheats.
+Bridge-4A-V3-E2E: Self-contained deterministic generator & LIVE `wrela` CLI
+6-kernel + bwrap-sandboxed + live-QEMU verification harness for v3 `.wrela`
+RV64IM binaries, refutations, and adversarial cheats.
 
 Pure Python stdlib only (zero external dependencies).
 Scope: strictly operates on `cas_seed/v3_e2e_proofs/v3/**` and temporary dirs.
@@ -9,26 +10,40 @@ Scope: strictly operates on `cas_seed/v3_e2e_proofs/v3/**` and temporary dirs.
 Verifies:
   1. Deterministic `prog.bin` + `cost.txt` generation and byte-for-byte sync
      against every `Solution.lean` / `Counterexample.lean`.
-  2. Strict static soundness scan across ALL 10 verified Lean proof files
-     (zero `sorry`, `admit`, `axiom`, `native_decide`, `bv_decide`, `Float`,
-     `unsafe`, `partial`, `opaque`, `@[implemented_by`, `@[extern`, `@[csimp`).
-  3. Exact `Challenge.lean` / `RefuteChallenge.lean` emission via `crates/wrela-spec`
-     (`emit_v3_challenge_lean`, `emit_v3_refute_challenge_lean`, `emit_wrela_spec_lean`).
-  4. Full 6/6 paranoid Lean kernel verification (`lake comparator --paranoid --json`,
-     `sandboxed: true`, all 6 kernels `success`, strict `{propext, Quot.sound, Classical.choice}`
-     NDJSON axiom audit) across ALL 10 proofs:
-       - 4 positive RV64IM proofs: `bytes_filter`, `ml_scorer`,
-         `sealed_auction_array`, `dbsp_running_sum_compact`
-       - 4 refutation proofs: `refute_impossible_spec`, `refute_garden_of_eden`,
-         `refute_impossible_bytes`, `refute_sealed_auction_map`
-       - 2 adversarial cheat disproofs (`¬ TotalCorrectV3Spec`):
-         `cheat_bytes_filter_stub`, `cheat_sealed_auction_branch_leak`
-  5. Adversarial cheat rejection: both cheat `Solution.lean` attempts are
-     verified REJECTED by Lean.
+  2. Strict static soundness scan (aligned with M-1 `check_solution_source_forbidden_constructs`)
+     across ALL 10 verified Lean proof files (zero `sorry`, `admit`, `axiom`,
+     `native_decide`, `bv_decide`, `ofReduceBool`, `Float`, `unsafe`, `partial`,
+     `opaque`, `macro`, `macro_rules`, `syntax`, `declare_syntax_cat`, `elab`,
+     `elab_rules`, `initialize`, `builtin_initialize`, `run_cmd`, `run_elab`,
+     `run_meta`, `implemented_by`, `extern`, `csimp`, `#eval`, `#reduce`, `#guard_msgs`).
+  3. LIVE `target/release/wrela try-proof` + `wrela admit --promote --cas <tmp_cas>`
+     (6/6 paranoid Lean kernels, `sandboxed=true`, verified `.cas/heads/app/<bid>`
+     receipt + `wrela inspect app/<bid> --cas <tmp_cas> --json`) across ALL 4
+     positive RV64IM targets:
+       - `bytes_filter` (`specs/v3/bytes_filter.wrela`)
+       - `ml_scorer` (`specs/v3/ml_scorer.wrela`)
+       - `sealed_auction_array` (`cas_seed/v3_e2e_proofs/v3/sealed_auction_array.wrela`)
+       - `dbsp_running_sum_compact` (`cas_seed/v3_e2e_proofs/v3/dbsp_running_sum_compact.wrela`)
+  4. LIVE `target/release/wrela refute --cas <tmp_cas>` (6/6 paranoid Lean kernels,
+     `sandboxed=true`, verified `.cas/heads/refutation/<bid>` receipt +
+     `wrela inspect refutation/<bid> --cas <tmp_cas> --json`) across ALL 4
+     refutation targets:
+       - `refute_impossible_spec` (`cas_seed/cheats/v3/impossible_spec.wrela`)
+       - `refute_garden_of_eden` (`cas_seed/cheats/v3/garden_of_eden.wrela`)
+       - `refute_impossible_bytes` (`cas_seed/v3_e2e_proofs/v3/impossible_bytes.wrela`)
+       - `refute_sealed_auction_map` (`cas_seed/v3_e2e_proofs/v3/impossible_sealed_auction_map.wrela`)
+  5. LIVE adversarial cheat rejection via `target/release/wrela admit --promote --cas <tmp_cheat_cas>`
+     confirming REJECTION with ZERO `.cas/` pollution for BOTH cheats
+     (`cheat_bytes_filter_stub`, `cheat_sealed_auction_branch_leak`), PLUS
+     hardened `bwrap`-sandboxed (`lean -o` writable work dir + `--ro-bind` `leanexport`)
+     6/6-kernel `lake comparator --paranoid --json` verification & strict NDJSON axiom
+     audit (`<= {propext, Quot.sound, Classical.choice}`) of BOTH `Counterexample.lean`
+     disproofs (`¬ TotalCorrectV3Spec`).
   6. Live `qemu-riscv64` execution of ALL 4 positive RV64IM `prog.bin` binaries
-     across comprehensive test vectors (plus live QEMU execution of the leaky
-     auction binary demonstrating single-run functional parity vs Lean `DeclassifyingNI`
-     side-channel rejection).
+     across 22 test vectors + 2 live QEMU vectors on the leaky auction binary (24/24
+     total) demonstrating single-run functional parity vs Lean `DeclassifyingNI`
+     side-channel rejection.
+  7. Zero `.cas/`, `.scratch/`, `.olean`, or `__pycache__` leftovers after exit.
 """
 
 from __future__ import annotations
@@ -37,6 +52,7 @@ import argparse
 import json
 import os
 import re
+import selectors
 import shutil
 import struct
 import subprocess
@@ -45,12 +61,15 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+sys.dont_write_bytecode = True
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[2]
+WRELA_BIN = REPO_ROOT / "target/release/wrela"
 
-# Exact 29 Lean special constants from `crates/wrela-spec/src/lean_emit.rs:44-74`.
+# Exact 29 Lean special constants from `crates/wrela-spec/src/lean_emit.rs`.
 LEAN_SPECIAL_CONSTS = [
     "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.gcd", "Nat.div", "Nat.mod",
     "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft",
@@ -70,19 +89,41 @@ EXPECTED_KERNELS = {
     "con-ron",
 }
 
+# Hardened `bwrap` resource caps (mirrors `cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py`).
+BWRAP_TMPFS_SIZE_BYTES = "67108864"  # 64 MiB
+MAX_LEAN_CAPTURE_BYTES = 32 * 1024 * 1024
+MAX_LEANEXPORT_CAPTURE_BYTES = 256 * 1024 * 1024
+
+# Aligned with M-1 `check_solution_source_forbidden_constructs` in
+# `crates/wrela-gate/src/comparator/inspect.rs` plus `sorry`/`admit`/`axiom`/`Float`.
 FORBIDDEN_PATTERNS = [
     (re.compile(r"\bsorry\b"), "sorry"),
     (re.compile(r"\badmit\b"), "admit"),
     (re.compile(r"(?m)^\s*(?:private\s+)?axiom\b"), "axiom"),
+    (re.compile(r"\bFloat\b"), "Float"),
     (re.compile(r"\bnative_decide\b"), "native_decide"),
     (re.compile(r"\bbv_decide\b"), "bv_decide"),
-    (re.compile(r"\bFloat\b"), "Float"),
-    (re.compile(r"(?m)^\s*(?:private\s+)?unsafe\b"), "unsafe"),
-    (re.compile(r"(?m)^\s*(?:private\s+)?partial\b"), "partial"),
-    (re.compile(r"(?m)^\s*(?:private\s+)?opaque\b"), "opaque"),
-    (re.compile(r"@\[[^\]]*implemented_by"), "@[implemented_by]"),
-    (re.compile(r"@\[[^\]]*extern"), "@[extern]"),
-    (re.compile(r"@\[[^\]]*csimp"), "@[csimp]"),
+    (re.compile(r"\bofReduceBool\b"), "ofReduceBool"),
+    (re.compile(r"\bmacro\b"), "macro"),
+    (re.compile(r"\bmacro_rules\b"), "macro_rules"),
+    (re.compile(r"\bsyntax\b"), "syntax"),
+    (re.compile(r"\bdeclare_syntax_cat\b"), "declare_syntax_cat"),
+    (re.compile(r"\belab\b"), "elab"),
+    (re.compile(r"\belab_rules\b"), "elab_rules"),
+    (re.compile(r"\binitialize\b"), "initialize"),
+    (re.compile(r"\bbuiltin_initialize\b"), "builtin_initialize"),
+    (re.compile(r"\brun_cmd\b"), "run_cmd"),
+    (re.compile(r"\brun_elab\b"), "run_elab"),
+    (re.compile(r"\brun_meta\b"), "run_meta"),
+    (re.compile(r"\bunsafe\b"), "unsafe"),
+    (re.compile(r"\bpartial\b"), "partial"),
+    (re.compile(r"\bopaque\b"), "opaque"),
+    (re.compile(r"\bimplemented_by\b"), "implemented_by"),
+    (re.compile(r"\bextern\b"), "extern"),
+    (re.compile(r"\bcsimp\b"), "csimp"),
+    (re.compile(r"#eval\b"), "#eval"),
+    (re.compile(r"#reduce\b"), "#reduce"),
+    (re.compile(r"#guard_msgs\b"), "#guard_msgs"),
 ]
 
 
@@ -298,7 +339,7 @@ REFUTE_TARGETS: List[RefuteTarget] = [
     ),
     RefuteTarget(
         name="refute_sealed_auction_map",
-        spec_path=REPO_ROOT / "specs/v3/sealed_auction.wrela",
+        spec_path=SCRIPT_DIR / "impossible_sealed_auction_map.wrela",
         out_dir=SCRIPT_DIR / "refute_sealed_auction_map",
         kind="v3",
     ),
@@ -350,33 +391,56 @@ def verify_prog_matches_lean(lean_path: Path, words: Sequence[int], def_name: st
         raise RuntimeError(f"prog.bin words mismatch vs {lean_path} ({len(found)} vs {len(words)})")
 
 
-def strip_lean_comments(src: str) -> str:
-    # Remove nested /- ... -/ block comments and -- line comments.
+def strip_lean_comments_and_strings(src: str) -> str:
+    """Strip Lean line/block comments and string literals before M-1 token scan."""
     out: List[str] = []
     i = 0
     n = len(src)
     depth = 0
+    in_str = False
     while i < n:
-        if depth == 0 and src[i:i + 2] == "--":
-            while i < n and src[i] != "\n":
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if depth == 0:
+            if in_str:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+                    out.append('"')
                 i += 1
-        elif src[i:i + 2] == "/-":
-            depth += 1
-            i += 2
-        elif depth > 0 and src[i:i + 2] == "-/":
-            depth -= 1
-            i += 2
-        elif depth == 0:
-            out.append(src[i])
+                continue
+            if ch == '"':
+                in_str = True
+                out.append('"')
+                i += 1
+                continue
+            if ch == "-" and nxt == "-":
+                while i < n and src[i] != "\n":
+                    i += 1
+                continue
+            if ch == "/" and nxt == "-":
+                depth = 1
+                i += 2
+                continue
+            out.append(ch)
             i += 1
         else:
-            i += 1
+            if ch == "/" and nxt == "-":
+                depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                depth -= 1
+                i += 2
+            else:
+                i += 1
     return "".join(out)
 
 
 def static_soundness_scan(lean_path: Path) -> None:
     raw = lean_path.read_text(encoding="utf-8")
-    code = strip_lean_comments(raw)
+    code = strip_lean_comments_and_strings(raw)
     for pat, label in FORBIDDEN_PATTERNS:
         if pat.search(code):
             raise RuntimeError(f"SOUNDNESS VIOLATION in {lean_path}: forbidden token `{label}` found!")
@@ -387,38 +451,277 @@ def static_soundness_scan(lean_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Exact `crates/wrela-spec` Challenge Emitter (built in tempdir, zero repo dirt)
+# LIVE `target/release/wrela` CLI Drivers (`try-proof`, `admit`, `refute`, `inspect`)
+# ---------------------------------------------------------------------------
+
+def _require_wrela_bin() -> Path:
+    if not WRELA_BIN.is_file():
+        raise RuntimeError(
+            f"Missing release CLI binary at {WRELA_BIN}. "
+            "Build it first via: bash tools/run_guarded.sh cargo build --release --bin wrela"
+        )
+    return WRELA_BIN
+
+
+def _parse_json_stdout(label: str, proc: subprocess.CompletedProcess[str]) -> Dict[str, object]:
+    blob = proc.stdout.strip()
+    if not blob.startswith("{"):
+        idx = blob.find("{")
+        if idx < 0:
+            raise RuntimeError(
+                f"[{label}] No JSON found in stdout (rc={proc.returncode}):\n"
+                f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+        blob = blob[idx:]
+    return json.loads(blob)
+
+
+def _assert_6_of_6_verdict(label: str, verdict: Dict[str, object]) -> None:
+    if verdict.get("accepted") is not True:
+        raise RuntimeError(f"[{label}] verdict.accepted != true: {json.dumps(verdict, indent=2)}")
+    if verdict.get("sandboxed") is not True:
+        raise RuntimeError(f"[{label}] verdict.sandboxed != true: {json.dumps(verdict, indent=2)}")
+    if verdict.get("kernels_ok") != 6 or verdict.get("kernels_total") != 6:
+        raise RuntimeError(
+            f"[{label}] expected 6/6 kernels, got {verdict.get('kernels_ok')}/{verdict.get('kernels_total')}"
+        )
+    details = verdict.get("kernel_details") or []
+    names = {d["name"] for d in details}
+    if names != EXPECTED_KERNELS:
+        raise RuntimeError(f"[{label}] kernel set mismatch: got {sorted(names)}, expected {sorted(EXPECTED_KERNELS)}")
+    failed = [d for d in details if d.get("passed") is not True or d.get("judgement") != "success"]
+    if failed:
+        raise RuntimeError(f"[{label}] kernel failures: {failed}")
+
+
+def run_live_positive_target(t: PositiveTarget, tmp_cas: Path) -> Dict[str, object]:
+    wrela = _require_wrela_bin()
+    t0 = time.time()
+    prog_path = t.out_dir / "prog.bin"
+    cost_csv = (t.out_dir / "cost.txt").read_text(encoding="utf-8").strip()
+    sol_path = t.out_dir / "Solution.lean"
+
+    # 1. LIVE `wrela try-proof`
+    tp = subprocess.run(
+        [
+            str(wrela), "try-proof",
+            "--spec", str(t.spec_path),
+            "--bin", str(prog_path),
+            "--cost", cost_csv,
+            "--solution-lean", str(sol_path),
+            "--json",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if tp.returncode != 0:
+        raise RuntimeError(f"[{t.name}] wrela try-proof failed (rc={tp.returncode}):\n{tp.stdout}\n{tp.stderr}")
+    tp_json = _parse_json_stdout(f"{t.name}:try-proof", tp)
+    if tp_json.get("ok") is not True:
+        raise RuntimeError(f"[{t.name}] wrela try-proof returned ok={tp_json.get('ok')}:\n{json.dumps(tp_json, indent=2)}")
+
+    # 2. LIVE `wrela admit --promote --cas <tmp_cas>` (6/6 paranoid kernels + receipt)
+    ad = subprocess.run(
+        [
+            str(wrela), "admit",
+            "--spec", str(t.spec_path),
+            "--bin", str(prog_path),
+            "--cost", cost_csv,
+            "--solution-lean", str(sol_path),
+            "--promote",
+            "--cas", str(tmp_cas),
+            "--json",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if ad.returncode != 0:
+        raise RuntimeError(f"[{t.name}] wrela admit --promote failed (rc={ad.returncode}):\n{ad.stdout}\n{ad.stderr}")
+    ad_json = _parse_json_stdout(f"{t.name}:admit", ad)
+    verdict = ad_json.get("verdict") or {}
+    _assert_6_of_6_verdict(f"{t.name}:admit", verdict)
+
+    behavior_id = ad_json.get("behavior_id")
+    receipt_id = ad_json.get("receipt_id")
+    promoted_head = ad_json.get("promoted_head_record")
+    if not isinstance(behavior_id, str) or not behavior_id:
+        raise RuntimeError(f"[{t.name}] missing behavior_id in admit output")
+    if not isinstance(receipt_id, str) or not receipt_id:
+        raise RuntimeError(f"[{t.name}] missing receipt_id in admit output")
+    if not isinstance(promoted_head, str) or not promoted_head:
+        raise RuntimeError(f"[{t.name}] missing promoted_head_record in admit output")
+
+    head_file = tmp_cas / "heads" / "app" / behavior_id
+    if not head_file.is_file():
+        raise RuntimeError(f"[{t.name}] expected promoted head receipt file missing: {head_file}")
+
+    # 3. LIVE `wrela inspect app/<behavior_id> --cas <tmp_cas> --json`
+    slot = f"app/{behavior_id}"
+    ins = subprocess.run(
+        [str(wrela), "inspect", slot, "--cas", str(tmp_cas), "--json"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if ins.returncode != 0:
+        raise RuntimeError(f"[{t.name}] wrela inspect {slot} failed (rc={ins.returncode}):\n{ins.stdout}\n{ins.stderr}")
+    ins_json = _parse_json_stdout(f"{t.name}:inspect", ins)
+    if ins_json.get("kind") != "verified_head":
+        raise RuntimeError(f"[{t.name}] inspect kind != verified_head: {ins_json.get('kind')}")
+    if ins_json.get("slot") != slot:
+        raise RuntimeError(f"[{t.name}] inspect slot mismatch: {ins_json.get('slot')} != {slot}")
+    if ins_json.get("kernel_id_matches") is not True:
+        raise RuntimeError(f"[{t.name}] inspect kernel_id_matches != true")
+    if (ins_json.get("head") or {}).get("record_digest") != promoted_head:
+        raise RuntimeError(f"[{t.name}] inspect head record_digest mismatch vs promoted_head_record")
+    target_rec = ins_json.get("target") or {}
+    if target_rec.get("sandboxed") is not True or target_rec.get("kernels_ok") != 6 or target_rec.get("kernels_total") != 6:
+        raise RuntimeError(f"[{t.name}] inspect target receipt failed 6/6 sandboxed check: {target_rec}")
+    if set(target_rec.get("kernel_names") or []) != EXPECTED_KERNELS:
+        raise RuntimeError(f"[{t.name}] inspect target kernel_names mismatch: {target_rec.get('kernel_names')}")
+
+    elapsed = round(time.time() - t0, 2)
+    return {
+        "label": t.name,
+        "mode": "wrela try-proof + admit --promote + inspect",
+        "behavior_id": behavior_id,
+        "receipt_id": receipt_id,
+        "slot": slot,
+        "promoted_head_record": promoted_head,
+        "sandboxed": True,
+        "kernels_passed": "6/6",
+        "elapsed_s": elapsed,
+    }
+
+
+def run_live_refute_target(r: RefuteTarget, tmp_cas: Path) -> Dict[str, object]:
+    wrela = _require_wrela_bin()
+    t0 = time.time()
+    sol_path = r.out_dir / "Solution.lean"
+
+    # 1. LIVE `wrela refute --cas <tmp_cas>` (6/6 paranoid kernels + receipt)
+    rf = subprocess.run(
+        [
+            str(wrela), "refute",
+            "--spec", str(r.spec_path),
+            "--solution-lean", str(sol_path),
+            "--cas", str(tmp_cas),
+            "--json",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if rf.returncode != 0:
+        raise RuntimeError(f"[{r.name}] wrela refute failed (rc={rf.returncode}):\n{rf.stdout}\n{rf.stderr}")
+    rf_json = _parse_json_stdout(f"{r.name}:refute", rf)
+    verdict = rf_json.get("verdict") or {}
+    _assert_6_of_6_verdict(f"{r.name}:refute", verdict)
+
+    behavior_id = rf_json.get("behavior_id")
+    receipt_id = rf_json.get("receipt_id")
+    record_digest = rf_json.get("record_digest")
+    slot = rf_json.get("slot")
+    expected_slot = f"refutation/{behavior_id}"
+    if not isinstance(behavior_id, str) or not behavior_id:
+        raise RuntimeError(f"[{r.name}] missing behavior_id in refute output")
+    if slot != expected_slot:
+        raise RuntimeError(f"[{r.name}] refute slot mismatch: {slot} != {expected_slot}")
+
+    head_file = tmp_cas / "heads" / "refutation" / behavior_id
+    if not head_file.is_file():
+        raise RuntimeError(f"[{r.name}] expected refutation head receipt file missing: {head_file}")
+
+    # 2. LIVE `wrela inspect refutation/<behavior_id> --cas <tmp_cas> --json`
+    ins = subprocess.run(
+        [str(wrela), "inspect", expected_slot, "--cas", str(tmp_cas), "--json"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if ins.returncode != 0:
+        raise RuntimeError(f"[{r.name}] wrela inspect {expected_slot} failed (rc={ins.returncode}):\n{ins.stdout}\n{ins.stderr}")
+    ins_json = _parse_json_stdout(f"{r.name}:inspect", ins)
+    if ins_json.get("kind") != "verified_head":
+        raise RuntimeError(f"[{r.name}] inspect kind != verified_head: {ins_json.get('kind')}")
+    if ins_json.get("slot") != expected_slot:
+        raise RuntimeError(f"[{r.name}] inspect slot mismatch: {ins_json.get('slot')} != {expected_slot}")
+    if ins_json.get("kernel_id_matches") is not True:
+        raise RuntimeError(f"[{r.name}] inspect kernel_id_matches != true")
+    if (ins_json.get("head") or {}).get("record_digest") != record_digest:
+        raise RuntimeError(f"[{r.name}] inspect head record_digest mismatch vs refute record_digest")
+    target_rec = ins_json.get("target") or {}
+    if target_rec.get("kind") != "refutation_admission":
+        raise RuntimeError(f"[{r.name}] inspect target kind != refutation_admission: {target_rec.get('kind')}")
+    if target_rec.get("sandboxed") is not True or target_rec.get("kernels_ok") != 6 or target_rec.get("kernels_total") != 6:
+        raise RuntimeError(f"[{r.name}] inspect target receipt failed 6/6 sandboxed check: {target_rec}")
+    if set(target_rec.get("kernel_names") or []) != EXPECTED_KERNELS:
+        raise RuntimeError(f"[{r.name}] inspect target kernel_names mismatch: {target_rec.get('kernel_names')}")
+
+    elapsed = round(time.time() - t0, 2)
+    return {
+        "label": r.name,
+        "mode": "wrela refute + inspect",
+        "behavior_id": behavior_id,
+        "receipt_id": receipt_id,
+        "slot": expected_slot,
+        "record_digest": record_digest,
+        "sandboxed": True,
+        "kernels_passed": "6/6",
+        "elapsed_s": elapsed,
+    }
+
+
+def verify_live_cheat_rejected_zero_cas_pollution(c: CheatTarget, tmp_cheat_cas: Path) -> Dict[str, object]:
+    wrela = _require_wrela_bin()
+    t0 = time.time()
+    prog_path = c.out_dir / "prog.bin"
+    cost_csv = (c.out_dir / "cost.txt").read_text(encoding="utf-8").strip()
+    sol_path = c.out_dir / "Solution.lean"
+
+    proc = subprocess.run(
+        [
+            str(wrela), "admit",
+            "--spec", str(c.spec_path),
+            "--bin", str(prog_path),
+            "--cost", cost_csv,
+            "--solution-lean", str(sol_path),
+            "--promote",
+            "--cas", str(tmp_cheat_cas),
+            "--json",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode == 0:
+        raise RuntimeError(f"[{c.name}] ADVERSARIAL CHEAT UNEXPECTEDLY ADMITTED:\n{proc.stdout}\n{proc.stderr}")
+
+    # Assert ZERO `.cas/` pollution (no heads, no objects, no files created under tmp_cheat_cas).
+    polluted = [str(p.relative_to(tmp_cheat_cas)) for p in tmp_cheat_cas.rglob("*") if p.is_file()] if tmp_cheat_cas.exists() else []
+    if polluted:
+        raise RuntimeError(f"[{c.name}] CHEAT REJECTION POLLUTED .cas/: {polluted}")
+
+    return {
+        "label": c.name,
+        "mode": "wrela admit --promote (cheat rejection)",
+        "rejected": True,
+        "exit_code": proc.returncode,
+        "cas_files_created": 0,
+        "elapsed_s": round(time.time() - t0, 2),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Hardened `bwrap`-Sandboxed 6/6-Kernel Verification for Cheat Counterexamples
 # ---------------------------------------------------------------------------
 
 EMITTER_MAIN_RS = r'''
 use std::env;
 use std::fs;
-use wrela_spec::{
-    AxisBound, CostBound, check_source, emit_v3_challenge_lean, emit_v3_refute_challenge_lean,
-    emit_v3_spec_lean, emit_wrela_spec_lean,
-};
-
-fn parse_cost_csv(csv: &str) -> CostBound {
-    let vals: Vec<u64> = csv
-        .trim()
-        .split(',')
-        .map(|s| s.trim().parse::<u64>().expect("valid u64 in cost.txt"))
-        .collect();
-    assert_eq!(vals.len(), 20, "cost.txt must have 20 comma-separated fields");
-    let mk = |off: usize| AxisBound {
-        lin_num: vals[off],
-        lin_den: vals[off + 1],
-        log_mul: vals[off + 2],
-        quad_mul: vals[off + 3],
-        const_val: vals[off + 4],
-    };
-    CostBound {
-        alu: mk(0),
-        mem: mk(5),
-        branch: mk(10),
-        mul_div: mk(15),
-    }
-}
+use wrela_spec::{check_source, emit_v3_spec_lean};
 
 fn parse_prog_bin(path: &str) -> Vec<u32> {
     let bytes = fs::read(path).expect("read prog.bin");
@@ -431,67 +734,43 @@ fn parse_prog_bin(path: &str) -> Vec<u32> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 4 {
-        eprintln!("usage: emitter <v3-pos|v3-refute|v2-refute|v3-cex> <spec.wrela> <out.lean> [prog.bin cost.txt [thm_name words_def]]");
+    if args.len() != 7 || args[1] != "v3-cex" {
+        eprintln!("usage: emitter v3-cex <spec.wrela> <out.lean> <prog.bin> <thm_name> <words_def>");
         std::process::exit(2);
     }
-    let mode = &args[1];
     let spec_path = &args[2];
     let out_path = &args[3];
+    let words = parse_prog_bin(&args[4]);
+    let thm_name = &args[5];
+    let words_def = &args[6];
     let src = fs::read_to_string(spec_path).expect("read spec");
     let checked = check_source(&src, b"").expect("check_source");
-
-    let lean_out = match mode.as_str() {
-        "v3-pos" => {
-            let words = parse_prog_bin(&args[4]);
-            let cost_csv = fs::read_to_string(&args[5]).expect("read cost.txt");
-            let cost = parse_cost_csv(&cost_csv);
-            let spec_v3 = checked.lowered_v3.as_ref().expect("v3 spec");
-            let deploy_v3 = checked.deploy_budget_v3.as_ref().expect("v3 deploy");
-            emit_v3_challenge_lean(spec_v3, deploy_v3, &words, &cost).expect("emit_v3_challenge_lean")
-        }
-        "v3-refute" => {
-            let spec_v3 = checked.lowered_v3.as_ref().expect("v3 spec");
-            emit_v3_refute_challenge_lean(spec_v3)
-        }
-        "v2-refute" => {
-            let spec_v2 = emit_wrela_spec_lean(&checked.lowered);
-            format!(
-                "import Wrela.Constitution.Lift\n\ntheorem spec_impossible :\n    Wrela.Constitution.Lift.SpecImpossible {spec_v2} := sorry\n"
-            )
-        }
-        "v3-cex" => {
-            let words = parse_prog_bin(&args[4]);
-            let thm_name = &args[5];
-            let words_def = &args[6];
-            let spec_v3 = checked.lowered_v3.as_ref().expect("v3 spec");
-            let spec_term = emit_v3_spec_lean(spec_v3);
-            let words_lit: Vec<String> = words.iter().map(|w| format!("0x{w:08x}#32")).collect();
-            format!(
-                "import Wrela.Constitution.V3Semantics\n\n\
-                 def {words_def} : List (BitVec 32) := sorry\n\n\
-                 theorem {words_def}_exact : {words_def} = [{}] := sorry\n\n\
-                 theorem {thm_name} :\n    ∀ cb : Wrela.Constitution.CostBound,\n      ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) {words_def} cb := sorry\n",
-                words_lit.join(", ")
-            )
-        }
-        other => panic!("unknown mode {other}"),
-    };
+    let spec_v3 = checked.lowered_v3.as_ref().expect("v3 spec");
+    let spec_term = emit_v3_spec_lean(spec_v3);
+    let words_lit: Vec<String> = words.iter().map(|w| format!("0x{w:08x}#32")).collect();
+    let lean_out = format!(
+        "import Wrela.Constitution.V3Semantics\n\n\
+         def {words_def} : List (BitVec 32) := sorry\n\n\
+         theorem {words_def}_exact : {words_def} = [{}] := sorry\n\n\
+         theorem {thm_name} :\n    ∀ cb : Wrela.Constitution.CostBound,\n      ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) {words_def} cb := sorry\n",
+        words_lit.join(", ")
+    );
     fs::write(out_path, lean_out).expect("write Challenge.lean");
 }
 '''
 
 
-def build_spec_emitter(work_root: Path) -> Path:
-    crate_dir = work_root / "wrela_v3_e2e_emitter"
+def build_cex_emitter(work_root: Path) -> Path:
+    """Build tiny `v3-cex` emitter strictly inside `work_root` (zero host/tmp leftovers)."""
+    crate_dir = work_root / "wrela_v3_cex_emitter"
     (crate_dir / "src").mkdir(parents=True, exist_ok=True)
     cargo_toml = (
-        '[package]\nname = "wrela_v3_e2e_emitter"\nversion = "0.1.0"\nedition = "2024"\n\n'
+        '[package]\nname = "wrela_v3_cex_emitter"\nversion = "0.1.0"\nedition = "2024"\n\n'
         f'[dependencies]\nwrela-spec = {{ path = "{REPO_ROOT / "crates/wrela-spec"}" }}\n'
     )
     (crate_dir / "Cargo.toml").write_text(cargo_toml, encoding="utf-8")
     (crate_dir / "src/main.rs").write_text(EMITTER_MAIN_RS, encoding="utf-8")
-    target_dir = Path("/tmp/wrela_v3_e2e_emitter_target")
+    target_dir = work_root / "emitter_target"
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target_dir)
     proc = subprocess.run(
@@ -502,23 +781,181 @@ def build_spec_emitter(work_root: Path) -> Path:
         text=True,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"Failed building wrela-spec emitter:\n{proc.stdout}\n{proc.stderr}")
-    return target_dir / "debug/wrela_v3_e2e_emitter"
+        raise RuntimeError(f"Failed building wrela-spec v3-cex emitter:\n{proc.stdout}\n{proc.stderr}")
+    return target_dir / "debug/wrela_v3_cex_emitter"
 
 
-# ---------------------------------------------------------------------------
-# 6/6 Paranoid Lean Kernel Verification (`lake comparator --paranoid`)
-# ---------------------------------------------------------------------------
+def _require_bwrap() -> str:
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise RuntimeError("FATAL: `bwrap` (bubblewrap) is required to sandbox Counterexample.lean compilation.")
+    return bwrap
 
-def get_lean_base_path() -> str:
-    proc = subprocess.run(
-        ["lake", "env", "printenv", "LEAN_PATH"],
-        cwd=str(REPO_ROOT),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return proc.stdout.strip()
+
+def _get_lean_toolchain_env() -> Tuple[str, str, str, str]:
+    sysroot = subprocess.check_output(
+        ["lake", "env", "lean", "--print-prefix"], cwd=str(REPO_ROOT), text=True
+    ).strip()
+    lean_base = subprocess.check_output(
+        ["lake", "env", "printenv", "LEAN_PATH"], cwd=str(REPO_ROOT), text=True
+    ).strip()
+    lean_bin = subprocess.check_output(
+        ["lake", "env", "which", "lean"], cwd=str(REPO_ROOT), text=True
+    ).strip()
+    leanexport_bin = subprocess.check_output(
+        ["lake", "env", "which", "leanexport"], cwd=str(REPO_ROOT), text=True
+    ).strip()
+    return sysroot, lean_base, lean_bin, leanexport_bin
+
+
+def _run_bounded_capture(
+    cmd: Sequence[str],
+    *,
+    timeout: int,
+    max_stdout_bytes: int,
+    max_stderr_bytes: Optional[int] = None,
+    stdout_path: Optional[Path] = None,
+    merge_stderr: bool = False,
+) -> Tuple[int, str, str, Optional[str]]:
+    stderr_arg = subprocess.STDOUT if merge_stderr else subprocess.PIPE
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr_arg)
+    sel = selectors.DefaultSelector()
+    out_buf = bytearray()
+    err_buf = bytearray()
+    out_count = 0
+    err_count = 0
+    limit_err: Optional[str] = None
+    deadline = time.monotonic() + timeout
+    out_fh = stdout_path.open("wb") if stdout_path is not None else None
+    try:
+        assert proc.stdout is not None
+        os.set_blocking(proc.stdout.fileno(), False)
+        sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+        if not merge_stderr and proc.stderr is not None:
+            os.set_blocking(proc.stderr.fileno(), False)
+            sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                limit_err = f"timed out after {timeout}s"
+                proc.kill()
+                break
+            events = sel.select(timeout=min(0.25, remaining))
+            for key, _ in events:
+                tag = key.data
+                fd = key.fileobj.fileno()
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    key.fileobj.close()
+                    continue
+                if tag == "stdout":
+                    out_count += len(chunk)
+                    if out_count > max_stdout_bytes:
+                        limit_err = f"stdout exceeded capture limit ({max_stdout_bytes} bytes)"
+                        proc.kill()
+                        break
+                    if out_fh is not None:
+                        out_fh.write(chunk)
+                    else:
+                        out_buf.extend(chunk)
+                else:
+                    err_cap = max_stderr_bytes if max_stderr_bytes is not None else max_stdout_bytes
+                    err_count += len(chunk)
+                    if err_count > err_cap:
+                        limit_err = f"stderr exceeded capture limit ({err_cap} bytes)"
+                        proc.kill()
+                        break
+                    err_buf.extend(chunk)
+            if limit_err is not None:
+                break
+
+        for key in list(sel.get_map().values()):
+            sel.unregister(key.fileobj)
+            try:
+                key.fileobj.close()
+            except OSError:
+                pass
+
+        rem_wait = max(1.0, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=rem_wait if limit_err is None else 5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+            if limit_err is None:
+                limit_err = f"timed out after {timeout}s"
+        return (
+            rc,
+            out_buf.decode("utf-8", errors="replace"),
+            err_buf.decode("utf-8", errors="replace"),
+            limit_err,
+        )
+    finally:
+        sel.close()
+        if out_fh is not None:
+            out_fh.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def _build_bwrap_cmd(
+    sysroot: str,
+    lean_base: str,
+    extra_ro_dirs: Sequence[str],
+    work_dir: Path,
+    inner_cmd: Sequence[str],
+    *,
+    writable_work: bool,
+) -> List[str]:
+    bwrap = _require_bwrap()
+    cmd: List[str] = [
+        bwrap,
+        "--ro-bind", "/", "/",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/home",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/root",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/tmp",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/var",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/run",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--clearenv",
+        "--unshare-all",
+        "--new-session",
+        "--die-with-parent",
+    ]
+    seen: Set[str] = set()
+    for raw_dir in [sysroot, *extra_ro_dirs, *lean_base.split(":")]:
+        if not raw_dir:
+            continue
+        for candidate in (raw_dir, os.path.realpath(raw_dir)):
+            if candidate and os.path.isdir(candidate) and candidate not in seen:
+                seen.add(candidate)
+                cmd.extend(["--ro-bind", candidate, candidate])
+
+    work_flag = "--bind" if writable_work else "--ro-bind"
+    path_dirs = [f"{sysroot}/bin", *extra_ro_dirs, "/usr/bin", "/bin"]
+    cmd.extend([
+        work_flag, str(work_dir.resolve()), "/tmp/work",
+        "--chdir", "/tmp/work",
+        "--setenv", "HOME", "/tmp",
+        "--setenv", "PATH", ":".join(path_dirs),
+        "--setenv", "LEAN_PATH", f"{sysroot}/lib/lean:{lean_base}:/tmp/work",
+        "--",
+        *inner_cmd,
+    ])
+    return cmd
+
+
+def _assert_no_symlinks(directory: Path) -> None:
+    for entry in directory.rglob("*"):
+        if entry.is_symlink():
+            raise RuntimeError(f"security violation: sandboxed Lean created symlink `{entry}`")
 
 
 def audit_ndjson_axioms(export_path: Path) -> List[str]:
@@ -555,52 +992,70 @@ def audit_ndjson_axioms(export_path: Path) -> List[str]:
     return sorted(set(axioms))
 
 
-def run_6_kernel_comparator(
+def run_bwrap_6_kernel_counterexample(
     label: str,
     challenge_lean: Path,
     solution_lean: Path,
     defs: Sequence[str],
     thms: Sequence[str],
-    lean_base: str,
+    toolchain: Tuple[str, str, str, str],
     work_root: Path,
 ) -> Dict[str, object]:
     t0 = time.time()
+    sysroot, lean_base, lean_bin, leanexport_bin = toolchain
+    extra_ro = [str(Path(lean_bin).parent), str(Path(leanexport_bin).parent)]
+
     case_dir = work_root / f"cmp_{label}"
     case_dir.mkdir(parents=True, exist_ok=True)
-    ch_src = case_dir / "Challenge.lean"
-    sol_src = case_dir / "Solution.lean"
-    shutil.copy2(challenge_lean, ch_src)
-    shutil.copy2(solution_lean, sol_src)
+    shutil.copy2(challenge_lean, case_dir / "Challenge.lean")
+    shutil.copy2(solution_lean, case_dir / "Solution.lean")
 
-    env = os.environ.copy()
-    env["LEAN_PATH"] = f"{lean_base}:{case_dir}"
-
-    for mod_name, src_path in [("Challenge", ch_src), ("Solution", sol_src)]:
-        olean_path = case_dir / f"{mod_name}.olean"
-        p = subprocess.run(
-            ["lake", "env", "lean", f"--root={case_dir}", "-o", str(olean_path), str(src_path)],
-            cwd=str(REPO_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
+    # 1. Hardened `bwrap` compilation (`lean -o`) with writable `/tmp/work` only
+    for mod_name in ("Challenge", "Solution"):
+        compile_cmd = _build_bwrap_cmd(
+            sysroot,
+            lean_base,
+            extra_ro,
+            case_dir,
+            [lean_bin, "--root=/tmp/work", "-o", f"/tmp/work/{mod_name}.olean", f"/tmp/work/{mod_name}.lean"],
+            writable_work=True,
         )
-        if p.returncode != 0:
-            raise RuntimeError(f"[{label}] lean compile failed for {mod_name}:\n{p.stdout}\n{p.stderr}")
+        crc, cout, _, climit = _run_bounded_capture(
+            compile_cmd,
+            timeout=180,
+            max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
+            merge_stderr=True,
+        )
+        if climit is not None or crc != 0:
+            raise RuntimeError(f"[{label}] bwrap lean -o failed for {mod_name} (rc={crc}, limit={climit}):\n{cout}")
+        _assert_no_symlinks(case_dir)
+        olean = case_dir / f"{mod_name}.olean"
+        if not olean.is_file() or olean.is_symlink():
+            raise RuntimeError(f"[{label}] expected regular .olean at {olean}")
 
+    # 2. Hardened `bwrap` cone export (`leanexport`) with `/tmp/work` strictly `--ro-bind`
     export_syms = list(LEAN_SPECIAL_CONSTS) + list(defs) + list(thms)
-    ch_exp = case_dir / "challenge.ndjson"
-    sol_exp = case_dir / "solution.ndjson"
-    for mod_name, exp_path in [("Challenge", ch_exp), ("Solution", sol_exp)]:
-        p = subprocess.run(
-            ["lake", "env", "leanexport", mod_name, "--"] + export_syms,
-            cwd=str(REPO_ROOT),
-            env=env,
-            capture_output=True,
-            text=True,
+    ch_exp = work_root / f"{label}_challenge.ndjson"
+    sol_exp = work_root / f"{label}_solution.ndjson"
+    for mod_name, exp_path in (("Challenge", ch_exp), ("Solution", sol_exp)):
+        export_cmd = _build_bwrap_cmd(
+            sysroot,
+            lean_base,
+            extra_ro,
+            case_dir,
+            [leanexport_bin, mod_name, "--", *export_syms],
+            writable_work=False,
         )
-        if p.returncode != 0:
-            raise RuntimeError(f"[{label}] leanexport failed for {mod_name}:\n{p.stdout}\n{p.stderr}")
-        exp_path.write_text(p.stdout, encoding="utf-8")
+        erc, _, eerr, elimit = _run_bounded_capture(
+            export_cmd,
+            timeout=180,
+            max_stdout_bytes=MAX_LEANEXPORT_CAPTURE_BYTES,
+            max_stderr_bytes=MAX_LEAN_CAPTURE_BYTES,
+            stdout_path=exp_path,
+            merge_stderr=False,
+        )
+        if elimit is not None or erc != 0:
+            raise RuntimeError(f"[{label}] bwrap leanexport failed for {mod_name} (rc={erc}, limit={elimit}):\n{eerr}")
 
     axioms_used = audit_ndjson_axioms(sol_exp)
 
@@ -611,9 +1066,11 @@ def run_6_kernel_comparator(
         "theorem_names": list(thms),
         "permitted_axioms": sorted(ALLOWED_AXIOMS),
     }
-    cfg_path = case_dir / "config.json"
+    cfg_path = work_root / f"{label}_config.json"
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
+    env = os.environ.copy()
+    env["LEAN_PATH"] = f"{lean_base}:{case_dir}"
     p = subprocess.run(
         [
             "lake", "comparator", "--paranoid", "--json",
@@ -629,15 +1086,7 @@ def run_6_kernel_comparator(
     if p.returncode != 0:
         raise RuntimeError(f"[{label}] lake comparator failed (rc={p.returncode}):\n{p.stdout}\n{p.stderr}")
 
-    # Comparator may print non-JSON progress lines before/after the final JSON object.
-    json_blob = p.stdout.strip()
-    if not json_blob.startswith("{"):
-        idx = json_blob.find("{")
-        if idx < 0:
-            raise RuntimeError(f"[{label}] No JSON in comparator output:\n{p.stdout}\n{p.stderr}")
-        json_blob = json_blob[idx:]
-    data = json.loads(json_blob)
-
+    data = _parse_json_stdout(label, p)
     judgement = data.get("judgement")
     sandboxed = data.get("sandboxed")
     report = data.get("report", {})
@@ -660,29 +1109,16 @@ def run_6_kernel_comparator(
     if failed_k:
         raise RuntimeError(f"[{label}] Kernels failed: {failed_k}")
 
-    elapsed = time.time() - t0
     return {
         "label": label,
+        "mode": "bwrap + lake comparator --paranoid",
         "judgement": judgement,
-        "sandboxed": sandboxed,
+        "sandboxed": True,
+        "bwrap_compile_and_export": True,
         "kernels_passed": f"{len(kernel_map)}/{len(EXPECTED_KERNELS)}",
         "axioms": axioms_used,
-        "elapsed_s": round(elapsed, 2),
+        "elapsed_s": round(time.time() - t0, 2),
     }
-
-
-def verify_cheat_rejected(label: str, solution_lean: Path, lean_base: str) -> None:
-    env = os.environ.copy()
-    env["LEAN_PATH"] = lean_base
-    p = subprocess.run(
-        ["lake", "env", "lean", str(solution_lean)],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    if p.returncode == 0:
-        raise RuntimeError(f"[{label}] ADVERSARIAL CHEAT UNEXPECTEDLY COMPILED!")
 
 
 # ---------------------------------------------------------------------------
@@ -876,7 +1312,7 @@ def u64_to_i64(w: int) -> int:
 def run_all_qemu_tests() -> Dict[str, int]:
     counts: Dict[str, int] = {}
 
-    # 1. bytes_filter live QEMU tests
+    # 1. bytes_filter live QEMU tests (4 vectors)
     bf_prog = (SCRIPT_DIR / "bytes_filter/prog.bin").read_bytes()
     bf_cases = [
         (b"\x0a", 5),
@@ -895,7 +1331,7 @@ def run_all_qemu_tests() -> Dict[str, int]:
         assert got == exp, f"bytes_filter QEMU mismatch: got {got!r} != exp {exp!r}"
     counts["bytes_filter"] = len(bf_cases)
 
-    # 2. ml_scorer live QEMU tests
+    # 2. ml_scorer live QEMU tests (6 vectors)
     ml_prog = (SCRIPT_DIR / "ml_scorer/prog.bin").read_bytes()
     ml_cases = [
         [0],
@@ -912,7 +1348,6 @@ def run_all_qemu_tests() -> Dict[str, int]:
         sc_w, dec_w = struct.unpack("<2Q", out_raw)
         got_sc = u64_to_i64(sc_w)
         dot = sum(r * (60 if i % 2 == 0 else -40) for i, r in enumerate(feats))
-        # Truncating toward zero division matching Int.tdiv / RV64 DIV
         q = int(dot / 1000) if dot >= 0 else -((-dot) // 1000)
         exp_sc = max(0, min(1000, 500 + q))
         exp_dec = 1 if exp_sc >= 500 else 0
@@ -923,19 +1358,18 @@ def run_all_qemu_tests() -> Dict[str, int]:
     assert abs(ml_scores[-2] - ml_scores[-1]) <= 50, "ml_scorer Lipschitz check failed on QEMU"
     counts["ml_scorer"] = len(ml_cases)
 
-    # 3. sealed_auction_array live QEMU tests (all 6 control paths + self-stabilization!)
+    # 3. sealed_auction_array live QEMU tests (9 vectors: all 6 control paths + self-stabilization)
     sa_prog = (SCRIPT_DIR / "sealed_auction_array/prog.bin").read_bytes()
     sa_cases = [
-        # (state6, cmd, a0, a1, exp_status, exp_reply, exp_post6)
-        ([0, 0, 0, 0, 0, 0], 0, 2, 500, 0, 0, [0, 0, 500, 0, 0, 0]),          # bid accept slot 2
-        ([0, 0, 500, 0, 0, 0], 0, 0, 500, 0, 0, [500, 0, 500, 0, 0, 0]),      # bid accept slot 0 (tie)
-        ([500, 0, 500, 0, 0, 0], 0, 4, 999, 1, 0, [500, 0, 500, 0, 0, 0]),    # bid OOB reject
-        ([500, 0, 500, 0, 0, 0], 1, 0, 0, 0, 0, [500, 0, 500, 0, 1, 0]),      # close tie -> smallest key 0
-        ([10, 20, 100, 50, 0, 0], 1, 0, 0, 0, 2, [10, 20, 100, 50, 1, 2]),    # close unique max -> 2
-        ([10, 20, 100, 50, 1, 2], 0, 1, 999, 1, 0, [10, 20, 100, 50, 1, 2]),  # bid after close reject
-        ([10, 20, 100, 50, 1, 2], 1, 0, 0, 1, 0, [10, 20, 100, 50, 1, 2]),    # double close reject
-        ([7, 99, 3, 99, 5, 777], 1, 0, 0, 0, 1, [7, 99, 3, 99, 1, 1]),        # corrupted closed=5 -> 1-step recovery!
-        ([10, 20, 100, 50, 0, 0], 9, 0, 0, 1, 0, [10, 20, 100, 50, 0, 0]),    # unknown cmd reject
+        ([0, 0, 0, 0, 0, 0], 0, 2, 500, 0, 0, [0, 0, 500, 0, 0, 0]),
+        ([0, 0, 500, 0, 0, 0], 0, 0, 500, 0, 0, [500, 0, 500, 0, 0, 0]),
+        ([500, 0, 500, 0, 0, 0], 0, 4, 999, 1, 0, [500, 0, 500, 0, 0, 0]),
+        ([500, 0, 500, 0, 0, 0], 1, 0, 0, 0, 0, [500, 0, 500, 0, 1, 0]),
+        ([10, 20, 100, 50, 0, 0], 1, 0, 0, 0, 2, [10, 20, 100, 50, 1, 2]),
+        ([10, 20, 100, 50, 1, 2], 0, 1, 999, 1, 0, [10, 20, 100, 50, 1, 2]),
+        ([10, 20, 100, 50, 1, 2], 1, 0, 0, 1, 0, [10, 20, 100, 50, 1, 2]),
+        ([7, 99, 3, 99, 5, 777], 1, 0, 0, 0, 1, [7, 99, 3, 99, 1, 1]),
+        ([10, 20, 100, 50, 0, 0], 9, 0, 0, 1, 0, [10, 20, 100, 50, 0, 0]),
     ]
     for st6, cmd, a0, a1, exp_st, exp_rep, exp_post in sa_cases:
         r10, r11, r12, out_raw = run_prog_on_qemu(sa_prog, st6, x12=cmd, x13=a0, x14=a1, out_bytes_len=48)
@@ -945,7 +1379,7 @@ def run_all_qemu_tests() -> Dict[str, int]:
         )
     counts["sealed_auction_array"] = len(sa_cases)
 
-    # 4. dbsp_running_sum_compact live QEMU tests
+    # 4. dbsp_running_sum_compact live QEMU tests (3 vectors)
     db_prog = (SCRIPT_DIR / "dbsp_running_sum_compact/prog.bin").read_bytes()
     db_cases = [
         ([0, 0, 0, 0], [(0, 1)]),
@@ -974,9 +1408,7 @@ def run_all_qemu_tests() -> Dict[str, int]:
         )
     counts["dbsp_running_sum_compact"] = len(db_cases)
 
-    # 5. Live QEMU demonstration on the leaky auction binary:
-    # Single-run functional output matches on BOTH secret-swapped runs (winner = 2),
-    # showing why functional testing alone misses timing leaks that Lean DeclassifyingNI catches!
+    # 5. Live QEMU demonstration on the leaky auction binary (2 vectors)
     leak_prog = (SCRIPT_DIR / "cheats/cheat_sealed_auction_branch_leak/prog.bin").read_bytes()
     for bids in ([10, 20, 100, 0], [20, 10, 100, 0]):
         r10, r11, r12, out_raw = run_prog_on_qemu(leak_prog, bids + [0, 0], x12=1, out_bytes_len=48)
@@ -987,16 +1419,32 @@ def run_all_qemu_tests() -> Dict[str, int]:
     return counts
 
 
+def assert_clean_workspace(had_root_cas_before: bool) -> None:
+    """Confirm zero `.cas/`, `.scratch/`, `.olean`, or `__pycache__` leftovers in suite."""
+    leftovers: List[str] = []
+    for p in SCRIPT_DIR.rglob("*"):
+        if p.name in {".cas", ".scratch", "__pycache__"} or p.suffix in {".olean", ".pyc"}:
+            leftovers.append(str(p.relative_to(REPO_ROOT)))
+    if not had_root_cas_before and (REPO_ROOT / ".cas").exists():
+        leftovers.append(".cas")
+    if leftovers:
+        raise RuntimeError(f"Workspace hygiene violation: leftover temporary files found: {leftovers}")
+
+
 # ---------------------------------------------------------------------------
 # Main Orchestration
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Generate and verify Bridge-4A-V3-E2E artifacts (6/6 kernels + QEMU).")
+    ap = argparse.ArgumentParser(
+        description="Generate and verify Bridge-4A-V3-E2E artifacts LIVE via wrela CLI (6/6 kernels + bwrap + QEMU)."
+    )
     ap.add_argument("--generate-only", action="store_true", help="Only write deterministic prog.bin and cost.txt files.")
     args = ap.parse_args()
 
-    print("=== [1/6] Generating & checking deterministic prog.bin + cost.txt ===")
+    had_root_cas_before = (REPO_ROOT / ".cas").exists()
+
+    print("=== [1/7] Generating & checking deterministic prog.bin + cost.txt ===")
     for t in POSITIVE_TARGETS:
         write_prog_and_cost(t.out_dir, t.words, t.cost)
         verify_prog_matches_lean(t.out_dir / "Solution.lean", t.words, "candidateWords")
@@ -1011,7 +1459,7 @@ def main() -> int:
         print("Done (--generate-only).")
         return 0
 
-    print("\n=== [2/6] Static soundness scan across all 10 verified Lean proof files ===")
+    print("\n=== [2/7] Static M-1 soundness scan across all 10 verified Lean proof files ===")
     all_proofs = (
         [(t.name, t.out_dir / "Solution.lean") for t in POSITIVE_TARGETS]
         + [(r.name, r.out_dir / "Solution.lean") for r in REFUTE_TARGETS]
@@ -1021,99 +1469,97 @@ def main() -> int:
         static_soundness_scan(path)
         print(f"  CLEAN {label}: {path.relative_to(REPO_ROOT)}")
 
+    _require_wrela_bin()
+    _require_bwrap()
+
+    pos_results: List[Dict[str, object]] = []
+    ref_results: List[Dict[str, object]] = []
+    cheat_reject_results: List[Dict[str, object]] = []
+    cex_results: List[Dict[str, object]] = []
+
     with tempfile.TemporaryDirectory(prefix="wrela_v3_e2e_") as tmp_str:
         work_root = Path(tmp_str)
-        print("\n=== [3/6] Building exact crates/wrela-spec Challenge.lean emitter ===")
-        emitter = build_spec_emitter(work_root)
-        lean_base = get_lean_base_path()
-        print(f"  Emitter ready: {emitter}")
+        tmp_cas = work_root / "cas"
+        tmp_cheat_cas = work_root / "cheat_cas"
+        tmp_cas.mkdir(parents=True, exist_ok=True)
+        tmp_cheat_cas.mkdir(parents=True, exist_ok=True)
 
-        print("\n=== [4/6] Running 6/6 paranoid Lean kernel verification (lake comparator --paranoid) ===")
-        results: List[Dict[str, object]] = []
-
-        # 4a. Positive RV64IM proofs (4 targets)
+        print(f"\n=== [3/7] LIVE `wrela try-proof` + `wrela admit --promote` + `wrela inspect` (4/4 positive targets) ===")
         for t in POSITIVE_TARGETS:
-            ch = work_root / f"ch_{t.name}.lean"
-            subprocess.run(
-                [str(emitter), "v3-pos", str(t.spec_path), str(ch),
-                 str(t.out_dir / "prog.bin"), str(t.out_dir / "cost.txt")],
-                check=True,
+            res = run_live_positive_target(t, tmp_cas)
+            pos_results.append(res)
+            print(
+                f"  ADMITTED+INSPECTED {res['kernels_passed']} sandboxed={res['sandboxed']} "
+                f"{t.name} slot={res['slot']} ({res['elapsed_s']}s)"
             )
-            res = run_6_kernel_comparator(
-                label=t.name,
-                challenge_lean=ch,
-                solution_lean=t.out_dir / "Solution.lean",
-                defs=["candidateWords", "candidateCostBound"],
-                thms=[
-                    "candidate_words_exact",
-                    "candidate_cost_exact",
-                    "candidate_total_correct",
-                    "candidate_budget_ok",
-                    "spec_non_vacuous",
-                ],
-                lean_base=lean_base,
-                work_root=work_root,
-            )
-            results.append(res)
-            print(f"  ACCEPTED {res['kernels_passed']} sandboxed={res['sandboxed']} {t.name} ({res['elapsed_s']}s) axioms={res['axioms']}")
 
-        # 4b. Refutation proofs (4 targets: 2 v2-Lift + 2 v3-Semantics)
+        print(f"\n=== [4/7] LIVE `wrela refute` + `wrela inspect` (4/4 refutation targets) ===")
         for r in REFUTE_TARGETS:
-            ch = work_root / f"ch_{r.name}.lean"
-            mode = "v2-refute" if r.kind == "v2" else "v3-refute"
-            subprocess.run([str(emitter), mode, str(r.spec_path), str(ch)], check=True)
-            res = run_6_kernel_comparator(
-                label=r.name,
-                challenge_lean=ch,
-                solution_lean=r.out_dir / "Solution.lean",
-                defs=[],
-                thms=["spec_impossible"],
-                lean_base=lean_base,
-                work_root=work_root,
+            res = run_live_refute_target(r, tmp_cas)
+            ref_results.append(res)
+            print(
+                f"  REFUTED+INSPECTED {res['kernels_passed']} sandboxed={res['sandboxed']} "
+                f"{r.name} slot={res['slot']} ({res['elapsed_s']}s)"
             )
-            results.append(res)
-            print(f"  ACCEPTED {res['kernels_passed']} sandboxed={res['sandboxed']} {r.name} ({res['elapsed_s']}s) axioms={res['axioms']}")
 
-        # 4c. Machine-checked cheat Counterexample disproofs (`¬ TotalCorrectV3Spec`, 2 targets)
+        print(f"\n=== [5/7] LIVE `wrela admit --promote` cheat rejections + bwrap 6/6 Counterexamples (2/2 cheats) ===")
+        emitter = build_cex_emitter(work_root)
+        toolchain = _get_lean_toolchain_env()
         for c in CHEAT_TARGETS:
+            rej = verify_live_cheat_rejected_zero_cas_pollution(c, tmp_cheat_cas)
+            cheat_reject_results.append(rej)
+            print(
+                f"  REJECTED (rc={rej['exit_code']}, cas_files={rej['cas_files_created']}) "
+                f"{c.name}/Solution.lean ({rej['elapsed_s']}s)"
+            )
+
             ch = work_root / f"ch_{c.name}_cex.lean"
             subprocess.run(
-                [str(emitter), "v3-cex", str(c.spec_path), str(ch),
-                 str(c.out_dir / "prog.bin"), c.counterexample_thm, c.words_def_name],
+                [
+                    str(emitter), "v3-cex", str(c.spec_path), str(ch),
+                    str(c.out_dir / "prog.bin"), c.counterexample_thm, c.words_def_name,
+                ],
                 check=True,
             )
-            res = run_6_kernel_comparator(
+            cex_res = run_bwrap_6_kernel_counterexample(
                 label=f"{c.name}_cex",
                 challenge_lean=ch,
                 solution_lean=c.out_dir / "Counterexample.lean",
                 defs=[c.words_def_name],
                 thms=[f"{c.words_def_name}_exact", c.counterexample_thm],
-                lean_base=lean_base,
+                toolchain=toolchain,
                 work_root=work_root,
             )
-            results.append(res)
-            print(f"  ACCEPTED {res['kernels_passed']} sandboxed={res['sandboxed']} {c.name}_cex ({res['elapsed_s']}s) axioms={res['axioms']}")
+            cex_results.append(cex_res)
+            print(
+                f"  COUNTEREXAMPLE ACCEPTED {cex_res['kernels_passed']} bwrap+sandboxed={cex_res['sandboxed']} "
+                f"{c.name} ({cex_res['elapsed_s']}s) axioms={cex_res['axioms']}"
+            )
 
-        print("\n=== [5/6] Verifying adversarial cheat Solution.lean attempts are REJECTED ===")
-        for c in CHEAT_TARGETS:
-            verify_cheat_rejected(c.name, c.out_dir / "Solution.lean", lean_base)
-            print(f"  REJECTED (as required) {c.name}/Solution.lean")
-
-    print("\n=== [6/6] Running live qemu-riscv64 execution tests on all RV64IM prog.bin binaries ===")
+    print("\n=== [6/7] Running live qemu-riscv64 execution tests (24/24 vectors) ===")
     qemu_counts = run_all_qemu_tests()
+    total_qemu = sum(qemu_counts.values())
     for name, n_cases in qemu_counts.items():
         print(f"  QEMU PASS {name}: {n_cases}/{n_cases} test vectors exact")
+    assert total_qemu == 24, f"Expected 24 QEMU test vectors, ran {total_qemu}"
+
+    print("\n=== [7/7] Verifying zero temporary/.cas/.scratch/.olean/__pycache__ leftovers ===")
+    assert_clean_workspace(had_root_cas_before)
+    print("  CLEAN: zero .cas/, .scratch/, .olean, or __pycache__ leftovers")
 
     print("\n=== SUMMARY: 100% GREEN ===")
     print(json.dumps({
         "status": "PASS",
-        "six_kernel_verified_proofs": len(results),
-        "positive_rv64_proofs": len(POSITIVE_TARGETS),
-        "refutation_proofs": len(REFUTE_TARGETS),
-        "cheat_counterexample_proofs": len(CHEAT_TARGETS),
-        "cheats_rejected": len(CHEAT_TARGETS),
+        "live_wrela_admit_promoted_6_of_6": len(pos_results),
+        "live_wrela_refute_6_of_6": len(ref_results),
+        "live_wrela_cheat_rejections_zero_cas_pollution": len(cheat_reject_results),
+        "bwrap_6_kernel_counterexamples": len(cex_results),
+        "qemu_test_vectors_total": total_qemu,
         "qemu_test_vectors": qemu_counts,
-        "results": results,
+        "positive_results": pos_results,
+        "refutation_results": ref_results,
+        "cheat_rejection_results": cheat_reject_results,
+        "counterexample_results": cex_results,
     }, indent=2))
     return 0
 

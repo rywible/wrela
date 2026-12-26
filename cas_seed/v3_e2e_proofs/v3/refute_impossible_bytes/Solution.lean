@@ -41,6 +41,7 @@ private abbrev targetPure : V3PureSpec :=
     hypers := [] }
 
 private theorem refute_aux : SpecImpossibleV3 (V3Spec.pure targetPure) := by
+  apply Or.inl
   refine ⟨[V3Val.bytes [1, 2]], ?_, ?_⟩
   · constructor
     · decide
@@ -53,8 +54,8 @@ private theorem refute_aux : SpecImpossibleV3 (V3Spec.pure targetPure) := by
     · intro req hreq
       simp only [List.mem_singleton] at hreq
       subst hreq
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp [v3ExprHasTypedQuant, evalV3Expr, v3PureEnv, lookupStr, v3ValToNat?, v3ValOrd]
+      change evalV3Expr 256 (v3PureEnv targetPure [V3Val.bytes [1, 2]] [] none) _ = V3Val.bool true
+      rfl
   · intro out ⟨⟨hlen, hty⟩, hens⟩
     match out with
     | [vOut] =>
@@ -66,12 +67,10 @@ private theorem refute_aux : SpecImpossibleV3 (V3Spec.pure targetPure) := by
         have hlen1 : 0 < bs.length := by omega
         have h1 := hens _ (List.Mem.head _)
         have h2 := hens _ (List.Mem.tail _ (List.Mem.head _))
-        unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux at h1 h2
         have hget0 : bs[0]? = some (bs[0]'hlen1) := List.getElem?_eq_getElem hlen1
         have hlt256 : (bs[0]'hlen1).toNat < 256 := (bs[0]'hlen1).toNat_lt
-        simp only [v3ExprHasTypedQuant] at h1 h2
-        change evalV3Expr 128 (v3PureEnv targetPure [V3Val.bytes [1, 2]] [V3Val.bytes bs]) _ = V3Val.bool true at h1 h2
-        simp [evalV3Expr, v3PureEnv, lookupStr, v3ValToNat?, hget0, v3ValOrd, hlt256] at h1 h2
+        change evalV3Expr 256 (v3PureEnv targetPure [V3Val.bytes [1, 2]] [V3Val.bytes bs] none) _ = V3Val.bool true at h1 h2
+        simp [evalV3Expr, v3PureEnv, V3Env.lookup, lookupStr, v3ValToNat?, hget0, v3ValOrd, hlt256] at h1 h2
         omega
       | _ =>
         unfold V3Val.hasType V3_TYPE_FUEL V3Val.hasTypeBool at hvOut

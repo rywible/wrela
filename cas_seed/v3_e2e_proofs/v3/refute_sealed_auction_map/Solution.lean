@@ -1,19 +1,22 @@
 /-
   refute_sealed_auction_map/Solution.lean:
   Exact 6-kernel v3 behavioral CAS refutation proof (`Wrela.Constitution.V3Semantics.SpecImpossibleV3`)
-  for unmodified `specs/v3/sealed_auction.wrela`, matching the EXACT
+  for `cas_seed/v3_e2e_proofs/v3/impossible_sealed_auction_map.wrela`, matching the EXACT
   `emit_v3_refute_challenge_lean` output from `crates/wrela-spec`.
 
-  Mathematical obstruction proved formally:
-  In `V3Semantics.lean`, `V3Val.hasTypeBool` for `.map keyTy valTy` checks `entries.all ...`,
-  so the empty map `bids = .map []` satisfies `v3MachineDomain` alongside `closed = false` and
-  `winner = 0`. On `cmd = 1` (`close()`), the precondition `!closed` holds (`True`), so the
-  handler enters `.declassify (call "argmax" [var "bids"])`, where `v3ArgExtremum true [] = .err`.
-  Because `ExecV3StmtsAux` requires `v ≠ .err`, NO `V3MachineOut` satisfies `denoteV3MachineValid`,
-  making unmodified `specs/v3/sealed_auction.wrela` formally `SpecImpossibleV3`!
+  Mathematical obstruction proved formally (under Audit-J1 C4 canonical 4-slot `Map` typing):
+  In `V3Semantics.lean`, `V3Val.hasTypeBool` for `.map .u64 .u64` enforces canonical 4-slot keys
+  `[0#64, 1#64, 2#64, 3#64]`, so `initSt = [map [(0,0),(1,0),(2,0),(3,0)], false, 0]` satisfies
+  `v3MachineDomain` (both `(!closed) -> (winner == 0)` and `closed -> (winner >= 4)`).
+  On `cmd = 1` (`close()`), `!closed` holds (`evalV3PredFalse` fails), so `ExecV3StmtsAux`
+  MUST execute the accepting path: `argmax(bids)` returns `0#64`, setting `closed = true` and
+  `winner = 0#64`, which violates the post-state invariant `closed -> (winner >= 4)`.
+  Hence NO `V3MachineOut` satisfies `denoteV3MachineValid ∧ v3MachineDomain out.postState`,
+  proving `SpecImpossibleV3`!
 
-  See `cas_seed/v3_e2e_proofs/v3/sealed_auction_array.wrela` for the repaired fixed-size
-  `Array<U64>[4] secret` formulation verified end-to-end with a constant-time RV64IM binary.
+  (Note: after Audit-J1 C4 fixed empty-map typing in `V3Semantics.lean`, unmodified
+  `specs/v3/sealed_auction.wrela` became satisfiable; this companion spec preserves the
+  sealed-auction map refutation slot by contradicting the 4-slot canonical map key domain.)
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
@@ -24,7 +27,7 @@ namespace RefuteSealedAuctionMapProof
 open Wrela.Constitution.V3Semantics
 
 private abbrev targetMachine : V3MachineSpec :=
-  { name := "SealedAuction"
+  { name := "ImpossibleSealedAuctionMap"
     params := []
     structs := []
     enums := []
@@ -43,7 +46,10 @@ private abbrev targetMachine : V3MachineSpec :=
     invariants :=
       [ V3Expr.binOp V3BinOp.implies
           (V3Expr.unOp V3UnOp.not (V3Expr.var "closed"))
-          (V3Expr.binOp V3BinOp.eq (V3Expr.var "winner") (V3Expr.u64Lit 0#64)) ]
+          (V3Expr.binOp V3BinOp.eq (V3Expr.var "winner") (V3Expr.u64Lit 0#64))
+      , V3Expr.binOp V3BinOp.implies
+          (V3Expr.var "closed")
+          (V3Expr.binOp V3BinOp.ge (V3Expr.var "winner") (V3Expr.u64Lit 4#64)) ]
     recovers := [{ steps := 1, viaHandler := none }]
     hypers :=
       [ { run1 := "run1"
@@ -82,10 +88,16 @@ private abbrev targetMachine : V3MachineSpec :=
             , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
             , V3Stmt.replyOk (V3Expr.var "winner") ] } ] }
 
+private def zeroBidsMap : V3Val :=
+  V3Val.map [(0#64, V3Val.u64 0#64), (1#64, V3Val.u64 0#64), (2#64, V3Val.u64 0#64), (3#64, V3Val.u64 0#64)]
+
+private def initSt : List V3Val :=
+  [zeroBidsMap, V3Val.bool false, V3Val.u64 0#64]
+
 private theorem refute_aux : SpecImpossibleV3 (V3Spec.machine targetMachine) := by
   apply Or.inl
-  refine ⟨[V3Val.map [], V3Val.bool false, V3Val.u64 0#64], 1#64, [], ?_, ?_, ?_⟩
-  · -- 1. v3MachineDomain targetMachine [.map [], .bool false, .u64 0#64]
+  refine ⟨initSt, 1#64, [], ?_, ?_, ?_⟩
+  · -- 1. v3MachineDomain targetMachine initSt
     constructor
     · intro _ h; nomatch h
     constructor
@@ -93,50 +105,94 @@ private theorem refute_aux : SpecImpossibleV3 (V3Spec.machine targetMachine) := 
       have hi3 : i = 0 ∨ i = 1 ∨ i = 2 := by simp at hi; omega
       rcases hi3 with rfl | rfl | rfl <;> rfl
     · intro inv hinv
-      simp only [List.mem_singleton] at hinv
-      subst hinv
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp [v3ExprHasTypedQuant, evalV3Expr, v3MachineStateEnv, lookupStr, v3ValEqAux]
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hinv
+      rcases hinv with rfl | rfl
+      · change evalV3Expr 256 (v3MachineStateEnv targetMachine initSt) _ = V3Val.bool true
+        simp [evalV3Expr, v3MachineStateEnv, initSt, zeroBidsMap, V3Env.lookup, lookupStr, v3ValEqAux]
+      · change evalV3Expr 256 (v3MachineStateEnv targetMachine initSt) _ = V3Val.bool true
+        simp [evalV3Expr, v3MachineStateEnv, initSt, zeroBidsMap, V3Env.lookup, lookupStr, v3ValOrd]
   · -- 2. v3CmdArgsValid targetMachine 1#64 []
     unfold v3CmdArgsValid lookupV3Handler
     refine ⟨rfl, fun i hi _ => by simp at hi⟩
-  · -- 3. No valid transition exists for close() on bids = .map []
-    intro out ⟨hval, _⟩
+  · -- 3. No valid post-state exists for close() on initSt (winner = argmax = 0 violates winner >= 4)
+    intro out ⟨hval, hpostDom⟩
     unfold denoteV3MachineValid lookupV3Handler at hval
     simp only [BitVec.toNat_ofNat, List.find?_cons, List.nil_append,
                List.zipWith_cons_cons, List.zipWith_nil_right, evalV3Params, List.foldl_nil,
                List.append_nil] at hval
-    obtain ⟨res, hexec, _⟩ := hval
+    obtain ⟨res, hexec, hres⟩ := hval
     let env0 : V3Env :=
-      { vars := [("bids", V3Val.map []), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
-        oldVars := [("bids", V3Val.map []), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+      { locals := []
+        vars := [("bids", zeroBidsMap), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
+        oldVars := [("bids", zeroBidsMap), ("closed", V3Val.bool false), ("winner", V3Val.u64 0#64)]
         defs := [], structs := [], enums := [] }
-    have hnotClosed : evalV3Pred env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) := by
-      unfold evalV3Pred V3_EVAL_FUEL evalV3PredAux
-      simp [env0, v3ExprHasTypedQuant, evalV3Expr, lookupStr]
+    let env1 : V3Env :=
+      { env0 with vars := [("bids", zeroBidsMap), ("closed", V3Val.bool true), ("winner", V3Val.u64 0#64)] }
     have hstep1 :
         (evalV3Pred env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) ∧
-          ExecV3StmtsAux 63 env0 [] [] false
+          ExecV3StmtsAux 127 env0 [] [] false
             [ V3Stmt.declassify (V3Expr.call "argmax" [V3Expr.var "bids"]) none none
             , V3Stmt.nextAssign (V3LValue.var "closed") (V3Expr.boolLit true)
             , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
             , V3Stmt.replyOk (V3Expr.var "winner") ] res) ∨
-        (¬ evalV3Pred env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) ∧ res = .reject []) :=
+        (evalV3PredFalse env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) ∧ res = .reject [] true) :=
       hexec
-    rcases hstep1 with ⟨_, hnext⟩ | ⟨hneg, _⟩
-    · have hstep2 :
-          evalV3Expr V3_EVAL_FUEL env0 (V3Expr.call "argmax" [V3Expr.var "bids"]) ≠ V3Val.err ∧
-          ExecV3StmtsAux 62 env0 [] [evalV3Expr V3_EVAL_FUEL env0 (V3Expr.call "argmax" [V3Expr.var "bids"])] false
-            [ V3Stmt.nextAssign (V3LValue.var "closed") (V3Expr.boolLit true)
-            , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
-            , V3Stmt.replyOk (V3Expr.var "winner") ] res :=
-        hnext
-      have herr : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.call "argmax" [V3Expr.var "bids"]) = V3Val.err := rfl
-      exact hstep2.1 herr
-    · exact hneg hnotClosed
+    rcases hstep1 with ⟨_, hnext1⟩ | ⟨hfalse, _⟩
+    · -- Step 2: declassify argmax(bids) = 0#64
+      have harg0 : evalV3Expr V3_EVAL_FUEL env0 (V3Expr.call "argmax" [V3Expr.var "bids"]) = V3Val.u64 0#64 := rfl
+      have hnext2 : ExecV3StmtsAux 126 env0 [] [V3Val.u64 0#64] false
+          [ V3Stmt.nextAssign (V3LValue.var "closed") (V3Expr.boolLit true)
+          , V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
+          , V3Stmt.replyOk (V3Expr.var "winner") ] res := by
+        have h := hnext1.2
+        rw [harg0] at h
+        exact h
+      -- Step 3: next closed = true -> env1
+      have hupd1 : applyV3LValueUpdate env0 (V3LValue.var "closed")
+          (evalV3Expr V3_EVAL_FUEL env0 (V3Expr.boolLit true)) = some env1.vars := rfl
+      have hnext3 : ExecV3StmtsAux 125 env1 [] [V3Val.u64 0#64] false
+          [ V3Stmt.nextAssign (V3LValue.var "winner") (V3Expr.call "argmax" [V3Expr.var "bids"])
+          , V3Stmt.replyOk (V3Expr.var "winner") ] res := by
+        have h := hnext2.2
+        rw [hupd1] at h
+        exact h
+      -- Step 4: next winner = argmax(bids) = 0#64 -> env1
+      have hupd2 : applyV3LValueUpdate env1 (V3LValue.var "winner")
+          (evalV3Expr V3_EVAL_FUEL env1 (V3Expr.call "argmax" [V3Expr.var "bids"])) = some env1.vars := rfl
+      have hnext4 : ExecV3StmtsAux 124 env1 [] [V3Val.u64 0#64] false
+          [ V3Stmt.replyOk (V3Expr.var "winner") ] res := by
+        have h := hnext3.2
+        rw [hupd2] at h
+        exact h
+      -- Step 5: replyOk(winner) -> res = .ok env1 (0#64) [] [0#64] false
+      have hresEq : res = V3StmtResult.ok env1 (V3Val.u64 0#64) [] [V3Val.u64 0#64] false := hnext4.2
+      subst hresEq
+      dsimp only at hres
+      have hext : extractV3StateVals targetMachine.structs targetMachine.enums targetMachine.states env1.vars =
+          some [zeroBidsMap, V3Val.bool true, V3Val.u64 0#64] := rfl
+      have hpostEq : out.postState = [zeroBidsMap, V3Val.bool true, V3Val.u64 0#64] := by
+        have h := hres.2.2.2.1
+        rw [hext, Option.some.injEq] at h
+        exact h.symm
+      -- Post-state violates invariant 2: closed -> (winner >= 4) evaluates to false!
+      have hinv2 := hpostDom.2.2 _ (List.Mem.tail _ (List.Mem.head _))
+      rw [hpostEq] at hinv2
+      change evalV3Expr 256 (v3MachineStateEnv targetMachine [zeroBidsMap, V3Val.bool true, V3Val.u64 0#64]) _ =
+        V3Val.bool true at hinv2
+      have hbad : evalV3Expr 256 (v3MachineStateEnv targetMachine [zeroBidsMap, V3Val.bool true, V3Val.u64 0#64])
+          (V3Expr.binOp V3BinOp.implies (V3Expr.var "closed")
+            (V3Expr.binOp V3BinOp.ge (V3Expr.var "winner") (V3Expr.u64Lit 4#64))) = V3Val.bool false := by
+        simp [evalV3Expr, v3MachineStateEnv, zeroBidsMap, V3Env.lookup, lookupStr, v3ValOrd]
+      rw [hbad] at hinv2
+      cases hinv2
+    · -- Reject branch impossible because !false evaluates to true, not false!
+      change evalV3Expr 256 env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool false at hfalse
+      have ht : evalV3Expr 256 env0 (V3Expr.unOp V3UnOp.not (V3Expr.var "closed")) = V3Val.bool true := rfl
+      rw [ht] at hfalse
+      cases hfalse
 
 end RefuteSealedAuctionMapProof
 
 theorem spec_impossible :
-Wrela.Constitution.V3Semantics.SpecImpossibleV3 (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "SealedAuction", params := [], structs := [], enums := [], defs := [], vocabs := [], states := [{ name := "bids", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec (Wrela.Constitution.V3Semantics.V3Type.map Wrela.Constitution.V3Semantics.V3Type.u64 Wrela.Constitution.V3Semantics.V3Type.u64)), init := none }, { name := "closed", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)) }, { name := "winner", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], effects := [], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)))], recovers := [{ steps := 1, viaHandler := none }], hypers := [{ run1 := "run1", run2 := "run2", body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_inputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_inputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "declassified") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "declassified"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_outputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_outputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "branch_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "branch_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "mem_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "mem_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "cost") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "cost")))) }], handlers := [{ name := "bid", cmdId := 0, params := [⟨"user", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"amount", (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec Wrela.Constitution.V3Semantics.V3Type.u64)⟩], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.index (Wrela.Constitution.V3Semantics.V3LValue.var "bids") (Wrela.Constitution.V3Semantics.V3Expr.var "user")) (Wrela.Constitution.V3Semantics.V3Expr.var "amount")), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }, { name := "close", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.declassify (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")]) none none), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "closed") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "winner"))] }] }) :=
+Wrela.Constitution.V3Semantics.SpecImpossibleV3 (Wrela.Constitution.V3Semantics.V3Spec.machine { name := "ImpossibleSealedAuctionMap", params := [], structs := [], enums := [], defs := [], vocabs := [], states := [{ name := "bids", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec (Wrela.Constitution.V3Semantics.V3Type.map Wrela.Constitution.V3Semantics.V3Type.u64 Wrela.Constitution.V3Semantics.V3Type.u64)), init := none }, { name := "closed", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.bool, init := (some (Wrela.Constitution.V3Semantics.V3Expr.boolLit false)) }, { name := "winner", durability := Wrela.Constitution.V3Semantics.V3Durability.durable, ty := Wrela.Constitution.V3Semantics.V3Type.u64, init := (some (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64)) }], effects := [], externPorts := [], entropies := [], invariants := [(Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 0#64))), (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.var "closed") (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.ge (Wrela.Constitution.V3Semantics.V3Expr.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.u64Lit 4#64)))], recovers := [{ steps := 1, viaHandler := none }], hypers := [{ run1 := "run1", run2 := "run2", body := (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.implies (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_inputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_inputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "declassified") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "declassified"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.and (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "public_outputs") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "public_outputs")) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "branch_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "branch_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "mem_trace") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "mem_trace"))) (Wrela.Constitution.V3Semantics.V3Expr.binOp Wrela.Constitution.V3Semantics.V3BinOp.eq (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run1" "cost") (Wrela.Constitution.V3Semantics.V3Expr.hyperField "run2" "cost")))) }], handlers := [{ name := "bid", cmdId := 0, params := [⟨"user", Wrela.Constitution.V3Semantics.V3Type.u64⟩, ⟨"amount", (Wrela.Constitution.V3Semantics.V3Type.graded false Wrela.Constitution.V3Semantics.V3Secrecy.sec Wrela.Constitution.V3Semantics.V3Type.u64)⟩], okTy := Wrela.Constitution.V3Semantics.V3Type.unit, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.index (Wrela.Constitution.V3Semantics.V3LValue.var "bids") (Wrela.Constitution.V3Semantics.V3Expr.var "user")) (Wrela.Constitution.V3Semantics.V3Expr.var "amount")), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk Wrela.Constitution.V3Semantics.V3Expr.unitLit)] }, { name := "close", cmdId := 1, params := [], okTy := Wrela.Constitution.V3Semantics.V3Type.u64, stmts := [(Wrela.Constitution.V3Semantics.V3Stmt.req (Wrela.Constitution.V3Semantics.V3Expr.unOp Wrela.Constitution.V3Semantics.V3UnOp.not (Wrela.Constitution.V3Semantics.V3Expr.var "closed"))), (Wrela.Constitution.V3Semantics.V3Stmt.declassify (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")]) none none), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "closed") (Wrela.Constitution.V3Semantics.V3Expr.boolLit true)), (Wrela.Constitution.V3Semantics.V3Stmt.nextAssign (Wrela.Constitution.V3Semantics.V3LValue.var "winner") (Wrela.Constitution.V3Semantics.V3Expr.call "argmax" [(Wrela.Constitution.V3Semantics.V3Expr.var "bids")])), (Wrela.Constitution.V3Semantics.V3Stmt.replyOk (Wrela.Constitution.V3Semantics.V3Expr.var "winner"))] }] }) :=
   RefuteSealedAuctionMapProof.refute_aux
