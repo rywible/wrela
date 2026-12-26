@@ -131,9 +131,20 @@ Before claiming a Tier 0 or Tier 1 fix is done, run the real affected pillar in 
 	bash tools/verify_all.sh --pillar <ID> --jobs 3    # ./verify.sh after PR-0
 ```
 
-## High-scrutiny TCB audit triggers
+## Review policy: Greenfield TCB mode (active)
 
-Do not pause execution waiting for human review. Instead, run a dedicated independent scrutiny pass (a fresh auditor agent that did not write the code, plus `scripts/audit_tcb_defs.py` diffs and adversarial probes, or human eyes when an operator chooses to inspect) before landing any change that:
+The TCB is currently in **greenfield mode** (until the operator explicitly switches out of greenfield mode). Keep shipping high-quality, non-vacuous code without multi-round review ceremony or bikeshedding:
+
+- **Hard tier invariants still apply unconditionally** (zero `sorry`/custom `axiom`/`native_decide`/`bv_decide`/`unsafe`/`partial`/`implemented_by`/floats in Lean; `#![forbid(unsafe_code)]`, zero third-party crates, and zero `build.rs` in Tier 0 and Tier 1; `bwrap` + `seccomp`; fail-closed `.cas/` and secret isolation; zero mocks in `./verify.sh`).
+- **Cap review at 1 adversarial review round plus fixes per PR.** Do not pause for human review and do not run multi-round audit loops.
+- **What the 1 adversarial review checks:**
+  1. Real bugs, soundness holes, or boundary violations (with live checks/probes).
+  2. Complete, non-vacuous implementation of every acceptance criterion (AC) for the PR.
+- Fix any real bugs or AC gaps found, verify all required automated gates (`clippy -D warnings`, tests, Lean build, `check_tcb_boundaries.py`, affected `./verify.sh` pillar), and land.
+
+### Post-greenfield high-scrutiny TCB triggers (inactive while greenfield mode is active)
+
+Once the operator switches out of greenfield mode, restore full multi-pass formal scrutiny (`scripts/audit_tcb_defs.py` diffs, deep adversarial probes, or human review) before landing any change that:
 
 - Modifies `core_kernel_id`, `kernel_id.rs`, or the `.cas/` receipt schema.
 - Changes a Lean `def`, `structure`, `inductive`, or top-level constitutional theorem statement in `WrelaCore` or `WrelaTargets`.
