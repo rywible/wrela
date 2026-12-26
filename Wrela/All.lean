@@ -19,6 +19,7 @@ import Wrela.Core.RelationsAndOwnership
 import Wrela.Core.HyperProbReflect
 import Wrela.Constitution.Lift
 import Wrela.Constitution.SpecBridge
+import Wrela.Constitution.V3Semantics
 import Wrela.Constitution.UC
 import Wrela.Constitution.SecHw
 import Wrela.Vocab.Physics
@@ -57,7 +58,10 @@ namespace Wrela.All
     11. v5+ Exotic Physical Substrates (`HybridOde`, `Spiking`, `Quantum`)
     12. v5+ Verified Bare-Metal Devices & ITrees (`Uart16550`, `VirtioBlk`, `Nvme`, `ITree`)
     13. v5+ Reversible Thermodynamics & CRN Swarms (`Reversible`, `PopulationCrn`)
-    14. v4 Constitutional Distributed UC & Hardware Security (`UC`, `SecHw`, `Nvme`).
+    14. v4 Constitutional Distributed UC & Hardware Security (`UC`, `SecHw`, `Nvme`)
+    15. v3+v4+v5+ Unified Lossless `V3Semantics` (`specImpossibleV3_blocks_totalCorrectV3Spec`,
+        `v3_secret_branch_leak_unprovable`, `v3_garden_of_eden_fails_nonVacuous`,
+        `v3_non_productive_stream_fails_totalCorrect`, `v3_tautology_pure_fails_nonVacuous`).
 
     Running `#print axioms Wrela.All.wrela_all_sanity_check` transitively audits the axiom
     closure of the entire Wrela Lean ecosystem in a single kernel query. -/
@@ -265,7 +269,30 @@ theorem wrela_all_sanity_check :
        Wrela.Devices.Nvme.LinearDmaSafe sFinal ∧
        sFinal.dmaRaceOccurred = false ∧
        (Wrela.Devices.Nvme.nvmePowerLoss sFinal).nandMedia 0 = pay0 ∧
-       (Wrela.Devices.Nvme.nvmePowerLoss sFinal).nandMedia 1 = pay1) :=
+       (Wrela.Devices.Nvme.nvmePowerLoss sFinal).nandMedia 1 = pay1) ∧
+    -- 15. v3+v4+v5+ Unified Lossless V3Semantics Soundness & Anti-Vacuity Meta-Theorems
+    (∀ (spec : Wrela.Constitution.V3Semantics.V3Spec),
+      Wrela.Constitution.V3Semantics.SpecImpossibleV3 spec →
+      ∀ (words : List Wrela.Isa.Rv64.InstWord) (cb : Wrela.Constitution.CostBound),
+        ¬ (Wrela.Constitution.V3Semantics.TotalCorrectV3Spec spec words cb ∧
+           Wrela.Constitution.V3Semantics.NonVacuousV3 spec)) ∧
+    (∀ cb : Wrela.Constitution.CostBound,
+      ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec
+          (.machine Wrela.Constitution.V3Semantics.v3SecretBranchMachine)
+          Wrela.Constitution.V3Semantics.v3LeakyMachineProg cb) ∧
+    (¬ Wrela.Constitution.V3Semantics.NonVacuousV3
+        (.machine Wrela.Constitution.V3Semantics.v3GardenOfEdenMachine) ∧
+     Wrela.Constitution.V3Semantics.SpecImpossibleV3
+        (.machine Wrela.Constitution.V3Semantics.v3GardenOfEdenMachine)) ∧
+    (∀ (words : List Wrela.Isa.Rv64.InstWord) (cb : Wrela.Constitution.CostBound),
+      ¬ Wrela.Constitution.V3Semantics.TotalCorrectV3Spec
+          (.stream Wrela.Constitution.V3Semantics.v3NonProductiveStream) words cb ∧
+      ¬ Wrela.Constitution.V3Semantics.NonVacuousV3
+          (.stream Wrela.Constitution.V3Semantics.v3NonProductiveStream)) ∧
+    (¬ Wrela.Constitution.V3Semantics.NonVacuousV3
+        (.pure Wrela.Constitution.V3Semantics.v3EmptyEnsuresPure) ∧
+     ¬ Wrela.Constitution.V3Semantics.NonVacuousV3
+        (.pure Wrela.Constitution.V3Semantics.v3TautologyPure)) :=
   ⟨ Wrela.Isa.Rv64.decode_encode
   , Wrela.Semantics.evalPredBool_eq_true_iff
   , Wrela.Constitution.wrelaV2Defaults_core_enforced
@@ -301,6 +328,11 @@ theorem wrela_all_sanity_check :
   , Wrela.Constitution.UC.composedRpc_uc_realizes_idealRpc
   , Wrela.Constitution.SecHw.attest_model_nonvacuous
   , Wrela.Devices.Nvme.nvme_model_nonvacuous
+  , Wrela.Constitution.V3Semantics.specImpossibleV3_blocks_totalCorrectV3Spec
+  , Wrela.Constitution.V3Semantics.v3_secret_branch_leak_unprovable
+  , Wrela.Constitution.V3Semantics.v3_garden_of_eden_fails_nonVacuous
+  , Wrela.Constitution.V3Semantics.v3_non_productive_stream_fails_totalCorrect
+  , Wrela.Constitution.V3Semantics.v3_tautology_pure_fails_nonVacuous
   ⟩
 
 end Wrela.All
