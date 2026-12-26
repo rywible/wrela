@@ -431,6 +431,158 @@ pub fn check_stdlib_source_forbidden_constructs(
     Ok(())
 }
 
+/// Defense-in-depth source check rejecting untrusted `Solution.lean` files in `run_try_proof`
+/// that attempt to register macros, custom syntax/elaborators (e.g., spoofing `#print axioms`),
+/// initializers, compile-time IO (`#eval`, `run_cmd`), `opaque`/`partial`/`unsafe` declarations,
+/// compiler override attributes (`@[implemented_by]`, `@[extern]`, `@[csimp]`), or unverified
+/// decision procedures (`ofReduceBool`, `native_decide`, `bv_decide`).
+pub fn check_solution_source_forbidden_constructs(
+    solution_src: &str,
+) -> Result<(), ComparatorError> {
+    const FORBIDDEN_KEYWORDS: &[&str] = &[
+        "macro",
+        "macro_rules",
+        "syntax",
+        "declare_syntax_cat",
+        "elab",
+        "elab_rules",
+        "initialize",
+        "builtin_initialize",
+        "run_cmd",
+        "run_elab",
+        "run_meta",
+        "opaque",
+        "partial",
+        "unsafe",
+        "implemented_by",
+        "extern",
+        "csimp",
+        "ofReduceBool",
+        "native_decide",
+        "bv_decide",
+    ];
+    const FORBIDDEN_GUILLEMET_IDENTS: &[&str] = &[
+        "ofReduceBool",
+        "native_decide",
+        "bv_decide",
+        "implemented_by",
+        "extern",
+        "csimp",
+    ];
+    const FORBIDDEN_HASH_CMDS: &[&str] = &["eval", "reduce", "guard_msgs"];
+    const FORBIDDEN_ATTRS: &[&str] = &[
+        "implemented_by",
+        "extern",
+        "csimp",
+        "macro",
+        "elab",
+        "term_elab",
+        "command_elab",
+        "tactic",
+        "init",
+        "builtin_init",
+    ];
+
+    let stripped = strip_lean_comments_and_strings_for_tcb(solution_src);
+    let bytes = stripped.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        // Inspect French guillemet identifiers `«...»` as atomic identifier tokens.
+        if let Some(glen) = match_lean_guillemet_ident_for_tcb(&stripped[i..]) {
+            let raw = &stripped[i..i + glen];
+            let open_len = '«'.len_utf8();
+            let inner = raw
+                .strip_prefix('«')
+                .and_then(|s| s.strip_suffix('»'))
+                .unwrap_or(&raw[open_len..]);
+            if FORBIDDEN_GUILLEMET_IDENTS.contains(&inner) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "Solution.lean uses forbidden identifier '«{inner}»'"
+                )));
+            }
+            i += glen;
+            continue;
+        }
+
+        // Inspect `#eval` / `# reduce` / `# guard_msgs` compile-time commands.
+        if bytes[i] == b'#' {
+            let mut j = i + 1;
+            while j < len && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j < len {
+                let c = stripped[j..].chars().next().unwrap();
+                if c.is_ascii_alphabetic() || c == '_' {
+                    let cmd_start = j;
+                    j += c.len_utf8();
+                    while j < len {
+                        let c2 = stripped[j..].chars().next().unwrap();
+                        if c2.is_ascii_alphanumeric() || c2 == '_' {
+                            j += c2.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    let hash_cmd = &stripped[cmd_start..j];
+                    if FORBIDDEN_HASH_CMDS.contains(&hash_cmd) {
+                        return Err(ComparatorError::InvalidInput(format!(
+                            "Solution.lean uses forbidden compile-time command '#{hash_cmd}'"
+                        )));
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // Inspect `@[...]` attribute blocks with guillemet-safe balanced bracket scanning.
+        if bytes[i] == b'@' && bytes.get(i + 1) == Some(&b'[') {
+            let (block, next_i) = scan_balanced_attr_block(&stripped, i + 2);
+            check_attr_block_forbidden("Solution", "@", block, FORBIDDEN_ATTRS)?;
+            i = next_i;
+            continue;
+        }
+
+        let ch = stripped[i..].chars().next().unwrap();
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += ch.len_utf8();
+            while i < len {
+                let c2 = stripped[i..].chars().next().unwrap();
+                if c2.is_ascii_alphanumeric() || c2 == '_' || c2 == '\'' {
+                    i += c2.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let ident = &stripped[start..i];
+            if FORBIDDEN_KEYWORDS.contains(&ident) {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "Solution.lean uses forbidden construct '{ident}'"
+                )));
+            }
+            if ident == "attribute" {
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'[') {
+                    let (block, next_i) = scan_balanced_attr_block(&stripped, j + 1);
+                    check_attr_block_forbidden("Solution", "attribute ", block, FORBIDDEN_ATTRS)?;
+                    i = next_i;
+                }
+            }
+            continue;
+        }
+
+        i += ch.len_utf8();
+    }
+
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectedStdlibModule {
     pub const_names: Vec<String>,
@@ -737,6 +889,33 @@ fn parse_export_ndjson_graph(
                 line_no + 1
             ))
         })?;
+
+        // L-1: Reject NDJSON lines combining multiple record kinds (e.g. `"in"`/`"ie"` + `"axiom"`/`"thm"`/`"def"`),
+        // closing the bypass where early `continue` on `"in"`/`"ie"` silently skipped `"axiom"` checks!
+        const RECORD_KINDS: &[&str] = &[
+            "in",
+            "ie",
+            "il",
+            "axiom",
+            "thm",
+            "def",
+            "opaque",
+            "quot",
+            "inductive",
+        ];
+        let mut present_kinds: Vec<&str> = Vec::new();
+        for &k in RECORD_KINDS {
+            if val.get(k).is_some() {
+                present_kinds.push(k);
+            }
+        }
+        if present_kinds.len() > 1 {
+            return Err(ComparatorError::MalformedReport(format!(
+                "NDJSON line {} combines multiple record kinds [{}] (expected exactly one record kind per line)",
+                line_no + 1,
+                present_kinds.join(", ")
+            )));
+        }
 
         // Name table record: reject duplicate `"in"` IDs (closes axiom-shadowing bypass!).
         if let Some(name_id) = val.get("in").and_then(JsonValue::as_u64) {

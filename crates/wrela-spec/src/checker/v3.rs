@@ -393,6 +393,7 @@ pub(super) fn validate_and_extract_deploy_meta(
                         message: "expected_steps budget must be strictly positive".to_string(),
                     });
                 }
+                meta.expected_steps_budget = Some(lowered);
                 if step_budget.is_none() {
                     step_budget = Some(lowered);
                 }
@@ -1786,6 +1787,7 @@ fn validate_handler_v3(
     }
 
     let mut declassified: Vec<DeclassifiedEntry> = Vec::new();
+    let mut active_guards: Vec<Expr> = Vec::new();
     let ok_is_secret = is_secret_type(&handler.ok_type.node, ctx);
     let _ = check_secrecy_stmts(
         &handler.body,
@@ -1796,6 +1798,7 @@ fn validate_handler_v3(
         reply_audiences,
         &mut secret_vars,
         &mut declassified,
+        &mut active_guards,
         ctx,
     )?;
 
@@ -3915,8 +3918,10 @@ fn apply_inline_v3_budgets(
                 }
             }
             BudgetClause::ExpectedSteps { expr, .. } => {
+                let lowered = lower_v3_budget_expr(expr, params, array_lens)?;
+                meta.expected_steps_budget = Some(lowered);
                 if !has_explicit_steps {
-                    *step_budget = lower_v3_budget_expr(expr, params, array_lens)?;
+                    *step_budget = lowered;
                 }
             }
             BudgetClause::Effects { max_effects, .. } => {

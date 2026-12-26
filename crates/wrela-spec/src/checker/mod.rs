@@ -785,6 +785,7 @@ pub struct SpecV3Metadata {
     pub erased_bits_budget: Option<u64>,
     pub queries_budget: Option<u64>,
     pub delta_len_budget: Option<u64>,
+    pub expected_steps_budget: Option<BudgetExpr>,
     pub deadline_ns: Option<u64>,
     pub jitter_ns: Option<u64>,
 }

@@ -1506,6 +1506,7 @@ fn audit_h_c7_m3_m4_zoomable_audit_hardening() {
           state durable s : U64 secret = 0
           state durable ready : Bool = false
           step reveal from Vault to Auditor() -> Result<U64, Reject> {
+            require ready
             declassify s to Auditor when ready
             reply ok(s)
           }

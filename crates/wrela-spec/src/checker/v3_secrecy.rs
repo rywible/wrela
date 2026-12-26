@@ -477,6 +477,111 @@ fn is_declassified_for_audience(
     })
 }
 
+/// Pushes `expr` and every top-level `&&` conjunct into `guards` as dominating path facts.
+fn push_guard_conjuncts(expr: &Expr, guards: &mut Vec<Expr>) {
+    if !guards.iter().any(|g| expr_eq_span_free(g, expr)) {
+        guards.push(expr.clone());
+    }
+    if let Expr::Binary {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = expr
+    {
+        push_guard_conjuncts(&lhs.node, guards);
+        push_guard_conjuncts(&rhs.node, guards);
+    }
+}
+
+/// Pushes the logical negation of `expr` (for the `else` branch of an `if` statement).
+fn push_negated_guard(expr: &Spanned<Expr>, guards: &mut Vec<Expr>) {
+    match &expr.node {
+        Expr::Not(inner) => push_guard_conjuncts(&inner.node, guards),
+        Expr::Binary { op, lhs, rhs } => {
+            let flipped = match op {
+                BinOp::Eq => Some(BinOp::Ne),
+                BinOp::Ne => Some(BinOp::Eq),
+                BinOp::Lt => Some(BinOp::Ge),
+                BinOp::Le => Some(BinOp::Gt),
+                BinOp::Gt => Some(BinOp::Le),
+                BinOp::Ge => Some(BinOp::Lt),
+                _ => None,
+            };
+            if let Some(fop) = flipped {
+                let fexpr = Expr::Binary {
+                    op: fop,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                };
+                push_guard_conjuncts(&fexpr, guards);
+            }
+            let neg = Expr::Not(Box::new(expr.clone()));
+            push_guard_conjuncts(&neg, guards);
+        }
+        _ => {
+            let neg = Expr::Not(Box::new(expr.clone()));
+            push_guard_conjuncts(&neg, guards);
+        }
+    }
+}
+
+/// Removes any dominating path guard that mentions `var_name` (invalidated upon `next` / `let` mutation).
+fn invalidate_guards_referencing(var_name: &str, guards: &mut Vec<Expr>) {
+    guards.retain(|g| {
+        let mut refs = HashSet::new();
+        collect_expr_var_refs(g, &mut refs);
+        !refs.contains(var_name)
+    });
+}
+
+/// Returns `true` iff `cond` is entailed by the dominating `require`/`if` guards in `active_guards`
+/// (or evaluates statically to constant `true`).
+fn guard_entails(cond: &Expr, active_guards: &[Expr], params: &HashMap<String, u64>) -> bool {
+    if eval_const_bool_simple(cond, params) == Some(true) {
+        return true;
+    }
+    if let Expr::Binary {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = cond
+    {
+        return guard_entails(&lhs.node, active_guards, params)
+            && guard_entails(&rhs.node, active_guards, params);
+    }
+    if active_guards.iter().any(|g| expr_eq_span_free(g, cond)) {
+        return true;
+    }
+    // Normalize double negation `!!e` -> `e` and negated comparisons `!(a == b)` <-> `a != b`.
+    if let Expr::Not(inner) = cond {
+        if let Expr::Not(inner2) = &inner.node {
+            return guard_entails(&inner2.node, active_guards, params);
+        }
+        if let Expr::Binary { op, lhs, rhs } = &inner.node {
+            let flipped = match op {
+                BinOp::Eq => Some(BinOp::Ne),
+                BinOp::Ne => Some(BinOp::Eq),
+                BinOp::Lt => Some(BinOp::Ge),
+                BinOp::Le => Some(BinOp::Gt),
+                BinOp::Gt => Some(BinOp::Le),
+                BinOp::Ge => Some(BinOp::Lt),
+                _ => None,
+            };
+            if let Some(fop) = flipped {
+                let fexpr = Expr::Binary {
+                    op: fop,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                };
+                if active_guards.iter().any(|g| expr_eq_span_free(g, &fexpr)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Returns `Ok(true)` if every path through `stmts` terminated via `reply`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check_secrecy_stmts(
@@ -488,6 +593,7 @@ pub(super) fn check_secrecy_stmts(
     reply_audiences: Option<&BTreeSet<String>>,
     secret_vars: &mut HashSet<String>,
     declassified: &mut Vec<DeclassifiedEntry>,
+    active_guards: &mut Vec<Expr>,
     ctx: &V3Context<'_>,
 ) -> Result<bool, SpecError> {
     for stmt in stmts {
@@ -501,6 +607,7 @@ pub(super) fn check_secrecy_stmts(
                             .to_string(),
                     });
                 }
+                push_guard_conjuncts(&e.node, active_guards);
             }
             HandlerStmt::Ensure(e) => {
                 check_expr_no_secret_side_channel(e, secret_vars, declassified, ctx)?;
@@ -525,6 +632,7 @@ pub(super) fn check_secrecy_stmts(
                 check_expr_no_secret_side_channel(value, secret_vars, declassified, ctx)?;
                 let val_is_sec = is_expr_secret_for(&value.node, secret_vars, declassified, None, ctx);
                 declassified.retain(|entry| !entry.vars.contains(&name.node));
+                invalidate_guards_referencing(&name.node, active_guards);
                 if val_is_sec {
                     secret_vars.insert(name.node.clone());
                 } else {
@@ -567,6 +675,14 @@ pub(super) fn check_secrecy_stmts(
                             message: "'declassify ... when <cond>' condition depends on undeclassified secret value".to_string(),
                         });
                     }
+                    // H-4 Bypass B: Require `when <cond>` to be guarded by a dominating `require`
+                    // or `if` condition before permitting declassification!
+                    if !guard_entails(&w.node, active_guards, params) {
+                        return Err(SpecError::SecretLeakViolation {
+                            span: w.span,
+                            message: "'declassify ... when <cond>' condition must be guarded by a dominating 'require' or 'if' condition".to_string(),
+                        });
+                    }
                 }
                 check_expr_no_secret_side_channel(expr, secret_vars, declassified, ctx)?;
                 let mut refs = HashSet::new();
@@ -603,6 +719,7 @@ pub(super) fn check_secrecy_stmts(
                     });
                 }
                 declassified.retain(|entry| !entry.vars.contains(target_name));
+                invalidate_guards_referencing(target_name, active_guards);
                 if secret_states.contains(target_name) {
                     secret_vars.insert(target_name.clone());
                 }
@@ -663,6 +780,8 @@ pub(super) fn check_secrecy_stmts(
                 }
                 let mut then_sec = secret_vars.clone();
                 let mut then_dec = declassified.clone();
+                let mut then_guards = active_guards.clone();
+                push_guard_conjuncts(&cond.node, &mut then_guards);
                 let then_term = check_secrecy_stmts(
                     then_body,
                     params,
@@ -672,10 +791,13 @@ pub(super) fn check_secrecy_stmts(
                     reply_audiences,
                     &mut then_sec,
                     &mut then_dec,
+                    &mut then_guards,
                     ctx,
                 )?;
                 let mut else_sec = secret_vars.clone();
                 let mut else_dec = declassified.clone();
+                let mut else_guards = active_guards.clone();
+                push_negated_guard(cond, &mut else_guards);
                 let else_term = if let Some(eb) = else_body {
                     check_secrecy_stmts(
                         eb,
@@ -686,6 +808,7 @@ pub(super) fn check_secrecy_stmts(
                         reply_audiences,
                         &mut else_sec,
                         &mut else_dec,
+                        &mut else_guards,
                         ctx,
                     )?
                 } else {
@@ -697,10 +820,12 @@ pub(super) fn check_secrecy_stmts(
                     (true, false) => {
                         *secret_vars = else_sec;
                         *declassified = else_dec;
+                        *active_guards = else_guards;
                     }
                     (false, true) => {
                         *secret_vars = then_sec;
                         *declassified = then_dec;
+                        *active_guards = then_guards;
                     }
                     (false, false) => {
                         *secret_vars = then_sec.union(&else_sec).cloned().collect();
@@ -711,6 +836,12 @@ pub(super) fn check_secrecy_stmts(
                                 .any(|ed| ed.audience == td.audience && expr_eq_span_free(&ed.expr, &td.expr))
                             {
                                 declassified.push(td);
+                            }
+                        }
+                        active_guards.clear();
+                        for tg in then_guards {
+                            if else_guards.iter().any(|eg| expr_eq_span_free(eg, &tg)) {
+                                active_guards.push(tg);
                             }
                         }
                     }
@@ -1002,17 +1133,138 @@ fn collect_dist_over_expr(expr: &Expr, out: &mut HashSet<String>) {
     });
 }
 
+fn eval_const_u64_top(expr: &Expr, ctx: &V3Context<'_>) -> Option<u64> {
+    match expr {
+        Expr::Int(n) => Some(*n),
+        Expr::Var(v) => ctx.top_params.get(v).copied(),
+        _ => None,
+    }
+}
+
+/// Checks whether `exp` is a clean uncancelled blinding exponent (`b` or `b % Q` with constant
+/// `Q > 1`) referencing ONLY a single blinding variable `b in blinding_vars`.
+fn extract_clean_blinding_exponent<'a>(
+    exp: &'a Expr,
+    blinding_vars: &HashSet<String>,
+    ctx: &V3Context<'_>,
+) -> Option<&'a str> {
+    match exp {
+        Expr::Var(v) if blinding_vars.contains(v) => Some(v.as_str()),
+        Expr::Binary {
+            op: BinOp::Mod,
+            lhs,
+            rhs,
+        } => {
+            if let Expr::Var(v) = &lhs.node
+                && blinding_vars.contains(v)
+                && eval_const_u64_top(&rhs.node, ctx).is_some_and(|q| q > 1)
+            {
+                Some(v.as_str())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Verifies mathematically (independent of function name!) whether `(lhs % mod_rhs)` is a
+/// genuine multiplicative-group Pedersen commitment
+/// `(pow_mod(G, w_exp, P) * pow_mod(H, r_exp, P)) % P` where:
+/// - `P > 2`, `G % P > 1`, `H % P > 1`, `G % P != H % P` (distinct non-trivial public generators),
+/// - one exponent `r_exp` is a clean uncancelled blinding variable (`b` or `b % Q` with `Q > 1`),
+/// - and the other exponent `w_exp` does NOT mention `b` (preventing self-cancellation).
+fn is_verified_pedersen_mod_commitment(
+    lhs: &Expr,
+    mod_rhs: &Expr,
+    blinding_vars: &HashSet<String>,
+    ctx: &V3Context<'_>,
+) -> bool {
+    let Some(p_val) = eval_const_u64_top(mod_rhs, ctx).filter(|&p| p > 2) else {
+        return false;
+    };
+    let Expr::Binary {
+        op: BinOp::Mul,
+        lhs: f1,
+        rhs: f2,
+    } = lhs
+    else {
+        return false;
+    };
+    fn extract_pow_mod<'a>(e: &'a Expr, ctx: &V3Context<'_>) -> Option<(u64, &'a Expr, u64)> {
+        if let Expr::Call { name, args } = e
+            && name.node == "pow_mod"
+            && args.len() == 3
+        {
+            let base = eval_const_u64_top(&args[0].node, ctx)?;
+            let modulus = eval_const_u64_top(&args[2].node, ctx)?;
+            return Some((base, &args[1].node, modulus));
+        }
+        None
+    }
+    let (Some((g1, e1, m1)), Some((g2, e2, m2))) = (
+        extract_pow_mod(&f1.node, ctx),
+        extract_pow_mod(&f2.node, ctx),
+    ) else {
+        return false;
+    };
+    if m1 != p_val || m2 != p_val {
+        return false;
+    }
+    let g1_r = g1 % p_val;
+    let g2_r = g2 % p_val;
+    if g1_r <= 1 || g2_r <= 1 || g1_r == g2_r {
+        return false;
+    }
+
+    let check_pair = |secret_exp: &Expr, blind_exp: &Expr| -> bool {
+        let Some(b_var) = extract_clean_blinding_exponent(blind_exp, blinding_vars, ctx) else {
+            return false;
+        };
+        let mut s_refs = HashSet::new();
+        collect_expr_var_refs(secret_exp, &mut s_refs);
+        !s_refs.contains(b_var)
+    };
+    check_pair(e1, e2) || check_pair(e2, e1)
+}
+
 fn is_expr_secret_pure(
     expr: &Expr,
     secret_vars: &HashSet<String>,
     blinding_vars: &HashSet<String>,
     ctx: &V3Context<'_>,
 ) -> bool {
+    let mut visited_defs = HashSet::new();
+    is_expr_secret_pure_inner(expr, secret_vars, blinding_vars, ctx, &mut visited_defs)
+}
+
+fn is_expr_secret_pure_inner(
+    expr: &Expr,
+    secret_vars: &HashSet<String>,
+    blinding_vars: &HashSet<String>,
+    ctx: &V3Context<'_>,
+    visited_defs: &mut HashSet<String>,
+) -> bool {
     match expr {
+        Expr::Binary {
+            op: BinOp::Mod,
+            lhs,
+            rhs,
+        } => {
+            if is_verified_pedersen_mod_commitment(&lhs.node, &rhs.node, blinding_vars, ctx) {
+                return false;
+            }
+            is_expr_secret_pure_inner(&lhs.node, secret_vars, blinding_vars, ctx, visited_defs)
+                || is_expr_secret_pure_inner(
+                    &rhs.node,
+                    secret_vars,
+                    blinding_vars,
+                    ctx,
+                    visited_defs,
+                )
+        }
         Expr::Call { name, args } => {
-            // §3.3 Bypass #3: ALWAYS check `ctx.def_ret_types` BEFORE hardcoded commitment names!
-            // If a user hijacks `def pedersen_commit(x: U64 secret, r: Entropy) -> U64 secret = x`,
-            // its secret return type immediately forces secrecy!
+            // §3.3 Bypass #3: ALWAYS check `ctx.def_ret_types` FIRST!
             if ctx
                 .def_ret_types
                 .get(&name.node)
@@ -1020,40 +1272,80 @@ fn is_expr_secret_pure(
             {
                 return true;
             }
-            // Cryptographically hiding commitment (e.g. `pedersen_commit(witness, blind_r)`)
-            // requires >= 2 args, a distinct blinding input in `blinding_vars`, AND if user-defined
-            // as a `def`, its body MUST genuinely reference every parameter (blocking `def pedersen_commit(x, r) = x`)!
+            // H-4 Bypass A: NEVER apply the hardcoded commitment-name exemption when the callee
+            // is defined as a user `def` in the spec! Instead, analyze the actual `def` body
+            // with substituted parameter secrecy & blinding sets (blocking `def pedersen_commit(x, r) = x + (r - r)`!).
+            if let Some(def_decl) = ctx.defs.get(&name.node) {
+                if !visited_defs.insert(name.node.clone()) {
+                    return true;
+                }
+                let mut arg_ref_sets: Vec<HashSet<String>> = Vec::with_capacity(args.len());
+                for arg in args {
+                    let mut refs = HashSet::new();
+                    collect_expr_var_refs(&arg.node, &mut refs);
+                    arg_ref_sets.push(refs);
+                }
+                let mut inner_sec = HashSet::new();
+                let mut inner_blind = HashSet::new();
+                for (i, (param, arg)) in def_decl.params.iter().zip(args.iter()).enumerate() {
+                    let arg_is_sec = is_expr_secret_pure_inner(
+                        &arg.node,
+                        secret_vars,
+                        blinding_vars,
+                        ctx,
+                        visited_defs,
+                    );
+                    if arg_is_sec || is_secret_type(&param.ty.node, ctx) {
+                        inner_sec.insert(param.name.node.clone());
+                    }
+                    let refs = &arg_ref_sets[i];
+                    let only_blinding =
+                        !refs.is_empty() && refs.iter().all(|r| blinding_vars.contains(r));
+                    let disjoint_from_other_args = only_blinding
+                        && arg_ref_sets
+                            .iter()
+                            .enumerate()
+                            .all(|(j, other)| j == i || refs.is_disjoint(other));
+                    if disjoint_from_other_args {
+                        inner_blind.insert(param.name.node.clone());
+                    }
+                }
+                let body_sec = is_expr_secret_pure_inner(
+                    &def_decl.body.node,
+                    &inner_sec,
+                    &inner_blind,
+                    ctx,
+                    visited_defs,
+                );
+                visited_defs.remove(&name.node);
+                return body_sec;
+            }
+            // Unshadowed builtin cryptographic commitment primitives ONLY (`!ctx.defs.contains_key`).
             if matches!(
                 name.node.as_str(),
                 "pedersen_commit" | "blinded_commit" | "hiding_commit"
             ) && args.len() >= 2
             {
-                let def_body_uses_all_params = ctx.defs.get(&name.node).is_none_or(|d| {
-                    let mut body_refs = HashSet::new();
-                    collect_expr_var_refs(&d.body.node, &mut body_refs);
-                    d.params.iter().all(|p| body_refs.contains(&p.name.node))
-                });
-                if def_body_uses_all_params {
-                    let mut non_blinding_arg_exists = false;
-                    let mut distinct_blinding_arg_exists = false;
-                    for arg in args {
-                        let mut refs = HashSet::new();
-                        collect_expr_var_refs(&arg.node, &mut refs);
-                        let only_blinding =
-                            !refs.is_empty() && refs.iter().all(|r| blinding_vars.contains(r));
-                        if only_blinding {
-                            distinct_blinding_arg_exists = true;
-                        } else {
-                            non_blinding_arg_exists = true;
-                        }
-                    }
-                    if distinct_blinding_arg_exists && non_blinding_arg_exists {
-                        return false;
+                let mut non_blinding_arg_exists = false;
+                let mut distinct_blinding_arg_exists = false;
+                for arg in args {
+                    let mut refs = HashSet::new();
+                    collect_expr_var_refs(&arg.node, &mut refs);
+                    let only_blinding =
+                        !refs.is_empty() && refs.iter().all(|r| blinding_vars.contains(r));
+                    if only_blinding {
+                        distinct_blinding_arg_exists = true;
+                    } else {
+                        non_blinding_arg_exists = true;
                     }
                 }
+                if distinct_blinding_arg_exists && non_blinding_arg_exists {
+                    return false;
+                }
             }
-            args.iter()
-                .any(|a| is_expr_secret_pure(&a.node, secret_vars, blinding_vars, ctx))
+            args.iter().any(|a| {
+                is_expr_secret_pure_inner(&a.node, secret_vars, blinding_vars, ctx, visited_defs)
+            })
         }
         Expr::Var(v) => secret_vars.contains(v),
         Expr::FieldAccess { alias, .. }
@@ -1061,47 +1353,77 @@ fn is_expr_secret_pure(
         | Expr::SumField { alias, .. } => secret_vars.contains(&alias.node),
         Expr::Index { array, index } | Expr::OldIndex { array, index } => {
             secret_vars.contains(&array.node)
-                || is_expr_secret_pure(&index.node, secret_vars, blinding_vars, ctx)
+                || is_expr_secret_pure_inner(
+                    &index.node,
+                    secret_vars,
+                    blinding_vars,
+                    ctx,
+                    visited_defs,
+                )
         }
         Expr::FieldIndex { alias, index, .. } | Expr::OldFieldIndex { alias, index, .. } => {
             secret_vars.contains(&alias.node)
-                || is_expr_secret_pure(&index.node, secret_vars, blinding_vars, ctx)
+                || is_expr_secret_pure_inner(
+                    &index.node,
+                    secret_vars,
+                    blinding_vars,
+                    ctx,
+                    visited_defs,
+                )
         }
         Expr::Len(a) | Expr::OldVar(a) | Expr::Sum(a) => secret_vars.contains(&a.node),
         Expr::Let { var, value, body } => {
-            let val_sec = is_expr_secret_pure(&value.node, secret_vars, blinding_vars, ctx);
+            let val_sec = is_expr_secret_pure_inner(
+                &value.node,
+                secret_vars,
+                blinding_vars,
+                ctx,
+                visited_defs,
+            );
             let mut inner_sec = secret_vars.clone();
             if val_sec {
                 inner_sec.insert(var.node.clone());
             } else {
                 inner_sec.remove(&var.node);
             }
-            is_expr_secret_pure(&body.node, &inner_sec, blinding_vars, ctx)
+            is_expr_secret_pure_inner(&body.node, &inner_sec, blinding_vars, ctx, visited_defs)
         }
         Expr::Forall { var, lo, hi, body }
         | Expr::Exists { var, lo, hi, body }
         | Expr::SumRange { var, lo, hi, body }
         | Expr::Count { var, lo, hi, body } => {
-            if is_expr_secret_pure(&lo.node, secret_vars, blinding_vars, ctx)
-                || is_expr_secret_pure(&hi.node, secret_vars, blinding_vars, ctx)
+            if is_expr_secret_pure_inner(&lo.node, secret_vars, blinding_vars, ctx, visited_defs)
+                || is_expr_secret_pure_inner(
+                    &hi.node,
+                    secret_vars,
+                    blinding_vars,
+                    ctx,
+                    visited_defs,
+                )
             {
                 return true;
             }
             let mut inner_sec = secret_vars.clone();
             inner_sec.remove(&var.node);
-            is_expr_secret_pure(&body.node, &inner_sec, blinding_vars, ctx)
+            is_expr_secret_pure_inner(&body.node, &inner_sec, blinding_vars, ctx, visited_defs)
         }
         Expr::ForallTyped { binders, body } | Expr::ExistsTyped { binders, body } => {
             let mut inner_sec = secret_vars.clone();
             for (v, _) in binders {
                 inner_sec.remove(&v.node);
             }
-            is_expr_secret_pure(&body.node, &inner_sec, blinding_vars, ctx)
+            is_expr_secret_pure_inner(&body.node, &inner_sec, blinding_vars, ctx, visited_defs)
         }
         _ => {
             let mut found = false;
             let _ = visit_child_exprs(expr, &mut |child| {
-                if is_expr_secret_pure(&child.node, secret_vars, blinding_vars, ctx) {
+                if is_expr_secret_pure_inner(
+                    &child.node,
+                    secret_vars,
+                    blinding_vars,
+                    ctx,
+                    visited_defs,
+                ) {
                     found = true;
                 }
                 Ok(())
@@ -1361,6 +1683,17 @@ pub(super) fn check_compose_secrecy(
                     ),
                 });
             }
+        }
+        // H-4 Bypass C: Reject any `expose on` delegating to a child handler whose `ok_type`
+        // is `secret` (since external `expose on` boundaries strip the `secret` grade!).
+        if is_secret_type(&dst_h.ok_type.node, ctx) {
+            return Err(SpecError::SecretLeakViolation {
+                span: eh.span,
+                message: format!(
+                    "compose '{}' exposes handler '{}' delegating to '{}.{}' whose ok_type is undeclassified secret (external compose boundary strips secret grade)",
+                    comp.name.node, eh.name.node, eh.dst_alias.node, eh.dst_handler.node
+                ),
+            });
         }
     }
 

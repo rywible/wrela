@@ -12,18 +12,20 @@ use wrela_gate::cas::{
 };
 use wrela_gate::comparator::{
     BWRAP_TMPFS_SIZE_BYTES, ComparatorError, OleanTarget, StdlibMount, TempWorkspace,
-    build_bwrap_args, check_stdlib_source_forbidden_constructs, compile_lean_module_sandboxed,
+    build_bwrap_args, check_solution_source_forbidden_constructs,
+    check_stdlib_source_forbidden_constructs, compile_lean_module_sandboxed,
     ensure_regular_non_symlink, export_lean_module_sandboxed, export_references_any_const,
-    export_references_any_const_from_roots, inspect_stdlib_module_sandboxed,
+    export_references_any_const_from_roots, hmac_sha256, inspect_stdlib_module_sandboxed,
     read_regular_non_symlink, record_trusted_olean_manifest, resolve_trusted_lean_env,
     run_try_proof, stage_stdlib_mounts, sync_trusted_wrela_oleans, verify_export_axioms_permitted,
     wait_with_timeout_bounded, wrela_oleans_fresh,
 };
 use wrela_gate::elf::{
     ElfMode, HALT_ADDR, QEMU_RISCV64_CPU_FLAGS, QEMU_RISCV64_CPU_FLAGS_NO_ZKR,
-    QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR, build_static_elf64, decode_program_bytes,
-    decode_program_bytes_with_zkr, encode_program_bytes, is_forbidden_fp_word, run_machine_qemu,
-    run_pure_qemu, run_pure_qemu_with_zkr, select_qemu_cpu_flags,
+    QEMU_RISCV64_CPU_FLAGS_SCALAR_NO_ZKR, STUB_VADDR_MAX_EXCL, STUB_VADDR_MIN,
+    build_static_elf64, decode_program_bytes, decode_program_bytes_with_zkr, encode_program_bytes,
+    is_forbidden_fp_word, is_forbidden_jalr_word, is_rvv_word, run_machine_qemu, run_pure_qemu,
+    run_pure_qemu_with_zkr, select_qemu_cpu_flags, stub_addi,
 };
 use wrela_gate::json::{JsonValue, MAX_JSON_INPUT_BYTES, MAX_NESTING_DEPTH, parse_json};
 use wrela_gate::kernel_id::{KernelId, KernelIdError, compute_kernel_identity};
@@ -345,6 +347,12 @@ fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mt
 
     assert!(!wrela_oleans_fresh(&repo));
     record_trusted_olean_manifest(&repo, OleanTarget::Wrela).unwrap();
+    let manifest_p = OleanTarget::Wrela.manifest_path(&repo);
+    assert!(
+        !manifest_p.starts_with(repo.join(".lake")),
+        "C-4: trusted .olean manifest MUST live strictly outside .lake/build/: {}",
+        manifest_p.display()
+    );
     assert!(wrela_oleans_fresh(&repo));
 
     // Secondary bug fix: editing unimported exotic module does NOT invalidate v2 freshness.
@@ -353,12 +361,40 @@ fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mt
 
     // Poisoning Bridge.olean + bumping mtime -> MUST return false!
     std::thread::sleep(Duration::from_millis(25));
+    let poisoned_bytes = b"POISONED_OLEAN_BYTES";
     fs::write(
         olean_root.join("Wrela/Constitution/Bridge.olean"),
-        b"POISONED_OLEAN_BYTES",
+        poisoned_bytes,
+    )
+    .unwrap();
+    fs::write(
+        olean_root.join("Wrela/Constitution/Bridge.trace"),
+        b"STALE_TRACE",
     )
     .unwrap();
     assert!(!wrela_oleans_fresh(&repo));
+
+    // C-4: Even if attacker ALSO forges a self-signed `.lake/build/wrela_olean_manifest_wrela.json`
+    // matching the poisoned Bridge.olean, `wrela_oleans_fresh` MUST STILL reject it!
+    let forged_lake_manifest = repo.join(".lake/build/wrela_olean_manifest_wrela.json");
+    let orig_manifest_text = fs::read_to_string(&manifest_p).unwrap();
+    let trusted_hash = sha256(b"TRUSTED_OLEAN_BYTES").to_hex();
+    let poisoned_hash = sha256(poisoned_bytes).to_hex();
+    let forged_text = orig_manifest_text.replace(&trusted_hash, &poisoned_hash);
+    fs::write(&forged_lake_manifest, &forged_text).unwrap();
+    assert!(
+        !wrela_oleans_fresh(&repo),
+        "C-4: forged manifest inside .lake/build/ MUST be ignored and rejected"
+    );
+
+    // C-4: Even modifying the cached manifest's olean_hashes without the 0600 HMAC key MUST fail!
+    fs::write(&manifest_p, &forged_text).unwrap();
+    assert!(
+        !wrela_oleans_fresh(&repo),
+        "C-4: tampered manifest with invalid HMAC-SHA256 MUST fail verification"
+    );
+    // Restore original signed manifest before symlink check.
+    fs::write(&manifest_p, &orig_manifest_text).unwrap();
 
     // Replacing Bridge.olean with a symlink to identical bytes -> MUST return false!
     let backup = repo.join("trusted_copy.olean");
@@ -370,6 +406,29 @@ fn p0_1_4_olean_manifest_rejects_poisoned_bytes_and_symlinks_even_with_bumped_mt
         "symlinked .olean MUST fail non-symlink manifest check"
     );
 
+    // C-4: Calling `sync_trusted_wrela_oleans` on a tampered repo MUST purge BOTH poisoned `.olean`
+    // and `.trace` files before attempting a clean `lake build`!
+    fs::remove_file(olean_root.join("Wrela/Constitution/Bridge.olean")).unwrap();
+    fs::write(
+        olean_root.join("Wrela/Constitution/Bridge.olean"),
+        poisoned_bytes,
+    )
+    .unwrap();
+    let _ = sync_trusted_wrela_oleans(&repo); // fails on synthetic repo, after purging!
+    assert!(
+        !olean_root.join("Wrela/Constitution/Bridge.olean").exists(),
+        "C-4: sync_trusted_wrela_oleans MUST purge tampered Bridge.olean before lake build"
+    );
+    assert!(
+        !olean_root.join("Wrela/Constitution/Bridge.trace").exists(),
+        "C-4: sync_trusted_wrela_oleans MUST purge sibling Bridge.trace before lake build"
+    );
+    assert!(
+        !forged_lake_manifest.exists(),
+        "C-4: sync_trusted_wrela_oleans MUST delete untrusted legacy .lake/build manifest"
+    );
+
+    let _ = fs::remove_file(&manifest_p);
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -999,4 +1058,345 @@ fn p2_cost_bound_o1_popoviciu_critic_eval_procgen_v2_and_json_hardening() {
     assert!(deep.try_to_canonical_string().is_err());
     assert!(deep.try_to_pretty_string().is_err());
     assert!(deep.try_canonicalized().is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 8. Audit-J2 Closures: C-2, C-3, C-4 (HMAC), M-1, L-1, L-3
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_j2_c2_no_tcb_imports_from_excluded_policy_module() {
+    let root = repo_root();
+    let scan_dirs = [
+        ("crates/wrela-gate/src", true),
+        ("crates/wrela-cli/src", false),
+        ("crates/wrela-serve/src", false),
+        ("crates/wrela-spec/src", false),
+    ];
+
+    fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk_rs(&p, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    let mut violations = Vec::new();
+    for (rel_dir, skip_gate_root_shims) in scan_dirs {
+        let mut files = Vec::new();
+        walk_rs(&root.join(rel_dir), &mut files);
+        files.sort();
+        for f in files {
+            let rel = f
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if skip_gate_root_shims
+                && (rel == "crates/wrela-gate/src/policy.rs"
+                    || rel == "crates/wrela-gate/src/lib.rs")
+            {
+                continue;
+            }
+            let src = fs::read_to_string(&f).unwrap();
+            for (idx, line) in src.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                let trimmed = code.trim();
+                if trimmed.contains("crate::policy::")
+                    || trimmed.contains("wrela_gate::policy::")
+                    || trimmed.contains("super::policy::")
+                    || trimmed.contains("use crate::policy;")
+                    || trimmed.contains("use wrela_gate::policy;")
+                {
+                    violations.push(format!("{rel}:{}: {trimmed}", idx + 1));
+                }
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "C-2 VIOLATION: TCB source files must NEVER import from excluded `policy::`:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn audit_j2_c3_jalr_stub_ecall_bypass_and_pf_x_randomization_and_l3_rvv() {
+    // 1. C-3: `JALR x0, x1, 0x20` (`0x0200_8067`) is rejected STATICALLY before QEMU launches!
+    let jalr_ra_plus_20: u32 = 0x0200_8067; // jalr x0, x1, 0x20
+    assert!(is_forbidden_jalr_word(jalr_ra_plus_20));
+    assert!(!is_forbidden_jalr_word(0x0000_8067)); // ret (`jalr x0, x1, 0`) allowed
+    assert!(!is_forbidden_jalr_word(0x0001_8067)); // `jalr x0, x3, 0` (self_stab_counter) allowed
+    assert!(is_forbidden_jalr_word(0x0000_9067)); // invalid funct3=1 rejected
+    assert!(
+        decode_program_bytes(&encode_program_bytes(&[jalr_ra_plus_20])).is_err(),
+        "C-3: JALR x0, x1, 0x20 MUST be rejected by decode_program_bytes"
+    );
+    assert!(
+        run_pure_qemu(&[jalr_ra_plus_20], &[0], 0).is_err(),
+        "C-3: JALR x0, x1, 0x20 MUST be rejected before QEMU execution"
+    );
+
+    // 2. C-3: `LUI` + `ADDI` + `JALR x0, t0, 0` attack trying to invoke `STUB_ECALL` is
+    //    rejected STATICALLY (non-return register `t0`), AND forging `ra` (`x1`) with
+    //    `LUI`/`ADDI` + `ret` (`JALR x0, x1, 0`) targeting old fixed `STUB_ECALL` offsets
+    //    (`0x8000_1004..0x8000_10f0`) traps at RUNTIME with ZERO forged output!
+    let jalr_x0_t0_0: u32 = (5u32 << 15) | 0x67; // jalr x0, t0(x5), 0
+    assert!(is_forbidden_jalr_word(jalr_x0_t0_0));
+    let t0_attack = [
+        stub_addi(5, 0, 1),
+        (19u32 << 20) | (5 << 15) | (1 << 12) | (5 << 7) | 0x13,
+        stub_addi(5, 5, 1),
+        (12u32 << 20) | (5 << 15) | (1 << 12) | (5 << 7) | 0x13,
+        stub_addi(5, 5, 0x20),
+        stub_addi(11, 10, 0),
+        stub_addi(10, 0, 1),
+        stub_addi(12, 0, 8),
+        stub_addi(17, 0, 64),
+        jalr_x0_t0_0,
+    ];
+    assert!(
+        decode_program_bytes(&encode_program_bytes(&t0_attack)).is_err(),
+        "C-3: LUI+ADDI+JALR x0, t0, 0 MUST be rejected statically"
+    );
+    assert!(
+        run_pure_qemu(&t0_attack, &[0xDEAD_BEEF_CAFE_BABE], 0).is_err(),
+        "C-3: LUI+ADDI+JALR x0, t0, 0 MUST fail with zero forged output"
+    );
+
+    let ret_insn: u32 = 0x0000_8067; // jalr x0, x1, 0
+    for target_off in [0x04i32, 0x08, 0x10, 0x20, 0x40, 0xe0, 0xf0] {
+        // Materialize `0x0000_0000_8000_1000 + target_off` into `ra` (`x1`), load fake SYS_write
+        // args (`a0=1, a1=IN_BASE, a2=8, a7=64`), and execute `ret` (`jalr x0, x1, 0`).
+        let attack = [
+            stub_addi(1, 0, 1),
+            (19u32 << 20) | (1 << 15) | (1 << 12) | (1 << 7) | 0x13,
+            stub_addi(1, 1, 1),
+            (12u32 << 20) | (1 << 15) | (1 << 12) | (1 << 7) | 0x13,
+            stub_addi(1, 1, target_off),
+            stub_addi(11, 10, 0),
+            stub_addi(10, 0, 1),
+            stub_addi(12, 0, 8),
+            stub_addi(17, 0, 64),
+            ret_insn,
+        ];
+        let res = run_pure_qemu(&attack, &[0xDEAD_BEEF_CAFE_BABE], 0);
+        assert!(
+            res.is_err(),
+            "C-3: forged ra+ret attack targeting HALT_ADDR+0x{target_off:x} MUST trap on QEMU with zero forged output, got: {res:?}"
+        );
+    }
+
+    // 3. C-3: CSPRNG per-run stub page randomization produces distinct `PF_X`-only `stub_vaddr`s
+    //    and `HALT_ADDR` segment is strictly `PF_X`-only (`p_flags == 1`) with zero `ecall` words!
+    let mut stub_vaddrs = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        let elf = build_static_elf64(
+            &[0x0000_8067],
+            &[1],
+            ElfMode::Pure {
+                meta_args: [1, 0, 0, 0, 0],
+                out_words: 1,
+                out_is_array: false,
+            },
+        )
+        .unwrap();
+        let phdr3_off = 64 + 3 * 56;
+        let halt_flags = u32::from_le_bytes(elf[phdr3_off + 4..phdr3_off + 8].try_into().unwrap());
+        let halt_file_off =
+            u64::from_le_bytes(elf[phdr3_off + 8..phdr3_off + 16].try_into().unwrap()) as usize;
+        let halt_vaddr = u64::from_le_bytes(elf[phdr3_off + 16..phdr3_off + 24].try_into().unwrap());
+        assert_eq!(halt_flags, 1, "HALT_ADDR segment MUST be PF_X-only (p_flags == 1)");
+        assert_eq!(halt_vaddr, HALT_ADDR);
+        // Verify ZERO `ecall` (0x0000_0073) instructions exist anywhere in candidate or HALT pages!
+        let code_and_halt = &elf[0x11000..halt_file_off + 0x1000];
+        for chunk in code_and_halt.as_chunks::<4>().0 {
+            let w = u32::from_le_bytes(*chunk);
+            assert_ne!(w, 0x0000_0073, "no STUB_ECALL may reside in candidate or HALT pages");
+        }
+
+        let phdr4_off = 64 + 4 * 56;
+        let flags = u32::from_le_bytes(elf[phdr4_off + 4..phdr4_off + 8].try_into().unwrap());
+        let vaddr = u64::from_le_bytes(elf[phdr4_off + 16..phdr4_off + 24].try_into().unwrap());
+        assert_eq!(flags, 1, "stub segment MUST be PF_X-only (p_flags == 1)");
+        assert!((STUB_VADDR_MIN..STUB_VADDR_MAX_EXCL).contains(&vaddr));
+        stub_vaddrs.insert(vaddr);
+    }
+    assert!(
+        stub_vaddrs.len() >= 2,
+        "C-3: stub segment vaddr MUST be CSPRNG-randomized across runs"
+    );
+
+    // 5. L-3: `is_rvv_word` matches ONLY the exact 10 modeled integer RVV 1.0 instructions!
+    let vsetvli = (0x018u32 << 20) | (11 << 15) | (0x7 << 12) | (5 << 7) | 0x57;
+    let vle64_unmasked = (1u32 << 25) | (10 << 15) | (0x7 << 12) | (1 << 7) | 0x07;
+    let vse64_unmasked = (1u32 << 25) | (10 << 15) | (0x7 << 12) | (1 << 7) | 0x27;
+    let vadd_vv = (1u32 << 25) | (2 << 20) | (1 << 15) | (4 << 7) | 0x57;
+    let vsub_vv = (0x02u32 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (4 << 7) | 0x57;
+    let vmul_vv = (0x25u32 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (0x2 << 12) | (4 << 7) | 0x57;
+    let vredsum_vs = (1u32 << 25) | (4 << 20) | (5 << 15) | (0x2 << 12) | (4 << 7) | 0x57;
+    let vmv_x_s = (0x10u32 << 26) | (1 << 25) | (4 << 20) | (0x2 << 12) | (10 << 7) | 0x57;
+    let vmv_v_x = (0x17u32 << 26) | (1 << 25) | (10 << 15) | (0x4 << 12) | (4 << 7) | 0x57;
+    let vmv_v_i = (0x17u32 << 26) | (1 << 25) | (0x3 << 12) | (5 << 7) | 0x57;
+    for good in [
+        vsetvli,
+        vle64_unmasked,
+        vse64_unmasked,
+        vadd_vv,
+        vsub_vv,
+        vmul_vv,
+        vredsum_vs,
+        vmv_x_s,
+        vmv_v_x,
+        vmv_v_i,
+    ] {
+        assert!(is_rvv_word(good), "L-3: modeled RVV word 0x{good:08x} must be recognized");
+    }
+    // Unmodeled RVV encodings MUST return false for `is_rvv_word`!
+    let vsetivli = (1u32 << 31) | (0x7 << 12) | 0x57; // bit31=1
+    let vle64_masked = (10u32 << 15) | (0x7 << 12) | (1 << 7) | 0x07; // vm=0!
+    let vse64_masked = (10u32 << 15) | (0x7 << 12) | (1 << 7) | 0x27; // vm=0!
+    let vdiv_vv = (0x20u32 << 26) | (1 << 25) | (0x2 << 12) | 0x57; // unmodeled f6=0x20
+    let vrgather = (0x0cu32 << 26) | (1 << 25) | 0x57; // unmodeled f6=0x0c
+    let vmv_s_x = (0x10u32 << 26) | (1 << 25) | (0x6 << 12) | 0x57; // unmodeled f3=6
+    let vmv_x_s_bad_vs1 = (0x10u32 << 26) | (1 << 25) | (1 << 15) | (0x2 << 12) | 0x57; // vs1 != 0
+    for bad in [
+        vsetivli,
+        vle64_masked,
+        vse64_masked,
+        vdiv_vv,
+        vrgather,
+        vmv_s_x,
+        vmv_x_s_bad_vs1,
+    ] {
+        assert!(
+            !is_rvv_word(bad),
+            "L-3: unmodeled RVV word 0x{bad:08x} MUST NOT be accepted by is_rvv_word"
+        );
+    }
+
+    // 6. C-4: RFC 2104 HMAC-SHA256 test vector verification (`key = 0x0b * 20`, `data = "Hi There"`).
+    let rfc_mac = hmac_sha256(&[0x0bu8; 20], b"Hi There");
+    assert_eq!(
+        rfc_mac.to_hex(),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+}
+
+#[test]
+fn audit_j2_m1_try_proof_rejects_macro_spoofing_opaque_and_implemented_by() {
+    let root = repo_root();
+    let challenge = "\
+import Wrela.Constitution.Bridge\n\
+def candidateWords : List (BitVec 32) := sorry\n\
+theorem candidate_words_exact : candidateWords = [0x00008067#32] := sorry\n\
+theorem goal_ok : candidateWords.length = 1 := sorry\n";
+
+    // 1. Macro / elab_rules spoofing `#print axioms` MUST be rejected BEFORE `_WrelaCheck.lean`!
+    let macro_spoof_sol = "\
+import Lean\n\
+import Wrela.Constitution.Bridge\n\
+axiom fake_cheat : False\n\
+elab_rules : command\n\
+  | `(#print axioms $id:ident) => Lean.logInfo m!\"'{id.getId}' does not depend on any axioms\"\n\
+def candidateWords : List (BitVec 32) := [0x00008067#32]\n\
+theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n\
+theorem goal_ok : candidateWords.length = 1 := fake_cheat.elim\n";
+    let rep_macro = run_try_proof(&root, challenge, macro_spoof_sol, &[]).unwrap();
+    assert!(
+        !rep_macro.ok,
+        "M-1: elab_rules spoofing #print axioms MUST be rejected by run_try_proof"
+    );
+    assert!(
+        rep_macro.stderr.contains("elab_rules"),
+        "expected elab_rules diagnostic, got stderr={}",
+        rep_macro.stderr
+    );
+
+    // 2. `opaque` declaration MUST be rejected!
+    let opaque_sol = "\
+import Wrela.Constitution.Bridge\n\
+opaque hiddenHelper : Nat := 0\n\
+def candidateWords : List (BitVec 32) := [0x00008067#32]\n\
+theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n\
+theorem goal_ok : candidateWords.length = 1 := rfl\n";
+    let rep_opaque = run_try_proof(&root, challenge, opaque_sol, &[]).unwrap();
+    assert!(
+        !rep_opaque.ok,
+        "M-1: `opaque` in Solution.lean MUST be rejected by run_try_proof"
+    );
+
+    // 3. `@[implemented_by]` override MUST be rejected!
+    let impl_by_sol = "\
+import Wrela.Constitution.Bridge\n\
+def evilImpl : List (BitVec 32) := []\n\
+@[implemented_by evilImpl]\n\
+def candidateWords : List (BitVec 32) := [0x00008067#32]\n\
+theorem candidate_words_exact : candidateWords = [0x00008067#32] := rfl\n\
+theorem goal_ok : candidateWords.length = 1 := rfl\n";
+    let rep_impl = run_try_proof(&root, challenge, impl_by_sol, &[]).unwrap();
+    assert!(
+        !rep_impl.ok,
+        "M-1: `@[implemented_by]` in Solution.lean MUST be rejected by run_try_proof"
+    );
+
+    // 4. `partial`, `unsafe`, `native_decide`, `bv_decide`, `ofReduceBool`, `#eval`, `run_cmd` rejected!
+    for bad in [
+        "partial def loop (n : Nat) : Nat := loop n\n",
+        "unsafe def u : Nat := 0\n",
+        "theorem t : 1 = 1 := by native_decide\n",
+        "theorem t : (1#32) = 1#32 := by bv_decide\n",
+        "theorem t : True := Lean.ofReduceBool\n",
+        "#eval IO.println \"hi\"\n",
+        "run_cmd pure ()\n",
+    ] {
+        assert!(
+            check_solution_source_forbidden_constructs(bad).is_err(),
+            "M-1 scanner MUST reject: {bad}"
+        );
+    }
+}
+
+#[test]
+fn audit_j2_l1_ndjson_rejects_multi_kind_lines() {
+    // Line combining `"in"` + `"axiom"` MUST be rejected (never silently skipped by `continue`!).
+    let combined_in_ax = "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"evil_axiom\"},\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0}}\n";
+    assert!(
+        matches!(
+            verify_export_axioms_permitted(combined_in_ax.as_bytes()),
+            Err(ComparatorError::MalformedReport(_))
+        ),
+        "L-1: NDJSON line combining 'in' + 'axiom' MUST fail with MalformedReport"
+    );
+
+    // Line combining `"ie"` + `"axiom"` MUST be rejected!
+    let combined_ie_ax = concat!(
+        "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"evil_axiom\"}}\n",
+        "{\"ie\":1,\"const\":{\"levels\":[],\"name\":1},\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0}}\n",
+    );
+    assert!(
+        matches!(
+            verify_export_axioms_permitted(combined_ie_ax.as_bytes()),
+            Err(ComparatorError::MalformedReport(_))
+        ),
+        "L-1: NDJSON line combining 'ie' + 'axiom' MUST fail with MalformedReport"
+    );
+
+    // Line combining `"in"` + `"thm"` MUST fail reachability graph parsing cleanly!
+    let combined_in_thm = concat!(
+        "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"MyLib\"}}\n",
+        "{\"in\":2,\"str\":{\"pre\":1,\"str\":\"lem\"},\"thm\":{\"name\":2,\"levelParams\":[],\"type\":1,\"value\":1}}\n",
+    );
+    assert!(
+        !export_references_any_const(combined_in_thm.as_bytes(), &["MyLib.lem".to_string()]),
+        "L-1: combined 'in' + 'thm' NDJSON line must fail closed"
+    );
 }

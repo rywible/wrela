@@ -21,7 +21,7 @@ use wrela_gate::elf::{
 };
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::kernel_identity_digest;
-use wrela_gate::policy::classify_rv64_niche;
+use wrela_gate::tcb_policy::classify_rv64_niche;
 use wrela_gate::procgen::{
     ProcgenFamily, check_generated_spec, eval_bounded_counter_trace, eval_dot_product_reference,
     generate_pure_test_inputs, generate_specs, generate_v2_specs, verify_pure_output,

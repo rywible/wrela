@@ -564,6 +564,8 @@ pub(super) fn check_let_linearity(
 pub(super) fn check_def_linearity(d: &DefDecl, ctx: &V3Context<'_>) -> Result<(), SpecError> {
     let mut env = LinearEnv::default();
     let ret_is_bool = matches!(d.ret_ty.node.strip_grade(), TypeExpr::Bool);
+    let ret_is_linear =
+        is_linear_type(&d.ret_ty.node, ctx) || contains_linear_type(&d.ret_ty.node, ctx);
     let mut body_refs = HashSet::new();
     collect_expr_var_refs(&d.body.node, &mut body_refs);
 
@@ -587,6 +589,18 @@ pub(super) fn check_def_linearity(d: &DefDecl, ctx: &V3Context<'_>) -> Result<()
                 });
             }
             continue;
+        }
+        // H-3 Bypass A: Any non-Bool `def` accepting a linear parameter (directly or nested in a
+        // linear struct/array) MUST NOT declare a non-linear return type (cannot strip `linear` grade!).
+        if !ret_is_bool && !ret_is_linear {
+            return Err(SpecError::LinearLeak {
+                span: d.ret_ty.span,
+                name: p.name.node.clone(),
+                message: format!(
+                    "def '{}' takes linear parameter '{}' but declares non-linear return type (cannot strip linear grade)",
+                    d.name.node, p.name.node
+                ),
+            });
         }
         env.vars
             .insert(p.name.node.clone(), LinearUsage::new(p.span));
@@ -904,7 +918,20 @@ fn collect_linear_field_refs(
                 }
             }
         }
-        Expr::Index { array, index } | Expr::OldIndex { array, index } => {
+        Expr::Index { array, index } => {
+            // `scan_expr_linearity` consumes linear base arrays via `consume_linear_whole`, so only
+            // propagate indirect `field_provenance` here (avoiding double-charging on single `emit`).
+            if !env.vars.contains_key(&array.node)
+                && !env.linear_states.contains_key(&array.node)
+                && let Some(prov) = env.field_provenance.get(&array.node)
+            {
+                for src in prov {
+                    out.insert(src.clone());
+                }
+            }
+            collect_linear_field_refs(&index.node, env, ctx, out, skip_linear_struct_lits);
+        }
+        Expr::OldIndex { array, index } => {
             if env.vars.contains_key(&array.node) || env.linear_states.contains_key(&array.node) {
                 out.insert(array.node.clone());
             } else if let Some(prov) = env.field_provenance.get(&array.node) {
@@ -914,7 +941,18 @@ fn collect_linear_field_refs(
             }
             collect_linear_field_refs(&index.node, env, ctx, out, skip_linear_struct_lits);
         }
-        Expr::FieldIndex { alias, index, .. } | Expr::OldFieldIndex { alias, index, .. } => {
+        Expr::FieldIndex { alias, index, .. } => {
+            if !env.vars.contains_key(&alias.node)
+                && !env.linear_states.contains_key(&alias.node)
+                && let Some(prov) = env.field_provenance.get(&alias.node)
+            {
+                for src in prov {
+                    out.insert(src.clone());
+                }
+            }
+            collect_linear_field_refs(&index.node, env, ctx, out, skip_linear_struct_lits);
+        }
+        Expr::OldFieldIndex { alias, index, .. } => {
             if env.vars.contains_key(&alias.node) || env.linear_states.contains_key(&alias.node) {
                 out.insert(alias.node.clone());
             } else if let Some(prov) = env.field_provenance.get(&alias.node) {
@@ -925,12 +963,9 @@ fn collect_linear_field_refs(
             collect_linear_field_refs(&index.node, env, ctx, out, skip_linear_struct_lits);
         }
         Expr::PostfixIndex { base, index } => {
-            if let Some(root) = expr_root_ident(&base.node)
-                && (env.vars.contains_key(root) || env.linear_states.contains_key(root))
-            {
-                out.insert(root.to_string());
+            if !matches!(&base.node, Expr::Var(v) if env.vars.contains_key(v) || env.linear_states.contains_key(v)) {
+                collect_linear_field_refs(&base.node, env, ctx, out, skip_linear_struct_lits);
             }
-            collect_linear_field_refs(&base.node, env, ctx, out, skip_linear_struct_lits);
             collect_linear_field_refs(&index.node, env, ctx, out, skip_linear_struct_lits);
         }
         Expr::PostfixField { base, .. } => {
@@ -1021,11 +1056,30 @@ pub(super) fn scan_expr_linearity(
         Expr::Len(a) | Expr::OldVar(a) | Expr::Sum(a) => {
             check_var_not_moved(&a.node, expr.span, env)
         }
-        Expr::Index { array, index } | Expr::OldIndex { array, index } => {
+        Expr::Index { array, index } => {
+            // H-3 Bypass B: Indexing into a linear array/container consumes the linear base
+            // (`let arr = [t]; let a = arr[0]; let b = arr[0]` MUST fail with LinearDoubleUse!).
+            if env.vars.contains_key(&array.node) || env.linear_states.contains_key(&array.node) {
+                consume_linear_whole(&array.node, array.span, env)?;
+            } else {
+                check_var_not_moved(&array.node, array.span, env)?;
+            }
+            scan_expr_linearity(index, env, ctx)
+        }
+        Expr::OldIndex { array, index } => {
             check_var_not_moved(&array.node, array.span, env)?;
             scan_expr_linearity(index, env, ctx)
         }
-        Expr::FieldIndex { alias, index, .. } | Expr::OldFieldIndex { alias, index, .. } => {
+        Expr::FieldIndex { alias, index, .. } => {
+            // H-3 Bypass B: Indexing through a linear container base consumes it.
+            if env.vars.contains_key(&alias.node) || env.linear_states.contains_key(&alias.node) {
+                consume_linear_whole(&alias.node, alias.span, env)?;
+            } else {
+                check_var_not_moved(&alias.node, alias.span, env)?;
+            }
+            scan_expr_linearity(index, env, ctx)
+        }
+        Expr::OldFieldIndex { alias, index, .. } => {
             check_var_not_moved(&alias.node, alias.span, env)?;
             scan_expr_linearity(index, env, ctx)
         }

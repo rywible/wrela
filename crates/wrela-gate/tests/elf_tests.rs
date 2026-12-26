@@ -170,7 +170,7 @@ fn elf_header_page_is_read_only_and_write_to_ro_init_table_faults_on_qemu() {
     .expect("build_static_elf64 must succeed");
 
     let e_phnum = u16::from_le_bytes(elf[56..58].try_into().unwrap());
-    assert_eq!(e_phnum, 3);
+    assert_eq!(e_phnum, 5);
 
     let phdr_flags = |idx: usize| -> u32 {
         let off = 64 + idx * 56;
@@ -187,7 +187,12 @@ fn elf_header_page_is_read_only_and_write_to_ro_init_table_faults_on_qemu() {
 
     assert_eq!((phdr_flags(0), phdr_vaddr(0), phdr_size(0)), (4, 0x3fff_f000, 0x1000));
     assert_eq!((phdr_flags(1), phdr_vaddr(1), phdr_size(1)), (6, 0x4000_0000, 0x10000));
-    assert_eq!((phdr_flags(2), phdr_vaddr(2), phdr_size(2)), (5, 0x8000_0000, 0x2000));
+    assert_eq!((phdr_flags(2), phdr_vaddr(2), phdr_size(2)), (5, 0x8000_0000, 0x1000));
+    assert_eq!((phdr_flags(3), phdr_vaddr(3), phdr_size(3)), (1, 0x8000_1000, 0x1000));
+    assert_eq!(phdr_flags(4), 1);
+    assert_eq!(phdr_size(4), 0x1000);
+    assert!((STUB_VADDR_MIN..STUB_VADDR_MAX_EXCL).contains(&phdr_vaddr(4)));
+    assert_eq!(phdr_vaddr(4) % 0x1000, 0);
 
     for ro_off in [INIT_OUT_BYTES_OFF, INIT_EFF_BYTES_OFF] {
         let overwrite_hdr = [stub_sd(10, 0, ro_off), RET];

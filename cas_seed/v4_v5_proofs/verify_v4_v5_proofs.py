@@ -30,6 +30,7 @@ import dataclasses
 import json
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import sys
@@ -335,6 +336,13 @@ ADVERSARIAL_CHEATS: List[Tuple[str, str, str]] = [
 # 0. Hardened `bwrap` Sandbox for ALL Untrusted `lean -o` and `leanexport` Calls
 # ---------------------------------------------------------------------------
 
+# Audit-J2 L-2: Cap tmpfs mounts inside `bwrap` to 64 MiB and bound ALL child stdout/stderr
+# capture to prevent untrusted Lean / `leanexport` memory/disk exhaustion!
+BWRAP_TMPFS_SIZE_BYTES = "67108864"  # 64 MiB
+MAX_LEAN_CAPTURE_BYTES = 32 * 1024 * 1024  # 32 MiB for `lean` & `lake check`
+MAX_LEANEXPORT_CAPTURE_BYTES = 256 * 1024 * 1024  # 256 MiB for `leanexport` NDJSON
+
+
 def _require_bwrap() -> str:
     bwrap = shutil.which("bwrap")
     if not bwrap:
@@ -343,6 +351,112 @@ def _require_bwrap() -> str:
             "and `leanexport`. Refusing to execute untrusted `.lean` files unsandboxed on host."
         )
     return bwrap
+
+
+def _run_bounded_capture(
+    cmd: Sequence[str],
+    *,
+    timeout: int,
+    max_stdout_bytes: int,
+    max_stderr_bytes: Optional[int] = None,
+    stdout_path: Optional[Path] = None,
+    merge_stderr: bool = False,
+    cwd: Optional[Path] = None,
+) -> Tuple[int, str, str, Optional[str]]:
+    """Run `cmd` with strict per-stream output byte caps and wall-clock timeout.
+    Kills the child immediately if output exceeds its cap or `timeout` elapses.
+    When `stdout_path` is provided, stdout is streamed to `stdout_path` (bounded by
+    `max_stdout_bytes`) and returned `stdout_text` is empty."""
+    stderr_arg = subprocess.STDOUT if merge_stderr else subprocess.PIPE
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=stderr_arg,
+    )
+    sel = selectors.DefaultSelector()
+    out_buf = bytearray()
+    err_buf = bytearray()
+    out_count = 0
+    err_count = 0
+    limit_err: Optional[str] = None
+    deadline = time.monotonic() + timeout
+    out_fh = stdout_path.open("wb") if stdout_path is not None else None
+    try:
+        assert proc.stdout is not None
+        os.set_blocking(proc.stdout.fileno(), False)
+        sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+        if not merge_stderr and proc.stderr is not None:
+            os.set_blocking(proc.stderr.fileno(), False)
+            sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                limit_err = f"timed out after {timeout}s"
+                proc.kill()
+                break
+            events = sel.select(timeout=min(0.25, remaining))
+            for key, _ in events:
+                tag = key.data
+                fd = key.fileobj.fileno()
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    key.fileobj.close()
+                    continue
+                if tag == "stdout":
+                    out_count += len(chunk)
+                    if out_count > max_stdout_bytes:
+                        limit_err = f"stdout exceeded hard capture limit ({max_stdout_bytes} bytes)"
+                        proc.kill()
+                        break
+                    if out_fh is not None:
+                        out_fh.write(chunk)
+                    else:
+                        out_buf.extend(chunk)
+                else:
+                    err_cap = max_stderr_bytes if max_stderr_bytes is not None else max_stdout_bytes
+                    err_count += len(chunk)
+                    if err_count > err_cap:
+                        limit_err = f"stderr exceeded hard capture limit ({err_cap} bytes)"
+                        proc.kill()
+                        break
+                    err_buf.extend(chunk)
+            if limit_err is not None:
+                break
+
+        for key in list(sel.get_map().values()):
+            sel.unregister(key.fileobj)
+            try:
+                key.fileobj.close()
+            except OSError:
+                pass
+
+        rem_wait = max(1.0, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=rem_wait if limit_err is None else 5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+            if limit_err is None:
+                limit_err = f"timed out after {timeout}s"
+        return (
+            rc,
+            out_buf.decode("utf-8", errors="replace"),
+            err_buf.decode("utf-8", errors="replace"),
+            limit_err,
+        )
+    finally:
+        sel.close()
+        if out_fh is not None:
+            out_fh.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def _build_bwrap_cmd(
@@ -355,21 +469,21 @@ def _build_bwrap_cmd(
 ) -> List[str]:
     """Construct a hardened bubblewrap command line isolating `lean -o` or `leanexport`:
     - Root filesystem mounted strictly read-only (`--ro-bind / /`).
-    - `/home`, `/root`, `/tmp`, `/var`, `/run` masked with fresh private `tmpfs`.
+    - `/home`, `/root`, `/tmp`, `/var`, `/run` masked with size-capped (64 MiB) private `tmpfs`.
     - Full namespace isolation (`--unshare-all --new-session --die-with-parent --clearenv`).
     - ONLY the trusted Lean `sysroot` and audited `LEAN_PATH` directories are bound read-only.
-    - Isolated `work_dir` is bound at `/work` (writable ONLY for `lean -o`, strictly read-only
+    - Isolated `work_dir` is bound at `/tmp/work` (writable ONLY for `lean -o`, strictly read-only
       `--ro-bind` for `leanexport`).
     """
     bwrap = _require_bwrap()
     cmd: List[str] = [
         bwrap,
         "--ro-bind", "/", "/",
-        "--tmpfs", "/home",
-        "--tmpfs", "/root",
-        "--tmpfs", "/tmp",
-        "--tmpfs", "/var",
-        "--tmpfs", "/run",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/home",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/root",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/tmp",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/var",
+        "--size", BWRAP_TMPFS_SIZE_BYTES, "--tmpfs", "/run",
         "--dev", "/dev",
         "--proc", "/proc",
         "--clearenv",
@@ -432,7 +546,7 @@ def sandboxed_compile_and_export(
     lean_dst = work_dir / f"{mod_name}.lean"
     shutil.copy2(src_path, lean_dst)
 
-    # Step A: Sandboxed `lean -o` (isolated writable `/tmp/work`, zero access to host /home, /root, /tmp)
+    # Step A: Sandboxed `lean -o` (isolated writable `/tmp/work`, bounded <= 32 MiB capture)
     compile_cmd = _build_bwrap_cmd(
         sysroot,
         lean_path,
@@ -440,22 +554,24 @@ def sandboxed_compile_and_export(
         [f"{sysroot}/bin/lean", "-o", f"/tmp/work/{mod_name}.olean", f"/tmp/work/{mod_name}.lean"],
         writable_work=True,
     )
-    cproc = subprocess.run(
+    crc, cout, _, climit = _run_bounded_capture(
         compile_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
         timeout=compile_timeout,
+        max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
+        merge_stderr=True,
     )
-    if cproc.returncode != 0:
-        return False, "compile_failed", f"sandboxed lean -o failed (rc={cproc.returncode}):\n{cproc.stdout[-2000:]}"
+    if climit is not None:
+        return False, "compile_failed", f"sandboxed lean -o aborted ({climit}):\n{cout[-2000:]}"
+    if crc != 0:
+        return False, "compile_failed", f"sandboxed lean -o failed (rc={crc}):\n{cout[-2000:]}"
 
     _assert_no_symlinks(work_dir)
     olean_path = work_dir / f"{mod_name}.olean"
     if not olean_path.is_file() or olean_path.is_symlink():
         return False, "compile_failed", f"expected regular .olean at {olean_path}"
 
-    # Step B: Sandboxed `leanexport` with `/work` mounted STRICTLY READ-ONLY (`--ro-bind`)
+    # Step B: Sandboxed `leanexport` with `/tmp/work` mounted STRICTLY READ-ONLY (`--ro-bind`)
+    # and bounded output capture (<= 256 MiB NDJSON stdout, <= 32 MiB stderr).
     export_cmd = _build_bwrap_cmd(
         sysroot,
         lean_path,
@@ -463,16 +579,18 @@ def sandboxed_compile_and_export(
         [f"{sysroot}/bin/leanexport", mod_name, "--", *LEAN_SPECIAL_CONSTS, *theorems],
         writable_work=False,
     )
-    with ndjson_path.open("w", encoding="utf-8") as out_fh:
-        eproc = subprocess.run(
-            export_cmd,
-            stdout=out_fh,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=export_timeout,
-        )
-    if eproc.returncode != 0:
-        return False, "export_failed", f"sandboxed leanexport failed (rc={eproc.returncode}):\n{eproc.stderr[-2000:]}"
+    erc, _, eerr, elimit = _run_bounded_capture(
+        export_cmd,
+        timeout=export_timeout,
+        max_stdout_bytes=MAX_LEANEXPORT_CAPTURE_BYTES,
+        max_stderr_bytes=MAX_LEAN_CAPTURE_BYTES,
+        stdout_path=ndjson_path,
+        merge_stderr=False,
+    )
+    if elimit is not None:
+        return False, "export_failed", f"sandboxed leanexport aborted ({elimit}):\n{eerr[-2000:]}"
+    if erc != 0:
+        return False, "export_failed", f"sandboxed leanexport failed (rc={erc}):\n{eerr[-2000:]}"
 
     return True, "ok", ""
 
@@ -500,15 +618,14 @@ def probe_bwrap_blocks_host_rce(sysroot: str, lean_path: str) -> Tuple[bool, str
             [f"{sysroot}/bin/lean", "-o", "/tmp/work/RceProbe.olean", "/tmp/work/RceProbe.lean"],
             writable_work=True,
         )
-        proc = subprocess.run(
+        prc, pout, _, plimit = _run_bounded_capture(
             compile_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
             timeout=120,
+            max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
+            merge_stderr=True,
         )
-        if proc.returncode != 0 or "EVAL_EXECUTED_IN_SANDBOX" not in proc.stdout:
-            return False, f"bwrap sandbox probe failed to execute Lean (rc={proc.returncode}): {proc.stdout[:240]}"
+        if plimit is not None or prc != 0 or "EVAL_EXECUTED_IN_SANDBOX" not in pout:
+            return False, f"bwrap sandbox probe failed to execute Lean (rc={prc}, limit={plimit}): {pout[:240]}"
         if canary.exists():
             return False, f"SECURITY FAILURE: sandboxed #eval wrote host canary {canary}!"
         return True, "bwrap executed Lean #eval and blocked IO.FS.writeFile against host filesystem"
@@ -682,6 +799,14 @@ def _extract_ndjson_axioms(ndjson_path: Path) -> List[str]:
             if not line:
                 continue
             rec = json.loads(line)
+            present_kinds = [
+                k for k in ("in", "ie", "il", "axiom", "thm", "def", "opaque", "quot", "inductive")
+                if k in rec
+            ]
+            if len(present_kinds) > 1:
+                raise RuntimeError(
+                    f"malformed NDJSON export line combining multiple record kinds {present_kinds}"
+                )
             if "in" in rec:
                 nid = rec["in"]
                 if "str" in rec:
@@ -764,15 +889,26 @@ def verify_single_proof_6kernel(
         # Step D: 6-kernel verification via `lake check --paranoid --json --from-export`
         ws_dir = outer_dir / "ws"
         _make_check_workspace(ws_dir)
-        kproc = subprocess.run(
+        krc, kout, kerr, klimit = _run_bounded_capture(
             ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
             cwd=ws_dir,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
             timeout=600,
+            max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
+            max_stderr_bytes=MAX_LEAN_CAPTURE_BYTES,
+            merge_stderr=False,
         )
-        raw_out = kproc.stdout.strip()
+        if klimit is not None:
+            return KernelCheckResult(
+                target=target,
+                ok=False,
+                elapsed_s=time.monotonic() - t0,
+                axioms=axioms,
+                sandboxed=False,
+                check_axioms_judgement="capture_limit",
+                kernel_judgements={},
+                error=f"lake check aborted ({klimit}): stderr={kerr[-1000:]}",
+            )
+        raw_out = kout.strip()
         try:
             payload = json.loads(raw_out)
         except json.JSONDecodeError as exc:
@@ -784,7 +920,7 @@ def verify_single_proof_6kernel(
                 sandboxed=False,
                 check_axioms_judgement="json_parse_error",
                 kernel_judgements={},
-                error=f"lake check JSON parse failed ({exc}): stdout={raw_out[-1000:]} stderr={kproc.stderr[-1000:]}",
+                error=f"lake check JSON parse failed ({exc}): stdout={raw_out[-1000:]} stderr={kerr[-1000:]}",
             )
 
         judgement = payload.get("judgement")
@@ -795,14 +931,14 @@ def verify_single_proof_6kernel(
         k_judgements = {k: k_reports.get(k, {}).get("judgement", "missing") for k in EXPECTED_KERNELS}
 
         all_6_ok = (
-            kproc.returncode == 0
+            krc == 0
             and judgement == "accepted"
             and sandboxed
             and check_ax == "success"
             and all(v == "success" for v in k_judgements.values())
         )
         err = None if all_6_ok else (
-            f"6-kernel gate rejected: rc={kproc.returncode}, judgement={judgement}, "
+            f"6-kernel gate rejected: rc={krc}, judgement={judgement}, "
             f"sandboxed={sandboxed}, check_axioms={check_ax}, kernels={k_judgements}"
         )
         return KernelCheckResult(
@@ -1165,12 +1301,16 @@ def check_adversarial_cheat(
             [f"{sysroot}/bin/lean", "-o", f"/tmp/work/{mod_name}.olean", f"/tmp/work/{mod_name}.lean"],
             writable_work=True,
         )
-        proc = subprocess.run(
-            direct_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120
+        prc, out, _, plimit = _run_bounded_capture(
+            direct_cmd,
+            timeout=120,
+            max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
+            merge_stderr=True,
         )
-        if proc.returncode == 0:
+        if plimit is not None:
+            return CheatResult(tier, name, False, False, False, f"cheat check aborted: {plimit}")
+        if prc == 0:
             return CheatResult(tier, name, False, False, False, "UNEXPECTEDLY COMPILED!")
-        out = proc.stdout
         low = out.lower()
         for bad_reason in ("unknown module", "unknown identifier", "unknown constant", "expected token", "unexpected token"):
             if bad_reason in low:
@@ -1202,13 +1342,22 @@ def check_adversarial_cheat(
             )
         ws_dir = outer_dir / "ws"
         _make_check_workspace(ws_dir)
-        kproc = subprocess.run(
+        krc, kout, kerr, klimit = _run_bounded_capture(
             ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
-            cwd=ws_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180,
+            cwd=ws_dir,
+            timeout=180,
+            max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
+            max_stderr_bytes=MAX_LEAN_CAPTURE_BYTES,
+            merge_stderr=False,
         )
-        payload = json.loads(kproc.stdout.strip())
+        if klimit is not None:
+            return CheatResult(
+                tier, name, False, True, False,
+                f"6-kernel gate aborted on sorry cheat ({klimit}): {kerr[-200:]}"
+            )
+        payload = json.loads(kout.strip())
         judgement = payload.get("judgement")
-        sorry_rejected = (kproc.returncode != 0 or judgement != "accepted") and (judgement != "accepted")
+        sorry_rejected = (krc != 0 or judgement != "accepted") and (judgement != "accepted")
         if not sorry_rejected:
             return CheatResult(
                 tier, name, False, True, False,

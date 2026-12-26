@@ -98,6 +98,14 @@ pub const MAX_CONCURRENT_TCP_CONNECTIONS: usize = 16;
 /// Strict per-line read timeout enforced on TCP client streams (mitigates Slowloris DoS).
 pub const TCP_LINE_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// Maximum consecutive blank/whitespace-only lines permitted on a TCP client stream before
+/// disconnecting (mitigates blank-line Slowloris slot pinning).
+pub const MAX_CONSECUTIVE_BLANK_LINES: usize = 4;
+
+/// Maximum elapsed time a TCP client may hold a connection slot without completing a valid
+/// JSON event (mitigates slow blank-line / malformed-line trickling DoS).
+pub const TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Socket poll slice used inside TCP connection readers so shutdown completes rapidly while
 /// still enforcing `TCP_LINE_READ_TIMEOUT` per line.
 const TCP_POLL_SLICE: Duration = Duration::from_millis(100);
@@ -893,6 +901,17 @@ pub enum EventOutcome {
         durable_seq: u64,
         effects: Vec<DispatchedEffect>,
     },
+    /// State transition committed durably (`durable_seq`), but one or more outbound effects
+    /// (`--out-log` or external adapters) remain queued in `OutboxWal` for strict-FIFO retry/drain.
+    /// Returned instead of `Err` so a committed transaction is NEVER misreported as a pre-commit error.
+    CommittedOutboxPending {
+        reply: u64,
+        durable_seq: u64,
+        effects: Vec<DispatchedEffect>,
+        dispatched_effects: Vec<DispatchedEffect>,
+        pending_outbox_entries: usize,
+        warning: String,
+    },
     Rejected {
         durable_seq: u64,
     },
@@ -918,6 +937,34 @@ impl EventOutcome {
                     ("durable_seq", JsonValue::Uint(*durable_seq)),
                     ("effects", JsonValue::Array(effs.clone())),
                     ("dispatched_effects", JsonValue::Array(effs)),
+                ])
+            }
+            Self::CommittedOutboxPending {
+                reply,
+                durable_seq,
+                effects,
+                dispatched_effects,
+                pending_outbox_entries,
+                warning,
+            } => {
+                let effs: Vec<JsonValue> = effects.iter().map(DispatchedEffect::to_json).collect();
+                let disp: Vec<JsonValue> = dispatched_effects
+                    .iter()
+                    .map(DispatchedEffect::to_json)
+                    .collect();
+                JsonValue::object(vec![
+                    ("status", JsonValue::from("committed_outbox_pending")),
+                    ("committed", JsonValue::Bool(true)),
+                    ("outbox_pending", JsonValue::Bool(true)),
+                    ("warning", JsonValue::from(warning.as_str())),
+                    (
+                        "pending_outbox_entries",
+                        JsonValue::from(*pending_outbox_entries),
+                    ),
+                    ("reply", JsonValue::Uint(*reply)),
+                    ("durable_seq", JsonValue::Uint(*durable_seq)),
+                    ("effects", JsonValue::Array(effs)),
+                    ("dispatched_effects", JsonValue::Array(disp)),
                 ])
             }
             Self::Rejected { durable_seq } => JsonValue::object(vec![
@@ -1210,6 +1257,7 @@ pub struct ServeRuntime {
     _out_log_lock: Option<ExclusiveFileLock>,
     outbox_path: Option<PathBuf>,
     outbox_wal: Option<OutboxWal>,
+    recovered_pending_outbox_seqs: BTreeSet<u64>,
     shadow_state_file_path: Option<PathBuf>,
     telemetry_dir: Option<PathBuf>,
     telemetry: Option<TelemetryWriter>,
@@ -1437,7 +1485,9 @@ impl ServeRuntime {
                 _ => unreachable!("validated_state_file mirrors config.state_file"),
             };
 
-        // Load and reconcile transactional OutboxWal on startup!
+        // Load and reconcile transactional OutboxWal on startup (always kept in memory so
+        // strict-FIFO outbox ordering works even when `--state-file` is omitted, and persisted
+        // atomically whenever `outbox_path` is configured).
         let mut outbox_wal = match outbox_path.as_ref() {
             Some(wp) => {
                 let mut wal = OutboxWal::load_or_empty(wp, checked.behavior_id)?;
@@ -1449,7 +1499,7 @@ impl ServeRuntime {
                 }
                 Some(wal)
             }
-            None => None,
+            None => Some(OutboxWal::empty(checked.behavior_id)),
         };
 
         // Load persisted shadow states (if restarting from `--state-file`) so shadow states stay
@@ -1565,6 +1615,17 @@ impl ServeRuntime {
             }
         }
 
+        let recovered_pending_outbox_seqs: BTreeSet<u64> = outbox_wal
+            .as_ref()
+            .map(|wal| {
+                wal.entries
+                    .iter()
+                    .filter(|e| e.adapters_required)
+                    .map(|e| e.seq)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let shadow_worker = if !shadows.is_empty() {
             Some(AsyncShadowWorker::spawn(
                 shadows.instances().to_vec(),
@@ -1591,6 +1652,7 @@ impl ServeRuntime {
             _out_log_lock: out_log_lock,
             outbox_path,
             outbox_wal,
+            recovered_pending_outbox_seqs,
             shadow_state_file_path,
             telemetry_dir: config.telemetry_dir,
             telemetry,
@@ -1732,73 +1794,170 @@ impl ServeRuntime {
             .map_or(&[], TelemetryWriter::replay_digests)
     }
 
+    fn save_outbox_wal(&self) -> Result<(), String> {
+        if let (Some(wal), Some(wp)) = (self.outbox_wal.as_ref(), self.outbox_path.as_ref()) {
+            wal.save_atomic(wp)?;
+        }
+        Ok(())
+    }
+
     /// Idempotently replays and acknowledges any pending committed outbox WAL entries
-    /// (`--out-log` and registered external adapters), returning the number of entries cleared.
+    /// (`--out-log` and registered external adapters) in strict ascending `seq` FIFO order,
+    /// checkpointing WAL progress incrementally after every step so partial failures NEVER
+    /// replay already-acked effects and later transactions NEVER overtake pending earlier ones.
     pub fn drain_outbox(&mut self) -> Result<usize, String> {
-        let Some(wp) = self.outbox_path.clone() else {
-            return Ok(0);
-        };
-        let mut drained = 0usize;
-        let entries_snapshot = match self.outbox_wal.as_ref() {
+        let mut entries_snapshot = match self.outbox_wal.as_ref() {
             Some(wal) if !wal.entries.is_empty() => wal.entries.clone(),
             _ => return Ok(0),
         };
-        let mut updated_entries = Vec::new();
-        for mut entry in entries_snapshot {
-            if entry.seq > self.seq {
+        entries_snapshot.sort_by_key(|e| e.seq);
+
+        let mut drained = 0usize;
+        let idx = 0usize;
+        let mut first_err: Option<String> = None;
+
+        while idx < entries_snapshot.len() {
+            if entries_snapshot[idx].seq > self.seq {
                 // Uncommitted entry: discard safely.
+                let removed = entries_snapshot.remove(idx);
+                self.recovered_pending_outbox_seqs.remove(&removed.seq);
                 continue;
             }
-            if !entry.out_log_acked
+
+            let entry_seq = entries_snapshot[idx].seq;
+            let mut progress_made = false;
+
+            if !entries_snapshot[idx].out_log_acked
                 && let Some(ref log_path) = self.out_log
             {
-                let existing = read_existing_out_log_keys(log_path)?;
-                let missing: Vec<DispatchedEffect> = entry
+                let existing = match read_existing_out_log_keys(log_path) {
+                    Ok(keys) => keys,
+                    Err(err) => {
+                        first_err = Some(err);
+                        break;
+                    }
+                };
+                let missing: Vec<DispatchedEffect> = entries_snapshot[idx]
                     .effects
                     .iter()
                     .filter(|e| !existing.contains(&(e.seq, e.index)))
                     .cloned()
                     .collect();
                 if !missing.is_empty() {
-                    append_effect_log_scrubbed(log_path, &missing, &self.scrubber)?;
+                    if let Err(err) = append_effect_log_scrubbed(log_path, &missing, &self.scrubber)
+                    {
+                        first_err = Some(err);
+                        break;
+                    }
                     self.effects_dispatched =
                         self.effects_dispatched.saturating_add(missing.len() as u64);
                 }
-                entry.out_log_acked = true;
+                entries_snapshot[idx].out_log_acked = true;
+                progress_made = true;
             }
-            if entry.adapters_required && !self.adapters.is_empty() {
-                let all_ports_ready = entry.effects[entry.adapter_acked_count..]
-                    .iter()
-                    .all(|e| self.adapters.has_adapter_for_port(&e.port));
-                if all_ports_ready {
-                    while entry.adapter_acked_count < entry.effects.len() {
-                        let eff = &entry.effects[entry.adapter_acked_count];
-                        if let Some(receipt) = self.adapters.dispatch_single(eff)? {
-                            self.all_adapter_receipts.push(receipt.clone());
-                            self.last_adapter_receipts.push(receipt);
-                            if self.all_adapter_receipts.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
-                                let excess = self.all_adapter_receipts.len()
-                                    - MAX_IN_MEMORY_TELEMETRY_RECORDS;
-                                self.all_adapter_receipts.drain(0..excess);
+
+            if entries_snapshot[idx].adapters_required {
+                let is_recovered = self.recovered_pending_outbox_seqs.contains(&entry_seq);
+                let ready_to_dispatch = if self.adapters.is_empty() {
+                    false
+                } else if is_recovered {
+                    entries_snapshot[idx].effects[entries_snapshot[idx].adapter_acked_count..]
+                        .iter()
+                        .all(|e| self.adapters.has_adapter_for_port(&e.port))
+                } else {
+                    true
+                };
+
+                if !ready_to_dispatch {
+                    // Strict FIFO: DO NOT allow later outbox entries to overtake a blocked
+                    // earlier entry waiting for its adapter to be registered!
+                    if progress_made {
+                        if let Some(ref mut wal) = self.outbox_wal {
+                            wal.entries = entries_snapshot;
+                        }
+                        self.save_outbox_wal()?;
+                    }
+                    return Ok(drained);
+                }
+
+                while entries_snapshot[idx].adapter_acked_count
+                    < entries_snapshot[idx].effects.len()
+                {
+                    let eff = entries_snapshot[idx].effects
+                        [entries_snapshot[idx].adapter_acked_count]
+                        .clone();
+                    match self.adapters.dispatch_single(&eff) {
+                        Ok(maybe_receipt) => {
+                            if let Some(receipt) = maybe_receipt {
+                                self.all_adapter_receipts.push(receipt.clone());
+                                self.last_adapter_receipts.push(receipt);
+                                if self.all_adapter_receipts.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS
+                                {
+                                    let excess = self.all_adapter_receipts.len()
+                                        - MAX_IN_MEMORY_TELEMETRY_RECORDS;
+                                    self.all_adapter_receipts.drain(0..excess);
+                                }
+                            }
+                            if self.out_log.is_none() {
+                                self.effects_dispatched = self.effects_dispatched.saturating_add(1);
+                            }
+                            entries_snapshot[idx].adapter_acked_count += 1;
+                            progress_made = true;
+                            if let Some(ref mut wal) = self.outbox_wal {
+                                wal.entries = entries_snapshot.clone();
+                            }
+                            if let Err(err) = self.save_outbox_wal() {
+                                first_err = Some(err);
+                                break;
                             }
                         }
-                        entry.adapter_acked_count += 1;
+                        Err(err) => {
+                            // Persist any progress made on earlier effects before returning error!
+                            first_err = Some(err);
+                            break;
+                        }
                     }
                 }
+                if first_err.is_some() {
+                    break;
+                }
             }
-            let still_needs_log = self.out_log.is_some() && !entry.out_log_acked;
-            let still_needs_adapters =
-                entry.adapters_required && entry.adapter_acked_count < entry.effects.len();
+
+            let still_needs_log = self.out_log.is_some() && !entries_snapshot[idx].out_log_acked;
+            let still_needs_adapters = entries_snapshot[idx].adapters_required
+                && entries_snapshot[idx].adapter_acked_count < entries_snapshot[idx].effects.len();
+
             if still_needs_log || still_needs_adapters {
-                updated_entries.push(entry);
+                // Strict FIFO: stop here so subsequent entries cannot overtake this entry.
+                if progress_made {
+                    if let Some(ref mut wal) = self.outbox_wal {
+                        wal.entries = entries_snapshot;
+                    }
+                    self.save_outbox_wal()?;
+                }
+                return Ok(drained);
             } else {
+                entries_snapshot.remove(idx);
+                self.recovered_pending_outbox_seqs.remove(&entry_seq);
                 drained += 1;
+                if let Some(ref mut wal) = self.outbox_wal {
+                    wal.entries = entries_snapshot.clone();
+                }
+                if let Err(err) = self.save_outbox_wal() {
+                    first_err = Some(err);
+                    break;
+                }
             }
         }
+
         if let Some(ref mut wal) = self.outbox_wal {
-            wal.entries = updated_entries;
-            wal.save_atomic(&wp)?;
+            wal.entries = entries_snapshot;
         }
+        let save_res = self.save_outbox_wal();
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        save_res?;
         Ok(drained)
     }
 
@@ -2333,21 +2492,29 @@ impl ServeRuntime {
         // 3a. Stage pending outbound effects into crash-safe transactional OutboxWal BEFORE
         //     committing `state_file`: if we crash before `state_file` fsync, startup discards
         //     `entry.seq > committed_seq`; if we crash AFTER `state_file` fsync, startup replays
-        //     and drains the committed entry idempotently!
-        let has_adapters = !self.adapters.is_empty();
-        let needs_outbox_entry =
-            !pending_effects.is_empty() && (self.out_log.is_some() || has_adapters);
-        if needs_outbox_entry
-            && let (Some(wal), Some(wp)) = (self.outbox_wal.as_mut(), self.outbox_path.as_ref())
-        {
-            wal.upsert_entry(OutboxEntry {
-                seq: next_seq,
-                effects: pending_effects.clone(),
-                out_log_acked: self.out_log.is_none(),
-                adapter_acked_count: 0,
-                adapters_required: has_adapters,
-            });
-            wal.save_atomic(wp)?;
+        //     and drains the committed entry idempotently in strict FIFO order!
+        let has_matching_adapter = pending_effects
+            .iter()
+            .any(|e| self.adapters.has_adapter_for_port(&e.port));
+        let has_prior_pending = !self.pending_outbox_entries().is_empty();
+        let needs_outbox_entry = !pending_effects.is_empty()
+            && (self.out_log.is_some() || has_matching_adapter || has_prior_pending);
+        if needs_outbox_entry {
+            if let Some(wal) = self.outbox_wal.as_mut() {
+                wal.upsert_entry(OutboxEntry {
+                    seq: next_seq,
+                    effects: pending_effects.clone(),
+                    out_log_acked: self.out_log.is_none(),
+                    adapter_acked_count: 0,
+                    adapters_required: has_matching_adapter,
+                });
+            }
+            if let Err(err) = self.save_outbox_wal() {
+                if let Some(wal) = self.outbox_wal.as_mut() {
+                    wal.remove_seq(next_seq);
+                }
+                return Err(err);
+            }
         }
 
         // 3b. `durable_on_ack`: Atomically persist durable words (`0600` + fsync + rename + dir_fsync)!
@@ -2359,72 +2526,86 @@ impl ServeRuntime {
                 seq: next_seq,
                 durable_words: extract_durable_words(&out.post_state, self.checked.state_fields()),
             };
-            snapshot.save_atomic(sf)?;
+            if let Err(err) = snapshot.save_atomic(sf) {
+                if needs_outbox_entry && let Some(wal) = self.outbox_wal.as_mut() {
+                    wal.remove_seq(next_seq);
+                }
+                return Err(err);
+            }
             fsync_start.elapsed().as_micros() as u64
         } else {
             0
         };
 
         // 4. Commit in-memory state after durable persistence succeeds.
+        //    STRICT INVARIANT: from this line onward the transaction IS COMMITTED; post-commit
+        //    outbox/adapter/log failures MUST NEVER convert this into `Err(...)` (pre-commit error)!
         self.state = out.post_state;
         self.seq = next_seq;
         self.accepted_events += 1;
 
-        // 5. Dispatch outbound effects & audited adapters in exact emitted order strictly AFTER
-        //    durable fsync, checkpointing OutboxWal progress so partial failures recover cleanly!
-        if !pending_effects.is_empty() {
-            if let Some(ref log_path) = self.out_log {
-                append_effect_log_scrubbed(log_path, &pending_effects, &self.scrubber)?;
-                if needs_outbox_entry
-                    && let (Some(wal), Some(wp)) =
-                        (self.outbox_wal.as_mut(), self.outbox_path.as_ref())
-                    && let Some(entry) = wal.entries.iter_mut().find(|e| e.seq == next_seq)
-                {
-                    entry.out_log_acked = true;
-                    if !has_adapters {
-                        wal.remove_seq(next_seq);
-                    }
-                    wal.save_atomic(wp)?;
-                }
+        // 5. Drain pending OutboxWal entries in STRICT FIFO `seq` order BEFORE dispatching this
+        //    event's effects! Any post-commit dispatch failure leaves the entry checkpointed in
+        //    `OutboxWal` and returns `EventOutcome::CommittedOutboxPending` (NEVER `Err`)!
+        let mut outbox_pending_warning: Option<String> = None;
+        let mut dispatched_for_this_tx: Vec<DispatchedEffect> = pending_effects.clone();
+        if needs_outbox_entry {
+            let drain_res = self.drain_outbox();
+            let still_pending_entry = self
+                .outbox_wal
+                .as_ref()
+                .and_then(|wal| wal.entries.iter().find(|e| e.seq == next_seq))
+                .cloned();
+            if let Some(entry) = still_pending_entry {
+                dispatched_for_this_tx = if entry.adapters_required {
+                    entry.effects[..entry.adapter_acked_count.min(entry.effects.len())].to_vec()
+                } else if entry.out_log_acked {
+                    entry.effects.clone()
+                } else {
+                    Vec::new()
+                };
+                let reason = match drain_res {
+                    Err(e) => e,
+                    Ok(_) => "prior outbox WAL entry is still pending; effects queued in strict FIFO order".to_string(),
+                };
+                outbox_pending_warning = Some(format!(
+                    "transaction committed at durable_seq={}, but outbound effect delivery is pending in OutboxWal: {reason}",
+                    self.seq
+                ));
             }
-            if has_adapters {
-                let mut receipts = Vec::new();
-                for (eff_idx, eff) in pending_effects.iter().enumerate() {
-                    if let Some(receipt) = self.adapters.dispatch_single(eff)? {
-                        receipts.push(receipt);
-                    }
-                    if needs_outbox_entry
-                        && let (Some(wal), Some(wp)) =
-                            (self.outbox_wal.as_mut(), self.outbox_path.as_ref())
-                        && let Some(entry) = wal.entries.iter_mut().find(|e| e.seq == next_seq)
-                    {
-                        entry.adapter_acked_count = eff_idx + 1;
-                        if entry.adapter_acked_count >= pending_effects.len()
-                            && entry.out_log_acked
-                        {
-                            wal.remove_seq(next_seq);
-                        }
-                        wal.save_atomic(wp)?;
-                    }
-                }
-                self.all_adapter_receipts.extend(receipts.iter().cloned());
-                if self.all_adapter_receipts.len() > MAX_IN_MEMORY_TELEMETRY_RECORDS {
-                    let excess =
-                        self.all_adapter_receipts.len() - MAX_IN_MEMORY_TELEMETRY_RECORDS;
-                    self.all_adapter_receipts.drain(0..excess);
-                }
-                self.last_adapter_receipts = receipts;
+        } else {
+            // Best-effort drain of any prior pending outbox entries even when this event emitted 0 effects.
+            if has_prior_pending {
+                let _ = self.drain_outbox();
             }
-            self.effects_dispatched += pending_effects.len() as u64;
+            if !pending_effects.is_empty() {
+                self.effects_dispatched += pending_effects.len() as u64;
+            }
         }
 
         let total_us = event_start.elapsed().as_micros() as u64;
         let captured_primary_effects = shadow::resolve_captured_effects(&self.checked, &out.effects);
         let outbound_count = pending_effects.len() as u64;
-        let outcome = EventOutcome::Accepted {
-            reply: out.reply,
-            durable_seq: self.seq,
-            effects: pending_effects,
+        let (primary_decision, outcome) = match outbox_pending_warning {
+            Some(warning) => (
+                "committed_outbox_pending",
+                EventOutcome::CommittedOutboxPending {
+                    reply: out.reply,
+                    durable_seq: self.seq,
+                    effects: pending_effects,
+                    dispatched_effects: dispatched_for_this_tx,
+                    pending_outbox_entries: self.pending_outbox_entries().len(),
+                    warning,
+                },
+            ),
+            None => (
+                "ok",
+                EventOutcome::Accepted {
+                    reply: out.reply,
+                    durable_seq: self.seq,
+                    effects: pending_effects,
+                },
+            ),
         };
 
         // 6. Enqueue non-blocking async `CAPTURE_ONLY` shadows & record batched scrubbed telemetry
@@ -2439,7 +2620,7 @@ impl ServeRuntime {
             handler_arity,
             explicit_entropy_seed,
             pre_state: &pre_state,
-            primary_decision: "ok",
+            primary_decision,
             primary_status: out.status,
             primary_reply: out.reply,
             primary_effects: captured_primary_effects,
@@ -2901,16 +3082,37 @@ fn handle_tcp_connection_concurrent(
         .map_err(|e| format!("failed to clone TCP stream: {e}"))?;
     let mut reader = BufReader::new(stream);
     let mut buf: Vec<u8> = Vec::new();
+    let mut consecutive_blank_lines: usize = 0;
+    let mut last_valid_event_at = Instant::now();
 
     loop {
         if stop_flag.load(Ordering::Acquire) {
             break;
         }
+        let elapsed_without_valid = last_valid_event_at.elapsed();
+        if elapsed_without_valid >= TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT {
+            let seq = runtime_mutex.lock().map(|rt| rt.seq).unwrap_or(0);
+            let err_json = JsonValue::object(vec![
+                ("status", JsonValue::from("error")),
+                (
+                    "error",
+                    JsonValue::Str(format!(
+                        "TCP connection closed: idle without valid event for {}ms",
+                        TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT.as_millis()
+                    )),
+                ),
+                ("durable_seq", JsonValue::Uint(seq)),
+            ]);
+            let _ = write_tcp_json_line(&mut writer, &err_json);
+            break;
+        }
+        let line_deadline = TCP_LINE_READ_TIMEOUT
+            .min(TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT.saturating_sub(elapsed_without_valid));
         let n = read_tcp_line_with_deadline(
             &mut reader,
             &mut buf,
             MAX_TCP_LINE_BYTES,
-            TCP_LINE_READ_TIMEOUT,
+            line_deadline,
             stop_flag,
         )?;
         if n == 0 {
@@ -2952,10 +3154,42 @@ fn handle_tcp_connection_concurrent(
         };
         let trimmed = line_str.trim();
         if trimmed.is_empty() {
+            consecutive_blank_lines += 1;
+            if consecutive_blank_lines > MAX_CONSECUTIVE_BLANK_LINES {
+                let seq = runtime_mutex.lock().map(|rt| rt.seq).unwrap_or(0);
+                let err_json = JsonValue::object(vec![
+                    ("status", JsonValue::from("error")),
+                    (
+                        "error",
+                        JsonValue::Str(format!(
+                            "TCP connection closed: exceeded maximum consecutive blank lines ({MAX_CONSECUTIVE_BLANK_LINES})"
+                        )),
+                    ),
+                    ("durable_seq", JsonValue::Uint(seq)),
+                ]);
+                let _ = write_tcp_json_line(&mut writer, &err_json);
+                break;
+            }
+            if last_valid_event_at.elapsed() >= TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT {
+                let seq = runtime_mutex.lock().map(|rt| rt.seq).unwrap_or(0);
+                let err_json = JsonValue::object(vec![
+                    ("status", JsonValue::from("error")),
+                    (
+                        "error",
+                        JsonValue::Str(format!(
+                            "TCP connection closed: idle without valid event for {}ms",
+                            TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT.as_millis()
+                        )),
+                    ),
+                    ("durable_seq", JsonValue::Uint(seq)),
+                ]);
+                let _ = write_tcp_json_line(&mut writer, &err_json);
+                break;
+            }
             continue;
         }
 
-        let (reply_json, reached_limit) = {
+        let (reply_json, valid_event, reached_limit) = {
             let mut rt = runtime_mutex
                 .lock()
                 .map_err(|_| "runtime mutex poisoned".to_string())?;
@@ -2963,27 +3197,37 @@ fn handle_tcp_connection_concurrent(
                 stop_flag.store(true, Ordering::Release);
                 break;
             }
-            let reply = match parse_json(trimmed) {
+            let (reply, valid) = match parse_json(trimmed) {
                 Ok(val) => match rt.process_event(&val) {
-                    Ok(outcome) => outcome.to_json(),
-                    Err(err) => JsonValue::object(vec![
+                    Ok(outcome) => (outcome.to_json(), true),
+                    Err(err) => (
+                        JsonValue::object(vec![
+                            ("status", JsonValue::from("error")),
+                            ("error", JsonValue::Str(err)),
+                            ("durable_seq", JsonValue::Uint(rt.seq)),
+                        ]),
+                        false,
+                    ),
+                },
+                Err(err) => (
+                    JsonValue::object(vec![
                         ("status", JsonValue::from("error")),
-                        ("error", JsonValue::Str(err)),
+                        ("error", JsonValue::Str(format!("malformed JSON event: {err}"))),
                         ("durable_seq", JsonValue::Uint(rt.seq)),
                     ]),
-                },
-                Err(err) => JsonValue::object(vec![
-                    ("status", JsonValue::from("error")),
-                    ("error", JsonValue::Str(format!("malformed JSON event: {err}"))),
-                    ("durable_seq", JsonValue::Uint(rt.seq)),
-                ]),
+                    false,
+                ),
             };
             let hit = max_events.is_some_and(|limit| rt.total_events >= limit);
             if hit {
                 stop_flag.store(true, Ordering::Release);
             }
-            (reply, hit)
+            (reply, valid, hit)
         };
+        if valid_event {
+            consecutive_blank_lines = 0;
+            last_valid_event_at = Instant::now();
+        }
 
         write_tcp_json_line(&mut writer, &reply_json)?;
         if reached_limit {
@@ -3158,8 +3402,16 @@ fn build_content_addressed_replay_slice(
 ) -> JsonValue {
     // Deterministic content-addressed payload: NO `timestamp_unix_secs` and NO `event_seq` in
     // fallback seed derivation so identical replay slices deduplicate to the exact same SHA-256!
+    // H-2: Zero out every secret handler argument BEFORE hashing into `entropy_seed` so
+    // replay slice seeds NEVER leak secret argument values via brute-forceable preimages!
+    let mut scrubbed_seed_args = args;
+    for (idx, slot) in scrubbed_seed_args.iter_mut().enumerate() {
+        if scrubber.is_secret_handler_arg_for(cmd, handler_name, idx) {
+            *slot = 0;
+        }
+    }
     let entropy_seed = explicit_entropy_seed.unwrap_or_else(|| {
-        derive_deterministic_seed(checked.behavior_id, cmd, args)
+        derive_deterministic_seed(checked.behavior_id, cmd, scrubbed_seed_args)
     });
     let redacted_word_indices: Vec<JsonValue> = (0..pre_state.len())
         .filter(|&idx| scrubber.is_secret_word(idx))
@@ -3294,12 +3546,18 @@ struct FinalizeEventCtx<'a> {
     outcome_kind: HandlerOutcomeKind,
 }
 
-fn derive_deterministic_seed(behavior_id: BehaviorId, cmd: u64, args: [u64; 3]) -> u64 {
+/// Derives a deterministic fallback replay seed from `(behavior_id, cmd, scrubbed_args)`.
+/// Callers MUST zero every secret handler argument before calling this function.
+fn derive_deterministic_seed(
+    behavior_id: BehaviorId,
+    cmd: u64,
+    scrubbed_args: [u64; 3],
+) -> u64 {
     let mut h = Hasher::new();
     h.update_domain("wrela.serve.replay_seed.v1");
     h.update_len_prefixed(behavior_id.as_bytes());
     h.update_len_prefixed(&cmd.to_le_bytes());
-    for a in args {
+    for a in scrubbed_args {
         h.update_len_prefixed(&a.to_le_bytes());
     }
     let dig = h.finalize();

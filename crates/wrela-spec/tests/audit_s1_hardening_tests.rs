@@ -1284,3 +1284,290 @@ fn section_3_5_productivity_tlv_wire_dos_and_truthful_audit() {
         "Zoom 1 must expand imported Postgres/RabbitMQ vocab extern ports:\n{rmq_z1}"
     );
 }
+
+// ===========================================================================
+// Audit-J2 H-3 & H-4: Remaining Linearity (2) & Secrecy (3) Bypasses Closed
+// ===========================================================================
+
+#[test]
+fn audit_j2_h3_linearity_grade_stripping_def_and_array_index_double_use() {
+    // H-3 Bypass A: Non-Bool `def` taking a `linear` parameter CANNOT declare a non-linear return type!
+    let strip_lin_scalar = r#"
+        def strip_lin(t : linear U64) -> U64 = t
+        machine m {
+          on f(t : linear U64) -> Result<U64, Reject> {
+            let x = strip_lin(t)
+            reply ok(x + x)
+          }
+        }
+    "#;
+    assert!(
+        matches!(
+            check_source(strip_lin_scalar, DEFAULTS),
+            Err(SpecError::LinearLeak { .. })
+        ),
+        "H-3 Bypass A (`def strip_lin(t: linear U64) -> U64 = t`) MUST be rejected"
+    );
+
+    // H-3 Bypass A (nested linear struct param -> non-linear return type):
+    let strip_lin_struct = r#"
+        linear struct Tok { id : U64 }
+        def strip_tok(t : Tok) -> U64 = t.id
+        machine m {
+          on f(t : linear Tok) -> Result<U64, Reject> {
+            reply ok(strip_tok(t))
+          }
+        }
+    "#;
+    assert!(
+        matches!(
+            check_source(strip_lin_struct, DEFAULTS),
+            Err(SpecError::LinearLeak { .. })
+        ),
+        "H-3 Bypass A (non-Bool def taking linear struct and returning non-linear U64) MUST be rejected"
+    );
+
+    // Positive: `def` preserving linear return type (`-> linear U64`) MUST still pass!
+    let preserve_lin = r#"
+        def id_lin(t : linear U64) -> linear U64 = t
+        machine m {
+          on f(t : linear U64) -> Result<linear U64, Reject> {
+            reply ok(id_lin(t))
+          }
+        }
+    "#;
+    assert!(
+        check_source(preserve_lin, DEFAULTS).is_ok(),
+        "valid linear-preserving def must pass"
+    );
+
+    // H-3 Bypass B: `let arr = [t]; let a = arr[0]; let b = arr[0]` MUST be rejected!
+    let arr_index_double = r#"
+        linear struct Tok { id : U64 }
+        machine m {
+          effect spend(t : linear Tok)
+          on f(t : linear Tok) -> Result<U64, Reject> {
+            let arr = [t]
+            let a = arr[0]
+            let b = arr[0]
+            emit spend(a)
+            emit spend(b)
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(
+        matches!(
+            check_source(arr_index_double, DEFAULTS),
+            Err(SpecError::LinearDoubleUse { .. })
+        ),
+        "H-3 Bypass B (`let arr = [t]; let a = arr[0]; let b = arr[0]`) MUST be rejected"
+    );
+
+    // H-3 Bypass B (scalar linear array indexing double-use):
+    let arr_scalar_double = r#"
+        machine m {
+          effect sink(v : linear U64)
+          on f(t : linear U64) -> Result<U64, Reject> {
+            let arr = [t]
+            let a = arr[0]
+            let b = arr[0]
+            emit sink(a)
+            emit sink(b)
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(
+        matches!(
+            check_source(arr_scalar_double, DEFAULTS),
+            Err(SpecError::LinearDoubleUse { .. })
+        ),
+        "H-3 Bypass B (scalar linear array double-index) MUST be rejected"
+    );
+
+    // Positive: single index consuming linear array once MUST pass cleanly!
+    let arr_single_ok = r#"
+        linear struct Tok { id : U64 }
+        machine m {
+          effect spend(t : linear Tok)
+          on f(t : linear Tok) -> Result<U64, Reject> {
+            let arr = [t]
+            let a = arr[0]
+            emit spend(a)
+            reply ok(0)
+          }
+        }
+    "#;
+    assert!(
+        check_source(arr_single_ok, DEFAULTS).is_ok(),
+        "single-use linear array extraction must pass"
+    );
+}
+
+#[test]
+fn audit_j2_h4_secrecy_def_pedersen_bypass_unguarded_declassify_and_compose_ok_type() {
+    // H-4 Bypass A: User-defined `def pedersen_commit(x, r) = x + (r - r)` (or `x + 0 * r`)
+    // MUST NOT receive hardcoded name exemption even with genuine `Entropy` blinding var!
+    for spoof_def in [
+        "def pedersen_commit(x : U64, r : U64) -> U64 = x + (r - r)",
+        "def pedersen_commit(x : U64, r : U64) -> U64 = x + 0 * r",
+        "def pedersen_commit(x : U64, r : U64) -> U64 = if r == r then x else 0",
+        "def blinded_commit(x : U64, r : U64) -> U64 = x + (r - r)",
+        "def hiding_commit(x : U64, r : U64) -> U64 = x ^ (r ^ r)",
+    ] {
+        let fn_name = spoof_def
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .split('(')
+            .next()
+            .unwrap();
+        let src = format!(
+            r#"
+            {spoof_def}
+            spec hijack {{
+              input s : U64 secret
+              input rng : U64 secret
+              output leak : U64
+              ensure leak == {fn_name}(s, rng)
+            }}
+            hyperproperty fake_hide on hijack {{
+              forall run1, run2:
+                Dist(run1.leak over run1.rng) == Dist(run2.leak over run2.rng)
+            }}
+        "#
+        );
+        let res = check_source(&src, DEFAULTS);
+        assert!(
+            matches!(res, Err(SpecError::SecretLeakViolation { .. })),
+            "H-4 Bypass A (user-defined spoofed `{spoof_def}`) MUST fail with SecretLeakViolation, got: {res:?}"
+        );
+    }
+
+    // H-4 Bypass B: `declassify s when cond` WITHOUT a dominating `require cond` or `if cond`
+    // MUST be rejected (cannot unconditionally strip secrecy when `cond` might be false)!
+    let unguarded_when = r#"
+        machine m {
+          state durable s : U64 secret = 42
+          state durable closed : Bool = false
+          on leak() -> Result<U64, Reject> {
+            declassify s when closed
+            reply ok(s)
+          }
+        }
+    "#;
+    assert!(
+        matches!(
+            check_source(unguarded_when, DEFAULTS),
+            Err(SpecError::SecretLeakViolation { .. })
+        ),
+        "H-4 Bypass B (`declassify s when closed` without dominating require/if) MUST be rejected"
+    );
+
+    // H-4 Bypass B (guard invalidated by `next closed = false` before `declassify`):
+    let invalidated_when = r#"
+        machine m {
+          state durable s : U64 secret = 42
+          state durable closed : Bool = false
+          on leak() -> Result<U64, Reject> {
+            require closed
+            next closed = false
+            declassify s when closed
+            reply ok(s)
+          }
+        }
+    "#;
+    assert!(
+        matches!(
+            check_source(invalidated_when, DEFAULTS),
+            Err(SpecError::SecretLeakViolation { .. })
+        ),
+        "H-4 Bypass B (guard invalidated by state mutation before declassify) MUST be rejected"
+    );
+
+    // Positive: `require closed; declassify s when closed` AND `if closed { declassify s when closed; ... }` MUST pass!
+    let guarded_require_ok = r#"
+        machine m {
+          state durable s : U64 secret = 42
+          state durable closed : Bool = false
+          on reveal() -> Result<U64, Reject> {
+            require closed
+            declassify s when closed
+            reply ok(s)
+          }
+        }
+    "#;
+    assert!(
+        check_source(guarded_require_ok, DEFAULTS).is_ok(),
+        "declassify guarded by dominating `require` must pass"
+    );
+
+    let guarded_if_ok = r#"
+        machine m {
+          state durable s : U64 secret = 42
+          state durable closed : Bool = false
+          on reveal() -> Result<U64, Reject> {
+            if closed {
+              declassify s when closed
+              reply ok(s)
+            } else {
+              reply reject
+            }
+          }
+        }
+    "#;
+    assert!(
+        check_source(guarded_if_ok, DEFAULTS).is_ok(),
+        "declassify guarded by dominating `if` must pass"
+    );
+
+    // H-4 Bypass C: `compose` `expose on` delegating to a child handler whose `ok_type` is `secret`
+    // strips `secret` from the external reply and MUST be rejected!
+    let compose_strip_ok_secret = r#"
+        machine vault {
+          state durable key : U64 secret = 99
+          on read_key() -> Result<U64 secret, Reject> {
+            reply ok(key)
+          }
+        }
+        async compose sys {
+          use v : vault
+          expose on public_read() -> v.read_key()
+        }
+    "#;
+    assert!(
+        matches!(
+            check_source(compose_strip_ok_secret, DEFAULTS),
+            Err(SpecError::SecretLeakViolation { .. })
+        ),
+        "H-4 Bypass C (`expose on` stripping secret from child ok_type) MUST be rejected"
+    );
+
+    // Verify ALL 41/41 repo specs (including `sealed_auction.wrela` and `zk_commit_proof.wrela`) STILL pass!
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let specs_dir = repo_root.join("specs");
+    let mut spec_files = Vec::new();
+    fn walk_wrela(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk_wrela(&p, out);
+            } else if p.extension().is_some_and(|ext| ext == "wrela") {
+                out.push(p);
+            }
+        }
+    }
+    walk_wrela(&specs_dir, &mut spec_files);
+    spec_files.sort();
+    assert_eq!(spec_files.len(), 41, "expected all 41 repo specs");
+    for sp in &spec_files {
+        check_file_on_disk(sp, DEFAULTS)
+            .unwrap_or_else(|e| panic!("repo spec {} failed check after H-3/H-4: {e}", sp.display()));
+    }
+}

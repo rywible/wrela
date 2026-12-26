@@ -4,8 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs;
-use std::io::Read;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wrela_spec::{
-    BehaviorId, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec, Digest,
+    BehaviorId, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec, Digest, Hasher,
     LEAN_SPECIAL_CONSTS, LoweredSpec, MAX_PROGRAM_WORDS, PERMITTED_AXIOMS, emit_wrela_spec_lean,
     encode_cost_bound_wire, encode_spec_wire, sha256,
 };
@@ -26,7 +28,7 @@ use crate::cas::{
 use crate::elf::{MAX_INPUT_WORDS, decode_program_bytes};
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{EXCLUDED_DIFF_RUNNER_PATH, KernelId, kernel_identity_digest};
-use crate::policy::{
+use crate::tcb_policy::{
     CompositionStyle, ControlStyle, IsaProfile, NicheKey, ReuseBucket, SizeBucket,
 };
 use crate::zstd_codec::{is_zstd_bytes, zstd_compress};
@@ -55,7 +57,8 @@ pub const BWRAP_TMPFS_SIZE_BYTES: &str = "67108864";
 mod inspect;
 
 pub use self::inspect::{
-    InspectedStdlibModule, check_stdlib_source_forbidden_constructs, export_references_any_const,
+    InspectedStdlibModule, check_solution_source_forbidden_constructs,
+    check_stdlib_source_forbidden_constructs, export_references_any_const,
     export_references_any_const_from_roots, inspect_stdlib_module_sandboxed,
     validate_stdlib_module_name, verify_export_axioms_permitted,
 };
@@ -1328,7 +1331,12 @@ pub fn read_regular_non_symlink(path: &Path) -> Result<Vec<u8>, ComparatorError>
     })
 }
 
-/// Target `.olean` closure tracked by cryptographic SHA-256 manifests under `.lake/build/`.
+/// Environment variable allowing tests or operators to relocate the private `0700` TCB `.olean`
+/// manifest cache directory (always validated to lie strictly OUTSIDE `<repo_root>/.lake/`).
+pub const TCB_OLEAN_CACHE_ENV: &str = "WRELA_TCB_OLEAN_CACHE_DIR";
+
+/// Target `.olean` closure tracked by HMAC-SHA256 authenticated manifests in a private `0700`
+/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OleanTarget {
     Wrela,
@@ -1353,12 +1361,383 @@ impl OleanTarget {
         }
     }
 
+    /// Returns the private TCB cache manifest path for `(repo_root, kernel_id, target)` strictly
+    /// outside `.lake/build/`.
     pub fn manifest_path(self, repo_root: &Path) -> PathBuf {
+        let kid_hex = collect_target_olean_closure(repo_root, self)
+            .and_then(|(lean_hashes, _)| compute_manifest_kernel_id_hex(repo_root, &lean_hashes))
+            .unwrap_or_else(|_| "unresolved".to_string());
+        resolve_tcb_olean_cache_dir_unchecked(repo_root)
+            .join("manifests")
+            .join(manifest_filename_for(repo_root, &kid_hex, self))
+    }
+
+    /// Legacy untrusted path inside `.lake/build/` that is NEVER read or trusted, only purged.
+    fn legacy_untrusted_lake_manifest_path(self, repo_root: &Path) -> PathBuf {
         repo_root
             .join(".lake")
             .join("build")
             .join(format!("wrela_olean_manifest_{}.json", self.slug()))
     }
+}
+
+fn canonical_repo_root_for_cache(repo_root: &Path) -> PathBuf {
+    fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf())
+}
+
+fn manifest_filename_for(repo_root: &Path, kid_hex: &str, target: OleanTarget) -> String {
+    let canon = canonical_repo_root_for_cache(repo_root);
+    let repo_hash = sha256(canon.as_os_str().as_encoded_bytes()).to_hex();
+    let kid_hash = sha256(kid_hex.as_bytes()).to_hex();
+    format!(
+        "olean_manifest_{}_{}_{}.json",
+        &repo_hash[..24],
+        &kid_hash[..24],
+        target.slug()
+    )
+}
+
+fn path_is_inside_dot_lake(candidate: &Path, repo_root: &Path) -> bool {
+    let lake_dir = canonical_repo_root_for_cache(repo_root).join(".lake");
+    let norm_cand = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    if norm_cand.starts_with(&lake_dir) || candidate.starts_with(repo_root.join(".lake")) {
+        return true;
+    }
+    candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(s) if s == OsStr::new(".lake")))
+}
+
+fn resolve_tcb_olean_cache_dir_unchecked(repo_root: &Path) -> PathBuf {
+    if let Some(custom) = std::env::var_os(TCB_OLEAN_CACHE_ENV)
+        && !custom.is_empty()
+    {
+        return PathBuf::from(custom);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("wrela").join("tcb_olean_cache");
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".cache")
+            .join("wrela")
+            .join("tcb_olean_cache");
+    }
+    canonical_repo_root_for_cache(repo_root)
+        .join(".wrela-runtime")
+        .join("tcb_olean_cache")
+}
+
+/// Ensures `dir` exists as a real non-symlink private `0700` directory strictly outside `.lake/`.
+fn ensure_private_tcb_cache_dir(
+    repo_root: &Path,
+    create_if_missing: bool,
+) -> Result<Option<PathBuf>, ComparatorError> {
+    let dir = resolve_tcb_olean_cache_dir_unchecked(repo_root);
+    if path_is_inside_dot_lake(&dir, repo_root) {
+        return Err(ComparatorError::InvalidInput(format!(
+            "refusing to place TCB .olean cache inside untrusted .lake/ directory: {}",
+            dir.display()
+        )));
+    }
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "TCB .olean cache path {} must be a regular directory (not a symlink/file)",
+                    dir.display()
+                )));
+            }
+            #[cfg(unix)]
+            if (meta.permissions().mode() & 0o077) != 0 {
+                if create_if_missing {
+                    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                        ComparatorError::Io {
+                            path: Some(dir.clone()),
+                            message: format!("failed to tighten TCB cache permissions to 0700: {e}"),
+                        }
+                    })?;
+                } else {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(dir))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create_if_missing {
+                return Ok(None);
+            }
+            if let Some(parent) = dir.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).map_err(|err| ComparatorError::Io {
+                    path: Some(parent.to_path_buf()),
+                    message: format!("failed to create parent dir for TCB .olean cache: {err}"),
+                })?;
+            }
+            let mut builder = DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.create(&dir).map_err(|err| ComparatorError::Io {
+                path: Some(dir.clone()),
+                message: format!("failed to create private TCB .olean cache dir: {err}"),
+            })?;
+            #[cfg(unix)]
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|err| {
+                ComparatorError::Io {
+                    path: Some(dir.clone()),
+                    message: format!("failed to set 0700 permissions on TCB .olean cache dir: {err}"),
+                }
+            })?;
+            let meta = fs::symlink_metadata(&dir).map_err(|err| ComparatorError::Io {
+                path: Some(dir.clone()),
+                message: err.to_string(),
+            })?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(ComparatorError::InvalidInput(format!(
+                    "TCB .olean cache path {} is not a regular directory",
+                    dir.display()
+                )));
+            }
+            Ok(Some(dir))
+        }
+        Err(e) => Err(ComparatorError::Io {
+            path: Some(dir),
+            message: format!("failed to inspect TCB .olean cache dir: {e}"),
+        }),
+    }
+}
+
+/// Pure-Rust RFC 2104 HMAC-SHA256 built directly on `wrela_spec::Hasher` / `sha256`
+/// (zero external Cargo dependencies, zero `unsafe`).
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> Digest {
+    const BLOCK_SIZE: usize = 64;
+    let mut k_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let kh = sha256(key);
+        k_block[..32].copy_from_slice(kh.as_bytes());
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+
+    let mut inner = Hasher::new();
+    inner.update(&ipad);
+    inner.update(msg);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Hasher::new();
+    outer.update(&opad);
+    outer.update(inner_digest.as_bytes());
+    outer.finalize()
+}
+
+fn ct_eq_digest(a: Digest, b: Digest) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= ab[i] ^ bb[i];
+    }
+    diff == 0
+}
+
+fn load_or_create_tcb_hmac_key(
+    cache_dir: &Path,
+    create_if_missing: bool,
+) -> Result<Option<[u8; 32]>, ComparatorError> {
+    let key_path = cache_dir.join("hmac_key.bin");
+    if let Ok(meta) = fs::symlink_metadata(&key_path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(ComparatorError::InvalidInput(format!(
+                "TCB HMAC key {} must be a regular non-symlink file",
+                key_path.display()
+            )));
+        }
+        #[cfg(unix)]
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(ComparatorError::InvalidInput(format!(
+                "refusing TCB HMAC key {} with overly permissive mode {:o} (must be 0600)",
+                key_path.display(),
+                meta.permissions().mode() & 0o777
+            )));
+        }
+        let bytes = fs::read(&key_path).map_err(|e| ComparatorError::Io {
+            path: Some(key_path.clone()),
+            message: format!("failed to read TCB HMAC key: {e}"),
+        })?;
+        if bytes.len() != 32 {
+            return Err(ComparatorError::InvalidInput(format!(
+                "corrupt TCB HMAC key length {} at {} (expected 32 bytes)",
+                bytes.len(),
+                key_path.display()
+            )));
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        return Ok(Some(key));
+    }
+
+    if !create_if_missing {
+        return Ok(None);
+    }
+
+    let mut rand_key = [0u8; 32];
+    let mut urand = fs::File::open("/dev/urandom").map_err(|e| ComparatorError::Io {
+        path: Some(PathBuf::from("/dev/urandom")),
+        message: format!("failed to open /dev/urandom for TCB HMAC key generation: {e}"),
+    })?;
+    urand
+        .read_exact(&mut rand_key)
+        .map_err(|e| ComparatorError::Io {
+            path: Some(PathBuf::from("/dev/urandom")),
+            message: format!("failed to read 32 bytes from /dev/urandom: {e}"),
+        })?;
+
+    let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_key = cache_dir.join(format!("hmac_key.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> Result<(), ComparatorError> {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts.open(&tmp_key).map_err(|e| ComparatorError::Io {
+            path: Some(tmp_key.clone()),
+            message: e.to_string(),
+        })?;
+        f.write_all(&rand_key).map_err(|e| ComparatorError::Io {
+            path: Some(tmp_key.clone()),
+            message: e.to_string(),
+        })?;
+        f.sync_all().map_err(|e| ComparatorError::Io {
+            path: Some(tmp_key.clone()),
+            message: e.to_string(),
+        })?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_key);
+        return Err(e);
+    }
+
+    // Atomic race-free link into place: if another thread/process won the race, discard our temp
+    // key and read the winning key cleanly without ever overwriting it!
+    match fs::hard_link(&tmp_key, &key_path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp_key);
+            Ok(Some(rand_key))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp_key);
+            load_or_create_tcb_hmac_key(cache_dir, false)
+        }
+        Err(_) => {
+            // Fallback on filesystems without hard_link support.
+            fs::rename(&tmp_key, &key_path).map_err(|err| {
+                let _ = fs::remove_file(&tmp_key);
+                ComparatorError::Io {
+                    path: Some(key_path),
+                    message: format!("failed to install TCB HMAC key: {err}"),
+                }
+            })?;
+            Ok(Some(rand_key))
+        }
+    }
+}
+
+fn push_len_prefixed_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn build_olean_manifest_mac_input(
+    canon_repo_root: &str,
+    kid_hex: &str,
+    target: OleanTarget,
+    lean_hashes: &BTreeMap<String, Digest>,
+    olean_hashes: &BTreeMap<String, Digest>,
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(4096);
+    push_len_prefixed_bytes(&mut msg, b"wrela.tcb.olean_manifest.hmac.v2");
+    push_len_prefixed_bytes(&mut msg, canon_repo_root.as_bytes());
+    push_len_prefixed_bytes(&mut msg, kid_hex.as_bytes());
+    push_len_prefixed_bytes(&mut msg, target.slug().as_bytes());
+    msg.extend_from_slice(&(lean_hashes.len() as u64).to_le_bytes());
+    for (k, d) in lean_hashes {
+        push_len_prefixed_bytes(&mut msg, k.as_bytes());
+        push_len_prefixed_bytes(&mut msg, d.as_bytes());
+    }
+    msg.extend_from_slice(&(olean_hashes.len() as u64).to_le_bytes());
+    for (k, d) in olean_hashes {
+        push_len_prefixed_bytes(&mut msg, k.as_bytes());
+        push_len_prefixed_bytes(&mut msg, d.as_bytes());
+    }
+    msg
+}
+
+fn atomic_write_private_0600(path: &Path, bytes: &[u8]) -> Result<(), ComparatorError> {
+    let parent = path.parent().ok_or_else(|| ComparatorError::Io {
+        path: Some(path.to_path_buf()),
+        message: "manifest path has no parent directory".to_string(),
+    })?;
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(parent).map_err(|e| ComparatorError::Io {
+        path: Some(parent.to_path_buf()),
+        message: e.to_string(),
+    })?;
+    #[cfg(unix)]
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+
+    let seq = TEMP_COMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "manifest.json".to_string());
+    let tmp = parent.join(format!("{fname}.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> Result<(), ComparatorError> {
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts.open(&tmp).map_err(|e| ComparatorError::Io {
+            path: Some(tmp.clone()),
+            message: e.to_string(),
+        })?;
+        f.write_all(bytes).map_err(|e| ComparatorError::Io {
+            path: Some(tmp.clone()),
+            message: e.to_string(),
+        })?;
+        f.sync_all().map_err(|e| ComparatorError::Io {
+            path: Some(tmp.clone()),
+            message: e.to_string(),
+        })?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        ComparatorError::Io {
+            path: Some(path.to_path_buf()),
+            message: e.to_string(),
+        }
+    })?;
+    Ok(())
 }
 
 /// Strips Lean `--` line comments and nested `/- ... -/` block comments and collects all
@@ -1515,15 +1894,23 @@ fn compute_manifest_kernel_id_hex(
     Ok(format!("synthetic:{}", sha256(&preimage).to_hex()))
 }
 
-/// Writes the cryptographic SHA-256 `.olean` manifest for `target` at
-/// `<repo_root>/.lake/build/wrela_olean_manifest_<target>.json`, verifying that every
-/// tracked `.lean` and `.olean` file is a regular non-symlink file.
+/// Writes an HMAC-SHA256 authenticated `.olean` manifest for `target` into the private `0700`
+/// TCB-owned cache directory strictly OUTSIDE `.lake/build/`, binding
+/// `(repo_root, kernel_id, target, lean_hashes, olean_hashes)` under the per-host `0600` HMAC key
+/// and verifying every tracked `.lean` and `.olean` file is a regular non-symlink file.
 pub fn record_trusted_olean_manifest(
     repo_root: &Path,
     target: OleanTarget,
 ) -> Result<(), ComparatorError> {
+    let cache_dir = ensure_private_tcb_cache_dir(repo_root, true)?
+        .ok_or_else(|| ComparatorError::InvalidInput("failed to initialize TCB .olean cache dir".to_string()))?;
+    let hmac_key = load_or_create_tcb_hmac_key(&cache_dir, true)?
+        .ok_or_else(|| ComparatorError::InvalidInput("failed to initialize TCB HMAC key".to_string()))?;
+
     let (lean_hashes, expected_oleans) = collect_target_olean_closure(repo_root, target)?;
     let kid_hex = compute_manifest_kernel_id_hex(repo_root, &lean_hashes)?;
+    let canon_repo = canonical_repo_root_for_cache(repo_root);
+    let canon_repo_str = canon_repo.to_string_lossy().into_owned();
     let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
 
     let mut olean_hashes: BTreeMap<String, Digest> = BTreeMap::new();
@@ -1532,6 +1919,15 @@ pub fn record_trusted_olean_manifest(
         let bytes = read_regular_non_symlink(&olean_path)?;
         olean_hashes.insert(rel_olean.clone(), sha256(&bytes));
     }
+
+    let mac_input = build_olean_manifest_mac_input(
+        &canon_repo_str,
+        &kid_hex,
+        target,
+        &lean_hashes,
+        &olean_hashes,
+    );
+    let mac = hmac_sha256(&hmac_key, &mac_input);
 
     let lean_obj = JsonValue::Object(
         lean_hashes
@@ -1546,34 +1942,25 @@ pub fn record_trusted_olean_manifest(
             .collect(),
     );
     let manifest_json = JsonValue::object(vec![
-        ("schema_version", JsonValue::Uint(1)),
+        ("schema_version", JsonValue::Uint(2)),
+        ("repo_root", JsonValue::Str(canon_repo_str)),
         ("target", JsonValue::from(target.slug())),
-        ("kernel_id", JsonValue::Str(kid_hex)),
+        ("kernel_id", JsonValue::Str(kid_hex.clone())),
         ("lean_hashes", lean_obj),
         ("olean_hashes", olean_obj),
+        ("hmac_sha256", JsonValue::Str(mac.to_hex())),
     ]);
-    let manifest_path = target.manifest_path(repo_root);
-    atomic_write(&manifest_path, manifest_json.to_pretty_string().as_bytes())
-        .map_err(ComparatorError::Cas)
+    let manifest_path = cache_dir
+        .join("manifests")
+        .join(manifest_filename_for(repo_root, &kid_hex, target));
+    atomic_write_private_0600(&manifest_path, manifest_json.to_pretty_string().as_bytes())
 }
 
 fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
-    let manifest_path = target.manifest_path(repo_root);
-    let Ok(manifest_bytes) = read_regular_non_symlink(&manifest_path) else {
+    let Ok(Some(cache_dir)) = ensure_private_tcb_cache_dir(repo_root, false) else {
         return false;
     };
-    let Ok(manifest_str) = std::str::from_utf8(&manifest_bytes) else {
-        return false;
-    };
-    let Ok(root) = parse_json(manifest_str) else {
-        return false;
-    };
-    if root.req_u64("schema_version").ok() != Some(1)
-        || root.req_str("target").ok() != Some(target.slug())
-    {
-        return false;
-    }
-    let Ok(recorded_kid) = root.req_str("kernel_id") else {
+    let Ok(Some(hmac_key)) = load_or_create_tcb_hmac_key(&cache_dir, false) else {
         return false;
     };
     let Ok((live_lean_hashes, expected_oleans)) = collect_target_olean_closure(repo_root, target)
@@ -1583,9 +1970,41 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
     let Ok(live_kid) = compute_manifest_kernel_id_hex(repo_root, &live_lean_hashes) else {
         return false;
     };
+    let canon_repo_str = canonical_repo_root_for_cache(repo_root)
+        .to_string_lossy()
+        .into_owned();
+
+    // STRICTLY read from private `0700` TCB cache outside `.lake/build/` (NEVER `.lake/build/`!).
+    let manifest_path = cache_dir
+        .join("manifests")
+        .join(manifest_filename_for(repo_root, &live_kid, target));
+    let Ok(manifest_bytes) = read_regular_non_symlink(&manifest_path) else {
+        return false;
+    };
+    let Ok(manifest_str) = std::str::from_utf8(&manifest_bytes) else {
+        return false;
+    };
+    let Ok(root) = parse_json(manifest_str) else {
+        return false;
+    };
+    if root.req_u64("schema_version").ok() != Some(2)
+        || root.req_str("target").ok() != Some(target.slug())
+        || root.req_str("repo_root").ok() != Some(canon_repo_str.as_str())
+    {
+        return false;
+    }
+    let Ok(recorded_kid) = root.req_str("kernel_id") else {
+        return false;
+    };
     if recorded_kid != live_kid {
         return false;
     }
+    let Ok(recorded_hmac_hex) = root.req_str("hmac_sha256") else {
+        return false;
+    };
+    let Ok(recorded_hmac) = Digest::from_hex(recorded_hmac_hex) else {
+        return false;
+    };
 
     let Some(recorded_lean_entries) = root.get("lean_hashes").and_then(JsonValue::as_object) else {
         return false;
@@ -1612,7 +2031,7 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
     if recorded_olean_entries.len() != expected_oleans.len() {
         return false;
     }
-    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+    let mut recorded_olean_map: BTreeMap<String, Digest> = BTreeMap::new();
     for (rel_olean, v) in recorded_olean_entries {
         if !expected_oleans.contains(rel_olean) {
             return false;
@@ -1620,11 +2039,33 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
         let Some(rec_hex) = v.as_str() else {
             return false;
         };
+        let Ok(rec_dig) = Digest::from_hex(rec_hex) else {
+            return false;
+        };
+        recorded_olean_map.insert(rel_olean.clone(), rec_dig);
+    }
+
+    // Authenticate manifest via constant-time HMAC-SHA256 BEFORE trusting any recorded hashes!
+    let expected_mac_input = build_olean_manifest_mac_input(
+        &canon_repo_str,
+        &live_kid,
+        target,
+        &live_lean_hashes,
+        &recorded_olean_map,
+    );
+    let expected_mac = hmac_sha256(&hmac_key, &expected_mac_input);
+    if !ct_eq_digest(recorded_hmac, expected_mac) {
+        return false;
+    }
+
+    // Verify every `.olean` on disk is a regular non-symlink file matching the authenticated digest.
+    let olean_root = repo_root.join(".lake").join("build").join("lib").join("lean");
+    for (rel_olean, rec_dig) in &recorded_olean_map {
         let olean_path = olean_root.join(rel_olean);
         let Ok(disk_bytes) = read_regular_non_symlink(&olean_path) else {
             return false;
         };
-        if sha256(&disk_bytes).to_hex() != rec_hex {
+        if sha256(&disk_bytes) != *rec_dig {
             return false;
         }
     }
@@ -1632,15 +2073,17 @@ fn verify_olean_manifest(repo_root: &Path, target: OleanTarget) -> bool {
     true
 }
 
-/// Deletes any unverified or hash-mismatched `.olean` (plus sibling Lake `.trace`/`.ilean`
-/// sidecars) before invoking `lake build`, guaranteeing that a poisoned `.olean` with a
-/// bumped `mtime` can NEVER be silently reused by Lake.
+/// Deletes ALL unverified or HMAC/hash-mismatched `.olean`s (plus sibling Lake `.trace`/`.ilean`
+/// sidecars) across the target closure before invoking `lake build`, guaranteeing that a poisoned
+/// `.olean` (even paired with a forged `.lake/build/wrela_olean_manifest_*.json` and bumped `mtime`)
+/// can NEVER be silently reused by Lake.
 fn purge_unverified_oleans_before_build(repo_root: &Path, target: OleanTarget) {
-    let Ok((_, expected_oleans)) = collect_target_olean_closure(repo_root, target) else {
+    let Ok((live_lean_hashes, expected_oleans)) = collect_target_olean_closure(repo_root, target)
+    else {
         return;
     };
-    // Preserve `.olean`s already cryptographically verified under `OleanTarget::Wrela` when
-    // building a superset target (`Lift` / `V3Semantics`) whose base `Wrela` manifest is intact.
+    // Preserve `.olean`s already HMAC-authenticated under `OleanTarget::Wrela` when building
+    // a superset target (`Lift` / `V3Semantics`) whose base `Wrela` manifest is intact.
     let mut trusted_base_oleans: BTreeSet<String> = BTreeSet::new();
     if target != OleanTarget::Wrela
         && verify_olean_manifest(repo_root, OleanTarget::Wrela)
@@ -1667,7 +2110,17 @@ fn purge_unverified_oleans_before_build(repo_root: &Path, target: OleanTarget) {
             let _ = fs::remove_file(&p);
         }
     }
-    let _ = fs::remove_file(target.manifest_path(repo_root));
+    // Also remove any untrusted legacy `.lake/build/wrela_olean_manifest_*.json` file.
+    let _ = fs::remove_file(target.legacy_untrusted_lake_manifest_path(repo_root));
+    if let Ok(kid_hex) = compute_manifest_kernel_id_hex(repo_root, &live_lean_hashes)
+        && let Ok(Some(cache_dir)) = ensure_private_tcb_cache_dir(repo_root, false)
+    {
+        let _ = fs::remove_file(
+            cache_dir
+                .join("manifests")
+                .join(manifest_filename_for(repo_root, &kid_hex, target)),
+        );
+    }
 }
 
 /// Constructs a `lake` `Command` with `.env_clear()` and ONLY an explicit trusted allowlist
@@ -3826,6 +4279,18 @@ pub fn run_try_proof(
         validate_stdlib_module_name(&mount.module_name)?;
     }
 
+    // M-1: Screen untrusted `Solution.lean` source with our comment/string/guillemet-aware
+    // forbidden-construct scanner BEFORE compiling or running `_WrelaCheck.lean` (blocking
+    // `elab_rules`/`macro`/`syntax` `#print axioms` spoofing, `opaque`/`partial`/`unsafe`,
+    // `@[implemented_by]`/`@[extern]`/`@[csimp]`, `#eval`/`run_cmd`, `ofReduceBool`/`native_decide`/`bv_decide`).
+    if let Err(err) = check_solution_source_forbidden_constructs(solution_lean) {
+        return Ok(TryProofReport {
+            ok: false,
+            stdout: String::new(),
+            stderr: format!("try-proof rejected forbidden construct in Solution.lean: {err}"),
+        });
+    }
+
     let needs_v3_semantics = challenge_lean.contains("import Wrela.Constitution.V3Semantics")
         || solution_lean.contains("Wrela.Constitution.V3Semantics");
     let needs_lift = challenge_lean.contains("import Wrela.Constitution.Lift")
@@ -4065,6 +4530,43 @@ pub fn run_try_proof(
         "  if reqDecls.isEmpty then\n",
         "    throw (IO.userError \"try-proof: Challenge.lean declares zero user definitions or theorems\")\n",
         "  let mut errors : Array String := #[]\n",
+        "  if let some solIdx := envSol.getModuleIdx? `Solution then\n",
+        "    if (Lean.Compiler.CSimp.ext.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden @[csimp] extension\"\n",
+        "    if (Lean.Parser.parserExtension.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden custom syntax/parser extension\"\n",
+        "    if (Lean.Elab.macroAttribute.ext.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden macro extension\"\n",
+        "    if (Lean.Elab.Command.commandElabAttribute.ext.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden command elaborator extension\"\n",
+        "    if (Lean.Elab.Term.termElabAttribute.ext.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden term elaborator extension\"\n",
+        "    if (Lean.Elab.Tactic.tacticElabAttribute.ext.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden tactic elaborator extension\"\n",
+        "    if (Lean.regularInitAttr.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden initialize extension\"\n",
+        "    if (Lean.builtinInitAttr.ext.getModuleEntries envSol solIdx).size > 0 then\n",
+        "      errors := errors.push \"Solution registers forbidden builtin_initialize extension\"\n",
+        "    let solData := envSol.header.moduleData[solIdx]!\n",
+        "    for sn in solData.constNames do\n",
+        "      if let some sci := envSol.constants.find? sn then\n",
+        "        if (Lean.Compiler.getImplementedBy? envSol sn).isSome then\n",
+        "          errors := errors.push s!\"Solution declaration '{sn}' uses forbidden @[implemented_by]\"\n",
+        "        if Lean.isExtern envSol sn then\n",
+        "          errors := errors.push s!\"Solution declaration '{sn}' uses forbidden @[extern]\"\n",
+        "        match sci with\n",
+        "        | .opaqueInfo _ =>\n",
+        "          errors := errors.push s!\"Solution declaration '{sn}' uses forbidden opaque/partial constant\"\n",
+        "        | .defnInfo v =>\n",
+        "          if v.safety != DefinitionSafety.safe then\n",
+        "            errors := errors.push s!\"Solution declaration '{sn}' has non-safe DefinitionSafety\"\n",
+        "        | .inductInfo v =>\n",
+        "          if v.isUnsafe then errors := errors.push s!\"Solution declaration '{sn}' is unsafe inductive\"\n",
+        "        | .ctorInfo v =>\n",
+        "          if v.isUnsafe then errors := errors.push s!\"Solution declaration '{sn}' is unsafe ctor\"\n",
+        "        | .recInfo v =>\n",
+        "          if v.isUnsafe then errors := errors.push s!\"Solution declaration '{sn}' is unsafe rec\"\n",
+        "        | _ => pure ()\n",
         "  let coreCtx : Core.Context := { fileName := \"TryCheck.lean\", fileMap := FileMap.ofString \"\" }\n",
         "  let coreState : Core.State := { env := envSol }\n",
         "  for (n, ciCh) in reqDecls do\n",

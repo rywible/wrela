@@ -367,10 +367,12 @@ impl SecretScrubber {
                         }
                     }
                     let mut declassified_vars: BTreeSet<String> = BTreeSet::new();
+                    let mut active_guards: Vec<Expr> = Vec::new();
                     self.scan_handler_stmts_taint(
                         &h.body,
                         &mut local_secrets,
                         &mut declassified_vars,
+                        &mut active_guards,
                         &h.name.node,
                         matching_cmd,
                     );
@@ -412,18 +414,42 @@ impl SecretScrubber {
         stmts: &[HandlerStmt],
         local_secrets: &mut BTreeSet<String>,
         declassified: &mut BTreeSet<String>,
+        active_guards: &mut Vec<Expr>,
         handler_name: &str,
         cmd_id: Option<u64>,
     ) {
         for stmt in stmts {
             match stmt {
+                HandlerStmt::Require(e) => {
+                    push_scrub_guard_conjuncts(&e.node, active_guards);
+                }
                 HandlerStmt::Let { name, value, .. } => {
+                    active_guards.retain(|g| !expr_mentions_ident(g, &name.node));
                     if expr_uses_secret(&value.node, local_secrets, declassified) {
                         local_secrets.insert(name.node.clone());
                     }
                 }
-                HandlerStmt::Declassify { expr, .. } => {
-                    if let Expr::Var(v) = &expr.node {
+                HandlerStmt::Next { target, .. } => {
+                    let tname = &target.base_ident().node;
+                    active_guards.retain(|g| !expr_mentions_ident(g, tname));
+                }
+                HandlerStmt::Declassify {
+                    expr,
+                    to_principal,
+                    when_cond,
+                    ..
+                } => {
+                    // Mirror H-4 Bypass B: ONLY treat a variable as publicly declassified for
+                    // scrubbing when `to_principal` is `None` AND any `when_cond` is guarded by
+                    // a dominating `require` or `if` condition!
+                    let guard_ok = match when_cond {
+                        None => true,
+                        Some(w) => scrub_guard_entails(&w.node, active_guards),
+                    };
+                    if to_principal.is_none()
+                        && guard_ok
+                        && let Expr::Var(v) = &expr.node
+                    {
                         declassified.insert(v.clone());
                     }
                 }
@@ -446,26 +472,33 @@ impl SecretScrubber {
                     }
                 }
                 HandlerStmt::If {
+                    cond,
                     then_body,
                     else_body,
                     ..
                 } => {
                     let mut then_sec = local_secrets.clone();
                     let mut then_dec = declassified.clone();
+                    let mut then_guards = active_guards.clone();
+                    push_scrub_guard_conjuncts(&cond.node, &mut then_guards);
                     self.scan_handler_stmts_taint(
                         then_body,
                         &mut then_sec,
                         &mut then_dec,
+                        &mut then_guards,
                         handler_name,
                         cmd_id,
                     );
                     if let Some(eb) = else_body {
                         let mut else_sec = local_secrets.clone();
                         let mut else_dec = declassified.clone();
+                        let mut else_guards = active_guards.clone();
+                        else_guards.push(Expr::Not(Box::new(cond.clone())));
                         self.scan_handler_stmts_taint(
                             eb,
                             &mut else_sec,
                             &mut else_dec,
+                            &mut else_guards,
                             handler_name,
                             cmd_id,
                         );
@@ -1813,4 +1846,154 @@ fn detect_secrets_in_wrela_source(source: &str) -> DetectedWrelaSecrets {
     detected.handler_args.extend(propagated);
 
     detected
+}
+
+fn push_scrub_guard_conjuncts(expr: &Expr, out: &mut Vec<Expr>) {
+    out.push(expr.clone());
+    if let Expr::Binary {
+        op: wrela_spec::BinOp::And,
+        lhs,
+        rhs,
+    } = expr
+    {
+        push_scrub_guard_conjuncts(&lhs.node, out);
+        push_scrub_guard_conjuncts(&rhs.node, out);
+    }
+}
+
+fn scrub_expr_eq_span_free(a: &Expr, b: &Expr) -> bool {
+    match (a, b) {
+        (Expr::Int(x), Expr::Int(y)) => x == y,
+        (Expr::Bool(x), Expr::Bool(y)) => x == y,
+        (Expr::Unit, Expr::Unit) => true,
+        (Expr::Var(x), Expr::Var(y)) => x == y,
+        (Expr::Not(x), Expr::Not(y))
+        | (Expr::Neg(x), Expr::Neg(y))
+        | (Expr::BitNot(x), Expr::BitNot(y)) => scrub_expr_eq_span_free(&x.node, &y.node),
+        (
+            Expr::Binary {
+                op: o1,
+                lhs: l1,
+                rhs: r1,
+            },
+            Expr::Binary {
+                op: o2,
+                lhs: l2,
+                rhs: r2,
+            },
+        ) => {
+            o1 == o2
+                && scrub_expr_eq_span_free(&l1.node, &l2.node)
+                && scrub_expr_eq_span_free(&r1.node, &r2.node)
+        }
+        (
+            Expr::FieldAccess {
+                alias: a1,
+                field: f1,
+            },
+            Expr::FieldAccess {
+                alias: a2,
+                field: f2,
+            },
+        ) => a1.node == a2.node && f1.node == f2.node,
+        (
+            Expr::Index {
+                array: a1,
+                index: i1,
+            },
+            Expr::Index {
+                array: a2,
+                index: i2,
+            },
+        ) => a1.node == a2.node && scrub_expr_eq_span_free(&i1.node, &i2.node),
+        (
+            Expr::Call { name: n1, args: a1 },
+            Expr::Call { name: n2, args: a2 },
+        ) => {
+            n1.node == n2.node
+                && a1.len() == a2.len()
+                && a1
+                    .iter()
+                    .zip(a2.iter())
+                    .all(|(x, y)| scrub_expr_eq_span_free(&x.node, &y.node))
+        }
+        _ => false,
+    }
+}
+
+fn scrub_guard_entails(cond: &Expr, active_guards: &[Expr]) -> bool {
+    if matches!(cond, Expr::Bool(true)) {
+        return true;
+    }
+    if let Expr::Binary {
+        op: wrela_spec::BinOp::And,
+        lhs,
+        rhs,
+    } = cond
+    {
+        return scrub_guard_entails(&lhs.node, active_guards)
+            && scrub_guard_entails(&rhs.node, active_guards);
+    }
+    active_guards
+        .iter()
+        .any(|g| scrub_expr_eq_span_free(g, cond))
+}
+
+fn expr_mentions_ident(expr: &Expr, ident: &str) -> bool {
+    match expr {
+        Expr::Var(v) => v == ident,
+        Expr::FieldAccess { alias, .. }
+        | Expr::OldField { alias, .. }
+        | Expr::SumField { alias, .. } => alias.node == ident,
+        Expr::Len(a) | Expr::OldVar(a) | Expr::Sum(a) => a.node == ident,
+        Expr::Index { array, index } | Expr::OldIndex { array, index } => {
+            array.node == ident || expr_mentions_ident(&index.node, ident)
+        }
+        Expr::FieldIndex { alias, index, .. } | Expr::OldFieldIndex { alias, index, .. } => {
+            alias.node == ident || expr_mentions_ident(&index.node, ident)
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Min { lhs, rhs }
+        | Expr::Max { lhs, rhs }
+        | Expr::Bit {
+            target: lhs,
+            index: rhs,
+        }
+        | Expr::SetBit {
+            target: lhs,
+            index: rhs,
+        }
+        | Expr::ClearBit {
+            target: lhs,
+            index: rhs,
+        } => expr_mentions_ident(&lhs.node, ident) || expr_mentions_ident(&rhs.node, ident),
+        Expr::Not(e) | Expr::Neg(e) | Expr::BitNot(e) | Expr::Popcount(e) | Expr::Log2(e) => {
+            expr_mentions_ident(&e.node, ident)
+        }
+        Expr::PostfixField { base, .. } => expr_mentions_ident(&base.node, ident),
+        Expr::PostfixIndex { base, index } => {
+            expr_mentions_ident(&base.node, ident) || expr_mentions_ident(&index.node, ident)
+        }
+        Expr::Call { args, .. } | Expr::EnumVariant { args, .. } => {
+            args.iter().any(|a| expr_mentions_ident(&a.node, ident))
+        }
+        Expr::ArrayLit(elems) => elems.iter().any(|e| expr_mentions_ident(&e.node, ident)),
+        Expr::StructLit { fields, .. } => {
+            fields.iter().any(|(_, v)| expr_mentions_ident(&v.node, ident))
+        }
+        Expr::Ite {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_mentions_ident(&cond.node, ident)
+                || expr_mentions_ident(&then_branch.node, ident)
+                || expr_mentions_ident(&else_branch.node, ident)
+        }
+        Expr::Let { var, value, body } => {
+            expr_mentions_ident(&value.node, ident)
+                || (var.node != ident && expr_mentions_ident(&body.node, ident))
+        }
+        _ => false,
+    }
 }

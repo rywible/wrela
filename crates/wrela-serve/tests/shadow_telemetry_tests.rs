@@ -3507,3 +3507,382 @@ fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topo
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn audit_j2_h2_secret_args_do_not_leak_into_entropy_seed() {
+    let dir = temp_dir("audit_j2_h2_secret_seed");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"audit_j2_h2_kid"));
+
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = build_vault_words(1, 0, false, 0, 0);
+    let receipt_id = admit_machine_with_cost(
+        &cas,
+        &checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    let v3_src = r#"
+        machine vault_primary {
+          state durable count : U64 = 10
+          state durable vault_key : U64 secret = 0
+          effect audit(v : U64)
+          on bump(delta : U64, pin : U64 secret) -> Result<U64, Reject> {
+            require delta > 0
+            next count = count + delta
+            emit audit(count)
+            reply ok(count)
+          }
+        }
+    "#;
+
+    let telemetry_dir = dir.join("telemetry");
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+    let options = ServeOptions::from_config(ServeConfig {
+        state_file: None,
+        init_state: Some(vec![10, 0xCAFE_BABE]),
+        out_log: None,
+        telemetry_dir: Some(telemetry_dir.clone()),
+        allow_budget_mismatch: false,
+    })
+    .with_primary_receipt_id(receipt_id)
+    .with_primary_source(v3_src)
+    .with_telemetry_policy(TelemetryPolicy {
+        retention_secs: 600,
+        max_size_bytes: 16 * 1024 * 1024,
+        replays: ReplayCapturePolicy::Always,
+        sink: TelemetrySink::LocalRing,
+    });
+
+    let mut rt =
+        ServeRuntime::load_with_options(checked, manifest, &cas, kid, options).unwrap();
+
+    // Two invocations with identical public arg `delta=4` but DIFFERENT secret `pin` values
+    // (and NO explicit `entropy_seed`) MUST produce the EXACT same `entropy_seed`!
+    let ev_a = parse_json(r#"{"handler":"bump","args":[4,111111111]}"#).unwrap();
+    let out_a = rt.process_event(&ev_a).unwrap();
+    assert!(matches!(out_a, EventOutcome::Accepted { reply: 14, .. }));
+    let dig_a = rt.last_replay_digest().expect("replay digest A");
+    let slice_a = read_replay_slice(&telemetry_dir, dig_a).unwrap();
+    let seed_a = slice_a.req_u64("entropy_seed").unwrap();
+
+    let ev_b = parse_json(r#"{"handler":"bump","args":[4,999999999]}"#).unwrap();
+    let out_b = rt.process_event(&ev_b).unwrap();
+    assert!(matches!(out_b, EventOutcome::Accepted { reply: 18, .. }));
+    let dig_b = rt.last_replay_digest().expect("replay digest B");
+    let slice_b = read_replay_slice(&telemetry_dir, dig_b).unwrap();
+    let seed_b = slice_b.req_u64("entropy_seed").unwrap();
+
+    assert_eq!(
+        seed_a, seed_b,
+        "H-2 regression: different secret arg values produced different replay entropy_seed ({seed_a} != {seed_b})"
+    );
+
+    // Changing the PUBLIC arg `delta=5` still changes `entropy_seed` deterministically.
+    let ev_c = parse_json(r#"{"handler":"bump","args":[5,111111111]}"#).unwrap();
+    let out_c = rt.process_event(&ev_c).unwrap();
+    assert!(matches!(out_c, EventOutcome::Accepted { reply: 23, .. }));
+    let dig_c = rt.last_replay_digest().expect("replay digest C");
+    let slice_c = read_replay_slice(&telemetry_dir, dig_c).unwrap();
+    let seed_c = slice_c.req_u64("entropy_seed").unwrap();
+    assert_ne!(
+        seed_a, seed_c,
+        "public argument change should still yield a distinct deterministic replay entropy_seed"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_j2_m2_tcp_blank_line_slowloris_and_outbox_fifo_committed_status() {
+    use std::io::Write;
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Instant;
+
+    let dir = temp_dir("audit_j2_m2_tcp_outbox");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = KernelId::new(sha256(b"audit_j2_m2_kid"));
+
+    let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let words = build_vault_words(1, 0, false, 0, 0);
+    admit_machine_with_cost(
+        &cas,
+        &checked,
+        VAULT_PRIMARY_SPEC.as_bytes(),
+        &words,
+        kid,
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        CostVec {
+            alu: 40,
+            mem: 16,
+            branch: 6,
+            mul_div: 0,
+        },
+    );
+
+    // -----------------------------------------------------------------------
+    // Part A: TCP blank-line Slowloris cap + idle-without-valid-event deadline
+    // -----------------------------------------------------------------------
+    let tcp_manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"],"tcp_bind":"127.0.0.1:0"}"#).unwrap(),
+    )
+    .unwrap();
+    let mut rt_tcp = ServeRuntime::load(
+        checked.clone(),
+        tcp_manifest,
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: None,
+            init_state: None,
+            out_log: None,
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+
+    let (addr_tx, addr_rx) = mpsc::channel::<SocketAddr>();
+    let server = thread::spawn(move || {
+        rt_tcp
+            .run_tcp_server("127.0.0.1:0".parse().unwrap(), Some(1), |addr| {
+                addr_tx.send(addr).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        rt_tcp
+    });
+    let addr = addr_rx.recv().unwrap();
+
+    // Attacker #1: trickles `MAX_CONSECUTIVE_BLANK_LINES + 1` blank lines -> MUST be closed!
+    let mut blank_attacker = TcpStream::connect(addr).unwrap();
+    blank_attacker
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    for _ in 0..=MAX_CONSECUTIVE_BLANK_LINES {
+        blank_attacker.write_all(b"   \n").unwrap();
+    }
+    blank_attacker.flush().unwrap();
+    let mut blank_reader = BufReader::new(blank_attacker);
+    let mut err_line = String::new();
+    let n_read = blank_reader.read_line(&mut err_line).unwrap();
+    assert!(n_read > 0, "server must emit JSON error before dropping blank-line flooder");
+    let err_doc = parse_json(err_line.trim()).unwrap();
+    assert_eq!(err_doc.req_str("status").unwrap(), "error");
+    assert!(
+        err_doc.req_str("error").unwrap().contains("blank lines"),
+        "expected blank-lines disconnect reason, got: {err_line}"
+    );
+    let mut eof_line = String::new();
+    let n_eof = blank_reader.read_line(&mut eof_line).unwrap();
+    assert_eq!(n_eof, 0, "blank-line attacker socket MUST be closed after cap");
+
+    // Attacker #2: sends malformed JSON every 250ms (bypassing blank-line count) -> MUST be
+    // disconnected once `TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT` elapses!
+    let mut malformed_attacker = TcpStream::connect(addr).unwrap();
+    malformed_attacker
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut malformed_reader = BufReader::new(malformed_attacker.try_clone().unwrap());
+    let attack_start = Instant::now();
+    let mut disconnected_for_idle = false;
+    while attack_start.elapsed() < Duration::from_secs(4) {
+        if malformed_attacker.write_all(b"not-json\n").is_err() {
+            disconnected_for_idle = true;
+            break;
+        }
+        let _ = malformed_attacker.flush();
+        let mut resp = String::new();
+        match malformed_reader.read_line(&mut resp) {
+            Ok(0) => {
+                disconnected_for_idle = true;
+                break;
+            }
+            Ok(_) => {
+                if resp.contains("idle without valid event") {
+                    disconnected_for_idle = true;
+                    break;
+                }
+            }
+            Err(_) => {
+                disconnected_for_idle = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    assert!(
+        disconnected_for_idle,
+        "malformed-line idle trickler MUST be disconnected by TCP_IDLE_WITHOUT_VALID_EVENT_TIMEOUT"
+    );
+
+    // Legitimate client completes its event cleanly!
+    let mut ok_client = TcpStream::connect(addr).unwrap();
+    ok_client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    ok_client
+        .write_all(b"{\"handler\":\"bump\",\"args\":[7,0]}\n")
+        .unwrap();
+    ok_client.flush().unwrap();
+    let mut ok_reader = BufReader::new(ok_client);
+    let mut ok_line = String::new();
+    ok_reader.read_line(&mut ok_line).unwrap();
+    let ok_doc = parse_json(ok_line.trim()).unwrap();
+    assert_eq!(ok_doc.req_str("status").unwrap(), "ok");
+    assert_eq!(ok_doc.req_u64("reply").unwrap(), 17);
+    let rt_tcp_done = server.join().unwrap();
+    assert_eq!(rt_tcp_done.summary().total_events, 1);
+
+    // -----------------------------------------------------------------------
+    // Part B: Mid-batch OutboxWal strict-FIFO ordering & CommittedOutboxPending
+    // -----------------------------------------------------------------------
+    type DispatchEntry = (u64, usize, u64, Vec<u64>);
+    type DispatchLog = Arc<Mutex<Vec<DispatchEntry>>>;
+
+    struct FlakyOrderAdapter {
+        ports: Vec<String>,
+        should_fail: Arc<AtomicBool>,
+        dispatched: DispatchLog,
+    }
+    impl ExternAdapter for FlakyOrderAdapter {
+        fn name(&self) -> &str {
+            "flaky_order"
+        }
+        fn handled_ports(&self) -> &[String] {
+            &self.ports
+        }
+        fn preflight(
+            &self,
+            _effect: &DispatchedEffect,
+            _manifest: &CapabilityManifest,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn dispatch(
+            &mut self,
+            effect: &DispatchedEffect,
+            dispatch_order: u64,
+        ) -> Result<AdapterReceipt, String> {
+            if self.should_fail.load(Ordering::Acquire) {
+                return Err("transient downstream outage".to_string());
+            }
+            self.dispatched.lock().unwrap().push((
+                effect.seq,
+                effect.index,
+                dispatch_order,
+                effect.args.clone(),
+            ));
+            Ok(AdapterReceipt {
+                adapter: self.name().to_string(),
+                port: effect.port.clone(),
+                seq: effect.seq,
+                effect_index: effect.index,
+                dispatch_order,
+                detail: "delivered".to_string(),
+            })
+        }
+    }
+
+    let state_file = dir.join("fifo_state.json");
+    let out_log = dir.join("fifo_effects.ndjson");
+    let manifest = CapabilityManifest::from_json(
+        &parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap(),
+    )
+    .unwrap();
+    let mut rt = ServeRuntime::load(
+        checked.clone(),
+        manifest,
+        &cas,
+        kid,
+        ServeConfig {
+            state_file: Some(state_file.clone()),
+            init_state: None,
+            out_log: Some(out_log.clone()),
+            telemetry_dir: None,
+            allow_budget_mismatch: false,
+        },
+    )
+    .unwrap();
+
+    let should_fail = Arc::new(AtomicBool::new(true));
+    let dispatched_log: DispatchLog = Arc::new(Mutex::new(Vec::new()));
+    rt.register_adapter(Box::new(FlakyOrderAdapter {
+        ports: vec!["audit".to_string()],
+        should_fail: Arc::clone(&should_fail),
+        dispatched: Arc::clone(&dispatched_log),
+    }))
+    .unwrap();
+
+    // Event 1 while adapter is failing: state commits durably (`seq=1`, count=13), MUST NOT
+    // return `Err(...)` — returns `CommittedOutboxPending` with distinct JSON status/warning!
+    let ev1 = parse_json(r#"{"handler":"bump","args":[3,0]}"#).unwrap();
+    let out1 = rt
+        .process_event(&ev1)
+        .expect("committed tx MUST return Ok(CommittedOutboxPending), NEVER Err");
+    let json1 = out1.to_json();
+    assert_eq!(json1.req_str("status").unwrap(), "committed_outbox_pending");
+    assert!(json1.req_bool("committed").unwrap());
+    assert!(json1.req_bool("outbox_pending").unwrap());
+    assert_eq!(json1.req_u64("durable_seq").unwrap(), 1);
+    assert_eq!(json1.req_u64("reply").unwrap(), 13);
+    assert_eq!(json1.req_u64("pending_outbox_entries").unwrap(), 1);
+    assert!(
+        json1
+            .req_str("warning")
+            .unwrap()
+            .contains("transient downstream outage")
+    );
+    assert!(dispatched_log.lock().unwrap().is_empty());
+    let persisted1 = DurableStateFile::load_and_verify(&state_file, checked.behavior_id).unwrap();
+    assert_eq!(persisted1.seq, 1);
+    assert_eq!(persisted1.durable_words[0], 13);
+
+    // Event 2 while adapter is STILL failing: queues behind seq=1 (strict FIFO, 0 out-of-order!).
+    let ev2 = parse_json(r#"{"handler":"bump","args":[5,0]}"#).unwrap();
+    let out2 = rt
+        .process_event(&ev2)
+        .expect("second committed tx MUST return Ok(CommittedOutboxPending)");
+    let json2 = out2.to_json();
+    assert_eq!(json2.req_str("status").unwrap(), "committed_outbox_pending");
+    assert_eq!(json2.req_u64("durable_seq").unwrap(), 2);
+    assert_eq!(json2.req_u64("pending_outbox_entries").unwrap(), 2);
+    assert!(dispatched_log.lock().unwrap().is_empty());
+
+    // Adapter recovers! Event 3 MUST drain seq=1, THEN seq=2, THEN seq=3 in strict FIFO order!
+    should_fail.store(false, Ordering::Release);
+    let ev3 = parse_json(r#"{"handler":"bump","args":[2,0]}"#).unwrap();
+    let out3 = rt.process_event(&ev3).unwrap();
+    assert!(
+        matches!(out3, EventOutcome::Accepted { reply: 20, durable_seq: 3, .. }),
+        "expected Accepted after FIFO recovery drain, got: {out3:?}"
+    );
+    assert!(rt.pending_outbox_entries().is_empty());
+
+    let log = dispatched_log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        vec![
+            (1, 0, 1, vec![13]),
+            (2, 0, 2, vec![18]),
+            (3, 0, 3, vec![20]),
+        ],
+        "OutboxWal MUST drain pending entries BEFORE new effects in strict FIFO seq order!"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

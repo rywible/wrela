@@ -10,6 +10,7 @@ use wrela_gate::cas::{CasStore, VerifiedStdlibRecord};
 use wrela_gate::comparator::StdlibMount;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
 use wrela_gate::scratch::{TempDirGuard, reject_path_overlapping_cas};
+use wrela_gate::tcb_policy::{CompositionStyle, IsaProfile, classify_rv64_niche};
 use wrela_spec::{CheckedSpec, LoweredSpecV3, check_bytes};
 
 static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -506,8 +507,9 @@ pub fn spec_allows_zkr(checked: &CheckedSpec) -> bool {
 }
 
 /// Fails closed when a v2 behavioral specification (`!has_v3_plus_behavior`) attaches v3
-/// `deploy` resource clauses (`erased_bits`, `queries`, `delta_len`, `deadline_ns`, `jitter_ns`)
-/// that v2 `Wrela.Constitution.WithinBudget` does NOT prove or enforce!
+/// `deploy` resource/optimization/topology clauses (`erased_bits`, `queries`, `delta_len`,
+/// `deadline_ns`, `jitter_ns`, `optimize`, `topology`, `expected_steps`) that v2
+/// `Wrela.Constitution.WithinBudget` does NOT prove or enforce!
 pub fn reject_unverified_v3_deploy_clauses_on_v2(
     checked: &CheckedSpec,
     subcommand: &str,
@@ -531,12 +533,61 @@ pub fn reject_unverified_v3_deploy_clauses_on_v2(
     if checked.v3_meta.jitter_ns.is_some() {
         unverified.push("jitter_ns");
     }
+    if checked.v3_meta.deploy_optimize.is_some() {
+        unverified.push("optimize");
+    }
+    if checked.v3_meta.deploy_topology.is_some() {
+        unverified.push("topology");
+    }
+    if checked.v3_meta.expected_steps_budget.is_some() {
+        unverified.push("expected_steps");
+    }
     if !unverified.is_empty() {
         return Err(format!(
             "`wrela {subcommand}` refuses to accept v2 specification '{}' with unverified v3 deploy resource clause(s) [{}]: \
              v2 WithinBudget does not verify these deploy constraints (migrate spec to native v3 V3Semantics or remove unverified clauses)",
             checked.name(),
             unverified.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Enforces `deploy { target(<isa>) }` against `classify_rv64_niche` for v2 behavioral
+/// specifications (`!has_v3_plus_behavior`) so a scalar RV64I/RV64IM binary cannot be admitted
+/// under a `target(rv64im_zbb)` / `target(rv64imv)` / `target(rv64ima_zkr)` / non-RV64 hardware
+/// target declaration!
+pub fn enforce_target_isa_on_v2(
+    checked: &CheckedSpec,
+    words: &[u32],
+    composition_style: CompositionStyle,
+    subcommand: &str,
+) -> Result<(), String> {
+    if checked.v3_meta.has_v3_plus_behavior {
+        return Ok(());
+    }
+    let Some(raw_target) = checked.v3_meta.target_isa.as_deref() else {
+        return Ok(());
+    };
+    let niche = classify_rv64_niche(words, false, composition_style);
+    let actual = niche.isa_profile;
+    let target = raw_target.trim().to_ascii_lowercase();
+    let ok = match target.as_str() {
+        "rv64i" => matches!(actual, IsaProfile::Rv64I),
+        "rv64im" => matches!(actual, IsaProfile::Rv64I | IsaProfile::Rv64IM),
+        "rv64i_zbb" => matches!(actual, IsaProfile::Rv64IZbb),
+        "rv64im_zbb" => matches!(actual, IsaProfile::Rv64IZbb | IsaProfile::Rv64IMZbb),
+        "rv64imv" | "rvv" => matches!(actual, IsaProfile::Rv64IMV),
+        "rv64ima" => matches!(actual, IsaProfile::Rv64Ima | IsaProfile::Rv64ImaZkr),
+        "rv64ima_zkr" => matches!(actual, IsaProfile::Rv64ImaZkr),
+        _ => false,
+    };
+    if !ok {
+        return Err(format!(
+            "`wrela {subcommand}` refuses binary for v2 specification '{}': declared target_isa '{}' is not satisfied by candidate ISA profile '{}' (classify_rv64_niche)",
+            checked.name(),
+            raw_target,
+            actual.as_str()
         ));
     }
     Ok(())

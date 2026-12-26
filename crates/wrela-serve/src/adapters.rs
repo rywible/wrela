@@ -282,11 +282,11 @@ impl AdapterRegistry {
     ) -> Result<Option<AdapterReceipt>, String> {
         if let Some(&idx) = self.port_to_adapter.get(&eff.port) {
             let order = self.next_dispatch_order;
-            self.next_dispatch_order = self
-                .next_dispatch_order
+            let next_order = order
                 .checked_add(1)
                 .ok_or_else(|| "adapter dispatch_order overflow".to_string())?;
             let receipt = self.adapters[idx].dispatch(eff, order)?;
+            self.next_dispatch_order = next_order;
             return Ok(Some(receipt));
         }
         Ok(None)

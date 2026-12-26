@@ -10,7 +10,7 @@ use wrela_spec::{BehaviorId, CostBound, CostVec, DeployId, Digest, Hasher, sha25
 use crate::comparator::validate_stdlib_module_name;
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::KernelId;
-use crate::policy::{
+use crate::tcb_policy::{
     ArchiveInsertOutcome, CandidateMetrics, CompositionStyle, DominanceVerdict, NicheKey,
 };
 

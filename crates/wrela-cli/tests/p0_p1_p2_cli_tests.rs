@@ -757,3 +757,162 @@ fn cli_p1_try_proof_autoloads_active_verified_cas_stdlib() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+// ---------------------------------------------------------------------------
+// 4. Audit-J2 M-3: v2 `admit` & `try-proof` enforce `target_isa` against
+//    `classify_rv64_niche` and reject unverified `optimize`, `topology`, and
+//    `expected_steps` clauses on v2 behavioral specs!
+// ---------------------------------------------------------------------------
+
+#[test]
+fn audit_j2_m3_v2_admit_enforces_target_isa_and_rejects_optimize_topology_expected_steps() {
+    let repo = make_fake_tcb_repo("cli_m3_target_deploy");
+    let cas_dir = repo.join(".cas");
+    let scalar_bin = repo.join("scalar.bin");
+    // Pure RV64I scalar binary: `addi a0, x0, 0; ret`
+    fs::write(&scalar_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    // Zbb binary: `clz a0, a0; ret`
+    let zbb_bin = repo.join("zbb.bin");
+    fs::write(&zbb_bin, encode_program_bytes(&[0x6005_1513, 0x0000_8067])).unwrap();
+    let dummy_sol = repo.join("Sol.lean");
+    fs::write(&dummy_sol, "theorem t : True := trivial\n").unwrap();
+
+    // 1. Scalar binary MUST be rejected when v2 spec declares `target(rv64im_zbb)`!
+    let zbb_spec = repo.join("v2_zbb.wrela");
+    fs::write(
+        &zbb_spec,
+        "spec v2_zbb {\n  input xs: Array<U64>[1..8]\n  output res: U64\n  ensure res == sum(xs)\n}\ndeploy v2_zbb {\n  budget steps <= 20 * len(xs) + 32\n  target(rv64im_zbb)\n}\n",
+    )
+    .unwrap();
+    for subcmd in ["admit", "try-proof"] {
+        let mut args = vec![
+            subcmd,
+            "--spec",
+            zbb_spec.to_str().unwrap(),
+            "--bin",
+            scalar_bin.to_str().unwrap(),
+            "--cost",
+            "0,2,0,0,0,1,0,0",
+            "--solution-lean",
+            dummy_sol.to_str().unwrap(),
+            "--root",
+            repo.to_str().unwrap(),
+        ];
+        if subcmd == "admit" {
+            args.extend(["--cas", cas_dir.to_str().unwrap()]);
+        }
+        let out = run_wrela(&args);
+        assert!(
+            !out.status.success(),
+            "M-3: `{subcmd}` must reject scalar binary for target(rv64im_zbb)"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("target_isa") && stderr.contains("rv64im_zbb"),
+            "expected target_isa rv64im_zbb rejection from `{subcmd}`, got: {stderr}"
+        );
+    }
+
+    // 1b. Binary WITH Zbb (`clz`) MUST pass the `target_isa` gate (fails later in fake TCB,
+    //     NOT on `target_isa`)!
+    let zbb_ok_gate = run_wrela(&[
+        "try-proof",
+        "--spec",
+        zbb_spec.to_str().unwrap(),
+        "--bin",
+        zbb_bin.to_str().unwrap(),
+        "--cost",
+        "0,2,0,0,0,1,0,0",
+        "--solution-lean",
+        dummy_sol.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ]);
+    let zbb_stderr = String::from_utf8_lossy(&zbb_ok_gate.stderr);
+    assert!(
+        !zbb_stderr.contains("target_isa"),
+        "Zbb binary should pass target(rv64im_zbb) gate, got: {zbb_stderr}"
+    );
+
+    // 2. Scalar binary MUST be rejected when v2 spec declares `target(rv64imv)`!
+    let rvv_spec = repo.join("v2_rvv.wrela");
+    fs::write(
+        &rvv_spec,
+        "spec v2_rvv {\n  input xs: Array<U64>[1..8]\n  output res: U64\n  ensure res == sum(xs)\n}\ndeploy v2_rvv {\n  budget steps <= 20 * len(xs) + 32\n  target(rv64imv)\n}\n",
+    )
+    .unwrap();
+    let rvv_out = run_wrela(&[
+        "admit",
+        "--spec",
+        rvv_spec.to_str().unwrap(),
+        "--bin",
+        scalar_bin.to_str().unwrap(),
+        "--cost",
+        "0,2,0,0,0,1,0,0",
+        "--solution-lean",
+        dummy_sol.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--root",
+        repo.to_str().unwrap(),
+    ]);
+    assert!(!rvv_out.status.success());
+    let rvv_stderr = String::from_utf8_lossy(&rvv_out.stderr);
+    assert!(
+        rvv_stderr.contains("target_isa") && rvv_stderr.contains("rv64imv"),
+        "expected target_isa rv64imv rejection, got: {rvv_stderr}"
+    );
+
+    // 3. Unverified `optimize`, `topology`, and `expected_steps` clauses on v2 specs MUST fail closed!
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "v2_opt.wrela",
+            "spec v2_opt {\n  input xs: Array<U64>[1..8]\n  output res: U64\n  ensure res == sum(xs)\n}\ndeploy v2_opt {\n  budget steps <= 20 * len(xs) + 32\n  optimize minimize latency_ns\n}\n",
+            "optimize",
+        ),
+        (
+            "v2_topo.wrela",
+            "spec v2_topo {\n  input xs: Array<U64>[1..8]\n  output res: U64\n  ensure res == sum(xs)\n}\ndeploy v2_topo {\n  budget steps <= 20 * len(xs) + 32\n  topology {\n    nodes = 3\n  }\n}\n",
+            "topology",
+        ),
+        (
+            "v2_exp_steps.wrela",
+            "spec v2_exp_steps {\n  input xs: Array<U64>[1..8]\n  output res: U64\n  ensure res == sum(xs)\n}\ndeploy v2_exp_steps {\n  budget expected_steps <= 20 * len(xs) + 32\n}\n",
+            "expected_steps",
+        ),
+    ];
+    for (fname, src, expected_clause) in cases {
+        let sp = repo.join(fname);
+        fs::write(&sp, src).unwrap();
+        for subcmd in ["admit", "try-proof"] {
+            let mut args = vec![
+                subcmd,
+                "--spec",
+                sp.to_str().unwrap(),
+                "--bin",
+                scalar_bin.to_str().unwrap(),
+                "--cost",
+                "0,2,0,0,0,1,0,0",
+                "--solution-lean",
+                dummy_sol.to_str().unwrap(),
+                "--root",
+                repo.to_str().unwrap(),
+            ];
+            if subcmd == "admit" {
+                args.extend(["--cas", cas_dir.to_str().unwrap()]);
+            }
+            let out = run_wrela(&args);
+            assert!(
+                !out.status.success(),
+                "M-3: `{subcmd}` must reject v2 spec with unverified `{expected_clause}` clause"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(expected_clause),
+                "expected `{expected_clause}` in `{subcmd}` stderr, got: {stderr}"
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&repo);
+}

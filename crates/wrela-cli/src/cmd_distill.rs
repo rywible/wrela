@@ -18,7 +18,7 @@ use wrela_gate::comparator::{
 use wrela_gate::elf::read_program_file_with_zkr;
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::kernel_identity_digest;
-use wrela_gate::policy::{DistillPair, MdlReport, check_mdl_distill};
+use wrela_gate::tcb_policy::{DistillPair, MdlReport, check_mdl_distill};
 use wrela_gate::scratch::TempDirGuard;
 use wrela_spec::{BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, Digest, sha256};
 

@@ -32,7 +32,7 @@ use crate::comparator::{MIN_PARANOID_KERNELS, validate_stdlib_module_name};
 use crate::elf::{decode_program_bytes, decode_program_bytes_with_zkr};
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::KernelId;
-use crate::policy::{
+use crate::tcb_policy::{
     CompositionStyle, ControlStyle, DominanceVerdict, IsaProfile, MapElitesArchive, MdlReport,
     NicheKey, ReuseBucket, SizeBucket, compare_5d_cost_bound_range,
     compare_cost_bound_range_with_rep,

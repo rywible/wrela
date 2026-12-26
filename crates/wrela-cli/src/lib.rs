@@ -42,7 +42,7 @@ use wrela_gate::kernel_id::{
     EXCLUDED_NON_TCB_PATHS, EXCLUDED_NON_TCB_PREFIXES, EXCLUDED_POLICY_PATH, KernelId,
     compute_kernel_identity, kernel_identity_digest,
 };
-use wrela_gate::policy::{
+use wrela_gate::tcb_policy::{
     CompositionStyle, IsaProfile, classify_rv64_niche, evaluate_critic_eval_json,
 };
 use wrela_gate::scratch::TempDirGuard;
@@ -60,12 +60,13 @@ use wrela_spec::{
 };
 
 use crate::cli::{
-    ParsedFlags, find_on_path, load_and_check_spec, materialize_verified_stdlib_mounts,
-    min_n_for_spec, parse_pure_arrays_from_flags, parse_pure_scalars_from_flags, parse_three_args,
-    parse_u64_csv, parse_u64_token, print_help, reject_path_overlapping_any_cas,
-    reject_unlowered_v3_behavior, reject_unverified_v3_deploy_clauses_on_v2,
-    reject_v3_behavior_for_v2_only_path, representative_n_for_spec, resolve_cas_store,
-    resolve_repo_root, spec_allows_zkr, verify_kernel_id_unchanged,
+    ParsedFlags, enforce_target_isa_on_v2, find_on_path, load_and_check_spec,
+    materialize_verified_stdlib_mounts, min_n_for_spec, parse_pure_arrays_from_flags,
+    parse_pure_scalars_from_flags, parse_three_args, parse_u64_csv, parse_u64_token, print_help,
+    reject_path_overlapping_any_cas, reject_unlowered_v3_behavior,
+    reject_unverified_v3_deploy_clauses_on_v2, reject_v3_behavior_for_v2_only_path,
+    representative_n_for_spec, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
+    verify_kernel_id_unchanged,
 };
 use crate::cmd_distill::{cmd_distill, cmd_stdlib};
 use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
@@ -670,6 +671,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
     let bin_path = Path::new(f.req_str("--bin")?);
     let (bin_bytes, words) =
         read_program_file_with_zkr(bin_path, allow_zkr).map_err(|e| e.to_string())?;
+    enforce_target_isa_on_v2(&checked, &words, composition_style, "admit")?;
 
     let cost_bound =
         CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
@@ -2553,6 +2555,7 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
     let allow_zkr = spec_allows_zkr(&checked);
     let (_, words) = read_program_file_with_zkr(Path::new(f.req_str("--bin")?), allow_zkr)
         .map_err(|e| e.to_string())?;
+    enforce_target_isa_on_v2(&checked, &words, CompositionStyle::Standalone, "try-proof")?;
     let cost =
         CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
     let challenge = if checked.lowered_v3.is_some() {

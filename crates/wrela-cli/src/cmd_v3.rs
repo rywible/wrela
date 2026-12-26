@@ -19,7 +19,7 @@ use wrela_gate::comparator::{
 use wrela_gate::elf::{MAX_INPUT_WORDS, read_program_file};
 use wrela_gate::json::JsonValue;
 use wrela_gate::kernel_id::{KernelId, kernel_identity_digest};
-use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
+use wrela_gate::tcb_policy::{CompositionStyle, classify_rv64_niche};
 use wrela_spec::{CostBound, Digest, ExtendedSpecKind, SpecV3Metadata, sha256};
 
 use crate::cli::{
