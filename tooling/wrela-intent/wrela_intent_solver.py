@@ -586,11 +586,17 @@ class LeanCertifier:
         env_root = os.environ.get("WRELA_ROOT")
         if env_root:
             p = Path(env_root)
-            if (p / "Wrela.lean").is_file():
+            if (p / "lakefile.toml").is_file() and (
+                (p / "Wrela.lean").is_file()
+                or (p / "lean" / "core" / "WrelaCore.lean").is_file()
+            ):
                 return p
         script_dir = Path(__file__).resolve().parent
         for parent in [script_dir, *script_dir.parents]:
-            if (parent / "Wrela.lean").is_file() and (parent / "lakefile.toml").is_file():
+            if (parent / "lakefile.toml").is_file() and (
+                (parent / "Wrela.lean").is_file()
+                or (parent / "lean" / "core" / "WrelaCore.lean").is_file()
+            ):
                 return parent
         return Path.cwd()
 
@@ -11532,7 +11538,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.self_test:
-        repo_root = Path(__file__).resolve().parent.parent
+        repo_root = LeanCertifier._find_repo_root()
         return run_self_test(repo_root, z3_path=args.z3_path, as_json=args.as_json)
 
     if not args.mode or not args.spec:

@@ -16,7 +16,7 @@ BOTH VirtIO MMIO v2 modern AND v1 legacy under real 4 KiB W^X Sv39 page tables!)
        constructs (`sorry`, `admit`, `axiom`, `native_decide`, `bv_decide`, `unsafe`,
        `partial`, `implemented_by`, `extern`, `opaque`, `Float`),
      - Builds `Wrela.Isa.Rv64Priv`, `Wrela.Devices.Uart16550`, `Wrela.Devices.VirtioBlk`,
-       `Wrela.Devices.Nvme`, and `Wrela.Devices.ITree` via `tools/run_guarded.sh lake build ...`,
+       `Wrela.Devices.Nvme`, and `Wrela.Devices.ITree` via `scripts/run_guarded.sh lake build ...`,
      - Compiles `BaremetalOsProof.lean` inside hardened `bwrap` (`lean -o`, 0 errors, 0 warnings),
      - Exports ALL top-level theorems (including `kernel_elf_real_exec_verified` stepping the
        REAL decoded ELF instructions via `Rv64Priv.stepPrivN`!) via `leanexport` inside `bwrap`,
@@ -581,7 +581,7 @@ def check_lean_stack_and_proof(lean_path: Path) -> None:
     print("\n=== Building Core Wrela Lean Modules via lake build ===")
     build_cmd = [
         "bash",
-        str(REPO_ROOT / "tools" / "run_guarded.sh"),
+        str(REPO_ROOT / "scripts" / "run_guarded.sh"),
         "lake", "build",
         *CORE_LEAN_MODULES,
     ]

@@ -1,6 +1,6 @@
 //! Intent & Consistency Engine Rust bridge (`probe`, `imply`, `lint-spec`).
 //!
-//! Invokes `tools/wrela_intent_solver.py` inside an ephemeral `.scratch/` directory managed
+//! Invokes `tooling/wrela-intent/wrela_intent_solver.py` inside an ephemeral `.scratch/` directory managed
 //! by `scratch::TempDirGuard` (guaranteeing ZERO leftover files on exit and strictly blocking
 //! any overlap with pure-verified `.cas/`), and parses its structured JSON output cleanly.
 //!
@@ -24,7 +24,7 @@ pub const DEFAULT_INTENT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_INTENT_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Relative path to the Z3-backed Intent Engine script inside the repository.
-pub const INTENT_SOLVER_REL_PATH: &str = "tools/wrela_intent_solver.py";
+pub const INTENT_SOLVER_REL_PATH: &str = "tooling/wrela-intent/wrela_intent_solver.py";
 
 /// Execution options for `run_probe`, `run_imply`, and `run_lint_spec`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +59,7 @@ impl Default for IntentOptions {
     }
 }
 
-/// Error returned when invoking or parsing `tools/wrela_intent_solver.py`.
+/// Error returned when invoking or parsing `tooling/wrela-intent/wrela_intent_solver.py`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntentError {
     MissingSolverScript { path: PathBuf },
@@ -306,7 +306,7 @@ pub struct LintSpecReport {
     pub raw: JsonValue,
 }
 
-/// Runs `tools/wrela_intent_solver.py --mode probe --json` inside an ephemeral `.scratch/`
+/// Runs `tooling/wrela-intent/wrela_intent_solver.py --mode probe --json` inside an ephemeral `.scratch/`
 /// directory (cleaned unconditionally via `TempDirGuard`) and returns the typed `ProbeReport`.
 pub fn run_probe(
     repo_root: &Path,
@@ -317,7 +317,7 @@ pub fn run_probe(
     parse_probe_report(raw)
 }
 
-/// Runs `tools/wrela_intent_solver.py --mode imply --json` inside an ephemeral `.scratch/`
+/// Runs `tooling/wrela-intent/wrela_intent_solver.py --mode imply --json` inside an ephemeral `.scratch/`
 /// directory (cleaned unconditionally via `TempDirGuard`) and returns the typed `ImplyReport`.
 pub fn run_imply(
     repo_root: &Path,
@@ -328,7 +328,7 @@ pub fn run_imply(
     parse_imply_report(raw)
 }
 
-/// Runs `tools/wrela_intent_solver.py --mode lint --json` inside an ephemeral `.scratch/`
+/// Runs `tooling/wrela-intent/wrela_intent_solver.py --mode lint --json` inside an ephemeral `.scratch/`
 /// directory (cleaned unconditionally via `TempDirGuard`) and returns the typed `LintSpecReport`.
 pub fn run_lint_spec(
     repo_root: &Path,
@@ -1169,4 +1169,27 @@ pub fn parse_lint_spec_report(raw: JsonValue) -> Result<LintSpecReport, IntentEr
         critic_objectives,
         raw,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intent_solver_rel_path_exists_at_repo_root() {
+        assert_eq!(
+            INTENT_SOLVER_REL_PATH,
+            "tooling/wrela-intent/wrela_intent_solver.py"
+        );
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("crate manifest dir must sit two levels below repo root");
+        let solver_path = repo_root.join(INTENT_SOLVER_REL_PATH);
+        assert!(
+            solver_path.is_file(),
+            "expected intent solver at {}",
+            solver_path.display()
+        );
+    }
 }

@@ -16,7 +16,7 @@
 #       BaremetalOsProof axiom audit) + v5+ exotic substrates 6-kernel suite (deduplicated in --wave all).
 #
 # Usage:
-#   bash tools/verify_all.sh [--wave <all|v2|v3|v4|v5>] [--pillar <ID|ID,ID>] [--jobs <N>] [--keep-cas]
+#   ./verify.sh [--wave <all|v2|v3|v4|v5>] [--pillar <ID|ID,ID>] [--jobs <N>] [--keep-cas]
 set -euo pipefail
 
 export PYTHONDONTWRITEBYTECODE=1
@@ -28,7 +28,7 @@ JOBS=3
 
 usage() {
   cat <<'EOF'
-Usage: bash tools/verify_all.sh [OPTIONS]
+Usage: ./verify.sh [OPTIONS]
 
 Options:
   --wave <all|v2|v3|v4|v5>  Select verification wave (default: all)
@@ -174,7 +174,7 @@ any_pillar_selected() {
 }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$SCRIPT_DIR"
 cd "$REPO_ROOT"
 
 REPO_CAS_PREEXISTED=0
@@ -182,8 +182,8 @@ if [[ -e "$REPO_ROOT/.cas" ]]; then
   REPO_CAS_PREEXISTED=1
 fi
 
-GUARD="$REPO_ROOT/tools/run_guarded.sh"
-WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/wrela_verify_all.XXXXXX")"
+GUARD="$REPO_ROOT/scripts/run_guarded.sh"
+WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/wrela_verify.XXXXXX")"
 CAS="$WORK_TMP/cas_main"
 PROMO_CAS="$WORK_TMP/cas_promo"
 EVAL_CAS="$WORK_TMP/cas_eval"
@@ -233,7 +233,7 @@ cleanup() {
   fi
   if [[ "$KEEP_CAS" -eq 1 ]]; then
     echo ""
-    echo "[verify_all] --keep-cas set; preserving workspace at: $WORK_TMP"
+    echo "[verify] --keep-cas set; preserving workspace at: $WORK_TMP"
   else
     rm -rf "$WORK_TMP"
   fi
@@ -409,7 +409,7 @@ assert_repo_cas_clean() {
     exit 1
   fi
   if [[ "$REPO_CAS_PREEXISTED" -eq 0 && -e "$REPO_ROOT/.cas" ]]; then
-    echo "FAIL [$label]: unexpected repo-level $REPO_ROOT/.cas/ created during verify_all!" >&2
+    echo "FAIL [$label]: unexpected repo-level $REPO_ROOT/.cas/ created during verify.sh!" >&2
     ls -la "$REPO_ROOT/.cas" >&2 || true
     exit 1
   fi
@@ -529,9 +529,40 @@ run_machine_check() {
     "$want_st,$want_rep,$want_post"
 }
 
+wrela_bin_needs_rebuild() {
+  if [[ ! -x "$WRELA" ]]; then
+    return 0
+  fi
+  local -a watch_files=()
+  local f
+  for f in "$REPO_ROOT/Cargo.toml" "$REPO_ROOT/Cargo.lock" "$REPO_ROOT/.cargo/config.toml"; do
+    if [[ -f "$f" ]]; then
+      watch_files+=("$f")
+    fi
+  done
+  if (( ${#watch_files[@]} > 0 )); then
+    if [[ -n "$(find "${watch_files[@]}" -type f -newer "$WRELA" -print -quit)" ]]; then
+      return 0
+    fi
+  fi
+  local -a roots=()
+  local d
+  for d in "$REPO_ROOT/crates" "$REPO_ROOT/tcb" "$REPO_ROOT/runtime" "$REPO_ROOT/tooling"; do
+    if [[ -d "$d" ]]; then
+      roots+=("$d")
+    fi
+  done
+  if (( ${#roots[@]} > 0 )); then
+    if [[ -n "$(find "${roots[@]}" -path '*/target' -prune -o -type f \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$WRELA" -print -quit)" ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 ensure_wrela_built() {
-  if [[ "$WRELA_BUILT" -eq 0 ]]; then
-    echo "  Building/refreshing release wrela binary via run_guarded.sh..."
+  if [[ "$WRELA_BUILT" -eq 0 ]] || wrela_bin_needs_rebuild; then
+    echo "  Building/refreshing release wrela binary via scripts/run_guarded.sh..."
     bash "$GUARD" cargo build --release --bin wrela
     WRELA_BUILT=1
   fi
@@ -539,7 +570,7 @@ ensure_wrela_built() {
 
 ensure_wrela_core_built() {
   if [[ "$WRELA_CORE_BUILT" -eq 0 ]]; then
-    echo "  Building Wrela Lean core via run_guarded.sh..."
+    echo "  Building Wrela Lean core via scripts/run_guarded.sh..."
     bash "$GUARD" lake build Wrela rv64_diff_runner
     WRELA_CORE_BUILT=1
   fi
@@ -551,7 +582,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
     if [[ -n "$SELECTED_LIST" ]]; then SELECTED_LIST="$SELECTED_LIST,$_id"; else SELECTED_LIST="$_id"; fi
   fi
 done
-echo "[verify_all] wave=$WAVE jobs=$JOBS pillars=$SELECTED_LIST"
+echo "[verify] wave=$WAVE jobs=$JOBS pillars=$SELECTED_LIST"
 
 # ===========================================================================
 # WAVE v2: 14-Pillar Foundation Verification (Optimized Bounded Worker Pool)
@@ -729,7 +760,7 @@ prep_p13_pg_sources() {
 run_p2_diff_job() {
   local t0
   t0=$(date +%s)
-  python3 tools/diff_rv64_qemu.py
+  python3 scripts/diff_rv64_qemu.py
   local dt=$(( $(date +%s) - t0 ))
   echo "$dt" > "$STAGE/p2_done"
 }
@@ -743,7 +774,7 @@ run_p3_rust_tests_job() {
     bash "$GUARD" cargo clippy --workspace --all-targets -- -D warnings
     touch "$STAGE/p3_clippy_done"
   fi
-  if [[ "$WRELA_BUILT" -eq 0 ]]; then
+  if [[ "$WRELA_BUILT" -eq 0 ]] || wrela_bin_needs_rebuild; then
     bash "$GUARD" cargo build --release --bin wrela
   fi
   local dt=$(( $(date +%s) - t0 ))
@@ -1226,8 +1257,8 @@ if should_run_pillar 2; then
   else
     ensure_wrela_core_built
     T2=$(date +%s)
-    banner "PILLAR 2/14: python3 tools/diff_rv64_qemu.py"
-    python3 tools/diff_rv64_qemu.py
+    banner "PILLAR 2/14: python3 scripts/diff_rv64_qemu.py"
+    python3 scripts/diff_rv64_qemu.py
     P2_SECS=$(( $(date +%s) - T2 ))
     record_pillar "2" "v2" "88-op RV64 diff oracle vs QEMU" "PASS" "$P2_SECS"
     echo "  Pillar 2 complete (${P2_SECS}s)"
@@ -1896,7 +1927,7 @@ PY
   rm -f "$CAS/heads/app/$ARGMIN_BID"
   assert_fails_matching "missing app head -> RecoveryRequired on gc" "RecoveryRequired|recovery|missing.*head|orphan" \
     "$WRELA" gc --cas "$CAS"
-  "$WRELA" recover --spec specs/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify_all.sh app recovery" --cas "$CAS" --json > /dev/null
+  "$WRELA" recover --spec specs/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify.sh app recovery" --cas "$CAS" --json > /dev/null
   "$WRELA" gc --cas "$CAS" --json > /dev/null
   echo "  OK  missing app head RecoveryRequired + recover"
 
@@ -1904,7 +1935,7 @@ PY
   rm -f "$CAS/heads/archive/$ARGMIN_BID"
   assert_fails_matching "missing archive head -> RecoveryRequired on gc" "RecoveryRequired|recovery|archive" \
     "$WRELA" gc --cas "$CAS"
-  "$WRELA" recover --spec specs/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify_all.sh archive recovery" --cas "$CAS" --json > /dev/null
+  "$WRELA" recover --spec specs/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify.sh archive recovery" --cas "$CAS" --json > /dev/null
   "$WRELA" gc --cas "$CAS" --json > /dev/null
   echo "  OK  missing archive head RecoveryRequired + recover"
 
@@ -1913,7 +1944,7 @@ PY
     rm -f "$CAS/heads/stdlib"
     assert_fails_matching "missing stdlib head -> RecoveryRequired on gc" "RecoveryRequired|recovery|stdlib" \
       "$WRELA" gc --cas "$CAS"
-    "$WRELA" recover-stdlib --receipt "$STDLIB_RCPT" --reason "verify_all.sh stdlib recovery" --cas "$CAS" --json > /dev/null
+    "$WRELA" recover-stdlib --receipt "$STDLIB_RCPT" --reason "verify.sh stdlib recovery" --cas "$CAS" --json > /dev/null
     STDLIB_AFTER=$("$WRELA" stdlib --cas "$CAS" --json)
     assert_eq "stdlib restored (2 modules)" "$(printf '%s' "$STDLIB_AFTER" | json_get module_count)" "2"
     "$WRELA" gc --cas "$CAS" --json > /dev/null
@@ -1968,7 +1999,7 @@ if extra:
 print(f"  OK  Wrela.All.wrela_all_sanity_check axioms = {sorted(axioms)} (strictly <= standard, 0 sorryAx)")
 PY
 
-  DIFF_OUT=$(python3 tools/diff_rv64_qemu.py)
+  DIFF_OUT=$(python3 scripts/diff_rv64_qemu.py)
   printf '%s\n' "$DIFF_OUT"
   python3 - "$DIFF_OUT" <<'PY'
 import sys
@@ -2192,7 +2223,7 @@ print("  OK  optics_pbr_cel.wrela zoom summary|full: [PROVED] + [ASSUMED] + [CRI
 PY
 
   # 2. Live Z3 Intent Engine self-test + CLI probe/imply/lint-spec + zero .scratch/ leftovers
-  python3 tools/wrela_intent_solver.py --self-test
+  python3 tooling/wrela-intent/wrela_intent_solver.py --self-test
   assert_scratch_clean "after wrela_intent_solver.py --self-test"
 
   V3_INTENT_CAS="$WORK_TMP/cas_v3_intent"
@@ -2760,7 +2791,7 @@ if should_run_pillar "v4-4"; then
   TV4_4=$(date +%s)
   banner "PILLAR v4-4: v4 SecHw/UC/NVMe 6-Kernel Suite (18/18 kernels + cheats) & Ising P-bit Sampler"
   python3 cas_seed/v4_sechw_uc_proofs/verify_sechw_uc_nvme.py
-  python3 tools/run_ising_pbit.py --self-test
+  python3 scripts/run_ising_pbit.py --self-test
   V4_4_SECS=$(( $(date +%s) - TV4_4 ))
   record_pillar "v4-4" "v4" "SecHw/UC/NVMe 18-kernel suite + Ising p-bit" "PASS" "$V4_4_SECS"
   echo "  Pillar v4-4 complete (${V4_4_SECS}s)"
@@ -2803,7 +2834,7 @@ fi
 if should_run_pillar "v5-1"; then
   TV5_1=$(date +%s)
   banner "PILLAR v5-1: Live Bare-Metal qemu-system-riscv64 -machine virt OS Boot + Sv39/VirtIO Proof"
-  python3 tools/verify_baremetal_qemu.py
+  python3 scripts/verify_baremetal_qemu.py
   V5_1_SECS=$(( $(date +%s) - TV5_1 ))
   record_pillar "v5-1" "v5" "Bare-metal QEMU virt OS boot + Sv39/DMA proof" "PASS" "$V5_1_SECS"
   echo "  Pillar v5-1 complete (${V5_1_SECS}s)"

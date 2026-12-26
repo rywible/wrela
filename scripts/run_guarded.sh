@@ -8,8 +8,8 @@
 #   - optional auto-detection of local sccache and mold when installed on the host
 #
 # Usage:
-#   bash tools/run_guarded.sh [--mem 3500M] [--slots 3] -- <command> [args...]
-#   bash tools/run_guarded.sh <command> [args...]
+#   bash scripts/run_guarded.sh [--mem 3500M] [--slots 3] -- <command> [args...]
+#   bash scripts/run_guarded.sh <command> [args...]
 set -euo pipefail
 
 MEM_CAP="${WRELA_GUARD_MEM:-3500M}"
