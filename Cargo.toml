@@ -1,12 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
+    "tcb/wrela-admit",
     "crates/wrela-spec",
-    "crates/wrela-gate",
     "crates/wrela-serve",
-    "crates/wrela-dst",
-    "crates/wrela-obs",
-    "crates/wrela-cli",
+    "tooling/wrela-policy",
+    "tooling/wrela-dst",
+    "tooling/wrela-obs",
+    "tooling/wrela-cli",
 ]
 
 [workspace.package]

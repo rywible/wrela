@@ -20,10 +20,10 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use wrela_gate::cas::CasStore;
-use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
-use wrela_gate::json::JsonValue;
-use wrela_gate::kernel_id::CoreKernelId;
+use wrela_admit::cas::CasStore;
+use wrela_admit::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_admit::json::JsonValue;
+use wrela_admit::kernel_id::CoreKernelId;
 use wrela_spec::{
     BehaviorId, CheckedSpec, CostBound, CostVec, DeployId, Digest, LoweredSpec, StateFieldMeta,
 };
@@ -662,8 +662,12 @@ impl ShadowInstance {
         }
         let verified = cas
             .resolve_verified_app_binary(
-                target.checked.behavior_id,
-                target.receipt_id,
+                wrela_admit::sha256::BehaviorId::new(wrela_admit::sha256::Digest::from_bytes(
+                    *target.checked.behavior_id.digest().as_bytes(),
+                )),
+                target.receipt_id.map(|d| {
+                    wrela_admit::sha256::Digest::from_bytes(*d.as_bytes())
+                }),
                 kernel_id,
                 repo_root,
             )
@@ -674,8 +678,11 @@ impl ShadowInstance {
                 )
             })?;
 
+        let expected_deploy_id = wrela_admit::sha256::DeployId::new(
+            wrela_admit::sha256::Digest::from_bytes(*target.checked.deploy_id.digest().as_bytes()),
+        );
         if !target.allow_budget_mismatch
-            && verified.receipt.body.deploy_id != Some(target.checked.deploy_id)
+            && verified.receipt.body.deploy_id != Some(expected_deploy_id)
         {
             return Err(format!(
                 "shadow receipt {} deploy_id ({:?}) does not match shadow spec '{}' deploy_id ({}); re-admit or allow budget mismatch",
@@ -716,8 +723,8 @@ impl ShadowInstance {
         validate_state_domain_with_scrubber(&target.checked.lowered, &state, &scrubber)?;
 
         let headroom = CostHeadroom::compute(
-            verified.receipt.body.representative_cost,
-            verified.receipt.body.cost_bound,
+            crate::admit_to_spec_cost_vec(verified.receipt.body.representative_cost),
+            crate::admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
             target.checked.representative_n(),
             target.checked.budget_expr(),
         );
@@ -730,9 +737,9 @@ impl ShadowInstance {
             id,
             checked: target.checked,
             words: verified.words,
-            receipt_id: verified.receipt.receipt_id,
-            bin_digest: verified.receipt.body.bin_digest,
-            cost_bound: verified.receipt.body.cost_bound,
+            receipt_id: crate::admit_to_spec_digest(verified.receipt.receipt_id),
+            bin_digest: crate::admit_to_spec_digest(verified.receipt.body.bin_digest),
+            cost_bound: crate::admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
             headroom,
             state,
             scrubber,

@@ -1,0 +1,24 @@
+[package]
+name = "wrela-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "wrela_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wrela"
+path = "src/main.rs"
+
+[dependencies]
+wrela-spec = { path = "../../crates/wrela-spec" }
+wrela-admit = { path = "../../tcb/wrela-admit" }
+wrela-policy = { path = "../wrela-policy" }
+wrela-serve = { path = "../../crates/wrela-serve" }
+wrela-dst = { path = "../wrela-dst" }
+wrela-obs = { path = "../wrela-obs" }
+
+[lints]
+workspace = true

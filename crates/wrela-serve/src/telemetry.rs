@@ -4,7 +4,7 @@
 //! File layout matches `wrela-obs`'s exact schema:
 //! - `runs/<run_id>.json` — run manifest with `kernel_id`, primary & shadow `behavior_id`,
 //!   `deploy_id`, `bin_digest`, timestamps, `telemetry_config`, and optional `topology`.
-//! - `metrics.zst`        — real zstd-compressed NDJSON (`wrela_gate::zstd_codec`) of per-handler
+//! - `metrics.zst`        — real zstd-compressed NDJSON (`wrela_admit::cas`) of per-handler
 //!   `ok`/`reject`/`capability_denied` counts, wall-clock p50/p99 us, `fsync` overhead us,
 //!   `CostVec` vs. `CostBound` headroom, and outbound effect counts.
 //! - `shadow_diffs.zst`   — real zstd-compressed NDJSON of scrubbed `ShadowDiffRecord`s.
@@ -19,11 +19,12 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use wrela_gate::cas::atomic_write;
-use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::kernel_id::CoreKernelId;
-use wrela_gate::scratch::{canonicalize_with_existing_ancestor, reject_path_overlapping_cas};
-use wrela_gate::zstd_codec::{maybe_decompress_zstd, zstd_compress};
+use wrela_admit::cas::{
+    atomic_write, canonicalize_with_existing_ancestor, maybe_decompress_zstd,
+    reject_path_overlapping_cas, zstd_compress,
+};
+use wrela_admit::json::{JsonValue, parse_json};
+use wrela_admit::kernel_id::CoreKernelId;
 use wrela_spec::{BehaviorId, BudgetExpr, CostBound, CostVec, DeployId, Digest, sha256};
 
 use crate::scrub::SecretScrubber;

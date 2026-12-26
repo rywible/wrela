@@ -72,11 +72,41 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use wrela_gate::cas::CasStore;
-use wrela_gate::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
-use wrela_gate::json::{JsonValue, parse_json};
-use wrela_gate::kernel_id::CoreKernelId;
-use wrela_gate::scratch::reject_path_overlapping_cas;
+use wrela_admit::cas::{CasStore, reject_path_overlapping_cas};
+use wrela_admit::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_admit::json::{JsonValue, parse_json};
+use wrela_admit::kernel_id::CoreKernelId;
+
+pub(crate) const fn admit_to_spec_digest(d: wrela_admit::sha256::Digest) -> Digest {
+    Digest::from_bytes(*d.as_bytes())
+}
+
+pub(crate) const fn admit_to_spec_cost_vec(c: wrela_admit::cas::CostVec) -> wrela_spec::CostVec {
+    wrela_spec::CostVec {
+        alu: c.alu,
+        mem: c.mem,
+        branch: c.branch,
+        mul_div: c.mul_div,
+    }
+}
+
+pub(crate) const fn admit_to_spec_cost_bound(c: wrela_admit::cas::CostBound) -> wrela_spec::CostBound {
+    const fn ax(a: wrela_admit::cas::AxisBound) -> wrela_spec::AxisBound {
+        wrela_spec::AxisBound {
+            lin_num: a.lin_num,
+            lin_den: a.lin_den,
+            log_mul: a.log_mul,
+            quad_mul: a.quad_mul,
+            const_val: a.const_val,
+        }
+    }
+    wrela_spec::CostBound {
+        alu: ax(c.alu),
+        mem: ax(c.mem),
+        branch: ax(c.branch),
+        mul_div: ax(c.mul_div),
+    }
+}
 use wrela_spec::{
     ArithOp, BehaviorId, CheckedSpec, CmpOp, Digest, Durability, EffectMeta, Hasher,
     LoweredMachineSpec, LoweredSpec, MAX_ARRAY_LEN, MAX_EFFECTS, MAX_HOPS_LIMIT, StateFieldMeta,
@@ -1349,15 +1379,22 @@ impl ServeRuntime {
 
         let verified = cas
             .resolve_verified_app_binary(
-                checked.behavior_id,
-                options.primary_receipt_id,
+                wrela_admit::sha256::BehaviorId::new(wrela_admit::sha256::Digest::from_bytes(
+                    *checked.behavior_id.digest().as_bytes(),
+                )),
+                options.primary_receipt_id.map(|d| {
+                    wrela_admit::sha256::Digest::from_bytes(*d.as_bytes())
+                }),
                 kernel_id,
                 options.repo_root.as_deref(),
             )
             .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
 
+        let expected_deploy_id = wrela_admit::sha256::DeployId::new(
+            wrela_admit::sha256::Digest::from_bytes(*checked.deploy_id.digest().as_bytes()),
+        );
         if !config.allow_budget_mismatch
-            && verified.receipt.body.deploy_id != Some(checked.deploy_id)
+            && verified.receipt.body.deploy_id != Some(expected_deploy_id)
         {
             return Err(format!(
                 "verified receipt {} deploy_id ({:?}) does not match spec deploy_id ({}); re-admit or pass --allow-budget-mismatch",
@@ -1549,8 +1586,8 @@ impl ServeRuntime {
         }
 
         let headroom = CostHeadroom::compute(
-            verified.receipt.body.representative_cost,
-            verified.receipt.body.cost_bound,
+            admit_to_spec_cost_vec(verified.receipt.body.representative_cost),
+            admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
             checked.representative_n(),
             checked.budget_expr(),
         );
@@ -1568,8 +1605,8 @@ impl ServeRuntime {
                 kernel_id,
                 behavior_id: checked.behavior_id,
                 deploy_id: checked.deploy_id,
-                receipt_id: verified.receipt.receipt_id,
-                bin_digest: verified.receipt.body.bin_digest,
+                receipt_id: admit_to_spec_digest(verified.receipt.receipt_id),
+                bin_digest: admit_to_spec_digest(verified.receipt.body.bin_digest),
                 headroom,
             };
             let shadows_meta = shadows.manifests_json();
@@ -1663,7 +1700,7 @@ impl ServeRuntime {
             checked: Arc::new(checked),
             manifest,
             words: verified.words,
-            receipt_id: verified.receipt.receipt_id,
+            receipt_id: admit_to_spec_digest(verified.receipt.receipt_id),
             kernel_id,
             repo_root: options.repo_root,
             cas_root: cas_root.to_path_buf(),

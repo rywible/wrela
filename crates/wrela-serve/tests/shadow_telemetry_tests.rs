@@ -7,14 +7,33 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
-use wrela_gate::elf::encode_program_bytes;
-use wrela_gate::json::parse_json;
-use wrela_gate::kernel_id::{CoreKernelId, TargetConeId};
-use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
-use wrela_gate::zstd_codec::{is_zstd_bytes, maybe_decompress_zstd};
+use wrela_admit::cas::{
+    AdmissionReceipt, AxisBound as AdmitAxisBound, CasStore, CompositionStyle,
+    CostBound as AdmitCostBound, CostVec as AdmitCostVec, ReceiptBody, ReceiptKind,
+    ReceiptTelemetry, classify_rv64_niche, is_zstd_bytes, maybe_decompress_zstd, zstd_compress,
+};
+use wrela_admit::elf::encode_program_bytes;
+use wrela_admit::json::parse_json;
+use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
+use wrela_admit::sha256::{
+    BehaviorId as AdmitBehaviorId, DeployId as AdmitDeployId, Digest as AdmitDigest,
+    sha256 as admit_sha256,
+};
 use wrela_serve::*;
 use wrela_spec::{CheckedSpec, CostBound, CostVec, Digest, check_bytes, sha256};
+
+const fn to_admit_bound(b: CostBound) -> AdmitCostBound {
+    AdmitCostBound {
+        alu: AdmitAxisBound { lin_num: b.alu.lin_num, lin_den: b.alu.lin_den, log_mul: b.alu.log_mul, quad_mul: b.alu.quad_mul, const_val: b.alu.const_val },
+        mem: AdmitAxisBound { lin_num: b.mem.lin_num, lin_den: b.mem.lin_den, log_mul: b.mem.log_mul, quad_mul: b.mem.quad_mul, const_val: b.mem.const_val },
+        branch: AdmitAxisBound { lin_num: b.branch.lin_num, lin_den: b.branch.lin_den, log_mul: b.branch.log_mul, quad_mul: b.branch.quad_mul, const_val: b.branch.const_val },
+        mul_div: AdmitAxisBound { lin_num: b.mul_div.lin_num, lin_den: b.mul_div.lin_den, log_mul: b.mul_div.log_mul, quad_mul: b.mul_div.quad_mul, const_val: b.mul_div.const_val },
+    }
+}
+
+const fn to_admit_cost(c: CostVec) -> AdmitCostVec {
+    AdmitCostVec { alu: c.alu, mem: c.mem, branch: c.branch, mul_div: c.mul_div }
+}
 
 static SHADOW_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
@@ -88,23 +107,23 @@ fn admit_machine_with_cost(
         ReceiptBody {
             schema_version: 3,
             kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(checked.behavior_id),
-            deploy_id: Some(checked.deploy_id),
+            behavior_id: Some(AdmitBehaviorId::new(AdmitDigest(checked.behavior_id.0.0))),
+            deploy_id: Some(AdmitDeployId::new(AdmitDigest(checked.deploy_id.0.0))),
             core_kernel_id: kid,
             target_cone_id: TargetConeId::empty(),
             target_modules: Vec::new(),
             checker_mode: "root".to_string(),
             sandboxed: true,
-            spec_digest: Some(sha256(spec_bytes)),
-            bin_digest: sha256(&bin_bytes),
+            spec_digest: Some(admit_sha256(spec_bytes)),
+            bin_digest: admit_sha256(&bin_bytes),
             challenge_export_digest: None,
             proof_export_digest: None,
             solution_source_digest: None,
             stdlib_digest: None,
-            cost_bound,
+            cost_bound: to_admit_bound(cost_bound),
             min_n: checked.size_range().0,
             representative_n: checked.representative_n(),
-            representative_cost: rep_cost,
+            representative_cost: to_admit_cost(rep_cost),
             code_bytes: bin_bytes.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
@@ -121,15 +140,40 @@ fn admit_machine_with_cost(
         },
         ReceiptTelemetry::now(1),
     );
-    let out = cas
-        .admit_verified_app(
-            &receipt,
-            &[bin_bytes.as_slice(), spec_bytes],
-            false,
-            false,
-        )
-        .unwrap();
-    out.receipt_id
+    let write_obj = |b: &[u8]| {
+        let d = admit_sha256(b);
+        wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
+        d
+    };
+    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: AdmitDigest, prev: Option<AdmitDigest>, reason: &str| {
+        let rec = wrela_admit::cas::InstallRecord {
+            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
+            target_digest: target, prev_record_digest: prev, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+        };
+        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
+    };
+    write_obj(bin_bytes.as_slice());
+    write_obj(spec_bytes);
+    write_obj(&receipt.body.canonical_json_bytes());
+    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    let bid = receipt.body.behavior_id.unwrap();
+    let arch_slot = wrela_admit::cas::HeadSlot::Archive(bid);
+    let (prev_a, mut arch) = match cas.read_head(&arch_slot).unwrap() {
+        Some(h) => {
+            let t = cas.verify_install_chain(&arch_slot, h.record_digest).unwrap()[0].1.target_digest;
+            (Some(h.record_digest), wrela_admit::cas::MapElitesArchive::from_json(&cas.get_verified_json_object(t).unwrap()).unwrap())
+        }
+        None => (None, wrela_admit::cas::MapElitesArchive::new()),
+    };
+    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
+    write_head(&arch_slot, ab, prev_a, "fixture archive");
+    let app_slot = wrela_admit::cas::HeadSlot::App(bid);
+    if cas.read_head(&app_slot).unwrap().is_none() {
+        write_head(&app_slot, receipt.receipt_id, None, "fixture app");
+    }
+    Digest(receipt.receipt_id.0)
 }
 
 const VAULT_PRIMARY_SPEC: &str = r#"
@@ -328,7 +372,7 @@ fn collect_all_files_recursively(root: &Path, out: &mut Vec<PathBuf>) {
 fn live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_semantic_diffs() {
     let dir = temp_dir("primary_two_shadows");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"shadow_two_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"shadow_two_kid"));
 
     let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let shadow1_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -609,7 +653,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
 
     let dir = temp_dir("secret_scrub");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"secret_scrub_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"secret_scrub_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     // Primary keeps `vault_key` unchanged; Shadow mutates `vault_key` by +7 so a `state_diff`
@@ -874,7 +918,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
 fn telemetry_bounds_enforces_hard_max_size_bytes_and_retention_secs_pruning() {
     let dir = temp_dir("telemetry_bounds");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"tel_bounds_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"tel_bounds_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -991,7 +1035,7 @@ fn telemetry_bounds_enforces_hard_max_size_bytes_and_retention_secs_pruning() {
 fn extern_postgres_and_rabbitmq_adapters_exact_commit_before_ack_and_capability_rollback() {
     let dir = temp_dir("pg_rmq_adapters");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"pg_rmq_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"pg_rmq_kid"));
 
     let checked = check_bytes(RMQ_PG_WORKER_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_rmq_pg_worker_words();
@@ -1167,7 +1211,7 @@ fn extern_postgres_and_rabbitmq_adapters_exact_commit_before_ack_and_capability_
 fn telemetry_dir_and_sinks_inside_cas_rejected_and_topology_binding_validated() {
     let dir = temp_dir("cas_reject_and_topology");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"topo_cas_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"topo_cas_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -1333,7 +1377,7 @@ fn telemetry_dir_and_sinks_inside_cas_rejected_and_topology_binding_validated() 
 fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
     let dir = temp_dir("tcp_adapter_and_compose_secret");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"tcp_adapter_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"tcp_adapter_kid"));
 
     // 1. Non-loopback endpoint rejected by LoopbackTcpAdapter!
     assert!(LoopbackTcpAdapter::new("10.0.0.5:9000").is_err());
@@ -1491,7 +1535,7 @@ fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
 fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
     let dir = temp_dir("c1_c2_c3_wire_align");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"c1_c2_c3_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"c1_c2_c3_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -1673,7 +1717,7 @@ fn c4_symlinked_replays_to_cas_objects_fails_closed_without_touching_cas() {
 
     let dir = temp_dir("c4_symlink_cas_escape");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"c4_symlink_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"c4_symlink_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -1871,7 +1915,7 @@ fn c5_hostile_unterminated_utf8_in_scrub_never_panics() {
 fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     let dir = temp_dir("h1_m4_secret_bypasses");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"h1_m4_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"h1_m4_kid"));
 
     // 1. `async compose` + `expose on` + multi-line `state` + multi-line `on` + reordered `arg_map`!
     let compose_base = r#"
@@ -2259,7 +2303,7 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
 fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     let dir = temp_dir("h3_no_resurrection_and_ttl");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"h3_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"h3_kid"));
 
     let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let shadow_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -2440,7 +2484,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     );
     fs::write(
         tel_ttl.join("shadow_diffs.zst"),
-        wrela_gate::zstd_codec::zstd_compress(seed_diffs.as_bytes()).unwrap(),
+        zstd_compress(seed_diffs.as_bytes()).unwrap(),
     )
     .unwrap();
     let seed_metrics = format!(
@@ -2449,7 +2493,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     );
     fs::write(
         tel_ttl.join("metrics.zst"),
-        wrela_gate::zstd_codec::zstd_compress(seed_metrics.as_bytes()).unwrap(),
+        zstd_compress(seed_metrics.as_bytes()).unwrap(),
     )
     .unwrap();
 
@@ -2501,7 +2545,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
 fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
     let dir = temp_dir("m3_l3_hardening");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"m3_l3_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"m3_l3_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -2676,7 +2720,7 @@ fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
             i
         ));
     }
-    let zst_bytes = wrela_gate::zstd_codec::zstd_compress(big_ndjson.as_bytes()).unwrap();
+    let zst_bytes = zstd_compress(big_ndjson.as_bytes()).unwrap();
     let orig_len = zst_bytes.len() as u64;
     fs::write(tel_p2.join("shadow_diffs.zst"), &zst_bytes).unwrap();
     // Cap is strictly smaller than `orig_len` but large enough for a non-empty trimmed suffix!
@@ -2737,7 +2781,7 @@ fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
 fn async_shadows_restart_sync_capability_denied_replay_digest_and_dedup() {
     let dir = temp_dir("async_shadow_sync_dedup");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"async_shadow_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"async_shadow_kid"));
 
     let primary_checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let shadow_checked = check_bytes(VAULT_SHADOW_STRICT_SPEC.as_bytes(), DEFAULTS).unwrap();
@@ -2990,7 +3034,7 @@ fn secret_scrubbing_completeness_zero_1bit_oracle_and_topology_preservation() {
 
     let dir = temp_dir("secret_oracle_and_taint");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"secret_oracle_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"secret_oracle_kid"));
 
     // 1. Zero 1-bit secret equality oracle in `state_diff`:
     //    Equal secret words vs unequal secret words MUST produce byte-for-byte identical
@@ -3201,10 +3245,10 @@ machine tainted_vault {
     )
     .unwrap();
     let scrubber = SecretScrubber::new();
-    let scrubbed_doc = scrubber.scrub_json(&wrela_gate::json::JsonValue::object(vec![
+    let scrubbed_doc = scrubber.scrub_json(&wrela_admit::json::JsonValue::object(vec![
         ("topology", topo.to_json()),
-        ("access_token", wrela_gate::json::JsonValue::from("super_secret_tok")),
-        ("api_key", wrela_gate::json::JsonValue::from("super_secret_key")),
+        ("access_token", wrela_admit::json::JsonValue::from("super_secret_tok")),
+        ("api_key", wrela_admit::json::JsonValue::from("super_secret_key")),
     ]));
     let topo_replicas = scrubbed_doc
         .req_object("topology")
@@ -3229,7 +3273,7 @@ machine tainted_vault {
 fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topology() {
     let dir = temp_dir("cardinality_batch_otlp_adapters");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"card_batch_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"card_batch_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -3514,7 +3558,7 @@ fn telemetry_cardinality_cap_batched_zstd_otlp_schema_and_hardened_adapters_topo
 fn audit_j2_h2_secret_args_do_not_leak_into_entropy_seed() {
     let dir = temp_dir("audit_j2_h2_secret_seed");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"audit_j2_h2_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"audit_j2_h2_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);
@@ -3617,7 +3661,7 @@ fn audit_j2_m2_tcp_blank_line_slowloris_and_outbox_fifo_committed_status() {
 
     let dir = temp_dir("audit_j2_m2_tcp_outbox");
     let cas = CasStore::new(dir.join(".cas"));
-    let kid = CoreKernelId::new(sha256(b"audit_j2_m2_kid"));
+    let kid = CoreKernelId::new(admit_sha256(b"audit_j2_m2_kid"));
 
     let checked = check_bytes(VAULT_PRIMARY_SPEC.as_bytes(), DEFAULTS).unwrap();
     let words = build_vault_words(1, 0, false, 0, 0);

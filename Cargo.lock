@@ -3,12 +3,17 @@
 version = 4
 
 [[package]]
+name = "wrela-admit"
+version = "0.1.0"
+
+[[package]]
 name = "wrela-cli"
 version = "0.1.0"
 dependencies = [
+ "wrela-admit",
  "wrela-dst",
- "wrela-gate",
  "wrela-obs",
+ "wrela-policy",
  "wrela-serve",
  "wrela-spec",
 ]
@@ -17,15 +22,9 @@ dependencies = [
 name = "wrela-dst"
 version = "0.1.0"
 dependencies = [
- "wrela-gate",
+ "wrela-admit",
+ "wrela-policy",
  "wrela-serve",
- "wrela-spec",
-]
-
-[[package]]
-name = "wrela-gate"
-version = "0.1.0"
-dependencies = [
  "wrela-spec",
 ]
 
@@ -33,9 +32,18 @@ dependencies = [
 name = "wrela-obs"
 version = "0.1.0"
 dependencies = [
+ "wrela-admit",
  "wrela-dst",
- "wrela-gate",
+ "wrela-policy",
  "wrela-serve",
+ "wrela-spec",
+]
+
+[[package]]
+name = "wrela-policy"
+version = "0.1.0"
+dependencies = [
+ "wrela-admit",
  "wrela-spec",
 ]
 
@@ -43,7 +51,7 @@ dependencies = [
 name = "wrela-serve"
 version = "0.1.0"
 dependencies = [
- "wrela-gate",
+ "wrela-admit",
  "wrela-spec",
 ]
 

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use wrela_gate::json::{JsonValue, parse_json};
+use wrela_admit::json::{JsonValue, parse_json};
 use wrela_spec::DeployTopologyConfig;
 
 /// Inter-service transport binding selected by `deploy topology`.

@@ -1,0 +1,12 @@
+[package]
+name = "wrela-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wrela-admit = { path = "../../tcb/wrela-admit" }
+wrela-spec = { path = "../../crates/wrela-spec" }
+
+[lints]
+workspace = true

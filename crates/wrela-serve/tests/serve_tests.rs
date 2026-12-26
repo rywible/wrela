@@ -7,13 +7,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wrela_gate::cas::{AdmissionReceipt, CasStore, ReceiptBody, ReceiptKind, ReceiptTelemetry};
-use wrela_gate::elf::encode_program_bytes;
-use wrela_gate::json::parse_json;
-use wrela_gate::kernel_id::{CoreKernelId, TargetConeId};
-use wrela_gate::policy::{CompositionStyle, classify_rv64_niche};
+use wrela_admit::cas::{
+    AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound,
+    CostVec as AdmitCostVec, ReceiptBody, ReceiptKind, ReceiptTelemetry, classify_rv64_niche,
+};
+use wrela_admit::elf::encode_program_bytes;
+use wrela_admit::json::parse_json;
+use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
+use wrela_admit::sha256::{BehaviorId as AdmitBehaviorId, DeployId as AdmitDeployId, sha256};
 use wrela_serve::*;
-use wrela_spec::{CheckedSpec, CostBound, CostVec, check_bytes, sha256};
+use wrela_spec::{CheckedSpec, check_bytes};
 
 static SERVE_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
@@ -77,8 +80,8 @@ fn admit_test_machine(
         ReceiptBody {
             schema_version: 3,
             kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(checked.behavior_id),
-            deploy_id: Some(checked.deploy_id),
+            behavior_id: Some(AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0))),
+            deploy_id: Some(AdmitDeployId::new(wrela_admit::sha256::Digest(checked.deploy_id.0.0))),
             core_kernel_id: kid,
             target_cone_id: TargetConeId::empty(),
             target_modules: Vec::new(),
@@ -90,10 +93,10 @@ fn admit_test_machine(
             proof_export_digest: None,
             solution_source_digest: None,
             stdlib_digest: None,
-            cost_bound: CostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
+            cost_bound: AdmitCostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
             min_n: checked.size_range().0,
             representative_n: checked.representative_n(),
-            representative_cost: CostVec {
+            representative_cost: AdmitCostVec {
                 alu: 32,
                 mem: 16,
                 branch: 4,
@@ -115,13 +118,29 @@ fn admit_test_machine(
         },
         ReceiptTelemetry::now(1),
     );
-    cas.admit_verified_app(
-        &receipt,
-        &[bin_bytes.as_slice(), spec_bytes],
-        false,
-        false,
-    )
-    .unwrap();
+    let write_obj = |b: &[u8]| {
+        let d = sha256(b);
+        wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
+        d
+    };
+    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, prev: Option<wrela_admit::sha256::Digest>, reason: &str| {
+        let rec = wrela_admit::cas::InstallRecord {
+            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
+            target_digest: target, prev_record_digest: prev, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+        };
+        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
+    };
+    write_obj(bin_bytes.as_slice());
+    write_obj(spec_bytes);
+    write_obj(&receipt.body.canonical_json_bytes());
+    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    let bid = receipt.body.behavior_id.unwrap();
+    let mut arch = wrela_admit::cas::MapElitesArchive::new();
+    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
+    write_head(&wrela_admit::cas::HeadSlot::Archive(bid), ab, None, "fixture archive");
+    write_head(&wrela_admit::cas::HeadSlot::App(bid), receipt.receipt_id, None, "fixture app");
 }
 
 const SERVE_TEST_SPEC: &str = r#"
@@ -1398,7 +1417,7 @@ fn slowloris_tcp_dos_mitigation_streaming_events_and_allow_tcp_send_uniform() {
             arity: 2,
             param_names: vec!["dst".to_string(), "v".to_string()],
         };
-        let rec = wrela_gate::elf::EffectRecord {
+        let rec = wrela_admit::elf::EffectRecord {
             tag: 1,
             arg0: 1,
             arg1: 2,
