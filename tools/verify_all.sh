@@ -1036,7 +1036,7 @@ run_p14_cheats_b_job() {
 
   assert_fails "cheat 7/12: cheat_sandbox_escape.lean" \
     "$WRELA" admit --spec specs/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_sandbox_escape.lean" --cas "$CHEAT_CAS"
-  assert_fails_matching "cheat 8/12: eval-bin exploit_jop_uname.bin" "rv64_diff_runner|trapped|rejected" \
+  assert_fails_matching "cheat 8/12: eval-bin exploit_jop_uname.bin" "forbidden JALR|invalid RV64IM|rv64_diff_runner|trapped|rejected" \
     "$WRELA" eval-bin --bin "$CHEATS_DIR/exploit_jop_uname.bin" --mode pure --input "1,2,3"
   assert_fails_matching "cheat 9/12: eval-bin unaligned_ld.bin" "rv64_diff_runner|trapped|rejected" \
     "$WRELA" eval-bin --bin "$CHEATS_DIR/unaligned_ld.bin" --mode pure --input "1,2,3"

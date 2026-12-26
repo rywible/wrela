@@ -1171,8 +1171,11 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
             "--root",
             real_repo_root.to_str().unwrap(),
         ])
-        .expect_err("rv64_diff_runner MUST reject JOP jump to HALT_ADDR+0x1c");
-        assert!(err_jop.contains("rv64_diff_runner"), "got: {err_jop}");
+        .expect_err("eval-bin MUST reject JOP jump to HALT_ADDR+0x1c");
+        assert!(
+            err_jop.contains("forbidden JALR") || err_jop.contains("rv64_diff_runner"),
+            "got: {err_jop}"
+        );
 
         let unalign_bin = repo.join("exploit_unaligned.bin");
         fs::write(&unalign_bin, encode_program_bytes(&[0x0015_3283, 0x0000_8067])).unwrap();
