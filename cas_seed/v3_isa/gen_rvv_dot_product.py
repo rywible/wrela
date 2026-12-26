@@ -242,9 +242,62 @@ theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 
+private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
+    isSeedWord (encode i) = false := by
+  unfold isSeedWord; rw [decode_encode i hv]
+
+private theorem isSeedWord_encodeExt (e : ExtInstr) (h : ∀ r, e ≠ .seed r) :
+    isSeedWord (encodeExt e) = false := by
+  unfold isSeedWord
+  cases decode (encodeExt e) with
+  | some _ => rfl
+  | none =>
+    rw [decodeExt_encodeExt e]
+    cases e with
+    | seed r => exact absurd rfl (h r)
+    | _ => rfl
+
+private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by
+  intro w hw
+  simp only [candidateWords, List.mem_cons, List.not_mem_nil, or_false] at hw
+  rcases hw with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · rw [show (0x00359313#32 : InstWord) = encode (.SLLI .x6 .x11 3#6) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x006503b3#32 : InstWord) = encode (.ADD .x7 .x10 .x6) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x0185f2d7#32 : InstWord) = encodeExt (.vsetvli .x5 .x11 0x018#11) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x02057087#32 : InstWord) = encodeExt (.vle64 1#5 .x10 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x0203f107#32 : InstWord) = encodeExt (.vle64 2#5 .x7 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x96112257#32 : InstWord) = encodeExt (.vmul_vv 4#5 1#5 2#5 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x405585b3#32 : InstWord) = encode (.SUB .x11 .x11 .x5) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x02058663#32 : InstWord) = encode (.BEQ .x11 .x0 44#13) by decide]; exact isSeedWord_encode _ rfl
+  · rw [show (0x01050513#32 : InstWord) = encode (.ADDI .x10 .x10 16#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x01038393#32 : InstWord) = encode (.ADDI .x7 .x7 16#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x0185f2d7#32 : InstWord) = encodeExt (.vsetvli .x5 .x11 0x018#11) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x02057087#32 : InstWord) = encodeExt (.vle64 1#5 .x10 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x0203f107#32 : InstWord) = encodeExt (.vle64 2#5 .x7 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x961121d7#32 : InstWord) = encodeExt (.vmul_vv 3#5 1#5 2#5 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x02418257#32 : InstWord) = encodeExt (.vadd_vv 4#5 4#5 3#5 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x405585b3#32 : InstWord) = encode (.SUB .x11 .x11 .x5) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0xfe0590e3#32 : InstWord) = encode (.BNE .x11 .x0 (BitVec.ofNat 13 (8192 - 32))) by decide]; exact isSeedWord_encode _ rfl
+  · rw [show (0x018072d7#32 : InstWord) = encodeExt (.vsetvli .x5 .x0 0x018#11) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x5e0032d7#32 : InstWord) = encodeExt (.vmv_v_i 5#5 0#5) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x0242a257#32 : InstWord) = encodeExt (.vredsum_vs 4#5 4#5 5#5 true) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x42402557#32 : InstWord) = encodeExt (.vmv_x_s .x10 4#5) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x00008067#32 : InstWord) = encode (.JALR .x0 .x1 0#12) by decide]; exact isSeedWord_encode _ trivial
+
 private theorem mk_step_reg {{s : MachineState}} {{rd : Reg}} {{v pc' : Word}} {{c : CostVec}}
     (hrd : rd ≠ .x0)
     (hstep : step s = some (((s.setReg rd v).setPC pc').addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
+      (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
+      s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
+  ⟨_, hstep, rfl, by simp, by simp, by simp,
+   fun r => by by_cases h : r = rd <;> simp [h, hrd],
+   fun idx => by simp, by simp, by simp, by simp⟩
+
+private theorem mk_step_reg_ext {{s : MachineState}} {{rd : Reg}} {{v pc' : Word}} {{c : CostVec}}
+    (hrd : rd ≠ .x0)
+    (hstep : step s = some ((((s.setReg rd v).setPC pc').clearLrReservation).addCost c)) :
     ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
       s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
       (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
@@ -264,7 +317,7 @@ private theorem mk_step_pc {{s : MachineState}} {{pc' : Word}} {{c : CostVec}}
 private theorem mk_step_vsetvli {{s : MachineState}} {{rd : Reg}} {{v pc' : Word}}
     {{vt : BitVec 11}} {{newVl : Nat}} {{c : CostVec}}
     (hrd : rd ≠ .x0)
-    (hstep : step s = some ((((s.setReg rd v).setVConfig vt newVl false).setPC pc').addCost c)) :
+    (hstep : step s = some (((((s.setReg rd v).setVConfig vt newVl false).setPC pc').clearLrReservation).addCost c)) :
     ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
       s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
       (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
@@ -275,7 +328,7 @@ private theorem mk_step_vsetvli {{s : MachineState}} {{rd : Reg}} {{v pc' : Word
 
 private theorem mk_step_vreg {{s : MachineState}} {{vd : BitVec 5}} {{val : Word × Word}}
     {{pc' : Word}} {{c : CostVec}}
-    (hstep : step s = some (((s.setVReg vd val).setPC pc').addCost c)) :
+    (hstep : step s = some ((((s.setVReg vd val).setPC pc').clearLrReservation).addCost c)) :
     ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
       s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = s.getReg r) ∧
       (∀ idx, s'.getVReg idx = if idx = vd then val else s.getVReg idx) ∧
@@ -377,7 +430,8 @@ private theorem read_b_elem (a b : List Word) (k : Nat)
 
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {lowered_lean} candidateWords candidateCostBound := by
-  refine ⟨by decide, by decide, fun inp hdom => ?_⟩
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, hsumLen, hreqs⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen
@@ -466,7 +520,7 @@ theorem candidate_total_correct :
               · have h2 : 1 < s.vl := by omega
                 simp [h1, h0, h2]
             obtain ⟨e3, he3, he3_pc', he3_cd', _, he3_c, he3_r, _, _, _, _⟩ :=
-              mk_step_reg (by decide) (step_VMV_X_S e2 .x10 4#5 (by rw [he2_cd, he2_pc]; exact hcode20) he2_cfg)
+              mk_step_reg_ext (by decide) (step_VMV_X_S e2 .x10 4#5 (by rw [he2_cd, he2_pc]; exact hcode20) he2_cfg)
             have he3_pc : e3.pc = CODE_BASE + 84#64 := by rw [he3_pc', he2_pc]; rfl
             have he3_x1 : e3.getReg .x1 = HALT_ADDR := by simp [he3_r, he2_r, he1_r, hx1]
             have he4_raw := step_JALR e3 .x0 .x1 0#12 (by rw [he3_cd', he2_cd, he3_pc]; exact hcode21) (by rw [he3_x1]; rfl)
@@ -810,7 +864,7 @@ theorem candidate_total_correct :
               (by rw [hp8_vl]; omega) (by rw [hp8_vl]; omega) rfl
             refine ⟨8 + 4, sf, stepN_trans hrun_pro hre, hpf, ?_, hsem_of_x10 sf ?_⟩
             · rw [hcf, hp8_cost]
-              refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [pureInputSize, CostBound.eval, AxisBound.eval,
+              refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [pureInputSize, hab_len, CostBound.eval, AxisBound.eval,
                 candidateCostBound, ceilDiv, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] <;> omega
             · rw [hx10f, hp8_vl, hp8_v4_0]
               by_cases h1 : a.length = 1
@@ -877,7 +931,7 @@ theorem candidate_total_correct :
               stepN_trans (stepN_trans (stepN_trans hrun_pro hrl) (by rw [stepN_cons 0 sd sv hsv, stepN_zero])) hre,
               hpf, ?_, hsem_of_x10 sf ?_⟩
             · rw [hcf, hsv_c]; rw [hp8_cost] at hcod; obtain ⟨ha, hm, hb, hd⟩ := hcod
-              refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [pureInputSize, CostBound.eval, AxisBound.eval,
+              refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [pureInputSize, hab_len, CostBound.eval, AxisBound.eval,
                 candidateCostBound, ceilDiv, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] at ha hm hb hd ⊢ <;> omega
             · rw [hx10f, hsv_vl]; simp only [show (2 : Nat) ≠ 1 by decide, ↓reduceIte, hsum_d]
               have hlen_split : a.length = (a.length - 2) + 2 := by omega

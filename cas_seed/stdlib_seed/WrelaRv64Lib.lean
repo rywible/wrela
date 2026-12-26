@@ -242,6 +242,10 @@ theorem extremum_fast_smallest
       subst heq; simpa only [hto] using hrefl (xs[0]'(by omega)),
       fun _ _ hlt => by omega⟩
 
+private theorem isSeedWord_encode_lib (i : Instr) (hv : i.validEncoding) :
+    isSeedWord (encode i) = false := by
+  unfold isSeedWord; rw [decode_encode i hv]
+
 private theorem extremum_fast_pure (isMin : Bool) (minLen maxLen : Nat) (budget : BudgetExpr)
     (words : List InstWord) (bound : CostBound)
     (hwords : words = [0x00053283#32, 0x00050313#32, 0x00359593#32, 0x00b505b3#32,
@@ -262,7 +266,33 @@ private theorem extremum_fast_pure (isMin : Bool) (minLen maxLen : Nat) (budget 
                tie := .smallest, budget := budget })
       words bound := by
   subst hbound
-  refine ⟨by decide, by rw [hwords]; cases isMin <;> decide, fun inp hdom => ?_⟩
+  have hnoSeed : ∀ w ∈ words, isSeedWord w = false := by
+    intro w hw
+    rw [hwords] at hw
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+    rcases hw with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · rw [show (0x00053283#32 : InstWord) = encode (.LD .x5 .x10 0#12) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00050313#32 : InstWord) = encode (.ADDI .x6 .x10 0#12) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00359593#32 : InstWord) = encode (.SLLI .x11 .x11 3#6) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00b505b3#32 : InstWord) = encode (.ADD .x11 .x10 .x11) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00850393#32 : InstWord) = encode (.ADDI .x7 .x10 8#12) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00b3fe63#32 : InstWord) = encode (.BGEU .x7 .x11 28#13) by decide]; exact isSeedWord_encode_lib _ rfl
+    · rw [show (0x0003be83#32 : InstWord) = encode (.LD .x29 .x7 0#12) by decide]; exact isSeedWord_encode_lib _ trivial
+    · cases isMin
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [show (0x01d2f663#32 : InstWord) = encode (.BGEU .x5 .x29 12#13) by decide]; exact isSeedWord_encode_lib _ rfl
+      · simp only [↓reduceIte]
+        rw [show (0x005ef663#32 : InstWord) = encode (.BGEU .x29 .x5 12#13) by decide]; exact isSeedWord_encode_lib _ rfl
+    · rw [show (0x000e8293#32 : InstWord) = encode (.ADDI .x5 .x29 0#12) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00038313#32 : InstWord) = encode (.ADDI .x6 .x7 0#12) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00838393#32 : InstWord) = encode (.ADDI .x7 .x7 8#12) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0xfeb3e6e3#32 : InstWord) = encode (.BLTU .x7 .x11 (-20#13)) by decide]; exact isSeedWord_encode_lib _ rfl
+    · rw [show (0x40a30533#32 : InstWord) = encode (.SUB .x10 .x6 .x10) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00355513#32 : InstWord) = encode (.SRLI .x10 .x10 3#6) by decide]; exact isSeedWord_encode_lib _ trivial
+    · rw [show (0x00008067#32 : InstWord) = encode (.JALR .x0 .x1 0#12) by decide]; exact isSeedWord_encode_lib _ trivial
+  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by rw [hwords]; cases isMin <;> decide)
+    (fun _ h => h.2.2.2.2.2.2.2.1) hnoSeed
+  intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
   | nil => simp [ha] at haLen

@@ -1239,7 +1239,7 @@ def _emit_candidate_words_noseed_block(words: List[int]) -> str:
 
 def _inject_fast_noseed(sol: str, words: List[int]) -> str:
     """If `sol` references `candidateWords_noSeed`, inject the O(n) helper block right after `candidate_cost_exact`."""
-    if "candidateWords_noSeed" not in sol:
+    if "candidateWords_noSeed" not in sol or "theorem candidateWords_noSeed" in sol:
         return sol
     marker = "theorem candidate_cost_exact :"
     idx = sol.find(marker)
@@ -8144,85 +8144,12 @@ def compile_seats_zbb(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
         )
     mod = _load_v3_isa_module("gen_zbb_seats.py", "_wrela_gen_zbb_seats")
     words, cost_csv, sol = mod.build_zbb_seats(spec.lowered_lean)
-    # Upgrade returned Solution.lean to hardened Bridge.lean (`totalCorrectAtFrame_machine_of_noSeed`
-    # + `NonVacuous := machineSpecNonVacuousInit`) without modifying files outside scope.
-    old_tc = "  refine ⟨by decide, by decide, fun st cmd a0 a1 a2 hdom => ?_⟩"
-    new_tc = (
-        "  apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed\n"
-        "  intro st cmd a0 a1 a2 hdom"
-    )
-    if old_tc not in sol:
-        raise RuntimeError("compile_seats_zbb: unexpected gen_zbb_seats.py TotalCorrect template")
-    sol = sol.replace(old_tc, new_tc, 1)
-    # Sync with hardened `Rv64.lean` where Zbb `step_CPOP`/`step_CTZ` clear `lrReservation`.
-    ext_helper = """
-private theorem mk_step_reg_ext {s : MachineState} {rd : Reg} {v pc' : Word} {c : CostVec}
-    (hrd : rd ≠ .x0)
-    (hstep : step s = some ((((s.setReg rd v).setPC pc').clearLrReservation).addCost c)) :
-    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
-      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) :=
-  ⟨_, hstep, rfl, by simp, by simp, by simp, fun r => by by_cases h : r = rd <;> simp [h, hrd]⟩
-"""
-    sol = sol.replace(
-        "private theorem mk_step_pc ",
-        ext_helper + "\nprivate theorem mk_step_pc ",
-        1,
-    )
-    sol = sol.replace("mk_step_reg (by decide) (step_CPOP ", "mk_step_reg_ext (by decide) (step_CPOP ")
-    sol = sol.replace("mk_step_reg (by decide) (step_CTZ ", "mk_step_reg_ext (by decide) (step_CTZ ")
-    nv_marker = "\ntheorem spec_non_vacuous :"
-    nv_idx = sol.find(nv_marker)
-    if nv_idx < 0:
-        raise RuntimeError("compile_seats_zbb: missing spec_non_vacuous in gen_zbb_seats.py output")
-    sol = sol[:nv_idx] + _seats_nonvacuous_lean(spec.lowered_lean, cap)
     return words, CostBound.from_csv(cost_csv), sol
 
 
 def compile_dot_product_rvv(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     mod = _load_v3_isa_module("gen_rvv_dot_product.py", "_wrela_gen_rvv_dot_product")
     words, cost_csv, sol = mod.build_rvv_dot_product(spec.lowered_lean)
-    # Upgrade returned Solution.lean to hardened Bridge.lean (`totalCorrectAtFrame_pure_of_noSeed`,
-    # `clearLrReservation` on RVV ExtInstr steps, and `pureInputSize` max-length simplification).
-    old_tc = "  refine ⟨by decide, by decide, fun inp hdom => ?_⟩"
-    new_tc = (
-        "  apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide) (fun _ h => h.2.2.2.2.2.2.2.1) candidateWords_noSeed\n"
-        "  intro inp hdom"
-    )
-    if old_tc not in sol:
-        raise RuntimeError("compile_dot_product_rvv: unexpected gen_rvv_dot_product.py TotalCorrect template")
-    sol = sol.replace(old_tc, new_tc, 1)
-    rvv_reg_ext = """
-private theorem mk_step_reg_ext {s : MachineState} {rd : Reg} {v pc' : Word} {c : CostVec}
-    (hrd : rd ≠ .x0)
-    (hstep : step s = some ((((s.setReg rd v).setPC pc').clearLrReservation).addCost c)) :
-    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
-      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) ∧
-      (∀ idx, s'.getVReg idx = s.getVReg idx) ∧
-      s'.vl = s.vl ∧ s'.vtype = s.vtype ∧ s'.vill = s.vill :=
-  ⟨_, hstep, rfl, by simp, by simp, by simp,
-   fun r => by by_cases h : r = rd <;> simp [h, hrd],
-   fun idx => by simp, by simp, by simp, by simp⟩
-"""
-    sol = sol.replace(
-        "private theorem mk_step_pc ",
-        rvv_reg_ext + "\nprivate theorem mk_step_pc ",
-        1,
-    )
-    sol = sol.replace(
-        "(hstep : step s = some ((((s.setReg rd v).setVConfig vt newVl false).setPC pc').addCost c)) :",
-        "(hstep : step s = some (((((s.setReg rd v).setVConfig vt newVl false).setPC pc').clearLrReservation).addCost c)) :",
-        1,
-    )
-    sol = sol.replace(
-        "(hstep : step s = some (((s.setVReg vd val).setPC pc').addCost c)) :",
-        "(hstep : step s = some ((((s.setVReg vd val).setPC pc').clearLrReservation).addCost c)) :",
-        1,
-    )
-    sol = sol.replace("mk_step_reg (by decide) (step_VMV_X_S ", "mk_step_reg_ext (by decide) (step_VMV_X_S ")
-    sol = sol.replace(
-        "simp [pureInputSize, CostBound.eval,",
-        "simp [pureInputSize, hab_len, CostBound.eval,",
-    )
     return words, CostBound.from_csv(cost_csv), sol
 
 

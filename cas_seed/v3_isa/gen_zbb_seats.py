@@ -258,9 +258,71 @@ theorem candidate_words_exact : candidateWords = {words_lean} := rfl
 
 theorem candidate_cost_exact : candidateCostBound = {cost_lean} := rfl
 
+private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
+    isSeedWord (encode i) = false := by
+  unfold isSeedWord; rw [decode_encode i hv]
+
+private theorem isSeedWord_encodeExt (e : ExtInstr) (h : ∀ r, e ≠ .seed r) :
+    isSeedWord (encodeExt e) = false := by
+  unfold isSeedWord
+  cases decode (encodeExt e) with
+  | some _ => rfl
+  | none =>
+    rw [decodeExt_encodeExt e]
+    cases e with
+    | seed r => exact absurd rfl (h r)
+    | _ => rfl
+
+private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w = false := by
+  intro w hw
+  simp only [candidateWords, List.mem_cons, List.not_mem_nil, or_false] at hw
+  rcases hw with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · rw [show (0x00053283#32 : InstWord) = encode (.LD .x5 .x10 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x02061a63#32 : InstWord) = encode (.BNE .x12 .x0 52#13) by decide]; exact isSeedWord_encode _ rfl
+  · rw [show (0x60229e13#32 : InstWord) = encodeExt (.cpop .x28 .x5) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x04000393#32 : InstWord) = encode (.ADDI .x7 .x0 64#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x067e7463#32 : InstWord) = encode (.BGEU .x28 .x7 104#13) by decide]; exact isSeedWord_encode _ rfl
+  · rw [show (0xfff2c313#32 : InstWord) = encode (.XORI .x6 .x5 4095#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x60131593#32 : InstWord) = encodeExt (.ctz .x11 .x6) by decide]; exact isSeedWord_encodeExt _ (fun _ h => by cases h)
+  · rw [show (0x00100e13#32 : InstWord) = encode (.ADDI .x28 .x0 1#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00be1e33#32 : InstWord) = encode (.SLL .x28 .x28 .x11) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x01c2e2b3#32 : InstWord) = encode (.OR .x5 .x5 .x28) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00583023#32 : InstWord) = encode (.SD .x16 .x5 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000513#32 : InstWord) = encode (.ADDI .x10 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000613#32 : InstWord) = encode (.ADDI .x12 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00008067#32 : InstWord) = encode (.JALR .x0 .x1 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00100393#32 : InstWord) = encode (.ADDI .x7 .x0 1#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x02761e63#32 : InstWord) = encode (.BNE .x12 .x7 60#13) by decide]; exact isSeedWord_encode _ rfl
+  · rw [show (0x04000393#32 : InstWord) = encode (.ADDI .x7 .x0 64#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x0276fa63#32 : InstWord) = encode (.BGEU .x13 .x7 52#13) by decide]; exact isSeedWord_encode _ rfl
+  · rw [show (0x00d2de33#32 : InstWord) = encode (.SRL .x28 .x5 .x13) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x001e7e13#32 : InstWord) = encode (.ANDI .x28 .x28 1#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x020e0463#32 : InstWord) = encode (.BEQ .x28 .x0 40#13) by decide]; exact isSeedWord_encode _ rfl
+  · rw [show (0x00100e13#32 : InstWord) = encode (.ADDI .x28 .x0 1#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00de1e33#32 : InstWord) = encode (.SLL .x28 .x28 .x13) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0xfffe4e13#32 : InstWord) = encode (.XORI .x28 .x28 4095#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x01c2f2b3#32 : InstWord) = encode (.AND .x5 .x5 .x28) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00583023#32 : InstWord) = encode (.SD .x16 .x5 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000513#32 : InstWord) = encode (.ADDI .x10 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000593#32 : InstWord) = encode (.ADDI .x11 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000613#32 : InstWord) = encode (.ADDI .x12 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00008067#32 : InstWord) = encode (.JALR .x0 .x1 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00583023#32 : InstWord) = encode (.SD .x16 .x5 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00100513#32 : InstWord) = encode (.ADDI .x10 .x0 1#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000593#32 : InstWord) = encode (.ADDI .x11 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00000613#32 : InstWord) = encode (.ADDI .x12 .x0 0#12) by decide]; exact isSeedWord_encode _ trivial
+  · rw [show (0x00008067#32 : InstWord) = encode (.JALR .x0 .x1 0#12) by decide]; exact isSeedWord_encode _ trivial
+
 private theorem mk_step_reg {{s : MachineState}} {{rd : Reg}} {{v pc' : Word}} {{c : CostVec}}
     (hrd : rd ≠ .x0)
     (hstep : step s = some (((s.setReg rd v).setPC pc').addCost c)) :
+    ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
+      s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) :=
+  ⟨_, hstep, rfl, by simp, by simp, by simp, fun r => by by_cases h : r = rd <;> simp [h, hrd]⟩
+
+private theorem mk_step_reg_ext {{s : MachineState}} {{rd : Reg}} {{v pc' : Word}} {{c : CostVec}}
+    (hrd : rd ≠ .x0)
+    (hstep : step s = some ((((s.setReg rd v).setPC pc').clearLrReservation).addCost c)) :
     ∃ s', step s = some s' ∧ s'.pc = pc' ∧ s'.code = s.code ∧ s'.mem = s.mem ∧
       s'.cost = s.cost + c ∧ (∀ r, s'.getReg r = if r = rd then v else s.getReg r) :=
   ⟨_, hstep, rfl, by simp, by simp, by simp, fun r => by by_cases h : r = rd <;> simp [h, hrd]⟩
@@ -473,7 +535,8 @@ private theorem seats_domain_one (w : Word) :
 theorem candidate_total_correct :
     Wrela.Constitution.TotalCorrect {lowered_lean} candidateWords candidateCostBound := by
   change TotalCorrect (.machine specD) candidateWords candidateCostBound
-  refine ⟨by decide, by decide, fun st cmd a0 a1 a2 hdom => ?_⟩
+  apply totalCorrectAtFrame_machine_of_noSeed (by decide) (by decide) (by decide) candidateWords_noSeed
+  intro st cmd a0 a1 a2 hdom
   rcases hdom with ⟨hlen, _, _, _⟩
   simp only [specD, machineStateLen, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at hlen
   cases st with
@@ -578,7 +641,7 @@ theorem candidate_total_correct :
         have hp2_pc : p2.pc = CODE_BASE + 8#64 := by rw [hp2_pc', hp1_pc]; rfl
         have hp2_code : p2.code = loadWords CODE_BASE candidateWords := by rw [hp2_code', hp1_code]
         obtain ⟨p3, hp2, hp3_pc', hp3_code', _, hp3_cost, hp3_reg⟩ :=
-          mk_step_reg (by decide) (step_CPOP p2 .x28 .x5 (by rw [hp2_code, hp2_pc]; exact hcode2))
+          mk_step_reg_ext (by decide) (step_CPOP p2 .x28 .x5 (by rw [hp2_code, hp2_pc]; exact hcode2))
         have hp3_pc : p3.pc = CODE_BASE + 12#64 := by rw [hp3_pc', hp2_pc]; rfl
         have hp3_code : p3.code = loadWords CODE_BASE candidateWords := by rw [hp3_code', hp2_code]
         have hp3_x28 : p3.getReg .x28 = extCpop64 taken := by rw [hp3_reg]; simp [hp2_reg, hp1_x5]
@@ -606,7 +669,7 @@ theorem candidate_total_correct :
             have h1_x5 : c1.getReg .x5 = taken := by simp [hc1_reg, hp4_reg, hp3_reg, hp2_reg, hp1_x5]
             rw [h1_x5]; exact xori_neg1 taken
           obtain ⟨c3, hc2, hc3_pc', hc3_code', _, hc3_cost, hc3_reg⟩ :=
-            mk_step_reg (by decide) (step_CTZ c2 .x11 .x6 (by rw [hc2_code, hc2_pc]; exact hcode6))
+            mk_step_reg_ext (by decide) (step_CTZ c2 .x11 .x6 (by rw [hc2_code, hc2_pc]; exact hcode6))
           have hc3_pc : c3.pc = CODE_BASE + 28#64 := by rw [hc3_pc', hc2_pc]; rfl
           have hc3_code : c3.code = loadWords CODE_BASE candidateWords := by rw [hc3_code', hc2_code]
           let seat : Nat := extCtzNat (~~~taken)
@@ -917,24 +980,111 @@ theorem candidate_budget_ok :
     BudgetExpr.eval, machineStateLen, candidateCostBound, ceilDiv]
   decide
 
+private def seatsLowMask : Nat → Word
+  | 0     => 0#64
+  | k + 1 => seatsLowMask k ||| (1#64 <<< k)
+
+private theorem bit1_getLsbD_pos (n : Nat) (hn : 1 ≤ n) :
+    (1#64 : Word).getLsbD n = false := by
+  have hpow : 2 ≤ 2 ^ n := Nat.le_trans (by decide : 2 ≤ 2 ^ 1) (Nat.pow_le_pow_right (by decide) hn)
+  simp only [BitVec.getLsbD, BitVec.toNat_ofNat, Nat.testBit, Nat.shiftRight_eq_div_pow]
+  have h1 : (1 % 2 ^ 64) / 2 ^ n = 0 := Nat.div_eq_of_lt (by omega)
+  rw [h1]; rfl
+
+private theorem seatsLowMask_getLsbD (k j : Nat) (hj : j < 64) :
+    (seatsLowMask k).getLsbD j = decide (j < k) := by
+  induction k with
+  | zero => simp [seatsLowMask]
+  | succ k ih =>
+    simp only [seatsLowMask, BitVec.getLsbD_or, ih, BitVec.getLsbD_shiftLeft, hj, decide_true, Bool.true_and]
+    by_cases hlt : j < k
+    · have h1 : j < k + 1 := by omega
+      simp [hlt, h1]
+    · by_cases heq : j = k
+      · subst heq; simp
+      · have hnot : ¬ (j < k + 1) := by omega
+        by_cases hge : k ≤ j
+        · have hpos : 1 ≤ j - k := by omega
+          simp [hlt, hnot, hge, bit1_getLsbD_pos (j - k) hpos]
+        · omega
+
+private theorem seats_reserve_step (k : Nat) (hk : k < 64) :
+    machineAcceptStepRel specD [seatsLowMask k] 0#64 (0#64, 0#64, 0#64)
+      [seatsLowMask (k + 1)] (BitVec.ofNat 64 k) [] := by
+  refine ⟨seats_domain_one _, Nat.zero_le _, ?_⟩
+  simp only [specD, denoteMachineValid, lookupHandler, List.find?_cons, beq_self_eq_true, denoteHandlerStep]
+  left
+  refine ⟨(fun _ hp => by cases hp), Nat.zero_le _, BitVec.ofNat 64 k,
+    ⟨⟨?_, ?_, ?_⟩, ?_⟩, (fun _ hp => by cases hp), trivial, ?_, rfl, rfl⟩
+  · simp [evalExpr, EvalEnv.ofMachine]
+  · simp only [evalExpr, EvalEnv.ofMachine, BitVec.toNat_ofNat]
+    omega
+  · simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, EvalEnv.pushBVar,
+      readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_zero,
+      BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_add, show (0 : Nat) < 1 by decide, ↓reduceIte]
+    have hk64 : k < 64 := by omega
+    have hkm : k % 2 ^ 64 = k := Nat.mod_eq_of_lt (by omega)
+    simp only [hkm, seatsLowMask_getLsbD k k hk64]
+    simp [hk64]
+  · intro j hj hpred
+    simp only [BitVec.toNat_ofNat] at hj
+    have hkm : k % 2 ^ 64 = k := Nat.mod_eq_of_lt (by omega)
+    rw [hkm] at hj
+    have hj64 : j < 64 := by omega
+    have hjm : j % 2 ^ 64 = j := Nat.mod_eq_of_lt (by omega)
+    have hpb := hpred.2.2
+    simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofMachine, EvalEnv.pushBVar,
+      readStateField, fieldOffset, List.getElem?_cons_zero, List.getD_cons_zero,
+      BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_add, show (0 : Nat) < 1 by decide, ↓reduceIte] at hpb
+    simp only [hjm, seatsLowMask_getLsbD k j hj64, decide_eq_true hj, decide_eq_true hj64] at hpb
+    exact hpb rfl
+  · simp only [applyUpdates, List.foldl_cons, List.foldl_nil, applySingleUpdate, evalExpr,
+      EvalEnv.ofMachine, EvalEnv.pushBVar, readStateField, fieldOffset,
+      List.getElem?_cons_zero, List.getD_cons_zero, List.set_cons_zero,
+      BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_add, show (0 : Nat) < 1 by decide, ↓reduceIte]
+    have hk64 : k < 64 := by omega
+    have hkm : k % 2 ^ 64 = k := Nat.mod_eq_of_lt (by omega)
+    simp only [hkm, hk64, ↓reduceIte]
+    rfl
+
+private theorem seats_reach_lowMask (k : Nat) (hk : k ≤ 64) :
+    ReachableFromInit specD [seatsLowMask k] := by
+  induction k with
+  | zero => exact ReachableFromInit.init (seats_domain_one 0#64)
+  | succ k ih => exact ReachableFromInit.step (ih (by omega)) (seats_reserve_step k (by omega))
+
 theorem spec_non_vacuous :
     Wrela.Constitution.NonVacuous {lowered_lean} := by
   change NonVacuous (.machine specD)
-  refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
-  simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
-  rcases hh with rfl | rfl
-  · have hacc := machineDet_witness specD [0#64] 0#64 0#64 0#64 0#64 0#64 (seats_domain_one 0#64) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨[0#64], 0#64, 0#64, 0#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨[BitVec.allOnes 64], 0#64, 0#64, 0#64,
-        machineDet_witness specD [BitVec.allOnes 64] 0#64 0#64 0#64 0#64 1#64 (seats_domain_one _) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ [0#64] 0#64 0#64 0#64 out hdom hstep hok⟩
-  · have hacc := machineDet_witness specD [1#64] 1#64 0#64 0#64 0#64 0#64 (seats_domain_one 1#64) rfl
-    obtain ⟨out, hdom, hstep, hok⟩ := hacc
-    exact ⟨⟨[1#64], 0#64, 0#64, 0#64, out, hdom, hstep, hok⟩,
-      fun _ => ⟨[0#64], 0#64, 0#64, 0#64,
-        machineDet_witness specD [0#64] 1#64 0#64 0#64 0#64 1#64 (seats_domain_one _) rfl⟩,
-      machineHandler_forbidden_of_accept specD _ [1#64] 0#64 0#64 0#64 out hdom hstep hok⟩
+  have hreach0 : ReachableFromInit specD [0#64] := seats_reach_lowMask 0 (by omega)
+  have hreach1 : ReachableFromInit specD [1#64] := by
+    simpa [seatsLowMask] using seats_reach_lowMask 1 (by omega)
+  have hreachFull : ReachableFromInit specD [seatsLowMask 64] := seats_reach_lowMask 64 (Nat.le_refl _)
+  let out0 := denoteMachineDetStep specD [0#64] 0#64 0#64 0#64 0#64
+  let outR0 := denoteMachineDetStep specD [seatsLowMask 64] 0#64 0#64 0#64 0#64
+  let out1 := denoteMachineDetStep specD [1#64] 1#64 0#64 0#64 0#64
+  let outR1 := denoteMachineDetStep specD [0#64] 1#64 0#64 0#64 0#64
+  have hstep0 := denoteMachineDetStep_valid specD [0#64] 0#64 0#64 0#64 0#64
+  have hstepR0 := denoteMachineDetStep_valid specD [seatsLowMask 64] 0#64 0#64 0#64 0#64
+  have hstep1 := denoteMachineDetStep_valid specD [1#64] 1#64 0#64 0#64 0#64
+  have hstepR1 := denoteMachineDetStep_valid specD [0#64] 1#64 0#64 0#64 0#64
+  refine ⟨?_, seats_domain_one 0#64, ?_⟩
+  · refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨[0#64], 0#64, 0#64, 0#64, out0, seats_domain_one 0#64, hstep0, rfl⟩,
+        fun _ => ⟨[seatsLowMask 64], 0#64, 0#64, 0#64, outR0, seats_domain_one _, hstepR0, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ [0#64] 0#64 0#64 0#64 out0 (seats_domain_one 0#64) hstep0 rfl⟩
+    · exact ⟨⟨[1#64], 0#64, 0#64, 0#64, out1, seats_domain_one 1#64, hstep1, rfl⟩,
+        fun _ => ⟨[0#64], 0#64, 0#64, 0#64, outR1, seats_domain_one 0#64, hstepR1, rfl⟩,
+        machineHandler_forbidden_of_accept specD _ [1#64] 0#64 0#64 0#64 out1 (seats_domain_one 1#64) hstep1 rfl⟩
+  · intro h hh
+    simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
+    rcases hh with rfl | rfl
+    · exact ⟨⟨[0#64], 0#64, 0#64, 0#64, out0, hreach0, hstep0, rfl, seats_domain_one _, by decide⟩,
+        fun _ => ⟨[seatsLowMask 64], 0#64, 0#64, 0#64, outR0, hreachFull, hstepR0, rfl, seats_domain_one _, by decide⟩⟩
+    · exact ⟨⟨[1#64], 0#64, 0#64, 0#64, out1, hreach1, hstep1, rfl, seats_domain_one _, by decide⟩,
+        fun _ => ⟨[0#64], 0#64, 0#64, 0#64, outR1, hreach0, hstepR1, rfl, seats_domain_one _, by decide⟩⟩
 """
     return words, cost_csv, sol
 
