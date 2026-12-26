@@ -623,11 +623,11 @@ class LeanCertifier:
             return False, "bwrap not found in PATH"
         if not self.lake_path:
             return False, "lake not found in PATH or ELAN_HOME"
-        if not (self.repo_root / "Wrela.lean").is_file():
-            return False, f"Wrela.lean not found in {self.repo_root}"
-        lift_olean = self.repo_root / ".lake" / "build" / "lib" / "lean" / "Wrela" / "Constitution" / "Lift.olean"
+        if not (self.repo_root / "lean" / "core" / "WrelaCore.lean").is_file():
+            return False, f"lean/core/WrelaCore.lean not found in {self.repo_root}"
+        lift_olean = self.repo_root / ".lake" / "build" / "lib" / "lean" / "WrelaCore" / "Constitution" / "Lift.olean"
         if not lift_olean.is_file():
-            return False, f"Wrela .olean cache missing ({lift_olean})"
+            return False, f"WrelaCore .olean cache missing ({lift_olean})"
         return True, None
 
     @staticmethod
@@ -916,9 +916,9 @@ def _try_lower_spec_for_lean(spec_path: Union[str, Path], repo_root: Path) -> Op
             # Strip balanced outer parens and `Wrela.Semantics.WrelaSpec.pure ` / `.machine ` wrapper
             stripped = _strip_outer_parens(lowered)
             for prefix, k in (
-                ("Wrela.Semantics.WrelaSpec.pure ", "pure"),
-                ("Wrela.Semantics.WrelaSpec.machine ", "machine"),
-                ("Wrela.Semantics.WrelaSpec.compose ", "compose"),
+                ("WrelaCore.Semantics.WrelaSpec.pure ", "pure"),
+                ("WrelaCore.Semantics.WrelaSpec.machine ", "machine"),
+                ("WrelaCore.Semantics.WrelaSpec.compose ", "compose"),
             ):
                 if stripped.startswith(prefix):
                     inner = _strip_outer_parens(stripped[len(prefix):])
@@ -5593,10 +5593,10 @@ def generate_lean_pure_witness_stub(
 
     lines = [
         f"-- Compilable Lean 4 witness for `{spec_name}` ({note})",
-        "import Wrela.Semantics",
-        "import Wrela.Constitution.Lift",
+        "import WrelaCore.Semantics",
+        "import WrelaCore.Constitution.Lift",
         "",
-        "open Wrela.Semantics Wrela.Constitution.Lift",
+        "open WrelaCore.Semantics WrelaCore.Constitution.Lift",
         "",
         f"def probeWitnessInp_{safe} : PureInput := {inp_lean}",
         f"def probeWitnessOut1_{safe} : List U64 := {out1_lean}",
@@ -5682,10 +5682,10 @@ def generate_lean_trace_witness_stub(
 
     lines = [
         f"-- Compilable Lean 4 init-reachability certificate for `{machine_name}.{handler_name}`",
-        "import Wrela.Semantics",
-        "import Wrela.Constitution.Lift",
+        "import WrelaCore.Semantics",
+        "import WrelaCore.Constitution.Lift",
         "",
-        "open Wrela.Semantics Wrela.Constitution.Lift",
+        "open WrelaCore.Semantics WrelaCore.Constitution.Lift",
         "",
         f"def trace_{safe_m}_{safe_h} : List HandlerCall := {trace_lean}",
         f"def targetCall_{safe_m}_{safe_h} : HandlerCall :=",
@@ -5954,11 +5954,11 @@ def generate_lean_refutation_scaffold(
             ]
 
         lines = header + [
-            "import Wrela.Semantics",
-            "import Wrela.Constitution.Bridge",
-            "import Wrela.Constitution.Lift",
+            "import WrelaCore.Semantics",
+            "import WrelaCore.Constitution.Bridge",
+            "import WrelaCore.Constitution.Lift",
             "",
-            "open Wrela.Semantics Wrela.Constitution Wrela.Constitution.Lift",
+            "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift",
             "",
             f"def refuteSpecDef_{safe} : PureSpecDef := {spec_def_lean}",
             f"def refuteWitnessInp_{safe} : PureInput := {inp_lean}",
@@ -6059,11 +6059,11 @@ def generate_lean_refutation_scaffold(
     if spec_kind == "machine" and spec_def_lean is not None and machine_decl is not None:
         thm_name = f"{safe}_spec_impossible"
         lines = header + [
-            "import Wrela.Semantics",
-            "import Wrela.Constitution.Bridge",
-            "import Wrela.Constitution.Lift",
+            "import WrelaCore.Semantics",
+            "import WrelaCore.Constitution.Bridge",
+            "import WrelaCore.Constitution.Lift",
             "",
-            "open Wrela.Semantics Wrela.Constitution Wrela.Constitution.Lift",
+            "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift",
             "",
             f"def refuteSpecDef_{safe} : MachineSpecDef := {spec_def_lean}",
             "",
@@ -6228,23 +6228,23 @@ def generate_lean_refutation_scaffold(
     # Fallback: 100% compilable soundness bridge targeting real Lift + V3Semantics theorems (ZERO `?_`, ZERO `sorry`!)
     bridge_thm = f"{safe}_specImpossible_soundness_bridge"
     lines = header + [
-        "import Wrela.Semantics",
-        "import Wrela.Constitution.Bridge",
-        "import Wrela.Constitution.Lift",
-        "import Wrela.Constitution.V3Semantics",
+        "import WrelaCore.Semantics",
+        "import WrelaCore.Constitution.Bridge",
+        "import WrelaCore.Constitution.Lift",
+        "import WrelaCore.Constitution.ExtendedSpec",
         "",
-        "open Wrela.Semantics Wrela.Constitution Wrela.Constitution.Lift Wrela.Constitution.V3Semantics",
+        "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift WrelaCore.Constitution.ExtendedSpec",
         "",
     ]
     if spec_kind == "machine":
         lines.extend([
-            f"theorem {bridge_thm} (d : MachineSpecDef) (spec : WrelaSpecV3)",
+            f"theorem {bridge_thm} (d : MachineSpecDef) (spec : LiftedSpec)",
             "    (hbase : spec.base = .machine d)",
             "    (hnoEnt : spec.entropyDomain = none) (hnoStr : spec.streamMeta = none)",
             "    (hreq : spec.initReachableRequired = true)",
             "    (himp : SpecImpossible (.machine d)) (words : List (BitVec 32)) (cb : CostBound) :",
-            "    ¬ TotalCorrectV3 spec words cb :=",
-            "  specImpossible_machine_blocks_totalCorrectV3 d spec hbase hnoEnt hnoStr hreq himp words cb",
+            "    ¬ TotalCorrectLifted spec words cb :=",
+            "  specImpossible_machine_blocks_totalCorrectLifted d spec hbase hnoEnt hnoStr hreq himp words cb",
         ])
     else:
         lines.extend([
@@ -6267,7 +6267,7 @@ def generate_lean_topology_theorem(
     thm_name = f"topo_{safe}"
     lines = [
         f"-- Compilable Lean 4 topology law theorem for `{name}` ({check_kind})",
-        "import Wrela.Constitution.Lift",
+        "import WrelaCore.Constitution.Lift",
         "",
     ]
     if check_kind == "bft_quorum":
@@ -6335,12 +6335,12 @@ def generate_lean_secret_leak_theorem(
     thm_name = f"secret_leak_{safe}_diverges"
     lines = [
         f"-- Compilable Lean 4 2-run secrecy counterexample for `{machine_name}.{handler_name}`",
-        "import Wrela.Constitution.V3Semantics",
+        "import WrelaCore.Constitution.ExtendedSpec",
         "",
-        "open Wrela.Constitution.V3Semantics",
+        "open WrelaCore.Constitution.ExtendedSpec",
         "",
-        f"def {safe}_pubOut1 : V3Val := .u64 {u64(out1)}#64",
-        f"def {safe}_pubOut2 : V3Val := .u64 {u64(out2)}#64",
+        f"def {safe}_pubOut1 : ExtVal := .u64 {u64(out1)}#64",
+        f"def {safe}_pubOut2 : ExtVal := .u64 {u64(out2)}#64",
         "",
         f"theorem {thm_name} : {safe}_pubOut1 ≠ {safe}_pubOut2 := by",
         "  intro h",

@@ -570,8 +570,8 @@ ensure_wrela_built() {
 
 ensure_wrela_core_built() {
   if [[ "$WRELA_CORE_BUILT" -eq 0 ]]; then
-    echo "  Building Wrela Lean core via scripts/run_guarded.sh..."
-    bash "$GUARD" lake build Wrela rv64_diff_runner
+    echo "  Building WrelaCore Lean core via scripts/run_guarded.sh..."
+    bash "$GUARD" lake build WrelaCore rv64_diff_runner
     WRELA_CORE_BUILT=1
   fi
 }
@@ -589,7 +589,7 @@ echo "[verify] wave=$WAVE jobs=$JOBS pillars=$SELECTED_LIST"
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
-# Pillar 1: Shared build prerequisite (lake build Wrela rv64_diff_runner +
+# Pillar 1: Shared build prerequisite (lake build WrelaCore rv64_diff_runner +
 #           overlapped cargo build --release --bin wrela when needed)
 # ---------------------------------------------------------------------------
 if should_run_pillar 1; then
@@ -599,7 +599,7 @@ if should_run_pillar 1; then
     NEED_RELEASE_WRELA=1
   fi
   if (( NEED_RELEASE_WRELA == 1 && JOBS >= 2 )); then
-    banner "PILLAR 1/14: lake build Wrela rv64_diff_runner || cargo build --release (+ clippy/test-prep) (guarded)"
+    banner "PILLAR 1/14: lake build WrelaCore rv64_diff_runner || cargo build --release (+ clippy/test-prep) (guarded)"
     run_p1_rust_prep() {
       bash "$GUARD" cargo build --release --bin wrela
       if should_run_pillar 3; then
@@ -609,14 +609,14 @@ if should_run_pillar 1; then
       fi
     }
     reset_jobs
-    launch_job "p1_lake_build" bash "$GUARD" lake build Wrela rv64_diff_runner
+    launch_job "p1_lake_build" bash "$GUARD" lake build WrelaCore rv64_diff_runner
     launch_job "p1_rust_prep"  run_p1_rust_prep
     wait_jobs
     WRELA_CORE_BUILT=1
     WRELA_BUILT=1
   else
-    banner "PILLAR 1/14: lake build Wrela rv64_diff_runner (guarded)"
-    bash "$GUARD" lake build Wrela rv64_diff_runner
+    banner "PILLAR 1/14: lake build WrelaCore rv64_diff_runner (guarded)"
+    bash "$GUARD" lake build WrelaCore rv64_diff_runner
     WRELA_CORE_BUILT=1
     if (( NEED_RELEASE_WRELA == 1 )); then
       bash "$GUARD" cargo build --release --bin wrela
@@ -1963,18 +1963,18 @@ fi
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
-# v3-1: Wrela.All umbrella build + strict axiom audit + 88-Op QEMU Diff Oracle
+# v3-1: WrelaCI.All umbrella build + strict axiom audit + 89-Op QEMU Diff Oracle
 # ---------------------------------------------------------------------------
 if should_run_pillar "v3-1"; then
   TV3_1=$(date +%s)
-  banner "PILLAR v3-1: Wrela.All + Strict Axiom Audit + 89-Op RV64IM+Zbb+RVV+A+Zkr QEMU Oracle"
-  bash "$GUARD" lake build Wrela.All rv64_diff_runner
+  banner "PILLAR v3-1: WrelaCI.All + Strict Axiom Audit + 89-Op RV64IM+Zbb+RVV+A+Zkr QEMU Oracle"
+  bash "$GUARD" lake build WrelaCore WrelaTargets WrelaCI rv64_diff_runner
   WRELA_CORE_BUILT=1
 
   AXIOM_FILE="$STAGE/v3_1_check_axioms.lean"
   cat > "$AXIOM_FILE" <<'LEAN'
-import Wrela.All
-#print axioms Wrela.All.wrela_all_sanity_check
+import WrelaCI.All
+#print axioms WrelaCI.All.wrela_all_sanity_check
 LEAN
   AXIOM_OUT=$(bash "$GUARD" lake env lean "$AXIOM_FILE" 2>&1)
   python3 - "$AXIOM_OUT" <<'PY'
@@ -1982,21 +1982,21 @@ import re, sys
 out = sys.argv[1]
 allowed = {"propext", "Classical.choice", "Quot.sound"}
 if re.search(r"(?m)^warning:", out):
-    raise SystemExit(f"FAIL: Lean emitted warning during Wrela.All axiom audit:\n{out}")
-m_none = re.search(r"'Wrela\.All\.wrela_all_sanity_check'\s+does not depend on any axioms", out)
-m_deps = re.search(r"'Wrela\.All\.wrela_all_sanity_check'\s+depends on axioms:\s*\[([^\]]*)\]", out, re.DOTALL)
+    raise SystemExit(f"FAIL: Lean emitted warning during WrelaCI.All axiom audit:\n{out}")
+m_none = re.search(r"'WrelaCI\.All\.wrela_all_sanity_check'\s+does not depend on any axioms", out)
+m_deps = re.search(r"'WrelaCI\.All\.wrela_all_sanity_check'\s+depends on axioms:\s*\[([^\]]*)\]", out, re.DOTALL)
 if m_none:
     axioms = set()
 elif m_deps:
     axioms = {a.strip() for a in m_deps.group(1).split(",") if a.strip()}
 else:
-    raise SystemExit(f"FAIL: could not parse `#print axioms Wrela.All.wrela_all_sanity_check`:\n{out}")
+    raise SystemExit(f"FAIL: could not parse `#print axioms WrelaCI.All.wrela_all_sanity_check`:\n{out}")
 if "sorryAx" in axioms:
-    raise SystemExit(f"FAIL: sorryAx found in Wrela.All.wrela_all_sanity_check: {sorted(axioms)}")
+    raise SystemExit(f"FAIL: sorryAx found in WrelaCI.All.wrela_all_sanity_check: {sorted(axioms)}")
 extra = axioms - allowed
 if extra:
-    raise SystemExit(f"FAIL: forbidden axioms in Wrela.All.wrela_all_sanity_check: {sorted(extra)} (allowed={sorted(allowed)})")
-print(f"  OK  Wrela.All.wrela_all_sanity_check axioms = {sorted(axioms)} (strictly <= standard, 0 sorryAx)")
+    raise SystemExit(f"FAIL: forbidden axioms in WrelaCI.All.wrela_all_sanity_check: {sorted(extra)} (allowed={sorted(allowed)})")
+print(f"  OK  WrelaCI.All.wrela_all_sanity_check axioms = {sorted(axioms)} (strictly <= standard, 0 sorryAx)")
 PY
 
   DIFF_OUT=$(python3 scripts/diff_rv64_qemu.py)

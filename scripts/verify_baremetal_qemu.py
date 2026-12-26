@@ -87,19 +87,19 @@ BANNED_TOKENS: Tuple[str, ...] = (
 )
 
 CORE_LEAN_MODULES: Tuple[str, ...] = (
-    "Wrela.Isa.Rv64Priv",
-    "Wrela.Devices.Uart16550",
-    "Wrela.Devices.VirtioBlk",
-    "Wrela.Devices.Nvme",
-    "Wrela.Devices.ITree",
+    "WrelaTargets.Isa.Rv64Priv",
+    "WrelaTargets.Devices.Uart16550",
+    "WrelaTargets.Devices.VirtioBlk",
+    "WrelaTargets.Devices.Nvme",
+    "WrelaTargets.Devices.ITree",
 )
 
 CORE_LEAN_FILES: Tuple[Path, ...] = (
-    REPO_ROOT / "Wrela" / "Isa" / "Rv64Priv.lean",
-    REPO_ROOT / "Wrela" / "Devices" / "Uart16550.lean",
-    REPO_ROOT / "Wrela" / "Devices" / "VirtioBlk.lean",
-    REPO_ROOT / "Wrela" / "Devices" / "Nvme.lean",
-    REPO_ROOT / "Wrela" / "Devices" / "ITree.lean",
+    REPO_ROOT / "lean" / "targets" / "WrelaTargets" / "Isa" / "Rv64Priv.lean",
+    REPO_ROOT / "lean" / "targets" / "WrelaTargets" / "Devices" / "Uart16550.lean",
+    REPO_ROOT / "lean" / "targets" / "WrelaTargets" / "Devices" / "VirtioBlk.lean",
+    REPO_ROOT / "lean" / "targets" / "WrelaTargets" / "Devices" / "Nvme.lean",
+    REPO_ROOT / "lean" / "targets" / "WrelaTargets" / "Devices" / "ITree.lean",
 )
 
 
