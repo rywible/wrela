@@ -689,69 +689,78 @@ theorem totalCorrectBiRel_roundTrip_exec {A B : Type}
     ============================================================================ -/
 
 /-- Unified constitutional obligation coupling functional `TotalCorrect` with 2-run
-    trace-emitting `DeclassifyingNI` over `stepNWithObs` (`Rv64RunOutcome`).
+    trace-emitting `DeclassifyingNI` over `stepNWithObs` (`Rv64RunOutcome`), universally
+    quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` and requiring `initSt`
+    to thread `hwEnt`/`hwOpst` into the RV64IM `MachineState`.
     Specializes to strict `ConstantTimeNI` when `declassifyFn := fun _ => ()`. -/
 def TotalCorrectConstantTime {In PubOut Decl : Type}
-    (spec : WrelaSpec)
-    (words : List InstWord)
-    (bound : CostBound)
-    (initSt : In → MachineState)
-    (publicEq : In → In → Prop)
-    (declassifyFn : In → Decl)
+    (spec : WrelaSpec) (words : List InstWord) (bound : CostBound)
+    (initSt : In → (Nat → Word) → (Nat → SeedOpst) → MachineState)
+    (publicEq : In → In → Prop) (declassifyFn : In → Decl)
     (extractPub : MachineState → PubOut) : Prop :=
   TotalCorrect spec words bound ∧
-  (∀ inp, (initSt inp).code = loadWords CODE_BASE words) ∧
-  DeclassifyingNI publicEq declassifyFn (Rv64RunOutcome initSt HALT_ADDR extractPub)
+  (∀ (inp : In) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+    (initSt inp hwEnt hwOpst).code = loadWords CODE_BASE words ∧
+    (initSt inp hwEnt hwOpst).entropyTape = hwEnt ∧
+    (initSt inp hwEnt hwOpst).seedOpstTape = hwOpst) ∧
+  ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+    DeclassifyingNI publicEq declassifyFn
+      (Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub)
 
 /-- Strict constant-time equivalence: with unit declassification `fun _ => ()`,
-    `TotalCorrectConstantTime` is strictly equivalent to `TotalCorrect` + `ConstantTimeNI`. -/
+    `TotalCorrectConstantTime` is strictly equivalent to `TotalCorrect` + universal `ConstantTimeNI`. -/
 theorem totalCorrectConstantTime_strict_iff {In PubOut : Type}
     (spec : WrelaSpec) (words : List InstWord) (bound : CostBound)
-    (initSt : In → MachineState) (publicEq : In → In → Prop)
-    (extractPub : MachineState → PubOut) :
+    (initSt : In → (Nat → Word) → (Nat → SeedOpst) → MachineState)
+    (publicEq : In → In → Prop) (extractPub : MachineState → PubOut) :
     TotalCorrectConstantTime spec words bound initSt publicEq (fun _ => ()) extractPub ↔
       (TotalCorrect spec words bound ∧
-       (∀ inp, (initSt inp).code = loadWords CODE_BASE words) ∧
-       ConstantTimeNI publicEq (Rv64RunOutcome initSt HALT_ADDR extractPub)) := by
+       (∀ (inp : In) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+         (initSt inp hwEnt hwOpst).code = loadWords CODE_BASE words ∧
+         (initSt inp hwEnt hwOpst).entropyTape = hwEnt ∧
+         (initSt inp hwEnt hwOpst).seedOpstTape = hwOpst) ∧
+       ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+         ConstantTimeNI publicEq (Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub)) := by
   unfold TotalCorrectConstantTime
-  rw [← constantTimeNI_iff_declassifyingNI_unit]
+  simp only [constantTimeNI_iff_declassifyingNI_unit]
 
 /-- Termination-equivalence corollary for `TotalCorrectConstantTime`:
-    two secret-varying runs agreeing on `publicEq` and `declassifyFn` halt iff each other halts. -/
+    for any Zkr hardware entropy tapes `(hwEnt, hwOpst)`, two secret-varying runs agreeing on
+    `publicEq` and `declassifyFn` halt iff each other halts. -/
 theorem totalCorrectConstantTime_term_equiv {In PubOut Decl : Type}
     {spec : WrelaSpec} {words : List InstWord} {bound : CostBound}
-    {initSt : In → MachineState} {publicEq : In → In → Prop}
-    {declassifyFn : In → Decl} {extractPub : MachineState → PubOut}
+    {initSt : In → (Nat → Word) → (Nat → SeedOpst) → MachineState}
+    {publicEq : In → In → Prop} {declassifyFn : In → Decl} {extractPub : MachineState → PubOut}
     (htc : TotalCorrectConstantTime spec words bound initSt publicEq declassifyFn extractPub)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst)
     {in1 in2 : In} (hpub : publicEq in1 in2) (hdecl : declassifyFn in1 = declassifyFn in2) :
-    (∃ out1, Rv64RunOutcome initSt HALT_ADDR extractPub in1 out1) ↔
-    (∃ out2, Rv64RunOutcome initSt HALT_ADDR extractPub in2 out2) :=
-  htc.2.2.1 in1 in2 hpub hdecl
+    (∃ out1, Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub in1 out1) ↔
+    (∃ out2, Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub in2 out2) :=
+  (htc.2.2 hwEnt hwOpst).1 in1 in2 hpub hdecl
 
 /-- Multi-step constant-time trace & cost equality theorem:
-    under `TotalCorrectConstantTime`, any two halted `stepNWithObs` runs agreeing on
-    `publicEq` and `declassifyFn` produce identical public outputs, identical `ObsEvent`
-    side-channel traces, identical step counts (`steps1 = steps2`), identical `CostVec`s,
-    AND matching underlying `Rv64.stepN` states. -/
+    under `TotalCorrectConstantTime`, for any Zkr hardware entropy tapes `(hwEnt, hwOpst)`,
+    any two halted `stepNWithObs` runs agreeing on `publicEq` and `declassifyFn` produce
+    identical public outputs, identical `ObsEvent` side-channel traces, identical step counts
+    (`steps1 = steps2`), identical `CostVec`s, AND matching underlying `Rv64.stepN` states. -/
 theorem totalCorrectConstantTime_trace_and_stepN {In PubOut Decl : Type}
     {spec : WrelaSpec} {words : List InstWord} {bound : CostBound}
-    {initSt : In → MachineState} {publicEq : In → In → Prop}
-    {declassifyFn : In → Decl} {extractPub : MachineState → PubOut}
+    {initSt : In → (Nat → Word) → (Nat → SeedOpst) → MachineState}
+    {publicEq : In → In → Prop} {declassifyFn : In → Decl} {extractPub : MachineState → PubOut}
     (htc : TotalCorrectConstantTime spec words bound initSt publicEq declassifyFn extractPub)
+    (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst)
     {in1 in2 : In} {steps1 steps2 : Nat} {s1' s2' : MachineState} {tr1 tr2 : List ObsEvent}
-    (hpub : publicEq in1 in2)
-    (hdecl : declassifyFn in1 = declassifyFn in2)
-    (hrun1 : stepNWithObs steps1 (initSt in1) = some (s1', tr1))
-    (hrun2 : stepNWithObs steps2 (initSt in2) = some (s2', tr2))
-    (hhalt1 : s1'.pc = HALT_ADDR)
-    (hhalt2 : s2'.pc = HALT_ADDR) :
+    (hpub : publicEq in1 in2) (hdecl : declassifyFn in1 = declassifyFn in2)
+    (hrun1 : stepNWithObs steps1 (initSt in1 hwEnt hwOpst) = some (s1', tr1))
+    (hrun2 : stepNWithObs steps2 (initSt in2 hwEnt hwOpst) = some (s2', tr2))
+    (hhalt1 : s1'.pc = HALT_ADDR) (hhalt2 : s2'.pc = HALT_ADDR) :
     extractPub s1' = extractPub s2' ∧
     tr1 = tr2 ∧
     steps1 = steps2 ∧
     s1'.cost = s2'.cost ∧
-    stepN steps1 (initSt in1) = some s1' ∧
-    stepN steps2 (initSt in2) = some s2' := by
-  have hni := htc.2.2.2 in1 in2
+    stepN steps1 (initSt in1 hwEnt hwOpst) = some s1' ∧
+    stepN steps2 (initSt in2 hwEnt hwOpst) = some s2' := by
+  have hni := (htc.2.2 hwEnt hwOpst).2 in1 in2
     { pubOut := extractPub s1', trace := tr1, cost := s1'.cost }
     { pubOut := extractPub s2', trace := tr2, cost := s2'.cost }
     hpub hdecl
@@ -762,12 +771,12 @@ theorem totalCorrectConstantTime_trace_and_stepN {In PubOut Decl : Type}
   have hlen2 : tr2.length = steps2 := stepNWithObs_length hrun2
   have hstepsEq : steps1 = steps2 := by
     rw [← hlen1, ← hlen2, hni.2.1]
-  have hs1 : stepN steps1 (initSt in1) = some s1' := by
-    have h := stepNWithObs_fst_eq_stepN steps1 (initSt in1)
+  have hs1 : stepN steps1 (initSt in1 hwEnt hwOpst) = some s1' := by
+    have h := stepNWithObs_fst_eq_stepN steps1 (initSt in1 hwEnt hwOpst)
     rw [hrun1] at h
     exact h.symm
-  have hs2 : stepN steps2 (initSt in2) = some s2' := by
-    have h := stepNWithObs_fst_eq_stepN steps2 (initSt in2)
+  have hs2 : stepN steps2 (initSt in2 hwEnt hwOpst) = some s2' := by
+    have h := stepNWithObs_fst_eq_stepN steps2 (initSt in2 hwEnt hwOpst)
     rw [hrun2] at h
     exact h.symm
   exact ⟨hni.1, hni.2.1, hstepsEq, hni.2.2, hs1, hs2⟩
@@ -792,98 +801,192 @@ def ctConstTimeBound : CostBound where
 
 /-- Proved concrete RV64IM witness of `TotalCorrectConstantTime`:
     `ctConstTimeProg` (`ADDI x10, x11, 0; JALR x0, x1, 0`) simultaneously satisfies
-    functional `TotalCorrect (.pure pubPassthroughSpec)` (universally quantified over Zkr
-    hardware entropy via `totalCorrectAtFrame_pure_of_noSeed`!) AND strict `ConstantTimeNI`
-    via `stepNWithObs`! -/
+    functional `TotalCorrect (.pure pubPassthroughSpec)` AND strict `ConstantTimeNI`
+    via `stepNWithObs` universally quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)`! -/
 theorem ctConstTimeProg_totalCorrectConstantTime :
     TotalCorrectConstantTime
       (.pure pubPassthroughSpec)
       ctConstTimeProg
       ctConstTimeBound
-      (initPubSecState ctConstTimeProg)
+      (fun inp hwEnt hwOpst =>
+        { initPubSecState ctConstTimeProg inp with entropyTape := hwEnt, seedOpstTape := hwOpst })
       (fun (a b : U64 × U64) => a.1 = b.1)
       (fun _ => ())
       (fun s => s.getReg .x10) := by
   rw [totalCorrectConstantTime_strict_iff]
-  refine ⟨?_, fun _ => rfl, ctConstTimeProg_constantTimeNI⟩
-  apply totalCorrectAtFrame_pure_of_noSeed
-    (by decide) (by decide)
-    (fun inp hdom => by
-      have hArrNil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hdom.2.2.2.2.1
-      simp [hArrNil])
-    (by
-      intro w hw
-      simp only [ctConstTimeProg, List.mem_cons, List.not_mem_nil, or_false] at hw
-      rcases hw with rfl | rfl <;> decide)
-  intro inp hdom
-  obtain ⟨_, _, _, _, hArrLen, hScLen, _, _, _⟩ := hdom
-  have hcode0 : (initPureState ctConstTimeProg inp).code CODE_BASE =
-      some (encode (.ADDI .x10 .x11 0#12)) := by
-    simpa [initPureState, initPureStateAtFrame, standardFrame, ctConstTimeProg] using
-      loadWords_at CODE_BASE ctConstTimeProg 0 (by decide)
-  have hcode1 : (initPureState ctConstTimeProg inp).code (CODE_BASE + 4#64) =
-      some (encode (.JALR .x0 .x1 0#12)) := by
-    simpa [initPureState, initPureStateAtFrame, standardFrame, ctConstTimeProg] using
-      loadWords_at CODE_BASE ctConstTimeProg 1 (by decide)
-  have hArrNil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hArrLen
-  have hmeta0 : (pureMetaArgs inp).getD 0 0#64 = inp.scalars.getD 0 0#64 := by
-    simp [pureMetaArgs, hArrNil]
-  have hs0x11 : (initPureState ctConstTimeProg inp).getReg .x11 = inp.scalars.getD 0 0#64 := by
-    simpa [initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt, MachineState.getReg]
-      using hmeta0
-  have hstep0 : step (initPureState ctConstTimeProg inp) =
-      some (((initPureState ctConstTimeProg inp).setReg .x10
-              ((inp.scalars.getD 0 0#64) + 0#64)
-              |>.setPC (CODE_BASE + 4#64)).addCost { alu := 1 }) := by
-    have hs := step_ADDI (initPureState ctConstTimeProg inp) .x10 .x11 0#12 hcode0
-    have hse0 : BitVec.signExtend 64 0#12 = 0#64 := by decide
-    have hpc0 : (initPureState ctConstTimeProg inp).pc = CODE_BASE := rfl
-    rw [hs0x11, hse0, hpc0] at hs
-    exact hs
-  let s1 := (((initPureState ctConstTimeProg inp).setReg .x10
-              ((inp.scalars.getD 0 0#64) + 0#64)
-              |>.setPC (CODE_BASE + 4#64)).addCost { alu := 1 })
-  have hs1code : s1.code s1.pc = some (encode (.JALR .x0 .x1 0#12)) := by
-    simpa [s1] using hcode1
-  have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
-    simp [s1, initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt,
-          MachineState.getReg, MachineState.setReg]
-  have halign : isAlignedPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
-    rw [hs1x1]; decide
-  have hstep1 := step_JALR s1 .x0 .x1 0#12 hs1code halign
-  let s2 := (((s1.setReg .x0 (s1.pc + 4#64)).setPC
-              ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 })
-  refine ⟨2, s2, ?_, ?_, ?_, ?_⟩
-  · change stepN 2 (initPureState ctConstTimeProg inp) = some s2
-    rw [stepN_cons _ _ _ hstep0, stepN_cons _ _ _ hstep1, stepN_zero]
-  · simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]
-    decide
-  · show s2.cost.le (ctConstTimeBound.eval (pureInputSize inp.arrays))
-    have hc : s2.cost = { alu := 1, mem := 0, branch := 1, mulDiv := 0 } := rfl
-    rw [hc]
-    simp [CostVec.le, ctConstTimeBound, CostBound.eval, AxisBound.eval, ceilDiv]
-  · have hx10 : s2.getReg .x10 = inp.scalars.getD 0 0#64 := by
-      simp [s2, s1, MachineState.getReg, MachineState.setReg]
-    simp only [pubPassthroughSpec, Bool.false_eq_true, ↓reduceIte, denotePureValid,
-               denotePureEnsures, List.length_singleton, true_and, List.mem_singleton]
-    intro p hp
-    subst hp
-    simp [evalPred, evalCmp, evalExpr, EvalEnv.ofPure, hx10]
+  refine ⟨?_, fun _ _ _ => ⟨rfl, rfl, rfl⟩, ?_⟩
+  · apply totalCorrectAtFrame_pure_of_noSeed
+      (by decide) (by decide)
+      (fun inp hdom => by
+        have hArrNil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hdom.2.2.2.2.1
+        simp [hArrNil])
+      (by
+        intro w hw
+        simp only [ctConstTimeProg, List.mem_cons, List.not_mem_nil, or_false] at hw
+        rcases hw with rfl | rfl <;> decide)
+    intro inp hdom
+    obtain ⟨_, _, _, _, hArrLen, hScLen, _, _, _⟩ := hdom
+    have hcode0 : (initPureState ctConstTimeProg inp).code CODE_BASE =
+        some (encode (.ADDI .x10 .x11 0#12)) := by
+      simpa [initPureState, initPureStateAtFrame, standardFrame, ctConstTimeProg] using
+        loadWords_at CODE_BASE ctConstTimeProg 0 (by decide)
+    have hcode1 : (initPureState ctConstTimeProg inp).code (CODE_BASE + 4#64) =
+        some (encode (.JALR .x0 .x1 0#12)) := by
+      simpa [initPureState, initPureStateAtFrame, standardFrame, ctConstTimeProg] using
+        loadWords_at CODE_BASE ctConstTimeProg 1 (by decide)
+    have hArrNil : inp.arrays = [] := List.eq_nil_of_length_eq_zero hArrLen
+    have hmeta0 : (pureMetaArgs inp).getD 0 0#64 = inp.scalars.getD 0 0#64 := by
+      simp [pureMetaArgs, hArrNil]
+    have hs0x11 : (initPureState ctConstTimeProg inp).getReg .x11 = inp.scalars.getD 0 0#64 := by
+      simpa [initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt, MachineState.getReg]
+        using hmeta0
+    have hstep0 : step (initPureState ctConstTimeProg inp) =
+        some (((initPureState ctConstTimeProg inp).setReg .x10
+                ((inp.scalars.getD 0 0#64) + 0#64)
+                |>.setPC (CODE_BASE + 4#64)).addCost { alu := 1 }) := by
+      have hs := step_ADDI (initPureState ctConstTimeProg inp) .x10 .x11 0#12 hcode0
+      have hse0 : BitVec.signExtend 64 0#12 = 0#64 := by decide
+      have hpc0 : (initPureState ctConstTimeProg inp).pc = CODE_BASE := rfl
+      rw [hs0x11, hse0, hpc0] at hs
+      exact hs
+    let s1 := (((initPureState ctConstTimeProg inp).setReg .x10
+                ((inp.scalars.getD 0 0#64) + 0#64)
+                |>.setPC (CODE_BASE + 4#64)).addCost { alu := 1 })
+    have hs1code : s1.code s1.pc = some (encode (.JALR .x0 .x1 0#12)) := by
+      simpa [s1] using hcode1
+    have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
+      simp [s1, initPureState, initPureStateAtFrame, standardFrame, initPureRegsAt,
+            MachineState.getReg, MachineState.setReg]
+    have halign : isAlignedPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
+      rw [hs1x1]; decide
+    have hstep1 := step_JALR s1 .x0 .x1 0#12 hs1code halign
+    let s2 := (((s1.setReg .x0 (s1.pc + 4#64)).setPC
+                ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 })
+    refine ⟨2, s2, ?_, ?_, ?_, ?_⟩
+    · change stepN 2 (initPureState ctConstTimeProg inp) = some s2
+      rw [stepN_cons _ _ _ hstep0, stepN_cons _ _ _ hstep1, stepN_zero]
+    · simp only [s2, MachineState.pc_addCost, MachineState.pc_setPC, hs1x1]
+      decide
+    · show s2.cost.le (ctConstTimeBound.eval (pureInputSize inp.arrays))
+      have hc : s2.cost = { alu := 1, mem := 0, branch := 1, mulDiv := 0 } := rfl
+      rw [hc]
+      simp [CostVec.le, ctConstTimeBound, CostBound.eval, AxisBound.eval, ceilDiv]
+    · have hx10 : s2.getReg .x10 = inp.scalars.getD 0 0#64 := by
+        simp [s2, s1, MachineState.getReg, MachineState.setReg]
+      simp only [pubPassthroughSpec, Bool.false_eq_true, ↓reduceIte, denotePureValid,
+                 denotePureEnsures, List.length_singleton, true_and, List.mem_singleton]
+      intro p hp
+      subst hp
+      simp [evalPred, evalCmp, evalExpr, EvalEnv.ofPure, hx10]
+  · intro hwEnt hwOpst
+    have hrun2 : ∀ (pub sec : U64),
+        let init0 := { initPubSecState ctConstTimeProg (pub, sec) with entropyTape := hwEnt, seedOpstTape := hwOpst }
+        let s1 := ((init0.setReg .x10 (pub + 0#64)).setPC (CODE_BASE + 4#64)).addCost { alu := 1 }
+        let s2 := ((s1.setReg .x0 (CODE_BASE + 8#64)).setPC HALT_ADDR).addCost { branch := 1 }
+        stepNWithObs 2 init0 =
+          some (s2, [{ pc := CODE_BASE, memAddr := none, cost := { alu := 1 } },
+                     { pc := CODE_BASE + 4#64, memAddr := none, cost := { branch := 1 } }]) ∧
+        stepWithObs init0 = some (s1, { pc := CODE_BASE, memAddr := none, cost := { alu := 1 } }) ∧
+        stepWithObs s1 = some (s2, { pc := CODE_BASE + 4#64, memAddr := none, cost := { branch := 1 } }) ∧
+        stepWithObs s2 = none := by
+      intro pub sec init0 s1 s2
+      have hc0 : init0.code CODE_BASE = some (encode (.ADDI .x10 .x11 0#12)) := by
+        simpa [init0, initPubSecState, ctConstTimeProg] using
+          loadWords_at CODE_BASE ctConstTimeProg 0 (by decide)
+      have hc1 : init0.code (CODE_BASE + 4#64) = some (encode (.JALR .x0 .x1 0#12)) := by
+        simpa [init0, initPubSecState, ctConstTimeProg] using
+          loadWords_at CODE_BASE ctConstTimeProg 1 (by decide)
+      have hst0 : step init0 = some s1 := by
+        have hs := step_ADDI init0 .x10 .x11 0#12 hc0
+        simpa [init0, s1, initPubSecState, MachineState.getReg] using hs
+      have hobs0 : stepWithObs init0 = some (s1, { pc := CODE_BASE, memAddr := none, cost := { alu := 1 } }) :=
+        stepWithObs_of_encode hc0 trivial hst0
+      have hs1c : s1.code s1.pc = some (encode (.JALR .x0 .x1 0#12)) := by simpa [s1] using hc1
+      have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
+        simp [s1, init0, initPubSecState, MachineState.getReg, MachineState.setReg]
+      have halign : isAlignedPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
+        rw [hs1x1]; decide
+      have hst1 : step s1 = some s2 := by
+        have hs := step_JALR s1 .x0 .x1 0#12 hs1c halign
+        have hpc8 : s1.pc + 4#64 = CODE_BASE + 8#64 := by
+          change (CODE_BASE + 4#64) + 4#64 = CODE_BASE + 8#64; decide
+        have htg : (s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64 = HALT_ADDR := by
+          rw [hs1x1]; decide
+        rw [hpc8, htg] at hs
+        exact hs
+      have hobs1 : stepWithObs s1 = some (s2, { pc := CODE_BASE + 4#64, memAddr := none, cost := { branch := 1 } }) :=
+        stepWithObs_of_encode hs1c trivial hst1
+      have hobs2 : stepWithObs s2 = none := by
+        have hnone : loadWords CODE_BASE ctConstTimeProg HALT_ADDR = none := by
+          unfold loadWords; decide
+        have hs2c : s2.code s2.pc = none := by
+          simpa [s2, s1, init0, initPubSecState] using hnone
+        unfold stepWithObs step
+        rw [hs2c]
+      exact ⟨stepNWithObs_cons hobs0 (stepNWithObs_cons hobs1 rfl), hobs0, hobs1, hobs2⟩
+    have huniq : ∀ (pub sec : U64) (steps : Nat) (s' : MachineState) (tr : List ObsEvent),
+        stepNWithObs steps { initPubSecState ctConstTimeProg (pub, sec) with entropyTape := hwEnt, seedOpstTape := hwOpst } =
+          some (s', tr) →
+        s'.pc = HALT_ADDR →
+        s'.getReg .x10 = pub ∧
+        tr = [{ pc := CODE_BASE, memAddr := none, cost := { alu := 1 } },
+              { pc := CODE_BASE + 4#64, memAddr := none, cost := { branch := 1 } }] ∧
+        s'.cost = { alu := 1, mem := 0, branch := 1, mulDiv := 0 } := by
+      intro pub sec steps s' tr hr hh
+      obtain ⟨h2, ho0, ho1, ho2⟩ := hrun2 pub sec
+      match steps with
+      | 0 =>
+        simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hr
+        obtain ⟨rfl, _⟩ := hr
+        have hpc : CODE_BASE = HALT_ADDR := hh
+        exact absurd hpc (by decide)
+      | 1 =>
+        unfold stepNWithObs at hr; rw [ho0] at hr
+        simp only [stepNWithObs, Option.some.injEq, Prod.mk.injEq] at hr
+        obtain ⟨rfl, _⟩ := hr
+        have hpc : CODE_BASE + 4#64 = HALT_ADDR := hh
+        exact absurd hpc (by decide)
+      | 2 =>
+        rw [h2, Option.some.injEq, Prod.mk.injEq] at hr
+        obtain ⟨rfl, rfl⟩ := hr
+        refine ⟨?_, rfl, rfl⟩
+        simp [initPubSecState, MachineState.getReg, MachineState.setReg]
+      | k + 3 =>
+        unfold stepNWithObs at hr; rw [ho0] at hr; dsimp only at hr
+        unfold stepNWithObs at hr; rw [ho1] at hr; dsimp only at hr
+        unfold stepNWithObs at hr; rw [ho2] at hr; cases hr
+    refine ⟨fun in1 in2 _ => ?_, fun in1 in2 out1 out2 hpub ho1 ho2 => ?_⟩
+    · constructor
+      · intro _
+        obtain ⟨h2, _, _, _⟩ := hrun2 in2.1 in2.2
+        exact ⟨⟨_, _, _⟩, 2, _, h2, rfl, rfl, rfl⟩
+      · intro _
+        obtain ⟨h2, _, _, _⟩ := hrun2 in1.1 in1.2
+        exact ⟨⟨_, _, _⟩, 2, _, h2, rfl, rfl, rfl⟩
+    · obtain ⟨k1, s1, hr1, hh1, hout1, hc1⟩ := ho1
+      obtain ⟨k2, s2, hr2, hh2, hout2, hc2⟩ := ho2
+      obtain ⟨hx1, ht1, hco1⟩ := huniq in1.1 in1.2 k1 s1 out1.trace hr1 hh1
+      obtain ⟨hx2, ht2, hco2⟩ := huniq in2.1 in2.2 k2 s2 out2.trace hr2 hh2
+      exact ⟨by rw [hout1, hout2]; dsimp only; rw [hx1, hx2, hpub], ht1.trans ht2.symm,
+             by rw [hc1, hc2, hco1, hco2]⟩
 
 /-- Adversarial constant-time rejection: `leakyBranchProg` CANNOT satisfy
     `TotalCorrectConstantTime` for any spec or cost bound. -/
 theorem leakyBranchProg_fails_totalCorrectConstantTime
     (spec : WrelaSpec) (bound : CostBound) :
     ¬ TotalCorrectConstantTime spec leakyBranchProg bound
-        (initPubSecState leakyBranchProg)
+        (fun inp hwEnt hwOpst =>
+          { initPubSecState leakyBranchProg inp with entropyTape := hwEnt, seedOpstTape := hwOpst })
         (fun (a b : U64 × U64) => a.1 = b.1)
         (fun _ => ())
         (fun s => s.getReg .x10) := by
   intro htc
   have hstrict := (totalCorrectConstantTime_strict_iff spec leakyBranchProg bound
-    (initPubSecState leakyBranchProg) (fun (a b : U64 × U64) => a.1 = b.1)
+    (fun inp hwEnt hwOpst =>
+      { initPubSecState leakyBranchProg inp with entropyTape := hwEnt, seedOpstTape := hwOpst })
+    (fun (a b : U64 × U64) => a.1 = b.1)
     (fun s => s.getReg .x10)).mp htc
-  exact leakyBranchProg_not_constantTimeNI hstrict.2.2
+  exact leakyBranchProg_not_constantTimeNI (hstrict.2.2 (fun _ => 0#64) (fun _ => .es16))
 
 /-! ============================================================================
     Section 5: `TotalCorrectRandomized` (Core #7: Entropy-Tape RV64IM Execution)

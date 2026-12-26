@@ -593,7 +593,8 @@ def extractMachinePubOut (fields : List StateFieldSpec) (stateLen : Nat)
    readEffects s'.mem (s'.getReg .x12).toNat)
 
 /-- Additive non-interference obligation directly enforcing BOTH `secretFields` AND
-    `declassifyRules` via trace-level RV64IM `DeclassifyingNI` over `stepNWithObs`
+    `declassifyRules` via trace-level RV64IM `DeclassifyingNI` over `stepNWithObs`,
+    universally quantified over all Zkr hardware entropy tapes `(hwEnt, hwOpst)`
     (vacuously `True` iff both lists are empty). -/
 def secretFieldsObligation (base : WrelaSpec) (secretFields : List Nat)
     (declassifyRules : List DeclassifyRule) (words : List InstWord) : Prop :=
@@ -603,25 +604,27 @@ def secretFieldsObligation (base : WrelaSpec) (secretFields : List Nat)
     | .machine d =>
       (∀ idx ∈ secretFields, idx < d.fields.length) ∧
       (∀ r ∈ declassifyRules, r.cmdId < 2 ^ 64) ∧
-      DeclassifyingNI
-        (machinePublicInputEq d secretFields)
-        (fun inp => evalDeclassifyRules d.fields declassifyRules
-          inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
-        (Rv64RunOutcome
-          (fun inp => initMachineState words inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
-          HALT_ADDR
-          (extractMachinePubOut d.fields (machineStateLen d) secretFields))
+      ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+        DeclassifyingNI
+          (machinePublicInputEq d secretFields)
+          (fun inp => evalDeclassifyRules d.fields declassifyRules
+            inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
+          (Rv64RunOutcome
+            (fun inp => initMachineState words inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2 hwEnt hwOpst)
+            HALT_ADDR
+            (extractMachinePubOut d.fields (machineStateLen d) secretFields))
     | .compose d =>
       (∀ idx ∈ secretFields, idx < (composeAllFields d).length) ∧
       (∀ r ∈ declassifyRules, r.cmdId < 2 ^ 64) ∧
-      DeclassifyingNI
-        (composePublicInputEq d secretFields)
-        (fun inp => evalDeclassifyRules (composeAllFields d) declassifyRules
-          inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
-        (Rv64RunOutcome
-          (fun inp => initMachineState words inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
-          HALT_ADDR
-          (extractMachinePubOut (composeAllFields d) (composeStateLen d) secretFields))
+      ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+        DeclassifyingNI
+          (composePublicInputEq d secretFields)
+          (fun inp => evalDeclassifyRules (composeAllFields d) declassifyRules
+            inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2)
+          (Rv64RunOutcome
+            (fun inp => initMachineState words inp.1 inp.2.1 inp.2.2.1 inp.2.2.2.1 inp.2.2.2.2 hwEnt hwOpst)
+            HALT_ADDR
+            (extractMachinePubOut (composeAllFields d) (composeStateLen d) secretFields))
     | .pure _ => False
 
 /-- Additive obligation for external service contracts (`[ASSUMED]` ports) enforcing actual
