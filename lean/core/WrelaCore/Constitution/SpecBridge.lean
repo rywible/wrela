@@ -691,7 +691,8 @@ theorem totalCorrectBiRel_roundTrip_exec {A B : Type}
 /-- Unified constitutional obligation coupling functional `TotalCorrect` with 2-run
     trace-emitting `DeclassifyingNI` over `stepNWithObs` (`Rv64RunOutcome`), universally
     quantified over ALL Zkr hardware entropy tapes `(hwEnt, hwOpst)` and requiring `initSt`
-    to thread `hwEnt`/`hwOpst` into the RV64IM `MachineState`.
+    to enter at `CODE_BASE`, thread both tapes, and actually halt on every input. Merely
+    comparing outcomes would also hold when neither run has one.
     Specializes to strict `ConstantTimeNI` when `declassifyFn := fun _ => ()`. -/
 def TotalCorrectConstantTime {In PubOut Decl : Type}
     (spec : WrelaSpec) (words : List InstWord) (bound : CostBound)
@@ -702,8 +703,10 @@ def TotalCorrectConstantTime {In PubOut Decl : Type}
   (∀ (inp : In) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
     (initSt inp hwEnt hwOpst).code = loadWords CODE_BASE words ∧
     (initSt inp hwEnt hwOpst).entropyTape = hwEnt ∧
-    (initSt inp hwEnt hwOpst).seedOpstTape = hwOpst) ∧
+    (initSt inp hwEnt hwOpst).seedOpstTape = hwOpst ∧
+    (initSt inp hwEnt hwOpst).pc = CODE_BASE) ∧
   ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+    (∀ inp, ∃ n s tr, stepNWithObs n (initSt inp hwEnt hwOpst) = some (s, tr) ∧ s.pc = HALT_ADDR) ∧
     DeclassifyingNI publicEq declassifyFn
       (Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub)
 
@@ -718,8 +721,10 @@ theorem totalCorrectConstantTime_strict_iff {In PubOut : Type}
        (∀ (inp : In) (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
          (initSt inp hwEnt hwOpst).code = loadWords CODE_BASE words ∧
          (initSt inp hwEnt hwOpst).entropyTape = hwEnt ∧
-         (initSt inp hwEnt hwOpst).seedOpstTape = hwOpst) ∧
+         (initSt inp hwEnt hwOpst).seedOpstTape = hwOpst ∧
+         (initSt inp hwEnt hwOpst).pc = CODE_BASE) ∧
        ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+         (∀ inp, ∃ n s tr, stepNWithObs n (initSt inp hwEnt hwOpst) = some (s, tr) ∧ s.pc = HALT_ADDR) ∧
          ConstantTimeNI publicEq (Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub)) := by
   unfold TotalCorrectConstantTime
   simp only [constantTimeNI_iff_declassifyingNI_unit]
@@ -736,7 +741,7 @@ theorem totalCorrectConstantTime_term_equiv {In PubOut Decl : Type}
     {in1 in2 : In} (hpub : publicEq in1 in2) (hdecl : declassifyFn in1 = declassifyFn in2) :
     (∃ out1, Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub in1 out1) ↔
     (∃ out2, Rv64RunOutcome (fun inp => initSt inp hwEnt hwOpst) HALT_ADDR extractPub in2 out2) :=
-  (htc.2.2 hwEnt hwOpst).1 in1 in2 hpub hdecl
+  (htc.2.2 hwEnt hwOpst).2.1 in1 in2 hpub hdecl
 
 /-- Multi-step constant-time trace & cost equality theorem:
     under `TotalCorrectConstantTime`, for any Zkr hardware entropy tapes `(hwEnt, hwOpst)`,
@@ -760,7 +765,7 @@ theorem totalCorrectConstantTime_trace_and_stepN {In PubOut Decl : Type}
     s1'.cost = s2'.cost ∧
     stepN steps1 (initSt in1 hwEnt hwOpst) = some s1' ∧
     stepN steps2 (initSt in2 hwEnt hwOpst) = some s2' := by
-  have hni := (htc.2.2 hwEnt hwOpst).2 in1 in2
+  have hni := (htc.2.2 hwEnt hwOpst).2.2 in1 in2
     { pubOut := extractPub s1', trace := tr1, cost := s1'.cost }
     { pubOut := extractPub s2', trace := tr2, cost := s2'.cost }
     hpub hdecl
@@ -814,7 +819,7 @@ theorem ctConstTimeProg_totalCorrectConstantTime :
       (fun _ => ())
       (fun s => s.getReg .x10) := by
   rw [totalCorrectConstantTime_strict_iff]
-  refine ⟨?_, fun _ _ _ => ⟨rfl, rfl, rfl⟩, ?_⟩
+  refine ⟨?_, fun _ _ _ => ⟨rfl, rfl, rfl, rfl⟩, ?_⟩
   · apply totalCorrectAtFrame_pure_of_noSeed
       (by decide) (by decide)
       (fun inp hdom => by
@@ -924,6 +929,7 @@ theorem ctConstTimeProg_totalCorrectConstantTime :
         unfold stepWithObs step
         rw [hs2c]
       exact ⟨stepNWithObs_cons hobs0 (stepNWithObs_cons hobs1 rfl), hobs0, hobs1, hobs2⟩
+    refine ⟨fun inp => ⟨2, _, _, (hrun2 inp.1 inp.2).1, rfl⟩, ?_⟩
     have huniq : ∀ (pub sec : U64) (steps : Nat) (s' : MachineState) (tr : List ObsEvent),
         stepNWithObs steps { initPubSecState ctConstTimeProg (pub, sec) with entropyTape := hwEnt, seedOpstTape := hwOpst } =
           some (s', tr) →
@@ -986,7 +992,7 @@ theorem leakyBranchProg_fails_totalCorrectConstantTime
       { initPubSecState leakyBranchProg inp with entropyTape := hwEnt, seedOpstTape := hwOpst })
     (fun (a b : U64 × U64) => a.1 = b.1)
     (fun s => s.getReg .x10)).mp htc
-  exact leakyBranchProg_not_constantTimeNI (hstrict.2.2 (fun _ => 0#64) (fun _ => .es16))
+  exact leakyBranchProg_not_constantTimeNI (hstrict.2.2 (fun _ => 0#64) (fun _ => .es16)).2
 
 /-! ============================================================================
     Section 5: `TotalCorrectRandomized` (Core #7: Entropy-Tape RV64IM Execution)
@@ -1464,8 +1470,10 @@ open WrelaCore.Semantics
 open WrelaCore.Constitution
 
 /-- **Strengthened Semantic Reflection Link (`MetaLinksInner`):**
-    Binds the meta-binary `metaBin`'s VERIFIED output words DIRECTLY to `innerBin`
-    (`encodeInstWordsToU64 innerBin`) — eliminating raw wire-substring containment! -/
+    Binds the meta-binary `metaBin`'s VERIFIED execution on `innerWs` across ALL Zkr
+    hardware entropy tapes `(hwEnt, hwOpst)` DIRECTLY to `innerBin`
+    (`encodeInstWordsToU64 innerBin`) for `.pure`, `.machine`, and `.compose` meta-specs —
+    eliminating raw wire-substring containment AND unexecuted existential witnesses! -/
 def MetaLinksInner (metaBin innerBin : List (BitVec 32)) (innerWs : List U64)
     (metaSpec : WrelaSpec) : Prop :=
   1 ≤ innerWs.length ∧ innerWs.length ≤ MAX_ARRAY_LEN ∧
@@ -1473,24 +1481,45 @@ def MetaLinksInner (metaBin innerBin : List (BitVec 32)) (innerWs : List U64)
   match metaSpec with
   | .pure d =>
     pureDomain d { arrays := [innerWs], scalars := [] } ∧
-    ∃ steps s',
-      stepN steps (initPureState metaBin { arrays := [innerWs], scalars := [] }) = some s' ∧
-      s'.pc = HALT_ADDR ∧
-      let outWords :=
-        if d.outIsArray then readOutWordsAt standardFrame.outBase s'.mem d.outWords
-        else [s'.getReg .x10]
-      denotePureValid d { arrays := [innerWs], scalars := [] } outWords ∧
-      outWords = encodeInstWordsToU64 innerBin
+    ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+      ∃ steps s',
+        stepN steps (initPureState metaBin { arrays := [innerWs], scalars := [] } hwEnt hwOpst) = some s' ∧
+        s'.pc = HALT_ADDR ∧
+        let outWords :=
+          if d.outIsArray then readOutWordsAt standardFrame.outBase s'.mem d.outWords
+          else [s'.getReg .x10]
+        denotePureValid d { arrays := [innerWs], scalars := [] } outWords ∧
+        outWords = encodeInstWordsToU64 innerBin
   | .machine d =>
-    ∃ st0 cmd a0 a1 a2 out,
-      machineDomain d st0 ∧
-      denoteMachineValid d st0 cmd a0 a1 a2 out ∧
-      out.postState = encodeInstWordsToU64 innerBin
+    machineDomain d innerWs ∧
+    ∃ cmd a0 a1 a2,
+      ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+        ∃ steps s',
+          stepN steps (initMachineState metaBin innerWs cmd a0 a1 a2 hwEnt hwOpst) = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+          let out : MachineOutput :=
+            { status    := s'.getReg .x10
+              reply     := s'.getReg .x11
+              postState := readOutWordsAt standardFrame.outBase s'.mem (machineStateLen d)
+              effects   := readEffectsAt standardFrame.effectBase s'.mem (s'.getReg .x12).toNat }
+          denoteMachineValid d innerWs cmd a0 a1 a2 out ∧
+          out.postState = encodeInstWordsToU64 innerBin
   | .compose d =>
-    ∃ st0 cmd a0 a1 a2 out,
-      composeDomain d st0 ∧
-      denoteComposeValid d st0 cmd a0 a1 a2 out ∧
-      out.postState = encodeInstWordsToU64 innerBin
+    composeDomain d innerWs ∧
+    ∃ cmd a0 a1 a2,
+      ∀ (hwEnt : Nat → Word) (hwOpst : Nat → SeedOpst),
+        ∃ steps s',
+          stepN steps (initMachineState metaBin innerWs cmd a0 a1 a2 hwEnt hwOpst) = some s' ∧
+          s'.pc = HALT_ADDR ∧
+          (s'.getReg .x12).toNat ≤ d.maxEffects ∧
+          let out : MachineOutput :=
+            { status    := s'.getReg .x10
+              reply     := s'.getReg .x11
+              postState := readOutWordsAt standardFrame.outBase s'.mem (composeStateLen d)
+              effects   := readEffectsAt standardFrame.effectBase s'.mem (s'.getReg .x12).toNat }
+          denoteComposeValid d innerWs cmd a0 a1 a2 out ∧
+          out.postState = encodeInstWordsToU64 innerBin
 
 /-- Injectivity of verified reflection output binding: any two inner binaries bound to the
     same verified meta-output words MUST be bit-for-bit identical! -/
@@ -1540,16 +1569,18 @@ theorem stratifiedSatisfies_meta_intro {lvl lvl' : StratLevel} (hlt : lvl' < lvl
   exact ⟨spec, cb, innerBin, hdec, htc, hwb, hnv, hinner, hlink⟩
 
 /-- Reflection execution soundness: whenever a pure meta-spec satisfies `stratifiedSatisfies`,
-    the meta-binary `bin` provably executes on `inner.wireWords`, halts at `HALT_ADDR`, and
-    its verified output words equal `encodeInstWordsToU64 innerBin` for a valid `innerBin`
-    satisfying `inner`! -/
+    the meta-binary `bin` provably executes on `inner.wireWords` for EVERY Zkr hardware entropy
+    tape `(hwEnt, hwOpst)`, halts at `HALT_ADDR`, and its verified output words equal
+    `encodeInstWordsToU64 innerBin` for a valid `innerBin` satisfying `inner`! -/
 theorem stratifiedSatisfies_pure_meta_runs_on_inner {lvl lvl' : StratLevel} {hlt : lvl' < lvl}
     {ws : List U64} {inner : QuotedSpec lvl'} {bin : List (BitVec 32)} {d : PureSpecDef}
     (hsat : stratifiedSatisfies lvl (.metaSpec ws inner hlt) bin)
-    (hdec : decodeSpecWire ws = some (.pure d)) :
+    (hdec : decodeSpecWire ws = some (.pure d))
+    (hwEnt : Nat → Word := fun _ => 0#64)
+    (hwOpst : Nat → SeedOpst := fun _ => .es16) :
     ∃ (cb : CostBound) (innerBin : List (BitVec 32)) (steps : Nat) (s' : MachineState),
       stratifiedSatisfies lvl' inner innerBin ∧
-      stepN steps (initPureState bin { arrays := [inner.wireWords], scalars := [] }) = some s' ∧
+      stepN steps (initPureState bin { arrays := [inner.wireWords], scalars := [] } hwEnt hwOpst) = some s' ∧
       s'.pc = HALT_ADDR ∧
       s'.cost.le (cb.eval inner.wireWords.length) ∧
       (let outWords :=
@@ -1560,10 +1591,11 @@ theorem stratifiedSatisfies_pure_meta_runs_on_inner {lvl lvl' : StratLevel} {hlt
   obtain ⟨spec, cb, innerBin, hdec', htc, _, _, hinner, hlink⟩ := hsat
   rw [hdec, Option.some.injEq] at hdec'
   subst hdec'
-  obtain ⟨_, hbinLen, hrun⟩ := htc
-  obtain ⟨_, _, _, _, hdom, steps0, s0, hstep0, hhalt0, hval0, hout0⟩ := hlink
-  obtain ⟨steps1, s1, hstep1, hhalt1, hcost1, _⟩ := hrun { arrays := [inner.wireWords], scalars := [] } hdom
-  change stepN steps1 (initPureState bin { arrays := [inner.wireWords], scalars := [] }) = some s1 at hstep1
+  obtain ⟨⟨_, _, hrunEnt⟩, hbinLen, _⟩ := htc
+  obtain ⟨_, _, _, _, hdom, hlinkEnt⟩ := hlink
+  obtain ⟨steps0, s0, hstep0, hhalt0, hval0, hout0⟩ := hlinkEnt hwEnt hwOpst
+  obtain ⟨steps1, s1, hstep1, hhalt1, hcost1, _⟩ := hrunEnt { arrays := [inner.wireWords], scalars := [] } hwEnt hwOpst hdom
+  change stepN steps1 (initPureState bin { arrays := [inner.wireWords], scalars := [] } hwEnt hwOpst) = some s1 at hstep1
   have hnoCode : ∀ (st : MachineState),
       st.code = loadWords CODE_BASE bin → st.pc = HALT_ADDR → step st = none := by
     intro st hcode hpc

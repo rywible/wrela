@@ -96,7 +96,7 @@ def _ensure_wrela_cli_binary() -> Path:
     candidate = REPO_ROOT / "target" / "debug" / "wrela"
     if not candidate.is_file():
         proc = subprocess.run(
-            ["bash", str(REPO_ROOT / "tools" / "run_guarded.sh"), "cargo", "build", "-p", "wrela-cli"],
+            ["bash", str(REPO_ROOT / "scripts" / "run_guarded.sh"), "cargo", "build", "-p", "wrela-cli"],
             cwd=REPO_ROOT,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -259,7 +259,7 @@ def _check_shadow_escape(wrela_bin: Path) -> HardeningResult:
     # Run the live `wrela-serve` capture-only shadow isolation test proving ZERO shadow effects escape!
     proc = subprocess.run(
         [
-            "bash", str(REPO_ROOT / "tools" / "run_guarded.sh"),
+            "bash", str(REPO_ROOT / "scripts" / "run_guarded.sh"),
             "cargo", "test", "-p", "wrela-serve", "--test", "shadow_telemetry_tests",
             "live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_semantic_diffs",
             "--", "--nocapture",

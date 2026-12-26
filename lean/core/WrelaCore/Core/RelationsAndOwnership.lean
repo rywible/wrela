@@ -539,65 +539,23 @@ def countUsageQty (id : Nat) : List Nat → Qty
   | []      => .zero
   | x :: xs => (if x == id then Qty.one else Qty.zero) + countUsageQty id xs
 
-private theorem countUsageQty_eq_zero_of_not_mem (id : Nat) (uses : List Nat)
-    (h : id ∉ uses) : countUsageQty id uses = .zero := by
+/-- The quantitative judgment reflects the ordinary trace multiplicity exactly, not just
+    the two special cases of missing and repeated handles. -/
+theorem countUsageQty_one_iff (id : Nat) (uses : List Nat) :
+    countUsageQty id uses = .one ↔ uses.count id = 1 := by
+  suffices countUsageQty id uses = (match uses.count id with
+      | 0 => Qty.zero | 1 => Qty.one | _ => Qty.omega) by
+    rw [this]; cases uses.count id with
+    | zero => simp
+    | succ n => cases n <;> simp
   induction uses with
   | nil => rfl
   | cons x xs ih =>
-    have hne : x ≠ id := fun heq => h (heq ▸ List.Mem.head xs)
-    have hnot : id ∉ xs := fun hmem => h (List.Mem.tail x hmem)
-    unfold countUsageQty
-    have hbeq : (x == id) = false := beq_false_of_ne hne
-    rw [hbeq]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [ih hnot]
-    rfl
-
-private theorem countUsageQty_ne_zero_of_mem (id : Nat) (uses : List Nat)
-    (h : id ∈ uses) : countUsageQty id uses ≠ .zero := by
-  induction uses with
-  | nil => cases h
-  | cons x xs ih =>
-    unfold countUsageQty
-    by_cases hxeq : x = id
-    · subst hxeq
-      simp only [beq_self_eq_true, ↓reduceIte]
-      cases countUsageQty x xs <;> decide
-    · have hbeq : (x == id) = false := beq_false_of_ne hxeq
-      rw [hbeq]
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [Qty.zero_add]
-      cases h with
-      | head _ => exact absurd rfl hxeq
-      | tail _ hmem => exact ih hmem
-
-private theorem countUsageQty_omega_of_count_ge_two (id : Nat) (uses : List Nat)
-    (h : 2 ≤ uses.count id) : countUsageQty id uses = .omega := by
-  induction uses with
-  | nil => simp at h
-  | cons x xs ih =>
-    unfold countUsageQty
-    by_cases hxeq : x = id
-    · subst hxeq
-      simp only [beq_self_eq_true, ↓reduceIte]
-      rw [List.count_cons_self] at h
-      have hpos : 1 ≤ xs.count x := by omega
-      have hmem : x ∈ xs := List.count_pos_iff.mp (by omega)
-      have hnz := countUsageQty_ne_zero_of_mem x xs hmem
-      cases hq : countUsageQty x xs with
-      | zero => exact absurd hq hnz
-      | one => rfl
-      | omega => rfl
-    · have hbeq : (x == id) = false := beq_false_of_ne hxeq
-      rw [hbeq]
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [Qty.zero_add]
-      have hcount : (x :: xs).count id = xs.count id := by
-        rw [List.count_cons]
-        have hbeq' : (x == id) = false := beq_false_of_ne hxeq
-        simp [hbeq']
-      rw [hcount] at h
-      exact ih h
+    rw [countUsageQty, List.count_cons, ih]
+    cases x == id <;> simp only [Bool.false_eq_true, ↓reduceIte, Qty.zero_add, Nat.add_zero]
+    cases xs.count id with
+    | zero => rfl
+    | succ n => cases n <;> rfl
 
 /-- Linear resource context & consumption judgment (requiring explicit `outSec` with zero default):
     1. Resource IDs in `ctx` are strictly unique (`(ctx.map Prod.fst).Nodup`), blocking duplicate-ID
@@ -611,29 +569,28 @@ def LinearUsageOk (ctx : List (Nat × GradedType)) (uses : List Nat)
   (∀ id ∈ uses, (∃ ty, (id, ty) ∈ ctx) ∧ ∀ ty, (id, ty) ∈ ctx → SecGrade.le ty.sec outSec) ∧
   (∀ entry ∈ ctx, Qty.subuse (countUsageQty entry.1 uses) entry.2.qty)
 
-/-- Adversarial linear double-use rejection: consuming a `Qty.one` resource twice (or more)
-    violates `LinearUsageOk`! -/
+/-- Exactly once for every linear binding in an arbitrary mixed-grade context. -/
+theorem LinearUsageOk.exactly_once {ctx : List (Nat × GradedType)} {uses : List Nat}
+    {outSec : SecGrade} (h : LinearUsageOk ctx uses outSec) {id : Nat} {ty : GradedType}
+    (hmem : (id, ty) ∈ ctx) (hlin : ty.qty = .one) : uses.count id = 1 := by
+  apply (countUsageQty_one_iff id uses).mp
+  have hsub := h.2.2 (id, ty) hmem
+  dsimp only at hsub
+  rw [hlin] at hsub
+  exact hsub.resolve_right (by decide)
+
 theorem linear_double_use_rejected (ctx : List (Nat × GradedType)) (id : Nat)
     (ty : GradedType) (uses : List Nat) (outSec : SecGrade)
     (hmem : (id, ty) ∈ ctx) (hlin : ty.qty = .one) (hdup : 2 ≤ uses.count id) :
     ¬ LinearUsageOk ctx uses outSec := by
-  intro ⟨_, _, hqty⟩
-  have hsub := hqty (id, ty) hmem
-  dsimp only at hsub
-  rw [hlin, countUsageQty_omega_of_count_ge_two id uses hdup] at hsub
-  rcases hsub with h | h <;> cases h
+  intro h; rw [h.exactly_once hmem hlin] at hdup; omega
 
-/-- Adversarial linear leak rejection: dropping a `Qty.one` resource unused (`id ∉ uses`)
-    violates `LinearUsageOk`! -/
 theorem linear_leak_rejected (ctx : List (Nat × GradedType)) (id : Nat)
     (ty : GradedType) (uses : List Nat) (outSec : SecGrade)
     (hmem : (id, ty) ∈ ctx) (hlin : ty.qty = .one) (hunused : id ∉ uses) :
     ¬ LinearUsageOk ctx uses outSec := by
-  intro ⟨_, _, hqty⟩
-  have hsub := hqty (id, ty) hmem
-  dsimp only at hsub
-  rw [hlin, countUsageQty_eq_zero_of_not_mem id uses hunused] at hsub
-  rcases hsub with h | h <;> cases h
+  intro h
+  exact hunused (List.count_pos_iff.mp (by rw [h.exactly_once hmem hlin]; decide))
 
 /-- Valid linear single-use theorem: consuming a `Qty.one` resource exactly once satisfies
     `LinearUsageOk` whenever its secrecy grade flows into `outSec`. -/

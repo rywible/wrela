@@ -14,6 +14,7 @@
       ZERO `native_decide` / `bv_decide`, ZERO floats.
 -/
 import WrelaCore
+import WrelaCI.Admission
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -41,6 +42,8 @@ import WrelaTargets.Domains.Reversible
 import WrelaTargets.Domains.PopulationCrn
 
 namespace WrelaCI.All
+
+open WrelaCore.Constitution.ExtendedSpec WrelaCore.Core.RelationsAndOwnership
 
 /-- Unified cross-ecosystem sanity theorem referencing flagship proved theorems from EVERY
     landed layer across `WrelaCore` and `WrelaTargets`:
@@ -93,6 +96,18 @@ theorem wrela_all_sanity_check :
     WrelaCore.Core.RelationsAndOwnership.SelfStabilizing 1
       WrelaCore.Core.RelationsAndOwnership.auctionRecoverInv
       WrelaCore.Core.RelationsAndOwnership.auctionRecoverStep ∧
+    (∀ ctx uses level id ty, LinearUsageOk ctx uses level → (id, ty) ∈ ctx → ty.qty = .one →
+      uses.count id = 1) ∧
+    (∀ ss es ty, 0 < ExtType.linSlots ss es ty ↔ ExtType.isLinearIn ss es ty = true) ∧
+    (∀ (d : ExtMachineSpec) (h : ExtHandlerDef) words cb hooks st args cmd (tape : Option WrelaCore.Core.HyperProbReflect.EntropyTape)
+       hwEnt hwOpst k (s : WrelaCore.Isa.Rv64.MachineState) (out : ExtMachineOut),
+      TotalCorrectExtMachine d words cb hooks → extMachineDomain d st hooks → extCmdArgsValid d cmd args →
+      lookupExtHandler d.handlers cmd.toNat = some h → d.entropies.isEmpty = tape.isNone →
+      WrelaCore.Isa.Rv64.stepN k (initExtMachineState d words st cmd args tape hwEnt hwOpst) = some s →
+      s.pc = WrelaCore.Isa.Rv64.HALT_ADDR → decodeExtMachineOut d (extCmdOkTy d cmd) s = some out →
+      out.status = 0#64 →
+      ExtType.linSlots d.structs d.enums h.okTy + (out.effects.map (fun e => extEffectSlots d e.name e.tag)).sum ≤
+        extParamSlots d.structs d.enums h.params + extAllocationCredit d h) ∧
     -- 4. Core #6–#8: Hyperproperties, Pearl Causality, ZK Witness Hiding
     WrelaCore.Core.HyperProbReflect.ConstantTimeNI
       (fun (a b : WrelaCore.Semantics.U64 × WrelaCore.Semantics.U64) => a.1 = b.1)
@@ -342,6 +357,10 @@ theorem wrela_all_sanity_check :
   , WrelaCore.Core.RelationsAndOwnership.rleBiRel_roundTripSound
   , WrelaCore.Core.RelationsAndOwnership.rmq_pg_worker_no_double_write
   , WrelaCore.Core.RelationsAndOwnership.auction_recover_within_1_step
+  , fun _ _ _ _ _ usage mem grade => usage.exactly_once mem grade
+  , ExtType.linSlots_pos
+  , fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ tc dom args dispatch mode run halt decode ok =>
+      tc.slot_bound dom args dispatch mode run halt decode ok
   , WrelaCore.Core.HyperProbReflect.ctConstTimeProg_constantTimeNI
   , WrelaCore.Core.HyperProbReflect.xorCommit_zkWitnessHiding
   , WrelaCore.Constitution.Lift.gardenOfEden_fails_init_nonVacuous
