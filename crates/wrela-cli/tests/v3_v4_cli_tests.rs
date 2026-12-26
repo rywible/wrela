@@ -1170,8 +1170,8 @@ fn cli_live_six_kernel_refute_and_lift_receipt() {
     fs::write(
         &sorry_lean,
         format!(
-            "import Wrela.Constitution.Lift\n\
-theorem spec_impossible : Wrela.Constitution.Lift.SpecImpossible {garden_term} := sorry\n"
+            "import WrelaCore.Constitution.Lift\n\
+theorem spec_impossible : WrelaCore.Constitution.Lift.SpecImpossible {garden_term} := sorry\n"
         ),
     )
     .unwrap();
@@ -1194,10 +1194,10 @@ theorem spec_impossible : Wrela.Constitution.Lift.SpecImpossible {garden_term} :
     // Now run a real sorry-free, axiom-free `SpecImpossible` proof through 6/6 kernels!
     let valid_refute_lean = tmp.join("garden_refute.lean");
     let refute_src = format!(
-        r#"import Wrela.Constitution.Lift
+        r#"import WrelaCore.Constitution.Lift
 
-open Wrela.Semantics
-open Wrela.Constitution.Lift
+open WrelaCore.Semantics
+open WrelaCore.Constitution.Lift
 
 private def gSpec : MachineSpecDef where
   fields :=
@@ -1271,7 +1271,7 @@ private theorem gSpec_reachable_phase_zero (st : List U64)
         exact absurd hst (by decide)
 
 theorem spec_impossible :
-    Wrela.Constitution.Lift.SpecImpossible {garden_term} := by
+    WrelaCore.Constitution.Lift.SpecImpossible {garden_term} := by
   refine Or.inr (fun ⟨_, _, hall⟩ => ?_)
   have h1mem : ({{ cmdId := 1, argCount := 1, requires := [.cmp .eq (.state 0 (.lit 0#64)) (.lit 1#64), .cmp .gt (.scalar 0) (.lit 0#64)], updates := [{{ fieldIdx := 1, elemIdx := .lit 0#64, value := .scalar 0 }}], emits := [], reply := .state 1 (.lit 0#64) }} : HandlerDef) ∈ gSpec.handlers := by
     simp [gSpec]
@@ -1855,7 +1855,7 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
     let dummy_bin = tmp.join("dummy.bin");
     fs::write(&dummy_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
     let dummy_sol = tmp.join("dummy.lean");
-    fs::write(&dummy_sol, "import Wrela.Constitution.Bridge\n").unwrap();
+    fs::write(&dummy_sol, "import WrelaCore.Constitution.Bridge\n").unwrap();
 
     let vocab_spec = "specs/v3/vocab_postgres.wrela";
     for (label, args) in [
@@ -2205,15 +2205,15 @@ fn build_v3_bytes_len_solution_lean(
 ) -> String {
     let cost_literal = cost.to_lean_literal();
     format!(
-        r#"import Wrela.Constitution.V3Semantics
+        r#"import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Isa.Rv64
-open Wrela.Constitution
-open Wrela.Constitution.V3Semantics
+open WrelaCore.Isa.Rv64
+open WrelaCore.Constitution
+open WrelaCore.Constitution.ExtendedSpec
 
 def candidateWords : List (BitVec 32) := [0x00058513#32, 0x00008067#32]
 
-def candidateCostBound : Wrela.Constitution.CostBound := {cost_literal}
+def candidateCostBound : WrelaCore.Constitution.CostBound := {cost_literal}
 
 theorem candidate_words_exact :
     candidateWords = [0x00058513#32, 0x00008067#32] := rfl
@@ -2236,27 +2236,27 @@ private theorem candidateWords_noSeed : ∀ w ∈ candidateWords, isSeedWord w =
   · rw [← enc_jalr_eq]; exact isSeedWord_encode (.JALR .x0 .x1 0#12) trivial
 
 theorem candidate_total_correct :
-    Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({spec_term}) candidateWords candidateCostBound := by
-  refine totalCorrectV3Spec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed ⟨trivial, (fun _ hm => by cases hm)⟩ ?_
+    WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({spec_term}) candidateWords candidateCostBound := by
+  refine totalCorrectExtSpec_pure_of_noSeed (by decide) (by decide) candidateWords_noSeed ⟨trivial, (fun _ hm => by cases hm)⟩ ?_
   intro inp hdom
   rcases inp with _ | ⟨v, _ | _⟩
   · cases hdom.2.2.1.1
   · cases v with
     | bytes bs =>
-      let d : V3PureSpec :=
+      let d : ExtPureSpec :=
         {{ name := "bytes_len_v3", params := [], structs := [], enums := [], defs := [], vocabs := [],
            inputs := [{{ name := "data", ty := .bytes 1 4 }}],
            outputs := [{{ name := "n", ty := .u64 }}],
            entropies := [], requires := [],
            ensures := [.binOp .eq (.var "n") (.len (.var "data"))],
            tie := .any, hypers := [] }}
-      let init0 := initV3PureState d candidateWords [.bytes bs] none
+      let init0 := initExtPureState d candidateWords [.bytes bs] none
       have hc0 : init0.code init0.pc = some (encode (.ADDI .x10 .x11 0#12)) := by
         rw [enc_addi_eq]
-        simpa [init0, initV3PureState, candidateWords] using loadWords_at CODE_BASE candidateWords 0 (by decide)
+        simpa [init0, initExtPureState, candidateWords] using loadWords_at CODE_BASE candidateWords 0 (by decide)
       have hc1 : init0.code (CODE_BASE + 4#64) = some (encode (.JALR .x0 .x1 0#12)) := by
         rw [enc_jalr_eq]
-        simpa [init0, initV3PureState, candidateWords] using loadWords_at CODE_BASE candidateWords 1 (by decide)
+        simpa [init0, initExtPureState, candidateWords] using loadWords_at CODE_BASE candidateWords 1 (by decide)
       have hs0 := step_ADDI init0 .x10 .x11 0#12 hc0
       let s1 := ((init0.setReg .x10 (init0.getReg .x11 + BitVec.signExtend 64 0#12)).setPC
         (init0.pc + 4#64)).addCost {{ alu := 1 }}
@@ -2264,7 +2264,7 @@ theorem candidate_total_correct :
       have hs1c : s1.code s1.pc = some (encode (.JALR .x0 .x1 0#12)) := by
         rw [hs1pc]; simpa [s1] using hc1
       have hs1x1 : s1.getReg .x1 = HALT_ADDR := by
-        simp [s1, init0, initV3PureState, MachineState.getReg, MachineState.setReg]
+        simp [s1, init0, initExtPureState, MachineState.getReg, MachineState.setReg]
       have halign : isAlignedPC ((s1.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64) = true := by
         rw [hs1x1]; decide
       have hs1 := step_JALR s1 .x0 .x1 0#12 hs1c halign
@@ -2284,14 +2284,14 @@ theorem candidate_total_correct :
       have hx10 : s2.getReg .x10 = BitVec.ofNat 64 bs.length := by
         have hse0 : BitVec.signExtend 64 0#12 = 0#64 := by decide
         simp [s2, s1, MachineState.getReg, MachineState.setReg, hx11, hse0]
-      have hdec : decodeV3PureOut d s2 = some [.u64 (BitVec.ofNat 64 bs.length)] := by
-        simp [decodeV3PureOut, d, isV3SingleScalarType, V3_TYPE_FUEL, decodeV3Val, decodeV3ValAux,
+      have hdec : decodeExtPureOut d s2 = some [.u64 (BitVec.ofNat 64 bs.length)] := by
+        simp [decodeExtPureOut, d, isExtSingleScalarType, EXT_TYPE_FUEL, decodeExtVal, decodeExtValAux,
               hx10]
-      have hcost : s2.cost.le (candidateCostBound.eval (v3PureInputSize d [.bytes bs])) := by
+      have hcost : s2.cost.le (candidateCostBound.eval (extPureInputSize d [.bytes bs])) := by
         unfold CostVec.le
-        simp [s2, s1, init0, initV3PureState, CostVec.zero, MachineState.addCost,
+        simp [s2, s1, init0, initExtPureState, CostVec.zero, MachineState.addCost,
               candidateCostBound, CostBound.eval, AxisBound.eval]
-      have hspec : v3PureSpecHolds d [.bytes bs] [.u64 (BitVec.ofNat 64 bs.length)] none := by
+      have hspec : extPureSpecHolds d [.bytes bs] [.u64 (BitVec.ofNat 64 bs.length)] none := by
         refine ⟨⟨rfl, fun i hi _ => ?_⟩, ?_⟩
         · have hi0 : i = 0 := by simp [d] at hi; omega
           subst hi0
@@ -2299,37 +2299,37 @@ theorem candidate_total_correct :
         · intro ens hens
           simp only [d, List.mem_singleton] at hens
           subst hens
-          simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv, d]
-          have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL (V3Expr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
-          simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params, lookupStr, v3ValEqAux]
+          simp only [evalExtPred, EXT_EVAL_FUEL, evalExtPredValAux, extPureEnv, d]
+          have hq : extExprHasTypedQuantIn [] EXT_QUANT_SCAN_FUEL (ExtExpr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
+          simp [hq, evalExtExpr, extEntropyBindings, ExtEnv.lookup, evalExtParams, lookupStr, extValEqAux]
       have hblen : 1 ≤ bs.length ∧ bs.length ≤ 4 := by
         have hty := hdom.2.2.1.2 0 (by simp) (by simp)
-        simp [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] at hty
+        simp [ExtVal.hasType, EXT_TYPE_FUEL, ExtVal.hasTypeBool] at hty
         omega
-      have hencMem : (v3PureEncodeInputs d [.bytes bs]).1.length ≤ V3_IN_MAX_WORDS := by
+      have hencMem : (extPureEncodeInputs d [.bytes bs]).1.length ≤ EXT_IN_MAX_WORDS := by
         rcases bs with _ | ⟨b0, _ | ⟨b1, _ | ⟨b2, _ | ⟨b3, _ | _⟩⟩⟩⟩ <;>
-          simp [d, v3PureEncodeInputs, v3PureEncodeInputs.go, encodeV3Val, encodeV3ValAux,
-                V3_TYPE_FUEL, isV3MemoryArgType, isV3SingleScalarType,
-                Wrela.Core.DataAndStreams.packBytesToU64,
-                Wrela.Core.DataAndStreams.packChunksLE, V3_IN_MAX_WORDS] at hblen ⊢
-      have hencMeta : (v3PureEncodeInputs d [.bytes bs]).2.length ≤ 5 := by
-        simp [d, v3PureEncodeInputs, v3PureEncodeInputs.go, isV3MemoryArgType,
-              isV3SingleScalarType, V3_TYPE_FUEL, V3Type.unwrapGraded]
+          simp [d, extPureEncodeInputs, extPureEncodeInputs.go, encodeExtVal, encodeExtValAux,
+                EXT_TYPE_FUEL, isExtMemoryArgType, isExtSingleScalarType,
+                WrelaCore.Core.DataAndStreams.packBytesToU64,
+                WrelaCore.Core.DataAndStreams.packChunksLE, EXT_IN_MAX_WORDS] at hblen ⊢
+      have hencMeta : (extPureEncodeInputs d [.bytes bs]).2.length ≤ 5 := by
+        simp [d, extPureEncodeInputs, extPureEncodeInputs.go, isExtMemoryArgType,
+              isExtSingleScalarType, EXT_TYPE_FUEL, ExtType.unwrapGraded]
       exact ⟨hencMem, hencMeta, 2, s2, [.u64 (BitVec.ofNat 64 bs.length)], hstepN, hpc2, hcost, hdec, hspec⟩
     | _ =>
       have hty := hdom.2.2.1.2 0 (by simp) (by simp)
-      simp [V3Val.hasType, V3_TYPE_FUEL, V3Val.hasTypeBool] at hty
+      simp [ExtVal.hasType, EXT_TYPE_FUEL, ExtVal.hasTypeBool] at hty
   · cases hdom.2.2.1.1
 
 theorem candidate_budget_ok :
-    Wrela.Constitution.V3Semantics.WithinBudgetV3Spec ({spec_term}) ({deploy_term}) candidateCostBound := by
+    WrelaCore.Constitution.ExtendedSpec.WithinBudgetExtSpec ({spec_term}) ({deploy_term}) candidateCostBound := by
   refine ⟨by decide, by decide, by decide, ?_, trivial, trivial, trivial, trivial, trivial, trivial⟩
   intro n hlo hhi
   simp [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
-        Wrela.Semantics.BudgetExpr.eval, candidateCostBound, Wrela.Semantics.ceilDiv]
+        WrelaCore.Semantics.BudgetExpr.eval, candidateCostBound, WrelaCore.Semantics.ceilDiv]
 
 theorem spec_non_vacuous :
-    Wrela.Constitution.V3Semantics.NonVacuousV3 ({spec_term}) := by
+    WrelaCore.Constitution.ExtendedSpec.NonVacuousExt ({spec_term}) := by
   refine ⟨by decide, by decide, (fun _ _ _ hr => by cases hr), ?_, ?_⟩
   · refine ⟨[.bytes [0]], none, [.u64 1#64], rfl, ?_, ?_⟩
     · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
@@ -2343,9 +2343,9 @@ theorem spec_non_vacuous :
       · intro ens hens
         simp only [List.mem_singleton] at hens
         subst hens
-        simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv]
-        have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL (V3Expr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
-        simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params, lookupStr, v3ValEqAux]
+        simp only [evalExtPred, EXT_EVAL_FUEL, evalExtPredValAux, extPureEnv]
+        have hq : extExprHasTypedQuantIn [] EXT_QUANT_SCAN_FUEL (ExtExpr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
+        simp [hq, evalExtExpr, extEntropyBindings, ExtEnv.lookup, evalExtParams, lookupStr, extValEqAux]
   · refine ⟨[.bytes [0]], none, [.u64 0#64], rfl, ?_, ⟨rfl, fun i hi _ => ?_⟩, ?_⟩
     · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
       have hi0 : i = 0 := by simp at hi; omega
@@ -2356,9 +2356,9 @@ theorem spec_non_vacuous :
       rfl
     · intro hbad
       have h0 := hbad.2 _ (List.mem_singleton.mpr rfl)
-      simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv] at h0
-      have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL (V3Expr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
-      simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params, lookupStr, v3ValEqAux] at h0
+      simp only [evalExtPred, EXT_EVAL_FUEL, evalExtPredValAux, extPureEnv] at h0
+      have hq : extExprHasTypedQuantIn [] EXT_QUANT_SCAN_FUEL (ExtExpr.binOp .eq (.var "n") (.len (.var "data"))) = false := by decide
+      simp [hq, evalExtExpr, extEntropyBindings, ExtEnv.lookup, evalExtParams, lookupStr, extValEqAux] at h0
 "#
     )
 }
@@ -2377,7 +2377,7 @@ fn cli_live_v3_native_try_proof_admit_deploy_separation_cheats_and_refute() {
     let dummy_bin = tmp.join("dummy.bin");
     fs::write(&dummy_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
     let dummy_sol = tmp.join("dummy.lean");
-    fs::write(&dummy_sol, "import Wrela.Constitution.V3Semantics\n").unwrap();
+    fs::write(&dummy_sol, "import WrelaCore.Constitution.ExtendedSpec\n").unwrap();
     for args in [
         vec![
             "admit",
@@ -2483,10 +2483,10 @@ deploy bytes_len_v3 {
 
     let sorry_sol_path = tmp.join("BytesLenSorry.lean");
     let sorry_sol_src = format!(
-        "import Wrela.Constitution.V3Semantics\n\
+        "import WrelaCore.Constitution.ExtendedSpec\n\
 def candidateWords : List (BitVec 32) := [0x00058513#32, 0x00008067#32]\n\
-def candidateCostBound : Wrela.Constitution.CostBound := {}\n\
-theorem candidate_total_correct : Wrela.Constitution.V3Semantics.TotalCorrectV3Spec ({}) candidateWords candidateCostBound := sorry\n",
+def candidateCostBound : WrelaCore.Constitution.CostBound := {}\n\
+theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtSpec ({}) candidateWords candidateCostBound := sorry\n",
         cost1.to_lean_literal(),
         checked_v1.emit_v3_spec_lean().unwrap()
     );
@@ -2770,29 +2770,29 @@ deploy impossible_bytes_v3_cli {
 
     let imp_sol_path = tmp.join("ImpossibleBytesV3Refute.lean");
     let imp_sol_src = format!(
-        r#"import Wrela.Constitution.V3Semantics
+        r#"import WrelaCore.Constitution.ExtendedSpec
 
-open Wrela.Constitution.V3Semantics
+open WrelaCore.Constitution.ExtendedSpec
 
 theorem spec_impossible :
-    Wrela.Constitution.V3Semantics.SpecImpossibleV3 ({imp_spec_term}) := by
+    WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt ({imp_spec_term}) := by
   refine Or.inl ⟨[.bytes [0, 0]], ?_, ?_⟩
   · refine ⟨by decide, (fun _ hp => by cases hp), ⟨rfl, fun i hi _ => ?_⟩, (fun _ hr => by cases hr)⟩
     have hi0 : i = 0 := by simp at hi; omega
     subst hi0
     rfl
   · intro out hvalid
-    have hens := v3PureSpecHolds_implies_ensures hvalid
+    have hens := extPureSpecHolds_implies_ensures hvalid
     rcases out with _ | ⟨ov, _ | _⟩
     · cases hens.1.1
     · have h0 := hens.2 _ (List.mem_singleton.mpr rfl)
-      simp only [evalV3Pred, V3_EVAL_FUEL, evalV3PredValAux, v3PureEnv] at h0
-      have hq : v3ExprHasTypedQuantIn [] V3_QUANT_SCAN_FUEL
-          (V3Expr.binOp .and
-            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 0#64)) ((V3Expr.var "b").index (.u64Lit 1#64)))
-            (V3Expr.binOp .lt ((V3Expr.var "b").index (.u64Lit 1#64)) ((V3Expr.var "b").index (.u64Lit 0#64)))) = false := by decide
-      simp [hq, evalV3Expr, v3EntropyBindings, V3Env.lookup, evalV3Params,
-            lookupStr, v3ValOrd, v3ValToNat?] at h0
+      simp only [evalExtPred, EXT_EVAL_FUEL, evalExtPredValAux, extPureEnv] at h0
+      have hq : extExprHasTypedQuantIn [] EXT_QUANT_SCAN_FUEL
+          (ExtExpr.binOp .and
+            (ExtExpr.binOp .lt ((ExtExpr.var "b").index (.u64Lit 0#64)) ((ExtExpr.var "b").index (.u64Lit 1#64)))
+            (ExtExpr.binOp .lt ((ExtExpr.var "b").index (.u64Lit 1#64)) ((ExtExpr.var "b").index (.u64Lit 0#64)))) = false := by decide
+      simp [hq, evalExtExpr, extEntropyBindings, ExtEnv.lookup, evalExtParams,
+            lookupStr, extValOrd, extValToNat?] at h0
     · cases hens.1.1
 "#
     );

@@ -472,7 +472,7 @@ pub fn reject_v3_behavior_for_v2_only_path(
     if checked.v3_meta.has_v3_plus_behavior {
         return Err(format!(
             "`wrela {subcommand}` only supports v2 behavioral specifications (including v2 specs with v3 `deploy` blocks): \
-             v3+ behavioral specification '{}' (kind={}) uses native Wrela.Constitution.V3Semantics and cannot use v2-only wire/lift paths",
+             v3+ behavioral specification '{}' (kind={}) uses native WrelaCore.Constitution.ExtendedSpec and cannot use v2-only wire/lift paths",
             checked.name(),
             crate::cmd_v3::extended_spec_kind_str(checked.v3_meta.spec_kind)
         ));
@@ -502,7 +502,7 @@ pub fn spec_allows_zkr(checked: &CheckedSpec) -> bool {
 /// Fails closed when a v2 behavioral specification (`!has_v3_plus_behavior`) attaches v3
 /// `deploy` resource/optimization/topology clauses (`erased_bits`, `queries`, `delta_len`,
 /// `deadline_ns`, `jitter_ns`, `optimize`, `topology`, `expected_steps`) that v2
-/// `Wrela.Constitution.WithinBudget` does NOT prove or enforce!
+/// `WrelaCore.Constitution.WithinBudget` does NOT prove or enforce!
 pub fn reject_unverified_v3_deploy_clauses_on_v2(
     checked: &CheckedSpec,
     subcommand: &str,
@@ -538,7 +538,7 @@ pub fn reject_unverified_v3_deploy_clauses_on_v2(
     if !unverified.is_empty() {
         return Err(format!(
             "`wrela {subcommand}` refuses to accept v2 specification '{}' with unverified v3 deploy resource clause(s) [{}]: \
-             v2 WithinBudget does not verify these deploy constraints (migrate spec to native v3 V3Semantics or remove unverified clauses)",
+             v2 WithinBudget does not verify these deploy constraints (migrate spec to native ExtendedSpec or remove unverified clauses)",
             checked.name(),
             unverified.join(", ")
         ));

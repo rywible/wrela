@@ -204,7 +204,7 @@ fn validate_compiler_out_dir(
             abs_repo.display()
         ));
     }
-    for subtree in ["Wrela", "crates", "wrela", "target"] {
+    for subtree in ["lean", "crates", "wrela", "target"] {
         let protected = abs_repo.join(subtree);
         if abs_out.starts_with(&protected) || protected.starts_with(abs_out) {
             return Err(format!(
@@ -347,7 +347,7 @@ pub fn invoke_compiler(
 }
 
 /// Decodes a Stage-2 verified compiler `OUT_BASE[0..x11]` buffer matching
-/// `Wrela.Constitution.Bridge.decodeCompilerOutWire` bit-for-bit:
+/// `WrelaCore.Constitution.Bridge.decodeCompilerOutWire` bit-for-bit:
 /// `outBound (20 words) ++ [outWordCount] ++ packedOutWords` (exact length match).
 pub fn decode_compiler_out_wire(out_wire: &[u64]) -> Result<(Vec<u32>, CostBound), String> {
     if out_wire.len() < 21 {

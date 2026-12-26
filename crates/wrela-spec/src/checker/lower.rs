@@ -221,7 +221,7 @@ pub(super) fn check_pure_spec(
         DEFAULT_PURE_BUDGET,
     )?;
 
-    // Direct open-world AST lowering into Wrela.Semantics.PureSpecDef.
+    // Direct open-world AST lowering into WrelaCore.Semantics.PureSpecDef.
     let lower_ctx = LowerCtx::Pure {
         arrays: &array_index_map,
         scalars: &scalar_index_map,

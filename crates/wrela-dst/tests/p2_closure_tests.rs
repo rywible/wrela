@@ -275,7 +275,7 @@ fn admit_binary(
 }
 
 // ===========================================================================
-// 1. ALL 5 `rv64_cost.rs` ISA Divergences vs `Wrela/Isa/Rv64.lean`
+// 1. ALL 5 `rv64_cost.rs` ISA Divergences vs `lean/core/WrelaCore/Isa/Rv64.lean`
 // ===========================================================================
 
 #[test]

@@ -65,7 +65,7 @@ pub const DEFAULT_COMPOSE_BUDGET: BudgetExpr = BudgetExpr {
     const_val: 4096,
 };
 
-/// Total floor binary logarithm matching `Wrela.Semantics.natLog2`.
+/// Total floor binary logarithm matching `WrelaCore.Semantics.natLog2`.
 /// Returns `0` for `n == 0` and `floor(log2(n))` for `n >= 1`.
 pub const fn nat_log2(n: u64) -> u64 {
     if n == 0 {
@@ -132,7 +132,7 @@ impl fmt::Display for Type {
     }
 }
 
-/// Total unsigned 64-bit arithmetic and bitwise operator matching `Wrela.Semantics.ArithOp`.
+/// Total unsigned 64-bit arithmetic and bitwise operator matching `WrelaCore.Semantics.ArithOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArithOp {
     Add,
@@ -167,7 +167,7 @@ impl ArithOp {
     }
 }
 
-/// Unsigned 64-bit comparison operator matching `Wrela.Semantics.CmpOp`.
+/// Unsigned 64-bit comparison operator matching `WrelaCore.Semantics.CmpOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CmpOp {
     Eq,
@@ -214,7 +214,7 @@ impl CmpOp {
     }
 }
 
-/// Tie-breaking policy matching `Wrela.Semantics.TiePolicy`.
+/// Tie-breaking policy matching `WrelaCore.Semantics.TiePolicy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TiePolicy {
     Any,
@@ -242,7 +242,7 @@ impl From<PickTiePolicy> for TiePolicy {
     }
 }
 
-/// Monotone rational / log / quadratic step-budget expression matching `Wrela.Semantics.BudgetExpr`.
+/// Monotone rational / log / quadratic step-budget expression matching `WrelaCore.Semantics.BudgetExpr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BudgetExpr {
     pub lin_num: u64,
@@ -336,7 +336,7 @@ impl BudgetExpr {
     }
 }
 
-/// Positional (de Bruijn) open-world `U64` expression matching `Wrela.Semantics.WExpr`.
+/// Positional (de Bruijn) open-world `U64` expression matching `WrelaCore.Semantics.WExpr`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WExpr {
     Lit(u64),
@@ -395,7 +395,7 @@ pub enum WExpr {
     },
 }
 
-/// Positional (de Bruijn) open-world boolean predicate matching `Wrela.Semantics.WPred`.
+/// Positional (de Bruijn) open-world boolean predicate matching `WrelaCore.Semantics.WPred`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WPred {
     Tt,
@@ -472,7 +472,7 @@ pub struct HandlerMeta {
     pub ok_type: Type,
 }
 
-/// Lowered bounded existential `pick` clause matching `Wrela.Semantics.PickDef`.
+/// Lowered bounded existential `pick` clause matching `WrelaCore.Semantics.PickDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredPickDef {
     pub lo: WExpr,
@@ -481,7 +481,7 @@ pub struct LoweredPickDef {
     pub tie: TiePolicy,
 }
 
-/// Lowered sequential state update matching `Wrela.Semantics.StateUpdate`.
+/// Lowered sequential state update matching `WrelaCore.Semantics.StateUpdate`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredStateUpdate {
     pub field_idx: usize,
@@ -489,14 +489,14 @@ pub struct LoweredStateUpdate {
     pub value: WExpr,
 }
 
-/// Lowered outbound effect emission matching `Wrela.Semantics.EmitDef`.
+/// Lowered outbound effect emission matching `WrelaCore.Semantics.EmitDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredEmitDef {
     pub tag: u64,
     pub args: Vec<WExpr>,
 }
 
-/// Lowered machine handler matching `Wrela.Semantics.HandlerDef`.
+/// Lowered machine handler matching `WrelaCore.Semantics.HandlerDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredHandlerDef {
     pub name: String,
@@ -512,7 +512,7 @@ pub struct LoweredHandlerDef {
     pub reply: WExpr,
 }
 
-/// Lowered routed effect edge matching `Wrela.Semantics.RouteEdge`.
+/// Lowered routed effect edge matching `WrelaCore.Semantics.RouteEdge`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredRouteEdge {
     pub src_child: usize,
@@ -522,7 +522,7 @@ pub struct LoweredRouteEdge {
     pub arg_map: Vec<usize>,
 }
 
-/// Lowered externally exposed handler matching `Wrela.Semantics.ExposedHandler`.
+/// Lowered externally exposed handler matching `WrelaCore.Semantics.ExposedHandler`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredExposedHandler {
     pub name: String,
@@ -535,7 +535,7 @@ pub struct LoweredExposedHandler {
     pub arg_map: Vec<usize>,
 }
 
-/// Lowered externally exposed effect matching `Wrela.Semantics.ExposedEffect`.
+/// Lowered externally exposed effect matching `WrelaCore.Semantics.ExposedEffect`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredExposedEffect {
     pub src_child: usize,
@@ -546,7 +546,7 @@ pub struct LoweredExposedEffect {
     pub param_names: Vec<String>,
 }
 
-/// Open-world directly lowered pure specification matching `Wrela.Semantics.PureSpecDef`.
+/// Open-world directly lowered pure specification matching `WrelaCore.Semantics.PureSpecDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredPureSpec {
     pub name: String,
@@ -564,7 +564,7 @@ pub struct LoweredPureSpec {
     pub budget: BudgetExpr,
 }
 
-/// Open-world directly lowered stateful machine matching `Wrela.Semantics.MachineSpecDef`.
+/// Open-world directly lowered stateful machine matching `WrelaCore.Semantics.MachineSpecDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredMachineSpec {
     pub name: String,
@@ -578,7 +578,7 @@ pub struct LoweredMachineSpec {
     pub budget: BudgetExpr,
 }
 
-/// Open-world directly lowered multi-machine composition matching `Wrela.Semantics.ComposeSpecDef`.
+/// Open-world directly lowered multi-machine composition matching `WrelaCore.Semantics.ComposeSpecDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoweredComposeSpec {
     pub name: String,
@@ -599,7 +599,7 @@ pub struct LoweredComposeSpec {
     pub budget: BudgetExpr,
 }
 
-/// Unified open-world lowered specification matching `Wrela.Semantics.WrelaSpec`.
+/// Unified open-world lowered specification matching `WrelaCore.Semantics.WrelaSpec`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoweredSpec {
     Pure(LoweredPureSpec),

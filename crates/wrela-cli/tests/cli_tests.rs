@@ -51,7 +51,7 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("lean-toolchain", b"leanprover/lean4:v4.37.1\n"),
         ("lakefile.toml", b"name = \"wrela\"\n"),
         ("lake-manifest.json", b"{\"version\":\"1.1.0\"}\n"),
-        ("Wrela.lean", b"import Wrela.Constitution.Bridge\n"),
+        ("lean/core/WrelaCore.lean", b"import WrelaCore.Constitution.Bridge\n"),
         (
             "Cargo.toml",
             b"[workspace]\nmembers = [\"crates/wrela-spec\", \"crates/wrela-gate\", \"crates/wrela-serve\", \"crates/wrela-dst\", \"crates/wrela-obs\", \"crates/wrela-cli\"]\n",
@@ -67,10 +67,11 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("wrela/GRAMMAR.md", b"# grammar\n"),
         ("docs/V3_V4_GRAMMAR_SPEC.md", b"# v3 v4 grammar\n"),
         ("wrela/defaults.wrela", real_defaults),
-        ("Wrela/Isa/Rv64.lean", b"-- isa\n"),
-        ("Wrela/Semantics.lean", b"-- semantics\n"),
-        ("Wrela/Constitution/Defaults.lean", b"-- defaults\n"),
-        ("Wrela/Constitution/Bridge.lean", b"-- bridge\n"),
+        ("lean/core/WrelaCore/Isa/Rv64.lean", b"-- isa\n"),
+        ("lean/core/WrelaCore/Semantics.lean", b"-- semantics\n"),
+        ("lean/core/WrelaCore/Constitution/Defaults.lean", b"-- defaults\n"),
+        ("lean/core/WrelaCore/Constitution/Bridge.lean", b"-- bridge\n"),
+        ("lean/targets/WrelaTargets/Isa/Quantum.lean", b"-- target\n"),
         ("crates/wrela-spec/src/lib.rs", b"pub fn s() {}\n"),
         ("crates/wrela-gate/src/lib.rs", b"pub fn g() {}\n"),
         ("crates/wrela-gate/src/tcb_policy.rs", b"pub fn tp() {}\n"),
@@ -435,7 +436,7 @@ spec demo_sum {
     assert!(err_tampered.contains("corrupt verified object"));
     fs::write(&obj_path, &orig).unwrap();
 
-    fs::write(repo.join("Wrela/Isa/Rv64.lean"), b"-- modified isa\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore/Isa/Rv64.lean"), b"-- modified isa\n").unwrap();
     let err_stale = run_cli_args(&[
         "run",
         "--spec",
@@ -1077,7 +1078,7 @@ fn cli_h2_admit_rejects_both_solution_lean_and_export_and_c1_detects_kid_drift()
     );
 
     verify_kernel_id_unchanged(&repo, kid_before).expect("unchanged TCB must pass");
-    fs::write(repo.join("Wrela/Semantics.lean"), b"-- modified mid-admission\n").unwrap();
+    fs::write(repo.join("lean/core/WrelaCore/Semantics.lean"), b"-- modified mid-admission\n").unwrap();
     let err_drift = verify_kernel_id_unchanged(&repo, kid_before)
         .expect_err("TCB drift mid-admission must fail closed");
     assert!(err_drift.contains("drifted"), "got: {err_drift}");
@@ -1714,7 +1715,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     );
     assert!(!forbidden_new_sub.exists());
 
-    for sub in ["Wrela", "wrela", "target"] {
+    for sub in ["lean", "wrela", "target"] {
         let err_tcb = invoke_compiler(&mat, &spec_path, &repo.join(sub), &repo, &cas)
             .expect_err("protected TCB/build subtree MUST be rejected");
         assert!(
@@ -2076,7 +2077,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             .contains("standalone")
     );
 
-    let plain_export = b"{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Wrela\"}}\n";
+    let plain_export = b"{\"in\":1,\"str\":{\"pre\":0,\"str\":\"WrelaCore\"}}\n";
     assert!(
         verify_modular_composition_export(plain_export)
             .unwrap_err()
@@ -2089,7 +2090,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     ] {
         // Floating unreachable const line MUST NOT satisfy modular verification!
         let floating_export = format!(
-            "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Wrela\"}}}}\n\
+            "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"WrelaCore\"}}}}\n\
              {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
              {{\"in\":3,\"str\":{{\"pre\":2,\"str\":\"{sym}\"}}}}\n\
              {{\"ie\":1,\"const\":{{\"levels\":[],\"name\":3}}}}\n"
@@ -2100,7 +2101,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         );
         // Reachable from `candidate_total_correct` MUST satisfy modular verification!
         let modular_export = format!(
-            "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Wrela\"}}}}\n\
+            "{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"WrelaCore\"}}}}\n\
              {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"Constitution\"}}}}\n\
              {{\"in\":3,\"str\":{{\"pre\":2,\"str\":\"{sym}\"}}}}\n\
              {{\"in\":4,\"str\":{{\"pre\":0,\"str\":\"candidate_total_correct\"}}}}\n\

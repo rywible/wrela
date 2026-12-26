@@ -56,10 +56,10 @@ fn all_five_existing_repo_specs_check_and_emit() {
         let chal = checked
             .emit_challenge_lean(&[0x0000_8067], &cost)
             .expect("Challenge.lean emission should succeed");
-        assert!(chal.contains("def candidateCostBound : Wrela.Constitution.CostBound := sorry"));
-        assert!(chal.contains("Wrela.Constitution.TotalCorrect"));
-        assert!(chal.contains("Wrela.Constitution.WithinBudget"));
-        assert!(chal.contains("Wrela.Constitution.NonVacuous"));
+        assert!(chal.contains("def candidateCostBound : WrelaCore.Constitution.CostBound := sorry"));
+        assert!(chal.contains("WrelaCore.Constitution.TotalCorrect"));
+        assert!(chal.contains("WrelaCore.Constitution.WithinBudget"));
+        assert!(chal.contains("WrelaCore.Constitution.NonVacuous"));
     }
 
     // Verify metadata details on seats & ledger.
@@ -202,7 +202,7 @@ fn v2_binary_search_with_require_and_log2_budget() {
     );
     assert_eq!(p.budget.eval(1024), 136);
     let lean = checked.emit_wrela_spec_lean();
-    assert!(lean.starts_with("(Wrela.Semantics.WrelaSpec.pure "));
+    assert!(lean.starts_with("(WrelaCore.Semantics.WrelaSpec.pure "));
     assert!(lean.contains("logMul := 12"));
     assert!(checked.english_audit.contains("Precondition:"));
 }
@@ -285,8 +285,8 @@ fn v2_array_output_dynamic_and_constant_indexing() {
     );
     let lean = checked.emit_wrela_spec_lean();
     assert!(lean.contains("outIsArray := true"));
-    assert!(lean.contains("Wrela.Semantics.ArithOp.bitXor"));
-    assert!(lean.contains("Wrela.Semantics.ArithOp.shr"));
+    assert!(lean.contains("WrelaCore.Semantics.ArithOp.bitXor"));
+    assert!(lean.contains("WrelaCore.Semantics.ArithOp.shr"));
 }
 
 #[test]
@@ -319,11 +319,11 @@ fn v2_rate_limiter_ephemeral_min_ite_let_old() {
     assert_eq!(checked.state_fields()[1].init_words, vec![0]);
 
     let lean = checked.emit_wrela_spec_lean();
-    assert!(lean.contains("Wrela.Semantics.WExpr.oldState 0"));
-    assert!(lean.contains("Wrela.Semantics.WExpr.oldState 1"));
-    assert!(lean.contains("Wrela.Semantics.WExpr.letIn"));
-    assert!(lean.contains("Wrela.Semantics.WExpr.ite"));
-    assert!(lean.contains("Wrela.Semantics.ArithOp.min"));
+    assert!(lean.contains("WrelaCore.Semantics.WExpr.oldState 0"));
+    assert!(lean.contains("WrelaCore.Semantics.WExpr.oldState 1"));
+    assert!(lean.contains("WrelaCore.Semantics.WExpr.letIn"));
+    assert!(lean.contains("WrelaCore.Semantics.WExpr.ite"));
+    assert!(lean.contains("WrelaCore.Semantics.ArithOp.min"));
     assert!(lean.contains("durable := false"));
 }
 
@@ -466,7 +466,7 @@ fn v2_payment_gateway_compose_lowering_and_behavior_id_sensitivity() {
     );
 
     let lean = checked.emit_wrela_spec_lean();
-    assert!(lean.starts_with("(Wrela.Semantics.WrelaSpec.compose "));
+    assert!(lean.starts_with("(WrelaCore.Semantics.WrelaSpec.compose "));
     assert!(lean.contains("argMap := [1, 2]"));
     assert!(lean.contains("maxHops := 4"));
 

@@ -470,7 +470,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
         if verify_jobs
             .iter()
-            .any(|j| j.ref_challenge.contains("import Wrela.Constitution.V3Semantics"))
+            .any(|j| j.ref_challenge.contains("import WrelaCore.Constitution.ExtendedSpec"))
         {
             sync_trusted_wrela_v3_semantics_oleans(&root).map_err(|e| e.to_string())?;
         } else {

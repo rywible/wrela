@@ -17,7 +17,6 @@ pub const FIXED_TCB_FILES: &[&str] = &[
     ".cargo/config.toml",
     "Cargo.lock",
     "Cargo.toml",
-    "Wrela.lean",
     "crates/wrela-cli/Cargo.toml",
     "crates/wrela-dst/Cargo.toml",
     "crates/wrela-gate/Cargo.toml",
@@ -28,6 +27,7 @@ pub const FIXED_TCB_FILES: &[&str] = &[
     "lake-manifest.json",
     "lakefile.toml",
     "lean-toolchain",
+    "lean/core/WrelaCore.lean",
     "wrela/GRAMMAR.md",
     "wrela/defaults.wrela",
 ];
@@ -36,14 +36,15 @@ pub const FIXED_TCB_FILES: &[&str] = &[
 /// statistical promotion heuristics (`policy.rs` — TCB archive/niche/MDL code lives in
 /// TCB-included `tcb_policy.rs`), held-out eval generation (`procgen.rs`),
 /// Z3 Intent Engine heuristic bridge (`intent.rs`, `cmd_intent.rs`),
-/// offline ISA differential test runner (`Wrela/Isa/DiffRunner.lean`),
+/// offline ISA differential test runner (`lean/ci/WrelaCI/DiffRunner.lean`),
+/// repo CI Lean modules (`lean/ci/`),
 /// non-TCB crate source trees (`crates/wrela-dst/src/`, `crates/wrela-obs/src/`),
 /// and strictly top-level crate integration test directories (`crates/<crate>/tests/`).
 pub const EXCLUDED_POLICY_PATH: &str = "crates/wrela-gate/src/policy.rs";
 pub const EXCLUDED_PROCGEN_PATH: &str = "crates/wrela-gate/src/procgen.rs";
 pub const EXCLUDED_INTENT_PATH: &str = "crates/wrela-gate/src/intent.rs";
 pub const EXCLUDED_CLI_INTENT_PATH: &str = "crates/wrela-cli/src/cmd_intent.rs";
-pub const EXCLUDED_DIFF_RUNNER_PATH: &str = "Wrela/Isa/DiffRunner.lean";
+pub const EXCLUDED_DIFF_RUNNER_PATH: &str = "lean/ci/WrelaCI/DiffRunner.lean";
 pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
     EXCLUDED_POLICY_PATH,
     EXCLUDED_PROCGEN_PATH,
@@ -54,9 +55,11 @@ pub const EXCLUDED_NON_TCB_PATHS: &[&str] = &[
 
 pub const EXCLUDED_DST_CRATE_PREFIX: &str = "crates/wrela-dst/src/";
 pub const EXCLUDED_OBS_CRATE_PREFIX: &str = "crates/wrela-obs/src/";
+pub const EXCLUDED_LEAN_CI_PREFIX: &str = "lean/ci/";
 pub const EXCLUDED_NON_TCB_PREFIXES: &[&str] = &[
     EXCLUDED_DST_CRATE_PREFIX,
     EXCLUDED_OBS_CRATE_PREFIX,
+    EXCLUDED_LEAN_CI_PREFIX,
     "crates/wrela-spec/tests/",
     "crates/wrela-gate/tests/",
     "crates/wrela-serve/tests/",
@@ -240,7 +243,8 @@ pub fn compute_kernel_identity(repo_root: &Path) -> Result<KernelIdentity, Kerne
 
     let mut rel_paths: Vec<String> = FIXED_TCB_FILES.iter().map(|s| (*s).to_string()).collect();
 
-    collect_ext_files(repo_root, "Wrela", ".lean", &mut rel_paths)?;
+    collect_ext_files(repo_root, "lean/core/WrelaCore", ".lean", &mut rel_paths)?;
+    collect_ext_files(repo_root, "lean/targets/WrelaTargets", ".lean", &mut rel_paths)?;
     collect_ext_files(repo_root, "crates/wrela-spec/src", ".rs", &mut rel_paths)?;
     collect_ext_files(repo_root, "crates/wrela-gate/src", ".rs", &mut rel_paths)?;
     collect_ext_files(repo_root, "crates/wrela-serve/src", ".rs", &mut rel_paths)?;
