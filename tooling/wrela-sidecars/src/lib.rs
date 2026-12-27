@@ -38,7 +38,7 @@ pub use domain::{
     consume_sidecar_reader, default_init_state, derive_deterministic_seed, extract_durable_words,
     machine_meta_from_checked, machine_meta_to_json, parse_sidecar_frame,
     reconstruct_state_from_durable, run_sidecar_input_loop, secret_mask_to_json, shadow_state_path,
-    validate_state_domain, validate_state_domain_with_scrubber,
+    validate_sidecar_input_source, validate_state_domain, validate_state_domain_with_scrubber,
 };
 pub use runtime::{
     DEFAULT_TELEMETRY_DIR, ServeCliExtFlags, ServeConfig, ServeOptions, ServeRuntime, ServeSummary,

@@ -22,7 +22,7 @@ use wrela_sidecars::telemetry::{
 };
 use wrela_sidecars::{
     SecretScrubber, SidecarInputSource, build_content_addressed_replay_slice,
-    run_sidecar_input_loop,
+    run_sidecar_input_loop, validate_sidecar_input_source,
 };
 use wrela_spec::{CheckedSpec, Digest, check_bytes};
 
@@ -91,6 +91,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let root =
         root_dir.unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let cas = CasStore::new(cas_dir.unwrap_or_else(|| root.join(".cas")));
+    validate_sidecar_input_source(&source, Some(cas.root()))?;
+    validate_sidecar_input_source(&source, Some(&root.join(".cas")))?;
     let kernel_id = match kid_hex {
         Some(h) => CoreKernelId::from_hex(&h).map_err(|e| format!("invalid --kernel-id: {e}"))?,
         None => core_kernel_identity_digest(&root).map_err(|e| e.to_string())?,
@@ -134,62 +136,112 @@ fn run(args: &[String]) -> Result<(), String> {
         std::process::id()
     );
 
+    let compute_headroom =
+        |rep: &wrela_admit::cas::CostVec, bound: &wrela_admit::cas::CostBound| -> CostHeadroom {
+            let rc = wrela_spec::CostVec {
+                alu: rep.alu,
+                mem: rep.mem,
+                branch: rep.branch,
+                mul_div: rep.mul_div,
+            };
+            let ax = |a: wrela_admit::cas::AxisBound| wrela_spec::AxisBound {
+                lin_num: a.lin_num,
+                lin_den: a.lin_den,
+                log_mul: a.log_mul,
+                quad_mul: a.quad_mul,
+                const_val: a.const_val,
+            };
+            let cb = wrela_spec::CostBound {
+                alu: ax(bound.alu),
+                mem: ax(bound.mem),
+                branch: ax(bound.branch),
+                mul_div: ax(bound.mul_div),
+            };
+            CostHeadroom::compute(
+                rc,
+                cb,
+                primary_checked.representative_n(),
+                primary_checked.budget_expr(),
+            )
+        };
+
+    let init_tel_writer = |tdir: &Path,
+                           receipt_id: Digest,
+                           bin_digest: Digest,
+                           headroom: CostHeadroom,
+                           scrubber: &SecretScrubber,
+                           shadows: &ShadowRuntime|
+     -> Result<TelemetryWriter, String> {
+        let shadows_meta = shadows.manifests_json();
+        TelemetryWriter::initialize(TelemetryInitConfig {
+            dir: tdir.to_path_buf(),
+            cas_root: Some(cas.root()),
+            allow_collector_tcp: false,
+            run_id: run_id.clone(),
+            started_unix_secs: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            policy: TelemetryPolicy::default(),
+            scrubber: scrubber.clone(),
+            primary: PrimaryTelemetryMeta {
+                spec_name: primary_checked.name().to_string(),
+                kernel_id,
+                behavior_id: primary_checked.behavior_id,
+                deploy_id: primary_checked.deploy_id,
+                receipt_id,
+                bin_digest,
+                headroom,
+            },
+            shadows_meta: &shadows_meta,
+            topology: None,
+        })
+    };
+
     let _frames = run_sidecar_input_loop(&source, |frame| {
         match frame {
             SidecarFrame::RunStart(meta) => {
-                let rc = wrela_spec::CostVec {
-                    alu: meta.representative_cost.alu,
-                    mem: meta.representative_cost.mem,
-                    branch: meta.representative_cost.branch,
-                    mul_div: meta.representative_cost.mul_div,
-                };
-                let ax = |a: wrela_admit::cas::AxisBound| wrela_spec::AxisBound {
-                    lin_num: a.lin_num,
-                    lin_den: a.lin_den,
-                    log_mul: a.log_mul,
-                    quad_mul: a.quad_mul,
-                    const_val: a.const_val,
-                };
-                let cb = wrela_spec::CostBound {
-                    alu: ax(meta.cost_bound.alu),
-                    mem: ax(meta.cost_bound.mem),
-                    branch: ax(meta.cost_bound.branch),
-                    mul_div: ax(meta.cost_bound.mul_div),
-                };
-                headroom = CostHeadroom::compute(
-                    rc,
-                    cb,
-                    primary_checked.representative_n(),
-                    primary_checked.budget_expr(),
-                );
+                headroom = compute_headroom(&meta.representative_cost, &meta.cost_bound);
                 if let Some(ref tdir) = tel_dir {
-                    let shadows_meta = shadows.manifests_json();
-                    tel_writer = Some(TelemetryWriter::initialize(TelemetryInitConfig {
-                        dir: tdir.clone(),
-                        cas_root: Some(cas.root()),
-                        allow_collector_tcp: false,
-                        run_id: run_id.clone(),
-                        started_unix_secs: SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0),
-                        policy: TelemetryPolicy::default(),
-                        scrubber: primary_scrubber.clone(),
-                        primary: PrimaryTelemetryMeta {
-                            spec_name: primary_checked.name().to_string(),
-                            kernel_id,
-                            behavior_id: primary_checked.behavior_id,
-                            deploy_id: primary_checked.deploy_id,
-                            receipt_id: Digest::from_bytes(*meta.receipt_id.as_bytes()),
-                            bin_digest: Digest::from_bytes(*meta.bin_digest.as_bytes()),
-                            headroom,
-                        },
-                        shadows_meta: &shadows_meta,
-                        topology: None,
-                    })?);
+                    tel_writer = Some(init_tel_writer(
+                        tdir,
+                        Digest::from_bytes(*meta.receipt_id.as_bytes()),
+                        Digest::from_bytes(*meta.bin_digest.as_bytes()),
+                        headroom,
+                        &primary_scrubber,
+                        &shadows,
+                    )?);
                 }
             }
             SidecarFrame::Event(ev) => {
+                for &idx in &ev.redacted_word_indices {
+                    primary_scrubber.add_word_index(idx);
+                }
+                let receipt_id = Digest::from_bytes(*ev.receipt_id.as_bytes());
+                if tel_writer.is_none()
+                    && let Some(ref tdir) = tel_dir
+                {
+                    let admit_rid =
+                        wrela_admit::sha256::Digest::from_bytes(*ev.receipt_id.as_bytes());
+                    let fallback_bin_digest = match cas.get_verified_receipt(admit_rid) {
+                        Ok(rcpt) => {
+                            headroom = compute_headroom(
+                                &rcpt.body.representative_cost,
+                                &rcpt.body.cost_bound,
+                            );
+                            Digest::from_bytes(*rcpt.body.bin_digest.as_bytes())
+                        }
+                        Err(_) => receipt_id,
+                    };
+                    tel_writer = Some(init_tel_writer(
+                        tdir,
+                        receipt_id,
+                        fallback_bin_digest,
+                        headroom,
+                        &primary_scrubber,
+                        &shadows,
+                    )?);
+                }
                 let captured: Vec<CapturedEffect> = ev
                     .effects
                     .iter()
@@ -206,7 +258,6 @@ fn run(args: &[String]) -> Result<(), String> {
                         },
                     })
                     .collect();
-                let receipt_id = Digest::from_bytes(*ev.receipt_id.as_bytes());
                 let snap = PrimaryExecutionSnapshot {
                     run_id: &run_id,
                     event_seq: ev.event_seq,

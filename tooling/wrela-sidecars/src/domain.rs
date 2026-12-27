@@ -9,9 +9,11 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use wrela_admit::cas::{CostBound, CostVec};
+use wrela_admit::cas::{
+    CostBound, CostVec, canonicalize_with_existing_ancestor, reject_path_overlapping_cas,
+};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_admit::sha256::{
@@ -1354,12 +1356,52 @@ pub fn consume_sidecar_reader<R: Read, F: FnMut(SidecarFrame) -> Result<(), Stri
     Ok(count)
 }
 
+fn path_has_cas_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, Component::Normal(s) if s == ".cas"))
+}
+
+/// Validates that a sidecar daemon input transport path (`--listen-unix` or `--pipe`)
+/// never overlaps `--cas` or any `.cas` directory component.
+pub fn validate_sidecar_input_source(
+    source: &SidecarInputSource,
+    cas_root: Option<&Path>,
+) -> Result<(), String> {
+    let (path, label) = match source {
+        #[cfg(unix)]
+        SidecarInputSource::ListenUnix(p) => (p.as_path(), "--listen-unix"),
+        SidecarInputSource::Pipe(p) => (p.as_path(), "--pipe"),
+        SidecarInputSource::ListenTcp(_) | SidecarInputSource::Stdin => return Ok(()),
+    };
+    if path.as_os_str().is_empty() {
+        return Err(format!("invalid empty {label} path"));
+    }
+    if path_has_cas_component(path) {
+        return Err(format!(
+            "refusing {label} '{}' overlapping pure-verified '.cas' directory",
+            path.display()
+        ));
+    }
+    let canon = canonicalize_with_existing_ancestor(path)?;
+    if path_has_cas_component(&canon) {
+        return Err(format!(
+            "refusing {label} '{}' overlapping pure-verified '.cas' directory",
+            path.display()
+        ));
+    }
+    if let Some(cas) = cas_root {
+        let _ = reject_path_overlapping_cas(path, label, cas, false)?;
+    }
+    Ok(())
+}
+
 /// Accepts one unidirectional sidecar connection (or opens a pipe/stdin), announces `LISTENING <addr>`
 /// when bound to TCP/Unix, and streams all `SidecarFrame`s until EOF.
 pub fn run_sidecar_input_loop<F: FnMut(SidecarFrame) -> Result<(), String>>(
     source: &SidecarInputSource,
     on_frame: F,
 ) -> Result<u64, String> {
+    validate_sidecar_input_source(source, None)?;
     match source {
         SidecarInputSource::ListenTcp(raw) => {
             let addr = parse_loopback_addr(raw)?;
@@ -1379,8 +1421,29 @@ pub fn run_sidecar_input_loop<F: FnMut(SidecarFrame) -> Result<(), String>>(
         }
         #[cfg(unix)]
         SidecarInputSource::ListenUnix(path) => {
-            if path.exists() {
-                let _ = fs::remove_file(path);
+            use std::os::unix::fs::FileTypeExt;
+            match fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    if !meta.file_type().is_socket() {
+                        return Err(format!(
+                            "refusing --listen-unix '{}': existing path is not a Unix socket",
+                            path.display()
+                        ));
+                    }
+                    fs::remove_file(path).map_err(|e| {
+                        format!(
+                            "failed to remove stale sidecar unix socket {}: {e}",
+                            path.display()
+                        )
+                    })?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "failed to inspect sidecar unix path {}: {e}",
+                        path.display()
+                    ));
+                }
             }
             let listener = UnixListener::bind(path)
                 .map_err(|e| format!("failed to bind sidecar unix {}: {e}", path.display()))?;
@@ -1392,7 +1455,9 @@ pub fn run_sidecar_input_loop<F: FnMut(SidecarFrame) -> Result<(), String>>(
                 .accept()
                 .map_err(|e| format!("sidecar unix accept failed: {e}"))?;
             let res = consume_sidecar_reader(stream, on_frame);
-            let _ = fs::remove_file(path);
+            if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+                let _ = fs::remove_file(path);
+            }
             res
         }
         SidecarInputSource::Pipe(path) => {

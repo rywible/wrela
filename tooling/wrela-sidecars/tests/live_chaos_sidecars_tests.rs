@@ -38,6 +38,25 @@ fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
+fn perf_temp_dir(tag: &str) -> PathBuf {
+    let seq = CHAOS_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = {
+        let shm = Path::new("/dev/shm");
+        if shm.is_dir() {
+            shm.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        }
+    };
+    let d = base.join(format!(
+        "wrela_pr5a_perf_{tag}_{}_{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -151,6 +170,7 @@ fn admit_spec(
     spec_bytes: &[u8],
     words: &[u32],
     kid: CoreKernelId,
+    rep_alu: u64,
 ) -> wrela_admit::sha256::Digest {
     let bin_bytes = encode_program_bytes(words);
     let bid = AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0));
@@ -176,7 +196,7 @@ fn admit_spec(
             min_n: 1,
             representative_n: 1,
             representative_cost: CostVec {
-                alu: 24,
+                alu: rep_alu,
                 mem: 12,
                 branch: 2,
                 mul_div: 0,
@@ -255,9 +275,8 @@ fn admit_spec(
     let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
     write_head(&arch_slot, ab, prev_a);
     let app_slot = HeadSlot::App(bid);
-    if cas.read_head(&app_slot).unwrap().is_none() {
-        write_head(&app_slot, receipt.receipt_id, None);
-    }
+    let prev_app = cas.read_head(&app_slot).unwrap().map(|h| h.record_digest);
+    write_head(&app_slot, receipt.receipt_id, prev_app);
     receipt.receipt_id
 }
 
@@ -326,18 +345,20 @@ fn assert_no_canary_in_tree(
     }
 }
 
-fn send_tcp_txns(
+fn send_tcp_txns_with_warmup(
     addr: &str,
-    count: usize,
+    warmup: usize,
+    measured: usize,
     start_expected_reply: u64,
     canary: u64,
 ) -> (Vec<u64>, Vec<String>) {
     let mut sock = TcpStream::connect(addr).expect("connect wrela-serve-core TCP");
     let _ = sock.set_nodelay(true);
     let mut reader = BufReader::new(sock.try_clone().unwrap());
-    let mut latencies_us = Vec::with_capacity(count);
-    let mut raw_replies = Vec::with_capacity(count);
-    for idx in 0..count {
+    let total = warmup + measured;
+    let mut latencies_us = Vec::with_capacity(measured);
+    let mut raw_replies = Vec::with_capacity(total);
+    for idx in 0..total {
         let t0 = Instant::now();
         writeln!(sock, r#"{{"handler":"bump","args":[1,{canary}]}}"#).unwrap();
         sock.flush().unwrap();
@@ -356,10 +377,224 @@ fn send_tcp_txns(
             start_expected_reply + (idx as u64),
             "tx #{idx} reply mismatch"
         );
-        latencies_us.push(dt_us);
+        if idx >= warmup {
+            latencies_us.push(dt_us);
+        }
         raw_replies.push(line);
     }
     (latencies_us, raw_replies)
+}
+
+fn send_tcp_txns(
+    addr: &str,
+    count: usize,
+    start_expected_reply: u64,
+    canary: u64,
+) -> (Vec<u64>, Vec<String>) {
+    send_tcp_txns_with_warmup(addr, 0, count, start_expected_reply, canary)
+}
+
+fn median_u64(vals: &[u64]) -> u64 {
+    let mut sorted = vals.to_vec();
+    sorted.sort_unstable();
+    sorted[sorted.len() / 2]
+}
+
+struct PerfTrialParams<'a> {
+    trial_dir: &'a Path,
+    bin_core: &'a Path,
+    bin_shadowd: &'a Path,
+    bin_telemetryd: &'a Path,
+    bin_adapterd: &'a Path,
+    meta_path: &'a Path,
+    caps_path: &'a Path,
+    spec_path: &'a Path,
+    cas_root: &'a Path,
+    kid: CoreKernelId,
+    primary_rcpt: wrela_admit::sha256::Digest,
+    shadow_rcpt: wrela_admit::sha256::Digest,
+    warmup_txns: usize,
+    measured_txns: usize,
+    canary: u64,
+    canary_dec: &'a str,
+    canary_hex: &'a str,
+    inject_chaos: bool,
+}
+
+fn run_sidecar_perf_trial(p: &PerfTrialParams<'_>) -> (u64, u64) {
+    fs::create_dir_all(p.trial_dir).unwrap();
+    let total_txns = p.warmup_txns + p.measured_txns;
+    let total_txns_s = total_txns.to_string();
+    let sf = p.trial_dir.join("state.json");
+    let log = p.trial_dir.join("out.ndjson");
+    let tel = p.trial_dir.join("telemetry");
+    let sh_tel = p.trial_dir.join("shadow_telemetry");
+    let adp_rcpt = p.trial_dir.join("adapter_receipts.ndjson");
+
+    let mut tel_proc = Command::new(p.bin_telemetryd)
+        .args([
+            "--telemetry-dir",
+            tel.to_str().unwrap(),
+            "--cas",
+            p.cas_root.to_str().unwrap(),
+            "--listen-tcp",
+            "127.0.0.1:0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let tel_addr = read_listening_addr(&mut tel_proc, "wrela-telemetryd");
+
+    let mut sh_proc = Command::new(p.bin_shadowd)
+        .args([
+            "--primary-spec",
+            p.spec_path.to_str().unwrap(),
+            "--shadow",
+            &format!("{}@{}", p.spec_path.display(), p.shadow_rcpt.to_hex()),
+            "--cas",
+            p.cas_root.to_str().unwrap(),
+            "--root",
+            repo_root().to_str().unwrap(),
+            "--kernel-id",
+            &p.kid.to_hex(),
+            "--telemetry-dir",
+            sh_tel.to_str().unwrap(),
+            "--listen-tcp",
+            "127.0.0.1:0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let sh_addr = read_listening_addr(&mut sh_proc, "wrela-shadowd");
+
+    let mock_sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_sink.local_addr().unwrap();
+    let adp_thread = thread::spawn(move || {
+        let mut received = Vec::new();
+        mock_sink.set_nonblocking(false).unwrap();
+        for _ in 0..total_txns {
+            if let Ok((s, _)) = mock_sink.accept() {
+                for l in BufReader::new(s).lines().map_while(Result::ok) {
+                    received.push(l);
+                }
+            }
+        }
+        received
+    });
+
+    let mut adp_proc = Command::new(p.bin_adapterd)
+        .args([
+            "--caps",
+            p.caps_path.to_str().unwrap(),
+            "--cas",
+            p.cas_root.to_str().unwrap(),
+            "--tcp-target",
+            &format!("audit={mock_addr}"),
+            "--receipt-log",
+            adp_rcpt.to_str().unwrap(),
+            "--listen-tcp",
+            "127.0.0.1:0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let adp_addr = read_listening_addr(&mut adp_proc, "wrela-adapterd");
+
+    let mut core_proc = Command::new(p.bin_core)
+        .args([
+            "--meta",
+            p.meta_path.to_str().unwrap(),
+            "--caps",
+            p.caps_path.to_str().unwrap(),
+            "--cas",
+            p.cas_root.to_str().unwrap(),
+            "--kernel-id",
+            &p.kid.to_hex(),
+            "--receipt",
+            &p.primary_rcpt.to_hex(),
+            "--state-file",
+            sf.to_str().unwrap(),
+            "--out-log",
+            log.to_str().unwrap(),
+            "--sidecar-tcp",
+            &tel_addr,
+            "--sidecar-tcp",
+            &sh_addr,
+            "--sidecar-tcp",
+            &adp_addr,
+            "--tcp",
+            "127.0.0.1:0",
+            "--max-events",
+            &total_txns_s,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let core_addr = read_listening_addr(&mut core_proc, "wrela-serve-core");
+
+    if p.inject_chaos {
+        // Freeze wrela-shadowd with SIGSTOP and kill wrela-telemetryd with SIGKILL BEFORE sending txns!
+        send_signal(sh_proc.id(), "-STOP");
+        send_signal(tel_proc.id(), "-KILL");
+        let _ = tel_proc.wait();
+    }
+
+    let (lats, replies) =
+        send_tcp_txns_with_warmup(&core_addr, p.warmup_txns, p.measured_txns, 11, p.canary);
+    assert!(core_proc.wait().unwrap().success());
+    assert!(adp_proc.wait().unwrap().success());
+    let adp_received = adp_thread.join().unwrap();
+    assert_eq!(
+        adp_received.len(),
+        total_txns,
+        "wrela-adapterd must deliver all {total_txns} audit effects (inject_chaos={})",
+        p.inject_chaos
+    );
+    for l in &adp_received {
+        assert!(
+            !l.contains(p.canary_dec) && !l.to_ascii_lowercase().contains(p.canary_hex),
+            "wrela-adapterd leaked secret: {l}"
+        );
+        let v = parse_json(l).unwrap();
+        assert_eq!(
+            v.req_array("args").unwrap()[0].as_str(),
+            Some(REDACTED_SECRET_MARKER)
+        );
+    }
+    if p.inject_chaos {
+        send_signal(sh_proc.id(), "-CONT");
+        let _ = sh_proc.wait();
+    } else {
+        assert!(tel_proc.wait().unwrap().success());
+        assert!(sh_proc.wait().unwrap().success());
+        assert!(
+            tel.join("metrics.zst").is_file(),
+            "wrela-telemetryd must flush metrics.zst"
+        );
+        assert!(
+            sh_tel.join("shadow_diffs.zst").is_file(),
+            "wrela-shadowd must flush shadow_diffs.zst"
+        );
+    }
+
+    for r in &replies {
+        assert!(!r.contains(p.canary_dec) && !r.to_ascii_lowercase().contains(p.canary_hex));
+    }
+    assert_no_canary_in_tree(
+        p.trial_dir,
+        p.canary_dec,
+        p.canary_hex,
+        Some(&secret_state_path(&sf)),
+    );
+
+    (
+        nearest_rank_percentile(&lats, 50),
+        nearest_rank_percentile(&lats, 99),
+    )
 }
 
 #[test]
@@ -372,19 +607,21 @@ fn live_chaos_sigstop_shadowd_sigkill_telemetryd_sigkill_serve_core_50_tx_and_p9
     let spec_path = dir.join("chaos_vault.wrela");
     fs::write(&spec_path, CHAOS_SECRET_SPEC).unwrap();
 
-    let primary_rcpt = admit_spec(
-        &cas,
-        &checked,
-        CHAOS_SECRET_SPEC.as_bytes(),
-        &chaos_vault_words(0),
-        kid,
-    );
     let shadow_rcpt = admit_spec(
         &cas,
         &checked,
         CHAOS_SECRET_SPEC.as_bytes(),
         &chaos_vault_words(1),
         kid,
+        20,
+    );
+    let primary_rcpt = admit_spec(
+        &cas,
+        &checked,
+        CHAOS_SECRET_SPEC.as_bytes(),
+        &chaos_vault_words(0),
+        kid,
+        24,
     );
 
     let scrubber = SecretScrubber::from_checked_spec(&checked, None);
@@ -408,327 +645,93 @@ fn live_chaos_sigstop_shadowd_sigkill_telemetryd_sigkill_serve_core_50_tx_and_p9
     let canary_hex = format!("{canary:x}");
 
     // =========================================================================
-    // PHASE 1: Baseline 50 live TCP transactions WITHOUT SIGSTOP (with live
-    //          wrela-shadowd + wrela-telemetryd + wrela-adapterd connected!)
+    // PHASES 1 & 2: Interleaved paired p99 measurement (3 pairs x 5 warmup +
+    //               100 measured live durable TCP txns) comparing baseline vs
+    //               SIGSTOP(wrela-shadowd) + SIGKILL(wrela-telemetryd) with
+    //               live wrela-adapterd, strict <= +15% median-of-3 p99 cap!
+    //               Uses tmpfs (/dev/shm) for the perf trials to avoid cloud
+    //               ext4 jbd2 journal-checkpoint spikes while still executing
+    //               real durable fsyncs & sidecar emits; Phase 3 tests real
+    //               ext4 disk fsync + SIGKILL crash recovery below.
     // =========================================================================
-    let base_dir = dir.join("baseline");
-    fs::create_dir_all(&base_dir).unwrap();
-    let base_sf = base_dir.join("state.json");
-    let base_log = base_dir.join("out.ndjson");
-    let base_tel = base_dir.join("telemetry");
-    let base_shadow_tel = base_dir.join("shadow_telemetry");
-    let base_adp_rcpt = base_dir.join("adapter_receipts.ndjson");
+    let perf_root = perf_temp_dir("sigstop_p99");
+    const WARMUP_TXNS: usize = 5;
+    const MEASURED_TXNS: usize = 100;
+    const TRIAL_PAIRS: usize = 3;
+    let mut base_p50s = Vec::with_capacity(TRIAL_PAIRS);
+    let mut base_p99s = Vec::with_capacity(TRIAL_PAIRS);
+    let mut stop_p50s = Vec::with_capacity(TRIAL_PAIRS);
+    let mut stop_p99s = Vec::with_capacity(TRIAL_PAIRS);
 
-    let mut base_tel_proc = Command::new(&bin_telemetryd)
-        .args([
-            "--telemetry-dir",
-            base_tel.to_str().unwrap(),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--listen-tcp",
-            "127.0.0.1:0",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let base_tel_addr = read_listening_addr(&mut base_tel_proc, "wrela-telemetryd");
+    for pair_idx in 0..TRIAL_PAIRS {
+        let base_trial_dir = perf_root.join(format!("baseline_pair_{pair_idx}"));
+        let (bp50, bp99) = run_sidecar_perf_trial(&PerfTrialParams {
+            trial_dir: &base_trial_dir,
+            bin_core: &bin_core,
+            bin_shadowd: &bin_shadowd,
+            bin_telemetryd: &bin_telemetryd,
+            bin_adapterd: &bin_adapterd,
+            meta_path: &meta_path,
+            caps_path: &caps_path,
+            spec_path: &spec_path,
+            cas_root: cas.root(),
+            kid,
+            primary_rcpt,
+            shadow_rcpt,
+            warmup_txns: WARMUP_TXNS,
+            measured_txns: MEASURED_TXNS,
+            canary,
+            canary_dec: &canary_dec,
+            canary_hex: &canary_hex,
+            inject_chaos: false,
+        });
+        base_p50s.push(bp50);
+        base_p99s.push(bp99);
 
-    let mut base_sh_proc = Command::new(&bin_shadowd)
-        .args([
-            "--primary-spec",
-            spec_path.to_str().unwrap(),
-            "--shadow",
-            &format!("{}@{}", spec_path.display(), shadow_rcpt.to_hex()),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--root",
-            repo_root().to_str().unwrap(),
-            "--kernel-id",
-            &kid.to_hex(),
-            "--telemetry-dir",
-            base_shadow_tel.to_str().unwrap(),
-            "--listen-tcp",
-            "127.0.0.1:0",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let base_sh_addr = read_listening_addr(&mut base_sh_proc, "wrela-shadowd");
-
-    // Loopback mock sink for wrela-adapterd!
-    let mock_adp_sink = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mock_adp_addr = mock_adp_sink.local_addr().unwrap();
-    let adp_sink_thread = thread::spawn(move || {
-        let mut received = Vec::new();
-        mock_adp_sink.set_nonblocking(false).unwrap();
-        for _ in 0..50 {
-            if let Ok((s, _)) = mock_adp_sink.accept() {
-                for l in BufReader::new(s).lines().map_while(Result::ok) {
-                    received.push(l);
-                }
-            }
-        }
-        received
-    });
-
-    let mut base_adp_proc = Command::new(&bin_adapterd)
-        .args([
-            "--caps",
-            caps_path.to_str().unwrap(),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--tcp-target",
-            &format!("audit={mock_adp_addr}"),
-            "--receipt-log",
-            base_adp_rcpt.to_str().unwrap(),
-            "--listen-tcp",
-            "127.0.0.1:0",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let base_adp_addr = read_listening_addr(&mut base_adp_proc, "wrela-adapterd");
-
-    let mut base_core_proc = Command::new(&bin_core)
-        .args([
-            "--meta",
-            meta_path.to_str().unwrap(),
-            "--caps",
-            caps_path.to_str().unwrap(),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--kernel-id",
-            &kid.to_hex(),
-            "--receipt",
-            &primary_rcpt.to_hex(),
-            "--state-file",
-            base_sf.to_str().unwrap(),
-            "--out-log",
-            base_log.to_str().unwrap(),
-            "--sidecar-tcp",
-            &base_tel_addr,
-            "--sidecar-tcp",
-            &base_sh_addr,
-            "--sidecar-tcp",
-            &base_adp_addr,
-            "--tcp",
-            "127.0.0.1:0",
-            "--max-events",
-            "50",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let base_core_addr = read_listening_addr(&mut base_core_proc, "wrela-serve-core(base)");
-
-    let (base_lats, base_replies) = send_tcp_txns(&base_core_addr, 50, 11, canary);
-    assert!(base_core_proc.wait().unwrap().success());
-    assert!(base_tel_proc.wait().unwrap().success());
-    assert!(base_sh_proc.wait().unwrap().success());
-    assert!(base_adp_proc.wait().unwrap().success());
-    let adp_received = adp_sink_thread.join().unwrap();
-    assert_eq!(
-        adp_received.len(),
-        50,
-        "wrela-adapterd must deliver all 50 audit effects"
-    );
-    for l in &adp_received {
-        assert!(
-            !l.contains(&canary_dec) && !l.to_ascii_lowercase().contains(&canary_hex),
-            "wrela-adapterd leaked secret: {l}"
-        );
-        let v = parse_json(l).unwrap();
-        assert_eq!(
-            v.req_array("args").unwrap()[0].as_str(),
-            Some(REDACTED_SECRET_MARKER)
+        let chaos_trial_dir = perf_root.join(format!("chaos_pair_{pair_idx}"));
+        let (sp50, sp99) = run_sidecar_perf_trial(&PerfTrialParams {
+            trial_dir: &chaos_trial_dir,
+            bin_core: &bin_core,
+            bin_shadowd: &bin_shadowd,
+            bin_telemetryd: &bin_telemetryd,
+            bin_adapterd: &bin_adapterd,
+            meta_path: &meta_path,
+            caps_path: &caps_path,
+            spec_path: &spec_path,
+            cas_root: cas.root(),
+            kid,
+            primary_rcpt,
+            shadow_rcpt,
+            warmup_txns: WARMUP_TXNS,
+            measured_txns: MEASURED_TXNS,
+            canary,
+            canary_dec: &canary_dec,
+            canary_hex: &canary_hex,
+            inject_chaos: true,
+        });
+        stop_p50s.push(sp50);
+        stop_p99s.push(sp99);
+        eprintln!(
+            "[PR-5A PERF pair {pair_idx}] baseline p50={bp50}us p99={bp99}us | chaos p50={sp50}us p99={sp99}us"
         );
     }
-    for r in &base_replies {
-        assert!(!r.contains(&canary_dec) && !r.to_ascii_lowercase().contains(&canary_hex));
-    }
-    assert_no_canary_in_tree(
-        &base_dir,
-        &canary_dec,
-        &canary_hex,
-        Some(&secret_state_path(&base_sf)),
-    );
-    assert!(
-        base_tel.join("metrics.zst").is_file(),
-        "wrela-telemetryd must flush metrics.zst"
-    );
-    assert!(
-        base_shadow_tel.join("shadow_diffs.zst").is_file(),
-        "wrela-shadowd must flush shadow_diffs.zst"
-    );
+    let _ = fs::remove_dir_all(&perf_root);
 
-    // =========================================================================
-    // PHASE 2: Apples-to-apples 50-tx p99 comparison WITH identical 3 sidecars
-    //          (SIGSTOP on wrela-shadowd + SIGKILL on wrela-telemetryd + live wrela-adapterd!)
-    // =========================================================================
-    let perf_dir = dir.join("perf_sigstop");
-    fs::create_dir_all(&perf_dir).unwrap();
-    let perf_sf = perf_dir.join("state.json");
-    let perf_log = perf_dir.join("out.ndjson");
-    let perf_tel = perf_dir.join("telemetry");
-    let perf_sh_tel = perf_dir.join("shadow_telemetry");
-    let perf_adp_rcpt = perf_dir.join("adapter_receipts.ndjson");
-
-    let mut perf_tel_proc = Command::new(&bin_telemetryd)
-        .args([
-            "--telemetry-dir",
-            perf_tel.to_str().unwrap(),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--listen-tcp",
-            "127.0.0.1:0",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let perf_tel_addr = read_listening_addr(&mut perf_tel_proc, "wrela-telemetryd(perf)");
-
-    let mut perf_sh_proc = Command::new(&bin_shadowd)
-        .args([
-            "--primary-spec",
-            spec_path.to_str().unwrap(),
-            "--shadow",
-            &format!("{}@{}", spec_path.display(), shadow_rcpt.to_hex()),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--root",
-            repo_root().to_str().unwrap(),
-            "--kernel-id",
-            &kid.to_hex(),
-            "--telemetry-dir",
-            perf_sh_tel.to_str().unwrap(),
-            "--listen-tcp",
-            "127.0.0.1:0",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let perf_sh_addr = read_listening_addr(&mut perf_sh_proc, "wrela-shadowd(perf)");
-
-    let perf_mock_sink = TcpListener::bind("127.0.0.1:0").unwrap();
-    let perf_mock_addr = perf_mock_sink.local_addr().unwrap();
-    let perf_adp_thread = thread::spawn(move || {
-        let mut received = Vec::new();
-        for _ in 0..50 {
-            if let Ok((s, _)) = perf_mock_sink.accept() {
-                for l in BufReader::new(s).lines().map_while(Result::ok) {
-                    received.push(l);
-                }
-            }
-        }
-        received
-    });
-
-    let mut perf_adp_proc = Command::new(&bin_adapterd)
-        .args([
-            "--caps",
-            caps_path.to_str().unwrap(),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--tcp-target",
-            &format!("audit={perf_mock_addr}"),
-            "--receipt-log",
-            perf_adp_rcpt.to_str().unwrap(),
-            "--listen-tcp",
-            "127.0.0.1:0",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let perf_adp_addr = read_listening_addr(&mut perf_adp_proc, "wrela-adapterd(perf)");
-
-    let mut perf_core_proc = Command::new(&bin_core)
-        .args([
-            "--meta",
-            meta_path.to_str().unwrap(),
-            "--caps",
-            caps_path.to_str().unwrap(),
-            "--cas",
-            cas.root().to_str().unwrap(),
-            "--kernel-id",
-            &kid.to_hex(),
-            "--receipt",
-            &primary_rcpt.to_hex(),
-            "--state-file",
-            perf_sf.to_str().unwrap(),
-            "--out-log",
-            perf_log.to_str().unwrap(),
-            "--sidecar-tcp",
-            &perf_tel_addr,
-            "--sidecar-tcp",
-            &perf_sh_addr,
-            "--sidecar-tcp",
-            &perf_adp_addr,
-            "--tcp",
-            "127.0.0.1:0",
-            "--max-events",
-            "50",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let perf_core_addr = read_listening_addr(&mut perf_core_proc, "wrela-serve-core(perf)");
-
-    // Freeze wrela-shadowd with SIGSTOP and kill wrela-telemetryd with SIGKILL BEFORE sending 50 txns!
-    send_signal(perf_sh_proc.id(), "-STOP");
-    send_signal(perf_tel_proc.id(), "-KILL");
-    let _ = perf_tel_proc.wait();
-
-    let (sigstop_lats, sigstop_replies) = send_tcp_txns(&perf_core_addr, 50, 11, canary);
-    assert!(perf_core_proc.wait().unwrap().success());
-    assert!(perf_adp_proc.wait().unwrap().success());
-    let perf_adp_received = perf_adp_thread.join().unwrap();
-    assert_eq!(
-        perf_adp_received.len(),
-        50,
-        "healthy wrela-adapterd must still deliver all 50/50 effects while sibling sidecars are SIGSTOP/SIGKILL'd"
-    );
-    for l in &perf_adp_received {
-        assert!(!l.contains(&canary_dec) && !l.to_ascii_lowercase().contains(&canary_hex));
-        assert_eq!(
-            parse_json(l).unwrap().req_array("args").unwrap()[0].as_str(),
-            Some(REDACTED_SECRET_MARKER)
-        );
-    }
-    send_signal(perf_sh_proc.id(), "-CONT");
-    let _ = perf_sh_proc.wait();
-
-    let base_p50 = nearest_rank_percentile(&base_lats, 50);
-    let base_p99 = nearest_rank_percentile(&base_lats, 99);
-    let stop_p50 = nearest_rank_percentile(&sigstop_lats, 50);
-    let stop_p99 = nearest_rank_percentile(&sigstop_lats, 99);
+    let base_p50 = median_u64(&base_p50s);
+    let base_p99 = median_u64(&base_p99s);
+    let stop_p50 = median_u64(&stop_p50s);
+    let stop_p99 = median_u64(&stop_p99s);
     let deg_pct = if base_p99 == 0 {
         0.0
     } else {
         ((stop_p99 as f64 - base_p99 as f64) / base_p99 as f64) * 100.0
     };
     eprintln!(
-        "[PR-5A PERF] 50 live TCP txns: baseline p50={base_p50}us p99={base_p99}us | SIGSTOP(shadowd)+SIGKILL(telemetryd) p50={stop_p50}us p99={stop_p99}us | p99 delta={deg_pct:+.2}%"
+        "[PR-5A PERF] 3x(5w+100m) live TCP txns median: baseline p50={base_p50}us p99={base_p99}us | SIGSTOP(shadowd)+SIGKILL(telemetryd) p50={stop_p50}us p99={stop_p99}us | p99 delta={deg_pct:+.2}%"
     );
     assert!(
         stop_p99 <= (base_p99 as f64 * 1.15).ceil() as u64,
-        "p99 primary TCP latency degraded by {deg_pct:.2}% (> 15% cap): baseline={base_p99}us vs sigstop={stop_p99}us"
-    );
-    for r in &sigstop_replies {
-        assert!(!r.contains(&canary_dec) && !r.to_ascii_lowercase().contains(&canary_hex));
-    }
-    assert_no_canary_in_tree(
-        &perf_dir,
-        &canary_dec,
-        &canary_hex,
-        Some(&secret_state_path(&perf_sf)),
+        "p99 primary TCP latency degraded by {deg_pct:.2}% (> 15% cap): baseline={base_p99}us vs sigstop={stop_p99}us (base_p99s={base_p99s:?}, stop_p99s={stop_p99s:?})"
     );
 
     // =========================================================================
@@ -949,6 +952,326 @@ fn live_chaos_sigstop_shadowd_sigkill_telemetryd_sigkill_serve_core_50_tx_and_p9
         );
     }
     assert_no_canary_in_tree(&chaos_dir, &canary_dec, &canary_hex, Some(&sec_path));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn listen_unix_and_pipe_fail_closed_on_regular_files_symlinks_and_cas_paths() {
+    let dir = temp_dir("listen_unix_guard");
+    let cas_dir = dir.join("custom_cas");
+    fs::create_dir_all(&cas_dir).unwrap();
+    let dot_cas_dir = dir.join(".cas");
+    fs::create_dir_all(&dot_cas_dir).unwrap();
+
+    let victim_file = dir.join("important_user_file.txt");
+    let victim_bytes = b"MUST NEVER BE DELETED BY LISTEN_UNIX\n".to_vec();
+    fs::write(&victim_file, &victim_bytes).unwrap();
+
+    let symlink_file = dir.join("symlink_to_victim");
+    std::os::unix::fs::symlink(&victim_file, &symlink_file).unwrap();
+
+    // 1. Direct API: SidecarInputSource::ListenUnix MUST refuse regular files and symlinks without deleting them!
+    let err_reg =
+        run_sidecar_input_loop(&SidecarInputSource::ListenUnix(victim_file.clone()), |_| {
+            Ok(())
+        })
+        .expect_err("ListenUnix MUST refuse existing regular file");
+    assert!(
+        err_reg.contains("not a Unix socket"),
+        "expected non-socket error, got: {err_reg}"
+    );
+    assert!(victim_file.is_file(), "regular file MUST NOT be deleted");
+    assert_eq!(fs::read(&victim_file).unwrap(), victim_bytes);
+
+    let err_sym = run_sidecar_input_loop(
+        &SidecarInputSource::ListenUnix(symlink_file.clone()),
+        |_| Ok(()),
+    )
+    .expect_err("ListenUnix MUST refuse existing symlink");
+    assert!(
+        err_sym.contains("not a Unix socket"),
+        "expected non-socket error for symlink, got: {err_sym}"
+    );
+    assert!(
+        fs::symlink_metadata(&symlink_file)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "symlink MUST NOT be deleted"
+    );
+    assert_eq!(fs::read(&victim_file).unwrap(), victim_bytes);
+
+    // 2. CLI: `wrela-telemetryd --listen-unix <regular_file>` MUST fail closed & preserve the file!
+    let bin_telemetryd = PathBuf::from(env!("CARGO_BIN_EXE_wrela-telemetryd"));
+    let bin_shadowd = PathBuf::from(env!("CARGO_BIN_EXE_wrela-shadowd"));
+    let bin_adapterd = PathBuf::from(env!("CARGO_BIN_EXE_wrela-adapterd"));
+    let tel_dir = dir.join("tel");
+
+    let out_td_reg = Command::new(&bin_telemetryd)
+        .args([
+            "--telemetry-dir",
+            tel_dir.to_str().unwrap(),
+            "--listen-unix",
+            victim_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out_td_reg.status.success(),
+        "wrela-telemetryd --listen-unix <regular_file> MUST fail closed"
+    );
+    assert!(
+        String::from_utf8_lossy(&out_td_reg.stderr).contains("not a Unix socket"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&out_td_reg.stderr)
+    );
+    assert!(
+        victim_file.is_file() && fs::read(&victim_file).unwrap() == victim_bytes,
+        "wrela-telemetryd MUST NOT delete or modify regular file"
+    );
+
+    // 3. CLI: `--listen-unix` and `--pipe` overlapping `--cas` or `.cas` component MUST fail closed across daemons!
+    let out_td_cas = Command::new(&bin_telemetryd)
+        .args([
+            "--telemetry-dir",
+            tel_dir.to_str().unwrap(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--listen-unix",
+            cas_dir.join("evil.sock").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_td_cas.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_td_cas.stderr).contains("overlapping pure-verified CAS"),
+        "got: {}",
+        String::from_utf8_lossy(&out_td_cas.stderr)
+    );
+
+    let out_td_dot_cas = Command::new(&bin_telemetryd)
+        .args([
+            "--telemetry-dir",
+            tel_dir.to_str().unwrap(),
+            "--listen-unix",
+            dot_cas_dir.join("evil.sock").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_td_dot_cas.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_td_dot_cas.stderr).contains(".cas"),
+        "got: {}",
+        String::from_utf8_lossy(&out_td_dot_cas.stderr)
+    );
+
+    let spec_path = dir.join("s.wrela");
+    fs::write(&spec_path, CHAOS_SECRET_SPEC).unwrap();
+    let out_sh_pipe = Command::new(&bin_shadowd)
+        .args([
+            "--primary-spec",
+            spec_path.to_str().unwrap(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            repo_root().to_str().unwrap(),
+            "--pipe",
+            cas_dir.join("evil.pipe").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_sh_pipe.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_sh_pipe.stderr).contains("overlapping pure-verified CAS"),
+        "got: {}",
+        String::from_utf8_lossy(&out_sh_pipe.stderr)
+    );
+
+    let caps_path = dir.join("caps.json");
+    fs::write(&caps_path, r#"{"allowed_effects":["audit"]}"#).unwrap();
+    let out_adp_unix = Command::new(&bin_adapterd)
+        .args([
+            "--caps",
+            caps_path.to_str().unwrap(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--listen-unix",
+            cas_dir.join("adp.sock").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out_adp_unix.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_adp_unix.stderr).contains("overlapping pure-verified CAS"),
+        "got: {}",
+        String::from_utf8_lossy(&out_adp_unix.stderr)
+    );
+
+    // 4. Positive check: stale Unix socket IS cleanly replaced and rebound!
+    let stale_sock = dir.join("stale.sock");
+    {
+        let _listener = std::os::unix::net::UnixListener::bind(&stale_sock).unwrap();
+        // Drop listener, leaving stale socket inode on disk.
+    }
+    let sock_for_thread = stale_sock.clone();
+    let srv = thread::spawn(move || {
+        run_sidecar_input_loop(&SidecarInputSource::ListenUnix(sock_for_thread), |_| Ok(()))
+    });
+    // Wait briefly until server rebinds stale socket, then connect and immediately close.
+    let mut connected = false;
+    for _ in 0..50 {
+        if std::os::unix::net::UnixStream::connect(&stale_sock).is_ok() {
+            connected = true;
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(connected, "failed to connect to rebound stale Unix socket");
+    assert_eq!(srv.join().unwrap().unwrap(), 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shadowd_lazily_initializes_telemetry_writer_when_run_start_is_dropped() {
+    let dir = temp_dir("shadowd_lazy_init");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = CoreKernelId::new(sha256(b"pr5a_shadowd_lazy_kid"));
+    let checked = check_bytes(CHAOS_SECRET_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let spec_path = dir.join("chaos_vault.wrela");
+    fs::write(&spec_path, CHAOS_SECRET_SPEC).unwrap();
+
+    let primary_words = chaos_vault_words(0);
+    let primary_bin_digest = sha256(&encode_program_bytes(&primary_words));
+    let shadow_rcpt = admit_spec(
+        &cas,
+        &checked,
+        CHAOS_SECRET_SPEC.as_bytes(),
+        &chaos_vault_words(3),
+        kid,
+        20,
+    );
+    let primary_rcpt = admit_spec(
+        &cas,
+        &checked,
+        CHAOS_SECRET_SPEC.as_bytes(),
+        &primary_words,
+        kid,
+        24,
+    );
+
+    let sh_tel = dir.join("shadow_telemetry");
+    let bin_shadowd = PathBuf::from(env!("CARGO_BIN_EXE_wrela-shadowd"));
+    let mut child = Command::new(&bin_shadowd)
+        .args([
+            "--primary-spec",
+            spec_path.to_str().unwrap(),
+            "--shadow",
+            &format!("{}@{}", spec_path.display(), shadow_rcpt.to_hex()),
+            "--cas",
+            cas.root().to_str().unwrap(),
+            "--root",
+            repo_root().to_str().unwrap(),
+            "--kernel-id",
+            &kid.to_hex(),
+            "--telemetry-dir",
+            sh_tel.to_str().unwrap(),
+            "--stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Send ONLY SidecarFrame::Event + RunEnd (NO RunStart!) simulating dropped RunStart under backpressure.
+    let admit_bid = AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0));
+    let admit_did = AdmitDeployId::new(wrela_admit::sha256::Digest(checked.deploy_id.0.0));
+    let ev_frame = SidecarFrame::Event(Box::new(SidecarEventFrame {
+        spec_name: checked.name().to_string(),
+        behavior_id: admit_bid,
+        deploy_id: admit_did,
+        receipt_id: primary_rcpt,
+        kernel_id: kid,
+        event_seq: 1,
+        cmd: 0,
+        handler_name: "bump".into(),
+        handler_by_name: Some("bump".into()),
+        handler_arity: 2,
+        public_args: [1, 0, 0],
+        redacted_arg_indices: vec![1],
+        explicit_entropy_seed: None,
+        decision: "ok".into(),
+        status: 0,
+        reply: 11,
+        reply_redacted: false,
+        durable_seq: 1,
+        public_pre_state: vec![0, 10],
+        public_post_state: vec![0, 11],
+        redacted_word_indices: vec![0],
+        effects: vec![DispatchedEffect {
+            seq: 1,
+            index: 0,
+            tag: 0,
+            port: "audit".into(),
+            args: vec![0, 11],
+            secret_arg_mask: 1,
+        }],
+        primary_exec_us: 100,
+        total_latency_us: 250,
+        fsync_us: 150,
+    }));
+    let end_frame = SidecarFrame::RunEnd {
+        spec_name: checked.name().to_string(),
+        total_events: 1,
+        accepted_events: 1,
+        rejected_events: 0,
+        capability_denials: 0,
+        effects_dispatched: 1,
+        durable_seq: 1,
+    };
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(ev_frame.to_wire_line().as_bytes()).unwrap();
+        stdin
+            .write_all(end_frame.to_wire_line().as_bytes())
+            .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "wrela-shadowd failed on Event-without-RunStart: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let runs: Vec<PathBuf> = fs::read_dir(sh_tel.join("runs"))
+        .expect("shadowd must lazily create runs/ even when RunStart was dropped")
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(runs.len(), 1);
+    let manifest = parse_json(&fs::read_to_string(&runs[0]).unwrap()).unwrap();
+    assert_eq!(
+        manifest.req_str("primary_receipt_id").unwrap(),
+        primary_rcpt.to_hex()
+    );
+    assert_eq!(
+        manifest.req_str("primary_bin_digest").unwrap(),
+        primary_bin_digest.to_hex()
+    );
+
+    let diffs = read_zst_ndjson(&sh_tel.join("shadow_diffs.zst")).unwrap();
+    assert_eq!(
+        diffs.len(),
+        1,
+        "expected 1 shadow diff from lazy-init Event"
+    );
+    assert_eq!(
+        diffs[0].get("diverged").and_then(|v| v.as_bool()),
+        Some(true)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

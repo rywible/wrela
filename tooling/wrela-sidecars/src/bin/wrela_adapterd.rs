@@ -16,7 +16,7 @@ use wrela_serve_core::{CapabilityManifest, SidecarFrame, reject_symlink_or_non_r
 use wrela_sidecars::adapters::{
     AdapterRegistry, ExternAdapter, LoopbackTcpAdapter, PostgresAdapter, RabbitMqAdapter,
 };
-use wrela_sidecars::{SidecarInputSource, run_sidecar_input_loop};
+use wrela_sidecars::{SidecarInputSource, run_sidecar_input_loop, validate_sidecar_input_source};
 
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
@@ -74,6 +74,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let manifest =
         CapabilityManifest::from_file(&caps_path.ok_or("missing required --caps <caps.json>")?)?;
     let cas_root = cas_dir.unwrap_or_else(|| PathBuf::from(".cas"));
+    validate_sidecar_input_source(&source, Some(&cas_root))?;
     let mut registry = AdapterRegistry::new();
 
     if let Some(p) = pg_log {

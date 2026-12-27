@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, TcpStream};
 #[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -369,14 +369,38 @@ pub type NonBlockingPipeSink = NonBlockingStreamSink<File>;
 #[cfg(unix)]
 impl NonBlockingStreamSink<File> {
     pub fn open_fifo(path: &Path) -> Result<Self, String> {
+        let pre_meta = std::fs::symlink_metadata(path)
+            .map_err(|e| format!("failed to inspect sidecar pipe {}: {e}", path.display()))?;
+        if pre_meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlink for sidecar pipe {}",
+                path.display()
+            ));
+        }
+        if !pre_meta.file_type().is_fifo() {
+            return Err(format!(
+                "refusing non-FIFO sidecar pipe {} (expected named FIFO)",
+                path.display()
+            ));
+        }
         let mut opts = OpenOptions::new();
         opts.write(true).custom_flags(O_NONBLOCK | O_NOFOLLOW_PIPE);
-        Ok(Self::new(opts.open(path).map_err(|e| {
+        let file = opts.open(path).map_err(|e| {
             format!(
                 "failed to open non-blocking sidecar pipe {}: {e}",
                 path.display()
             )
-        })?))
+        })?;
+        let post_meta = file
+            .metadata()
+            .map_err(|e| format!("failed to stat opened sidecar pipe {}: {e}", path.display()))?;
+        if !post_meta.file_type().is_fifo() {
+            return Err(format!(
+                "refusing non-FIFO sidecar pipe {} after open (expected named FIFO)",
+                path.display()
+            ));
+        }
+        Ok(Self::new(file))
     }
 }
 

@@ -1621,6 +1621,30 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         let _ =
             reject_path_overlapping_any_cas(Path::new(ol), "--out-log", cas.root(), &root, false)?;
     }
+    for path in f.flag_strs("--sidecar-unix") {
+        if path.is_empty() {
+            return Err("invalid empty --sidecar-unix path".into());
+        }
+        let _ = reject_path_overlapping_any_cas(
+            Path::new(path),
+            "--sidecar-unix",
+            cas.root(),
+            &root,
+            false,
+        )?;
+    }
+    for path in f.flag_strs("--sidecar-pipe") {
+        if path.is_empty() {
+            return Err("invalid empty --sidecar-pipe path".into());
+        }
+        let _ = reject_path_overlapping_any_cas(
+            Path::new(path),
+            "--sidecar-pipe",
+            cas.root(),
+            &root,
+            false,
+        )?;
+    }
     telemetry_policy.validate_with_telemetry_dir(Some(cas.root()), Some(&telemetry_dir))?;
     telemetry_policy.validate_with_telemetry_dir(Some(&root.join(".cas")), Some(&telemetry_dir))?;
 
@@ -1692,9 +1716,20 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     for path in f.flag_strs("--sidecar-pipe") {
         runtime.add_sidecar_sink(Box::new(NonBlockingPipeSink::open_fifo(Path::new(path))?));
     }
+    #[cfg(not(unix))]
+    if !f.flag_strs("--sidecar-unix").is_empty() || !f.flag_strs("--sidecar-pipe").is_empty() {
+        return Err("--sidecar-unix and --sidecar-pipe require Unix".into());
+    }
 
+    let bind_addr = tcp_opt
+        .map(|raw| manifest.validate_tcp_bind(raw))
+        .transpose()?;
+
+    runtime.emit_run_start();
     if let Some(events_path) = events_opt {
-        let responses = runtime.run_events_file(Path::new(events_path), max_events)?;
+        let run_res = runtime.run_events_file(Path::new(events_path), max_events);
+        runtime.emit_run_end();
+        let responses = run_res?;
         let _ = runtime.flush_telemetry()?;
         let summary = runtime.summary();
         if f.flag_bool("--json") {
@@ -1740,14 +1775,15 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    if let Some(tcp_addr_raw) = tcp_opt {
-        let bind_addr = manifest.validate_tcp_bind(tcp_addr_raw)?;
-        runtime.run_tcp_server(bind_addr, max_events, |local_addr| {
+    if let Some(bind_addr) = bind_addr {
+        let run_res = runtime.run_tcp_server(bind_addr, max_events, |local_addr| {
             println!("LISTENING {local_addr}");
             std::io::stdout()
                 .flush()
                 .map_err(|e| format!("failed to flush stdout: {e}"))
-        })?;
+        });
+        runtime.emit_run_end();
+        run_res?;
         let _ = runtime.flush_telemetry()?;
     }
 

@@ -695,3 +695,207 @@ fn serve_core_standalone_binary_tcp_and_capability_denial_work_end_to_end() {
     assert_eq!(fs::read_to_string(&out_log).unwrap().lines().count(), 2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn serve_core_sidecar_pipe_and_unix_reject_regular_files_symlinks_and_cas_without_modification() {
+    let dir = temp_dir("sidecar_pipe_cas_guard");
+    let cas = CasStore::new(dir.join(".cas"));
+    let bid = BehaviorId::new(sha256(b"bid_pipe_guard"));
+    let did = DeployId::new(sha256(b"did_pipe_guard"));
+    let kid = CoreKernelId::new(sha256(b"kid_pipe_guard"));
+    let words = secret_vault_words();
+    let bin_bytes = encode_program_bytes(&words);
+    let bin_digest = sha256(&bin_bytes);
+    admit_core_fixture(&cas, bid, did, kid, &words, true, 6);
+
+    let cas_obj_path = cas.object_path(bin_digest);
+    let cas_obj_before = fs::read(&cas_obj_path).unwrap();
+
+    let regular_path = dir.join("important_regular_file.txt");
+    let regular_before = b"DO NOT CORRUPT THIS REGULAR FILE\n".to_vec();
+    fs::write(&regular_path, &regular_before).unwrap();
+
+    let symlink_path = dir.join("symlink_to_regular");
+    std::os::unix::fs::symlink(&regular_path, &symlink_path).unwrap();
+
+    // Direct API: NonBlockingPipeSink::open_fifo MUST fail closed on regular files, CAS objects, and symlinks.
+    let err_reg = NonBlockingPipeSink::open_fifo(&regular_path)
+        .err()
+        .expect("open_fifo MUST reject regular file");
+    assert!(
+        err_reg.contains("non-FIFO"),
+        "expected non-FIFO error, got: {err_reg}"
+    );
+    assert_eq!(fs::read(&regular_path).unwrap(), regular_before);
+
+    let err_cas_api = NonBlockingPipeSink::open_fifo(&cas_obj_path)
+        .err()
+        .expect("open_fifo MUST reject CAS object file");
+    assert!(
+        err_cas_api.contains("non-FIFO"),
+        "expected non-FIFO error, got: {err_cas_api}"
+    );
+    assert_eq!(fs::read(&cas_obj_path).unwrap(), cas_obj_before);
+
+    let err_sym = NonBlockingPipeSink::open_fifo(&symlink_path)
+        .err()
+        .expect("open_fifo MUST reject symlink");
+    assert!(
+        err_sym.contains("symlink"),
+        "expected symlink error, got: {err_sym}"
+    );
+    assert_eq!(fs::read(&regular_path).unwrap(), regular_before);
+
+    // Prepare CLI fixture for standalone `wrela-serve-core` binary checks.
+    let meta_path = dir.join("meta.json");
+    let meta_json = JsonValue::object(vec![
+        ("schema_version", JsonValue::Uint(1)),
+        ("spec_name", JsonValue::from("core_secret_vault")),
+        ("behavior_id", JsonValue::Str(bid.to_hex())),
+        ("deploy_id", JsonValue::Str(did.to_hex())),
+        ("state_word_count", JsonValue::Uint(2)),
+        (
+            "durable_word_indices",
+            JsonValue::Array(vec![JsonValue::Uint(0), JsonValue::Uint(1)]),
+        ),
+        (
+            "default_init_words",
+            JsonValue::Array(vec![JsonValue::Uint(0), JsonValue::Uint(10)]),
+        ),
+        (
+            "abi_secret_indices",
+            JsonValue::Array(vec![JsonValue::Uint(0)]),
+        ),
+        (
+            "handlers",
+            JsonValue::Array(vec![JsonValue::object(vec![
+                ("cmd_id", JsonValue::Uint(0)),
+                ("name", JsonValue::from("update")),
+                ("arg_count", JsonValue::Uint(2)),
+            ])]),
+        ),
+        (
+            "effects",
+            JsonValue::Array(vec![JsonValue::object(vec![
+                ("tag", JsonValue::Uint(0)),
+                ("name", JsonValue::from("audit")),
+                ("arity", JsonValue::Uint(2)),
+            ])]),
+        ),
+        ("max_effects", JsonValue::Uint(4)),
+    ]);
+    fs::write(&meta_path, meta_json.to_pretty_string()).unwrap();
+
+    let caps_path = dir.join("caps.json");
+    fs::write(&caps_path, r#"{"allowed_effects":["audit"]}"#).unwrap();
+
+    let events_path = dir.join("events.ndjson");
+    fs::write(&events_path, "{\"handler\":\"update\",\"args\":[1,42]}\n").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_wrela-serve-core");
+
+    // 1. `--sidecar-pipe <cas>/objects/<digest>` MUST fail closed & leave CAS object byte-identical.
+    let out_cas_pipe = Command::new(bin)
+        .args([
+            "--meta",
+            meta_path.to_str().unwrap(),
+            "--caps",
+            caps_path.to_str().unwrap(),
+            "--cas",
+            cas.root().to_str().unwrap(),
+            "--root",
+            dir.to_str().unwrap(),
+            "--kernel-id",
+            &kid.to_hex(),
+            "--sidecar-pipe",
+            cas_obj_path.to_str().unwrap(),
+            "--events",
+            events_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out_cas_pipe.status.success(),
+        "wrela-serve-core --sidecar-pipe <cas>/objects/<digest> MUST fail closed"
+    );
+    let stderr_cas = String::from_utf8_lossy(&out_cas_pipe.stderr);
+    assert!(
+        stderr_cas.contains("overlapping pure-verified CAS"),
+        "expected CAS overlap error, got: {stderr_cas}"
+    );
+    assert_eq!(
+        fs::read(&cas_obj_path).unwrap(),
+        cas_obj_before,
+        "CAS object MUST remain byte-identical after rejected --sidecar-pipe"
+    );
+
+    // 2. `--sidecar-pipe <regular_file>` MUST fail closed & leave regular file byte-identical.
+    let out_reg_pipe = Command::new(bin)
+        .args([
+            "--meta",
+            meta_path.to_str().unwrap(),
+            "--caps",
+            caps_path.to_str().unwrap(),
+            "--cas",
+            cas.root().to_str().unwrap(),
+            "--root",
+            dir.to_str().unwrap(),
+            "--kernel-id",
+            &kid.to_hex(),
+            "--sidecar-pipe",
+            regular_path.to_str().unwrap(),
+            "--events",
+            events_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out_reg_pipe.status.success(),
+        "wrela-serve-core --sidecar-pipe <regular_file> MUST fail closed"
+    );
+    let stderr_reg = String::from_utf8_lossy(&out_reg_pipe.stderr);
+    assert!(
+        stderr_reg.contains("non-FIFO"),
+        "expected non-FIFO error, got: {stderr_reg}"
+    );
+    assert_eq!(
+        fs::read(&regular_path).unwrap(),
+        regular_before,
+        "regular file MUST remain byte-identical after rejected --sidecar-pipe"
+    );
+
+    // 3. `--sidecar-unix <cas>/evil.sock` MUST fail closed before connecting.
+    let cas_sock = cas.root().join("evil.sock");
+    let out_cas_unix = Command::new(bin)
+        .args([
+            "--meta",
+            meta_path.to_str().unwrap(),
+            "--caps",
+            caps_path.to_str().unwrap(),
+            "--cas",
+            cas.root().to_str().unwrap(),
+            "--root",
+            dir.to_str().unwrap(),
+            "--kernel-id",
+            &kid.to_hex(),
+            "--sidecar-unix",
+            cas_sock.to_str().unwrap(),
+            "--events",
+            events_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out_cas_unix.status.success(),
+        "wrela-serve-core --sidecar-unix <cas>/evil.sock MUST fail closed"
+    );
+    let stderr_unix = String::from_utf8_lossy(&out_cas_unix.stderr);
+    assert!(
+        stderr_unix.contains("overlapping pure-verified CAS"),
+        "expected CAS overlap error for --sidecar-unix, got: {stderr_unix}"
+    );
+    assert!(!cas_sock.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}

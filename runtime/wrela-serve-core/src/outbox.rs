@@ -152,6 +152,17 @@ fn finish_private_rename(tmp: &Path, path: &Path) -> Result<(), String> {
     })
 }
 
+fn sync_parent_dir(dir: &Path) -> Result<(), String> {
+    let d = File::open(dir).map_err(|e| {
+        format!(
+            "failed to open parent directory {} for fsync: {e}",
+            dir.display()
+        )
+    })?;
+    d.sync_all()
+        .map_err(|e| format!("failed to fsync parent directory {}: {e}", dir.display()))
+}
+
 pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = prepare_private_parent(path)?;
     let (tmp, file) = create_and_write_private_tmp(path, parent, bytes)?;
@@ -162,9 +173,7 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     drop(file);
     finish_private_rename(&tmp, path)?;
-    if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_all();
-    }
+    sync_parent_dir(parent)?;
     Ok(())
 }
 
@@ -200,13 +209,9 @@ pub fn atomic_write_private_pair(p1: &Path, b1: &[u8], p2: &Path, b2: &[u8]) -> 
         return Err(e);
     }
     finish_private_rename(&t2, p2)?;
-    if let Ok(d) = File::open(par1) {
-        let _ = d.sync_all();
-    }
-    if par2 != par1
-        && let Ok(d) = File::open(par2)
-    {
-        let _ = d.sync_all();
+    sync_parent_dir(par1)?;
+    if par2 != par1 {
+        sync_parent_dir(par2)?;
     }
     Ok(())
 }

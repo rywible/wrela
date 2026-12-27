@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use wrela_admit::cas::CasStore;
+use wrela_admit::cas::{CasStore, reject_path_overlapping_cas};
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_admit::sha256::Digest;
 use wrela_serve_core::{
@@ -116,6 +116,21 @@ fn run(args: &[String]) -> Result<(), String> {
     let root =
         root_dir.unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let cas = CasStore::new(cas_dir.unwrap_or_else(|| root.join(".cas")));
+    let default_cas = root.join(".cas");
+    for p in &s_unixs {
+        if p.as_os_str().is_empty() {
+            return Err("invalid empty --sidecar-unix path".into());
+        }
+        let _ = reject_path_overlapping_cas(p, "--sidecar-unix", cas.root(), false)?;
+        let _ = reject_path_overlapping_cas(p, "--sidecar-unix", &default_cas, false)?;
+    }
+    for p in &s_pipes {
+        if p.as_os_str().is_empty() {
+            return Err("invalid empty --sidecar-pipe path".into());
+        }
+        let _ = reject_path_overlapping_cas(p, "--sidecar-pipe", cas.root(), false)?;
+        let _ = reject_path_overlapping_cas(p, "--sidecar-pipe", &default_cas, false)?;
+    }
     let kernel_id = match kid_hex {
         Some(h) => CoreKernelId::from_hex(&h).map_err(|e| format!("invalid --kernel-id: {e}"))?,
         None => core_kernel_identity_digest(&root).map_err(|e| e.to_string())?,
@@ -157,10 +172,16 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err("--sidecar-unix and --sidecar-pipe require Unix".into());
     }
 
+    let bind_addr = tcp_addr
+        .as_deref()
+        .map(|tcp| manifest.validate_tcp_bind(tcp))
+        .transpose()?;
+
     rt.emit_run_start();
     if let Some(ev_path) = events_path {
-        let resps = rt.run_events_file(Path::new(&ev_path), max_events)?;
+        let run_res = rt.run_events_file(Path::new(&ev_path), max_events);
         rt.emit_run_end();
+        let resps = run_res?;
         let s = rt.summary();
         if json_out {
             println!("{}", s.to_json(Some(&resps)).to_pretty_string());
@@ -178,15 +199,15 @@ fn run(args: &[String]) -> Result<(), String> {
                 s.sidecar_dropped_frames
             );
         }
-    } else if let Some(tcp) = tcp_addr {
-        let bind_addr = manifest.validate_tcp_bind(&tcp)?;
-        rt.run_tcp_server(bind_addr, max_events, |local_addr| {
+    } else if let Some(bind_addr) = bind_addr {
+        let run_res = rt.run_tcp_server(bind_addr, max_events, |local_addr| {
             println!("LISTENING {local_addr}");
             std::io::stdout()
                 .flush()
                 .map_err(|e| format!("failed to flush stdout: {e}"))
-        })?;
+        });
         rt.emit_run_end();
+        run_res?;
         if json_out {
             println!("{}", rt.summary().to_json(None).to_pretty_string());
         }

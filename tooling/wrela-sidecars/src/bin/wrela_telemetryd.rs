@@ -18,7 +18,7 @@ use wrela_sidecars::telemetry::{
 };
 use wrela_sidecars::{
     SecretScrubber, SidecarInputSource, TopologyBinding, derive_deterministic_seed,
-    run_sidecar_input_loop,
+    run_sidecar_input_loop, validate_sidecar_input_source,
 };
 use wrela_spec::{BehaviorId, DeployId, Digest};
 
@@ -85,6 +85,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let tel_dir = tel_dir.ok_or("missing required --telemetry-dir <dir>")?;
+    validate_sidecar_input_source(&source, cas_dir.as_deref())?;
     let topo = topo_path
         .as_deref()
         .map(TopologyBinding::from_file)

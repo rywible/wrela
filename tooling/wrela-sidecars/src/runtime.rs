@@ -935,6 +935,12 @@ impl ServeRuntime {
     pub fn add_sidecar_sink(&mut self, sink: Box<dyn SidecarSink>) {
         self.core.add_sidecar_sink(sink);
     }
+    pub fn emit_run_start(&mut self) {
+        self.core.emit_run_start();
+    }
+    pub fn emit_run_end(&mut self) {
+        self.core.emit_run_end();
+    }
     pub fn core(&self) -> &ServeCoreRuntime {
         &self.core
     }
