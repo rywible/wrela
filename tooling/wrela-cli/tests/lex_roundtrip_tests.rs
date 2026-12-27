@@ -155,6 +155,23 @@ fn all_41_repo_specs_pass_lex_roundtrip_with_zero_false_positives() {
         let stage = tmp.join(format!("s_{idx}"));
         fs::create_dir_all(&stage).unwrap();
         let (beh_p, dep_p, children) = stage_checked_tlvs(&stage, &checked);
+        // The Lean corpus check consumes the same bytes as verify-roundtrip.
+        // Preserve resolver and child declaration order, not readdir order.
+        if let Some(out) = std::env::var_os("WRELA_ROUNDTRIP_FIXTURES") {
+            let name = sp.strip_prefix(&root).unwrap().to_str().unwrap().replace('/', "__");
+            let dir = PathBuf::from(out).join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::copy(sp, dir.join("spec.wrela")).unwrap();
+            fs::copy(&beh_p, dir.join("behavior.tlv")).unwrap();
+            fs::copy(&dep_p, dir.join("deploy.tlv")).unwrap();
+            for (i, path) in checked.vocab_source_paths.iter().enumerate() {
+                fs::copy(path, dir.join(format!("vocab_{i}.wrela"))).unwrap();
+            }
+            for (i, (alias, path)) in children.iter().enumerate() {
+                fs::write(dir.join(format!("child_{i}.alias")), alias).unwrap();
+                fs::copy(path, dir.join(format!("child_{i}.tlv"))).unwrap();
+            }
+        }
 
         let bid_hex = checked.behavior_id.to_hex();
         let did_hex = checked.deploy_id.to_hex();
