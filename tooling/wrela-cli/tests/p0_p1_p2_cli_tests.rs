@@ -63,7 +63,8 @@ fn run_wrela_json(args: &[&str]) -> JsonValue {
         String::from_utf8_lossy(&out.stderr),
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    parse_json(stdout.trim()).unwrap_or_else(|e| panic!("invalid JSON from wrela {args:?}: {e}\n{stdout}"))
+    parse_json(stdout.trim())
+        .unwrap_or_else(|e| panic!("invalid JSON from wrela {args:?}: {e}\n{stdout}"))
 }
 
 fn six_kernels() -> Vec<String> {
@@ -84,17 +85,45 @@ fn make_fake_tcb_repo(tag: &str) -> PathBuf {
         ("lean-toolchain", b"leanprover/lean4:v4.37.1\n"),
         ("lakefile.toml", b"name = \"wrela\"\n"),
         ("lake-manifest.json", b"{}\n"),
-        ("lean/core/WrelaCore.lean", b"import WrelaCore.Constitution.Bridge\n"),
+        (
+            "lean/core/WrelaCore.lean",
+            b"import WrelaCore.Constitution.Bridge\n",
+        ),
         ("Cargo.toml", b"[workspace]\n"),
         ("Cargo.lock", b"version = 4\n"),
         (".cargo/config.toml", b"[build]\n"),
-        ("tcb/wrela-admit/Cargo.toml", b"[package]\nname = \"wrela-admit\"\n"),
-        ("tooling/wrela-spec/Cargo.toml", b"[package]\nname = \"wrela-spec\"\n"),
-        ("crates/wrela-serve/Cargo.toml", b"[package]\nname = \"wrela-serve\"\n"),
-        ("tooling/wrela-policy/Cargo.toml", b"[package]\nname = \"wrela-policy\"\n"),
-        ("tooling/wrela-dst/Cargo.toml", b"[package]\nname = \"wrela-dst\"\n"),
-        ("tooling/wrela-obs/Cargo.toml", b"[package]\nname = \"wrela-obs\"\n"),
-        ("tooling/wrela-cli/Cargo.toml", b"[package]\nname = \"wrela-cli\"\n"),
+        (
+            "tcb/wrela-admit/Cargo.toml",
+            b"[package]\nname = \"wrela-admit\"\n",
+        ),
+        (
+            "tooling/wrela-spec/Cargo.toml",
+            b"[package]\nname = \"wrela-spec\"\n",
+        ),
+        (
+            "runtime/wrela-serve-core/Cargo.toml",
+            b"[package]\nname = \"wrela-serve-core\"\n",
+        ),
+        (
+            "tooling/wrela-sidecars/Cargo.toml",
+            b"[package]\nname = \"wrela-sidecars\"\n",
+        ),
+        (
+            "tooling/wrela-policy/Cargo.toml",
+            b"[package]\nname = \"wrela-policy\"\n",
+        ),
+        (
+            "tooling/wrela-dst/Cargo.toml",
+            b"[package]\nname = \"wrela-dst\"\n",
+        ),
+        (
+            "tooling/wrela-obs/Cargo.toml",
+            b"[package]\nname = \"wrela-obs\"\n",
+        ),
+        (
+            "tooling/wrela-cli/Cargo.toml",
+            b"[package]\nname = \"wrela-cli\"\n",
+        ),
         ("wrela/GRAMMAR.md", b"# g\n"),
         ("docs/V3_V4_GRAMMAR_SPEC.md", b"# v3\n"),
         ("wrela/defaults.wrela", &defaults),
@@ -102,7 +131,8 @@ fn make_fake_tcb_repo(tag: &str) -> PathBuf {
         ("lean/targets/WrelaTargets/Isa/Quantum.lean", b"-- target\n"),
         ("tcb/wrela-admit/src/lib.rs", b"pub mod cas;\n"),
         ("tooling/wrela-spec/src/lib.rs", b"pub fn a() {}\n"),
-        ("crates/wrela-serve/src/lib.rs", b"pub fn c() {}\n"),
+        ("runtime/wrela-serve-core/src/lib.rs", b"pub fn c() {}\n"),
+        ("tooling/wrela-sidecars/src/lib.rs", b"pub fn sc() {}\n"),
         ("tooling/wrela-policy/src/lib.rs", b"pub mod policy;\n"),
         ("tooling/wrela-cli/src/lib.rs", b"pub fn d() {}\n"),
     ];
@@ -137,8 +167,13 @@ fn cli_p0_capabilities_digests_ephemeral_compile_dry_run_distill_and_eval_bin() 
     ]);
     let digests = cap_json.req_object("tool_digests").unwrap();
     for tool in ["qemu-riscv64", "bwrap", "zstd", "lean", "lake"] {
-        let h = digests.req_str(tool).unwrap_or_else(|e| panic!("missing digest for {tool}: {e}"));
-        assert!(Digest::from_hex(h).is_ok(), "{tool} digest must be valid 64-hex: {h}");
+        let h = digests
+            .req_str(tool)
+            .unwrap_or_else(|e| panic!("missing digest for {tool}: {e}"));
+        assert!(
+            Digest::from_hex(h).is_ok(),
+            "{tool} digest must be valid 64-hex: {h}"
+        );
     }
 
     // 2. `wrela compile --compiler <cmd>` without `--out`: null paths + valid `bin_digest`!
@@ -196,8 +231,20 @@ fn cli_p0_capabilities_digests_ephemeral_compile_dry_run_distill_and_eval_bin() 
     fs::write(&b2, format!("{shared}theorem p2 : True := trivial\n")).unwrap();
     fs::write(&r1, "import DryLib\ntheorem p1 := DryLib.shared_l\n").unwrap();
     fs::write(&r2, "import DryLib\ntheorem p2 := DryLib.shared_l\n").unwrap();
-    let base_arg = format!("{}:{}, {}:{}", spec_p.display(), b1.display(), spec2_p.display(), b2.display());
-    let ref_arg = format!("{}:{}, {}:{}", spec_p.display(), r1.display(), spec2_p.display(), r2.display());
+    let base_arg = format!(
+        "{}:{}, {}:{}",
+        spec_p.display(),
+        b1.display(),
+        spec2_p.display(),
+        b2.display()
+    );
+    let ref_arg = format!(
+        "{}:{}, {}:{}",
+        spec_p.display(),
+        r1.display(),
+        spec2_p.display(),
+        r2.display()
+    );
 
     let dry_json = run_wrela_json(&[
         "distill",
@@ -252,7 +299,12 @@ fn cli_p0_capabilities_digests_ephemeral_compile_dry_run_distill_and_eval_bin() 
         "--json",
     ]);
     assert!(!eval_json.req_bool("isa_checked").unwrap());
-    assert!(eval_json.req_str("isa_oracle_warning").unwrap().contains("rv64_diff_runner"));
+    assert!(
+        eval_json
+            .req_str("isa_oracle_warning")
+            .unwrap()
+            .contains("rv64_diff_runner")
+    );
     assert_eq!(eval_json.req_u64("result").unwrap(), 7);
 
     let seed_x10: u32 = (0x015 << 20) | (0x1 << 12) | (10 << 7) | 0x73;
@@ -385,7 +437,11 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
             representative_cost: AdmitCostVec::default(),
             code_bytes: k1_bytes.len() as u64,
             composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(&[0x0000_0513, 0x0000_8067], false, CompositionStyle::Standalone),
+            niche: classify_rv64_niche(
+                &[0x0000_0513, 0x0000_8067],
+                false,
+                CompositionStyle::Standalone,
+            ),
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_kernels(),
@@ -447,7 +503,12 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
                 cost_bound: AdmitCostBound::from_linear(0, alu, 0, 1, 0, 1, 0, 0),
                 min_n: 1,
                 representative_n: 8,
-                representative_cost: AdmitCostVec { alu, mem: 1, branch: 1, mul_div: 0 },
+                representative_cost: AdmitCostVec {
+                    alu,
+                    mem: 1,
+                    branch: 1,
+                    mul_div: 0,
+                },
                 code_bytes: bin.len() as u64,
                 composition_style: CompositionStyle::Standalone,
                 niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
@@ -511,7 +572,13 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         good_prom.req_str("receipt_id").unwrap(),
         r_better.receipt_id.to_hex()
     );
-    assert!(good_prom.req_object("statistical_gate").unwrap().req_bool("accepted").unwrap());
+    assert!(
+        good_prom
+            .req_object("statistical_gate")
+            .unwrap()
+            .req_bool("accepted")
+            .unwrap()
+    );
 
     // 4. Lifted binary execution via `wrela run` (automatic fallback when `heads/app/<bid>` is prior-epoch)!
     let lift_spec_p = repo.join("lifted_spec.wrela");
@@ -541,7 +608,12 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
             cost_bound: AdmitCostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
             min_n: 1,
             representative_n: 8,
-            representative_cost: AdmitCostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+            representative_cost: AdmitCostVec {
+                alu: 2,
+                mem: 0,
+                branch: 1,
+                mul_div: 0,
+            },
             code_bytes: ret42_bytes.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&ret42_words, false, CompositionStyle::Standalone),
@@ -551,7 +623,11 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    fix_admit_app(&cas, &src_rcpt, &[lift_spec_bytes, &ret42_bytes, k1_ch, k1_pf]);
+    fix_admit_app(
+        &cas,
+        &src_rcpt,
+        &[lift_spec_bytes, &ret42_bytes, k1_ch, k1_pf],
+    );
     let lift_sol_src = b"-- lift solution\n";
     let lift_man = LiftReceipt {
         schema_version: 2,
@@ -597,7 +673,13 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         },
         ReceiptTelemetry::now(1),
     );
-    fix_admit_lift(&cas, &lift_rcpt, &lift_man, &[k1_ch, k1_pf, lift_sol_src], "test lift");
+    fix_admit_lift(
+        &cas,
+        &lift_rcpt,
+        &lift_man,
+        &[k1_ch, k1_pf, lift_sol_src],
+        "test lift",
+    );
 
     // `wrela run` executes the lifted binary seamlessly on QEMU!
     let run_json = run_wrela_json(&[
@@ -616,7 +698,8 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     assert_eq!(run_json.req_u64("result").unwrap(), 42);
 
     // 5. `wrela inspect --root <dir>` enforces `kernel_id` match (fails closed on stale head/receipt)!
-    let app_slot = HeadSlot::App(to_admit_behavior_id(clean_checked.behavior_id)).canonical_slot_key();
+    let app_slot =
+        HeadSlot::App(to_admit_behavior_id(clean_checked.behavior_id)).canonical_slot_key();
     let insp_ok = run_wrela_json(&[
         "inspect",
         &app_slot,
@@ -628,7 +711,8 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     ]);
     assert!(insp_ok.req_bool("kernel_id_matches").unwrap());
 
-    let stale_app_slot = HeadSlot::App(to_admit_behavior_id(lift_checked.behavior_id)).canonical_slot_key();
+    let stale_app_slot =
+        HeadSlot::App(to_admit_behavior_id(lift_checked.behavior_id)).canonical_slot_key();
     let insp_stale = run_wrela(&[
         "inspect",
         &stale_app_slot,
@@ -644,11 +728,17 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     );
 
     // 6. `wrela gc --root <dir>` prunes stale `.wrela-runtime/cache/<other_kid>` while keeping current `<kid>`!
-    let stale_cache = repo.join(".wrela-runtime/cache/0000000000000000000000000000000000000000000000000000000000000000");
+    let stale_cache = repo.join(
+        ".wrela-runtime/cache/0000000000000000000000000000000000000000000000000000000000000000",
+    );
     let live_cache = repo.join(".wrela-runtime/cache").join(kid.to_hex());
     fs::create_dir_all(&stale_cache).unwrap();
     fs::create_dir_all(&live_cache).unwrap();
-    fs::write(stale_cache.join("base_cone.ndjson.zst"), b"STALE_CACHE_DATA").unwrap();
+    fs::write(
+        stale_cache.join("base_cone.ndjson.zst"),
+        b"STALE_CACHE_DATA",
+    )
+    .unwrap();
     fs::write(live_cache.join("base_cone.ndjson.zst"), b"LIVE_CACHE_DATA").unwrap();
 
     let gc_dry = run_wrela_json(&[
@@ -661,7 +751,10 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
         "--json",
     ]);
     assert_eq!(gc_dry.req_u64("pruned_cache_dirs").unwrap(), 1);
-    assert!(stale_cache.exists(), "dry-run gc must NOT delete stale cache");
+    assert!(
+        stale_cache.exists(),
+        "dry-run gc must NOT delete stale cache"
+    );
 
     let gc_real = run_wrela_json(&[
         "gc",
@@ -673,8 +766,14 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
     ]);
     assert_eq!(gc_real.req_u64("pruned_cache_dirs").unwrap(), 1);
     assert!(gc_real.req_u64("reclaimed_cache_bytes").unwrap() >= 16);
-    assert!(!stale_cache.exists(), "gc --root MUST delete stale cache dir");
-    assert!(live_cache.exists(), "gc --root MUST preserve current kernel_id cache dir");
+    assert!(
+        !stale_cache.exists(),
+        "gc --root MUST delete stale cache dir"
+    );
+    assert!(
+        live_cache.exists(),
+        "gc --root MUST preserve current kernel_id cache dir"
+    );
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -784,7 +883,11 @@ fn audit_j2_m3_v2_admit_enforces_target_isa_and_rejects_optimize_topology_expect
     let cas_dir = repo.join(".cas");
     let scalar_bin = repo.join("scalar.bin");
     // Pure RV64I scalar binary: `addi a0, x0, 0; ret`
-    fs::write(&scalar_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    fs::write(
+        &scalar_bin,
+        encode_program_bytes(&[0x0000_0513, 0x0000_8067]),
+    )
+    .unwrap();
     // Zbb binary: `clz a0, a0; ret`
     let zbb_bin = repo.join("zbb.bin");
     fs::write(&zbb_bin, encode_program_bytes(&[0x6005_1513, 0x0000_8067])).unwrap();

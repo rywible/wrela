@@ -1,0 +1,29 @@
+[package]
+name = "wrela-sidecars"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "wrela_sidecars"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wrela-telemetryd"
+path = "src/bin/wrela_telemetryd.rs"
+
+[[bin]]
+name = "wrela-shadowd"
+path = "src/bin/wrela_shadowd.rs"
+
+[[bin]]
+name = "wrela-adapterd"
+path = "src/bin/wrela_adapterd.rs"
+
+[dependencies]
+wrela-admit = { path = "../../tcb/wrela-admit" }
+wrela-serve-core = { path = "../../runtime/wrela-serve-core" }
+wrela-spec = { path = "../wrela-spec" }
+
+[lints]
+workspace = true

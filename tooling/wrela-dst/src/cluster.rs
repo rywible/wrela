@@ -28,10 +28,10 @@ use wrela_admit::elf::{
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
-use wrela_serve::validate_state_domain;
+use wrela_sidecars::validate_state_domain;
 use wrela_spec::{
-    CheckedSpec, Digest, Durability, Hasher, LoweredSpec, LoweredExtendedSpec, LoweredV3Stmt, TopItem,
-    sha256,
+    CheckedSpec, Digest, Durability, Hasher, LoweredExtendedSpec, LoweredSpec, LoweredV3Stmt,
+    TopItem, sha256,
 };
 
 use crate::{
@@ -109,8 +109,18 @@ pub fn build_verified_cluster_backend(
         ));
     }
     let verified = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(checked.behavior_id), None, kernel_id, None)
-        .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(checked.behavior_id),
+            None,
+            kernel_id,
+            None,
+        )
+        .map_err(|e| {
+            format!(
+                "failed to load verified binary for '{}': {e}",
+                checked.name()
+            )
+        })?;
     if !allow_budget_mismatch
         && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
     {
@@ -387,7 +397,13 @@ impl ClusterNodeSummary {
             ("committed_len", JsonValue::from(self.committed_len)),
             (
                 "final_state",
-                JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.final_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             (
                 "final_live_state",
@@ -870,14 +886,8 @@ impl PartialOrd for NetworkEvent {
 
 #[derive(Debug, Clone)]
 enum PendingWalCommit {
-    Linearizable {
-        cert: CommitCert,
-        fsync_tick: u64,
-    },
-    Causal {
-        cert: CausalCert,
-        fsync_tick: u64,
-    },
+    Linearizable { cert: CommitCert, fsync_tick: u64 },
+    Causal { cert: CausalCert, fsync_tick: u64 },
 }
 
 impl PendingWalCommit {
@@ -1372,8 +1382,7 @@ pub fn run_cluster_dst_with_probe(
                         node_shadow_replays[node_id]
                             .events
                             .push(NodeReplayEvent::Crash);
-                        node.crashed_until_tick =
-                            Some(tick.saturating_add(rng.gen_range(1, 3)));
+                        node.crashed_until_tick = Some(tick.saturating_add(rng.gen_range(1, 3)));
                         trace.update(&[0x21u8]);
                         trace.update(&tick.to_le_bytes());
                         trace.update(&(node_id as u64).to_le_bytes());
@@ -1407,22 +1416,16 @@ pub fn run_cluster_dst_with_probe(
                         node_shadow_replays[node_id]
                             .events
                             .push(NodeReplayEvent::Crash);
-                        node.crashed_until_tick =
-                            Some(tick.saturating_add(rng.gen_range(1, 3)));
+                        node.crashed_until_tick = Some(tick.saturating_add(rng.gen_range(1, 3)));
                         trace.update(&[0x22u8]);
                         trace.update(&tick.to_le_bytes());
                         trace.update(&(node_id as u64).to_le_bytes());
                         continue;
                     }
                 } else {
-                    let committed_msg = apply_pending_wal_fsync(
-                        node,
-                        pending,
-                        &config.backend,
-                        &init_state,
-                        tick,
-                    )
-                    .map_err(tag_safety_violation)?;
+                    let committed_msg =
+                        apply_pending_wal_fsync(node, pending, &config.backend, &init_state, tick)
+                            .map_err(tag_safety_violation)?;
                     if committed_msg.is_some() {
                         total_commits += 1;
                         if config.consistency == ConsistencyModel::Linearizable {
@@ -1532,8 +1535,7 @@ pub fn run_cluster_dst_with_probe(
                     let now_local_ms = local_time_ms(tick, node.clock_offset_ms);
                     let cur_seq = node.durable_linear_log.len() as u64;
 
-                    let round_delta_ms =
-                        (node.local_round.min(8) as i64) * ROUND_TIMEOUT_DELTA_MS;
+                    let round_delta_ms = (node.local_round.min(8) as i64) * ROUND_TIMEOUT_DELTA_MS;
                     let view_timed_out = now_local_ms
                         .saturating_sub(node.last_round_activity_local_ms)
                         >= VIEW_TIMEOUT_MS + round_delta_ms;
@@ -1544,13 +1546,7 @@ pub fn run_cluster_dst_with_probe(
                     if view_timed_out || hb_timed_out {
                         let new_round = node.local_round.saturating_add(1);
                         node.reset_round_timers(tick, new_round);
-                        let vc_vote = sign_vote(
-                            node_id,
-                            PHASE_VIEW_CHANGE,
-                            new_round,
-                            cur_seq,
-                            0,
-                        );
+                        let vc_vote = sign_vote(node_id, PHASE_VIEW_CHANGE, new_round, cur_seq, 0);
                         node.ephemeral_view_changes
                             .entry((cur_seq, new_round))
                             .or_default()
@@ -1659,8 +1655,7 @@ pub fn run_cluster_dst_with_probe(
                                         &mut rng,
                                     );
                                     global_tx_id += 1;
-                                    node.durable_proposals
-                                        .insert((round, cur_seq), tx.clone());
+                                    node.durable_proposals.insert((round, cur_seq), tx.clone());
                                     (tx, None)
                                 };
                             let digest = tx.digest();
@@ -1681,8 +1676,7 @@ pub fn run_cluster_dst_with_probe(
                                 &mut rng,
                             );
                             proposals_sent += 1;
-                        } else if now_local_ms
-                            .saturating_sub(node.last_heartbeat_sent_local_ms)
+                        } else if now_local_ms.saturating_sub(node.last_heartbeat_sent_local_ms)
                             >= HEARTBEAT_INTERVAL_MS
                         {
                             node.last_heartbeat_sent_local_ms = now_local_ms;
@@ -1725,17 +1719,11 @@ pub fn run_cluster_dst_with_probe(
                             continue;
                         }
                         nodes[byz_id].last_proposal_local_ms = byz_now_ms;
-                        let tx_a = generate_cluster_tx(
-                            0x8000_0000 + global_tx_id,
-                            num_accounts,
-                            &mut rng,
-                        );
+                        let tx_a =
+                            generate_cluster_tx(0x8000_0000 + global_tx_id, num_accounts, &mut rng);
                         global_tx_id += 1;
-                        let tx_b = generate_cluster_tx(
-                            0x8000_0000 + global_tx_id,
-                            num_accounts,
-                            &mut rng,
-                        );
+                        let tx_b =
+                            generate_cluster_tx(0x8000_0000 + global_tx_id, num_accounts, &mut rng);
                         global_tx_id += 1;
                         let da = tx_a.digest();
                         let db = tx_b.digest();
@@ -1871,20 +1859,17 @@ pub fn run_cluster_dst_with_probe(
                         .map(|n| (n.durable_linear_log.len() as u64, n.local_round))
                         .max()
                         .unwrap_or((0, 0));
-                    for (byz_id, byz_node) in
-                        nodes.iter().enumerate().take(config.nodes).skip(honest_nodes)
+                    for (byz_id, byz_node) in nodes
+                        .iter()
+                        .enumerate()
+                        .take(config.nodes)
+                        .skip(honest_nodes)
                     {
-                        let tx_a = generate_cluster_tx(
-                            0x8000_0000 + global_tx_id,
-                            num_accounts,
-                            &mut rng,
-                        );
+                        let tx_a =
+                            generate_cluster_tx(0x8000_0000 + global_tx_id, num_accounts, &mut rng);
                         global_tx_id += 1;
-                        let tx_b = generate_cluster_tx(
-                            0x8000_0000 + global_tx_id,
-                            num_accounts,
-                            &mut rng,
-                        );
+                        let tx_b =
+                            generate_cluster_tx(0x8000_0000 + global_tx_id, num_accounts, &mut rng);
                         global_tx_id += 1;
                         let da = tx_a.digest();
                         let db = tx_b.digest();
@@ -2013,13 +1998,8 @@ pub fn run_cluster_dst_with_probe(
                         global_tx_id += 1;
                         let op_id = global_op_id;
                         global_op_id += 1;
-                        let digest = compute_causal_op_digest(
-                            origin,
-                            origin_seq,
-                            &deps,
-                            &sender_vc,
-                            &tx,
-                        );
+                        let digest =
+                            compute_causal_op_digest(origin, origin_seq, &deps, &sender_vc, &tx);
                         let op = CausalOp {
                             op_id,
                             origin,
@@ -2034,8 +2014,7 @@ pub fn run_cluster_dst_with_probe(
                         nodes[origin]
                             .durable_votes_cast
                             .insert((PHASE_CAUSAL, origin as u64, origin_seq), vote.clone());
-                        nodes[origin].durable_causal_pending_own =
-                            Some((op.clone(), vote.clone()));
+                        nodes[origin].durable_causal_pending_own = Some((op.clone(), vote.clone()));
                         (op, vote)
                     };
 
@@ -2072,7 +2051,9 @@ pub fn run_cluster_dst_with_probe(
                             let missing_op_id = nodes[src]
                                 .durable_causal_log
                                 .iter()
-                                .find(|op| !nodes[dst].durable_causal_applied_ids.contains(&op.op_id))
+                                .find(|op| {
+                                    !nodes[dst].durable_causal_applied_ids.contains(&op.op_id)
+                                })
                                 .map(|op| op.op_id);
                             if let Some(op_id) = missing_op_id
                                 && let Some(cert) = nodes[src].durable_causal_certs.get(&op_id)
@@ -2095,28 +2076,23 @@ pub fn run_cluster_dst_with_probe(
                     && tick.is_multiple_of(10)
                     && rng.chance_percent(config.byzantine_rate)
                 {
-                    for (byz_id, byz_node) in
-                        nodes.iter().enumerate().take(config.nodes).skip(honest_nodes)
+                    for (byz_id, byz_node) in nodes
+                        .iter()
+                        .enumerate()
+                        .take(config.nodes)
+                        .skip(honest_nodes)
                     {
                         let byz_seq = 1 + (tick / 10);
-                        let tx_a = generate_cluster_tx(
-                            0x9000_0000 + global_tx_id,
-                            num_accounts,
-                            &mut rng,
-                        );
+                        let tx_a =
+                            generate_cluster_tx(0x9000_0000 + global_tx_id, num_accounts, &mut rng);
                         global_tx_id += 1;
-                        let tx_b = generate_cluster_tx(
-                            0x9000_0000 + global_tx_id,
-                            num_accounts,
-                            &mut rng,
-                        );
+                        let tx_b =
+                            generate_cluster_tx(0x9000_0000 + global_tx_id, num_accounts, &mut rng);
                         global_tx_id += 1;
                         let mut byz_vc = vec![0u64; config.nodes];
                         byz_vc[byz_id] = byz_seq;
-                        let da =
-                            compute_causal_op_digest(byz_id, byz_seq, &[], &byz_vc, &tx_a);
-                        let db =
-                            compute_causal_op_digest(byz_id, byz_seq, &[], &byz_vc, &tx_b);
+                        let da = compute_causal_op_digest(byz_id, byz_seq, &[], &byz_vc, &tx_a);
+                        let db = compute_causal_op_digest(byz_id, byz_seq, &[], &byz_vc, &tx_b);
                         if da != db {
                             let op_a = CausalOp {
                                 op_id: 0x9000_0000 + global_op_id,
@@ -2379,9 +2355,9 @@ pub fn run_cluster_dst_with_probe(
             let all_ready_empty = nodes[0..honest_nodes]
                 .iter()
                 .all(|n| n.ephemeral_causal_ready.is_empty());
-            let same_applied_set = nodes[0..honest_nodes].iter().all(|n| {
-                n.durable_causal_applied_ids == nodes[0].durable_causal_applied_ids
-            });
+            let same_applied_set = nodes[0..honest_nodes]
+                .iter()
+                .all(|n| n.durable_causal_applied_ids == nodes[0].durable_causal_applied_ids);
             if net.queue.is_empty() && all_wal_idle && all_ready_empty && same_applied_set {
                 break;
             }
@@ -2491,8 +2467,10 @@ pub fn run_cluster_dst_with_probe(
     if min_honest_committed == usize::MAX {
         min_honest_committed = 0;
     }
-    if matches!(config.backend, ClusterNodeBackend::VerifiedRv64Binary { .. })
-        && (binary_executions == 0 || bin_sha.is_none())
+    if matches!(
+        config.backend,
+        ClusterNodeBackend::VerifiedRv64Binary { .. }
+    ) && (binary_executions == 0 || bin_sha.is_none())
     {
         return Err(
             "CLUSTER SAFETY VIOLATION: VerifiedRv64Binary backend completed with binary_executions == 0 (no commits executed on real RV64 binary) [safety_violations=1]"
@@ -2552,11 +2530,9 @@ fn apply_safety_probe(
         ClusterSafetyProbe::None => false,
         ClusterSafetyProbe::DropCommittedWalEntry => match consistency {
             ConsistencyModel::Linearizable => {
-                if let Some((idx, node)) = honest
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(i, n)| wal_high_water[*i].linear_entries.len() >= 2 && n.durable_linear_log.len() >= 2)
-                {
+                if let Some((idx, node)) = honest.iter_mut().enumerate().find(|(i, n)| {
+                    wal_high_water[*i].linear_entries.len() >= 2 && n.durable_linear_log.len() >= 2
+                }) {
                     let target_len = wal_high_water[idx].linear_entries.len() - 1;
                     node.durable_linear_log.truncate(target_len);
                     return true;
@@ -2564,11 +2540,9 @@ fn apply_safety_probe(
                 false
             }
             ConsistencyModel::Causal => {
-                if let Some((idx, node)) = honest
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(i, n)| wal_high_water[*i].causal_entries.len() >= 2 && n.durable_causal_log.len() >= 2)
-                {
+                if let Some((idx, node)) = honest.iter_mut().enumerate().find(|(i, n)| {
+                    wal_high_water[*i].causal_entries.len() >= 2 && n.durable_causal_log.len() >= 2
+                }) {
                     let target_len = wal_high_water[idx].causal_entries.len() - 1;
                     node.durable_causal_log.truncate(target_len);
                     return true;
@@ -2578,22 +2552,20 @@ fn apply_safety_probe(
         },
         ClusterSafetyProbe::MutateCommittedWalEntry => match consistency {
             ConsistencyModel::Linearizable => {
-                if let Some((_, node)) = honest
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(i, n)| !wal_high_water[*i].linear_entries.is_empty() && !n.durable_linear_log.is_empty())
-                {
+                if let Some((_, node)) = honest.iter_mut().enumerate().find(|(i, n)| {
+                    !wal_high_water[*i].linear_entries.is_empty()
+                        && !n.durable_linear_log.is_empty()
+                }) {
                     node.durable_linear_log[0].digest ^= 1;
                     return true;
                 }
                 false
             }
             ConsistencyModel::Causal => {
-                if let Some((_, node)) = honest
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(i, n)| !wal_high_water[*i].causal_entries.is_empty() && !n.durable_causal_log.is_empty())
-                {
+                if let Some((_, node)) = honest.iter_mut().enumerate().find(|(i, n)| {
+                    !wal_high_water[*i].causal_entries.is_empty()
+                        && !n.durable_causal_log.is_empty()
+                }) {
                     node.durable_causal_log[0].digest ^= 1;
                     return true;
                 }
@@ -2637,11 +2609,9 @@ fn apply_safety_probe(
             if consistency != ConsistencyModel::Causal {
                 return false;
             }
-            if let Some((_, node)) = honest
-                .iter_mut()
-                .enumerate()
-                .find(|(i, n)| !wal_high_water[*i].causal_entries.is_empty() && !n.durable_causal_log.is_empty())
-            {
+            if let Some((_, node)) = honest.iter_mut().enumerate().find(|(i, n)| {
+                !wal_high_water[*i].causal_entries.is_empty() && !n.durable_causal_log.is_empty()
+            }) {
                 let op_id = node.durable_causal_log[0].op_id;
                 if let Some(cert) = node.durable_causal_certs.get_mut(&op_id) {
                     cert.votes.truncate(1);
@@ -2998,8 +2968,7 @@ fn handle_honest_message(
                 let target_round = rounds[rounds.len() - view_change_quorum];
                 if target_round > node.local_round {
                     node.reset_round_timers(tick, target_round);
-                    let my_vc =
-                        sign_vote(node.id, PHASE_VIEW_CHANGE, target_round, cur_seq, 0);
+                    let my_vc = sign_vote(node.id, PHASE_VIEW_CHANGE, target_round, cur_seq, 0);
                     node.ephemeral_view_changes
                         .entry((cur_seq, target_round))
                         .or_default()
@@ -3151,8 +3120,7 @@ fn handle_honest_message(
                     );
                     let commit_key = (PHASE_COMMIT, vote.view, vote.seq);
                     if !node.durable_votes_cast.contains_key(&commit_key) {
-                        let cv =
-                            sign_vote(node.id, PHASE_COMMIT, vote.view, vote.seq, vote.digest);
+                        let cv = sign_vote(node.id, PHASE_COMMIT, vote.view, vote.seq, vote.digest);
                         node.durable_votes_cast.insert(commit_key, cv.clone());
                         out.push(OutgoingAction::Broadcast(ClusterMessage::CommitVote {
                             tx,
@@ -3619,9 +3587,7 @@ fn replay_tx_canonical(
             Ok(next)
         }
         ClusterNodeBackend::VerifiedRv64Binary {
-            words,
-            max_effects,
-            ..
+            words, max_effects, ..
         } => {
             let out = run_verified_binary(
                 words,
@@ -3790,9 +3756,7 @@ fn apply_tx_to_state(
             Ok(())
         }
         ClusterNodeBackend::VerifiedRv64Binary {
-            words,
-            max_effects,
-            ..
+            words, max_effects, ..
         } => {
             // Execute against `&node.live_state` (NOT `&node.durable_state`) so ephemeral words
             // genuinely evolve in live RAM and stay wiped after crash recovery!
@@ -3898,7 +3862,8 @@ fn apply_pending_wal_fsync(
             node.durable_causal_origin_digests
                 .insert((cert.op.origin, cert.op.origin_seq), cert.op.digest);
             node.durable_causal_applied_ids.insert(cert.op.op_id);
-            node.durable_causal_certs.insert(cert.op.op_id, cert.clone());
+            node.durable_causal_certs
+                .insert(cert.op.op_id, cert.clone());
             node.durable_causal_log.push(cert.op.clone());
 
             if needs_canonical_remat {
@@ -4063,17 +4028,13 @@ fn verify_cluster_tick_invariants(
 
             // 3b. Advance canonical deterministic replay (preserving ephemeral state across
             //     non-crash commits!) ONLY for newly committed slots.
-            if let Some(longest) = honest
-                .iter()
-                .max_by_key(|n| n.durable_linear_log.len())
-            {
+            if let Some(longest) = honest.iter().max_by_key(|n| n.durable_linear_log.len()) {
                 let target_len = longest.durable_linear_log.len();
                 while canonical_linear.digests.len() < target_len {
                     let seq = canonical_linear.digests.len();
                     let entry = &longest.durable_linear_log[seq];
                     let prev_live = &canonical_linear.live_states[seq];
-                    let next_live =
-                        replay_tx_canonical(prev_live, &entry.cert.tx, backend, tick)?;
+                    let next_live = replay_tx_canonical(prev_live, &entry.cert.tx, backend, tick)?;
                     let next_durable = backend.reset_ephemeral_words(&next_live);
                     canonical_linear.digests.push(entry.digest);
                     canonical_linear.live_states.push(next_live);
@@ -4130,8 +4091,7 @@ fn verify_cluster_tick_invariants(
                                         canonical_linear.live_states[idx_len].clone()
                                     }
                                 };
-                                shadow.live_state =
-                                    Some(backend.reset_ephemeral_words(&base_live));
+                                shadow.live_state = Some(backend.reset_ephemeral_words(&base_live));
                             }
                         }
                     }

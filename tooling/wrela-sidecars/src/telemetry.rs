@@ -27,7 +27,7 @@ use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_spec::{BehaviorId, BudgetExpr, CostBound, CostVec, DeployId, Digest, sha256};
 
-use crate::scrub::SecretScrubber;
+use crate::domain::SecretScrubber;
 use crate::topology::TopologyBinding;
 
 /// Default telemetry retention period (7 days in seconds), matching `docs/V3_PLUS_ROADMAP.md`.
@@ -140,9 +140,7 @@ impl TelemetrySink {
         }
         if let Some(addr_raw) = trimmed.strip_prefix("wrela_collector:") {
             let addr: SocketAddr = addr_raw.trim().parse().map_err(|e| {
-                format!(
-                    "invalid wrela_collector:<addr> socket address '{addr_raw}': {e}"
-                )
+                format!("invalid wrela_collector:<addr> socket address '{addr_raw}': {e}")
             })?;
             return Ok(Self::WrelaCollector(addr));
         }
@@ -538,7 +536,9 @@ impl LatencyHistogram {
             }
             seen += u128::from(c);
             if seen >= target_rank {
-                return Self::bucket_upper_bound(idx).min(self.max_us).max(self.min_us);
+                return Self::bucket_upper_bound(idx)
+                    .min(self.max_us)
+                    .max(self.min_us);
             }
         }
         self.max_us
@@ -549,7 +549,9 @@ impl LatencyHistogram {
         let mut out = Vec::new();
         for (idx, &c) in self.buckets.iter().enumerate() {
             if c > 0 {
-                let upper = Self::bucket_upper_bound(idx).min(self.max_us).max(self.min_us);
+                let upper = Self::bucket_upper_bound(idx)
+                    .min(self.max_us)
+                    .max(self.min_us);
                 out.push(JsonValue::Array(vec![
                     JsonValue::Uint(upper),
                     JsonValue::Uint(c),
@@ -862,8 +864,8 @@ pub fn validate_telemetry_tree(
         let entries = fs::read_dir(&cur)
             .map_err(|e| format!("failed to read telemetry dir {}: {e}", cur.display()))?;
         for entry_res in entries {
-            let entry = entry_res
-                .map_err(|e| format!("failed to read entry in {}: {e}", cur.display()))?;
+            let entry =
+                entry_res.map_err(|e| format!("failed to read entry in {}: {e}", cur.display()))?;
             let path = entry.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
@@ -903,8 +905,8 @@ pub fn telemetry_dir_size_bytes(dir: &Path) -> Result<u64, String> {
         let entries = fs::read_dir(&cur)
             .map_err(|e| format!("failed to read telemetry dir {}: {e}", cur.display()))?;
         for entry_res in entries {
-            let entry = entry_res
-                .map_err(|e| format!("failed to read entry in {}: {e}", cur.display()))?;
+            let entry =
+                entry_res.map_err(|e| format!("failed to read entry in {}: {e}", cur.display()))?;
             let path = entry.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
@@ -949,8 +951,8 @@ fn collect_dir_files(
     for entry_res in fs::read_dir(dir)
         .map_err(|e| format!("failed to read telemetry subdir {}: {e}", dir.display()))?
     {
-        let entry = entry_res
-            .map_err(|e| format!("failed to read entry in {}: {e}", dir.display()))?;
+        let entry =
+            entry_res.map_err(|e| format!("failed to read entry in {}: {e}", dir.display()))?;
         let path = entry.path();
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
@@ -964,8 +966,12 @@ fn collect_dir_files(
             ));
         }
         if let Some(cas) = cas_root {
-            let _ =
-                reject_path_overlapping_cas(&path, "telemetry entry", cas, meta.file_type().is_dir())?;
+            let _ = reject_path_overlapping_cas(
+                &path,
+                "telemetry entry",
+                cas,
+                meta.file_type().is_dir(),
+            )?;
         }
         if !meta.file_type().is_file() {
             continue;
@@ -990,9 +996,12 @@ fn collect_root_extra_files(
     cas_root: Option<&Path>,
 ) -> Result<Vec<PrunableFile>, String> {
     let mut out = Vec::new();
-    for entry_res in fs::read_dir(telemetry_dir)
-        .map_err(|e| format!("failed to read telemetry dir {}: {e}", telemetry_dir.display()))?
-    {
+    for entry_res in fs::read_dir(telemetry_dir).map_err(|e| {
+        format!(
+            "failed to read telemetry dir {}: {e}",
+            telemetry_dir.display()
+        )
+    })? {
         let entry = entry_res
             .map_err(|e| format!("failed to read entry in {}: {e}", telemetry_dir.display()))?;
         let path = entry.path();
@@ -1098,8 +1107,7 @@ fn filter_expired_records(
 ) -> usize {
     let before = records.len();
     records.retain(|rec| {
-        extract_record_timestamp(rec)
-            .is_none_or(|ts| now_secs.saturating_sub(ts) < retention_secs)
+        extract_record_timestamp(rec).is_none_or(|ts| now_secs.saturating_sub(ts) < retention_secs)
     });
     before - records.len()
 }
@@ -1181,7 +1189,8 @@ pub fn enforce_telemetry_bounds_at_with_cas(
     // Phase 3 ring-trimming.
     let mut surviving = Vec::with_capacity(candidates.len());
     for file in candidates {
-        let mtime_expired = now.duration_since(file.modified).unwrap_or(Duration::ZERO) >= retention;
+        let mtime_expired =
+            now.duration_since(file.modified).unwrap_or(Duration::ZERO) >= retention;
         let json_expired = !file.is_tmp
             && extract_file_json_timestamp(&file.path)
                 .is_some_and(|ts| now_secs.saturating_sub(ts) >= policy.retention_secs);
@@ -1253,7 +1262,9 @@ fn enforce_zst_phase1_and_phase3(
             let old_len = meta.len();
             let modified = meta.modified().unwrap_or(UNIX_EPOCH);
             let mut records = read_zst_ndjson(&zst_path)?;
-            let any_ts = records.iter().any(|r| extract_record_timestamp(r).is_some());
+            let any_ts = records
+                .iter()
+                .any(|r| extract_record_timestamp(r).is_some());
             if any_ts {
                 let pruned = filter_expired_records(&mut records, now_secs, policy.retention_secs);
                 if pruned > 0 {
@@ -1392,8 +1403,8 @@ pub fn read_zst_ndjson(path: &Path) -> Result<Vec<JsonValue>, String> {
     if !validate_no_symlink_file(path, "telemetry ndjson file", None)? {
         return Ok(Vec::new());
     }
-    let raw_bytes = fs::read(path)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let raw_bytes =
+        fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let decompressed = maybe_decompress_zstd(&raw_bytes)
         .map_err(|e| format!("failed to decompress {}: {e}", path.display()))?;
     let text = std::str::from_utf8(&decompressed)
@@ -1879,7 +1890,10 @@ impl TelemetryWriter {
         let _ = filter_expired_records(&mut self.prior_events, now_secs, retention_secs);
         let _ = filter_expired_records(&mut self.run_events, now_secs, retention_secs);
         cap_oldest(&mut self.prior_metrics, MAX_IN_MEMORY_TELEMETRY_RECORDS);
-        cap_oldest(&mut self.prior_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
+        cap_oldest(
+            &mut self.prior_shadow_diffs,
+            MAX_IN_MEMORY_TELEMETRY_RECORDS,
+        );
         cap_oldest(&mut self.run_shadow_diffs, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         cap_oldest(&mut self.prior_events, MAX_IN_MEMORY_TELEMETRY_RECORDS);
         cap_oldest(&mut self.run_events, MAX_IN_MEMORY_TELEMETRY_RECORDS);
@@ -2286,6 +2300,6 @@ pub(crate) fn system_time_to_unix_secs(t: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn unix_now_secs() -> u64 {
+pub fn unix_now_secs() -> u64 {
     system_time_to_unix_secs(SystemTime::now())
 }

@@ -11,16 +11,18 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use wrela_dst::{DstConfig, DstReport, run_dst};
 use wrela_admit::cas::CasStore;
 use wrela_admit::elf::{
     EffectRecord, ElfMode, VerifiedRunOutput, is_zkr_seed_word, run_verified_binary,
 };
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
-use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_admit_digest, to_spec_digest};
+use wrela_dst::{DstConfig, DstReport, run_dst};
+use wrela_policy::bridge::{
+    to_admit_behavior_id, to_admit_deploy_id, to_admit_digest, to_spec_digest,
+};
 use wrela_policy::procgen::SplitMix64;
-use wrela_serve::{default_init_state, validate_state_domain};
+use wrela_sidecars::{default_init_state, validate_state_domain};
 use wrela_spec::{BehaviorId, CheckedSpec, Digest, Hasher, LoweredSpec, TopItem, check_bytes};
 
 use crate::storage::{TelemetryLayout, is_redacted_marker};
@@ -72,7 +74,11 @@ impl RecordedStepOutcome {
         let effects = val
             .get("effects")
             .and_then(JsonValue::as_array)
-            .map(|arr| arr.iter().map(parse_effect_record).collect::<Result<Vec<_>, _>>())
+            .map(|arr| {
+                arr.iter()
+                    .map(parse_effect_record)
+                    .collect::<Result<Vec<_>, _>>()
+            })
             .transpose()?;
         Ok(Self {
             status,
@@ -410,11 +416,23 @@ impl ReplayStepResult {
             ("reply", JsonValue::Uint(self.reply)),
             (
                 "pre_state",
-                JsonValue::Array(self.pre_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.pre_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             (
                 "post_state",
-                JsonValue::Array(self.post_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.post_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             (
                 "effects",
@@ -467,11 +485,23 @@ impl ReplayRunResult {
             ("entropy_seed", JsonValue::Uint(self.entropy_seed)),
             (
                 "pre_state",
-                JsonValue::Array(self.pre_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.pre_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             (
                 "final_state",
-                JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.final_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             ("steps_executed", JsonValue::from(self.steps.len())),
             ("accepted_count", JsonValue::Uint(self.accepted_count)),
@@ -626,7 +656,12 @@ impl ReplayComparison {
             ),
             (
                 "step_diffs",
-                JsonValue::Array(self.step_diffs.iter().map(ReplayStepDiff::to_json).collect()),
+                JsonValue::Array(
+                    self.step_diffs
+                        .iter()
+                        .map(ReplayStepDiff::to_json)
+                        .collect(),
+                ),
             ),
         ])
     }
@@ -807,7 +842,8 @@ pub fn replay_slice(
     cas: &CasStore,
     opts: &ReplayOptions,
 ) -> Result<ReplayReport, String> {
-    let (slice_digest, slice_path, raw_slice) = layout.get_replay_slice_by_prefix(hash_or_prefix)?;
+    let (slice_digest, slice_path, raw_slice) =
+        layout.get_replay_slice_by_prefix(hash_or_prefix)?;
     let slice = ReplaySlice::from_json(&raw_slice)?;
 
     if opts.verify_only {
@@ -978,13 +1014,12 @@ pub fn replay_slice(
         } else {
             None
         };
-        let deterministic_seed = if raw_slice.get("entropy_seed").is_some()
-            || raw_slice.get("seed").is_some()
-        {
-            slice.entropy_seed
-        } else {
-            derive_fallback_entropy_seed(slice_digest, spec.behavior_id)
-        };
+        let deterministic_seed =
+            if raw_slice.get("entropy_seed").is_some() || raw_slice.get("seed").is_some() {
+                slice.entropy_seed
+            } else {
+                derive_fallback_entropy_seed(slice_digest, spec.behavior_id)
+            };
         let cfg = DstConfig {
             seed: deterministic_seed,
             steps,

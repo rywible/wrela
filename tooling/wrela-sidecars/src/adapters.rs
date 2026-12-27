@@ -21,9 +21,12 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use wrela_admit::cas::reject_path_overlapping_cas;
 use wrela_admit::json::{JsonValue, parse_json};
 
-use crate::outbox::atomic_write_private;
-use crate::scrub::SecretScrubber;
-use crate::{CapabilityManifest, DispatchedEffect, parse_loopback_addr};
+use wrela_serve_core::{
+    CapabilityManifest, DispatchedEffect, REDACTED_SECRET_MARKER, atomic_write_private,
+    parse_loopback_addr,
+};
+
+use crate::domain::SecretScrubber;
 
 const ADAPTER_TCP_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -726,11 +729,15 @@ impl ExternAdapter for PostgresAdapter {
             ("adapter", JsonValue::from("postgres")),
             ("dispatch_order", JsonValue::Uint(dispatch_order)),
             ("seq", JsonValue::Uint(effect.seq)),
-            ("effect_index", JsonValue::from(effect.effect_index_compat())),
+            ("effect_index", JsonValue::from(effect.index)),
             ("port", JsonValue::from(effect.port.as_str())),
             (
                 "args",
-                self.scrubber.scrub_effect_args(&effect.port, &effect.args),
+                effect
+                    .to_json_with_mask(self.scrubber.as_mask())
+                    .get("args")
+                    .cloned()
+                    .unwrap_or(JsonValue::Array(Vec::new())),
             ),
             ("committed", JsonValue::Bool(committed)),
         ]);
@@ -914,8 +921,10 @@ impl ExternAdapter for RabbitMqAdapter {
             self.acked_deliveries.push(delivery_tag);
         }
 
-        let delivery_tag_val = if self.scrubber.is_secret_effect_arg(&effect.port, 0) {
-            JsonValue::from(crate::scrub::REDACTED_SECRET_MARKER)
+        let delivery_tag_val = if (effect.secret_arg_mask & 1) != 0
+            || self.scrubber.is_secret_effect_arg(&effect.port, 0)
+        {
+            JsonValue::from(REDACTED_SECRET_MARKER)
         } else {
             JsonValue::Uint(delivery_tag)
         };
@@ -923,12 +932,16 @@ impl ExternAdapter for RabbitMqAdapter {
             ("adapter", JsonValue::from("rabbitmq")),
             ("dispatch_order", JsonValue::Uint(dispatch_order)),
             ("seq", JsonValue::Uint(effect.seq)),
-            ("effect_index", JsonValue::from(effect.effect_index_compat())),
+            ("effect_index", JsonValue::from(effect.index)),
             ("port", JsonValue::from(effect.port.as_str())),
             ("delivery_tag", delivery_tag_val),
             (
                 "args",
-                self.scrubber.scrub_effect_args(&effect.port, &effect.args),
+                effect
+                    .to_json_with_mask(self.scrubber.as_mask())
+                    .get("args")
+                    .cloned()
+                    .unwrap_or(JsonValue::Array(Vec::new())),
             ),
         ]);
 
@@ -1051,11 +1064,15 @@ impl ExternAdapter for LoopbackTcpAdapter {
             ("adapter", JsonValue::from("loopback_tcp")),
             ("dispatch_order", JsonValue::Uint(dispatch_order)),
             ("seq", JsonValue::Uint(effect.seq)),
-            ("effect_index", JsonValue::from(effect.effect_index_compat())),
+            ("effect_index", JsonValue::from(effect.index)),
             ("port", JsonValue::from(effect.port.as_str())),
             (
                 "args",
-                self.scrubber.scrub_effect_args(&effect.port, &effect.args),
+                effect
+                    .to_json_with_mask(self.scrubber.as_mask())
+                    .get("args")
+                    .cloned()
+                    .unwrap_or(JsonValue::Array(Vec::new())),
             ),
         ]);
         if let Some(ref jp) = self.journal_path {
@@ -1070,11 +1087,5 @@ impl ExternAdapter for LoopbackTcpAdapter {
             dispatch_order,
             detail: format!("sent to {}", self.endpoint),
         })
-    }
-}
-
-impl DispatchedEffect {
-    pub(crate) const fn effect_index_compat(&self) -> usize {
-        self.index
     }
 }

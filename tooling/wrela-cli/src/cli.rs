@@ -79,6 +79,7 @@ SUBCOMMANDS:
       [--state-file <state.json>] [--init-state <csv>] [--out-log <effects.ndjson>]
       [--telemetry-dir <dir>] [--telemetry-max-bytes <n>] [--telemetry-retention-secs <n>]
       [--replay-capture <policy>] [--telemetry-sink <sink>] [--topology <file.json>]
+      [--sidecar-tcp <127.0.0.1:port>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]...
       (--events <events.ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
       Audited host runtime with verified-only loading, CAPTURE_ONLY shadows, secret scrubbing, and durable_on_ack.
@@ -267,7 +268,10 @@ pub fn resolve_cas_store(cas_flag: Option<&str>, root_flag: Option<&str>) -> Cas
     CasStore::new(PathBuf::from(".cas"))
 }
 
-pub fn load_and_check_spec(spec_path: &Path, root: &Path) -> Result<(Vec<u8>, CheckedSpec), String> {
+pub fn load_and_check_spec(
+    spec_path: &Path,
+    root: &Path,
+) -> Result<(Vec<u8>, CheckedSpec), String> {
     let defaults_path = root.join("wrela").join("defaults.wrela");
     let defaults_bytes = fs::read(&defaults_path).map_err(|e| {
         format!(
@@ -285,8 +289,7 @@ pub fn load_and_check_spec(spec_path: &Path, root: &Path) -> Result<(Vec<u8>, Ch
 pub fn parse_u64_token(raw: &str) -> Result<u64, String> {
     let s = raw.trim();
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16)
-            .map_err(|e| format!("invalid hex U64 '{s}': {e}"))
+        u64::from_str_radix(hex, 16).map_err(|e| format!("invalid hex U64 '{s}': {e}"))
     } else {
         s.parse::<u64>()
             .map_err(|e| format!("invalid decimal U64 '{s}': {e}"))
@@ -302,8 +305,9 @@ pub fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
 }
 
 pub fn parse_three_args(f: &ParsedFlags) -> Result<[u64; 3], String> {
-    let has_individual =
-        f.flag_str("--a0").is_some() || f.flag_str("--a1").is_some() || f.flag_str("--a2").is_some();
+    let has_individual = f.flag_str("--a0").is_some()
+        || f.flag_str("--a1").is_some()
+        || f.flag_str("--a2").is_some();
     let modes = usize::from(f.flag_str("--arg").is_some())
         + usize::from(f.flag_str("--args").is_some())
         + usize::from(has_individual);
@@ -339,7 +343,9 @@ pub fn parse_three_args(f: &ParsedFlags) -> Result<[u64; 3], String> {
 pub fn parse_pure_arrays_from_flags(f: &ParsedFlags) -> Result<Vec<Vec<u64>>, String> {
     if let Some(raw_multi) = f.flag_str("--inputs") {
         if f.flag_str("--input").is_some() || f.flag_str("--input2").is_some() {
-            return Err("specify either --inputs <a;b;...> or --input/--input2, not both".to_string());
+            return Err(
+                "specify either --inputs <a;b;...> or --input/--input2, not both".to_string(),
+            );
         }
         if raw_multi.trim().is_empty() {
             return Ok(Vec::new());
@@ -364,8 +370,9 @@ pub fn parse_pure_arrays_from_flags(f: &ParsedFlags) -> Result<Vec<Vec<u64>>, St
 }
 
 pub fn parse_pure_scalars_from_flags(f: &ParsedFlags) -> Result<Vec<u64>, String> {
-    let has_individual =
-        f.flag_str("--a0").is_some() || f.flag_str("--a1").is_some() || f.flag_str("--a2").is_some();
+    let has_individual = f.flag_str("--a0").is_some()
+        || f.flag_str("--a1").is_some()
+        || f.flag_str("--a2").is_some();
     let modes = usize::from(f.flag_str("--arg").is_some())
         + usize::from(f.flag_str("--args").is_some())
         + usize::from(has_individual);

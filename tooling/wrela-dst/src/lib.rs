@@ -17,7 +17,7 @@ use wrela_admit::elf::{ElfMode, VerifiedRunOutput, read_program_file, run_verifi
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_spec_digest};
-use wrela_serve::{
+use wrela_sidecars::{
     default_init_state, extract_durable_words, reconstruct_state_from_durable,
     validate_state_domain,
 };
@@ -33,10 +33,9 @@ pub mod extern_sim;
 pub mod rv64_cost;
 
 pub use crate::cluster::{
-    ClusterDstConfig, ClusterDstReport, ClusterNodeBackend, ClusterNodeSummary,
-    ClusterSafetyProbe, ConsistencyModel, EquivocationBlameProof, SpecClusterTopology,
-    build_verified_cluster_backend, extract_spec_cluster_topology, run_cluster_dst,
-    run_cluster_dst_with_probe,
+    ClusterDstConfig, ClusterDstReport, ClusterNodeBackend, ClusterNodeSummary, ClusterSafetyProbe,
+    ConsistencyModel, EquivocationBlameProof, SpecClusterTopology, build_verified_cluster_backend,
+    extract_spec_cluster_topology, run_cluster_dst, run_cluster_dst_with_probe,
 };
 pub use crate::compare::{
     CompareBinaryMode, CompareInput, CompareSpecsConfig, CompareSpecsReport, CostComparison,
@@ -52,9 +51,9 @@ pub use crate::extern_sim::{
     TAG_V3_RMQ_ACK, TAG_V3_RMQ_NACK_REQUEUE, ThreeHandlerEffectTags,
 };
 pub use crate::rv64_cost::{
-    DEFAULT_ZKR_ENTROPY_SEED, classify_rv64_word_cost, format_zkr_seed_es16,
-    is_valid_vtype_e64_m1, measure_rv64im_dynamic_cost, measure_rv64im_dynamic_cost_seeded,
-    static_rv64_cost, try_static_rv64_cost,
+    DEFAULT_ZKR_ENTROPY_SEED, classify_rv64_word_cost, format_zkr_seed_es16, is_valid_vtype_e64_m1,
+    measure_rv64im_dynamic_cost, measure_rv64im_dynamic_cost_seeded, static_rv64_cost,
+    try_static_rv64_cost,
 };
 
 const DST_TRACE_DOMAIN: &str = "wrela.dst.trace.v1";
@@ -170,13 +169,28 @@ impl DstReport {
             ("reordered", JsonValue::Uint(self.reordered)),
             ("timer_skews", JsonValue::Uint(self.timer_skews)),
             ("pre_fsync_crashes", JsonValue::Uint(self.pre_fsync_crashes)),
-            ("post_fsync_crashes", JsonValue::Uint(self.post_fsync_crashes)),
-            ("effects_dispatched", JsonValue::Uint(self.effects_dispatched)),
-            ("invariants_checked", JsonValue::Uint(self.invariants_checked)),
+            (
+                "post_fsync_crashes",
+                JsonValue::Uint(self.post_fsync_crashes),
+            ),
+            (
+                "effects_dispatched",
+                JsonValue::Uint(self.effects_dispatched),
+            ),
+            (
+                "invariants_checked",
+                JsonValue::Uint(self.invariants_checked),
+            ),
             ("trace_digest", JsonValue::Str(self.trace_digest.to_hex())),
             (
                 "final_state",
-                JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.final_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
         ])
     }
@@ -202,9 +216,9 @@ fn collect_wexpr_literal_hints(expr: &WExpr, out: &mut Vec<u64>) {
                 out.push(*v);
             }
         }
-        WExpr::ArrElem { idx, .. }
-        | WExpr::State { idx, .. }
-        | WExpr::OldState { idx, .. } => collect_wexpr_literal_hints(idx, out),
+        WExpr::ArrElem { idx, .. } | WExpr::State { idx, .. } | WExpr::OldState { idx, .. } => {
+            collect_wexpr_literal_hints(idx, out)
+        }
         WExpr::BinOp { lhs, rhs, .. } => {
             collect_wexpr_literal_hints(lhs, out);
             collect_wexpr_literal_hints(rhs, out);
@@ -329,9 +343,7 @@ pub(crate) fn extract_spec_literal_hints(lowered: &LoweredSpec) -> Vec<u64> {
 pub fn derive_dst_init_state(lowered: &LoweredSpec, fields: &[StateFieldMeta]) -> Vec<u64> {
     let base = default_init_state(fields);
     let has_uninit_bal = fields.iter().any(|f| {
-        !f.has_explicit_init
-            && is_field_named(f, "bal")
-            && matches!(f.ty, Type::ArrayU64 { .. })
+        !f.has_explicit_init && is_field_named(f, "bal") && matches!(f.ty, Type::ArrayU64 { .. })
     });
     if !has_uninit_bal {
         return base;
@@ -426,7 +438,11 @@ fn generate_sim_message(
             .saturating_add(1 + (rng.next_u64() % 4));
         return SimMessage {
             cmd: bad_cmd,
-            args: [rng.next_u64() % 16, rng.next_u64() % 16, rng.next_u64() % 16],
+            args: [
+                rng.next_u64() % 16,
+                rng.next_u64() % 16,
+                rng.next_u64() % 16,
+            ],
         };
     }
 
@@ -472,7 +488,10 @@ fn generate_sim_message(
             } else {
                 rng.next_u64() % bitset_width.max(1)
             }
-        } else if matches!(lower.as_str(), "amt" | "amount" | "price" | "cost" | "delta" | "val") {
+        } else if matches!(
+            lower.as_str(),
+            "amt" | "amount" | "price" | "cost" | "delta" | "val"
+        ) {
             match rng.next_u64() % 6 {
                 0 => 0,
                 1 => 1,
@@ -498,7 +517,10 @@ fn generate_sim_message(
         };
     }
 
-    SimMessage { cmd: h.cmd_id, args }
+    SimMessage {
+        cmd: h.cmd_id,
+        args,
+    }
 }
 
 pub(crate) fn generate_sim_message_public(
@@ -509,14 +531,7 @@ pub(crate) fn generate_sim_message_public(
     sim_clock: &mut u64,
     timer_skews: &mut u64,
 ) -> (u64, [u64; 3]) {
-    let msg = generate_sim_message(
-        rng,
-        handlers,
-        fields,
-        literal_hints,
-        sim_clock,
-        timer_skews,
-    );
+    let msg = generate_sim_message(rng, handlers, fields, literal_hints, sim_clock, timer_skews);
     (msg.cmd, msg.args)
 }
 
@@ -559,8 +574,18 @@ fn run_dst_with_repo_root(
     }
 
     let verified = cas
-        .resolve_verified_app_binary(to_admit_behavior_id(checked.behavior_id), None, kernel_id, repo_root)
-        .map_err(|e| format!("failed to load verified binary for '{}': {e}", checked.name()))?;
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(checked.behavior_id),
+            None,
+            kernel_id,
+            repo_root,
+        )
+        .map_err(|e| {
+            format!(
+                "failed to load verified binary for '{}': {e}",
+                checked.name()
+            )
+        })?;
 
     if !config.allow_budget_mismatch
         && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
@@ -1018,7 +1043,9 @@ fn cmd_dst_extern_sim(args: &[String]) -> Result<(), String> {
 
     let (target_label, report) = match (f.flag_str("--spec"), f.flag_str("--bin")) {
         (Some(_), Some(_)) => {
-            return Err("cannot pass both --spec and --bin to `wrela dst --extern-sim`".to_string());
+            return Err(
+                "cannot pass both --spec and --bin to `wrela dst --extern-sim`".to_string(),
+            );
         }
         (Some(spec_path), None) => {
             let root = cli::resolve_repo_root(f.flag_str("--root"));
@@ -1045,11 +1072,8 @@ fn cmd_dst_extern_sim(args: &[String]) -> Result<(), String> {
                 Some(raw) => ExternWorkerProtocol::parse(raw)?,
                 None => ExternWorkerProtocol::Auto,
             };
-            let rep = ExternFaultSim::run_binary_file_with_protocol(
-                cfg,
-                Path::new(bin_path),
-                protocol,
-            )?;
+            let rep =
+                ExternFaultSim::run_binary_file_with_protocol(cfg, Path::new(bin_path), protocol)?;
             (bin_path.to_string(), rep)
         }
         (None, None) => {

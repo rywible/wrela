@@ -30,15 +30,14 @@ use wrela_spec::{
     BehaviorId, CheckedSpec, CostBound, CostVec, DeployId, Digest, LoweredSpec, StateFieldMeta,
 };
 
-use crate::outbox::PersistedShadowState;
-use crate::scrub::{
-    OpaqueSecretBlob, PublicOutSlice, REDACTED_SECRET_MARKER, SecretScrubber, ServeRunRegions,
+use wrela_serve_core::{OpaqueSecretBlob, PublicOutSlice, REDACTED_SECRET_MARKER, ServeRunRegions};
+
+use crate::domain::{
+    PersistedShadowState, SecretScrubber, admit_to_spec_cost_bound, admit_to_spec_cost_vec,
+    admit_to_spec_digest, default_init_state, extract_durable_words,
+    reconstruct_state_from_durable, validate_state_domain_with_scrubber,
 };
 use crate::telemetry::{CostHeadroom, HandlerOutcomeKind, unix_now_secs};
-use crate::{
-    default_init_state, extract_durable_words, reconstruct_state_from_durable,
-    validate_state_domain_with_scrubber,
-};
 
 /// Mode tag stamped onto every shadow manifest and diff record.
 pub const SHADOW_CAPTURE_ONLY_MODE: &str = "CAPTURE_ONLY";
@@ -68,14 +67,10 @@ impl ShadowArg {
             let spec_part = &trimmed[..at];
             let receipt_part = &trimmed[at + 1..];
             if spec_part.is_empty() {
-                return Err(format!(
-                    "--shadow '{raw}' is missing spec path before '@'"
-                ));
+                return Err(format!("--shadow '{raw}' is missing spec path before '@'"));
             }
             let digest = Digest::from_hex(receipt_part).map_err(|e| {
-                format!(
-                    "invalid receipt_id '{receipt_part}' in --shadow '{raw}': {e}"
-                )
+                format!("invalid receipt_id '{receipt_part}' in --shadow '{raw}': {e}")
             })?;
             return Ok(Self {
                 spec_path: PathBuf::from(spec_part),
@@ -268,7 +263,8 @@ impl EffectSequenceDiff {
         for idx in 0..min_len {
             let p = &primary[idx];
             let s = &shadow[idx];
-            let port_or_tag_diff = p.port != s.port || p.tag != s.tag || p.args.len() != s.args.len();
+            let port_or_tag_diff =
+                p.port != s.port || p.tag != s.tag || p.args.len() != s.args.len();
             let public_arg_diff = p
                 .args
                 .iter()
@@ -519,7 +515,11 @@ impl ShadowDiffRecord {
             ),
             (
                 "reply_diff",
-                JsonValue::Bool(if reply_is_secret { false } else { self.reply_diff }),
+                JsonValue::Bool(if reply_is_secret {
+                    false
+                } else {
+                    self.reply_diff
+                }),
             ),
             ("primary_reply", p_reply_val),
             ("shadow_reply", s_reply_val),
@@ -527,7 +527,10 @@ impl ShadowDiffRecord {
                 "effect_sequence_diff",
                 self.effect_sequence_diff.to_json_scrubbed(scrubber),
             ),
-            ("state_diff_diverged", JsonValue::Bool(self.state_diff_diverged)),
+            (
+                "state_diff_diverged",
+                JsonValue::Bool(self.state_diff_diverged),
+            ),
             (
                 "state_diff",
                 JsonValue::Array(self.state_diff.iter().map(StateWordDiff::to_json).collect()),
@@ -668,9 +671,9 @@ impl ShadowInstance {
                 wrela_admit::sha256::BehaviorId::new(wrela_admit::sha256::Digest::from_bytes(
                     *target.checked.behavior_id.digest().as_bytes(),
                 )),
-                target.receipt_id.map(|d| {
-                    wrela_admit::sha256::Digest::from_bytes(*d.as_bytes())
-                }),
+                target
+                    .receipt_id
+                    .map(|d| wrela_admit::sha256::Digest::from_bytes(*d.as_bytes())),
                 kernel_id,
                 repo_root,
             )
@@ -717,8 +720,8 @@ impl ShadowInstance {
         validate_state_domain_with_scrubber(&target.checked.lowered, &state, &scrubber)?;
 
         let headroom = CostHeadroom::compute(
-            crate::admit_to_spec_cost_vec(verified.receipt.body.representative_cost),
-            crate::admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
+            admit_to_spec_cost_vec(verified.receipt.body.representative_cost),
+            admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
             target.checked.representative_n(),
             target.checked.budget_expr(),
         );
@@ -731,9 +734,9 @@ impl ShadowInstance {
             id,
             checked: target.checked,
             words: verified.words,
-            receipt_id: crate::admit_to_spec_digest(verified.receipt.receipt_id),
-            bin_digest: crate::admit_to_spec_digest(verified.receipt.body.bin_digest),
-            cost_bound: crate::admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
+            receipt_id: admit_to_spec_digest(verified.receipt.receipt_id),
+            bin_digest: admit_to_spec_digest(verified.receipt.body.bin_digest),
+            cost_bound: admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
             headroom,
             state,
             scrubber,
@@ -768,15 +771,18 @@ impl ShadowInstance {
             .state
             .iter()
             .enumerate()
-            .map(|(i, &w)| if self.scrubber.is_secret_word(i) { 0 } else { w })
+            .map(|(i, &w)| {
+                if self.scrubber.is_secret_word(i) {
+                    0
+                } else {
+                    w
+                }
+            })
             .collect();
         extract_durable_words(&masked, self.checked.state_fields())
     }
 
-    pub fn restore_durable_state(
-        &mut self,
-        durable_words: &[u64],
-    ) -> Result<(), String> {
+    pub fn restore_durable_state(&mut self, durable_words: &[u64]) -> Result<(), String> {
         let restored = reconstruct_state_from_durable(durable_words, self.checked.state_fields())?;
         validate_state_domain_with_scrubber(&self.checked.lowered, &restored, &self.scrubber)?;
         self.state = restored;
@@ -976,6 +982,10 @@ impl ShadowRuntime {
         self.push_loaded_instance(inst)
     }
 
+    pub fn attach_loaded(&mut self, inst: ShadowInstance) -> Result<(), String> {
+        self.push_loaded_instance(inst)
+    }
+
     pub(crate) fn push_loaded_instance(&mut self, inst: ShadowInstance) -> Result<(), String> {
         if self.instances.iter().any(|existing| existing.id == inst.id) {
             return Err(format!("duplicate shadow_id '{}'", inst.id));
@@ -1049,7 +1059,9 @@ impl ShadowRuntime {
                     )
                     .map_err(|e| e.to_string())
                     .and_then(|v| match v {
-                        VerifiedRunOutput::Machine(o) => Ok((o.status, o.reply, o.post_state, o.effects)),
+                        VerifiedRunOutput::Machine(o) => {
+                            Ok((o.status, o.reply, o.post_state, o.effects))
+                        }
                         VerifiedRunOutput::Pure(_) => {
                             Err("shadow binary returned Pure output in Machine mode".to_string())
                         }
@@ -1058,74 +1070,83 @@ impl ShadowRuntime {
             let shadow_latency_us = started.elapsed().as_micros() as u64;
             shadow.total_events += 1;
 
-            let (shadow_decision, shadow_status, shadow_reply, shadow_post_state, shadow_effects, err_opt) =
-                match exec_res {
-                    Ok((status, reply, post_state, effects)) => {
-                        if status != 0 {
-                            let violation = if post_state != pre_state {
-                                Some(format!(
-                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={status}) mutated state",
-                                    shadow.id
-                                ))
-                            } else if !effects.is_empty() {
-                                Some(format!(
-                                    "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={status}) emitted {} effect(s)",
-                                    shadow.id,
-                                    effects.len()
-                                ))
-                            } else {
-                                None
-                            };
-                            (
-                                "reject".to_string(),
-                                Some(status),
-                                0u64,
-                                pre_state,
-                                Vec::new(),
-                                violation,
-                            )
+            let (
+                shadow_decision,
+                shadow_status,
+                shadow_reply,
+                shadow_post_state,
+                shadow_effects,
+                err_opt,
+            ) = match exec_res {
+                Ok((status, reply, post_state, effects)) => {
+                    if status != 0 {
+                        let violation = if post_state != pre_state {
+                            Some(format!(
+                                "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={status}) mutated state",
+                                shadow.id
+                            ))
+                        } else if !effects.is_empty() {
+                            Some(format!(
+                                "CONSTITUTIONAL VIOLATION: rejected shadow '{}' transition (status={status}) emitted {} effect(s)",
+                                shadow.id,
+                                effects.len()
+                            ))
                         } else {
-                            let undeclared_tag = effects.iter().find_map(|rec| {
-                                if shadow.checked.effect_decls().iter().any(|d| d.tag == rec.tag) {
-                                    None
-                                } else {
-                                    Some(rec.tag)
-                                }
-                            });
-                            let resolved = resolve_captured_effects(&shadow.checked, &effects);
-                            shadow.captured_effects_total = shadow
-                                .captured_effects_total
-                                .saturating_add(resolved.len() as u64);
-                            let violation = undeclared_tag.map(|tag| {
+                            None
+                        };
+                        (
+                            "reject".to_string(),
+                            Some(status),
+                            0u64,
+                            pre_state,
+                            Vec::new(),
+                            violation,
+                        )
+                    } else {
+                        let undeclared_tag = effects.iter().find_map(|rec| {
+                            if shadow
+                                .checked
+                                .effect_decls()
+                                .iter()
+                                .any(|d| d.tag == rec.tag)
+                            {
+                                None
+                            } else {
+                                Some(rec.tag)
+                            }
+                        });
+                        let resolved = resolve_captured_effects(&shadow.checked, &effects);
+                        shadow.captured_effects_total = shadow
+                            .captured_effects_total
+                            .saturating_add(resolved.len() as u64);
+                        let violation = undeclared_tag.map(|tag| {
                                 format!(
                                     "CONSTITUTIONAL VIOLATION: shadow '{}' emitted undeclared effect tag {tag}",
                                     shadow.id
                                 )
                             });
-                            if violation.is_none()
-                                && primary.primary_decision != "capability_denied"
-                            {
-                                shadow.state = post_state.clone();
-                            }
-                            (
-                                "ok".to_string(),
-                                Some(status),
-                                reply,
-                                post_state,
-                                resolved,
-                                violation,
-                            )
+                        if violation.is_none() && primary.primary_decision != "capability_denied" {
+                            shadow.state = post_state.clone();
                         }
+                        (
+                            "ok".to_string(),
+                            Some(status),
+                            reply,
+                            post_state,
+                            resolved,
+                            violation,
+                        )
                     }
-                    Err(e) => (
-                        "error".to_string(),
-                        None,
-                        0u64,
-                        pre_state,
-                        Vec::new(),
-                        Some(format!("shadow execution error: {e}")),
-                    ),
-                };
+                }
+                Err(e) => (
+                    "error".to_string(),
+                    None,
+                    0u64,
+                    pre_state,
+                    Vec::new(),
+                    Some(format!("shadow execution error: {e}")),
+                ),
+            };
 
             let decision_diff = primary.primary_decision != shadow_decision
                 || shadow_status != Some(primary.primary_status);
@@ -1201,7 +1222,8 @@ impl ShadowRuntime {
             });
 
             let latency_delta_us = (shadow_latency_us as i128 - primary.primary_latency_us as i128)
-                .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+                .clamp(i64::MIN as i128, i64::MAX as i128)
+                as i64;
 
             let scrubbed_outcome = JsonValue::object(vec![
                 ("shadow_id", JsonValue::from(shadow.id.as_str())),
@@ -1209,7 +1231,10 @@ impl ShadowRuntime {
                     "behavior_id",
                     JsonValue::Str(shadow.checked.behavior_id.to_hex()),
                 ),
-                ("deploy_id", JsonValue::Str(shadow.checked.deploy_id.to_hex())),
+                (
+                    "deploy_id",
+                    JsonValue::Str(shadow.checked.deploy_id.to_hex()),
+                ),
                 ("receipt_id", JsonValue::Str(shadow.receipt_id.to_hex())),
                 ("mode", JsonValue::from(SHADOW_CAPTURE_ONLY_MODE)),
                 ("decision", JsonValue::from(shadow_decision.as_str())),
@@ -1349,10 +1374,7 @@ pub(crate) struct AsyncShadowWorker {
 }
 
 impl AsyncShadowWorker {
-    pub(crate) fn spawn(
-        initial_instances: Vec<ShadowInstance>,
-        queue_capacity: usize,
-    ) -> Self {
+    pub(crate) fn spawn(initial_instances: Vec<ShadowInstance>, queue_capacity: usize) -> Self {
         let cap = queue_capacity.max(1);
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<ShadowWorkerCommand>(cap);
         let (done_tx, done_rx) = mpsc::channel::<CompletedShadowJob>();
@@ -1385,8 +1407,11 @@ impl AsyncShadowWorker {
                             primary_scrubber: &job.primary_scrubber,
                         };
                         let output = runtime.run_step(&snap);
-                        let mirrors: Vec<ShadowInstanceMirror> =
-                            runtime.instances.iter().map(ShadowInstance::to_mirror).collect();
+                        let mirrors: Vec<ShadowInstanceMirror> = runtime
+                            .instances
+                            .iter()
+                            .map(ShadowInstance::to_mirror)
+                            .collect();
                         let _ = done_tx.send(CompletedShadowJob {
                             job: *job,
                             output,
@@ -1400,8 +1425,11 @@ impl AsyncShadowWorker {
                         runtime.set_critic(critic);
                     }
                     ShadowWorkerCommand::Flush(ack_tx) => {
-                        let mirrors: Vec<ShadowInstanceMirror> =
-                            runtime.instances.iter().map(ShadowInstance::to_mirror).collect();
+                        let mirrors: Vec<ShadowInstanceMirror> = runtime
+                            .instances
+                            .iter()
+                            .map(ShadowInstance::to_mirror)
+                            .collect();
                         let _ = ack_tx.send(mirrors);
                     }
                     ShadowWorkerCommand::Shutdown => break,
@@ -1420,7 +1448,10 @@ impl AsyncShadowWorker {
     /// Enqueues a shadow job WITHOUT blocking the primary request path; increments
     /// `dropped_events` if the bounded queue is full.
     pub(crate) fn try_enqueue(&self, job: OwnedShadowStepJob) -> bool {
-        match self.cmd_tx.try_send(ShadowWorkerCommand::Step(Box::new(job))) {
+        match self
+            .cmd_tx
+            .try_send(ShadowWorkerCommand::Step(Box::new(job)))
+        {
             Ok(()) => true,
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
                 self.dropped_events.fetch_add(1, Ordering::Relaxed);
@@ -1434,7 +1465,9 @@ impl AsyncShadowWorker {
     }
 
     pub(crate) fn attach_instance(&self, inst: ShadowInstance) {
-        let _ = self.cmd_tx.send(ShadowWorkerCommand::Attach(Box::new(inst)));
+        let _ = self
+            .cmd_tx
+            .send(ShadowWorkerCommand::Attach(Box::new(inst)));
     }
 
     pub(crate) fn set_critic(&self, critic: Box<dyn ShadowCritic>) {

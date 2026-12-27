@@ -8,7 +8,7 @@ license.workspace = true
 wrela-spec = { path = "../wrela-spec" }
 wrela-admit = { path = "../../tcb/wrela-admit" }
 wrela-policy = { path = "../wrela-policy" }
-wrela-serve = { path = "../../crates/wrela-serve" }
+wrela-sidecars = { path = "../wrela-sidecars" }
 
 [lints]
 workspace = true

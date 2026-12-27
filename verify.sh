@@ -564,7 +564,7 @@ wrela_bin_needs_rebuild() {
 ensure_wrela_built() {
   if [[ "$WRELA_BUILT" -eq 0 ]] || wrela_bin_needs_rebuild; then
     echo "  Building/refreshing release wrela and wrela-admit binaries via scripts/run_guarded.sh..."
-    bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
+    bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit --bin wrela-serve-core --bin wrela-telemetryd --bin wrela-shadowd --bin wrela-adapterd
     WRELA_BUILT=1
   fi
 }
@@ -602,7 +602,7 @@ if should_run_pillar 1; then
   if (( NEED_RELEASE_WRELA == 1 && JOBS >= 2 )); then
     banner "PILLAR 1/14: lake build WrelaCore rv64_diff_runner || cargo build --release (+ clippy/test-prep) (guarded)"
     run_p1_rust_prep() {
-      bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
+      bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit --bin wrela-serve-core --bin wrela-telemetryd --bin wrela-shadowd --bin wrela-adapterd
       if should_run_pillar 3; then
         bash "$GUARD" cargo clippy --workspace --all-targets -- -D warnings
         bash "$GUARD" cargo test --workspace --no-run
@@ -620,7 +620,7 @@ if should_run_pillar 1; then
     bash "$GUARD" lake build WrelaCore rv64_diff_runner
     WRELA_CORE_BUILT=1
     if (( NEED_RELEASE_WRELA == 1 )); then
-      bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
+      bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit --bin wrela-serve-core --bin wrela-telemetryd --bin wrela-shadowd --bin wrela-adapterd
       WRELA_BUILT=1
     fi
   fi
@@ -776,7 +776,7 @@ run_p3_rust_tests_job() {
     touch "$STAGE/p3_clippy_done"
   fi
   if [[ "$WRELA_BUILT" -eq 0 ]] || wrela_bin_needs_rebuild; then
-    bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit
+    bash "$GUARD" cargo build --release --bin wrela --bin wrela-admit --bin wrela-serve-core --bin wrela-telemetryd --bin wrela-shadowd --bin wrela-adapterd
   fi
   local dt=$(( $(date +%s) - t0 ))
   echo "$dt" > "$STAGE/p3_done"
@@ -2317,7 +2317,10 @@ if should_run_pillar "v3-5"; then
   banner "PILLAR v3-5: Shadow Runtime, Observability, refute & lift-receipt (crate tests + live CLI)"
 
   V3_TEST_THREADS=$(( JOBS >= 3 ? 4 : 2 ))
-  RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-serve --test shadow_telemetry_tests
+  RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-serve-core
+  RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-sidecars --test shadow_telemetry_tests
+  bash "$GUARD" cargo build --bin wrela-serve-core --bin wrela-telemetryd --bin wrela-shadowd --bin wrela-adapterd
+  RUST_TEST_THREADS=1 bash "$GUARD" cargo test -p wrela-sidecars --test live_chaos_sidecars_tests
   RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-obs   --test obs_tests
   RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-dst   --test v3_v4_dst_tests
   RUST_TEST_THREADS="$V3_TEST_THREADS" bash "$GUARD" cargo test -p wrela-admit -p wrela-policy
