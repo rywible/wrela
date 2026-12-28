@@ -95,6 +95,7 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("tcb/wrela-admit/src/json.rs", "pub struct J;\n"),
         ("tcb/wrela-admit/src/kernel_id.rs", "pub struct K;\n"),
         ("tcb/wrela-admit/src/cas/mod.rs", "pub struct C;\n"),
+        ("tcb/wrela-admit/src/cas/libraries.rs", "pub struct L;\n"),
         ("tcb/wrela-admit/src/cas/records.rs", "pub struct R;\n"),
         ("tcb/wrela-admit/src/elf.rs", "pub struct E;\n"),
         ("tcb/wrela-admit/src/comparator/mod.rs", "pub struct B;\n"),
@@ -216,6 +217,7 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
     for required in [
         "tcb/wrela-admit/Cargo.toml",
         "tcb/wrela-admit/src/main.rs",
+        "tcb/wrela-admit/src/cas/libraries.rs",
         "tcb/wrela-admit/src/comparator/mod.rs",
         "runtime/wrela-serve-core/Cargo.toml",
         "tooling/wrela-sidecars/Cargo.toml",
@@ -533,6 +535,7 @@ fn real_repo_computes_core_target_and_runtime_identities_cleanly() {
         "tcb/wrela-admit/src/lib.rs",
         "tcb/wrela-admit/src/main.rs",
         "tcb/wrela-admit/src/cas/mod.rs",
+        "tcb/wrela-admit/src/cas/libraries.rs",
         "tcb/wrela-admit/src/cas/records.rs",
         "tcb/wrela-admit/src/comparator/mod.rs",
         "tcb/wrela-admit/src/comparator/inspect.rs",

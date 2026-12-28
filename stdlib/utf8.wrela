@@ -1,0 +1,44 @@
+# Official Wrela Standard Specification Library: canonical UTF-8 (`std.utf8`).
+# Rejects overlong encodings, UTF-16 surrogates (0xD800..0xDFFF), and scalars > 0x10FFFF.
+
+vocab StdUtf8 {
+  label "Canonical UTF-8 scalar and multi-byte sequence validation vocabulary"
+
+  param UTF8_MAX_SCALAR : U64 = 1114111
+  param UTF8_SURROGATE_LO : U64 = 55296
+  param UTF8_SURROGATE_HI : U64 = 57343
+
+  def is_ascii_byte(b : U64) -> Bool =
+    b <= 127
+
+  def is_continuation_byte(b : U64) -> Bool =
+    b >= 128 && b <= 191
+
+  def is_valid_unicode_scalar(cp : U64) -> Bool =
+    cp <= UTF8_MAX_SCALAR
+    && (cp < UTF8_SURROGATE_LO || cp > UTF8_SURROGATE_HI)
+
+  # Canonical 2-byte UTF-8: leading 0xC2..0xDF (rejects overlong 0xC0, 0xC1) + continuation.
+  def valid_utf8_2byte(b0 : U64, b1 : U64) -> Bool =
+    b0 >= 194 && b0 <= 223 && is_continuation_byte(b1)
+
+  # Canonical 3-byte UTF-8: rejects overlong (0xE0 < 0xA0) and UTF-16 surrogates (0xED >= 0xA0).
+  def valid_utf8_3byte(b0 : U64, b1 : U64, b2 : U64) -> Bool =
+    is_continuation_byte(b2)
+    && (
+      (b0 == 224 && b1 >= 160 && b1 <= 191)
+      || (b0 >= 225 && b0 <= 236 && is_continuation_byte(b1))
+      || (b0 == 237 && b1 >= 128 && b1 <= 159)
+      || (b0 >= 238 && b0 <= 239 && is_continuation_byte(b1))
+    )
+
+  # Canonical 4-byte UTF-8: rejects overlong (0xF0 < 0x90) and scalars > U+10FFFF (0xF4 >= 0x90).
+  def valid_utf8_4byte(b0 : U64, b1 : U64, b2 : U64, b3 : U64) -> Bool =
+    is_continuation_byte(b2)
+    && is_continuation_byte(b3)
+    && (
+      (b0 == 240 && b1 >= 144 && b1 <= 191)
+      || (b0 >= 241 && b0 <= 243 && is_continuation_byte(b1))
+      || (b0 == 244 && b1 >= 128 && b1 <= 143)
+    )
+}

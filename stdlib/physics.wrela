@@ -1,0 +1,148 @@
+# Official Wrela Standard Specification Library: float-free physics (`std.physics`).
+# Composable OpticsPBR, Acoustics, and CelStyle vocabularies over exact Fixed<65536>
+# and rational arithmetic (zero IEEE-754 floats).
+
+vocab OpticsPBR {
+  label "Float-free physically based optics vocabulary over Fixed<65536> and Real +/- eps"
+
+  param UNIT_ONE : Fixed<65536> = fixed_raw(65536)
+
+  struct Vec3 {
+    x : Fixed<65536>,
+    y : Fixed<65536>,
+    z : Fixed<65536>
+  }
+
+  struct SpectrumRGB {
+    r : Fixed<65536>,
+    g : Fixed<65536>,
+    b : Fixed<65536>
+  }
+
+  struct MaterialPBR {
+    albedo : SpectrumRGB,
+    roughness : Fixed<65536>,
+    metallic : Fixed<65536>
+  }
+
+  def dot3(a : Vec3, b : Vec3) -> Fixed<65536> =
+    a.x * b.x + a.y * b.y + a.z * b.z
+
+  def clamp_nonneg(v : Fixed<65536>) -> Fixed<65536> =
+    if v < fixed_raw(0) then fixed_raw(0) else v
+
+  def unit_channel(c : Fixed<65536>) -> Bool =
+    c >= fixed_raw(0) && c <= UNIT_ONE
+
+  def energy_conserving_brdf(mat : MaterialPBR) -> Bool =
+    unit_channel(mat.albedo.r)
+    && unit_channel(mat.albedo.g)
+    && unit_channel(mat.albedo.b)
+    && mat.roughness >= fixed_raw(1024)
+    && mat.roughness <= UNIT_ONE
+    && unit_channel(mat.metallic)
+
+  def lambert_radiance(albedo : SpectrumRGB, incident : SpectrumRGB, ndotl : Fixed<65536>) -> SpectrumRGB =
+    let cos_pos = clamp_nonneg(ndotl) in
+    SpectrumRGB {
+      r: (albedo.r * incident.r) * cos_pos,
+      g: (albedo.g * incident.g) * cos_pos,
+      b: (albedo.b * incident.b) * cos_pos
+    }
+
+  def kajiya_radiance_bound(out_rad : SpectrumRGB, exact_rad : SpectrumRGB, eps : Rat) -> Bool =
+    abs(to_real(out_rad.r) - to_real(exact_rad.r)) <= eps
+    && abs(to_real(out_rad.g) - to_real(exact_rad.g)) <= eps
+    && abs(to_real(out_rad.b) - to_real(exact_rad.b)) <= eps
+
+  def luminance(c : SpectrumRGB) -> Fixed<65536> =
+    (c.r * 2126 + c.g * 7152 + c.b * 722) / 10000
+}
+
+vocab Acoustics {
+  label "Float-free 1D physical wave-equation modal DSP vocabulary with CFL stability"
+
+  param SAMPLE_RATE_HZ : U64 = 48000
+  param ACOUSTIC_SCALE : U64 = 65536
+  param ACOUSTIC_ONE : Fixed<65536> = fixed_raw(65536)
+  param PCM24_MAX : I64 = 8388607
+  param PCM24_MIN : I64 = -8388608
+
+  struct AcousticMedium {
+    wave_speed : Fixed<65536>,
+    grid_dx : Fixed<65536>,
+    dt : Fixed<65536>,
+    damping : Fixed<65536>
+  }
+
+  def cfl_stable(m : AcousticMedium) -> Bool =
+    m.wave_speed > fixed_raw(0)
+    && m.grid_dx > fixed_raw(0)
+    && m.dt > fixed_raw(0)
+    && (m.wave_speed * m.dt) <= m.grid_dx
+    && m.damping >= fixed_raw(0)
+    && m.damping < ACOUSTIC_ONE
+
+  def courant_sq(m : AcousticMedium) -> Fixed<65536> =
+    let r = (m.wave_speed * m.dt) / m.grid_dx in
+    r * r
+
+  def wave_1d_step(
+    p_prev : I64,
+    p_curr : I64,
+    p_left : I64,
+    p_right : I64,
+    r2 : Fixed<65536>,
+    damp : Fixed<65536>
+  ) -> I64 =
+    let laplacian = p_left - 2 * p_curr + p_right in
+    let vel = p_curr - p_prev in
+    let accel = to_i64(r2 * laplacian) in
+    let loss = to_i64(damp * vel) in
+    p_curr + vel + accel - loss
+
+  def passive_energy_bound(energy_next : U64, energy_prev : U64) -> Bool =
+    energy_next <= energy_prev
+}
+
+vocab CelStyle {
+  label "Stylized cel-shading luminance quantization, silhouette edge, and anti-flicker vocabulary"
+
+  use vocab OpticsPBR
+
+  struct CelPalette {
+    band_count : U64,
+    thresholds : Array<Fixed<65536>>[4],
+    palette : Array<SpectrumRGB>[4],
+    rim_edge_cutoff : Fixed<65536>,
+    hysteresis : Fixed<65536>
+  }
+
+  def valid_cel_palette(pal : CelPalette) -> Bool =
+    pal.band_count >= 2
+    && pal.band_count <= 4
+    && pal.rim_edge_cutoff > fixed_raw(0)
+    && pal.rim_edge_cutoff < fixed_raw(32768)
+    && pal.hysteresis >= fixed_raw(0)
+    && pal.hysteresis <= fixed_raw(4096)
+    && (forall i in 0..pal.band_count:
+          unit_channel(pal.palette[i].r)
+          && unit_channel(pal.palette[i].g)
+          && unit_channel(pal.palette[i].b))
+    && (forall i in 0..pal.band_count:
+          (i + 1 < pal.band_count) -> (pal.thresholds[i] < pal.thresholds[i + 1]))
+
+  def quantize_band(lum : Fixed<65536>, pal : CelPalette) -> U64 =
+    count(i in 0..pal.band_count: lum >= pal.thresholds[i])
+
+  def is_silhouette_edge(ndotv : Fixed<65536>, pal : CelPalette) -> Bool =
+    ndotv >= fixed_raw(0) && ndotv <= pal.rim_edge_cutoff
+
+  def temporally_coherent(
+    prev_band : U64,
+    next_band : U64,
+    lum_delta : Fixed<65536>,
+    pal : CelPalette
+  ) -> Bool =
+    (abs(lum_delta) < pal.hysteresis) -> (next_band == prev_band)
+}

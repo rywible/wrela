@@ -1,0 +1,50 @@
+{
+  "schema_kind": "wrela.stdlib_source_manifest.v1",
+  "schema_version": 1,
+  "author": "wrela-official",
+  "origin": "stdlib/",
+  "packages": [
+    {
+      "package_name": "std",
+      "version": "1.0.0",
+      "official_namespace": true,
+      "source_path": "std.wrela",
+      "deps": []
+    },
+    {
+      "package_name": "std.utf8",
+      "version": "1.0.0",
+      "official_namespace": true,
+      "source_path": "utf8.wrela",
+      "deps": ["std"]
+    },
+    {
+      "package_name": "std.time",
+      "version": "1.0.0",
+      "official_namespace": true,
+      "source_path": "time.wrela",
+      "deps": ["std"]
+    },
+    {
+      "package_name": "std.postgres",
+      "version": "1.0.0",
+      "official_namespace": true,
+      "source_path": "postgres.wrela",
+      "deps": ["std"]
+    },
+    {
+      "package_name": "std.rabbitmq",
+      "version": "1.0.0",
+      "official_namespace": true,
+      "source_path": "rabbitmq.wrela",
+      "deps": ["std"]
+    },
+    {
+      "package_name": "std.physics",
+      "version": "1.0.0",
+      "official_namespace": true,
+      "source_path": "physics.wrela",
+      "deps": ["std"]
+    }
+  ]
+}

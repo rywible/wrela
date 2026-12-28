@@ -94,6 +94,7 @@
       "tooling/wrela-policy/**",
       "tooling/wrela-sidecars/**",
       "tooling/wrela-intent/**",
+      "stdlib/**",
       "specs/**",
       "docs/**"
     ],

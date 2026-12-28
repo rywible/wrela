@@ -1,0 +1,31 @@
+# Official Wrela Standard Specification Library: core definitions (`std`).
+# Pure declarative vocabulary; zero implementation, memory, or target details.
+
+vocab StdCore {
+  label "Official Wrela core scalar bounds, ordering, and canonical tag vocabulary"
+
+  enum OptionTag {
+    None,
+    Some
+  }
+
+  enum ResultTag {
+    Ok,
+    Err
+  }
+
+  def min_u64(a : U64, b : U64) -> U64 =
+    if a <= b then a else b
+
+  def max_u64(a : U64, b : U64) -> U64 =
+    if a >= b then a else b
+
+  def clamp_u64(x : U64, lo : U64, hi : U64) -> U64 =
+    if x < lo then lo else if x > hi then hi else x
+
+  def in_range_u64(x : U64, lo : U64, hi : U64) -> Bool =
+    x >= lo && x <= hi
+
+  def abs_diff_u64(a : U64, b : U64) -> U64 =
+    if a >= b then a - b else b - a
+}

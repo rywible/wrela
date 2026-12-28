@@ -1,5 +1,7 @@
-//! Distilled stdlib DAG verification, MDL parent-module charging, parallel proof
-//! checking (`distill`), and active stdlib inspection (`stdlib`).
+//! Distilled prooflib DAG verification, MDL parent-module charging, parallel proof
+//! checking (`distill`), active prooflib inspection (`prooflib`), curated spec stdlib
+//! inspection/installation/resolution (`stdlib`), and crash-recoverable migration
+//! (`migrate-stdlib-heads`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -7,14 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wrela_admit::cas::{CasStore, ReceiptKind, StdlibManifest, validate_stdlib_module_name};
+use wrela_admit::cas::{
+    CasStore, PROOFLIB_MANIFEST_SCHEMA_KIND, ProoflibManifest, ReceiptKind,
+    SPEC_STDLIB_MANIFEST_SCHEMA_KIND, StdlibManifest, VerifiedProoflibRecord,
+    validate_stdlib_module_name,
+};
 use wrela_admit::elf::read_program_file_with_zkr;
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::core_kernel_identity_digest;
 use wrela_policy::bridge::{
     to_admit_behavior_id, to_admit_digest, to_spec_cost_bound, to_spec_digest,
 };
-use wrela_policy::cas_admin::{CasAdminExt, VerifiedStdlibRecord};
+use wrela_policy::cas_admin::CasAdminExt;
 use wrela_policy::challenge::{
     StdlibMount, app_challenge_names, export_references_any_const_from_roots,
 };
@@ -23,12 +29,12 @@ use wrela_policy::scratch::TempDirGuard;
 use wrela_spec::{BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, Digest, sha256};
 
 use crate::admit_exec::{
-    install_stdlib_via_admit, sync_oleans_via_admit, verify_challenge_via_admit,
-    verify_stdlib_via_admit,
+    install_prooflib_via_admit, migrate_stdlib_heads_via_admit, run_wrela_admit_json,
+    sync_oleans_via_admit, verify_challenge_via_admit, verify_stdlib_via_admit,
 };
 
 use crate::cli::{
-    ParsedFlags, load_and_check_spec, materialize_verified_stdlib_mounts, parse_u64_token,
+    ParsedFlags, load_and_check_spec, materialize_verified_prooflib_mounts, parse_u64_token,
     reject_unlowered_v3_behavior, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
     verify_kernel_id_unchanged,
 };
@@ -156,19 +162,20 @@ fn parse_cost_spec(raw: &str) -> Result<CostBound, String> {
 }
 
 pub fn validate_append_baseline_reuse(
-    existing: &VerifiedStdlibRecord,
+    existing: &VerifiedProoflibRecord,
     spec_name: &str,
     behavior_id: BehaviorId,
     baseline_stdlib_digest: Option<Digest>,
 ) -> Result<(), String> {
     if existing
         .manifest
+        .provenance
         .spec_behavior_ids
         .contains(&to_admit_behavior_id(behavior_id))
         && baseline_stdlib_digest != Some(to_spec_digest(existing.receipt_id))
     {
         return Err(format!(
-            "distill --append rejected: spec '{}' ({}) is already in active stdlib spec_behavior_ids, so its admitted baseline receipt must record stdlib_digest == {} (found {:?})",
+            "distill --append rejected: spec '{}' ({}) is already in active prooflib spec_behavior_ids, so its admitted baseline receipt must record stdlib_digest == {} (found {:?})",
             spec_name,
             behavior_id,
             existing.receipt_id,
@@ -189,31 +196,39 @@ fn resolve_baseline_stdlib_module_digests(
     let Ok(rcpt) = cas.get_verified_receipt(to_admit_digest(dig)) else {
         return covered;
     };
-    if rcpt.body.kind != ReceiptKind::StdlibAdmission {
-        return covered;
-    }
     let Some(man_dig) = rcpt.body.stdlib_digest else {
         return covered;
     };
     let Ok(val) = cas.get_verified_json_object(man_dig) else {
         return covered;
     };
-    let Ok(manifest) = StdlibManifest::from_json(&val) else {
-        return covered;
-    };
-    for m in manifest.modules {
-        covered.insert((m.module_name, m.source_digest));
+    match rcpt.body.kind {
+        ReceiptKind::ProoflibAdmission => {
+            if let Ok(manifest) = ProoflibManifest::from_json(&val) {
+                for m in manifest.modules {
+                    covered.insert((m.module_name, m.source_digest));
+                }
+            }
+        }
+        ReceiptKind::StdlibAdmission => {
+            if let Ok(manifest) = StdlibManifest::from_json(&val) {
+                for m in manifest.modules {
+                    covered.insert((m.module_name, m.source_digest));
+                }
+            }
+        }
+        _ => {}
     }
     covered
 }
 
-/// Charges the `library_size` of every existing parent stdlib module semantically referenced
+/// Charges the `library_size` of every existing parent prooflib module semantically referenced
 /// by any refactored proof `P'_i` whose baseline receipt `stdlib_digest` did not already
 /// record that parent module (charged once per newly referenced parent module), and re-verifies
 /// strict MDL compression `after_total < before_total`.
 pub fn charge_unpaid_parent_stdlib_modules(
     cas: &CasStore,
-    existing: &VerifiedStdlibRecord,
+    existing: &VerifiedProoflibRecord,
     verified_exports: &[(Option<Digest>, Vec<u8>)],
     mdl_report: &mut MdlReport,
 ) -> Result<Vec<(String, u64)>, String> {
@@ -368,16 +383,16 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
         let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
         cas.check_recovery_invariant().map_err(|e| e.to_string())?;
 
-        let existing_stdlib = if append {
-            cas.verify_verified_stdlib(kernel_id, Some(&root))
+        let existing_prooflib = if append {
+            cas.verify_verified_prooflib(kernel_id, Some(&root))
                 .map_err(|e| e.to_string())?
         } else {
             None
         };
-        let expected_parent_record = existing_stdlib.as_ref().map(|r| r.record_digest);
-        let (mut parent_mounts, _parent_mount_dir) = match existing_stdlib.as_ref() {
+        let expected_parent_record = existing_prooflib.as_ref().map(|r| r.record_digest);
+        let (mut parent_mounts, _parent_mount_dir) = match existing_prooflib.as_ref() {
             Some(rec) => {
-                let (mounts, dir) = materialize_verified_stdlib_mounts(rec)?;
+                let (mounts, dir) = materialize_verified_prooflib_mounts(rec)?;
                 (mounts, Some(dir))
             }
             None => (Vec::new(), None),
@@ -402,7 +417,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                     )
                 })?;
 
-            if let Some(ref existing) = existing_stdlib {
+            if let Some(ref existing) = existing_prooflib {
                 validate_append_baseline_reuse(
                     existing,
                     checked.name(),
@@ -577,7 +592,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
             return Err(err);
         }
 
-        if let Some(ref existing) = existing_stdlib {
+        if let Some(ref existing) = existing_prooflib {
             let exports_vec = collected_exports
                 .into_inner()
                 .unwrap_or_else(|p| p.into_inner());
@@ -601,7 +616,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
         let admit_behavior_ids: Vec<wrela_admit::sha256::BehaviorId> =
             behavior_ids.into_iter().map(to_admit_behavior_id).collect();
-        let (rec_dig, rcpt_id, mod_count) = install_stdlib_via_admit(
+        let (rec_dig, rcpt_id, mod_count) = install_prooflib_via_admit(
             &root,
             cas.root(),
             &lib_name,
@@ -626,6 +641,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
             ("dry_run", JsonValue::Bool(dry_run)),
             ("append", JsonValue::Bool(append)),
             ("jobs", JsonValue::from(jobs)),
+            ("head_slot", JsonValue::from("prooflib")),
             ("mdl", mdl_report.to_json()),
             (
                 "install_record_digest",
@@ -642,7 +658,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                 },
             ),
             (
-                "stdlib_module_count",
+                "prooflib_module_count",
                 match installed_rec {
                     Some((_, _, n)) => JsonValue::from(n),
                     None => JsonValue::Null,
@@ -674,9 +690,9 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
+pub fn cmd_prooflib(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
-    f.ensure_no_positionals("stdlib")?;
+    f.ensure_no_positionals("prooflib")?;
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let explicit_root = f.flag_str("--root");
     let current_kid = match explicit_root {
@@ -686,12 +702,10 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
 
     if let (Some(r), Some(expected)) = (explicit_root, current_kid) {
         let _ = cas
-            .verify_verified_stdlib(expected, Some(Path::new(r)))
+            .verify_verified_prooflib(expected, Some(Path::new(r)))
             .map_err(|e| e.to_string())?;
     }
-    let active = cas
-        .read_verified_stdlib_with_kernel()
-        .map_err(|e| e.to_string())?;
+    let active = cas.read_verified_prooflib().map_err(|e| e.to_string())?;
 
     if f.flag_bool("--json") {
         let out = match active {
@@ -699,10 +713,25 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
                 let kid_matches = current_kid.map(|c| c == rec.core_kernel_id);
                 let total_source_bytes: usize =
                     rec.modules.iter().map(|m| m.source_bytes.len()).sum();
+                let migrated = rec
+                    .manifest
+                    .provenance
+                    .migrated_from_legacy_receipt
+                    .is_some();
                 JsonValue::object(vec![
                     ("installed", JsonValue::Bool(true)),
+                    ("head_slot", JsonValue::from("prooflib")),
+                    (
+                        "schema_kind",
+                        JsonValue::from(PROOFLIB_MANIFEST_SCHEMA_KIND),
+                    ),
                     ("record_digest", JsonValue::Str(rec.record_digest.to_hex())),
                     ("receipt_id", JsonValue::Str(rec.receipt_id.to_hex())),
+                    (
+                        "manifest_digest",
+                        JsonValue::Str(rec.manifest_digest.to_hex()),
+                    ),
+                    ("lineage_len", JsonValue::from(rec.lineage_len)),
                     (
                         "core_kernel_id",
                         JsonValue::Str(rec.core_kernel_id.to_hex()),
@@ -731,10 +760,18 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
                     ),
                     ("module_count", JsonValue::from(rec.modules.len())),
                     ("total_source_bytes", JsonValue::from(total_source_bytes)),
+                    ("migrated_from_legacy", JsonValue::Bool(migrated)),
                     ("manifest", rec.manifest.to_json()),
                 ])
             }
-            None => JsonValue::object(vec![("installed", JsonValue::Bool(false))]),
+            None => JsonValue::object(vec![
+                ("installed", JsonValue::Bool(false)),
+                ("head_slot", JsonValue::from("prooflib")),
+                (
+                    "schema_kind",
+                    JsonValue::from(PROOFLIB_MANIFEST_SCHEMA_KIND),
+                ),
+            ]),
         };
         println!("{}", out.to_pretty_string());
     } else {
@@ -764,17 +801,314 @@ pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
                     .collect::<Vec<_>>()
                     .join(" -> ");
                 println!(
-                    "Verified stdlib DAG ({} module(s)): {mod_summary} (saved={} units across {} specs, record={}, core_kernel_id={} [{}])",
+                    "Verified prooflib DAG ({} module(s), lineage={}): {mod_summary} (saved={} units across {} specs, record={}, core_kernel_id={} [{}])",
                     rec.manifest.modules.len(),
-                    rec.manifest.mdl_saved_units,
-                    rec.manifest.spec_behavior_ids.len(),
+                    rec.lineage_len,
+                    rec.manifest.provenance.mdl_saved_units,
+                    rec.manifest.provenance.spec_behavior_ids.len(),
                     rec.record_digest,
                     rec.core_kernel_id,
                     status
                 );
             }
-            None => println!("No verified stdlib installed."),
+            None => println!("No verified prooflib installed at .cas/heads/prooflib."),
         }
+    }
+    Ok(())
+}
+
+pub fn cmd_stdlib(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("install") => cmd_stdlib_install(&args[1..]),
+        Some("resolve") => cmd_stdlib_resolve(&args[1..]),
+        Some("show") => cmd_stdlib_show(&args[1..]),
+        _ => cmd_stdlib_show(args),
+    }
+}
+
+fn cmd_stdlib_show(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
+    f.ensure_no_positionals("stdlib")?;
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let explicit_root = f.flag_str("--root");
+    let current_kid = match explicit_root {
+        Some(r) => Some(core_kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?),
+        None => core_kernel_identity_digest(&resolve_repo_root(None)).ok(),
+    };
+
+    if let (Some(_), Some(expected)) = (explicit_root, current_kid) {
+        let _ = cas
+            .verify_verified_spec_stdlib(expected)
+            .map_err(|e| e.to_string())?;
+    }
+    let active = cas.read_verified_spec_stdlib().map_err(|e| e.to_string())?;
+
+    if f.flag_bool("--json") {
+        let out = match active {
+            Some(rec) => {
+                let kid_matches = current_kid.map(|c| c == rec.core_kernel_id);
+                let total_source_bytes: usize =
+                    rec.packages.iter().map(|p| p.raw_source_bytes.len()).sum();
+                JsonValue::object(vec![
+                    ("installed", JsonValue::Bool(true)),
+                    ("head_slot", JsonValue::from("stdlib")),
+                    (
+                        "schema_kind",
+                        JsonValue::from(SPEC_STDLIB_MANIFEST_SCHEMA_KIND),
+                    ),
+                    ("record_digest", JsonValue::Str(rec.record_digest.to_hex())),
+                    ("receipt_id", JsonValue::Str(rec.receipt_id.to_hex())),
+                    (
+                        "manifest_digest",
+                        JsonValue::Str(rec.manifest_digest.to_hex()),
+                    ),
+                    ("lineage_len", JsonValue::from(rec.lineage_len)),
+                    (
+                        "core_kernel_id",
+                        JsonValue::Str(rec.core_kernel_id.to_hex()),
+                    ),
+                    ("kernel_id", JsonValue::Str(rec.core_kernel_id.to_hex())),
+                    (
+                        "kernel_id_matches",
+                        match kid_matches {
+                            Some(b) => JsonValue::Bool(b),
+                            None => JsonValue::Null,
+                        },
+                    ),
+                    ("package_count", JsonValue::from(rec.packages.len())),
+                    ("total_source_bytes", JsonValue::from(total_source_bytes)),
+                    ("manifest", rec.manifest.to_json()),
+                ])
+            }
+            None => JsonValue::object(vec![
+                ("installed", JsonValue::Bool(false)),
+                ("head_slot", JsonValue::from("stdlib")),
+                (
+                    "schema_kind",
+                    JsonValue::from(SPEC_STDLIB_MANIFEST_SCHEMA_KIND),
+                ),
+            ]),
+        };
+        println!("{}", out.to_pretty_string());
+    } else {
+        match active {
+            Some(rec) => {
+                let names = rec
+                    .manifest
+                    .packages
+                    .iter()
+                    .map(|p| format!("{}@{}", p.package_name, p.version))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!(
+                    "Verified curated spec stdlib ({} package(s), lineage={}): {names} (record={}, core_kernel_id={})",
+                    rec.manifest.packages.len(),
+                    rec.lineage_len,
+                    rec.record_digest,
+                    rec.core_kernel_id
+                );
+            }
+            None => println!("No curated spec stdlib installed at .cas/heads/stdlib."),
+        }
+    }
+    Ok(())
+}
+
+fn cmd_stdlib_install(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--from-dir",
+            "--package",
+            "--version",
+            "--source",
+            "--dep",
+            "--author",
+            "--origin",
+            "--official-policy",
+            "--official-publisher-key",
+            "--expected-parent-record",
+            "--cas",
+            "--root",
+        ],
+        &["--append", "--claim-official-namespace", "--json"],
+    )?;
+    f.ensure_no_positionals("stdlib install")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+
+    let mut admit_args = vec![
+        "install-spec-stdlib".to_string(),
+        "--cas".to_string(),
+        cas.root().display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if let Some(d) = f.flag_str("--from-dir") {
+        admit_args.push("--manifest-dir".to_string());
+        admit_args.push(d.to_string());
+    }
+    if let Some(p) = f.flag_str("--package") {
+        admit_args.push("--package".to_string());
+        admit_args.push(p.to_string());
+    }
+    if let Some(v) = f.flag_str("--version") {
+        admit_args.push("--version".to_string());
+        admit_args.push(v.to_string());
+    }
+    if let Some(s) = f.flag_str("--source") {
+        admit_args.push("--source".to_string());
+        admit_args.push(s.to_string());
+    }
+    for dep in f.flag_strs("--dep") {
+        admit_args.push("--dep".to_string());
+        admit_args.push(dep.clone());
+    }
+    if let Some(a) = f.flag_str("--author") {
+        admit_args.push("--author".to_string());
+        admit_args.push(a.to_string());
+    }
+    if let Some(o) = f.flag_str("--origin") {
+        admit_args.push("--origin".to_string());
+        admit_args.push(o.to_string());
+    }
+    if let Some(pol) = f.flag_str("--official-policy") {
+        admit_args.push("--official-policy".to_string());
+        admit_args.push(pol.to_string());
+    }
+    if let Some(key) = f.flag_str("--official-publisher-key") {
+        admit_args.push("--official-publisher-key".to_string());
+        admit_args.push(key.to_string());
+    }
+    if let Some(par) = f.flag_str("--expected-parent-record") {
+        admit_args.push("--expected-parent-record".to_string());
+        admit_args.push(par.to_string());
+    }
+    if f.flag_bool("--append") {
+        admit_args.push("--append".to_string());
+    }
+    if f.flag_bool("--claim-official-namespace") {
+        admit_args.push("--claim-official-namespace".to_string());
+    }
+
+    let out = run_wrela_admit_json(&admit_args)?;
+    if f.flag_bool("--json") {
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Installed curated spec stdlib ({} package(s), record={}, manifest={})",
+            out.req_u64("package_count")?,
+            out.req_str("install_record_digest")?,
+            out.req_str("manifest_digest")?
+        );
+    }
+    Ok(())
+}
+
+fn cmd_stdlib_resolve(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--package", "--cas", "--root"], &["--json"])?;
+    f.ensure_no_positionals("stdlib resolve")?;
+    let pkgs = f.flag_strs("--package");
+    if pkgs.is_empty() {
+        return Err(
+            "usage: wrela stdlib resolve --package <name> [--package <name>]... [--cas <dir>] [--root <dir>] [--json]"
+                .into(),
+        );
+    }
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let explicit_kid = match f.flag_str("--root") {
+        Some(r) => Some(core_kernel_identity_digest(Path::new(r)).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let req_refs: Vec<&str> = pkgs.iter().map(String::as_str).collect();
+    let closure = cas
+        .resolve_spec_stdlib_import_closure(&req_refs, explicit_kid)
+        .map_err(|e| e.to_string())?;
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            (
+                "head_record_digest",
+                JsonValue::Str(closure.head_record_digest.to_hex()),
+            ),
+            (
+                "manifest_digest",
+                JsonValue::Str(closure.manifest_digest.to_hex()),
+            ),
+            (
+                "closure_semantic_digest",
+                JsonValue::Str(closure.closure_semantic_digest.to_hex()),
+            ),
+            ("package_count", JsonValue::from(closure.packages.len())),
+            ("elapsed_us", JsonValue::Uint(closure.elapsed_us)),
+            (
+                "packages",
+                JsonValue::Array(
+                    closure
+                        .packages
+                        .iter()
+                        .map(|p| {
+                            JsonValue::object(vec![
+                                (
+                                    "package_name",
+                                    JsonValue::from(p.entry.package_name.as_str()),
+                                ),
+                                ("version", JsonValue::from(p.entry.version.as_str())),
+                                (
+                                    "official_namespace",
+                                    JsonValue::Bool(p.entry.official_namespace),
+                                ),
+                                (
+                                    "raw_source_digest",
+                                    JsonValue::Str(p.entry.raw_source_digest.to_hex()),
+                                ),
+                                (
+                                    "semantic_digest",
+                                    JsonValue::Str(p.entry.semantic_digest.to_hex()),
+                                ),
+                                ("bytes", JsonValue::from(p.raw_source_bytes.len())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        let names = closure
+            .packages
+            .iter()
+            .map(|p| format!("{}@{}", p.entry.package_name, p.entry.version))
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        println!(
+            "Resolved {} spec package(s) in {}us: {names} (closure_semantic_digest={})",
+            closure.packages.len(),
+            closure.elapsed_us,
+            closure.closure_semantic_digest
+        );
+    }
+    Ok(())
+}
+
+pub fn cmd_migrate_stdlib_heads(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
+    f.ensure_no_positionals("migrate-stdlib-heads")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let out = migrate_stdlib_heads_via_admit(&root, cas.root())?;
+    if f.flag_bool("--json") {
+        println!("{}", out.to_pretty_string());
+    } else {
+        let status = out.req_str("status").unwrap_or("unknown");
+        let mods = out.req_u64("module_count").unwrap_or(0);
+        let lin = out.req_u64("lineage_len").unwrap_or(0);
+        println!(
+            "migrate-stdlib-heads: status={status} modules={mods} lineage_len={lin} prooflib_record={}",
+            out.get("prooflib_record_digest")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("none")
+        );
     }
     Ok(())
 }

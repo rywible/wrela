@@ -788,14 +788,14 @@ fn cli_p1_try_proof_autoloads_active_verified_cas_stdlib() {
     let tmp = fresh_temp_dir("try_proof_stdlib");
     let cas_dir = tmp.join(".cas");
 
-    // Verify and install a small helper stdlib module atomically across all 6 kernels via `wrela-admit install-stdlib`.
+    // Verify and install a small helper prooflib module atomically across all 6 kernels via `wrela-admit install-prooflib`.
     let lib_src = "namespace AutoStdlib\ntheorem trivial_rfl {α : Type} (x : α) : x = x := rfl\nend AutoStdlib\n";
     let lib_lean = tmp.join("AutoStdlib.lean");
     fs::write(&lib_lean, lib_src).unwrap();
     let admit_bin = wrela_bin().parent().unwrap().join("wrela-admit");
     let inst_out = Command::new(&admit_bin)
         .args([
-            "install-stdlib",
+            "install-prooflib",
             "--root",
             root.to_str().unwrap(),
             "--cas",
@@ -817,10 +817,10 @@ fn cli_p1_try_proof_autoloads_active_verified_cas_stdlib() {
             "--json",
         ])
         .output()
-        .expect("spawn wrela-admit install-stdlib");
+        .expect("spawn wrela-admit install-prooflib");
     assert!(
         inst_out.status.success(),
-        "wrela-admit install-stdlib failed: {}",
+        "wrela-admit install-prooflib failed: {}",
         String::from_utf8_lossy(&inst_out.stderr)
     );
 

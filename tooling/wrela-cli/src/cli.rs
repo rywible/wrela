@@ -6,9 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wrela_admit::cas::{CasStore, CompositionStyle, IsaProfile, classify_rv64_niche};
+use wrela_admit::cas::{
+    CasStore, CompositionStyle, IsaProfile, VerifiedProoflibRecord, classify_rv64_niche,
+};
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
-use wrela_policy::cas_admin::VerifiedStdlibRecord;
 use wrela_policy::challenge::StdlibMount;
 use wrela_policy::scratch::{TempDirGuard, reject_path_overlapping_cas};
 use wrela_spec::{CheckedSpec, check_bytes};
@@ -43,7 +44,7 @@ SUBCOMMANDS:
   kernel-id [--root <dir>] [--json]
       Compute domain-separated SHA-256 core_kernel_identity_digest (wrela.kernel_id.v4) over the Tier 0A TCB.
   capabilities [--warm-cache] [--cas <dir>] [--root <dir>] [--json]
-      Report toolchain availability, binary SHA-256 digests, kernel_id, verified Stage-2 compiler, stdlib, and checkers.
+      Report toolchain availability, binary SHA-256 digests, kernel_id, verified Stage-2 compiler, spec stdlib, prooflib, and checkers.
   compile (<spec.wrela> | --spec <spec.wrela>) [--compiler <cmd>] [--admit] [--promote] [--strict-5d]
         [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Compile via verified Stage-2 C.bin in .cas/heads/compiler (admitting directly without per-program Lean)
@@ -52,7 +53,7 @@ SUBCOMMANDS:
         [--solution-lean <file> | --solution-export <file>]
         [--checker root|<k1_hash>] [--proof-payload <csv>]
         [--composition-style <standalone|modular|fused>] [--promote] [--strict-5d]
-        [--stdlib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
+        [--prooflib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
       Verify candidate via parallel 6-kernel comparator (or verified K1 checker) and admit into .cas/.
   admit-checker --bin <k1.bin> --cost <bound> --solution-lean <file>
         [--cas <dir>] [--root <dir>] [--json]
@@ -61,7 +62,7 @@ SUBCOMMANDS:
         [--name <name>] [--cas <dir>] [--root <dir>] [--json]
       Verify a Stage-2 self-hosted compiler (CompilerSound) across 6/6 kernels and admit into .cas/heads/compiler.
   refute --spec <spec.wrela> (--solution-lean <file> | --solution-export <file>)
-        [--stdlib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
+        [--prooflib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
       Verify a SpecImpossible refutation proof across 6/6 kernels and admit into .cas/heads/refutation/.
   lift-receipt (--v2-receipt <digest> | --receipt <digest>) --spec <spec.wrela>
         [--trusted-source-kernel-id <64-hex>]... [--cas <dir>] [--root <dir>] [--json]
@@ -102,28 +103,34 @@ SUBCOMMANDS:
       [--require-isa-oracle] [--allow-zkr] [--root <dir>] [--json]
       Execute an untrusted local RV64IM binary via Lean rv64_diff_runner (when built) + qemu-riscv64.
   try-proof --spec <spec.wrela> --bin <prog.bin> --cost <bound> --solution-lean <file>
-      [--stdlib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
+      [--prooflib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
       Run fast single-kernel Lean statement + axiom verification against Challenge.lean (< 2.5s).
   ls [--cas <dir>] [--spec <spec.wrela>] [--root <dir>] [--json]
-      List verified heads (app, archive, refutation, lift, checker, compiler, stdlib) and Pareto frontiers.
+      List verified heads (app, archive, refutation, lift, checker, compiler, stdlib, prooflib) and Pareto frontiers.
   inspect <digest_or_slot> [--cas <dir>] [--root <dir>] [--json]
-      Verify and display a head slot (app/<id>, archive/<id>, refutation/<id>, lift/<id>, checker/<id>, compiler, stdlib) or digest.
+      Verify and display a head slot (app/<id>, archive/<id>, refutation/<id>, lift/<id>, checker/<id>, compiler, stdlib, prooflib) or digest.
   distill --lib <Lib.lean> --baseline <s1:p1,s2:p2,...>
       --refactored <s1:p1[,s2:p2] | s1:b1:cost1:p1,...>
       [--append] [--jobs <n>] [--dry-run] [--cas <dir>] [--root <dir>] [--json]
-      Verify refactored proofs via parallel 6-kernel comparator, check MDL compression, and admit stdlib DAG.
-  stdlib [--cas <dir>] [--root <dir>] [--json]
-      Display active verified distilled stdlib metadata.
+      Verify refactored proofs via parallel 6-kernel comparator, check MDL compression, and admit prooflib DAG (.cas/heads/prooflib).
+  prooflib [--cas <dir>] [--root <dir>] [--json]
+      Display active verified Lean proof library DAG (.cas/heads/prooflib).
+  stdlib [show|install|resolve] [--cas <dir>] [--root <dir>] [--json]
+      Inspect, install, or resolve transitive import closures over curated .wrela spec packages (.cas/heads/stdlib).
+  migrate-stdlib-heads [--cas <dir>] [--root <dir>] [--json]
+      Run locked, crash-recoverable migration of legacy proof library .cas/heads/stdlib -> .cas/heads/prooflib.
   eval-compiler --compiler <cmd> [--seed <u64>] [--count <n>] [--suite core|full|v1|v2] [--scratch-dir <dir>]
       [--admit] [--deterministic-tests] [--cas <dir>] [--root <dir>] [--json]
       Evaluate a compiler in ephemeral .scratch/ on fresh held-out procedurally generated .wrela specs.
   gc [--cas <dir>] [--root <dir>] [--dry-run] [--json]
       Run canonical blob-traced GC on .cas/objects/ (with RecoveryRequired guard) and prune stale .wrela-runtime/cache/.
-  recover (--spec <spec.wrela> | --stdlib | --compiler) --receipt <digest> [--reason <text>]
+  recover (--spec <spec.wrela> | --stdlib | --prooflib | --compiler) --receipt <digest> [--reason <text>]
       [--force-rollback] [--cas <dir>] [--root <dir>] [--json]
-      Explicitly restore a missing verified app, stdlib, or Stage-2 compiler head from an existing verified receipt.
+      Explicitly restore a missing verified app, curated spec stdlib, prooflib, or Stage-2 compiler head from an existing verified receipt.
+  recover-prooflib --receipt <digest> [--reason <text>] [--force-rollback] [--cas <dir>] [--root <dir>] [--json]
+      Explicitly restore a missing verified prooflib head (.cas/heads/prooflib) from an existing ProoflibAdmission receipt.
   recover-stdlib --receipt <digest> [--reason <text>] [--force-rollback] [--cas <dir>] [--root <dir>] [--json]
-      Explicitly restore a missing verified stdlib head from an existing StdlibAdmission receipt."
+      Explicitly restore a missing verified curated spec stdlib head (.cas/heads/stdlib) from an existing SpecStdlibAdmission receipt."
     );
 }
 
@@ -424,16 +431,16 @@ pub fn min_n_for_spec(spec: &CheckedSpec) -> u64 {
     spec.size_range().0
 }
 
-pub fn materialize_verified_stdlib_mounts(
-    rec: &VerifiedStdlibRecord,
+pub fn materialize_verified_prooflib_mounts(
+    rec: &VerifiedProoflibRecord,
 ) -> Result<(Vec<StdlibMount>, TempDirGuard), String> {
-    let dir = TempDirGuard::create("stdlib_mounts")?;
+    let dir = TempDirGuard::create("prooflib_mounts")?;
     let mut mounts = Vec::with_capacity(rec.modules.len());
     for m in &rec.modules {
         let olean_path = dir.path().join(format!("{}.olean", m.entry.module_name));
         fs::write(&olean_path, &m.olean_bytes).map_err(|e| {
             format!(
-                "failed to materialize verified stdlib .olean '{}': {e}",
+                "failed to materialize verified prooflib .olean '{}': {e}",
                 m.entry.module_name
             )
         })?;

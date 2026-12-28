@@ -1,6 +1,6 @@
 mod common;
 use common::{
-    fix_admit_app, fix_admit_checker, fix_admit_compiler, fix_ensure_layout, fix_install_stdlib,
+    fix_admit_app, fix_admit_checker, fix_admit_compiler, fix_ensure_layout, fix_install_prooflib,
 };
 
 use std::env;
@@ -716,7 +716,7 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     )
     .unwrap();
     let kid = core_kernel_identity_digest(&repo).unwrap();
-    fix_install_stdlib(
+    fix_install_prooflib(
         &cas,
         "CommonLemmas",
         shared.as_bytes(),
@@ -745,10 +745,10 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         Vec::new(),
     );
 
-    run_cli_args(&["stdlib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
+    run_cli_args(&["prooflib", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     run_cli_args(&[
         "inspect",
-        "stdlib",
+        "prooflib",
         "--cas",
         cas_dir.to_str().unwrap(),
         "--json",
@@ -756,7 +756,7 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
     .unwrap();
     run_cli_args(&["ls", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
     run_cli_args(&["gc", "--cas", cas_dir.to_str().unwrap(), "--json"]).unwrap();
-    assert!(cas.read_verified_stdlib().unwrap().is_some());
+    assert!(cas.read_verified_prooflib().unwrap().is_some());
     assert!(!cas_dir.join("unverified").exists());
 
     let _ = fs::remove_dir_all(&repo);
@@ -1576,7 +1576,7 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         saved_units: 100,
         spec_count: 2,
     };
-    let (_, stdlib_rcpt) = fix_install_stdlib(
+    let (_, prooflib_rcpt) = fix_install_prooflib(
         &cas,
         "MyLib",
         shared.as_bytes(),
@@ -1594,20 +1594,20 @@ theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :
         TargetConeId::empty(),
         Vec::new(),
     );
-    fs::remove_file(cas.head_path(&HeadSlot::Stdlib)).unwrap();
+    fs::remove_file(cas.head_path(&HeadSlot::Prooflib)).unwrap();
     run_cli_args(&[
-        "recover-stdlib",
+        "recover-prooflib",
         "--receipt",
-        &stdlib_rcpt.to_hex(),
+        &prooflib_rcpt.to_hex(),
         "--cas",
         cas_dir.to_str().unwrap(),
         "--root",
         repo.to_str().unwrap(),
         "--json",
     ])
-    .expect("recover-stdlib must restore missing heads/stdlib");
+    .expect("recover-prooflib must restore missing heads/prooflib");
     assert!(
-        cas.verify_verified_stdlib(kid, Some(&repo))
+        cas.verify_verified_prooflib(kid, Some(&repo))
             .unwrap()
             .is_some()
     );
@@ -1771,7 +1771,7 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
         saved_units: 100,
         spec_count: 2,
     };
-    fix_install_stdlib(
+    fix_install_prooflib(
         &cas,
         "EpochLib",
         b"theorem ok : True := trivial\n",
@@ -1791,30 +1791,30 @@ fn stage3a_stale_stdlib_no_deadlock_out_overmount_symlinks_and_diff_runner() {
     );
 
     let loaded_same = load_stdlib_modules_for_proof(None, &cas, &repo, kid1)
-        .expect("matching epoch stdlib must auto-load");
+        .expect("matching epoch prooflib must auto-load");
     assert_eq!(loaded_same.mounts.len(), 1);
     assert!(loaded_same.digest.is_some());
 
     let loaded_new_epoch = load_stdlib_modules_for_proof(None, &cas, &repo, kid2)
-        .expect("stale-epoch stdlib must be skipped (not deadlock) under new kernel_id");
+        .expect("stale-epoch prooflib must be skipped (not deadlock) under new kernel_id");
     assert!(loaded_new_epoch.mounts.is_empty());
     assert!(loaded_new_epoch.digest.is_none());
 
-    let stdlib_head = cas.head_path(&HeadSlot::Stdlib);
-    let orig_stdlib_head = fs::read(&stdlib_head).unwrap();
+    let prooflib_head = cas.head_path(&HeadSlot::Prooflib);
+    let orig_prooflib_head = fs::read(&prooflib_head).unwrap();
     fs::write(
-        &stdlib_head,
+        &prooflib_head,
         b"{\"record_digest\":\"00\",\"head_sha256\":\"bad\"}",
     )
     .unwrap();
     let corrupt_err = load_stdlib_modules_for_proof(None, &cas, &repo, kid2)
         .err()
-        .expect("corrupt heads/stdlib must fail closed");
+        .expect("corrupt heads/prooflib must fail closed");
     assert!(
         corrupt_err.contains("corrupt") || corrupt_err.contains("head"),
-        "unexpected error for corrupt stdlib head: {corrupt_err}"
+        "unexpected error for corrupt prooflib head: {corrupt_err}"
     );
-    fs::write(&stdlib_head, &orig_stdlib_head).unwrap();
+    fs::write(&prooflib_head, &orig_prooflib_head).unwrap();
 
     let dummy_compiler = repo.join("dummy_comp.sh");
     fs::write(
@@ -2097,7 +2097,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         saved_units: 500,
         spec_count: 2,
     };
-    let (_, parent_rcpt_id) = fix_install_stdlib(
+    let (_, parent_rcpt_id) = fix_install_prooflib(
         &cas,
         "ParentLib",
         b"theorem parent_lemma : True := trivial\n",
@@ -2116,7 +2116,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
         Vec::new(),
     );
     let existing_stdlib = cas
-        .verify_verified_stdlib(kid, Some(&repo))
+        .verify_verified_prooflib(kid, Some(&repo))
         .unwrap()
         .unwrap();
     let spec_bid1 = wrela_spec::BehaviorId::new(to_spec_digest(bid1.digest()));
