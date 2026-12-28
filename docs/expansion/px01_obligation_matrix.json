@@ -1,0 +1,814 @@
+{
+  "schema_version": "wrela.px01_obligation_matrix.v1",
+  "work_package": "PX-01",
+  "slice": "1A",
+  "base_sha": "14901a4",
+  "branch": "px/01-freeze-contracts",
+  "normative_spec_doc": "docs/expansion/px01_contracts_spec.md",
+  "frozen_wrela_contract_unchanged": {
+    "wrela/GRAMMAR.md": {
+      "sha256": "5080ee16b572b605e60dae1d9d98777758fdc086d3d41dd129abfeba9c5e8f65",
+      "modified_in_px01": false
+    },
+    "wrela/defaults.wrela": {
+      "sha256": "a2913ebda207618db61390de448f3665e7a34b81961826b7a4b5f91a1b46ffa8",
+      "modified_in_px01": false
+    }
+  },
+  "operator_waivers": [
+    {
+      "id": "waiver_g0_baseline_perf_comparison",
+      "date": "2026-12-28",
+      "scope": "PX-00 Slice 0B cold/warm build, round-trip, admission, RV64 runtime, and DST baseline benchmarking and subsequent G0-baseline perf regression comparison gates",
+      "status": "waived_by_operator",
+      "retained_mandatory_gates": [
+        "functional_correctness_and_6k_proofs",
+        "security_and_tcb_boundary_gates",
+        "guarded_full_suite_peak_rss_le_10_gib",
+        "px31_scaling_gate_le_4x_over_256x_map_entries",
+        "px36_parallelism_gate_real_multi_cpu_overlap",
+        "px37_shared_input_gate_1x_catalog_backing_and_overlap"
+      ]
+    }
+  ],
+  "obligation_categories_required": [
+    "domain",
+    "totality",
+    "non_vacuity",
+    "unreachable_guards",
+    "rejection",
+    "linearity",
+    "effects",
+    "secrecy",
+    "productivity",
+    "round_trips",
+    "recovery",
+    "reflection",
+    "stochastic_claims",
+    "budgets"
+  ],
+  "obligation_matrix": [
+    {
+      "id": "obl_domain_wellformed",
+      "category": "domain",
+      "case_name": "Input domain well-formedness vs business acceptance",
+      "old_mechanism": "pureDomain / machine state invariants in WrelaCore.Semantics; require clauses conflated domain preconditions with handler rejection.",
+      "new_mechanism": "Explicit separation of Domain(s, inp) (type refinements, dependent bounds, ABI well-formedness) from two-sided Accept(s, inp) (accept iff P); predicate definedness proved; never shrinks domain via evaluation errors.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "neg_domain_shrunk_by_error_or_refinement_oob",
+      "notes": "Preserve backward-compatible interpretation for v2/v3 specs while enforcing strict Domain vs Accept separation in v4 relational contracts."
+    },
+    {
+      "id": "obl_domain_arithmetic_and_collections",
+      "category": "domain",
+      "case_name": "Exact arithmetic overflow, div/rem-by-zero, INT_MIN/-1, shifts, and collection bounds",
+      "old_mechanism": "Legacy v2/v3 U64 modular arithmetic with total a/0=0, a%0=a, mod-64 shifts, and global 4-slot Map cap.",
+      "new_mechanism": "Explicit Type & Error Table: exact Int/Rat/Fixed<S>/U64/I64/U8 guards under core no_silent_overflow, BitVec<W> for explicit modular bit ops, canonical Rat normalization, checked Seq indexing/slices/concat, canonical sorted unique-key Map<K,V>[maxCap] (removing 4-slot global limit), canonical preorder bounded recursive enums.",
+      "disposition": "explicit_new_identity",
+      "owning_px": "PX-12",
+      "required_negative_fixture": "neg_rat_zero_den_and_unsorted_dup_map_and_int64_min_div_neg1",
+      "notes": "New v4 domain tag (wrela.behavior.v4) cleanly separates strict guarded arithmetic and variable-cap Map semantics from legacy v2/v3 total arithmetic."
+    },
+    {
+      "id": "obl_totality_on_domain",
+      "category": "totality",
+      "case_name": "Deterministic total termination on declared domain",
+      "old_mechanism": "TotalCorrect / core deterministic_total = true over RV64IM fixed step bound.",
+      "new_mechanism": "Target-parametric TotalCorrectAtTarget requiring Halt (never Fault/Timeout/Diverge) for every input satisfying Domain(s, inp), with well-founded termination for finite LFP relations and structurally decreasing folds.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "neg_div_by_zero_trap_or_oob_memory_fault_disguised_as_reject",
+      "notes": "Execution traps, overflows, and malformed ABI frames are never valid business rejections. Generalized across RV64 and Wasm in PX-20/PX-24."
+    },
+    {
+      "id": "obl_totality_negative_recursion",
+      "category": "totality",
+      "case_name": "Non-monotone / negative recursion or unbounded recursive descent",
+      "old_mechanism": "Not expressible in legacy v2/v3 syntax.",
+      "new_mechanism": "Syntactic positivity check on least relation definitions rejecting recursion under negation, implication LHS, antitone tests, or unproved aggregates; finite carrier cardinality bound required.",
+      "disposition": "unsupported_diagnostic",
+      "owning_px": "PX-12",
+      "required_negative_fixture": "neg_negative_recursion_and_unbounded_descent",
+      "notes": "Cyclic input graphs are valid for positive least relations; non-monotone recursive definitions are rejected pre-admission."
+    },
+    {
+      "id": "obl_non_vacuity_pointwise_and_handler",
+      "category": "non_vacuity",
+      "case_name": "Pointwise non-vacuity and per-handler accept/reject/forbidden witnesses",
+      "old_mechanism": "NonVacuous in Challenge.lean (pure pointwise non-vacuity, per-handler accept/reject/forbidden witnesses, blocking vacuous_spec, partial_vacuous, dead_handler, garden_of_eden).",
+      "new_mechanism": "Preserved as separate NonVacuous goal alongside AdmissibleEnv witness for external ports; external assumptions strictly forbidden from discharging NonVacuous.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "cas_seed/cheats/partial_vacuous.wrela",
+      "notes": "A single reachable success never licenses rejecting all other valid calls; empty best domains require explicit Option or named rejection."
+    },
+    {
+      "id": "obl_unreachable_guards",
+      "category": "unreachable_guards",
+      "case_name": "Dead guards, literal false, empty constant ranges, Garden-of-Eden handlers",
+      "old_mechanism": "Frontend check-spec static rejection + Z3 lint-spec unsat-core + 6-kernel Garden-of-Eden refutation.",
+      "new_mechanism": "Preserved frontend diagnostics + Lean NonVacuous / SpecImpossible refutation + unreachable match-arm and contradictory refinement checks across canonical and authored elaboration.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-14",
+      "required_negative_fixture": "cas_seed/cheats/extended/garden_of_eden.wrela",
+      "notes": "Retains dead_handler.wrela and garden_of_eden.wrela regressions while extending checks to generic instantiations and best-objective feasibility."
+    },
+    {
+      "id": "obl_rejection_two_sided_atomic",
+      "category": "rejection",
+      "case_name": "Two-sided accept iff, atomic state/ownership restoration, zero effects on reject",
+      "old_mechanism": "Handler require/pick returning status=1 with unchanged state and effects=[] (atomic_snapshot, exact_effect_order).",
+      "new_mechanism": "Explicit two-sided accept iff P: must accept when P holds and reject with declared error variant when !P holds; rejection preserves all state, restores all linear ownership, emits [], and releases zero secret projections.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "cas_seed/cheats/cheat_effect_on_reject.bin",
+      "notes": "Also requires negative fixture for over-rejection (rejecting an input where P holds) and full-map rejection behavior."
+    },
+    {
+      "id": "obl_linearity_resource_identity",
+      "category": "linearity",
+      "case_name": "Linear resource ownership conservation across handlers, collections, routing, and crashes",
+      "old_mechanism": "ExtendedSpec syntactic LinearUsageOk mention/use checking in linear_dma_buffer.",
+      "new_mechanism": "Disjoint resource-identity balance law (Before + LinearArgs + AuthorizedCreate == After + LinearReturns + Transfers + AuthorizedDestroy) covering nested sums, collections, match arms, compose routing, rejection restoration, crash, and recovery; logical inspection does not transfer ownership.",
+      "disposition": "explicit_new_identity",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "cas_seed/cheats/memory_safety/linear_double_use.wrela",
+      "notes": "Stronger semantic law than mention counting; ships with duplication, loss/leak, forgery, and cross-epoch reuse negative fixtures (linear_leak.wrela, linear_double_use.wrela)."
+    },
+    {
+      "id": "obl_effects_exact_order_and_extern",
+      "category": "effects",
+      "case_name": "Exact effect sequence, empty default effects, and assume-guarantee port discharge",
+      "old_mechanism": "core exact_effect_order = true, EFFECT_BASE 64-record cap, unrouted/unexposed child effect rejection, extern port assume clauses.",
+      "new_mechanism": "Empty default effects on all handlers; exact ordered emission on accept; [] on reject; assume-guarantee port discharge with forbidden self-licensing assumptions, non-circularity check, post-discharge hiding, and distinction between emitting pg_commit and receiving durable commit confirmation.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "neg_reordered_effects_and_self_licensing_port_assumption",
+      "notes": "Preserves existing echo_ledger and payment_gateway effect guarantees; strengthens extern port composition in PX-11/PX-12/PX-40."
+    },
+    {
+      "id": "obl_secrecy_release_projections",
+      "category": "secrecy",
+      "case_name": "Named release projections and termination-sensitive two-run noninterference",
+      "old_mechanism": "secret state fields, declassify statements, DeclassifyingNI in HyperProbReflect.lean, 0600 SECRET_STATE_BASE isolation.",
+      "new_mechanism": "Named release projections on authorized accepted transitions only (no imperative declassify statements); termination-sensitive two-run noninterference over TargetMachine ObservationModel (public state, replies, effects, traces, lengths, costs, recovery); zero release on earlier or rejected calls.",
+      "disposition": "explicit_new_identity",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "cas_seed/e2e_proofs/extended/cheats/cheat_sealed_auction_branch_leak/prog.bin",
+      "notes": "Replaces statement-level declassify with declarative release projections; Wasm proofs are scoped to Wasm ObservationModel (JIT timing explicitly excluded and documented)."
+    },
+    {
+      "id": "obl_productivity_streams",
+      "category": "productivity",
+      "case_name": "Stream chunk productivity independent of numeric step budgets",
+      "old_mechanism": "Stream within B steps clause in v3 ExtendedSpec (conflated productivity with step budget).",
+      "new_mechanism": "Behavioral stream productivity obligation (every admissible chunk yields a defined next state and bounded output) lives in BehaviorId, strictly separated from numeric instruction/step budgets in DeployId.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-12",
+      "required_negative_fixture": "cas_seed/cheats/extended/non_productive_stream.wrela",
+      "notes": "Preserves rejection of non-productive streams while fixing BehaviorId vs DeployId separation."
+    },
+    {
+      "id": "obl_round_trips_exact_birel",
+      "category": "round_trips",
+      "case_name": "Exact bidirectional codec round-trips (e.g. rle_codec_exact 511/511)",
+      "old_mechanism": "relate/roundtrip RoundTripSound over RV64IM flat-memory ABI.",
+      "new_mechanism": "birel contract with forward/inverse domains, canonicality, clean bounded rejection outside domains, and round-trip proofs on actual compiled forward/inverse binaries.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-11",
+      "required_negative_fixture": "cas_seed/e2e_proofs/domains/cheats/cheat_rle_bad_inverse/prog.bin",
+      "notes": "Retains exact 511/511 rle_codec_exact identity verbatim."
+    },
+    {
+      "id": "obl_round_trips_large_frame_1024",
+      "category": "round_trips",
+      "case_name": "Corrected 1024/1024 bounded RLE codec on standard_16m_v1 frame",
+      "old_mechanism": "Blocked by legacy 1,024-word RV64 OUT_BASE flat-memory ceiling.",
+      "new_mechanism": "New birel spec on standard_16m_v1 frame (or separately named partial codec with explicit rejection domain runs(raw) <= 512).",
+      "disposition": "explicit_new_identity",
+      "owning_px": "PX-31",
+      "required_negative_fixture": "neg_rle_1024_silently_narrowed_domain",
+      "notes": "Explicitly distinct BehaviorId from both impossible 1024/512 and exact 511/511."
+    },
+    {
+      "id": "obl_round_trips_impossible_1024_512",
+      "category": "round_trips",
+      "case_name": "Mandatory regression: historical rle_codec 1024 raw / 512 runs universal round-trip",
+      "old_mechanism": "Historical specs/v4/rle_codec.wrela had standalone narrowed proof (bs.length <= 512) while full spec was impossible.",
+      "new_mechanism": "Preserved verbatim as expected counterexample; source certified + 6-kernel SpecImpossible refutation admitted; diagnostic explains both 513-byte alternating pigeonhole obstruction and 1025 > 1024 OUT_BASE overflow.",
+      "disposition": "unsupported_diagnostic",
+      "owning_px": "PX-16",
+      "required_negative_fixture": "specs/algorithms/rle_codec.wrela",
+      "notes": "NEVER claim binary admission for specs/algorithms/rle_codec.wrela; tracked as refuted_6k + unsupported for binary admission."
+    },
+    {
+      "id": "obl_recovery_crash_self_stab_and_clock",
+      "category": "recovery",
+      "case_name": "Self-stabilization, durable commit cuts, incremental delta replay, and clock epoch recovery",
+      "old_mechanism": "SelfStabilizing K in RelationsAndOwnership.lean + durable_on_ack WAL/fsync in wrela-serve-core.",
+      "new_mechanism": "Preserves SelfStabilizing K and outbox-before-dispatch durability; adds proved delta-replay/compaction commutation, cross-target canonical checkpoint replacement, and atomic (last_clock_sample, clock_epoch) persistence rejecting same-epoch regression and suspending time authority across epoch changes until revalidated.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-30",
+      "required_negative_fixture": "cas_seed/e2e_proofs/domains/cheats/cheat_self_stab_no_repair/prog.bin",
+      "notes": "Extended with truncated-WAL, reordered-delta, stale-epoch, and clock-regression negative fixtures in PX-30 and PX-32."
+    },
+    {
+      "id": "obl_reflection_stratified",
+      "category": "reflection",
+      "case_name": "Stratified Spec<L> quotation and strict level descent",
+      "old_mechanism": "Spec<L> quoting encode_behavior_wire (excluding deploy/budgets) with strict L_inner < L_outer check in delegated_cert.",
+      "new_mechanism": "Preserved over wrela.behavior.v4 canonical behavior representation (strictly excluding DeployId, TargetId, ExecutionPlanId, and budgets); strict L_inner < L_outer enforced at check and Tier 0.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-12",
+      "required_negative_fixture": "cas_seed/cheats/hardening/cheat_strat_paradox.wrela.cheat",
+      "notes": "Blocks Russell/Lob self-reference paradoxes across both canonical and authored specs."
+    },
+    {
+      "id": "obl_stochastic_finite_dist",
+      "category": "stochastic_claims",
+      "case_name": "Finite normalized Dist<T> queries with realizable bounded entropy source",
+      "old_mechanism": "FinDist, probOf, expectedSteps in HyperProbReflect.lean; randomized_select model-level proof (narrowed len <= 25 for expectedStepsBound).",
+      "new_mechanism": "Normalized finite rational FinDist in BehaviorId + explicit bounded host entropy ABI + pushforward/coupling entropy realization theorem on actual binary; safety/termination proved independently of probability; expected_steps strictly in DeployId.",
+      "disposition": "explicit_new_identity",
+      "owning_px": "PX-12",
+      "required_negative_fixture": "neg_unnormalized_dist_or_wrong_pushforward_weights",
+      "notes": "Identical support alone is rejected; entropy realization law is mandatory for admitted binaries (PX-33)."
+    },
+    {
+      "id": "obl_stochastic_unsupported_thirds_and_unbounded",
+      "category": "stochastic_claims",
+      "case_name": "Exact uniform thirds on finite fair-bit tape & unbounded Prob(eventually(P))",
+      "old_mechanism": "No explicit pre-admission boundary distinguishing finite Dist<T> from impossible finite-tape measures or infinite-horizon probabilistic liveness.",
+      "new_mechanism": "Rejected pre-admission with explicit unsupported/incompatibility diagnostics: (1) 3 does not divide 2^k for any fixed finite fair-bit tape; (2) Prob(eventually(P)) over infinite processes is outside finite Dist<T> (deferred to D2). Never silently approximated by bounded horizons or rounding.",
+      "disposition": "unsupported_diagnostic",
+      "owning_px": "PX-12",
+      "required_negative_fixture": "neg_uniform_thirds_fair_bit_tape_and_unbounded_prob_eventually",
+      "notes": "Preserves strict honesty between finite Dist<T> proofs and unbounded stochastic process semantics (track D2)."
+    },
+    {
+      "id": "obl_budgets_deploy_separation",
+      "category": "budgets",
+      "case_name": "Target-scoped CostBound, DeployId isolation, and non-zero budget enforcement",
+      "old_mechanism": "Unified 4-axis CostBound (alu, mem, branch, mul_div), WithinBudget in Challenge.lean, separate DeployId (wrela.deploy.v2/v3), zero-budget and deploy-smuggling rejection.",
+      "new_mechanism": "Versioned target-scoped ResourceModel per TargetId (RV64 and Wasm cost units never conflated); budgets, physical SLAs, worker caps, memory-mode constraints, and optimize goals strictly in DeployId (wrela.deploy.v4), never BehaviorId; verified across both canonical and PX-15 authored elaboration.",
+      "disposition": "preservation_proof",
+      "owning_px": "PX-20",
+      "required_negative_fixture": "cas_seed/cheats/hardening/cheat_deploy_smuggling.wrela.cheat",
+      "notes": "Also retains zero_budget.wrela rejection and adds PX-15 negative fixture testing silently dropped deploy budget in authored expansion."
+    }
+  ],
+  "identity_and_caps_registry": {
+    "live_codebase_compatibility_note": "At base SHA 14901a4, wrela.behavior.v2, wrela.deploy.v2, wrela.behavior.v3, wrela.deploy.v3, and ReceiptBody schema_version=3 are already live. New expansion contracts therefore advance cleanly to wrela.behavior.v4, wrela.deploy.v4, ReceiptBody schema_version=4, and InstallRecord schema_version=3 with zero domain/schema collisions.",
+    "core_kernel_id_domain": "wrela.kernel_id.v4",
+    "target_cone_id_domain": "wrela.target_cone.v1",
+    "runtime_id_domain": "wrela.runtime_id.v1",
+    "behavior_id_domain": "wrela.behavior.v4",
+    "behavior_id_legacy_domains": [
+      "wrela.behavior.v2",
+      "wrela.behavior.v3"
+    ],
+    "deploy_id_domain": "wrela.deploy.v4",
+    "deploy_id_legacy_domains": [
+      "wrela.deploy.v2",
+      "wrela.deploy.v3"
+    ],
+    "target_id_domain": "wrela.target.v1",
+    "exec_plan_id_domain": "wrela.exec_plan.v1",
+    "exec_plan_kinds": [
+      "serial_v1",
+      "parallel_split_join_v1",
+      "partitioned_owners_v1"
+    ],
+    "memory_modes": [
+      "private_v1",
+      "shared_regions_v1"
+    ],
+    "stdlib_manifest_domain": "wrela.spec_stdlib_manifest.v1",
+    "stdlib_manifest_schema": {
+      "record_type": "spec_stdlib_manifest",
+      "schema_version": 1,
+      "head_slot": ".cas/heads/stdlib",
+      "install_kind": "spec_stdlib_head"
+    },
+    "prooflib_manifest_domain": "wrela.prooflib_manifest.v1",
+    "prooflib_manifest_schema": {
+      "record_type": "prooflib_manifest",
+      "schema_version": 1,
+      "head_slot": ".cas/heads/prooflib",
+      "install_kind": "prooflib_head"
+    },
+    "legacy_proof_stdlib_schema": {
+      "record_type": "stdlib_manifest",
+      "schema_version": 2,
+      "head_checksum_domain": "wrela.cas.head.v1",
+      "install_kind": "stdlib_head",
+      "migration_rule": "Locked crash-recoverable migration via .cas/.migration.lock; never reinterpret legacy stdlib_head as spec_stdlib_head."
+    },
+    "elab_witness_domain": "wrela.elab_witness.v1",
+    "canon_grammar_version": "wrela.canon_grammar.v4",
+    "canon_tlv_version": "wrela.canon_tlv.v4",
+    "receipt_version": {
+      "new_multi_target": 4,
+      "legacy_preserved": [
+        2,
+        3
+      ],
+      "new_v4_fields": [
+        "target_id",
+        "target_arch",
+        "isa_profile",
+        "mem_profile",
+        "memory_mode",
+        "exec_plan_id",
+        "abi_schema_id",
+        "artifact_format",
+        "artifact_bytes_len",
+        "provenance_prooflib_digests",
+        "evidence_scope",
+        "elab_witness_digest"
+      ]
+    },
+    "install_record_version": {
+      "new_scoped_activation": 3,
+      "legacy_preserved": [
+        2
+      ],
+      "new_v3_fields": [
+        "target_id",
+        "deploy_id",
+        "exec_plan_id",
+        "memory_mode",
+        "activation_scope_key"
+      ]
+    },
+    "tier0a_roundtrip_checker": {
+      "file": "tcb/wrela-admit/src/lex_roundtrip.rs",
+      "trust_tier": "tier_0a",
+      "hashed_in": "core_kernel_id",
+      "rust_invariants": [
+        "#![forbid(unsafe_code)]",
+        "zero_third_party_crates",
+        "zero_build_rs"
+      ],
+      "scope": "normalized_canonical_grammar_only",
+      "forbidden_in_tier0a": [
+        "multi_pass_sugar_stripping",
+        "paren_normalization",
+        "generic_instantiation",
+        "sibling_vocab_lookup"
+      ],
+      "differential_verification": {
+        "lean_spec": "lean/core/WrelaCore/Grammar.lean",
+        "ci_harness": "lean/ci/WrelaCI/Roundtrip.lean",
+        "verify_suite": "roundtrip"
+      }
+    },
+    "px15_witness_checker": {
+      "trust_tier": "tier_0a_lean_6k",
+      "witness_domain": "wrela.elab_witness.v1",
+      "bound_inputs": [
+        "authored_source_bytes",
+        "resolved_import_lock",
+        "instantiation_args",
+        "canonical_source_bytes",
+        "behavior_tlv_bytes",
+        "deploy_tlv_bytes"
+      ],
+      "forbidden_premises": [
+        "frontend_ast",
+        "frontend_computed_hashes"
+      ],
+      "checks_both_behavior_and_deploy": true
+    },
+    "caps": {
+      "max_ast_depth": 64,
+      "max_ident_len_bytes": 128,
+      "max_generic_depth": 16,
+      "max_generic_instantiations": 256,
+      "max_canonical_source_bytes": 1048576,
+      "max_expansion_ratio": 64,
+      "max_expansion_token_floor": 4096,
+      "max_tlv_bytes": 1048576,
+      "max_compose_hops": 16,
+      "max_effects_per_step": 64,
+      "max_tree_depth": 32,
+      "max_tree_nodes_standard": 4096,
+      "max_tree_nodes_bulk": 65536,
+      "map_capacity_profiles": {
+        "compact": 256,
+        "standard": 4096,
+        "bulk": 65536
+      },
+      "frame_profiles": {
+        "rv64_compact_v1": {
+          "ram_bytes": 65536,
+          "max_code_bytes": 4080,
+          "max_code_words": 1020,
+          "in_base_bytes": 16384,
+          "out_base_bytes": 8192,
+          "ext_out_max_words": 1024,
+          "effect_base_bytes": 8192,
+          "secret_state_bytes": 16384
+        },
+        "standard_16m_v1": {
+          "ram_bytes": 16777216,
+          "wasm_pages": 256,
+          "max_code_bytes": 262144,
+          "min_payload_window_bytes": 1048576
+        },
+        "bulk_64m_v1": {
+          "ram_bytes": 67108864,
+          "wasm_pages": 1024,
+          "max_code_bytes": 1048576
+        },
+        "shared_regions_l3_v1": {
+          "ram_bytes": 78643200,
+          "wasm_pages": 1200,
+          "initial_equals_maximum": true,
+          "matrix_hosts_h": 32,
+          "matrix_catalog_rows_j": 2097152,
+          "catalog_i_bytes": 8388736,
+          "output_o_bytes": 67108864,
+          "worker_counts": [
+            1,
+            2,
+            4
+          ]
+        }
+      },
+      "pre_proof_budget_gate": {
+        "max_code_headroom_ratio": 0.5,
+        "max_export_delta_bytes_per_module": 20971520
+      }
+    }
+  },
+  "evidence_categories": {
+    "proved_6k": "6/6 paranoid Lean kernels checked exact constitutional theorem for exact artifact bytes, behavior, target, and ABI under {propext, Quot.sound, Classical.choice} with sandboxed=true.",
+    "refuted_6k": "6/6 paranoid Lean kernels checked SpecImpossible / SpecImpossibleExt refutation via wrela refute.",
+    "diff_oracle": "Differential execution parity on identical bytes across independent reference engines (QEMU; W3C wasm 3.0.0, wasmtime 52.0.1, node v22.24.0).",
+    "dst_monitor": "Deterministic simulation testing emitting 3-valued temporal verdicts (satisfied|violated|pending) plus separate assumption_violated indicator.",
+    "live_runtime": "Sandboxed bwrap+seccomp execution on wrela-serve-core with verified .cas/ chain, durable WAL/fsync, secret 0600 isolation, and crash/swap recovery.",
+    "perf_gate": "Measured scaling (<= 4x over 256x map size), multi-CPU overlap, 1x shared catalog backing, and <= 10 GiB guarded-suite RSS (G0-baseline perf comparisons waived by operator 2026-12-28).",
+    "unsupported": "Explicit pre-admission diagnostic rejecting unsupported or impossible constructs without silent fallback or approximation."
+  },
+  "reference_examples": [
+    {
+      "name": "seats",
+      "kind": "machine",
+      "acceptance_summary": "reserve() accepts iff free = All<Seat> - taken != {}, returns min(free), updates taken' = taken union {result}, emits []; release(s) accepts iff s in taken.",
+      "forbidden_outcome": "Allocating non-minimum free seat, over-rejecting when free != {}, or mutating taken on Full rejection.",
+      "target_gates": [
+        "G1",
+        "G2"
+      ]
+    },
+    {
+      "name": "ledger",
+      "kind": "machine",
+      "acceptance_summary": "Funded multi-account transfer accepting iff src != dst, amt > 0, bal[src] >= amt, bal[dst] + amt <= U64_MAX; exact mathematical relational conserve sum(bal.values) replacing historical sum(bal) == sum(bal) tautology.",
+      "forbidden_outcome": "Creating/leaking funds, mutating an unframed third account, silent U64 overflow, or accepting self-transfer/insufficient funds.",
+      "target_gates": [
+        "G1",
+        "G2"
+      ]
+    },
+    {
+      "name": "stable_filter",
+      "kind": "pure",
+      "acceptance_summary": "bytes_filter returning exact subsequence [b for b in data where b >= threshold] preserving both element order and duplicate multiplicities (compact 1..1024 and 1 MiB large frame).",
+      "forbidden_outcome": "Dropping duplicates, reordering retained elements, or stub returning empty output on qualifying input.",
+      "target_gates": [
+        "G1",
+        "G3"
+      ]
+    },
+    {
+      "name": "keyed_running_sum",
+      "kind": "stream",
+      "acceptance_summary": "dbsp_running_sum returning exact ordered per-entry prefix sums including repeated keys within one chunk, derived view total(k), incremental summary refinement via dbsp_group_incremental_eq, and restart view restoration.",
+      "forbidden_outcome": "Returning only final deduplicated map (losing intra-chunk prefix order), silent I64 overflow, or non-productive chunk handling.",
+      "target_gates": [
+        "G1",
+        "G3"
+      ]
+    },
+    {
+      "name": "cyclic_graph",
+      "kind": "pure",
+      "acceptance_summary": "Positive least relation path(a,b) nonempty transitive closure over finite Node (cyclic input graphs valid) + bounded best shortest path minimizing (cost, hops) tie lexicographic returning Option.",
+      "forbidden_outcome": "Diverging/truncating on cycles, negative recursion (!path), suboptimal distance/wrong tie break, or crashing on unreachable pairs.",
+      "target_gates": [
+        "G1"
+      ]
+    },
+    {
+      "name": "rle_impossible_1024_512",
+      "kind": "birel_refutation",
+      "acceptance_summary": "Historical specs/algorithms/rle_codec.wrela (Bytes[0..1024] <-> Array<RleRun>[0..512] universal round-trip): mathematically impossible (513-byte alternating input needs 513 runs; 512 runs take 1025 > 1024 OUT_BASE words); must certify source and admit 6-kernel SpecImpossible refutation.",
+      "forbidden_outcome": "Claiming binary admission for 1024/512 or silently narrowing raw domain to <= 512.",
+      "target_gates": [
+        "G1"
+      ]
+    },
+    {
+      "name": "rle_exact_511_511",
+      "kind": "birel",
+      "acceptance_summary": "Historical cas_seed/e2e_proofs/domains/rle_codec_exact.wrela (Bytes[0..511] <-> Array<RleRun>[0..511], 1023 <= 1024 words): exact canonical bijection with clean bounded rejection of malformed runs.",
+      "forbidden_outcome": "Broken inverse (cheat_rle_bad_inverse), accepting zero-length or adjacent-equal runs, or trapping on malformed input.",
+      "target_gates": [
+        "G1"
+      ]
+    },
+    {
+      "name": "rle_corrected_1024_1024",
+      "kind": "birel",
+      "acceptance_summary": "Corrected 1024/1024 bijection on standard_16m_v1 large frame (or separately named partial codec with explicit rejection domain runs(raw) <= 512).",
+      "forbidden_outcome": "Silently narrowing input below 1024, accepting non-canonical runs, or omitting overflow checks.",
+      "target_gates": [
+        "G3"
+      ]
+    },
+    {
+      "name": "auction",
+      "kind": "machine",
+      "acceptance_summary": "sealed_auction with secret Map<BidderId, U64>[maxCap]; named release projection revealing only winner on accepted close(); termination-sensitive two-run DeclassifyingNI.",
+      "forbidden_outcome": "Releasing bid/winner on bid() or rejected close(), secret-dependent branch/memory/cost leak, or secret bytes in logs/telemetry.",
+      "target_gates": [
+        "G1",
+        "G3"
+      ]
+    },
+    {
+      "name": "worker",
+      "kind": "machine",
+      "acceptance_summary": "rmq_pg_worker with logical processed-message view keyed by stable msg_id (not delivery_tag), assume-guarantee Postgres/RabbitMQ ports, and commit-before-ACK law.",
+      "forbidden_outcome": "Premature rmq_ack before pg_commit_result(Committed), double logical DB write on duplicate delivery, or hiding external assumptions as [PROVED].",
+      "target_gates": [
+        "G4"
+      ]
+    }
+  ],
+  "gate_exit_matrix": [
+    {
+      "gate": "G0",
+      "title": "Contract baseline",
+      "owning_px": [
+        "PX-00",
+        "PX-01"
+      ],
+      "specified_inputs": [
+        "Post-separation baseline SHA 2dd4871 / 14901a4 (41 specs/, 31 cas_seed/ spec/cheat fixtures, 200 total cas_seed/ files)",
+        "Pinned engines on wrela-aws-heavy: wat2wasm 1.0.34, wasmtime 52.0.1, wasm 3.0.0, node v22.24.0, bwrap 0.9.0, qemu-riscv64 8.2.2",
+        "PX-00 Slice 0C probes: 46 wasm_int_v1 cases, 16 wasm_simd128 cases, 16 dot/mask workload cases, 1 MiB framing fixture, Level 3 32x2,097,152 matrix",
+        "PX-01 Slice 1A normative spec + obligation matrix and Slice 1B 8-example positive/negative test vector fixtures"
+      ],
+      "expected_results": [
+        "72/72 spec/cheat files mapped by exact SHA-256 to pre-PR-6 commit f833819; live kernel-id parity verified",
+        "100% 3-engine Wasm scalar+SIMD parity; warm wasmtime --preload 1 MiB framing delta +0.48 ms (<= 2 ms target)",
+        "Level 3 32x2M probe passes inside bwrap+seccomp (io_uring ENOSYS): 3.98x/3.96x CPU overlap at W=4, 1x 8 MiB catalog copy, 5.83 ms cancel+scrub+publishIfCommitted gate",
+        "Contracts A-D, 14-category obligation matrix, identity/cap registry, and 8-example fixture vectors frozen with zero TCB boundary violations and wrela/ untouched"
+      ],
+      "evidence_categories": [
+        "diff_oracle",
+        "live_runtime",
+        "perf_gate"
+      ],
+      "suites": [
+        "check_tcb_boundaries"
+      ],
+      "waived_gates": [
+        "PX-00 Slice 0B G0-baseline cold/warm build, admission, RV64 runtime, and DST benchmarking (waived by operator 2026-12-28)"
+      ],
+      "retained_perf_and_scale_gates": [
+        "PX-00 Slice 0C framing overhead feasibility (<= 2 ms target; measured +0.48 ms) and Level 3 1x catalog backing + overlap feasibility"
+      ],
+      "test_plan": [
+        "python3 scripts/px00_inventory.py --verify",
+        "python3 scripts/px00_wasm_probes.py --no-write (remote wrela-aws-heavy)",
+        "python3 -m json.tool docs/expansion/px01_obligation_matrix.json >/dev/null",
+        "python3 scripts/check_tcb_boundaries.py --strict"
+      ]
+    },
+    {
+      "gate": "G1",
+      "title": "Meaning on RV64",
+      "owning_px": [
+        "PX-10",
+        "PX-11",
+        "PX-12",
+        "PX-13",
+        "PX-14",
+        "PX-15",
+        "PX-16"
+      ],
+      "specified_inputs": [
+        "Fresh and populated legacy .cas/ stores (for crash-cut stdlib->prooflib migration)",
+        "Canonical v4 specs and authored generic/refinement/view/LFP/best/conservation/assumption specs",
+        "Full migrated corpus: seats, funded ledger, search_argmin, bytes_filter, bounded tree, 256-entry map, canonical UTF-8, keyed stream, cyclic graph, rle_codec (1024/512 refutation & 511/511 exact)",
+        "Negative fixtures: mutated expansion+TLV, omitted PX-15 witness, negative recursion, uniform thirds on fair-bit tape, unbounded Prob(eventually), overlong/surrogate UTF-8, duplicate/unsorted map keys, over-rejection, out-of-frame mutation, early release"
+      ],
+      "expected_results": [
+        "Locked crash-recoverable stdlib/prooflib split refuses legacy aliasing and passes interrupted-migration recovery",
+        "Shrunk Tier 0A lex_roundtrip.rs (wrela.canon_grammar.v4) achieves 100% differential parity with WrelaCore.Grammar via WrelaCI.Roundtrip",
+        "PX-15 6-kernel witness checker certifies authored elaboration and rejects all mutated expansion+TLV cheats",
+        "rle_codec 1024/512 6-kernel refuted (never admitted); all G1 positive specs 6-kernel admitted on RV64 from a clean store; legacy imperative evaluator and sibling vocab lookup retired"
+      ],
+      "evidence_categories": [
+        "proved_6k",
+        "refuted_6k",
+        "diff_oracle",
+        "unsupported"
+      ],
+      "suites": [
+        "core",
+        "roundtrip",
+        "core-distilled",
+        "all"
+      ],
+      "waived_gates": [
+        "G0-baseline cold/warm build and admission perf comparison (waived by operator 2026-12-28)"
+      ],
+      "retained_perf_and_scale_gates": [
+        "guarded_full_suite_peak_rss_le_10_gib",
+        "pre_proof_budget_gate (code <= 50% layout ceiling, .export delta <= 20 MiB/module)"
+      ],
+      "test_plan": [
+        "bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI rv64_diff_runner",
+        "bash scripts/run_guarded.sh ./verify.sh --suite roundtrip --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite core-distilled --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite all --jobs auto (clean .cas/ store + #print axioms check)"
+      ]
+    },
+    {
+      "gate": "G2",
+      "title": "Portability",
+      "owning_px": [
+        "PX-20",
+        "PX-21",
+        "PX-22",
+        "PX-23",
+        "PX-24",
+        "PX-25",
+        "PX-26",
+        "PX-27"
+      ],
+      "specified_inputs": [
+        "RV64 compatibility fixtures + TargetMachine RV64 equivalence suite",
+        "Multi-target CAS archives with compatible/incompatible RV64 and Wasm receipts (ReceiptBody v4, InstallRecord v3, TargetId, ExecutionPlanId serial_v1)",
+        "200+ generated well-typed wasm_int_v1 programs + directed edge/trap/out-of-profile binaries across W3C wasm 3.0.0, wasmtime 52.0.1, node v22.24.0",
+        "2x2 seats matrix ({RV64, Wasm} x {bitset, sorted_set}), funded ledger, search_argmin, and effectful pending-work service"
+      ],
+      "expected_results": [
+        "Identical BehaviorId and unchanged shared algorithm proof digests across RV64 and Wasm; 0 unexplained 3-engine Wasm discrepancies",
+        "Tier 0B Wasm edits leave core_kernel_id unchanged and trigger zero WrelaCore rebuilds",
+        "Fixed frame_adapter.wasm admitted separately and bound in RuntimeId; isolated warm-resident Wasm execution + RV64 dispatch enforce fail-closed receipts, secrets, and WAL durability",
+        "Two-way checkpoint export/swap/import/restart succeeds in both directions across representations and targets; >= 1,000-tick cluster DST (--require-verified-binary) passes per target and mixed replacement"
+      ],
+      "evidence_categories": [
+        "proved_6k",
+        "diff_oracle",
+        "dst_monitor",
+        "live_runtime"
+      ],
+      "suites": [
+        "ir",
+        "wasm",
+        "portability",
+        "runtime",
+        "cluster",
+        "all"
+      ],
+      "waived_gates": [
+        "G0-baseline RV64 steady-state and DST perf comparison (waived by operator 2026-12-28)"
+      ],
+      "retained_perf_and_scale_gates": [
+        "guarded_full_suite_peak_rss_le_10_gib",
+        "pre_proof_budget_gate"
+      ],
+      "test_plan": [
+        "bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI rv64_diff_runner wasm_diff_runner",
+        "bash scripts/run_guarded.sh ./verify.sh --suite ir --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite wasm --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite portability --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite all --jobs auto"
+      ]
+    },
+    {
+      "gate": "G3",
+      "title": "Scale, time, SIMD, multicore, and Level 3 shared regions",
+      "owning_px": [
+        "PX-30",
+        "PX-31",
+        "PX-32",
+        "PX-33",
+        "PX-34",
+        "PX-35",
+        "PX-36",
+        "PX-37"
+      ],
+      "specified_inputs": [
+        "Resident keyed state + delta WAL + crash/compaction/truncation fault traces",
+        "standard_16m_v1 and bulk_64m_v1 fixtures: 1 MiB byte frame, 1024/1024 RLE, fixed-width single-key map updates at 256, 4,096, and 65,536 occupied keys (>= 1,000 warmed updates/size)",
+        "Clock/epoch traces (identical, stalled, regressing, skew, reboot/migration) + 1,000-tick paired replays",
+        "Broadened 2-target family: bytes_filter, UTF-8, tree fold, dbsp_running_sum, FinDist, sequential counter, sealed_auction",
+        "200+ wasm_simd128 diff programs + dot_u16 & feature_mask_batch workloads",
+        "Multicore matrix (W in {1,2,4} Wasm scalar & SIMD; W in {1,2} RV64) across 3 modes + Level 3 shared_regions_v1 32x2,097,152 matrix + byte-level negative cheats"
+      ],
+      "expected_results": [
+        "Delta replay, compaction, and cross-target recovery commute with logical state; zero secret leaks",
+        "Scaling gate passes: p95 host/guest crossing bytes and p95 logical durable delta bytes grow <= 4x across 256x map size increase, with no full-state scan or full-copy on ordinary updates",
+        "Clock regression rejected; epoch change suspends time authority; 3-valued DST monitor distinguishes satisfied/violated/pending and assumption_violated",
+        "wasm_simd128 achieves 3-engine parity and live vector execution on hot path; scalar receipts unaffected by SIMD-only edits",
+        "Parallelism gate passes: real overlapping execution on distinct schedulable CPUs (aggregate worker CPU > wall time) across independent requests, disjoint keyed owners, and single-request split/join; contended key remains serialized",
+        "Shared-input gate passes: single backing identity, 1x 8 MiB catalog backing (zero per-worker catalog copies), CPU overlap at W in {2,4}, forced cancellation + publishIfCommitted rejection + 75 MiB zero-verified scrub; all byte-level noninterference cheats rejected"
+      ],
+      "evidence_categories": [
+        "proved_6k",
+        "refuted_6k",
+        "diff_oracle",
+        "dst_monitor",
+        "live_runtime",
+        "perf_gate",
+        "unsupported"
+      ],
+      "suites": [
+        "scale",
+        "time",
+        "wasm-simd",
+        "multicore",
+        "shared-regions",
+        "all"
+      ],
+      "waived_gates": [
+        "G0-baseline perf regression comparison (waived by operator 2026-12-28)"
+      ],
+      "retained_perf_and_scale_gates": [
+        "guarded_full_suite_peak_rss_le_10_gib",
+        "px31_scaling_gate_le_4x_over_256x_map_entries",
+        "px36_parallelism_gate_real_multi_cpu_overlap",
+        "px37_shared_input_gate_1x_catalog_backing_and_overlap"
+      ],
+      "test_plan": [
+        "bash scripts/run_guarded.sh ./verify.sh --suite scale --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite time --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite wasm-simd --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite multicore --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite shared-regions --jobs auto",
+        "bash scripts/run_guarded.sh ./verify.sh --suite all --jobs auto"
+      ]
+    },
+    {
+      "gate": "G4",
+      "title": "Production handoff",
+      "owning_px": [
+        "PX-40",
+        "PX-41",
+        "PX-42"
+      ],
+      "specified_inputs": [
+        "Idempotent rmq_pg_worker on RV64 & Wasm under duplicate delivery, reordering, deadlock, ambiguous commit, crash between commit and ACK, and cross-target swap",
+        "Temporal lease_timer on RV64 & Wasm under boundary expiry, stalled ticks, key reuse, reboot/migration, and 1,000-tick clock-fault DST",
+        "Clean checkout, clean .cas/ store, legacy migration fixture, target-only isolation fixture, two-way replacement fixture, and Hub handoff manifest"
+      ],
+      "expected_results": [
+        "rmq_pg_worker enforces commit-before-ACK, zero premature ACK, zero double logical write under declared sink contract, and exposes undischarged external assumptions explicitly",
+        "lease_timer enforces exclusivity and epoch validity without assuming prompt tick delivery; pending progress never reported as proved by DST",
+        "Every expansion suite registered in --suite all passes cleanly from a clean store; wrela_intent_solver.py --self-test passes; Hub handoff bundle published with exact G4 SHA, identities, support/evidence/migration matrices, and explicit deferrals (D1-D3)"
+      ],
+      "evidence_categories": [
+        "proved_6k",
+        "refuted_6k",
+        "diff_oracle",
+        "dst_monitor",
+        "live_runtime",
+        "perf_gate",
+        "unsupported"
+      ],
+      "suites": [
+        "worker",
+        "lease",
+        "roundtrip",
+        "all"
+      ],
+      "waived_gates": [
+        "G0-baseline perf regression comparison (waived by operator 2026-12-28)"
+      ],
+      "retained_perf_and_scale_gates": [
+        "guarded_full_suite_peak_rss_le_10_gib",
+        "px31_scaling_gate_le_4x_over_256x_map_entries",
+        "px36_parallelism_gate_real_multi_cpu_overlap",
+        "px37_shared_input_gate_1x_catalog_backing_and_overlap"
+      ],
+      "test_plan": [
+        "cargo fmt --all -- --check",
+        "bash scripts/run_guarded.sh cargo clippy --workspace --all-targets -- -D warnings",
+        "bash scripts/run_guarded.sh cargo test --workspace",
+        "bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI rv64_diff_runner wasm_diff_runner",
+        "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+        "python3 tooling/wrela-intent/wrela_intent_solver.py --self-test",
+        "bash scripts/run_guarded.sh ./verify.sh --suite all --jobs auto"
+      ]
+    }
+  ]
+}

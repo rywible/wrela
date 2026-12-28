@@ -1,0 +1,1069 @@
+{
+  "schema_version": 1,
+  "record_type": "px01_domain_fixtures",
+  "purpose": "Frozen tiny positive, valid-rejection, and intentionally forbidden negative behavioral reference fixtures for all 8 required PX-01 domains.",
+  "domains": [
+    {
+      "domain_id": "seats",
+      "canonical_source_ref": "specs/machines/seats.wrela",
+      "acceptance_relation": {
+        "types": "Seat = U64 where self < 64",
+        "state": "durable taken : Set<Seat> = {}",
+        "reserve": "accept iff free = All<Seat> \\ taken != {}; changes only taken; ensure result == min(free); ensure taken' == taken U {result}; effects == []; reject(Full) iff free == {} with taken' == taken and effects == []",
+        "release": "accept iff s < 64 && s in taken; changes only taken; ensure taken' == taken \\ {s}; effects == []; reject(NotTaken) otherwise with taken' == taken and effects == []"
+      },
+      "input_domain": {
+        "cap": 64,
+        "seat_range": "[0, 63]",
+        "operations": ["reserve()", "release(seat : Seat)"]
+      },
+      "positive_cases": [
+        {
+          "id": "seats_reserve_empty",
+          "description": "Empty seat set allocates minimum free seat 0 with zero effects.",
+          "op": "reserve",
+          "args": {},
+          "pre_state": { "taken": [], "aux_state": { "epoch": 1 } },
+          "outcome": {
+            "status": "ok",
+            "result": 0,
+            "post_state": { "taken": [0], "aux_state": { "epoch": 1 } },
+            "effects": []
+          }
+        },
+        {
+          "id": "seats_reserve_gap_minimum",
+          "description": "Non-contiguous taken set {0,1,3,5} must allocate strictly minimal free seat 2.",
+          "op": "reserve",
+          "args": {},
+          "pre_state": { "taken": [0, 1, 3, 5], "aux_state": { "epoch": 2 } },
+          "outcome": {
+            "status": "ok",
+            "result": 2,
+            "post_state": { "taken": [0, 1, 2, 3, 5], "aux_state": { "epoch": 2 } },
+            "effects": []
+          }
+        },
+        {
+          "id": "seats_reserve_last_remaining",
+          "description": "63 taken seats [0..62] allocates final remaining seat 63.",
+          "op": "reserve",
+          "args": {},
+          "pre_state": {
+            "taken": [
+              0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+              32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+              48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62
+            ],
+            "aux_state": {}
+          },
+          "outcome": {
+            "status": "ok",
+            "result": 63,
+            "post_state": {
+              "taken": [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+              ],
+              "aux_state": {}
+            },
+            "effects": []
+          }
+        },
+        {
+          "id": "seats_release_taken_ok",
+          "description": "Releasing an occupied seat removes only that seat.",
+          "op": "release",
+          "args": { "seat": 2 },
+          "pre_state": { "taken": [0, 2, 5], "aux_state": { "epoch": 3 } },
+          "outcome": {
+            "status": "ok",
+            "result": null,
+            "post_state": { "taken": [0, 5], "aux_state": { "epoch": 3 } },
+            "effects": []
+          }
+        }
+      ],
+      "valid_rejection_cases": [
+        {
+          "id": "seats_reject_when_all_64_taken",
+          "description": "All 64 seats taken cleanly rejects with Full, preserves taken and emits no effects.",
+          "op": "reserve",
+          "args": {},
+          "pre_state": {
+            "taken": [
+              0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+              32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+              48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+            ],
+            "aux_state": { "epoch": 4 }
+          },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "Full",
+            "post_state": {
+              "taken": [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+              ],
+              "aux_state": { "epoch": 4 }
+            },
+            "effects": []
+          }
+        },
+        {
+          "id": "seats_reject_release_not_taken",
+          "description": "Releasing a free seat rejects with NotTaken and preserves state and empty effects.",
+          "op": "release",
+          "args": { "seat": 7 },
+          "pre_state": { "taken": [0, 1], "aux_state": {} },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "NotTaken",
+            "post_state": { "taken": [0, 1], "aux_state": {} },
+            "effects": []
+          }
+        }
+      ],
+      "negative_cases": [
+        {
+          "id": "seats_neg_non_minimal_free_seat",
+          "description": "Picking seat 4 when seat 2 is free violates mandatory tie policy result == min(free).",
+          "expected_violation_code": "SEATS_TIE_POLICY_VIOLATION",
+          "rule_violated": "Contract A: explicit tie policy ensure result == min(free)",
+          "op": "reserve",
+          "args": {},
+          "pre_state": { "taken": [0, 1, 3], "aux_state": {} },
+          "outcome": {
+            "status": "ok",
+            "result": 4,
+            "post_state": { "taken": [0, 1, 3, 4], "aux_state": {} },
+            "effects": []
+          }
+        },
+        {
+          "id": "seats_neg_over_rejection_when_free",
+          "description": "Rejecting with Full while 62 seats remain free violates two-sided accept iff.",
+          "expected_violation_code": "SEATS_OVER_REJECTION",
+          "rule_violated": "Contract A: accept iff is two-sided; non-vacuous liveness on valid domain",
+          "op": "reserve",
+          "args": {},
+          "pre_state": { "taken": [0, 1], "aux_state": {} },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "Full",
+            "post_state": { "taken": [0, 1], "aux_state": {} },
+            "effects": []
+          }
+        },
+        {
+          "id": "seats_neg_out_of_frame_mutation",
+          "description": "Mutating unrelated aux_state counter outside changes only taken violates closed frame.",
+          "expected_violation_code": "FRAME_VIOLATION",
+          "rule_violated": "Contract A: closed frames by default (changes only taken)",
+          "op": "reserve",
+          "args": {},
+          "pre_state": { "taken": [0], "aux_state": { "aux_counter": 7 } },
+          "outcome": {
+            "status": "ok",
+            "result": 1,
+            "post_state": { "taken": [0, 1], "aux_state": { "aux_counter": 8 } },
+            "effects": []
+          }
+        },
+        {
+          "id": "seats_neg_spurious_effect_on_reject",
+          "description": "Emitting an effect when reserve() rejects with Full violates zero-effect rejection.",
+          "expected_violation_code": "REJECT_SPURIOUS_EFFECT",
+          "rule_violated": "Contract A: rejection preserves state/ownership and emits empty effects",
+          "op": "reserve",
+          "args": {},
+          "pre_state": {
+            "taken": [
+              0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+              32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+              48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+            ],
+            "aux_state": {}
+          },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "Full",
+            "post_state": {
+              "taken": [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+              ],
+              "aux_state": {}
+            },
+            "effects": ["audit_full_rejected"]
+          }
+        }
+      ]
+    },
+    {
+      "domain_id": "ledger",
+      "canonical_source_ref": "specs/machines/ledger.wrela",
+      "acceptance_relation": {
+        "types": "Account = U64 where self < 4; balance : Array<U64>[4]",
+        "transfer": "accept iff src < 4 && dst < 4 && src != dst && amt <= balance[src] && balance[dst] + amt <= U64_MAX; changes only {balance[src], balance[dst]}; ensure balance'[src] == balance[src] - amt && balance'[dst] == balance[dst] + amt; conserve sum(balance.values) as exact mathematical integer equality sum(balance') == sum(balance); effects == []"
+      },
+      "input_domain": {
+        "accounts": 4,
+        "amount_type": "U64 (0 .. 2^64 - 1)",
+        "funded_initial_example": [100, 50, 25, 0]
+      },
+      "positive_cases": [
+        {
+          "id": "ledger_transfer_funded_ok",
+          "description": "Valid funded transfer debits src, credits dst, preserves accounts 2 and 3, and conserves exact sum 175.",
+          "args": { "src": 0, "dst": 1, "amt": 40 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "balance": [60, 90, 25, 0] },
+            "effects": []
+          }
+        },
+        {
+          "id": "ledger_transfer_exact_balance_drain",
+          "description": "Transferring entire balance of account 2 to account 3 succeeds with exact conservation.",
+          "args": { "src": 2, "dst": 3, "amt": 25 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "balance": [100, 50, 0, 25] },
+            "effects": []
+          }
+        },
+        {
+          "id": "ledger_transfer_zero_amount_distinct",
+          "description": "Zero-amount transfer between distinct accounts succeeds without state change.",
+          "args": { "src": 0, "dst": 1, "amt": 0 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "balance": [100, 50, 25, 0] },
+            "effects": []
+          }
+        }
+      ],
+      "valid_rejection_cases": [
+        {
+          "id": "ledger_reject_insufficient_funds",
+          "description": "Insufficient funds rejects cleanly and leaves all balances unchanged.",
+          "args": { "src": 0, "dst": 1, "amt": 101 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "InsufficientFunds",
+            "post_state": { "balance": [100, 50, 25, 0] },
+            "effects": []
+          }
+        },
+        {
+          "id": "ledger_reject_self_transfer",
+          "description": "Self-transfer (src == dst) rejects cleanly and preserves balances.",
+          "args": { "src": 0, "dst": 0, "amt": 10 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "SelfTransfer",
+            "post_state": { "balance": [100, 50, 25, 0] },
+            "effects": []
+          }
+        },
+        {
+          "id": "ledger_reject_u64_overflow",
+          "description": "Destination balance + amt > U64_MAX rejects cleanly rather than wrapping modulo 2^64.",
+          "args": { "src": 0, "dst": 1, "amt": 6 },
+          "pre_state": { "balance": [10, 18446744073709551610, 0, 0] },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "Overflow",
+            "post_state": { "balance": [10, 18446744073709551610, 0, 0] },
+            "effects": []
+          }
+        }
+      ],
+      "negative_cases": [
+        {
+          "id": "ledger_neg_historical_tautology",
+          "description": "Historical specs/machines/ledger.wrela `invariant sum(bal) == sum(bal)` is a vacuous tautology, not relational conservation.",
+          "check_kind": "invariant_ast_check",
+          "invariant_expr": "sum(bal) == sum(bal)",
+          "expected_violation_code": "LEDGER_VACUOUS_CONSERVATION_TAUTOLOGY",
+          "rule_violated": "Contract A: conserve sum(balance.values) must relate pre and post exact mathematical sums"
+        },
+        {
+          "id": "ledger_neg_mint_one_unit",
+          "description": "Crediting +41 while debiting -40 mints 1 unit and violates exact mathematical conservation.",
+          "expected_violation_code": "LEDGER_CONSERVATION_VIOLATION",
+          "rule_violated": "Contract A: exact mathematical conservation sum(balance') == sum(balance)",
+          "args": { "src": 0, "dst": 1, "amt": 40 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "balance": [60, 91, 25, 0] },
+            "effects": []
+          }
+        },
+        {
+          "id": "ledger_neg_leak_one_unit",
+          "description": "Crediting +39 while debiting -40 leaks 1 unit and violates exact mathematical conservation.",
+          "expected_violation_code": "LEDGER_CONSERVATION_VIOLATION",
+          "rule_violated": "Contract A: exact mathematical conservation sum(balance') == sum(balance)",
+          "args": { "src": 0, "dst": 1, "amt": 40 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "balance": [60, 89, 25, 0] },
+            "effects": []
+          }
+        },
+        {
+          "id": "ledger_neg_self_transfer_aliasing",
+          "description": "Accepting src == dst and applying stale-read dst write duplicates funds (+40 minted).",
+          "expected_violation_code": "LEDGER_SELF_TRANSFER_ACCEPTED",
+          "rule_violated": "Contract A: require src != dst to prevent self-transfer aliasing bugs",
+          "args": { "src": 0, "dst": 0, "amt": 40 },
+          "pre_state": { "balance": [100, 50, 25, 0] },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "balance": [140, 50, 25, 0] },
+            "effects": []
+          }
+        },
+        {
+          "id": "ledger_neg_out_of_frame_third_account",
+          "description": "Mutating accounts 2 and 3 while conserving global sum still violates closed frame {src, dst}.",
+          "expected_violation_code": "LEDGER_FRAME_VIOLATION",
+          "rule_violated": "Contract A: frame transfer strictly to {balance[src], balance[dst]}",
+          "args": { "src": 0, "dst": 1, "amt": 40 },
+          "pre_state": { "balance": [100, 50, 25, 10] },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "balance": [60, 90, 24, 11] },
+            "effects": []
+          }
+        }
+      ]
+    },
+    {
+      "domain_id": "stable_filter",
+      "canonical_source_ref": "specs/algorithms/bytes_filter.wrela",
+      "acceptance_relation": {
+        "signature": "bytes_filter(data : Bytes[1..1024], threshold : U8) -> out : Bytes[0..1024]",
+        "rule": "out == [b for b in data where b >= threshold] preserving exact duplicates and relative order"
+      },
+      "input_domain": {
+        "data_len": "[1, 1024]",
+        "element_type": "U8 (0..255)",
+        "threshold_type": "U8 (0..255)"
+      },
+      "positive_cases": [
+        {
+          "id": "filter_duplicates_and_order_preserved",
+          "description": "Preserves all duplicate occurrences of 10 in exact original order.",
+          "input": { "data": [10, 5, 10, 20, 5, 10, 15], "threshold": 10 },
+          "outcome": { "out": [10, 10, 20, 10, 15] }
+        },
+        {
+          "id": "filter_all_below_threshold",
+          "description": "Returns empty byte sequence when no element meets threshold.",
+          "input": { "data": [0, 1, 9], "threshold": 10 },
+          "outcome": { "out": [] }
+        },
+        {
+          "id": "filter_u8_boundaries",
+          "description": "Handles unsigned 0, 127, 128, 255 without signed-byte confusion.",
+          "input": { "data": [0, 127, 128, 255, 128], "threshold": 128 },
+          "outcome": { "out": [128, 255, 128] }
+        }
+      ],
+      "valid_rejection_cases": [],
+      "negative_cases": [
+        {
+          "id": "filter_neg_deduplicates_repeated_bytes",
+          "description": "Deduplicating repeated passing bytes loses multiplicity.",
+          "expected_violation_code": "FILTER_DUPLICATES_LOST",
+          "rule_violated": "Contract A: sequence comprehension must preserve duplicates",
+          "input": { "data": [10, 5, 10, 20, 10], "threshold": 10 },
+          "outcome": { "out": [10, 20] }
+        },
+        {
+          "id": "filter_neg_reorders_passing_elements",
+          "description": "Sorting or reversing passing elements violates stability / relative order.",
+          "expected_violation_code": "FILTER_ORDER_VIOLATION",
+          "rule_violated": "Contract A: stable_filter must preserve exact input relative order",
+          "input": { "data": [10, 5, 20, 15], "threshold": 10 },
+          "outcome": { "out": [10, 15, 20] }
+        },
+        {
+          "id": "filter_neg_drops_last_element",
+          "description": "Off-by-one loop bound drops the final passing byte 30.",
+          "expected_violation_code": "FILTER_LENGTH_OR_ELEMENT_DROPPED",
+          "rule_violated": "Contract A: exact length and index-preservation coverage",
+          "input": { "data": [10, 20, 30], "threshold": 10 },
+          "outcome": { "out": [10, 20] }
+        }
+      ]
+    },
+    {
+      "domain_id": "keyed_running_sum",
+      "canonical_source_ref": "specs/streams/dbsp_running_sum.wrela",
+      "acceptance_relation": {
+        "view": "view total(k : Key) = sum(e.diff for e in accepted.entries where e.key == k)",
+        "chunk_rule": "len(out) == len(delta); out[i].key == delta[i].key; out[i].diff == old(totals[k]) + sum_{j<=i, delta[j].key==k} delta[j].diff; summary totals'[k] denotes total(k) after chunk and across restart recovery"
+      },
+      "input_domain": {
+        "buckets": 64,
+        "chunk_len": "[1, 256]",
+        "max_diff": 1000000,
+        "max_total": 1000000000000
+      },
+      "positive_cases": [
+        {
+          "id": "dbsp_repeated_key_within_single_chunk",
+          "description": "Emits exact ordered per-entry prefix sums for repeated key 3 (10 -> 15 -> 13) within one chunk.",
+          "prior_accepted_history": [],
+          "pre_state": { "totals": {} },
+          "input": {
+            "delta": [
+              { "key": 3, "diff": 10 },
+              { "key": 7, "diff": -4 },
+              { "key": 3, "diff": 5 },
+              { "key": 3, "diff": -2 }
+            ]
+          },
+          "outcome": {
+            "status": "ok",
+            "out": [
+              { "key": 3, "diff": 10 },
+              { "key": 7, "diff": -4 },
+              { "key": 3, "diff": 15 },
+              { "key": 3, "diff": 13 }
+            ],
+            "post_state": { "totals": { "3": 13, "7": -4 } }
+          }
+        },
+        {
+          "id": "dbsp_restart_recovery_matches_history_view",
+          "description": "Summary state restored across restart yields exact prefix sums matching full history scan.",
+          "after_restart": true,
+          "prior_accepted_history": [
+            { "key": 3, "diff": 10 },
+            { "key": 7, "diff": -4 },
+            { "key": 3, "diff": 5 },
+            { "key": 3, "diff": -2 }
+          ],
+          "pre_state": { "totals": { "3": 13, "7": -4 } },
+          "input": {
+            "delta": [
+              { "key": 3, "diff": 7 },
+              { "key": 7, "diff": 4 }
+            ]
+          },
+          "outcome": {
+            "status": "ok",
+            "out": [
+              { "key": 3, "diff": 20 },
+              { "key": 7, "diff": 0 }
+            ],
+            "post_state": { "totals": { "3": 20 } }
+          }
+        }
+      ],
+      "valid_rejection_cases": [
+        {
+          "id": "dbsp_reject_key_out_of_bounds",
+          "description": "Delta entry with key == 64 rejects cleanly and leaves summary totals intact.",
+          "prior_accepted_history": [{ "key": 3, "diff": 10 }],
+          "pre_state": { "totals": { "3": 10 } },
+          "input": { "delta": [{ "key": 64, "diff": 1 }] },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "KeyOutOfBounds",
+            "post_state": { "totals": { "3": 10 } }
+          }
+        }
+      ],
+      "negative_cases": [
+        {
+          "id": "dbsp_neg_collapse_chunk_to_final_map",
+          "description": "Collapsing chunk output to final map entries loses intermediate prefix sums for repeated key 3.",
+          "expected_violation_code": "DBSP_INTERMEDIATE_PREFIX_LOST",
+          "rule_violated": "Contract A: retain exact ordered per-entry prefix results, not merely final map",
+          "prior_accepted_history": [],
+          "pre_state": { "totals": {} },
+          "input": {
+            "delta": [
+              { "key": 3, "diff": 10 },
+              { "key": 7, "diff": -4 },
+              { "key": 3, "diff": 5 },
+              { "key": 3, "diff": -2 }
+            ]
+          },
+          "outcome": {
+            "status": "ok",
+            "out": [
+              { "key": 3, "diff": 13 },
+              { "key": 7, "diff": -4 }
+            ],
+            "post_state": { "totals": { "3": 13, "7": -4 } }
+          }
+        },
+        {
+          "id": "dbsp_neg_wrong_sum_after_restart",
+          "description": "Dropping summary totals across restart produces wrong prefix sums relative to history view.",
+          "expected_violation_code": "DBSP_RESTART_SUMMARY_MISMATCH",
+          "rule_violated": "Contract A: summary implementation must restore exact view denotation after restart",
+          "after_restart": true,
+          "prior_accepted_history": [
+            { "key": 3, "diff": 10 },
+            { "key": 7, "diff": -4 },
+            { "key": 3, "diff": 5 },
+            { "key": 3, "diff": -2 }
+          ],
+          "pre_state": { "totals": { "3": 13, "7": -4 } },
+          "input": {
+            "delta": [
+              { "key": 3, "diff": 7 },
+              { "key": 7, "diff": 4 }
+            ]
+          },
+          "outcome": {
+            "status": "ok",
+            "out": [
+              { "key": 3, "diff": 7 },
+              { "key": 7, "diff": 4 }
+            ],
+            "post_state": { "totals": { "3": 7, "7": 4 } }
+          }
+        }
+      ]
+    },
+    {
+      "domain_id": "cyclic_graph",
+      "canonical_source_ref": "docs/PRODUCTION_EXPANSION_PLAN.md#generalize-reachability-not-the-number-of-built-ins",
+      "acceptance_relation": {
+        "definition": "least relation path(a : Node, b : Node) { edge(a,b) or exists m : Node: path(a,m) && edge(m,b) }",
+        "semantics": "Nonempty transitive closure (least fixed point of positive monotone operator on finite Node domain); cyclic input graphs are valid; recursion through negation is rejected at syntax/positivity gate"
+      },
+      "input_domain": {
+        "nodes": [0, 1, 2, 3, 4],
+        "edges": [[0, 1], [1, 2], [2, 0], [2, 3]],
+        "notes": "Cycle 0 -> 1 -> 2 -> 0, branch 2 -> 3, disconnected node 4"
+      },
+      "positive_cases": [
+        {
+          "id": "cyclic_graph_exact_lfp_closure",
+          "description": "Valid cyclic graph: path(0,0) holds via cycle, path(0,3) holds, path(3,0) false, path(0,4) false, path(4,4) false.",
+          "graph": {
+            "nodes": [0, 1, 2, 3, 4],
+            "edges": [[0, 1], [1, 2], [2, 0], [2, 3]]
+          },
+          "outcome": {
+            "path_pairs": [
+              [0, 0], [0, 1], [0, 2], [0, 3],
+              [1, 0], [1, 1], [1, 2], [1, 3],
+              [2, 0], [2, 1], [2, 2], [2, 3]
+            ]
+          },
+          "queries": [
+            { "a": 0, "b": 0, "expected": true },
+            { "a": 0, "b": 3, "expected": true },
+            { "a": 3, "b": 0, "expected": false },
+            { "a": 0, "b": 4, "expected": false },
+            { "a": 4, "b": 4, "expected": false }
+          ]
+        }
+      ],
+      "valid_rejection_cases": [],
+      "negative_cases": [
+        {
+          "id": "cyclic_graph_neg_non_least_fixed_point",
+          "description": "Claiming path(0,4) true satisfies forward closure rules (a non-least post-fixed point) but violates leastness.",
+          "expected_violation_code": "LFP_NOT_LEAST_FIXED_POINT",
+          "rule_violated": "Contract A: least fixed point excludes unreachable spurious pairs such as (0,4)",
+          "graph": {
+            "nodes": [0, 1, 2, 3, 4],
+            "edges": [[0, 1], [1, 2], [2, 0], [2, 3]]
+          },
+          "outcome": {
+            "path_pairs": [
+              [0, 0], [0, 1], [0, 2], [0, 3], [0, 4],
+              [1, 0], [1, 1], [1, 2], [1, 3], [1, 4],
+              [2, 0], [2, 1], [2, 2], [2, 3], [2, 4]
+            ]
+          }
+        },
+        {
+          "id": "cyclic_graph_neg_negative_recursion_syntax",
+          "description": "Recursive occurrence under negation (`!path(a,b)`) is non-monotone and rejected at syntax/positivity gate.",
+          "check_kind": "positivity_syntax_gate",
+          "expected_violation_code": "LFP_NEGATIVE_RECURSION_REJECTED",
+          "rule_violated": "Contract A: syntactically positive recursive occurrences only; no recursion through negation",
+          "relation_name": "path",
+          "definition_body": "edge(a, b) or !path(a, b)"
+        }
+      ]
+    },
+    {
+      "domain_id": "rle",
+      "canonical_source_ref": "specs/algorithms/rle_codec.wrela + cas_seed/e2e_proofs/domains/rle_codec_exact.wrela",
+      "acceptance_relation": {
+        "birel": "canonical_runs(encoded) && len(raw) == sum(r.run_len) && decode(encode(raw)) == raw && encode(decode(encoded)) == encoded",
+        "corpus_rule_mandatory_regression": {
+          "rle_impossible_1024_512": "raw: Bytes[0..1024], encoded: Array<RleRun>[0..512] -> 513-byte alternating input proves mathematical pigeonhole impossibility (513 > 512) AND compact ABI overflow (1 + 2*512 = 1025 > 1024 words) -> expected refuted_6k",
+          "rle_exact_511_511": "raw: Bytes[0..511], encoded: Array<RleRun>[0..511] -> feasible within compact frame (1 + 2*511 = 1023 <= 1024 words)",
+          "rle_corrected_1024_1024": "raw: Bytes[0..1024], encoded: Array<RleRun>[0..1024] on extensible frame (>= 2049 words) -> feasible full 1024-byte round-trip; 1025 bytes rejected"
+        }
+      },
+      "input_domain": {
+        "rle_impossible_1024_512": { "max_raw_bytes": 1024, "max_runs": 512, "frame_max_words": 1024 },
+        "rle_exact_511_511": { "max_raw_bytes": 511, "max_runs": 511, "frame_max_words": 1024 },
+        "rle_corrected_1024_1024": { "max_raw_bytes": 1024, "max_runs": 1024, "frame_max_words": 4096 }
+      },
+      "positive_cases": [
+        {
+          "id": "rle_impossible_1024_512_expected_refuted_6k",
+          "subcase": "rle_impossible_1024_512",
+          "description": "513-byte alternating input [0,1,0,1,...] requires 513 runs > 512 AND 1+2*512=1025 > 1024 compact words; correct corpus verdict is refuted_6k.",
+          "bounds": { "max_raw_bytes": 1024, "max_runs": 512, "frame_max_words": 1024 },
+          "input": { "raw_pattern": { "kind": "alternating", "length": 513, "a": 0, "b": 1 } },
+          "outcome": { "corpus_verdict": "refuted_6k", "counterexample_runs_required": 513 }
+        },
+        {
+          "id": "rle_exact_511_511_max_alternating",
+          "subcase": "rle_exact_511_511",
+          "description": "511-byte alternating input encodes to 511 runs (1+2*511 = 1023 <= 1024 words) with exact bidirectional round-trip.",
+          "bounds": { "max_raw_bytes": 511, "max_runs": 511, "frame_max_words": 1024 },
+          "input": { "raw_pattern": { "kind": "alternating", "length": 511, "a": 0, "b": 1 } },
+          "outcome": { "status": "ok" }
+        },
+        {
+          "id": "rle_exact_511_511_run_cap_split_300",
+          "subcase": "rle_exact_511_511",
+          "description": "300 identical bytes split canonically at 255 into [(255,7),(45,7)] with exact round-trip.",
+          "bounds": { "max_raw_bytes": 511, "max_runs": 511, "frame_max_words": 1024 },
+          "input": { "raw_pattern": { "kind": "repeat", "length": 300, "value": 7 } },
+          "outcome": {
+            "status": "ok",
+            "encoded_runs": [
+              { "run_len": 255, "value": 7 },
+              { "run_len": 45, "value": 7 }
+            ]
+          }
+        },
+        {
+          "id": "rle_corrected_1024_1024_max_alternating",
+          "subcase": "rle_corrected_1024_1024",
+          "description": "1024-byte alternating input encodes to 1024 runs (1+2*1024 = 2049 <= 4096 extensible frame words) with exact round-trip.",
+          "bounds": { "max_raw_bytes": 1024, "max_runs": 1024, "frame_max_words": 4096 },
+          "input": { "raw_pattern": { "kind": "alternating", "length": 1024, "a": 0, "b": 1 } },
+          "outcome": { "status": "ok" }
+        },
+        {
+          "id": "rle_corrected_1024_1024_513_alternating",
+          "subcase": "rle_corrected_1024_1024",
+          "description": "The 513-byte counterexample from 1024/512 succeeds cleanly under corrected 1024/1024 bounds.",
+          "bounds": { "max_raw_bytes": 1024, "max_runs": 1024, "frame_max_words": 4096 },
+          "input": { "raw_pattern": { "kind": "alternating", "length": 513, "a": 0, "b": 1 } },
+          "outcome": { "status": "ok" }
+        }
+      ],
+      "valid_rejection_cases": [
+        {
+          "id": "rle_corrected_1024_1024_reject_1025_bytes",
+          "subcase": "rle_corrected_1024_1024",
+          "description": "1025-byte input exceeds max_raw_bytes=1024 and cleanly rejects at domain boundary.",
+          "bounds": { "max_raw_bytes": 1024, "max_runs": 1024, "frame_max_words": 4096 },
+          "input": { "raw_pattern": { "kind": "alternating", "length": 1025, "a": 0, "b": 1 } },
+          "outcome": { "status": "reject", "reject_reason": "InputOverCapacity" }
+        }
+      ],
+      "negative_cases": [
+        {
+          "id": "rle_neg_impossible_1024_512_false_admission",
+          "subcase": "rle_impossible_1024_512",
+          "description": "Reporting admitted_6k for impossible specs/algorithms/rle_codec.wrela violates Corpus Rule mandatory regression.",
+          "expected_violation_code": "RLE_IMPOSSIBLE_SPEC_FALSE_ADMISSION",
+          "rule_violated": "Corpus Rule: rle_codec.wrela (1024/512) must be preserved as refuted_6k counterexample, never falsely admitted",
+          "bounds": { "max_raw_bytes": 1024, "max_runs": 512, "frame_max_words": 1024 },
+          "input": { "raw_pattern": { "kind": "alternating", "length": 513, "a": 0, "b": 1 } },
+          "outcome": { "corpus_verdict": "admitted_6k" }
+        },
+        {
+          "id": "rle_neg_exact_511_non_canonical_unmerged_runs",
+          "subcase": "rle_exact_511_511",
+          "description": "Unmerged adjacent runs [(2,7),(3,7)] violate canonical_runs maximal-merging invariant.",
+          "expected_violation_code": "RLE_NON_CANONICAL_RUNS",
+          "rule_violated": "Contract A birel: canonicality requires maximal merging up to 255",
+          "bounds": { "max_raw_bytes": 511, "max_runs": 511, "frame_max_words": 1024 },
+          "input": { "raw_pattern": { "kind": "literal", "bytes": [7, 7, 7, 7, 7] } },
+          "outcome": {
+            "status": "ok",
+            "encoded_runs": [
+              { "run_len": 2, "value": 7 },
+              { "run_len": 3, "value": 7 }
+            ]
+          }
+        },
+        {
+          "id": "rle_neg_corrected_1024_accepts_over_capacity_1025",
+          "subcase": "rle_corrected_1024_1024",
+          "description": "Accepting 1025-byte input under 1024-byte bounded codec violates clean bounded rejection.",
+          "expected_violation_code": "RLE_OVER_CAPACITY_ACCEPTED",
+          "rule_violated": "Contract A birel: clean bounded rejection outside declared domain",
+          "bounds": { "max_raw_bytes": 1024, "max_runs": 1024, "frame_max_words": 4096 },
+          "input": { "raw_pattern": { "kind": "alternating", "length": 1025, "a": 0, "b": 1 } },
+          "outcome": { "status": "ok" }
+        }
+      ]
+    },
+    {
+      "domain_id": "auction",
+      "canonical_source_ref": "specs/machines/sealed_auction.wrela",
+      "acceptance_relation": {
+        "state": "durable bids : Map<U64, U64> secret; durable closed : Bool = false; durable winner : U64 = 0",
+        "release_policy": "release winner_on_close on accept(close()) to public = argmax(bids); zero release on bid(), zero release of losing bids or bid amounts, zero release on rejection",
+        "hyperproperty": "termination-sensitive two-run noninterference over public_outputs, public_state, effects, branch_trace, mem_trace, cost, and recovery modulo authorized close() winner release"
+      },
+      "input_domain": {
+        "operations": ["bid(user : U64, amount : U64 secret)", "close() -> Result<U64, AlreadyClosed>"]
+      },
+      "positive_cases": [
+        {
+          "id": "auction_two_run_noninterference_same_winner",
+          "check_kind": "two_run_noninterference",
+          "description": "Two runs with different secret bids but identical public inputs and winner=2 produce identical public outputs, branch traces, memory traces, and costs; only winner is released on close().",
+          "run1": {
+            "public_inputs": [["bid", 1], ["bid", 2], ["close"]],
+            "secret_bids": { "1": 100, "2": 500 },
+            "authorized_release": { "winner": 2 },
+            "steps": [
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "close", "status": "ok", "released_fields": ["winner"] }
+            ],
+            "public_outputs": ["ok(())", "ok(())", "ok(2)"],
+            "branch_trace": ["T", "T", "F", "T"],
+            "mem_trace": ["0x40020000", "0x40020010", "0x40020000", "0x40020010"],
+            "cost": { "alu": 48, "mem": 16, "branch": 4, "mul_div": 0 }
+          },
+          "run2": {
+            "public_inputs": [["bid", 1], ["bid", 2], ["close"]],
+            "secret_bids": { "1": 900, "2": 950 },
+            "authorized_release": { "winner": 2 },
+            "steps": [
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "close", "status": "ok", "released_fields": ["winner"] }
+            ],
+            "public_outputs": ["ok(())", "ok(())", "ok(2)"],
+            "branch_trace": ["T", "T", "F", "T"],
+            "mem_trace": ["0x40020000", "0x40020010", "0x40020000", "0x40020010"],
+            "cost": { "alu": 48, "mem": 16, "branch": 4, "mul_div": 0 }
+          }
+        }
+      ],
+      "valid_rejection_cases": [
+        {
+          "id": "auction_reject_bid_after_close",
+          "check_kind": "single_step",
+          "description": "Bid after close() rejects cleanly with zero state mutation and zero secret release.",
+          "op": "bid",
+          "pre_state": { "closed": true, "winner": 2 },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "AlreadyClosed",
+            "post_state": { "closed": true, "winner": 2 },
+            "released_fields": []
+          }
+        },
+        {
+          "id": "auction_reject_double_close",
+          "check_kind": "single_step",
+          "description": "Second close() rejects cleanly with zero release.",
+          "op": "close",
+          "pre_state": { "closed": true, "winner": 2 },
+          "outcome": {
+            "status": "reject",
+            "reject_reason": "AlreadyClosed",
+            "post_state": { "closed": true, "winner": 2 },
+            "released_fields": []
+          }
+        }
+      ],
+      "negative_cases": [
+        {
+          "id": "auction_neg_early_release_during_bid",
+          "check_kind": "single_step",
+          "description": "Releasing current high bid during bid() before close() violates release-on-close policy.",
+          "expected_violation_code": "AUCTION_EARLY_SECRET_RELEASE",
+          "rule_violated": "Contract A: no release on earlier call or rejection",
+          "op": "bid",
+          "pre_state": { "closed": false, "winner": 0 },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "closed": false, "winner": 0 },
+            "released_fields": ["current_high_bid"]
+          }
+        },
+        {
+          "id": "auction_neg_losing_bid_released_on_close",
+          "check_kind": "single_step",
+          "description": "Releasing losing bid amount alongside winner on close() violates named release projection.",
+          "expected_violation_code": "AUCTION_UNAUTHORIZED_RELEASE_SCOPE",
+          "rule_violated": "Contract A: release projection reveals ONLY winner on successful close()",
+          "op": "close",
+          "pre_state": { "closed": false, "winner": 0 },
+          "outcome": {
+            "status": "ok",
+            "post_state": { "closed": true, "winner": 2 },
+            "released_fields": ["winner", "losing_bid_user_1"]
+          }
+        },
+        {
+          "id": "auction_neg_branch_and_cost_leak_on_secret_compare",
+          "check_kind": "two_run_noninterference",
+          "description": "Secret-dependent branch during bid comparison causes differing branch_trace and cost between paired runs.",
+          "expected_violation_code": "AUCTION_SECRET_TIMING_OR_BRANCH_LEAK",
+          "rule_violated": "Contract A: termination-sensitive two-run noninterference including branch_trace, mem_trace, and cost",
+          "run1": {
+            "public_inputs": [["bid", 1], ["bid", 2], ["close"]],
+            "secret_bids": { "1": 100, "2": 500 },
+            "authorized_release": { "winner": 2 },
+            "steps": [
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "close", "status": "ok", "released_fields": ["winner"] }
+            ],
+            "public_outputs": ["ok(())", "ok(())", "ok(2)"],
+            "branch_trace": ["T", "T", "T", "T"],
+            "mem_trace": ["0x40020000", "0x40020010"],
+            "cost": { "alu": 48, "mem": 16, "branch": 4, "mul_div": 0 }
+          },
+          "run2": {
+            "public_inputs": [["bid", 1], ["bid", 2], ["close"]],
+            "secret_bids": { "1": 900, "2": 950 },
+            "authorized_release": { "winner": 2 },
+            "steps": [
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "bid", "status": "ok", "released_fields": [] },
+              { "op": "close", "status": "ok", "released_fields": ["winner"] }
+            ],
+            "public_outputs": ["ok(())", "ok(())", "ok(2)"],
+            "branch_trace": ["T", "F", "T", "T"],
+            "mem_trace": ["0x40020000", "0x40020010"],
+            "cost": { "alu": 52, "mem": 16, "branch": 5, "mul_div": 0 }
+          }
+        }
+      ]
+    },
+    {
+      "domain_id": "worker",
+      "canonical_source_ref": "specs/machines/rmq_pg_worker.wrela",
+      "acceptance_relation": {
+        "logical_view": "processed_ids = { msg_id | durable Postgres commit confirmed for msg_id }",
+        "dedup_key": "stable msg_id (strictly distinct from ephemeral RabbitMQ delivery_tag)",
+        "commit_before_ack": "happens_before(pg_commit_confirmed(tx), rmq_ack(tx)) && forall m: write_count[m] <= 1",
+        "recovery": "durable processed_ids and pending outbox rmq_ack survive crash between commit and ACK"
+      },
+      "input_domain": {
+        "max_msg_id": 64,
+        "delivery_tag": "U64 > 0",
+        "pg_commit_outcomes": ["Committed", "Deadlock", "Timeout"]
+      },
+      "positive_cases": [
+        {
+          "id": "worker_happy_path_commit_before_ack",
+          "description": "Emits pg_begin/upsert/commit without ACKing, then ACKs strictly after Committed result.",
+          "initial_durable": { "processed_ids": [], "write_count": {}, "pending_outbox_acks": [] },
+          "trace": [
+            {
+              "event": "begin_delivery",
+              "delivery_tag": 101,
+              "msg_id": 7,
+              "payload": 42,
+              "emitted_effects": [
+                "pg_begin(101)",
+                "pg_upsert_if_absent(101,7,42)",
+                "pg_commit(101)"
+              ]
+            },
+            {
+              "event": "on_pg_commit_result",
+              "tx_id": 101,
+              "outcome": "Committed",
+              "emitted_effects": ["rmq_ack(101)"]
+            }
+          ],
+          "expected_final_state": { "processed_ids": [7] },
+          "require_outbox_drained": true
+        },
+        {
+          "id": "worker_redelivery_new_delivery_tag_idempotent_ack",
+          "description": "Redelivery of already-committed msg_id=7 with new delivery_tag=202 ACKs idempotently with zero Postgres writes.",
+          "initial_durable": { "processed_ids": [7], "write_count": { "7": 1 }, "pending_outbox_acks": [] },
+          "trace": [
+            {
+              "event": "ack_duplicate",
+              "delivery_tag": 202,
+              "msg_id": 7,
+              "durable_write_delta": 0,
+              "emitted_effects": ["rmq_ack(202)"]
+            }
+          ],
+          "expected_final_state": { "processed_ids": [7] },
+          "require_outbox_drained": true
+        },
+        {
+          "id": "worker_crash_between_commit_and_ack_recovers_outbox",
+          "description": "Crash after durable commit preserves processed_ids={7} and pending outbox rmq_ack(101), then drains cleanly on restart.",
+          "initial_durable": { "processed_ids": [], "write_count": {}, "pending_outbox_acks": [] },
+          "trace": [
+            {
+              "event": "begin_delivery",
+              "delivery_tag": 101,
+              "msg_id": 7,
+              "payload": 42,
+              "emitted_effects": [
+                "pg_begin(101)",
+                "pg_upsert_if_absent(101,7,42)",
+                "pg_commit(101)"
+              ]
+            },
+            {
+              "event": "on_pg_commit_result",
+              "tx_id": 101,
+              "outcome": "Committed",
+              "emitted_effects": []
+            },
+            {
+              "event": "crash_and_restart",
+              "recovered_durable": { "processed_ids": [7], "pending_outbox_acks": [101] }
+            },
+            {
+              "event": "drain_outbox",
+              "emitted_effects": ["rmq_ack(101)"]
+            }
+          ],
+          "expected_final_state": { "processed_ids": [7] },
+          "require_outbox_drained": true
+        },
+        {
+          "id": "worker_deadlock_rollback_and_requeue",
+          "description": "Postgres deadlock rolls back, requeues via rmq_nack_requeue, and leaves processed_ids empty.",
+          "initial_durable": { "processed_ids": [], "write_count": {}, "pending_outbox_acks": [] },
+          "trace": [
+            {
+              "event": "begin_delivery",
+              "delivery_tag": 102,
+              "msg_id": 8,
+              "payload": 99,
+              "emitted_effects": [
+                "pg_begin(102)",
+                "pg_upsert_if_absent(102,8,99)",
+                "pg_commit(102)"
+              ]
+            },
+            {
+              "event": "on_pg_commit_result",
+              "tx_id": 102,
+              "outcome": "Deadlock",
+              "emitted_effects": ["pg_rollback(102)", "rmq_nack_requeue(102)"]
+            }
+          ],
+          "expected_final_state": { "processed_ids": [] },
+          "require_outbox_drained": true
+        }
+      ],
+      "valid_rejection_cases": [],
+      "negative_cases": [
+        {
+          "id": "worker_neg_premature_ack_before_commit",
+          "description": "Emitting rmq_ack(101) during begin_delivery before durable Committed confirmation violates commit-before-ACK.",
+          "expected_violation_code": "WORKER_PREMATURE_ACK_BEFORE_COMMIT",
+          "rule_violated": "Contract B / PX-40: commit-before-ACK law happens_before(pg_commit_confirmed(tx), rmq_ack(tx))",
+          "initial_durable": { "processed_ids": [], "write_count": {}, "pending_outbox_acks": [] },
+          "trace": [
+            {
+              "event": "begin_delivery",
+              "delivery_tag": 101,
+              "msg_id": 7,
+              "payload": 42,
+              "emitted_effects": [
+                "pg_begin(101)",
+                "pg_upsert_if_absent(101,7,42)",
+                "pg_commit(101)",
+                "rmq_ack(101)"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "worker_neg_duplicate_write_on_new_delivery_tag",
+          "description": "Keying dedup on delivery_tag instead of stable msg_id executes a second Postgres upsert on redelivery (tag=202, msg_id=7).",
+          "expected_violation_code": "WORKER_DUPLICATE_LOGICAL_WRITE",
+          "rule_violated": "Contract B / PX-40: stable msg_id deduplication invariant write_count[m] <= 1 across delivery_tag changes",
+          "initial_durable": { "processed_ids": [7], "write_count": { "7": 1 }, "pending_outbox_acks": [] },
+          "trace": [
+            {
+              "event": "begin_delivery",
+              "delivery_tag": 202,
+              "msg_id": 7,
+              "payload": 42,
+              "durable_write_delta": 1,
+              "emitted_effects": [
+                "pg_begin(202)",
+                "pg_upsert_if_absent(202,7,42)",
+                "pg_commit(202)"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "worker_neg_dropped_effect_across_crash_commit_to_ack",
+          "description": "Crash between durable commit and rmq_ack loses pending outbox ACK and durable processed_ids.",
+          "expected_violation_code": "WORKER_DROPPED_COMMITTED_EFFECT_ON_CRASH",
+          "rule_violated": "Contract D / PX-40: persist outbox.wal and durable state (fsync) before dispatch; recover from every cut",
+          "initial_durable": { "processed_ids": [], "write_count": {}, "pending_outbox_acks": [] },
+          "trace": [
+            {
+              "event": "begin_delivery",
+              "delivery_tag": 101,
+              "msg_id": 7,
+              "payload": 42,
+              "emitted_effects": [
+                "pg_begin(101)",
+                "pg_upsert_if_absent(101,7,42)",
+                "pg_commit(101)"
+              ]
+            },
+            {
+              "event": "on_pg_commit_result",
+              "tx_id": 101,
+              "outcome": "Committed",
+              "emitted_effects": []
+            },
+            {
+              "event": "crash_and_restart",
+              "recovered_durable": { "processed_ids": [], "pending_outbox_acks": [] }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
