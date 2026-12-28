@@ -498,8 +498,12 @@ pub fn check_generated_spec(
     generated: &GeneratedSpec,
     defaults_bytes: &[u8],
 ) -> Result<CheckedSpec, String> {
-    let checked = check_source(&generated.source, defaults_bytes)
-        .map_err(|e| format!("generated spec '{}' failed check_source: {e}", generated.name))?;
+    let checked = check_source(&generated.source, defaults_bytes).map_err(|e| {
+        format!(
+            "generated spec '{}' failed check_source: {e}",
+            generated.name
+        )
+    })?;
     match generated.family {
         ProcgenFamily::BoundedCounterMachine { capacity } => {
             let LoweredSpec::Machine(ref m) = checked.lowered else {
@@ -585,11 +589,7 @@ const fn eval_cmp(op: CmpOp, lhs: u64, rhs: u64) -> bool {
 }
 
 /// Computes a canonical valid reference output for a procedurally generated pure spec.
-pub fn eval_pure_reference(
-    generated: &GeneratedSpec,
-    xs: &[u64],
-    arg: u64,
-) -> Result<u64, String> {
+pub fn eval_pure_reference(generated: &GeneratedSpec, xs: &[u64], arg: u64) -> Result<u64, String> {
     let n = xs.len() as u64;
     if n < generated.min_len || n > generated.max_len {
         return Err(format!(
@@ -634,7 +634,9 @@ pub fn eval_pure_reference(
         ProcgenFamily::SumMod64 => xs.iter().fold(0u64, |acc, &x| acc.wrapping_add(x)),
         ProcgenFamily::BinarySearch => eval_binary_search_reference(xs, arg)?,
         ProcgenFamily::DotProduct => {
-            return Err("DotProduct requires two arrays; use eval_dot_product_reference".to_string());
+            return Err(
+                "DotProduct requires two arrays; use eval_dot_product_reference".to_string(),
+            );
         }
         ProcgenFamily::BoundedCounterMachine { .. } => {
             return Err(
@@ -673,10 +675,7 @@ pub fn eval_binary_search_reference(xs: &[u64], target: u64) -> Result<u64, Stri
 /// Reference oracle for `BoundedCounterMachine`: executes `(op_tag, delta)` sequence where
 /// `op_tag == 0` is `add(delta)` and `op_tag == 1` is `sub(delta)`.
 /// Returns `(post_count, reply_result)` per step.
-pub fn eval_bounded_counter_trace(
-    capacity: u64,
-    ops: &[(u8, u64)],
-) -> Vec<(u64, Result<u64, ()>)> {
+pub fn eval_bounded_counter_trace(capacity: u64, ops: &[(u8, u64)]) -> Vec<(u64, Result<u64, ()>)> {
     let mut count = 0u64;
     let mut trace = Vec::with_capacity(ops.len());
     for &(op, delta) in ops {
@@ -851,5 +850,3 @@ pub fn generate_pure_test_inputs(min_len: usize, max_len: usize, seed: u64) -> V
 
     cases
 }
-
-

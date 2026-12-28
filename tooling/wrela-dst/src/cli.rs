@@ -26,8 +26,7 @@ impl DstFlags {
         let mut positionals = Vec::new();
         let is_cluster_cli = bool_flags.contains(&"--cluster");
         let is_bool_flag = |flag: &str| {
-            bool_flags.contains(&flag)
-                || (is_cluster_cli && flag == "--require-verified-binary")
+            bool_flags.contains(&flag) || (is_cluster_cli && flag == "--require-verified-binary")
         };
 
         let mut i = 0usize;
@@ -144,8 +143,7 @@ pub fn parse_u64_token(raw: &str) -> Result<u64, String> {
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
     {
-        u64::from_str_radix(hex, 16)
-            .map_err(|e| format!("invalid hex u64 '{raw}': {e}"))
+        u64::from_str_radix(hex, 16).map_err(|e| format!("invalid hex u64 '{raw}': {e}"))
     } else {
         trimmed
             .parse::<u64>()
@@ -188,7 +186,10 @@ pub fn resolve_cas_store(cas_flag: Option<&str>, root: &Path) -> CasStore {
 }
 
 /// Loads and typechecks a `.wrela` specification against `<root>/wrela/defaults.wrela`.
-pub fn load_and_check_spec(spec_path: &Path, root: &Path) -> Result<(Vec<u8>, CheckedSpec), String> {
+pub fn load_and_check_spec(
+    spec_path: &Path,
+    root: &Path,
+) -> Result<(Vec<u8>, CheckedSpec), String> {
     let defaults_path = root.join("wrela").join("defaults.wrela");
     let defaults_bytes = fs::read(&defaults_path).map_err(|e| {
         format!(

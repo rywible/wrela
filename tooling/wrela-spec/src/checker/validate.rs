@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::{
-    BinOp, BudgetClause, BudgetExprAst, BudgetTerm, DeployBlock, DimExpr, Expr, SpecError, Spanned,
+    BinOp, BudgetClause, BudgetExprAst, BudgetTerm, DeployBlock, DimExpr, Expr, Spanned, SpecError,
     TypeExpr,
 };
 use crate::token::Span;
@@ -96,7 +96,10 @@ impl Env {
     }
 }
 
-pub(super) fn resolve_dim(dim: &Spanned<DimExpr>, params: &HashMap<String, u64>) -> Result<u64, SpecError> {
+pub(super) fn resolve_dim(
+    dim: &Spanned<DimExpr>,
+    params: &HashMap<String, u64>,
+) -> Result<u64, SpecError> {
     match &dim.node {
         DimExpr::Lit(v) => Ok(*v),
         DimExpr::Param(name) => params
@@ -196,7 +199,10 @@ pub(super) enum BudgetLenPolicy<'a> {
     Compose,
 }
 
-pub(super) fn collect_equal_to_primary(requires: &[Spanned<Expr>], primary: &str) -> HashSet<String> {
+pub(super) fn collect_equal_to_primary(
+    requires: &[Spanned<Expr>],
+    primary: &str,
+) -> HashSet<String> {
     let mut edges: Vec<(&str, &str)> = Vec::new();
     let mut atoms: Vec<&Spanned<Expr>> = Vec::new();
     for req in requires {
@@ -258,9 +264,7 @@ pub(super) fn resolve_budgets(
                 if !allow_effects {
                     return Err(SpecError::InvalidDomain {
                         span: *span,
-                        message: format!(
-                            "pure spec '{spec_name}' cannot declare 'budget effects'"
-                        ),
+                        message: format!("pure spec '{spec_name}' cannot declare 'budget effects'"),
                     });
                 }
                 if inline_effects.is_some() {
@@ -361,9 +365,7 @@ pub(super) fn resolve_budgets(
         if max_eff > MAX_EFFECTS {
             return Err(SpecError::InvalidDomain {
                 span,
-                message: format!(
-                    "budget effects ({max_eff}) exceeds ABI limit ({MAX_EFFECTS})"
-                ),
+                message: format!("budget effects ({max_eff}) exceeds ABI limit ({MAX_EFFECTS})"),
             });
         }
         Some(max_eff)
@@ -429,7 +431,10 @@ fn resolve_budget_array_ident(
             }
             Err(SpecError::InvalidDomain {
                 span: arr.span,
-                message: format!("budget 'len({})' references unknown array '{}'", arr.node, arr.node),
+                message: format!(
+                    "budget 'len({})' references unknown array '{}'",
+                    arr.node, arr.node
+                ),
             })
         }
         BudgetLenPolicy::Machine { env } => {
@@ -542,12 +547,13 @@ fn validate_and_lower_budget_expr(
                         )?;
                     }
                     BudgetLenResolution::FixedConst(fixed_len) => {
-                        let prod = (*num as u128)
-                            .checked_mul(fixed_len as u128)
-                            .ok_or_else(|| SpecError::InvalidDomain {
-                                span: term.span,
-                                message: "fixed-length linear budget term overflow".to_string(),
-                            })?;
+                        let prod =
+                            (*num as u128)
+                                .checked_mul(fixed_len as u128)
+                                .ok_or_else(|| SpecError::InvalidDomain {
+                                    span: term.span,
+                                    message: "fixed-length linear budget term overflow".to_string(),
+                                })?;
                         let folded_u128 = ceil_div_u128_exact(prod, *den as u128);
                         let folded =
                             u64::try_from(folded_u128).map_err(|_| SpecError::InvalidDomain {
@@ -600,47 +606,49 @@ fn validate_and_lower_budget_expr(
                     }
                     (BudgetLenResolution::PrimaryN, BudgetLenResolution::FixedConst(c))
                     | (BudgetLenResolution::FixedConst(c), BudgetLenResolution::PrimaryN) => {
-                        let lin_c = (*coeff as u128)
-                            .checked_mul(c as u128)
-                            .ok_or_else(|| SpecError::InvalidDomain {
+                        let lin_c = (*coeff as u128).checked_mul(c as u128).ok_or_else(|| {
+                            SpecError::InvalidDomain {
                                 span: term.span,
                                 message: "mixed quadratic budget term overflow".to_string(),
-                            })?;
+                            }
+                        })?;
                         add_linear_rational_u128(&mut lin_num, &mut lin_den, lin_c, 1, term.span)?;
                     }
                 }
             }
             BudgetTerm::Log2 { coeff, array } => match resolve_budget_array_ident(array, policy)? {
                 BudgetLenResolution::PrimaryN => {
-                    log_mul = log_mul.checked_add(*coeff).ok_or_else(|| {
-                        SpecError::InvalidDomain {
-                            span: term.span,
-                            message: "logarithmic budget coefficient overflow".to_string(),
-                        }
-                    })?;
+                    log_mul =
+                        log_mul
+                            .checked_add(*coeff)
+                            .ok_or_else(|| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "logarithmic budget coefficient overflow".to_string(),
+                            })?;
                 }
                 BudgetLenResolution::FixedConst(fixed_len) => {
-                    let folded = (*coeff)
-                        .checked_mul(nat_log2(fixed_len))
-                        .ok_or_else(|| SpecError::InvalidDomain {
-                            span: term.span,
-                            message: "fixed-length logarithmic budget term overflow".to_string(),
-                        })?;
-                    const_val = const_val.checked_add(folded).ok_or_else(|| {
+                    let folded = (*coeff).checked_mul(nat_log2(fixed_len)).ok_or_else(|| {
                         SpecError::InvalidDomain {
                             span: term.span,
-                            message: "constant budget term overflow".to_string(),
+                            message: "fixed-length logarithmic budget term overflow".to_string(),
                         }
                     })?;
+                    const_val =
+                        const_val
+                            .checked_add(folded)
+                            .ok_or_else(|| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "constant budget term overflow".to_string(),
+                            })?;
                 }
             },
             BudgetTerm::Const(c) => {
-                const_val = const_val.checked_add(*c).ok_or_else(|| {
-                    SpecError::InvalidDomain {
+                const_val = const_val
+                    .checked_add(*c)
+                    .ok_or_else(|| SpecError::InvalidDomain {
                         span: term.span,
                         message: "constant budget term overflow".to_string(),
-                    }
-                })?;
+                    })?;
             }
             _ => {
                 return Err(SpecError::InvalidDomain {
@@ -667,7 +675,6 @@ fn validate_and_lower_budget_expr(
     }
     .normalize())
 }
-
 
 pub(super) fn route_graph_has_cycle(adj: &[Vec<usize>]) -> bool {
     let n = adj.len();
@@ -741,10 +748,14 @@ fn check_expr_inner(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecErr
         Expr::Int(_) => Ok(Type::U64),
         Expr::Bool(_) => Ok(Type::Bool),
         Expr::Unit => Ok(Type::Unit),
-        Expr::Var(name) => env.vars.get(name).copied().ok_or_else(|| SpecError::UnboundIdent {
-            span: expr.span,
-            name: name.clone(),
-        }),
+        Expr::Var(name) => env
+            .vars
+            .get(name)
+            .copied()
+            .ok_or_else(|| SpecError::UnboundIdent {
+                span: expr.span,
+                name: name.clone(),
+            }),
         Expr::FieldAccess { alias, field } => {
             if env.mode != ExprMode::Compose {
                 return Err(SpecError::Type {
@@ -857,8 +868,9 @@ fn check_expr_inner(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecErr
             if env.mode != ExprMode::Machine {
                 return Err(SpecError::Type {
                     span: expr.span,
-                    message: "'old(...)' is only valid inside 'machine' or 'compose' specifications"
-                        .to_string(),
+                    message:
+                        "'old(...)' is only valid inside 'machine' or 'compose' specifications"
+                            .to_string(),
                 });
             }
             let Some(&(_, ty)) = env.state_names.get(&ident.node) else {
@@ -882,8 +894,9 @@ fn check_expr_inner(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecErr
             if env.mode != ExprMode::Machine {
                 return Err(SpecError::Type {
                     span: expr.span,
-                    message: "'old(...)' is only valid inside 'machine' or 'compose' specifications"
-                        .to_string(),
+                    message:
+                        "'old(...)' is only valid inside 'machine' or 'compose' specifications"
+                            .to_string(),
                 });
             }
             let Some(&(_, ty)) = env.state_names.get(&array.node) else {
@@ -1118,9 +1131,7 @@ fn check_expr_inner(expr: &Spanned<Expr>, env: &mut Env) -> Result<Type, SpecErr
             if l_ty != Type::U64 || r_ty != Type::U64 {
                 return Err(SpecError::Type {
                     span: expr.span,
-                    message: format!(
-                        "'{op_name}' requires U64 operands, found {l_ty} and {r_ty}"
-                    ),
+                    message: format!("'{op_name}' requires U64 operands, found {l_ty} and {r_ty}"),
                 });
             }
             Ok(Type::U64)
@@ -1332,7 +1343,6 @@ pub(super) fn check_non_empty_const_range(
     Ok(())
 }
 
-
 // ---------------------------------------------------------------------------
 // Static constant evaluation, dead-guard, & vacuity pre-checks
 // ---------------------------------------------------------------------------
@@ -1356,15 +1366,22 @@ pub(super) fn eval_const_u64(expr: &Expr, env: &Env) -> Option<u64> {
     match expr {
         Expr::Int(v) => Some(*v),
         Expr::Var(name) => env.consts.get(name).copied(),
-        Expr::FieldAccess { alias, field } => {
-            env.children.get(&alias.node)?.params.get(&field.node).copied()
-        }
+        Expr::FieldAccess { alias, field } => env
+            .children
+            .get(&alias.node)?
+            .params
+            .get(&field.node)
+            .copied(),
         Expr::Len(ident) => match env.vars.get(&ident.node) {
             Some(Type::ArrayU64 { min_len, max_len }) if min_len == max_len => Some(*min_len),
             _ => None,
         },
-        Expr::Min { lhs, rhs } => Some(eval_const_u64(&lhs.node, env)?.min(eval_const_u64(&rhs.node, env)?)),
-        Expr::Max { lhs, rhs } => Some(eval_const_u64(&lhs.node, env)?.max(eval_const_u64(&rhs.node, env)?)),
+        Expr::Min { lhs, rhs } => {
+            Some(eval_const_u64(&lhs.node, env)?.min(eval_const_u64(&rhs.node, env)?))
+        }
+        Expr::Max { lhs, rhs } => {
+            Some(eval_const_u64(&lhs.node, env)?.max(eval_const_u64(&rhs.node, env)?))
+        }
         Expr::Popcount(inner) => Some(eval_const_u64(&inner.node, env)?.count_ones() as u64),
         Expr::Ite {
             cond,
@@ -1403,47 +1420,111 @@ fn expr_eq_structural(a: &Expr, b: &Expr) -> bool {
         (Expr::Unit, Expr::Unit) => true,
         (Expr::Var(x), Expr::Var(y)) => x == y,
         (
-            Expr::FieldAccess { alias: a1, field: f1 },
-            Expr::FieldAccess { alias: a2, field: f2 },
+            Expr::FieldAccess {
+                alias: a1,
+                field: f1,
+            },
+            Expr::FieldAccess {
+                alias: a2,
+                field: f2,
+            },
         )
         | (
-            Expr::OldField { alias: a1, field: f1 },
-            Expr::OldField { alias: a2, field: f2 },
+            Expr::OldField {
+                alias: a1,
+                field: f1,
+            },
+            Expr::OldField {
+                alias: a2,
+                field: f2,
+            },
         )
         | (
-            Expr::SumField { alias: a1, field: f1 },
-            Expr::SumField { alias: a2, field: f2 },
+            Expr::SumField {
+                alias: a1,
+                field: f1,
+            },
+            Expr::SumField {
+                alias: a2,
+                field: f2,
+            },
         ) => a1.node == a2.node && f1.node == f2.node,
         (Expr::Len(x), Expr::Len(y))
         | (Expr::Sum(x), Expr::Sum(y))
         | (Expr::OldVar(x), Expr::OldVar(y)) => x.node == y.node,
         (
-            Expr::Index { array: a1, index: i1 },
-            Expr::Index { array: a2, index: i2 },
+            Expr::Index {
+                array: a1,
+                index: i1,
+            },
+            Expr::Index {
+                array: a2,
+                index: i2,
+            },
         )
         | (
-            Expr::OldIndex { array: a1, index: i1 },
-            Expr::OldIndex { array: a2, index: i2 },
+            Expr::OldIndex {
+                array: a1,
+                index: i1,
+            },
+            Expr::OldIndex {
+                array: a2,
+                index: i2,
+            },
         ) => a1.node == a2.node && expr_eq_structural(&i1.node, &i2.node),
         (
-            Expr::FieldIndex { alias: a1, field: f1, index: i1 },
-            Expr::FieldIndex { alias: a2, field: f2, index: i2 },
+            Expr::FieldIndex {
+                alias: a1,
+                field: f1,
+                index: i1,
+            },
+            Expr::FieldIndex {
+                alias: a2,
+                field: f2,
+                index: i2,
+            },
         )
         | (
-            Expr::OldFieldIndex { alias: a1, field: f1, index: i1 },
-            Expr::OldFieldIndex { alias: a2, field: f2, index: i2 },
+            Expr::OldFieldIndex {
+                alias: a1,
+                field: f1,
+                index: i1,
+            },
+            Expr::OldFieldIndex {
+                alias: a2,
+                field: f2,
+                index: i2,
+            },
         ) => a1.node == a2.node && f1.node == f2.node && expr_eq_structural(&i1.node, &i2.node),
         (
-            Expr::Bit { target: t1, index: i1 },
-            Expr::Bit { target: t2, index: i2 },
+            Expr::Bit {
+                target: t1,
+                index: i1,
+            },
+            Expr::Bit {
+                target: t2,
+                index: i2,
+            },
         )
         | (
-            Expr::SetBit { target: t1, index: i1 },
-            Expr::SetBit { target: t2, index: i2 },
+            Expr::SetBit {
+                target: t1,
+                index: i1,
+            },
+            Expr::SetBit {
+                target: t2,
+                index: i2,
+            },
         )
         | (
-            Expr::ClearBit { target: t1, index: i1 },
-            Expr::ClearBit { target: t2, index: i2 },
+            Expr::ClearBit {
+                target: t1,
+                index: i1,
+            },
+            Expr::ClearBit {
+                target: t2,
+                index: i2,
+            },
         ) => expr_eq_structural(&t1.node, &t2.node) && expr_eq_structural(&i1.node, &i2.node),
         (Expr::Min { lhs: l1, rhs: r1 }, Expr::Min { lhs: l2, rhs: r2 })
         | (Expr::Max { lhs: l1, rhs: r1 }, Expr::Max { lhs: l2, rhs: r2 }) => {
@@ -1453,44 +1534,108 @@ fn expr_eq_structural(a: &Expr, b: &Expr) -> bool {
             expr_eq_structural(&x.node, &y.node)
         }
         (
-            Expr::Ite { cond: c1, then_branch: t1, else_branch: e1 },
-            Expr::Ite { cond: c2, then_branch: t2, else_branch: e2 },
+            Expr::Ite {
+                cond: c1,
+                then_branch: t1,
+                else_branch: e1,
+            },
+            Expr::Ite {
+                cond: c2,
+                then_branch: t2,
+                else_branch: e2,
+            },
         ) => {
             expr_eq_structural(&c1.node, &c2.node)
                 && expr_eq_structural(&t1.node, &t2.node)
                 && expr_eq_structural(&e1.node, &e2.node)
         }
         (
-            Expr::Let { var: v1, value: val1, body: b1 },
-            Expr::Let { var: v2, value: val2, body: b2 },
+            Expr::Let {
+                var: v1,
+                value: val1,
+                body: b1,
+            },
+            Expr::Let {
+                var: v2,
+                value: val2,
+                body: b2,
+            },
         ) => {
             v1.node == v2.node
                 && expr_eq_structural(&val1.node, &val2.node)
                 && expr_eq_structural(&b1.node, &b2.node)
         }
         (
-            Expr::Binary { op: o1, lhs: l1, rhs: r1 },
-            Expr::Binary { op: o2, lhs: l2, rhs: r2 },
+            Expr::Binary {
+                op: o1,
+                lhs: l1,
+                rhs: r1,
+            },
+            Expr::Binary {
+                op: o2,
+                lhs: l2,
+                rhs: r2,
+            },
         ) => {
             o1 == o2
                 && expr_eq_structural(&l1.node, &l2.node)
                 && expr_eq_structural(&r1.node, &r2.node)
         }
         (
-            Expr::Forall { var: v1, lo: lo1, hi: hi1, body: b1 },
-            Expr::Forall { var: v2, lo: lo2, hi: hi2, body: b2 },
+            Expr::Forall {
+                var: v1,
+                lo: lo1,
+                hi: hi1,
+                body: b1,
+            },
+            Expr::Forall {
+                var: v2,
+                lo: lo2,
+                hi: hi2,
+                body: b2,
+            },
         )
         | (
-            Expr::Exists { var: v1, lo: lo1, hi: hi1, body: b1 },
-            Expr::Exists { var: v2, lo: lo2, hi: hi2, body: b2 },
+            Expr::Exists {
+                var: v1,
+                lo: lo1,
+                hi: hi1,
+                body: b1,
+            },
+            Expr::Exists {
+                var: v2,
+                lo: lo2,
+                hi: hi2,
+                body: b2,
+            },
         )
         | (
-            Expr::SumRange { var: v1, lo: lo1, hi: hi1, body: b1 },
-            Expr::SumRange { var: v2, lo: lo2, hi: hi2, body: b2 },
+            Expr::SumRange {
+                var: v1,
+                lo: lo1,
+                hi: hi1,
+                body: b1,
+            },
+            Expr::SumRange {
+                var: v2,
+                lo: lo2,
+                hi: hi2,
+                body: b2,
+            },
         )
         | (
-            Expr::Count { var: v1, lo: lo1, hi: hi1, body: b1 },
-            Expr::Count { var: v2, lo: lo2, hi: hi2, body: b2 },
+            Expr::Count {
+                var: v1,
+                lo: lo1,
+                hi: hi1,
+                body: b1,
+            },
+            Expr::Count {
+                var: v2,
+                lo: lo2,
+                hi: hi2,
+                body: b2,
+            },
         ) => {
             v1.node == v2.node
                 && expr_eq_structural(&lo1.node, &lo2.node)
@@ -1626,9 +1771,10 @@ pub(super) fn eval_trivial_truth(expr: &Expr, env: &Env) -> TrivialTruth {
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let cmp = CmpOp::from_binop(*op).unwrap();
-                if let (Some(lv), Some(rv)) =
-                    (eval_const_u64(&lhs.node, env), eval_const_u64(&rhs.node, env))
-                {
+                if let (Some(lv), Some(rv)) = (
+                    eval_const_u64(&lhs.node, env),
+                    eval_const_u64(&rhs.node, env),
+                ) {
                     let res = match cmp {
                         CmpOp::Eq => lv == rv,
                         CmpOp::Ne => lv != rv,

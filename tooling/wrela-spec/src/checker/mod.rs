@@ -1,5 +1,5 @@
-mod lower;
 mod extended;
+mod lower;
 mod v3_linearity;
 pub mod v3_lower;
 mod v3_secrecy;
@@ -18,11 +18,11 @@ use crate::ast::{
 use crate::sha256::BehaviorId;
 use crate::token::Span;
 
-use self::lower::{check_compose_spec, check_machine_spec, check_pure_spec};
 pub use self::extended::{CANONICAL_TARGETS, target_wire_id};
+use self::lower::{check_compose_spec, check_machine_spec, check_pure_spec};
 pub use self::v3_lower::{
-    DeployBudgetV3Spec, LoweredExtendedSpec, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule,
-    LoweredV3CrnSpec, LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl,
+    DeployBudgetV3Spec, LoweredExtendedSpec, LoweredV3BinOp, LoweredV3ComposeSpec,
+    LoweredV3CrnRule, LoweredV3CrnSpec, LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl,
     LoweredV3EnumDecl, LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort,
     LoweredV3HandlerDef, LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec,
     LoweredV3ParamDecl, LoweredV3ProtocolSpec, LoweredV3PureSpec, LoweredV3RecoverClause,
@@ -316,8 +316,8 @@ impl BudgetExpr {
         let lin_part =
             ceil_div_u128_exact((self.lin_num as u128) * (n as u128), self.lin_den as u128);
         let log_part = (self.log_mul as u128).saturating_mul(nat_log2(n) as u128);
-        let quad_part = (self.quad_mul as u128)
-            .saturating_mul((n as u128).saturating_mul(n as u128));
+        let quad_part =
+            (self.quad_mul as u128).saturating_mul((n as u128).saturating_mul(n as u128));
         lin_part
             .saturating_add(log_part)
             .saturating_add(quad_part)
@@ -921,8 +921,9 @@ pub fn check_file_with_dir(
         };
         return Err(SpecError::Parse {
             span: extra_span,
-            message: "expected at most one 'spec' or 'machine' declaration per file without 'compose'"
-                .to_string(),
+            message:
+                "expected at most one 'spec' or 'machine' declaration per file without 'compose'"
+                    .to_string(),
         });
     } else if let Some(&pure) = pures.first() {
         for d in &deploys {

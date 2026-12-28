@@ -96,7 +96,9 @@ pub fn fix_admit_app(cas: &CasStore, r: &AdmissionReceipt, blobs: &[&[u8]]) -> D
     let arch_slot = HeadSlot::Archive(bid);
     let (prev_a, mut arch) = match cas.read_head(&arch_slot).unwrap() {
         Some(h) => {
-            let t = cas.verify_install_chain(&arch_slot, h.record_digest).unwrap()[0]
+            let t = cas
+                .verify_install_chain(&arch_slot, h.record_digest)
+                .unwrap()[0]
                 .1
                 .target_digest;
             (

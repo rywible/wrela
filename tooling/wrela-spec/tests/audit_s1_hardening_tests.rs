@@ -314,7 +314,10 @@ fn section_3_1_fixed_point_real_eps_extern_assume_defaults_and_disk_vocab() {
         "spec s { input x : Real +- 1 / 10 output y : Real +- 0 / 7 ensure y == x }",
     ] {
         assert!(
-            matches!(check_source(bad, DEFAULTS), Err(SpecError::InvalidDomain { .. })),
+            matches!(
+                check_source(bad, DEFAULTS),
+                Err(SpecError::InvalidDomain { .. })
+            ),
             "Real +- 0 must be rejected: {bad}"
         );
     }
@@ -424,7 +427,10 @@ fn section_3_2_all_5_linearity_bypasses_closed() {
         }
     "#;
     assert!(
-        matches!(check_source(drop_arith, DEFAULTS), Err(SpecError::LinearLeak { .. })),
+        matches!(
+            check_source(drop_arith, DEFAULTS),
+            Err(SpecError::LinearLeak { .. })
+        ),
         "Bypass #1a (`let _drop = t + 0`) must be rejected"
     );
 
@@ -606,7 +612,10 @@ fn section_3_2_all_5_linearity_bypasses_closed() {
         }
     "#;
     assert!(
-        matches!(check_source(def_drop, DEFAULTS), Err(SpecError::LinearLeak { .. })),
+        matches!(
+            check_source(def_drop, DEFAULTS),
+            Err(SpecError::LinearLeak { .. })
+        ),
         "Bypass #4a (`def drop_h(h: linear Handle) -> U64 = 0`) must be rejected"
     );
 
@@ -618,7 +627,10 @@ fn section_3_2_all_5_linearity_bypasses_closed() {
         }
     "#;
     assert!(
-        matches!(check_source(relate_drop, DEFAULTS), Err(SpecError::LinearLeak { .. })),
+        matches!(
+            check_source(relate_drop, DEFAULTS),
+            Err(SpecError::LinearLeak { .. })
+        ),
         "Bypass #4b (asymmetric linear `relate`) must be rejected"
     );
 
@@ -1207,7 +1219,9 @@ fn section_3_5_productivity_tlv_wire_dos_and_truthful_audit() {
     let mut dag_lin = String::from("linear struct L0 { id : U64 }\n");
     for i in 1..=31 {
         let prev = i - 1;
-        dag_lin.push_str(&format!("linear struct L{i} {{ l : L{prev}, r : L{prev} }}\n"));
+        dag_lin.push_str(&format!(
+            "linear struct L{i} {{ l : L{prev}, r : L{prev} }}\n"
+        ));
     }
     dag_lin.push_str(
         "machine dag_lin_leak { on f(x : L31) -> Result<U64, Reject> { reply ok(0) } }\n",
@@ -1226,7 +1240,7 @@ fn section_3_5_productivity_tlv_wire_dos_and_truthful_audit() {
 
     // 7. Truthful & consistent Zoomable Controlled-English Audit
     // 7a. `at_most f of N faulty` MUST appear in Zoom Level 0 External Trust Boundary!
-    let bft_src = include_str!("../../../specs/v4/bft_payment_cluster.wrela");
+    let bft_src = include_str!("../../../specs/machines/bft_payment_cluster.wrela");
     let bft = check_source(bft_src, DEFAULTS).unwrap();
     let bft_z0 = bft.render_english_audit_zoomed(AuditZoom::Summary);
     assert!(
@@ -1236,7 +1250,7 @@ fn section_3_5_productivity_tlv_wire_dos_and_truthful_audit() {
 
     // 7b. Vocab-only file MUST NOT claim `[PROVED]`!
     let pg = check_source(
-        include_str!("../../../specs/v3/vocab_postgres.wrela"),
+        include_str!("../../../specs/vocabs/vocab_postgres.wrela"),
         DEFAULTS,
     )
     .unwrap();
@@ -1266,13 +1280,19 @@ fn section_3_5_productivity_tlv_wire_dos_and_truthful_audit() {
     let z1 = cm.render_english_audit_zoomed(AuditZoom::Full);
     assert!(z1.contains("SCALE"), "Zoom 1 must render top-level param");
     assert!(z1.contains("Item"), "Zoom 1 must render top-level struct");
-    assert!(z1.contains("double_item"), "Zoom 1 must render top-level def");
+    assert!(
+        z1.contains("double_item"),
+        "Zoom 1 must render top-level def"
+    );
     assert!(z1.contains("first_spec"), "Zoom 1 must render primary spec");
-    assert!(z1.contains("second_spec"), "Zoom 1 must render secondary spec");
+    assert!(
+        z1.contains("second_spec"),
+        "Zoom 1 must render secondary spec"
+    );
 
     // 7d. Zoom Level 1 expands imported standard vocabularies (`Postgres`, `RabbitMQ`)!
     let rmq = check_source(
-        include_str!("../../../specs/v3/rmq_pg_worker.wrela"),
+        include_str!("../../../specs/machines/rmq_pg_worker.wrela"),
         DEFAULTS,
     )
     .unwrap();
@@ -1567,7 +1587,8 @@ fn audit_j2_h4_secrecy_def_pedersen_bypass_unguarded_declassify_and_compose_ok_t
     spec_files.sort();
     assert_eq!(spec_files.len(), 41, "expected all 41 repo specs");
     for sp in &spec_files {
-        check_file_on_disk(sp, DEFAULTS)
-            .unwrap_or_else(|e| panic!("repo spec {} failed check after H-3/H-4: {e}", sp.display()));
+        check_file_on_disk(sp, DEFAULTS).unwrap_or_else(|e| {
+            panic!("repo spec {} failed check after H-3/H-4: {e}", sp.display())
+        });
     }
 }

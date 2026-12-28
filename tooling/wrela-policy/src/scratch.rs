@@ -29,7 +29,12 @@ impl TempDirGuard {
             let seq = next_scratch_seq();
             let dir = base.join(format!("wrela_{prefix}_{}_{seq}", std::process::id()));
             match fs::create_dir(&dir) {
-                Ok(()) => return Ok(Self { dir, cleanup_parent_if_empty: None }),
+                Ok(()) => {
+                    return Ok(Self {
+                        dir,
+                        cleanup_parent_if_empty: None,
+                    });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(format!("failed to create temp dir {}: {e}", dir.display())),
             }
@@ -37,20 +42,41 @@ impl TempDirGuard {
         Err(format!("failed to allocate unique temp dir for '{prefix}'"))
     }
 
-    pub fn create_in_scratch(scratch_root: &Path, prefix: &str, cas_root: &Path) -> Result<Self, String> {
+    pub fn create_in_scratch(
+        scratch_root: &Path,
+        prefix: &str,
+        cas_root: &Path,
+    ) -> Result<Self, String> {
         let _ = reject_path_overlapping_cas(scratch_root, "--scratch-dir", cas_root, true)?;
-        fs::create_dir_all(scratch_root)
-            .map_err(|e| format!("failed to create scratch directory {}: {e}", scratch_root.display()))?;
+        fs::create_dir_all(scratch_root).map_err(|e| {
+            format!(
+                "failed to create scratch directory {}: {e}",
+                scratch_root.display()
+            )
+        })?;
         for _ in 0..64 {
             let seq = next_scratch_seq();
             let dir = scratch_root.join(format!("{prefix}_{}_{seq}", std::process::id()));
             match fs::create_dir(&dir) {
-                Ok(()) => return Ok(Self { dir, cleanup_parent_if_empty: Some(scratch_root.to_path_buf()) }),
+                Ok(()) => {
+                    return Ok(Self {
+                        dir,
+                        cleanup_parent_if_empty: Some(scratch_root.to_path_buf()),
+                    });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("failed to create scratch subdir {}: {e}", dir.display())),
+                Err(e) => {
+                    return Err(format!(
+                        "failed to create scratch subdir {}: {e}",
+                        dir.display()
+                    ));
+                }
             }
         }
-        Err(format!("failed to allocate unique scratch subdir for '{prefix}' under {}", scratch_root.display()))
+        Err(format!(
+            "failed to allocate unique scratch subdir for '{prefix}' under {}",
+            scratch_root.display()
+        ))
     }
 
     pub fn path(&self) -> &Path {

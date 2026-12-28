@@ -2,7 +2,8 @@
 """Mechanical TCB trust-tier boundary enforcer for Wrela (Waves 1 through 6).
 
 Encodes every migration wave's structural, Cargo, Lake, Lean import, keyword,
-unsafe-code, and LOC-ceiling invariants in one declarative `PHASE_RULES` table.
+unsafe-code, formatting (`cargo fmt --check`), and informational LOC telemetry
+in one declarative `PHASE_RULES` table.
 """
 
 from __future__ import annotations
@@ -119,15 +120,11 @@ class PhaseRule:
     require_kernel_id_domain: Optional[str] = None
     excluded_from_kernel_id_src_dirs: Tuple[str, ...] = ()
     excluded_from_kernel_id_crates: Tuple[str, ...] = ()
-    max_core_lean_loc: Optional[int] = None
-    max_core_lean_def_loc: Optional[int] = None
-    max_tier0a_rust_loc: Optional[int] = None
-    max_scrub_rs_loc: Optional[int] = None
-    max_serve_core_rust_loc: Optional[int] = None
     require_admit_zero_deps: bool = False
     require_comparator_private: bool = False
     forbid_tier0_dep_on_spec: bool = False
     require_serve_core_isolated: bool = False
+    require_cargo_fmt_check: bool = False
 
 
 PHASE_RULES: Dict[int, PhaseRule] = {
@@ -179,7 +176,6 @@ PHASE_RULES: Dict[int, PhaseRule] = {
             "runtime/wrela-serve-core/src",
         ),
         excluded_from_kernel_id_crates=("wrela-serve", "wrela-serve-core"),
-        max_core_lean_loc=34_000,
     ),
     3: PhaseRule(
         phase=3,
@@ -205,14 +201,12 @@ PHASE_RULES: Dict[int, PhaseRule] = {
             "tooling/wrela-cli/src",
         ),
         excluded_from_kernel_id_crates=("wrela-serve", "wrela-serve-core", "wrela-cli"),
-        max_core_lean_loc=34_000,
-        max_tier0a_rust_loc=6_000,
         require_admit_zero_deps=True,
         require_comparator_private=True,
     ),
     4: PhaseRule(
         phase=4,
-        label="Wave 4 PR-4A/4B: Evict wrela-spec to tooling/ and shrink scrub.rs",
+        label="Wave 4 PR-4A/4B: Evict wrela-spec to tooling/ and isolate Tier 0A",
         required_paths=(
             "verify.sh",
             "scripts/run_guarded.sh",
@@ -248,16 +242,13 @@ PHASE_RULES: Dict[int, PhaseRule] = {
             "wrela-cli",
             "wrela-spec",
         ),
-        max_core_lean_loc=34_000,
-        max_tier0a_rust_loc=5_000,
-        max_scrub_rs_loc=150,
         require_admit_zero_deps=True,
         require_comparator_private=True,
         forbid_tier0_dep_on_spec=True,
     ),
     5: PhaseRule(
         phase=5,
-        label="Wave 5 PR-5A/5B (--strict): Minimal serve-core, Grammar.lean, zero crates/",
+        label="Wave 5/6 (--strict): Minimal serve-core, Grammar.lean, zero crates/, cargo fmt --check (PR-5B bin swap deferred)",
         required_paths=(
             "verify.sh",
             "scripts/run_guarded.sh",
@@ -270,6 +261,10 @@ PHASE_RULES: Dict[int, PhaseRule] = {
             "runtime/wrela-serve-core/Cargo.toml",
             "tooling/wrela-sidecars/Cargo.toml",
         ),
+        # Note: `tcb/wrela-admit/src/lex_roundtrip.rs` intentionally remains active in Tier 0A
+        # alongside `WrelaCore.Grammar` and `WrelaCI.Roundtrip` because PR-5B's `wrela_roundtrip.bin`
+        # swap is explicitly deferred (parked on `t3/pr5b-track-a-roundtrip-gen`) and will be
+        # superseded by the normalized canonical checker in Wave 1 (`PX-13`).
         forbidden_paths=(
             "tools",
             "Wrela.lean",
@@ -278,7 +273,6 @@ PHASE_RULES: Dict[int, PhaseRule] = {
             "crates/wrela-spec",
             "crates/wrela-serve",
             "crates",
-            "tcb/wrela-admit/src/lex_roundtrip.rs",
         ),
         forbidden_lean_basenames=("Rv64Zbb.lean", "Rv64V.lean"),
         require_split_lakefile=True,
@@ -299,14 +293,11 @@ PHASE_RULES: Dict[int, PhaseRule] = {
             "wrela-cli",
             "wrela-spec",
         ),
-        max_core_lean_loc=34_000,
-        max_core_lean_def_loc=6_000,
-        max_tier0a_rust_loc=3_000,
-        max_serve_core_rust_loc=1_500,
         require_admit_zero_deps=True,
         require_comparator_private=True,
         forbid_tier0_dep_on_spec=True,
         require_serve_core_isolated=True,
+        require_cargo_fmt_check=True,
     ),
 }
 
@@ -1300,67 +1291,60 @@ def check_repo(repo_root: Path, phase: int) -> Dict[str, Any]:
                         kid_rel,
                     )
 
-    # 9. Exact LOC totals and phase ceilings
+    # 9. Informational LOC and definition telemetry (wave5-policy: never fail on line count)
     lean_loc, rust_loc, loc_breakdown = _compute_kernel_id_loc(repo_root, rule, kernel_id_path)
     total_kernel_id_loc = lean_loc + rust_loc
     checks["loc_breakdown"] = loc_breakdown
 
-    if rule.max_core_lean_loc is not None and lean_loc > rule.max_core_lean_loc:
-        _add_violation(
-            violations,
-            "max_core_lean_loc",
-            f"hashed core Lean LOC {lean_loc} exceeds phase {phase} ceiling {rule.max_core_lean_loc}",
-            "lean/core",
-        )
-
-    if rule.max_core_lean_def_loc is not None:
+    if (repo_root / "lean" / "core").is_dir():
         core_audit = audit_tcb_defs.audit_repo(repo_root, tier="core")
-        core_def_loc = core_audit["total_def_loc"]
-        checks["core_lean_def_loc"] = core_def_loc
-        if core_def_loc > rule.max_core_lean_def_loc:
-            _add_violation(
-                violations,
-                "max_core_lean_def_loc",
-                f"WrelaCore audited definition LOC {core_def_loc} exceeds ceiling {rule.max_core_lean_def_loc}",
-                "lean/core",
-            )
+        checks["core_lean_def_loc"] = core_audit["total_def_loc"]
+        checks["core_lean_def_count"] = core_audit["total_defs"]
 
-    if rule.max_tier0a_rust_loc is not None:
-        admit_src = repo_root / "tcb" / "wrela-admit" / "src"
-        admit_loc = count_tree_lines(admit_src, ".rs", repo_root=repo_root)
-        checks["tier0a_rust_loc"] = admit_loc
-        if admit_loc > rule.max_tier0a_rust_loc:
-            _add_violation(
-                violations,
-                "max_tier0a_rust_loc",
-                f"tcb/wrela-admit/src LOC {admit_loc} exceeds phase {phase} ceiling {rule.max_tier0a_rust_loc}",
-                "tcb/wrela-admit/src",
-            )
+    admit_src = repo_root / "tcb" / "wrela-admit" / "src"
+    if admit_src.is_dir():
+        checks["tier0a_rust_loc"] = count_tree_lines(admit_src, ".rs", repo_root=repo_root)
 
-    if rule.max_scrub_rs_loc is not None:
-        scrub_rs = repo_root / "crates" / "wrela-serve" / "src" / "scrub.rs"
-        if scrub_rs.is_file():
-            scrub_loc = count_lines(scrub_rs)
-            checks["scrub_rs_loc"] = scrub_loc
-            if scrub_loc > rule.max_scrub_rs_loc:
+    serve_core_src = repo_root / "runtime" / "wrela-serve-core" / "src"
+    if serve_core_src.is_dir():
+        checks["serve_core_rust_loc"] = count_tree_lines(serve_core_src, ".rs", repo_root=repo_root)
+
+    checks["deferred_pr5b_lex_roundtrip_active"] = (
+        repo_root / "tcb" / "wrela-admit" / "src" / "lex_roundtrip.rs"
+    ).is_file()
+
+    # 10. Read-only `cargo fmt --all -- --check` enforcement (never autoformats!)
+    if rule.require_cargo_fmt_check:
+        cargo_toml = repo_root / "Cargo.toml"
+        if cargo_toml.is_file():
+            fmt_proc = subprocess.run(
+                [
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    str(cargo_toml),
+                    "--all",
+                    "--",
+                    "--check",
+                ],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            checks["cargo_fmt_checked"] = True
+            checks["cargo_fmt_ok"] = fmt_proc.returncode == 0
+            if fmt_proc.returncode != 0:
+                detail = (fmt_proc.stdout + "\n" + fmt_proc.stderr).strip()
+                first_lines = " | ".join(
+                    ln.strip() for ln in detail.splitlines() if ln.strip()
+                )[:400]
                 _add_violation(
                     violations,
-                    "max_scrub_rs_loc",
-                    f"crates/wrela-serve/src/scrub.rs LOC {scrub_loc} exceeds ceiling {rule.max_scrub_rs_loc}",
-                    "crates/wrela-serve/src/scrub.rs",
+                    "cargo_fmt",
+                    f"`cargo fmt --all -- --check` failed (rc={fmt_proc.returncode}): {first_lines}",
+                    "Cargo.toml",
                 )
-
-    if rule.max_serve_core_rust_loc is not None:
-        serve_core_src = repo_root / "runtime" / "wrela-serve-core" / "src"
-        serve_core_loc = count_tree_lines(serve_core_src, ".rs", repo_root=repo_root)
-        checks["serve_core_rust_loc"] = serve_core_loc
-        if serve_core_loc > rule.max_serve_core_rust_loc:
-            _add_violation(
-                violations,
-                "max_serve_core_rust_loc",
-                f"runtime/wrela-serve-core/src LOC {serve_core_loc} exceeds ceiling {rule.max_serve_core_rust_loc}",
-                "runtime/wrela-serve-core/src",
-            )
 
     return {
         "phase": phase,
@@ -1887,6 +1871,41 @@ def run_self_test() -> int:
             "#![forbid(unsafe_code)]\npub mod kernel_id;\npub mod comparator;\n",
         )
         expect_fail("pub_mod_comparator_phase5", root, ["--strict"], "comparator_private")
+
+    # 11. Phase 5 read-only `cargo fmt --all -- --check` rejects unformatted Rust without mutating it
+    with tempfile.TemporaryDirectory(prefix="tcb_selftest_p5_fmt_") as td:
+        root = Path(td)
+        _build_synthetic_phase5(root)
+        unformatted = "#![forbid(unsafe_code)]\npub fn   serve(   )   {   }\n"
+        serve_lib = root / "runtime" / "wrela-serve-core" / "src" / "lib.rs"
+        serve_lib.write_text(unformatted, encoding="utf-8")
+        expect_fail("phase5_unformatted_rust_readonly", root, ["--strict"], "cargo_fmt")
+        after = serve_lib.read_text(encoding="utf-8")
+        if after != unformatted:
+            failures.append(
+                f"phase5_unformatted_rust_readonly: read-only check mutated {serve_lib}!"
+            )
+        else:
+            print("  PASS [readonly] phase5_unformatted_rust_not_mutated")
+
+        # Also verify deferred PR-5B `lex_roundtrip.rs` is allowed & reported in telemetry
+        serve_lib.write_text("#![forbid(unsafe_code)]\npub fn serve() {}\n", encoding="utf-8")
+        _write_file(
+            root,
+            "tcb/wrela-admit/src/lex_roundtrip.rs",
+            "pub fn verify_roundtrip() -> bool {\n    true\n}\n",
+        )
+        rc_rt, payload_rt = _run_cli_on(root, ["--strict"])
+        if rc_rt != 0 or not payload_rt.get("ok"):
+            failures.append(
+                f"phase5_deferred_lex_roundtrip_allowed: expected pass, got rc={rc_rt} violations={payload_rt.get('violations')}"
+            )
+        elif payload_rt.get("checks", {}).get("deferred_pr5b_lex_roundtrip_active") is not True:
+            failures.append(
+                f"phase5_deferred_lex_roundtrip_allowed: expected deferred_pr5b_lex_roundtrip_active=true, got {payload_rt.get('checks')}"
+            )
+        else:
+            print("  PASS [valid]   phase5_deferred_lex_roundtrip_allowed_and_reported")
 
     if failures:
         print("\nSELF-TEST FAILURES:", file=sys.stderr)

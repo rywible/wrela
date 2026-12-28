@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wrela_admit::json::{JsonValue, parse_json};
 use crate::scratch::{TempDirGuard, reject_path_overlapping_cas};
+use wrela_admit::json::{JsonValue, parse_json};
 
 /// Default wall-clock timeout for a single `wrela_intent_solver.py` invocation.
 pub const DEFAULT_INTENT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -68,12 +68,23 @@ impl Default for IntentOptions {
 /// Error returned when invoking or parsing `tooling/wrela-intent/wrela_intent_solver.py`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntentError {
-    MissingSolverScript { path: PathBuf },
-    MissingSpecFile { path: PathBuf },
+    MissingSolverScript {
+        path: PathBuf,
+    },
+    MissingSpecFile {
+        path: PathBuf,
+    },
     ScratchError(String),
-    SpawnFailed { message: String },
-    Timeout { timeout_ms: u64 },
-    SolverFailed { exit_code: Option<i32>, message: String },
+    SpawnFailed {
+        message: String,
+    },
+    Timeout {
+        timeout_ms: u64,
+    },
+    SolverFailed {
+        exit_code: Option<i32>,
+        message: String,
+    },
     ParseError(String),
 }
 
@@ -455,12 +466,18 @@ fn invoke_intent_solver(
             message: format!("failed to spawn '{}': {e}", python_exe.display()),
         })?;
 
-    let stdout_pipe = child.stdout.take().ok_or_else(|| IntentError::SpawnFailed {
-        message: "missing stdout pipe".to_string(),
-    })?;
-    let stderr_pipe = child.stderr.take().ok_or_else(|| IntentError::SpawnFailed {
-        message: "missing stderr pipe".to_string(),
-    })?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| IntentError::SpawnFailed {
+            message: "missing stdout pipe".to_string(),
+        })?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| IntentError::SpawnFailed {
+            message: "missing stderr pipe".to_string(),
+        })?;
 
     let out_handle = thread::spawn(move || {
         let mut buf = Vec::new();
@@ -643,8 +660,7 @@ fn normalize_non_integer_json_numbers(input: &str) -> String {
             i += 1;
             while i < len {
                 let c = bytes[i];
-                let is_exp_sign =
-                    matches!(c, b'+' | b'-') && matches!(bytes[i - 1], b'e' | b'E');
+                let is_exp_sign = matches!(c, b'+' | b'-') && matches!(bytes[i - 1], b'e' | b'E');
                 if c.is_ascii_digit() || c == b'.' || matches!(c, b'e' | b'E') || is_exp_sign {
                     i += 1;
                 } else {
@@ -701,13 +717,8 @@ pub fn parse_scaled_decimal_i64(
         JsonValue::Uint(u) => {
             Ok(i64::try_from((*u as i128).saturating_mul(mult)).unwrap_or(i64::MAX))
         }
-        JsonValue::Int(n) => Ok(
-            i64::try_from((*n as i128).saturating_mul(mult)).unwrap_or(if *n < 0 {
-                i64::MIN
-            } else {
-                i64::MAX
-            }),
-        ),
+        JsonValue::Int(n) => Ok(i64::try_from((*n as i128).saturating_mul(mult))
+            .unwrap_or(if *n < 0 { i64::MIN } else { i64::MAX })),
         JsonValue::Str(s) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
@@ -732,9 +743,7 @@ pub fn parse_scaled_decimal_i64(
                         Some(r) => (true, r),
                         None => (false, exp_raw.strip_prefix('+').unwrap_or(exp_raw)),
                     };
-                    if exp_digits.is_empty()
-                        || !exp_digits.bytes().all(|b| b.is_ascii_digit())
-                    {
+                    if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
                         return Err(IntentError::ParseError(format!(
                             "malformed scientific exponent in '{s}'"
                         )));
@@ -830,7 +839,9 @@ pub fn parse_scaled_decimal_i64(
 }
 
 fn opt_str(val: &JsonValue, key: &str) -> Option<String> {
-    val.get(key).and_then(JsonValue::as_str).map(ToString::to_string)
+    val.get(key)
+        .and_then(JsonValue::as_str)
+        .map(ToString::to_string)
 }
 
 fn str_or_empty(val: &JsonValue, key: &str) -> String {
@@ -858,7 +869,10 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
     let spec_name = str_or_empty(root, "spec_name");
     let spec_kind = str_or_empty(root, "spec_kind");
     let z3_version = str_or_empty(root, "z3_version");
-    let z3_queries = root.get("z3_queries").and_then(JsonValue::as_u64).unwrap_or(0);
+    let z3_queries = root
+        .get("z3_queries")
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(0);
     let elapsed_ms_hundredths =
         u64::try_from(parse_scaled_decimal_i64(root.get("elapsed_ms"), 2)?.max(0)).unwrap_or(0);
     let scratch_cleaned = root
@@ -873,7 +887,10 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
                 .get("smt_unsat_core")
                 .and_then(JsonValue::as_u64)
                 .unwrap_or(0),
-            smt_bounded: b.get("smt_bounded").and_then(JsonValue::as_u64).unwrap_or(0),
+            smt_bounded: b
+                .get("smt_bounded")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
             counterexample: b
                 .get("counterexample")
                 .and_then(JsonValue::as_u64)
@@ -890,7 +907,10 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
 
     let lean_certification = match root.get("lean_certification") {
         Some(lc) => LeanCertificationSummary {
-            enabled: lc.get("enabled").and_then(JsonValue::as_bool).unwrap_or(false),
+            enabled: lc
+                .get("enabled")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
             sandboxed: lc
                 .get("sandboxed")
                 .and_then(JsonValue::as_bool)
@@ -898,7 +918,10 @@ fn parse_meta(root: &JsonValue) -> Result<IntentMeta, IntentError> {
             checked: lc.get("checked").and_then(JsonValue::as_u64).unwrap_or(0),
             certified: lc.get("certified").and_then(JsonValue::as_u64).unwrap_or(0),
             failed: lc.get("failed").and_then(JsonValue::as_u64).unwrap_or(0),
-            elapsed_ms: lc.get("elapsed_ms").and_then(JsonValue::as_u64).unwrap_or(0),
+            elapsed_ms: lc
+                .get("elapsed_ms")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
         },
         None => LeanCertificationSummary::default(),
     };
@@ -986,7 +1009,10 @@ pub fn parse_probe_report(raw: JsonValue) -> Result<ProbeReport, IntentError> {
             category: str_or_empty(f, "category"),
             severity: str_or_empty(f, "severity"),
             target: str_or_empty(f, "target"),
-            certified: f.get("certified").and_then(JsonValue::as_bool).unwrap_or(false),
+            certified: f
+                .get("certified")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
             lean_certified: f
                 .get("lean_certified")
                 .and_then(JsonValue::as_bool)
@@ -1295,7 +1321,7 @@ mod tests {
             r#"{
                 "tool": "wrela_intent_solver",
                 "mode": "probe",
-                "spec_path": "specs/search_argmin.wrela",
+                "spec_path": "specs/algorithms/search_argmin.wrela",
                 "spec_name": "search_argmin",
                 "spec_kind": "spec",
                 "z3_version": "Z3 4.13",
@@ -1359,10 +1385,8 @@ mod tests {
 
     #[test]
     fn invoke_intent_solver_forwards_certify_lean_flag() {
-        let tmp = std::env::temp_dir().join(format!(
-            "wrela_intent_flag_fwd_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("wrela_intent_flag_fwd_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let solver_dir = tmp.join("tooling").join("wrela-intent");
         std::fs::create_dir_all(&solver_dir).unwrap();

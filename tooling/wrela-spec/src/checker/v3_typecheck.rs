@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::{
-    AssumeClause, BinOp, ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DefDecl,
-    EffectDecl, EnumDecl, EventDecl, Expr, ExternPortDecl, HandlerStmt, HyperBody,
-    HyperpropertyBlock, InductiveDecl, LValue, LValueSegment, MachineSpec, OnHandler, ParamDecl,
-    ProtocolBlock, PureSpec, RelateSpec, ReplyKind, SpecError, SpecFile, Spanned, StateDecl,
-    StreamSpec, StructDecl, TopItem, TypeExpr, VarDecl, VocabBlock, VocabItem,
+    AssumeClause, BinOp, ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DefDecl, EffectDecl,
+    EnumDecl, EventDecl, Expr, ExternPortDecl, HandlerStmt, HyperBody, HyperpropertyBlock,
+    InductiveDecl, LValue, LValueSegment, MachineSpec, OnHandler, ParamDecl, ProtocolBlock,
+    PureSpec, RelateSpec, ReplyKind, Spanned, SpecError, SpecFile, StateDecl, StreamSpec,
+    StructDecl, TopItem, TypeExpr, VarDecl, VocabBlock, VocabItem,
 };
 use crate::token::Span;
 
@@ -51,7 +51,9 @@ pub(super) enum Ty {
     Cert,
     Struct(String),
     Enum(String),
-    Principal { indexed: bool },
+    Principal {
+        indexed: bool,
+    },
     MachineInst(String),
     HyperRun,
     Region,
@@ -175,12 +177,12 @@ pub(super) fn resolve_ty(
         TypeExpr::Bitset { width } => {
             let w = match &width.node {
                 crate::ast::DimExpr::Lit(v) => *v,
-                crate::ast::DimExpr::Param(p) => *params.get(p).ok_or_else(|| {
-                    SpecError::UnboundIdent {
+                crate::ast::DimExpr::Param(p) => {
+                    *params.get(p).ok_or_else(|| SpecError::UnboundIdent {
                         span: width.span,
                         name: p.clone(),
-                    }
-                })?,
+                    })?
+                }
             };
             Ok(Ty::Bitset(w))
         }
@@ -281,7 +283,9 @@ pub(super) fn unify_types(a: &Ty, b: &Ty) -> Option<Ty> {
         (Ty::U8, Ty::U64) | (Ty::U64, Ty::U8) => Some(Ty::U64),
 
         // Bytes is Array<U8>
-        (Ty::Bytes, Ty::Array(e)) | (Ty::Array(e), Ty::Bytes) if matches!(**e, Ty::U8 | Ty::IntLit) => {
+        (Ty::Bytes, Ty::Array(e)) | (Ty::Array(e), Ty::Bytes)
+            if matches!(**e, Ty::U8 | Ty::IntLit) =>
+        {
             Some(Ty::Bytes)
         }
 
@@ -361,7 +365,10 @@ pub(super) fn validate_file_structure_and_cycles(
             TopItem::Compose(c) => reg_top(&c.name)?,
             TopItem::Crn(crn) => reg_top(&crn.name)?,
             TopItem::Hyperproperty(hp) => reg_top(&hp.name)?,
-            TopItem::Import(_) | TopItem::UseVocab(_) | TopItem::Deploy(_) | TopItem::Stratified(_) => {}
+            TopItem::Import(_)
+            | TopItem::UseVocab(_)
+            | TopItem::Deploy(_)
+            | TopItem::Stratified(_) => {}
         }
     }
 
@@ -707,8 +714,7 @@ impl<'a> TcEnv<'a> {
             env.vars.insert(pname.clone(), resolved);
         }
         for (pr_name, &indexed) in &ctx.principals {
-            env.vars
-                .insert(pr_name.clone(), Ty::Principal { indexed });
+            env.vars.insert(pr_name.clone(), Ty::Principal { indexed });
         }
         for ep in ctx.extern_ports.values() {
             env.register_extern_port(ep)?;
@@ -755,7 +761,12 @@ impl<'a> TcEnv<'a> {
             }
             let pty = resolve_ty(&p.ty, self.params, self.ctx)?;
             let val_ty = self.check_expr(&p.expr)?;
-            check_assignable(&val_ty, &pty, p.expr.span, &format!("param '{}'", p.name.node))?;
+            check_assignable(
+                &val_ty,
+                &pty,
+                p.expr.span,
+                &format!("param '{}'", p.name.node),
+            )?;
             self.vars.insert(p.name.node.clone(), pty);
         }
         Ok(())
@@ -790,7 +801,9 @@ impl<'a> TcEnv<'a> {
         if self.depth >= MAX_CHECK_DEPTH {
             return Err(SpecError::Parse {
                 span,
-                message: format!("expression typecheck nesting depth exceeds limit ({MAX_CHECK_DEPTH})"),
+                message: format!(
+                    "expression typecheck nesting depth exceeds limit ({MAX_CHECK_DEPTH})"
+                ),
             });
         }
         self.depth += 1;
@@ -1067,7 +1080,10 @@ impl<'a> TcEnv<'a> {
             Expr::Bit { target, index } => {
                 let t = self.check_expr(target)?;
                 let i = self.check_expr(index)?;
-                if !matches!(t, Ty::Bitset(_) | Ty::U64 | Ty::U8 | Ty::IntLit | Ty::ExternAtom) {
+                if !matches!(
+                    t,
+                    Ty::Bitset(_) | Ty::U64 | Ty::U8 | Ty::IntLit | Ty::ExternAtom
+                ) {
                     return Err(SpecError::Type {
                         span: target.span,
                         message: format!(
@@ -1087,7 +1103,10 @@ impl<'a> TcEnv<'a> {
             Expr::SetBit { target, index } | Expr::ClearBit { target, index } => {
                 let t = self.check_expr(target)?;
                 let i = self.check_expr(index)?;
-                if !matches!(t, Ty::Bitset(_) | Ty::U64 | Ty::U8 | Ty::IntLit | Ty::ExternAtom) {
+                if !matches!(
+                    t,
+                    Ty::Bitset(_) | Ty::U64 | Ty::U8 | Ty::IntLit | Ty::ExternAtom
+                ) {
                     return Err(SpecError::Type {
                         span: target.span,
                         message: format!(
@@ -1109,7 +1128,10 @@ impl<'a> TcEnv<'a> {
             }
             Expr::Popcount(inner) => {
                 let t = self.check_expr(inner)?;
-                if !matches!(t, Ty::Bitset(_) | Ty::U64 | Ty::U8 | Ty::IntLit | Ty::ExternAtom) {
+                if !matches!(
+                    t,
+                    Ty::Bitset(_) | Ty::U64 | Ty::U8 | Ty::IntLit | Ty::ExternAtom
+                ) {
                     return Err(SpecError::Type {
                         span: inner.span,
                         message: format!(
@@ -1125,7 +1147,10 @@ impl<'a> TcEnv<'a> {
                 if !t.is_unsigned_or_int() {
                     return Err(SpecError::Type {
                         span: inner.span,
-                        message: format!("log2(...) requires unsigned integer, found {}", t.describe()),
+                        message: format!(
+                            "log2(...) requires unsigned integer, found {}",
+                            t.describe()
+                        ),
                     });
                 }
                 Ok(Ty::U64)
@@ -1198,7 +1223,10 @@ impl<'a> TcEnv<'a> {
                 if !body_t.is_bool_like() {
                     return Err(SpecError::Type {
                         span: body.span,
-                        message: format!("count predicate must have type Bool, found {}", body_t.describe()),
+                        message: format!(
+                            "count predicate must have type Bool, found {}",
+                            body_t.describe()
+                        ),
                     });
                 }
                 Ok(Ty::U64)
@@ -1452,7 +1480,10 @@ impl<'a> TcEnv<'a> {
                         &act,
                         &exp,
                         a.span,
-                        &format!("enum variant '{}::{}' argument", enum_name.node, variant.node),
+                        &format!(
+                            "enum variant '{}::{}' argument",
+                            enum_name.node, variant.node
+                        ),
                     )?;
                 }
                 Ok(Ty::Enum(enum_name.node.clone()))
@@ -1472,12 +1503,20 @@ impl<'a> TcEnv<'a> {
             Expr::Expected(inner) => {
                 let t = self.check_expr(inner)?;
                 match t {
-                    Ty::Rat | Ty::Real | Ty::U64 | Ty::I64 | Ty::Fixed(_) | Ty::FixedAny | Ty::IntLit | Ty::RatOrInt => {
-                        Ok(Ty::Rat)
-                    }
+                    Ty::Rat
+                    | Ty::Real
+                    | Ty::U64
+                    | Ty::I64
+                    | Ty::Fixed(_)
+                    | Ty::FixedAny
+                    | Ty::IntLit
+                    | Ty::RatOrInt => Ok(Ty::Rat),
                     other => Err(SpecError::Type {
                         span: inner.span,
-                        message: format!("expected(...) requires numeric expression, found {}", other.describe()),
+                        message: format!(
+                            "expected(...) requires numeric expression, found {}",
+                            other.describe()
+                        ),
                     }),
                 }
             }
@@ -1655,7 +1694,12 @@ impl<'a> TcEnv<'a> {
             for (arg, param) in args.iter().zip(def_decl.params.iter()) {
                 let act = self.check_expr(arg)?;
                 let exp = resolve_ty(&param.ty, self.params, self.ctx)?;
-                check_assignable(&act, &exp, arg.span, &format!("argument '{}' to '{fname}'", param.name.node))?;
+                check_assignable(
+                    &act,
+                    &exp,
+                    arg.span,
+                    &format!("argument '{}' to '{fname}'", param.name.node),
+                )?;
             }
             return resolve_ty(&def_decl.ret_ty, self.params, self.ctx);
         }
@@ -1675,13 +1719,23 @@ impl<'a> TcEnv<'a> {
             for (arg, param) in args.iter().zip(ind_decl.params.iter()) {
                 let act = self.check_expr(arg)?;
                 let exp = resolve_ty(&param.ty, self.params, self.ctx)?;
-                check_assignable(&act, &exp, arg.span, &format!("argument '{}' to '{fname}'", param.name.node))?;
+                check_assignable(
+                    &act,
+                    &exp,
+                    arg.span,
+                    &format!("argument '{}' to '{fname}'", param.name.node),
+                )?;
             }
             return Ok(Ty::Bool);
         }
 
         // 3. Declared effect or event called as a trace predicate (e.g. `pg_commit(tx)`, `rmq_ack(tx)`).
-        if let Some(ptys) = self.effects.get(fname).cloned().or_else(|| self.events.get(fname).cloned()) {
+        if let Some(ptys) = self
+            .effects
+            .get(fname)
+            .cloned()
+            .or_else(|| self.events.get(fname).cloned())
+        {
             if args.len() != ptys.len() {
                 return Err(SpecError::Type {
                     span,
@@ -1808,7 +1862,10 @@ impl<'a> TcEnv<'a> {
                     Ty::RatOrInt => Ok(Ty::RatOrInt),
                     other => Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("abs(...) requires numeric argument, found {}", other.describe()),
+                        message: format!(
+                            "abs(...) requires numeric argument, found {}",
+                            other.describe()
+                        ),
                     }),
                 }
             }
@@ -1827,7 +1884,10 @@ impl<'a> TcEnv<'a> {
                     if !t.is_unsigned_or_int() {
                         return Err(SpecError::Type {
                             span: a.span,
-                            message: format!("pow_mod(...) requires unsigned integers, found {}", t.describe()),
+                            message: format!(
+                                "pow_mod(...) requires unsigned integers, found {}",
+                                t.describe()
+                            ),
                         });
                     }
                 }
@@ -1840,7 +1900,10 @@ impl<'a> TcEnv<'a> {
                     if !t.is_unsigned_or_int() {
                         return Err(SpecError::Type {
                             span: a.span,
-                            message: format!("mask_index(...) requires unsigned integers, found {}", t.describe()),
+                            message: format!(
+                                "mask_index(...) requires unsigned integers, found {}",
+                                t.describe()
+                            ),
                         });
                     }
                 }
@@ -1854,7 +1917,10 @@ impl<'a> TcEnv<'a> {
                     Ty::Array(_) | Ty::Bytes => Ok(Ty::U64),
                     other => Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("{fname}(...) requires Map or Array, found {}", other.describe()),
+                        message: format!(
+                            "{fname}(...) requires Map or Array, found {}",
+                            other.describe()
+                        ),
                     }),
                 }
             }
@@ -1869,7 +1935,10 @@ impl<'a> TcEnv<'a> {
                     }
                     other => Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("has_key(...) requires Map or Set, found {}", other.describe()),
+                        message: format!(
+                            "has_key(...) requires Map or Set, found {}",
+                            other.describe()
+                        ),
                     }),
                 }
             }
@@ -1879,12 +1948,20 @@ impl<'a> TcEnv<'a> {
                 let st = self.check_expr(&args[1])?;
                 match bt {
                     Ty::Bag(species) => {
-                        check_assignable(&st, &Ty::Enum(species), args[1].span, "bag_count species")?;
+                        check_assignable(
+                            &st,
+                            &Ty::Enum(species),
+                            args[1].span,
+                            "bag_count species",
+                        )?;
                         Ok(Ty::U64)
                     }
                     other => Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("bag_count(...) requires Bag<S>, found {}", other.describe()),
+                        message: format!(
+                            "bag_count(...) requires Bag<S>, found {}",
+                            other.describe()
+                        ),
                     }),
                 }
             }
@@ -1927,7 +2004,10 @@ impl<'a> TcEnv<'a> {
                 if !matches!(bt, Ty::Bag(_) | Ty::BagAny) {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("crn_step(...) first argument must be Bag<S>, found {}", bt.describe()),
+                        message: format!(
+                            "crn_step(...) first argument must be Bag<S>, found {}",
+                            bt.describe()
+                        ),
                     });
                 }
                 check_assignable(&rt, &Ty::Entropy, args[1].span, "crn_step entropy")?;
@@ -1979,7 +2059,10 @@ impl<'a> TcEnv<'a> {
                 if !n.is_unsigned_or_int() {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("attest(nonce) requires U64 nonce, found {}", n.describe()),
+                        message: format!(
+                            "attest(nonce) requires U64 nonce, found {}",
+                            n.describe()
+                        ),
                     });
                 }
                 if self.ctx.structs.contains_key("AttestReport") {
@@ -1995,7 +2078,10 @@ impl<'a> TcEnv<'a> {
                     if !t.is_index_type() {
                         return Err(SpecError::Type {
                             span: a.span,
-                            message: format!("mem_range(...) requires integer arguments, found {}", t.describe()),
+                            message: format!(
+                                "mem_range(...) requires integer arguments, found {}",
+                                t.describe()
+                            ),
                         });
                     }
                 }
@@ -2007,7 +2093,10 @@ impl<'a> TcEnv<'a> {
                 if !matches!(qt, Ty::Struct(_)) {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("{fname}(...) requires a quantum register struct, found {}", qt.describe()),
+                        message: format!(
+                            "{fname}(...) requires a quantum register struct, found {}",
+                            qt.describe()
+                        ),
                     });
                 }
                 Ok(Ty::U64)
@@ -2028,7 +2117,10 @@ impl<'a> TcEnv<'a> {
                 if !matches!(st, Ty::Spec(_)) {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("spec_behavior_id(...) requires Spec<L>, found {}", st.describe()),
+                        message: format!(
+                            "spec_behavior_id(...) requires Spec<L>, found {}",
+                            st.describe()
+                        ),
                     });
                 }
                 Ok(Ty::Bytes)
@@ -2039,7 +2131,10 @@ impl<'a> TcEnv<'a> {
                 if !matches!(st, Ty::Spec(_)) {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("spec_level(...) requires Spec<L>, found {}", st.describe()),
+                        message: format!(
+                            "spec_level(...) requires Spec<L>, found {}",
+                            st.describe()
+                        ),
                     });
                 }
                 Ok(Ty::U64)
@@ -2050,7 +2145,10 @@ impl<'a> TcEnv<'a> {
                 if !matches!(st, Ty::Spec(_)) {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("satisfies(...) first argument must be Spec<L>, found {}", st.describe()),
+                        message: format!(
+                            "satisfies(...) first argument must be Spec<L>, found {}",
+                            st.describe()
+                        ),
                     });
                 }
                 let _ = self.check_expr(&args[1])?;
@@ -2062,14 +2160,20 @@ impl<'a> TcEnv<'a> {
                 if !lt.is_unsigned_or_int() {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("satisfies_at_level level must be integer, found {}", lt.describe()),
+                        message: format!(
+                            "satisfies_at_level level must be integer, found {}",
+                            lt.describe()
+                        ),
                     });
                 }
                 let st = self.check_expr(&args[1])?;
                 if !matches!(st, Ty::Spec(_)) {
                     return Err(SpecError::Type {
                         span: args[1].span,
-                        message: format!("satisfies_at_level second argument must be Spec<L>, found {}", st.describe()),
+                        message: format!(
+                            "satisfies_at_level second argument must be Spec<L>, found {}",
+                            st.describe()
+                        ),
                     });
                 }
                 let _ = self.check_expr(&args[2])?;
@@ -2105,7 +2209,10 @@ impl<'a> TcEnv<'a> {
                 if !matches!(pt, Ty::Principal { .. }) {
                     return Err(SpecError::Type {
                         span: args[0].span,
-                        message: format!("blame(...) first argument must be Principal, found {}", pt.describe()),
+                        message: format!(
+                            "blame(...) first argument must be Principal, found {}",
+                            pt.describe()
+                        ),
                     });
                 }
                 let _ = self.check_expr(&args[1])?;
@@ -2360,7 +2467,12 @@ impl<'a> TcEnv<'a> {
     }
 }
 
-fn check_arity(name: &str, args: &[Spanned<Expr>], expected: usize, span: Span) -> Result<(), SpecError> {
+fn check_arity(
+    name: &str,
+    args: &[Spanned<Expr>],
+    expected: usize,
+    span: Span,
+) -> Result<(), SpecError> {
     if args.len() != expected {
         return Err(SpecError::Type {
             span,
@@ -2375,9 +2487,13 @@ fn check_arity(name: &str, args: &[Spanned<Expr>], expected: usize, span: Span) 
 
 fn check_len_operand(ty: &Ty, span: Span) -> Result<(), SpecError> {
     match ty {
-        Ty::Array(_) | Ty::Bytes | Ty::Map(_, _) | Ty::Set(_) | Ty::Bag(_) | Ty::BagAny | Ty::ExternAtom => {
-            Ok(())
-        }
+        Ty::Array(_)
+        | Ty::Bytes
+        | Ty::Map(_, _)
+        | Ty::Set(_)
+        | Ty::Bag(_)
+        | Ty::BagAny
+        | Ty::ExternAtom => Ok(()),
         other => Err(SpecError::Type {
             span,
             message: format!(
@@ -2406,7 +2522,10 @@ fn check_sum_collection(ty: &Ty, span: Span) -> Result<Ty, SpecError> {
         Ty::Bytes => Ok(Ty::U64),
         other => Err(SpecError::Type {
             span,
-            message: format!("sum(...) requires Array or Bytes, found {}", other.describe()),
+            message: format!(
+                "sum(...) requires Array or Bytes, found {}",
+                other.describe()
+            ),
         }),
     }
 }
@@ -2704,10 +2823,7 @@ pub(super) fn typecheck_inductive_decl(
     Ok(())
 }
 
-fn typecheck_assume_clause(
-    a: &AssumeClause,
-    env: &mut TcEnv<'_>,
-) -> Result<(), SpecError> {
+fn typecheck_assume_clause(a: &AssumeClause, env: &mut TcEnv<'_>) -> Result<(), SpecError> {
     // Reject contradictory `assume false` (or any statically-false literal predicate)!
     if eval_const_bool_simple(&a.expr.node, env.params) == Some(false) {
         return Err(SpecError::DeadGuard {
@@ -2723,7 +2839,10 @@ fn typecheck_assume_clause(
     if !t.is_bool_like() {
         return Err(SpecError::Type {
             span: a.expr.span,
-            message: format!("'assume' clause must have type Bool, found {}", t.describe()),
+            message: format!(
+                "'assume' clause must have type Bool, found {}",
+                t.describe()
+            ),
         });
     }
     Ok(())
@@ -2821,7 +2940,9 @@ pub(super) fn typecheck_pure_spec(
             });
         }
         env.vars.insert(ent.name.node.clone(), Ty::Entropy);
-        hyper_fields.fields.insert(ent.name.node.clone(), Ty::Entropy);
+        hyper_fields
+            .fields
+            .insert(ent.name.node.clone(), Ty::Entropy);
     }
 
     // Typecheck `require` BEFORE bringing `output`s into scope (outputs cannot appear in requires).
@@ -2830,7 +2951,10 @@ pub(super) fn typecheck_pure_spec(
         if !t.is_bool_like() {
             return Err(SpecError::Type {
                 span: req.span,
-                message: format!("'require' clause must have type Bool, found {}", t.describe()),
+                message: format!(
+                    "'require' clause must have type Bool, found {}",
+                    t.describe()
+                ),
             });
         }
     }
@@ -2852,7 +2976,10 @@ pub(super) fn typecheck_pure_spec(
         if !t.is_bool_like() {
             return Err(SpecError::Type {
                 span: ens.span,
-                message: format!("'ensure' clause must have type Bool, found {}", t.describe()),
+                message: format!(
+                    "'ensure' clause must have type Bool, found {}",
+                    t.describe()
+                ),
             });
         }
     }
@@ -3064,7 +3191,10 @@ pub(super) fn typecheck_stream_spec(
         if !t.is_bool_like() {
             return Err(SpecError::Type {
                 span: inv.span,
-                message: format!("stream invariant must have type Bool, found {}", t.describe()),
+                message: format!(
+                    "stream invariant must have type Bool, found {}",
+                    t.describe()
+                ),
             });
         }
     }
@@ -3276,7 +3406,10 @@ pub(super) fn typecheck_protocol_block(
         if !t.is_bool_like() {
             return Err(SpecError::Type {
                 span: inv.span,
-                message: format!("protocol invariant must have type Bool, found {}", t.describe()),
+                message: format!(
+                    "protocol invariant must have type Bool, found {}",
+                    t.describe()
+                ),
             });
         }
     }
@@ -3518,7 +3651,10 @@ pub(super) fn typecheck_compose_spec(
                 act_ty,
                 &exp_ty,
                 arg_name.span,
-                &format!("route argument '{}' to '{}.{}'", arg_name.node, r.dst_alias.node, r.dst_handler.node),
+                &format!(
+                    "route argument '{}' to '{}.{}'",
+                    arg_name.node, r.dst_alias.node, r.dst_handler.node
+                ),
             )?;
         }
         route_edges
@@ -3619,7 +3755,11 @@ pub(super) fn typecheck_compose_spec(
                 ),
             });
         };
-        if !src_m.effects.iter().any(|e| e.name.node == ee.src_effect.node) {
+        if !src_m
+            .effects
+            .iter()
+            .any(|e| e.name.node == ee.src_effect.node)
+        {
             return Err(SpecError::InvalidComposition {
                 span: ee.src_effect.span,
                 message: format!(
@@ -3659,7 +3799,16 @@ pub(super) fn typecheck_compose_spec(
         let ut = ut?;
         if !matches!(
             ut,
-            Ty::U64 | Ty::I64 | Ty::Rat | Ty::Real | Ty::Fixed(_) | Ty::FixedAny | Ty::IntLit | Ty::NegIntLit | Ty::NonNegInt | Ty::RatOrInt
+            Ty::U64
+                | Ty::I64
+                | Ty::Rat
+                | Ty::Real
+                | Ty::Fixed(_)
+                | Ty::FixedAny
+                | Ty::IntLit
+                | Ty::NegIntLit
+                | Ty::NonNegInt
+                | Ty::RatOrInt
         ) {
             return Err(SpecError::Type {
                 span: u.expr.span,
@@ -3723,7 +3872,10 @@ pub(super) fn typecheck_compose_spec(
         if !t.is_bool_like() {
             return Err(SpecError::Type {
                 span: inv.span,
-                message: format!("compose invariant must have type Bool, found {}", t.describe()),
+                message: format!(
+                    "compose invariant must have type Bool, found {}",
+                    t.describe()
+                ),
             });
         }
     }
@@ -3816,7 +3968,10 @@ pub(super) fn typecheck_crn_spec(
     if crn.populations.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: crn.span,
-            message: format!("crn '{}' must declare at least one 'population'", crn.name.node),
+            message: format!(
+                "crn '{}' must declare at least one 'population'",
+                crn.name.node
+            ),
         });
     }
 

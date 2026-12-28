@@ -53,62 +53,203 @@ pub fn spec_v3_meta_to_json(meta: &ExtendedSpecMeta) -> JsonValue {
         .map(|ep| {
             JsonValue::object(vec![
                 ("name", JsonValue::from(ep.name.as_str())),
-                ("effects", JsonValue::Array(ep.effects.iter().map(|s| JsonValue::from(s.as_str())).collect())),
-                ("events", JsonValue::Array(ep.events.iter().map(|s| JsonValue::from(s.as_str())).collect())),
-                ("assumptions", JsonValue::Array(ep.assumptions.iter().map(|s| JsonValue::from(s.as_str())).collect())),
+                (
+                    "effects",
+                    JsonValue::Array(
+                        ep.effects
+                            .iter()
+                            .map(|s| JsonValue::from(s.as_str()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "events",
+                    JsonValue::Array(
+                        ep.events
+                            .iter()
+                            .map(|s| JsonValue::from(s.as_str()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "assumptions",
+                    JsonValue::Array(
+                        ep.assumptions
+                            .iter()
+                            .map(|s| JsonValue::from(s.as_str()))
+                            .collect(),
+                    ),
+                ),
             ])
         })
         .collect();
 
-    let deploy_telemetry = meta.deploy_telemetry.as_ref().map_or(JsonValue::Null, |tel| {
-        JsonValue::object(vec![
-            ("retention_secs", JsonValue::Uint(tel.retention_secs)),
-            ("retention_ns", JsonValue::Uint(tel.retention_ns)),
-            ("max_size_bytes", JsonValue::Uint(tel.max_size_bytes)),
-            ("replays", JsonValue::from(tel.replays.as_str())),
-            ("sink", JsonValue::from(tel.sink.as_str())),
-            ("sink_endpoint", opt_str(tel.sink_endpoint.as_deref())),
-        ])
-    });
+    let deploy_telemetry = meta
+        .deploy_telemetry
+        .as_ref()
+        .map_or(JsonValue::Null, |tel| {
+            JsonValue::object(vec![
+                ("retention_secs", JsonValue::Uint(tel.retention_secs)),
+                ("retention_ns", JsonValue::Uint(tel.retention_ns)),
+                ("max_size_bytes", JsonValue::Uint(tel.max_size_bytes)),
+                ("replays", JsonValue::from(tel.replays.as_str())),
+                ("sink", JsonValue::from(tel.sink.as_str())),
+                ("sink_endpoint", opt_str(tel.sink_endpoint.as_deref())),
+            ])
+        });
 
-    let deploy_topology = meta.deploy_topology.as_ref().map_or(JsonValue::Null, |topo| {
-        JsonValue::object(vec![
-            ("nodes", opt_u64(topo.nodes)),
-            ("replicas", JsonValue::object(topo.replicas.iter().map(|(k, v)| (k.as_str(), JsonValue::Uint(*v))).collect())),
-            ("failure_domains", opt_str(topo.failure_domains.as_deref())),
-            ("placements", JsonValue::Array(topo.placements.iter().map(|(r, t)| JsonValue::object(vec![("role", JsonValue::from(r.as_str())), ("target", JsonValue::from(t.as_str()))])).collect())),
-            ("transports", JsonValue::Array(topo.transports.iter().map(|(s, p)| JsonValue::object(vec![("scope", JsonValue::from(s.as_str())), ("protocol", JsonValue::from(p.as_str()))])).collect())),
-            ("coord", topo.coord.map_or(JsonValue::Null, |(x, y)| JsonValue::Array(vec![JsonValue::Uint(x), JsonValue::Uint(y)]))),
-            ("neighborhood", opt_u64(topo.neighborhood)),
-            ("max_wire_length", opt_u64(topo.max_wire_length)),
-        ])
-    });
+    let deploy_topology = meta
+        .deploy_topology
+        .as_ref()
+        .map_or(JsonValue::Null, |topo| {
+            JsonValue::object(vec![
+                ("nodes", opt_u64(topo.nodes)),
+                (
+                    "replicas",
+                    JsonValue::object(
+                        topo.replicas
+                            .iter()
+                            .map(|(k, v)| (k.as_str(), JsonValue::Uint(*v)))
+                            .collect(),
+                    ),
+                ),
+                ("failure_domains", opt_str(topo.failure_domains.as_deref())),
+                (
+                    "placements",
+                    JsonValue::Array(
+                        topo.placements
+                            .iter()
+                            .map(|(r, t)| {
+                                JsonValue::object(vec![
+                                    ("role", JsonValue::from(r.as_str())),
+                                    ("target", JsonValue::from(t.as_str())),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
+                    "transports",
+                    JsonValue::Array(
+                        topo.transports
+                            .iter()
+                            .map(|(s, p)| {
+                                JsonValue::object(vec![
+                                    ("scope", JsonValue::from(s.as_str())),
+                                    ("protocol", JsonValue::from(p.as_str())),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
+                    "coord",
+                    topo.coord.map_or(JsonValue::Null, |(x, y)| {
+                        JsonValue::Array(vec![JsonValue::Uint(x), JsonValue::Uint(y)])
+                    }),
+                ),
+                ("neighborhood", opt_u64(topo.neighborhood)),
+                ("max_wire_length", opt_u64(topo.max_wire_length)),
+            ])
+        });
 
-    let deploy_optimize = meta.deploy_optimize.as_ref().map_or(JsonValue::Null, |opt| {
-        JsonValue::object(vec![
-            ("is_pareto", JsonValue::Bool(opt.is_pareto)),
-            ("goals", JsonValue::Array(opt.goals.iter().map(|(d, m)| JsonValue::object(vec![("direction", JsonValue::from(d.as_str())), ("metric", JsonValue::from(m.as_str()))])).collect())),
-            ("critics", JsonValue::Array(opt.critics.iter().map(|c| JsonValue::from(c.as_str())).collect())),
-        ])
-    });
+    let deploy_optimize = meta
+        .deploy_optimize
+        .as_ref()
+        .map_or(JsonValue::Null, |opt| {
+            JsonValue::object(vec![
+                ("is_pareto", JsonValue::Bool(opt.is_pareto)),
+                (
+                    "goals",
+                    JsonValue::Array(
+                        opt.goals
+                            .iter()
+                            .map(|(d, m)| {
+                                JsonValue::object(vec![
+                                    ("direction", JsonValue::from(d.as_str())),
+                                    ("metric", JsonValue::from(m.as_str())),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
+                    "critics",
+                    JsonValue::Array(
+                        opt.critics
+                            .iter()
+                            .map(|c| JsonValue::from(c.as_str()))
+                            .collect(),
+                    ),
+                ),
+            ])
+        });
 
     JsonValue::object(vec![
         ("is_v3_plus", JsonValue::Bool(meta.is_v3_plus)),
-        ("has_v3_plus_behavior", JsonValue::Bool(meta.has_v3_plus_behavior)),
-        ("has_v3_plus_deploy", JsonValue::Bool(meta.has_v3_plus_deploy)),
-        ("spec_kind", JsonValue::from(extended_spec_kind_str(meta.spec_kind))),
-        ("stratification_level", JsonValue::Uint(meta.stratification_level)),
-        ("secret_fields", JsonValue::Array(meta.secret_fields.iter().map(|s| JsonValue::from(s.as_str())).collect())),
-        ("secret_word_indices", JsonValue::Array(meta.secret_word_indices.iter().copied().map(JsonValue::from).collect())),
-        ("linear_types", JsonValue::Array(meta.linear_types.iter().map(|s| JsonValue::from(s.as_str())).collect())),
+        (
+            "has_v3_plus_behavior",
+            JsonValue::Bool(meta.has_v3_plus_behavior),
+        ),
+        (
+            "has_v3_plus_deploy",
+            JsonValue::Bool(meta.has_v3_plus_deploy),
+        ),
+        (
+            "spec_kind",
+            JsonValue::from(extended_spec_kind_str(meta.spec_kind)),
+        ),
+        (
+            "stratification_level",
+            JsonValue::Uint(meta.stratification_level),
+        ),
+        (
+            "secret_fields",
+            JsonValue::Array(
+                meta.secret_fields
+                    .iter()
+                    .map(|s| JsonValue::from(s.as_str()))
+                    .collect(),
+            ),
+        ),
+        (
+            "secret_word_indices",
+            JsonValue::Array(
+                meta.secret_word_indices
+                    .iter()
+                    .copied()
+                    .map(JsonValue::from)
+                    .collect(),
+            ),
+        ),
+        (
+            "linear_types",
+            JsonValue::Array(
+                meta.linear_types
+                    .iter()
+                    .map(|s| JsonValue::from(s.as_str()))
+                    .collect(),
+            ),
+        ),
         ("extern_ports", JsonValue::Array(extern_ports)),
-        ("vocab_imports", JsonValue::Array(meta.vocab_imports.iter().map(|s| JsonValue::from(s.as_str())).collect())),
+        (
+            "vocab_imports",
+            JsonValue::Array(
+                meta.vocab_imports
+                    .iter()
+                    .map(|s| JsonValue::from(s.as_str()))
+                    .collect(),
+            ),
+        ),
         ("has_critic", JsonValue::Bool(meta.has_critic)),
         ("target_isa", opt_str(meta.target_isa.as_deref())),
         ("recover_steps", opt_u64(meta.recover_steps)),
         ("productive_stream", JsonValue::Bool(meta.productive_stream)),
         ("has_hyperproperty", JsonValue::Bool(meta.has_hyperproperty)),
-        ("has_persist_barrier", JsonValue::Bool(meta.has_persist_barrier)),
+        (
+            "has_persist_barrier",
+            JsonValue::Bool(meta.has_persist_barrier),
+        ),
         ("has_ode", JsonValue::Bool(meta.has_ode)),
         ("erased_bits_budget", opt_u64(meta.erased_bits_budget)),
         ("queries_budget", opt_u64(meta.queries_budget)),
@@ -148,7 +289,14 @@ pub fn validate_stage2_cost_ceiling(cost_bound: &CostBound, label: &str) -> Resu
 pub fn cmd_refute(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--spec", "--solution-lean", "--solution-export", "--stdlib", "--cas", "--root"],
+        &[
+            "--spec",
+            "--solution-lean",
+            "--solution-export",
+            "--stdlib",
+            "--cas",
+            "--root",
+        ],
         &["--json"],
     )?;
     f.ensure_max_positionals(1, "refute")?;
@@ -163,7 +311,9 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
         return Err("specify exactly one of --solution-lean or --solution-export, not both".into());
     }
     if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none() {
-        return Err("must specify either --solution-lean <file> or --solution-export <file>".into());
+        return Err(
+            "must specify either --solution-lean <file> or --solution-export <file>".into(),
+        );
     }
 
     let root = resolve_repo_root(f.flag_str("--root"));
@@ -171,7 +321,8 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
     let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
     reject_unlowered_v3_behavior(&checked, "refute")?;
-    let loaded_stdlib = load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
+    let loaded_stdlib =
+        load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
 
     let (challenge_lean, req_const) = if checked.v3_meta.has_v3_plus_behavior {
         let ch = checked
@@ -255,7 +406,14 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
 pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--v2-receipt", "--receipt", "--spec", "--trusted-source-kernel-id", "--cas", "--root"],
+        &[
+            "--v2-receipt",
+            "--receipt",
+            "--spec",
+            "--trusted-source-kernel-id",
+            "--cas",
+            "--root",
+        ],
         &["--json"],
     )?;
     f.ensure_max_positionals(1, "lift-receipt")?;
@@ -269,7 +427,11 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("invalid v2 receipt digest '{raw_receipt}': {e}"))?;
 
     let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
-        (Some(_), Some(_)) => return Err("specify either --spec <file.wrela> or positional <file.wrela>, not both".into()),
+        (Some(_), Some(_)) => {
+            return Err(
+                "specify either --spec <file.wrela> or positional <file.wrela>, not both".into(),
+            );
+        }
         (Some(s), None) => s,
         (None, Some(s)) => s.as_str(),
         (None, None) => return Err("missing required option '--spec'".into()),
@@ -310,8 +472,10 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
     let tmp = TempDirGuard::create("cli_lift")?;
     let ch_path = tmp.path().join("Challenge.lean");
     let sol_path = tmp.path().join("Solution.lean");
-    fs::write(&ch_path, &challenge_lean).map_err(|e| format!("failed to write lift Challenge.lean: {e}"))?;
-    fs::write(&sol_path, &solution_lean).map_err(|e| format!("failed to write lift Solution.lean: {e}"))?;
+    fs::write(&ch_path, &challenge_lean)
+        .map_err(|e| format!("failed to write lift Challenge.lean: {e}"))?;
+    fs::write(&sol_path, &solution_lean)
+        .map_err(|e| format!("failed to write lift Solution.lean: {e}"))?;
 
     let mut admit_args = vec![
         "lift".to_string(),
@@ -370,7 +534,14 @@ pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
 pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--bin", "--cost", "--solution-lean", "--name", "--cas", "--root"],
+        &[
+            "--bin",
+            "--cost",
+            "--solution-lean",
+            "--name",
+            "--cas",
+            "--root",
+        ],
         &["--json"],
     )?;
     f.ensure_no_positionals("admit-compiler")?;
@@ -379,8 +550,8 @@ pub fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let bin_path = f.req_str("--bin")?;
     let _ = read_program_file(Path::new(bin_path)).map_err(|e| e.to_string())?;
-    let cost_bound = CostBound::parse(f.req_str("--cost")?)
-        .map_err(|e| format!("invalid --cost: {e}"))?;
+    let cost_bound =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
     validate_stage2_cost_ceiling(&cost_bound, "compiler")?;
     let sol_path = f.req_str("--solution-lean")?;
 

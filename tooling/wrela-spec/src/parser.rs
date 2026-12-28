@@ -2,18 +2,18 @@ use crate::ast::{
     AssumeClause, AtMostClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm,
     ChannelDecl, ChannelMode, ChunkStmt, ComposeEnsureClause, ComposeSpec, CriticBlock,
     CriticMetric, CrnRuleDecl, CrnSpec, DeadlineClause, DefDecl, DefaultEntry, DefaultKind,
-    DefaultsBlock, DeployBlock, DeployMetricValue,
-    DeployRequireClause, DimExpr, Durability, DurationLit, DurationUnit, EffectDecl, EnumDecl,
-    EnumVariantDecl, EntropyDecl, EventDecl, ExposeEffectDecl, ExposeHandlerDecl, Expr,
-    ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
-    ImportDecl, InductiveDecl, InductiveRule, LValue, LValueSegment, MachineSpec, NetworkModel,
-    NewChannelDecl, OdeClause, OnHandler, OptDirection, OptGoal, OptimizeClause, ParamDecl,
-    PickTiePolicy, PlacementEntry, PopulationDecl, PrincipalDecl, ProtocolBlock, ProtocolStep,
-    PureSpec, PureTiePolicy, RatLit, RecoverClause, RelateSpec, ReplyKind, RoundtripClause,
-    RouteDecl, Secrecy, SizeLit, SizeUnit, SpawnDecl, SpecError, SpecFile, Spanned, StateDecl,
-    StratifiedDecl, StreamChunk, StreamSpec, StructDecl, TargetClause, TargetOpt, TargetOptValue,
-    TelemetryBlock, TopItem, TopologyBlock, TransportEntry, TypeExpr, UseDecl, UseVocabDecl,
-    UtilityDecl, VarDecl, VocabBlock, VocabItem, WithinStepsBound, WithinStepsClause,
+    DefaultsBlock, DeployBlock, DeployMetricValue, DeployRequireClause, DimExpr, Durability,
+    DurationLit, DurationUnit, EffectDecl, EntropyDecl, EnumDecl, EnumVariantDecl, EventDecl,
+    ExposeEffectDecl, ExposeHandlerDecl, Expr, ExternPortDecl, FaultModel, HandlerStmt, HyperBody,
+    HyperClause, HyperpropertyBlock, ImportDecl, InductiveDecl, InductiveRule, LValue,
+    LValueSegment, MachineSpec, NetworkModel, NewChannelDecl, OdeClause, OnHandler, OptDirection,
+    OptGoal, OptimizeClause, ParamDecl, PickTiePolicy, PlacementEntry, PopulationDecl,
+    PrincipalDecl, ProtocolBlock, ProtocolStep, PureSpec, PureTiePolicy, RatLit, RecoverClause,
+    RelateSpec, ReplyKind, RoundtripClause, RouteDecl, Secrecy, SizeLit, SizeUnit, Spanned,
+    SpawnDecl, SpecError, SpecFile, StateDecl, StratifiedDecl, StreamChunk, StreamSpec, StructDecl,
+    TargetClause, TargetOpt, TargetOptValue, TelemetryBlock, TopItem, TopologyBlock,
+    TransportEntry, TypeExpr, UseDecl, UseVocabDecl, UtilityDecl, VarDecl, VocabBlock, VocabItem,
+    WithinStepsBound, WithinStepsClause,
 };
 use crate::token::{Span, Token, TokenKind, tokenize, tokenize_bytes};
 
@@ -171,12 +171,7 @@ impl<'a> Parser<'a> {
             TokenKind::Shr => {
                 let tok = self.bump();
                 let first = Span::new(tok.span.line, tok.span.col, tok.span.offset, 1);
-                let second = Span::new(
-                    tok.span.line,
-                    tok.span.col + 1,
-                    tok.span.offset + 1,
-                    1,
-                );
+                let second = Span::new(tok.span.line, tok.span.col + 1, tok.span.offset + 1, 1);
                 self.pending_gt = Some(Token {
                     kind: TokenKind::Gt,
                     span: second,
@@ -595,7 +590,10 @@ impl<'a> Parser<'a> {
                 TokenKind::KwLabel => {
                     let ls = self.bump().span;
                     let text = self.expect_string("label")?;
-                    items.push(VocabItem::Label(Spanned::new(text.node, ls.merge(text.span))));
+                    items.push(VocabItem::Label(Spanned::new(
+                        text.node,
+                        ls.merge(text.span),
+                    )));
                 }
                 _ => {
                     let tok = self.peek();
@@ -1323,10 +1321,7 @@ impl<'a> Parser<'a> {
                     let tok = self.peek();
                     return Err(SpecError::Parse {
                         span: tok.span,
-                        message: format!(
-                            "unexpected token {:?} inside 'on chunk' block",
-                            tok.kind
-                        ),
+                        message: format!("unexpected token {:?} inside 'on chunk' block", tok.kind),
                     });
                 }
             }
@@ -1405,10 +1400,7 @@ impl<'a> Parser<'a> {
                     let tok = self.peek();
                     return Err(SpecError::Parse {
                         span: tok.span,
-                        message: format!(
-                            "unexpected token {:?} inside 'machine' block",
-                            tok.kind
-                        ),
+                        message: format!("unexpected token {:?} inside 'machine' block", tok.kind),
                     });
                 }
             }
@@ -1477,10 +1469,7 @@ impl<'a> Parser<'a> {
                     let tok = self.peek();
                     return Err(SpecError::Parse {
                         span: tok.span,
-                        message: format!(
-                            "unexpected token {:?} inside 'protocol' block",
-                            tok.kind
-                        ),
+                        message: format!("unexpected token {:?} inside 'protocol' block", tok.kind),
                     });
                 }
             }
@@ -1784,10 +1773,7 @@ impl<'a> Parser<'a> {
                     let tok = self.peek();
                     return Err(SpecError::Parse {
                         span: tok.span,
-                        message: format!(
-                            "unexpected token {:?} inside 'compose' block",
-                            tok.kind
-                        ),
+                        message: format!("unexpected token {:?} inside 'compose' block", tok.kind),
                     });
                 }
             }
@@ -2122,10 +2108,7 @@ impl<'a> Parser<'a> {
                     let tok = self.peek();
                     return Err(SpecError::Parse {
                         span: tok.span,
-                        message: format!(
-                            "unexpected token {:?} inside 'deploy' block",
-                            tok.kind
-                        ),
+                        message: format!("unexpected token {:?} inside 'deploy' block", tok.kind),
                     });
                 }
             }
@@ -2255,10 +2238,7 @@ impl<'a> Parser<'a> {
             _ => {
                 return Err(SpecError::Parse {
                     span: tok.span,
-                    message: format!(
-                        "expected 'minimize' or 'maximize', found {:?}",
-                        tok.kind
-                    ),
+                    message: format!("expected 'minimize' or 'maximize', found {:?}", tok.kind),
                 });
             }
         };
@@ -2351,10 +2331,7 @@ impl<'a> Parser<'a> {
                     let tok = self.peek();
                     return Err(SpecError::Parse {
                         span: tok.span,
-                        message: format!(
-                            "unexpected token {:?} inside 'critic' block",
-                            tok.kind
-                        ),
+                        message: format!("unexpected token {:?} inside 'critic' block", tok.kind),
                     });
                 }
             }
@@ -2623,10 +2600,7 @@ impl<'a> Parser<'a> {
                     let tok = self.peek();
                     return Err(SpecError::Parse {
                         span: tok.span,
-                        message: format!(
-                            "unexpected token {:?} inside 'topology' block",
-                            tok.kind
-                        ),
+                        message: format!("unexpected token {:?} inside 'topology' block", tok.kind),
                     });
                 }
             }
@@ -2777,7 +2751,10 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
-    fn parse_expr_list_until(&mut self, closing: &TokenKind) -> Result<Vec<Spanned<Expr>>, SpecError> {
+    fn parse_expr_list_until(
+        &mut self,
+        closing: &TokenKind,
+    ) -> Result<Vec<Spanned<Expr>>, SpecError> {
         let mut exprs = Vec::new();
         let prev = self.allow_struct_lit;
         self.allow_struct_lit = true;
@@ -2940,9 +2917,7 @@ impl<'a> Parser<'a> {
         }
         if segments.is_empty() {
             Ok(LValue::Var(base))
-        } else if segments.len() == 1
-            && matches!(segments.first(), Some(LValueSegment::Index(_)))
-        {
+        } else if segments.len() == 1 && matches!(segments.first(), Some(LValueSegment::Index(_))) {
             let LValueSegment::Index(index) = segments.into_iter().next().unwrap() else {
                 unreachable!()
             };
@@ -4637,10 +4612,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::LParen, "'('")?;
                 let target = self.parse_expr()?;
                 let end = self.expect(&TokenKind::RParen, "')'")?;
-                Ok(Spanned::new(
-                    Expr::Log2(Box::new(target)),
-                    start.merge(end),
-                ))
+                Ok(Spanned::new(Expr::Log2(Box::new(target)), start.merge(end)))
             }
             TokenKind::KwCount => {
                 let start = self.bump().span;

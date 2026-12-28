@@ -902,7 +902,7 @@ def self_test() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Exact canonical WrelaSpec Lean literal for specs/v2/payment_gateway.wrela
+# Exact canonical WrelaSpec Lean literal for specs/machines/payment_gateway.wrela
 # ---------------------------------------------------------------------------
 
 GW_SEATS_SPEC_LEAN = """{ fields := [{ wordCount := 1, durable := true, initWords := some [0#64] }],
@@ -1949,7 +1949,7 @@ private theorem gwLedger_non_vacuous_init : machineSpecNonVacuousInit gwLedgerSp
           (Or.inr (Or.inr ⟨Or.inl rfl, Or.inl (by decide)⟩)),
         rfl, hdom0, by decide⟩⟩
 
-/-- `specs/v2/payment_gateway.wrela` with `gw_ledger.bal = [100, 0, 0, 0]` satisfies hardened
+/-- `specs/machines/payment_gateway.wrela` with `gw_ledger.bal = [100, 0, 0, 0]` satisfies hardened
     init-reachable constitutional non-vacuity (`WrelaCore.Constitution.NonVacuous` /
     `composeSpecNonVacuousInit`):
     - `init = [0, 100, 0, 0, 0]` satisfies `bal[1] = 0 == popcount(0) * 10`;

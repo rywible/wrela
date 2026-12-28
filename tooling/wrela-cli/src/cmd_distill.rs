@@ -40,9 +40,9 @@ fn parse_spec_proof_pairs(raw: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> 
         if trimmed.is_empty() {
             continue;
         }
-        let (spec_s, proof_s) = trimmed.split_once(':').ok_or_else(|| {
-            format!("expected <spec.wrela>:<proof.lean> pair, got '{trimmed}'")
-        })?;
+        let (spec_s, proof_s) = trimmed
+            .split_once(':')
+            .ok_or_else(|| format!("expected <spec.wrela>:<proof.lean> pair, got '{trimmed}'"))?;
         out.push((PathBuf::from(spec_s.trim()), PathBuf::from(proof_s.trim())));
     }
     Ok(out)
@@ -149,8 +149,7 @@ fn parse_cost_spec(raw: &str) -> Result<CostBound, String> {
     if p.is_file() {
         let txt = fs::read_to_string(p)
             .map_err(|e| format!("failed to read cost file {}: {e}", p.display()))?;
-        CostBound::parse(txt.trim())
-            .map_err(|e| format!("invalid cost file {}: {e}", p.display()))
+        CostBound::parse(txt.trim()).map_err(|e| format!("invalid cost file {}: {e}", p.display()))
     } else {
         CostBound::parse(raw).map_err(|e| format!("invalid cost '{raw}': {e}"))
     }
@@ -162,7 +161,10 @@ pub fn validate_append_baseline_reuse(
     behavior_id: BehaviorId,
     baseline_stdlib_digest: Option<Digest>,
 ) -> Result<(), String> {
-    if existing.manifest.spec_behavior_ids.contains(&to_admit_behavior_id(behavior_id))
+    if existing
+        .manifest
+        .spec_behavior_ids
+        .contains(&to_admit_behavior_id(behavior_id))
         && baseline_stdlib_digest != Some(to_spec_digest(existing.receipt_id))
     {
         return Err(format!(
@@ -263,7 +265,14 @@ pub fn charge_unpaid_parent_stdlib_modules(
 pub fn cmd_distill(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--lib", "--baseline", "--refactored", "--jobs", "--cas", "--root"],
+        &[
+            "--lib",
+            "--baseline",
+            "--refactored",
+            "--jobs",
+            "--cas",
+            "--root",
+        ],
         &["--append", "--dry-run", "--json"],
     )?;
     f.ensure_no_positionals("distill")?;
@@ -273,8 +282,8 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
     let jobs: usize = match f.flag_str("--jobs") {
         Some(raw) => {
             let v = parse_u64_token(raw)?;
-            let n = usize::try_from(v)
-                .map_err(|_| format!("--jobs ({v}) exceeds platform usize"))?;
+            let n =
+                usize::try_from(v).map_err(|_| format!("--jobs ({v}) exceeds platform usize"))?;
             if n == 0 {
                 return Err("--jobs must be >= 1".to_string());
             }
@@ -398,7 +407,11 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                     existing,
                     checked.name(),
                     checked.behavior_id,
-                    verified_baseline.receipt.body.stdlib_digest.map(to_spec_digest),
+                    verified_baseline
+                        .receipt
+                        .body
+                        .stdlib_digest
+                        .map(to_spec_digest),
                 )?;
             }
 
@@ -482,10 +495,10 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
             });
         }
 
-        if verify_jobs
-            .iter()
-            .any(|j| j.ref_challenge.contains("import WrelaCore.Constitution.ExtendedSpec"))
-        {
+        if verify_jobs.iter().any(|j| {
+            j.ref_challenge
+                .contains("import WrelaCore.Constitution.ExtendedSpec")
+        }) {
             sync_oleans_via_admit(&root, "v3")?;
         } else {
             sync_oleans_via_admit(&root, "wrela")?;

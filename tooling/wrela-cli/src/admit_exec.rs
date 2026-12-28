@@ -109,7 +109,10 @@ pub fn run_wrela_admit(args: &[String]) -> Result<String, String> {
     if !output.status.success() {
         let trimmed = stderr.trim();
         let detail = if !trimmed.is_empty() {
-            trimmed.strip_prefix("error: ").unwrap_or(trimmed).to_string()
+            trimmed
+                .strip_prefix("error: ")
+                .unwrap_or(trimmed)
+                .to_string()
         } else if !stdout.trim().is_empty() {
             stdout.trim().to_string()
         } else {
@@ -122,8 +125,7 @@ pub fn run_wrela_admit(args: &[String]) -> Result<String, String> {
 
 pub fn run_wrela_admit_json(args: &[String]) -> Result<JsonValue, String> {
     let stdout = run_wrela_admit(args)?;
-    parse_json(stdout.trim())
-        .map_err(|e| format!("malformed JSON from wrela-admit: {e}"))
+    parse_json(stdout.trim()).map_err(|e| format!("malformed JSON from wrela-admit: {e}"))
 }
 
 /// Stages `behavior.tlv`, `deploy.tlv`, resolved disk `vocab_*.wrela` paths, and `compose`
@@ -268,26 +270,34 @@ pub fn verify_stdlib_via_admit(
     push_stdlib_mount_args(&mut args, tmp.path(), "parent", parents)?;
     let val = run_wrela_admit_json(&args)?;
 
-    let olean_bytes = fs::read(&out_olean)
-        .map_err(|e| format!("failed to read verified stdlib .olean: {e}"))?;
-    let export_bytes = fs::read(&out_export)
-        .map_err(|e| format!("failed to read verified stdlib export: {e}"))?;
+    let olean_bytes =
+        fs::read(&out_olean).map_err(|e| format!("failed to read verified stdlib .olean: {e}"))?;
+    let export_bytes =
+        fs::read(&out_export).map_err(|e| format!("failed to read verified stdlib export: {e}"))?;
     let parse_vec = |k: &str| -> Result<Vec<String>, String> {
         val.req_array(k)?
             .iter()
-            .map(|i| i.as_str().map(ToOwned::to_owned).ok_or_else(|| format!("non-string in {k}")))
+            .map(|i| {
+                i.as_str()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("non-string in {k}"))
+            })
             .collect()
     };
     let const_names = parse_vec("const_names")?;
     let deps = parse_vec("deps")?;
     let target_modules = parse_vec("target_modules")?;
-    let target_cone_id = TargetConeId::from_hex(val.req_str("target_cone_id")?)
-        .map_err(|e| e.to_string())?;
+    let target_cone_id =
+        TargetConeId::from_hex(val.req_str("target_cone_id")?).map_err(|e| e.to_string())?;
     let verdict = val.req_object("verdict")?;
     let kernel_names = verdict
         .req_array("kernel_details")?
         .iter()
-        .filter_map(|k| k.get("name").and_then(JsonValue::as_str).map(ToOwned::to_owned))
+        .filter_map(|k| {
+            k.get("name")
+                .and_then(JsonValue::as_str)
+                .map(ToOwned::to_owned)
+        })
         .collect();
 
     Ok(VerifiedStdlibViaAdmit {
@@ -357,12 +367,16 @@ pub fn verify_challenge_via_admit(
     let val = run_wrela_admit_json(&args)?;
     let solution_export = fs::read(&out_export)
         .map_err(|e| format!("failed to read verified solution export: {e}"))?;
-    let target_cone_id = TargetConeId::from_hex(val.req_str("target_cone_id")?)
-        .map_err(|e| e.to_string())?;
+    let target_cone_id =
+        TargetConeId::from_hex(val.req_str("target_cone_id")?).map_err(|e| e.to_string())?;
     let target_modules = val
         .req_array("target_modules")?
         .iter()
-        .map(|i| i.as_str().map(ToOwned::to_owned).ok_or_else(|| "non-string target_module".to_string()))
+        .map(|i| {
+            i.as_str()
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| "non-string target_module".to_string())
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let verdict_json = val.req_object("verdict")?.clone();
     Ok(VerifiedChallengeViaAdmit {
@@ -508,8 +522,7 @@ pub fn install_stdlib_via_admit(
     validate_stdlib_module_name(lib_name)?;
     let tmp = TempDirGuard::create("cli_install_stdlib")?;
     let src_path = tmp.path().join(format!("{lib_name}.lean"));
-    fs::write(&src_path, lib_bytes)
-        .map_err(|e| format!("failed to stage stdlib source: {e}"))?;
+    fs::write(&src_path, lib_bytes).map_err(|e| format!("failed to stage stdlib source: {e}"))?;
     let mut args = vec![
         "install-stdlib".to_string(),
         "--name".to_string(),

@@ -5,7 +5,7 @@ use crate::ast::{
     BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm, ChunkStmt, ComposeSpec, CrnSpec,
     DeadlineClause, DefDecl, DefaultKind, DefaultsBlock, DeployBlock, DeployMetricValue, DimExpr,
     EnumDecl, Expr, ExternPortDecl, HandlerStmt, HyperpropertyBlock, InductiveDecl, MachineSpec,
-    OnHandler, ParamDecl, ProtocolBlock, PureSpec, RelateSpec, SpecError, SpecFile, Spanned,
+    OnHandler, ParamDecl, ProtocolBlock, PureSpec, RelateSpec, Spanned, SpecError, SpecFile,
     StateDecl, StreamSpec, StructDecl, TargetClause, TargetOpt, TargetOptValue, TopItem, TypeExpr,
     VocabBlock, VocabItem, WithinStepsBound,
 };
@@ -40,9 +40,9 @@ use super::v3_typecheck::{
 use super::{
     BudgetExpr, CheckOutput, DEFAULT_COMPOSE_BUDGET, DEFAULT_MACHINE_BUDGET, DEFAULT_MAX_HOPS,
     DEFAULT_PURE_BUDGET, DeployOptimizeConfig, DeployTelemetryConfig, DeployTopologyConfig,
-    EffectMeta, ExtendedSpecKind, ExternPortMeta, HandlerMeta, LoweredComposeSpec,
-    LoweredMachineSpec, LoweredPureSpec, LoweredSpec, MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_EFFECTS,
-    MAX_HOPS_LIMIT, PureArrayMeta, ExtendedSpecMeta, StateFieldMeta, TiePolicy, Type,
+    EffectMeta, ExtendedSpecKind, ExtendedSpecMeta, ExternPortMeta, HandlerMeta,
+    LoweredComposeSpec, LoweredMachineSpec, LoweredPureSpec, LoweredSpec, MAX_ARRAY_LEN,
+    MAX_BITSET_WIDTH, MAX_EFFECTS, MAX_HOPS_LIMIT, PureArrayMeta, StateFieldMeta, TiePolicy, Type,
     ceil_div_u128_exact, gcd_u128, nat_log2,
 };
 
@@ -314,7 +314,10 @@ pub(super) fn validate_and_extract_deploy_meta(
             .iter()
             .map(|(k, v)| (k.node.clone(), *v))
             .collect();
-        let failure_domains = topo.failure_domains.as_ref().map(|(name, _)| name.node.clone());
+        let failure_domains = topo
+            .failure_domains
+            .as_ref()
+            .map(|(name, _)| name.node.clone());
         let transports = topo
             .transports
             .iter()
@@ -492,8 +495,10 @@ fn register_vocab_into_maps<'a>(
                     }
                 }
                 for f in &st.fields {
-                    struct_field_types
-                        .insert((st.name.node.clone(), f.name.node.clone()), f.ty.node.clone());
+                    struct_field_types.insert(
+                        (st.name.node.clone(), f.name.node.clone()),
+                        f.ty.node.clone(),
+                    );
                 }
                 structs.insert(st.name.node.clone(), st);
             }
@@ -503,8 +508,7 @@ fn register_vocab_into_maps<'a>(
                         if zero_arity_variants.contains_key(&v.name.node) {
                             ambiguous_variants.insert(v.name.node.clone());
                         } else {
-                            zero_arity_variants
-                                .insert(v.name.node.clone(), en.name.node.clone());
+                            zero_arity_variants.insert(v.name.node.clone(), en.name.node.clone());
                         }
                     }
                 }
@@ -626,8 +630,10 @@ fn check_v3_file_with_resolved_vocabs(
                     push_unique(&mut meta.linear_types, &st.name.node);
                 }
                 for f in &st.fields {
-                    struct_field_types
-                        .insert((st.name.node.clone(), f.name.node.clone()), f.ty.node.clone());
+                    struct_field_types.insert(
+                        (st.name.node.clone(), f.name.node.clone()),
+                        f.ty.node.clone(),
+                    );
                 }
                 structs.insert(st.name.node.clone(), st);
             }
@@ -637,8 +643,7 @@ fn check_v3_file_with_resolved_vocabs(
                         if zero_arity_variants.contains_key(&v.name.node) {
                             ambiguous_variants.insert(v.name.node.clone());
                         } else {
-                            zero_arity_variants
-                                .insert(v.name.node.clone(), en.name.node.clone());
+                            zero_arity_variants.insert(v.name.node.clone(), en.name.node.clone());
                         }
                     }
                 }
@@ -869,12 +874,7 @@ fn check_v3_file_with_resolved_vocabs(
                             }
                         }
                         VocabItem::ExternPort(ep) => {
-                            validate_extern_port_v3(
-                                ep,
-                                &ctx.top_params,
-                                &ctx.top_var_types,
-                                &ctx,
-                            )?;
+                            validate_extern_port_v3(ep, &ctx.top_params, &ctx.top_var_types, &ctx)?;
                             meta.extern_ports.push(extern_port_to_meta(ep));
                         }
                         VocabItem::Assume(a) => {
@@ -1116,7 +1116,10 @@ fn validate_defaults_block(d: &DefaultsBlock) -> Result<(), SpecError> {
     if d.entries.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: d.span,
-            message: format!("defaults block '{}' must declare at least one entry", d.name.node),
+            message: format!(
+                "defaults block '{}' must declare at least one entry",
+                d.name.node
+            ),
         });
     }
     let mut seen = BTreeSet::new();
@@ -1444,13 +1447,19 @@ fn validate_pure_v3(
     if spec.inputs.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
-            message: format!("pure spec '{}' must declare at least one input", spec.name.node),
+            message: format!(
+                "pure spec '{}' must declare at least one input",
+                spec.name.node
+            ),
         });
     }
     if spec.outputs.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
-            message: format!("pure spec '{}' must declare at least one output", spec.name.node),
+            message: format!(
+                "pure spec '{}' must declare at least one output",
+                spec.name.node
+            ),
         });
     }
     if spec.ensures.is_empty() {
@@ -1530,15 +1539,17 @@ fn validate_pure_v3(
     }
 
     // Core #3 linearity on pure specs.
-    check_pure_linearity(&spec.requires, &spec.ensures, &linear_inputs, &linear_outputs)?;
+    check_pure_linearity(
+        &spec.requires,
+        &spec.ensures,
+        &linear_inputs,
+        &linear_outputs,
+    )?;
 
     // Core #3 secrecy on pure specs (§3.3 Bypasses #2, #3, #4, #5).
     if !secret_vars.is_empty() {
-        let mut blinding_vars: HashSet<String> = spec
-            .entropies
-            .iter()
-            .map(|e| e.name.node.clone())
-            .collect();
+        let mut blinding_vars: HashSet<String> =
+            spec.entropies.iter().map(|e| e.name.node.clone()).collect();
         for h in &spec.hypers {
             collect_dist_marginalized_vars(&h.body, &mut blinding_vars);
         }
@@ -1693,7 +1704,10 @@ fn validate_machine_v3(
                 name: via.node.clone(),
             });
         }
-        meta.recover_steps = Some(meta.recover_steps.map_or(rec.steps, |cur| cur.min(rec.steps)));
+        meta.recover_steps = Some(
+            meta.recover_steps
+                .map_or(rec.steps, |cur| cur.min(rec.steps)),
+        );
     }
     if !spec.hypers.is_empty() {
         meta.has_hyperproperty = true;
@@ -2051,16 +2065,15 @@ fn validate_stream_v3(
         tainted_state_provenance: BTreeSet::new(),
     };
     for (name, (span, _)) in &linear_inputs {
-        linear_env.vars.insert(name.clone(), LinearUsage::new(*span));
+        linear_env
+            .vars
+            .insert(name.clone(), LinearUsage::new(*span));
     }
     let mut all_requires: Vec<Spanned<Expr>> = spec.requires.clone();
     let mut all_ensures: Vec<Spanned<Expr>> = spec.ensures.clone();
     let mut declassified: Vec<DeclassifiedEntry> = Vec::new();
-    let mut blinding_vars: HashSet<String> = spec
-        .entropies
-        .iter()
-        .map(|e| e.name.node.clone())
-        .collect();
+    let mut blinding_vars: HashSet<String> =
+        spec.entropies.iter().map(|e| e.name.node.clone()).collect();
     for h in &spec.hypers {
         collect_dist_marginalized_vars(&h.body, &mut blinding_vars);
     }
@@ -2075,7 +2088,8 @@ fn validate_stream_v3(
         if is_expr_secret(&req.node, &secret_vars, &declassified, ctx) {
             return Err(SpecError::SecretLeakViolation {
                 span: req.span,
-                message: "stream 'require' guard depends on undeclassified secret value".to_string(),
+                message: "stream 'require' guard depends on undeclassified secret value"
+                    .to_string(),
             });
         }
     }
@@ -2605,7 +2619,9 @@ fn is_vacuous_stream_ensure_pol(
         return true;
     }
     match expr {
-        Expr::Not(inner) => is_vacuous_stream_ensure_pol(&inner.node, !negated, output_names, params),
+        Expr::Not(inner) => {
+            is_vacuous_stream_ensure_pol(&inner.node, !negated, output_names, params)
+        }
         Expr::Binary {
             op: BinOp::And,
             lhs,
@@ -2984,9 +3000,7 @@ pub(super) fn validate_type_expr_v3(
             {
                 return Err(SpecError::InvalidDomain {
                     span: ty.span,
-                    message: format!(
-                        "array maximum length ({mx}) exceeds limit ({MAX_ARRAY_LEN})"
-                    ),
+                    message: format!("array maximum length ({mx}) exceeds limit ({MAX_ARRAY_LEN})"),
                 });
             }
             if let (Some(mn), Some(mx)) = (mn_opt, mx_opt)
@@ -3018,9 +3032,7 @@ pub(super) fn validate_type_expr_v3(
             {
                 return Err(SpecError::InvalidDomain {
                     span: ty.span,
-                    message: format!(
-                        "array maximum length ({mx}) exceeds limit ({MAX_ARRAY_LEN})"
-                    ),
+                    message: format!("array maximum length ({mx}) exceeds limit ({MAX_ARRAY_LEN})"),
                 });
             }
             if let (Some(mn), Some(mx)) = (mn_opt, mx_opt)
@@ -3046,9 +3058,7 @@ pub(super) fn validate_type_expr_v3(
             {
                 return Err(SpecError::InvalidDomain {
                     span: ty.span,
-                    message: format!(
-                        "Bytes maximum length ({mx}) exceeds limit ({MAX_ARRAY_LEN})"
-                    ),
+                    message: format!("Bytes maximum length ({mx}) exceeds limit ({MAX_ARRAY_LEN})"),
                 });
             }
             if let (Some(mn), Some(mx)) = (mn_opt, mx_opt)
@@ -3292,7 +3302,10 @@ fn resolve_dim_opt(dim: &DimExpr, params: &HashMap<String, u64>) -> Option<u64> 
 
 pub(super) fn type_len_bounds(ty: &TypeExpr, params: &HashMap<String, u64>) -> Option<(u64, u64)> {
     match ty.strip_grade() {
-        TypeExpr::ArrayU64 { min_len, max_len } | TypeExpr::Array { min_len, max_len, .. } => {
+        TypeExpr::ArrayU64 { min_len, max_len }
+        | TypeExpr::Array {
+            min_len, max_len, ..
+        } => {
             let mn = resolve_dim_opt(&min_len.node, params).unwrap_or(1);
             let mx = resolve_dim_opt(&max_len.node, params).unwrap_or(mn);
             Some((mn, mx))
@@ -3386,10 +3399,12 @@ fn type_word_count(
                 let mut sum: usize = 0;
                 for f in &st.fields {
                     let fw = type_word_count(&f.ty.node, params, structs, depth + 1, span)?.max(1);
-                    sum = sum.checked_add(fw).ok_or_else(|| SpecError::InvalidDomain {
-                        span,
-                        message: format!("struct '{name}' word size overflows state budget"),
-                    })?;
+                    sum = sum
+                        .checked_add(fw)
+                        .ok_or_else(|| SpecError::InvalidDomain {
+                            span,
+                            message: format!("struct '{name}' word size overflows state budget"),
+                        })?;
                     if sum > MAX_STATE_WORDS {
                         return Err(SpecError::InvalidDomain {
                             span,
@@ -3422,7 +3437,9 @@ fn approx_v2_type(ty: &TypeExpr, params: &HashMap<String, u64>) -> Type {
         TypeExpr::Bool => Type::Bool,
         TypeExpr::Unit => Type::Unit,
         TypeExpr::Bitset { width } => Type::Bitset {
-            width: resolve_dim_opt(&width.node, params).unwrap_or(64).clamp(1, 64),
+            width: resolve_dim_opt(&width.node, params)
+                .unwrap_or(64)
+                .clamp(1, 64),
         },
         TypeExpr::ArrayU64 { min_len, max_len } => {
             let mn = resolve_dim_opt(&min_len.node, params).unwrap_or(1);
@@ -3445,23 +3462,26 @@ fn eval_budget_ast_min_u128(
     fallback_min_n: u64,
 ) -> Result<u128, SpecError> {
     let mut total: u128 = 0;
-    let dim_min = |d: &BudgetDim| -> Result<u64, SpecError> {
-        match d {
-            BudgetDim::Param(p) => params.get(&p.node).copied().ok_or_else(|| {
-                SpecError::UnboundIdent {
-                    span: p.span,
-                    name: p.node.clone(),
+    let dim_min =
+        |d: &BudgetDim| -> Result<u64, SpecError> {
+            match d {
+                BudgetDim::Param(p) => {
+                    params
+                        .get(&p.node)
+                        .copied()
+                        .ok_or_else(|| SpecError::UnboundIdent {
+                            span: p.span,
+                            name: p.node.clone(),
+                        })
                 }
-            }),
-            BudgetDim::Len(a) => array_lens
-                .get(&a.node)
-                .map(|&(mn, _)| mn)
-                .ok_or_else(|| SpecError::UnboundIdent {
-                    span: a.span,
-                    name: a.node.clone(),
+                BudgetDim::Len(a) => array_lens.get(&a.node).map(|&(mn, _)| mn).ok_or_else(|| {
+                    SpecError::UnboundIdent {
+                        span: a.span,
+                        name: a.node.clone(),
+                    }
                 }),
-        }
-    };
+            }
+        };
     for term in &expr.terms {
         let part: u128 = match &term.node {
             BudgetTerm::Linear { num, den, array } => {
@@ -3549,10 +3569,12 @@ fn eval_budget_ast_min_u128(
                 ceil_div_u128_exact(prod, *den as u128)
             }
         };
-        total = total.checked_add(part).ok_or_else(|| SpecError::InvalidDomain {
-            span: term.span,
-            message: "budget expression sum overflows u128".to_string(),
-        })?;
+        total = total
+            .checked_add(part)
+            .ok_or_else(|| SpecError::InvalidDomain {
+                span: term.span,
+                message: "budget expression sum overflows u128".to_string(),
+            })?;
     }
     let _ = fallback_min_n;
     Ok(total)
@@ -3592,7 +3614,13 @@ pub(super) fn lower_v3_budget_expr(
                     });
                 }
                 check_array_exists(array)?;
-                add_rat_checked(&mut lin_num, &mut lin_den, *num as u128, *den as u128, term.span)?;
+                add_rat_checked(
+                    &mut lin_num,
+                    &mut lin_den,
+                    *num as u128,
+                    *den as u128,
+                    term.span,
+                )?;
             }
             BudgetTerm::DimLinear { num, den, dim } => {
                 if *den == 0 {
@@ -3609,24 +3637,23 @@ pub(super) fn lower_v3_budget_expr(
                                 name: p.node.clone(),
                             });
                         };
-                        let prod = (*num as u128)
-                            .checked_mul(c as u128)
-                            .ok_or_else(|| SpecError::InvalidDomain {
+                        let prod = (*num as u128).checked_mul(c as u128).ok_or_else(|| {
+                            SpecError::InvalidDomain {
                                 span: term.span,
                                 message: "budget parameter product overflows u128".to_string(),
-                            })?;
+                            }
+                        })?;
                         let v = ceil_div_u128_exact(prod, *den as u128);
                         let v_u64 = u64::try_from(v).map_err(|_| SpecError::InvalidDomain {
                             span: term.span,
                             message: "budget constant term overflows U64".to_string(),
                         })?;
-                        const_val =
-                            const_val
-                                .checked_add(v_u64)
-                                .ok_or_else(|| SpecError::InvalidDomain {
-                                    span: term.span,
-                                    message: "budget constant sum overflows U64".to_string(),
-                                })?;
+                        const_val = const_val.checked_add(v_u64).ok_or_else(|| {
+                            SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "budget constant sum overflows U64".to_string(),
+                            }
+                        })?;
                     }
                     BudgetDim::Len(a) => {
                         check_array_exists(a)?;
@@ -3647,12 +3674,13 @@ pub(super) fn lower_v3_budget_expr(
             } => {
                 check_array_exists(array1)?;
                 check_array_exists(array2)?;
-                quad_mul = quad_mul
-                    .checked_add(*coeff)
-                    .ok_or_else(|| SpecError::InvalidDomain {
-                        span: term.span,
-                        message: "budget quadratic coefficient overflows U64".to_string(),
-                    })?;
+                quad_mul =
+                    quad_mul
+                        .checked_add(*coeff)
+                        .ok_or_else(|| SpecError::InvalidDomain {
+                            span: term.span,
+                            message: "budget quadratic coefficient overflows U64".to_string(),
+                        })?;
             }
             BudgetTerm::DimQuadratic { coeff, dim1, dim2 } => {
                 let v1 = eval_budget_dim_checked(dim1, params, array_lens)?;
@@ -3677,12 +3705,13 @@ pub(super) fn lower_v3_budget_expr(
                                 message: "budget constant sum overflows U64".to_string(),
                             })?;
                 } else {
-                    quad_mul = quad_mul
-                        .checked_add(*coeff)
-                        .ok_or_else(|| SpecError::InvalidDomain {
-                            span: term.span,
-                            message: "budget quadratic coefficient overflows U64".to_string(),
-                        })?;
+                    quad_mul =
+                        quad_mul
+                            .checked_add(*coeff)
+                            .ok_or_else(|| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "budget quadratic coefficient overflows U64".to_string(),
+                            })?;
                 }
             }
             BudgetTerm::Log2 { coeff, array } => {
@@ -3694,39 +3723,39 @@ pub(super) fn lower_v3_budget_expr(
                         message: "budget log2 coefficient overflows U64".to_string(),
                     })?;
             }
-            BudgetTerm::DimLog2 { coeff, dim } => match dim {
-                BudgetDim::Param(p) => {
-                    let Some(&c) = params.get(&p.node) else {
-                        return Err(SpecError::UnboundIdent {
-                            span: p.span,
-                            name: p.node.clone(),
-                        });
-                    };
-                    let term_val =
-                        coeff
-                            .checked_mul(nat_log2(c))
-                            .ok_or_else(|| SpecError::InvalidDomain {
+            BudgetTerm::DimLog2 { coeff, dim } => {
+                match dim {
+                    BudgetDim::Param(p) => {
+                        let Some(&c) = params.get(&p.node) else {
+                            return Err(SpecError::UnboundIdent {
+                                span: p.span,
+                                name: p.node.clone(),
+                            });
+                        };
+                        let term_val = coeff.checked_mul(nat_log2(c)).ok_or_else(|| {
+                            SpecError::InvalidDomain {
                                 span: term.span,
                                 message: "budget log2 constant overflows U64".to_string(),
-                            })?;
-                    const_val =
-                        const_val
-                            .checked_add(term_val)
-                            .ok_or_else(|| SpecError::InvalidDomain {
+                            }
+                        })?;
+                        const_val = const_val.checked_add(term_val).ok_or_else(|| {
+                            SpecError::InvalidDomain {
                                 span: term.span,
                                 message: "budget constant sum overflows U64".to_string(),
-                            })?;
-                }
-                BudgetDim::Len(a) => {
-                    check_array_exists(a)?;
-                    log_mul = log_mul
-                        .checked_add(*coeff)
-                        .ok_or_else(|| SpecError::InvalidDomain {
-                            span: term.span,
-                            message: "budget log2 coefficient overflows U64".to_string(),
+                            }
                         })?;
+                    }
+                    BudgetDim::Len(a) => {
+                        check_array_exists(a)?;
+                        log_mul = log_mul.checked_add(*coeff).ok_or_else(|| {
+                            SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "budget log2 coefficient overflows U64".to_string(),
+                            }
+                        })?;
+                    }
                 }
-            },
+            }
             BudgetTerm::NLogN {
                 num,
                 den,
@@ -3767,12 +3796,13 @@ pub(super) fn lower_v3_budget_expr(
                         span: term.span,
                         message: "budget n*log2(n) coefficient overflows U64".to_string(),
                     })?;
-                    quad_mul = quad_mul
-                        .checked_add(q_u64)
-                        .ok_or_else(|| SpecError::InvalidDomain {
-                            span: term.span,
-                            message: "budget quadratic coefficient overflows U64".to_string(),
-                        })?;
+                    quad_mul =
+                        quad_mul
+                            .checked_add(q_u64)
+                            .ok_or_else(|| SpecError::InvalidDomain {
+                                span: term.span,
+                                message: "budget quadratic coefficient overflows U64".to_string(),
+                            })?;
                 }
             }
             BudgetTerm::Const(c) => {
@@ -4004,15 +4034,21 @@ fn eval_init_into(
             if let Some(st) = ctx.structs.get(name) {
                 if let Expr::StructLit { fields, .. } = init {
                     for decl_f in &st.fields {
-                        if let Some((_, val_expr)) =
-                            fields.iter().find(|(fn_s, _)| fn_s.node == decl_f.name.node)
+                        if let Some((_, val_expr)) = fields
+                            .iter()
+                            .find(|(fn_s, _)| fn_s.node == decl_f.name.node)
                         {
                             eval_init_into(&decl_f.ty.node, &val_expr.node, params, ctx, out);
                         } else {
-                            let fw =
-                                type_word_count(&decl_f.ty.node, params, &ctx.structs, 0, decl_f.span)
-                                    .unwrap_or(1)
-                                    .max(1);
+                            let fw = type_word_count(
+                                &decl_f.ty.node,
+                                params,
+                                &ctx.structs,
+                                0,
+                                decl_f.span,
+                            )
+                            .unwrap_or(1)
+                            .max(1);
                             out.extend(std::iter::repeat_n(0u64, fw));
                         }
                     }
@@ -4558,12 +4594,13 @@ fn build_v3_crn_output(
     let (state_fields, state_wc) =
         build_state_fields(&crn.states, &local_params, ctx, &mut meta, None, pop_wc)?;
     fields.extend(state_fields);
-    let state_word_count = pop_wc
-        .checked_add(state_wc)
-        .ok_or_else(|| SpecError::InvalidDomain {
-            span: crn.span,
-            message: format!("CRN '{}' state word count overflows", crn.name.node),
-        })?;
+    let state_word_count =
+        pop_wc
+            .checked_add(state_wc)
+            .ok_or_else(|| SpecError::InvalidDomain {
+                span: crn.span,
+                message: format!("CRN '{}' state word count overflows", crn.name.node),
+            })?;
     let handler_metas: Vec<HandlerMeta> = crn
         .handlers
         .iter()
@@ -4627,8 +4664,10 @@ fn build_v3_compose_output<'a>(
     } else {
         ExtendedSpecKind::Compose
     };
-    let mach_map: BTreeMap<&str, &MachineSpec> =
-        machines.iter().map(|m| (m.name.node.as_str(), *m)).collect();
+    let mach_map: BTreeMap<&str, &MachineSpec> = machines
+        .iter()
+        .map(|m| (m.name.node.as_str(), *m))
+        .collect();
     let mut alias_to_machine: BTreeMap<&str, &MachineSpec> = BTreeMap::new();
 
     for sp in &comp.spawns {
@@ -4658,7 +4697,11 @@ fn build_v3_compose_output<'a>(
     let mut seen_child_aliases: BTreeSet<&str> = BTreeSet::new();
     for u in &comp.uses {
         if seen_child_aliases.insert(u.alias.node.as_str()) {
-            child_entries.push((u.alias.node.as_str(), u.machine.node.as_str(), u.machine.span));
+            child_entries.push((
+                u.alias.node.as_str(),
+                u.machine.node.as_str(),
+                u.machine.span,
+            ));
         }
     }
     for sp in &comp.spawns {
@@ -4692,12 +4735,13 @@ fn build_v3_compose_output<'a>(
             global_offset,
         )?;
         flattened_fields.extend(child_fields.clone());
-        global_offset = global_offset
-            .checked_add(child_wc)
-            .ok_or_else(|| SpecError::InvalidDomain {
-                span: machine_span,
-                message: "compose state word count overflows".to_string(),
-            })?;
+        global_offset =
+            global_offset
+                .checked_add(child_wc)
+                .ok_or_else(|| SpecError::InvalidDomain {
+                    span: machine_span,
+                    message: "compose state word count overflows".to_string(),
+                })?;
         if global_offset > MAX_STATE_WORDS {
             return Err(SpecError::InvalidDomain {
                 span: machine_span,

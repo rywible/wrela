@@ -2,8 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 const H0: [u32; 8] = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
 const K: [u32; 64] = [
@@ -28,7 +27,10 @@ impl fmt::Display for DigestParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidLength { expected, found } => {
-                write!(f, "invalid digest hex length: expected {expected}, found {found}")
+                write!(
+                    f,
+                    "invalid digest hex length: expected {expected}, found {found}"
+                )
             }
             Self::InvalidHexChar { index, byte } => {
                 write!(f, "invalid hex byte 0x{byte:02x} at index {index}")

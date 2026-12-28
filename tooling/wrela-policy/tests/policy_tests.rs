@@ -17,8 +17,14 @@ fn monotone_dominance_rejects_alu_for_muldiv_tradeoff() {
         branch: 2,
         mul_div: 0,
     };
-    assert_eq!(compare_runtime_cost(better, old), DominanceVerdict::Dominates);
-    assert_eq!(compare_runtime_cost(old, better), DominanceVerdict::Dominated);
+    assert_eq!(
+        compare_runtime_cost(better, old),
+        DominanceVerdict::Dominates
+    );
+    assert_eq!(
+        compare_runtime_cost(old, better),
+        DominanceVerdict::Dominated
+    );
     assert_eq!(compare_runtime_cost(old, old), DominanceVerdict::Equal);
 
     let tradeoff = CostVec {
@@ -37,22 +43,42 @@ fn monotone_dominance_rejects_alu_for_muldiv_tradeoff() {
 fn pareto_frontier_5d_preserves_incomparable_and_drops_dominated() {
     let c1 = CandidateMetrics::from_constant_cost(
         admit_sha256(b"c1"),
-        AdmitCostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 },
+        AdmitCostVec {
+            alu: 10,
+            mem: 4,
+            branch: 2,
+            mul_div: 0,
+        },
         32,
     );
     let c2 = CandidateMetrics::from_constant_cost(
         admit_sha256(b"c2"),
-        AdmitCostVec { alu: 12, mem: 4, branch: 2, mul_div: 0 },
+        AdmitCostVec {
+            alu: 12,
+            mem: 4,
+            branch: 2,
+            mul_div: 0,
+        },
         40,
     );
     let c3 = CandidateMetrics::from_constant_cost(
         admit_sha256(b"c3"),
-        AdmitCostVec { alu: 8, mem: 4, branch: 2, mul_div: 0 },
+        AdmitCostVec {
+            alu: 8,
+            mem: 4,
+            branch: 2,
+            mul_div: 0,
+        },
         64,
     );
     let c4 = CandidateMetrics::from_constant_cost(
         admit_sha256(b"c4"),
-        AdmitCostVec { alu: 10, mem: 3, branch: 2, mul_div: 0 },
+        AdmitCostVec {
+            alu: 10,
+            mem: 3,
+            branch: 2,
+            mul_div: 0,
+        },
         32,
     );
 
@@ -89,31 +115,62 @@ fn map_elites_classifies_rv64im_words_and_updates_cells() {
 
     let n_fused = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Fused);
     assert_ne!(n1, n_fused);
-    assert_eq!(n_fused.to_string(), "branchless/rv64i/tiny/standalone/fused");
+    assert_eq!(
+        n_fused.to_string(),
+        "branchless/rv64i/tiny/standalone/fused"
+    );
     assert_eq!(NicheKey::from_json(&n_fused.to_json()).unwrap(), n_fused);
-    assert_eq!("standalone".parse::<CompositionStyle>().unwrap(), CompositionStyle::Standalone);
-    assert_eq!("modular".parse::<CompositionStyle>().unwrap(), CompositionStyle::Modular);
-    assert_eq!("fused".parse::<CompositionStyle>().unwrap(), CompositionStyle::Fused);
+    assert_eq!(
+        "standalone".parse::<CompositionStyle>().unwrap(),
+        CompositionStyle::Standalone
+    );
+    assert_eq!(
+        "modular".parse::<CompositionStyle>().unwrap(),
+        CompositionStyle::Modular
+    );
+    assert_eq!(
+        "fused".parse::<CompositionStyle>().unwrap(),
+        CompositionStyle::Fused
+    );
     assert!("bogus".parse::<CompositionStyle>().is_err());
 
     let mut archive = MapElitesArchive::new();
     let e1 = CandidateMetrics::from_constant_cost(
         admit_sha256(b"e1"),
-        AdmitCostVec { alu: 10, mem: 2, branch: 1, mul_div: 0 },
+        AdmitCostVec {
+            alu: 10,
+            mem: 2,
+            branch: 1,
+            mul_div: 0,
+        },
         16,
     );
-    assert_eq!(archive.record(n1, e1.clone()), ArchiveInsertOutcome::InsertedNewNiche);
+    assert_eq!(
+        archive.record(n1, e1.clone()),
+        ArchiveInsertOutcome::InsertedNewNiche
+    );
 
     let e2 = CandidateMetrics::from_constant_cost(admit_sha256(b"e2"), e1.cost, 8);
-    assert_eq!(archive.record(n1, e2.clone()), ArchiveInsertOutcome::ReplacedSmallerCode);
+    assert_eq!(
+        archive.record(n1, e2.clone()),
+        ArchiveInsertOutcome::ReplacedSmallerCode
+    );
     assert_eq!(archive.cells[&n1].receipt_id, e2.receipt_id);
 
     let e3 = CandidateMetrics::from_constant_cost(
         admit_sha256(b"e3"),
-        AdmitCostVec { alu: 8, mem: 3, branch: 1, mul_div: 0 },
+        AdmitCostVec {
+            alu: 8,
+            mem: 3,
+            branch: 1,
+            mul_div: 0,
+        },
         12,
     );
-    assert_eq!(archive.record(n1, e3.clone()), ArchiveInsertOutcome::KeptExisting);
+    assert_eq!(
+        archive.record(n1, e3.clone()),
+        ArchiveInsertOutcome::KeptExisting
+    );
     assert_eq!(archive.cells[&n1].receipt_id, e2.receipt_id);
     assert!(archive.pareto.iter().any(|p| p.receipt_id == e3.receipt_id));
 }
@@ -142,7 +199,9 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
 
     assert_eq!(
         normalized_proof_size(shared_body),
-        normalized_proof_size(&format!("-- comment\n/- nested /- x -/ -/\n   {shared_body}   "))
+        normalized_proof_size(&format!(
+            "-- comment\n/- nested /- x -/ -/\n   {shared_body}   "
+        ))
     );
 
     let report = check_mdl_distill(
@@ -175,7 +234,10 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
                 refactored_proof: ref_1.to_string(),
             }]
         ),
-        Err(PolicyError::InsufficientSpecs { found: 1, required: 2 })
+        Err(PolicyError::InsufficientSpecs {
+            found: 1,
+            required: 2
+        })
     ));
 
     assert!(matches!(
@@ -206,7 +268,8 @@ theorem loop_inv_step (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) 
                 DistillPair {
                     behavior_id: b1,
                     baseline_proof: baseline_1.clone(),
-                    refactored_proof: "-- import SharedLib\ntheorem spec1 : True := trivial".to_string(),
+                    refactored_proof: "-- import SharedLib\ntheorem spec1 : True := trivial"
+                        .to_string(),
                 },
                 DistillPair {
                     behavior_id: b2,
@@ -311,23 +374,36 @@ theorem prime' (x' : Nat) : x' = x' := rfl -- comment after prime ident
 fn h4_raw_strings_guillemets_and_unused_open_junk_lib_spoofing_blocked() {
     let raw_str_src = "def a := r#\"\\\"# -- trailing comment 1\ndef b := r#\"\\\"\"# /- block -/\ndef c := r\"\\\"\n";
     let stripped_raw = strip_lean_comments(raw_str_src);
-    assert!(!stripped_raw.contains("trailing comment"), "got:\n{stripped_raw}");
+    assert!(
+        !stripped_raw.contains("trailing comment"),
+        "got:\n{stripped_raw}"
+    );
     assert!(!stripped_raw.contains("block"), "got:\n{stripped_raw}");
     assert!(stripped_raw.contains("r#\"\\\"#"));
     assert!(stripped_raw.contains("r#\"\\\"\"#"));
 
     let base_raw = "def a := r#\"\\\"#\ndef b := r#\"\\\"\"#\n";
     let padded_raw = "def a := r#\"\\\"# -- huge comment padding 1234567890\ndef b := r#\"\\\"\"# /- huge block comment -/\n";
-    assert_eq!(normalized_proof_size(base_raw), normalized_proof_size(padded_raw));
+    assert_eq!(
+        normalized_proof_size(base_raw),
+        normalized_proof_size(padded_raw)
+    );
 
-    let guil_src = "def «\"» : Nat := 1 -- comment after guillemet quote\ndef «-- not comment» : Nat := 2\n";
+    let guil_src =
+        "def «\"» : Nat := 1 -- comment after guillemet quote\ndef «-- not comment» : Nat := 2\n";
     let stripped_guil = strip_lean_comments(guil_src);
-    assert!(!stripped_guil.contains("comment after guillemet"), "got:\n{stripped_guil}");
+    assert!(
+        !stripped_guil.contains("comment after guillemet"),
+        "got:\n{stripped_guil}"
+    );
     assert!(stripped_guil.contains("«-- not comment»"));
 
     let base_guil = "def «\"» : Nat := 1\n";
     let padded_guil = "def «\"» : Nat := 1 -- massive fake padding for MDL gaming\n";
-    assert_eq!(normalized_proof_size(base_guil), normalized_proof_size(padded_guil));
+    assert_eq!(
+        normalized_proof_size(base_guil),
+        normalized_proof_size(padded_guil)
+    );
 
     let junk_lib_src = "\
 namespace JunkLib
@@ -383,12 +459,22 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
         "def _mdl_pad : String := r#\"{}\"#\ntheorem ok : True := trivial\n",
         "B".repeat(5000)
     );
-    assert_eq!(normalized_proof_size(small_pad), normalized_proof_size(&huge_pad));
-    assert_eq!(normalized_proof_size(small_pad), normalized_proof_size(&huge_raw_pad));
+    assert_eq!(
+        normalized_proof_size(small_pad),
+        normalized_proof_size(&huge_pad)
+    );
+    assert_eq!(
+        normalized_proof_size(small_pad),
+        normalized_proof_size(&huge_raw_pad)
+    );
 
     let auipc_t0_0 = 0x0000_0297u32;
     let jalr_x0_t0 = 0x0002_8067u32;
-    let n_jalr = classify_rv64_niche(&[auipc_t0_0, jalr_x0_t0], false, CompositionStyle::Standalone);
+    let n_jalr = classify_rv64_niche(
+        &[auipc_t0_0, jalr_x0_t0],
+        false,
+        CompositionStyle::Standalone,
+    );
     assert_eq!(n_jalr.control_style, ControlStyle::Branching);
     assert_eq!(n_jalr.isa_profile, IsaProfile::Rv64I);
 
@@ -404,12 +490,21 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
     assert_eq!(n_dead_mul.isa_profile, IsaProfile::Rv64I);
 
     let beq_plus8 = 0x0000_0463u32;
-    let n_live_mul = classify_rv64_niche(&[beq_plus8, ret, mul, ret], false, CompositionStyle::Standalone);
+    let n_live_mul = classify_rv64_niche(
+        &[beq_plus8, ret, mul, ret],
+        false,
+        CompositionStyle::Standalone,
+    );
     assert_eq!(n_live_mul.control_style, ControlStyle::Branching);
     assert_eq!(n_live_mul.isa_profile, IsaProfile::Rv64IM);
 
     let mut archive = MapElitesArchive::new();
-    let cost = AdmitCostVec { alu: 10, mem: 4, branch: 2, mul_div: 0 };
+    let cost = AdmitCostVec {
+        alu: 10,
+        mem: 4,
+        branch: 2,
+        mul_div: 0,
+    };
     let niche = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
     for i in 0u8..5 {
         archive.record(
@@ -447,7 +542,12 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
             n_mod,
             CandidateMetrics::from_constant_cost(
                 admit_sha256(b"mod"),
-                AdmitCostVec { alu: 12, mem: 4, branch: 2, mul_div: 0 },
+                AdmitCostVec {
+                    alu: 12,
+                    mem: 4,
+                    branch: 2,
+                    mul_div: 0
+                },
                 64,
             ),
         ),
@@ -458,7 +558,12 @@ fn stage3_string_literal_cap_cfg_niche_and_5d_pareto_dedup() {
             n_fus,
             CandidateMetrics::from_constant_cost(
                 admit_sha256(b"fus"),
-                AdmitCostVec { alu: 8, mem: 3, branch: 1, mul_div: 0 },
+                AdmitCostVec {
+                    alu: 8,
+                    mem: 3,
+                    branch: 1,
+                    mul_div: 0
+                },
                 96,
             ),
         ),
@@ -515,8 +620,18 @@ fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
     );
     assert_eq!(archive.cells[&niche].receipt_id, base_entry.receipt_id);
     assert_eq!(archive.pareto.len(), 2);
-    assert!(archive.pareto.iter().any(|p| p.receipt_id == base_entry.receipt_id));
-    assert!(archive.pareto.iter().any(|p| p.receipt_id == reg_entry.receipt_id));
+    assert!(
+        archive
+            .pareto
+            .iter()
+            .any(|p| p.receipt_id == base_entry.receipt_id)
+    );
+    assert!(
+        archive
+            .pareto
+            .iter()
+            .any(|p| p.receipt_id == reg_entry.receipt_id)
+    );
 
     let roundtrip = MapElitesArchive::from_json(&archive.to_json()).unwrap();
     assert_eq!(roundtrip, archive);

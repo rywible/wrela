@@ -24,17 +24,17 @@ We use both layers, but only internal contributors run Tier 2B. Design each laye
 
 ## Complete folder map
 
-The migration from the `33449fc` layout to the full four-tier layout is tracked in `docs/TCB_SEPARATION_PLAN.md` (Waves 1 through 6, `PR-0` through `PR-6`). Every tracked and generated directory has one owner and one tier.
+Wrela uses a four-tier trust layout (`docs/TCB_SEPARATION_PLAN.md`) with domain-organized `specs/` and `cas_seed/`. Every tracked and generated directory has one owner and one tier.
 
-### Target repository folders (after Waves 1 through 6)
+### Repository folders
 
 | Path | Tier | Audience | Purpose |
 |---|---|---|---|
 | `lean/core/` | Tier 0A | Public toolchain | `WrelaCore` Lean admission cone (`Rv64`, `Semantics`, `Defaults`, `Bridge`, `Core/*`, `Lift`, `SpecBridge`, `ExtendedSpec`, `Grammar`). Hashed into `core_kernel_id`. |
 | `lean/targets/` | Tier 0B | Public toolchain | `WrelaTargets` pluggable ISAs, devices, and domain libraries. Cone-hashed per receipt into `target_cone_id`. |
-| `tcb/wrela-admit/` | Tier 0A | Public toolchain | Standalone zero-dependency `#![forbid(unsafe_code)]` admission binary (~2,000 to 3,000 LOC Rust) with automatic lex and grammar round-trip verification (`PR-4A`) and verified `wrela_roundtrip.bin` execution (`PR-5B`). Hashed into `core_kernel_id`. |
+| `tcb/wrela-admit/` | Tier 0A | Public toolchain | Standalone zero-dependency `#![forbid(unsafe_code)]` admission binary with automatic source-to-TLV round-trip verification (`tcb/wrela-admit/src/lex_roundtrip.rs`, active in Tier 0A alongside `lean/core/WrelaCore/Grammar.lean` and `lean/ci/WrelaCI/Roundtrip.lean`; PR-5B's `wrela_roundtrip.bin` swap is explicitly deferred on branch `t3/pr5b-track-a-roundtrip-gen` and will be superseded by the normalized canonical checker in Wave 1 `PX-13`). Hashed into `core_kernel_id`. |
 | `wrela/` | Tier 0A | Public toolchain | Frozen language contract (`GRAMMAR.md`, `defaults.wrela`). Hashed into `core_kernel_id` and `BehaviorId`. |
-| `runtime/wrela-serve-core/` | Tier 1 | Public toolchain | Minimal zero-dependency execution micro-runner (~1,000 to 1,400 LOC Rust): `.cas/` verification, RV64 execution, `outbox.wal`, capability allowlist, and `SECRET_STATE_BASE` isolation. Hashed into `runtime_id`. |
+| `runtime/wrela-serve-core/` | Tier 1 | Public toolchain | Minimal zero-dependency execution micro-runner: `.cas/` verification, RV64 execution, `outbox.wal`, capability allowlist, and `SECRET_STATE_BASE` isolation. Hashed into `runtime_id`. |
 | `tooling/wrela-spec/` | Tier 2A | Public users | Ergonomic `.wrela` lexer, parser, vocab loader, typechecker, static diagnostics, and lowering. Zero soundness trust. |
 | `tooling/wrela-cli/` | Tier 2A | Public users | Public `wrela` developer CLI delegating admission, refutation, and lifting to `tcb/wrela-admit/`. |
 | `tooling/wrela-dst/` | Tier 2A | Public users | Deterministic simulation testing (`wrela dst`, `wrela compare-specs`, cluster and extern fault simulation). |
@@ -42,20 +42,14 @@ The migration from the `33449fc` layout to the full four-tier layout is tracked 
 | `tooling/wrela-policy/` | Tier 2A | Public users | Anti-Goodharting promotion, MAP-Elites diversity archive, MDL distillation, statistical gates, and held-out `procgen`. |
 | `tooling/wrela-sidecars/` | Tier 2A | Public users | OS-isolated unprivileged sidecar daemons (`wrela-telemetryd`, `wrela-shadowd`, `wrela-adapterd`). |
 | `tooling/wrela-intent/` | Tier 2A | Public users | User-facing Intent Engine (`wrela_intent_solver.py`) backing `wrela probe`, `imply`, and `lint-spec`. |
-| `specs/` | Tier 2A | Public users | Reference and example `.wrela` specifications organized by domain (`algorithms/`, `machines/`, `streams/`, `targets/`, `vocabs/` after `PR-6`). |
-| `docs/` | Tier 2A | Public and internal | Architecture docs, roadmaps, frozen grammar spec, and `TCB_SEPARATION_PLAN.md`. |
-| `./verify.sh` | Tier 2B | Internal only | Single repo-root end-to-end verification command for contributors and CI. |
+| `specs/` | Tier 2A | Public users | Reference and example `.wrela` specifications organized by domain (`specs/algorithms/`, `specs/machines/`, `specs/streams/`, `specs/targets/`, `specs/vocabs/`). |
+| `docs/` | Tier 2A | Public and internal | Architecture docs, roadmaps, frozen grammar spec, `TCB_SEPARATION_PLAN.md`, and `PRODUCTION_EXPANSION_PLAN.md`. |
+| `./verify.sh` | Tier 2B | Internal only | Single repo-root end-to-end verification command (`--suite <core|extended|targets|stage2|roundtrip|cluster|runtime|all>`) for contributors and CI. |
 | `scripts/` | Tier 2B | Internal only | Repo build guards, boundary firewalls, definition auditors, TCB manifest, and QEMU or accelerator test scripts (`run_guarded.sh`, `check_tcb_boundaries.py`, `audit_tcb_defs.py`, `tcb_manifest.json`, `diff_rv64_qemu.py`, `verify_baremetal_qemu.py`, `run_ising_pbit.py`). |
-| `lean/ci/` | Tier 2B | Internal only | `WrelaCI` Lean modules (`DiffRunner.lean`, `All.lean`) used only by internal CI and QEMU differential testing. |
+| `lean/ci/` | Tier 2B | Internal only | `WrelaCI` Lean modules (`DiffRunner.lean`, `All.lean`, `Admission.lean`, `Roundtrip.lean`) used only by internal CI, differential roundtrip corpus checks, and QEMU differential testing. |
 | `.audit/` | Tier 2B | Internal only | Append-only internal engineering and audit logs (`v2-phase2.tsv`, `v3-plus.tsv`). |
 | `.cargo/` | Tier 0A | Internal and public | Portable Cargo build configuration (`config.toml`). Hashed into `core_kernel_id`. Zero hardcoded host paths. |
-| `cas_seed/` | Tier 3 | Internal and untrusted | Untrusted Stage-1 compilers, Stage-2 generators, seed proof suites, and adversarial cheats. Never trusted without Tier 0 admission. |
-
-### Current folders on `33449fc` (transitional until Waves 1 through 6 land)
-
-- `Wrela/` and `Wrela.lean` hold all 32 Lean modules together (splitting into `lean/core/`, `lean/targets/`, and `lean/ci/` and renaming `V3Semantics.lean` to `ExtendedSpec.lean` in `PR-1A`).
-- `crates/` holds all six Rust crates together (`wrela-spec`, `wrela-gate`, `wrela-serve`, `wrela-dst`, `wrela-obs`, `wrela-cli`), currently totaling 162,305 hashed LOC with `Wrela/` (splitting into `tcb/`, `runtime/`, and `tooling/` across `PR-3`, `PR-4A`, and `PR-5A`).
-- `tools/` mixes repo scripts (`verify_all.sh`, `run_guarded.sh`, `diff_rv64_qemu.py`, `verify_baremetal_qemu.py`, `run_ising_pbit.py`) with product intent tooling (`wrela_intent_solver.py`). `PR-0` moves each file to `./verify.sh`, `scripts/`, or `tooling/wrela-intent/` and deletes `tools/`.
+| `cas_seed/` | Tier 3 | Internal and untrusted | Domain-organized untrusted Stage-1 compilers (`stage1_compiler/`), Stage-2 generators (`stage2/`), ISA extension generators (`isa_ext/`), seed proof suites (`extended_proofs/`, `e2e_proofs/`, `domain_target_proofs/`, `security_uc_proofs/`, `baremetal/`, `payment_gateway/`, `stdlib_seed/`), and adversarial cheats (`cheats/`, `compiler_cheat_lut/`). Never trusted without Tier 0 admission. |
 
 ### Runtime and build folders (gitignored, never committed)
 
@@ -71,14 +65,14 @@ The migration from the `33449fc` layout to the full four-tier layout is tracked 
 
 Never drop a new hardware backend, device model, or domain library into the core Lean admission cone.
 
-1. **Core admission (`WrelaCore`, Tier 0A):** Only `Rv64.lean`, `Semantics.lean`, `Defaults.lean`, `Bridge.lean`, `DataAndStreams.lean`, `RelationsAndOwnership.lean`, `HyperProbReflect.lean`, `Lift.lean`, `SpecBridge.lean`, `ExtendedSpec.lean` (currently `V3Semantics.lean`), and `Grammar.lean` (added in `PR-5B`). `WrelaCore` may never import `WrelaTargets` or `WrelaCI`.
-2. **Target and domain plugins (`WrelaTargets`, Tier 0B):** All non-base ISAs (`Rv64Priv`, `CheriRv64`, `Simt`, `Dataflow`, `IsingPbit`, `HybridOde`, `Spiking`, `Quantum`, `Rv64WeakMem`), bare-metal devices (`Uart16550`, `VirtioBlk`, `Nvme`, `ITree`), and domain extensions (`UC`, `SecHw`, `Physics`, `Reversible`, `PopulationCrn`). A proof's `Challenge.lean` imports only the targets it uses, and its `.cas/` receipt binds `(core_kernel_id, target_cone_id)`.
-3. **Repo CI Lean modules (`WrelaCI`, Tier 2B):** `DiffRunner.lean` and `All.lean`. Never hashed into `core_kernel_id`.
+1. **Core admission (`WrelaCore`, Tier 0A):** Only `Rv64.lean`, `Semantics.lean`, `Defaults.lean`, `Bridge.lean`, `DataAndStreams.lean`, `RelationsAndOwnership.lean`, `HyperProbReflect.lean`, `Lift.lean`, `SpecBridge.lean`, `ExtendedSpec.lean`, and `Grammar.lean`. `WrelaCore` may never import `WrelaTargets` or `WrelaCI`.
+2. **Target and domain plugins (`WrelaTargets`, Tier 0B):** All non-base ISAs (`Rv64Priv`, `CheriRv64`, `Simt`, `Dataflow`, `IsingPbit`, `HybridOde`, `Spiking`, `Quantum`, `Rv64WeakMem`), bare-metal devices (`Uart16550`, `VirtioBlk`, `Nvme`, `ITree`), and domain extensions (`UC`, `SecHw`, `Physics`, `PhysicsBridge`, `Reversible`, `PopulationCrn`). A proof's `Challenge.lean` imports only the targets it uses, and its `.cas/` receipt binds `(core_kernel_id, target_cone_id)`.
+3. **Repo CI Lean modules (`WrelaCI`, Tier 2B):** `DiffRunner.lean`, `All.lean`, `Admission.lean`, and `Roundtrip.lean`. Never hashed into `core_kernel_id`.
 4. **No duplicate ISA modules:** Unified `Rv64.lean` owns RV64IM plus Zbb, RVV 1.0, RV64A, FENCE, and Zkr encodings. Do not duplicate instruction decoders in separate files.
 
 ## Hard invariants for every tier
 
-### Tier 0 (Admission TCB: Lean core, Lean targets, `wrela-gate` or `wrela-admit`)
+### Tier 0 (Admission TCB: `lean/core/`, `lean/targets/`, `tcb/wrela-admit/`)
 
 - Zero `sorry`, zero custom `axiom` (only `{propext, Quot.sound, Classical.choice}`), zero `native_decide`, zero `bv_decide`, zero `unsafe`, zero `partial`, zero `implemented_by`, zero IEEE-754 floats.
 - Zero `unsafe` Rust (`#![forbid(unsafe_code)]`), zero third-party Cargo crates, zero `build.rs` scripts.
@@ -88,7 +82,7 @@ Never drop a new hardware backend, device model, or domain library into the core
 - Never let a Tier 0 crate depend on Tier 1 (`wrela-serve-core`) or Tier 2 (`wrela-cli`, `wrela-dst`, `wrela-obs`, `wrela-policy`, `wrela-sidecars`, `wrela-intent`, `procgen`, `scripts/`).
 - Never mark any unverified Z3 or Python output `[PROVED]`. Only 6-kernel Lean verification earns `[PROVED]`.
 
-### Tier 1 (Execution core: `wrela-serve` or `wrela-serve-core`)
+### Tier 1 (Execution core: `runtime/wrela-serve-core/`)
 
 - Zero `unsafe` Rust and zero third-party Cargo crates.
 - Load executable binaries strictly from `.cas/` after verifying SHA-256, `InstallRecord` hash chain, `sandboxed == true`, a 6-kernel quorum, and `(core_kernel_id, target_cone_id)`.
@@ -104,7 +98,7 @@ Never drop a new hardware backend, device model, or domain library into the core
 
 ### Tier 2B (Internal repo tooling and CI)
 
-- Never add mock fallbacks to `./verify.sh` (currently `tools/verify_all.sh`) pillars that claim live verified binary execution.
+- Never add mock fallbacks to `./verify.sh` pillars that claim live verified binary execution.
 - Keep `.cargo/config.toml` portable (zero hardcoded host paths or mandatory wrappers).
 - Keep internal repo scripts out of `tooling/` and out of every public binary's dependency graph.
 
@@ -116,19 +110,21 @@ Never drop a new hardware backend, device model, or domain library into the core
 
 ## Commands to run before finishing work
 
-Run heavy builds through the memory guard so the host does not OOM (currently `tools/run_guarded.sh`, moving to `scripts/run_guarded.sh` in `PR-0`):
+Run heavy builds through the memory guard (`scripts/run_guarded.sh`) so the host does not OOM:
 
 ```sh
-	bash tools/run_guarded.sh cargo clippy --workspace --all-targets -- -D warnings
-	bash tools/run_guarded.sh cargo test --workspace
-	bash tools/run_guarded.sh lake build Wrela
-	python3 scripts/check_tcb_boundaries.py --strict   # once PR-0 lands
+	cargo fmt --all -- --check
+	bash scripts/run_guarded.sh cargo clippy --workspace --all-targets -- -D warnings
+	bash scripts/run_guarded.sh cargo test --workspace
+	bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI rv64_diff_runner
+	python3 scripts/check_tcb_boundaries.py --strict
 ```
 
-Before claiming a Tier 0 or Tier 1 fix is done, run the real affected pillar in `./verify.sh` (currently `tools/verify_all.sh`):
+Before claiming a Tier 0 or Tier 1 fix is done, run the real affected suite or pillar in `./verify.sh`:
 
 ```sh
-	bash tools/verify_all.sh --pillar <ID> --jobs 3    # ./verify.sh after PR-0
+	bash scripts/run_guarded.sh ./verify.sh --suite <core|extended|targets|stage2|roundtrip|cluster|runtime|all> --jobs 3
+	bash scripts/run_guarded.sh ./verify.sh --pillar <ID> --jobs 3
 ```
 
 ## Review policy: Greenfield TCB mode (active)

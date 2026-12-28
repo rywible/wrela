@@ -28,17 +28,15 @@ use wrela_policy::procgen::{
 use wrela_policy::scratch::{
     TempDirGuard, canonicalize_with_existing_ancestor, reject_path_overlapping_cas,
 };
-use wrela_spec::{
-    AxisBound, CheckedSpec, CostBound, MAX_PROGRAM_WORDS, encode_spec_wire, sha256,
-};
+use wrela_spec::{AxisBound, CheckedSpec, CostBound, MAX_PROGRAM_WORDS, encode_spec_wire, sha256};
 
 use crate::admit_exec::admit_stage2_app_via_admit;
-use crate::{admit_internal, resolve_composition_style};
 use crate::cli::{
     ParsedFlags, find_on_path, load_and_check_spec, min_n_for_spec, next_tmp_seq, parse_u64_token,
     reject_path_overlapping_any_cas, reject_v3_behavior_for_v2_only_path,
     representative_n_for_spec, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
 };
+use crate::{admit_internal, resolve_composition_style};
 
 const COMPILER_SANDBOX_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_EVAL_COMPILER_COUNT: u64 = 10_000;
@@ -204,7 +202,9 @@ fn validate_compiler_out_dir(
             abs_repo.display()
         ));
     }
-    for subtree in ["lean", "tcb", "runtime", "tooling", "crates", "wrela", "target"] {
+    for subtree in [
+        "lean", "tcb", "runtime", "tooling", "crates", "wrela", "target",
+    ] {
         let protected = abs_repo.join(subtree);
         if abs_out.starts_with(&protected) || protected.starts_with(abs_out) {
             return Err(format!(
@@ -235,16 +235,16 @@ pub fn invoke_compiler(
     let pre_abs_out = canonicalize_or_abs(out_dir)?;
     validate_compiler_out_dir(&pre_abs_out, &abs_repo, &abs_cas, &abs_spec, &abs_compiler)?;
 
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("failed to create compiler output dir {}: {e}", out_dir.display()))?;
+    fs::create_dir_all(out_dir).map_err(|e| {
+        format!(
+            "failed to create compiler output dir {}: {e}",
+            out_dir.display()
+        )
+    })?;
     let abs_out = canonicalize_or_abs(out_dir)?;
     validate_compiler_out_dir(&abs_out, &abs_repo, &abs_cas, &abs_spec, &abs_compiler)?;
 
-    let mut bwrap_args: Vec<OsString> = vec![
-        "--ro-bind".into(),
-        "/".into(),
-        "/".into(),
-    ];
+    let mut bwrap_args: Vec<OsString> = vec!["--ro-bind".into(), "/".into(), "/".into()];
     for mask_dir in ["/home", "/root", "/run", "/run/user", "/var", "/tmp"] {
         if Path::new(mask_dir).exists() {
             bwrap_args.push("--size".into());
@@ -384,9 +384,7 @@ pub fn decode_compiler_out_wire(out_wire: &[u64]) -> Result<(Vec<u32>, CostBound
         ));
     }
     let word_count = usize::try_from(word_count_u64).map_err(|_| {
-        format!(
-            "Stage-2 compiler emitted word count {word_count_u64} exceeding platform usize"
-        )
+        format!("Stage-2 compiler emitted word count {word_count_u64} exceeding platform usize")
     })?;
     let packed = &out_wire[21..];
     let expected_packed = word_count.div_ceil(2);
@@ -442,7 +440,10 @@ fn reject_writable_output_target(
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(format!("failed to inspect {label} '{}': {e}", path.display()));
+            return Err(format!(
+                "failed to inspect {label} '{}': {e}",
+                path.display()
+            ));
         }
     }
     let _ = reject_path_overlapping_any_cas(path, label, cas_root, repo_root, false)?;
@@ -794,9 +795,11 @@ pub fn cmd_compile(args: &[String]) -> Result<(), String> {
     let cost_path = cost_csv.or(cost_txt);
 
     let sol_lean_digest = match &sol_lean {
-        Some(p) => Some(sha256(
-            &fs::read(p).map_err(|e| format!("failed to read {}: {e}", p.display()))?,
-        )),
+        Some(p) => {
+            Some(sha256(&fs::read(p).map_err(|e| {
+                format!("failed to read {}: {e}", p.display())
+            })?))
+        }
         None => None,
     };
     let cost_summary = match &cost_path {
@@ -912,8 +915,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                     "--count must be in 1..={MAX_EVAL_COMPILER_COUNT}, got {raw}"
                 ));
             }
-            usize::try_from(raw)
-                .map_err(|_| format!("--count ({raw}) exceeds platform usize"))?
+            usize::try_from(raw).map_err(|_| format!("--count ({raw}) exceeds platform usize"))?
         }
         None => 12,
     };
@@ -979,21 +981,20 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
         .flag_str("--scratch-dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join(".scratch"));
-    let _ = reject_path_overlapping_any_cas(
-        &scratch_root,
-        "--scratch-dir",
-        cas.root(),
-        &root,
-        true,
-    )?;
+    let _ =
+        reject_path_overlapping_any_cas(&scratch_root, "--scratch-dir", cas.root(), &root, true)?;
     let eval_guard =
         TempDirGuard::create_in_scratch(&scratch_root, &format!("eval_{seed}"), cas.root())?;
     let eval_dir = eval_guard.path();
 
     let specs_dir = eval_dir.join("specs");
     let admit_specs_dir = eval_dir.join("admit_specs");
-    fs::create_dir_all(&specs_dir)
-        .map_err(|e| format!("failed to create scratch specs dir {}: {e}", specs_dir.display()))?;
+    fs::create_dir_all(&specs_dir).map_err(|e| {
+        format!(
+            "failed to create scratch specs dir {}: {e}",
+            specs_dir.display()
+        )
+    })?;
     if do_admit {
         fs::create_dir_all(&admit_specs_dir).map_err(|e| {
             format!(

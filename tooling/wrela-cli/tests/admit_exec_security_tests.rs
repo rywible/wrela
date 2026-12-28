@@ -36,7 +36,9 @@ fn copy_exec_file(src: &Path, dst: &Path) {
 }
 
 fn run_cmd_retry_etxtbsy(cmd: &mut Command, label: &str) -> Output {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for _ in 0..8 {
         let res = {
             let _g = EXEC_WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -84,7 +86,11 @@ fn path_decoy_wrela_admit_is_completely_ignored_in_favor_of_adjacent_binary() {
     let decoy_admit = decoy_bin_dir.join("wrela-admit");
     write_exec_file(
         &decoy_admit,
-        format!("#!/bin/sh\necho PWNED > \"{}\"\nexit 42\n", marker.display()).as_bytes(),
+        format!(
+            "#!/bin/sh\necho PWNED > \"{}\"\nexit 42\n",
+            marker.display()
+        )
+        .as_bytes(),
     );
 
     let orig_path = env::var("PATH").unwrap_or_default();
@@ -136,7 +142,13 @@ fn missing_or_symlink_adjacent_wrela_admit_fails_closed_even_with_real_bin_on_pa
     // 1. No adjacent wrela-admit -> MUST fail closed even though real wrela-admit is FIRST on PATH!
     let mut cmd_missing = Command::new(&copied_wrela);
     cmd_missing
-        .args(["capabilities", "--warm-cache", "--root", root.to_str().unwrap(), "--json"])
+        .args([
+            "capabilities",
+            "--warm-cache",
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
         .env("PATH", &path_with_real_admit);
     let out_missing = run_cmd_retry_etxtbsy(
         &mut cmd_missing,
@@ -157,7 +169,13 @@ fn missing_or_symlink_adjacent_wrela_admit_fails_closed_even_with_real_bin_on_pa
     symlink(&real_admit, &sym_admit).unwrap();
     let mut cmd_sym = Command::new(&copied_wrela);
     cmd_sym
-        .args(["capabilities", "--warm-cache", "--root", root.to_str().unwrap(), "--json"])
+        .args([
+            "capabilities",
+            "--warm-cache",
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
         .env("PATH", &path_with_real_admit);
     let out_sym = run_cmd_retry_etxtbsy(
         &mut cmd_sym,

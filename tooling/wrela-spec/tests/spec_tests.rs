@@ -38,11 +38,23 @@ fn sha256_nist_vectors_and_domain_separation() {
 #[test]
 fn all_five_existing_repo_specs_check_and_emit() {
     let specs = [
-        ("array_contains", include_str!("../../../specs/array_contains.wrela")),
-        ("search_argmin", include_str!("../../../specs/search_argmin.wrela")),
-        ("search_argmax", include_str!("../../../specs/search_argmax.wrela")),
-        ("seats", include_str!("../../../specs/seats.wrela")),
-        ("ledger", include_str!("../../../specs/ledger.wrela")),
+        (
+            "array_contains",
+            include_str!("../../../specs/algorithms/array_contains.wrela"),
+        ),
+        (
+            "search_argmin",
+            include_str!("../../../specs/algorithms/search_argmin.wrela"),
+        ),
+        (
+            "search_argmax",
+            include_str!("../../../specs/algorithms/search_argmax.wrela"),
+        ),
+        ("seats", include_str!("../../../specs/machines/seats.wrela")),
+        (
+            "ledger",
+            include_str!("../../../specs/machines/ledger.wrela"),
+        ),
     ];
 
     for (expected_name, src) in specs {
@@ -56,14 +68,20 @@ fn all_five_existing_repo_specs_check_and_emit() {
         let chal = checked
             .emit_challenge_lean(&[0x0000_8067], &cost)
             .expect("Challenge.lean emission should succeed");
-        assert!(chal.contains("def candidateCostBound : WrelaCore.Constitution.CostBound := sorry"));
+        assert!(
+            chal.contains("def candidateCostBound : WrelaCore.Constitution.CostBound := sorry")
+        );
         assert!(chal.contains("WrelaCore.Constitution.TotalCorrect"));
         assert!(chal.contains("WrelaCore.Constitution.WithinBudget"));
         assert!(chal.contains("WrelaCore.Constitution.NonVacuous"));
     }
 
     // Verify metadata details on seats & ledger.
-    let seats = check_source(include_str!("../../../specs/seats.wrela"), DEFAULTS).unwrap();
+    let seats = check_source(
+        include_str!("../../../specs/machines/seats.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
     assert_eq!(seats.representative_n(), 1);
     assert_eq!(seats.size_range(), (1, 1));
     assert_eq!(seats.max_effects(), 0);
@@ -76,7 +94,11 @@ fn all_five_existing_repo_specs_check_and_emit() {
     assert_eq!(seats.handlers()[1].name, "release");
     assert_eq!(seats.handlers()[1].cmd_id, 1);
 
-    let ledger = check_source(include_str!("../../../specs/ledger.wrela"), DEFAULTS).unwrap();
+    let ledger = check_source(
+        include_str!("../../../specs/machines/ledger.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
     assert_eq!(ledger.representative_n(), 4);
     assert_eq!(ledger.size_range(), (4, 4));
     assert_eq!(ledger.state_fields()[0].word_count, 4);
@@ -100,9 +122,14 @@ fn contextual_ok_usable_as_identifier_and_in_reply() {
             }
         "#;
     let tokens = tokenize(src).unwrap();
-    assert!(tokens.iter().any(|t| t.kind == TokenKind::Ident("ok".to_string())));
+    assert!(
+        tokens
+            .iter()
+            .any(|t| t.kind == TokenKind::Ident("ok".to_string()))
+    );
 
-    let checked = check_source(src, DEFAULTS).expect("is_sorted with output named `ok` should check");
+    let checked =
+        check_source(src, DEFAULTS).expect("is_sorted with output named `ok` should check");
     let LoweredSpec::Pure(ref p) = checked.lowered else {
         panic!("expected Pure");
     };
@@ -133,7 +160,8 @@ fn contextual_ok_usable_as_identifier_and_in_reply() {
               budget steps <= 64
             }
         "#;
-    let m_checked = check_source(m_src, DEFAULTS).expect("machine using `ok` as state/handler should check");
+    let m_checked =
+        check_source(m_src, DEFAULTS).expect("machine using `ok` as state/handler should check");
     assert_eq!(m_checked.handlers()[0].name, "ok");
     assert_eq!(m_checked.state_fields()[0].name, "ok");
 }
@@ -147,19 +175,28 @@ fn lexer_handles_utf8_comments_rejects_non_ascii_code_and_escapes() {
     let bad_ident = "spec café { input x : U64 output y : U64 ensure y == x }";
     assert!(matches!(
         check_source(bad_ident, DEFAULTS),
-        Err(SpecError::Lex { kind: LexErrorKind::NonAsciiByte, .. })
+        Err(SpecError::Lex {
+            kind: LexErrorKind::NonAsciiByte,
+            ..
+        })
     ));
 
     let bad_str = "spec a { label \"π\" input x : U64 output y : U64 ensure y == x }";
     assert!(matches!(
         check_source(bad_str, DEFAULTS),
-        Err(SpecError::Lex { kind: LexErrorKind::NonAsciiByte, .. })
+        Err(SpecError::Lex {
+            kind: LexErrorKind::NonAsciiByte,
+            ..
+        })
     ));
 
     let overflow = "spec a { input x : U64 output y : U64 ensure y == 18446744073709551616 }";
     assert!(matches!(
         check_source(overflow, DEFAULTS),
-        Err(SpecError::Lex { kind: LexErrorKind::IntOverflow, .. })
+        Err(SpecError::Lex {
+            kind: LexErrorKind::IntOverflow,
+            ..
+        })
     ));
 }
 
@@ -481,7 +518,8 @@ fn v2_payment_gateway_compose_lowering_and_behavior_id_sensitivity() {
     assert_ne!(checked.deploy_id, checked_tweaked.deploy_id);
 
     // Changing a child's semantics MUST alter child BehaviorId and composite BehaviorId!
-    let mutated_child = base_src.replace("param cap : U64 = 8", "param cap : U64 = 16")
+    let mutated_child = base_src
+        .replace("param cap : U64 = 8", "param cap : U64 = 16")
         .replace("Bitset<8>", "Bitset<16>");
     let checked_mut = check_source(&mutated_child, DEFAULTS).unwrap();
     assert_ne!(checked.behavior_id, checked_mut.behavior_id);
@@ -606,26 +644,80 @@ fn cost_bound_all_three_formats_eval_and_dominance() {
     // 1. 8-field linear shorthand CSV
     let c8 = CostBound::parse("4, 8, 2, 4, 1, 2, 0, 0").unwrap();
     assert_eq!(c8, CostBound::from_linear(4, 8, 2, 4, 1, 2, 0, 0));
-    assert_eq!(c8.eval(10), CostVec { alu: 48, mem: 24, branch: 12, mul_div: 0 });
+    assert_eq!(
+        c8.eval(10),
+        CostVec {
+            alu: 48,
+            mem: 24,
+            branch: 12,
+            mul_div: 0
+        }
+    );
 
     // 2. 20-field full CSV with rational, log2, quadratic
     let c20 = CostBound::parse("3,2,0,0,4, 1,1,0,0,0, 0,1,12,0,4, 0,1,0,1,0").unwrap();
-    assert_eq!(c20.alu, AxisBound { lin_num: 3, lin_den: 2, log_mul: 0, quad_mul: 0, const_val: 4 });
-    assert_eq!(c20.branch, AxisBound { lin_num: 0, lin_den: 1, log_mul: 12, quad_mul: 0, const_val: 4 });
-    assert_eq!(c20.mul_div, AxisBound { lin_num: 0, lin_den: 1, log_mul: 0, quad_mul: 1, const_val: 0 });
+    assert_eq!(
+        c20.alu,
+        AxisBound {
+            lin_num: 3,
+            lin_den: 2,
+            log_mul: 0,
+            quad_mul: 0,
+            const_val: 4
+        }
+    );
+    assert_eq!(
+        c20.branch,
+        AxisBound {
+            lin_num: 0,
+            lin_den: 1,
+            log_mul: 12,
+            quad_mul: 0,
+            const_val: 4
+        }
+    );
+    assert_eq!(
+        c20.mul_div,
+        AxisBound {
+            lin_num: 0,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 1,
+            const_val: 0
+        }
+    );
     // Round-trip CSV
     assert_eq!(CostBound::parse(&c20.to_csv()).unwrap(), c20);
 
     // 3. Named syntax (including missing zero axes, rational, log2, n^2, n*n)
-    let cn = CostBound::parse("alu=3/2*n+4, mem=1*n+0, branch=12*log2(n)+4, mul_div=1*n^2").unwrap();
+    let cn =
+        CostBound::parse("alu=3/2*n+4, mem=1*n+0, branch=12*log2(n)+4, mul_div=1*n^2").unwrap();
     assert_eq!(cn, c20);
     // Round-trip named syntax
     assert_eq!(CostBound::parse(&cn.to_named_string()).unwrap(), cn);
 
     let cn_partial = CostBound::parse("alu=2*n*n+3/2*n+1/2*n+5, branch=log2(n)+2").unwrap();
-    assert_eq!(cn_partial.alu, AxisBound { lin_num: 2, lin_den: 1, log_mul: 0, quad_mul: 2, const_val: 5 });
+    assert_eq!(
+        cn_partial.alu,
+        AxisBound {
+            lin_num: 2,
+            lin_den: 1,
+            log_mul: 0,
+            quad_mul: 2,
+            const_val: 5
+        }
+    );
     assert_eq!(cn_partial.mem, AxisBound::zero());
-    assert_eq!(cn_partial.branch, AxisBound { lin_num: 0, lin_den: 1, log_mul: 1, quad_mul: 0, const_val: 2 });
+    assert_eq!(
+        cn_partial.branch,
+        AxisBound {
+            lin_num: 0,
+            lin_den: 1,
+            log_mul: 1,
+            quad_mul: 0,
+            const_val: 2
+        }
+    );
     assert_eq!(cn_partial.mul_div, AxisBound::zero());
 
     // Exact ceiling division & nat_log2 checks
@@ -640,8 +732,14 @@ fn cost_bound_all_three_formats_eval_and_dominance() {
 
     // Lean literal format check
     let lit = c20.to_lean_literal();
-    assert!(lit.contains("alu := { linNum := 3, linDen := 2, logMul := 0, quadMul := 0, constVal := 4 }"));
-    assert!(lit.contains("mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 1, constVal := 0 }"));
+    assert!(
+        lit.contains(
+            "alu := { linNum := 3, linDen := 2, logMul := 0, quadMul := 0, constVal := 4 }"
+        )
+    );
+    assert!(lit.contains(
+        "mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 1, constVal := 0 }"
+    ));
 
     // Zero denominator rejections
     assert!(CostBound::parse("3,0,0,0,4, 1,1,0,0,0, 0,1,0,0,0, 0,1,0,0,0").is_err());
@@ -665,27 +763,48 @@ fn cost_bound_all_three_formats_eval_and_dominance() {
 #[test]
 fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
     // 1. Vacuous ensure (tautology)
-    let vacuous = "spec v { input xs : Array<U64>[1..8] output y : U64 ensure y == y budget steps <= 10 }";
-    assert!(matches!(check_source(vacuous, DEFAULTS), Err(SpecError::VacuousSpec { .. })));
+    let vacuous =
+        "spec v { input xs : Array<U64>[1..8] output y : U64 ensure y == y budget steps <= 10 }";
+    assert!(matches!(
+        check_source(vacuous, DEFAULTS),
+        Err(SpecError::VacuousSpec { .. })
+    ));
 
     // 2. Dead guard (literal false & contradictory constants)
-    let dead_false = "spec d { input x : U64 output y : U64 require false ensure y == x budget steps <= 10 }";
-    assert!(matches!(check_source(dead_false, DEFAULTS), Err(SpecError::DeadGuard { .. })));
+    let dead_false =
+        "spec d { input x : U64 output y : U64 require false ensure y == x budget steps <= 10 }";
+    assert!(matches!(
+        check_source(dead_false, DEFAULTS),
+        Err(SpecError::DeadGuard { .. })
+    ));
 
-    let dead_cmp = "spec d2 { input x : U64 output y : U64 require 5 < 3 ensure y == x budget steps <= 10 }";
-    assert!(matches!(check_source(dead_cmp, DEFAULTS), Err(SpecError::DeadGuard { .. })));
+    let dead_cmp =
+        "spec d2 { input x : U64 output y : U64 require 5 < 3 ensure y == x budget steps <= 10 }";
+    assert!(matches!(
+        check_source(dead_cmp, DEFAULTS),
+        Err(SpecError::DeadGuard { .. })
+    ));
 
     // 3. Empty constant range
     let empty_range = "spec er { input xs : Array<U64>[1..8] output y : U64 ensure forall i in 4..4: xs[i] == y budget steps <= 10 }";
-    assert!(matches!(check_source(empty_range, DEFAULTS), Err(SpecError::DeadGuard { .. })));
+    assert!(matches!(
+        check_source(empty_range, DEFAULTS),
+        Err(SpecError::DeadGuard { .. })
+    ));
 
     // 4. Zero step budget
     let zero_budget = "spec zb { input xs : Array<U64>[1..8] output y : U64 ensure y == xs[0] budget steps <= 0 }";
-    assert!(matches!(check_source(zero_budget, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+    assert!(matches!(
+        check_source(zero_budget, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
 
     // 5. Denominator 0 in budget
     let zero_den = "spec zd { input xs : Array<U64>[1..8] output y : U64 ensure y == xs[0] budget steps <= 3/0 * len(xs) + 1 }";
-    assert!(matches!(check_source(zero_den, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+    assert!(matches!(
+        check_source(zero_den, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
 
     // 6. Dual inline + deploy budget steps
     let dual_steps = r#"
@@ -699,7 +818,10 @@ fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
               budget steps <= 30
             }
         "#;
-    assert!(matches!(check_source(dual_steps, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+    assert!(matches!(
+        check_source(dual_steps, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
 
     // 7. Budget effects > 64 & emit count > budget effects
     let eff_over = r#"
@@ -714,7 +836,10 @@ fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
               budget effects <= 65
             }
         "#;
-    assert!(matches!(check_source(eff_over, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+    assert!(matches!(
+        check_source(eff_over, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
 
     let eff_exceeded = r#"
             machine m {
@@ -729,7 +854,10 @@ fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
               budget effects <= 1
             }
         "#;
-    assert!(matches!(check_source(eff_exceeded, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+    assert!(matches!(
+        check_source(eff_exceeded, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
 
     // 8. Unrouted & unexposed child effect in compose
     let unrouted = r#"
@@ -748,7 +876,10 @@ fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
               budget steps <= 128
             }
         "#;
-    assert!(matches!(check_source(unrouted, DEFAULTS), Err(SpecError::InvalidComposition { .. })));
+    assert!(matches!(
+        check_source(unrouted, DEFAULTS),
+        Err(SpecError::InvalidComposition { .. })
+    ));
 
     // 9. Cyclic route graph WITHOUT explicit max_hops -> REJECTED; WITH max_hops 4 -> ACCEPTED!
     let cyclic_no_hops = r#"
@@ -769,24 +900,40 @@ fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
               budget steps <= 256
             }
         "#;
-    assert!(matches!(check_source(cyclic_no_hops, DEFAULTS), Err(SpecError::InvalidComposition { .. })));
+    assert!(matches!(
+        check_source(cyclic_no_hops, DEFAULTS),
+        Err(SpecError::InvalidComposition { .. })
+    ));
 
     let cyclic_bounded = cyclic_no_hops.replace(
         "budget steps <= 256",
         "max_hops 4\n              budget steps <= 256",
     );
-    let bounded = check_source(&cyclic_bounded, DEFAULTS).expect("cyclic route with explicit max_hops 4 should succeed");
+    let bounded = check_source(&cyclic_bounded, DEFAULTS)
+        .expect("cyclic route with explicit max_hops 4 should succeed");
     assert_eq!(bounded.name(), "loop_c");
 
     // 10. max_hops == 0 and max_hops > 16 rejected
-    let hops_zero = cyclic_no_hops.replace("budget steps <= 256", "max_hops 0\n budget steps <= 256");
-    assert!(matches!(check_source(&hops_zero, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
-    let hops_17 = cyclic_no_hops.replace("budget steps <= 256", "max_hops 17\n budget steps <= 256");
-    assert!(matches!(check_source(&hops_17, DEFAULTS), Err(SpecError::InvalidDomain { .. })));
+    let hops_zero =
+        cyclic_no_hops.replace("budget steps <= 256", "max_hops 0\n budget steps <= 256");
+    assert!(matches!(
+        check_source(&hops_zero, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
+    let hops_17 =
+        cyclic_no_hops.replace("budget steps <= 256", "max_hops 17\n budget steps <= 256");
+    assert!(matches!(
+        check_source(&hops_17, DEFAULTS),
+        Err(SpecError::InvalidDomain { .. })
+    ));
 
     // 11. `old(...)` disallowed inside pure specs
-    let old_in_pure = "spec bad { input x : U64 output y : U64 ensure y == old(x) budget steps <= 10 }";
-    assert!(matches!(check_source(old_in_pure, DEFAULTS), Err(SpecError::Type { .. })));
+    let old_in_pure =
+        "spec bad { input x : U64 output y : U64 ensure y == old(x) budget steps <= 10 }";
+    assert!(matches!(
+        check_source(old_in_pure, DEFAULTS),
+        Err(SpecError::Type { .. })
+    ));
 
     // 12. Excessive expression nesting hits recursion depth limit cleanly (no stack overflow)
     let deep = format!(
@@ -794,7 +941,10 @@ fn static_rejections_for_vacuous_dead_budget_and_compose_errors() {
         "(".repeat(300),
         ")".repeat(300)
     );
-    assert!(matches!(check_source(&deep, DEFAULTS), Err(SpecError::Parse { .. })));
+    assert!(matches!(
+        check_source(&deep, DEFAULTS),
+        Err(SpecError::Parse { .. })
+    ));
 }
 
 #[test]
@@ -875,7 +1025,10 @@ fn operator_precedence_and_non_associative_comparisons() {
 
     // Chained comparisons without parentheses must fail parsing (`a < b < c`).
     let chained = "spec bad { input a : U64 input b : U64 input c : U64 output r : Bool ensure r <-> a < b < c budget steps <= 10 }";
-    assert!(matches!(check_source(chained, DEFAULTS), Err(SpecError::Parse { .. })));
+    assert!(matches!(
+        check_source(chained, DEFAULTS),
+        Err(SpecError::Parse { .. })
+    ));
 
     // Right-associative `->`: `a == 0 -> b == 0 -> r == 1` parses as `a == 0 -> (b == 0 -> r == 1)`.
     let imp = "spec imp_test { input a : U64 input b : U64 output r : U64 ensure a == 0 -> b == 0 -> r == 1 budget steps <= 10 }";
@@ -966,19 +1119,26 @@ fn abi_limits_handler_ordering_deploy_and_wire_encoding() {
               budget steps <= 64
             }
         "#;
-    let sb = check_source(split_budgets, DEFAULTS).expect("distinct inline effects + deploy steps should succeed");
+    let sb = check_source(split_budgets, DEFAULTS)
+        .expect("distinct inline effects + deploy steps should succeed");
     assert_eq!(sb.max_effects(), 2);
     assert_eq!(sb.budget_expr().eval(1), 64);
 
-    let dual_effects =
-        split_budgets.replace("budget steps <= 64", "budget steps <= 64\n budget effects <= 2");
+    let dual_effects = split_budgets.replace(
+        "budget steps <= 64",
+        "budget steps <= 64\n budget effects <= 2",
+    );
     assert!(matches!(
         check_source(&dual_effects, DEFAULTS),
         Err(SpecError::InvalidDomain { .. })
     ));
 
     // Wire encoding sanity checks (tags: 0=pure, 1=machine, 2=compose; cost bound = 20 words)
-    let pure_c = check_source(include_str!("../../../specs/search_argmin.wrela"), DEFAULTS).unwrap();
+    let pure_c = check_source(
+        include_str!("../../../specs/algorithms/search_argmin.wrela"),
+        DEFAULTS,
+    )
+    .unwrap();
     let pure_wire = encode_spec_wire(&pure_c.lowered);
     assert_eq!(pure_wire[0], 0); // pure tag
     assert_eq!(pure_wire[1], 1); // 1 array bound
@@ -1074,7 +1234,10 @@ fn audit_finding_1_univariate_budget_steps_lowering() {
             const_val: 345,
         }
     );
-    assert!(fs.english_audit.contains("2/1*n + 0*log2(n) + 0*n^2 + 345 steps"));
+    assert!(
+        fs.english_audit
+            .contains("2/1*n + 0*log2(n) + 0*n^2 + 345 steps")
+    );
 
     let mixed_quad = r#"
             spec mixed_q {
@@ -1085,7 +1248,8 @@ fn audit_finding_1_univariate_budget_steps_lowering() {
               budget steps <= 2 * len(xs) * len(ys) + 4
             }
         "#;
-    let mq = check_source(mixed_quad, DEFAULTS).expect("mixed primary * fixed quad should fold to linear");
+    let mq = check_source(mixed_quad, DEFAULTS)
+        .expect("mixed primary * fixed quad should fold to linear");
     assert_eq!(
         mq.budget_expr(),
         BudgetExpr {
@@ -1110,7 +1274,8 @@ fn audit_finding_1_univariate_budget_steps_lowering() {
               budget steps <= 5/2 * len(bal) + 2 * len(bal) * len(bal) + 3 * log2(len(bal)) + 10
             }
         "#;
-    let mach = check_source(mach_src, DEFAULTS).expect("machine fixed state array budget should fold");
+    let mach =
+        check_source(mach_src, DEFAULTS).expect("machine fixed state array budget should fold");
     assert_eq!(mach.representative_n(), 5);
     // ceil(5*4/2)=10, 2*4*4=32, 3*log2(4)=6, +10 => 58
     assert_eq!(
@@ -1124,7 +1289,10 @@ fn audit_finding_1_univariate_budget_steps_lowering() {
         }
     );
     assert_eq!(mach.budget_expr().eval_u128(5), 58);
-    assert!(mach.english_audit.contains("0/1*n + 0*log2(n) + 0*n^2 + 58 steps"));
+    assert!(
+        mach.english_audit
+            .contains("0/1*n + 0*log2(n) + 0*n^2 + 58 steps")
+    );
 
     // 1f. Compose spec rejecting `len(arr)` in `budget steps`.
     let comp_bad_budget = r#"
@@ -1234,10 +1402,20 @@ fn audit_finding_3_compose_child_budgets_in_deploy_id() {
     // DeployId MUST change whenever any child's step or effect budget changes!
     assert_ne!(c_base.deploy_id, c_steps.deploy_id);
     assert_ne!(c_base.deploy_id, c_eff.deploy_id);
-    assert_ne!(encode_spec_wire(&c_base.lowered), encode_spec_wire(&c_steps.lowered));
-    assert_ne!(encode_spec_wire(&c_base.lowered), encode_spec_wire(&c_eff.lowered));
+    assert_ne!(
+        encode_spec_wire(&c_base.lowered),
+        encode_spec_wire(&c_steps.lowered)
+    );
+    assert_ne!(
+        encode_spec_wire(&c_base.lowered),
+        encode_spec_wire(&c_eff.lowered)
+    );
     assert!(c_base.canonical_deploy.contains("child a budget steps <= "));
-    assert!(c_base.canonical_deploy.contains("child a budget effects <= 2"));
+    assert!(
+        c_base
+            .canonical_deploy
+            .contains("child a budget effects <= 2")
+    );
 }
 
 fn count_wexpr_nodes(e: &WExpr) -> usize {
@@ -1272,7 +1450,11 @@ fn count_wexpr_nodes(e: &WExpr) -> usize {
             cond,
             then_expr,
             else_expr,
-        } => 1 + count_wpred_nodes(cond) + count_wexpr_nodes(then_expr) + count_wexpr_nodes(else_expr),
+        } => {
+            1 + count_wpred_nodes(cond)
+                + count_wexpr_nodes(then_expr)
+                + count_wexpr_nodes(else_expr)
+        }
         WExpr::SumRange { lo, hi, body } => {
             1 + count_wexpr_nodes(lo) + count_wexpr_nodes(hi) + count_wexpr_nodes(body)
         }
@@ -1799,11 +1981,8 @@ fn audit_finding_12_non_truncating_compose_english_audit() {
     let direct = check_file(&ast).unwrap();
     // Calling `render_english_audit` directly on `check_file` output (where `child_behavior_ids`
     // is empty) must NOT silently drop child entries!
-    let direct_audit = render_english_audit(
-        &ast,
-        &direct.lowered,
-        direct.explicit_step_budget.as_ref(),
-    );
+    let direct_audit =
+        render_english_audit(&ast, &direct.lowered, direct.explicit_step_budget.as_ref());
     assert!(direct_audit.contains("Child \"first\" instantiating machine \"m_one\""));
     assert!(direct_audit.contains("Child \"second\" instantiating machine \"m_two\""));
 
@@ -1813,8 +1992,14 @@ fn audit_finding_12_non_truncating_compose_english_audit() {
         panic!("expected Compose");
     };
     assert_eq!(comp.child_behavior_ids.len(), 2);
-    assert!(full.english_audit.contains(&comp.child_behavior_ids[0].1.to_hex()));
-    assert!(full.english_audit.contains(&comp.child_behavior_ids[1].1.to_hex()));
+    assert!(
+        full.english_audit
+            .contains(&comp.child_behavior_ids[0].1.to_hex())
+    );
+    assert!(
+        full.english_audit
+            .contains(&comp.child_behavior_ids[1].1.to_hex())
+    );
 }
 
 // -----------------------------------------------------------------------
@@ -1893,7 +2078,10 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
         .expect("scalar broadcast initializer on Array<U64>[4] should still check");
     assert!(!broadcast.v3_meta.has_v3_plus_behavior);
     assert!(broadcast.state_fields()[0].has_explicit_init);
-    assert_eq!(broadcast.state_fields()[0].init_words, vec![100, 100, 100, 100]);
+    assert_eq!(
+        broadcast.state_fields()[0].init_words,
+        vec![100, 100, 100, 100]
+    );
     assert!(
         broadcast
             .emit_wrela_spec_lean()
@@ -1920,8 +2108,11 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
     ));
 
     // Both repo v2 specs (`echo_ledger.wrela`, `payment_gateway.wrela`) stay pure v2 with non-zero init.
-    let echo = check_source(include_str!("../../../specs/v2/echo_ledger.wrela"), DEFAULTS)
-        .expect("specs/v2/echo_ledger.wrela should check");
+    let echo = check_source(
+        include_str!("../../../specs/machines/echo_ledger.wrela"),
+        DEFAULTS,
+    )
+    .expect("specs/machines/echo_ledger.wrela should check");
     assert!(!echo.v3_meta.has_v3_plus_behavior);
     assert_eq!(echo.state_fields()[0].init_words, vec![100, 50, 0, 0]);
     assert!(
@@ -1929,8 +2120,11 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
             .contains("initWords := some [100#64, 50#64, 0#64, 0#64]")
     );
 
-    let pg = check_source(include_str!("../../../specs/v2/payment_gateway.wrela"), DEFAULTS)
-        .expect("specs/v2/payment_gateway.wrela should check");
+    let pg = check_source(
+        include_str!("../../../specs/machines/payment_gateway.wrela"),
+        DEFAULTS,
+    )
+    .expect("specs/machines/payment_gateway.wrela should check");
     assert!(!pg.v3_meta.has_v3_plus_behavior);
     assert_eq!(pg.state_fields()[0].init_words, vec![0]);
     assert_eq!(pg.state_fields()[1].init_words, vec![100, 0, 0, 0]);

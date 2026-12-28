@@ -55,10 +55,10 @@ def emit_base_artifacts(spec_path: Path, out_dir: Path) -> None:
     env_root = os.environ.get("WRELA_ROOT")
     if env_root:
         v1_candidates.append(
-            Path(env_root) / "cas_seed" / "compiler_v1" / "wrela_compiler_v1.py"
+            Path(env_root) / "cas_seed" / "stage1_compiler" / "wrela_compiler.py"
         )
     v1_candidates.append(
-        Path(__file__).resolve().parent.parent / "compiler_v1" / "wrela_compiler_v1.py"
+        Path(__file__).resolve().parent.parent / "stage1_compiler" / "wrela_compiler.py"
     )
     for v1 in v1_candidates:
         if v1.is_file():

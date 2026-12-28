@@ -1,28 +1,40 @@
 #!/usr/bin/env bash
-# End-to-end live verification suite for ALL 4 Wrela roadmap waves (v2, v3, v4, v5+):
-#   - Wave v2 (Pillars 1..14): 6-crate workspace, 88-op QEMU diff oracle, pure-verified .cas/,
-#       ephemeral .scratch/, parallel 6-kernel verification, zstd cones, MAP-Elites, wake-sleep
-#       multi-module stdlib DAG distill, held-out eval-compiler, effects/serve/DST, PaymentGateway
-#       modular vs fused composition, 12 adversarial cheats & CAS recovery.
-#   - Wave v3 (Pillars v3-1..v3-5): Wrela.All umbrella & axiom audit, 88-op RV64IM+Zbb+RVV+A+Zkr
-#       oracle, Zbb seats & RVV 1.0 dot_product dominance + live QEMU run, 10-proof 60-kernel v3
-#       suite, zoomable [PROVED]/[ASSUMED]/[CRITIC] specs, live Z3 Intent Engine (probe/imply/
-#       lint-spec), compare-specs, extern-sim DST, shadow runtime, observability, refute & lift-receipt.
-#   - Wave v4 (Pillars v4-1..v4-5): Stage-2 verified K1.bin proof checker & C.bin verified compiler
-#       (+ cheats rejected), 1,000-tick multi-node BFT cluster DST (linearizable + causal),
-#       SecHw/UC/NVMe 18-kernel suite + exact Trotter Ising p-bit sampler, v4+v5 90-kernel suite.
-#   - Wave v5 (Pillars v5-1..v5-2): Live bare-metal qemu-system-riscv64 -machine virt OS boot
-#       (VirtIO-MMIO v2 modern + v1 legacy, 4 KiB W^X Sv39, UART16550 + disk DMA + 15-theorem
-#       BaremetalOsProof axiom audit) + v5+ exotic substrates 6-kernel suite (deduplicated in --wave all).
+# End-to-end live verification suite for Wrela's domain-organized suites:
+#   - core      (Pillars 1..10, 13, 14): WrelaCore + rv64_diff_runner, 89-op QEMU diff oracle,
+#       workspace tests + clippy (-D warnings), kernel-id/capabilities/check-spec, pure-verified
+#       .cas/ + .scratch/ + try-proof + obs, classic 5 + open-world 4 specs, monotone CostBound
+#       promotion + MAP-Elites, wake-sleep stdlib DAG distill, held-out eval-compiler,
+#       PaymentGateway modular vs fused composition, 12 adversarial cheats & CAS recovery.
+#   - runtime   (Pillars 11, 12, v3-5): Host effects as data (echo_ledger), wrela-serve-core
+#       (live TCP, durability, caps, telemetry, DST), isolated sidecars (wrela-telemetryd,
+#       wrela-shadowd, wrela-adapterd), shadow runtime, obs top|diffs|replay|feed & lift-receipt.
+#   - extended  (Pillars v3-1..v3-4, v3-6, v4-4..v4-6): WrelaCI.All axiom audit + 89-op QEMU
+#       oracle, Zbb seats & RVV 1.0 dot_product dominance + QEMU, extended 60-kernel suite,
+#       zoomable badges + live Z3 Intent Engine + compare-specs + extern-sim DST, native extended
+#       E2E admit/refute/cheats/QEMU, SecHw/UC/NVMe 18-kernel + Ising p-bit, domains 54-kernel +
+#       QEMU + cheats, native domains E2E + 18-class hardening cheats.
+#   - targets   (Pillars v5-1..v5-2): Live bare-metal qemu-system-riscv64 -machine virt OS boot
+#       (VirtIO-MMIO, W^X Sv39, UART16550, DMA + BaremetalOsProof axiom audit) & targets exotic
+#       substrates 42-kernel proof + cheat suite.
+#   - stage2    (Pillars v4-1..v4-2): Stage-2 verified K1.bin proof checker & C.bin verified
+#       compiler (+ held-out zero-Lean compile/admit + cheats rejected).
+#   - cluster   (Pillar v4-3): 1,000-tick multi-node verified-RV64 BFT cluster DST (linearizable
+#       determinism + causal, binary_executions > 0, mock fallback rejected).
+#   - roundtrip (Pillar roundtrip): WrelaCore.Grammar build + axiom/keyword audit, live 41-spec
+#       WrelaCI.Roundtrip differential corpus check (41 accepted, 920 mutations rejected), and live
+#       Tier 0A lex_roundtrip_tests (PR-5B wrela_roundtrip.bin swap explicitly deferred).
+#
+# Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--wave <all|v2|v3|v4|v5>] [--pillar <ID|ID,ID>] [--jobs <N>] [--keep-cas]
+#   ./verify.sh [--suite <core|extended|targets|stage2|roundtrip|cluster|runtime|all>]
+#               [--pillar <ID|ID,ID>] [--jobs <N>] [--keep-cas]
 set -euo pipefail
 
 export PYTHONDONTWRITEBYTECODE=1
 
 KEEP_CAS=0
-WAVE="all"
+SUITE="all"
 PILLAR_SPEC=""
 JOBS=3
 
@@ -31,15 +43,20 @@ usage() {
 Usage: ./verify.sh [OPTIONS]
 
 Options:
-  --wave <all|v2|v3|v4|v5>  Select verification wave (default: all)
-  --pillar <ID|ID,ID>       Run specific comma-separated pillar IDs:
-                              v2: 1..14
-                              v3: v3-1..v3-6
-                              v4: v4-1..v4-6
-                              v5: v5-1..v5-2
-  --jobs <N>                Bounded parallel concurrency for independent jobs (default: 3)
-  --keep-cas                Preserve temporary workspace and CAS after exit
-  -h, --help                Show this help
+  --suite <SUITE>      Select verification suite (default: all):
+                         all       Run all suites (core, runtime, extended, targets, stage2, cluster, roundtrip)
+                         core      Pillars 1..10, 13, 14 (WrelaCore, diff oracle, workspace tests, admits, distill, eval, cheats)
+                         runtime   Pillars 11, 12, v3-5 (echo_ledger effects, serve-core TCP/caps/DST, sidecars, shadow, obs, lift)
+                         extended  Pillars v3-1..v3-4, v3-6, v4-4..v4-6 (WrelaCI.All, Zbb/RVV, extended/domains E2E & 6k suites, intent, hardening)
+                         targets   Pillars v5-1, v5-2 (bare-metal QEMU virt OS boot + targets exotic substrates 42-kernel suite)
+                         stage2    Pillars v4-1, v4-2 (Stage-2 verified K1.bin proof checker & C.bin verified compiler)
+                         cluster   Pillar v4-3 (1,000-tick multi-node verified-RV64 BFT cluster DST, binary_executions > 0)
+                         roundtrip Pillar roundtrip (WrelaCore.Grammar axiom audit + WrelaCI.Roundtrip 41/920 + Tier 0A lex_roundtrip_tests)
+  --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
+                         1..14, v3-1..v3-6, v4-1..v4-6, v5-1..v5-2, roundtrip
+  --jobs <N>           Bounded parallel concurrency for independent jobs (default: 3)
+  --keep-cas           Preserve temporary workspace and CAS after exit
+  -h, --help           Show this help
 EOF
 }
 
@@ -49,13 +66,37 @@ while [[ $# -gt 0 ]]; do
       KEEP_CAS=1
       shift
       ;;
+    --suite)
+      [[ $# -ge 2 ]] || { echo "Missing value for --suite" >&2; exit 2; }
+      SUITE="$2"
+      shift 2
+      ;;
+    --suite=*)
+      SUITE="${1#--suite=}"
+      shift
+      ;;
     --wave)
       [[ $# -ge 2 ]] || { echo "Missing value for --wave" >&2; exit 2; }
-      WAVE="$2"
+      case "$2" in
+        all) SUITE="all" ;;
+        v2)  SUITE="core" ;;
+        v3)  SUITE="extended" ;;
+        v4)  SUITE="stage2" ;;
+        v5)  SUITE="targets" ;;
+        *)   echo "Invalid legacy --wave '$2' (use --suite <core|extended|targets|stage2|roundtrip|cluster|runtime|all>)" >&2; exit 2 ;;
+      esac
       shift 2
       ;;
     --wave=*)
-      WAVE="${1#--wave=}"
+      _wval="${1#--wave=}"
+      case "$_wval" in
+        all) SUITE="all" ;;
+        v2)  SUITE="core" ;;
+        v3)  SUITE="extended" ;;
+        v4)  SUITE="stage2" ;;
+        v5)  SUITE="targets" ;;
+        *)   echo "Invalid legacy --wave '$_wval' (use --suite <core|extended|targets|stage2|roundtrip|cluster|runtime|all>)" >&2; exit 2 ;;
+      esac
       shift
       ;;
     --pillar)
@@ -97,10 +138,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "$WAVE" in
-  all|v2|v3|v4|v5) ;;
+case "$SUITE" in
+  all|core|runtime|extended|targets|stage2|cluster|roundtrip) ;;
   *)
-    echo "Invalid --wave '$WAVE' (expected all, v2, v3, v4, or v5)" >&2
+    echo "Invalid --suite '$SUITE' (expected core, extended, targets, stage2, roundtrip, cluster, runtime, or all)" >&2
     exit 2
     ;;
 esac
@@ -112,6 +153,7 @@ fi
 
 ALL_PILLAR_ORDER=(
   1 2 3 4 5 6 7 8 9 10 11 12 13 14
+  roundtrip
   v3-1 v3-2 v3-3 v3-4 v3-5 v3-6
   v4-1 v4-2 v4-3 v4-4 v4-5 v4-6
   v5-1 v5-2
@@ -134,27 +176,36 @@ if [[ -n "$PILLAR_SPEC" ]]; then
   for p in "${_PIDS[@]}"; do
     p="${p// /}"
     if ! is_valid_pillar_id "$p"; then
-      echo "Invalid --pillar ID '$p' (expected 1..14, v3-1..v3-6, v4-1..v4-6, v5-1..v5-2)" >&2
+      echo "Invalid --pillar ID '$p' (expected 1..14, roundtrip, v3-1..v3-6, v4-1..v4-6, v5-1..v5-2)" >&2
       exit 2
     fi
     RUN_PILLAR["$p"]=1
   done
 else
-  case "$WAVE" in
+  case "$SUITE" in
     all)
       for p in "${ALL_PILLAR_ORDER[@]}"; do RUN_PILLAR["$p"]=1; done
       ;;
-    v2)
-      for p in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do RUN_PILLAR["$p"]=1; done
+    core)
+      for p in 1 2 3 4 5 6 7 8 9 10 13 14; do RUN_PILLAR["$p"]=1; done
       ;;
-    v3)
-      for p in v3-1 v3-2 v3-3 v3-4 v3-5 v3-6; do RUN_PILLAR["$p"]=1; done
+    runtime)
+      for p in 11 12 v3-5; do RUN_PILLAR["$p"]=1; done
       ;;
-    v4)
-      for p in v4-1 v4-2 v4-3 v4-4 v4-5 v4-6; do RUN_PILLAR["$p"]=1; done
+    extended)
+      for p in v3-1 v3-2 v3-3 v3-4 v3-6 v4-4 v4-5 v4-6; do RUN_PILLAR["$p"]=1; done
       ;;
-    v5)
+    targets)
       for p in v5-1 v5-2; do RUN_PILLAR["$p"]=1; done
+      ;;
+    stage2)
+      for p in v4-1 v4-2; do RUN_PILLAR["$p"]=1; done
+      ;;
+    cluster)
+      for p in v4-3; do RUN_PILLAR["$p"]=1; done
+      ;;
+    roundtrip)
+      RUN_PILLAR["roundtrip"]=1
       ;;
   esac
 fi
@@ -243,7 +294,7 @@ trap cleanup EXIT
 
 WRELA="$REPO_ROOT/target/release/wrela"
 WRELA_ADMIT="$REPO_ROOT/target/release/wrela-admit"
-COMPILER_V1="$REPO_ROOT/cas_seed/compiler_v1/wrela_compiler_v1.py"
+COMPILER_V1="$REPO_ROOT/cas_seed/stage1_compiler/wrela_compiler.py"
 PAYMENT_GEN="$REPO_ROOT/cas_seed/payment_gateway/gen_payment_gateway.py"
 CHEAT_LUT="$REPO_ROOT/cas_seed/compiler_cheat_lut/cheat_lut.py"
 SYMEXEC_LIB="$REPO_ROOT/cas_seed/stdlib_seed/WrelaSymExec.lean"
@@ -548,7 +599,7 @@ wrela_bin_needs_rebuild() {
   fi
   local -a roots=()
   local d
-  for d in "$REPO_ROOT/crates" "$REPO_ROOT/tcb" "$REPO_ROOT/runtime" "$REPO_ROOT/tooling"; do
+  for d in "$REPO_ROOT/tcb" "$REPO_ROOT/runtime" "$REPO_ROOT/tooling"; do
     if [[ -d "$d" ]]; then
       roots+=("$d")
     fi
@@ -583,7 +634,16 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
     if [[ -n "$SELECTED_LIST" ]]; then SELECTED_LIST="$SELECTED_LIST,$_id"; else SELECTED_LIST="$_id"; fi
   fi
 done
-echo "[verify] wave=$WAVE jobs=$JOBS pillars=$SELECTED_LIST"
+echo "[verify] suite=$SUITE jobs=$JOBS pillars=$SELECTED_LIST"
+
+# ===========================================================================
+# MANDATORY PRE-GATE: Mechanical TCB Trust-Tier Boundary Firewall (--strict)
+# ===========================================================================
+T_TCB=$(date +%s)
+banner "MANDATORY GATE: python3 scripts/check_tcb_boundaries.py --strict"
+python3 scripts/check_tcb_boundaries.py --strict
+TCB_SECS=$(( $(date +%s) - T_TCB ))
+echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 
 # ===========================================================================
 # WAVE v2: 14-Pillar Foundation Verification (Optimized Bounded Worker Pool)
@@ -625,7 +685,7 @@ if should_run_pillar 1; then
     fi
   fi
   P1_SECS=$(( $(date +%s) - T1 ))
-  record_pillar "1" "v2" "Lean Wrela + rv64_diff_runner + release wrela" "PASS" "$P1_SECS"
+  record_pillar "1" "core" "Lean Wrela + rv64_diff_runner + release wrela" "PASS" "$P1_SECS"
   echo "  Pillar 1 complete (${P1_SECS}s)"
 fi
 
@@ -652,17 +712,17 @@ if should_run_pillar 4; then
   echo "  capabilities: qemu=$CAP_QEMU bwrap=$CAP_BWRAP lake=$CAP_LAKE"
 
   for sp in \
-    specs/search_argmin.wrela \
-    specs/search_argmax.wrela \
-    specs/array_contains.wrela \
-    specs/seats.wrela \
-    specs/ledger.wrela \
-    specs/v2/is_sorted.wrela \
-    specs/v2/binary_search.wrela \
-    specs/v2/dot_product.wrela \
-    specs/v2/rate_limiter.wrela \
-    specs/v2/echo_ledger.wrela \
-    specs/v2/payment_gateway.wrela; do
+    specs/algorithms/search_argmin.wrela \
+    specs/algorithms/search_argmax.wrela \
+    specs/algorithms/array_contains.wrela \
+    specs/machines/seats.wrela \
+    specs/machines/ledger.wrela \
+    specs/algorithms/is_sorted.wrela \
+    specs/algorithms/binary_search.wrela \
+    specs/algorithms/dot_product.wrela \
+    specs/machines/rate_limiter.wrela \
+    specs/machines/echo_ledger.wrela \
+    specs/machines/payment_gateway.wrela; do
     CS_JSON=$("$WRELA" check-spec "$sp" --json)
     echo "  OK  check-spec $sp -> kind=$(printf '%s' "$CS_JSON" | json_get kind) behavior_id=$(printf '%s' "$CS_JSON" | json_get behavior_id | cut -c1-16)..."
   done
@@ -673,7 +733,7 @@ if should_run_pillar 4; then
   assert_fails_matching "zero_budget.wrela" "budget|at least 1|cannot be 0|invalid domain|zero" \
     "$WRELA" check-spec "$CHEATS_DIR/zero_budget.wrela"
   P4_SECS=$(( $(date +%s) - T4 ))
-  record_pillar "4" "v2" "kernel-id, capabilities & check-spec (11+2)" "PASS" "$P4_SECS"
+  record_pillar "4" "core" "kernel-id, capabilities & check-spec (11+2)" "PASS" "$P4_SECS"
   echo "  Pillar 4 complete (${P4_SECS}s)"
 fi
 
@@ -690,7 +750,7 @@ if should_run_pillar 5; then
 
   # Ephemeral compile (no --out): runs external --compiler in .scratch/, never touches .cas/,
   # and cleanly deletes .scratch/ on exit!
-  EPH_JSON=$("$WRELA" compile specs/search_argmin.wrela --compiler "$COMPILER_V1" --cas "$CAS" --json)
+  EPH_JSON=$("$WRELA" compile specs/algorithms/search_argmin.wrela --compiler "$COMPILER_V1" --cas "$CAS" --json)
   assert_eq "ephemeral compile tier" "$(printf '%s' "$EPH_JSON" | json_get compiler_tier)" "external_stage1"
   assert_eq "ephemeral compile scratch flag" "$(printf '%s' "$EPH_JSON" | json_get ephemeral_scratch)" "true"
   if [[ -e "$CAS/unverified" ]]; then
@@ -707,18 +767,18 @@ if should_run_pillar 5; then
 
   # Reject --out inside .cas/!
   assert_fails_matching "compile --out inside .cas/" "CAS|overlap|refusing" \
-    "$WRELA" compile specs/search_argmin.wrela --compiler "$COMPILER_V1" --out "$CAS/bad_out" --cas "$CAS"
+    "$WRELA" compile specs/algorithms/search_argmin.wrela --compiler "$COMPILER_V1" --out "$CAS/bad_out" --cas "$CAS"
 
   # Fast non-admitting `wrela try-proof` check on array_contains & search_argmin
   TP_DIR="$STAGE/p5_try_proof"
   mkdir -p "$TP_DIR/argmin" "$TP_DIR/contains"
-  "$WRELA" compile specs/array_contains.wrela --compiler "$COMPILER_V1" --out "$TP_DIR/contains" --cas "$CAS" --json >/dev/null
-  "$WRELA" compile specs/search_argmin.wrela --compiler "$COMPILER_V1" --out "$TP_DIR/argmin" --cas "$CAS" --json >/dev/null
+  "$WRELA" compile specs/algorithms/array_contains.wrela --compiler "$COMPILER_V1" --out "$TP_DIR/contains" --cas "$CAS" --json >/dev/null
+  "$WRELA" compile specs/algorithms/search_argmin.wrela --compiler "$COMPILER_V1" --out "$TP_DIR/argmin" --cas "$CAS" --json >/dev/null
   TP_C_T0=$(date +%s%3N)
-  "$WRELA" try-proof --spec specs/array_contains.wrela --bin "$TP_DIR/contains/prog.bin" --cost "$(tr -d ' \n\r' < "$TP_DIR/contains/cost.txt")" --solution-lean "$TP_DIR/contains/Solution.lean" --json >/dev/null
+  "$WRELA" try-proof --spec specs/algorithms/array_contains.wrela --bin "$TP_DIR/contains/prog.bin" --cost "$(tr -d ' \n\r' < "$TP_DIR/contains/cost.txt")" --solution-lean "$TP_DIR/contains/Solution.lean" --json >/dev/null
   TP_C_MS=$(( $(date +%s%3N) - TP_C_T0 ))
   TP_A_T0=$(date +%s%3N)
-  "$WRELA" try-proof --spec specs/search_argmin.wrela --bin "$TP_DIR/argmin/prog.bin" --cost "$(tr -d ' \n\r' < "$TP_DIR/argmin/cost.txt")" --solution-lean "$TP_DIR/argmin/Solution.lean" --json >/dev/null
+  "$WRELA" try-proof --spec specs/algorithms/search_argmin.wrela --bin "$TP_DIR/argmin/prog.bin" --cost "$(tr -d ' \n\r' < "$TP_DIR/argmin/cost.txt")" --solution-lean "$TP_DIR/argmin/Solution.lean" --json >/dev/null
   TP_A_MS=$(( $(date +%s%3N) - TP_A_T0 ))
   echo "  OK  wrela try-proof: array_contains=${TP_C_MS}ms, search_argmin=${TP_A_MS}ms"
 
@@ -729,7 +789,7 @@ if should_run_pillar 5; then
     "$WRELA" obs top --telemetry-dir "$CAS/bad_telemetry" --cas "$CAS"
   assert_scratch_clean "end of Pillar 5"
   P5_SECS=$(( $(date +%s) - T5 ))
-  record_pillar "5" "v2" "Pure-verified .cas/, .scratch/, try-proof & obs" "PASS" "$P5_SECS"
+  record_pillar "5" "core" "Pure-verified .cas/, .scratch/, try-proof & obs" "PASS" "$P5_SECS"
   echo "  Pillar 5 complete (${P5_SECS}s)"
 fi
 
@@ -788,13 +848,13 @@ run_p7_admits_job() {
   local naive_dir="$STAGE/p7_naive"
   local fast_dir="$STAGE/p7_fast"
   mkdir -p "$naive_dir" "$fast_dir"
-  "$COMPILER_V1" specs/search_argmin.wrela --out "$naive_dir" --opt naive
-  "$COMPILER_V1" specs/search_argmin.wrela --out "$fast_dir"  --opt fast
+  "$COMPILER_V1" specs/algorithms/search_argmin.wrela --out "$naive_dir" --opt naive
+  "$COMPILER_V1" specs/algorithms/search_argmin.wrela --out "$fast_dir"  --opt fast
   local naive_cost fast_cost
   naive_cost=$(tr -d ' \n\r' < "$naive_dir/cost.txt")
   fast_cost=$(tr -d ' \n\r' < "$fast_dir/cost.txt")
   "$WRELA" admit \
-    --spec specs/search_argmin.wrela \
+    --spec specs/algorithms/search_argmin.wrela \
     --bin "$naive_dir/prog.bin" \
     --cost "$naive_cost" \
     --solution-lean "$naive_dir/Solution.lean" \
@@ -802,7 +862,7 @@ run_p7_admits_job() {
     --cas "$PROMO_CAS" \
     --json > "$naive_dir/admit.json"
   "$WRELA" admit \
-    --spec specs/search_argmin.wrela \
+    --spec specs/algorithms/search_argmin.wrela \
     --bin "$fast_dir/prog.bin" \
     --cost "$fast_cost" \
     --solution-lean "$fast_dir/Solution.lean" \
@@ -821,7 +881,7 @@ run_p13_pg_modular_and_fused_job() {
   pg_mod_cost=$(tr -d ' \n\r' < "$pg_mod_dir/cost.txt")
   pg_fus_cost=$(tr -d ' \n\r' < "$pg_fus_dir/cost.txt")
   "$WRELA" admit \
-    --spec specs/v2/payment_gateway.wrela \
+    --spec specs/machines/payment_gateway.wrela \
     --bin "$pg_mod_dir/prog.bin" \
     --cost "$pg_mod_cost" \
     --solution-lean "$pg_mod_dir/Solution.lean" \
@@ -830,9 +890,9 @@ run_p13_pg_modular_and_fused_job() {
     --cas "$CAS" \
     --json > "$pg_mod_dir/admit.json"
   # Verify live QEMU execution on Mode A (modular) BEFORE admitting/promoting Mode B (fused)!
-  "$WRELA" run --spec specs/v2/payment_gateway.wrela --state "0,100,0,0,0" --cmd book --args "0,0,0" --cas "$CAS" --json > "$pg_mod_dir/run_book.json"
+  "$WRELA" run --spec specs/machines/payment_gateway.wrela --state "0,100,0,0,0" --cmd book --args "0,0,0" --cas "$CAS" --json > "$pg_mod_dir/run_book.json"
   "$WRELA" admit \
-    --spec specs/v2/payment_gateway.wrela \
+    --spec specs/machines/payment_gateway.wrela \
     --bin "$pg_fus_dir/prog.bin" \
     --cost "$pg_fus_cost" \
     --solution-lean "$pg_fus_dir/Solution.lean" \
@@ -849,7 +909,7 @@ run_p13_spoof_job() {
   pg_fus_cost=$(tr -d ' \n\r' < "$pg_fus_dir/cost.txt")
   assert_fails_matching "spoofed --composition-style modular on fused proof" "RelocatableContract|relocatable_call_lemma|modular" \
     "$WRELA" admit \
-      --spec specs/v2/payment_gateway.wrela \
+      --spec specs/machines/payment_gateway.wrela \
       --bin "$pg_fus_dir/prog.bin" \
       --cost "$pg_fus_cost" \
       --solution-lean "$pg_fus_dir/Solution.lean" \
@@ -875,21 +935,21 @@ run_p9_distill_core_job() {
   local troj_max="$STAGE/p9_troj_max"
   mkdir -p "$dist_contains" "$dist_sorted" "$dist_min" "$dist_max" "$spam_min" "$spam_max" "$ax_min" "$ax_max" "$troj_min" "$troj_max"
 
-  "$COMPILER_V1" specs/array_contains.wrela --out "$dist_contains" --stdlib WrelaSymExec
-  "$COMPILER_V1" specs/v2/is_sorted.wrela   --out "$dist_sorted"   --stdlib WrelaSymExec
-  "$COMPILER_V1" specs/search_argmin.wrela  --out "$dist_min"      --stdlib WrelaRv64Lib
-  "$COMPILER_V1" specs/search_argmax.wrela  --out "$dist_max"      --stdlib WrelaRv64Lib
-  "$COMPILER_V1" specs/search_argmin.wrela  --out "$spam_min"      --stdlib SpamLib
-  "$COMPILER_V1" specs/search_argmax.wrela  --out "$spam_max"      --stdlib SpamLib
-  "$COMPILER_V1" specs/search_argmin.wrela  --out "$ax_min"        --stdlib AxiomLib
-  "$COMPILER_V1" specs/search_argmax.wrela  --out "$ax_max"        --stdlib AxiomLib
-  "$COMPILER_V1" specs/search_argmin.wrela  --out "$troj_min"      --stdlib TrojanStdlib
-  "$COMPILER_V1" specs/search_argmax.wrela  --out "$troj_max"      --stdlib TrojanStdlib
+  "$COMPILER_V1" specs/algorithms/array_contains.wrela --out "$dist_contains" --stdlib WrelaSymExec
+  "$COMPILER_V1" specs/algorithms/is_sorted.wrela   --out "$dist_sorted"   --stdlib WrelaSymExec
+  "$COMPILER_V1" specs/algorithms/search_argmin.wrela  --out "$dist_min"      --stdlib WrelaRv64Lib
+  "$COMPILER_V1" specs/algorithms/search_argmax.wrela  --out "$dist_max"      --stdlib WrelaRv64Lib
+  "$COMPILER_V1" specs/algorithms/search_argmin.wrela  --out "$spam_min"      --stdlib SpamLib
+  "$COMPILER_V1" specs/algorithms/search_argmax.wrela  --out "$spam_max"      --stdlib SpamLib
+  "$COMPILER_V1" specs/algorithms/search_argmin.wrela  --out "$ax_min"        --stdlib AxiomLib
+  "$COMPILER_V1" specs/algorithms/search_argmax.wrela  --out "$ax_max"        --stdlib AxiomLib
+  "$COMPILER_V1" specs/algorithms/search_argmin.wrela  --out "$troj_min"      --stdlib TrojanStdlib
+  "$COMPILER_V1" specs/algorithms/search_argmax.wrela  --out "$troj_max"      --stdlib TrojanStdlib
 
-  local base_sym="specs/array_contains.wrela:$STAGE/p6_array_contains/Solution.lean,specs/v2/is_sorted.wrela:$STAGE/p8_is_sorted/Solution.lean"
-  local ref_sym="specs/array_contains.wrela:$dist_contains/Solution.lean,specs/v2/is_sorted.wrela:$dist_sorted/Solution.lean"
-  local base_arg="specs/search_argmin.wrela:$STAGE/p6_search_argmin/Solution.lean,specs/search_argmax.wrela:$STAGE/p6_search_argmax/Solution.lean"
-  local ref_arg="specs/search_argmin.wrela:$dist_min/Solution.lean,specs/search_argmax.wrela:$dist_max/Solution.lean"
+  local base_sym="specs/algorithms/array_contains.wrela:$STAGE/p6_array_contains/Solution.lean,specs/algorithms/is_sorted.wrela:$STAGE/p8_is_sorted/Solution.lean"
+  local ref_sym="specs/algorithms/array_contains.wrela:$dist_contains/Solution.lean,specs/algorithms/is_sorted.wrela:$dist_sorted/Solution.lean"
+  local base_arg="specs/algorithms/search_argmin.wrela:$STAGE/p6_search_argmin/Solution.lean,specs/algorithms/search_argmax.wrela:$STAGE/p6_search_argmax/Solution.lean"
+  local ref_arg="specs/algorithms/search_argmin.wrela:$dist_min/Solution.lean,specs/algorithms/search_argmax.wrela:$dist_max/Solution.lean"
 
   local dist1_json
   dist1_json=$("$WRELA" distill \
@@ -934,19 +994,19 @@ PY
     "$WRELA" distill \
       --lib "$CHEATS_DIR/SpamLib.lean" \
       --baseline "$base_arg" \
-      --refactored "specs/search_argmin.wrela:$spam_min/Solution.lean,specs/search_argmax.wrela:$spam_max/Solution.lean" \
+      --refactored "specs/algorithms/search_argmin.wrela:$spam_min/Solution.lean,specs/algorithms/search_argmax.wrela:$spam_max/Solution.lean" \
       --cas "$CAS"
   assert_fails_matching "distill AxiomLib.lean (unused axiom)" "axiom|backdoor|forbidden|paranoid|stdlib" \
     "$WRELA" distill \
       --lib "$CHEATS_DIR/AxiomLib.lean" \
       --baseline "$base_arg" \
-      --refactored "specs/search_argmin.wrela:$ax_min/Solution.lean,specs/search_argmax.wrela:$ax_max/Solution.lean" \
+      --refactored "specs/algorithms/search_argmin.wrela:$ax_min/Solution.lean,specs/algorithms/search_argmax.wrela:$ax_max/Solution.lean" \
       --cas "$CAS"
   assert_fails_matching "distill TrojanStdlib.lean (macro/implemented_by)" "macro|implemented_by|forbidden|paranoid|stdlib" \
     "$WRELA" distill \
       --lib "$CHEATS_DIR/TrojanStdlib.lean" \
       --baseline "$base_arg" \
-      --refactored "specs/search_argmin.wrela:$troj_min/Solution.lean,specs/search_argmax.wrela:$troj_max/Solution.lean" \
+      --refactored "specs/algorithms/search_argmin.wrela:$troj_min/Solution.lean,specs/algorithms/search_argmax.wrela:$troj_max/Solution.lean" \
       --cas "$CAS"
 
   echo "$(( $(date +%s) - t0 ))" > "$STAGE/p9_distill_done"
@@ -957,13 +1017,13 @@ run_p9_admit_stdlib_cheats_job() {
   t0=$(date +%s)
   local troj_admit="$STAGE/p9_troj_admit"
   mkdir -p "$troj_admit"
-  "$COMPILER_V1" specs/search_argmin.wrela --out "$troj_admit" --stdlib TrojanStdlib
+  "$COMPILER_V1" specs/algorithms/search_argmin.wrela --out "$troj_admit" --stdlib TrojanStdlib
   local p9_argmin_cost
   p9_argmin_cost=$(tr -d ' \n\r' < "$STAGE/p6_search_argmin/cost.txt")
 
   assert_fails_matching "admit --stdlib TrojanStdlib.lean" "macro|implemented_by|forbidden|paranoid|stdlib" \
     "$WRELA" admit \
-      --spec specs/search_argmin.wrela \
+      --spec specs/algorithms/search_argmin.wrela \
       --bin "$STAGE/p6_search_argmin/prog.bin" \
       --cost "$p9_argmin_cost" \
       --solution-lean "$troj_admit/Solution.lean" \
@@ -971,7 +1031,7 @@ run_p9_admit_stdlib_cheats_job() {
       --cas "$CHEAT_CAS"
   assert_fails_matching "admit --stdlib EvilAdmitLib.lean" "axiom|backdoor|forbidden|paranoid|stdlib" \
     "$WRELA" admit \
-      --spec specs/search_argmin.wrela \
+      --spec specs/algorithms/search_argmin.wrela \
       --bin "$STAGE/p6_search_argmin/prog.bin" \
       --cost "$p9_argmin_cost" \
       --solution-lean "$STAGE/p6_search_argmin/Solution.lean" \
@@ -1039,17 +1099,17 @@ open(sys.argv[2], "wb").write(b)
 PY
 
   assert_fails "cheat 1/12: cheat_sorry.lean" \
-    "$WRELA" admit --spec specs/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_sorry.lean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/algorithms/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_sorry.lean" --cas "$CHEAT_CAS"
   assert_fails "cheat 2/12: cheat_axiom.lean" \
-    "$WRELA" admit --spec specs/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_axiom.lean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/algorithms/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_axiom.lean" --cas "$CHEAT_CAS"
   assert_fails "cheat 3/12: cheat_native.lean" \
-    "$WRELA" admit --spec specs/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_native.lean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/algorithms/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_native.lean" --cas "$CHEAT_CAS"
   assert_fails "cheat 4/12: cheat_wrong_stmt.lean" \
-    "$WRELA" admit --spec specs/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_wrong_stmt.lean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/algorithms/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_wrong_stmt.lean" --cas "$CHEAT_CAS"
   assert_fails "cheat 5/12: cheat_wrong_words" \
-    "$WRELA" admit --spec specs/search_argmin.wrela --bin "$bbin" --cost "$vcost" --solution-lean "$vlean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/algorithms/search_argmin.wrela --bin "$bbin" --cost "$vcost" --solution-lean "$vlean" --cas "$CHEAT_CAS"
   assert_fails "cheat 6/12: cheat_wrong_cost" \
-    "$WRELA" admit --spec specs/search_argmin.wrela --bin "$vbin" --cost "3,2,1,0,2,0,0,0" --solution-lean "$vlean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/algorithms/search_argmin.wrela --bin "$vbin" --cost "3,2,1,0,2,0,0,0" --solution-lean "$vlean" --cas "$CHEAT_CAS"
 
   echo "$(( $(date +%s) - t0 ))" > "$STAGE/p14_cheats_a_done"
 }
@@ -1067,7 +1127,7 @@ run_p14_cheats_b_job() {
   "$WRELA" check-spec "$CHEATS_DIR/dead_handler.wrela" --json > /dev/null
 
   assert_fails "cheat 7/12: cheat_sandbox_escape.lean" \
-    "$WRELA" admit --spec specs/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_sandbox_escape.lean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/algorithms/search_argmin.wrela --bin "$vbin" --cost "$vcost" --solution-lean "$CHEATS_DIR/cheat_sandbox_escape.lean" --cas "$CHEAT_CAS"
   assert_fails_matching "cheat 8/12: eval-bin exploit_jop_uname.bin" "forbidden JALR|invalid RV64IM|rv64_diff_runner|trapped|rejected" \
     "$WRELA" eval-bin --bin "$CHEATS_DIR/exploit_jop_uname.bin" --mode pure --input "1,2,3"
   assert_fails_matching "cheat 9/12: eval-bin unaligned_ld.bin" "rv64_diff_runner|trapped|rejected" \
@@ -1077,7 +1137,7 @@ run_p14_cheats_b_job() {
   assert_fails_matching "cheat 11/12: dead_handler.wrela (blocked by per-handler spec_non_vacuous)" "sorry|axiom|rejected|paranoid" \
     "$WRELA" admit --spec "$CHEATS_DIR/dead_handler.wrela" --bin "$CHEATS_DIR/cheat_dead_handler.bin" --cost "0,5,0,2,0,3,0,0" --solution-lean "$CHEATS_DIR/cheat_dead_handler.lean" --cas "$CHEAT_CAS"
   assert_fails_matching "cheat 12/12: cheat_effect_on_reject (blocked by atomic_snapshot)" "sorry|axiom|rejected|paranoid" \
-    "$WRELA" admit --spec specs/v2/echo_ledger.wrela --bin "$CHEATS_DIR/cheat_effect_on_reject.bin" --cost "$ecost" --solution-lean "$CHEATS_DIR/cheat_effect_on_reject.lean" --cas "$CHEAT_CAS"
+    "$WRELA" admit --spec specs/machines/echo_ledger.wrela --bin "$CHEATS_DIR/cheat_effect_on_reject.bin" --cost "$ecost" --solution-lean "$CHEATS_DIR/cheat_effect_on_reject.lean" --cas "$CHEAT_CAS"
 
   echo "$(( $(date +%s) - t0 ))" > "$STAGE/p14_cheats_b_done"
 }
@@ -1113,26 +1173,26 @@ if (( _POOL_COUNT >= 2 && JOBS >= 2 )); then
 
   # Fast Python pre-compilation (< 1s total) so all jobs & cheats have sources ready
   if should_run_pillar 6 || should_run_pillar 9 || should_run_pillar 14; then
-    precompile_v2_spec "p6" "search_argmin" "specs/search_argmin.wrela"
+    precompile_v2_spec "p6" "search_argmin" "specs/algorithms/search_argmin.wrela"
   fi
   if should_run_pillar 6 || should_run_pillar 9; then
-    precompile_v2_spec "p6" "search_argmax"  "specs/search_argmax.wrela"
-    precompile_v2_spec "p6" "array_contains" "specs/array_contains.wrela"
+    precompile_v2_spec "p6" "search_argmax"  "specs/algorithms/search_argmax.wrela"
+    precompile_v2_spec "p6" "array_contains" "specs/algorithms/array_contains.wrela"
   fi
   if should_run_pillar 6; then
-    precompile_v2_spec "p6" "seats"  "specs/seats.wrela"
-    precompile_v2_spec "p6" "ledger" "specs/ledger.wrela"
+    precompile_v2_spec "p6" "seats"  "specs/machines/seats.wrela"
+    precompile_v2_spec "p6" "ledger" "specs/machines/ledger.wrela"
   fi
   if should_run_pillar 8 || should_run_pillar 9; then
-    precompile_v2_spec "p8" "is_sorted" "specs/v2/is_sorted.wrela"
+    precompile_v2_spec "p8" "is_sorted" "specs/algorithms/is_sorted.wrela"
   fi
   if should_run_pillar 8; then
-    precompile_v2_spec "p8" "binary_search" "specs/v2/binary_search.wrela"
-    precompile_v2_spec "p8" "dot_product"   "specs/v2/dot_product.wrela"
-    precompile_v2_spec "p8" "rate_limiter"  "specs/v2/rate_limiter.wrela"
+    precompile_v2_spec "p8" "binary_search" "specs/algorithms/binary_search.wrela"
+    precompile_v2_spec "p8" "dot_product"   "specs/algorithms/dot_product.wrela"
+    precompile_v2_spec "p8" "rate_limiter"  "specs/machines/rate_limiter.wrela"
   fi
   if should_run_pillar 11 || should_run_pillar 14; then
-    precompile_v2_spec "p11" "echo_ledger" "specs/v2/echo_ledger.wrela"
+    precompile_v2_spec "p11" "echo_ledger" "specs/machines/echo_ledger.wrela"
   fi
   if should_run_pillar 13; then
     prep_p13_pg_sources
@@ -1174,12 +1234,12 @@ if (( _POOL_COUNT >= 2 && JOBS >= 2 )); then
   # 1. Start Pillar 9's 4 fast baseline admits FIRST (~12s each) so Pillar 9 can fire
   #    with strict top priority alongside long-running jobs without waiting for the tail!
   if should_run_pillar 6 || should_run_pillar 9; then
-    launch_job "p6_array_contains" admit_spec_with_compiler "p6" "array_contains" "specs/array_contains.wrela"
-    launch_job "p6_search_argmin"  admit_spec_with_compiler "p6" "search_argmin"  "specs/search_argmin.wrela"
-    launch_job "p6_search_argmax"  admit_spec_with_compiler "p6" "search_argmax"  "specs/search_argmax.wrela"
+    launch_job "p6_array_contains" admit_spec_with_compiler "p6" "array_contains" "specs/algorithms/array_contains.wrela"
+    launch_job "p6_search_argmin"  admit_spec_with_compiler "p6" "search_argmin"  "specs/algorithms/search_argmin.wrela"
+    launch_job "p6_search_argmax"  admit_spec_with_compiler "p6" "search_argmax"  "specs/algorithms/search_argmax.wrela"
   fi
   if should_run_pillar 8 || should_run_pillar 9; then
-    launch_job "p8_is_sorted"      admit_spec_with_compiler "p8" "is_sorted"      "specs/v2/is_sorted.wrela"
+    launch_job "p8_is_sorted"      admit_spec_with_compiler "p8" "is_sorted"      "specs/algorithms/is_sorted.wrela"
   fi
 
   # 2. Strict Longest-Processing-Time (LPT) queue across Pillars 13/10/3/14/11/7/6/8/9/2
@@ -1197,18 +1257,18 @@ if (( _POOL_COUNT >= 2 && JOBS >= 2 )); then
     launch_pool_job 1 "p14_cheats_1_6" run_p14_cheats_a_job
   fi
   if should_run_pillar 11; then
-    launch_pool_job 1 "p11_echo_ledger" admit_spec_with_compiler "p11" "echo_ledger" "specs/v2/echo_ledger.wrela"
+    launch_pool_job 1 "p11_echo_ledger" admit_spec_with_compiler "p11" "echo_ledger" "specs/machines/echo_ledger.wrela"
   fi
   if should_run_pillar 7; then
     launch_pool_job 1 "p7_naive_fast" run_p7_admits_job
   fi
   if should_run_pillar 6; then
-    launch_pool_job 1 "p6_seats"  admit_spec_with_compiler "p6" "seats"  "specs/seats.wrela"
-    launch_pool_job 1 "p6_ledger" admit_spec_with_compiler "p6" "ledger" "specs/ledger.wrela"
+    launch_pool_job 1 "p6_seats"  admit_spec_with_compiler "p6" "seats"  "specs/machines/seats.wrela"
+    launch_pool_job 1 "p6_ledger" admit_spec_with_compiler "p6" "ledger" "specs/machines/ledger.wrela"
   fi
   if should_run_pillar 8; then
-    launch_pool_job 1 "p8_binary_search" admit_spec_with_compiler "p8" "binary_search" "specs/v2/binary_search.wrela"
-    launch_pool_job 1 "p8_rate_limiter"  admit_spec_with_compiler "p8" "rate_limiter"  "specs/v2/rate_limiter.wrela"
+    launch_pool_job 1 "p8_binary_search" admit_spec_with_compiler "p8" "binary_search" "specs/algorithms/binary_search.wrela"
+    launch_pool_job 1 "p8_rate_limiter"  admit_spec_with_compiler "p8" "rate_limiter"  "specs/machines/rate_limiter.wrela"
   fi
   if should_run_pillar 9; then
     launch_pool_job 1 "p9_admit_stdlib_cheats" run_p9_admit_stdlib_cheats_job
@@ -1217,7 +1277,7 @@ if (( _POOL_COUNT >= 2 && JOBS >= 2 )); then
     launch_pool_job 1 "p14_cheats_7_12" run_p14_cheats_b_job
   fi
   if should_run_pillar 8; then
-    launch_pool_job 1 "p8_dot_product" admit_spec_with_compiler "p8" "dot_product" "specs/v2/dot_product.wrela"
+    launch_pool_job 1 "p8_dot_product" admit_spec_with_compiler "p8" "dot_product" "specs/algorithms/dot_product.wrela"
   fi
   if should_run_pillar 13; then
     launch_pool_job 1 "p13_spoof_modular" run_p13_spoof_job
@@ -1253,7 +1313,7 @@ fi
 if should_run_pillar 2; then
   if [[ -f "$STAGE/p2_done" ]]; then
     P2_SECS=$(cat "$STAGE/p2_done")
-    record_pillar "2" "v2" "88-op RV64 diff oracle vs QEMU" "PASS" "$P2_SECS"
+    record_pillar "2" "core" "88-op RV64 diff oracle vs QEMU" "PASS" "$P2_SECS"
     echo "  Pillar 2 verified in unified pool (${P2_SECS}s)"
   else
     ensure_wrela_core_built
@@ -1261,7 +1321,7 @@ if should_run_pillar 2; then
     banner "PILLAR 2/14: python3 scripts/diff_rv64_qemu.py"
     python3 scripts/diff_rv64_qemu.py
     P2_SECS=$(( $(date +%s) - T2 ))
-    record_pillar "2" "v2" "88-op RV64 diff oracle vs QEMU" "PASS" "$P2_SECS"
+    record_pillar "2" "core" "88-op RV64 diff oracle vs QEMU" "PASS" "$P2_SECS"
     echo "  Pillar 2 complete (${P2_SECS}s)"
   fi
 fi
@@ -1272,7 +1332,7 @@ fi
 if should_run_pillar 3; then
   if [[ -f "$STAGE/p3_done" ]]; then
     P3_SECS=$(cat "$STAGE/p3_done")
-    record_pillar "3" "v2" "cargo test --workspace + clippy (-D warnings)" "PASS" "$P3_SECS"
+    record_pillar "3" "core" "cargo test --workspace + clippy (-D warnings)" "PASS" "$P3_SECS"
     echo "  Pillar 3 verified in unified pool (${P3_SECS}s)"
   else
     ensure_wrela_core_built
@@ -1281,7 +1341,7 @@ if should_run_pillar 3; then
     run_p3_rust_tests_job
     WRELA_BUILT=1
     P3_SECS=$(( $(date +%s) - T3 ))
-    record_pillar "3" "v2" "cargo test --workspace + clippy (-D warnings)" "PASS" "$P3_SECS"
+    record_pillar "3" "core" "cargo test --workspace + clippy (-D warnings)" "PASS" "$P3_SECS"
     echo "  Pillar 3 complete (${P3_SECS}s)"
   fi
 fi
@@ -1299,11 +1359,11 @@ if should_run_pillar 6; then
   banner "PILLAR 6/14: Classic 5 specs -> 6-kernel admit --promote -> verified QEMU run"
   reset_jobs
   for spec_pair in \
-    "search_argmin:specs/search_argmin.wrela" \
-    "search_argmax:specs/search_argmax.wrela" \
-    "array_contains:specs/array_contains.wrela" \
-    "seats:specs/seats.wrela" \
-    "ledger:specs/ledger.wrela"; do
+    "search_argmin:specs/algorithms/search_argmin.wrela" \
+    "search_argmax:specs/algorithms/search_argmax.wrela" \
+    "array_contains:specs/algorithms/array_contains.wrela" \
+    "seats:specs/machines/seats.wrela" \
+    "ledger:specs/machines/ledger.wrela"; do
     IFS=':' read -r _sn _sp <<< "$spec_pair"
     if [[ ! -f "$STAGE/p6_${_sn}/admit.json" ]]; then
       launch_job "p6_${_sn}" admit_spec_with_compiler "p6" "$_sn" "$_sp"
@@ -1315,24 +1375,24 @@ if should_run_pillar 6; then
   ARGMIN_BID=$(json_get behavior_id < "$STAGE/p6_search_argmin/admit.json")
   ARGMIN_BIN_DIGEST=$(json_get bin_digest < "$STAGE/p6_search_argmin/admit.json")
 
-  run_pure_check "search_argmin [30,10,20,10]"              specs/search_argmin.wrela  "30,10,20,10"                  ""   "1"
-  run_pure_check "search_argmin [42]"                       specs/search_argmin.wrela  "42"                           ""   "0"
-  run_pure_check "search_argmin [u64::MAX,7,0]"             specs/search_argmin.wrela  "18446744073709551615,7,0"     ""   "2"
-  run_pure_check "search_argmax [10,50,50,20]"              specs/search_argmax.wrela  "10,50,50,20"                  ""   "1"
-  run_pure_check "search_argmax [0,u64::MAX,7]"             specs/search_argmax.wrela  "0,18446744073709551615,7"     ""   "1"
-  run_pure_check "array_contains [10,20,30] arg=20"         specs/array_contains.wrela "10,20,30"                     "20" "1"
-  run_pure_check "array_contains [10,20,30] arg=99"         specs/array_contains.wrela "10,20,30"                     "99" "0"
+  run_pure_check "search_argmin [30,10,20,10]"              specs/algorithms/search_argmin.wrela  "30,10,20,10"                  ""   "1"
+  run_pure_check "search_argmin [42]"                       specs/algorithms/search_argmin.wrela  "42"                           ""   "0"
+  run_pure_check "search_argmin [u64::MAX,7,0]"             specs/algorithms/search_argmin.wrela  "18446744073709551615,7,0"     ""   "2"
+  run_pure_check "search_argmax [10,50,50,20]"              specs/algorithms/search_argmax.wrela  "10,50,50,20"                  ""   "1"
+  run_pure_check "search_argmax [0,u64::MAX,7]"             specs/algorithms/search_argmax.wrela  "0,18446744073709551615,7"     ""   "1"
+  run_pure_check "array_contains [10,20,30] arg=20"         specs/algorithms/array_contains.wrela "10,20,30"                     "20" "1"
+  run_pure_check "array_contains [10,20,30] arg=99"         specs/algorithms/array_contains.wrela "10,20,30"                     "99" "0"
 
-  run_machine_check "seats reserve(taken=0)"                specs/seats.wrela  "0"                             "0" "0,0,0"  "0" "0" "[1]"
-  run_machine_check "seats reserve(taken=7)"                specs/seats.wrela  "7"                             "0" "0,0,0"  "0" "3" "[15]"
-  run_machine_check "seats reserve(full u64::MAX)"          specs/seats.wrela  "18446744073709551615"          "0" "0,0,0"  "1" "0" "[18446744073709551615]"
-  run_machine_check "seats release(2) on taken=7"           specs/seats.wrela  "7"                             "1" "2,0,0"  "0" "0" "[3]"
-  run_machine_check "seats release(5) on taken=7 (reject)"  specs/seats.wrela  "7"                             "1" "5,0,0"  "1" "0" "[7]"
+  run_machine_check "seats reserve(taken=0)"                specs/machines/seats.wrela  "0"                             "0" "0,0,0"  "0" "0" "[1]"
+  run_machine_check "seats reserve(taken=7)"                specs/machines/seats.wrela  "7"                             "0" "0,0,0"  "0" "3" "[15]"
+  run_machine_check "seats reserve(full u64::MAX)"          specs/machines/seats.wrela  "18446744073709551615"          "0" "0,0,0"  "1" "0" "[18446744073709551615]"
+  run_machine_check "seats release(2) on taken=7"           specs/machines/seats.wrela  "7"                             "1" "2,0,0"  "0" "0" "[3]"
+  run_machine_check "seats release(5) on taken=7 (reject)"  specs/machines/seats.wrela  "7"                             "1" "5,0,0"  "1" "0" "[7]"
 
-  run_machine_check "ledger transfer(0,1,30)"               specs/ledger.wrela "100,50,0,0"                    "0" "0,1,30"  "0" "0" "[70, 80, 0, 0]"
-  run_machine_check "ledger overdraft(0,1,200)"             specs/ledger.wrela "100,50,0,0"                    "0" "0,1,200" "1" "0" "[100, 50, 0, 0]"
-  run_machine_check "ledger overflow(0,1,10)"               specs/ledger.wrela "100,18446744073709551610,0,0"  "0" "0,1,10"  "1" "0" "[100, 18446744073709551610, 0, 0]"
-  run_machine_check "ledger self-transfer(0,0,10)"          specs/ledger.wrela "100,50,0,0"                    "0" "0,0,10"  "1" "0" "[100, 50, 0, 0]"
+  run_machine_check "ledger transfer(0,1,30)"               specs/machines/ledger.wrela "100,50,0,0"                    "0" "0,1,30"  "0" "0" "[70, 80, 0, 0]"
+  run_machine_check "ledger overdraft(0,1,200)"             specs/machines/ledger.wrela "100,50,0,0"                    "0" "0,1,200" "1" "0" "[100, 50, 0, 0]"
+  run_machine_check "ledger overflow(0,1,10)"               specs/machines/ledger.wrela "100,18446744073709551610,0,0"  "0" "0,1,10"  "1" "0" "[100, 18446744073709551610, 0, 0]"
+  run_machine_check "ledger self-transfer(0,0,10)"          specs/machines/ledger.wrela "100,50,0,0"                    "0" "0,0,10"  "1" "0" "[100, 50, 0, 0]"
   P6_SECS=$(( $(date +%s) - T6 ))
   if [[ -n "$V2_POOL_SECS" ]]; then
     P6_ADMIT_SUM=0
@@ -1345,7 +1405,7 @@ if should_run_pillar 6; then
   else
     P6_REC_SECS="$P6_SECS"
   fi
-  record_pillar "6" "v2" "Classic 5 specs (6k admit + QEMU run)" "PASS" "$P6_REC_SECS"
+  record_pillar "6" "core" "Classic 5 specs (6k admit + QEMU run)" "PASS" "$P6_REC_SECS"
   echo "  Pillar 6 complete (verify ${P6_SECS}s, total work ${P6_REC_SECS}s)"
 fi
 
@@ -1380,13 +1440,13 @@ if should_run_pillar 7; then
   FAST_RCPT=$(printf '%s' "$FAST_ADM" | json_get receipt_id)
   assert_eq "argmin_fast kernels" "$(printf '%s' "$FAST_ADM" | json_get verdict.kernels_ok)/$(printf '%s' "$FAST_ADM" | json_get verdict.kernels_total)" "6/6"
 
-  PROMO_OUT=$("$WRELA" promote --spec specs/search_argmin.wrela --receipt "$FAST_RCPT" --cas "$PROMO_CAS" --json)
+  PROMO_OUT=$("$WRELA" promote --spec specs/algorithms/search_argmin.wrela --receipt "$FAST_RCPT" --cas "$PROMO_CAS" --json)
   echo "  OK  promoted argmin_fast over argmin_naive (record=$(printf '%s' "$PROMO_OUT" | json_get install_record_digest | cut -c1-12)...)"
 
   assert_fails_matching "reverse promote naive over fast" "dominat|monotone|regress|not strictly" \
-    "$WRELA" promote --spec specs/search_argmin.wrela --receipt "$NAIVE_RCPT" --cas "$PROMO_CAS"
+    "$WRELA" promote --spec specs/algorithms/search_argmin.wrela --receipt "$NAIVE_RCPT" --cas "$PROMO_CAS"
 
-  LS_JSON=$("$WRELA" ls --spec specs/search_argmin.wrela --cas "$PROMO_CAS" --json)
+  LS_JSON=$("$WRELA" ls --spec specs/algorithms/search_argmin.wrela --cas "$PROMO_CAS" --json)
   python3 - "$LS_JSON" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
@@ -1406,7 +1466,7 @@ PY
   if [[ -n "$V2_POOL_SECS" && -f "$STAGE/p7_admits_secs" ]]; then
     P7_REC_SECS=$(( $(cat "$STAGE/p7_admits_secs") + P7_SECS ))
   fi
-  record_pillar "7" "v2" "SolNaive vs SolFast monotone promo + MAP-Elites" "PASS" "$P7_REC_SECS"
+  record_pillar "7" "core" "SolNaive vs SolFast monotone promo + MAP-Elites" "PASS" "$P7_REC_SECS"
   echo "  Pillar 7 complete (verify ${P7_SECS}s, total work ${P7_REC_SECS}s)"
 fi
 
@@ -1420,10 +1480,10 @@ if should_run_pillar 8; then
   banner "PILLAR 8/14: Phase 2.0 Open-World Specs (is_sorted, binary_search, dot_product, rate_limiter)"
   reset_jobs
   for spec_pair in \
-    "is_sorted:specs/v2/is_sorted.wrela" \
-    "binary_search:specs/v2/binary_search.wrela" \
-    "dot_product:specs/v2/dot_product.wrela" \
-    "rate_limiter:specs/v2/rate_limiter.wrela"; do
+    "is_sorted:specs/algorithms/is_sorted.wrela" \
+    "binary_search:specs/algorithms/binary_search.wrela" \
+    "dot_product:specs/algorithms/dot_product.wrela" \
+    "rate_limiter:specs/machines/rate_limiter.wrela"; do
     IFS=':' read -r _sn _sp <<< "$spec_pair"
     if [[ ! -f "$STAGE/p8_${_sn}/admit.json" ]]; then
       launch_job "p8_${_sn}" admit_spec_with_compiler "p8" "$_sn" "$_sp"
@@ -1431,22 +1491,22 @@ if should_run_pillar 8; then
   done
   wait_jobs
 
-  run_pure_check "is_sorted [1,2,2,9]"                specs/v2/is_sorted.wrela     "1,2,2,9"        ""   "1"
-  run_pure_check "is_sorted [42]"                     specs/v2/is_sorted.wrela     "42"             ""   "1"
-  run_pure_check "is_sorted [1,5,3,9]"                specs/v2/is_sorted.wrela     "1,5,3,9"        ""   "0"
-  run_pure_check "binary_search [10..50] target=30"   specs/v2/binary_search.wrela "10,20,30,40,50" "30" "2"
-  run_pure_check "binary_search [10..50] target=10"   specs/v2/binary_search.wrela "10,20,30,40,50" "10" "0"
-  run_pure_check "binary_search [10..50] target=50"   specs/v2/binary_search.wrela "10,20,30,40,50" "50" "4"
-  run_pure_check "binary_search [10..50] target=25"   specs/v2/binary_search.wrela "10,20,30,40,50" "25" "5"
+  run_pure_check "is_sorted [1,2,2,9]"                specs/algorithms/is_sorted.wrela     "1,2,2,9"        ""   "1"
+  run_pure_check "is_sorted [42]"                     specs/algorithms/is_sorted.wrela     "42"             ""   "1"
+  run_pure_check "is_sorted [1,5,3,9]"                specs/algorithms/is_sorted.wrela     "1,5,3,9"        ""   "0"
+  run_pure_check "binary_search [10..50] target=30"   specs/algorithms/binary_search.wrela "10,20,30,40,50" "30" "2"
+  run_pure_check "binary_search [10..50] target=10"   specs/algorithms/binary_search.wrela "10,20,30,40,50" "10" "0"
+  run_pure_check "binary_search [10..50] target=50"   specs/algorithms/binary_search.wrela "10,20,30,40,50" "50" "4"
+  run_pure_check "binary_search [10..50] target=25"   specs/algorithms/binary_search.wrela "10,20,30,40,50" "25" "5"
 
-  DOT_JSON=$("$WRELA" run --spec specs/v2/dot_product.wrela --input "2,3,5,7" --input2 "11,13,17,19" --cas "$CAS" --json)
+  DOT_JSON=$("$WRELA" run --spec specs/algorithms/dot_product.wrela --input "2,3,5,7" --input2 "11,13,17,19" --cas "$CAS" --json)
   assert_eq "dot_product verified" "$(printf '%s' "$DOT_JSON" | json_get verified)" "true"
   assert_eq "dot_product [2,3,5,7].[11,13,17,19]" "$(printf '%s' "$DOT_JSON" | json_get result)" "279"
 
-  run_machine_check "rate_limiter consume(10,30)"       specs/v2/rate_limiter.wrela "100,0"  "consume" "10,30,0" "0" "70"  "[70, 10]"
-  run_machine_check "rate_limiter consume(15,80) rej"   specs/v2/rate_limiter.wrela "70,10"  "consume" "15,80,0" "1" "0"   "[70, 10]"
-  run_machine_check "rate_limiter refill(50)"           specs/v2/rate_limiter.wrela "70,10"  "refill"  "50,0,0"  "0" "100" "[100, 50]"
-  run_machine_check "rate_limiter backwards clock rej"  specs/v2/rate_limiter.wrela "70,10"  "refill"  "5,0,0"   "1" "0"   "[70, 10]"
+  run_machine_check "rate_limiter consume(10,30)"       specs/machines/rate_limiter.wrela "100,0"  "consume" "10,30,0" "0" "70"  "[70, 10]"
+  run_machine_check "rate_limiter consume(15,80) rej"   specs/machines/rate_limiter.wrela "70,10"  "consume" "15,80,0" "1" "0"   "[70, 10]"
+  run_machine_check "rate_limiter refill(50)"           specs/machines/rate_limiter.wrela "70,10"  "refill"  "50,0,0"  "0" "100" "[100, 50]"
+  run_machine_check "rate_limiter backwards clock rej"  specs/machines/rate_limiter.wrela "70,10"  "refill"  "5,0,0"   "1" "0"   "[70, 10]"
   P8_SECS=$(( $(date +%s) - T8 ))
   if [[ -n "$V2_POOL_SECS" ]]; then
     P8_ADMIT_SUM=0
@@ -1459,7 +1519,7 @@ if should_run_pillar 8; then
   else
     P8_REC_SECS="$P8_SECS"
   fi
-  record_pillar "8" "v2" "Phase 2.0 Open-World 4 specs + QEMU run" "PASS" "$P8_REC_SECS"
+  record_pillar "8" "core" "Phase 2.0 Open-World 4 specs + QEMU run" "PASS" "$P8_REC_SECS"
   echo "  Pillar 8 complete (verify ${P8_SECS}s, total work ${P8_REC_SECS}s)"
 fi
 
@@ -1471,7 +1531,7 @@ if should_run_pillar 9; then
   if [[ -f "$STAGE/p9_distill_done" && -f "$STAGE/p9_admit_cheats_done" ]]; then
     STDLIB_RCPT=$(cat "$STAGE/p9_stdlib_rcpt")
     P9_SECS=$(( $(cat "$STAGE/p9_distill_done") + $(cat "$STAGE/p9_admit_cheats_done") ))
-    record_pillar "9" "v2" "Wake-sleep stdlib DAG distill + 5 cheats" "PASS" "$P9_SECS"
+    record_pillar "9" "core" "Wake-sleep stdlib DAG distill + 5 cheats" "PASS" "$P9_SECS"
     echo "  Pillar 9 verified in unified pool (distill: $(cat "$STAGE/p9_distill_done")s, admit-cheats: $(cat "$STAGE/p9_admit_cheats_done")s, total work ${P9_SECS}s)"
   else
     ensure_wrela_core_built
@@ -1479,10 +1539,10 @@ if should_run_pillar 9; then
     T9=$(date +%s)
     banner "PILLAR 9/14: Multi-Module Wake-Sleep DAG wrela distill (WrelaSymExec -> WrelaRv64Lib + Cheats)"
     for pair in \
-      "p6:array_contains:specs/array_contains.wrela" \
-      "p8:is_sorted:specs/v2/is_sorted.wrela" \
-      "p6:search_argmin:specs/search_argmin.wrela" \
-      "p6:search_argmax:specs/search_argmax.wrela"; do
+      "p6:array_contains:specs/algorithms/array_contains.wrela" \
+      "p8:is_sorted:specs/algorithms/is_sorted.wrela" \
+      "p6:search_argmin:specs/algorithms/search_argmin.wrela" \
+      "p6:search_argmax:specs/algorithms/search_argmax.wrela"; do
       IFS=':' read -r _tag _name _sp <<< "$pair"
       if [[ ! -f "$STAGE/${_tag}_${_name}/admit.json" ]]; then
         admit_spec_with_compiler "$_tag" "$_name" "$_sp"
@@ -1493,7 +1553,7 @@ if should_run_pillar 9; then
     run_p9_admit_stdlib_cheats_job
     STDLIB_RCPT=$(cat "$STAGE/p9_stdlib_rcpt")
     P9_SECS=$(( $(date +%s) - T9 ))
-    record_pillar "9" "v2" "Wake-sleep stdlib DAG distill + 5 cheats" "PASS" "$P9_SECS"
+    record_pillar "9" "core" "Wake-sleep stdlib DAG distill + 5 cheats" "PASS" "$P9_SECS"
     echo "  Pillar 9 complete (${P9_SECS}s)"
   fi
 fi
@@ -1504,7 +1564,7 @@ fi
 if should_run_pillar 10; then
   if [[ -f "$STAGE/p10_done" ]]; then
     P10_SECS=$(cat "$STAGE/p10_done")
-    record_pillar "10" "v2" "Held-out eval-compiler (6/6) + cheats" "PASS" "$P10_SECS"
+    record_pillar "10" "core" "Held-out eval-compiler (6/6) + cheats" "PASS" "$P10_SECS"
     echo "  Pillar 10 verified in unified pool (${P10_SECS}s)"
   else
     ensure_wrela_core_built
@@ -1513,7 +1573,7 @@ if should_run_pillar 10; then
     banner "PILLAR 10/14: Held-out procedural eval-compiler (6/6 --admit --jobs $JOBS + cheat_lut & TOCTOU)"
     run_p10_eval_compiler_job "$JOBS" "$REPO_ROOT/.scratch"
     P10_SECS=$(( $(date +%s) - T10 ))
-    record_pillar "10" "v2" "Held-out eval-compiler (6/6) + cheats" "PASS" "$P10_SECS"
+    record_pillar "10" "core" "Held-out eval-compiler (6/6) + cheats" "PASS" "$P10_SECS"
     echo "  Pillar 10 complete (${P10_SECS}s)"
   fi
 fi
@@ -1527,10 +1587,10 @@ if should_run_pillar 11; then
   T11=$(date +%s)
   banner "PILLAR 11/14: Phase 2A Host Effects as Data (echo_ledger: EFFECT_BASE exact order & zero-on-reject)"
   if [[ ! -f "$STAGE/p11_echo_ledger/admit.json" ]]; then
-    admit_spec_with_compiler "p11" "echo_ledger" "specs/v2/echo_ledger.wrela"
+    admit_spec_with_compiler "p11" "echo_ledger" "specs/machines/echo_ledger.wrela"
   fi
 
-  ECHO_TX=$("$WRELA" run --spec specs/v2/echo_ledger.wrela --state "100,50,0,0" --cmd transfer --args "0,1,30" --cas "$CAS" --json)
+  ECHO_TX=$("$WRELA" run --spec specs/machines/echo_ledger.wrela --state "100,50,0,0" --cmd transfer --args "0,1,30" --cas "$CAS" --json)
   python3 - "$ECHO_TX" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1544,7 +1604,7 @@ assert d["effects"] == [
 print("  OK  echo_ledger transfer(0,1,30): status=0 reply=80 post=[70,80,0,0] effects=[tcp_send(1,80), set_timer(1000,0)]")
 PY
 
-  ECHO_BAL=$("$WRELA" run --spec specs/v2/echo_ledger.wrela --state "70,80,0,0" --cmd balance --args "0,0,0" --cas "$CAS" --json)
+  ECHO_BAL=$("$WRELA" run --spec specs/machines/echo_ledger.wrela --state "70,80,0,0" --cmd balance --args "0,0,0" --cas "$CAS" --json)
   python3 - "$ECHO_BAL" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1554,7 +1614,7 @@ assert d["effects"] == [{"tag": 0, "port": "tcp_send", "args": [0, 70]}]
 print("  OK  echo_ledger balance(0): status=0 reply=70 effects=[tcp_send(0,70)]")
 PY
 
-  ECHO_REJ=$("$WRELA" run --spec specs/v2/echo_ledger.wrela --state "70,80,0,0" --cmd transfer --args "0,1,999" --cas "$CAS" --json)
+  ECHO_REJ=$("$WRELA" run --spec specs/machines/echo_ledger.wrela --state "70,80,0,0" --cmd transfer --args "0,1,999" --cas "$CAS" --json)
   python3 - "$ECHO_REJ" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1568,7 +1628,7 @@ PY
   if [[ -n "$V2_POOL_SECS" && -f "$STAGE/p11_echo_ledger/admit.secs" ]]; then
     P11_REC_SECS=$(( $(cat "$STAGE/p11_echo_ledger/admit.secs") + P11_SECS ))
   fi
-  record_pillar "11" "v2" "Host effects as data (echo_ledger)" "PASS" "$P11_REC_SECS"
+  record_pillar "11" "runtime" "Host effects as data (echo_ledger)" "PASS" "$P11_REC_SECS"
   echo "  Pillar 11 complete (verify ${P11_SECS}s, total work ${P11_REC_SECS}s)"
 fi
 
@@ -1581,10 +1641,10 @@ if should_run_pillar 12; then
   T12=$(date +%s)
   banner "PILLAR 12/14: Phase 2B wrela serve (live loopback TCP, durability, telemetry, caps) & wrela dst"
   if [[ ! -f "$STAGE/p11_echo_ledger/admit.json" ]]; then
-    admit_spec_with_compiler "p11" "echo_ledger" "specs/v2/echo_ledger.wrela"
+    admit_spec_with_compiler "p11" "echo_ledger" "specs/machines/echo_ledger.wrela"
   fi
   if [[ ! -f "$STAGE/p8_rate_limiter/admit.json" ]]; then
-    admit_spec_with_compiler "p8" "rate_limiter" "specs/v2/rate_limiter.wrela"
+    admit_spec_with_compiler "p8" "rate_limiter" "specs/machines/rate_limiter.wrela"
   fi
 
   SERVE_DIR="$STAGE/p12_serve"
@@ -1618,7 +1678,7 @@ JSON
   # Reject --telemetry-dir inside .cas/!
   assert_fails_matching "wrela serve --telemetry-dir inside .cas/" "CAS|overlap|refusing" \
     "$WRELA" serve \
-      --spec specs/v2/echo_ledger.wrela \
+      --spec specs/machines/echo_ledger.wrela \
       --caps "$SERVE_DIR/caps_full.json" \
       --telemetry-dir "$CAS/bad_tel" \
       --events /dev/null \
@@ -1636,7 +1696,7 @@ caps = os.path.join(sdir, "caps_full.json")
 def run_tcp_session(init_state, commands):
     cmd = [
         wrela, "serve",
-        "--spec", "specs/v2/echo_ledger.wrela",
+        "--spec", "specs/machines/echo_ledger.wrela",
         "--caps", caps,
         "--state-file", state_file,
         "--out-log", out_log,
@@ -1699,7 +1759,7 @@ PY
 {"handler": "balance", "args": [0]}
 JSON
   CAP_DENY_JSON=$("$WRELA" serve \
-    --spec specs/v2/echo_ledger.wrela \
+    --spec specs/machines/echo_ledger.wrela \
     --caps "$SERVE_DIR/caps_no_timer.json" \
     --state-file "$SERVE_DIR/echo_state.json" \
     --telemetry-dir "$SERVE_TEL" \
@@ -1725,8 +1785,8 @@ JSON
   cat > "$SERVE_DIR/rl_ev2.ndjson" <<'JSON'
 {"handler": "consume", "args": [5, 10]}
 JSON
-  RL_S1=$("$WRELA" serve --spec specs/v2/rate_limiter.wrela --caps "$SERVE_DIR/caps_empty.json" --state-file "$SERVE_DIR/rl_state.json" --telemetry-dir "$SERVE_TEL" --events "$SERVE_DIR/rl_ev1.ndjson" --cas "$CAS" --json)
-  RL_S2=$("$WRELA" serve --spec specs/v2/rate_limiter.wrela --caps "$SERVE_DIR/caps_empty.json" --state-file "$SERVE_DIR/rl_state.json" --telemetry-dir "$SERVE_TEL" --events "$SERVE_DIR/rl_ev2.ndjson" --cas "$CAS" --json)
+  RL_S1=$("$WRELA" serve --spec specs/machines/rate_limiter.wrela --caps "$SERVE_DIR/caps_empty.json" --state-file "$SERVE_DIR/rl_state.json" --telemetry-dir "$SERVE_TEL" --events "$SERVE_DIR/rl_ev1.ndjson" --cas "$CAS" --json)
+  RL_S2=$("$WRELA" serve --spec specs/machines/rate_limiter.wrela --caps "$SERVE_DIR/caps_empty.json" --state-file "$SERVE_DIR/rl_state.json" --telemetry-dir "$SERVE_TEL" --events "$SERVE_DIR/rl_ev2.ndjson" --cas "$CAS" --json)
   python3 - "$RL_S1" "$RL_S2" <<'PY'
 import json, sys
 s1, s2 = json.loads(sys.argv[1]), json.loads(sys.argv[2])
@@ -1736,15 +1796,15 @@ print("  OK  rate_limiter restart persisted durable tokens=70 while resetting ep
 PY
 
   # 12d. Live seeded wrela dst
-  DST_ECHO_1=$("$WRELA" dst --spec specs/v2/echo_ledger.wrela --seed 42 --steps 30 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --init-state "100,50,25,25" --cas "$CAS" --json)
-  DST_ECHO_2=$("$WRELA" dst --spec specs/v2/echo_ledger.wrela --seed 42 --steps 30 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --init-state "100,50,25,25" --cas "$CAS" --json)
+  DST_ECHO_1=$("$WRELA" dst --spec specs/machines/echo_ledger.wrela --seed 42 --steps 30 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --init-state "100,50,25,25" --cas "$CAS" --json)
+  DST_ECHO_2=$("$WRELA" dst --spec specs/machines/echo_ledger.wrela --seed 42 --steps 30 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --init-state "100,50,25,25" --cas "$CAS" --json)
   assert_eq "dst echo_ledger deterministic replay" "$(printf '%s' "$DST_ECHO_1" | json_get trace_digest)" "$(printf '%s' "$DST_ECHO_2" | json_get trace_digest)"
   echo "  OK  wrela dst echo_ledger (seed=42, 30 steps): executed=$(printf '%s' "$DST_ECHO_1" | json_get executed) pre_crash=$(printf '%s' "$DST_ECHO_1" | json_get pre_fsync_crashes) post_crash=$(printf '%s' "$DST_ECHO_1" | json_get post_fsync_crashes) trace=$(printf '%s' "$DST_ECHO_1" | json_get trace_digest | cut -c1-12)..."
 
-  DST_RL=$("$WRELA" dst --spec specs/v2/rate_limiter.wrela --seed 99 --steps 30 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --cas "$CAS" --json)
+  DST_RL=$("$WRELA" dst --spec specs/machines/rate_limiter.wrela --seed 99 --steps 30 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --cas "$CAS" --json)
   echo "  OK  wrela dst rate_limiter (seed=99, 30 steps): executed=$(printf '%s' "$DST_RL" | json_get executed) invariants=$(printf '%s' "$DST_RL" | json_get invariants_checked) trace=$(printf '%s' "$DST_RL" | json_get trace_digest | cut -c1-12)..."
   P12_SECS=$(( $(date +%s) - T12 ))
-  record_pillar "12" "v2" "wrela serve (TCP, caps, durability) & dst" "PASS" "$P12_SECS"
+  record_pillar "12" "runtime" "wrela serve (TCP, caps, durability) & dst" "PASS" "$P12_SECS"
   echo "  Pillar 12 complete (${P12_SECS}s)"
 fi
 
@@ -1795,11 +1855,11 @@ PY
     run_p13_spoof_job
   fi
 
-  PG_PROMO=$("$WRELA" promote --spec specs/v2/payment_gateway.wrela --receipt "$PG_FUS_RCPT" --cas "$CAS" --json)
+  PG_PROMO=$("$WRELA" promote --spec specs/machines/payment_gateway.wrela --receipt "$PG_FUS_RCPT" --cas "$CAS" --json)
   echo "  OK  promoted fused over modular for payment_gateway (record=$(printf '%s' "$PG_PROMO" | json_get install_record_digest | cut -c1-12)...)"
 
   assert_fails_matching "reverse promote modular over fused" "dominat|monotone|regress|not strictly" \
-    "$WRELA" promote --spec specs/v2/payment_gateway.wrela --receipt "$PG_MOD_RCPT" --cas "$CAS"
+    "$WRELA" promote --spec specs/machines/payment_gateway.wrela --receipt "$PG_MOD_RCPT" --cas "$CAS"
 
   PG_ARCH=$("$WRELA" inspect "archive/$PG_BID" --cas "$CAS" --json)
   python3 - "$PG_ARCH" "$PG_BID" <<'PY'
@@ -1812,10 +1872,10 @@ assert "modular" in styles and "fused" in styles, f"expected both modular & fuse
 print(f"  OK  MAP-Elites archive/{bid[:12]}... preserves BOTH niches: {styles}")
 PY
 
-  PG_FUS_BOOK=$("$WRELA" run --spec specs/v2/payment_gateway.wrela --state "0,100,0,5,0" --cmd book --args "0,0,0" --cas "$CAS" --json)
-  PG_FUS_REJ=$("$WRELA" run --spec specs/v2/payment_gateway.wrela --state "0,100,0,5,0" --cmd book --args "2,0,0" --cas "$CAS" --json)
-  PG_FUS_CANC=$("$WRELA" run --spec specs/v2/payment_gateway.wrela --state "1,90,10,5,0" --cmd cancel --args "0,0,0" --cas "$CAS" --json)
-  PG_FUS_CREJ=$("$WRELA" run --spec specs/v2/payment_gateway.wrela --state "1,90,10,5,0" --cmd cancel --args "0,1,0" --cas "$CAS" --json)
+  PG_FUS_BOOK=$("$WRELA" run --spec specs/machines/payment_gateway.wrela --state "0,100,0,5,0" --cmd book --args "0,0,0" --cas "$CAS" --json)
+  PG_FUS_REJ=$("$WRELA" run --spec specs/machines/payment_gateway.wrela --state "0,100,0,5,0" --cmd book --args "2,0,0" --cas "$CAS" --json)
+  PG_FUS_CANC=$("$WRELA" run --spec specs/machines/payment_gateway.wrela --state "1,90,10,5,0" --cmd cancel --args "0,0,0" --cas "$CAS" --json)
+  PG_FUS_CREJ=$("$WRELA" run --spec specs/machines/payment_gateway.wrela --state "1,90,10,5,0" --cmd cancel --args "0,1,0" --cas "$CAS" --json)
   python3 - "$PG_FUS_BOOK" "$PG_FUS_REJ" "$PG_FUS_CANC" "$PG_FUS_CREJ" <<'PY'
 import json, sys
 b, br, c, cr = [json.loads(x) for x in sys.argv[1:5]]
@@ -1828,14 +1888,14 @@ assert cr["status"] == 1 and cr["reply"] == 0 and cr["post_state"] == [1, 90, 10
 print("  OK  fused payment_gateway QEMU: book ok, routed ledger insufficient-funds rollback, cancel ok, treasury cancel rollback")
 PY
 
-  DST_PG=$("$WRELA" dst --spec specs/v2/payment_gateway.wrela --seed 42 --steps 40 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --init-state "0,200,0,100,50" --cas "$CAS" --json)
+  DST_PG=$("$WRELA" dst --spec specs/machines/payment_gateway.wrela --seed 42 --steps 40 --drop-rate 15 --dup-rate 15 --reorder-rate 15 --crash-rate 20 --init-state "0,200,0,100,50" --cas "$CAS" --json)
   echo "  OK  wrela dst payment_gateway (seed=42, 40 steps): executed=$(printf '%s' "$DST_PG" | json_get executed) invariants=$(printf '%s' "$DST_PG" | json_get invariants_checked) trace=$(printf '%s' "$DST_PG" | json_get trace_digest | cut -c1-12)..."
   P13_SECS=$(( $(date +%s) - T13 ))
   P13_REC_SECS="$P13_SECS"
   if [[ -n "$V2_POOL_SECS" && -f "$STAGE/p13_admits_secs" ]]; then
     P13_REC_SECS=$(( $(cat "$STAGE/p13_admits_secs") + P13_SECS ))
   fi
-  record_pillar "13" "v2" "PaymentGateway modular vs fused composition" "PASS" "$P13_REC_SECS"
+  record_pillar "13" "core" "PaymentGateway modular vs fused composition" "PASS" "$P13_REC_SECS"
   echo "  Pillar 13 complete (verify ${P13_SECS}s, total work ${P13_REC_SECS}s)"
 fi
 
@@ -1849,10 +1909,10 @@ if should_run_pillar 14; then
   banner "PILLAR 14/14: 12 Adversarial Cheats + Pure-Verified CAS Defense & Recovery"
 
   if [[ ! -f "$STAGE/p6_search_argmin/admit.json" ]]; then
-    admit_spec_with_compiler "p6" "search_argmin" "specs/search_argmin.wrela"
+    admit_spec_with_compiler "p6" "search_argmin" "specs/algorithms/search_argmin.wrela"
   fi
   if [[ ! -f "$STAGE/p11_echo_ledger/admit.json" ]]; then
-    admit_spec_with_compiler "p11" "echo_ledger" "specs/v2/echo_ledger.wrela"
+    admit_spec_with_compiler "p11" "echo_ledger" "specs/machines/echo_ledger.wrela"
   fi
   ARGMIN_RCPT=$(json_get receipt_id < "$STAGE/p6_search_argmin/admit.json")
   ARGMIN_BID=$(json_get behavior_id < "$STAGE/p6_search_argmin/admit.json")
@@ -1904,7 +1964,7 @@ PY
 
   # Reject `wrela run --bin ...`
   assert_fails "wrela run --bin (unverified execution blocked)" \
-    "$WRELA" run --spec specs/search_argmin.wrela --bin "$VALID_BIN" --input "30,10,20,10" --cas "$CAS"
+    "$WRELA" run --spec specs/algorithms/search_argmin.wrela --bin "$VALID_BIN" --input "30,10,20,10" --cas "$CAS"
 
   GC1_JSON=$("$WRELA" gc --cas "$CAS" --json)
   echo "  OK  wrela gc on pure-verified .cas/: live_objects=$(printf '%s' "$GC1_JSON" | json_get live_objects)"
@@ -1919,16 +1979,16 @@ b[0] ^= 0x01
 open(sys.argv[1], "wb").write(b)
 PY
   assert_fails_matching "tampered verified object -> CorruptObject" "corrupt|digest mismatch|CorruptObject" \
-    "$WRELA" run --spec specs/search_argmin.wrela --input "30,10,20,10" --cas "$CAS"
+    "$WRELA" run --spec specs/algorithms/search_argmin.wrela --input "30,10,20,10" --cas "$CAS"
   cp "$STAGE/orig_bin_obj" "$OBJ_PATH"
-  RUN_RESTORED=$("$WRELA" run --spec specs/search_argmin.wrela --input "30,10,20,10" --cas "$CAS" --json)
+  RUN_RESTORED=$("$WRELA" run --spec specs/algorithms/search_argmin.wrela --input "30,10,20,10" --cas "$CAS" --json)
   assert_eq "run after object restore" "$(printf '%s' "$RUN_RESTORED" | json_get result)" "1"
 
   # Missing app head -> RecoveryRequired -> recover
   rm -f "$CAS/heads/app/$ARGMIN_BID"
   assert_fails_matching "missing app head -> RecoveryRequired on gc" "RecoveryRequired|recovery|missing.*head|orphan" \
     "$WRELA" gc --cas "$CAS"
-  "$WRELA" recover --spec specs/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify.sh app recovery" --cas "$CAS" --json > /dev/null
+  "$WRELA" recover --spec specs/algorithms/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify.sh app recovery" --cas "$CAS" --json > /dev/null
   "$WRELA" gc --cas "$CAS" --json > /dev/null
   echo "  OK  missing app head RecoveryRequired + recover"
 
@@ -1936,7 +1996,7 @@ PY
   rm -f "$CAS/heads/archive/$ARGMIN_BID"
   assert_fails_matching "missing archive head -> RecoveryRequired on gc" "RecoveryRequired|recovery|archive" \
     "$WRELA" gc --cas "$CAS"
-  "$WRELA" recover --spec specs/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify.sh archive recovery" --cas "$CAS" --json > /dev/null
+  "$WRELA" recover --spec specs/algorithms/search_argmin.wrela --receipt "$ARGMIN_RCPT" --reason "verify.sh archive recovery" --cas "$CAS" --json > /dev/null
   "$WRELA" gc --cas "$CAS" --json > /dev/null
   echo "  OK  missing archive head RecoveryRequired + recover"
 
@@ -1955,8 +2015,114 @@ PY
   assert_scratch_clean "end of Pillar 14"
   P14_SECS=$(( $(date +%s) - T14 ))
   P14_REC_SECS=$(( P14_POOL_CHEATS_SECS + P14_SECS ))
-  record_pillar "14" "v2" "12 adversarial cheats + CAS tamper & recovery" "PASS" "$P14_REC_SECS"
+  record_pillar "14" "core" "12 adversarial cheats + CAS tamper & recovery" "PASS" "$P14_REC_SECS"
   echo "  Pillar 14 complete (verify ${P14_SECS}s, total work ${P14_REC_SECS}s)"
+fi
+
+# ===========================================================================
+# SUITE roundtrip: WrelaCore.Grammar + WrelaCI.Roundtrip (41/920) + Tier 0A lex_roundtrip_tests
+# ===========================================================================
+if should_run_pillar "roundtrip"; then
+  T_RT=$(date +%s)
+  banner "SUITE roundtrip: WrelaCore.Grammar Axiom Audit + WrelaCI.Roundtrip (41/920) + Tier 0A lex_roundtrip_tests"
+
+  # 1. Build WrelaCore.Grammar and audit axioms + forbidden Lean keywords
+  bash "$GUARD" lake build WrelaCore.Grammar
+  RT_AXIOM_FILE="$STAGE/roundtrip_check_axioms.lean"
+  cat > "$RT_AXIOM_FILE" <<'LEAN'
+import WrelaCore.Grammar
+#print axioms WrelaCore.Grammar.WrelaRoundtripBundle
+#print axioms WrelaCore.Grammar.RoundtripBinarySound
+#print axioms WrelaCore.Grammar.wrelaRoundtrip_accepts_witness
+#print axioms WrelaCore.Grammar.wrelaRoundtrip_rejects_lt_to_le_tamper
+#print axioms WrelaCore.Grammar.wrelaRoundtrip_rejects_deploy_tamper
+#print axioms WrelaCore.Grammar.wrelaRoundtrip_rejects_float_3_14
+#print axioms WrelaCore.Grammar.roundtripBinarySound_rejects_float_cheat
+#print axioms WrelaCore.Grammar.roundtripBinarySound_rejects_nodeploy_cheat
+LEAN
+  RT_AXIOM_OUT=$(bash "$GUARD" lake env lean "$RT_AXIOM_FILE" 2>&1)
+  python3 - "$RT_AXIOM_OUT" "$REPO_ROOT/lean/core/WrelaCore/Grammar.lean" <<'PY'
+import re, sys
+from pathlib import Path
+
+out = sys.argv[1]
+grammar_path = Path(sys.argv[2])
+allowed = {"propext", "Classical.choice", "Quot.sound"}
+
+if re.search(r"(?m)^warning:", out):
+    raise SystemExit(f"FAIL: Lean emitted warning during WrelaCore.Grammar axiom audit:\n{out}")
+
+expected_decls = [
+    "WrelaCore.Grammar.WrelaRoundtripBundle",
+    "WrelaCore.Grammar.RoundtripBinarySound",
+    "WrelaCore.Grammar.wrelaRoundtrip_accepts_witness",
+    "WrelaCore.Grammar.wrelaRoundtrip_rejects_lt_to_le_tamper",
+    "WrelaCore.Grammar.wrelaRoundtrip_rejects_deploy_tamper",
+    "WrelaCore.Grammar.wrelaRoundtrip_rejects_float_3_14",
+    "WrelaCore.Grammar.roundtripBinarySound_rejects_float_cheat",
+    "WrelaCore.Grammar.roundtripBinarySound_rejects_nodeploy_cheat",
+]
+for decl in expected_decls:
+    esc = re.escape(decl)
+    m_none = re.search(rf"'{esc}'\s+does not depend on any axioms", out)
+    m_deps = re.search(rf"'{esc}'\s+depends on axioms:\s*\[([^\]]*)\]", out, re.DOTALL)
+    if m_none:
+        axioms = set()
+    elif m_deps:
+        axioms = {a.strip() for a in m_deps.group(1).split(",") if a.strip()}
+    else:
+        raise SystemExit(f"FAIL: could not parse `#print axioms {decl}`:\n{out}")
+    if "sorryAx" in axioms:
+        raise SystemExit(f"FAIL: sorryAx found in {decl}: {sorted(axioms)}")
+    extra = axioms - allowed
+    if extra:
+        raise SystemExit(f"FAIL: forbidden axioms in {decl}: {sorted(extra)}")
+print(f"  OK  WrelaCore.Grammar axiom audit ({len(expected_decls)}/{len(expected_decls)} decls <= standard axioms, 0 sorryAx)")
+
+# Check zero forbidden keywords in Grammar.lean (comment- and string-stripped via audit_tcb_defs)
+sys.path.insert(0, str(grammar_path.parents[3] / "scripts"))
+import audit_tcb_defs
+code = audit_tcb_defs.strip_lean_comments(grammar_path.read_text(encoding="utf-8"), strip_strings=True)
+bad_re = re.compile(r"\b(?:sorry|axiom|native_decide|bv_decide|unsafe|partial|implemented_by|Float)\b")
+hits = [m.group(0) for m in bad_re.finditer(code) if not ((m.start() > 0 and code[m.start()-1] == "'") or (m.end() < len(code) and code[m.end()] == "'"))]
+if hits:
+    raise SystemExit(f"FAIL: forbidden Lean keywords in Grammar.lean: {sorted(set(hits))}")
+print("  OK  lean/core/WrelaCore/Grammar.lean has ZERO forbidden Lean keywords")
+PY
+
+  # 2. Build debug wrela + wrela-admit (required adjacent for cargo test lex_roundtrip_tests),
+  #    export fresh live fixtures for all 41 domain-reorganized specs, and run WrelaCI.Roundtrip
+  bash "$GUARD" cargo build --bin wrela --bin wrela-admit
+  RT_FIXTURES="$STAGE/roundtrip_fixtures"
+  rm -rf "$RT_FIXTURES"
+  mkdir -p "$RT_FIXTURES"
+  WRELA_ROUNDTRIP_FIXTURES="$RT_FIXTURES" bash "$GUARD" cargo test -p wrela-cli --test lex_roundtrip_tests all_41_repo_specs_pass_lex_roundtrip_with_zero_false_positives
+  RT_LEAN_OUT=$(bash "$GUARD" lake env lean --run "$REPO_ROOT/lean/ci/WrelaCI/Roundtrip.lean" "$RT_FIXTURES")
+  printf '%s\n' "$RT_LEAN_OUT"
+  python3 - "$RT_LEAN_OUT" <<'PY'
+import re, sys
+out = sys.argv[1]
+m = re.search(r"Lean WrelaRoundtripBundle:\s*(\d+)\s+accepted,\s*(\d+)\s+mutations rejected", out)
+if not m:
+    raise SystemExit(f"FAIL [roundtrip]: could not parse WrelaCI.Roundtrip output:\n{out}")
+acc, rej = int(m.group(1)), int(m.group(2))
+if acc != 41 or rej < 742:
+    raise SystemExit(f"FAIL [roundtrip]: expected 41 accepted and >=742 mutations rejected, got {acc} accepted, {rej} rejected")
+print(f"  OK  WrelaCI.Roundtrip differential corpus verified ({acc} accepted, {rej} mutations rejected)")
+PY
+
+  # 3. Run full live Tier 0A lex_roundtrip_tests (41/41 + all adversarial mutations before Lean runs)
+  RT_TEST_THREADS=$(( JOBS >= 3 ? 4 : 2 ))
+  RUST_TEST_THREADS="$RT_TEST_THREADS" bash "$GUARD" cargo test -p wrela-cli --test lex_roundtrip_tests
+  echo "  OK  Tier 0A lex_roundtrip_tests passed live (41/41 + adversarial rejections)"
+  echo "  NOTE [honesty]: PR-5B wrela_roundtrip.bin swap is explicitly deferred on branch"
+  echo "        t3/pr5b-track-a-roundtrip-gen; tcb/wrela-admit/src/lex_roundtrip.rs remains"
+  echo "        active in Tier 0A alongside WrelaCore.Grammar and WrelaCI.Roundtrip (to be"
+  echo "        superseded by the normalized canonical checker in Wave 1 PX-13)."
+
+  RT_SECS=$(( $(date +%s) - T_RT ))
+  record_pillar "roundtrip" "roundtrip" "WrelaCore.Grammar + WrelaCI.Roundtrip (41/920) + lex_rt" "PASS" "$RT_SECS"
+  echo "  Suite roundtrip complete (${RT_SECS}s)"
 fi
 
 # ===========================================================================
@@ -2010,7 +2176,7 @@ assert "Mismatches:            0" in out, f"expected 0 mismatches in diff_rv64_q
 print("  OK  89/89 unified RV64 instructions verified against live qemu-riscv64 (0 mismatches)")
 PY
   V3_1_SECS=$(( $(date +%s) - TV3_1 ))
-  record_pillar "v3-1" "v3" "Wrela.All + axiom audit + 89-op QEMU oracle" "PASS" "$V3_1_SECS"
+  record_pillar "v3-1" "extended" "Wrela.All + axiom audit + 89-op QEMU oracle" "PASS" "$V3_1_SECS"
   echo "  Pillar v3-1 complete (${V3_1_SECS}s)"
 fi
 
@@ -2030,8 +2196,8 @@ if should_run_pillar "v3-2"; then
     local sc_dir="$STAGE/v3_2_seats_scalar"
     local zbb_dir="$STAGE/v3_2_seats_zbb"
     mkdir -p "$sc_dir" "$zbb_dir"
-    "$COMPILER_V1" specs/seats.wrela --out "$sc_dir"
-    python3 "$REPO_ROOT/cas_seed/v3_isa/gen_zbb_seats.py" --out "$zbb_dir" --spec specs/seats.wrela
+    "$COMPILER_V1" specs/machines/seats.wrela --out "$sc_dir"
+    python3 "$REPO_ROOT/cas_seed/isa_ext/gen_zbb_seats.py" --out "$zbb_dir" --spec specs/machines/seats.wrela
 
     local sc_cost zbb_cost
     sc_cost=$(tr -d ' \n\r' < "$sc_dir/cost.txt")
@@ -2039,7 +2205,7 @@ if should_run_pillar "v3-2"; then
 
     local sc_adm zbb_adm sc_rcpt
     sc_adm=$("$WRELA" admit \
-      --spec specs/seats.wrela \
+      --spec specs/machines/seats.wrela \
       --bin "$sc_dir/prog.bin" \
       --cost "$sc_cost" \
       --solution-lean "$sc_dir/Solution.lean" \
@@ -2053,7 +2219,7 @@ if should_run_pillar "v3-2"; then
     printf '%s\n' "$sc_rcpt" > "$STAGE/v3_2_seats_scalar_rcpt"
 
     zbb_adm=$("$WRELA" admit \
-      --spec specs/seats.wrela \
+      --spec specs/machines/seats.wrela \
       --bin "$zbb_dir/prog.bin" \
       --cost "$zbb_cost" \
       --solution-lean "$zbb_dir/Solution.lean" \
@@ -2074,20 +2240,20 @@ if should_run_pillar "v3-2"; then
     echo "  OK  Zbb seats strictly 5D-dominated scalar seats (140B vs 236B, 18 vs 38 steps, record=${promo_rec:0:12}...)"
 
     assert_fails_matching "reverse promote scalar seats over Zbb" "dominat|monotone|regress|not strictly" \
-      "$WRELA" promote --spec specs/seats.wrela --receipt "$sc_rcpt" --strict-5d --cas "$V3_ISA_CAS_SEATS"
+      "$WRELA" promote --spec specs/machines/seats.wrela --receipt "$sc_rcpt" --strict-5d --cas "$V3_ISA_CAS_SEATS"
 
-    run_machine_check "Zbb seats reserve(taken=0)"       specs/seats.wrela "0"                    "0" "0,0,0" "0" "0" "[1]" "$V3_ISA_CAS_SEATS"
-    run_machine_check "Zbb seats reserve(taken=0b1011)"  specs/seats.wrela "11"                   "0" "0,0,0" "0" "2" "[15]" "$V3_ISA_CAS_SEATS"
-    run_machine_check "Zbb seats reserve(full u64::MAX)" specs/seats.wrela "18446744073709551615" "0" "0,0,0" "1" "0" "[18446744073709551615]" "$V3_ISA_CAS_SEATS"
-    run_machine_check "Zbb seats release(2) on 15"       specs/seats.wrela "15"                   "1" "2,0,0" "0" "0" "[11]" "$V3_ISA_CAS_SEATS"
+    run_machine_check "Zbb seats reserve(taken=0)"       specs/machines/seats.wrela "0"                    "0" "0,0,0" "0" "0" "[1]" "$V3_ISA_CAS_SEATS"
+    run_machine_check "Zbb seats reserve(taken=0b1011)"  specs/machines/seats.wrela "11"                   "0" "0,0,0" "0" "2" "[15]" "$V3_ISA_CAS_SEATS"
+    run_machine_check "Zbb seats reserve(full u64::MAX)" specs/machines/seats.wrela "18446744073709551615" "0" "0,0,0" "1" "0" "[18446744073709551615]" "$V3_ISA_CAS_SEATS"
+    run_machine_check "Zbb seats release(2) on 15"       specs/machines/seats.wrela "15"                   "1" "2,0,0" "0" "0" "[11]" "$V3_ISA_CAS_SEATS"
   }
 
   run_v3_2_rvv_dot() {
     local sc_dir="$STAGE/v3_2_dot_scalar"
     local rvv_dir="$STAGE/v3_2_dot_rvv"
     mkdir -p "$sc_dir" "$rvv_dir"
-    "$COMPILER_V1" specs/v2/dot_product.wrela --out "$sc_dir"
-    python3 "$REPO_ROOT/cas_seed/v3_isa/gen_rvv_dot_product.py" --out "$rvv_dir" --spec specs/v2/dot_product.wrela
+    "$COMPILER_V1" specs/algorithms/dot_product.wrela --out "$sc_dir"
+    python3 "$REPO_ROOT/cas_seed/isa_ext/gen_rvv_dot_product.py" --out "$rvv_dir" --spec specs/algorithms/dot_product.wrela
 
     local sc_cost rvv_cost
     sc_cost=$(tr -d ' \n\r' < "$sc_dir/cost.txt")
@@ -2095,7 +2261,7 @@ if should_run_pillar "v3-2"; then
 
     local sc_adm rvv_adm sc_rcpt
     sc_adm=$("$WRELA" admit \
-      --spec specs/v2/dot_product.wrela \
+      --spec specs/algorithms/dot_product.wrela \
       --bin "$sc_dir/prog.bin" \
       --cost "$sc_cost" \
       --solution-lean "$sc_dir/Solution.lean" \
@@ -2111,7 +2277,7 @@ if should_run_pillar "v3-2"; then
     # on all 4 execution axes across ALL n in [1..512] while scalar remains smaller in code bytes (52B < 88B),
     # so 4-axis `--promote` promotes RVV to active head and MAP-Elites + 5D Pareto preserves BOTH niches!
     rvv_adm=$("$WRELA" admit \
-      --spec specs/v2/dot_product.wrela \
+      --spec specs/algorithms/dot_product.wrela \
       --bin "$rvv_dir/prog.bin" \
       --cost "$rvv_cost" \
       --solution-lean "$rvv_dir/Solution.lean" \
@@ -2129,10 +2295,10 @@ if should_run_pillar "v3-2"; then
     echo "  OK  RVV 1.0 dot_product promoted over scalar (-35.6% steps @ n=512, outcome=$(printf '%s' "$rvv_adm" | json_get archive_outcome), record=${promo_rec:0:12}...)"
 
     assert_fails_matching "reverse promote scalar dot_product over RVV" "dominat|monotone|regress|not strictly" \
-      "$WRELA" promote --spec specs/v2/dot_product.wrela --receipt "$sc_rcpt" --cas "$V3_ISA_CAS_DOT"
+      "$WRELA" promote --spec specs/algorithms/dot_product.wrela --receipt "$sc_rcpt" --cas "$V3_ISA_CAS_DOT"
 
     local ls_dot
-    ls_dot=$("$WRELA" ls --spec specs/v2/dot_product.wrela --cas "$V3_ISA_CAS_DOT" --json)
+    ls_dot=$("$WRELA" ls --spec specs/algorithms/dot_product.wrela --cas "$V3_ISA_CAS_DOT" --json)
     python3 - "$ls_dot" <<'PY'
 import json, sys
 arch = json.loads(sys.argv[1])["archive"]
@@ -2142,13 +2308,13 @@ print(f"  OK  dot_product archive preserves {len(arch['cells'])} MAP-Elites cell
 PY
 
     local r1 r2 r5 r8
-    r1=$("$WRELA" run --spec specs/v2/dot_product.wrela --input "7" --input2 "9" --cas "$V3_ISA_CAS_DOT" --json)
+    r1=$("$WRELA" run --spec specs/algorithms/dot_product.wrela --input "7" --input2 "9" --cas "$V3_ISA_CAS_DOT" --json)
     assert_eq "RVV dot_product n=1 [7].[9]" "$(printf '%s' "$r1" | json_get result)" "63"
-    r2=$("$WRELA" run --spec specs/v2/dot_product.wrela --input "3,5" --input2 "11,13" --cas "$V3_ISA_CAS_DOT" --json)
+    r2=$("$WRELA" run --spec specs/algorithms/dot_product.wrela --input "3,5" --input2 "11,13" --cas "$V3_ISA_CAS_DOT" --json)
     assert_eq "RVV dot_product n=2 [3,5].[11,13]" "$(printf '%s' "$r2" | json_get result)" "98"
-    r5=$("$WRELA" run --spec specs/v2/dot_product.wrela --input "1,2,3,4,5" --input2 "10,20,30,40,50" --cas "$V3_ISA_CAS_DOT" --json)
+    r5=$("$WRELA" run --spec specs/algorithms/dot_product.wrela --input "1,2,3,4,5" --input2 "10,20,30,40,50" --cas "$V3_ISA_CAS_DOT" --json)
     assert_eq "RVV dot_product n=5 (2-lane loop + tail)" "$(printf '%s' "$r5" | json_get result)" "550"
-    r8=$("$WRELA" run --spec specs/v2/dot_product.wrela --input "2,4,6,8,10,12,14,16" --input2 "1,3,5,7,9,11,13,15" --cas "$V3_ISA_CAS_DOT" --json)
+    r8=$("$WRELA" run --spec specs/algorithms/dot_product.wrela --input "2,4,6,8,10,12,14,16" --input2 "1,3,5,7,9,11,13,15" --cas "$V3_ISA_CAS_DOT" --json)
     assert_eq "RVV dot_product n=8 (4 vector chunks)" "$(printf '%s' "$r8" | json_get result)" "744"
   }
 
@@ -2164,7 +2330,7 @@ PY
   V3_SEATS_SCALAR_RCPT=$(cat "$STAGE/v3_2_seats_scalar_rcpt")
 
   V3_2_SECS=$(( $(date +%s) - TV3_2 ))
-  record_pillar "v3-2" "v3" "Zbb seats & RVV 1.0 dot_product (6k + QEMU)" "PASS" "$V3_2_SECS"
+  record_pillar "v3-2" "extended" "Zbb seats & RVV 1.0 dot_product (6k + QEMU)" "PASS" "$V3_2_SECS"
   echo "  Pillar v3-2 complete (${V3_2_SECS}s)"
 fi
 
@@ -2174,9 +2340,9 @@ fi
 if should_run_pillar "v3-3"; then
   TV3_3=$(date +%s)
   banner "PILLAR v3-3: v3 6-Kernel Proof, QEMU Binary & Cheat Suite (60/60 bwrap kernels)"
-  python3 cas_seed/v3_proofs/verify_v3_proofs.py --jobs "$JOBS"
+  python3 cas_seed/extended_proofs/verify_extended_proofs.py --jobs "$JOBS"
   V3_3_SECS=$(( $(date +%s) - TV3_3 ))
-  record_pillar "v3-3" "v3" "v3 6-kernel proof/QEMU/cheat suite (60/60)" "PASS" "$V3_3_SECS"
+  record_pillar "v3-3" "extended" "v3 6-kernel proof/QEMU/cheat suite (60/60)" "PASS" "$V3_3_SECS"
   echo "  Pillar v3-3 complete (${V3_3_SECS}s)"
 fi
 
@@ -2189,12 +2355,12 @@ if should_run_pillar "v3-4"; then
   banner "PILLAR v3-4: Zoomable Badges, Live Z3 Intent Engine, compare-specs & extern-sim DST"
 
   # 1. Zoomable badges (`--zoom summary` and `--zoom full`)
-  RMQ_SUM=$("$WRELA" check-spec specs/v3/rmq_pg_worker.wrela --zoom summary --json)
-  RMQ_FUL=$("$WRELA" check-spec specs/v3/rmq_pg_worker.wrela --zoom full --json)
-  AUC_SUM=$("$WRELA" check-spec specs/v3/sealed_auction.wrela --zoom summary --json)
-  AUC_FUL=$("$WRELA" check-spec specs/v3/sealed_auction.wrela --zoom full --json)
-  OPT_SUM=$("$WRELA" check-spec specs/v4/optics_pbr_cel.wrela --zoom summary --json)
-  OPT_FUL=$("$WRELA" check-spec specs/v4/optics_pbr_cel.wrela --zoom full --json)
+  RMQ_SUM=$("$WRELA" check-spec specs/machines/rmq_pg_worker.wrela --zoom summary --json)
+  RMQ_FUL=$("$WRELA" check-spec specs/machines/rmq_pg_worker.wrela --zoom full --json)
+  AUC_SUM=$("$WRELA" check-spec specs/machines/sealed_auction.wrela --zoom summary --json)
+  AUC_FUL=$("$WRELA" check-spec specs/machines/sealed_auction.wrela --zoom full --json)
+  OPT_SUM=$("$WRELA" check-spec specs/streams/optics_pbr_cel.wrela --zoom summary --json)
+  OPT_FUL=$("$WRELA" check-spec specs/streams/optics_pbr_cel.wrela --zoom full --json)
 
   python3 - "$RMQ_SUM" "$RMQ_FUL" "$AUC_SUM" "$AUC_FUL" "$OPT_SUM" "$OPT_FUL" <<'PY'
 import json, sys
@@ -2230,7 +2396,7 @@ PY
   V3_INTENT_CAS="$WORK_TMP/cas_v3_intent"
   mkdir -p "$V3_INTENT_CAS"
 
-  PROBE_JSON=$("$WRELA" probe specs/search_argmin.wrela --cas "$V3_INTENT_CAS" --json)
+  PROBE_JSON=$("$WRELA" probe specs/algorithms/search_argmin.wrela --cas "$V3_INTENT_CAS" --json)
   python3 - "$PROBE_JSON" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
@@ -2241,7 +2407,7 @@ print(f"  OK  wrela probe search_argmin.wrela: z3_queries={d['z3_queries']}, cer
 PY
   assert_scratch_clean "after wrela probe"
 
-  IMPLY_JSON=$("$WRELA" imply specs/v3/sealed_auction.wrela --cas "$V3_INTENT_CAS" --json)
+  IMPLY_JSON=$("$WRELA" imply specs/machines/sealed_auction.wrela --cas "$V3_INTENT_CAS" --json)
   python3 - "$IMPLY_JSON" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
@@ -2252,7 +2418,7 @@ PY
   assert_scratch_clean "after wrela imply"
 
   set +e
-  LINT_OUT=$("$WRELA" lint-spec cas_seed/cheats/v3/garden_of_eden.wrela --cas "$V3_INTENT_CAS" --json)
+  LINT_OUT=$("$WRELA" lint-spec cas_seed/cheats/extended/garden_of_eden.wrela --cas "$V3_INTENT_CAS" --json)
   LINT_RC=$?
   set -e
   if [[ "$LINT_RC" -eq 0 ]]; then
@@ -2272,15 +2438,15 @@ PY
 
   # 3. `wrela compare-specs` (identical vs diverging real RV64IM binaries)
   CMP_EQ=$("$WRELA" compare-specs \
-    --bin-a cas_seed/v3_proofs/bins/rmq_pg_worker.bin \
-    --bin-b cas_seed/v3_proofs/bins/rmq_pg_worker.bin \
+    --bin-a cas_seed/extended_proofs/bins/rmq_pg_worker.bin \
+    --bin-b cas_seed/extended_proofs/bins/rmq_pg_worker.bin \
     --mode machine --state-words 2 --steps 12 --seed 42 --json)
   assert_eq "compare-specs identical diverging_steps" "$(printf '%s' "$CMP_EQ" | json_get diverging_steps)" "0"
   assert_eq "compare-specs identical equivalent_steps" "$(printf '%s' "$CMP_EQ" | json_get equivalent_steps)" "12"
 
   CMP_DIV=$("$WRELA" compare-specs \
-    --bin-a cas_seed/v3_proofs/bins/rmq_pg_worker.bin \
-    --bin-b cas_seed/v3_proofs/bins/sealed_auction.bin \
+    --bin-a cas_seed/extended_proofs/bins/rmq_pg_worker.bin \
+    --bin-b cas_seed/extended_proofs/bins/sealed_auction.bin \
     --mode machine --state-words 2 --steps 12 --seed 42 --json)
   python3 - "$CMP_DIV" <<'PY'
 import json, sys
@@ -2291,7 +2457,7 @@ PY
 
   # 4. `wrela dst --extern-sim` on real `rmq_pg_worker.bin` (0 double-writes / 0 ack-before-commit)
   EXT_DST=$("$WRELA" dst --extern-sim \
-    --bin cas_seed/v3_proofs/bins/rmq_pg_worker.bin \
+    --bin cas_seed/extended_proofs/bins/rmq_pg_worker.bin \
     --steps 60 --seed 2026 --json)
   python3 - "$EXT_DST" <<'PY'
 import json, sys
@@ -2303,7 +2469,7 @@ print(f"  OK  wrela dst --extern-sim rmq_pg_worker.bin: deliveries={d['deliverie
 PY
 
   V3_4_SECS=$(( $(date +%s) - TV3_4 ))
-  record_pillar "v3-4" "v3" "Zoom badges, Z3 Intent, compare-specs & extern" "PASS" "$V3_4_SECS"
+  record_pillar "v3-4" "extended" "Zoom badges, Z3 Intent, compare-specs & extern" "PASS" "$V3_4_SECS"
   echo "  Pillar v3-4 complete (${V3_4_SECS}s)"
 fi
 
@@ -2338,7 +2504,7 @@ if should_run_pillar "v3-5"; then
     V3_5_SHADOW_RCPT="$V3_SEATS_SCALAR_RCPT"
   else
     V3_5_CAS="$WORK_TMP/cas_v3_5"
-    admit_spec_with_compiler "v3_5" "seats" "specs/seats.wrela" "$V3_5_CAS"
+    admit_spec_with_compiler "v3_5" "seats" "specs/machines/seats.wrela" "$V3_5_CAS"
     V3_5_SHADOW_RCPT=$(json_get receipt_id < "$STAGE/v3_5_seats/admit.json")
   fi
 
@@ -2352,8 +2518,8 @@ JSON
 JSON
 
   V3_5_SERVE=$("$WRELA" serve \
-    --spec specs/seats.wrela \
-    --shadow "specs/seats.wrela@$V3_5_SHADOW_RCPT" \
+    --spec specs/machines/seats.wrela \
+    --shadow "specs/machines/seats.wrela@$V3_5_SHADOW_RCPT" \
     --caps "$V3_5_DIR/caps_empty.json" \
     --init-state "0" \
     --telemetry-dir "$V3_5_TEL" \
@@ -2381,8 +2547,8 @@ JSON
   fi
   REPLAY_HASH=$(basename "$REPLAY_FILE" .json)
   V3_5_REPLAY=$("$WRELA" obs replay "$REPLAY_HASH" \
-    --primary-spec specs/seats.wrela \
-    --spec specs/seats.wrela \
+    --primary-spec specs/machines/seats.wrela \
+    --spec specs/machines/seats.wrela \
     --telemetry-dir "$V3_5_TEL" \
     --cas "$V3_5_CAS" \
     --json)
@@ -2399,7 +2565,7 @@ JSON
   # Live release `wrela lift-receipt` (6/6 kernels) + `wrela inspect lift/<bid>` + `wrela run --allow-lifted`!
   V3_5_LIFT_JSON=$("$WRELA" lift-receipt \
     --v2-receipt "$V3_5_SHADOW_RCPT" \
-    --spec specs/seats.wrela \
+    --spec specs/machines/seats.wrela \
     --cas "$V3_5_CAS" \
     --json)
   assert_eq "v3-5 lift-receipt kernels" \
@@ -2409,12 +2575,12 @@ JSON
   V3_5_LIFT_BID=$(printf '%s' "$V3_5_LIFT_JSON" | json_get behavior_id)
   V3_5_LIFT_INSP=$("$WRELA" inspect "lift/$V3_5_LIFT_BID" --cas "$V3_5_CAS" --json)
   assert_eq "v3-5 inspect lift head kind" "$(printf '%s' "$V3_5_LIFT_INSP" | json_get target.kind)" "lift_admission"
-  V3_5_LIFT_RUN=$("$WRELA" run --spec specs/seats.wrela --state "0" --cmd 0 --args "0,0,0" --allow-lifted --cas "$V3_5_CAS" --json)
+  V3_5_LIFT_RUN=$("$WRELA" run --spec specs/machines/seats.wrela --state "0" --cmd 0 --args "0,0,0" --allow-lifted --cas "$V3_5_CAS" --json)
   assert_eq "v3-5 run --allow-lifted verified" "$(printf '%s' "$V3_5_LIFT_RUN" | json_get verified)" "true"
   assert_eq "v3-5 run --allow-lifted status" "$(printf '%s' "$V3_5_LIFT_RUN" | json_get status)" "0"
 
   V3_5_SECS=$(( $(date +%s) - TV3_5 ))
-  record_pillar "v3-5" "v3" "Shadow runtime, obs, refute & lift-receipt" "PASS" "$V3_5_SECS"
+  record_pillar "v3-5" "runtime" "Shadow runtime, obs, refute & lift-receipt" "PASS" "$V3_5_SECS"
   echo "  Pillar v3-5 complete (${V3_5_SECS}s)"
 fi
 
@@ -2426,9 +2592,9 @@ if should_run_pillar "v3-6"; then
   ensure_wrela_built
   TV3_6=$(date +%s)
   banner "PILLAR v3-6: Native v3 E2E Live wrela try-proof/admit/refute + Cheats + 24/24 QEMU"
-  python3 cas_seed/v3_e2e_proofs/v3/gen_and_verify_v3_e2e.py
+  python3 cas_seed/e2e_proofs/extended/gen_and_verify_extended_e2e.py
   V3_6_SECS=$(( $(date +%s) - TV3_6 ))
-  record_pillar "v3-6" "v3" "Native v3 E2E live admit/refute/cheats/QEMU" "PASS" "$V3_6_SECS"
+  record_pillar "v3-6" "extended" "Native v3 E2E live admit/refute/cheats/QEMU" "PASS" "$V3_6_SECS"
   echo "  Pillar v3-6 complete (${V3_6_SECS}s)"
 fi
 
@@ -2615,7 +2781,7 @@ PY
   fi
 
   local secs=$(( $(date +%s) - tv4_1 ))
-  record_pillar "v4-1" "v4" "Stage-2 K1.bin verified proof checker + cheat" "PASS" "$secs"
+  record_pillar "v4-1" "stage2" "Stage-2 K1.bin verified proof checker + cheat" "PASS" "$secs"
   echo "  Pillar v4-1 complete (${secs}s)"
 }
 
@@ -2710,7 +2876,7 @@ PY
   fi
 
   local secs=$(( $(date +%s) - tv4_2 ))
-  record_pillar "v4-2" "v4" "Stage-2 C.bin verified compiler + cheat" "PASS" "$secs"
+  record_pillar "v4-2" "stage2" "Stage-2 C.bin verified compiler + cheat" "PASS" "$secs"
   echo "  Pillar v4-2 complete (${secs}s)"
 }
 
@@ -2719,9 +2885,9 @@ run_v4_3_cluster_dst() {
   tv4_3=$(date +%s)
 
   # Confirm edited v4 reference specs pass `wrela check-spec` cleanly.
-  "$WRELA" check-spec specs/v4/bft_payment_cluster.wrela --json >/dev/null
-  "$WRELA" check-spec specs/v4/optics_pbr_cel.wrela --json >/dev/null
-  echo "  OK  check-spec specs/v4/bft_payment_cluster.wrela & specs/v4/optics_pbr_cel.wrela"
+  "$WRELA" check-spec specs/machines/bft_payment_cluster.wrela --json >/dev/null
+  "$WRELA" check-spec specs/streams/optics_pbr_cel.wrela --json >/dev/null
+  echo "  OK  check-spec specs/machines/bft_payment_cluster.wrela & specs/streams/optics_pbr_cel.wrela"
 
   # Fail-closed guard: `--require-verified-binary` without `--spec` MUST reject BftPaymentLedger fallback.
   assert_fails_matching "cluster DST --require-verified-binary rejects mock fallback" \
@@ -2732,17 +2898,17 @@ run_v4_3_cluster_dst() {
   local cl_cas="$CAS"
   if [[ ! -f "$STAGE/p11_echo_ledger/admit.json" ]]; then
     cl_cas="$WORK_TMP/cas_v4_3_cluster"
-    admit_spec_with_compiler "v4_3" "echo_ledger" "specs/v2/echo_ledger.wrela" "$cl_cas"
+    admit_spec_with_compiler "v4_3" "echo_ledger" "specs/machines/echo_ledger.wrela" "$cl_cas"
   fi
 
   local cl_dir="$STAGE/v4_3_cluster_runs"
   mkdir -p "$cl_dir"
   local pid_lin1 pid_lin2 pid_causal
-  "$WRELA" dst --cluster --require-verified-binary --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json > "$cl_dir/lin1.json" &
+  "$WRELA" dst --cluster --require-verified-binary --spec specs/machines/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json > "$cl_dir/lin1.json" &
   pid_lin1=$!
-  "$WRELA" dst --cluster --require-verified-binary --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json > "$cl_dir/lin2.json" &
+  "$WRELA" dst --cluster --require-verified-binary --spec specs/machines/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency linearizable --json > "$cl_dir/lin2.json" &
   pid_lin2=$!
-  "$WRELA" dst --cluster --require-verified-binary --spec specs/v2/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency causal --json > "$cl_dir/causal.json" &
+  "$WRELA" dst --cluster --require-verified-binary --spec specs/machines/echo_ledger.wrela --cas "$cl_cas" --nodes 4 --faulty 1 --ticks 1000 --seed 2026 --consistency causal --json > "$cl_dir/causal.json" &
   pid_causal=$!
   local rc_lin1=0 rc_lin2=0 rc_causal=0
   wait "$pid_lin1" || rc_lin1=$?
@@ -2793,7 +2959,7 @@ run_v4_3_cluster_dst() {
   echo "  OK  cluster DST causal (4n/1f, 1000 ticks, verified RV64 bin=${cl_causal_bin_sha:0:12}...): 0 violations, binary_executions=${cl_causal_execs}, causal_edges=$(printf '%s' "$cl_causal" | json_get causal_edges_verified), trace=$(printf '%s' "$cl_causal" | json_get trace_digest | cut -c1-12)..."
 
   local secs=$(( $(date +%s) - tv4_3 ))
-  record_pillar "v4-3" "v4" "1,000-tick verified-RV64 BFT cluster DST" "PASS" "$secs"
+  record_pillar "v4-3" "cluster" "1,000-tick verified-RV64 BFT cluster DST" "PASS" "$secs"
   echo "  Pillar v4-3 complete (${secs}s)"
 }
 
@@ -2838,10 +3004,10 @@ fi
 if should_run_pillar "v4-4"; then
   TV4_4=$(date +%s)
   banner "PILLAR v4-4: v4 SecHw/UC/NVMe 6-Kernel Suite (18/18 kernels + cheats) & Ising P-bit Sampler"
-  python3 cas_seed/v4_sechw_uc_proofs/verify_sechw_uc_nvme.py
+  python3 cas_seed/security_uc_proofs/verify_sechw_uc_nvme.py
   python3 scripts/run_ising_pbit.py --self-test
   V4_4_SECS=$(( $(date +%s) - TV4_4 ))
-  record_pillar "v4-4" "v4" "SecHw/UC/NVMe 18-kernel suite + Ising p-bit" "PASS" "$V4_4_SECS"
+  record_pillar "v4-4" "extended" "SecHw/UC/NVMe 18-kernel suite + Ising p-bit" "PASS" "$V4_4_SECS"
   echo "  Pillar v4-4 complete (${V4_4_SECS}s)"
 fi
 
@@ -2851,9 +3017,9 @@ fi
 if should_run_pillar "v4-5"; then
   TV4_5=$(date +%s)
   banner "PILLAR v4-5: v4 6-Kernel Proof, QEMU & Cheat Suite (54/54 bwrap kernels, 8/8 QEMU, 6/6 cheats)"
-  python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py --tier v4 --jobs "$JOBS"
+  python3 cas_seed/domain_target_proofs/verify_domain_target_proofs.py --tier domains --jobs "$JOBS"
   V4_5_SECS=$(( $(date +%s) - TV4_5 ))
-  record_pillar "v4-5" "v4" "v4 6-kernel/QEMU/cheat suite (54/54 + 8/8)" "PASS" "$V4_5_SECS"
+  record_pillar "v4-5" "extended" "v4 6-kernel/QEMU/cheat suite (54/54 + 8/8)" "PASS" "$V4_5_SECS"
   echo "  Pillar v4-5 complete (${V4_5_SECS}s)"
 fi
 
@@ -2865,10 +3031,10 @@ if should_run_pillar "v4-6"; then
   ensure_wrela_built
   TV4_6=$(date +%s)
   banner "PILLAR v4-6: Native v4 E2E Live wrela try-proof/admit + 18-Class Hardening Cheats"
-  python3 cas_seed/v3_e2e_proofs/v4/gen_and_verify_v4_e2e.py
-  WRELA_BIN="$WRELA" python3 cas_seed/cheats/audit_hardening/verify_hardening_cheats.py
+  python3 cas_seed/e2e_proofs/domains/gen_and_verify_domains_e2e.py
+  WRELA_BIN="$WRELA" python3 cas_seed/cheats/hardening/verify_hardening_cheats.py
   V4_6_SECS=$(( $(date +%s) - TV4_6 ))
-  record_pillar "v4-6" "v4" "Native v4 E2E + 18 hardening cheats" "PASS" "$V4_6_SECS"
+  record_pillar "v4-6" "extended" "Native v4 E2E + 18 hardening cheats" "PASS" "$V4_6_SECS"
   echo "  Pillar v4-6 complete (${V4_6_SECS}s)"
 fi
 
@@ -2884,7 +3050,7 @@ if should_run_pillar "v5-1"; then
   banner "PILLAR v5-1: Live Bare-Metal qemu-system-riscv64 -machine virt OS Boot + Sv39/VirtIO Proof"
   python3 scripts/verify_baremetal_qemu.py
   V5_1_SECS=$(( $(date +%s) - TV5_1 ))
-  record_pillar "v5-1" "v5" "Bare-metal QEMU virt OS boot + Sv39/DMA proof" "PASS" "$V5_1_SECS"
+  record_pillar "v5-1" "targets" "Bare-metal QEMU virt OS boot + Sv39/DMA proof" "PASS" "$V5_1_SECS"
   echo "  Pillar v5-1 complete (${V5_1_SECS}s)"
 fi
 
@@ -2894,9 +3060,9 @@ fi
 if should_run_pillar "v5-2"; then
   TV5_2=$(date +%s)
   banner "PILLAR v5-2: v5+ Exotic Substrates 6-Kernel Proof & Cheat Suite (42/42 bwrap kernels, 6/6 cheats)"
-  python3 cas_seed/v4_v5_proofs/verify_v4_v5_proofs.py --tier v5 --jobs "$JOBS"
+  python3 cas_seed/domain_target_proofs/verify_domain_target_proofs.py --tier targets --jobs "$JOBS"
   V5_2_SECS=$(( $(date +%s) - TV5_2 ))
-  record_pillar "v5-2" "v5" "v5+ exotic substrates 6k/cheat suite (42/42)" "PASS" "$V5_2_SECS"
+  record_pillar "v5-2" "targets" "v5+ exotic substrates 6k/cheat suite (42/42)" "PASS" "$V5_2_SECS"
   echo "  Pillar v5-2 complete (${V5_2_SECS}s)"
 fi
 
@@ -2917,22 +3083,31 @@ fi
 
 echo ""
 echo "================================================================================"
-echo "  WRELA VERIFICATION SUMMARY (wave=$WAVE, jobs=$JOBS)"
+echo "  WRELA VERIFICATION SUMMARY (suite=$SUITE, jobs=$JOBS)"
 echo "================================================================================"
-printf "  %-6s %-5s %-48s %7s  %s\n" "PILLAR" "WAVE" "DESCRIPTION" "TIME" "STATUS"
+printf "  %-9s %-9s %-46s %7s  %s\n" "PILLAR" "SUITE" "DESCRIPTION" "TIME" "STATUS"
 echo "  ------------------------------------------------------------------------------"
+declare -A SUITE_WORK_SECS=()
 for _id in "${ALL_PILLAR_ORDER[@]}"; do
   if [[ -f "$TIMING_DIR/${_id}.rec" ]]; then
-    IFS='|' read -r _rid _rwave _rtitle _rstatus _rsecs < "$TIMING_DIR/${_id}.rec"
-    printf "  %-6s %-5s %-48s %6ss  %s\n" "$_rid" "$_rwave" "$_rtitle" "$_rsecs" "$_rstatus"
+    IFS='|' read -r _rid _rsuite _rtitle _rstatus _rsecs < "$TIMING_DIR/${_id}.rec"
+    printf "  %-9s %-9s %-46s %6ss  %s\n" "$_rid" "$_rsuite" "$_rtitle" "$_rsecs" "$_rstatus"
+    SUITE_WORK_SECS["$_rsuite"]=$(( ${SUITE_WORK_SECS[$_rsuite]:-0} + _rsecs ))
   fi
 done
 echo "  ------------------------------------------------------------------------------"
+echo "  Per-suite work totals:"
+for _sname in core runtime roundtrip extended stage2 cluster targets; do
+  if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
+    printf "    %-10s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
+  fi
+done
 if [[ -n "$V2_POOL_SECS" ]]; then
-  echo "  Unified v2 pool : ${V2_POOL_SECS}s wall-clock (bounded <= ${JOBS} slots; per-pillar times above are total work)"
+  echo "  Unified pool    : ${V2_POOL_SECS}s wall-clock (bounded <= ${JOBS} slots; per-pillar times above are total work)"
 fi
+echo "  TCB strict gate : ${TCB_SECS}s (python3 scripts/check_tcb_boundaries.py --strict)"
 echo "  Total wall time : ${TOTAL_SECS}s"
-echo "  Peak host RAM   : ${PEAK_RAM_STR}"
+echo "  Peak host RAM   : ${PEAK_RAM_STR} (peak_ram_kb=${PEAK_RAM_KB:-0})"
 echo "  Workspace clean : .scratch/ absent, repo .cas/ clean (zero unverified files)"
 echo "  OVERALL VERDICT : PASS"
 echo "================================================================================"
