@@ -1,0 +1,1707 @@
+{
+  "schema_version": 1,
+  "slice": "PX-00-0C",
+  "elapsed_seconds": 17.11,
+  "all_probes_passed": true,
+  "probe_1_host_and_parallelism": {
+    "git_sha": "2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa",
+    "hostname": "ip-172-31-56-119",
+    "uname": "Linux ip-172-31-56-119 7.0.0-1021-aws #22~24.04.1-Ubuntu SMP PREEMPT Wed Dec  2 14:32:18 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux",
+    "cpu_topology": {
+      "architecture": "x86_64",
+      "model_name": "AMD EPYC 9R14",
+      "cpus_total": 32,
+      "online_cpus": "0-31",
+      "threads_per_core": 1,
+      "cores_per_socket": 32,
+      "sockets": 1,
+      "hypervisor": "KVM",
+      "numa_nodes": 1,
+      "numa_online": "0",
+      "avx2_present": true,
+      "avx512f_present": true,
+      "schedulable_vcpus_ge_2": true
+    },
+    "memory_bytes": {
+      "total": 65965846528,
+      "available": 64680693760
+    },
+    "cgroup": {
+      "proc_self_cgroup": "0::/user.slice/user-1000.slice/session-27.scope",
+      "cpu.max": "max 100000",
+      "memory.max": "max",
+      "pids.max": "max",
+      "cpuset.cpus.effective": "0-31"
+    },
+    "seccomp": {
+      "proc_status_baseline": {
+        "Seccomp": "0",
+        "Seccomp_filters": "0"
+      },
+      "bwrap_seccomp_live_enforced": true,
+      "forbidden_socket_returncode": 159,
+      "io_uring_in_allowlist": false,
+      "io_uring_setup_enosys_enforced": true,
+      "io_uring_setup_probe": {
+        "rc": -1,
+        "errno": 38,
+        "is_enosys": true
+      }
+    },
+    "tools": {
+      "wat2wasm": {
+        "path": "/usr/bin/wat2wasm",
+        "resolved_path": "/usr/bin/wat2wasm",
+        "version": "1.0.34",
+        "sha256": "6fb8c99ecd6e15467d669c7ce78e17595e1c08b6d474b5143f804403ba4f9132"
+      },
+      "wasmtime": {
+        "path": "/home/ubuntu/.local/bin/wasmtime",
+        "resolved_path": "/home/ubuntu/.local/bin/wasmtime",
+        "version": "wasmtime 52.0.1 (f2806c6e8 2026-12-22)",
+        "sha256": "7faa47e52e2d9e97b2856e7246e49256a7e683a9f633f82a56041329207b9750"
+      },
+      "wasm": {
+        "path": "/home/ubuntu/.local/bin/wasm",
+        "resolved_path": "/home/ubuntu/.local/bin/wasm",
+        "version": "wasm 3.0.0 reference interpreter",
+        "sha256": "00f1ec5c8ea468b2fbbdee173ae9754defcbf8b8d44bf0617723f67840c7a94d"
+      },
+      "node": {
+        "path": "/usr/bin/node",
+        "resolved_path": "/usr/bin/node",
+        "version": "v22.24.0",
+        "sha256": "72e21d4997cdf1d1b4046a02d2d8556a5efae6d1d734d077674bc6b1e83a117e"
+      },
+      "bwrap": {
+        "path": "/usr/bin/bwrap",
+        "resolved_path": "/usr/bin/bwrap",
+        "version": "bubblewrap 0.9.0",
+        "sha256": "e318903862396f96de3df57264e0158682b952fd3fb53ac23d876413e7b30f71"
+      },
+      "qemu-riscv64": {
+        "path": "/usr/bin/qemu-riscv64",
+        "resolved_path": "/usr/bin/qemu-riscv64",
+        "version": "qemu-riscv64 version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+        "sha256": "47b25c13fbfa35feae27b2b24fa19500511d05ae5ce05fcba6a67c0242da48b1"
+      },
+      "python3": {
+        "path": "/usr/bin/python3",
+        "resolved_path": "/usr/bin/python3.12",
+        "version": "Python 3.12.3",
+        "sha256": "665275d9e92ca17f6d04903b20c235ff1071d121c0a920ce1e08b6f234c7091a"
+      }
+    },
+    "parallelism_audit": {
+      "audited_sha": "2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa",
+      "application_execution_parallel": false,
+      "components": [
+        {
+          "component": "runtime/wrela-serve-core/src/lib.rs (run_tcp_server / handle_tcp_conn)",
+          "concurrency_status": "SERIALIZED_APPLICATION_EXECUTION",
+          "details": "Spawns up to MAX_CONCURRENT_TCP_CONNECTIONS=16 connection I/O threads via thread::scope, but wraps `&mut ServeCoreRuntime` in a single `Mutex::new(self)` (`rt_mutex`). `handle_tcp_conn` acquires `rt_mutex.lock()` around JSON parsing, `rt.process_event(&val)` (RV64/QEMU execution + durable WAL/state fsync + outbox drain), so zero application executions overlap across CPU cores. `run_events_file` is single-threaded."
+        },
+        {
+          "component": "lean/targets/WrelaTargets/Isa/Rv64WeakMem.lean (stepWithARel / stepWithARelN)",
+          "concurrency_status": "SINGLE_HART_RELATIONAL_SEMANTICS_ONLY",
+          "details": "`stepWithARelN : Nat -> MachineState -> MachineState -> List MemOrderEvent -> Prop` models single-hart RV64A/FENCE relational weak-memory ordering events and spurious SC.D failures. It does not define a multicore scheduler, concurrent workers, or multi-hart runtime."
+        },
+        {
+          "component": "tooling/wrela-cli/src/{compiler_exec.rs,cmd_distill.rs}",
+          "concurrency_status": "PARALLEL_HOST_TOOLING_ONLY",
+          "details": "Uses `std::thread::scope` with `--jobs` worker pools for offline compiler evaluation and MDL distillation 6-kernel proof verification. Not runtime application parallelism."
+        },
+        {
+          "component": "tcb/wrela-admit/src/{comparator/mod.rs,cas/mod.rs,cas_write.rs} & verify.sh",
+          "concurrency_status": "PARALLEL_VERIFICATION_AND_CI_ONLY",
+          "details": "Parallelizes 6-kernel proof checking, CAS hashing, and CI pillar pools (`--jobs auto|N`). Does not parallelize application request execution."
+        },
+        {
+          "component": "tooling/wrela-sidecars/src/shadow.rs",
+          "concurrency_status": "ASYNC_NONBLOCKING_SHADOW_THREAD",
+          "details": "Runs shadow replay off the primary request path on a background thread; does not parallelize primary verified execution."
+        }
+      ]
+    }
+  },
+  "probe_2_three_engine_wasm": {
+    "compiled_fixtures": {
+      "wasm_int_v1_edge": {
+        "wat": "scripts/px00_probes/wasm_int_v1_edge.wat",
+        "size_bytes": 820,
+        "sha256": "d54c2e5928b4c1e851dcfc4ffc8539455da3ad4f476e8365cd521adb31d37e24"
+      },
+      "wasm_simd128_edge": {
+        "wat": "scripts/px00_probes/wasm_simd128_edge.wat",
+        "size_bytes": 724,
+        "sha256": "86e596748674aaf856046546be96b0cdbc0ffe1422f25a08c73d341cead2508b"
+      },
+      "workload_dot_scalar": {
+        "wat": "scripts/px00_probes/workload_dot_scalar.wat",
+        "size_bytes": 121,
+        "sha256": "459d21036c6bf3bf40e4ca107679814414f193ced4b5a7bd91ab6fd7c40f30f1"
+      },
+      "workload_dot_simd": {
+        "wat": "scripts/px00_probes/workload_dot_simd.wat",
+        "size_bytes": 324,
+        "sha256": "571c9747cf99f3245b8f80d0b536aed6b6591029ac64fb0ccd8291366d1ada66"
+      },
+      "workload_mask_scalar": {
+        "wat": "scripts/px00_probes/workload_mask_scalar.wat",
+        "size_bytes": 134,
+        "sha256": "415bd43c6f3c928a4684ce3e42e78ab5e79aae41f919043348687e772a4cb527"
+      },
+      "workload_mask_simd": {
+        "wat": "scripts/px00_probes/workload_mask_simd.wat",
+        "size_bytes": 316,
+        "sha256": "f6d207c875587beffb563a649ea1fccc0d3a80906e8c53b00532de7d377c0ae2"
+      },
+      "level3_matrix_scalar": {
+        "wat": "scripts/px00_probes/level3_matrix_scalar.wat",
+        "size_bytes": 249,
+        "sha256": "bab3cdf59f29bad556ca2e3a71f4ff3a9f9e89eedd7403055f9b32171cd0a73b"
+      }
+    },
+    "wasm_int_v1_edge": {
+      "total_cases": 46,
+      "return_cases": 31,
+      "trap_cases": 15,
+      "engines_agreed_100pct": true,
+      "engines": [
+        "w3c_wasm_3.0.0",
+        "wasmtime_52.0.1",
+        "node_v22.24.0"
+      ]
+    },
+    "wasm_simd128_edge": {
+      "total_cases": 16,
+      "return_cases": 14,
+      "trap_cases": 2,
+      "contract_d_ops_covered": [
+        "v128.load",
+        "v128.store",
+        "v128.const",
+        "v128.and",
+        "v128.or",
+        "v128.xor",
+        "v128.not",
+        "v128.andnot",
+        "i32x4.eq",
+        "i32x4.extract_lane",
+        "i64x2.splat",
+        "i64x2.extract_lane",
+        "i64x2.replace_lane",
+        "i64x2.add",
+        "i64x2.sub",
+        "i64x2.mul",
+        "i64x2.shl",
+        "i64x2.shr_u"
+      ],
+      "engines_agreed_100pct": true,
+      "engines": [
+        "w3c_wasm_3.0.0",
+        "wasmtime_52.0.1",
+        "node_v22.24.0"
+      ]
+    },
+    "workloads": {
+      "dot_cases_verified_3_engines": 8,
+      "mask_cases_verified_3_engines": 8,
+      "scalar_simd_oracle_100pct_match": true
+    },
+    "engine_flags_and_rejection": {
+      "wasmtime": {
+        "simd_n_alone_requires_relaxed_simd_n": true,
+        "simd_n_alone_error": "Error: cannot disable the simd proposal but enable the relaxed simd proposal",
+        "disable_simd_flags": [
+          "-W",
+          "simd=n",
+          "-W",
+          "relaxed-simd=n"
+        ],
+        "accepts_wasm_int_v1_when_disabled": true,
+        "rejects_wasm_simd128_when_disabled": true,
+        "rejects_wasm_simd128_error": "    1: Invalid input WebAssembly code at offset 271: SIMD support is not enabled",
+        "rejects_relaxed_simd_with_flag": true,
+        "rejects_relaxed_simd_error": "    1: Invalid input WebAssembly code at offset 66: relaxed SIMD support is not enabled",
+        "rejects_shared_memory_under_private_flags": true,
+        "rejects_shared_memory_error": "    threads must be enabled for shared memories (at offset 0x1a)",
+        "recommended_scalar_flags": [
+          "-C",
+          "cache=n",
+          "-C",
+          "parallel-compilation=n",
+          "-W",
+          "simd=n",
+          "-W",
+          "relaxed-simd=n",
+          "-W",
+          "threads=n",
+          "-W",
+          "shared-memory=n",
+          "-W",
+          "multi-memory=n",
+          "-W",
+          "memory64=n",
+          "-S",
+          "inherit-network=n",
+          "-S",
+          "inherit-env=n",
+          "-S",
+          "tcp=n",
+          "-S",
+          "udp=n",
+          "-S",
+          "allow-ip-name-lookup=n"
+        ],
+        "recommended_simd128_flags": [
+          "-C",
+          "cache=n",
+          "-C",
+          "parallel-compilation=n",
+          "-W",
+          "simd=y",
+          "-W",
+          "relaxed-simd=n",
+          "-W",
+          "threads=n",
+          "-W",
+          "shared-memory=n",
+          "-W",
+          "multi-memory=n",
+          "-W",
+          "memory64=n",
+          "-S",
+          "inherit-network=n",
+          "-S",
+          "inherit-env=n",
+          "-S",
+          "tcp=n",
+          "-S",
+          "udp=n",
+          "-S",
+          "allow-ip-name-lookup=n"
+        ]
+      },
+      "node_v8": {
+        "no_experimental_wasm_simd_supported": false,
+        "no_experimental_wasm_simd_exit_code": 9,
+        "no_experimental_wasm_simd_error": "node: bad option: --no-experimental-wasm-simd",
+        "finding": "Node v22.24.0 (V8) permanently enables standardized 128-bit Wasm SIMD with no CLI flag to disable it. Enforcing scalar-only `wasm_int_v1` modules on Node/V8 MUST be performed by Wrela Tier 0B binary validation and receipt verification (never by relying on V8 to reject v128)."
+      },
+      "w3c_wasm_ref": {
+        "simd_disable_flag_available": false,
+        "finding": "W3C `wasm 3.0.0` reference interpreter implements WebAssembly 3.0 unconditionally with no per-proposal disable flags; used strictly as a differential semantic oracle on validated modules."
+      }
+    },
+    "frozen_wave3_workload_spec": {
+      "dot_u16": {
+        "input_elem_type": "U16",
+        "output_type": "U64_exact_non_overflowing",
+        "benchmark_lengths": [
+          1024,
+          16384,
+          65536
+        ],
+        "edge_lengths": [
+          0,
+          1,
+          7,
+          8,
+          9,
+          37,
+          64,
+          256
+        ],
+        "simd_instruction_subset": "Contract D wasm_simd128 only (8 u16/iter via v128.load + i64x2 widening + scalar tail)"
+      },
+      "feature_mask_batch": {
+        "input_elem_type": "U32",
+        "output_elem_type": "U8_ordered_0_or_1",
+        "single_request_lengths": [
+          1024,
+          16384,
+          65536,
+          262144
+        ],
+        "matrix_dimensions_level3": {
+          "H": 32,
+          "J": 2097152,
+          "catalog_bytes": 8388608,
+          "output_bytes": 67108864
+        },
+        "worker_counts": [
+          1,
+          2,
+          4
+        ],
+        "rv64_reference_worker_counts": [
+          1,
+          2
+        ],
+        "instrumentation": [
+          "wall_ms",
+          "per_worker_cpu_ms (/proc/thread-self/schedstat ns)",
+          "per_worker_cpu_id (/proc/thread-self/stat field 39)",
+          "cpu_overlap_ratio (sum(worker_cpu_ms) / wall_ms > 1.0)",
+          "smaps_rollup_kb (Rss, Pss, Pss_Dirty, Private_Dirty, Shared_Clean)",
+          "host_copied_input_bytes",
+          "profile_and_plan_sha256"
+        ]
+      }
+    }
+  },
+  "probe_3_private_framing_isolation": {
+    "app_wasm_metadata": {
+      "version": 1,
+      "size_bytes": 636,
+      "sha256": "f3d8e109352dc2f79ddda63abbef57531d989b7991cfc591ab357ac7a3357795",
+      "imports": [],
+      "exports": [
+        {
+          "name": "memory",
+          "kind": "memory",
+          "index": 0
+        },
+        {
+          "name": "handle_frame",
+          "kind": "func",
+          "index": 0
+        }
+      ],
+      "memories": [
+        {
+          "min_pages": 34,
+          "max_pages": 34,
+          "shared": false
+        }
+      ],
+      "has_start": false,
+      "data_segment_count": 0,
+      "active_data_segment_count": 0,
+      "passive_data_segment_count": 0,
+      "code_stats": {
+        "function_body_count": 1,
+        "instruction_count": 242,
+        "atomic_opcode_count": 0,
+        "memory_grow_count": 0,
+        "simd_opcode_count": 0
+      }
+    },
+    "frame_adapter_metadata": {
+      "version": 1,
+      "size_bytes": 842,
+      "sha256": "465f1cca62fe909376c98deca1f92538a2d05486c24b533da5e5616e34c2673e",
+      "imports": [
+        {
+          "module": "wasi_snapshot_preview1",
+          "name": "fd_read",
+          "kind": "func",
+          "type_idx": 0
+        },
+        {
+          "module": "wasi_snapshot_preview1",
+          "name": "fd_write",
+          "kind": "func",
+          "type_idx": 0
+        },
+        {
+          "module": "wasi_snapshot_preview1",
+          "name": "proc_exit",
+          "kind": "func",
+          "type_idx": 1
+        },
+        {
+          "module": "app",
+          "name": "memory",
+          "kind": "memory",
+          "min_pages": 34,
+          "max_pages": 34,
+          "shared": false
+        },
+        {
+          "module": "app",
+          "name": "handle_frame",
+          "kind": "func",
+          "type_idx": 2
+        }
+      ],
+      "exports": [
+        {
+          "name": "memory",
+          "kind": "memory",
+          "index": 0
+        },
+        {
+          "name": "_start",
+          "kind": "func",
+          "index": 6
+        }
+      ],
+      "memories": [],
+      "has_start": false,
+      "data_segment_count": 0,
+      "active_data_segment_count": 0,
+      "passive_data_segment_count": 0,
+      "code_stats": {
+        "function_body_count": 3,
+        "instruction_count": 323,
+        "atomic_opcode_count": 0,
+        "memory_grow_count": 0,
+        "simd_opcode_count": 0
+      }
+    },
+    "driver_identity": {
+      "adapter_sha256": "465f1cca62fe909376c98deca1f92538a2d05486c24b533da5e5616e34c2673e",
+      "adapter_size_bytes": 842,
+      "wasi_capabilities_required": [
+        "wasi_snapshot_preview1.fd_read",
+        "wasi_snapshot_preview1.fd_write",
+        "wasi_snapshot_preview1.proc_exit"
+      ],
+      "app_imports_required": [
+        "app.handle_frame",
+        "app.memory"
+      ],
+      "zero_filesystem_network_env_clock_random": true,
+      "zero_tier0_tier1_third_party_rust_linkage": true,
+      "preload_invocation_requirements": [
+        "frame_adapter.wasm MUST re-export imported `app.memory` as `memory` for WASI preview1 fd_read/fd_write (zero extra memory copy).",
+        "wasmtime MUST be invoked with `-C cache=n` under `bwrap --clearenv` (otherwise fails seeking default $HOME config).",
+        "`-C parallel-compilation=n` avoids spawning 64+ host compiler threads on 32-vCPU hosts.",
+        "`bwrap --seccomp <fd>` MUST use a non-0 FD (e.g. fd >= 3) so stdin (fd 0) and stdout (fd 1) carry framed binary transport."
+      ]
+    },
+    "cross_engine_agreement": {
+      "exact_same_app_wasm_bytes_sha256": "f3d8e109352dc2f79ddda63abbef57531d989b7991cfc591ab357ac7a3357795",
+      "all_3_engines_agree_empty_1mib_state": true,
+      "w3c_wasm_3_0_0_elapsed_ms": 7115.2,
+      "empty_checksum_hex": "25232284e49cf2cb",
+      "mib_1_output_sha256": "64e73750f6d6b9ba4e4fea600b06d61124c009ab0fa325aa8d22a223d02c157a",
+      "mib_1_checksum_hex": "252382bcf90d5e1f"
+    },
+    "benchmarks": {
+      "node_v8_direct_linear_memory_in_bwrap_seccomp": {
+        "empty_frame": {
+          "n": 10,
+          "median_ms": 0.0009,
+          "min_ms": 0.0005,
+          "max_ms": 0.0029,
+          "mean_ms": 0.0011,
+          "samples_ms": [
+            0.0012,
+            0.0011,
+            0.0013,
+            0.0019,
+            0.0008,
+            0.0006,
+            0.0005,
+            0.0029,
+            0.0006,
+            0.0005
+          ]
+        },
+        "mib_1_frame": {
+          "n": 10,
+          "median_ms": 1.6896,
+          "min_ms": 1.6768,
+          "max_ms": 1.8181,
+          "mean_ms": 1.7002,
+          "samples_ms": [
+            1.6784,
+            1.6974,
+            1.6832,
+            1.6943,
+            1.6806,
+            1.6923,
+            1.8181,
+            1.6768,
+            1.6937,
+            1.6868
+          ]
+        },
+        "state_roundtrip": {
+          "n": 10,
+          "median_ms": 0.001,
+          "min_ms": 0.0004,
+          "max_ms": 0.0073,
+          "mean_ms": 0.002,
+          "samples_ms": [
+            0.0053,
+            0.0013,
+            0.0011,
+            0.001,
+            0.001,
+            0.001,
+            0.0073,
+            0.0008,
+            0.0004,
+            0.0004
+          ]
+        },
+        "rss_kb": 69904,
+        "pss_kb": 66537
+      },
+      "wasmtime_preload_warm_resident_in_bwrap_seccomp": {
+        "empty_frame": {
+          "n": 10,
+          "median_ms": 0.0135,
+          "min_ms": 0.0124,
+          "max_ms": 0.0159,
+          "mean_ms": 0.0138,
+          "samples_ms": [
+            0.0159,
+            0.0149,
+            0.0124,
+            0.0132,
+            0.0135,
+            0.0134,
+            0.0134,
+            0.0137,
+            0.0136,
+            0.0134
+          ]
+        },
+        "mib_1_frame": {
+          "n": 10,
+          "median_ms": 2.1688,
+          "min_ms": 2.1357,
+          "max_ms": 2.6952,
+          "mean_ms": 2.2273,
+          "samples_ms": [
+            2.1439,
+            2.6952,
+            2.1357,
+            2.2728,
+            2.1665,
+            2.146,
+            2.171,
+            2.2152,
+            2.1723,
+            2.1543
+          ]
+        },
+        "state_roundtrip": {
+          "n": 10,
+          "median_ms": 0.0171,
+          "min_ms": 0.0152,
+          "max_ms": 0.0241,
+          "mean_ms": 0.0181,
+          "samples_ms": [
+            0.0221,
+            0.0241,
+            0.0152,
+            0.017,
+            0.0171,
+            0.0173,
+            0.0171,
+            0.0173,
+            0.017,
+            0.0171
+          ]
+        },
+        "resident_rss_kb": 26112
+      },
+      "wasmtime_preload_cold_per_call_in_bwrap_seccomp": {
+        "empty_frame": {
+          "n": 10,
+          "median_ms": 12.9913,
+          "min_ms": 12.1758,
+          "max_ms": 13.6468,
+          "mean_ms": 12.9427,
+          "samples_ms": [
+            13.6468,
+            13.5776,
+            12.1758,
+            12.9997,
+            12.3514,
+            12.9828,
+            13.0028,
+            12.8066,
+            12.4662,
+            13.4176
+          ]
+        },
+        "mib_1_frame": {
+          "n": 10,
+          "median_ms": 17.3737,
+          "min_ms": 15.9898,
+          "max_ms": 18.5385,
+          "mean_ms": 17.2933,
+          "samples_ms": [
+            15.9898,
+            17.6859,
+            16.405,
+            17.0656,
+            17.4094,
+            18.1937,
+            18.5385,
+            17.4047,
+            17.3426,
+            16.8974
+          ]
+        },
+        "state_roundtrip": {
+          "n": 10,
+          "median_ms": 12.6838,
+          "min_ms": 12.2648,
+          "max_ms": 13.2149,
+          "mean_ms": 12.6845,
+          "samples_ms": [
+            12.8436,
+            12.4689,
+            13.2149,
+            12.4685,
+            12.8334,
+            12.5343,
+            12.3723,
+            12.2648,
+            12.8747,
+            12.97
+          ]
+        }
+      }
+    },
+    "tracking_target_analysis": {
+      "target_1mib_framing_overhead_ms": 2.0,
+      "node_direct_1mib_median_ms": 1.6896,
+      "wasmtime_warm_resident_1mib_median_ms": 2.1688,
+      "wasmtime_cold_per_call_1mib_median_ms": 17.3737,
+      "wasmtime_warm_pipe_framing_delta_vs_direct_ms": 0.4792,
+      "limiter_diagnosis": "Cold-per-call `bwrap + seccomp + wasmtime` pays full process spawn + Cranelift compilation overhead on every frame (~tens of ms), exceeding the 2 ms tracking target. Warm-resident persistent `bwrap + seccomp + wasmtime --preload` amortizes spawn/compile to one-time startup and transfers 1 MiB round-trip directly into re-exported linear memory over stdin/stdout pipes with ~1-2 ms total latency (including guest 1 MiB byte-by-byte FNV-1a + XOR transform), showing that persistent resident worker processes (or precompiled/cached instances) are the right production runner architecture for PX-26/PX-30."
+    }
+  },
+  "probe_4_level3_shared_regions": {
+    "compiled_fixtures": {
+      "level3_matrix_scalar": {
+        "wat": "scripts/px00_probes/level3_matrix_scalar.wat",
+        "size_bytes": 249,
+        "sha256": "bab3cdf59f29bad556ca2e3a71f4ff3a9f9e89eedd7403055f9b32171cd0a73b",
+        "metadata": {
+          "version": 1,
+          "size_bytes": 249,
+          "sha256": "bab3cdf59f29bad556ca2e3a71f4ff3a9f9e89eedd7403055f9b32171cd0a73b",
+          "imports": [
+            {
+              "module": "env",
+              "name": "memory",
+              "kind": "memory",
+              "min_pages": 1200,
+              "max_pages": 1200,
+              "shared": true
+            }
+          ],
+          "exports": [
+            {
+              "name": "run_slice",
+              "kind": "func",
+              "index": 0
+            }
+          ],
+          "memories": [],
+          "has_start": false,
+          "data_segment_count": 0,
+          "active_data_segment_count": 0,
+          "passive_data_segment_count": 0,
+          "code_stats": {
+            "function_body_count": 1,
+            "instruction_count": 100,
+            "atomic_opcode_count": 0,
+            "memory_grow_count": 0,
+            "simd_opcode_count": 0
+          }
+        }
+      },
+      "level3_matrix_simd": {
+        "wat": "scripts/px00_probes/level3_matrix_simd.wat",
+        "size_bytes": 429,
+        "sha256": "1924ff1ea4c386499c5401b8755f839319d567d3df27e8f7d6355c1762b9bd02",
+        "metadata": {
+          "version": 1,
+          "size_bytes": 429,
+          "sha256": "1924ff1ea4c386499c5401b8755f839319d567d3df27e8f7d6355c1762b9bd02",
+          "imports": [
+            {
+              "module": "env",
+              "name": "memory",
+              "kind": "memory",
+              "min_pages": 1200,
+              "max_pages": 1200,
+              "shared": true
+            }
+          ],
+          "exports": [
+            {
+              "name": "run_slice",
+              "kind": "func",
+              "index": 0
+            }
+          ],
+          "memories": [],
+          "has_start": false,
+          "data_segment_count": 0,
+          "active_data_segment_count": 0,
+          "passive_data_segment_count": 0,
+          "code_stats": {
+            "function_body_count": 1,
+            "instruction_count": 195,
+            "atomic_opcode_count": 0,
+            "memory_grow_count": 0,
+            "simd_opcode_count": 8
+          }
+        }
+      },
+      "level3_matrix_private_scalar": {
+        "wat": "scripts/px00_probes/level3_matrix_private_scalar.wat",
+        "size_bytes": 249,
+        "sha256": "6ae7f269faf7c376a677ba25cc25188889e65dad39570ae49bd504fe0840797f"
+      },
+      "level3_matrix_private_simd": {
+        "wat": "scripts/px00_probes/level3_matrix_private_simd.wat",
+        "size_bytes": 429,
+        "sha256": "bb692f2ca317e66e2584c6fd200d30d1c1f38e97a6b2a06787fafec8464a1418"
+      }
+    },
+    "driver_contract": {
+      "host_engine": "v22.24.0",
+      "driver_dependencies": [
+        "Node.js built-in node:worker_threads",
+        "Node.js built-in WebAssembly.Memory({ initial: N, maximum: N, shared: true })",
+        "Host-only Atomics.{load,store,add,wait,notify} barriers (ZERO guest atomics)",
+        "Linux bwrap 0.9.0 + x86_64 seccomp-bpf allowlist (zero network, zero writable openat, io_uring_* -> ENOSYS)"
+      ],
+      "allowed_guest_imports": [
+        "env.memory (WebAssembly.Memory, shared=true, initial == maximum == fixed page ceiling)"
+      ],
+      "forbidden_guest_features": [
+        "guest atomic instructions (0xfe prefix)",
+        "memory.atomic.wait / notify",
+        "memory.grow",
+        "start function",
+        "active data segments",
+        "guest thread creation",
+        "ambient WASI or host callbacks"
+      ],
+      "trust_scope": "Tier 0B Lean region-access theorem proves every reachable guest byte load/store stays within frozen input I (reads only) or disjoint exclusive O_i / S_i (writes). Pinned host driver (hashed into RuntimeId in PX-37) enforces fixed shared memory bounds, generation fencing, host-only release/acquire visibility barriers, and quarantine on cancellation.",
+      "sandbox_and_sync_assumptions": [
+        "Host Linux kernel + bwrap namespaces + seccomp-bpf confine Node/V8 to read-only mounts and zero network.",
+        "V8 SharedArrayBuffer + Atomics.store/notify before worker entry establishes happens-before visibility of frozen I.",
+        "Host awaits all worker completions (or forced terminate+join) before reading/publishing O or scrubbing backing.",
+        "Engine implementation correctness (V8/Cranelift JIT, Linux kernel futex/VM) is an explicit runtime assumption outside Lean."
+      ]
+    },
+    "frozen_g3_px37_specification": {
+      "matrix_H": 32,
+      "matrix_J": 2097152,
+      "rounds_for_sustained_cpu_overlap": 12,
+      "catalog_bytes": 8388608,
+      "output_bytes": 67108864,
+      "shared_memory_pages": 1200,
+      "worker_counts": [
+        1,
+        2,
+        4
+      ],
+      "v8_codegen_flag": "--no-liftoff (avoids V8 Liftoff tiering-budget contention across worker_threads)",
+      "accounting_protocol": [
+        "Fresh bwrap+seccomp process per (mode, profile, W) cell for uncontaminated /proc/self/smaps_rollup",
+        "Host-copied input byte counter verifying 1x catalog copy in shared_regions_v1 vs Wx in private",
+        "Per-worker SharedArrayBuffer identity & frozen sentinel check",
+        "Per-worker /proc/thread-self/schedstat CPU ns and /proc/thread-self/stat CPU ID",
+        "SHA-256 byte-for-byte host-major output equivalence across all modes, profiles, and worker counts"
+      ]
+    },
+    "uneven_correctness": {
+      "H": 7,
+      "J": 1031,
+      "all_equal": true,
+      "output_sha256": "093b0600fbaa18e1430f9bea6afd7ec1e02a6535a4bc2fd533641daef7a10ba1",
+      "total_matches": "2595",
+      "runs_checked": 6
+    },
+    "all_matrix_outputs_identical": true,
+    "reference_output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+    "reference_total_matches": "23492282",
+    "memory_savings_w4_kb": {
+      "scalar_rss_saved_kb": 254784,
+      "scalar_private_dirty_saved_kb": 254720,
+      "simd_rss_saved_kb": 254388,
+      "simd_private_dirty_saved_kb": 254360,
+      "theoretical_catalog_savings_kb": 24576
+    },
+    "matrix_runs": [
+      {
+        "mode": "shared_regions_v1",
+        "profile": "wasm_int_v1",
+        "H": 32,
+        "J": 2097152,
+        "W": 1,
+        "rounds": 12,
+        "generation": 1,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 4.457442999999998,
+        "wall_ms": 697.275972,
+        "gather_hash_ms": 41.92956300000003,
+        "sum_worker_cpu_ms": 695.971613,
+        "cpu_overlap_ratio": 0.9981293504259745,
+        "distinct_cpus": [
+          13
+        ],
+        "distinct_cpu_count": 1,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": true,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66204,
+          "Pss": 63021,
+          "Pss_Dirty": 18704,
+          "Private_Dirty": 18704,
+          "Shared_Clean": 3772
+        },
+        "smaps_live_kb": {
+          "Rss": 155644,
+          "Pss": 150501,
+          "Pss_Dirty": 102192,
+          "Private_Dirty": 102192,
+          "Shared_Clean": 7540
+        },
+        "smaps_delta_kb": {
+          "Rss": 89440,
+          "Pss": 87480,
+          "Private_Dirty": 83488
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 13,
+            "cpu_after": 13,
+            "cpu_ms": 695.971613,
+            "wall_ms": 696.5020910000001,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          }
+        ]
+      },
+      {
+        "mode": "shared_regions_v1",
+        "profile": "wasm_int_v1",
+        "H": 32,
+        "J": 2097152,
+        "W": 2,
+        "rounds": 12,
+        "generation": 2,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 4.629341999999994,
+        "wall_ms": 350.720007,
+        "gather_hash_ms": 41.964042000000006,
+        "sum_worker_cpu_ms": 699.618808,
+        "cpu_overlap_ratio": 1.9948072366456127,
+        "distinct_cpus": [
+          0,
+          14
+        ],
+        "distinct_cpu_count": 2,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": true,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66200,
+          "Pss": 63042,
+          "Pss_Dirty": 18732,
+          "Private_Dirty": 18732,
+          "Shared_Clean": 3740
+        },
+        "smaps_live_kb": {
+          "Rss": 166528,
+          "Pss": 159490,
+          "Pss_Dirty": 111188,
+          "Private_Dirty": 111188,
+          "Shared_Clean": 9516
+        },
+        "smaps_delta_kb": {
+          "Rss": 100328,
+          "Pss": 96448,
+          "Private_Dirty": 92456
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 14,
+            "cpu_after": 14,
+            "cpu_ms": 349.822034,
+            "wall_ms": 349.59670600000004,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 0,
+            "cpu_after": 0,
+            "cpu_ms": 349.796774,
+            "wall_ms": 350.198397,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          }
+        ]
+      },
+      {
+        "mode": "shared_regions_v1",
+        "profile": "wasm_int_v1",
+        "H": 32,
+        "J": 2097152,
+        "W": 4,
+        "rounds": 12,
+        "generation": 4,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 4.510801999999998,
+        "wall_ms": 176.188654,
+        "gather_hash_ms": 41.89925199999999,
+        "sum_worker_cpu_ms": 701.40506,
+        "cpu_overlap_ratio": 3.9809888098696753,
+        "distinct_cpus": [
+          0,
+          8,
+          19,
+          24
+        ],
+        "distinct_cpu_count": 4,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": true,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66208,
+          "Pss": 63025,
+          "Pss_Dirty": 18708,
+          "Private_Dirty": 18708,
+          "Shared_Clean": 3772
+        },
+        "smaps_live_kb": {
+          "Rss": 188332,
+          "Pss": 177429,
+          "Pss_Dirty": 129120,
+          "Private_Dirty": 129120,
+          "Shared_Clean": 13388
+        },
+        "smaps_delta_kb": {
+          "Rss": 122124,
+          "Pss": 114404,
+          "Private_Dirty": 110412
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 19,
+            "cpu_after": 19,
+            "cpu_ms": 175.928723,
+            "wall_ms": 175.661494,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 0,
+            "cpu_after": 0,
+            "cpu_ms": 174.897372,
+            "wall_ms": 175.102863,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 2,
+            "tid": 11,
+            "cpu_before": 8,
+            "cpu_after": 8,
+            "cpu_ms": 174.769842,
+            "wall_ms": 175.187583,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 3,
+            "tid": 12,
+            "cpu_before": 24,
+            "cpu_after": 24,
+            "cpu_ms": 175.809123,
+            "wall_ms": 175.54798399999999,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          }
+        ]
+      },
+      {
+        "mode": "shared_regions_v1",
+        "profile": "wasm_simd128",
+        "H": 32,
+        "J": 2097152,
+        "W": 1,
+        "rounds": 12,
+        "generation": 1,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 4.7195019999999985,
+        "wall_ms": 459.25813500000004,
+        "gather_hash_ms": 42.02489200000002,
+        "sum_worker_cpu_ms": 458.297109,
+        "cpu_overlap_ratio": 0.9979074382645393,
+        "distinct_cpus": [
+          19
+        ],
+        "distinct_cpu_count": 1,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": true,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66164,
+          "Pss": 63003,
+          "Pss_Dirty": 18692,
+          "Private_Dirty": 18692,
+          "Shared_Clean": 3744
+        },
+        "smaps_live_kb": {
+          "Rss": 155732,
+          "Pss": 150611,
+          "Pss_Dirty": 102308,
+          "Private_Dirty": 102308,
+          "Shared_Clean": 7512
+        },
+        "smaps_delta_kb": {
+          "Rss": 89568,
+          "Pss": 87608,
+          "Private_Dirty": 83616
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 19,
+            "cpu_after": 19,
+            "cpu_ms": 458.297109,
+            "wall_ms": 458.535165,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          }
+        ]
+      },
+      {
+        "mode": "shared_regions_v1",
+        "profile": "wasm_simd128",
+        "H": 32,
+        "J": 2097152,
+        "W": 2,
+        "rounds": 12,
+        "generation": 2,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 4.581842999999992,
+        "wall_ms": 231.86690399999998,
+        "gather_hash_ms": 42.005341999999985,
+        "sum_worker_cpu_ms": 462.23452299999997,
+        "cpu_overlap_ratio": 1.9935338550947315,
+        "distinct_cpus": [
+          10,
+          27
+        ],
+        "distinct_cpu_count": 2,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": true,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66200,
+          "Pss": 63017,
+          "Pss_Dirty": 18700,
+          "Private_Dirty": 18700,
+          "Shared_Clean": 3772
+        },
+        "smaps_live_kb": {
+          "Rss": 166780,
+          "Pss": 159717,
+          "Pss_Dirty": 111408,
+          "Private_Dirty": 111408,
+          "Shared_Clean": 9548
+        },
+        "smaps_delta_kb": {
+          "Rss": 100580,
+          "Pss": 96700,
+          "Private_Dirty": 92708
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 27,
+            "cpu_after": 27,
+            "cpu_ms": 231.623407,
+            "wall_ms": 231.32332399999999,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 10,
+            "cpu_after": 10,
+            "cpu_ms": 230.611116,
+            "wall_ms": 230.84216300000003,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          }
+        ]
+      },
+      {
+        "mode": "shared_regions_v1",
+        "profile": "wasm_simd128",
+        "H": 32,
+        "J": 2097152,
+        "W": 4,
+        "rounds": 12,
+        "generation": 4,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 4.765473,
+        "wall_ms": 116.922572,
+        "gather_hash_ms": 42.05305299999998,
+        "sum_worker_cpu_ms": 462.951766,
+        "cpu_overlap_ratio": 3.959472992092579,
+        "distinct_cpus": [
+          2,
+          10,
+          18,
+          27
+        ],
+        "distinct_cpu_count": 4,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": true,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66216,
+          "Pss": 63033,
+          "Pss_Dirty": 18716,
+          "Private_Dirty": 18716,
+          "Shared_Clean": 3772
+        },
+        "smaps_live_kb": {
+          "Rss": 188820,
+          "Pss": 177917,
+          "Pss_Dirty": 129608,
+          "Private_Dirty": 129608,
+          "Shared_Clean": 13388
+        },
+        "smaps_delta_kb": {
+          "Rss": 122604,
+          "Pss": 114884,
+          "Private_Dirty": 110892
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 2,
+            "cpu_after": 2,
+            "cpu_ms": 115.757784,
+            "wall_ms": 116.382392,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 10,
+            "cpu_after": 10,
+            "cpu_ms": 115.758164,
+            "wall_ms": 116.24713200000001,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 2,
+            "tid": 11,
+            "cpu_before": 18,
+            "cpu_after": 18,
+            "cpu_ms": 115.652194,
+            "wall_ms": 116.27552199999998,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          },
+          {
+            "worker_index": 3,
+            "tid": 12,
+            "cpu_before": 27,
+            "cpu_after": 27,
+            "cpu_ms": 115.783624,
+            "wall_ms": 116.13682200000001,
+            "backing_identity_ok": true,
+            "worker_copied_input_bytes": 0
+          }
+        ]
+      },
+      {
+        "mode": "private",
+        "profile": "wasm_int_v1",
+        "H": 32,
+        "J": 2097152,
+        "W": 1,
+        "rounds": 12,
+        "generation": 1,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 0.0010099999999937381,
+        "wall_ms": 821.9365889999999,
+        "gather_hash_ms": 37.6404,
+        "sum_worker_cpu_ms": 689.873366,
+        "cpu_overlap_ratio": 0.839326750059061,
+        "distinct_cpus": [
+          10
+        ],
+        "distinct_cpu_count": 1,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": false,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66204,
+          "Pss": 63021,
+          "Pss_Dirty": 18704,
+          "Private_Dirty": 18704,
+          "Shared_Clean": 3772
+        },
+        "smaps_live_kb": {
+          "Rss": 295460,
+          "Pss": 290317,
+          "Pss_Dirty": 241944,
+          "Private_Dirty": 241944,
+          "Shared_Clean": 7540
+        },
+        "smaps_delta_kb": {
+          "Rss": 229256,
+          "Pss": 227296,
+          "Private_Dirty": 223240
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 10,
+            "cpu_after": 10,
+            "cpu_ms": 689.873366,
+            "wall_ms": 689.966699,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          }
+        ]
+      },
+      {
+        "mode": "private",
+        "profile": "wasm_int_v1",
+        "H": 32,
+        "J": 2097152,
+        "W": 2,
+        "rounds": 12,
+        "generation": 2,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 0.0009099999999975239,
+        "wall_ms": 433.11108099999996,
+        "gather_hash_ms": 37.56272999999999,
+        "sum_worker_cpu_ms": 689.923256,
+        "cpu_overlap_ratio": 1.5929475976625962,
+        "distinct_cpus": [
+          4,
+          19
+        ],
+        "distinct_cpu_count": 2,
+        "total_copied_input_bytes": 16777472,
+        "input_copy_multiplier": 2,
+        "backing_identity_all_ok": false,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66156,
+          "Pss": 63014,
+          "Pss_Dirty": 18704,
+          "Private_Dirty": 18704,
+          "Shared_Clean": 3724
+        },
+        "smaps_live_kb": {
+          "Rss": 323248,
+          "Pss": 316226,
+          "Pss_Dirty": 267860,
+          "Private_Dirty": 267860,
+          "Shared_Clean": 9500
+        },
+        "smaps_delta_kb": {
+          "Rss": 257092,
+          "Pss": 253212,
+          "Private_Dirty": 249156
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 4,
+            "cpu_after": 4,
+            "cpu_ms": 344.958118,
+            "wall_ms": 345.324325,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 19,
+            "cpu_after": 19,
+            "cpu_ms": 344.965138,
+            "wall_ms": 345.40126499999997,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          }
+        ]
+      },
+      {
+        "mode": "private",
+        "profile": "wasm_int_v1",
+        "H": 32,
+        "J": 2097152,
+        "W": 4,
+        "rounds": 12,
+        "generation": 4,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 0.0013099999999965917,
+        "wall_ms": 226.912312,
+        "gather_hash_ms": 37.55757,
+        "sum_worker_cpu_ms": 692.6429380000001,
+        "cpu_overlap_ratio": 3.0524696165450913,
+        "distinct_cpus": [
+          4,
+          11,
+          18,
+          27
+        ],
+        "distinct_cpu_count": 4,
+        "total_copied_input_bytes": 33554944,
+        "input_copy_multiplier": 4,
+        "backing_identity_all_ok": false,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66192,
+          "Pss": 63009,
+          "Pss_Dirty": 18692,
+          "Private_Dirty": 18692,
+          "Shared_Clean": 3772
+        },
+        "smaps_live_kb": {
+          "Rss": 443116,
+          "Pss": 432213,
+          "Pss_Dirty": 383840,
+          "Private_Dirty": 383840,
+          "Shared_Clean": 13388
+        },
+        "smaps_delta_kb": {
+          "Rss": 376924,
+          "Pss": 369204,
+          "Private_Dirty": 365148
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 11,
+            "cpu_after": 11,
+            "cpu_ms": 173.34819,
+            "wall_ms": 173.08141200000003,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 4,
+            "cpu_after": 4,
+            "cpu_ms": 173.47133,
+            "wall_ms": 173.291662,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 2,
+            "tid": 11,
+            "cpu_before": 18,
+            "cpu_after": 18,
+            "cpu_ms": 173.35553,
+            "wall_ms": 173.154672,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 3,
+            "tid": 12,
+            "cpu_before": 27,
+            "cpu_after": 27,
+            "cpu_ms": 172.467888,
+            "wall_ms": 172.952812,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          }
+        ]
+      },
+      {
+        "mode": "private",
+        "profile": "wasm_simd128",
+        "H": 32,
+        "J": 2097152,
+        "W": 1,
+        "rounds": 12,
+        "generation": 1,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 0.0009799999999984266,
+        "wall_ms": 588.392724,
+        "gather_hash_ms": 37.522780999999895,
+        "sum_worker_cpu_ms": 458.74035,
+        "cpu_overlap_ratio": 0.7796499366637306,
+        "distinct_cpus": [
+          27
+        ],
+        "distinct_cpu_count": 1,
+        "total_copied_input_bytes": 8388736,
+        "input_copy_multiplier": 1,
+        "backing_identity_all_ok": false,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66200,
+          "Pss": 63017,
+          "Pss_Dirty": 18700,
+          "Private_Dirty": 18700,
+          "Shared_Clean": 3772
+        },
+        "smaps_live_kb": {
+          "Rss": 295572,
+          "Pss": 290429,
+          "Pss_Dirty": 242056,
+          "Private_Dirty": 242056,
+          "Shared_Clean": 7540
+        },
+        "smaps_delta_kb": {
+          "Rss": 229372,
+          "Pss": 227412,
+          "Private_Dirty": 223356
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 27,
+            "cpu_after": 27,
+            "cpu_ms": 458.74035,
+            "wall_ms": 458.45649499999996,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          }
+        ]
+      },
+      {
+        "mode": "private",
+        "profile": "wasm_simd128",
+        "H": 32,
+        "J": 2097152,
+        "W": 2,
+        "rounds": 12,
+        "generation": 2,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 0.0009700000000023579,
+        "wall_ms": 319.427631,
+        "gather_hash_ms": 37.53721999999999,
+        "sum_worker_cpu_ms": 458.325248,
+        "cpu_overlap_ratio": 1.4348328182041332,
+        "distinct_cpus": [
+          0,
+          19,
+          29
+        ],
+        "distinct_cpu_count": 3,
+        "total_copied_input_bytes": 16777472,
+        "input_copy_multiplier": 2,
+        "backing_identity_all_ok": false,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66172,
+          "Pss": 63018,
+          "Pss_Dirty": 18708,
+          "Private_Dirty": 18708,
+          "Shared_Clean": 3736
+        },
+        "smaps_live_kb": {
+          "Rss": 323520,
+          "Pss": 316494,
+          "Pss_Dirty": 268128,
+          "Private_Dirty": 268128,
+          "Shared_Clean": 9496
+        },
+        "smaps_delta_kb": {
+          "Rss": 257348,
+          "Pss": 253476,
+          "Private_Dirty": 249420
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 19,
+            "cpu_after": 19,
+            "cpu_ms": 228.700424,
+            "wall_ms": 229.30267300000003,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 29,
+            "cpu_after": 0,
+            "cpu_ms": 229.624824,
+            "wall_ms": 230.097493,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          }
+        ]
+      },
+      {
+        "mode": "private",
+        "profile": "wasm_simd128",
+        "H": 32,
+        "J": 2097152,
+        "W": 4,
+        "rounds": 12,
+        "generation": 4,
+        "catalog_bytes": 8388608,
+        "output_bytes": 67108864,
+        "stage_ms": 0.0010300000000000864,
+        "wall_ms": 170.87857200000002,
+        "gather_hash_ms": 38.84427999999997,
+        "sum_worker_cpu_ms": 461.125613,
+        "cpu_overlap_ratio": 2.6985572714172723,
+        "distinct_cpus": [
+          6,
+          11,
+          19,
+          27
+        ],
+        "distinct_cpu_count": 4,
+        "total_copied_input_bytes": 33554944,
+        "input_copy_multiplier": 4,
+        "backing_identity_all_ok": false,
+        "total_matches": "23492282",
+        "output_sha256": "125c213e46847139cd09edd28544a22cd3e594d5700986425d038c1a268bbf7b",
+        "smaps_before_kb": {
+          "Rss": 66168,
+          "Pss": 63015,
+          "Pss_Dirty": 18704,
+          "Private_Dirty": 18704,
+          "Shared_Clean": 3736
+        },
+        "smaps_live_kb": {
+          "Rss": 443208,
+          "Pss": 432335,
+          "Pss_Dirty": 383968,
+          "Private_Dirty": 383968,
+          "Shared_Clean": 13352
+        },
+        "smaps_delta_kb": {
+          "Rss": 377040,
+          "Pss": 369320,
+          "Private_Dirty": 365264
+        },
+        "workers": [
+          {
+            "worker_index": 0,
+            "tid": 9,
+            "cpu_before": 11,
+            "cpu_after": 11,
+            "cpu_ms": 114.982153,
+            "wall_ms": 115.36068200000001,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 1,
+            "tid": 10,
+            "cpu_before": 27,
+            "cpu_after": 27,
+            "cpu_ms": 115.182353,
+            "wall_ms": 115.325832,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 2,
+            "tid": 11,
+            "cpu_before": 6,
+            "cpu_after": 6,
+            "cpu_ms": 115.976724,
+            "wall_ms": 115.895902,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          },
+          {
+            "worker_index": 3,
+            "tid": 12,
+            "cpu_before": 19,
+            "cpu_after": 19,
+            "cpu_ms": 114.984383,
+            "wall_ms": 115.38556200000001,
+            "backing_identity_ok": false,
+            "worker_copied_input_bytes": 8388736
+          }
+        ]
+      }
+    ],
+    "forced_cancellation": {
+      "workers_spawned": 4,
+      "active_at_cancel": 4,
+      "completed_before_cancel": 0,
+      "completed_after_cancel": 0,
+      "invalidated_generation": 101,
+      "new_generation": 102,
+      "generation_mismatch_at_gate": true,
+      "incomplete_workers_at_gate": true,
+      "terminate_join_ms": 5.833083000000016,
+      "exit_codes": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "all_workers_joined": true,
+      "partial_output_published": false,
+      "scrubbed_bytes": 78643200,
+      "non_zero_words_after_scrub": 0,
+      "backing_scrubbed_and_discarded": true,
+      "fresh_generation_recovery_ok": true
+    }
+  }
+}
