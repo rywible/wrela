@@ -62,6 +62,7 @@ fn make_fake_tcb_repo() -> PathBuf {
             "[package]\nname = \"wrela-cli\"\n",
         ),
         ("wrela/GRAMMAR.md", "# grammar v1\n"),
+        ("wrela/GRAMMAR_V4.md", "# grammar v4\n"),
         ("docs/V3_V4_GRAMMAR_SPEC.md", "# v3 v4 grammar\n"),
         ("wrela/defaults.wrela", "defaults wrela_v1 {}\n"),
         ("lean/core/WrelaCore/Isa/Rv64.lean", "-- rv64 isa\n"),
@@ -91,6 +92,10 @@ fn make_fake_tcb_repo() -> PathBuf {
             "import WrelaTargets.Domains.Physics\n-- physics bridge\n",
         ),
         ("tcb/wrela-admit/src/lib.rs", "pub mod cas;\n"),
+        (
+            "tcb/wrela-admit/src/canon_v4_roundtrip.rs",
+            "pub struct V4;\n",
+        ),
         ("tcb/wrela-admit/src/main.rs", "fn main() {}\n"),
         ("tcb/wrela-admit/src/json.rs", "pub struct J;\n"),
         ("tcb/wrela-admit/src/kernel_id.rs", "pub struct K;\n"),
@@ -216,6 +221,7 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
 
     for required in [
         "tcb/wrela-admit/Cargo.toml",
+        "tcb/wrela-admit/src/canon_v4_roundtrip.rs",
         "tcb/wrela-admit/src/main.rs",
         "tcb/wrela-admit/src/cas/libraries.rs",
         "tcb/wrela-admit/src/comparator/mod.rs",
@@ -227,6 +233,8 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
         "tooling/wrela-dst/Cargo.toml",
         "tooling/wrela-obs/Cargo.toml",
         ".cargo/config.toml",
+        "wrela/GRAMMAR.md",
+        "wrela/GRAMMAR_V4.md",
         "docs/V3_V4_GRAMMAR_SPEC.md",
         "lean-toolchain",
         "Cargo.toml",
@@ -333,6 +341,16 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
             "docs/V3_V4_GRAMMAR_SPEC.md",
             "# v3 v4 grammar\n",
             "# changed\n",
+        ),
+        (
+            "wrela/GRAMMAR_V4.md",
+            "# grammar v4\n",
+            "# grammar v4 changed\n",
+        ),
+        (
+            "tcb/wrela-admit/src/canon_v4_roundtrip.rs",
+            "pub struct V4;\n",
+            "pub struct V4Changed;\n",
         ),
         (
             "tcb/wrela-admit/src/comparator/mod.rs",

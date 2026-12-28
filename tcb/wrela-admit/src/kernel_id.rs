@@ -29,6 +29,7 @@ pub const FIXED_TCB_FILES: &[&str] = &[
     "tooling/wrela-sidecars/Cargo.toml",
     "tooling/wrela-spec/Cargo.toml",
     "wrela/GRAMMAR.md",
+    "wrela/GRAMMAR_V4.md",
     "wrela/defaults.wrela",
 ];
 pub const EXCLUDED_POLICY_PATH: &str = "tooling/wrela-policy/src/policy.rs";

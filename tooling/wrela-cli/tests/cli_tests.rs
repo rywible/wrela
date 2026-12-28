@@ -71,6 +71,7 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("tooling/wrela-obs/Cargo.toml", b"[package]\nname = \"wrela-obs\"\n"),
         ("tooling/wrela-cli/Cargo.toml", b"[package]\nname = \"wrela-cli\"\n"),
         ("wrela/GRAMMAR.md", b"# grammar\n"),
+        ("wrela/GRAMMAR_V4.md", b"# grammar v4\n"),
         ("docs/V3_V4_GRAMMAR_SPEC.md", b"# v3 v4 grammar\n"),
         ("wrela/defaults.wrela", real_defaults),
         ("lean/core/WrelaCore/Isa/Rv64.lean", b"-- isa\n"),

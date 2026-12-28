@@ -1,10 +1,14 @@
 import WrelaCore.Grammar
+import WrelaCore.Core.CanonicalV4
 
 /-! Differential corpus check, not an admission or a binary correctness proof.
-    Run with `lake env lean --run lean/ci/WrelaCI/Roundtrip.lean DIR` after
-    exporting fresh fixtures via WRELA_ROUNDTRIP_FIXTURES in lex_roundtrip_tests. -/
+    - Legacy v2/v3 mode: `lake env lean --run lean/ci/WrelaCI/Roundtrip.lean DIR`
+      after exporting 41 fixtures via `WRELA_ROUNDTRIP_FIXTURES` in `lex_roundtrip_tests`.
+    - Canonical v4 mode: `lake env lean --run lean/ci/WrelaCI/Roundtrip.lean --v4 DIR`
+      after exporting v4 fixtures via `WRELA_V4_ROUNDTRIP_FIXTURES` in `canon_v4_roundtrip_tests`. -/
 
 open WrelaCore.Grammar
+open WrelaCore.Core.CanonicalV4
 
 private def bytes (p : System.FilePath) : IO (List UInt8) := do
   return (← IO.FS.readBinFile p).data.toList
@@ -26,6 +30,9 @@ private def loadFixture (dir : System.FilePath) (defaults : List UInt8) : IO Rou
 /-- Flip the low bit of one word, preserving framing and the rest of the bundle. -/
 private def flipWord (bs : List UInt8) (word : Nat) : List UInt8 :=
   bs.modify (word * 8) (fun b => b ^^^ 1)
+
+private def flipByte (bs : List UInt8) (idx : Nat) : List UInt8 :=
+  bs.modify idx (fun b => b ^^^ 1)
 
 private def check (name : String) (inp : RoundtripInput) : IO Nat := do
   unless decide inp.valid && WrelaRoundtripBundle inp do
@@ -70,16 +77,72 @@ private def check (name : String) (inp : RoundtripInput) : IO Nat := do
     return 20 + metadataChecks
   return 18 + metadataChecks
 
+private def checkV4 (name : String) (dir : System.FilePath) : IO Nat := do
+  let src ← bytes (dir / "spec.wrela")
+  let behTlv ← bytes (dir / "behavior.tlv")
+  let depTlv ← bytes (dir / "deploy.tlv")
+  unless WrelaRoundtripV4Bundle src behTlv depTlv do
+    throw (IO.userError s!"v4/{name}: reference canonical v4 source and TLVs rejected")
+  -- Comment invariance checks (# and //)
+  let withHash := asciiBytes "# differential hash comment\n" ++ src
+  let withSlash := asciiBytes "// differential slash comment\n" ++ src
+  unless WrelaRoundtripV4Bundle withHash behTlv depTlv do
+    throw (IO.userError s!"v4/{name}: rejected after prepending # comment")
+  unless WrelaRoundtripV4Bundle withSlash behTlv depTlv do
+    throw (IO.userError s!"v4/{name}: rejected after prepending // comment")
+  let reject := fun (label : String) (s b d : List UInt8) => do
+    if WrelaRoundtripV4Bundle s b d then
+      throw (IO.userError s!"v4/{name}: accepted mutated {label}")
+  let mut negs := 0
+  -- Behavior header mutations: magic (0, 3, 7), tlv_version (8), checker_version (16), kind (24), last byte
+  for idx in [0, 3, 7, 8, 16, 24, behTlv.length - 1] do
+    reject s!"behavior byte {idx}" src (flipByte behTlv idx) depTlv
+    negs := negs + 1
+  -- Trailing byte on behavior TLV
+  reject "behavior trailing byte" src (behTlv ++ [0]) depTlv
+  negs := negs + 1
+  -- Source edit & float injection
+  reject "source float edit" (asciiBytes "3.14 " ++ src) behTlv depTlv
+  negs := negs + 1
+  reject "source token edit" (src ++ asciiBytes " ;") behTlv depTlv
+  negs := negs + 1
+  if !depTlv.isEmpty then
+    -- Deploy header & constraint mutations: magic (0, 3), tlv_version (8), checker_version (16), last byte
+    for idx in [0, 3, 8, 16, depTlv.length - 1] do
+      reject s!"deploy byte {idx}" src behTlv (flipByte depTlv idx)
+      negs := negs + 1
+    -- Trailing byte on deploy TLV
+    reject "deploy trailing byte" src behTlv (depTlv ++ [0])
+    negs := negs + 1
+    -- Dropped deploy block (empty deploy TLV against source that contains deploy)
+    reject "dropped deploy block" src behTlv []
+    negs := negs + 1
+  return negs
+
 def main (args : List String) : IO Unit := do
-  let [directory] := args | throw (IO.userError "expected one fresh fixture directory")
-  let defaults ← bytes "wrela/defaults.wrela"
-  let entries ← System.FilePath.readDir directory
-  unless entries.size == 41 do
-    throw (IO.userError s!"expected 41 fixtures, got {entries.size}")
-  let tasks ← entries.mapM fun entry =>
-    IO.asTask (prio := .dedicated) do
-      check entry.fileName (← loadFixture entry.path defaults)
-  let mut negatives := 0
-  for task in tasks do
-    negatives := negatives + (← IO.ofExcept task.get)
-  IO.println s!"Lean WrelaRoundtripBundle: {entries.size} accepted, {negatives} mutations rejected"
+  match args with
+  | ["--v4", directory] =>
+    let entries ← System.FilePath.readDir directory
+    if entries.isEmpty then
+      throw (IO.userError s!"expected at least 1 canonical v4 fixture in {directory}")
+    let tasks ← entries.mapM fun entry =>
+      IO.asTask (prio := .dedicated) do
+        checkV4 entry.fileName entry.path
+    let mut negatives := 0
+    for task in tasks do
+      negatives := negatives + (← IO.ofExcept task.get)
+    IO.println s!"Lean WrelaRoundtripV4Bundle: {entries.size} accepted, {negatives} mutations rejected"
+  | [directory] =>
+    let defaults ← bytes "wrela/defaults.wrela"
+    let entries ← System.FilePath.readDir directory
+    unless entries.size == 41 do
+      throw (IO.userError s!"expected 41 fixtures, got {entries.size}")
+    let tasks ← entries.mapM fun entry =>
+      IO.asTask (prio := .dedicated) do
+        check entry.fileName (← loadFixture entry.path defaults)
+    let mut negatives := 0
+    for task in tasks do
+      negatives := negatives + (← IO.ofExcept task.get)
+    IO.println s!"Lean WrelaRoundtripBundle: {entries.size} accepted, {negatives} mutations rejected"
+  | _ =>
+    throw (IO.userError "usage: Roundtrip.lean [--v4] <fixture-dir>")
