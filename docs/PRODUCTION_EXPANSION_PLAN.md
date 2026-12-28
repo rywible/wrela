@@ -375,8 +375,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** G0. **Owners:** `tcb/wrela-admit/src/{cas/**,cas_write.rs,main.rs,comparator/**}`, affected CLI and tooling, `stdlib/`, migration tests.
 
-- [ ] Implement typed, versioned manifests, locked head migration, import closure and recovery from contract C. Keep existing exact proof dependencies usable through explicit migration or verified re-admission. Publish migration/rescue instructions before replacing a head. Reserve official names without confusing namespace control with a proof of intent.
-- [ ] **Live:** start with both a fresh store and a populated legacy proof store. Interrupt migration at each commit boundary; verify deterministic restart, no aliasing, no lost history, correct append/recovery and rejection of mixed records. Check unauthorized official publication, stale parents, tampered dependencies and hard failures for unverified imports. Measure cold/warm dependency resolution. Schemas land before producers.
+- [x] Implement typed, versioned manifests, locked head migration, import closure and recovery from contract C. Keep existing exact proof dependencies usable through explicit migration or verified re-admission. Publish migration/rescue instructions before replacing a head. Reserve official names without confusing namespace control with a proof of intent.
+- [x] **Live:** start with both a fresh store and a populated legacy proof store. Interrupt migration at each commit boundary; verify deterministic restart, no aliasing, no lost history, correct append/recovery and rejection of mixed records. Check unauthorized official publication, stale parents, tampered dependencies and hard failures for unverified imports. Measure cold/warm dependency resolution. Schemas land before producers.
 
 ### PX-11 · Define the relational contract and refinement calculus
 
