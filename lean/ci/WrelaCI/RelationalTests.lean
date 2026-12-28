@@ -5,7 +5,7 @@
 
   Positive checked theorems:
   1. `seats`: abstract `Set<Seat>` (`Seat < 64`, `min(free)`, `Full` reject) + concrete `U64`
-     bitmask realization proved via `Refines`, `WellFormedContract`, and `FrameClosed`.
+     bitmask realization proved via `Refines`, `TotalRefines`, `WellFormedContract`, and `FrameClosed`.
   2. Funded `ledger` transfer: `src ≠ dst`, sufficient balance, exact mathematical `Int`
      `Conserves`, `InputFrameClosed` on untouched accounts `k ≠ src, dst`, reachable funded witness.
   3. Keyed `running_sum` summary: `ViewSummaryRefines` against mathematical history view
@@ -13,16 +13,24 @@
      restart recovery theorem with repeated keys in one chunk.
   4. `birel` canonical round-trip (`byteCodeBiRel`, `rleBiRelContract`) + 2-component
      assume-guarantee `AGDischarges` + atomic-rollback `ComposeContract` witness.
+  5. Non-reflexive `HyperRefines` (`pos_concreteAuction_hyperRefines`, `ObsC = Nat ≠ Unit = ObsA`)
+     transferring `DeclassifyingNI` to concrete auction implementation.
+  6. `CrashRecoveryRefines` (`pos_crash_recovery_refines`) & `ContractResourceSafe` via
+     `ResourceExtractor` (`pos_contractResourceSafe`).
 
   Negative checked refutation theorems (`¬ ...`):
-  1. `neg_seats_over_reject`        — over-rejection violates `AcceptIffLaw` & `Refines`.
-  2. `neg_ledger_out_of_frame`      — mutating untouched account violates `InputFrameClosed`.
-  3. `neg_reordered_effects`        — swapped effect order violates `Refines`.
+  1. `neg_seats_over_reject`           — over-rejection violates `AcceptIffLaw` & `Refines`.
+  2. `neg_ledger_out_of_frame`         — mutating untouched account violates `InputFrameClosed`.
+  3. `neg_reordered_effects`           — swapped effect order violates `Refines`.
   4. `neg_resource_dup` / `neg_resource_mint` / `neg_resource_loss` — violate `ResourceBalance`.
-  5. `neg_auction_early_release` & `neg_auction_reject_release` — violate `DeclassifyingNI`.
-  6. `neg_nonproductive_stutter`    — silent self-loop violates well-founded `StutterRefines`.
-  7. `neg_incompatible_ag`          — incompatible / circular / inadmissible AG violates `AGDischarges`.
-  8. `neg_support_not_measure`      — identical support with different rational weights violates `DistRefines`.
+  5. `neg_auction_early_release`, `neg_auction_reject_release`, `neg_auction_secret_accept_reject`
+     — violate `DeclassifyingNI` (including secret accept/reject oracle outside `EffectiveEq`).
+  6. `neg_nonproductive_stutter`       — silent self-loop violates well-founded `StutterRefines`.
+  7. `neg_circular_ag`, `neg_vacuous_supplier_ag`, `neg_incompatible_ag` — violate `AGDischarges`.
+  8. `neg_support_not_measure`         — identical support with different rational weights violates `DistRefines`.
+  9. `neg_garden_of_eden`              — unreachable Garden-of-Eden state violates `NonVacuousContract`.
+  10. `neg_crash_wipe_recovery`        — empty crash cut and state-wiping recovery violate `CrashRecoveryRefines`.
+  11. `neg_contractResourceSafe_leak`  — handle leak/duplication violates `ContractResourceSafe`.
 
   Zero `sorry`, zero custom axioms (strictly `{propext, Quot.sound, Classical.choice}`),
   zero `native_decide` / `bv_decide`.
@@ -210,9 +218,11 @@ theorem seatsAbsContract_wellFormed : WellFormedContract seatsAbsContract := by
       exact ⟨hbody.1, heffs⟩
   have hinit : ∃ s0, seatsAbsContract.init s0 :=
     ⟨{ taken := fun _ => false, epoch := 0 }, fun _ => rfl, rfl⟩
-  have hok : ∃ s i, seatsAbsContract.inv s ∧ seatsAbsContract.dom s i ∧ seatsAbsContract.accept s i :=
-    ⟨{ taken := fun _ => false, epoch := 0 }, (), trivial, trivial, ⟨⟨0, by decide⟩, rfl⟩⟩
-  exact ⟨hinv, hacc, htot, hrej, nonVacuous_of_laws htot hacc hinit hok⟩
+  have hok : ∃ s i, Reachable seatsAbsContract s ∧ seatsAbsContract.dom s i ∧ seatsAbsContract.accept s i :=
+    ⟨{ taken := fun _ => false, epoch := 0 }, (),
+      ⟨{ taken := fun _ => false, epoch := 0 }, ⟨fun _ => rfl, rfl⟩, ReachableFrom.refl _⟩,
+      trivial, ⟨⟨0, by decide⟩, rfl⟩⟩
+  exact ⟨hinv, hacc, htot, hrej, nonVacuous_of_laws hinv htot hacc hinit hok⟩
 
 theorem seatsAbsContract_frameClosed :
     FrameClosed seatsAbsContract (fun s => s.epoch) := by
@@ -359,9 +369,16 @@ theorem seatsMask_wellFormed : WellFormedContract seatsMaskContract := by
     | some k => rw [hl] at hbody; cases hbody.2
     | none => rw [hl] at hbody; exact ⟨hbody.1, heffs⟩
   have hinit : ∃ s0, seatsMaskContract.init s0 := ⟨{ mask := 0#64, epoch := 0 }, rfl, rfl⟩
-  have hok : ∃ s i, seatsMaskContract.inv s ∧ seatsMaskContract.dom s i ∧ seatsMaskContract.accept s i :=
-    ⟨{ mask := 0#64, epoch := 0 }, (), trivial, trivial, ⟨⟨0, by decide⟩, by decide⟩⟩
-  exact ⟨hinv, hacc, htot, hrej, nonVacuous_of_laws htot hacc hinit hok⟩
+  have hok : ∃ s i, Reachable seatsMaskContract s ∧ seatsMaskContract.dom s i ∧ seatsMaskContract.accept s i :=
+    ⟨{ mask := 0#64, epoch := 0 }, (),
+      ⟨{ mask := 0#64, epoch := 0 }, ⟨rfl, rfl⟩, ReachableFrom.refl _⟩,
+      trivial, ⟨⟨0, by decide⟩, by decide⟩⟩
+  exact ⟨hinv, hacc, htot, hrej, nonVacuous_of_laws hinv htot hacc hinit hok⟩
+
+/-- Positive `TotalRefines` witness: `seatsMaskContract` is well-formed AND refines `seatsAbsContract`. -/
+theorem seatsMask_totalRefines_seatsAbs :
+    TotalRefines seatsRel seatsMaskContract seatsAbsContract :=
+  ⟨seatsMask_wellFormed, seatsMask_refines_seatsAbs⟩
 
 /-! ============================================================================
     POSITIVE #2: Funded `ledger` Transfer (`Conserves` + Closed Frame + Witness)
@@ -527,11 +544,12 @@ theorem ledgerContract_wellFormed : WellFormedContract ledgerContract := by
       · simp only [hle, ↓reduceIte] at hbody; cases hbody.2
       · simp only [hle, ↓reduceIte] at hbody; exact ⟨hbody.1, heffs⟩
   have hinit : ∃ s0, ledgerContract.init s0 := ⟨{ bal := ledgerInitBal }, rfl⟩
-  have hok : ∃ s req, ledgerContract.inv s ∧ ledgerContract.dom s req ∧ ledgerContract.accept s req :=
-    ⟨{ bal := ledgerInitBal }, ⟨0, 1, 30⟩, hinv.1 _ rfl,
+  have hok : ∃ s req, Reachable ledgerContract s ∧ ledgerContract.dom s req ∧ ledgerContract.accept s req :=
+    ⟨{ bal := ledgerInitBal }, ⟨0, 1, 30⟩,
+      ⟨{ bal := ledgerInitBal }, rfl, ReachableFrom.refl _⟩,
       show (0 : Int) < 30 by decide,
       ⟨show (0 : Fin 4) ≠ 1 by decide, show (30 : Int) ≤ ledgerInitBal 0 by decide⟩⟩
-  exact ⟨hinv, hacc, htot, hrej, nonVacuous_of_laws htot hacc hinit hok⟩
+  exact ⟨hinv, hacc, htot, hrej, nonVacuous_of_laws hinv htot hacc hinit hok⟩
 
 /-- Reachable funded ledger witness: transfers `30` from account `0` (`100`) to account `1` (`50`),
     producing `(70, 80, 0, 0)` with conserved supply `150 = 150`. -/
@@ -686,19 +704,21 @@ theorem rleBiRelContract_sound : rleBiRelContract.Sound where
     simp [rleBiRelContract, rleEncode_rleExpand runs hcan]
 
 /-- 2-component Assume-Guarantee example:
-    Supplier (`pgSupplierPort`, rank 0) guarantees that a `Committed` reply for `tx`
+    Supplier (`pgSupplierPort`, port-bound rank 0) guarantees that a `Committed` reply for `tx`
     occurs ONLY if a prior commit request `⟨tx, .inl ()⟩` appeared in `hist`.
-    Consumer (`workerConsumerPort`, rank 1) assumes that exact causal reply discipline. -/
+    Consumer (`workerConsumerPort`, port-bound rank 1) assumes that exact causal reply discipline. -/
 def pgSupplierPort : ExternPortContract Nat Unit Bool where
+  rank                := 0
   envAssume           := fun _ _ => True
   machGuar            := fun hist ev =>
     match ev.payload with
-    | .inl ()   => True
-    | .inr true => ⟨ev.corrKey, .inl ()⟩ ∈ hist
+    | .inl ()    => True
+    | .inr true  => ⟨ev.corrKey, .inl ()⟩ ∈ hist
     | .inr false => True
   assume_replies_only := fun _ _ _ => trivial
 
 def workerConsumerPort : ExternPortContract Nat Unit Bool where
+  rank                := 1
   envAssume           := fun hist ev =>
     match ev.payload with
     | .inl ()    => True
@@ -710,13 +730,15 @@ def workerConsumerPort : ExternPortContract Nat Unit Bool where
 def workerPgConn : AGConnection Nat Unit Bool where
   supplier := pgSupplierPort
   consumer := workerConsumerPort
-  rankSup  := 0
-  rankCons := 1
 
 /-- Positive 2-component Assume-Guarantee discharge theorem! -/
 theorem workerPg_agDischarges : AGDischarges workerPgConn := by
-  refine ⟨by decide, ?_, ?_⟩
+  refine ⟨by decide, ?_, ?_, ?_, ?_⟩
   · exact ⟨⟨⟨0, .inl ()⟩, trivial⟩, fun _ _ _ _ => ⟨false, trivial⟩⟩
+  · exact ⟨⟨⟨0, .inl ()⟩, trivial⟩, fun hist k _ _ =>
+      ⟨true, List.mem_append_right hist (List.mem_singleton_self _)⟩⟩
+  · exact fun hist k _ _ =>
+      ⟨true, List.mem_append_right hist (List.mem_singleton_self _)⟩
   · intro hist tx rep hguar
     cases rep <;> exact hguar
 
@@ -976,19 +998,22 @@ theorem pos_auction_declassifyingNI :
     | bid b2 a2 =>
       constructor
       · simp [honestAuctionRun]; cases s1.closed <;> cases s2.closed <;> simp
-      · intro s1' o1 eff1 obs1 s2' o2 eff2 obs2 hr1 hr2 _
+      · intro s1' o1 eff1 obs1 s2' o2 eff2 obs2 hr1 hr2
         unfold honestAuctionRun at hr1 hr2
         rw [hclosed] at hr1
         cases hc : s2.closed <;> simp [hc] at hr1 hr2
         · obtain ⟨rfl, rfl, rfl, _⟩ := hr1
           obtain ⟨rfl, rfl, rfl, _⟩ := hr2
           cases obs1; cases obs2
-          refine ⟨rfl, ?_, rfl, rfl, rfl⟩
-          split <;> split <;> simp [auctionView, hclosed, howner, hc]
+          refine ⟨rfl, ?_, fun _ => ?_⟩
+          · constructor <;> (intro h; have hc2 := h.2.1; cases hc2)
+          · refine ⟨?_, rfl, rfl, rfl⟩
+            split <;> split <;> simp [auctionView, hclosed, howner, hc]
         · obtain ⟨rfl, rfl, rfl, _⟩ := hr1
           obtain ⟨rfl, rfl, rfl, _⟩ := hr2
           cases obs1; cases obs2
-          exact ⟨rfl, by simp [auctionView, hclosed, howner], rfl, rfl, rfl⟩
+          refine ⟨rfl, ?_, fun _ => ⟨by simp [auctionView, hclosed, howner], rfl, rfl, rfl⟩⟩
+          constructor <;> (intro h; have hc2 := h.2.1; cases hc2)
   | close c1 =>
     cases i2 with
     | bid _ _ => simp [auctionView] at hpi
@@ -1003,7 +1028,7 @@ theorem pos_auction_declassifyingNI :
         · have hok2 : ¬ (s2.closed = false ∧ c1 = s2.owner) :=
             fun ⟨hc2, ho2⟩ => hok ⟨hclosed.symm ▸ hc2, howner.symm ▸ ho2⟩
           simp [hok, hok2]
-      · intro s1' o1 eff1 obs1 s2' o2 eff2 obs2 hr1 hr2 hrel
+      · intro s1' o1 eff1 obs1 s2' o2 eff2 obs2 hr1 hr2
         cases obs1; cases obs2
         unfold honestAuctionRun at hr1 hr2
         dsimp only at hr1 hr2
@@ -1017,6 +1042,7 @@ theorem pos_auction_declassifyingNI :
             ⟨hok.1, congrArg AuctionIn.close hok.2, rfl⟩
           have hauth2 : auctionReleasePolicy.authorized s2 (.close c1) (.ok s2.topBidder) :=
             ⟨hok2.1, congrArg AuctionIn.close hok2.2, rfl⟩
+          refine ⟨rfl, ⟨fun _ => hauth2, fun _ => hauth1⟩, fun hrel => ?_⟩
           obtain ⟨r, hp1, hp2⟩ := hrel
           have hr1Eq : r = some s1.topBidder := by
             rcases hp1 with ⟨_, h⟩ | ⟨hna, _⟩
@@ -1027,14 +1053,114 @@ theorem pos_auction_declassifyingNI :
             · exact h
             · exact absurd hauth2 hna
           have hwin : s1.topBidder = s2.topBidder := Option.some.inj (hr1Eq.symm.trans hr2Eq)
-          exact ⟨rfl, by simp [auctionView, howner], by simp [auctionView, hwin], rfl, rfl⟩
+          exact ⟨by simp [auctionView, howner], by simp [auctionView, hwin], rfl, rfl⟩
         · have hok2 : ¬ (s2.closed = false ∧ c1 = s2.owner) :=
             fun ⟨hc2, ho2⟩ => hok ⟨hclosed.symm ▸ hc2, howner.symm ▸ ho2⟩
           simp only [hok, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hr1
           simp only [hok2, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hr2
           obtain ⟨rfl, rfl, rfl, _⟩ := hr1
           obtain ⟨rfl, rfl, rfl, _⟩ := hr2
-          exact ⟨rfl, by simp [auctionView, hclosed, howner], rfl, rfl, rfl⟩
+          refine ⟨rfl, ?_, fun _ => ⟨by simp [auctionView, hclosed, howner], rfl, rfl, rfl⟩⟩
+          constructor <;> (intro h; have hokB := h.2.2; cases hokB)
+
+/-- Concrete auction state carrying an extra internal audit counter `opsCount` (not in `AuctionState`)
+    and observed with a concrete cycle-count `ObsC = Nat` (distinct from abstract `ObsA = Unit`!):
+    `.bid` takes 5 cycles and `.close` takes 12 cycles (depending ONLY on public input kind!). -/
+structure ConcreteAuctionState where
+  abs      : AuctionState
+  opsCount : Nat
+  deriving DecidableEq, Repr
+
+def concreteAuctionRel (sc : ConcreteAuctionState) (sa : AuctionState) : Prop :=
+  sc.abs = sa
+
+def concreteAuctionContract : TransitionContract ConcreteAuctionState AuctionIn Nat Nat Empty where
+  init   := fun sc => auctionContract.init sc.abs ∧ sc.opsCount = 0
+  dom    := fun _ _ => True
+  accept := fun sc i => auctionContract.accept sc.abs i
+  step   := fun sc i sc' out effs =>
+    auctionContract.step sc.abs i sc'.abs out effs ∧ sc'.opsCount = sc.opsCount + 1
+  inv    := fun _ => True
+
+def concreteAuctionView :
+    PublicView ConcreteAuctionState AuctionIn Nat Nat Empty (Bool × Nat) (Bool × Nat) (Outcome Nat Nat) Empty where
+  pubState := fun sc => auctionView.pubState sc.abs
+  pubIn    := auctionView.pubIn
+  pubOut   := auctionView.pubOut
+  pubEff   := auctionView.pubEff
+
+def concreteAuctionPolicy : ReleasePolicy ConcreteAuctionState AuctionIn Nat Nat Nat where
+  name             := auctionReleasePolicy.name
+  authorized       := fun sc i out => auctionReleasePolicy.authorized sc.abs i out
+  release          := fun sc i out => auctionReleasePolicy.release sc.abs i out
+  auth_requires_ok := fun sc i out h => auctionReleasePolicy.auth_requires_ok sc.abs i out h
+
+/-- Concrete observed runner with non-trivial `ObsC = Nat` cycle counts (`bid` = 5, `close` = 12). -/
+def concreteAuctionRun : ObservedRun ConcreteAuctionState AuctionIn Nat Nat Empty Nat :=
+  fun sc i =>
+    match honestAuctionRun sc.abs i with
+    | none => none
+    | some (sa', out, effs, ()) =>
+      let cycles := match i with | .bid _ _ => 5 | .close _ => 12
+      some ({ abs := sa', opsCount := sc.opsCount + 1 }, out, effs, cycles)
+
+/-- Non-reflexive `HyperRefines` positive test: `Sc ≠ Sa` and `ObsC = Nat ≠ Unit = ObsA`,
+    with distinct cycle counts on distinct public inputs (`bid` = 5 vs `close` = 12),
+    cleanly lifting `pos_auction_declassifyingNI` to the concrete implementation! -/
+theorem pos_concreteAuction_hyperRefines :
+    HyperRefines concreteAuctionRel concreteAuctionContract auctionContract
+      concreteAuctionRun honestAuctionRun
+      concreteAuctionView auctionView
+      concreteAuctionPolicy auctionReleasePolicy where
+  refines :=
+    { init_sim        := fun sc ⟨hinit, _⟩ => ⟨sc.abs, hinit, rfl⟩
+      dom_preserve    := fun _ _ _ _ _ _ _ => trivial
+      accept_preserve := fun _ _ _ hr _ _ _ => by subst hr; exact Iff.rfl
+      step_sim        := fun _ _ _ sc' _ _ hr _ _ _ ⟨hstep, _⟩ => by
+        subst hr; exact ⟨sc'.abs, hstep, rfl⟩ }
+  inv_cover      := fun sc _ => ⟨sc.abs, trivial, rfl⟩
+  dom_reflect    := fun _ _ _ _ _ _ _ => trivial
+  pub_state_fwd  := fun _ _ _ _ h1 h2 hp => by subst h1; subst h2; exact hp
+  pub_in_fwd     := fun _ _ hp => hp
+  pub_state_back := fun _ _ _ _ h1 h2 hp => by subst h1; subst h2; exact hp
+  pub_out_back   := fun _ _ hp => hp
+  pub_eff_back   := fun _ _ hp => hp
+  auth_iff       := fun _ _ _ _ hr => by subst hr; exact Iff.rfl
+  release_fwd    := fun _ _ _ _ _ _ _ _ h1 h2 hrel => by subst h1; subst h2; exact hrel
+  run_sim        := by
+    intro sc sa i hr _ _ _
+    subst hr
+    unfold concreteAuctionRun
+    cases hrun : honestAuctionRun sc.abs i with
+    | none =>
+      exact ⟨by simp, fun _ _ _ _ h => by cases h⟩
+    | some res =>
+      rcases res with ⟨sa', out, effs, obsA⟩
+      cases obsA
+      refine ⟨by simp, ?_⟩
+      intro sc' out' effs' obsC h
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl, rfl, _⟩ := h
+      exact ⟨sa', (), rfl, rfl⟩
+  paired_obs_sim := by
+    intro sc1 sa1 sc2 sa2 i1 i2 sc1' sc2' sa1' sa2' o1 o2 eff1 eff2 obsC1 obsC2 obsA1 obsA2
+      h1 h2 _ _ _ _ _ _ _ hpubI _ hrunC1 hrunC2 hrunA1 hrunA2 _
+    subst h1; subst h2
+    unfold concreteAuctionRun at hrunC1 hrunC2
+    rw [hrunA1] at hrunC1
+    rw [hrunA2] at hrunC2
+    cases obsA1; cases obsA2
+    simp only [Option.some.injEq, Prod.mk.injEq] at hrunC1 hrunC2
+    cases i1 <;> cases i2
+    · exact hrunC1.2.2.2.symm.trans hrunC2.2.2.2
+    · simp [concreteAuctionView, auctionView] at hpubI
+    · simp [concreteAuctionView, auctionView] at hpubI
+    · exact hrunC1.2.2.2.symm.trans hrunC2.2.2.2
+
+/-- Derived concrete `DeclassifyingNI` via `HyperRefines.preserves_declassifyingNI`. -/
+theorem pos_concreteAuction_declassifyingNI :
+    DeclassifyingNI concreteAuctionContract concreteAuctionRun concreteAuctionView concreteAuctionPolicy :=
+  pos_concreteAuction_hyperRefines.preserves_declassifyingNI pos_auction_declassifyingNI
 
 /-- Leaky auction #1: reveals secret `topBid` early in the reply to `bid()`. -/
 def earlyReleaseAuctionRun : ObservedRun AuctionState AuctionIn Nat Nat Empty Unit :=
@@ -1058,9 +1184,9 @@ theorem neg_auction_early_release :
     ReleasePolicy.effectiveEq_of_unauth auctionReleasePolicy
       (fun h => by have hc := h.2.1; simp [inp] at hc)
       (fun h => by have hc := h.2.1; simp [inp] at hc)
-  have hpair := (hni s1 s2 inp inp trivial trivial trivial trivial rfl rfl).2
-    s1 (.ok 10) [] () s2 (.ok 20) [] () rfl rfl hrel
-  have hout := hpair.2.2.1
+  have hpair := ((hni s1 s2 inp inp trivial trivial trivial trivial rfl rfl).2
+    s1 (.ok 10) [] () s2 (.ok 20) [] () rfl rfl).2.2 hrel
+  have hout := hpair.2.1
   simp [auctionView] at hout
 
 /-- Leaky auction #2: reveals secret `topBid` inside the rejection error payload when an
@@ -1084,10 +1210,37 @@ theorem neg_auction_reject_release :
   let inp : AuctionIn := .close 99 -- unauthorized caller!
   have hrel : auctionReleasePolicy.EffectiveEq s1 inp (.reject 10) s2 inp (.reject 20) :=
     ReleasePolicy.effectiveEq_of_reject auctionReleasePolicy s1 s2 inp inp 10 20
-  have hpair := (hni s1 s2 inp inp trivial trivial trivial trivial rfl rfl).2
-    s1 (.reject 10) [] () s2 (.reject 20) [] () rfl rfl hrel
-  have hout := hpair.2.2.1
+  have hpair := ((hni s1 s2 inp inp trivial trivial trivial trivial rfl rfl).2
+    s1 (.reject 10) [] () s2 (.reject 20) [] () rfl rfl).2.2 hrel
+  have hout := hpair.2.1
   simp [auctionView] at hout
+
+/-- Leaky auction #3: secret-dependent accept/reject oracle on `close(owner)`: accepts with
+    `.ok s.topBidder` (authorized, releasing `some topBidder`) iff secret `15 ≤ s.topBid`,
+    otherwise rejects with `.reject 2` (unauthorized, releasing `none`). -/
+def secretAcceptRejectAuctionRun : ObservedRun AuctionState AuctionIn Nat Nat Empty Unit :=
+  fun s i =>
+    match i with
+    | .bid bidder amt => honestAuctionRun s (.bid bidder amt)
+    | .close caller =>
+      if s.closed = false ∧ caller = s.owner ∧ 15 ≤ s.topBid then
+        some ({ s with closed := true }, .ok s.topBidder, [], ())
+      else
+        some (s, .reject 2, [], ())
+
+/-- Secret-dependent accept/reject oracle strictly violates `DeclassifyingNI` EVEN THOUGH
+    `EffectiveEq` does NOT hold between `.ok 2` (`some 2`) and `.reject 2` (`none`)! -/
+theorem neg_auction_secret_accept_reject :
+    ¬ DeclassifyingNI auctionContract secretAcceptRejectAuctionRun auctionView auctionReleasePolicy := by
+  intro hni
+  let s1 : AuctionState := { closed := false, owner := 1, topBid := 20, topBidder := 2 }
+  let s2 : AuctionState := { closed := false, owner := 1, topBid := 10, topBidder := 3 }
+  let inp : AuctionIn := .close 1
+  have hpair := (hni s1 s2 inp inp trivial trivial trivial trivial rfl rfl).2
+    { s1 with closed := true } (.ok 2) [] () s2 (.reject 2) [] () rfl rfl
+  have hokEq : (Outcome.ok 2 : Outcome Nat Nat).isOk = (Outcome.reject 2 : Outcome Nat Nat).isOk :=
+    hpair.1
+  cases hokEq
 
 /-! ============================================================================
     NEGATIVE #6: Nonproductive Silent Stutter (`neg_nonproductive_stutter`)
@@ -1118,17 +1271,19 @@ theorem neg_nonproductive_stutter {α : Type} (R : Nat → Unit → Prop) (hR0 :
   StutterRefines.no_silent_self_loop hR0 trivial trivial rfl
 
 /-! ============================================================================
-    NEGATIVE #7: Incompatible, Circular & Self-Licensing AG (`neg_incompatible_ag`)
+    NEGATIVE #7: Incompatible, Circular, Vacuous-Supplier & Self-Licensing AG
     ============================================================================ -/
 
 /-- Broken supplier that permits spurious `Committed` replies without prior commit request. -/
 def brokenPgSupplierPort : ExternPortContract Nat Unit Bool where
+  rank                := 0
   envAssume           := fun _ _ => True
   machGuar            := fun _ _ => True
   assume_replies_only := fun _ _ _ => trivial
 
 /-- Inadmissible port whose environment assumption rejects EVERY inbound reply. -/
 def emptyReplyPort : ExternPortContract Nat Unit Bool where
+  rank      := 2
   envAssume := fun _ ev =>
     match ev.payload with
     | .inl () => True
@@ -1136,20 +1291,46 @@ def emptyReplyPort : ExternPortContract Nat Unit Bool where
   machGuar            := fun _ _ => True
   assume_replies_only := fun _ _ _ => trivial
 
+/-- Vacuous supplier port whose guarantee is `False` (could previously vacuously discharge
+    even an inadmissible consumer!). -/
+def vacuousSupplierPort : ExternPortContract Nat Unit Bool where
+  rank                := 0
+  envAssume           := fun _ _ => True
+  machGuar            := fun _ _ => False
+  assume_replies_only := fun _ _ _ => trivial
+
+/-- Port-bound causal ranks make circular mutual AG discharge impossible for ANY two ports! -/
+theorem neg_circular_ag {K Req Rep : Type} (p1 p2 : ExternPortContract K Req Rep) :
+    ¬ (AGDischarges ⟨p1, p2⟩ ∧ AGDischarges ⟨p2, p1⟩) :=
+  fun ⟨h12, h21⟩ => ag_acyclic p1 p2 h12 h21
+
+/-- A vacuous supplier (`machGuar := False`) strictly violates `AGDischarges` against BOTH
+    an admissible consumer (`workerConsumerPort`) AND an inadmissible consumer (`emptyReplyPort`)! -/
+theorem neg_vacuous_supplier_ag :
+    ¬ AGDischarges ⟨vacuousSupplierPort, workerConsumerPort⟩ ∧
+    ¬ AGDischarges ⟨vacuousSupplierPort, emptyReplyPort⟩ := by
+  constructor
+  · rintro ⟨_, _, _, hsup, _⟩
+    obtain ⟨_, hfalse⟩ := hsup [] 0 () ValidEnvPrefix.nil
+    exact hfalse
+  · rintro ⟨_, _, _, hsup, _⟩
+    obtain ⟨_, hfalse⟩ := hsup [] 0 () ValidEnvPrefix.nil
+    exact hfalse
+
 /-- Incompatible supplier guarantee, circular mutual discharge, and inadmissible environments
     ALL strictly violate `AGDischarges`! -/
 theorem neg_incompatible_ag :
-    ¬ AGDischarges ⟨brokenPgSupplierPort, workerConsumerPort, 0, 1⟩ ∧
-    ¬ (AGDischarges ⟨pgSupplierPort, workerConsumerPort, 0, 1⟩ ∧
-       AGDischarges ⟨workerConsumerPort, pgSupplierPort, 1, 0⟩) ∧
-    ¬ AGDischarges ⟨emptyReplyPort, workerConsumerPort, 0, 1⟩ := by
-  refine ⟨?_, ag_acyclic pgSupplierPort workerConsumerPort 0 1, ?_⟩
-  · rintro ⟨_, _, hdis⟩
+    ¬ AGDischarges ⟨brokenPgSupplierPort, workerConsumerPort⟩ ∧
+    ¬ (AGDischarges ⟨pgSupplierPort, workerConsumerPort⟩ ∧
+       AGDischarges ⟨workerConsumerPort, pgSupplierPort⟩) ∧
+    ¬ AGDischarges ⟨pgSupplierPort, emptyReplyPort⟩ := by
+  refine ⟨?_, neg_circular_ag pgSupplierPort workerConsumerPort, ?_⟩
+  · rintro ⟨_, _, _, _, hdis⟩
     have hmem : (⟨42, .inl ()⟩ : PortEvent Nat Unit Bool) ∈ ([] : List (PortEvent Nat Unit Bool)) :=
       hdis [] 42 true trivial
     cases hmem
-  · rintro ⟨_, ⟨_, hcont⟩, _⟩
-    obtain ⟨rep, hfalse⟩ := hcont [] 0 () trivial
+  · rintro ⟨_, _, ⟨_, hcont⟩, _, _⟩
+    obtain ⟨_, hfalse⟩ := hcont [] 0 () ValidEnvPrefix.nil
     exact hfalse
 
 /-! ============================================================================
@@ -1164,6 +1345,212 @@ theorem neg_support_not_measure :
   DistRefines.same_support_not_distRefines
 
 /-! ============================================================================
+    NEGATIVE #9: Garden-of-Eden Unreachable Acceptance (`neg_garden_of_eden`)
+    ============================================================================ -/
+
+/-- Adversarial Garden-of-Eden contract: `init := (s = 0)`, `inv := True`, `accept := (s = 1)`.
+    State `1` satisfies `inv` and `accept`, yet is UNREACHABLE from `init` because every step
+    from `0` rejects and stays at `0`! -/
+def gardenOfEdenContract : TransitionContract Nat Unit Unit Unit Empty where
+  init   := fun s => s = 0
+  dom    := fun _ _ => True
+  accept := fun s _ => s = 1
+  step   := fun s _ s' out effs =>
+    effs = [] ∧
+    if s = 1 then s' = 1 ∧ out = .ok ()
+    else s' = s ∧ out = .reject ()
+  inv    := fun _ => True
+
+private theorem gardenOfEden_reachable_zero {s : Nat} (hr : Reachable gardenOfEdenContract s) :
+    s = 0 := by
+  obtain ⟨s0, rfl, hfrom⟩ := hr
+  induction hfrom with
+  | refl => rfl
+  | step _ _ hstep ih =>
+    subst ih
+    obtain ⟨_, hbody⟩ := hstep
+    simp only [Nat.zero_ne_one, ↓reduceIte] at hbody
+    exact hbody.1
+
+/-- Unreachable Garden-of-Eden acceptance strictly violates `NonVacuousContract` and
+    `WellFormedContract`! -/
+theorem neg_garden_of_eden :
+    ¬ NonVacuousContract gardenOfEdenContract ∧
+    ¬ WellFormedContract gardenOfEdenContract := by
+  have hnv : ¬ NonVacuousContract gardenOfEdenContract := by
+    rintro ⟨_, ⟨s, _, _, _, _, hreach, _, hacc, _⟩, _⟩
+    have h0 : s = 0 := gardenOfEden_reachable_zero hreach
+    have h1 : s = 1 := hacc
+    omega
+  exact ⟨hnv, fun hwf => hnv hwf.2.2.2.2⟩
+
+/-! ============================================================================
+    POSITIVE #5 & NEGATIVE #10: Crash & Recovery Refinement (`CrashRecoveryRefines`)
+    ============================================================================ -/
+
+structure CrashAbsState where
+  bal    : Nat
+  outbox : List Nat
+  deriving DecidableEq, Repr
+
+structure CrashConcState where
+  durableBal     : Nat
+  pendingOut     : List Nat
+  ephemeralCache : Nat
+  deriving DecidableEq, Repr
+
+def crashRel (sc : CrashConcState) (sa : CrashAbsState) : Prop :=
+  sc.durableBal = sa.bal ∧ sc.pendingOut = sa.outbox
+
+def crashAbsContract : TransitionContract CrashAbsState Nat Unit Unit Nat where
+  init   := fun s => s.bal = 0 ∧ s.outbox = []
+  dom    := fun _ _ => True
+  accept := fun _ _ => True
+  step   := fun s amt s' out effs =>
+    s' = { bal := s.bal + amt, outbox := s.outbox ++ [amt] } ∧
+    out = .ok () ∧ effs = [amt]
+  inv    := fun _ => True
+
+def crashConcContract : TransitionContract CrashConcState Nat Unit Unit Nat where
+  init   := fun s => s.durableBal = 0 ∧ s.pendingOut = [] ∧ s.ephemeralCache = 0
+  dom    := fun _ _ => True
+  accept := fun _ _ => True
+  step   := fun s amt s' out effs =>
+    s' = { durableBal := s.durableBal + amt
+         , pendingOut := s.pendingOut ++ [amt]
+         , ephemeralCache := s.ephemeralCache + 1 } ∧
+    out = .ok () ∧ effs = [amt]
+  inv    := fun _ => True
+
+def crashAbsDur : DurableSystem CrashAbsState CrashAbsState Nat (List Nat) where
+  durableOf := id
+  ackOf     := fun s => s.bal
+  outboxOf  := fun s => s.outbox
+  crashCut  := fun s d => d = s
+  recover   := id
+
+def crashConcDur : DurableSystem CrashConcState (Nat × List Nat) Nat (List Nat) where
+  durableOf := fun s => (s.durableBal, s.pendingOut)
+  ackOf     := fun s => s.durableBal
+  outboxOf  := fun s => s.pendingOut
+  crashCut  := fun s d => d = (s.durableBal, s.pendingOut)
+  recover   := fun d => { durableBal := d.1, pendingOut := d.2, ephemeralCache := 0 }
+
+/-- Positive `CrashRecoveryRefines` test: concrete system persists `(durableBal, pendingOut)`,
+    drops `ephemeralCache` on crash, and simulates abstract crash cut & recovery! -/
+theorem pos_crash_recovery_refines :
+    CrashRecoveryRefines crashRel crashConcContract crashAbsContract crashConcDur crashAbsDur where
+  refines :=
+    { init_sim := fun sc ⟨hb, ho, _⟩ => ⟨{ bal := 0, outbox := [] }, ⟨rfl, rfl⟩, hb, ho⟩
+      dom_preserve := fun _ _ _ _ _ _ _ => trivial
+      accept_preserve := fun _ _ _ _ _ _ _ => Iff.rfl
+      step_sim := fun sc sa amt sc' out effs ⟨hb, ho⟩ _ _ _ ⟨hs', hout, heff⟩ => by
+        subst hs'
+        exact ⟨{ bal := sa.bal + amt, outbox := sa.outbox ++ [amt] },
+          ⟨rfl, hout, heff⟩, by simp [hb], by simp [ho]⟩ }
+  durable_agree          := fun _ _ ⟨hb, ho⟩ _ _ => ⟨hb, ho⟩
+  clean_cut_admissible_c := fun _ _ => rfl
+  clean_cut_admissible_a := fun _ _ => rfl
+  crash_cut_valid        := fun _ _ _ _ => trivial
+  recover_sim := by
+    intro sc sa dC ⟨hb, ho⟩ _ _ hcutC
+    subst hcutC
+    exact ⟨sa, rfl, trivial, trivial, ⟨hb, ho⟩, rfl, rfl, rfl, rfl⟩
+
+/-- Adversarial empty-cut durable system (`crashCut := False`). -/
+def emptyCutCrashDur : DurableSystem CrashConcState (Nat × List Nat) Nat (List Nat) where
+  durableOf := crashConcDur.durableOf
+  ackOf     := crashConcDur.ackOf
+  outboxOf  := crashConcDur.outboxOf
+  crashCut  := fun _ _ => False
+  recover   := crashConcDur.recover
+
+/-- Adversarial state-wiping durable system: wipes `durableBal` and `pendingOut` on crash! -/
+def wipeCrashDur : DurableSystem CrashConcState (Nat × List Nat) Nat (List Nat) where
+  durableOf := crashConcDur.durableOf
+  ackOf     := crashConcDur.ackOf
+  outboxOf  := crashConcDur.outboxOf
+  crashCut  := crashConcDur.crashCut
+  recover   := fun _ => { durableBal := 0, pendingOut := [], ephemeralCache := 0 }
+
+/-- Both empty-cut (`crashCut := False`) AND state-wiping recovery strictly violate
+    `CrashRecoveryRefines`! -/
+theorem neg_crash_wipe_recovery :
+    ¬ CrashRecoveryRefines crashRel crashConcContract crashAbsContract emptyCutCrashDur crashAbsDur ∧
+    ¬ CrashRecoveryRefines crashRel crashConcContract crashAbsContract wipeCrashDur crashAbsDur := by
+  constructor
+  · intro hcr
+    exact hcr.clean_cut_admissible_c { durableBal := 0, pendingOut := [], ephemeralCache := 0 } trivial
+  · intro hcr
+    let sc : CrashConcState := { durableBal := 42, pendingOut := [7], ephemeralCache := 3 }
+    let sa : CrashAbsState := { bal := 42, outbox := [7] }
+    have hcut : wipeCrashDur.crashCut sc (wipeCrashDur.durableOf sc) :=
+      hcr.clean_cut_admissible_c sc trivial
+    obtain ⟨_, _, _, _, _, hackEq, _, _, _⟩ :=
+      hcr.recover_sim sc sa (wipeCrashDur.durableOf sc) ⟨rfl, rfl⟩ trivial trivial hcut
+    simp [wipeCrashDur, crashConcDur, sc] at hackEq
+
+/-! ============================================================================
+    POSITIVE #6 & NEGATIVE #11: `ContractResourceSafe` via `ResourceExtractor`
+    ============================================================================ -/
+
+/-- Simple linear handle vault holding a single handle `h : ResId`:
+    swapping with a fresh input handle `newH ≠ oldH` stores `newH` and returns `oldH`;
+    providing a colliding handle `newH = oldH` rejects and returns `newH` intact. -/
+def vaultExtractor : ResourceExtractor ResId ResId ResId ResId Empty where
+  ownedOf     := fun s => [s]
+  argsOf      := fun i => [i]
+  returnsOf   := fun out => match out with | .ok h => [h] | .reject h => [h]
+  transfersOf := fun _ => []
+  createdOf   := fun _ _ _ _ _ => []
+  destroyedOf := fun _ _ _ _ _ => []
+
+def vaultSwapContract : TransitionContract ResId ResId ResId ResId Empty where
+  init   := fun s => s = 1
+  dom    := fun s i => s ≠ i
+  accept := fun _ _ => True
+  step   := fun s i s' out effs =>
+    s' = i ∧ out = .ok s ∧ effs = []
+  inv    := fun _ => True
+
+/-- Positive `ContractResourceSafe` test via concrete `ResourceExtractor` tying `ownedOf s`
+    and `ownedOf s'` across every swap step! -/
+theorem pos_contractResourceSafe :
+    ContractResourceSafe vaultSwapContract vaultExtractor := by
+  constructor
+  · intro s i s' out effs _ hdom ⟨hs', hout, heffs⟩
+    have hne : s ≠ i := hdom
+    subst hs'; subst hout; subst heffs
+    have hneSym : s' ≠ s := fun h => hne h.symm
+    refine ⟨?_, ?_, ?_⟩
+    · simp [ResourceExtractor.flowOf, ResourceFlow.inBag, vaultExtractor, hne]
+    · simp [ResourceExtractor.flowOf, ResourceFlow.outBag, vaultExtractor, hneSym]
+    · intro r
+      simp only [ResourceExtractor.flowOf, vaultExtractor, List.count_nil, Nat.add_zero]
+      omega
+  · intro _ _ _ _ _ _ _ ⟨_, hcontra, _⟩
+    cases hcontra
+
+/-- Broken vault that leaks the previously owned handle `s` (returns `i` instead of `s` while
+    also storing `i`, duplicating `i` and dropping `s`)! -/
+def leakyVaultContract : TransitionContract ResId ResId ResId ResId Empty where
+  init   := fun s => s = 1
+  dom    := fun s i => s ≠ i
+  accept := fun _ _ => True
+  step   := fun _ i s' out effs =>
+    s' = i ∧ out = .ok i ∧ effs = []
+  inv    := fun _ => True
+
+/-- Negative `ContractResourceSafe` test: dropping an owned handle & duplicating `i` strictly
+    violates `ContractResourceSafe` under `vaultExtractor`! -/
+theorem neg_contractResourceSafe_leak :
+    ¬ ContractResourceSafe leakyVaultContract vaultExtractor := by
+  intro hsafe
+  have hbal := hsafe.1 1 2 2 (.ok 2) [] trivial (show (1 : ResId) ≠ 2 by decide) ⟨rfl, rfl, rfl⟩
+  have hcnt := hbal.2.2 1
+  simp [ResourceExtractor.flowOf, vaultExtractor] at hcnt
+
+/-! ============================================================================
     Aggregate Sanity Theorem for `WrelaCI.All` Axiom Closure
     ============================================================================ -/
 
@@ -1174,6 +1561,7 @@ def PX11RelationalSanityProp : Prop :=
     WellFormedContract seatsAbsContract ∧
     FrameClosed seatsAbsContract (fun s => s.epoch) ∧
     Refines seatsRel seatsMaskContract seatsAbsContract ∧
+    TotalRefines seatsRel seatsMaskContract seatsAbsContract ∧
     FrameClosed seatsMaskContract (fun s => s.epoch) ∧
     WellFormedContract ledgerContract ∧
     Conserves ledgerTotal ledgerContract ∧
@@ -1183,6 +1571,13 @@ def PX11RelationalSanityProp : Prop :=
     rleBiRelContract.Sound ∧
     AGDischarges workerPgConn ∧
     DeclassifyingNI auctionContract honestAuctionRun auctionView auctionReleasePolicy ∧
+    HyperRefines concreteAuctionRel concreteAuctionContract auctionContract
+      concreteAuctionRun honestAuctionRun
+      concreteAuctionView auctionView
+      concreteAuctionPolicy auctionReleasePolicy ∧
+    DeclassifyingNI concreteAuctionContract concreteAuctionRun concreteAuctionView concreteAuctionPolicy ∧
+    CrashRecoveryRefines crashRel crashConcContract crashAbsContract crashConcDur crashAbsDur ∧
+    ContractResourceSafe vaultSwapContract vaultExtractor ∧
     -- Negative refutation checks
     ((∀ s : Int, id s = id s) ∧ ¬ Conserves id mintingContract) ∧
     (¬ AcceptIffLaw seatsOverRejectContract ∧
@@ -1194,12 +1589,21 @@ def PX11RelationalSanityProp : Prop :=
     ¬ ResourceBalance lossResourceFlow ∧
     ¬ DeclassifyingNI auctionContract earlyReleaseAuctionRun auctionView auctionReleasePolicy ∧
     ¬ DeclassifyingNI auctionContract rejectReleaseAuctionRun auctionView auctionReleasePolicy ∧
+    ¬ DeclassifyingNI auctionContract secretAcceptRejectAuctionRun auctionView auctionReleasePolicy ∧
     ¬ StutterRefines (fun _ _ => True) (· < ·) (fun n => n) selfLoopStutterSys trivialUnitContract ∧
-    (¬ AGDischarges ⟨brokenPgSupplierPort, workerConsumerPort, 0, 1⟩ ∧
-     ¬ (AGDischarges ⟨pgSupplierPort, workerConsumerPort, 0, 1⟩ ∧
-        AGDischarges ⟨workerConsumerPort, pgSupplierPort, 1, 0⟩) ∧
-     ¬ AGDischarges ⟨emptyReplyPort, workerConsumerPort, 0, 1⟩) ∧
-    ¬ DistRefines id DistRefines.biasedCoin DistRefines.fairCoin
+    ¬ (AGDischarges ⟨pgSupplierPort, workerConsumerPort⟩ ∧
+       AGDischarges ⟨workerConsumerPort, pgSupplierPort⟩) ∧
+    (¬ AGDischarges ⟨vacuousSupplierPort, workerConsumerPort⟩ ∧
+     ¬ AGDischarges ⟨vacuousSupplierPort, emptyReplyPort⟩) ∧
+    (¬ AGDischarges ⟨brokenPgSupplierPort, workerConsumerPort⟩ ∧
+     ¬ (AGDischarges ⟨pgSupplierPort, workerConsumerPort⟩ ∧
+        AGDischarges ⟨workerConsumerPort, pgSupplierPort⟩) ∧
+     ¬ AGDischarges ⟨pgSupplierPort, emptyReplyPort⟩) ∧
+    ¬ DistRefines id DistRefines.biasedCoin DistRefines.fairCoin ∧
+    (¬ NonVacuousContract gardenOfEdenContract ∧ ¬ WellFormedContract gardenOfEdenContract) ∧
+    (¬ CrashRecoveryRefines crashRel crashConcContract crashAbsContract emptyCutCrashDur crashAbsDur ∧
+     ¬ CrashRecoveryRefines crashRel crashConcContract crashAbsContract wipeCrashDur crashAbsDur) ∧
+    ¬ ContractResourceSafe leakyVaultContract vaultExtractor
 
 /-- Bundles every positive and negative PX-11 theorem so a single `#print axioms` query
     over `WrelaCI.All.wrela_all_sanity_check` audits all transitive axioms. -/
@@ -1207,6 +1611,7 @@ theorem px11_relational_sanity_check : PX11RelationalSanityProp :=
   ⟨ seatsAbsContract_wellFormed
   , seatsAbsContract_frameClosed
   , seatsMask_refines_seatsAbs
+  , seatsMask_totalRefines_seatsAbs
   , seatsMask_frameClosed
   , ledgerContract_wellFormed
   , ledgerContract_conserves
@@ -1216,6 +1621,10 @@ theorem px11_relational_sanity_check : PX11RelationalSanityProp :=
   , rleBiRelContract_sound
   , workerPg_agDischarges
   , pos_auction_declassifyingNI
+  , pos_concreteAuction_hyperRefines
+  , pos_concreteAuction_declassifyingNI
+  , pos_crash_recovery_refines
+  , pos_contractResourceSafe
   , conserves_strictly_stronger_than_tautology
   , neg_seats_over_reject
   , neg_ledger_out_of_frame
@@ -1225,9 +1634,15 @@ theorem px11_relational_sanity_check : PX11RelationalSanityProp :=
   , neg_resource_loss
   , neg_auction_early_release
   , neg_auction_reject_release
+  , neg_auction_secret_accept_reject
   , neg_nonproductive_stutter (fun _ _ => True) trivial (· < ·) (fun n => n)
+  , neg_circular_ag pgSupplierPort workerConsumerPort
+  , neg_vacuous_supplier_ag
   , neg_incompatible_ag
   , neg_support_not_measure.2
+  , neg_garden_of_eden
+  , neg_crash_wipe_recovery
+  , neg_contractResourceSafe_leak
   ⟩
 
 end WrelaCI.RelationalTests

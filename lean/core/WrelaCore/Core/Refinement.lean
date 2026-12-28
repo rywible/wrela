@@ -227,6 +227,37 @@ theorem preserves_reject {Sc Sa I O E Eff : Type}
 
 end Refines
 
+/-- Total refinement pairing forward simulation `Refines R impl spec` with
+    `WellFormedContract impl`. Precludes empty-step vacuity (`impl.step := False`)
+    because `WellFormedContract impl` enforces `TotalOnDomain impl`, `AcceptIffLaw impl`,
+    and reachable `NonVacuousContract impl`. -/
+def TotalRefines {Sc Sa I O E Eff : Type}
+    (R : Sc → Sa → Prop)
+    (impl : TransitionContract Sc I O E Eff)
+    (spec : TransitionContract Sa I O E Eff) : Prop :=
+  WellFormedContract impl ∧ Refines R impl spec
+
+namespace TotalRefines
+
+/-- Reflexivity of `TotalRefines` for any well-formed contract `c`. -/
+theorem refl {S I O E Eff : Type} {c : TransitionContract S I O E Eff}
+    (hwf : WellFormedContract c) :
+    TotalRefines Eq c c :=
+  ⟨hwf, Refines.refl c⟩
+
+/-- Transitivity of `TotalRefines` across an intermediate well-formed contract `mid`. -/
+theorem trans {Sc Sm Sa I O E Eff : Type}
+    {R1 : Sc → Sm → Prop} {R2 : Sm → Sa → Prop}
+    {impl : TransitionContract Sc I O E Eff}
+    {mid  : TransitionContract Sm I O E Eff}
+    {spec : TransitionContract Sa I O E Eff}
+    (h1 : TotalRefines R1 impl mid)
+    (h2 : TotalRefines R2 mid spec) :
+    TotalRefines (relCompInv mid.inv R1 R2) impl spec :=
+  ⟨h1.1, Refines.trans h2.1.1 h1.2 h2.2⟩
+
+end TotalRefines
+
 /-! ============================================================================
     2. Stuttering & Hiding Simulation (`StutterRefines`)
     ============================================================================ -/
@@ -572,7 +603,8 @@ structure HyperRefines {Sc Sa I O E Eff ObsC ObsA PS_C PS_A PI_C PI_A PO_C PO_A 
     viewA.pubState sa1 = viewA.pubState sa2 → viewC.pubState sc1 = viewC.pubState sc2
   pub_out_back   : ∀ o1 o2, viewA.pubOut o1 = viewA.pubOut o2 → viewC.pubOut o1 = viewC.pubOut o2
   pub_eff_back   : ∀ e1 e2, viewA.pubEff e1 = viewA.pubEff e2 → viewC.pubEff e1 = viewC.pubEff e2
-  -- Permitted-release correspondence
+  -- Authorization & permitted-release correspondence
+  auth_iff       : ∀ sc sa i o, R sc sa → (polC.authorized sc i o ↔ polA.authorized sa i o)
   release_fwd    : ∀ sc1 sa1 i1 o1 sc2 sa2 i2 o2,
     R sc1 sa1 → R sc2 sa2 →
     polC.EffectiveEq sc1 i1 o1 sc2 i2 o2 → polA.EffectiveEq sa1 i1 o1 sa2 i2 o2
@@ -581,11 +613,16 @@ structure HyperRefines {Sc Sa I O E Eff ObsC ObsA PS_C PS_A PI_C PI_A PO_C PO_A 
     ((runC sc i).isSome ↔ (runA sa i).isSome) ∧
     (∀ sc' out effs obsC, runC sc i = some (sc', out, effs, obsC) →
       ∃ sa' obsA, runA sa i = some (sa', out, effs, obsA) ∧ R sc' sa')
-  -- Paired-run observation preservation (no literal cross-ISA `ObsC = ObsA` equality!)
+  -- Paired-run observation preservation guarded by public equivalence and permitted release
+  -- (no literal cross-ISA `ObsC = ObsA` equality, and specs with `ObsA = Unit` can have
+  -- distinct concrete cycle counts on distinct public inputs!)
   paired_obs_sim : ∀ sc1 sa1 sc2 sa2 i1 i2 sc1' sc2' sa1' sa2' o1 o2 eff1 eff2
     obsC1 obsC2 obsA1 obsA2,
     R sc1 sa1 → R sc2 sa2 → impl.inv sc1 → impl.inv sc2 → spec.inv sa1 → spec.inv sa2 →
     spec.dom sa1 i1 → spec.dom sa2 i2 →
+    viewC.pubState sc1 = viewC.pubState sc2 →
+    viewC.pubIn i1 = viewC.pubIn i2 →
+    polC.EffectiveEq sc1 i1 o1 sc2 i2 o2 →
     runC sc1 i1 = some (sc1', o1, eff1, obsC1) →
     runC sc2 i2 = some (sc2', o2, eff2, obsC2) →
     runA sa1 i1 = some (sa1', o1, eff1, obsA1) →
@@ -633,19 +670,24 @@ theorem preserves_declassifyingNI
   have hsim2 := hhr.run_sim sc2 sa2 i2 hr2 hcInv2 haInv2 haDom2
   constructor
   · exact hsim1.1.trans (hniPair.1.trans hsim2.1.symm)
-  · intro sc1' o1 eff1 obsC1 sc2' o2 eff2 obsC2 hrunC1 hrunC2 hrelC
+  · intro sc1' o1 eff1 obsC1 sc2' o2 eff2 obsC2 hrunC1 hrunC2
     obtain ⟨sa1', obsA1, hrunA1, hr1'⟩ := hsim1.2 sc1' o1 eff1 obsC1 hrunC1
     obtain ⟨sa2', obsA2, hrunA2, hr2'⟩ := hsim2.2 sc2' o2 eff2 obsC2 hrunC2
-    have hrelA := hhr.release_fwd sc1 sa1 i1 o1 sc2 sa2 i2 o2 hr1 hr2 hrelC
-    obtain ⟨hokEq, hstA, houtA, heffA, hobsA⟩ :=
-      hniPair.2 sa1' o1 eff1 obsA1 sa2' o2 eff2 obsA2 hrunA1 hrunA2 hrelA
-    refine ⟨hokEq, ?_, ?_, ?_, ?_⟩
-    · exact hhr.pub_state_back sc1' sc2' sa1' sa2' hr1' hr2' hstA
-    · exact hhr.pub_out_back o1 o2 houtA
-    · exact map_eq_of_pointwise hhr.pub_eff_back heffA
-    · exact hhr.paired_obs_sim sc1 sa1 sc2 sa2 i1 i2 sc1' sc2' sa1' sa2' o1 o2 eff1 eff2
-        obsC1 obsC2 obsA1 obsA2 hr1 hr2 hcInv1 hcInv2 haInv1 haInv2 haDom1 haDom2
-        hrunC1 hrunC2 hrunA1 hrunA2 hobsA
+    obtain ⟨hokEq, hauthA, hrelImplies⟩ :=
+      hniPair.2 sa1' o1 eff1 obsA1 sa2' o2 eff2 obsA2 hrunA1 hrunA2
+    refine ⟨hokEq, ?_, ?_⟩
+    · exact (hhr.auth_iff sc1 sa1 i1 o1 hr1).trans
+        (hauthA.trans (hhr.auth_iff sc2 sa2 i2 o2 hr2).symm)
+    · intro hrelC
+      have hrelA := hhr.release_fwd sc1 sa1 i1 o1 sc2 sa2 i2 o2 hr1 hr2 hrelC
+      obtain ⟨hstA, houtA, heffA, hobsA⟩ := hrelImplies hrelA
+      refine ⟨?_, ?_, ?_, ?_⟩
+      · exact hhr.pub_state_back sc1' sc2' sa1' sa2' hr1' hr2' hstA
+      · exact hhr.pub_out_back o1 o2 houtA
+      · exact map_eq_of_pointwise hhr.pub_eff_back heffA
+      · exact hhr.paired_obs_sim sc1 sa1 sc2 sa2 i1 i2 sc1' sc2' sa1' sa2' o1 o2 eff1 eff2
+          obsC1 obsC2 obsA1 obsA2 hr1 hr2 hcInv1 hcInv2 haInv1 haInv2 haDom1 haDom2
+          hpubS hpubI hrelC hrunC1 hrunC2 hrunA1 hrunA2 hobsA
 
 /-- Reflexivity of `HyperRefines`. -/
 theorem refl {S I O E Eff Obs PS PI PO PEff R_rel : Type}
@@ -662,11 +704,12 @@ theorem refl {S I O E Eff Obs PS PI PO PEff R_rel : Type}
   pub_state_back := fun _ _ _ _ h1 h2 hp => by subst h1; subst h2; exact hp
   pub_out_back   := fun _ _ hp => hp
   pub_eff_back   := fun _ _ hp => hp
+  auth_iff       := fun _ _ _ _ heq => by subst heq; exact Iff.rfl
   release_fwd    := fun _ _ _ _ _ _ _ _ h1 h2 hr => by subst h1; subst h2; exact hr
   run_sim        := fun _ _ _ heq _ _ _ => by
     subst heq
     exact ⟨Iff.rfl, fun s' out effs obs hr => ⟨s', obs, hr, rfl⟩⟩
-  paired_obs_sim := fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h1 h2 _ _ _ _ _ _ hc1 hc2 ha1 ha2 hobs => by
+  paired_obs_sim := fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h1 h2 _ _ _ _ _ _ _ _ _ hc1 hc2 ha1 ha2 hobs => by
     subst h1; subst h2
     rw [hc1] at ha1; rw [hc2] at ha2
     cases ha1; cases ha2
@@ -715,6 +758,9 @@ theorem trans
       (h2.pub_state_back sm1 sm2 sa1 sa2 hr21 hr22 hp)
   pub_out_back := fun o1 o2 hp => h1.pub_out_back o1 o2 (h2.pub_out_back o1 o2 hp)
   pub_eff_back := fun e1 e2 hp => h1.pub_eff_back e1 e2 (h2.pub_eff_back e1 e2 hp)
+  auth_iff := by
+    intro sc sa i o ⟨sm, _, hr1, hr2⟩
+    exact (h1.auth_iff sc sm i o hr1).trans (h2.auth_iff sm sa i o hr2)
   release_fwd := by
     intro sc1 sa1 i1 o1 sc2 sa2 i2 o2 ⟨sm1, _, hr11, hr21⟩ ⟨sm2, _, hr12, hr22⟩ hrel
     exact h2.release_fwd sm1 sa1 i1 o1 sm2 sa2 i2 o2 hr21 hr22
@@ -733,16 +779,19 @@ theorem trans
   paired_obs_sim := by
     intro sc1 sa1 sc2 sa2 i1 i2 sc1' sc2' sa1' sa2' o1 o2 eff1 eff2 obsC1 obsC2 obsA1 obsA2
       ⟨sm1, hmInv1, hr11, hr21⟩ ⟨sm2, hmInv2, hr12, hr22⟩ hcInv1 hcInv2 haInv1 haInv2
-      haDom1 haDom2 hrunC1 hrunC2 hrunA1 hrunA2 hobsA
+      haDom1 haDom2 hpubSC hpubIC hrelC hrunC1 hrunC2 hrunA1 hrunA2 hobsA
     have hmDom1 := h2.refines.dom_preserve sm1 sa1 i1 hr21 hmInv1 haInv1 haDom1
     have hmDom2 := h2.refines.dom_preserve sm2 sa2 i2 hr22 hmInv2 haInv2 haDom2
+    have hpubSM := h1.pub_state_fwd sc1 sc2 sm1 sm2 hr11 hr12 hpubSC
+    have hpubIM := h1.pub_in_fwd i1 i2 hpubIC
+    have hrelM := h1.release_fwd sc1 sm1 i1 o1 sc2 sm2 i2 o2 hr11 hr12 hrelC
     obtain ⟨sm1', obsM1, hrunM1, _⟩ := (h1.run_sim sc1 sm1 i1 hr11 hcInv1 hmInv1 hmDom1).2 sc1' o1 eff1 obsC1 hrunC1
     obtain ⟨sm2', obsM2, hrunM2, _⟩ := (h1.run_sim sc2 sm2 i2 hr12 hcInv2 hmInv2 hmDom2).2 sc2' o2 eff2 obsC2 hrunC2
     have hobsM : obsM1 = obsM2 :=
       h2.paired_obs_sim sm1 sa1 sm2 sa2 i1 i2 sm1' sm2' sa1' sa2' o1 o2 eff1 eff2 obsM1 obsM2 obsA1 obsA2
-        hr21 hr22 hmInv1 hmInv2 haInv1 haInv2 haDom1 haDom2 hrunM1 hrunM2 hrunA1 hrunA2 hobsA
+        hr21 hr22 hmInv1 hmInv2 haInv1 haInv2 haDom1 haDom2 hpubSM hpubIM hrelM hrunM1 hrunM2 hrunA1 hrunA2 hobsA
     exact h1.paired_obs_sim sc1 sm1 sc2 sm2 i1 i2 sc1' sc2' sm1' sm2' o1 o2 eff1 eff2 obsC1 obsC2 obsM1 obsM2
-      hr11 hr12 hcInv1 hcInv2 hmInv1 hmInv2 hmDom1 hmDom2 hrunC1 hrunC2 hrunM1 hrunM2 hobsM
+      hr11 hr12 hcInv1 hcInv2 hmInv1 hmInv2 hmDom1 hmDom2 hpubSC hpubIC hrelC hrunC1 hrunC2 hrunM1 hrunM2 hobsM
 
 end HyperRefines
 
@@ -855,111 +904,125 @@ structure DurableSystem (S Durable Ack Outbox : Type) where
 /-- Crash & recovery refinement `CrashRecoveryRefines`:
     1. Standard functional simulation `Refines R impl spec`.
     2. Related states agree on acknowledged durable facts and pending outbox effects.
-    3. Every legal crash cut recovers into a valid concrete invariant state.
-    4. Concrete recovery re-establishes abstraction `R` to a valid abstract invariant state
-       preserving both acknowledged durable facts and pending outbox effects. -/
-structure CrashRecoveryRefines {Sc Sa I O E Eff Durable Ack Outbox : Type}
+    3. Non-vacuity of crash cuts: the clean durable snapshot is ALWAYS an admissible crash
+       cut for both `durC` and `durA` (blocks vacuous `crashCut := False` cheats!).
+    4. Every legal concrete crash cut recovers into a valid concrete invariant state.
+    5. Concrete recovery simulates an ACTUAL abstract crash cut `dA` and recovery
+       `durA.recover dA`, re-establishing `R`, both invariants, and preserving both
+       concrete and abstract acknowledged durable facts and pending outbox effects! -/
+structure CrashRecoveryRefines {Sc Sa I O E Eff DurableC DurableA Ack Outbox : Type}
     (R : Sc → Sa → Prop)
     (impl : TransitionContract Sc I O E Eff)
     (spec : TransitionContract Sa I O E Eff)
-    (durC : DurableSystem Sc Durable Ack Outbox)
-    (durA : DurableSystem Sa Durable Ack Outbox) : Prop where
-  refines         : Refines R impl spec
-  durable_agree   : ∀ sc sa, R sc sa → impl.inv sc → spec.inv sa →
+    (durC : DurableSystem Sc DurableC Ack Outbox)
+    (durA : DurableSystem Sa DurableA Ack Outbox) : Prop where
+  refines                : Refines R impl spec
+  durable_agree          : ∀ sc sa, R sc sa → impl.inv sc → spec.inv sa →
     durC.ackOf sc = durA.ackOf sa ∧ durC.outboxOf sc = durA.outboxOf sa
-  crash_cut_valid : ∀ sc d, impl.inv sc → durC.crashCut sc d →
-    impl.inv (durC.recover d)
-  recover_sim     : ∀ sc sa d, R sc sa → impl.inv sc → spec.inv sa →
-    durC.crashCut sc d →
-    ∃ sa', spec.inv sa' ∧ R (durC.recover d) sa' ∧
-      durA.ackOf sa' = durA.ackOf sa ∧
-      durA.outboxOf sa' = durA.outboxOf sa
+  clean_cut_admissible_c : ∀ sc, impl.inv sc → durC.crashCut sc (durC.durableOf sc)
+  clean_cut_admissible_a : ∀ sa, spec.inv sa → durA.crashCut sa (durA.durableOf sa)
+  crash_cut_valid        : ∀ sc dC, impl.inv sc → durC.crashCut sc dC →
+    impl.inv (durC.recover dC)
+  recover_sim            : ∀ sc sa dC, R sc sa → impl.inv sc → spec.inv sa →
+    durC.crashCut sc dC →
+    ∃ dA,
+      durA.crashCut sa dA ∧
+      impl.inv (durC.recover dC) ∧
+      spec.inv (durA.recover dA) ∧
+      R (durC.recover dC) (durA.recover dA) ∧
+      durC.ackOf (durC.recover dC) = durC.ackOf sc ∧
+      durC.outboxOf (durC.recover dC) = durC.outboxOf sc ∧
+      durA.ackOf (durA.recover dA) = durA.ackOf sa ∧
+      durA.outboxOf (durA.recover dA) = durA.outboxOf sa
 
 namespace CrashRecoveryRefines
 
-/-- Recovery theorem: after any legal crash cut `d`, concrete recovery re-establishes
-    `impl.inv`, re-establishes `R` to a valid abstract state `sa'`, and preserves both
-    acknowledged durable facts and pending outbox effects! -/
-theorem preserves_ack_and_outbox {Sc Sa I O E Eff Durable Ack Outbox : Type}
+/-- Recovery theorem: after any legal concrete crash cut `dC`, concrete recovery
+    re-establishes `impl.inv`, simulates an actual abstract crash cut `dA` and recovery
+    `durA.recover dA` via `R`, and preserves both acknowledged durable facts and pending
+    outbox effects! -/
+theorem preserves_ack_and_outbox {Sc Sa I O E Eff DurableC DurableA Ack Outbox : Type}
     {R : Sc → Sa → Prop}
     {impl : TransitionContract Sc I O E Eff}
     {spec : TransitionContract Sa I O E Eff}
-    {durC : DurableSystem Sc Durable Ack Outbox}
-    {durA : DurableSystem Sa Durable Ack Outbox}
+    {durC : DurableSystem Sc DurableC Ack Outbox}
+    {durA : DurableSystem Sa DurableA Ack Outbox}
     (hcr : CrashRecoveryRefines R impl spec durC durA)
-    {sc : Sc} {sa : Sa} {d : Durable}
+    {sc : Sc} {sa : Sa} {dC : DurableC}
     (hr : R sc sa) (hcInv : impl.inv sc) (hsInv : spec.inv sa)
-    (hcut : durC.crashCut sc d) :
-    ∃ sa',
-      impl.inv (durC.recover d) ∧
-      spec.inv sa' ∧
-      R (durC.recover d) sa' ∧
-      durC.ackOf (durC.recover d) = durC.ackOf sc ∧
-      durC.outboxOf (durC.recover d) = durC.outboxOf sc := by
-  have hrecInv := hcr.crash_cut_valid sc d hcInv hcut
-  obtain ⟨sa', hsaInv', hr', hackA, houtA⟩ := hcr.recover_sim sc sa d hr hcInv hsInv hcut
-  have ⟨hackPre, houtPre⟩ := hcr.durable_agree sc sa hr hcInv hsInv
-  have ⟨hackPost, houtPost⟩ := hcr.durable_agree (durC.recover d) sa' hr' hrecInv hsaInv'
-  exact ⟨sa', hrecInv, hsaInv', hr',
-    hackPost.trans (hackA.trans hackPre.symm),
-    houtPost.trans (houtA.trans houtPre.symm)⟩
+    (hcut : durC.crashCut sc dC) :
+    ∃ dA,
+      durA.crashCut sa dA ∧
+      impl.inv (durC.recover dC) ∧
+      spec.inv (durA.recover dA) ∧
+      R (durC.recover dC) (durA.recover dA) ∧
+      durC.ackOf (durC.recover dC) = durC.ackOf sc ∧
+      durC.outboxOf (durC.recover dC) = durC.outboxOf sc ∧
+      durA.ackOf (durA.recover dA) = durA.ackOf sa ∧
+      durA.outboxOf (durA.recover dA) = durA.outboxOf sa :=
+  hcr.recover_sim sc sa dC hr hcInv hsInv hcut
 
-/-- Post-recovery continuation theorem: after a crash cut and recovery, any valid next step
-    on the recovered concrete state continues to simulate `spec`. -/
-theorem continue_after_recovery {Sc Sa I O E Eff Durable Ack Outbox : Type}
+/-- Post-recovery continuation theorem: after a concrete crash cut and recovery, any valid
+    next step on the recovered concrete state continues to simulate `spec` from the
+    correspondingly recovered abstract crash cut `durA.recover dA`. -/
+theorem continue_after_recovery {Sc Sa I O E Eff DurableC DurableA Ack Outbox : Type}
     {R : Sc → Sa → Prop}
     {impl : TransitionContract Sc I O E Eff}
     {spec : TransitionContract Sa I O E Eff}
-    {durC : DurableSystem Sc Durable Ack Outbox}
-    {durA : DurableSystem Sa Durable Ack Outbox}
+    {durC : DurableSystem Sc DurableC Ack Outbox}
+    {durA : DurableSystem Sa DurableA Ack Outbox}
     (hcr : CrashRecoveryRefines R impl spec durC durA)
-    {sc scNext : Sc} {sa : Sa} {d : Durable} {i : I} {out : Outcome O E} {effs : List Eff}
+    {sc scNext : Sc} {sa : Sa} {dC : DurableC} {i : I} {out : Outcome O E} {effs : List Eff}
     (hr : R sc sa) (hcInv : impl.inv sc) (hsInv : spec.inv sa)
-    (hcut : durC.crashCut sc d)
-    (hdomAfter : ∀ sa', spec.inv sa' → R (durC.recover d) sa' → spec.dom sa' i)
-    (hstep : impl.step (durC.recover d) i scNext out effs) :
-    ∃ sa' saNext,
-      spec.inv sa' ∧ R (durC.recover d) sa' ∧
-      spec.step sa' i saNext out effs ∧ R scNext saNext := by
-  obtain ⟨sa', hrecInv, hsaInv', hr', _, _⟩ := hcr.preserves_ack_and_outbox hr hcInv hsInv hcut
-  have hdom' := hdomAfter sa' hsaInv' hr'
+    (hcut : durC.crashCut sc dC)
+    (hdomAfter : ∀ dA, durA.crashCut sa dA → spec.inv (durA.recover dA) →
+      R (durC.recover dC) (durA.recover dA) → spec.dom (durA.recover dA) i)
+    (hstep : impl.step (durC.recover dC) i scNext out effs) :
+    ∃ dA saNext,
+      durA.crashCut sa dA ∧
+      spec.inv (durA.recover dA) ∧ R (durC.recover dC) (durA.recover dA) ∧
+      spec.step (durA.recover dA) i saNext out effs ∧ R scNext saNext := by
+  obtain ⟨dA, hcutA, hrecInv, hsaInv', hr', _, _, _, _⟩ :=
+    hcr.preserves_ack_and_outbox hr hcInv hsInv hcut
+  have hdom' := hdomAfter dA hcutA hsaInv' hr'
   obtain ⟨saNext, hstepA, hrNext⟩ :=
-    hcr.refines.step_sim (durC.recover d) sa' i scNext out effs hr' hrecInv hsaInv' hdom' hstep
-  exact ⟨sa', saNext, hsaInv', hr', hstepA, hrNext⟩
+    hcr.refines.step_sim (durC.recover dC) (durA.recover dA) i scNext out effs
+      hr' hrecInv hsaInv' hdom' hstep
+  exact ⟨dA, saNext, hcutA, hsaInv', hr', hstepA, hrNext⟩
 
 /-- Reflexivity of `CrashRecoveryRefines` for any self-consistent `DurableSystem`. -/
 theorem refl {S I O E Eff Durable Ack Outbox : Type}
     (c : TransitionContract S I O E Eff)
     (dur : DurableSystem S Durable Ack Outbox)
+    (hclean : ∀ s, c.inv s → dur.crashCut s (dur.durableOf s))
     (hcutInv : ∀ s d, c.inv s → dur.crashCut s d → c.inv (dur.recover d))
     (hcutPres : ∀ s d, c.inv s → dur.crashCut s d →
       dur.ackOf (dur.recover d) = dur.ackOf s ∧ dur.outboxOf (dur.recover d) = dur.outboxOf s) :
     CrashRecoveryRefines Eq c c dur dur where
-  refines         := Refines.refl c
-  durable_agree   := fun _ _ heq _ _ => by subst heq; exact ⟨rfl, rfl⟩
-  crash_cut_valid := hcutInv
-  recover_sim     := fun s _ d heq hinv _ hcut => by
+  refines                := Refines.refl c
+  durable_agree          := fun _ _ heq _ _ => by subst heq; exact ⟨rfl, rfl⟩
+  clean_cut_admissible_c := hclean
+  clean_cut_admissible_a := hclean
+  crash_cut_valid        := hcutInv
+  recover_sim            := fun s _ d heq hinv _ hcut => by
     subst heq
     have ⟨ha, ho⟩ := hcutPres s d hinv hcut
-    exact ⟨dur.recover d, hcutInv s d hinv hcut, rfl, ha, ho⟩
+    exact ⟨d, hcut, hcutInv s d hinv hcut, hcutInv s d hinv hcut, rfl, ha, ho, ha, ho⟩
 
-/-- Transitivity of `CrashRecoveryRefines` across an intermediate durable system `mid`. -/
-theorem trans {Sc Sm Sa I O E Eff Durable Ack Outbox : Type}
+/-- Pure compositional transitivity of `CrashRecoveryRefines` across an intermediate durable
+    system `mid`, directly composing `h1.recover_sim` and `h2.recover_sim` with zero external
+    helper assumptions! -/
+theorem trans {Sc Sm Sa I O E Eff DurableC DurableM DurableA Ack Outbox : Type}
     {R1 : Sc → Sm → Prop} {R2 : Sm → Sa → Prop}
     {impl : TransitionContract Sc I O E Eff}
     {mid  : TransitionContract Sm I O E Eff}
     {spec : TransitionContract Sa I O E Eff}
-    {durC : DurableSystem Sc Durable Ack Outbox}
-    {durM : DurableSystem Sm Durable Ack Outbox}
-    {durA : DurableSystem Sa Durable Ack Outbox}
+    {durC : DurableSystem Sc DurableC Ack Outbox}
+    {durM : DurableSystem Sm DurableM Ack Outbox}
+    {durA : DurableSystem Sa DurableA Ack Outbox}
     (hmidInv : InvPreserved mid)
     (h1 : CrashRecoveryRefines R1 impl mid durC durM)
-    (h2 : CrashRecoveryRefines R2 mid spec durM durA)
-    (hmidRecover : ∀ sm sa sm',
-      R2 sm sa → mid.inv sm → mid.inv sm' → spec.inv sa →
-      durM.ackOf sm' = durM.ackOf sm → durM.outboxOf sm' = durM.outboxOf sm →
-      ∃ sa', spec.inv sa' ∧ R2 sm' sa' ∧
-        durA.ackOf sa' = durA.ackOf sa ∧ durA.outboxOf sa' = durA.outboxOf sa) :
+    (h2 : CrashRecoveryRefines R2 mid spec durM durA) :
     CrashRecoveryRefines (relCompInv mid.inv R1 R2) impl spec durC durA where
   refines := Refines.trans hmidInv h1.refines h2.refines
   durable_agree := by
@@ -967,12 +1030,17 @@ theorem trans {Sc Sm Sa I O E Eff Durable Ack Outbox : Type}
     have ⟨ha1, ho1⟩ := h1.durable_agree sc sm hr1 hcInv hmInv
     have ⟨ha2, ho2⟩ := h2.durable_agree sm sa hr2 hmInv hsInv
     exact ⟨ha1.trans ha2, ho1.trans ho2⟩
-  crash_cut_valid := h1.crash_cut_valid
+  clean_cut_admissible_c := h1.clean_cut_admissible_c
+  clean_cut_admissible_a := h2.clean_cut_admissible_a
+  crash_cut_valid        := h1.crash_cut_valid
   recover_sim := by
-    intro sc sa d ⟨sm, hmInv, hr1, hr2⟩ hcInv hsInv hcut
-    obtain ⟨sm', hmInv', hr1', haM, hoM⟩ := h1.recover_sim sc sm d hr1 hcInv hmInv hcut
-    obtain ⟨sa', hsInv', hr2', haA, hoA⟩ := hmidRecover sm sa sm' hr2 hmInv hmInv' hsInv haM hoM
-    exact ⟨sa', hsInv', ⟨sm', hmInv', hr1', hr2'⟩, haA, hoA⟩
+    intro sc sa dC ⟨sm, hmInv, hr1, hr2⟩ hcInv hsInv hcutC
+    obtain ⟨dM, hcutM, hcInv', hmInv', hr1', haC, hoC, _, _⟩ :=
+      h1.recover_sim sc sm dC hr1 hcInv hmInv hcutC
+    obtain ⟨dA, hcutA, _, hsInv', hr2', _, _, haA, hoA⟩ :=
+      h2.recover_sim sm sa dM hr2 hmInv hsInv hcutM
+    exact ⟨dA, hcutA, hcInv', hsInv', ⟨durM.recover dM, hmInv', hr1', hr2'⟩,
+      haC, hoC, haA, hoA⟩
 
 end CrashRecoveryRefines
 

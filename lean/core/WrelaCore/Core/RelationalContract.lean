@@ -131,30 +131,6 @@ def InputFrameClosed {S I O E Eff F : Type}
   ∀ s i s' out effs, c.inv s → c.dom s i → c.step s i s' out effs →
     frameOf i s' = frameOf i s
 
-/-- Law 6: Non-vacuity obligation requiring:
-    1. An inhabited initial state `init s0`.
-    2. A reachable/valid accepted witness producing `.ok v`.
-    3. Whenever any valid domain pair violates `accept`, an explicit rejection witness. -/
-def NonVacuousContract {S I O E Eff : Type} (c : TransitionContract S I O E Eff) : Prop :=
-  (∃ s0, c.init s0) ∧
-  (∃ s i s' v effs, c.inv s ∧ c.dom s i ∧ c.accept s i ∧ c.step s i s' (.ok v) effs) ∧
-  ((∃ s i, c.inv s ∧ c.dom s i ∧ ¬ c.accept s i) →
-    ∃ s i s' e effs, c.inv s ∧ c.dom s i ∧ ¬ c.accept s i ∧ c.step s i s' (.reject e) effs)
-
-/-- Full well-formedness bundle combining all mandatory contract laws. -/
-def WellFormedContract {S I O E Eff : Type} (c : TransitionContract S I O E Eff) : Prop :=
-  InvPreserved c ∧
-  AcceptIffLaw c ∧
-  TotalOnDomain c ∧
-  RejectPreservesLaw c ∧
-  NonVacuousContract c
-
-/-- Determinism predicate for contracts whose step relation is single-valued on valid inputs. -/
-def DeterministicContract {S I O E Eff : Type} (c : TransitionContract S I O E Eff) : Prop :=
-  ∀ s i s1 o1 e1 s2 o2 e2,
-    c.inv s → c.dom s i → c.step s i s1 o1 e1 → c.step s i s2 o2 e2 →
-    s1 = s2 ∧ o1 = o2 ∧ e1 = e2
-
 /-- Inductive multi-step reachability from a designated starting state `s0`. -/
 inductive ReachableFrom {S I O E Eff : Type} (c : TransitionContract S I O E Eff) : S → S → Prop where
   | refl (s : S) : ReachableFrom c s s
@@ -176,6 +152,31 @@ theorem Reachable.inv {S I O E Eff : Type} {c : TransitionContract S I O E Eff}
     (hinv : InvPreserved c) {s : S} (hr : Reachable c s) : c.inv s := by
   obtain ⟨s0, hinit, hfrom⟩ := hr
   exact hfrom.inv hinv (hinv.1 s0 hinit)
+
+/-- Law 6: Non-vacuity obligation requiring:
+    1. An inhabited initial state `init s0`.
+    2. A REACHABLE accepted witness producing `.ok v` (blocks Garden-of-Eden vacuity!).
+    3. Whenever any reachable valid domain pair violates `accept`, an explicit reachable
+       rejection witness. -/
+def NonVacuousContract {S I O E Eff : Type} (c : TransitionContract S I O E Eff) : Prop :=
+  (∃ s0, c.init s0) ∧
+  (∃ s i s' v effs, Reachable c s ∧ c.dom s i ∧ c.accept s i ∧ c.step s i s' (.ok v) effs) ∧
+  ((∃ s i, Reachable c s ∧ c.dom s i ∧ ¬ c.accept s i) →
+    ∃ s i s' e effs, Reachable c s ∧ c.dom s i ∧ ¬ c.accept s i ∧ c.step s i s' (.reject e) effs)
+
+/-- Full well-formedness bundle combining all mandatory contract laws. -/
+def WellFormedContract {S I O E Eff : Type} (c : TransitionContract S I O E Eff) : Prop :=
+  InvPreserved c ∧
+  AcceptIffLaw c ∧
+  TotalOnDomain c ∧
+  RejectPreservesLaw c ∧
+  NonVacuousContract c
+
+/-- Determinism predicate for contracts whose step relation is single-valued on valid inputs. -/
+def DeterministicContract {S I O E Eff : Type} (c : TransitionContract S I O E Eff) : Prop :=
+  ∀ s i s1 o1 e1 s2 o2 e2,
+    c.inv s → c.dom s i → c.step s i s1 o1 e1 → c.step s i s2 o2 e2 →
+    s1 = s2 ∧ o1 = o2 ∧ e1 = e2
 
 /-- Constructive anti-over-rejection lemma: under `TotalOnDomain` and `AcceptIffLaw`,
     every accepted domain input MUST admit an `.ok` transition. -/
@@ -202,20 +203,22 @@ theorem rejected_must_produce_reject {S I O E Eff : Type} {c : TransitionContrac
   | reject e =>
     exact ⟨s', e, effs, hstep⟩
 
-/-- Under `TotalOnDomain` and `AcceptIffLaw`, the third clause of `NonVacuousContract`
-    follows automatically. -/
+/-- Under `InvPreserved`, `TotalOnDomain`, and `AcceptIffLaw`, the third clause of
+    `NonVacuousContract` follows automatically from a reachable accepted witness. -/
 theorem nonVacuous_of_laws {S I O E Eff : Type} {c : TransitionContract S I O E Eff}
-    (htot : TotalOnDomain c) (hacc : AcceptIffLaw c)
+    (hinv : InvPreserved c) (htot : TotalOnDomain c) (hacc : AcceptIffLaw c)
     (hinit : ∃ s0, c.init s0)
-    (hok : ∃ s i, c.inv s ∧ c.dom s i ∧ c.accept s i) :
+    (hok : ∃ s i, Reachable c s ∧ c.dom s i ∧ c.accept s i) :
     NonVacuousContract c := by
   refine ⟨hinit, ?_, ?_⟩
-  · obtain ⟨s, i, hinv, hdom, ha⟩ := hok
-    obtain ⟨s', v, effs, hstep⟩ := accepted_must_produce_ok htot hacc hinv hdom ha
-    exact ⟨s, i, s', v, effs, hinv, hdom, ha, hstep⟩
-  · rintro ⟨s, i, hinv, hdom, hna⟩
-    obtain ⟨s', e, effs, hstep⟩ := rejected_must_produce_reject htot hacc hinv hdom hna
-    exact ⟨s, i, s', e, effs, hinv, hdom, hna, hstep⟩
+  · obtain ⟨s, i, hreach, hdom, ha⟩ := hok
+    have hsInv : c.inv s := hreach.inv hinv
+    obtain ⟨s', v, effs, hstep⟩ := accepted_must_produce_ok htot hacc hsInv hdom ha
+    exact ⟨s, i, s', v, effs, hreach, hdom, ha, hstep⟩
+  · rintro ⟨s, i, hreach, hdom, hna⟩
+    have hsInv : c.inv s := hreach.inv hinv
+    obtain ⟨s', e, effs, hstep⟩ := rejected_must_produce_reject htot hacc hsInv hdom hna
+    exact ⟨s, i, s', e, effs, hreach, hdom, hna, hstep⟩
 
 /-- Any state-only `FrameClosed` implies `InputFrameClosed` with an input-ignoring projection. -/
 theorem frameClosed_to_inputFrameClosed {S I O E Eff F : Type}
@@ -260,7 +263,9 @@ theorem TransitionContract.ofPure_wellFormed {I O E : Type}
     intro s _ s' _ _ _ _ ⟨hs', _, heffs⟩
     cases s; cases hs'; exact ⟨rfl, heffs⟩
   obtain ⟨i0, hdom0, hok0⟩ := hok
-  exact ⟨hinv, hacc, htot, hrej, nonVacuous_of_laws htot hacc ⟨(), trivial⟩ ⟨(), i0, trivial, hdom0, hok0⟩⟩
+  exact ⟨hinv, hacc, htot, hrej,
+    nonVacuous_of_laws hinv htot hacc ⟨(), trivial⟩
+      ⟨(), i0, ⟨(), trivial, ReachableFrom.refl ()⟩, hdom0, hok0⟩⟩
 
 /-! ============================================================================
     2. Relational Conservation & Monotonicity Combinators
@@ -548,20 +553,48 @@ theorem ResourceFlow.rejectRestore_balanced {owned args : List ResId}
   · intro r
     simp [ResourceFlow.rejectRestore]
 
-/-- Contract-level linear resource safety: every valid step balances resource identities
-    and every rejection step restores exact pre-call ownership. -/
+/-- Concrete resource-identity extractor binding a transition's `ResourceFlow` directly to
+    the contract's pre-state `s`, post-state `s'`, input `i`, outcome `out`, and emitted
+    effects `effs`. Enforces cross-step ownership continuity (`ownedBefore = ownedOf s`,
+    `ownedAfter = ownedOf s'`) so a dummy constant `rejectRestore [] []` can never
+    trivially satisfy a stateful contract! -/
+structure ResourceExtractor (S I O E Eff : Type) where
+  ownedOf     : S → List ResId
+  argsOf      : I → List ResId
+  returnsOf   : Outcome O E → List ResId
+  transfersOf : List Eff → List ResId
+  createdOf   : S → I → S → Outcome O E → List Eff → List ResId
+  destroyedOf : S → I → S → Outcome O E → List Eff → List ResId
+
+/-- Induced `ResourceFlow` for a single step under a concrete `ResourceExtractor`. -/
+def ResourceExtractor.flowOf {S I O E Eff : Type}
+    (ext : ResourceExtractor S I O E Eff)
+    (s : S) (i : I) (s' : S) (out : Outcome O E) (effs : List Eff) : ResourceFlow where
+  ownedBefore   := ext.ownedOf s
+  linearArgs    := ext.argsOf i
+  authCreated   := ext.createdOf s i s' out effs
+  ownedAfter    := ext.ownedOf s'
+  linearReturns := ext.returnsOf out
+  transfers     := ext.transfersOf effs
+  authDestroyed := ext.destroyedOf s i s' out effs
+
+/-- Contract-level linear resource safety factored through a concrete `ResourceExtractor`:
+    1. Every valid step balances resource identities (`ResourceBalance (ext.flowOf ...)`),
+       tying `ownedBefore = ext.ownedOf s` and `ownedAfter = ext.ownedOf s'` across steps.
+    2. Every rejection step restores exact pre-call ownership (`ext.ownedOf s' = ext.ownedOf s`),
+       returns all linear input arguments (`ext.returnsOf (.reject e) = ext.argsOf i`), and
+       performs zero creation, transfers, or destruction. -/
 def ContractResourceSafe {S I O E Eff : Type}
     (c : TransitionContract S I O E Eff)
-    (flowOf : S → I → S → Outcome O E → List Eff → ResourceFlow) : Prop :=
+    (ext : ResourceExtractor S I O E Eff) : Prop :=
   (∀ s i s' out effs, c.inv s → c.dom s i → c.step s i s' out effs →
-    ResourceBalance (flowOf s i s' out effs)) ∧
+    ResourceBalance (ext.flowOf s i s' out effs)) ∧
   (∀ s i s' e effs, c.inv s → c.dom s i → c.step s i s' (.reject e) effs →
-    let f := flowOf s i s' (.reject e) effs
-    f.ownedAfter = f.ownedBefore ∧
-    f.linearReturns = f.linearArgs ∧
-    f.authCreated = [] ∧
-    f.transfers = [] ∧
-    f.authDestroyed = [])
+    ext.ownedOf s' = ext.ownedOf s ∧
+    ext.returnsOf (.reject e) = ext.argsOf i ∧
+    ext.createdOf s i s' (.reject e) effs = [] ∧
+    ext.transfersOf effs = [] ∧
+    ext.destroyedOf s i s' (.reject e) effs = [])
 
 /-! ============================================================================
     4. Named Release Projections & Termination-Sensitive Two-Run Noninterference
@@ -662,9 +695,11 @@ def ObservedRunSound {S I O E Eff Obs : Type}
 /-- Termination-sensitive two-run declassifying noninterference (`DeclassifyingNI`):
     for any two valid invariant/domain runs agreeing on public state and public input:
     1. Both runs have identical termination behavior (`(run s1 i1).isSome ↔ (run s2 i2).isSome`).
-    2. Whenever both runs terminate and agree on permitted release under `pol`, they agree on
-       acceptance (`o1.isOk = o2.isOk`), public next state, public reply, public effect sequence,
-       and declared observation projection `obs`. -/
+    2. Whenever both runs terminate, they UNCONDITIONALLY agree on acceptance
+       (`o1.isOk = o2.isOk`) AND release authorization (`pol.authorized s1 i1 o1 ↔ pol.authorized s2 i2 o2`)
+       — blocking secret-dependent accept/reject and authorization oracles!
+    3. Whenever they also agree on permitted release (`pol.EffectiveEq`), they agree on
+       public next state, public reply, public effect sequence, and observation `obs`. -/
 def DeclassifyingNI {S I O E Eff Obs PS PI PO PEff R : Type}
     (c : TransitionContract S I O E Eff)
     (run : ObservedRun S I O E Eff Obs)
@@ -678,12 +713,13 @@ def DeclassifyingNI {S I O E Eff Obs PS PI PO PEff R : Type}
     (∀ s1' o1 eff1 obs1 s2' o2 eff2 obs2,
       run s1 i1 = some (s1', o1, eff1, obs1) →
       run s2 i2 = some (s2', o2, eff2, obs2) →
-      pol.EffectiveEq s1 i1 o1 s2 i2 o2 →
       o1.isOk = o2.isOk ∧
-      view.pubState s1' = view.pubState s2' ∧
-      view.pubOut o1 = view.pubOut o2 ∧
-      eff1.map view.pubEff = eff2.map view.pubEff ∧
-      obs1 = obs2)
+      (pol.authorized s1 i1 o1 ↔ pol.authorized s2 i2 o2) ∧
+      (pol.EffectiveEq s1 i1 o1 s2 i2 o2 →
+        view.pubState s1' = view.pubState s2' ∧
+        view.pubOut o1 = view.pubOut o2 ∧
+        eff1.map view.pubEff = eff2.map view.pubEff ∧
+        obs1 = obs2))
 
 /-- Helper lemma: a termination leak (one run terminates while a publicly equivalent run
     diverges/traps) strictly violates `DeclassifyingNI`. -/
@@ -959,30 +995,60 @@ structure PortEvent (K Req Rep : Type) where
   deriving DecidableEq, BEq, Repr
 
 /-- Typed external port interface with:
-    - `envAssume` : environment assumption over prior port trace and next event
-    - `machGuar`  : machine guarantee over prior port trace and emitted/handled event
+    - `rank`      : intrinsic causal rank bound to the port (blocks contradictory per-edge ranks!)
+    - `envAssume` : environment assumption over prior chronological (oldest-first) trace and next event
+    - `machGuar`  : machine guarantee over prior chronological (oldest-first) trace and next event
     - `assume_replies_only` : structural non-self-licensing law forbidding `envAssume` from
       constraining outbound machine requests! -/
 structure ExternPortContract (K Req Rep : Type) where
+  rank                : Nat
   envAssume           : List (PortEvent K Req Rep) → PortEvent K Req Rep → Prop
   machGuar            : List (PortEvent K Req Rep) → PortEvent K Req Rep → Prop
   assume_replies_only : ∀ hist k req, envAssume hist ⟨k, .inl req⟩
 
-/-- Predicate stating that every event in trace `hist` respected `envAssume` given its prefix. -/
-def ValidEnvPrefix {K Req Rep : Type} (p : ExternPortContract K Req Rep) :
-    List (PortEvent K Req Rep) → Prop
-  | []      => True
-  | e :: es => ValidEnvPrefix p es ∧ p.envAssume es e
+/-- Chronological (oldest-first) trace validity under `p.envAssume`:
+    `[]` is valid, and appending a next event `e` (`hist ++ [e]`) is valid when `hist` is
+    valid and `p.envAssume hist e` holds (aligned with `List.append` and `projectTrace_append`). -/
+inductive ValidEnvPrefix {K Req Rep : Type} (p : ExternPortContract K Req Rep) :
+    List (PortEvent K Req Rep) → Prop where
+  | nil : ValidEnvPrefix p []
+  | snoc {hist : List (PortEvent K Req Rep)} {e : PortEvent K Req Rep} :
+      ValidEnvPrefix p hist → p.envAssume hist e → ValidEnvPrefix p (hist ++ [e])
 
-/-- Environment admissibility (non-self-licensing continuation witness):
-    1. An initial valid event exists.
-    2. For every valid prefix ending with an outbound request `⟨k, .inl req⟩`, there exists
-       at least one admissible environment reply `rep` satisfying `envAssume`. -/
+/-- Environment admissibility (non-self-licensing continuation witness) in oldest-first order:
+    1. An initial valid event exists (`p.envAssume [] ev`).
+    2. For every valid chronological prefix `hist` and any outbound request `⟨k, .inl req⟩`,
+       there exists at least one admissible environment reply `rep` satisfying
+       `p.envAssume (hist ++ [⟨k, .inl req⟩]) ⟨k, .inr rep⟩`. -/
 def AdmissibleEnv {K Req Rep : Type} (p : ExternPortContract K Req Rep) : Prop :=
   (∃ ev, p.envAssume [] ev) ∧
   (∀ hist k req,
     ValidEnvPrefix p hist →
     ∃ rep, p.envAssume (hist ++ [⟨k, .inl req⟩]) ⟨k, .inr rep⟩)
+
+/-- Extending any valid chronological prefix with an outbound request and its admissible
+    environment reply directly yields a longer `ValidEnvPrefix`. -/
+theorem ValidEnvPrefix.snoc_admissible {K Req Rep : Type}
+    {p : ExternPortContract K Req Rep}
+    (hadm : AdmissibleEnv p)
+    {hist : List (PortEvent K Req Rep)} (hv : ValidEnvPrefix p hist)
+    (k : K) (req : Req) :
+    ∃ rep,
+      p.envAssume (hist ++ [⟨k, .inl req⟩]) ⟨k, .inr rep⟩ ∧
+      ValidEnvPrefix p ((hist ++ [⟨k, .inl req⟩]) ++ [⟨k, .inr rep⟩]) := by
+  obtain ⟨rep, hrep⟩ := hadm.2 hist k req hv
+  have hvReq : ValidEnvPrefix p (hist ++ [⟨k, .inl req⟩]) :=
+    ValidEnvPrefix.snoc hv (p.assume_replies_only hist k req)
+  exact ⟨rep, hrep, ValidEnvPrefix.snoc hvReq hrep⟩
+
+/-- Supplier guarantee non-vacuity / admissibility: for every valid chronological prefix
+    `hist` and outbound request `⟨k, .inl req⟩`, the supplier guarantees at least one concrete
+    reply `rep` satisfying `p.machGuar (hist ++ [⟨k, .inl req⟩]) ⟨k, .inr rep⟩`.
+    Blocks vacuous `machGuar := False` discharge cheats! -/
+def SupplierProducesReply {K Req Rep : Type} (p : ExternPortContract K Req Rep) : Prop :=
+  ∀ hist k req,
+    ValidEnvPrefix p hist →
+    ∃ rep, p.machGuar (hist ++ [⟨k, .inl req⟩]) ⟨k, .inr rep⟩
 
 /-- Non-self-licensing theorem: an admissible environment assumption NEVER discharges a
     contract's own `NonVacuousContract` obligation! -/
@@ -998,31 +1064,37 @@ theorem admissibleEnv_cannot_discharge_nonVacuous {S I O E Eff K Req Rep : Type}
   rintro ⟨⟨_, hfalse⟩, _, _⟩
   exact hfalse
 
-/-- Directed assume-guarantee connection from a supplier port to a consumer port with
-    explicit causal ranks (`rankSup < rankCons`) enforcing acyclic composition. -/
+/-- Directed assume-guarantee connection from a supplier port to a consumer port.
+    Causal rank is bound to each `ExternPortContract.rank`, so opposing edges `p1 -> p2`
+    and `p2 -> p1` cannot invent contradictory per-edge ranks. -/
 structure AGConnection (K Req Rep : Type) where
   supplier : ExternPortContract K Req Rep
   consumer : ExternPortContract K Req Rep
-  rankSup  : Nat
-  rankCons : Nat
 
 /-- Assume-guarantee discharge judgment:
-    1. Strict causal rank order `rankSup < rankCons` (rules out circular reasoning!).
-    2. Supplier environment is admissible (`AdmissibleEnv`).
-    3. Supplier's proved guarantee on replies implies consumer's environment assumption. -/
+    1. Strict port-bound causal rank order `conn.supplier.rank < conn.consumer.rank`.
+    2. Supplier environment is admissible (`AdmissibleEnv conn.supplier`).
+    3. Consumer environment is admissible (`AdmissibleEnv conn.consumer`).
+    4. Supplier guarantee is non-vacuous and produces replies (`SupplierProducesReply conn.supplier`),
+       blocking vacuous `machGuar := False` cheats.
+    5. Supplier's proved guarantee on replies implies consumer's environment assumption. -/
 def AGDischarges {K Req Rep : Type} (conn : AGConnection K Req Rep) : Prop :=
-  conn.rankSup < conn.rankCons ∧
+  conn.supplier.rank < conn.consumer.rank ∧
   AdmissibleEnv conn.supplier ∧
+  AdmissibleEnv conn.consumer ∧
+  SupplierProducesReply conn.supplier ∧
   (∀ hist k rep,
     conn.supplier.machGuar hist ⟨k, .inr rep⟩ →
     conn.consumer.envAssume hist ⟨k, .inr rep⟩)
 
-/-- Acyclicity theorem: circular mutual assume-guarantee discharge is mathematically impossible. -/
+/-- Acyclicity theorem: circular mutual assume-guarantee discharge is mathematically impossible
+    because causal rank is bound to each port. -/
 theorem ag_acyclic {K Req Rep : Type}
-    (p1 p2 : ExternPortContract K Req Rep) (r1 r2 : Nat) :
-    ¬ (AGDischarges ⟨p1, p2, r1, r2⟩ ∧ AGDischarges ⟨p2, p1, r2, r1⟩) := by
-  rintro ⟨⟨h1, _, _⟩, ⟨h2, _, _⟩⟩
-  dsimp only at h1 h2
+    (p1 p2 : ExternPortContract K Req Rep) :
+    AGDischarges ⟨p1, p2⟩ → ¬ AGDischarges ⟨p2, p1⟩ := by
+  intro h12 h21
+  have hr12 : p1.rank < p2.rank := h12.1
+  have hr21 : p2.rank < p1.rank := h21.1
   omega
 
 /-- Hiding theorem: after AG discharge, projecting out internal routed events via `EventProj`
