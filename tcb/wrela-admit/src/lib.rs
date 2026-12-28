@@ -6,6 +6,7 @@
 //! Six-kernel Lean comparator and challenge verification modules remain strictly private to
 //! the `wrela-admit` binary (`src/main.rs`).
 
+pub mod canon_v4_roundtrip;
 pub mod cas;
 pub mod elf;
 pub mod json;

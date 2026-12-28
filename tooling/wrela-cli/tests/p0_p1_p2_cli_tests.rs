@@ -125,6 +125,7 @@ fn make_fake_tcb_repo(tag: &str) -> PathBuf {
             b"[package]\nname = \"wrela-cli\"\n",
         ),
         ("wrela/GRAMMAR.md", b"# g\n"),
+        ("wrela/GRAMMAR_V4.md", b"# g4\n"),
         ("docs/V3_V4_GRAMMAR_SPEC.md", b"# v3\n"),
         ("wrela/defaults.wrela", &defaults),
         ("lean/core/WrelaCore/Constitution/Bridge.lean", b"-- b\n"),

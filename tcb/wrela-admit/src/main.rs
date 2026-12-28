@@ -443,6 +443,106 @@ fn cmd_verify_roundtrip(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+fn cmd_verify_canonical_v4(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(
+        args,
+        &[
+            "--spec",
+            "--behavior-tlv",
+            "--deploy-tlv",
+            "--defaults",
+            "--import-digest",
+            "--behavior-id",
+            "--deploy-id",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    let root = resolve_root(f.get("--root"));
+    let spec_bytes = f.read_bytes("--spec")?;
+    let beh_tlv = f.read_bytes("--behavior-tlv")?;
+    let dep_tlv = match f.get("--deploy-tlv") {
+        Some(p) => fs::read(p).map_err(|e| format!("read --deploy-tlv: {e}"))?,
+        None => Vec::new(),
+    };
+    let defaults = match f.get("--defaults") {
+        Some(p) => fs::read(p).map_err(|e| format!("read --defaults: {e}"))?,
+        None => fs::read(root.join("wrela").join("defaults.wrela"))
+            .map_err(|e| format!("read wrela/defaults.wrela: {e}"))?,
+    };
+    let imports: Vec<Digest> = f
+        .all("--import-digest")
+        .iter()
+        .map(|s| Digest::from_hex(s).map_err(|e| format!("invalid --import-digest '{s}': {e}")))
+        .collect::<Result<_, _>>()?;
+    let exp_bid = f
+        .get("--behavior-id")
+        .map(BehaviorId::from_hex)
+        .transpose()
+        .map_err(|e| format!("invalid --behavior-id: {e}"))?;
+    let exp_did = f
+        .get("--deploy-id")
+        .map(DeployId::from_hex)
+        .transpose()
+        .map_err(|e| format!("invalid --deploy-id: {e}"))?;
+    let t0 = Instant::now();
+    let verified = wrela_admit::canon_v4_roundtrip::verify_canonical_v4_bundle(
+        &spec_bytes,
+        &beh_tlv,
+        &dep_tlv,
+        &defaults,
+        &imports,
+    )
+    .map_err(|e| e.to_string())?;
+    let elapsed_us = t0.elapsed().as_micros() as u64;
+    if let Some(bid) = exp_bid
+        && verified.behavior_id != bid
+    {
+        return Err(format!(
+            "canonical v4 BehaviorId ({}) != --behavior-id ({bid})",
+            verified.behavior_id
+        ));
+    }
+    if let Some(did) = exp_did
+        && verified.deploy_id != did
+    {
+        return Err(format!(
+            "canonical v4 DeployId ({}) != --deploy-id ({did})",
+            verified.deploy_id
+        ));
+    }
+    if f.has("--json") {
+        print_json(vec![
+            ("spec_sha256", JsonValue::Str(verified.spec_sha256.to_hex())),
+            ("behavior_id", JsonValue::Str(verified.behavior_id.to_hex())),
+            ("deploy_id", JsonValue::Str(verified.deploy_id.to_hex())),
+            (
+                "behavior_tlv_sha256",
+                JsonValue::Str(verified.behavior_tlv_sha256.to_hex()),
+            ),
+            (
+                "deploy_tlv_sha256",
+                JsonValue::Str(verified.deploy_tlv_sha256.to_hex()),
+            ),
+            (
+                "source_authority",
+                JsonValue::Str(verified.source_authority.into()),
+            ),
+            (
+                "checker_version",
+                JsonValue::Uint(wrela_admit::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION),
+            ),
+            (
+                "tlv_version",
+                JsonValue::Uint(wrela_admit::canon_v4_roundtrip::CANON_V4_TLV_VERSION),
+            ),
+            ("elapsed_us", JsonValue::Uint(elapsed_us)),
+        ]);
+    } else {
+        println!("{} {}", verified.behavior_id, verified.deploy_id);
+    }
+    Ok(())
+}
 fn parse_prooflib_mounts(f: &Flags) -> Result<Vec<StdlibMount>, String> {
     let mut oleans = Vec::new();
     oleans.extend_from_slice(f.all("--prooflib-olean"));
@@ -496,7 +596,7 @@ enum RecoverTarget {
 
 fn run(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("usage: wrela-admit <admit|admit-stage2-app|admit-checker|admit-compiler|refute|lift|install-prooflib|install-spec-stdlib|migrate-stdlib-heads|promote|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-roundtrip|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
+        return Err("usage: wrela-admit <admit|admit-stage2-app|admit-checker|admit-compiler|refute|lift|install-prooflib|install-spec-stdlib|migrate-stdlib-heads|promote|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-roundtrip|verify-canonical-v4|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
     };
     if first.starts_with("--") {
         return cmd_admit(args);
@@ -520,6 +620,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "verify-prooflib" | "verify-stdlib" => cmd_verify_stdlib(r),
         "verify-challenge" => cmd_verify_challenge(r),
         "verify-roundtrip" => cmd_verify_roundtrip(r),
+        "verify-canonical-v4" => cmd_verify_canonical_v4(r),
         "sync-oleans" => cmd_sync_oleans(r),
         "try-proof" => cmd_try_proof(r),
         "resolve-env" => cmd_resolve_env(r),

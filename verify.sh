@@ -791,8 +791,10 @@ run_phase0_rust_prep() {
         run_cargo_test_env cargo build --bin wrela --bin wrela-admit
         if command -v cargo-nextest >/dev/null 2>&1; then
           run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --no-run
+          run_cargo_test_env cargo nextest run -p wrela-admit --test canon_v4_roundtrip_tests --no-run
         else
           run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests --no-run
+          run_cargo_test_env cargo test -p wrela-admit --test canon_v4_roundtrip_tests --no-run
         fi
       fi
       if should_run_pillar "v3-5"; then
@@ -1555,6 +1557,7 @@ run_roundtrip_job() {
   local rt_axiom_file="$STAGE/roundtrip_check_axioms.lean"
   cat > "$rt_axiom_file" <<'LEAN'
 import WrelaCore.Grammar
+import WrelaCore.Core.CanonicalV4
 #print axioms WrelaCore.Grammar.WrelaRoundtripBundle
 #print axioms WrelaCore.Grammar.RoundtripBinarySound
 #print axioms WrelaCore.Grammar.wrelaRoundtrip_accepts_witness
@@ -1563,27 +1566,46 @@ import WrelaCore.Grammar
 #print axioms WrelaCore.Grammar.wrelaRoundtrip_rejects_float_3_14
 #print axioms WrelaCore.Grammar.roundtripBinarySound_rejects_float_cheat
 #print axioms WrelaCore.Grammar.roundtripBinarySound_rejects_nodeploy_cheat
+#print axioms WrelaCore.Core.CanonicalV4.WrelaRoundtripV4Bundle
+#print axioms WrelaCore.Core.CanonicalV4.totalCorrectV4_deploy_invariant
+#print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_sensitive_to_deploy_drop
+#print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_bad_checker_version
+#print axioms WrelaCore.Core.CanonicalV4.lexRawV4Go_fuel_mono
+#print axioms WrelaCore.Core.CanonicalV4.lexCanonV4_hash_comment_invariant
+#print axioms WrelaCore.Core.CanonicalV4.lexCanonV4_slash_comment_invariant
+#print axioms WrelaCore.Core.CanonicalV4.roundtripV4_comment_invariant
+#print axioms WrelaCore.Core.CanonicalV4.roundtripV4_rejects_bad_checker_version
+#print axioms WrelaCore.Core.CanonicalV4.roundtripV4_rejects_bad_tlv_version
+#print axioms WrelaCore.Core.CanonicalV4.decodeDepV4Tlv_rejects_bad_checker_version
+#print axioms WrelaCore.Core.CanonicalV4.roundtripV4_rejects_oversize
+#print axioms WrelaCore.Core.CanonicalV4.decodeBehV4Tlv_rejects_trailing
+#print axioms WrelaCore.Core.CanonicalV4.decodeDepV4Tlv_rejects_trailing
+#print axioms WrelaCore.Core.CanonicalV4.roundtripV4_rejects_trailing_bytes
+#print axioms WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_witness
+#print axioms WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_with_deploy_witness
 LEAN
 
   local rt_fixtures="$STAGE/roundtrip_fixtures"
-  rm -rf "$rt_fixtures"
-  mkdir -p "$rt_fixtures"
+  local rt_v4_fixtures="$STAGE/roundtrip_v4_fixtures"
+  rm -rf "$rt_fixtures" "$rt_v4_fixtures"
+  mkdir -p "$rt_fixtures" "$rt_v4_fixtures"
 
-  # Run WrelaCore.Grammar axiom audit IN PARALLEL with full Tier 0A lex_roundtrip_tests
-  # (which simultaneously exports fresh live fixtures for all 41 domain-reorganized specs!).
+  # Run WrelaCore.Grammar + WrelaCore.Core.CanonicalV4 axiom audit IN PARALLEL with full
+  # Tier 0A lex_roundtrip_tests and canon_v4_roundtrip_tests (exporting fresh live fixtures!).
   local ax_log="$STAGE/roundtrip_axiom.log"
   (
     rt_axiom_out=$(bash "$GUARD" lake env lean "$rt_axiom_file" 2>&1)
-    python3 - "$rt_axiom_out" "$REPO_ROOT/lean/core/WrelaCore/Grammar.lean" <<'PY'
+    python3 - "$rt_axiom_out" "$REPO_ROOT/lean/core/WrelaCore/Grammar.lean" "$REPO_ROOT/lean/core/WrelaCore/Core/CanonicalV4.lean" <<'PY'
 import re, sys
 from pathlib import Path
 
 out = sys.argv[1]
 grammar_path = Path(sys.argv[2])
+canon_v4_path = Path(sys.argv[3])
 allowed = {"propext", "Classical.choice", "Quot.sound"}
 
 if re.search(r"(?m)^warning:", out):
-    raise SystemExit(f"FAIL: Lean emitted warning during WrelaCore.Grammar axiom audit:\n{out}")
+    raise SystemExit(f"FAIL: Lean emitted warning during roundtrip axiom audit:\n{out}")
 
 expected_decls = [
     "WrelaCore.Grammar.WrelaRoundtripBundle",
@@ -1594,6 +1616,23 @@ expected_decls = [
     "WrelaCore.Grammar.wrelaRoundtrip_rejects_float_3_14",
     "WrelaCore.Grammar.roundtripBinarySound_rejects_float_cheat",
     "WrelaCore.Grammar.roundtripBinarySound_rejects_nodeploy_cheat",
+    "WrelaCore.Core.CanonicalV4.WrelaRoundtripV4Bundle",
+    "WrelaCore.Core.CanonicalV4.totalCorrectV4_deploy_invariant",
+    "WrelaCore.Core.CanonicalV4.withinBudgetV4_sensitive_to_deploy_drop",
+    "WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_bad_checker_version",
+    "WrelaCore.Core.CanonicalV4.lexRawV4Go_fuel_mono",
+    "WrelaCore.Core.CanonicalV4.lexCanonV4_hash_comment_invariant",
+    "WrelaCore.Core.CanonicalV4.lexCanonV4_slash_comment_invariant",
+    "WrelaCore.Core.CanonicalV4.roundtripV4_comment_invariant",
+    "WrelaCore.Core.CanonicalV4.roundtripV4_rejects_bad_checker_version",
+    "WrelaCore.Core.CanonicalV4.roundtripV4_rejects_bad_tlv_version",
+    "WrelaCore.Core.CanonicalV4.decodeDepV4Tlv_rejects_bad_checker_version",
+    "WrelaCore.Core.CanonicalV4.roundtripV4_rejects_oversize",
+    "WrelaCore.Core.CanonicalV4.decodeBehV4Tlv_rejects_trailing",
+    "WrelaCore.Core.CanonicalV4.decodeDepV4Tlv_rejects_trailing",
+    "WrelaCore.Core.CanonicalV4.roundtripV4_rejects_trailing_bytes",
+    "WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_witness",
+    "WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_with_deploy_witness",
 ]
 for decl in expected_decls:
     esc = re.escape(decl)
@@ -1610,25 +1649,28 @@ for decl in expected_decls:
     extra = axioms - allowed
     if extra:
         raise SystemExit(f"FAIL: forbidden axioms in {decl}: {sorted(extra)}")
-print(f"  OK  WrelaCore.Grammar axiom audit ({len(expected_decls)}/{len(expected_decls)} decls <= standard axioms, 0 sorryAx)")
+print(f"  OK  WrelaCore.Grammar + CanonicalV4 axiom audit ({len(expected_decls)}/{len(expected_decls)} decls <= standard axioms, 0 sorryAx)")
 
 sys.path.insert(0, str(grammar_path.parents[3] / "scripts"))
 import audit_tcb_defs
-code = audit_tcb_defs.strip_lean_comments(grammar_path.read_text(encoding="utf-8"), strip_strings=True)
 bad_re = re.compile(r"\b(?:sorry|axiom|native_decide|bv_decide|unsafe|partial|implemented_by|Float)\b")
-hits = [m.group(0) for m in bad_re.finditer(code) if not ((m.start() > 0 and code[m.start()-1] == "'") or (m.end() < len(code) and code[m.end()] == "'"))]
-if hits:
-    raise SystemExit(f"FAIL: forbidden Lean keywords in Grammar.lean: {sorted(set(hits))}")
-print("  OK  lean/core/WrelaCore/Grammar.lean has ZERO forbidden Lean keywords")
+for lp in (grammar_path, canon_v4_path):
+    code = audit_tcb_defs.strip_lean_comments(lp.read_text(encoding="utf-8"), strip_strings=True)
+    hits = [m.group(0) for m in bad_re.finditer(code) if not ((m.start() > 0 and code[m.start()-1] == "'") or (m.end() < len(code) and code[m.end()] == "'"))]
+    if hits:
+        raise SystemExit(f"FAIL: forbidden Lean keywords in {lp.name}: {sorted(set(hits))}")
+print("  OK  Grammar.lean & CanonicalV4.lean have ZERO forbidden Lean keywords")
 PY
   ) >"$ax_log" 2>&1 &
   local pid_ax=$!
 
   if command -v cargo-nextest >/dev/null 2>&1; then
     WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --no-fail-fast
+    WRELA_V4_ROUNDTRIP_FIXTURES="$rt_v4_fixtures" run_cargo_test_env cargo nextest run -p wrela-admit --test canon_v4_roundtrip_tests --no-fail-fast
   else
     local rt_threads=$(( JOBS >= 3 ? 4 : 2 ))
     WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests
+    WRELA_V4_ROUNDTRIP_FIXTURES="$rt_v4_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-admit --test canon_v4_roundtrip_tests
   fi
 
   local ax_rc=0
@@ -1651,6 +1693,21 @@ acc, rej = int(m.group(1)), int(m.group(2))
 if acc != 41 or rej < 742:
     raise SystemExit(f"FAIL [roundtrip]: expected 41 accepted and >=742 mutations rejected, got {acc} accepted, {rej} rejected")
 print(f"  OK  WrelaCI.Roundtrip differential corpus verified ({acc} accepted, {rej} mutations rejected)")
+PY
+
+  local rt_v4_lean_out
+  rt_v4_lean_out=$(bash "$GUARD" lake env lean --run "$REPO_ROOT/lean/ci/WrelaCI/Roundtrip.lean" --v4 "$rt_v4_fixtures")
+  printf '%s\n' "$rt_v4_lean_out"
+  python3 - "$rt_v4_lean_out" <<'PY'
+import re, sys
+out = sys.argv[1]
+m = re.search(r"Lean WrelaRoundtripV4Bundle:\s*(\d+)\s+accepted,\s*(\d+)\s+mutations rejected", out)
+if not m:
+    raise SystemExit(f"FAIL [roundtrip]: could not parse WrelaCI.Roundtrip --v4 output:\n{out}")
+acc, rej = int(m.group(1)), int(m.group(2))
+if acc < 5 or rej < 60:
+    raise SystemExit(f"FAIL [roundtrip]: expected >=5 v4 accepted and >=60 mutations rejected, got {acc} accepted, {rej} rejected")
+print(f"  OK  WrelaCI.Roundtrip --v4 differential corpus verified ({acc} accepted, {rej} mutations rejected)")
 PY
 
   echo "  OK  Tier 0A lex_roundtrip_tests passed live (41/41 + adversarial rejections)"
