@@ -293,6 +293,7 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
             "--spec",
             "--solution-lean",
             "--solution-export",
+            "--prooflib",
             "--stdlib",
             "--cas",
             "--root",
@@ -321,8 +322,11 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
     let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
     let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
     reject_unlowered_v3_behavior(&checked, "refute")?;
-    let loaded_stdlib =
-        load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
+    if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
+        return Err("specify at most one of --prooflib or --stdlib, not both".into());
+    }
+    let prooflib_arg = f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib"));
+    let loaded_stdlib = load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
 
     let (challenge_lean, req_const) = if checked.v3_meta.has_v3_plus_behavior {
         let ch = checked
@@ -364,15 +368,20 @@ pub fn cmd_refute(args: &[String]) -> Result<(), String> {
         admit_args.push("--solution-export".to_string());
         admit_args.push(p.to_string());
     }
-    push_stdlib_mount_args(&mut admit_args, tmp.path(), "stdlib", &loaded_stdlib.mounts)?;
+    push_stdlib_mount_args(
+        &mut admit_args,
+        tmp.path(),
+        "prooflib",
+        &loaded_stdlib.mounts,
+    )?;
     if let Some(d) = loaded_stdlib.digest {
-        admit_args.push("--stdlib-digest".to_string());
+        admit_args.push("--prooflib-digest".to_string());
         admit_args.push(d.to_hex());
     }
     if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
-        let oob_path = tmp.path().join("stdlib_oob.bin");
-        fs::write(&oob_path, oob).map_err(|e| format!("failed to write stdlib OOB blob: {e}"))?;
-        admit_args.push("--stdlib-oob-blob".to_string());
+        let oob_path = tmp.path().join("prooflib_oob.bin");
+        fs::write(&oob_path, oob).map_err(|e| format!("failed to write prooflib OOB blob: {e}"))?;
+        admit_args.push("--prooflib-oob-blob".to_string());
         admit_args.push(oob_path.display().to_string());
     }
 

@@ -1051,6 +1051,22 @@ pub enum CasError {
         verdict: DominanceVerdict,
         reason: String,
     },
+    MigrationRequired {
+        head_path: PathBuf,
+        legacy_record_digest: Digest,
+        legacy_receipt_id: Option<Digest>,
+        reason: String,
+    },
+    MixedHeadKind {
+        path: PathBuf,
+        expected_kind: String,
+        actual_kind: String,
+        reason: String,
+    },
+    UnauthorizedNamespace {
+        package_name: String,
+        reason: String,
+    },
     MissingCompiler,
     InvalidInput(String),
 }
@@ -1110,6 +1126,39 @@ impl fmt::Display for CasError {
             Self::PromotionRejected { verdict, reason } => {
                 write!(f, "promotion rejected ({verdict:?}): {reason}")
             }
+            Self::MigrationRequired {
+                head_path,
+                legacy_record_digest,
+                legacy_receipt_id,
+                reason,
+            } => {
+                write!(
+                    f,
+                    "MigrationRequired at {} (legacy_record={legacy_record_digest}",
+                    head_path.display()
+                )?;
+                if let Some(rid) = legacy_receipt_id {
+                    write!(f, ", legacy_receipt={rid}")?;
+                }
+                write!(
+                    f,
+                    "): {reason}. Run `wrela migrate-stdlib-heads` (see docs/MIGRATING_STDLIB_TO_PROOFLIB.md)."
+                )
+            }
+            Self::MixedHeadKind {
+                path,
+                expected_kind,
+                actual_kind,
+                reason,
+            } => write!(
+                f,
+                "MixedHeadKind at {}: expected {expected_kind}, found {actual_kind}: {reason}",
+                path.display()
+            ),
+            Self::UnauthorizedNamespace {
+                package_name,
+                reason,
+            } => write!(f, "UnauthorizedNamespace for '{package_name}': {reason}"),
             Self::MissingCompiler => {
                 f.write_str("no verified Stage-2 compiler installed in .cas/heads/compiler")
             }
@@ -1128,8 +1177,9 @@ pub enum HeadSlot {
     Checker(Digest),
     Compiler,
     Stdlib,
+    Prooflib,
 }
-impl_str_enum!(InstallKind, "InstallKind", App => "app_head", Archive => "archive_head", Refutation => "refutation_head", Lift => "lift_head", Checker => "checker_head", Compiler => "compiler_head", Stdlib => "stdlib_head");
+impl_str_enum!(InstallKind, "InstallKind", App => "app_head", Archive => "archive_head", Refutation => "refutation_head", Lift => "lift_head", Checker => "checker_head", Compiler => "compiler_head", Stdlib => "stdlib_head", SpecStdlib => "spec_stdlib_head", Prooflib => "prooflib_head");
 impl HeadSlot {
     pub fn kind(&self) -> InstallKind {
         match self {
@@ -1139,7 +1189,8 @@ impl HeadSlot {
             Self::Lift(_) => InstallKind::Lift,
             Self::Checker(_) => InstallKind::Checker,
             Self::Compiler => InstallKind::Compiler,
-            Self::Stdlib => InstallKind::Stdlib,
+            Self::Stdlib => InstallKind::SpecStdlib,
+            Self::Prooflib => InstallKind::Prooflib,
         }
     }
     pub fn canonical_slot_key(&self) -> String {
@@ -1151,6 +1202,7 @@ impl HeadSlot {
             Self::Checker(d) => format!("checker/{d}"),
             Self::Compiler => "compiler".into(),
             Self::Stdlib => "stdlib".into(),
+            Self::Prooflib => "prooflib".into(),
         }
     }
     pub fn rel_path(&self) -> PathBuf {
@@ -1162,6 +1214,7 @@ impl HeadSlot {
             Self::Checker(d) => PathBuf::from("checker").join(d.to_hex()),
             Self::Compiler => PathBuf::from("compiler"),
             Self::Stdlib => PathBuf::from("stdlib"),
+            Self::Prooflib => PathBuf::from("prooflib"),
         }
     }
     pub fn parse_slot_key(raw: &str) -> Result<Self, CasError> {
@@ -1171,6 +1224,8 @@ impl HeadSlot {
             Ok(Self::Compiler)
         } else if s == "stdlib" {
             Ok(Self::Stdlib)
+        } else if s == "prooflib" {
+            Ok(Self::Prooflib)
         } else if let Some(h) = s.strip_prefix("app/") {
             BehaviorId::from_hex(h).map(Self::App).map_err(e)
         } else if let Some(h) = s.strip_prefix("archive/") {
@@ -1189,10 +1244,10 @@ impl HeadSlot {
     }
 }
 
-fn req_dig(v: &JsonValue, k: &str) -> Result<Digest, String> {
+pub(super) fn req_dig(v: &JsonValue, k: &str) -> Result<Digest, String> {
     Digest::from_hex(v.req_str(k)?).map_err(|e| e.to_string())
 }
-fn opt_digest(v: &JsonValue, k: &str) -> Result<Option<Digest>, String> {
+pub(super) fn opt_digest(v: &JsonValue, k: &str) -> Result<Option<Digest>, String> {
     match v.get(k) {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::Str(s)) => Digest::from_hex(s)
@@ -1201,7 +1256,7 @@ fn opt_digest(v: &JsonValue, k: &str) -> Result<Option<Digest>, String> {
         Some(_) => Err(format!("field '{k}' must be string or null")),
     }
 }
-fn parse_str_vec(v: &JsonValue, k: &str) -> Result<Vec<String>, String> {
+pub(super) fn parse_str_vec(v: &JsonValue, k: &str) -> Result<Vec<String>, String> {
     v.req_array(k)?
         .iter()
         .map(|i| {
@@ -1211,7 +1266,7 @@ fn parse_str_vec(v: &JsonValue, k: &str) -> Result<Vec<String>, String> {
         })
         .collect()
 }
-fn jopt(d: Option<Digest>) -> JsonValue {
+pub(super) fn jopt(d: Option<Digest>) -> JsonValue {
     d.map_or(JsonValue::Null, |v| JsonValue::Str(v.to_hex()))
 }
 
@@ -1309,7 +1364,7 @@ impl ChecksummedHead {
     }
 }
 
-impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", RefutationAdmission => "refutation_admission", LiftAdmission => "lift_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", StdlibAdmission => "stdlib_admission");
+impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", RefutationAdmission => "refutation_admission", LiftAdmission => "lift_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", StdlibAdmission => "stdlib_admission", SpecStdlibAdmission => "spec_stdlib_admission", ProoflibAdmission => "prooflib_admission");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptBody {
     pub schema_version: u64,

@@ -7,32 +7,13 @@ use std::path::Path;
 
 use wrela_admit::cas::{
     AdmissionReceipt, CasError, CasStore, CostBound, HeadSlot, InstallRecord, LiftReceipt,
-    MapElitesArchive, ReceiptBody, ReceiptKind, StdlibManifest, StdlibModuleEntry, sync_dir,
+    MapElitesArchive, ProoflibManifest, ReceiptBody, ReceiptKind, SpecStdlibManifest,
+    StdlibManifest, VerifiedLegacyStdlibRecord, VerifiedProoflibRecord, VerifiedSpecStdlibRecord,
+    sync_dir,
 };
 use wrela_admit::json::{JsonValue, parse_json};
-use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, target_cone_identity_digest};
+use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_admit::sha256::{BehaviorId, Digest};
-
-/// One resolved, SHA-256 verified stdlib module from `.cas/objects/`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedStdlibModule {
-    pub entry: StdlibModuleEntry,
-    pub source_bytes: Vec<u8>,
-    pub olean_bytes: Vec<u8>,
-    pub export_bytes: Vec<u8>,
-}
-
-/// Resolved verified stdlib DAG record with its head `(core_kernel_id, target_cone_id)` and receipt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedStdlibRecord {
-    pub record_digest: Digest,
-    pub receipt_id: Digest,
-    pub core_kernel_id: CoreKernelId,
-    pub target_cone_id: TargetConeId,
-    pub target_modules: Vec<String>,
-    pub manifest: StdlibManifest,
-    pub modules: Vec<VerifiedStdlibModule>,
-}
 
 /// Optional Stage-2 formally proved compiler manifest stored in `.cas/objects/<digest>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +147,15 @@ pub fn extract_canonical_blob_references(bytes: &[u8]) -> (Vec<Digest>, Vec<Dige
     if let Ok(archive) = MapElitesArchive::from_json(&val) {
         return (archive.referenced_receipts(), Vec::new());
     }
+    if let Ok(spec_stdlib) = SpecStdlibManifest::from_json(&val) {
+        return (spec_stdlib.non_export_blob_digests(), Vec::new());
+    }
+    if let Ok(prooflib) = ProoflibManifest::from_json(&val) {
+        return (
+            prooflib.non_export_blob_digests(),
+            prooflib.export_blob_digests(),
+        );
+    }
     if let Ok(stdlib) = StdlibManifest::from_json(&val) {
         return (
             stdlib.non_export_blob_digests(),
@@ -200,13 +190,22 @@ pub trait CasAdminExt {
         expected_core_kernel_id: Option<CoreKernelId>,
         repo_root: Option<&Path>,
     ) -> Result<VerifiedRefutationRecord, CasError>;
-    fn read_verified_stdlib_with_kernel(&self) -> Result<Option<VerifiedStdlibRecord>, CasError>;
-    fn read_verified_stdlib(&self) -> Result<Option<VerifiedStdlibRecord>, CasError>;
-    fn verify_verified_stdlib(
+    fn read_verified_prooflib(&self) -> Result<Option<VerifiedProoflibRecord>, CasError>;
+    fn verify_verified_prooflib(
         &self,
         expected_core_kernel_id: CoreKernelId,
         repo_root: Option<&Path>,
-    ) -> Result<Option<VerifiedStdlibRecord>, CasError>;
+    ) -> Result<Option<VerifiedProoflibRecord>, CasError>;
+    fn read_verified_spec_stdlib(&self) -> Result<Option<VerifiedSpecStdlibRecord>, CasError>;
+    fn verify_verified_spec_stdlib(
+        &self,
+        expected_core_kernel_id: CoreKernelId,
+    ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError>;
+    fn verify_legacy_proof_stdlib(
+        &self,
+        expected_core_kernel_id: Option<CoreKernelId>,
+        repo_root: Option<&Path>,
+    ) -> Result<Option<VerifiedLegacyStdlibRecord>, CasError>;
     fn verify_compiler_head(
         &self,
         expected_core_kernel_id: CoreKernelId,
@@ -344,126 +343,35 @@ impl CasAdminExt for CasStore {
         })
     }
 
-    fn read_verified_stdlib_with_kernel(&self) -> Result<Option<VerifiedStdlibRecord>, CasError> {
-        let lock = self.lock_shared()?;
-        let slot = HeadSlot::Stdlib;
-        self.check_slot_not_orphaned_with_lock(
-            lock.as_ref(),
-            &slot,
-            ReceiptKind::StdlibAdmission,
-            |_| true,
-            None,
-        )?;
-        let Some(head) = self.read_head(&slot)? else {
-            return Ok(None);
-        };
-        let chain = self.verify_install_chain(&slot, head.record_digest)?;
-        let head_rec = &chain[0].1;
-        let receipt_id = head_rec.target_digest;
-        let receipt = self.get_verified_receipt(receipt_id)?;
-        self.verify_receipt_canonical_copy(&receipt)?;
-        if receipt.body.kind != ReceiptKind::StdlibAdmission {
-            return Err(CasError::CorruptReceipt {
-                path: self.receipt_path(receipt_id),
-                reason: format!("stdlib head target {receipt_id} is not a StdlibAdmission receipt"),
-            });
-        }
-        if receipt.body.core_kernel_id != head_rec.core_kernel_id {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: head_rec.core_kernel_id,
-                actual: receipt.body.core_kernel_id,
-                context: format!("stdlib receipt {receipt_id}"),
-            });
-        }
-        if receipt.body.target_cone_id != head_rec.target_cone_id {
-            return Err(CasError::TargetConeIdMismatch {
-                expected: head_rec.target_cone_id,
-                actual: receipt.body.target_cone_id,
-                target_modules: receipt.body.target_modules.clone(),
-                context: format!("stdlib receipt {receipt_id}"),
-            });
-        }
-        self.verify_receipt_checker_trust(&receipt, Some(head_rec.core_kernel_id))?;
-
-        let man_digest = receipt
-            .body
-            .stdlib_digest
-            .ok_or_else(|| CasError::CorruptReceipt {
-                path: self.receipt_path(receipt_id),
-                reason: "StdlibAdmission receipt missing stdlib_digest".to_string(),
-            })?;
-        let val = self.get_verified_json_object(man_digest)?;
-        let manifest =
-            StdlibManifest::from_json(&val).map_err(|reason| CasError::CorruptRecord {
-                digest: man_digest,
-                reason,
-            })?;
-
-        let mut modules = Vec::with_capacity(manifest.modules.len());
-        for entry in &manifest.modules {
-            let source_bytes = self.get_verified_object(entry.source_digest)?;
-            let olean_bytes = self.get_verified_object(entry.olean_digest)?;
-            let export_bytes = self.get_verified_export_object(entry.export_digest)?;
-            modules.push(VerifiedStdlibModule {
-                entry: entry.clone(),
-                source_bytes,
-                olean_bytes,
-                export_bytes,
-            });
-        }
-        Ok(Some(VerifiedStdlibRecord {
-            record_digest: head.record_digest,
-            receipt_id,
-            core_kernel_id: head_rec.core_kernel_id,
-            target_cone_id: head_rec.target_cone_id,
-            target_modules: receipt.body.target_modules,
-            manifest,
-            modules,
-        }))
+    fn read_verified_prooflib(&self) -> Result<Option<VerifiedProoflibRecord>, CasError> {
+        self.verify_prooflib_head(None, None)
     }
 
-    fn read_verified_stdlib(&self) -> Result<Option<VerifiedStdlibRecord>, CasError> {
-        self.read_verified_stdlib_with_kernel()
-    }
-
-    fn verify_verified_stdlib(
+    fn verify_verified_prooflib(
         &self,
         expected_core_kernel_id: CoreKernelId,
         repo_root: Option<&Path>,
-    ) -> Result<Option<VerifiedStdlibRecord>, CasError> {
-        let Some(rec) = self.read_verified_stdlib_with_kernel()? else {
-            return Ok(None);
-        };
-        if rec.core_kernel_id != expected_core_kernel_id {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: expected_core_kernel_id,
-                actual: rec.core_kernel_id,
-                context: "verified stdlib head".to_string(),
-            });
-        }
-        if !rec.target_cone_id.is_empty() {
-            let root = repo_root.ok_or_else(|| {
-                CasError::InvalidInput(format!(
-                    "cannot verify non-empty stdlib target_cone_id {} without repo_root",
-                    rec.target_cone_id
-                ))
-            })?;
-            let live_cone =
-                target_cone_identity_digest(root, &rec.target_modules).map_err(|e| {
-                    CasError::InvalidInput(format!(
-                        "failed to recompute stdlib target_cone_id: {e}"
-                    ))
-                })?;
-            if live_cone != rec.target_cone_id {
-                return Err(CasError::TargetConeIdMismatch {
-                    expected: live_cone,
-                    actual: rec.target_cone_id,
-                    target_modules: rec.target_modules.clone(),
-                    context: "verified stdlib head".to_string(),
-                });
-            }
-        }
-        Ok(Some(rec))
+    ) -> Result<Option<VerifiedProoflibRecord>, CasError> {
+        self.verify_prooflib_head(Some(expected_core_kernel_id), repo_root)
+    }
+
+    fn read_verified_spec_stdlib(&self) -> Result<Option<VerifiedSpecStdlibRecord>, CasError> {
+        self.verify_spec_stdlib_head(None)
+    }
+
+    fn verify_verified_spec_stdlib(
+        &self,
+        expected_core_kernel_id: CoreKernelId,
+    ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError> {
+        self.verify_spec_stdlib_head(Some(expected_core_kernel_id))
+    }
+
+    fn verify_legacy_proof_stdlib(
+        &self,
+        expected_core_kernel_id: Option<CoreKernelId>,
+        repo_root: Option<&Path>,
+    ) -> Result<Option<VerifiedLegacyStdlibRecord>, CasError> {
+        self.verify_legacy_stdlib_head(expected_core_kernel_id, repo_root)
     }
 
     fn verify_compiler_head(
@@ -567,8 +475,10 @@ impl CasAdminExt for CasStore {
         let mut healthy_lift: BTreeMap<BehaviorId, (CoreKernelId, TargetConeId)> = BTreeMap::new();
         let mut healthy_chk: BTreeMap<Digest, CoreKernelId> = BTreeMap::new();
         let mut healthy_cmp: Option<CoreKernelId> = None;
-        let mut healthy_std: Option<(CoreKernelId, TargetConeId)> = None;
-        let mut live_stdlib_targets: BTreeSet<Digest> = BTreeSet::new();
+        let mut healthy_spec_std: Option<(CoreKernelId, TargetConeId)> = None;
+        let mut healthy_prooflib: Option<(CoreKernelId, TargetConeId)> = None;
+        let mut live_spec_stdlib_targets: BTreeSet<Digest> = BTreeSet::new();
+        let mut live_prooflib_targets: BTreeSet<Digest> = BTreeSet::new();
 
         for (slot, head) in &heads {
             let chain = self.verify_install_chain(slot, head.record_digest)?;
@@ -591,9 +501,15 @@ impl CasAdminExt for CasStore {
                     healthy_cmp = Some(hk);
                 }
                 HeadSlot::Stdlib => {
-                    healthy_std = Some((hk, hc));
+                    healthy_spec_std = Some((hk, hc));
                     for (_, rec) in &chain {
-                        live_stdlib_targets.insert(rec.target_digest);
+                        live_spec_stdlib_targets.insert(rec.target_digest);
+                    }
+                }
+                HeadSlot::Prooflib => {
+                    healthy_prooflib = Some((hk, hc));
+                    for (_, rec) in &chain {
+                        live_prooflib_targets.insert(rec.target_digest);
                     }
                 }
                 HeadSlot::Archive(_) => {}
@@ -629,12 +545,20 @@ impl CasAdminExt for CasStore {
                 ReceiptKind::CompilerAdmission => {
                     healthy_cmp.is_some_and(|h| r.body.core_kernel_id != h)
                 }
-                ReceiptKind::StdlibAdmission => {
-                    let anchored = live_stdlib_targets.contains(&r.receipt_id)
+                ReceiptKind::SpecStdlibAdmission => {
+                    let anchored = live_spec_stdlib_targets.contains(&r.receipt_id)
                         || r.body
                             .stdlib_digest
-                            .is_some_and(|m| live_stdlib_targets.contains(&m));
-                    let cross = healthy_std.is_some_and(|h| rid_pair != h);
+                            .is_some_and(|m| live_spec_stdlib_targets.contains(&m));
+                    let cross = healthy_spec_std.is_some_and(|h| rid_pair != h);
+                    anchored || cross
+                }
+                ReceiptKind::ProoflibAdmission | ReceiptKind::StdlibAdmission => {
+                    let anchored = live_prooflib_targets.contains(&r.receipt_id)
+                        || r.body
+                            .stdlib_digest
+                            .is_some_and(|m| live_prooflib_targets.contains(&m));
+                    let cross = healthy_prooflib.is_some_and(|h| rid_pair != h);
                     anchored || cross
                 }
             };
@@ -767,7 +691,10 @@ impl CasAdminExt for CasStore {
                     .is_some_and(|b| healthy_lift.contains_key(&b)),
                 ReceiptKind::CheckerAdmission => healthy_chk.contains_key(&r.body.bin_digest),
                 ReceiptKind::CompilerAdmission => healthy_cmp.is_some(),
-                ReceiptKind::StdlibAdmission => healthy_std.is_some(),
+                ReceiptKind::SpecStdlibAdmission => healthy_spec_std.is_some(),
+                ReceiptKind::ProoflibAdmission | ReceiptKind::StdlibAdmission => {
+                    healthy_prooflib.is_some()
+                }
             };
             if head_healthy {
                 let rpath = self.receipt_path(r.receipt_id);

@@ -254,7 +254,7 @@ pub fn verify_stdlib_via_admit(
         .map_err(|e| format!("failed to write staged stdlib source: {e}"))?;
 
     let mut args = vec![
-        "verify-stdlib".to_string(),
+        "verify-prooflib".to_string(),
         "--name".to_string(),
         lib_name.to_string(),
         "--source".to_string(),
@@ -362,7 +362,7 @@ pub fn verify_challenge_via_admit(
         args.push("--required-const".to_string());
         args.push(rc.clone());
     }
-    push_stdlib_mount_args(&mut args, tmp.path(), "stdlib", mounts)?;
+    push_stdlib_mount_args(&mut args, tmp.path(), "prooflib", mounts)?;
 
     let val = run_wrela_admit_json(&args)?;
     let solution_export = fs::read(&out_export)
@@ -418,7 +418,7 @@ pub fn try_proof_via_admit(
         root.display().to_string(),
         "--json".to_string(),
     ];
-    push_stdlib_mount_args(&mut args, tmp.path(), "stdlib", mounts)?;
+    push_stdlib_mount_args(&mut args, tmp.path(), "prooflib", mounts)?;
 
     let val = run_wrela_admit_json(&args)?;
     Ok(TryProofOutput {
@@ -505,7 +505,7 @@ pub fn admit_stage2_app_via_admit(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn install_stdlib_via_admit(
+pub fn install_prooflib_via_admit(
     root: &Path,
     cas_root: &Path,
     lib_name: &str,
@@ -520,11 +520,11 @@ pub fn install_stdlib_via_admit(
     expected_parent_record: Option<Digest>,
 ) -> Result<(Digest, Digest, usize), String> {
     validate_stdlib_module_name(lib_name)?;
-    let tmp = TempDirGuard::create("cli_install_stdlib")?;
+    let tmp = TempDirGuard::create("cli_install_prooflib")?;
     let src_path = tmp.path().join(format!("{lib_name}.lean"));
-    fs::write(&src_path, lib_bytes).map_err(|e| format!("failed to stage stdlib source: {e}"))?;
+    fs::write(&src_path, lib_bytes).map_err(|e| format!("failed to stage prooflib source: {e}"))?;
     let mut args = vec![
-        "install-stdlib".to_string(),
+        "install-prooflib".to_string(),
         "--name".to_string(),
         lib_name.to_string(),
         "--source".to_string(),
@@ -561,6 +561,44 @@ pub fn install_stdlib_via_admit(
     let rid = Digest::from_hex(val.req_str("receipt_id")?).map_err(|e| e.to_string())?;
     let cnt = usize::try_from(val.req_u64("module_count")?).map_err(|_| "module_count overflow")?;
     Ok((rec, rid, cnt))
+}
+
+pub fn migrate_stdlib_heads_via_admit(root: &Path, cas_root: &Path) -> Result<JsonValue, String> {
+    let args = vec![
+        "migrate-stdlib-heads".to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    run_wrela_admit_json(&args)
+}
+
+pub fn recover_prooflib_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    receipt_id: Digest,
+    reason: &str,
+    force_rollback: bool,
+) -> Result<Digest, String> {
+    let mut args = vec![
+        "recover-prooflib".to_string(),
+        "--receipt".to_string(),
+        receipt_id.to_hex(),
+        "--reason".to_string(),
+        reason.to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if force_rollback {
+        args.push("--force-rollback".to_string());
+    }
+    let val = run_wrela_admit_json(&args)?;
+    Digest::from_hex(val.req_str("install_record_digest")?).map_err(|e| e.to_string())
 }
 
 pub fn promote_via_admit(

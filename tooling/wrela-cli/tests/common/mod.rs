@@ -6,9 +6,10 @@ use std::fs;
 
 use wrela_admit::cas::{
     AdmissionReceipt, CasStore, ChecksummedHead, CompositionStyle, ControlStyle, CostBound,
-    CostVec, HeadSlot, InstallRecord, IsaProfile, LiftReceipt, MapElitesArchive, NicheKey,
-    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SizeBucket, StdlibManifest,
-    StdlibModuleEntry, atomic_write, is_zstd_bytes,
+    CostVec, HeadSlot, InstallKind, InstallRecord, IsaProfile, LiftReceipt, MapElitesArchive,
+    NicheKey, PROOFLIB_MANIFEST_SCHEMA_KIND, PROOFLIB_MANIFEST_SCHEMA_VERSION, ProoflibManifest,
+    ProoflibModuleEntry, ProoflibProvenance, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+    ReuseBucket, SizeBucket, StdlibManifest, StdlibModuleEntry, atomic_write, is_zstd_bytes,
 };
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_admit::sha256::{BehaviorId, Digest, sha256};
@@ -219,7 +220,7 @@ pub fn fix_admit_lift(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn fix_install_stdlib(
+pub fn fix_install_prooflib(
     cas: &CasStore,
     module_name: &str,
     source_bytes: &[u8],
@@ -237,6 +238,109 @@ pub fn fix_install_stdlib(
     cone_id: TargetConeId,
     target_modules: Vec<String>,
 ) -> (Digest, Digest) {
+    let sd = fix_put_obj(cas, source_bytes);
+    let od = fix_put_obj(cas, olean_bytes);
+    let ed = fix_put_export(cas, export_bytes);
+    let man = ProoflibManifest {
+        schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
+        schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
+        modules: vec![ProoflibModuleEntry {
+            module_name: module_name.into(),
+            source_digest: sd,
+            olean_digest: od,
+            export_digest: ed,
+            const_names,
+            deps,
+            library_size,
+            core_kernel_id: kid,
+            target_cone_id: cone_id,
+            target_modules: target_modules.clone(),
+        }],
+        core_kernel_id: kid,
+        target_cone_id: cone_id,
+        target_modules: target_modules.clone(),
+        provenance: ProoflibProvenance {
+            label: module_name.into(),
+            spec_behavior_ids,
+            mdl_before_total: mdl_before,
+            mdl_after_total: mdl_after,
+            mdl_saved_units: mdl_saved,
+            migrated_from_legacy_receipt: None,
+            migrated_from_legacy_manifest: None,
+            migrated_from_legacy_record: None,
+        },
+    };
+    let md = fix_put_obj(cas, &man.to_json().to_canonical_string().into_bytes());
+    let k = kernel_names.len() as u64;
+    let body = ReceiptBody {
+        schema_version: 3,
+        kind: ReceiptKind::ProoflibAdmission,
+        behavior_id: None,
+        deploy_id: None,
+        core_kernel_id: kid,
+        target_cone_id: cone_id,
+        target_modules,
+        checker_mode: "root".into(),
+        sandboxed: true,
+        spec_digest: None,
+        bin_digest: sd,
+        challenge_export_digest: None,
+        proof_export_digest: Some(ed),
+        solution_source_digest: Some(sd),
+        stdlib_digest: Some(md),
+        cost_bound: CostBound::zero(),
+        min_n: 1,
+        representative_n: 1,
+        representative_cost: CostVec::default(),
+        code_bytes: source_bytes.len() as u64,
+        composition_style: CompositionStyle::Standalone,
+        niche: NicheKey {
+            control_style: ControlStyle::Branchless,
+            isa_profile: IsaProfile::Rv64I,
+            size_bucket: SizeBucket::Tiny,
+            reuse_bucket: ReuseBucket::StdlibBacked,
+            composition_style: CompositionStyle::Standalone,
+        },
+        kernels_ok: k,
+        kernels_total: k,
+        kernel_names,
+    };
+    let rid = fix_put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)));
+    let prev = cas
+        .read_head(&HeadSlot::Prooflib)
+        .unwrap()
+        .map(|h| h.record_digest);
+    let rd = fix_write_head(
+        cas,
+        &HeadSlot::Prooflib,
+        rid,
+        prev,
+        kid,
+        cone_id,
+        "fixture prooflib",
+    );
+    (rd, rid)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn fix_install_legacy_stdlib(
+    cas: &CasStore,
+    module_name: &str,
+    source_bytes: &[u8],
+    olean_bytes: &[u8],
+    export_bytes: &[u8],
+    const_names: Vec<String>,
+    deps: Vec<String>,
+    library_size: u64,
+    spec_behavior_ids: Vec<BehaviorId>,
+    mdl_before: u64,
+    mdl_after: u64,
+    mdl_saved: u64,
+    kernel_names: Vec<String>,
+    kid: CoreKernelId,
+    cone_id: TargetConeId,
+    target_modules: Vec<String>,
+) -> (Digest, Digest, Digest) {
     let sd = fix_put_obj(cas, source_bytes);
     let od = fix_put_obj(cas, olean_bytes);
     let ed = fix_put_export(cas, export_bytes);
@@ -296,14 +400,24 @@ pub fn fix_install_stdlib(
         .read_head(&HeadSlot::Stdlib)
         .unwrap()
         .map(|h| h.record_digest);
-    let rd = fix_write_head(
-        cas,
-        &HeadSlot::Stdlib,
-        rid,
-        prev,
-        kid,
-        cone_id,
-        "fixture stdlib",
-    );
-    (rd, rid)
+    let rec = InstallRecord {
+        schema_version: 2,
+        kind: InstallKind::Stdlib,
+        slot: "stdlib".into(),
+        target_digest: rid,
+        prev_record_digest: prev,
+        core_kernel_id: kid,
+        target_cone_id: cone_id,
+        reason: "fixture legacy stdlib".into(),
+    };
+    let rd = fix_put_obj(cas, &rec.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&HeadSlot::Stdlib),
+        ChecksummedHead::new("stdlib", rd)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    (rd, rid, md)
 }

@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wrela_admit::cas::{
     AdmissionReceipt, CasError, CasStore, ChecksummedHead, CompositionStyle, ControlStyle,
     CostBound, CostVec, HeadSlot, InstallRecord, IsaProfile, MapElitesArchive, NicheKey,
-    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SizeBucket, StdlibManifest,
-    StdlibModuleEntry, atomic_write, classify_rv64_niche,
+    PROOFLIB_MANIFEST_SCHEMA_KIND, PROOFLIB_MANIFEST_SCHEMA_VERSION, ProoflibManifest,
+    ProoflibModuleEntry, ProoflibProvenance, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+    ReuseBucket, SizeBucket, atomic_write, classify_rv64_niche,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
@@ -234,7 +235,7 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
     );
     assert!(store.read_archive(bid).unwrap().is_some());
 
-    // 2. Stdlib verification + 1-byte .olean tamper + GC retention.
+    // 2. Prooflib verification + 1-byte .olean tamper + GC retention.
     let s_src = b"theorem ok : True := trivial\n";
     let s_ol = b"ADMIN_OLEAN_BYTES";
     let s_exp = b"{\"mod\":\"AdminLib\"}\n";
@@ -243,9 +244,10 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
         fix_put_obj(&store, s_ol),
         fix_put_export(&store, s_exp),
     );
-    let man = StdlibManifest {
-        schema_version: 2,
-        modules: vec![StdlibModuleEntry {
+    let man = ProoflibManifest {
+        schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
+        schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
+        modules: vec![ProoflibModuleEntry {
             module_name: "AdminLib".into(),
             source_digest: sd,
             olean_digest: od,
@@ -253,17 +255,29 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
             const_names: vec!["AdminLib.ok".into()],
             deps: Vec::new(),
             library_size: 10,
+            core_kernel_id: kid1,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
         }],
-        spec_behavior_ids: vec![bid],
-        mdl_before_total: 200,
-        mdl_after_total: 100,
-        mdl_saved_units: 100,
+        core_kernel_id: kid1,
+        target_cone_id: TargetConeId::empty(),
+        target_modules: Vec::new(),
+        provenance: ProoflibProvenance {
+            label: "AdminLib".into(),
+            spec_behavior_ids: vec![bid],
+            mdl_before_total: 200,
+            mdl_after_total: 100,
+            mdl_saved_units: 100,
+            migrated_from_legacy_receipt: None,
+            migrated_from_legacy_manifest: None,
+            migrated_from_legacy_record: None,
+        },
     };
     let md = fix_put_obj(&store, &man.to_json().to_canonical_string().into_bytes());
     let std_rcpt = AdmissionReceipt::new(
         ReceiptBody {
             schema_version: 3,
-            kind: ReceiptKind::StdlibAdmission,
+            kind: ReceiptKind::ProoflibAdmission,
             behavior_id: None,
             deploy_id: None,
             core_kernel_id: kid1,
@@ -299,24 +313,24 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
     let stdlib_rid = fix_put_receipt(&store, &std_rcpt);
     fix_write_head(
         &store,
-        &HeadSlot::Stdlib,
+        &HeadSlot::Prooflib,
         stdlib_rid,
         None,
         kid1,
         TargetConeId::empty(),
-        "fixture stdlib",
+        "fixture prooflib",
     );
-    let verified_std = store.verify_verified_stdlib(kid1, None).unwrap().unwrap();
+    let verified_std = store.verify_verified_prooflib(kid1, None).unwrap().unwrap();
     assert_eq!(verified_std.modules.len(), 1);
     assert!(matches!(
-        store.verify_verified_stdlib(kid2, None),
+        store.verify_verified_prooflib(kid2, None),
         Err(CasError::CoreKernelIdMismatch { .. })
     ));
     let op = store.object_path(verified_std.modules[0].entry.olean_digest);
     let orig_o = fs::read(&op).unwrap();
     fs::write(&op, b"TAMPERED_OLEAN").unwrap();
     assert!(matches!(
-        store.verify_verified_stdlib(kid1, None),
+        store.verify_verified_prooflib(kid1, None),
         Err(CasError::CorruptObject { .. })
     ));
     fs::write(&op, &orig_o).unwrap();

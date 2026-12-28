@@ -7,7 +7,7 @@ mod challenge;
 mod comparator;
 mod lex_roundtrip;
 mod spec_bind;
-use crate::cas_write::StdlibModulePayload;
+use crate::cas_write::{ProoflibModulePayload, SpecStdlibPackagePayload};
 use crate::challenge::{
     ALLOWED_REFUTE_CONSTS, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CHECKER_DEF_NAMES,
     CHECKER_THEOREM_NAMES, COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, LIFT_DEF_NAMES,
@@ -28,14 +28,16 @@ use std::time::Instant;
 use std::{env, fs};
 use wrela_admit::cas::{
     AdmissionReceipt, CasStore, CompositionStyle, ControlStyle, CostBound, IsaProfile, LiftReceipt,
-    NicheKey, ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SizeBucket,
-    classify_rv64_niche, validate_stdlib_module_name,
+    NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind,
+    ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SizeBucket,
+    classify_rv64_niche, reject_path_overlapping_cas, validate_spec_package_name,
+    validate_spec_version, validate_stdlib_module_name,
 };
 use wrela_admit::elf::{
     MAX_INPUT_WORDS, decode_program_bytes, encode_program_bytes, read_program_file,
     read_program_file_with_zkr, run_compiler_qemu, run_pure_qemu,
 };
-use wrela_admit::json::JsonValue;
+use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{
     CoreKernelId, TargetConeId, compute_core_kernel_identity, compute_target_cone_identity,
     core_kernel_identity_digest,
@@ -441,9 +443,60 @@ fn cmd_verify_roundtrip(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+fn parse_prooflib_mounts(f: &Flags) -> Result<Vec<StdlibMount>, String> {
+    let mut oleans = Vec::new();
+    oleans.extend_from_slice(f.all("--prooflib-olean"));
+    oleans.extend_from_slice(f.all("--stdlib-olean"));
+    let mut sources = Vec::new();
+    sources.extend_from_slice(f.all("--prooflib-source"));
+    sources.extend_from_slice(f.all("--stdlib-source"));
+    parse_stdlib_mounts(&oleans, &sources)
+}
+fn resolve_prooflib_digest_and_oob(f: &Flags) -> Result<(Option<Digest>, Option<Vec<u8>>), String> {
+    let (p_dig, s_dig) = (
+        f.opt_digest("--prooflib-digest")?,
+        f.opt_digest("--stdlib-digest")?,
+    );
+    let dig = match (p_dig, s_dig) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(format!(
+                "conflicting --prooflib-digest ({a}) and --stdlib-digest ({b})"
+            ));
+        }
+        (Some(a), _) => Some(a),
+        (None, b) => b,
+    };
+    let (p_oob, s_oob) = (
+        f.opt_bytes("--prooflib-oob-blob")?,
+        f.opt_bytes("--stdlib-oob-blob")?,
+    );
+    let oob = match (p_oob, s_oob) {
+        (Some(_), Some(_)) => {
+            return Err("cannot specify both --prooflib-oob-blob and --stdlib-oob-blob".into());
+        }
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    };
+    check_stdlib_oob(dig, oob.as_deref())?;
+    Ok((dig, oob))
+}
+fn merged_flags(f: &Flags, primary: &str, legacy: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    out.extend_from_slice(f.all(primary));
+    out.extend_from_slice(f.all(legacy));
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecoverTarget {
+    Auto,
+    SpecStdlib,
+    Prooflib,
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("usage: wrela-admit <admit|admit-stage2-app|admit-checker|admit-compiler|refute|lift|install-stdlib|promote|recover|recover-stdlib|verify-stdlib|verify-challenge|verify-roundtrip|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
+        return Err("usage: wrela-admit <admit|admit-stage2-app|admit-checker|admit-compiler|refute|lift|install-prooflib|install-spec-stdlib|migrate-stdlib-heads|promote|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-roundtrip|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
     };
     if first.starts_with("--") {
         return cmd_admit(args);
@@ -456,11 +509,15 @@ fn run(args: &[String]) -> Result<(), String> {
         "admit-compiler" => cmd_admit_compiler(r),
         "refute" => cmd_refute(r),
         "lift" => cmd_lift(r),
-        "install-stdlib" => cmd_install_stdlib(r),
+        "install-prooflib" => cmd_install_prooflib(r),
+        "install-spec-stdlib" => cmd_install_spec_stdlib(r),
+        "install-stdlib" => Err("subcommand 'install-stdlib' has been split: use 'install-prooflib' for Lean proof libraries (.cas/heads/prooflib) or 'install-spec-stdlib' for curated .wrela spec packages (.cas/heads/stdlib)".into()),
+        "migrate-stdlib-heads" => cmd_migrate_stdlib_heads(r),
         "promote" => cmd_promote(r),
-        "recover" => cmd_recover(r, false),
-        "recover-stdlib" => cmd_recover(r, true),
-        "verify-stdlib" => cmd_verify_stdlib(r),
+        "recover" => cmd_recover(r, RecoverTarget::Auto),
+        "recover-stdlib" => cmd_recover(r, RecoverTarget::SpecStdlib),
+        "recover-prooflib" => cmd_recover(r, RecoverTarget::Prooflib),
+        "verify-prooflib" | "verify-stdlib" => cmd_verify_stdlib(r),
         "verify-challenge" => cmd_verify_challenge(r),
         "verify-roundtrip" => cmd_verify_roundtrip(r),
         "sync-oleans" => cmd_sync_oleans(r),
@@ -519,6 +576,8 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
         &[
             "--challenge-lean",
             "--solution-lean",
+            "--prooflib-olean",
+            "--prooflib-source",
             "--stdlib-olean",
             "--stdlib-source",
             "--root",
@@ -529,7 +588,7 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
         &resolve_root(f.get("--root")),
         &f.read_str("--challenge-lean")?,
         &f.read_str("--solution-lean")?,
-        &parse_stdlib_mounts(f.all("--stdlib-olean"), f.all("--stdlib-source"))?,
+        &parse_prooflib_mounts(&f)?,
     )
     .map_err(|e| e.to_string())?;
     print_json(vec![
@@ -588,6 +647,8 @@ fn cmd_verify_challenge(args: &[String]) -> Result<(), String> {
             "--defs",
             "--theorems",
             "--required-const",
+            "--prooflib-olean",
+            "--prooflib-source",
             "--stdlib-olean",
             "--stdlib-source",
             "--out-export",
@@ -599,7 +660,7 @@ fn cmd_verify_challenge(args: &[String]) -> Result<(), String> {
         f.read_str("--challenge-lean")?,
         f.opt_str("--solution-lean")?,
         f.opt_bytes("--solution-export")?,
-        parse_stdlib_mounts(f.all("--stdlib-olean"), f.all("--stdlib-source"))?,
+        parse_prooflib_mounts(&f)?,
     );
     let defs: Vec<&str> = f
         .get("--defs")
@@ -702,6 +763,12 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             "--composition-style",
             "--checker",
             "--checker-wire-file",
+            "--prooflib-olean",
+            "--prooflib-source",
+            "--prooflib-digest",
+            "--prooflib-oob-blob",
+            "--prooflib-const-name",
+            "--prooflib-target-module",
             "--stdlib-olean",
             "--stdlib-source",
             "--stdlib-digest",
@@ -740,10 +807,11 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     );
     if !checker_raw.eq_ignore_ascii_case("root") {
         if f.get("--stdlib-oob-blob").is_some()
+            || f.get("--prooflib-oob-blob").is_some()
             || f.has("--allow-zkr")
             || style == CompositionStyle::Modular
         {
-            return Err("forbidden option in K1 checker mode (--stdlib-oob-blob, --allow-zkr, or modular style)".into());
+            return Err("forbidden option in K1 checker mode (--prooflib-oob-blob, --stdlib-oob-blob, --allow-zkr, or modular style)".into());
         }
         let (bin_bytes, words) = read_program_file_with_zkr(Path::new(f.req("--bin")?), false)
             .map_err(|e| e.to_string())?;
@@ -830,14 +898,14 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     let (bin_d, ch) = (sha256(&bin_bytes), f.read_str("--challenge-lean")?);
     let is_ext = validate_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
-    let (sol, exp, mounts, std_d, std_oob) = (
+    let (sol, exp, mounts) = (
         f.opt_str("--solution-lean")?,
         f.opt_bytes("--solution-export")?,
-        parse_stdlib_mounts(f.all("--stdlib-olean"), f.all("--stdlib-source"))?,
-        f.opt_digest("--stdlib-digest")?,
-        f.opt_bytes("--stdlib-oob-blob")?,
+        parse_prooflib_mounts(&f)?,
     );
-    check_stdlib_oob(std_d, std_oob.as_deref())?;
+    let (std_d, std_oob) = resolve_prooflib_digest_and_oob(&f)?;
+    let lib_const_names = merged_flags(&f, "--prooflib-const-name", "--stdlib-const-name");
+    let lib_target_mods = merged_flags(&f, "--prooflib-target-module", "--stdlib-target-module");
     let mod_req: Option<&[&str]> = (style == CompositionStyle::Modular).then_some(&[
         "WrelaCore.Constitution.RelocatableContract",
         "WrelaCore.Constitution.relocatable_call_lemma",
@@ -859,16 +927,16 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let wall_ms = t0.elapsed().as_millis() as u64;
     check_kid_unchanged(&root, kid)?;
-    let uses_std = !f.all("--stdlib-const-name").is_empty()
+    let uses_std = !lib_const_names.is_empty()
         && export_references_any_const_from_roots(
             &art.solution_export,
             CHALLENGE_THEOREM_NAMES,
-            f.all("--stdlib-const-name"),
+            &lib_const_names,
         );
     let niche = classify_rv64_niche(&words, uses_std, style);
-    let (cone_id, tmods) = if uses_std && !f.all("--stdlib-target-module").is_empty() {
+    let (cone_id, tmods) = if uses_std && !lib_target_mods.is_empty() {
         let mut merged: BTreeSet<String> = art.target_modules.iter().cloned().collect();
-        merged.extend(f.all("--stdlib-target-module").iter().cloned());
+        merged.extend(lib_target_mods.iter().cloned());
         let cone = compute_target_cone_identity(&root, &merged.into_iter().collect::<Vec<_>>())
             .map_err(|e| e.to_string())?;
         (cone.target_cone_id, cone.modules)
@@ -1270,6 +1338,10 @@ fn cmd_refute(args: &[String]) -> Result<(), String> {
             "--required-const",
             "--solution-lean",
             "--solution-export",
+            "--prooflib-olean",
+            "--prooflib-source",
+            "--prooflib-digest",
+            "--prooflib-oob-blob",
             "--stdlib-olean",
             "--stdlib-source",
             "--stdlib-digest",
@@ -1304,14 +1376,12 @@ fn cmd_refute(args: &[String]) -> Result<(), String> {
         ));
     }
     validate_refute_challenge_source(&ch, req_const).map_err(|e| e.to_string())?;
-    let (sol, exp, mounts, std_d, std_oob) = (
+    let (sol, exp, mounts) = (
         f.opt_str("--solution-lean")?,
         f.opt_bytes("--solution-export")?,
-        parse_stdlib_mounts(f.all("--stdlib-olean"), f.all("--stdlib-source"))?,
-        f.opt_digest("--stdlib-digest")?,
-        f.opt_bytes("--stdlib-oob-blob")?,
+        parse_prooflib_mounts(&f)?,
     );
-    check_stdlib_oob(std_d, std_oob.as_deref())?;
+    let (std_d, std_oob) = resolve_prooflib_digest_and_oob(&f)?;
     let t0 = Instant::now();
     let art = verify_challenge_and_solution_impl(
         &root,
@@ -1566,7 +1636,7 @@ fn cmd_lift(args: &[String]) -> Result<(), String> {
     ]);
     Ok(())
 }
-fn cmd_install_stdlib(args: &[String]) -> Result<(), String> {
+fn cmd_install_prooflib(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(
         args,
         &[
@@ -1604,16 +1674,16 @@ fn cmd_install_stdlib(args: &[String]) -> Result<(), String> {
         parse_u64(f.get("--mdl-saved").unwrap_or("0"), "--mdl-saved")?,
     );
     let (parent_ws, mut parent_mounts, mut parent_tmods) = (
-        TempWorkspace::create("inst_stdlib_par").map_err(|e| e.to_string())?,
+        TempWorkspace::create("inst_prooflib_par").map_err(|e| e.to_string())?,
         Vec::new(),
         Vec::new(),
     );
     if append {
         let l = cas.lock_exclusive().map_err(|e| e.to_string())?;
-        let parent = cas_write::verify_parent_stdlib_locked(&cas, &l, kid, Some(&root))
+        let parent = cas_write::verify_parent_prooflib_locked(&cas, &l, kid, Some(&root))
             .map_err(|e| e.to_string())?;
         if parent.as_ref().map(|(rd, _, _)| *rd) != exp_parent {
-            return Err("concurrent modification on heads/stdlib during --append".into());
+            return Err("concurrent modification on heads/prooflib during --append".into());
         }
         if let Some((_, pr, man)) = parent {
             parent_tmods = pr.body.target_modules;
@@ -1648,9 +1718,9 @@ fn cmd_install_stdlib(args: &[String]) -> Result<(), String> {
         .iter()
         .map(|k| k.name.clone())
         .collect();
-    let (rd, rid, man) = cas_write::install_verified_stdlib(
+    let (rd, rid, man) = cas_write::install_verified_prooflib(
         &cas,
-        StdlibModulePayload {
+        ProoflibModulePayload {
             module_name: name,
             source_bytes: src.as_bytes(),
             olean_bytes: &art.olean_bytes,
@@ -1674,6 +1744,11 @@ fn cmd_install_stdlib(args: &[String]) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     print_json(vec![
+        ("head_slot", JsonValue::from("prooflib")),
+        (
+            "schema_kind",
+            JsonValue::from(PROOFLIB_MANIFEST_SCHEMA_KIND),
+        ),
         ("install_record_digest", JsonValue::Str(rd.to_hex())),
         ("receipt_id", JsonValue::Str(rid.to_hex())),
         ("module_count", JsonValue::from(man.modules.len())),
@@ -1687,6 +1762,223 @@ fn cmd_install_stdlib(args: &[String]) -> Result<(), String> {
     ]);
     Ok(())
 }
+
+fn cmd_install_spec_stdlib(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(
+        args,
+        &[
+            "--package",
+            "--version",
+            "--source",
+            "--dep",
+            "--author",
+            "--origin",
+            "--manifest-dir",
+            "--official-policy",
+            "--official-publisher-key",
+            "--expected-parent-record",
+            "--cas",
+            "--root",
+        ],
+        &["--append", "--claim-official-namespace", "--json"],
+    )?;
+    let (root, cas, kid) = f.cas_env()?;
+    let append = f.has("--append");
+    let exp_parent = f.opt_digest("--expected-parent-record")?;
+
+    let official_policy: Option<OfficialPublisherPolicy> = if let Some(pp) =
+        f.get("--official-policy")
+    {
+        let p = Path::new(pp);
+        reject_path_overlapping_cas(p, "--official-policy", cas.root(), false)?;
+        let raw =
+            fs::read_to_string(p).map_err(|e| format!("read --official-policy '{pp}': {e}"))?;
+        let val = parse_json(&raw).map_err(|e| format!("parse --official-policy '{pp}': {e}"))?;
+        Some(OfficialPublisherPolicy::from_json(&val)?)
+    } else {
+        None
+    };
+    let official_key_bytes: Option<Vec<u8>> = if let Some(kp) = f.get("--official-publisher-key") {
+        let p = Path::new(kp);
+        reject_path_overlapping_cas(p, "--official-publisher-key", cas.root(), false)?;
+        Some(fs::read(p).map_err(|e| format!("read --official-publisher-key '{kp}': {e}"))?)
+    } else {
+        None
+    };
+
+    struct OwnedSpecPkg {
+        package_name: String,
+        version: String,
+        source_bytes: Vec<u8>,
+        deps: Vec<String>,
+        author: String,
+        origin: String,
+        claim_official_namespace: bool,
+    }
+    let mut owned: Vec<OwnedSpecPkg> = Vec::new();
+    if let Some(dir_s) = f.get("--manifest-dir") {
+        if f.get("--package").is_some() || f.get("--source").is_some() {
+            return Err(
+                "cannot combine --manifest-dir with single-package --package/--source flags".into(),
+            );
+        }
+        let dir = Path::new(dir_s);
+        reject_path_overlapping_cas(dir, "--manifest-dir", cas.root(), true)?;
+        let man_path = dir.join("manifest.json");
+        let raw = fs::read_to_string(&man_path)
+            .map_err(|e| format!("read {}: {e}", man_path.display()))?;
+        let val = parse_json(&raw).map_err(|e| format!("parse {}: {e}", man_path.display()))?;
+        let default_author = f
+            .get("--author")
+            .or_else(|| val.get("author").and_then(JsonValue::as_str))
+            .unwrap_or("wrela-official")
+            .to_string();
+        let default_origin = f
+            .get("--origin")
+            .or_else(|| val.get("origin").and_then(JsonValue::as_str))
+            .unwrap_or("stdlib/")
+            .to_string();
+        for item in val.req_array("packages")? {
+            let pkg_name = item.req_str("package_name")?.to_string();
+            let _ = validate_spec_package_name(&pkg_name)?;
+            let version = item.req_str("version")?.to_string();
+            validate_spec_version(&version)?;
+            let rel = item.req_str("source_path")?;
+            if rel.starts_with('/') || rel.contains("..") || rel.contains('\\') {
+                return Err(format!("unsafe source_path '{rel}' in manifest.json"));
+            }
+            let src_path = dir.join(rel);
+            reject_path_overlapping_cas(&src_path, "spec package source", cas.root(), false)?;
+            let source_bytes = fs::read(&src_path)
+                .map_err(|e| format!("read spec source {}: {e}", src_path.display()))?;
+            let deps = item
+                .req_array("deps")?
+                .iter()
+                .map(|d| {
+                    d.as_str()
+                        .map(ToOwned::to_owned)
+                        .ok_or_else(|| "dep entry must be string".to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let claim_official = item
+                .get("official_namespace")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            owned.push(OwnedSpecPkg {
+                package_name: pkg_name,
+                version,
+                source_bytes,
+                deps,
+                author: item
+                    .get("author")
+                    .and_then(JsonValue::as_str)
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| default_author.clone()),
+                origin: item
+                    .get("origin")
+                    .and_then(JsonValue::as_str)
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| default_origin.clone()),
+                claim_official_namespace: claim_official,
+            });
+        }
+    } else {
+        let pkg_name = f.req("--package")?.to_string();
+        let _ = validate_spec_package_name(&pkg_name)?;
+        let version = f.get("--version").unwrap_or("1.0.0").to_string();
+        validate_spec_version(&version)?;
+        let src_p = Path::new(f.req("--source")?);
+        reject_path_overlapping_cas(src_p, "--source", cas.root(), false)?;
+        let source_bytes =
+            fs::read(src_p).map_err(|e| format!("read --source {}: {e}", src_p.display()))?;
+        owned.push(OwnedSpecPkg {
+            package_name: pkg_name,
+            version,
+            source_bytes,
+            deps: f.all("--dep").to_vec(),
+            author: f.get("--author").unwrap_or("user").to_string(),
+            origin: f.get("--origin").unwrap_or("local").to_string(),
+            claim_official_namespace: f.has("--claim-official-namespace"),
+        });
+    }
+
+    let payloads: Vec<SpecStdlibPackagePayload<'_>> = owned
+        .iter()
+        .map(|o| SpecStdlibPackagePayload {
+            package_name: &o.package_name,
+            version: &o.version,
+            source_bytes: &o.source_bytes,
+            deps: o.deps.clone(),
+            author: &o.author,
+            origin: &o.origin,
+            claim_official_namespace: o.claim_official_namespace,
+        })
+        .collect();
+
+    check_kid_unchanged(&root, kid)?;
+    let (rd, rid, md, man) = cas_write::install_verified_spec_stdlib(
+        &cas,
+        &payloads,
+        official_policy.as_ref(),
+        official_key_bytes.as_deref(),
+        kid,
+        append,
+        exp_parent,
+    )
+    .map_err(|e| e.to_string())?;
+    print_json(vec![
+        ("head_slot", JsonValue::from("stdlib")),
+        (
+            "schema_kind",
+            JsonValue::from(SPEC_STDLIB_MANIFEST_SCHEMA_KIND),
+        ),
+        ("install_record_digest", JsonValue::Str(rd.to_hex())),
+        ("receipt_id", JsonValue::Str(rid.to_hex())),
+        ("manifest_digest", JsonValue::Str(md.to_hex())),
+        ("package_count", JsonValue::from(man.packages.len())),
+        ("core_kernel_id", JsonValue::Str(kid.to_hex())),
+        ("manifest", man.to_json()),
+    ]);
+    Ok(())
+}
+
+fn cmd_migrate_stdlib_heads(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(args, &["--cas", "--root"], &["--json"])?;
+    let (root, cas, _kid) = f.cas_env()?;
+    let out = cas_write::migrate_stdlib_heads(&cas, Some(&root)).map_err(|e| e.to_string())?;
+    let opt_dig = |d: Option<Digest>| d.map_or(JsonValue::Null, |v| JsonValue::Str(v.to_hex()));
+    print_json(vec![
+        ("status", JsonValue::Str(out.status)),
+        ("migrated", JsonValue::Bool(out.migrated)),
+        (
+            "recovered_from_phase",
+            out.recovered_from_phase
+                .map_or(JsonValue::Null, |p| JsonValue::from(p.as_str())),
+        ),
+        (
+            "legacy_head_record_digest",
+            opt_dig(out.legacy_head_record_digest),
+        ),
+        ("legacy_receipt_id", opt_dig(out.legacy_receipt_id)),
+        (
+            "legacy_manifest_digest",
+            opt_dig(out.legacy_manifest_digest),
+        ),
+        (
+            "prooflib_record_digest",
+            opt_dig(out.prooflib_record_digest),
+        ),
+        ("prooflib_receipt_id", opt_dig(out.prooflib_receipt_id)),
+        (
+            "prooflib_manifest_digest",
+            opt_dig(out.prooflib_manifest_digest),
+        ),
+        ("module_count", JsonValue::from(out.module_count)),
+        ("lineage_len", JsonValue::from(out.lineage_len)),
+    ]);
+    Ok(())
+}
+
 fn cmd_promote(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(
         args,
@@ -1708,7 +2000,7 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
     ]);
     Ok(())
 }
-fn cmd_recover(args: &[String], force_stdlib: bool) -> Result<(), String> {
+fn cmd_recover(args: &[String], target: RecoverTarget) -> Result<(), String> {
     let f = Flags::parse(
         args,
         &[
@@ -1720,14 +2012,34 @@ fn cmd_recover(args: &[String], force_stdlib: bool) -> Result<(), String> {
             "--cas",
             "--root",
         ],
-        &["--compiler", "--stdlib", "--force-rollback", "--json"],
+        &[
+            "--compiler",
+            "--stdlib",
+            "--prooflib",
+            "--force-rollback",
+            "--json",
+        ],
     )?;
     let ((root, cas, kid), rid, force) = (
         f.cas_env()?,
         f.req_digest("--receipt")?,
         f.has("--force-rollback"),
     );
-    let (slot, rec) = if force_stdlib || f.has("--stdlib") {
+    let (slot, rec) = if target == RecoverTarget::Prooflib || f.has("--prooflib") {
+        (
+            "prooflib".into(),
+            cas_write::recover_prooflib_head(
+                &cas,
+                rid,
+                kid,
+                Some(&root),
+                f.get("--reason")
+                    .unwrap_or("explicit operator prooflib recovery"),
+                force,
+            )
+            .map_err(|e| e.to_string())?,
+        )
+    } else if target == RecoverTarget::SpecStdlib || f.has("--stdlib") {
         (
             "stdlib".into(),
             cas_write::recover_stdlib_head(
@@ -1736,7 +2048,7 @@ fn cmd_recover(args: &[String], force_stdlib: bool) -> Result<(), String> {
                 kid,
                 Some(&root),
                 f.get("--reason")
-                    .unwrap_or("explicit operator stdlib recovery"),
+                    .unwrap_or("explicit operator spec stdlib recovery"),
                 force,
             )
             .map_err(|e| e.to_string())?,

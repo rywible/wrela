@@ -992,7 +992,7 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
     .unwrap();
 
     let inst1 = run_admit(&[
-        "install-stdlib",
+        "install-prooflib",
         "--root",
         root.to_str().unwrap(),
         "--cas",
@@ -1005,7 +1005,7 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
     ]);
     assert!(
         inst1.status.success(),
-        "initial install-stdlib must succeed: {}",
+        "initial install-prooflib must succeed: {}",
         String::from_utf8_lossy(&inst1.stderr)
     );
     let j1 = parse_json(String::from_utf8_lossy(&inst1.stdout).trim()).unwrap();
@@ -1021,7 +1021,7 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
 
     let try_append = || {
         run_admit(&[
-            "install-stdlib",
+            "install-prooflib",
             "--root",
             root.to_str().unwrap(),
             "--cas",
@@ -1081,7 +1081,7 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
     let ok2 = try_append();
     assert!(
         ok2.status.success(),
-        "clean install-stdlib --append must succeed: {}",
+        "clean install-prooflib --append must succeed: {}",
         String::from_utf8_lossy(&ok2.stderr)
     );
     let j2 = parse_json(String::from_utf8_lossy(&ok2.stdout).trim()).unwrap();

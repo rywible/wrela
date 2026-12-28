@@ -1,0 +1,46 @@
+# Official Wrela Standard Specification Library: RabbitMQ boundary (`std.rabbitmq`).
+# Models at-least-once delivery with arbitrary duplicate redeliveries and reordering
+# under explicit [ASSUMED] broker contracts.
+
+vocab RabbitMQ {
+  label "RabbitMQ consume/ack port vocabulary with explicit [ASSUMED] at-least-once delivery"
+
+  struct RmqDelivery {
+    delivery_tag : U64,
+    msg_id : U64,
+    payload : U64
+  }
+
+  extern port rmq_broker {
+    label "RabbitMQ consumer channel with manual ACK and NACK-requeue"
+
+    effect rmq_ack(delivery_tag : U64)
+    effect rmq_nack_requeue(delivery_tag : U64)
+
+    event rmq_deliver(delivery_tag : U64, msg_id : U64, payload : U64)
+
+    assume "every delivered message carries a positive delivery_tag":
+      forall tag in 0..1000000:
+        forall msg in 0..64:
+          forall payload in 0..1000000:
+            always(rmq_deliver(tag, msg, payload) -> (tag > 0))
+
+    assume "at-least-once delivery guarantees un-ACKed messages are eventually ACKed or redelivered under some tag":
+      forall tag1 in 1..1000000:
+        forall msg in 0..64:
+          forall payload in 0..1000000:
+            always(
+              (rmq_deliver(tag1, msg, payload) && !rmq_ack(tag1))
+              -> eventually(
+                rmq_ack(tag1)
+                || (exists tag2 in 1..1000000: (tag2 != tag1 && rmq_deliver(tag2, msg, payload)))
+              )
+            )
+
+    assume "nack_requeue returns the message to the broker for future redelivery":
+      forall tag in 1..1000000:
+        always(
+          rmq_nack_requeue(tag) -> !rmq_ack(tag)
+        )
+  }
+}

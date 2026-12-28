@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use wrela_admit::cas::{
     CasError, CasStore, CompositionStyle, HeadSlot, InstallRecord, IsaProfile, LiftReceipt,
-    ReceiptKind, StdlibManifest, find_zstd_bin, is_zstd_bytes, zstd_decompress,
+    ProoflibManifest, ReceiptKind, SpecStdlibManifest, StdlibHeadStatus, StdlibManifest,
+    find_zstd_bin, is_zstd_bytes, zstd_decompress,
 };
 use wrela_admit::elf::{
     EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
@@ -63,18 +64,18 @@ use wrela_spec::{
 
 use crate::admit_exec::{
     promote_via_admit, push_stdlib_mount_args, recover_app_via_admit, recover_compiler_via_admit,
-    recover_stdlib_via_admit, resolve_lean_tools_via_admit, run_wrela_admit_json,
-    sync_oleans_via_admit, try_proof_via_admit, verify_stdlib_via_admit,
+    recover_prooflib_via_admit, recover_stdlib_via_admit, resolve_lean_tools_via_admit,
+    run_wrela_admit_json, sync_oleans_via_admit, try_proof_via_admit, verify_stdlib_via_admit,
 };
 use crate::cli::{
     ParsedFlags, enforce_target_isa_on_v2, find_on_path, load_and_check_spec,
-    materialize_verified_stdlib_mounts, min_n_for_spec, parse_pure_arrays_from_flags,
+    materialize_verified_prooflib_mounts, min_n_for_spec, parse_pure_arrays_from_flags,
     parse_pure_scalars_from_flags, parse_three_args, parse_u64_csv, parse_u64_token, print_help,
     reject_path_overlapping_any_cas, reject_unlowered_v3_behavior,
     reject_unverified_v3_deploy_clauses_on_v2, reject_v3_behavior_for_v2_only_path,
     representative_n_for_spec, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
 };
-use crate::cmd_distill::{cmd_distill, cmd_stdlib};
+use crate::cmd_distill::{cmd_distill, cmd_migrate_stdlib_heads, cmd_prooflib, cmd_stdlib};
 use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
 use crate::cmd_lifecycle::{
     cmd_admit_compiler, cmd_lift_receipt, cmd_refute, extended_spec_kind_str, spec_v3_meta_to_json,
@@ -120,11 +121,14 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "ls" => cmd_ls(rest),
         "inspect" => cmd_inspect(rest),
         "distill" => cmd_distill(rest),
+        "prooflib" => cmd_prooflib(rest),
         "stdlib" => cmd_stdlib(rest),
+        "migrate-stdlib-heads" => cmd_migrate_stdlib_heads(rest),
         "eval-compiler" => cmd_eval_compiler(rest),
         "gc" => cmd_gc(rest),
         "recover" => cmd_recover(rest),
         "recover-stdlib" => cmd_recover_stdlib(rest),
+        "recover-prooflib" => cmd_recover_prooflib(rest),
         other => Err(format!(
             "unknown subcommand '{other}' (run `wrela --help` for usage)"
         )),
@@ -375,7 +379,12 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
     }
 
     let stage2_compiler = cas.read_head(&HeadSlot::Compiler).ok().flatten();
-    let stdlib_head = cas.read_verified_stdlib().ok().flatten();
+    let prooflib_head = cas.read_verified_prooflib().ok().flatten();
+    let spec_stdlib_head = cas.read_verified_spec_stdlib().ok().flatten();
+    let stdlib_migration_required = matches!(
+        cas.inspect_stdlib_head_status(),
+        Ok(StdlibHeadStatus::LegacyProofHead { .. } | StdlibHeadStatus::MigrationInProgress { .. })
+    );
     let verified_heads = cas.list_verified_heads().unwrap_or_default();
     let checkers: Vec<String> = verified_heads
         .iter()
@@ -421,11 +430,22 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
                 },
             ),
             (
-                "verified_stdlib",
-                match &stdlib_head {
+                "verified_prooflib",
+                match &prooflib_head {
                     Some(rec) => rec.manifest.to_json(),
                     None => JsonValue::Null,
                 },
+            ),
+            (
+                "verified_spec_stdlib",
+                match &spec_stdlib_head {
+                    Some(rec) => rec.manifest.to_json(),
+                    None => JsonValue::Null,
+                },
+            ),
+            (
+                "stdlib_migration_required",
+                JsonValue::Bool(stdlib_migration_required),
             ),
             (
                 "verified_checkers",
@@ -456,8 +476,8 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
                 .unwrap_or_else(|| "none".to_string())
         );
         println!(
-            "Verified stdlib:             {}",
-            stdlib_head
+            "Verified prooflib:           {}",
+            prooflib_head
                 .map(|rec| rec
                     .manifest
                     .modules
@@ -466,6 +486,22 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
                     .collect::<Vec<_>>()
                     .join(", "))
                 .unwrap_or_else(|| "none".to_string())
+        );
+        println!(
+            "Verified spec stdlib:        {}",
+            spec_stdlib_head
+                .map(|rec| rec
+                    .manifest
+                    .packages
+                    .iter()
+                    .map(|p| p.package_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "))
+                .unwrap_or_else(|| if stdlib_migration_required {
+                    "MIGRATION REQUIRED (run `wrela migrate-stdlib-heads`)".to_string()
+                } else {
+                    "none".to_string()
+                })
         );
         println!("Verified K1 checkers:        {}", checkers.len());
     }
@@ -493,7 +529,7 @@ pub fn load_stdlib_modules_for_proof(
             return Err(format!("no .lean stdlib modules found at '{p}'"));
         }
 
-        if let Ok(Some(rec)) = cas.verify_verified_stdlib(kernel_id, Some(root))
+        if let Ok(Some(rec)) = cas.verify_verified_prooflib(kernel_id, Some(root))
             && rec.modules.len() == modules.len()
             && rec
                 .modules
@@ -504,7 +540,7 @@ pub fn load_stdlib_modules_for_proof(
                         && vm.entry.source_digest == to_admit_digest(sha256(bytes))
                 })
         {
-            let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
+            let (mounts, dir) = materialize_verified_prooflib_mounts(&rec)?;
             let const_names = rec.manifest.all_const_names();
             return Ok(LoadedStdlib {
                 mounts,
@@ -516,20 +552,20 @@ pub fn load_stdlib_modules_for_proof(
             });
         }
 
-        let dir = TempDirGuard::create("oob_stdlib")?;
+        let dir = TempDirGuard::create("oob_prooflib")?;
         let mut mounts = Vec::with_capacity(modules.len());
         let mut combined = Vec::new();
         let mut all_const_names = Vec::new();
         let mut target_mods = BTreeSet::new();
         for (name, bytes) in &modules {
             let lib_src = std::str::from_utf8(bytes)
-                .map_err(|e| format!("--stdlib module '{name}' is not valid UTF-8: {e}"))?;
+                .map_err(|e| format!("--prooflib module '{name}' is not valid UTF-8: {e}"))?;
             let art = verify_stdlib_via_admit(root, name, lib_src, &mounts).map_err(|e| {
-                format!("6-kernel paranoid verification failed for --stdlib '{name}': {e}")
+                format!("6-kernel paranoid verification failed for --prooflib '{name}': {e}")
             })?;
             let olean_path = dir.path().join(format!("{name}.olean"));
             fs::write(&olean_path, &art.olean_bytes)
-                .map_err(|e| format!("failed to write verified --stdlib .olean '{name}': {e}"))?;
+                .map_err(|e| format!("failed to write verified --prooflib .olean '{name}': {e}"))?;
             mounts.push(StdlibMount::from_olean_with_source(
                 name,
                 olean_path,
@@ -552,13 +588,13 @@ pub fn load_stdlib_modules_for_proof(
         });
     }
 
-    let active_verified = match cas.verify_verified_stdlib(kernel_id, Some(root)) {
+    let active_verified = match cas.verify_verified_prooflib(kernel_id, Some(root)) {
         Ok(v) => v,
         Err(CasError::CoreKernelIdMismatch { .. } | CasError::TargetConeIdMismatch { .. }) => None,
         Err(e) => return Err(e.to_string()),
     };
     if let Some(rec) = active_verified {
-        let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
+        let (mounts, dir) = materialize_verified_prooflib_mounts(&rec)?;
         let const_names = rec.manifest.all_const_names();
         return Ok(LoadedStdlib {
             mounts,
@@ -656,6 +692,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             "--checker",
             "--proof-payload",
             "--composition-style",
+            "--prooflib",
             "--stdlib",
             "--cas",
             "--root",
@@ -738,10 +775,11 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             reject_v3_behavior_for_v2_only_path(&checked, "admit --checker <k1_hash>")?;
             if f.flag_str("--solution-lean").is_some()
                 || f.flag_str("--solution-export").is_some()
+                || f.flag_str("--prooflib").is_some()
                 || f.flag_str("--stdlib").is_some()
             {
                 return Err(
-                    "conflicting flags: --checker <k1_hash> cannot be combined with --solution-lean, --solution-export, or --stdlib (use --proof-payload for K1 certificates or --checker root for Lean proofs)"
+                    "conflicting flags: --checker <k1_hash> cannot be combined with --solution-lean, --solution-export, --prooflib, or --stdlib (use --proof-payload for K1 certificates or --checker root for Lean proofs)"
                         .to_string(),
                 );
             }
@@ -837,8 +875,12 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             fs::write(&ch_path, &challenge_lean)
                 .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
 
+            if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
+                return Err("specify at most one of --prooflib or --stdlib, not both".to_string());
+            }
+            let prooflib_arg = f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib"));
             let loaded_stdlib =
-                load_stdlib_modules_for_proof(f.flag_str("--stdlib"), &cas, &root, kernel_id)?;
+                load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
 
             admit_args.push("--challenge-lean".to_string());
             admit_args.push(ch_path.display().to_string());
@@ -850,24 +892,29 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                 admit_args.push("--solution-export".to_string());
                 admit_args.push(p.to_string());
             }
-            push_stdlib_mount_args(&mut admit_args, tmp.path(), "stdlib", &loaded_stdlib.mounts)?;
+            push_stdlib_mount_args(
+                &mut admit_args,
+                tmp.path(),
+                "prooflib",
+                &loaded_stdlib.mounts,
+            )?;
             if let Some(d) = loaded_stdlib.digest {
-                admit_args.push("--stdlib-digest".to_string());
+                admit_args.push("--prooflib-digest".to_string());
                 admit_args.push(d.to_hex());
             }
             if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
-                let oob_path = tmp.path().join("stdlib_oob.bin");
+                let oob_path = tmp.path().join("prooflib_oob.bin");
                 fs::write(&oob_path, oob)
-                    .map_err(|e| format!("failed to write stdlib OOB blob: {e}"))?;
-                admit_args.push("--stdlib-oob-blob".to_string());
+                    .map_err(|e| format!("failed to write prooflib OOB blob: {e}"))?;
+                admit_args.push("--prooflib-oob-blob".to_string());
                 admit_args.push(oob_path.display().to_string());
             }
             for cn in &loaded_stdlib.const_names {
-                admit_args.push("--stdlib-const-name".to_string());
+                admit_args.push("--prooflib-const-name".to_string());
                 admit_args.push(cn.clone());
             }
             for tm in &loaded_stdlib.target_modules {
-                admit_args.push("--stdlib-target-module".to_string());
+                admit_args.push("--prooflib-target-module".to_string());
                 admit_args.push(tm.clone());
             }
 
@@ -2407,6 +2454,7 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
             "--bin",
             "--cost",
             "--solution-lean",
+            "--prooflib",
             "--stdlib",
             "--cas",
             "--root",
@@ -2436,35 +2484,39 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
     };
     let solution = fs::read_to_string(f.req_str("--solution-lean")?)
         .map_err(|e| format!("failed to read --solution-lean: {e}"))?;
-    // Match `wrela admit`: when `--stdlib` is omitted, automatically load the active verified
-    // stdlib DAG from `.cas/heads/stdlib` (if bound to the current `kernel_id`).
+    // Match `wrela admit`: when `--prooflib` is omitted, automatically load the active verified
+    // prooflib DAG from `.cas/heads/prooflib` (if bound to the current `kernel_id`).
+    if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
+        return Err("specify at most one of --prooflib or --stdlib, not both".to_string());
+    }
     let mut _cas_stdlib_guard: Option<TempDirGuard> = None;
-    let stdlib_mounts: Vec<StdlibMount> = match f.flag_str("--stdlib") {
-        Some(p) => collect_stdlib_sources(Path::new(p))
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|(name, bytes)| StdlibMount::from_source(name, bytes))
-            .collect(),
-        None => {
-            if let Ok(kid) = core_kernel_identity_digest(&root) {
-                match cas.verify_verified_stdlib(kid, Some(&root)) {
-                    Ok(Some(rec)) => {
-                        let (mounts, dir) = materialize_verified_stdlib_mounts(&rec)?;
-                        _cas_stdlib_guard = Some(dir);
-                        mounts
+    let stdlib_mounts: Vec<StdlibMount> =
+        match f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib")) {
+            Some(p) => collect_stdlib_sources(Path::new(p))
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(name, bytes)| StdlibMount::from_source(name, bytes))
+                .collect(),
+            None => {
+                if let Ok(kid) = core_kernel_identity_digest(&root) {
+                    match cas.verify_verified_prooflib(kid, Some(&root)) {
+                        Ok(Some(rec)) => {
+                            let (mounts, dir) = materialize_verified_prooflib_mounts(&rec)?;
+                            _cas_stdlib_guard = Some(dir);
+                            mounts
+                        }
+                        Ok(None)
+                        | Err(
+                            CasError::CoreKernelIdMismatch { .. }
+                            | CasError::TargetConeIdMismatch { .. },
+                        ) => Vec::new(),
+                        Err(e) => return Err(e.to_string()),
                     }
-                    Ok(None)
-                    | Err(
-                        CasError::CoreKernelIdMismatch { .. }
-                        | CasError::TargetConeIdMismatch { .. },
-                    ) => Vec::new(),
-                    Err(e) => return Err(e.to_string()),
+                } else {
+                    Vec::new()
                 }
-            } else {
-                Vec::new()
             }
-        }
-    };
+        };
 
     let rep = try_proof_via_admit(&root, &challenge, &solution, &stdlib_mounts)?;
 
@@ -2684,8 +2736,12 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
                                 ));
                             }
                             "install_record"
+                        } else if SpecStdlibManifest::from_json(&parsed).is_ok() {
+                            "spec_stdlib_manifest"
+                        } else if ProoflibManifest::from_json(&parsed).is_ok() {
+                            "prooflib_manifest"
                         } else if StdlibManifest::from_json(&parsed).is_ok() {
-                            "stdlib_manifest"
+                            "legacy_stdlib_manifest"
                         } else if VerifiedCompilerManifest::from_json(&parsed).is_ok() {
                             "verified_compiler_manifest"
                         } else if LiftReceipt::from_json(&parsed).is_ok() {
@@ -2870,16 +2926,27 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
         &["--spec", "--receipt", "--reason", "--cas", "--root"],
-        &["--stdlib", "--compiler", "--force-rollback", "--json"],
+        &[
+            "--stdlib",
+            "--prooflib",
+            "--compiler",
+            "--force-rollback",
+            "--json",
+        ],
     )?;
     f.ensure_no_positionals("recover")?;
     let mode_count = usize::from(f.flag_str("--spec").is_some())
         + usize::from(f.flag_bool("--stdlib"))
+        + usize::from(f.flag_bool("--prooflib"))
         + usize::from(f.flag_bool("--compiler"));
     if mode_count > 1 {
         return Err(
-            "specify exactly one of --spec <spec.wrela>, --stdlib, or --compiler".to_string(),
+            "specify exactly one of --spec <spec.wrela>, --stdlib, --prooflib, or --compiler"
+                .to_string(),
         );
+    }
+    if f.flag_bool("--prooflib") {
+        return recover_prooflib_with_flags(&f);
     }
     if f.flag_bool("--stdlib") {
         return recover_stdlib_with_flags(&f);
@@ -2929,6 +2996,49 @@ fn cmd_recover_stdlib(args: &[String]) -> Result<(), String> {
     )?;
     f.ensure_no_positionals("recover-stdlib")?;
     recover_stdlib_with_flags(&f)
+}
+
+fn cmd_recover_prooflib(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &["--receipt", "--reason", "--cas", "--root"],
+        &["--force-rollback", "--json"],
+    )?;
+    f.ensure_no_positionals("recover-prooflib")?;
+    recover_prooflib_with_flags(&f)
+}
+
+fn recover_prooflib_with_flags(f: &ParsedFlags) -> Result<(), String> {
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
+        .map_err(|e| format!("invalid --receipt digest: {e}"))?;
+    let reason = f
+        .flag_str("--reason")
+        .unwrap_or("explicit operator prooflib recovery");
+
+    let rec_digest = recover_prooflib_via_admit(
+        &root,
+        cas.root(),
+        to_admit_digest(receipt_id),
+        reason,
+        f.flag_bool("--force-rollback"),
+    )?;
+
+    if f.flag_bool("--json") {
+        let out = JsonValue::object(vec![
+            ("slot", JsonValue::from("prooflib")),
+            ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
+            ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
+        ]);
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Recovered verified prooflib head from receipt {} (record {})",
+            receipt_id, rec_digest
+        );
+    }
+    Ok(())
 }
 
 fn recover_compiler_with_flags(f: &ParsedFlags) -> Result<(), String> {

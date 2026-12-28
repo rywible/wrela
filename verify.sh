@@ -1195,17 +1195,19 @@ run_p9_distill_core_job() {
   printf '%s\n' "$stdlib_rcpt" > "$STAGE/p9_stdlib_rcpt"
   echo "  OK  MDL distill --append --jobs $dist_jobs WrelaRv64Lib: before=$(printf '%s' "$dist2_json" | json_get mdl.before_total) -> after=$(printf '%s' "$dist2_json" | json_get mdl.after_total) (saved=$(printf '%s' "$dist2_json" | json_get mdl.saved_units), receipt=${stdlib_rcpt:0:12}...)"
 
-  local stdlib_json
-  stdlib_json=$("$WRELA" stdlib --cas "$CAS" --json)
-  python3 - "$stdlib_json" <<'PY'
+  local prooflib_json
+  prooflib_json=$("$WRELA" prooflib --cas "$CAS" --json)
+  python3 - "$prooflib_json" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
 assert data["installed"] is True
-assert data["module_count"] == 2, f"expected 2-module stdlib DAG, got {data['module_count']}"
+assert data["head_slot"] == "prooflib"
+assert data["schema_kind"] == "wrela.prooflib_manifest.v1"
+assert data["module_count"] == 2, f"expected 2-module prooflib DAG, got {data['module_count']}"
 mods = data["manifest"]["modules"]
 assert mods[0]["module_name"] == "WrelaSymExec" and mods[0]["deps"] == []
 assert mods[1]["module_name"] == "WrelaRv64Lib" and "WrelaSymExec" in mods[1]["deps"]
-print(f"  OK  verified 2-module stdlib DAG: {mods[0]['module_name']} (deps={mods[0]['deps']}) -> {mods[1]['module_name']} (deps={mods[1]['deps']})")
+print(f"  OK  verified 2-module prooflib DAG: {mods[0]['module_name']} (deps={mods[0]['deps']}) -> {mods[1]['module_name']} (deps={mods[1]['deps']})")
 PY
 
   assert_fails_matching "distill SpamLib.lean (MDL fail)" "MDL|compress|not strictly smaller|larger|saved" \
@@ -1239,21 +1241,21 @@ run_p9_admit_stdlib_cheats_job() {
   local p9_argmin_cost
   p9_argmin_cost=$(tr -d ' \n\r' < "$STAGE/p6_search_argmin/cost.txt")
 
-  assert_fails_matching "admit --stdlib TrojanStdlib.lean" "macro|implemented_by|forbidden|paranoid|stdlib" \
+  assert_fails_matching "admit --prooflib TrojanStdlib.lean" "macro|implemented_by|forbidden|paranoid|stdlib|prooflib" \
     "$WRELA" admit \
       --spec specs/algorithms/search_argmin.wrela \
       --bin "$STAGE/p6_search_argmin/prog.bin" \
       --cost "$p9_argmin_cost" \
       --solution-lean "$troj_admit/Solution.lean" \
-      --stdlib "$CHEATS_DIR/TrojanStdlib.lean" \
+      --prooflib "$CHEATS_DIR/TrojanStdlib.lean" \
       --cas "$CHEAT_CAS"
-  assert_fails_matching "admit --stdlib EvilAdmitLib.lean" "axiom|backdoor|forbidden|paranoid|stdlib" \
+  assert_fails_matching "admit --prooflib EvilAdmitLib.lean" "axiom|backdoor|forbidden|paranoid|stdlib|prooflib" \
     "$WRELA" admit \
       --spec specs/algorithms/search_argmin.wrela \
       --bin "$STAGE/p6_search_argmin/prog.bin" \
       --cost "$p9_argmin_cost" \
       --solution-lean "$STAGE/p6_search_argmin/Solution.lean" \
-      --stdlib "$CHEATS_DIR/EvilAdmitLib.lean" \
+      --prooflib "$CHEATS_DIR/EvilAdmitLib.lean" \
       --cas "$CHEAT_CAS"
 
   echo "$(( $(date +%s) - t0 ))" > "$STAGE/p9_admit_cheats_done"
@@ -3340,16 +3342,16 @@ PY
   "$WRELA" gc --cas "$CAS" --json > /dev/null
   echo "  OK  missing archive head RecoveryRequired + recover"
 
-  # Missing stdlib head -> RecoveryRequired -> recover-stdlib (when Pillar 9 ran)
-  if [[ -n "$STDLIB_RCPT" && -f "$CAS/heads/stdlib" ]]; then
-    rm -f "$CAS/heads/stdlib"
-    assert_fails_matching "missing stdlib head -> RecoveryRequired on gc" "RecoveryRequired|recovery|stdlib" \
+  # Missing prooflib head -> RecoveryRequired -> recover-prooflib (when Pillar 9 ran)
+  if [[ -n "$STDLIB_RCPT" && -f "$CAS/heads/prooflib" ]]; then
+    rm -f "$CAS/heads/prooflib"
+    assert_fails_matching "missing prooflib head -> RecoveryRequired on gc" "RecoveryRequired|recovery|prooflib" \
       "$WRELA" gc --cas "$CAS"
-    "$WRELA" recover-stdlib --receipt "$STDLIB_RCPT" --reason "verify.sh stdlib recovery" --cas "$CAS" --json > /dev/null
-    STDLIB_AFTER=$("$WRELA" stdlib --cas "$CAS" --json)
-    assert_eq "stdlib restored (2 modules)" "$(printf '%s' "$STDLIB_AFTER" | json_get module_count)" "2"
+    "$WRELA" recover-prooflib --receipt "$STDLIB_RCPT" --reason "verify.sh prooflib recovery" --cas "$CAS" --json > /dev/null
+    PROOFLIB_AFTER=$("$WRELA" prooflib --cas "$CAS" --json)
+    assert_eq "prooflib restored (2 modules)" "$(printf '%s' "$PROOFLIB_AFTER" | json_get module_count)" "2"
     "$WRELA" gc --cas "$CAS" --json > /dev/null
-    echo "  OK  missing stdlib head RecoveryRequired + recover-stdlib (2-module DAG intact)"
+    echo "  OK  missing prooflib head RecoveryRequired + recover-prooflib (2-module DAG intact)"
   fi
 
   assert_scratch_clean "end of Pillar 14"
