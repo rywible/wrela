@@ -3184,7 +3184,7 @@ fn async_shadows_restart_sync_capability_denied_replay_digest_and_dedup() {
             if !blocked_once.swap(true, AtomicOrd::AcqRel) {
                 let start = std::time::Instant::now();
                 while !release_c.load(AtomicOrd::Acquire)
-                    && start.elapsed() < Duration::from_secs(5)
+                    && start.elapsed() < Duration::from_secs(30)
                 {
                     thread::sleep(Duration::from_millis(5));
                 }

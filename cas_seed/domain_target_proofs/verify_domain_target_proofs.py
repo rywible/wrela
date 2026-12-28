@@ -48,7 +48,10 @@ BINS_DIR = SUITE_DIR / "bins"
 sys.dont_write_bytecode = True
 if str(SUITE_DIR) not in sys.path:
     sys.path.insert(0, str(SUITE_DIR))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import parallel_six_kernels as p6k  # noqa: E402
 import rv64_bins  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -801,6 +804,8 @@ def get_lean_env() -> Tuple[str, str]:
 
 
 def build_audited_wrela_modules() -> None:
+    if p6k.should_skip_lake_build():
+        return
     cmd = ["lake", "build", *AUDITED_WRELA_MODULES]
     proc = subprocess.run(cmd, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if proc.returncode != 0:
@@ -904,41 +909,28 @@ def verify_single_proof_6kernel(
                 error=f"forbidden axioms in NDJSON export: {bad_axioms}",
             )
 
-        # Step D: 6-kernel verification via `lake check --paranoid --json --from-export`
+        # Step D: 6-kernel verification in parallel inside hardened `bwrap`
         ws_dir = outer_dir / "ws"
-        _make_check_workspace(ws_dir)
-        krc, kout, kerr, klimit = _run_bounded_capture(
-            ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
-            cwd=ws_dir,
-            timeout=600,
-            max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
-            max_stderr_bytes=MAX_LEAN_CAPTURE_BYTES,
-            merge_stderr=False,
-        )
-        if klimit is not None:
-            return KernelCheckResult(
-                target=target,
-                ok=False,
-                elapsed_s=time.monotonic() - t0,
-                axioms=axioms,
-                sandboxed=False,
-                check_axioms_judgement="capture_limit",
-                kernel_judgements={},
-                error=f"lake check aborted ({klimit}): stderr={kerr[-1000:]}",
-            )
-        raw_out = kout.strip()
         try:
-            payload = json.loads(raw_out)
-        except json.JSONDecodeError as exc:
+            payload = p6k.run_parallel_six_kernels_check(
+                REPO_ROOT,
+                sysroot,
+                ndjson_path,
+                ws_dir,
+                timeout=600,
+                pkg_name="check_ws",
+            )
+            krc = int(payload.get("_returncode", 0))
+        except Exception as exc:
             return KernelCheckResult(
                 target=target,
                 ok=False,
                 elapsed_s=time.monotonic() - t0,
                 axioms=axioms,
                 sandboxed=False,
-                check_axioms_judgement="json_parse_error",
+                check_axioms_judgement="runner_error",
                 kernel_judgements={},
-                error=f"lake check JSON parse failed ({exc}): stdout={raw_out[-1000:]} stderr={kerr[-1000:]}",
+                error=f"parallel 6-kernel check failed: {exc}",
             )
 
         judgement = payload.get("judgement")
@@ -1359,21 +1351,21 @@ def check_adversarial_cheat(
                 f"sorry-rewritten cheat missing sorryAx in NDJSON: {axioms}"
             )
         ws_dir = outer_dir / "ws"
-        _make_check_workspace(ws_dir)
-        krc, kout, kerr, klimit = _run_bounded_capture(
-            ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
-            cwd=ws_dir,
-            timeout=180,
-            max_stdout_bytes=MAX_LEAN_CAPTURE_BYTES,
-            max_stderr_bytes=MAX_LEAN_CAPTURE_BYTES,
-            merge_stderr=False,
-        )
-        if klimit is not None:
+        try:
+            payload = p6k.run_parallel_six_kernels_check(
+                REPO_ROOT,
+                sysroot,
+                ndjson_path,
+                ws_dir,
+                timeout=180,
+                pkg_name="check_ws",
+            )
+            krc = int(payload.get("_returncode", 1))
+        except Exception as exc:
             return CheatResult(
                 tier, name, False, True, False,
-                f"6-kernel gate aborted on sorry cheat ({klimit}): {kerr[-200:]}"
+                f"6-kernel gate aborted on sorry cheat: {exc}"
             )
-        payload = json.loads(kout.strip())
         judgement = payload.get("judgement")
         sorry_rejected = (krc != 0 or judgement != "accepted") and (judgement != "accepted")
         if not sorry_rejected:

@@ -1,0 +1,51 @@
+# Portable cargo-nextest configuration for Wrela.
+#
+# Profiles:
+#   - default: runs 100% of workspace tests with bounded concurrency groups for
+#     multi-kernel Lean tests (avoiding 72-way core thrashing) and live chaos
+#     sidecar tests (which assert latency/chaos invariants).
+#   - fast: inner devloop profile filtering out multi-minute 6-kernel E2E and
+#     live chaos integration tests while running all unit tests and fast specs
+#     in single-digit seconds.
+
+[store]
+dir = "target/nextest"
+
+[test-groups.heavy-lean]
+# Each 6-kernel test spawns 6 parallel Lean checkers internally; cap concurrent
+# heavy tests so 4 x 6 = 24 bounded workers avoid CPU thrashing & 120s bwrap timeouts.
+max-threads = 4
+
+[test-groups.live-chaos]
+# Live multi-process chaos & p99 latency tests run serially for deterministic timing.
+max-threads = 1
+
+[profile.default]
+fail-fast = false
+test-threads = "num-cpus"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[[profile.default.overrides]]
+filter = """
+  (package(wrela-admit) and (binary(admit_bin_tests) or binary(admit_hardening_tests)))
+  or (package(wrela-cli) and (binary(cli_tests) or binary(p0_p1_p2_cli_tests) or binary(v3_v4_cli_tests) or binary(intent_certify_tests)))
+  or (package(wrela-cli) and binary(lex_roundtrip_tests) and test(finding1_))
+"""
+test-group = "heavy-lean"
+
+[[profile.default.overrides]]
+filter = "package(wrela-sidecars) and binary(live_chaos_sidecars_tests)"
+test-group = "live-chaos"
+
+[profile.fast]
+fail-fast = true
+test-threads = "num-cpus"
+slow-timeout = { period = "15s", terminate-after = 4 }
+default-filter = """
+  not (
+    (package(wrela-admit) and (binary(admit_bin_tests) or binary(admit_hardening_tests)))
+    or (package(wrela-cli) and (binary(cli_tests) or binary(p0_p1_p2_cli_tests) or binary(v3_v4_cli_tests) or binary(intent_certify_tests)))
+    or (package(wrela-cli) and binary(lex_roundtrip_tests) and test(finding1_))
+    or (package(wrela-sidecars) and binary(live_chaos_sidecars_tests))
+  )
+"""

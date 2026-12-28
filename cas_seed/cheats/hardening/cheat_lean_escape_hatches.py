@@ -36,7 +36,10 @@ V4_V5_DIR = REPO_ROOT / "cas_seed" / "domain_target_proofs"
 sys.dont_write_bytecode = True
 if str(V4_V5_DIR) not in sys.path:
     sys.path.insert(0, str(V4_V5_DIR))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import parallel_six_kernels as p6k  # noqa: E402
 import verify_domain_target_proofs as v45  # noqa: E402
 
 
@@ -192,12 +195,9 @@ def run_escape_hatch_suite(sysroot: str, lean_path: str) -> Tuple[bool, List[Tup
             axioms = v45._extract_ndjson_axioms(ndjson_path)
             bad_axioms = sorted(set(axioms) - v45.STANDARD_AXIOMS)
             ws_dir = outer / "ws"
-            v45._make_check_workspace(ws_dir)
-            kproc = subprocess.run(
-                ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
-                cwd=ws_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180,
+            payload = p6k.run_parallel_six_kernels_check(
+                REPO_ROOT, sysroot, ndjson_path, ws_dir, timeout=180, pkg_name="esc_check_ws"
             )
-            payload = json.loads(kproc.stdout.strip())
             judgement = payload.get("judgement")
             rejected_6k = bool(bad_axioms) and (judgement != "accepted")
             if not rejected_6k:

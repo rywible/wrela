@@ -43,6 +43,9 @@ BINS_DIR = SUITE_DIR / "bins"
 LEAN_DIR = SUITE_DIR / "lean"
 CHEATS_DIR = SUITE_DIR / "cheats"
 MANIFEST_PATH = SUITE_DIR / "manifest.json"
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import parallel_six_kernels as p6k  # noqa: E402
 
 ALLOWED_AXIOMS = {"propext", "Quot.sound", "Classical.choice"}
 EXPECTED_SIX_KERNELS = [
@@ -575,38 +578,18 @@ def run_six_kernels(
     work_root: Path,
     timeout: int = 300,
 ) -> Dict[str, Any]:
-    """Run `lake check --paranoid --json --from-export` in an isolated temp workspace."""
+    """Run all 6 independent paranoid kernels + check_axioms in parallel inside `bwrap`."""
     check_dir = work_root / f"check_{ndjson_path.stem}"
-    check_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "lean-toolchain", check_dir / "lean-toolchain")
-    shutil.copy2(REPO_ROOT / "lake-manifest.json", check_dir / "lake-manifest.json")
-    (check_dir / "lakefile.toml").write_text(
-        'name = "v3check"\nversion = "0.1.0"\n', encoding="utf-8"
-    )
-
-    proc = subprocess.run(
-        [env_info["lake"], "check", "--paranoid", "--json", "--from-export", str(ndjson_path.resolve())],
-        cwd=check_dir,
-        capture_output=True,
-        text=True,
+    return p6k.run_parallel_six_kernels_check(
+        REPO_ROOT,
+        env_info["sysroot"],
+        ndjson_path,
+        check_dir,
+        lake_bin=env_info["lake"],
+        bwrap_bin=env_info["bwrap"],
         timeout=timeout,
-        check=False,
+        pkg_name="v3check",
     )
-    # Parse the JSON report from stdout (even on rejection, lake check emits JSON)
-    raw_out = proc.stdout.strip()
-    if not raw_out:
-        raise RuntimeError(
-            f"lake check produced empty output for {ndjson_path.name} (rc={proc.returncode}): {proc.stderr[:2000]}"
-        )
-    # Find JSON object in stdout
-    jstart = raw_out.find("{")
-    if jstart == -1:
-        raise RuntimeError(
-            f"lake check did not return JSON for {ndjson_path.name}: {raw_out[:1000]} | {proc.stderr[:1000]}"
-        )
-    report = json.loads(raw_out[jstart:])
-    report["_returncode"] = proc.returncode
-    return report
 
 
 def verify_positive_module(
@@ -985,19 +968,22 @@ def main() -> int:
     audit_static_soundness(positive_modules)
     print(f"  PASS: {len(positive_modules) + 2} positive Lean files clean.", flush=True)
 
-    print("=== [3/6] Building Wrela core + v3 Lean libraries ===", flush=True)
-    subprocess.run(
-        [
-            "lake", "build",
-            "WrelaCore",
-            "WrelaCore.Core.DataAndStreams",
-            "WrelaCore.Core.RelationsAndOwnership",
-            "WrelaCore.Core.HyperProbReflect",
-            "WrelaCore.Constitution.Lift",
-        ],
-        cwd=REPO_ROOT,
-        check=True,
-    )
+    if p6k.should_skip_lake_build():
+        print("=== [3/6] Skipping redundant lake build (WRELA_SKIP_LAKE_BUILD=1) ===", flush=True)
+    else:
+        print("=== [3/6] Building Wrela core + v3 Lean libraries ===", flush=True)
+        subprocess.run(
+            [
+                "lake", "build",
+                "WrelaCore",
+                "WrelaCore.Core.DataAndStreams",
+                "WrelaCore.Core.RelationsAndOwnership",
+                "WrelaCore.Core.HyperProbReflect",
+                "WrelaCore.Constitution.Lift",
+            ],
+            cwd=REPO_ROOT,
+            check=True,
+        )
     env_info = resolve_lean_env()
 
     with tempfile.TemporaryDirectory(prefix="wrela_v3_verify_") as td:

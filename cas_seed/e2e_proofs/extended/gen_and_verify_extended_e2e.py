@@ -49,6 +49,7 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -68,6 +69,9 @@ sys.dont_write_bytecode = True
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[2]
 WRELA_BIN = REPO_ROOT / "target/release/wrela"
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import parallel_six_kernels as p6k  # noqa: E402
 
 # Exact 29 Lean special constants from `tooling/wrela-spec/src/lean_emit.rs`.
 LEAN_SPECIAL_CONSTS = [
@@ -762,15 +766,43 @@ fn main() {
 
 
 def build_cex_emitter(work_root: Path) -> Path:
-    """Build tiny `v3-cex` emitter strictly inside `work_root` (zero host/tmp leftovers)."""
+    """Build tiny `v3-cex` emitter strictly inside `work_root` (fast-links prebuilt libwrela_spec.rlib when available)."""
     crate_dir = work_root / "wrela_v3_cex_emitter"
     (crate_dir / "src").mkdir(parents=True, exist_ok=True)
+    src_rs = crate_dir / "src/main.rs"
+    src_rs.write_text(EMITTER_MAIN_RS, encoding="utf-8")
+
+    # Fast path: link directly against already-built libwrela_spec.rlib (~0.3s vs ~5s cargo build)
+    target_candidates = []
+    if os.environ.get("CARGO_TARGET_DIR"):
+        target_candidates.append(Path(os.environ["CARGO_TARGET_DIR"]) / "debug")
+    target_candidates.append(REPO_ROOT / "target/debug")
+    for dbg_dir in target_candidates:
+        rlib = dbg_dir / "libwrela_spec.rlib"
+        deps = dbg_dir / "deps"
+        if rlib.is_file() and deps.is_dir():
+            out_bin = work_root / "wrela_v3_cex_emitter_bin"
+            rproc = subprocess.run(
+                [
+                    "rustc",
+                    "--edition", "2024",
+                    "-L", f"dependency={deps}",
+                    "--extern", f"wrela_spec={rlib}",
+                    str(src_rs),
+                    "-o", str(out_bin),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+            )
+            if rproc.returncode == 0 and out_bin.is_file():
+                return out_bin
+
     cargo_toml = (
         '[package]\nname = "wrela_v3_cex_emitter"\nversion = "0.1.0"\nedition = "2024"\n\n'
         f'[dependencies]\nwrela-spec = {{ path = "{REPO_ROOT / "tooling/wrela-spec"}" }}\n'
     )
     (crate_dir / "Cargo.toml").write_text(cargo_toml, encoding="utf-8")
-    (crate_dir / "src/main.rs").write_text(EMITTER_MAIN_RS, encoding="utf-8")
     target_dir = work_root / "emitter_target"
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target_dir)
@@ -1070,24 +1102,20 @@ def run_bwrap_6_kernel_counterexample(
     cfg_path = work_root / f"{label}_config.json"
     cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
-    env = os.environ.copy()
-    env["LEAN_PATH"] = f"{lean_base}:{case_dir}"
-    p = subprocess.run(
-        [
-            "lake", "comparator", "--paranoid", "--json",
-            "--config", str(cfg_path),
-            "--challenge-from-export", str(ch_exp),
-            "--solution-from-export", str(sol_exp),
-        ],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
+    cmp_ws = work_root / f"cmp_ws_{label}"
+    data = p6k.run_parallel_six_kernels_comparator(
+        REPO_ROOT,
+        sysroot,
+        cfg_path,
+        ch_exp,
+        sol_exp,
+        cmp_ws,
+        extra_env={"LEAN_PATH": f"{lean_base}:{case_dir}"},
+        cwd=REPO_ROOT,
+        timeout=300,
     )
-    if p.returncode != 0:
-        raise RuntimeError(f"[{label}] lake comparator failed (rc={p.returncode}):\n{p.stdout}\n{p.stderr}")
-
-    data = _parse_json_stdout(label, p)
+    if data.get("_returncode", 1) != 0:
+        raise RuntimeError(f"[{label}] parallel 6-kernel comparator failed: {json.dumps(data, indent=2)}")
     judgement = data.get("judgement")
     sandboxed = data.get("sandboxed")
     report = data.get("report", {})
@@ -1478,7 +1506,9 @@ def main() -> int:
         description="Generate and verify Bridge-4A-V3-E2E artifacts LIVE via wrela CLI (6/6 kernels + bwrap + QEMU)."
     )
     ap.add_argument("--generate-only", action="store_true", help="Only write deterministic prog.bin and cost.txt files.")
+    ap.add_argument("--jobs", type=int, default=0, help="Parallel verification worker count (0 = auto).")
     args = ap.parse_args()
+    max_workers = max(1, args.jobs) if args.jobs > 0 else p6k.inner_jobs(min(10, max(2, (os.cpu_count() or 4) // 2)), cap=16)
 
     had_root_cas_before = (REPO_ROOT / ".cas").exists()
 
@@ -1517,40 +1547,45 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="wrela_v3_e2e_") as tmp_str:
         work_root = Path(tmp_str)
-        tmp_cas = work_root / "cas"
-        tmp_cheat_cas = work_root / "cheat_cas"
-        tmp_cas.mkdir(parents=True, exist_ok=True)
-        tmp_cheat_cas.mkdir(parents=True, exist_ok=True)
-
-        print(f"\n=== [3/7] LIVE `wrela try-proof` + `wrela admit --promote` + `wrela inspect` (4/4 positive targets) ===")
-        for t in POSITIVE_TARGETS:
-            res = run_live_positive_target(t, tmp_cas)
-            pos_results.append(res)
-            print(
-                f"  ADMITTED+INSPECTED {res['kernels_passed']} sandboxed={res['sandboxed']} "
-                f"{t.name} slot={res['slot']} ({res['elapsed_s']}s)"
-            )
-
-        print(f"\n=== [4/7] LIVE `wrela refute` + `wrela inspect` (4/4 refutation targets) ===")
-        for r in REFUTE_TARGETS:
-            res = run_live_refute_target(r, tmp_cas)
-            ref_results.append(res)
-            print(
-                f"  REFUTED+INSPECTED {res['kernels_passed']} sandboxed={res['sandboxed']} "
-                f"{r.name} slot={res['slot']} ({res['elapsed_s']}s)"
-            )
-
-        print(f"\n=== [5/7] LIVE `wrela admit --promote` cheat rejections + bwrap 6/6 Counterexamples (2/2 cheats) ===")
         emitter = build_cex_emitter(work_root)
         toolchain = _get_lean_toolchain_env()
-        for c in CHEAT_TARGETS:
-            rej = verify_live_cheat_rejected_zero_cas_pollution(c, tmp_cheat_cas)
-            cheat_reject_results.append(rej)
+
+        print(
+            f"\n=== [3..5/7] Parallel LIVE admit/refute/cheat/counterexample verification "
+            f"(4 pos + 4 refute + 2 cheats, workers={max_workers}) ==="
+        )
+
+        def _do_pos(t: PositiveTarget) -> Dict[str, object]:
+            cas_dir = work_root / f"cas_pos_{t.name}"
+            cas_dir.mkdir(parents=True, exist_ok=True)
+            res = run_live_positive_target(t, cas_dir)
+            print(
+                f"  ADMITTED+INSPECTED {res['kernels_passed']} sandboxed={res['sandboxed']} "
+                f"{t.name} slot={res['slot']} ({res['elapsed_s']}s)",
+                flush=True,
+            )
+            return res
+
+        def _do_ref(r: RefuteTarget) -> Dict[str, object]:
+            cas_dir = work_root / f"cas_ref_{r.name}"
+            cas_dir.mkdir(parents=True, exist_ok=True)
+            res = run_live_refute_target(r, cas_dir)
+            print(
+                f"  REFUTED+INSPECTED {res['kernels_passed']} sandboxed={res['sandboxed']} "
+                f"{r.name} slot={res['slot']} ({res['elapsed_s']}s)",
+                flush=True,
+            )
+            return res
+
+        def _do_cheat(c: CheatTarget) -> Tuple[Dict[str, object], Dict[str, object]]:
+            cheat_cas = work_root / f"cas_cheat_{c.name}"
+            cheat_cas.mkdir(parents=True, exist_ok=True)
+            rej = verify_live_cheat_rejected_zero_cas_pollution(c, cheat_cas)
             print(
                 f"  REJECTED (rc={rej['exit_code']}, cas_files={rej['cas_files_created']}) "
-                f"{c.name}/Solution.lean ({rej['elapsed_s']}s)"
+                f"{c.name}/Solution.lean ({rej['elapsed_s']}s)",
+                flush=True,
             )
-
             ch = work_root / f"ch_{c.name}_cex.lean"
             subprocess.run(
                 [
@@ -1568,11 +1603,26 @@ def main() -> int:
                 toolchain=toolchain,
                 work_root=work_root,
             )
-            cex_results.append(cex_res)
             print(
                 f"  COUNTEREXAMPLE ACCEPTED {cex_res['kernels_passed']} bwrap+sandboxed={cex_res['sandboxed']} "
-                f"{c.name} ({cex_res['elapsed_s']}s) axioms={cex_res['axioms']}"
+                f"{c.name} ({cex_res['elapsed_s']}s) axioms={cex_res['axioms']}",
+                flush=True,
             )
+            return rej, cex_res
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            pos_futs = [pool.submit(_do_pos, t) for t in POSITIVE_TARGETS]
+            ref_futs = [pool.submit(_do_ref, r) for r in REFUTE_TARGETS]
+            cheat_futs = [pool.submit(_do_cheat, c) for c in CHEAT_TARGETS]
+
+            for f in pos_futs:
+                pos_results.append(f.result())
+            for f in ref_futs:
+                ref_results.append(f.result())
+            for f in cheat_futs:
+                rej, cex_res = f.result()
+                cheat_reject_results.append(rej)
+                cex_results.append(cex_res)
 
     print("\n=== [6/7] Running live qemu-riscv64 execution tests (24/24 vectors) ===")
     qemu_counts = run_all_qemu_tests()

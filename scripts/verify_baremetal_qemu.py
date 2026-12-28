@@ -32,6 +32,7 @@ BOTH VirtIO MMIO v2 modern AND v1 legacy under real 4 KiB W^X Sv39 page tables!)
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -47,8 +48,10 @@ sys.dont_write_bytecode = True
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "cas_seed" / "baremetal"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import gen_baremetal_os as gen  # noqa: E402
+import parallel_six_kernels as p6k  # noqa: E402
 
 QEMU_BIN = "/usr/bin/qemu-system-riscv64"
 
@@ -399,48 +402,18 @@ def run_six_kernels(
     work_root: Path,
     timeout: int = 600,
 ) -> Dict[str, Any]:
-    """Run `lake check --paranoid --json --from-export` in an isolated workspace
-    (executes all 6 independent kernels + check_axioms inside `bwrap`)."""
+    """Run all 6 independent paranoid Lean kernels + check_axioms in parallel inside `bwrap`."""
     check_dir = work_root / f"check_{ndjson_path.stem}"
-    check_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "lean-toolchain", check_dir / "lean-toolchain")
-    manifest = REPO_ROOT / "lake-manifest.json"
-    if manifest.is_file():
-        shutil.copy2(manifest, check_dir / "lake-manifest.json")
-    (check_dir / "lakefile.toml").write_text(
-        'name = "baremetal_os_check"\nversion = "0.1.0"\n', encoding="utf-8"
-    )
-
-    proc = subprocess.run(
-        [
-            env_info["lake"],
-            "check",
-            "--paranoid",
-            "--json",
-            "--from-export",
-            str(ndjson_path.resolve()),
-        ],
-        cwd=check_dir,
-        capture_output=True,
-        text=True,
+    return p6k.run_parallel_six_kernels_check(
+        REPO_ROOT,
+        env_info["sysroot"],
+        ndjson_path,
+        check_dir,
+        lake_bin=env_info["lake"],
+        bwrap_bin=env_info["bwrap"],
         timeout=timeout,
-        check=False,
+        pkg_name="baremetal_os_check",
     )
-    raw_out = proc.stdout.strip()
-    if not raw_out:
-        raise RuntimeError(
-            f"lake check produced empty output for {ndjson_path.name} "
-            f"(rc={proc.returncode}): {proc.stderr[:2000]}"
-        )
-    jstart = raw_out.find("{")
-    if jstart == -1:
-        raise RuntimeError(
-            f"lake check did not return JSON for {ndjson_path.name}: "
-            f"{raw_out[:1000]} | {proc.stderr[:1000]}"
-        )
-    payload = json.loads(raw_out[jstart:])
-    payload["_returncode"] = proc.returncode
-    return payload
 
 
 def run_qemu_boot(
@@ -578,25 +551,28 @@ def check_lean_stack_and_proof(lean_path: Path) -> None:
         scan_banned_constructs(p)
         print(f"  [CLEAN] {p}")
 
-    print("\n=== Building Core Wrela Lean Modules via lake build ===")
-    build_cmd = [
-        "bash",
-        str(REPO_ROOT / "scripts" / "run_guarded.sh"),
-        "lake", "build",
-        *CORE_LEAN_MODULES,
-    ]
-    bproc = subprocess.run(
-        build_cmd,
-        cwd=str(REPO_ROOT),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    if bproc.returncode != 0:
-        print(bproc.stdout.decode("utf-8", errors="replace"))
-        print(bproc.stderr.decode("utf-8", errors="replace"), file=sys.stderr)
-        raise RuntimeError(f"lake build failed (rc={bproc.returncode})")
-    print("Core Lean modules built cleanly!")
+    if p6k.should_skip_lake_build():
+        print("\n=== Skipping redundant lake build (WRELA_SKIP_LAKE_BUILD=1; prebuilt in Phase 0) ===")
+    else:
+        print("\n=== Building Core Wrela Lean Modules via lake build ===")
+        build_cmd = [
+            "bash",
+            str(REPO_ROOT / "scripts" / "run_guarded.sh"),
+            "lake", "build",
+            *CORE_LEAN_MODULES,
+        ]
+        bproc = subprocess.run(
+            build_cmd,
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if bproc.returncode != 0:
+            print(bproc.stdout.decode("utf-8", errors="replace"))
+            print(bproc.stderr.decode("utf-8", errors="replace"), file=sys.stderr)
+            raise RuntimeError(f"lake build failed (rc={bproc.returncode})")
+        print("Core Lean modules built cleanly!")
 
     theorems = extract_top_level_theorems(lean_path)
     required_exec_thm = "Wrela.BaremetalOsProof.kernel_elf_real_exec_verified"
@@ -633,8 +609,12 @@ def check_lean_stack_and_proof(lean_path: Path) -> None:
             )
         print(f"  [NDJSON CLEAN] {rec_count} records, {len(theorems)} theorems, axioms={axioms}")
 
-        print("\n=== Running ALL 6/6 Paranoid Lean Kernels via `lake check --paranoid --json --from-export` ===")
-        payload = run_six_kernels(env_info, ndjson_path, work_dir)
+        print("\n=== Running ALL 6/6 Paranoid Lean Kernels (parallel bwrap) + Live NOP-ELF Cheat Test ===")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_6k = pool.submit(run_six_kernels, env_info, ndjson_path, work_dir)
+            f_nop = pool.submit(run_nop_elf_negative_cheat_test, env_info, lean_path, work_dir)
+            payload = f_6k.result()
+            f_nop.result()
         if payload.get("_returncode", 1) != 0:
             raise RuntimeError(f"lake check --paranoid exited with rc={payload.get('_returncode')}: {payload}")
 
@@ -680,9 +660,6 @@ def check_lean_stack_and_proof(lean_path: Path) -> None:
             f"All {len(theorems)} top-level theorems verified by ALL 6/6 paranoid Lean kernels "
             f"inside `bwrap` with axioms ⊆ {sorted(ALLOWED_AXIOMS)}!"
         )
-
-        # Live adversarial NOP-ELF negative cheat test
-        run_nop_elf_negative_cheat_test(env_info, lean_path, work_dir)
 
 
 def main() -> int:
