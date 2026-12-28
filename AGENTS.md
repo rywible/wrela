@@ -32,7 +32,7 @@ Wrela uses a four-tier trust layout (`docs/TCB_SEPARATION_PLAN.md`) with domain-
 |---|---|---|---|
 | `lean/core/` | Tier 0A | Public toolchain | `WrelaCore` Lean admission cone (`Rv64`, `Semantics`, `Defaults`, `Bridge`, `Core/*`, `Lift`, `SpecBridge`, `ExtendedSpec`, `Grammar`). Hashed into `core_kernel_id`. |
 | `lean/targets/` | Tier 0B | Public toolchain | `WrelaTargets` pluggable ISAs, devices, and domain libraries. Cone-hashed per receipt into `target_cone_id`. |
-| `tcb/wrela-admit/` | Tier 0A | Public toolchain | Standalone zero-dependency `#![forbid(unsafe_code)]` admission binary with automatic source-to-TLV round-trip verification (`tcb/wrela-admit/src/lex_roundtrip.rs`, active in Tier 0A alongside `lean/core/WrelaCore/Grammar.lean` and `lean/ci/WrelaCI/Roundtrip.lean`; PR-5B's `wrela_roundtrip.bin` swap is explicitly deferred on branch `t3/pr5b-track-a-roundtrip-gen` and will be superseded by the normalized canonical checker in Wave 1 `PX-13`). Hashed into `core_kernel_id`. |
+| `tcb/wrela-admit/` | Tier 0A | Public toolchain | Standalone zero-dependency `#![forbid(unsafe_code)]` admission binary with automatic source-to-TLV round-trip verification (`tcb/wrela-admit/src/lex_roundtrip.rs`, retained permanently in Tier 0A, hashed into `core_kernel_id`, and differentially verified against `lean/core/WrelaCore/Grammar.lean` via `lean/ci/WrelaCI/Roundtrip.lean`; PR-5B's RV64IM `wrela_roundtrip.bin` swap is parked on branch `t3/pr5b-track-a-roundtrip-gen`, and Wave 1 `PX-13` shrinks `lex_roundtrip.rs` to the normalized canonical grammar). Hashed into `core_kernel_id`. |
 | `wrela/` | Tier 0A | Public toolchain | Frozen language contract (`GRAMMAR.md`, `defaults.wrela`). Hashed into `core_kernel_id` and `BehaviorId`. |
 | `runtime/wrela-serve-core/` | Tier 1 | Public toolchain | Minimal zero-dependency execution micro-runner: `.cas/` verification, RV64 execution, `outbox.wal`, capability allowlist, and `SECRET_STATE_BASE` isolation. Hashed into `runtime_id`. |
 | `tooling/wrela-spec/` | Tier 2A | Public users | Ergonomic `.wrela` lexer, parser, vocab loader, typechecker, static diagnostics, and lowering. Zero soundness trust. |
@@ -123,8 +123,8 @@ Run heavy builds through the memory guard (`scripts/run_guarded.sh`) so the host
 Before claiming a Tier 0 or Tier 1 fix is done, run the real affected suite or pillar in `./verify.sh`:
 
 ```sh
-	bash scripts/run_guarded.sh ./verify.sh --suite <core|extended|targets|stage2|roundtrip|cluster|runtime|all> --jobs 3
-	bash scripts/run_guarded.sh ./verify.sh --pillar <ID> --jobs 3
+	bash scripts/run_guarded.sh ./verify.sh --suite <core|extended|targets|stage2|roundtrip|cluster|runtime|all> --jobs auto
+	bash scripts/run_guarded.sh ./verify.sh --pillar <ID> --jobs auto
 ```
 
 ## Review policy: Greenfield TCB mode (active)
