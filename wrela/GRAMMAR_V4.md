@@ -9,7 +9,7 @@ It is hashed directly into `core_kernel_id` (`tcb/wrela-admit/src/kernel_id.rs`)
 1. **Already-Normalized Surface Syntax:** Tier 0A accepts strictly normalized Canonical v4 source. All authoring sugar (implicit precedence, parenthesis stripping, generics, views, comprehensions, `x'` shorthand, and sibling vocab expansion) lives outside Tier 0A and must be lowered into Canonical v4 before Tier 0A certification.
 2. **Unambiguous, Injective Unprinting:** Every compound expression and contract clause has fixed explicit delimiters so that TLV unprinting produces a unique canonical token stream with zero precedence-disambiguation logic.
 3. **Strict Domain & Version Separation:**
-   - `wrela.behavior.v4`: pins `wrela/defaults.wrela`, the canonical behavior TLV (`WRL4BEH\0`), and sorted transitive imported `SpecStdlib` semantic digests. Strictly excludes deploy constraints, comments, whitespace, targets, and `prooflib`.
+   - `wrela.behavior.v4`: pins `wrela/defaults.wrela`, the canonical behavior TLV (`WRL4BEH\0`), and sorted, deduplicated transitive imported `SpecStdlib` semantic digests. Strictly excludes deploy constraints, comments, whitespace, targets, and `prooflib`.
    - `wrela.deploy.v4`: pins `BehaviorId` and the canonical deploy TLV (`WRL4DEP\0`).
    - Unsupported TLV versions (`!= 4`), unsupported checker versions (`!= 1`), legacy v2/v3 TLVs, and trailing bytes are rejected unconditionally.
 4. **Differential Parity:** `tcb/wrela-admit/src/canon_v4_roundtrip.rs` (Tier 0A Rust, `#![forbid(unsafe_code)]`, zero third-party crates) is the exact byte-for-byte mirror of `lean/core/WrelaCore/Core/CanonicalV4.lean`, continuously cross-checked by `lean/ci/WrelaCI/Roundtrip.lean --v4`.
@@ -222,10 +222,10 @@ All fixed-width integers are **little-endian**. Zero trailing bytes are permitte
 2. `tlv_version`: `u64 = 4`
 3. `checker_version`: `u64 = 1`
 4. `kind`: `u8`:
-   - `0` (`pure`): `name: Ident`, `params: List<(Ident, Type)>`, `ret: Type`, `dom: Expr`, `accept: Expr`, `ensure: Expr`, `tie: u8` (`0=any, 1=smallest, 2=largest, 3=lexicographic, 4=unique`).
-   - `1` (`transition`): `name: Ident`, `states: List<(durability: u8, name: Ident, ty: Type, init: Expr)>`, `handlers: List<Handler>`, `invariants: List<Expr>`, `conserves: List<Expr>`, `releases: List<(name: Ident, handler: Ident, when_e: Expr, reveal_e: Expr)>`, where `Handler` = `(name: Ident, params: List<(Ident, Type)>, ok_ty: Type, err_ty: Type, dom: Expr, accept: Expr, changes: List<Ident>, emits: List<(Ident, List<Expr>)>, ensure: Expr)` and `durability` ∈ `{0=durable, 1=ephemeral, 2=secret}`.
-   - `2` (`birel`): `name: Ident`, `a_name: Ident`, `a_ty: Type`, `b_name: Ident`, `b_ty: Type`, `dom_fwd: Expr`, `dom_inv: Expr`, `canon_a: Expr`, `canon_b: Expr`, `rel: Expr`.
-   - `3` (`compose`): `name: Ident`, `children: List<(alias: Ident, behavior_id_hex: Hex64)>`, `routes: List<(src: Ident, eff: Ident, dst: Ident, cmd: Ident)>`, `invariants: List<Expr>`.
+   - `0` (`pure`): `name: Ident`, `params: List<(Ident, Type)>` (distinct parameter names), `ret: Type`, `dom: Expr`, `accept: Expr`, `ensure: Expr`, `tie: u8` (`0=any, 1=smallest, 2=largest, 3=lexicographic, 4=unique`).
+   - `1` (`transition`): `name: Ident`, `states: List<(durability: u8, name: Ident, ty: Type, init: Expr)>` (distinct state names), `handlers: List<Handler>` (distinct handler names), `invariants: List<Expr>`, `conserves: List<Expr>`, `releases: List<(name: Ident, handler: Ident, when_e: Expr, reveal_e: Expr)>`, where `Handler` = `(name: Ident, params: List<(Ident, Type)>` [distinct parameter names]`, ok_ty: Type, err_ty: Type, dom: Expr, accept: Expr, changes: List<Ident>, emits: List<(Ident, List<Expr>)>, ensure: Expr)` and `durability` ∈ `{0=durable, 1=ephemeral, 2=secret}`.
+   - `2` (`birel`): `name: Ident`, `a_name: Ident`, `a_ty: Type`, `b_name: Ident` (`a_name != b_name`), `b_ty: Type`, `dom_fwd: Expr`, `dom_inv: Expr`, `canon_a: Expr`, `canon_b: Expr`, `rel: Expr`.
+   - `3` (`compose`): `name: Ident`, `children: List<(alias: Ident, behavior_id_hex: Hex64)>` (distinct child aliases), `routes: List<(src: Ident, eff: Ident, dst: Ident, cmd: Ident)>`, `invariants: List<Expr>`.
 
 ### Deploy TLV (`WRL4DEP\0`)
 
@@ -249,10 +249,11 @@ Using the domain-separated SHA-256 framing in `tcb/wrela-admit/src/sha256.rs` (`
     update_domain("wrela.behavior.v4"),
     update_len_prefixed(defaults_bytes),
     update_len_prefixed(behavior_tlv_bytes),
-    for d in sorted(imported_semantic_digests):
+    for d in sorted_dedup(imported_semantic_digests):
       update_len_prefixed(d.bytes_32)
   )
   ```
+  (Imported semantic digests are sorted lexicographically and deduplicated so repeated imports yield the exact same `BehaviorId`.)
 - **`DeployId` (`wrela.deploy.v4`):**
   ```text
   SHA-256(

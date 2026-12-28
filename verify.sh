@@ -1570,6 +1570,22 @@ import WrelaCore.Core.CanonicalV4
 #print axioms WrelaCore.Core.CanonicalV4.totalCorrectV4_deploy_invariant
 #print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_sensitive_to_deploy_drop
 #print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_bad_checker_version
+#print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_tight_maxEffects
+#print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_wrong_target
+#print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_shared_memory_mode
+#print axioms WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_unsatisfied_extraConstraint
+#print axioms WrelaCore.Core.CanonicalV4.evalV4Expr_ne_type_mismatch_fails
+#print axioms WrelaCore.Core.CanonicalV4.evalV4Expr_rat_strict_and_exact
+#print axioms WrelaCore.Core.CanonicalV4.evalV4Expr_option_match_showcase
+#print axioms WrelaCore.Core.CanonicalV4.conserve_div_by_zero_fails
+#print axioms WrelaCore.Core.CanonicalV4.rv64EffectToV4_seats_witness
+#print axioms WrelaCore.Core.CanonicalV4.totalCorrectV4_rejects_4param_handler
+#print axioms WrelaCore.Core.CanonicalV4.totalCorrectV4_rejects_6param_pure
+#print axioms WrelaCore.Core.CanonicalV4.ret_binary_fails_compose_unbound
+#print axioms WrelaCore.Core.CanonicalV4.ret_binary_fails_compose_bound
+#print axioms WrelaCore.Core.CanonicalV4.totalCorrectV4_birel_rejects_non_roundtrip
+#print axioms WrelaCore.Core.CanonicalV4.totalCorrectV4_birel_implies_biRelSound
+#print axioms WrelaCore.Core.CanonicalV4.decodeBehV4Tlv_rejects_duplicate_names
 #print axioms WrelaCore.Core.CanonicalV4.lexRawV4Go_fuel_mono
 #print axioms WrelaCore.Core.CanonicalV4.lexCanonV4_hash_comment_invariant
 #print axioms WrelaCore.Core.CanonicalV4.lexCanonV4_slash_comment_invariant
@@ -1620,6 +1636,22 @@ expected_decls = [
     "WrelaCore.Core.CanonicalV4.totalCorrectV4_deploy_invariant",
     "WrelaCore.Core.CanonicalV4.withinBudgetV4_sensitive_to_deploy_drop",
     "WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_bad_checker_version",
+    "WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_tight_maxEffects",
+    "WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_wrong_target",
+    "WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_shared_memory_mode",
+    "WrelaCore.Core.CanonicalV4.withinBudgetV4_rejects_unsatisfied_extraConstraint",
+    "WrelaCore.Core.CanonicalV4.evalV4Expr_ne_type_mismatch_fails",
+    "WrelaCore.Core.CanonicalV4.evalV4Expr_rat_strict_and_exact",
+    "WrelaCore.Core.CanonicalV4.evalV4Expr_option_match_showcase",
+    "WrelaCore.Core.CanonicalV4.conserve_div_by_zero_fails",
+    "WrelaCore.Core.CanonicalV4.rv64EffectToV4_seats_witness",
+    "WrelaCore.Core.CanonicalV4.totalCorrectV4_rejects_4param_handler",
+    "WrelaCore.Core.CanonicalV4.totalCorrectV4_rejects_6param_pure",
+    "WrelaCore.Core.CanonicalV4.ret_binary_fails_compose_unbound",
+    "WrelaCore.Core.CanonicalV4.ret_binary_fails_compose_bound",
+    "WrelaCore.Core.CanonicalV4.totalCorrectV4_birel_rejects_non_roundtrip",
+    "WrelaCore.Core.CanonicalV4.totalCorrectV4_birel_implies_biRelSound",
+    "WrelaCore.Core.CanonicalV4.decodeBehV4Tlv_rejects_duplicate_names",
     "WrelaCore.Core.CanonicalV4.lexRawV4Go_fuel_mono",
     "WrelaCore.Core.CanonicalV4.lexCanonV4_hash_comment_invariant",
     "WrelaCore.Core.CanonicalV4.lexCanonV4_slash_comment_invariant",

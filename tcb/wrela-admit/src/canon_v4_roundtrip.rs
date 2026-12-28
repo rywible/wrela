@@ -473,6 +473,16 @@ fn is_valid_ident_bytes(bs: &[u8]) -> bool {
         && bs[1..].iter().all(|&b| is_ident_cont(b))
         && !FORBIDDEN_FLOAT_WORDS.contains(&bs)
 }
+fn has_dup_names<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut seen: Vec<&'a str> = Vec::new();
+    for n in names {
+        if seen.contains(&n) {
+            return true;
+        }
+        seen.push(n);
+    }
+    false
+}
 fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
         let r = a % b;
@@ -897,92 +907,124 @@ pub fn decode_beh_v4_tlv(bs: &[u8]) -> Result<CanonV4Behavior, CanonV4Error> {
         return Err(CanonV4Error::Tlv("unsupported checker_version".into()));
     }
     let beh = match r.u8()? {
-        0 => CanonV4Behavior::Pure(CanonV4Pure {
-            name: r.ident()?,
-            params: r.list(Reader::decode_param)?,
-            ret_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
-            dom: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-            accept: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-            ensure: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-            tie: CanonV4TiePolicy::from_code(r.u8()?)
-                .ok_or_else(|| CanonV4Error::Tlv("bad tie".into()))?,
-        }),
-        1 => CanonV4Behavior::Transition(CanonV4Transition {
-            name: r.ident()?,
-            states: r.list(|r| {
-                Ok(CanonV4StateField {
-                    durability: CanonV4Durability::from_code(r.u8()?)
-                        .ok_or_else(|| CanonV4Error::Tlv("bad durability".into()))?,
-                    name: r.ident()?,
-                    ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
-                    init: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-                })
-            })?,
-            handlers: r.list(|r| {
-                let h = CanonV4Handler {
-                    name: r.ident()?,
-                    params: r.list(Reader::decode_param)?,
-                    ok_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
-                    err_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
-                    dom: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-                    accept: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-                    changes: r.list(Reader::ident)?,
-                    emits: r.list(|r2| {
-                        Ok(CanonV4EffectCall {
-                            name: r2.ident()?,
-                            args: r2.list(|r3| r3.decode_expr(CANON_V4_MAX_DEPTH))?,
-                        })
-                    })?,
-                    ensure: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-                };
-                if h.emits.len() > CANON_V4_MAX_EFFECTS_PER_STEP {
-                    return Err(CanonV4Error::Tlv(
-                        "handler exceeds MAX_EFFECTS_PER_STEP".into(),
-                    ));
-                }
-                Ok(h)
-            })?,
-            invariants: r.list(|r| r.decode_expr(CANON_V4_MAX_DEPTH))?,
-            conserves: r.list(|r| r.decode_expr(CANON_V4_MAX_DEPTH))?,
-            releases: r.list(|r| {
-                Ok(CanonV4Release {
-                    name: r.ident()?,
-                    handler: r.ident()?,
-                    when_e: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-                    reveal_e: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-                })
-            })?,
-        }),
-        2 => CanonV4Behavior::BiRel(CanonV4BiRel {
-            name: r.ident()?,
-            a_name: r.ident()?,
-            a_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
-            b_name: r.ident()?,
-            b_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
-            dom_fwd: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-            dom_inv: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-            canon_a: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-            canon_b: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-            rel: r.decode_expr(CANON_V4_MAX_DEPTH)?,
-        }),
-        3 => CanonV4Behavior::Compose(CanonV4Compose {
-            name: r.ident()?,
-            children: r.list(|r| {
-                Ok(CanonV4Child {
-                    alias: r.ident()?,
-                    behavior_id_hex: r.hex64()?,
-                })
-            })?,
-            routes: r.list(|r| {
-                Ok(CanonV4Route {
-                    src_alias: r.ident()?,
-                    src_eff: r.ident()?,
-                    dst_alias: r.ident()?,
-                    dst_cmd: r.ident()?,
-                })
-            })?,
-            invariants: r.list(|r| r.decode_expr(CANON_V4_MAX_DEPTH))?,
-        }),
+        0 => {
+            let p = CanonV4Pure {
+                name: r.ident()?,
+                params: r.list(Reader::decode_param)?,
+                ret_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
+                dom: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                accept: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                ensure: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                tie: CanonV4TiePolicy::from_code(r.u8()?)
+                    .ok_or_else(|| CanonV4Error::Tlv("bad tie".into()))?,
+            };
+            if has_dup_names(p.params.iter().map(|pm| pm.name.as_str())) {
+                return Err(CanonV4Error::Tlv("duplicate pure parameter name".into()));
+            }
+            CanonV4Behavior::Pure(p)
+        }
+        1 => {
+            let t = CanonV4Transition {
+                name: r.ident()?,
+                states: r.list(|r| {
+                    Ok(CanonV4StateField {
+                        durability: CanonV4Durability::from_code(r.u8()?)
+                            .ok_or_else(|| CanonV4Error::Tlv("bad durability".into()))?,
+                        name: r.ident()?,
+                        ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
+                        init: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                    })
+                })?,
+                handlers: r.list(|r| {
+                    let h = CanonV4Handler {
+                        name: r.ident()?,
+                        params: r.list(Reader::decode_param)?,
+                        ok_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
+                        err_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
+                        dom: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                        accept: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                        changes: r.list(Reader::ident)?,
+                        emits: r.list(|r2| {
+                            Ok(CanonV4EffectCall {
+                                name: r2.ident()?,
+                                args: r2.list(|r3| r3.decode_expr(CANON_V4_MAX_DEPTH))?,
+                            })
+                        })?,
+                        ensure: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                    };
+                    if has_dup_names(h.params.iter().map(|pm| pm.name.as_str())) {
+                        return Err(CanonV4Error::Tlv("duplicate handler parameter name".into()));
+                    }
+                    if h.emits.len() > CANON_V4_MAX_EFFECTS_PER_STEP {
+                        return Err(CanonV4Error::Tlv(
+                            "handler exceeds MAX_EFFECTS_PER_STEP".into(),
+                        ));
+                    }
+                    Ok(h)
+                })?,
+                invariants: r.list(|r| r.decode_expr(CANON_V4_MAX_DEPTH))?,
+                conserves: r.list(|r| r.decode_expr(CANON_V4_MAX_DEPTH))?,
+                releases: r.list(|r| {
+                    Ok(CanonV4Release {
+                        name: r.ident()?,
+                        handler: r.ident()?,
+                        when_e: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                        reveal_e: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                    })
+                })?,
+            };
+            if has_dup_names(t.states.iter().map(|sf| sf.name.as_str())) {
+                return Err(CanonV4Error::Tlv("duplicate transition state name".into()));
+            }
+            if has_dup_names(t.handlers.iter().map(|h| h.name.as_str())) {
+                return Err(CanonV4Error::Tlv(
+                    "duplicate transition handler name".into(),
+                ));
+            }
+            CanonV4Behavior::Transition(t)
+        }
+        2 => {
+            let b = CanonV4BiRel {
+                name: r.ident()?,
+                a_name: r.ident()?,
+                a_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
+                b_name: r.ident()?,
+                b_ty: r.decode_type(CANON_V4_MAX_DEPTH)?,
+                dom_fwd: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                dom_inv: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                canon_a: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                canon_b: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+                rel: r.decode_expr(CANON_V4_MAX_DEPTH)?,
+            };
+            if b.a_name == b.b_name {
+                return Err(CanonV4Error::Tlv("duplicate birel endpoint name".into()));
+            }
+            CanonV4Behavior::BiRel(b)
+        }
+        3 => {
+            let c = CanonV4Compose {
+                name: r.ident()?,
+                children: r.list(|r| {
+                    Ok(CanonV4Child {
+                        alias: r.ident()?,
+                        behavior_id_hex: r.hex64()?,
+                    })
+                })?,
+                routes: r.list(|r| {
+                    Ok(CanonV4Route {
+                        src_alias: r.ident()?,
+                        src_eff: r.ident()?,
+                        dst_alias: r.ident()?,
+                        dst_cmd: r.ident()?,
+                    })
+                })?,
+                invariants: r.list(|r| r.decode_expr(CANON_V4_MAX_DEPTH))?,
+            };
+            if has_dup_names(c.children.iter().map(|ch| ch.alias.as_str())) {
+                return Err(CanonV4Error::Tlv("duplicate compose child alias".into()));
+            }
+            CanonV4Behavior::Compose(c)
+        }
         k => return Err(CanonV4Error::Tlv(format!("unknown behavior kind {k}"))),
     };
     if r.remaining() != 0 {
@@ -1815,6 +1857,7 @@ pub fn compute_behavior_id_v4(
 ) -> BehaviorId {
     let mut sorted = imported_semantic_digests.to_vec();
     sorted.sort();
+    sorted.dedup();
     let mut h = Hasher::new();
     h.update_domain(BEHAVIOR_V4_DOMAIN);
     h.update_len_prefixed(defaults);

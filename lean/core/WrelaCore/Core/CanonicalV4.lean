@@ -739,19 +739,25 @@ private def decodeEffectCall (bs : List UInt8) : Option (CanonV4EffectCall × Li
   let (args, r2) ← readList (decodeExpr CANON_V4_MAX_DEPTH) r1
   some ({ name := nm, args }, r2)
 
+def noDupStrings : List String → Bool
+  | [] => true
+  | x :: xs => !(xs.contains x) && noDupStrings xs
+
 private def decodeHandler (bs : List UInt8) : Option (CanonV4Handler × List UInt8) := do
   let (nm, r1) ← readIdent bs
   let (params, r2) ← readList decodeParam r1
-  let (okTy, r3) ← decodeType CANON_V4_MAX_DEPTH r2
-  let (errTy, r4) ← decodeType CANON_V4_MAX_DEPTH r3
-  let (dom, r5) ← decodeExpr CANON_V4_MAX_DEPTH r4
-  let (accept, r6) ← decodeExpr CANON_V4_MAX_DEPTH r5
-  let (changes, r7) ← readList readIdent r6
-  let (emits, r8) ← readList decodeEffectCall r7
-  if emits.length > CANON_V4_MAX_EFFECTS_PER_STEP then none
+  if !noDupStrings (params.map (·.name)) then none
   else
-    let (ensure, r9) ← decodeExpr CANON_V4_MAX_DEPTH r8
-    some ({ name := nm, params, okTy, errTy, dom, accept, changes, emits, ensure }, r9)
+    let (okTy, r3) ← decodeType CANON_V4_MAX_DEPTH r2
+    let (errTy, r4) ← decodeType CANON_V4_MAX_DEPTH r3
+    let (dom, r5) ← decodeExpr CANON_V4_MAX_DEPTH r4
+    let (accept, r6) ← decodeExpr CANON_V4_MAX_DEPTH r5
+    let (changes, r7) ← readList readIdent r6
+    let (emits, r8) ← readList decodeEffectCall r7
+    if emits.length > CANON_V4_MAX_EFFECTS_PER_STEP then none
+    else
+      let (ensure, r9) ← decodeExpr CANON_V4_MAX_DEPTH r8
+      some ({ name := nm, params, okTy, errTy, dom, accept, changes, emits, ensure }, r9)
 
 private def decodeRelease (bs : List UInt8) : Option (CanonV4Release × List UInt8) := do
   let (nm, r1) ← readIdent bs
@@ -778,39 +784,49 @@ private def decodeBehV4Body (r2 : List UInt8) : Option (CanonV4Behavior × List 
   | 0 => do
     let (nm, s1) ← readIdent r3
     let (params, s2) ← readList decodeParam s1
-    let (retTy, s3) ← decodeType CANON_V4_MAX_DEPTH s2
-    let (dom, s4) ← decodeExpr CANON_V4_MAX_DEPTH s3
-    let (accept, s5) ← decodeExpr CANON_V4_MAX_DEPTH s4
-    let (ensure, s6) ← decodeExpr CANON_V4_MAX_DEPTH s5
-    let (tieB, s7) ← readU8 s6
-    let tie ← CanonV4TiePolicy.ofCode tieB
-    some (.pure { name := nm, params, retTy, dom, accept, ensure, tie }, s7)
+    if !noDupStrings (params.map (·.name)) then none
+    else
+      let (retTy, s3) ← decodeType CANON_V4_MAX_DEPTH s2
+      let (dom, s4) ← decodeExpr CANON_V4_MAX_DEPTH s3
+      let (accept, s5) ← decodeExpr CANON_V4_MAX_DEPTH s4
+      let (ensure, s6) ← decodeExpr CANON_V4_MAX_DEPTH s5
+      let (tieB, s7) ← readU8 s6
+      let tie ← CanonV4TiePolicy.ofCode tieB
+      some (.pure { name := nm, params, retTy, dom, accept, ensure, tie }, s7)
   | 1 => do
     let (nm, s1) ← readIdent r3
     let (states, s2) ← readList decodeStateField s1
-    let (handlers, s3) ← readList decodeHandler s2
-    let (invariants, s4) ← readList (decodeExpr CANON_V4_MAX_DEPTH) s3
-    let (conserves, s5) ← readList (decodeExpr CANON_V4_MAX_DEPTH) s4
-    let (releases, s6) ← readList decodeRelease s5
-    some (.transition { name := nm, states, handlers, invariants, conserves, releases }, s6)
+    if !noDupStrings (states.map (·.name)) then none
+    else
+      let (handlers, s3) ← readList decodeHandler s2
+      if !noDupStrings (handlers.map (·.name)) then none
+      else
+        let (invariants, s4) ← readList (decodeExpr CANON_V4_MAX_DEPTH) s3
+        let (conserves, s5) ← readList (decodeExpr CANON_V4_MAX_DEPTH) s4
+        let (releases, s6) ← readList decodeRelease s5
+        some (.transition { name := nm, states, handlers, invariants, conserves, releases }, s6)
   | 2 => do
     let (nm, s1) ← readIdent r3
     let (aName, s2) ← readIdent s1
     let (aTy, s3) ← decodeType CANON_V4_MAX_DEPTH s2
     let (bName, s4) ← readIdent s3
-    let (bTy, s5) ← decodeType CANON_V4_MAX_DEPTH s4
-    let (domFwd, s6) ← decodeExpr CANON_V4_MAX_DEPTH s5
-    let (domInv, s7) ← decodeExpr CANON_V4_MAX_DEPTH s6
-    let (canonA, s8) ← decodeExpr CANON_V4_MAX_DEPTH s7
-    let (canonB, s9) ← decodeExpr CANON_V4_MAX_DEPTH s8
-    let (rel, s10) ← decodeExpr CANON_V4_MAX_DEPTH s9
-    some (.birel { name := nm, aName, aTy, bName, bTy, domFwd, domInv, canonA, canonB, rel }, s10)
+    if aName == bName then none
+    else
+      let (bTy, s5) ← decodeType CANON_V4_MAX_DEPTH s4
+      let (domFwd, s6) ← decodeExpr CANON_V4_MAX_DEPTH s5
+      let (domInv, s7) ← decodeExpr CANON_V4_MAX_DEPTH s6
+      let (canonA, s8) ← decodeExpr CANON_V4_MAX_DEPTH s7
+      let (canonB, s9) ← decodeExpr CANON_V4_MAX_DEPTH s8
+      let (rel, s10) ← decodeExpr CANON_V4_MAX_DEPTH s9
+      some (.birel { name := nm, aName, aTy, bName, bTy, domFwd, domInv, canonA, canonB, rel }, s10)
   | 3 => do
     let (nm, s1) ← readIdent r3
     let (children, s2) ← readList decodeChild s1
-    let (routes, s3) ← readList decodeRoute s2
-    let (invariants, s4) ← readList (decodeExpr CANON_V4_MAX_DEPTH) s3
-    some (.compose { name := nm, children, routes, invariants }, s4)
+    if !noDupStrings (children.map (·.aliasName)) then none
+    else
+      let (routes, s3) ← readList decodeRoute s2
+      let (invariants, s4) ← readList (decodeExpr CANON_V4_MAX_DEPTH) s3
+      some (.compose { name := nm, children, routes, invariants }, s4)
   | _ => none
 
 /-- Decode the structured payload of a Canonical v4 Behavior TLV (`WRL4BEH\0`), returning
@@ -1111,13 +1127,15 @@ inductive CanonV4Val where
   | unit
   | bool (b : Bool)
   | u64  (v : Nat)
-  | i64  (v : Int)
-  | int  (v : Int)
-  | rat  (num : Int) (den : Nat)
-  | str  (s : String)
-  | seq  (xs : List CanonV4Val)
-  | ok   (v : CanonV4Val)
-  | err  (e : CanonV4Val)
+  | i64   (v : Int)
+  | int   (v : Int)
+  | rat   (num : Int) (den : Nat)
+  | str   (s : String)
+  | seq   (xs : List CanonV4Val)
+  | ok    (v : CanonV4Val)
+  | err   (e : CanonV4Val)
+  | noneV
+  | someV (v : CanonV4Val)
   deriving BEq, Repr
 
 abbrev CanonV4Env := List (String × CanonV4Val)
@@ -1130,17 +1148,57 @@ def envLookup (env : CanonV4Env) (k : String) : Option CanonV4Val :=
 def envBind (env : CanonV4Env) (k : String) (v : CanonV4Val) : CanonV4Env :=
   (k, v) :: env
 
-private def u64InRange (n : Nat) : Bool := n < 2 ^ 64
-private def i64InRange (z : Int) : Bool := -(2 ^ 63 : Int) ≤ z && z < (2 ^ 63 : Int)
+def u64InRange (n : Nat) : Bool := n < 2 ^ 64
+def i64InRange (z : Int) : Bool := -(2 ^ 63 : Int) ≤ z && z < (2 ^ 63 : Int)
 
-private def evalBinOp (op : CanonV4BinOp) (lv rv : CanonV4Val) : Option CanonV4Val :=
+/-- Lift a `(num, den)` pair into a normalized `CanonRat` if `den > 0` (fail-closed otherwise). -/
+def toCanonRat? (num : Int) (den : Nat) : Option CanonRat :=
+  if hden : 0 < den then some (CanonRat.normalize num den hden) else none
+
+mutual
+  /-- Strict, fail-closed typed equality on `CanonV4Val`.
+      Matches ONLY identical type constructors (`u64`/`u64`, `i64`/`i64`, `bool`/`bool`,
+      `unit`/`unit`, `int`/`int`, `str`/`str`, `rat`/`rat` via exact cross-multiplication
+      requiring `d1 > 0 ∧ d2 > 0`, `seq`/`seq` elementwise, `Result` `ok`/`err`, and
+      `Option` `someV`/`noneV`), returning `none` on ANY type mismatch! -/
+  def evalValEq : CanonV4Val → CanonV4Val → Option Bool
+    | .unit, .unit => some true
+    | .bool a, .bool b => some (a == b)
+    | .u64 a, .u64 b => some (a == b)
+    | .i64 a, .i64 b => some (a == b)
+    | .int a, .int b => some (a == b)
+    | .rat n1 d1, .rat n2 d2 =>
+      if d1 > 0 && d2 > 0 then some (n1 * (d2 : Int) == n2 * (d1 : Int)) else none
+    | .str a, .str b => some (a == b)
+    | .seq xs, .seq ys => evalValListEq xs ys
+    | .ok a, .ok b => evalValEq a b
+    | .err a, .err b => evalValEq a b
+    | .ok _, .err _ => some false
+    | .err _, .ok _ => some false
+    | .someV a, .someV b => evalValEq a b
+    | .noneV, .noneV => some true
+    | .someV _, .noneV => some false
+    | .noneV, .someV _ => some false
+    | _, _ => none
+
+  /-- Strict elementwise equality on `CanonV4Val` lists (fail-closed on element type mismatch). -/
+  def evalValListEq : List CanonV4Val → List CanonV4Val → Option Bool
+    | [], [] => some true
+    | x :: xs, y :: ys =>
+      match evalValEq x y, evalValListEq xs ys with
+      | some b1, some b2 => some (b1 && b2)
+      | _, _ => none
+    | _, _ => some false
+end
+
+def evalBinOp (op : CanonV4BinOp) (lv rv : CanonV4Val) : Option CanonV4Val :=
   match op, lv, rv with
   | .iff, .bool a, .bool b => some (.bool (a == b))
   | .imp, .bool a, .bool b => some (.bool (!a || b))
   | .or,  .bool a, .bool b => some (.bool (a || b))
   | .and, .bool a, .bool b => some (.bool (a && b))
-  | .eq,  a,       b       => some (.bool (a == b))
-  | .ne,  a,       b       => some (.bool (a != b))
+  | .eq,  a,       b       => (evalValEq a b).map CanonV4Val.bool
+  | .ne,  a,       b       => (evalValEq a b).map (fun eqB => CanonV4Val.bool (!eqB))
   | .lt,  .u64 a,  .u64 b  => some (.bool (a < b))
   | .le,  .u64 a,  .u64 b  => some (.bool (a ≤ b))
   | .gt,  .u64 a,  .u64 b  => some (.bool (a > b))
@@ -1153,6 +1211,14 @@ private def evalBinOp (op : CanonV4BinOp) (lv rv : CanonV4Val) : Option CanonV4V
   | .le,  .int a,  .int b  => some (.bool (a ≤ b))
   | .gt,  .int a,  .int b  => some (.bool (a > b))
   | .ge,  .int a,  .int b  => some (.bool (a ≥ b))
+  | .lt,  .rat n1 d1, .rat n2 d2 =>
+    if d1 > 0 && d2 > 0 then some (.bool (n1 * (d2 : Int) < n2 * (d1 : Int))) else none
+  | .le,  .rat n1 d1, .rat n2 d2 =>
+    if d1 > 0 && d2 > 0 then some (.bool (n1 * (d2 : Int) ≤ n2 * (d1 : Int))) else none
+  | .gt,  .rat n1 d1, .rat n2 d2 =>
+    if d1 > 0 && d2 > 0 then some (.bool (n1 * (d2 : Int) > n2 * (d1 : Int))) else none
+  | .ge,  .rat n1 d1, .rat n2 d2 =>
+    if d1 > 0 && d2 > 0 then some (.bool (n1 * (d2 : Int) ≥ n2 * (d1 : Int))) else none
   | .add, .u64 a,  .u64 b  => if u64InRange (a + b) then some (.u64 (a + b)) else none
   | .sub, .u64 a,  .u64 b  => if a ≥ b then some (.u64 (a - b)) else none
   | .mul, .u64 a,  .u64 b  => if u64InRange (a * b) then some (.u64 (a * b)) else none
@@ -1177,27 +1243,57 @@ private def evalBinOp (op : CanonV4BinOp) (lv rv : CanonV4Val) : Option CanonV4V
   | .mul, .int a, .int b => some (.int (a * b))
   | .div, .int a, .int b => if b == 0 then none else some (.int (a.tdiv b))
   | .mod, .int a, .int b => if b == 0 then none else some (.int (a.tmod b))
+  | .add, .rat n1 d1, .rat n2 d2 =>
+    match toCanonRat? n1 d1, toCanonRat? n2 d2 with
+    | some r1, some r2 => let r := CanonRat.add r1 r2; some (.rat r.num r.den)
+    | _, _ => none
+  | .sub, .rat n1 d1, .rat n2 d2 =>
+    match toCanonRat? n1 d1, toCanonRat? n2 d2 with
+    | some r1, some r2 => let r := CanonRat.sub r1 r2; some (.rat r.num r.den)
+    | _, _ => none
+  | .mul, .rat n1 d1, .rat n2 d2 =>
+    match toCanonRat? n1 d1, toCanonRat? n2 d2 with
+    | some r1, some r2 => let r := CanonRat.mul r1 r2; some (.rat r.num r.den)
+    | _, _ => none
+  | .div, .rat n1 d1, .rat n2 d2 =>
+    match toCanonRat? n1 d1, toCanonRat? n2 d2 with
+    | some r1, some r2 =>
+      match CanonRat.div r1 r2 with
+      | .ok r => some (.rat r.num r.den)
+      | .error _ => none
+    | _, _ => none
   | _, _, _ => none
 
-private def evalUnOp (op : CanonV4UnOp) (v : CanonV4Val) : Option CanonV4Val :=
+def evalUnOp (op : CanonV4UnOp) (v : CanonV4Val) : Option CanonV4Val :=
   match op, v with
   | .not,    .bool b => some (.bool (!b))
   | .neg,    .i64 z  => if i64InRange (-z) then some (.i64 (-z)) else none
   | .neg,    .int z  => some (.int (-z))
+  | .neg,    .rat n d =>
+    match toCanonRat? n d with
+    | some r => let rn := CanonRat.neg r; some (.rat rn.num rn.den)
+    | none => none
   | .bitNot, .u64 u  => some (.u64 ((~~~(BitVec.ofNat 64 u)).toNat))
   | _, _ => none
 
-private def evalBuiltinCall (fnm : String) (args : List CanonV4Val) : Option CanonV4Val :=
+def evalBuiltinCall (fnm : String) (args : List CanonV4Val) : Option CanonV4Val :=
   match fnm, args with
-  | "len", [.seq xs] => some (.u64 xs.length)
-  | "min", [.u64 a, .u64 b] => some (.u64 (Nat.min a b))
-  | "max", [.u64 a, .u64 b] => some (.u64 (Nat.max a b))
-  | "ok",  [v] => some (.ok v)
-  | "err", [e] => some (.err e)
+  | "len",  [.seq xs] => some (.u64 xs.length)
+  | "min",  [.u64 a, .u64 b] => some (.u64 (Nat.min a b))
+  | "max",  [.u64 a, .u64 b] => some (.u64 (Nat.max a b))
+  | "ok",   [v] => some (.ok v)
+  | "Ok",   [v] => some (.ok v)
+  | "err",  [e] => some (.err e)
+  | "Err",  [e] => some (.err e)
+  | "some", [v] => some (.someV v)
+  | "Some", [v] => some (.someV v)
+  | "none", []  => some .noneV
+  | "None", []  => some .noneV
   | _, _ => none
 
 /-- Pure, total, declarative expression evaluator parameterized by `fuel`.
-    Zero imperative statement execution; division by zero and overflow return `none`. -/
+    Zero imperative statement execution; division by zero, non-canonical rationals,
+    type mismatches, and overflow return `none`. -/
 def evalV4Expr (fuel : Nat) (oldEnv curEnv nextEnv : CanonV4Env) (e : CanonV4Expr) :
     Option CanonV4Val :=
   match fuel with
@@ -1208,15 +1304,29 @@ def evalV4Expr (fuel : Nat) (oldEnv curEnv nextEnv : CanonV4Env) (e : CanonV4Exp
     | .boolLit b => some (.bool b)
     | .u64Lit v => if u64InRange v then some (.u64 v) else none
     | .i64Lit v => if i64InRange v then some (.i64 v) else none
-    | .ratLit num den => if den > 0 then some (.rat num den) else none
+    | .ratLit num den =>
+      match CanonRat.mkChecked num den with
+      | .ok r => some (.rat r.num r.den)
+      | .error _ => none
     | .strLit s => some (.str s)
     | .var nm => envLookup curEnv nm
     | .old nm => envLookup oldEnv nm
     | .next nm => envLookup nextEnv nm
     | .field base fnm =>
-      match evalV4Expr f oldEnv curEnv nextEnv base with
-      | some (.seq xs) => if fnm == "len" then some (.u64 xs.length) else none
-      | _ => none
+      match base with
+      | .var nm =>
+        match envLookup curEnv (nm ++ "." ++ fnm) with
+        | some v => some v
+        | none =>
+          match evalV4Expr f oldEnv curEnv nextEnv base with
+          | some (.seq xs) => if fnm == "len" then some (.u64 xs.length) else none
+          | _ => none
+      | .old nm => envLookup oldEnv (nm ++ "." ++ fnm)
+      | .next nm => envLookup nextEnv (nm ++ "." ++ fnm)
+      | _ =>
+        match evalV4Expr f oldEnv curEnv nextEnv base with
+        | some (.seq xs) => if fnm == "len" then some (.u64 xs.length) else none
+        | _ => none
     | .index base idx =>
       match evalV4Expr f oldEnv curEnv nextEnv base, evalV4Expr f oldEnv curEnv nextEnv idx with
       | some (.seq xs), some (.u64 i) => xs[i]?
@@ -1252,6 +1362,15 @@ def evalV4Expr (fuel : Nat) (oldEnv curEnv nextEnv : CanonV4Env) (e : CanonV4Exp
       | some (.err e) =>
         match arms.find? (fun (c, _, _) => c == "Err") with
         | some (_, [b], body) => evalV4Expr f oldEnv (envBind curEnv b e) nextEnv body
+        | some (_, [], body) => evalV4Expr f oldEnv curEnv nextEnv body
+        | _ => none
+      | some (.someV v) =>
+        match arms.find? (fun (c, _, _) => c == "Some") with
+        | some (_, [b], body) => evalV4Expr f oldEnv (envBind curEnv b v) nextEnv body
+        | some (_, [], body) => evalV4Expr f oldEnv curEnv nextEnv body
+        | _ => none
+      | some .noneV =>
+        match arms.find? (fun (c, _, _) => c == "None") with
         | some (_, [], body) => evalV4Expr f oldEnv curEnv nextEnv body
         | _ => none
       | _ => none
@@ -1297,11 +1416,11 @@ def evalV4Prop (oldEnv curEnv nextEnv : CanonV4Env) (e : CanonV4Expr) : Prop :=
     7. Denotational Projection to `WrelaCore.Core.RelationalContract`
     ============================================================================ -/
 
-private def bindParams (params : List CanonV4Param) (vals : List CanonV4Val) : Option CanonV4Env :=
+def bindParams (params : List CanonV4Param) (vals : List CanonV4Val) : Option CanonV4Env :=
   if params.length != vals.length then none
   else some (params.zip vals |>.map (fun (p, v) => (p.name, v)))
 
-private def evalEffectCalls (oldEnv curEnv nextEnv : CanonV4Env)
+def evalEffectCalls (oldEnv curEnv nextEnv : CanonV4Env)
     (calls : List CanonV4EffectCall) : Option (List (String × List CanonV4Val)) :=
   let rec go : List CanonV4EffectCall → Option (List (String × List CanonV4Val))
     | [] => some []
@@ -1317,8 +1436,234 @@ private def evalEffectCalls (oldEnv curEnv nextEnv : CanonV4Env)
       some ((c.name, vs) :: restEffs)
   go calls
 
-/-- Denotational projection from `CanonV4Behavior` to `RelationalContract.TransitionContract`. -/
-def toTransitionContract (beh : CanonV4Behavior) :
+/-- Explicit mapping from `compose` child aliases to resolved child behaviors. -/
+abbrev CanonV4ChildMap := List (String × CanonV4Behavior)
+
+/-- Look up a resolved `.transition` child behavior by alias in `childMap`. -/
+def lookupChildBehavior (childMap : CanonV4ChildMap) (aliasName : String) :
+    Option CanonV4Transition :=
+  match childMap.find? (fun p => p.1 == aliasName) with
+  | some (_, .transition t) => some t
+  | _ => none
+
+/-- Standalone denotational projection of a single `CanonV4Transition` to `TransitionContract`.
+    Enforces fail-closed `conserve` (`∃ v, eval pre = some v ∧ eval post = some v`). -/
+def transitionContractOf (t : CanonV4Transition) :
+    TransitionContract CanonV4Env (String × List CanonV4Val) CanonV4Val CanonV4Val (String × List CanonV4Val) where
+  init := fun s =>
+    s.length = t.states.length ∧
+    ∀ sf ∈ t.states, ∃ v, evalV4Expr CANON_V4_EVAL_FUEL [] [] [] sf.initExpr = some v ∧
+      envLookup s sf.name = some v
+  inv := fun s =>
+    ∀ invE ∈ t.invariants, evalV4Prop s s s invE
+  dom := fun s inp =>
+    ∃ h ∈ t.handlers, h.name = inp.1 ∧
+      ∃ pEnv, bindParams h.params inp.2 = some pEnv ∧
+        evalV4Prop s (pEnv ++ s) s h.dom
+  accept := fun s inp =>
+    ∃ h ∈ t.handlers, h.name = inp.1 ∧
+      ∃ pEnv, bindParams h.params inp.2 = some pEnv ∧
+        evalV4Prop s (pEnv ++ s) s h.accept
+  step := fun s inp s' out effs =>
+    ∃ h ∈ t.handlers, h.name = inp.1 ∧
+      ∃ pEnv, bindParams h.params inp.2 = some pEnv ∧
+        (∀ sf ∈ t.states, sf.name ∉ h.changes → envLookup s' sf.name = envLookup s sf.name) ∧
+        match out with
+        | .ok v =>
+          evalV4Prop s (pEnv ++ s) s h.accept ∧
+          evalEffectCalls s (envBind (pEnv ++ s) "result" v) s' h.emits = some effs ∧
+          evalV4Prop s (envBind (pEnv ++ s) "result" v) s' h.ensure ∧
+          (∀ c ∈ t.conserves,
+            ∃ cv, evalV4Expr CANON_V4_EVAL_FUEL s s s c = some cv ∧
+                  evalV4Expr CANON_V4_EVAL_FUEL s' s' s' c = some cv)
+        | .reject _ =>
+          ¬ evalV4Prop s (pEnv ++ s) s h.accept ∧ s' = s ∧ effs = []
+
+/-- Project a single child's local `CanonV4Env` out of a flattened composed `CanonV4Env`
+    keyed by `aliasName ++ "." ++ sf.name`. -/
+def composeProjectChildEnv (aliasName : String) (t : CanonV4Transition) (s : CanonV4Env) :
+    CanonV4Env :=
+  t.states.filterMap (fun sf =>
+    (envLookup s (aliasName ++ "." ++ sf.name)).map (fun v => (sf.name, v)))
+
+/-- Replace a single child's state fields in a flattened composed `CanonV4Env` while leaving
+    all other children's fields untouched. -/
+def composeUpdateChild (aliasName : String) (t : CanonV4Transition)
+    (s : CanonV4Env) (childPost : CanonV4Env) : CanonV4Env :=
+  let prefixStr := aliasName ++ "."
+  let updated := t.states.filterMap (fun sf =>
+    (envLookup childPost sf.name).map (fun v => (prefixStr ++ sf.name, v)))
+  let others := s.filter (fun (k, _) => !(k.startsWith prefixStr))
+  updated ++ others
+
+/-- Collect the ordered flattened state field schema `(aliasName, sf)` across all children. -/
+def composeAllStateFields (c : CanonV4Compose) (childMap : CanonV4ChildMap) :
+    Option (List (String × CanonV4StateField)) :=
+  c.children.foldlM (fun acc ch =>
+    match lookupChildBehavior childMap ch.aliasName with
+    | some t => some (acc ++ t.states.map (fun sf => (ch.aliasName, sf)))
+    | none => none) []
+
+/-- Collect the ordered flattened command dispatch table `(aliasName, t, h)` across all children. -/
+def composeAllCommands (c : CanonV4Compose) (childMap : CanonV4ChildMap) :
+    Option (List (String × CanonV4Transition × CanonV4Handler)) :=
+  c.children.foldlM (fun acc ch =>
+    match lookupChildBehavior childMap ch.aliasName with
+    | some t => some (acc ++ t.handlers.map (fun h => (ch.aliasName, t, h)))
+    | none => none) []
+
+/-- Collect the ordered declared unrouted (visible) effects across all children for RV64 tag mapping. -/
+def composeVisibleEffects (c : CanonV4Compose) (childMap : CanonV4ChildMap) :
+    Option (List CanonV4EffectCall) :=
+  c.children.foldlM (fun acc ch =>
+    match lookupChildBehavior childMap ch.aliasName with
+    | some t =>
+      let effs := t.handlers.foldl (fun eAcc h =>
+        eAcc ++ (h.emits.filter (fun ec =>
+          !(c.routes.any (fun r => r.srcAlias == ch.aliasName && r.srcEff == ec.name)))).map
+            (fun ec => { name := ch.aliasName ++ "." ++ ec.name, args := ec.args })) []
+      some (acc ++ effs)
+    | none => none) []
+
+/-- Strict structural and routing well-formedness for a `CanonV4Compose` behavior under `childMap`:
+    1. Non-empty child list with unique aliases.
+    2. Every declared child `(alias, bid)` resolves in `childMap` to a `.transition t` with ≥ 1 handler.
+    3. Every route `r ∈ c.routes` resolves a declared source child + emitted effect AND a declared
+       destination child + handler.
+    4. Routing is deterministic per `(srcAlias, srcEff)`.
+    5. Routing is strictly acyclic (admits a strict topological rank order `rank src < rank dst`). -/
+def composeWellFormed (c : CanonV4Compose) (childMap : CanonV4ChildMap) : Prop :=
+  c.children.length > 0 ∧
+  noDupStrings (c.children.map (·.aliasName)) = true ∧
+  (∀ ch ∈ c.children, ∃ t, lookupChildBehavior childMap ch.aliasName = some t ∧ t.handlers.length > 0) ∧
+  (∀ r ∈ c.routes,
+    (∃ chS ∈ c.children, chS.aliasName = r.srcAlias) ∧
+    (∃ chD ∈ c.children, chD.aliasName = r.dstAlias) ∧
+    (∃ tS, lookupChildBehavior childMap r.srcAlias = some tS ∧
+      ∃ hS ∈ tS.handlers, ∃ ec ∈ hS.emits, ec.name = r.srcEff) ∧
+    (∃ tD, lookupChildBehavior childMap r.dstAlias = some tD ∧
+      ∃ hD ∈ tD.handlers, hD.name = r.dstCmd)) ∧
+  (∀ r1 ∈ c.routes, ∀ r2 ∈ c.routes,
+    r1.srcAlias = r2.srcAlias → r1.srcEff = r2.srcEff → r1 = r2) ∧
+  (∃ rank : String → Nat, ∀ r ∈ c.routes, rank r.srcAlias < rank r.dstAlias)
+
+/-- Synchronous routed effect dispatch over `c.routes` with atomic rejection propagation.
+    Unrouted effects are emitted in order as visible effects; any downstream rejection
+    immediately terminates with `.reject e` and `[]` so the caller rolls back atomically. -/
+inductive ComposeExecRoutes (c : CanonV4Compose) (childMap : CanonV4ChildMap) :
+    Nat → CanonV4Env → List (String × String × List CanonV4Val) →
+    CanonV4Env → Outcome Unit CanonV4Val → List (String × List CanonV4Val) → Prop where
+  | done (fuel : Nat) (s : CanonV4Env) :
+      ComposeExecRoutes c childMap fuel s [] s (.ok ()) []
+  | unroutedOk {fuel : Nat} {s s' : CanonV4Env} {srcA effName : String}
+      {effArgs : List CanonV4Val} {rest : List (String × String × List CanonV4Val)}
+      {visTail : List (String × List CanonV4Val)} :
+      (∀ r ∈ c.routes, ¬ (r.srcAlias = srcA ∧ r.srcEff = effName)) →
+      ComposeExecRoutes c childMap fuel s rest s' (.ok ()) visTail →
+      ComposeExecRoutes c childMap (fuel + 1) s ((srcA, effName, effArgs) :: rest)
+        s' (.ok ()) ((srcA ++ "." ++ effName, effArgs) :: visTail)
+  | unroutedReject {fuel : Nat} {s sDrop : CanonV4Env} {srcA effName : String}
+      {effArgs : List CanonV4Val} {rest : List (String × String × List CanonV4Val)}
+      {e : CanonV4Val} :
+      (∀ r ∈ c.routes, ¬ (r.srcAlias = srcA ∧ r.srcEff = effName)) →
+      ComposeExecRoutes c childMap fuel s rest sDrop (.reject e) [] →
+      ComposeExecRoutes c childMap (fuel + 1) s ((srcA, effName, effArgs) :: rest)
+        sDrop (.reject e) []
+  | routedOk {fuel : Nat} {s s' : CanonV4Env} {srcA effName : String}
+      {effArgs : List CanonV4Val} {rest : List (String × String × List CanonV4Val)}
+      {r : CanonV4Route} {tDst : CanonV4Transition}
+      {dstPost : CanonV4Env} {vDst : CanonV4Val} {dstEffs : List (String × List CanonV4Val)}
+      {out : Outcome Unit CanonV4Val} {visEffs : List (String × List CanonV4Val)} :
+      r ∈ c.routes →
+      r.srcAlias = srcA →
+      r.srcEff = effName →
+      lookupChildBehavior childMap r.dstAlias = some tDst →
+      (transitionContractOf tDst).dom (composeProjectChildEnv r.dstAlias tDst s) (r.dstCmd, effArgs) →
+      (transitionContractOf tDst).step (composeProjectChildEnv r.dstAlias tDst s) (r.dstCmd, effArgs) dstPost (.ok vDst) dstEffs →
+      (transitionContractOf tDst).inv dstPost →
+      ComposeExecRoutes c childMap fuel (composeUpdateChild r.dstAlias tDst s dstPost)
+        (dstEffs.map (fun (en, ea) => (r.dstAlias, en, ea)) ++ rest) s' out visEffs →
+      ComposeExecRoutes c childMap (fuel + 1) s ((srcA, effName, effArgs) :: rest)
+        s' out visEffs
+  | routedReject {fuel : Nat} {s : CanonV4Env} {srcA effName : String}
+      {effArgs : List CanonV4Val} {rest : List (String × String × List CanonV4Val)}
+      {r : CanonV4Route} {tDst : CanonV4Transition} {e : CanonV4Val} :
+      r ∈ c.routes →
+      r.srcAlias = srcA →
+      r.srcEff = effName →
+      lookupChildBehavior childMap r.dstAlias = some tDst →
+      (transitionContractOf tDst).dom (composeProjectChildEnv r.dstAlias tDst s) (r.dstCmd, effArgs) →
+      (transitionContractOf tDst).step (composeProjectChildEnv r.dstAlias tDst s) (r.dstCmd, effArgs)
+        (composeProjectChildEnv r.dstAlias tDst s) (.reject e) [] →
+      ComposeExecRoutes c childMap (fuel + 1) s ((srcA, effName, effArgs) :: rest)
+        s (.reject e) []
+
+/-- Denotational projection of `CanonV4Compose` under resolved `childMap`.
+    Fails closed (`False`) whenever `composeWellFormed c childMap` fails (e.g., empty children,
+    unbound child in `childMap`, invalid route, or cyclic route). Enforces synchronous routed
+    composition, atomic rollback on downstream rejection, and composed invariants on actual state! -/
+def composeContractOf (c : CanonV4Compose) (childMap : CanonV4ChildMap) :
+    TransitionContract CanonV4Env (String × List CanonV4Val) CanonV4Val CanonV4Val (String × List CanonV4Val) where
+  init := fun s =>
+    composeWellFormed c childMap ∧
+    (∃ fields, composeAllStateFields c childMap = some fields ∧ s.length = fields.length) ∧
+    (∀ ch ∈ c.children, ∀ t, lookupChildBehavior childMap ch.aliasName = some t →
+      (transitionContractOf t).init (composeProjectChildEnv ch.aliasName t s)) ∧
+    (∀ invE ∈ c.invariants, evalV4Prop s s s invE)
+  inv := fun s =>
+    composeWellFormed c childMap ∧
+    (∀ ch ∈ c.children, ∀ t, lookupChildBehavior childMap ch.aliasName = some t →
+      (transitionContractOf t).inv (composeProjectChildEnv ch.aliasName t s)) ∧
+    (∀ invE ∈ c.invariants, evalV4Prop s s s invE)
+  dom := fun s inp =>
+    composeWellFormed c childMap ∧
+    ∃ ch ∈ c.children, ∃ t, lookupChildBehavior childMap ch.aliasName = some t ∧
+      ∃ h ∈ t.handlers, inp.1 = ch.aliasName ++ "." ++ h.name ∧
+        (transitionContractOf t).dom (composeProjectChildEnv ch.aliasName t s) (h.name, inp.2)
+  accept := fun s inp =>
+    composeWellFormed c childMap ∧
+    ∃ ch ∈ c.children, ∃ t, lookupChildBehavior childMap ch.aliasName = some t ∧
+      ∃ h ∈ t.handlers, inp.1 = ch.aliasName ++ "." ++ h.name ∧
+        let srcPre := composeProjectChildEnv ch.aliasName t s
+        (transitionContractOf t).accept srcPre (h.name, inp.2) ∧
+        (∃ srcPost v srcEffs s' effs,
+          (transitionContractOf t).step srcPre (h.name, inp.2) srcPost (.ok v) srcEffs ∧
+          (transitionContractOf t).inv srcPost ∧
+          ComposeExecRoutes c childMap CANON_V4_EVAL_FUEL
+            (composeUpdateChild ch.aliasName t s srcPost)
+            (srcEffs.map (fun (en, ea) => (ch.aliasName, en, ea)))
+            s' (.ok ()) effs ∧
+          (∀ invE ∈ c.invariants, evalV4Prop s s' s' invE))
+  step := fun s inp s' out effs =>
+    composeWellFormed c childMap ∧
+    ∃ ch ∈ c.children, ∃ t, lookupChildBehavior childMap ch.aliasName = some t ∧
+      ∃ h ∈ t.handlers, inp.1 = ch.aliasName ++ "." ++ h.name ∧
+        let srcPre := composeProjectChildEnv ch.aliasName t s
+        -- Case 1: entry child rejects -> state unchanged, zero effects
+        ((∃ e, (transitionContractOf t).step srcPre (h.name, inp.2) srcPre (.reject e) [] ∧
+            s' = s ∧ out = .reject e ∧ effs = []) ∨
+         -- Case 2: entry child accepts, synchronous routed chain accepts, composed invariants hold
+         (∃ srcPost v srcEffs,
+            (transitionContractOf t).step srcPre (h.name, inp.2) srcPost (.ok v) srcEffs ∧
+            (transitionContractOf t).inv srcPost ∧
+            ComposeExecRoutes c childMap CANON_V4_EVAL_FUEL
+              (composeUpdateChild ch.aliasName t s srcPost)
+              (srcEffs.map (fun (en, ea) => (ch.aliasName, en, ea)))
+              s' (.ok ()) effs ∧
+            out = .ok v ∧
+            (∀ invE ∈ c.invariants, evalV4Prop s s' s' invE)) ∨
+         -- Case 3: entry child accepts, downstream routed child rejects -> ATOMIC ROLLBACK
+         (∃ srcPost v srcEffs sDrop e,
+            (transitionContractOf t).step srcPre (h.name, inp.2) srcPost (.ok v) srcEffs ∧
+            ComposeExecRoutes c childMap CANON_V4_EVAL_FUEL
+              (composeUpdateChild ch.aliasName t s srcPost)
+              (srcEffs.map (fun (en, ea) => (ch.aliasName, en, ea)))
+              sDrop (.reject e) [] ∧
+            s' = s ∧ out = .reject e ∧ effs = []))
+
+/-- Denotational projection from `CanonV4Behavior` to `RelationalContract.TransitionContract`.
+    For `.compose c`, requires explicit resolved `childMap` (failing closed when unbound). -/
+def toTransitionContract (beh : CanonV4Behavior) (childMap : CanonV4ChildMap := []) :
     TransitionContract CanonV4Env (String × List CanonV4Val) CanonV4Val CanonV4Val (String × List CanonV4Val) :=
   match beh with
   | .pure p =>
@@ -1338,34 +1683,7 @@ def toTransitionContract (beh : CanonV4Behavior) :
             evalV4Prop [] pEnv [] p.accept ∧
             evalV4Prop [] (envBind pEnv "result" v) [] p.ensure
           | .reject _ => ¬ evalV4Prop [] pEnv [] p.accept }
-  | .transition t =>
-    { init := fun s =>
-        s.length = t.states.length ∧
-        ∀ sf ∈ t.states, ∃ v, evalV4Expr CANON_V4_EVAL_FUEL [] [] [] sf.initExpr = some v ∧
-          envLookup s sf.name = some v
-      inv  := fun s =>
-        ∀ invE ∈ t.invariants, evalV4Prop s s s invE
-      dom  := fun s inp =>
-        ∃ h ∈ t.handlers, h.name = inp.1 ∧
-          ∃ pEnv, bindParams h.params inp.2 = some pEnv ∧
-            evalV4Prop s (pEnv ++ s) s h.dom
-      accept := fun s inp =>
-        ∃ h ∈ t.handlers, h.name = inp.1 ∧
-          ∃ pEnv, bindParams h.params inp.2 = some pEnv ∧
-            evalV4Prop s (pEnv ++ s) s h.accept
-      step := fun s inp s' out effs =>
-        ∃ h ∈ t.handlers, h.name = inp.1 ∧
-          ∃ pEnv, bindParams h.params inp.2 = some pEnv ∧
-            (∀ sf ∈ t.states, sf.name ∉ h.changes → envLookup s' sf.name = envLookup s sf.name) ∧
-            match out with
-            | .ok v =>
-              evalV4Prop s (pEnv ++ s) s h.accept ∧
-              evalEffectCalls s (envBind (pEnv ++ s) "result" v) s' h.emits = some effs ∧
-              evalV4Prop s (envBind (pEnv ++ s) "result" v) s' h.ensure ∧
-              (∀ c ∈ t.conserves,
-                evalV4Expr CANON_V4_EVAL_FUEL s s s c = evalV4Expr CANON_V4_EVAL_FUEL s' s' s' c)
-            | .reject _ =>
-              ¬ evalV4Prop s (pEnv ++ s) s h.accept ∧ s' = s ∧ effs = [] }
+  | .transition t => transitionContractOf t
   | .birel b =>
     { init   := fun s => s = []
       inv    := fun s => s = []
@@ -1381,21 +1699,18 @@ def toTransitionContract (beh : CanonV4Behavior) :
         | .ok v =>
           (inp.1 = "fwd" ∧ ∃ a, inp.2 = [a] ∧
             evalV4Prop [] [(b.aName, a)] [] b.domFwd ∧
+            evalV4Prop [] [(b.bName, v)] [] b.domInv ∧
             evalV4Prop [] [(b.bName, v)] [] b.canonB ∧
             evalV4Prop [] [(b.aName, a), (b.bName, v)] [] b.rel) ∨
           (inp.1 = "inv" ∧ ∃ y, inp.2 = [y] ∧
             evalV4Prop [] [(b.bName, y)] [] b.domInv ∧
+            evalV4Prop [] [(b.aName, v)] [] b.domFwd ∧
             evalV4Prop [] [(b.aName, v)] [] b.canonA ∧
             evalV4Prop [] [(b.aName, v), (b.bName, y)] [] b.rel)
         | .reject _ =>
           (inp.1 = "fwd" ∧ ∃ a, inp.2 = [a] ∧ ¬ evalV4Prop [] [(b.aName, a)] [] b.domFwd) ∨
           (inp.1 = "inv" ∧ ∃ y, inp.2 = [y] ∧ ¬ evalV4Prop [] [(b.bName, y)] [] b.domInv) }
-  | .compose c =>
-    { init   := fun s => ∀ invE ∈ c.invariants, evalV4Prop s s s invE
-      inv    := fun s => ∀ invE ∈ c.invariants, evalV4Prop s s s invE
-      dom    := fun _ _ => True
-      accept := fun _ _ => True
-      step   := fun s _ s' _ _ => ∀ invE ∈ c.invariants, evalV4Prop s s' s' invE }
+  | .compose c => composeContractOf c childMap
 
 /-- Direct denotational projection from `CanonV4BiRel` to `RelationalContract.BiRelContract`. -/
 def toBiRelContract (b : CanonV4BiRel)
@@ -1421,22 +1736,91 @@ def wordToV4Val (w : Word) : CanonV4Val := .u64 w.toNat
 def wordsToStateEnv (states : List CanonV4StateField) (ws : List Word) : CanonV4Env :=
   (states.zip ws).map (fun (sf, w) => (sf.name, wordToV4Val w))
 
-/-- Decode an RV64 `EffectRecord` into a `CanonV4` effect tuple using the declared effect list. -/
-def rv64EffectToV4 (eff : EffectRecord) : String × List CanonV4Val :=
-  (toString eff.tag.toNat, [wordToV4Val eff.arg0, wordToV4Val eff.arg1, wordToV4Val eff.arg2])
+/-- Decode a flat RV64 composed state word vector into a `CanonV4Env` keyed by `alias.field`. -/
+def composeWordsToEnv (fields : List (String × CanonV4StateField)) (ws : List Word) : CanonV4Env :=
+  (fields.zip ws).map (fun ((al, sf), w) => (al ++ "." ++ sf.name, wordToV4Val w))
+
+/-- Project a single RV64 `EffectRecord` against a handler's declared `emits` list:
+    `eff.tag.toNat` indexes into `emits`; undeclared tags or arity > 3 return `none` (fail-closed!). -/
+def rv64EffectToV4? (emits : List CanonV4EffectCall) (eff : EffectRecord) :
+    Option (String × List CanonV4Val) :=
+  match emits[eff.tag.toNat]? with
+  | none => none
+  | some ec =>
+    if ec.args.length ≤ 3 then
+      some (ec.name, ([eff.arg0, eff.arg1, eff.arg2].take ec.args.length).map wordToV4Val)
+    else
+      none
+
+/-- Project a list of RV64 `EffectRecord`s against a handler's declared `emits` list (fail-closed). -/
+def rv64EffectsToV4? (emits : List CanonV4EffectCall) (effs : List EffectRecord) :
+    Option (List (String × List CanonV4Val)) :=
+  effs.mapM (rv64EffectToV4? emits)
+
+/-- RV64 scalar parameter types representable in a single 64-bit register word. -/
+def isRv64ScalarParamType : CanonV4Type → Bool
+  | .unit | .bool | .u8 | .u64 | .i64 => true
+  | .bitVec w => w ≤ 64
+  | _ => false
+
+/-- RV64 pure parameter types representable in the flat RV64 pure ABI (`x11..x15` + `inp.arrays`). -/
+def isRv64PureParamType : CanonV4Type → Bool
+  | .unit | .bool | .u8 | .u64 | .i64 => true
+  | .bitVec w => w ≤ 64
+  | .seq elem _ _ => isRv64ScalarParamType elem
+  | _ => false
+
+/-- Extract Canonical v4 argument values from a `PureInput` aligned with `params`:
+    `Seq` parameters consume the next array from `inp.arrays` (checking `[minLen, maxLen]`),
+    while scalar parameters consume the next word from `inp.scalars`. -/
+def pureInputToV4Args : List CanonV4Param → List (List Word) → List Word → Option (List CanonV4Val)
+  | [], [], [] => some []
+  | p :: ps, arrs, scals =>
+    match p.ty with
+    | .seq _ mn mx =>
+      match arrs with
+      | a :: arrs' =>
+        if mn ≤ a.length && a.length ≤ mx then
+          (pureInputToV4Args ps arrs' scals).map (fun rest => .seq (a.map wordToV4Val) :: rest)
+        else none
+      | [] => none
+    | _ =>
+      match scals with
+      | w :: scals' =>
+        (pureInputToV4Args ps arrs scals').map (fun rest => wordToV4Val w :: rest)
+      | [] => none
+  | _, _, _ => none
+
+/-- Single-call RV64 execution predicate for a `birel` binary (`dirWord = 0` for fwd, `1` for inv). -/
+def rv64BiRelExecutes (frame : RelocatableFrame) (words : List InstWord) (bound : CostBound)
+    (dirWord argWord : Word)
+    (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst)
+    (out : Outcome CanonV4Val CanonV4Val) : Prop :=
+  let inp : PureInput := { arrays := [], scalars := [dirWord, argWord] }
+  ∃ steps s',
+    stepN steps (initPureStateAtFrame frame words inp entropyTape seedOpstTape) = some s' ∧
+    s'.pc = frame.haltAddr ∧
+    s'.cost.le (bound.eval 1) ∧
+    out = (if s'.getReg .x11 == 0#64 then .ok (wordToV4Val (s'.getReg .x10))
+           else .reject (wordToV4Val (s'.getReg .x10)))
 
 /-- Concrete RV64 constitutional total-correctness obligation for a Canonical v4 behavior,
-    parameterized cleanly over `RelocatableFrame` (ready for `PX-20` `TargetMachine`).
+    parameterized cleanly over `RelocatableFrame` (ready for `PX-20` `TargetMachine`) and
+    explicit `childMap` for `.compose`.
     Universally quantified over ALL valid inputs AND ALL Zkr hardware entropy tapes
     (`entropyTape`, `seedOpstTape`). Strictly independent of `CanonV4Deploy`! -/
 def TotalCorrectV4Rv64 (frame : RelocatableFrame) (beh : CanonV4Behavior)
-    (words : List InstWord) (bound : CostBound) : Prop :=
+    (words : List InstWord) (bound : CostBound)
+    (childMap : CanonV4ChildMap := []) : Prop :=
   bound.valid ∧
   words.length ≤ frame.maxCodeWords ∧
   match beh with
   | .pure p =>
-    ∀ (inp : PureInput) (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
-      let argVals := inp.scalars.map wordToV4Val
+    p.params.length ≤ 5 ∧
+    (∀ param ∈ p.params, isRv64PureParamType param.ty = true) ∧
+    ∀ (inp : PureInput) (argVals : List CanonV4Val)
+      (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+      pureInputToV4Args p.params inp.arrays inp.scalars = some argVals →
       (toTransitionContract (.pure p)).dom [] (p.name, argVals) →
       (inp.arrays.map List.length).sum ≤ frame.maxArrayLen →
       ∃ steps s',
@@ -1448,7 +1832,12 @@ def TotalCorrectV4Rv64 (frame : RelocatableFrame) (beh : CanonV4Behavior)
           else .reject (wordToV4Val (s'.getReg .x10))
         (toTransitionContract (.pure p)).step [] (p.name, argVals) [] out []
   | .transition t =>
+    t.handlers.length > 0 ∧
     t.states.length ≤ frame.maxArrayLen ∧
+    (∀ h ∈ t.handlers,
+      h.params.length ≤ 3 ∧
+      (∀ param ∈ h.params, isRv64ScalarParamType param.ty = true) ∧
+      (∀ ec ∈ h.emits, ec.args.length ≤ 3)) ∧
     ∀ (st : List Word) (hIdx : Nat) (hh : hIdx < t.handlers.length)
       (a0 a1 a2 : Word)
       (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
@@ -1458,7 +1847,7 @@ def TotalCorrectV4Rv64 (frame : RelocatableFrame) (beh : CanonV4Behavior)
       st.length = t.states.length →
       (toTransitionContract (.transition t)).inv sEnv →
       (toTransitionContract (.transition t)).dom sEnv (h.name, args) →
-      ∃ steps s',
+      ∃ steps s' effs,
         stepN steps (initMachineStateAtFrame frame words st (BitVec.ofNat 64 hIdx) a0 a1 a2
           entropyTape seedOpstTape) = some s' ∧
         s'.pc = frame.haltAddr ∧
@@ -1469,49 +1858,123 @@ def TotalCorrectV4Rv64 (frame : RelocatableFrame) (beh : CanonV4Behavior)
         let out : Outcome CanonV4Val CanonV4Val :=
           if s'.getReg .x10 == 0#64 then .ok (wordToV4Val (s'.getReg .x11))
           else .reject (wordToV4Val (s'.getReg .x11))
-        let effs := (readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat).map rv64EffectToV4
+        rv64EffectsToV4? h.emits (readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat) = some effs ∧
         (toTransitionContract (.transition t)).inv sEnv' ∧
         (toTransitionContract (.transition t)).step sEnv (h.name, args) sEnv' out effs
   | .birel b =>
-    ∀ (dirWord argWord : Word)
-      (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+    isRv64ScalarParamType b.aTy = true ∧
+    isRv64ScalarParamType b.bTy = true ∧
+    -- Single-step forward & inverse soundness + bounded rejection outside domFwd/domInv
+    (∀ (dirWord argWord : Word)
+       (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
       dirWord = 0#64 ∨ dirWord = 1#64 →
-      let inp : PureInput := { arrays := [], scalars := [dirWord, argWord] }
       let dirName := if dirWord == 0#64 then "fwd" else "inv"
-      ∃ steps s',
-        stepN steps (initPureStateAtFrame frame words inp entropyTape seedOpstTape) = some s' ∧
-        s'.pc = frame.haltAddr ∧
-        s'.cost.le (bound.eval 1) ∧
-        let out : Outcome CanonV4Val CanonV4Val :=
-          if s'.getReg .x11 == 0#64 then .ok (wordToV4Val (s'.getReg .x10))
-          else .reject (wordToV4Val (s'.getReg .x10))
-        (toTransitionContract (.birel b)).step [] (dirName, [wordToV4Val argWord]) [] out []
+      ∃ out,
+        rv64BiRelExecutes frame words bound dirWord argWord entropyTape seedOpstTape out ∧
+        (toTransitionContract (.birel b)).step [] (dirName, [wordToV4Val argWord]) [] out []) ∧
+    -- Forward-then-inverse round-trip law on canonical domFwd across ALL entropy tapes
+    (∀ (aWord bWord : Word)
+       (e1 e2 : Nat → Word) (so1 so2 : Nat → SeedOpst),
+      evalV4Prop [] [(b.aName, wordToV4Val aWord)] [] b.domFwd →
+      evalV4Prop [] [(b.aName, wordToV4Val aWord)] [] b.canonA →
+      rv64BiRelExecutes frame words bound 0#64 aWord e1 so1 (.ok (wordToV4Val bWord)) →
+      rv64BiRelExecutes frame words bound 1#64 bWord e2 so2 (.ok (wordToV4Val aWord))) ∧
+    -- Inverse-then-forward round-trip law on canonical domInv across ALL entropy tapes
+    (∀ (bWord aWord : Word)
+       (e1 e2 : Nat → Word) (so1 so2 : Nat → SeedOpst),
+      evalV4Prop [] [(b.bName, wordToV4Val bWord)] [] b.domInv →
+      evalV4Prop [] [(b.bName, wordToV4Val bWord)] [] b.canonB →
+      rv64BiRelExecutes frame words bound 1#64 bWord e1 so1 (.ok (wordToV4Val aWord)) →
+      rv64BiRelExecutes frame words bound 0#64 aWord e2 so2 (.ok (wordToV4Val bWord)))
   | .compose c =>
-    ∀ (st : List Word) (cmd a0 a1 a2 : Word)
-      (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
-      st.length ≤ frame.maxArrayLen →
-      ∃ steps s',
-        stepN steps (initMachineStateAtFrame frame words st cmd a0 a1 a2
-          entropyTape seedOpstTape) = some s' ∧
-        s'.pc = frame.haltAddr ∧
-        s'.cost.le (bound.eval st.length) ∧
-        (toTransitionContract (.compose c)).inv []
+    composeWellFormed c childMap ∧
+    ∃ allFields allCmds visDecls,
+      composeAllStateFields c childMap = some allFields ∧
+      composeAllCommands c childMap = some allCmds ∧
+      composeVisibleEffects c childMap = some visDecls ∧
+      allFields.length ≤ frame.maxArrayLen ∧
+      allCmds.length > 0 ∧
+      (∀ entry ∈ allCmds,
+        entry.2.2.params.length ≤ 3 ∧
+        (∀ param ∈ entry.2.2.params, isRv64ScalarParamType param.ty = true) ∧
+        (∀ ec ∈ entry.2.2.emits, ec.args.length ≤ 3)) ∧
+      ∀ (st : List Word) (cmdIdx : Nat) (hcmd : cmdIdx < allCmds.length)
+        (a0 a1 a2 : Word)
+        (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst),
+        let entry := allCmds[cmdIdx]'hcmd
+        let aliasName := entry.1
+        let h := entry.2.2
+        let sEnv := composeWordsToEnv allFields st
+        let args := ([a0, a1, a2].take h.params.length).map wordToV4Val
+        st.length = allFields.length →
+        (toTransitionContract (.compose c) childMap).inv sEnv →
+        (toTransitionContract (.compose c) childMap).dom sEnv (aliasName ++ "." ++ h.name, args) →
+        ∃ steps s' effs,
+          stepN steps (initMachineStateAtFrame frame words st (BitVec.ofNat 64 cmdIdx) a0 a1 a2
+            entropyTape seedOpstTape) = some s' ∧
+          s'.pc = frame.haltAddr ∧
+          s'.cost.le (bound.eval allFields.length) ∧
+          (s'.getReg .x12).toNat ≤ CANON_V4_MAX_EFFECTS_PER_STEP ∧
+          let postWords := readOutWordsAt frame.outBase s'.mem allFields.length
+          let sEnv' := composeWordsToEnv allFields postWords
+          let out : Outcome CanonV4Val CanonV4Val :=
+            if s'.getReg .x10 == 0#64 then .ok (wordToV4Val (s'.getReg .x11))
+            else .reject (wordToV4Val (s'.getReg .x11))
+          rv64EffectsToV4? visDecls (readEffectsAt frame.effectBase s'.mem (s'.getReg .x12).toNat) = some effs ∧
+          (toTransitionContract (.compose c) childMap).inv sEnv' ∧
+          (toTransitionContract (.compose c) childMap).step sEnv (aliasName ++ "." ++ h.name, args) sEnv' out effs
 
-/-- Concrete RV64 deployment budget & checker-version compliance obligation (`WithinBudgetV4Rv64`).
-    Strictly binds `dep.checkerVersion == CANON_V4_CHECKER_VERSION`, code size, step budget
-    across `[minN, maxN]`, `maxEffects`, and `maxMemBytes`. -/
-def WithinBudgetV4Rv64 (dep : CanonV4Deploy) (words : List InstWord)
-    (bound : CostBound) (minN maxN : Nat) : Prop :=
+/-- Accepted RV64 deployment target profiles. -/
+def RV64_ACCEPTED_TARGETS : List String :=
+  ["rv64im", "rv64im_compact_v1", "rv64im_standard_v1", "rv64im_zbb", "rv64imv", "rv64ima_zkr"]
+
+def isAcceptedRv64Target (target : String) : Bool :=
+  RV64_ACCEPTED_TARGETS.contains target
+
+/-- Fail-closed checker for deployment `extraConstraints` on RV64.
+    Unknown constraint keys or unsatisfied values evaluate to `False`. -/
+def SatisfiesExtraConstraint (dep : CanonV4Deploy) (words : List InstWord)
+    (kv : String × String) : Prop :=
+  match kv.1, kv.2 with
+  | "audit_tier", "v4" => True
+  | "isa_profile", v => v = dep.target ∧ isAcceptedRv64Target v = true
+  | "no_seed", "true" => ∀ w ∈ words, isSeedWord w = false
+  | "max_code_words", v => ∃ k : Nat, v = toString k ∧ words.length ≤ k
+  | _, _ => False
+
+/-- Verify that every handler's declared effect count fits within `dep.maxEffects`. -/
+def behaviorFitsMaxEffects (beh : CanonV4Behavior) (maxEffects : Nat)
+    (childMap : CanonV4ChildMap := []) : Prop :=
+  match beh with
+  | .pure _ => True
+  | .birel _ => True
+  | .transition t => ∀ h ∈ t.handlers, h.emits.length ≤ maxEffects
+  | .compose c =>
+    ∀ ch ∈ c.children, ∀ t, lookupChildBehavior childMap ch.aliasName = some t →
+      ∀ h ∈ t.handlers, h.emits.length ≤ maxEffects
+
+/-- Concrete RV64 deployment budget, target, memory-mode, effect-cap, and extra-constraint
+    compliance obligation (`WithinBudgetV4Rv64`). Strictly binds EVERY field of `CanonV4Deploy`! -/
+def WithinBudgetV4Rv64 (beh : CanonV4Behavior) (dep : CanonV4Deploy) (words : List InstWord)
+    (bound : CostBound) (minN maxN : Nat) (childMap : CanonV4ChildMap := []) : Prop :=
   dep.checkerVersion = CANON_V4_CHECKER_VERSION ∧
+  isAcceptedRv64Target dep.target = true ∧
+  dep.memoryMode = .privateV1 ∧
   1 ≤ dep.stepBudget.linDen ∧
   bound.valid ∧
+  words.length ≤ MAX_CODE_WORDS ∧
+  4096 ≤ dep.maxMemBytes ∧
+  dep.maxMemBytes ≤ 64 * 1024 * 1024 ∧
   words.length * 4 ≤ dep.maxMemBytes ∧
   dep.maxEffects ≤ CANON_V4_MAX_EFFECTS_PER_STEP ∧
-  (∀ n, minN ≤ n → n ≤ maxN → bound.totalSteps n ≤ dep.stepBudget.toAxisBound.eval n)
+  behaviorFitsMaxEffects beh dep.maxEffects childMap ∧
+  (∀ n, minN ≤ n → n ≤ maxN → bound.totalSteps n ≤ dep.stepBudget.toAxisBound.eval n) ∧
+  (∀ kv ∈ dep.extraConstraints, SatisfiesExtraConstraint dep words kv)
 
 /-- Non-vacuity obligation for a Canonical v4 behavior (`NonVacuousV4`):
-    requires an inhabited initial state and a reachable accepted witness (blocking vacuity). -/
-def NonVacuousV4 (beh : CanonV4Behavior) : Prop :=
+    requires an inhabited initial state and a reachable accepted witness (blocking vacuity).
+    For `.compose c`, uses the resolved `childMap` (failing closed when unbound!). -/
+def NonVacuousV4 (beh : CanonV4Behavior) (childMap : CanonV4ChildMap := []) : Prop :=
   match beh with
   | .birel b =>
     ∃ a y,
@@ -1521,7 +1984,7 @@ def NonVacuousV4 (beh : CanonV4Behavior) : Prop :=
       evalV4Prop [] [(b.bName, y)] [] b.canonB ∧
       evalV4Prop [] [(b.aName, a), (b.bName, y)] [] b.rel
   | other =>
-    NonVacuousContract (toTransitionContract other)
+    NonVacuousContract (toTransitionContract other childMap)
 
 /-! ============================================================================
     9. Proved Separation, Invariance & Soundness Theorems (Zero `sorry`)
@@ -1532,20 +1995,30 @@ def NonVacuousV4 (beh : CanonV4Behavior) : Prop :=
 theorem totalCorrectV4_deploy_invariant
     (frame : RelocatableFrame) (beh : CanonV4Behavior)
     (dep1 dep2 : Option CanonV4Deploy)
-    (words : List InstWord) (bound : CostBound) :
+    (words : List InstWord) (bound : CostBound)
+    (childMap : CanonV4ChildMap := []) :
     let b1 : CanonV4Bundle := { behavior := beh, deploy := dep1 }
     let b2 : CanonV4Bundle := { behavior := beh, deploy := dep2 }
-    (TotalCorrectV4Rv64 frame b1.behavior words bound ↔
-     TotalCorrectV4Rv64 frame b2.behavior words bound) ∧
-    (NonVacuousV4 b1.behavior ↔ NonVacuousV4 b2.behavior) :=
+    (TotalCorrectV4Rv64 frame b1.behavior words bound childMap ↔
+     TotalCorrectV4Rv64 frame b2.behavior words bound childMap) ∧
+    (NonVacuousV4 b1.behavior childMap ↔ NonVacuousV4 b2.behavior childMap) :=
   ⟨Iff.rfl, Iff.rfl⟩
 
 /-- Concrete witness proving `WithinBudgetV4Rv64` is strictly sensitive to deployment
-    constraint changes (tightening/dropping step or memory budget invalidates compliance). -/
+    constraint changes (tightening/dropping step budget invalidates compliance). -/
 theorem withinBudgetV4_sensitive_to_deploy_drop :
-    ∃ (depLoose depTight : CanonV4Deploy) (words : List InstWord) (bound : CostBound),
-      WithinBudgetV4Rv64 depLoose words bound 0 16 ∧
-      ¬ WithinBudgetV4Rv64 depTight words bound 0 16 := by
+    ∃ (beh : CanonV4Behavior) (depLoose depTight : CanonV4Deploy)
+      (words : List InstWord) (bound : CostBound),
+      WithinBudgetV4Rv64 beh depLoose words bound 0 16 ∧
+      ¬ WithinBudgetV4Rv64 beh depTight words bound 0 16 := by
+  let beh : CanonV4Behavior := .pure
+    { name   := "id_u64"
+      params := [{ name := "x", ty := .u64 }]
+      retTy  := .u64
+      dom    := .boolLit true
+      accept := .boolLit true
+      ensure := .binOp .eq (.var "result") (.var "x")
+      tie    := .any }
   let depLoose : CanonV4Deploy :=
     { checkerVersion   := CANON_V4_CHECKER_VERSION
       target           := "rv64im"
@@ -1563,24 +2036,628 @@ theorem withinBudgetV4_sensitive_to_deploy_drop :
       mem    := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }
       branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 1 }
       mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
-  refine ⟨depLoose, depTight, words, bound, ?_, ?_⟩
-  · refine ⟨rfl, by decide, ⟨by decide, by decide, by decide, by decide⟩, by decide, by decide, ?_⟩
-    intro n _ _
-    simp [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
-          CanonV4StepBudget.toAxisBound, ceilDiv, depLoose, bound]
-    omega
+  refine ⟨beh, depLoose, depTight, words, bound, ?_, ?_⟩
+  · refine ⟨rfl, by decide, rfl, by decide, ⟨by decide, by decide, by decide, by decide⟩,
+            by decide, by decide, by decide, by decide, by decide, trivial, ?_, ?_⟩
+    · intro n _ _
+      simp [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
+            CanonV4StepBudget.toAxisBound, ceilDiv, depLoose, bound]
+      omega
+    · intro kv hkv; cases hkv
   · intro hTight
-    have h0 := hTight.2.2.2.2.2 0 (Nat.le_refl 0) (by decide)
+    have h0 := hTight.2.2.2.2.2.2.2.2.2.2.2.1 0 (Nat.le_refl 0) (by decide)
     simp [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
           CanonV4StepBudget.toAxisBound, ceilDiv, depTight, bound] at h0
 
 /-- Any deployment descriptor with `checkerVersion ≠ CANON_V4_CHECKER_VERSION` is
     unconditionally rejected by `WithinBudgetV4Rv64`. -/
 theorem withinBudgetV4_rejects_bad_checker_version
-    (dep : CanonV4Deploy) (words : List InstWord) (bound : CostBound) (minN maxN : Nat)
+    (beh : CanonV4Behavior) (dep : CanonV4Deploy) (words : List InstWord)
+    (bound : CostBound) (minN maxN : Nat)
     (hBad : dep.checkerVersion ≠ CANON_V4_CHECKER_VERSION) :
-    ¬ WithinBudgetV4Rv64 dep words bound minN maxN :=
+    ¬ WithinBudgetV4Rv64 beh dep words bound minN maxN :=
   fun h => hBad h.1
+
+/-- Tightening `maxEffects` below a transition handler's declared emissions FAILS `WithinBudgetV4Rv64`. -/
+theorem withinBudgetV4_rejects_tight_maxEffects
+    (t : CanonV4Transition) (h : CanonV4Handler) (hh : h ∈ t.handlers)
+    (dep : CanonV4Deploy) (words : List InstWord) (bound : CostBound) (minN maxN : Nat)
+    (hTight : dep.maxEffects < h.emits.length) :
+    ¬ WithinBudgetV4Rv64 (.transition t) dep words bound minN maxN := by
+  intro hOk
+  have hFits := hOk.2.2.2.2.2.2.2.2.2.2.1 h hh
+  omega
+
+/-- An unsupported RV64 target (e.g., `"quantum"`) unconditionally FAILS `WithinBudgetV4Rv64`. -/
+theorem withinBudgetV4_rejects_wrong_target
+    (beh : CanonV4Behavior) (dep : CanonV4Deploy) (words : List InstWord)
+    (bound : CostBound) (minN maxN : Nat)
+    (hQuantum : dep.target = "quantum") :
+    ¬ WithinBudgetV4Rv64 beh dep words bound minN maxN := by
+  intro hOk
+  have hTgt := hOk.2.1
+  rw [hQuantum] at hTgt
+  cases hTgt
+
+/-- `memoryMode = .sharedRegionsV1` unconditionally FAILS `WithinBudgetV4Rv64` on RV64. -/
+theorem withinBudgetV4_rejects_shared_memory_mode
+    (beh : CanonV4Behavior) (dep : CanonV4Deploy) (words : List InstWord)
+    (bound : CostBound) (minN maxN : Nat)
+    (hShared : dep.memoryMode = .sharedRegionsV1) :
+    ¬ WithinBudgetV4Rv64 beh dep words bound minN maxN := by
+  intro hOk
+  have hMm := hOk.2.2.1
+  rw [hShared] at hMm
+  cases hMm
+
+/-- Any unknown or unsatisfied `extraConstraint` unconditionally FAILS `WithinBudgetV4Rv64`. -/
+theorem withinBudgetV4_rejects_unsatisfied_extraConstraint
+    (beh : CanonV4Behavior) (dep : CanonV4Deploy) (words : List InstWord)
+    (bound : CostBound) (minN maxN : Nat)
+    (hExtra : ("unknown_gate", "strict") ∈ dep.extraConstraints) :
+    ¬ WithinBudgetV4Rv64 beh dep words bound minN maxN := by
+  intro hOk
+  exact hOk.2.2.2.2.2.2.2.2.2.2.2.2 ("unknown_gate", "strict") hExtra
+
+/-! ### Negative & Positive Semantic Soundness Theorems (Blocking #1–#5 + Polish #9–#10) -/
+
+/-- Blocking #2: Type-mismatched equality/inequality (`1 != true`) returns `none` and NEVER
+    evaluates to `True`! -/
+theorem evalV4Expr_ne_type_mismatch_fails :
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.binOp .ne (.u64Lit 1) (.boolLit true)) = none ∧
+    ¬ evalV4Prop [] [] [] (.binOp .ne (.u64Lit 1) (.boolLit true)) := by
+  constructor
+  · rfl
+  · intro h
+    unfold evalV4Prop at h
+    cases h
+
+/-- Blocking #2: Non-canonical rational literals (`2/4`, `0/2`, `1/0`) fail closed to `none`,
+    while exact rational arithmetic & comparisons normalize cleanly via `CanonRat`. -/
+theorem evalV4Expr_rat_strict_and_exact :
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.ratLit 2 4) = none ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.ratLit 0 2) = none ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.ratLit 1 0) = none ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.binOp .add (.ratLit 1 2) (.ratLit 1 6)) = some (.rat 2 3) ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.binOp .div (.ratLit 1 2) (.ratLit 0 1)) = none ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.binOp .lt (.ratLit (-3) 4) (.ratLit 1 2)) = some (.bool true) := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Polish #9: `Option` (`Some`/`None`) constructor and `matchE` evaluation matching
+    `fixture_v4_expr_showcase`. -/
+theorem evalV4Expr_option_match_showcase :
+    let matchE := CanonV4Expr.matchE (.var "result")
+      [ ("Some", ["r"], .binOp .eq (.var "r") (.ratLit (-3) 4)),
+        ("None", [], .boolLit false) ]
+    evalV4Expr CANON_V4_EVAL_FUEL [] [("result", .someV (.rat (-3) 4))] [] matchE = some (.bool true) ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [("result", .noneV)] [] matchE = some (.bool false) ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.call "Some" [.ratLit (-3) 4]) = some (.someV (.rat (-3) 4)) ∧
+    evalV4Expr CANON_V4_EVAL_FUEL [] [] [] (.call "None" []) = some .noneV := by
+  refine ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Blocking #3: A failing `conserve (1 / 0)` clause NEVER satisfies conservation (`none ≠ none`!)
+    and blocks any `.ok` transition step! -/
+theorem conserve_div_by_zero_fails (s s' : CanonV4Env) :
+    let c := CanonV4Expr.binOp .div (.u64Lit 1) (.u64Lit 0)
+    ¬ ∃ v, evalV4Expr CANON_V4_EVAL_FUEL s s s c = some v ∧
+           evalV4Expr CANON_V4_EVAL_FUEL s' s' s' c = some v := by
+  intro c
+  rintro ⟨v, hEval, _⟩
+  cases hEval
+
+/-- Reference `v4_seats` transition behavior used for positive effect-projection and compose witnesses. -/
+def witnessSeatsTransition : CanonV4Transition :=
+  { name := "v4_seats"
+    states :=
+      [ { durability := .durable, name := "taken", ty := .u64, initExpr := .u64Lit 0 },
+        { durability := .durable, name := "capacity", ty := .u64, initExpr := .u64Lit 64 } ]
+    handlers :=
+      [ { name := "reserve"
+          params := [{ name := "seat", ty := .u64 }]
+          okTy := .u64
+          errTy := .u64
+          dom := .binOp .lt (.var "seat") (.var "capacity")
+          accept := .binOp .lt (.var "taken") (.var "capacity")
+          changes := ["taken"]
+          emits := [{ name := "seat_reserved", args := [.var "seat"] }]
+          ensure := .binOp .and
+            (.binOp .eq (.var "result") (.var "seat"))
+            (.binOp .eq (.next "taken") (.binOp .add (.old "taken") (.u64Lit 1))) } ]
+    invariants := [.binOp .le (.var "taken") (.var "capacity")]
+    conserves := [.var "capacity"]
+    releases := [] }
+
+/-- Reference `v4_ledger` transition behavior for composed-routing witnesses. -/
+def witnessLedgerTransition : CanonV4Transition :=
+  { name := "v4_ledger"
+    states :=
+      [ { durability := .durable, name := "balance", ty := .u64, initExpr := .u64Lit 100 } ]
+    handlers :=
+      [ { name := "charge"
+          params := [{ name := "seat", ty := .u64 }]
+          okTy := .u64
+          errTy := .u64
+          dom := .boolLit true
+          accept := .binOp .ge (.var "balance") (.u64Lit 1)
+          changes := ["balance"]
+          emits := []
+          ensure := .binOp .and
+            (.binOp .eq (.var "result") (.var "seat"))
+            (.binOp .eq (.next "balance") (.binOp .sub (.old "balance") (.u64Lit 1))) } ]
+    invariants := [.boolLit true]
+    conserves := []
+    releases := [] }
+
+/-- Blocking #4A: Positive theorem verifying a real RV64 `EffectRecord` with `tag = 0#64`
+    projects cleanly to `("seat_reserved", [.u64 seat.toNat])` for `witnessSeatsTransition`
+    (`fixture_v4_seats`), while an undeclared tag (`tag = 1#64`) fails closed to `none`. -/
+theorem rv64EffectToV4_seats_witness (seat : Word) :
+    let h := witnessSeatsTransition.handlers[0]'(by decide)
+    rv64EffectToV4? h.emits { tag := 0#64, arg0 := seat, arg1 := 0#64, arg2 := 0#64 } =
+      some ("seat_reserved", [.u64 seat.toNat]) ∧
+    rv64EffectToV4? h.emits { tag := 1#64, arg0 := seat, arg1 := 0#64, arg2 := 0#64 } = none := by
+  exact ⟨rfl, rfl⟩
+
+/-- Blocking #4B: A 4-parameter transition handler unconditionally FAILS `TotalCorrectV4Rv64`
+    (even with `words = []`!), blocking vacuous ABI arity overflow. -/
+theorem totalCorrectV4_rejects_4param_handler (bound : CostBound) :
+    let t4 : CanonV4Transition :=
+      { name := "too_many_params"
+        states := []
+        handlers :=
+          [ { name := "op"
+              params :=
+                [ { name := "a", ty := .u64 }, { name := "b", ty := .u64 },
+                  { name := "c", ty := .u64 }, { name := "d", ty := .u64 } ]
+              okTy := .u64, errTy := .u64
+              dom := .boolLit true, accept := .boolLit true
+              changes := [], emits := [], ensure := .boolLit true } ]
+        invariants := [], conserves := [], releases := [] }
+    ¬ TotalCorrectV4Rv64 standardFrame (.transition t4) [] bound := by
+  intro t4 hTot
+  have hArity := hTot.2.2.2.2.1 (t4.handlers[0]'(by decide)) (by simp [t4])
+  have hLe : (4 : Nat) ≤ 3 := hArity.1
+  omega
+
+/-- Blocking #4B: A 6-parameter pure behavior unconditionally FAILS `TotalCorrectV4Rv64`! -/
+theorem totalCorrectV4_rejects_6param_pure (bound : CostBound) :
+    let p6 : CanonV4Pure :=
+      { name := "too_many_pure_params"
+        params :=
+          [ { name := "a", ty := .u64 }, { name := "b", ty := .u64 },
+            { name := "c", ty := .u64 }, { name := "d", ty := .u64 },
+            { name := "e", ty := .u64 }, { name := "f", ty := .u64 } ]
+        retTy := .u64, dom := .boolLit true, accept := .boolLit true
+        ensure := .boolLit true, tie := .any }
+    ¬ TotalCorrectV4Rv64 standardFrame (.pure p6) [] bound := by
+  intro p6 hTot
+  have hLe : (6 : Nat) ≤ 5 := hTot.2.2.1
+  omega
+
+/-- Reference `CostBound` permitting constant overhead up to 16 instructions per axis. -/
+def unitBound : CostBound :=
+  { alu    := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 16 }
+    mem    := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 16 }
+    branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 16 }
+    mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 16 } }
+
+/-- Reference `CanonV4Compose` pairing `seats` and `ledger` via `seats.seat_reserved -> ledger.charge`. -/
+def witnessComposePair : CanonV4Compose :=
+  { name := "v4_compose_pair"
+    children :=
+      [ { aliasName := "seats",
+          behaviorIdHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+        { aliasName := "ledger",
+          behaviorIdHex := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" } ]
+    routes :=
+      [ { srcAlias := "seats", srcEff := "seat_reserved",
+          dstAlias := "ledger", dstCmd := "charge" } ]
+    invariants := [.binOp .le (.field (.var "seats") "taken") (.field (.var "seats") "capacity")] }
+
+def witnessComposeChildMap : CanonV4ChildMap :=
+  [ ("seats", .transition witnessSeatsTransition),
+    ("ledger", .transition witnessLedgerTransition) ]
+
+/-- Blocking #1 (unbound fail-closed): A 1-instruction `ret` binary (`[0x00008067#32]`)
+    CANNOT satisfy `TotalCorrectV4Rv64 standardFrame (.compose witnessComposePair) [0x00008067#32] unitBound`
+    when `childMap` is omitted/empty! -/
+theorem ret_binary_fails_compose_unbound :
+    ¬ TotalCorrectV4Rv64 standardFrame (.compose witnessComposePair) [0x00008067#32] unitBound := by
+  intro hTot
+  have hWf := hTot.2.2.1
+  have hSeats := hWf.2.2.1
+    { aliasName := "seats",
+      behaviorIdHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+    (by simp [witnessComposePair])
+  rcases hSeats with ⟨t, ht, _⟩
+  cases ht
+
+/-- Blocking #1 (bound non-vacuity): Even with `witnessComposeChildMap` binding every child
+    and route cleanly, the 1-instruction `ret` binary (`[0x00008067#32]`) STILL CANNOT satisfy
+    `TotalCorrectV4Rv64 standardFrame (.compose witnessComposePair) [0x00008067#32] unitBound witnessComposeChildMap`! -/
+theorem ret_binary_fails_compose_bound :
+    ¬ TotalCorrectV4Rv64 standardFrame (.compose witnessComposePair) [0x00008067#32] unitBound
+        witnessComposeChildMap := by
+  intro hTot
+  rcases hTot.2.2 with ⟨hWf, allFields, allCmds, visDecls, hFields, hCmds, _, _, _, _, hExec⟩
+  have hFieldsEq : allFields =
+      [ ("seats", { durability := .durable, name := "taken", ty := .u64, initExpr := .u64Lit 0 }),
+        ("seats", { durability := .durable, name := "capacity", ty := .u64, initExpr := .u64Lit 64 }),
+        ("ledger", { durability := .durable, name := "balance", ty := .u64, initExpr := .u64Lit 100 }) ] := by
+    have hEval : composeAllStateFields witnessComposePair witnessComposeChildMap =
+        some [ ("seats", { durability := .durable, name := "taken", ty := .u64, initExpr := .u64Lit 0 }),
+               ("seats", { durability := .durable, name := "capacity", ty := .u64, initExpr := .u64Lit 64 }),
+               ("ledger", { durability := .durable, name := "balance", ty := .u64, initExpr := .u64Lit 100 }) ] := rfl
+    rw [hEval] at hFields
+    exact Option.some.inj hFields.symm
+  have hCmdsEq : allCmds =
+      [ ("seats", witnessSeatsTransition, witnessSeatsTransition.handlers[0]'(by decide)),
+        ("ledger", witnessLedgerTransition, witnessLedgerTransition.handlers[0]'(by decide)) ] := by
+    have hEval : composeAllCommands witnessComposePair witnessComposeChildMap =
+        some [ ("seats", witnessSeatsTransition, witnessSeatsTransition.handlers[0]'(by decide)),
+               ("ledger", witnessLedgerTransition, witnessLedgerTransition.handlers[0]'(by decide)) ] := rfl
+    rw [hEval] at hCmds
+    exact Option.some.inj hCmds.symm
+  subst hFieldsEq
+  subst hCmdsEq
+  let st : List Word := [0#64, 64#64, 100#64]
+  have hStLen : st.length = 3 := rfl
+  have hInv : (toTransitionContract (.compose witnessComposePair) witnessComposeChildMap).inv
+      (composeWordsToEnv
+        [ ("seats", { durability := .durable, name := "taken", ty := .u64, initExpr := .u64Lit 0 }),
+          ("seats", { durability := .durable, name := "capacity", ty := .u64, initExpr := .u64Lit 64 }),
+          ("ledger", { durability := .durable, name := "balance", ty := .u64, initExpr := .u64Lit 100 }) ]
+        st) := by
+    refine ⟨hWf, ?_, ?_⟩
+    · intro ch hch t ht
+      simp [witnessComposePair] at hch
+      rcases hch with rfl | rfl
+      · have : t = witnessSeatsTransition := Option.some.inj ht.symm
+        subst this
+        intro invE hinvE
+        simp [witnessSeatsTransition] at hinvE
+        subst hinvE
+        rfl
+      · have : t = witnessLedgerTransition := Option.some.inj ht.symm
+        subst this
+        intro invE hinvE
+        simp [witnessLedgerTransition] at hinvE
+        subst hinvE
+        rfl
+    · intro invE hinvE
+      simp [witnessComposePair] at hinvE
+      subst hinvE
+      rfl
+  have hDom : (toTransitionContract (.compose witnessComposePair) witnessComposeChildMap).dom
+      (composeWordsToEnv
+        [ ("seats", { durability := .durable, name := "taken", ty := .u64, initExpr := .u64Lit 0 }),
+          ("seats", { durability := .durable, name := "capacity", ty := .u64, initExpr := .u64Lit 64 }),
+          ("ledger", { durability := .durable, name := "balance", ty := .u64, initExpr := .u64Lit 100 }) ]
+        st)
+      ("seats.reserve", [.u64 5]) := by
+    refine ⟨hWf,
+      { aliasName := "seats",
+        behaviorIdHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+      by simp [witnessComposePair],
+      witnessSeatsTransition, rfl,
+      witnessSeatsTransition.handlers[0]'(by decide), by simp [witnessSeatsTransition], rfl,
+      witnessSeatsTransition.handlers[0]'(by decide), by simp [witnessSeatsTransition], rfl,
+      [("seat", .u64 5)], rfl, rfl⟩
+  obtain ⟨steps, s', effs, hStepN, hPc, _, _, _, _, hStep⟩ :=
+    hExec st 0 (by decide) 5#64 0#64 0#64 (fun _ => 0#64) (fun _ => .es16) hStLen hInv hDom
+  let s0 := initMachineStateAtFrame standardFrame [0x00008067#32] st 0#64 5#64 0#64 0#64
+    (fun _ => 0#64) (fun _ => .es16)
+  have hs1 : step s0 = some
+      (((s0.setReg .x0 (s0.pc + 4#64)).setPC
+        ((s0.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }) :=
+    step_JALR s0 .x0 .x1 0#12 (by decide) (by decide)
+  let s1 := ((s0.setReg .x0 (s0.pc + 4#64)).setPC
+    ((s0.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hs1None : step s1 = none := by
+    unfold step
+    have hNone : s1.code s1.pc = none := by decide
+    rw [hNone]
+  have hs'Eq : s' = s1 := by
+    cases steps with
+    | zero =>
+      simp [stepN] at hStepN
+      subst hStepN
+      have hne : standardFrame.codeBase ≠ standardFrame.haltAddr := by decide
+      exact absurd hPc hne
+    | succ k =>
+      rw [stepN_cons k s0 s1 hs1] at hStepN
+      cases k with
+      | zero =>
+        simp [stepN] at hStepN
+        exact hStepN.symm
+      | succ k' =>
+        simp [stepN, hs1None] at hStepN
+  subst hs'Eq
+  -- For `ret`, `x10 = standardFrame.inBase ≠ 0`, so `out = .reject _`, AND `readOutWordsAt` reads `[0, 0, 0] ≠ [0, 64, 100]`!
+  have hx10Ne : (s1.getReg .x10 == 0#64) = false := by decide
+  simp only [hx10Ne, Bool.false_eq_true, ↓reduceIte] at hStep
+  rcases hStep with ⟨_, ch, hch, t, ht, h, hh, hNm, hCases⟩
+  -- Both Case 1 and Case 3 require `sEnv' = sEnv`, which fails because `postWords[1] = 0 ≠ 64`!
+  have hRead1 : readDword s1.mem (standardFrame.outBase + BitVec.ofNat 64 (8 * 1)) = 0#64 := by decide
+  have hCapPost : envLookup
+      (composeWordsToEnv
+        [ ("seats", { durability := .durable, name := "taken", ty := .u64, initExpr := .u64Lit 0 }),
+          ("seats", { durability := .durable, name := "capacity", ty := .u64, initExpr := .u64Lit 64 }),
+          ("ledger", { durability := .durable, name := "balance", ty := .u64, initExpr := .u64Lit 100 }) ]
+        (readOutWordsAt standardFrame.outBase s1.mem 3)) "seats.capacity" = some (.u64 0) := by
+    simp [readOutWordsAt, List.range, List.range.loop, composeWordsToEnv, envLookup, wordToV4Val, hRead1]
+  have hCapPre : envLookup
+      (composeWordsToEnv
+        [ ("seats", { durability := .durable, name := "taken", ty := .u64, initExpr := .u64Lit 0 }),
+          ("seats", { durability := .durable, name := "capacity", ty := .u64, initExpr := .u64Lit 64 }),
+          ("ledger", { durability := .durable, name := "balance", ty := .u64, initExpr := .u64Lit 100 }) ]
+        st) "seats.capacity" = some (.u64 64) := rfl
+  rcases hCases with ⟨_, _, hEqS, _, _⟩ | ⟨_, _, _, _, _, _, hOutEq, _⟩ | ⟨_, _, _, _, _, _, _, hEqS, _, _⟩
+  · have hLook := congrArg (fun env => envLookup env "seats.capacity") hEqS
+    dsimp only [List.length] at hLook
+    rw [hCapPost, hCapPre] at hLook
+    cases hLook
+  · cases hOutEq
+  · have hLook := congrArg (fun env => envLookup env "seats.capacity") hEqS
+    dsimp only [List.length] at hLook
+    rw [hCapPost, hCapPre] at hLook
+    cases hLook
+
+/-- Blocking #5: A non-round-tripping codec binary (`encode(2) = ok 0`, `decode(0) = ok 0`,
+    implemented by `[addi x10, x0, 0; addi x11, x0, 0; ret]`) CANNOT satisfy
+    `TotalCorrectV4Rv64 standardFrame (.birel ...)`, even when `rel` relates `(2, 0)` and `(0, 0)`! -/
+theorem totalCorrectV4_birel_rejects_non_roundtrip :
+    let b : CanonV4BiRel :=
+      { name   := "parity_lossy"
+        aName  := "a"
+        aTy    := .u64
+        bName  := "y"
+        bTy    := .u64
+        domFwd := .binOp .lt (.var "a") (.u64Lit 4)
+        domInv := .binOp .lt (.var "y") (.u64Lit 4)
+        canonA := .binOp .lt (.var "a") (.u64Lit 4)
+        canonB := .binOp .lt (.var "y") (.u64Lit 4)
+        rel    := .binOp .eq
+                    (.binOp .mod (.var "a") (.u64Lit 2))
+                    (.binOp .mod (.var "y") (.u64Lit 2)) }
+    -- RV64IM: `addi x10, x0, 0; addi x11, x0, 0; jalr x0, x1, 0` (always returns `ok 0`)
+    let badWords : List InstWord := [0x00000513#32, 0x00000593#32, 0x00008067#32]
+    ¬ TotalCorrectV4Rv64 standardFrame (.birel b) badWords unitBound := by
+  intro b badWords hTot
+  have hRtFwd := hTot.2.2.2.2.2.1
+  let e0 : Nat → Word := fun _ => 0#64
+  let so0 : Nat → SeedOpst := fun _ => .es16
+  let s0e := initPureStateAtFrame standardFrame badWords { arrays := [], scalars := [0#64, 2#64] } e0 so0
+  let s1e := ((s0e.setReg .x10 (s0e.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s0e.pc + 4#64)).addCost { alu := 1 }
+  let s2e := ((s1e.setReg .x11 (s1e.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s1e.pc + 4#64)).addCost { alu := 1 }
+  let s3e := ((s2e.setReg .x0 (s2e.pc + 4#64)).setPC
+    ((s2e.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hEncStep : stepN 3 s0e = some s3e := by
+    rw [stepN_cons 2 s0e s1e (step_ADDI s0e .x10 .x0 0#12 (by decide))]
+    rw [stepN_cons 1 s1e s2e (step_ADDI s1e .x11 .x0 0#12 (by decide))]
+    rw [stepN_cons 0 s2e s3e (step_JALR s2e .x0 .x1 0#12 (by decide) (by decide))]
+    rfl
+  have hEnc2 : rv64BiRelExecutes standardFrame badWords unitBound 0#64 2#64 e0 so0 (.ok (wordToV4Val 0#64)) := by
+    refine ⟨3, s3e, hEncStep, by decide, ⟨by decide, by decide, by decide, by decide⟩, ?_⟩
+    have hx10e : s3e.getReg .x10 = 0#64 := by decide
+    have hx11e : s3e.getReg .x11 = 0#64 := by decide
+    simp [hx10e, hx11e]
+  have hDec0 := hRtFwd 2#64 0#64 e0 e0 so0 so0 rfl rfl hEnc2
+  rcases hDec0 with ⟨steps, s', hStepN, hPc, _, hOutEq⟩
+  let s0 := initPureStateAtFrame standardFrame badWords { arrays := [], scalars := [1#64, 0#64] } e0 so0
+  let s1 := ((s0.setReg .x10 (s0.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s0.pc + 4#64)).addCost { alu := 1 }
+  let s2 := ((s1.setReg .x11 (s1.getReg .x0 + BitVec.signExtend 64 0#12)).setPC (s1.pc + 4#64)).addCost { alu := 1 }
+  let s3 := ((s2.setReg .x0 (s2.pc + 4#64)).setPC
+    ((s2.getReg .x1 + BitVec.signExtend 64 0#12) &&& 0xfffffffffffffffe#64)).addCost { branch := 1 }
+  have hs1 : step s0 = some s1 := step_ADDI s0 .x10 .x0 0#12 (by decide)
+  have hs2 : step s1 = some s2 := step_ADDI s1 .x11 .x0 0#12 (by decide)
+  have hs3 : step s2 = some s3 := step_JALR s2 .x0 .x1 0#12 (by decide) (by decide)
+  have hpc1 : s1.pc ≠ standardFrame.haltAddr := by decide
+  have hpc2 : s2.pc ≠ standardFrame.haltAddr := by decide
+  have hx10 : s3.getReg .x10 = 0#64 := by decide
+  have hx11 : s3.getReg .x11 = 0#64 := by decide
+  have hs3None : step s3 = none := by
+    unfold step
+    have hNone : s3.code s3.pc = none := by decide
+    rw [hNone]
+  have hs'Eq : s' = s3 := by
+    cases steps with
+    | zero =>
+      simp [stepN] at hStepN; subst hStepN
+      exact absurd hPc (by decide)
+    | succ k1 =>
+      rw [stepN_cons k1 s0 s1 hs1] at hStepN
+      cases k1 with
+      | zero => simp [stepN] at hStepN; subst hStepN; exact absurd hPc hpc1
+      | succ k2 =>
+        rw [stepN_cons k2 s1 s2 hs2] at hStepN
+        cases k2 with
+        | zero => simp [stepN] at hStepN; subst hStepN; exact absurd hPc hpc2
+        | succ k3 =>
+          rw [stepN_cons k3 s2 s3 hs3] at hStepN
+          cases k3 with
+          | zero => simp [stepN] at hStepN; exact hStepN.symm
+          | succ k4 => simp [stepN, hs3None] at hStepN
+  subst hs'Eq
+  simp only [hx10, hx11, beq_self_eq_true, ↓reduceIte, wordToV4Val] at hOutEq
+  cases hOutEq
+
+/-- Blocking #5 (bridge to `BiRelContract.Sound`): Any deterministic `Word → Outcome Word CanonV4Val`
+    realized by an RV64 binary satisfying `TotalCorrectV4Rv64 frame (.birel b)` together with a
+    canonical `U64` witness directly yields `BiRelContract.Sound`! -/
+theorem totalCorrectV4_birel_implies_biRelSound
+    (frame : RelocatableFrame) (b : CanonV4BiRel)
+    (words : List InstWord) (bound : CostBound)
+    (hTot : TotalCorrectV4Rv64 frame (.birel b) words bound)
+    (encode decode : Word → Outcome Word CanonV4Val)
+    (hEnc : ∀ w, rv64BiRelExecutes frame words bound 0#64 w (fun _ => 0#64) (fun _ => .es16)
+      ((encode w).mapOk wordToV4Val))
+    (hDec : ∀ w, rv64BiRelExecutes frame words bound 1#64 w (fun _ => 0#64) (fun _ => .es16)
+      ((decode w).mapOk wordToV4Val))
+    (hDet : ∀ dir arg out1 out2,
+      rv64BiRelExecutes frame words bound dir arg (fun _ => 0#64) (fun _ => .es16) out1 →
+      rv64BiRelExecutes frame words bound dir arg (fun _ => 0#64) (fun _ => .es16) out2 →
+      out1 = out2)
+    (hWit : ∃ a y : Word,
+      evalV4Prop [] [(b.aName, wordToV4Val a)] [] b.domFwd ∧
+      evalV4Prop [] [(b.aName, wordToV4Val a)] [] b.canonA ∧
+      evalV4Prop [] [(b.bName, wordToV4Val y)] [] b.domInv ∧
+      evalV4Prop [] [(b.bName, wordToV4Val y)] [] b.canonB ∧
+      evalV4Prop [] [(b.aName, wordToV4Val a), (b.bName, wordToV4Val y)] [] b.rel) :
+    BiRelContract.Sound
+      ({ rel    := fun a y => evalV4Prop [] [(b.aName, wordToV4Val a), (b.bName, wordToV4Val y)] [] b.rel
+         domFwd := fun a => evalV4Prop [] [(b.aName, wordToV4Val a)] [] b.domFwd
+         domInv := fun y => evalV4Prop [] [(b.bName, wordToV4Val y)] [] b.domInv
+         canonA := fun a => evalV4Prop [] [(b.aName, wordToV4Val a)] [] b.canonA
+         canonB := fun y => evalV4Prop [] [(b.bName, wordToV4Val y)] [] b.canonB
+         encode := encode
+         decode := decode } : BiRelContract Word Word CanonV4Val CanonV4Val) := by
+  have hStep := hTot.2.2.2.2.1
+  have hRtFwd := hTot.2.2.2.2.2.1
+  have hRtInv := hTot.2.2.2.2.2.2
+  refine ⟨hWit, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro a hdom
+    dsimp only at hdom ⊢
+    obtain ⟨out, hexec, hst⟩ := hStep 0#64 a (fun _ => 0#64) (fun _ => .es16) (Or.inl rfl)
+    have hEq := hDet 0#64 a out ((encode a).mapOk wordToV4Val) hexec (hEnc a)
+    rw [hEq] at hst
+    cases he : encode a with
+    | ok y =>
+      rw [he] at hst
+      dsimp only [Outcome.mapOk, toTransitionContract] at hst
+      rcases hst with ⟨_, _, hDisj⟩
+      rcases hDisj with ⟨_, a', ha', _, hdi, hcb, hrel⟩ | ⟨hContra, _⟩
+      · injection ha' with haEq
+        rw [← haEq] at hrel
+        exact ⟨y, rfl, hrel, hdi, hcb⟩
+      · exact absurd hContra (by decide)
+    | reject e =>
+      rw [he] at hst
+      dsimp only [Outcome.mapOk, toTransitionContract] at hst
+      rcases hst with ⟨_, _, hDisj⟩
+      rcases hDisj with ⟨_, a', ha', hnd⟩ | ⟨hContra, _⟩
+      · injection ha' with haEq
+        rw [← haEq] at hnd
+        exact absurd hdom hnd
+      · exact absurd hContra (by decide)
+  · intro a hndom
+    dsimp only at hndom ⊢
+    obtain ⟨out, hexec, hst⟩ := hStep 0#64 a (fun _ => 0#64) (fun _ => .es16) (Or.inl rfl)
+    have hEq := hDet 0#64 a out ((encode a).mapOk wordToV4Val) hexec (hEnc a)
+    rw [hEq] at hst
+    cases he : encode a with
+    | reject e => exact ⟨e, rfl⟩
+    | ok y =>
+      rw [he] at hst
+      dsimp only [Outcome.mapOk, toTransitionContract] at hst
+      rcases hst with ⟨_, _, hDisj⟩
+      rcases hDisj with ⟨_, a', ha', hdf, _, _, _⟩ | ⟨hContra, _⟩
+      · injection ha' with haEq
+        rw [← haEq] at hdf
+        exact absurd hdf hndom
+      · exact absurd hContra (by decide)
+  · intro y hdom
+    dsimp only at hdom ⊢
+    obtain ⟨out, hexec, hst⟩ := hStep 1#64 y (fun _ => 0#64) (fun _ => .es16) (Or.inr rfl)
+    have hEq := hDet 1#64 y out ((decode y).mapOk wordToV4Val) hexec (hDec y)
+    rw [hEq] at hst
+    cases hd : decode y with
+    | ok a =>
+      rw [hd] at hst
+      dsimp only [Outcome.mapOk, toTransitionContract] at hst
+      rcases hst with ⟨_, _, hDisj⟩
+      rcases hDisj with ⟨hContra, _⟩ | ⟨_, y', hy', _, hdf, hca, hrel⟩
+      · exact absurd hContra (by decide)
+      · injection hy' with hyEq
+        rw [← hyEq] at hrel
+        exact ⟨a, rfl, hrel, hdf, hca⟩
+    | reject e =>
+      rw [hd] at hst
+      dsimp only [Outcome.mapOk, toTransitionContract] at hst
+      rcases hst with ⟨_, _, hDisj⟩
+      rcases hDisj with ⟨hContra, _⟩ | ⟨_, y', hy', hnd⟩
+      · exact absurd hContra (by decide)
+      · injection hy' with hyEq
+        rw [← hyEq] at hnd
+        exact absurd hdom hnd
+  · intro y hndom
+    dsimp only at hndom ⊢
+    obtain ⟨out, hexec, hst⟩ := hStep 1#64 y (fun _ => 0#64) (fun _ => .es16) (Or.inr rfl)
+    have hEq := hDet 1#64 y out ((decode y).mapOk wordToV4Val) hexec (hDec y)
+    rw [hEq] at hst
+    cases hd : decode y with
+    | reject e => exact ⟨e, rfl⟩
+    | ok a =>
+      rw [hd] at hst
+      dsimp only [Outcome.mapOk, toTransitionContract] at hst
+      rcases hst with ⟨_, _, hDisj⟩
+      rcases hDisj with ⟨hContra, _⟩ | ⟨_, y', hy', hdi, _, _, _⟩
+      · exact absurd hContra (by decide)
+      · injection hy' with hyEq
+        rw [← hyEq] at hdi
+        exact absurd hdi hndom
+  · intro a y hdom hcan henc
+    dsimp only at hdom hcan henc ⊢
+    have hExecEnc : rv64BiRelExecutes frame words bound 0#64 a (fun _ => 0#64) (fun _ => .es16)
+        (.ok (wordToV4Val y)) := by
+      have h := hEnc a; rw [henc] at h; exact h
+    have hExecDec := hRtFwd a y (fun _ => 0#64) (fun _ => 0#64) (fun _ => .es16) (fun _ => .es16)
+      hdom hcan hExecEnc
+    have hEq := hDet 1#64 y ((decode y).mapOk wordToV4Val) (.ok (wordToV4Val a)) (hDec y) hExecDec
+    cases hd : decode y with
+    | reject e => rw [hd] at hEq; cases hEq
+    | ok a' =>
+      rw [hd] at hEq
+      have hNat : a'.toNat = a.toNat := by
+        injection hEq with hv
+        injection hv
+      exact congrArg Outcome.ok (BitVec.eq_of_toNat_eq hNat)
+  · intro y a hdom hcan hdec
+    dsimp only at hdom hcan hdec ⊢
+    have hExecDec : rv64BiRelExecutes frame words bound 1#64 y (fun _ => 0#64) (fun _ => .es16)
+        (.ok (wordToV4Val a)) := by
+      have h := hDec y; rw [hdec] at h; exact h
+    have hExecEnc := hRtInv y a (fun _ => 0#64) (fun _ => 0#64) (fun _ => .es16) (fun _ => .es16)
+      hdom hcan hExecDec
+    have hEq := hDet 0#64 a ((encode a).mapOk wordToV4Val) (.ok (wordToV4Val y)) (hEnc a) hExecEnc
+    cases he : encode a with
+    | reject e => rw [he] at hEq; cases hEq
+    | ok y' =>
+      rw [he] at hEq
+      have hNat : y'.toNat = y.toNat := by
+        injection hEq with hv
+        injection hv
+      exact congrArg Outcome.ok (BitVec.eq_of_toNat_eq hNat)
+
+/-- Polish #10: Duplicate parameter, state, handler, or child alias names in Behavior TLVs are
+    unconditionally rejected by `decodeBehV4Tlv` (exact parity with `canon_v4_roundtrip.rs`). -/
+theorem decodeBehV4Tlv_rejects_duplicate_names :
+    -- Pure behavior with duplicate parameter `x`
+    decodeBehV4Tlv
+      [ 0x57, 0x52, 0x4C, 0x34, 0x42, 0x45, 0x48, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+        0x01, 0x00, 0x00, 0x00, 0x66,
+        0x02, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x78, 0x03,
+        0x01, 0x00, 0x00, 0x00, 0x78, 0x03,
+        0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00 ] = none ∧
+    -- Transition behavior with duplicate state `s`
+    decodeBehV4Tlv
+      [ 0x57, 0x52, 0x4C, 0x34, 0x42, 0x45, 0x48, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01,
+        0x01, 0x00, 0x00, 0x00, 0x74,
+        0x02, 0x00, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x73, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x73, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00 ] = none := by
+  exact ⟨rfl, rfl⟩
 
 /-! ### Lexer & Round-Trip Soundness Lemmas -/
 

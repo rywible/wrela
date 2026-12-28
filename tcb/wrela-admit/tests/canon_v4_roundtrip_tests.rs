@@ -560,13 +560,23 @@ fn formatting_and_comment_invariance_and_behavior_vs_deploy_sensitivity() {
         "logical edit MUST change DeployId"
     );
 
-    // 4. Imported semantic digests are order-independent and pin BehaviorId.
+    // 4. Imported semantic digests are order-independent, deduplicated, and pin BehaviorId.
     let d1 = sha256(b"stdlib.std.v1");
     let d2 = sha256(b"stdlib.time.v1");
     let b_12 = compute_behavior_id_v4(DEFAULTS, &beh_tlv, &[d1, d2]);
     let b_21 = compute_behavior_id_v4(DEFAULTS, &beh_tlv, &[d2, d1]);
     assert_eq!(b_12, b_21);
     assert_ne!(b_12, base.behavior_id);
+    assert_eq!(
+        compute_behavior_id_v4(DEFAULTS, &beh_tlv, &[d1, d1]),
+        compute_behavior_id_v4(DEFAULTS, &beh_tlv, &[d1]),
+        "duplicate imported_semantic_digests must deduplicate to identical BehaviorId"
+    );
+    assert_eq!(
+        compute_behavior_id_v4(DEFAULTS, &beh_tlv, &[d1, d2, d1, d2]),
+        b_12,
+        "repeated imported_semantic_digests must deduplicate deterministically"
+    );
 }
 
 #[test]
@@ -701,6 +711,61 @@ fn negative_rejections_tamper_versions_trailing_depth_and_lex() {
     let mut bad_dep = fx.dep.clone().unwrap();
     bad_dep.extra_constraints = vec![("z".into(), "1".into()), ("a".into(), "2".into())];
     assert!(decode_dep_v4_tlv(&encode_dep_v4_tlv(&bad_dep)).is_err());
+
+    // 11. Duplicate param / state / handler / birel endpoint / child alias names rejected
+    let dup_pure = CanonV4Behavior::Pure(CanonV4Pure {
+        name: "dup_p".into(),
+        params: vec![
+            CanonV4Param {
+                name: "x".into(),
+                ty: CanonV4Type::U64,
+            },
+            CanonV4Param {
+                name: "x".into(),
+                ty: CanonV4Type::U64,
+            },
+        ],
+        ret_ty: CanonV4Type::U64,
+        dom: CanonV4Expr::BoolLit(true),
+        accept: CanonV4Expr::BoolLit(true),
+        ensure: CanonV4Expr::BoolLit(true),
+        tie: CanonV4TiePolicy::Any,
+    });
+    assert!(decode_beh_v4_tlv(&encode_beh_v4_tlv(&dup_pure)).is_err());
+
+    let mut dup_state_fx = fixture_v4_seats();
+    if let CanonV4Behavior::Transition(ref mut t) = dup_state_fx.beh {
+        t.states[1].name = "taken".into();
+    }
+    assert!(decode_beh_v4_tlv(&encode_beh_v4_tlv(&dup_state_fx.beh)).is_err());
+
+    let mut dup_handler_fx = fixture_v4_seats();
+    if let CanonV4Behavior::Transition(ref mut t) = dup_handler_fx.beh {
+        let h0 = t.handlers[0].clone();
+        t.handlers.push(h0);
+    }
+    assert!(decode_beh_v4_tlv(&encode_beh_v4_tlv(&dup_handler_fx.beh)).is_err());
+
+    let mut dup_hparam_fx = fixture_v4_seats();
+    if let CanonV4Behavior::Transition(ref mut t) = dup_hparam_fx.beh {
+        t.handlers[0].params.push(CanonV4Param {
+            name: "seat".into(),
+            ty: CanonV4Type::U64,
+        });
+    }
+    assert!(decode_beh_v4_tlv(&encode_beh_v4_tlv(&dup_hparam_fx.beh)).is_err());
+
+    let mut dup_birel_fx = fixture_v4_pair_codec();
+    if let CanonV4Behavior::BiRel(ref mut b) = dup_birel_fx.beh {
+        b.b_name = b.a_name.clone();
+    }
+    assert!(decode_beh_v4_tlv(&encode_beh_v4_tlv(&dup_birel_fx.beh)).is_err());
+
+    let mut dup_child_fx = fixture_v4_compose_pair();
+    if let CanonV4Behavior::Compose(ref mut c) = dup_child_fx.beh {
+        c.children[1].alias = c.children[0].alias.clone();
+    }
+    assert!(decode_beh_v4_tlv(&encode_beh_v4_tlv(&dup_child_fx.beh)).is_err());
 }
 
 #[test]
