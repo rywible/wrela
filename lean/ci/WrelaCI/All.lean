@@ -16,6 +16,7 @@
 import WrelaCore
 import WrelaCI.Admission
 import WrelaCI.RelationalTests
+import WrelaCI.PX12Tests
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -351,7 +352,9 @@ theorem wrela_all_sanity_check :
      ¬ WrelaCore.Constitution.ExtendedSpec.NonVacuousExt
         (.pure WrelaCore.Constitution.ExtendedSpec.extTautologyPure)) ∧
     -- 16. Wave 1 (PX-11) Relational Contract & Refinement Calculus Positive + Negative Suite
-    WrelaCI.RelationalTests.PX11RelationalSanityProp :=
+    WrelaCI.RelationalTests.PX11RelationalSanityProp ∧
+    -- 17. Wave 1 (PX-12) Bounded Values, LFP, Traces & Distributions Positive + Negative Suite
+    WrelaCI.PX12Tests.PX12SanityProp :=
   ⟨ WrelaCore.Isa.Rv64.decode_encode
   , WrelaCore.Semantics.evalPredBool_eq_true_iff
   , WrelaCore.Constitution.wrelaDefaults_core_enforced
@@ -401,6 +404,7 @@ theorem wrela_all_sanity_check :
   , WrelaCore.Constitution.ExtendedSpec.ext_non_productive_stream_fails_totalCorrect
   , WrelaCore.Constitution.ExtendedSpec.ext_tautology_pure_fails_nonVacuous
   , WrelaCI.RelationalTests.px11_relational_sanity_check
+  , WrelaCI.PX12Tests.px12_sanity_check
   ⟩
 
 end WrelaCI.All
