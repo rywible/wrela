@@ -21,9 +21,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wrela_admit::cas::{
-    CasError, CasStore, CompositionStyle, HeadSlot, InstallRecord, IsaProfile, LiftReceipt,
-    ProoflibManifest, ReceiptKind, SpecStdlibManifest, StdlibHeadStatus, StdlibManifest,
-    find_zstd_bin, is_zstd_bytes, zstd_decompress,
+    CasError, CasStore, CompositionStyle, HeadSlot, InstallKind, InstallRecord, IsaProfile,
+    LiftReceipt, ProoflibManifest, ReceiptKind, SpecStdlibManifest, StdlibHeadStatus,
+    StdlibManifest, find_zstd_bin, is_zstd_bytes, zstd_decompress,
 };
 use wrela_admit::elf::{
     EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
@@ -529,7 +529,14 @@ pub fn load_stdlib_modules_for_proof(
             return Err(format!("no .lean stdlib modules found at '{p}'"));
         }
 
-        if let Ok(Some(rec)) = cas.verify_verified_prooflib(kernel_id, Some(root))
+        let cas_prooflib = match cas.verify_verified_prooflib(kernel_id, Some(root)) {
+            Ok(v) => v,
+            Err(CasError::CoreKernelIdMismatch { .. } | CasError::TargetConeIdMismatch { .. }) => {
+                None
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Some(rec) = cas_prooflib
             && rec.modules.len() == modules.len()
             && rec
                 .modules
@@ -2547,6 +2554,55 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     f.ensure_no_positionals("ls")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+
+    // Fail closed on pending/corrupt migration journal, unmigrated legacy proof head,
+    // or mixed dual-head stores for both `wrela ls` and `wrela ls --spec <app.wrela>`.
+    cas.ensure_no_pending_migration_journal()
+        .map_err(|e| e.to_string())?;
+    match cas
+        .inspect_stdlib_head_status()
+        .map_err(|e| e.to_string())?
+    {
+        StdlibHeadStatus::LegacyProofHead {
+            record_digest,
+            receipt_id,
+        } => {
+            if cas.head_path(&HeadSlot::Prooflib).is_file() {
+                return Err(CasError::MixedHeadKind {
+                    path: cas.head_path(&HeadSlot::Stdlib),
+                    expected_kind: InstallKind::SpecStdlib.as_str().into(),
+                    actual_kind: InstallKind::Stdlib.as_str().into(),
+                    reason:
+                        "both legacy heads/stdlib (stdlib_head) and active heads/prooflib exist"
+                            .into(),
+                }
+                .to_string());
+            }
+            return Err(CasError::MigrationRequired {
+                head_path: cas.head_path(&HeadSlot::Stdlib),
+                legacy_record_digest: record_digest,
+                legacy_receipt_id: Some(receipt_id),
+                reason: "legacy proof library head at `.cas/heads/stdlib` must be migrated before listing CAS heads".into(),
+            }
+            .to_string());
+        }
+        StdlibHeadStatus::MigrationInProgress {
+            phase,
+            legacy_record_digest,
+        } => {
+            return Err(CasError::MigrationRequired {
+                head_path: cas.migration_journal_path(),
+                legacy_record_digest,
+                legacy_receipt_id: None,
+                reason: format!(
+                    "interrupted migration journal in phase '{}'",
+                    phase.as_str()
+                ),
+            }
+            .to_string());
+        }
+        StdlibHeadStatus::Absent | StdlibHeadStatus::CuratedSpecStdlib { .. } => {}
+    }
 
     let filter_bid: Option<wrela_admit::sha256::BehaviorId> = match f.flag_str("--spec") {
         Some(sp) => Some(to_admit_behavior_id(

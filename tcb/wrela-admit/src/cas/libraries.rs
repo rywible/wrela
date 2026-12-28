@@ -15,6 +15,7 @@ use crate::sha256::{BehaviorId, Digest, Hasher, sha256};
 
 pub const SPEC_STDLIB_MANIFEST_SCHEMA_KIND: &str = "wrela.spec_stdlib_manifest.v1";
 pub const SPEC_STDLIB_MANIFEST_SCHEMA_VERSION: u64 = 1;
+pub const SPEC_STDLIB_CHECKER_MODE: &str = "spec_stdlib_manifest";
 pub const SPEC_STDLIB_SEMANTIC_DOMAIN: &str = "wrela.spec_stdlib_semantic.v1";
 pub const SPEC_STDLIB_CLOSURE_DOMAIN: &str = "wrela.spec_stdlib_closure.v1";
 pub const SPEC_STDLIB_OFFICIAL_AUTH_DOMAIN: &str = "wrela.spec_stdlib_official_auth.v1";
@@ -93,7 +94,7 @@ pub fn validate_spec_version(version: &str) -> Result<(), String> {
 }
 
 /// Deterministic canonical semantic tokenizer for `.wrela` spec packages:
-/// - Strips `# ...` line comments and all whitespace.
+/// - Strips `# ...` and `// ...` line comments (matching `wrela/GRAMMAR.md`) and all whitespace.
 /// - Strips purely cosmetic `label "..."` metadata clauses (identifier `label` followed by string literal)
 ///   so comment, whitespace, and label edits preserve `semantic_digest` while changing `raw_source_digest`.
 /// - Preserves every semantic token (keywords, identifiers, types, numbers, operators, strings) verbatim.
@@ -111,7 +112,7 @@ fn tokenize_canonical_spec_source(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, S
             i += 1;
             continue;
         }
-        if b == b'#' {
+        if b == b'#' || (b == b'/' && i + 1 < len && bytes[i + 1] == b'/') {
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
@@ -120,18 +121,23 @@ fn tokenize_canonical_spec_source(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, S
         if b == b'"' {
             let start = i;
             i += 1;
+            let mut closed = false;
             while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
+                if bytes[i] == b'\\' {
+                    if i + 1 >= len {
+                        break;
+                    }
                     i += 2;
                     continue;
                 }
                 if bytes[i] == b'"' {
                     i += 1;
+                    closed = true;
                     break;
                 }
                 i += 1;
             }
-            if i <= start + 1 || bytes[i - 1] != b'"' {
+            if !closed {
                 return Err("unterminated string literal in spec package source".into());
             }
             raw_tokens.push((true, bytes[start..i].to_vec()));
@@ -161,6 +167,12 @@ fn tokenize_canonical_spec_source(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, S
             raw_tokens.push((false, bytes[start..i].to_vec()));
             continue;
         }
+        // Three-character operators first.
+        if i + 2 < len && &bytes[i..i + 3] == b"<->" {
+            raw_tokens.push((false, bytes[i..i + 3].to_vec()));
+            i += 3;
+            continue;
+        }
         // Two-character operators / punctuation.
         if i + 1 < len {
             let pair = &bytes[i..i + 2];
@@ -171,11 +183,12 @@ fn tokenize_canonical_spec_source(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, S
                     | b"!="
                     | b"<="
                     | b">="
+                    | b"<<"
+                    | b">>"
                     | b"&&"
                     | b"||"
                     | b"::"
                     | b".."
-                    | b"<->"
                     | b"+="
                     | b"-="
             ) {
@@ -183,11 +196,6 @@ fn tokenize_canonical_spec_source(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, S
                 i += 2;
                 continue;
             }
-        }
-        if i + 2 < len && &bytes[i..i + 3] == b"<->" {
-            raw_tokens.push((false, bytes[i..i + 3].to_vec()));
-            i += 3;
-            continue;
         }
         raw_tokens.push((false, vec![b]));
         i += 1;
@@ -364,6 +372,31 @@ impl OfficialPublisherPolicy {
             ));
         }
         Ok(fp)
+    }
+
+    pub fn verify_package_entry(&self, entry: &SpecStdlibPackageEntry) -> Result<(), String> {
+        if !entry.official_namespace {
+            return Ok(());
+        }
+        let auth = entry.provenance.official_auth.as_ref().ok_or_else(|| {
+            format!(
+                "official package '{}' missing official_auth attestation",
+                entry.package_name
+            )
+        })?;
+        if auth.publisher_id != self.publisher_id {
+            return Err(format!(
+                "official package '{}' publisher_id '{}' does not match trusted policy '{}'",
+                entry.package_name, auth.publisher_id, self.publisher_id
+            ));
+        }
+        if !self.authorized_key_sha256s.contains(&auth.key_sha256) {
+            return Err(format!(
+                "official package '{}' key fingerprint {} is not authorized by policy '{}'",
+                entry.package_name, auth.key_sha256, self.publisher_id
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -793,6 +826,19 @@ pub struct ProoflibProvenance {
 }
 
 impl ProoflibProvenance {
+    pub fn validate(&self) -> Result<(), String> {
+        let present = usize::from(self.migrated_from_legacy_receipt.is_some())
+            + usize::from(self.migrated_from_legacy_manifest.is_some())
+            + usize::from(self.migrated_from_legacy_record.is_some());
+        if present != 0 && present != 3 {
+            return Err(
+                "ProoflibProvenance migrated_from_legacy_{receipt,manifest,record} must be either all present or all absent"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn to_json(&self) -> JsonValue {
         let mut bids = self.spec_behavior_ids.clone();
         bids.sort();
@@ -830,7 +876,7 @@ impl ProoflibProvenance {
             .into_iter()
             .map(|s| BehaviorId::from_hex(&s).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
+        let p = Self {
             label: v.req_str("label")?.to_string(),
             spec_behavior_ids,
             mdl_before_total: v.req_u64("mdl_before_total")?,
@@ -839,7 +885,9 @@ impl ProoflibProvenance {
             migrated_from_legacy_receipt: opt_digest(v, "migrated_from_legacy_receipt")?,
             migrated_from_legacy_manifest: opt_digest(v, "migrated_from_legacy_manifest")?,
             migrated_from_legacy_record: opt_digest(v, "migrated_from_legacy_record")?,
-        })
+        };
+        p.validate()?;
+        Ok(p)
     }
 }
 
@@ -1025,6 +1073,7 @@ impl ProoflibManifest {
         if self.target_modules.is_empty() != self.target_cone_id.is_empty() {
             return Err("ProoflibManifest inconsistent target_modules vs target_cone_id".into());
         }
+        self.provenance.validate()?;
         let mut seen = BTreeSet::new();
         for m in &self.modules {
             validate_stdlib_module_name(&m.module_name)?;
@@ -1489,4 +1538,141 @@ pub enum StdlibHeadStatus {
         phase: MigrationPhase,
         legacy_record_digest: Digest,
     },
+}
+
+#[cfg(test)]
+mod px10_libraries_unit_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_tokenizer_strips_slash_slash_comments_including_quotes() {
+        let bare = b"vocab Math { def add(x : U64, y : U64) -> U64 = x + y }";
+        let with_comments = b"// line comment with \"unterminated quote and # hash\nvocab Math {\n  // another comment \"still fine\n  # hash comment\n  def add(x : U64, y : U64) -> U64 = x + y // trailing \"quote\n}\n";
+        let d_bare = compute_spec_package_semantic_digest(bare, &[]).unwrap();
+        let d_comm = compute_spec_package_semantic_digest(with_comments, &[]).unwrap();
+        assert_eq!(
+            d_bare, d_comm,
+            "// comments must not affect semantic_digest"
+        );
+
+        // `//` inside a string literal is semantic content and MUST be preserved.
+        let with_url = b"vocab U { def endpoint() -> Str = \"https://example.com\" }";
+        let without_url = b"vocab U { def endpoint() -> Str = \"https:\" }";
+        assert_ne!(
+            compute_spec_package_semantic_digest(with_url, &[]).unwrap(),
+            compute_spec_package_semantic_digest(without_url, &[]).unwrap()
+        );
+    }
+
+    #[test]
+    fn canonical_tokenizer_rejects_unterminated_escaped_quote_string_literal() {
+        // `"abc\"` ends in `"` only because the quote was escaped!
+        let bad_escaped = br#"vocab Bad { def s() -> Str = "abc\" }"#;
+        let err = compute_spec_package_semantic_digest(bad_escaped, &[])
+            .expect_err("unterminated escaped-quote string must be rejected");
+        assert!(err.contains("unterminated string literal"), "got: {err}");
+
+        // Exact EOF case: `"abc\"`
+        let bad_eof = br#"vocab Bad { def s = "abc\""#;
+        assert!(compute_spec_package_semantic_digest(bad_eof, &[]).is_err());
+
+        // Trailing single backslash at EOF: `"abc\`
+        let bad_backslash_eof = br#"vocab Bad { def s = "abc\"#.to_vec();
+        assert!(compute_spec_package_semantic_digest(&bad_backslash_eof, &[]).is_err());
+
+        // Valid escaped backslash followed by closing quote: `"abc\\"`
+        let ok_escaped_bs = br#"vocab Good { def s = "abc\\" }"#;
+        assert!(compute_spec_package_semantic_digest(ok_escaped_bs, &[]).is_ok());
+    }
+
+    #[test]
+    fn canonical_tokenizer_distinguishes_iff_and_shift_operators() {
+        let iff = b"vocab Ops { axiom a : p <-> q }";
+        let split_iff = b"vocab Ops { axiom a : p < - > q }";
+        let d_iff = compute_spec_package_semantic_digest(iff, &[]).unwrap();
+        let d_split_iff = compute_spec_package_semantic_digest(split_iff, &[]).unwrap();
+        assert_ne!(d_iff, d_split_iff, "<-> must be distinct from < - >");
+
+        let shl = b"vocab Ops { def f(a : U64, b : U64) -> U64 = a << b }";
+        let split_shl = b"vocab Ops { def f(a : U64, b : U64) -> U64 = a < < b }";
+        assert_ne!(
+            compute_spec_package_semantic_digest(shl, &[]).unwrap(),
+            compute_spec_package_semantic_digest(split_shl, &[]).unwrap(),
+            "<< must be distinct from < <"
+        );
+
+        let shr = b"vocab Ops { def f(a : U64, b : U64) -> U64 = a >> b }";
+        let split_shr = b"vocab Ops { def f(a : U64, b : U64) -> U64 = a > > b }";
+        assert_ne!(
+            compute_spec_package_semantic_digest(shr, &[]).unwrap(),
+            compute_spec_package_semantic_digest(split_shr, &[]).unwrap(),
+            ">> must be distinct from > >"
+        );
+    }
+
+    #[test]
+    fn prooflib_provenance_enforces_all_or_none_legacy_migration_fields() {
+        let d = sha256(b"legacy_dig");
+        let kid = CoreKernelId::new(sha256(b"kid"));
+        let make_prov =
+            |r: Option<Digest>, m: Option<Digest>, rec: Option<Digest>| ProoflibProvenance {
+                label: "p".into(),
+                spec_behavior_ids: Vec::new(),
+                mdl_before_total: 10,
+                mdl_after_total: 5,
+                mdl_saved_units: 5,
+                migrated_from_legacy_receipt: r,
+                migrated_from_legacy_manifest: m,
+                migrated_from_legacy_record: rec,
+            };
+        let make_manifest = |prov: ProoflibProvenance| ProoflibManifest {
+            schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
+            schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
+            modules: vec![ProoflibModuleEntry {
+                module_name: "M".into(),
+                source_digest: sha256(b"s"),
+                olean_digest: sha256(b"o"),
+                export_digest: sha256(b"e"),
+                const_names: vec!["M.a".into()],
+                deps: Vec::new(),
+                library_size: 1,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
+            }],
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            provenance: prov,
+        };
+
+        // All None and all Some are valid.
+        let p_none = make_prov(None, None, None);
+        assert!(ProoflibProvenance::from_json(&p_none.to_json()).is_ok());
+        assert!(make_manifest(p_none).validate_dag().is_ok());
+
+        let p_all = make_prov(Some(d), Some(d), Some(d));
+        assert!(ProoflibProvenance::from_json(&p_all.to_json()).is_ok());
+        assert!(make_manifest(p_all).validate_dag().is_ok());
+
+        // All 6 partial combinations MUST be rejected by BOTH from_json and validate_dag!
+        for (r, m, rec) in [
+            (Some(d), None, None),
+            (None, Some(d), None),
+            (None, None, Some(d)),
+            (Some(d), Some(d), None),
+            (Some(d), None, Some(d)),
+            (None, Some(d), Some(d)),
+        ] {
+            let p = make_prov(r, m, rec);
+            assert!(
+                ProoflibProvenance::from_json(&p.to_json()).is_err(),
+                "partial provenance ({r:?}, {m:?}, {rec:?}) must fail from_json"
+            );
+            assert!(
+                make_manifest(p).validate_dag().is_err(),
+                "partial provenance ({r:?}, {m:?}, {rec:?}) must fail validate_dag"
+            );
+        }
+    }
 }

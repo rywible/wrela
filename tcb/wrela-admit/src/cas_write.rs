@@ -12,9 +12,9 @@ use wrela_admit::cas::{
     InstallRecord, IsaProfile, LiftReceipt, MIN_PARANOID_KERNELS, MapElitesArchive, MigrationPhase,
     NicheKey, OfficialPublisherAuth, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND,
     PROOFLIB_MANIFEST_SCHEMA_VERSION, ProoflibManifest, ProoflibModuleEntry, ProoflibProvenance,
-    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SizeBucket, SpecStdlibDepPin,
-    SpecStdlibManifest, SpecStdlibPackageEntry, SpecStdlibProvenance, StdlibHeadStatus,
-    StdlibMigrationJournal, atomic_write, compare_5d_cost_bound_range,
+    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_CHECKER_MODE, SizeBucket,
+    SpecStdlibDepPin, SpecStdlibManifest, SpecStdlibPackageEntry, SpecStdlibProvenance,
+    StdlibHeadStatus, StdlibMigrationJournal, atomic_write, compare_5d_cost_bound_range,
     compare_cost_bound_range_with_rep, compute_official_auth_tag,
     compute_spec_package_semantic_digest, is_zstd_bytes, sync_dir, validate_spec_package_name,
     validate_spec_version, validate_stdlib_module_name, zstd_decompress,
@@ -721,41 +721,59 @@ pub fn install_verified_prooflib(
     let mut migrated_from_legacy_receipt = None;
     let mut migrated_from_legacy_manifest = None;
     let mut migrated_from_legacy_record = None;
-    let prev = if append {
-        let parent = verify_parent_prooflib_locked(cas, &l, kid, root)?;
-        let actual = parent.as_ref().map(|(rd, _, _)| *rd);
-        if actual != exp_parent {
-            return Err(CasError::InvalidInput(
-                "concurrent modification on heads/prooflib during --append".into(),
-            ));
-        }
-        if let Some((_, _, ex)) = parent {
-            if ex
-                .modules
-                .iter()
-                .any(|m| m.module_name == entry.module_name)
-            {
-                return Err(CasError::InvalidInput(format!(
-                    "duplicate prooflib module '{}'",
-                    entry.module_name
-                )));
+    let prev =
+        if append {
+            let parent = verify_parent_prooflib_locked(cas, &l, kid, root)?;
+            let actual = parent.as_ref().map(|(rd, _, _)| *rd);
+            if actual != exp_parent {
+                return Err(CasError::InvalidInput(
+                    "concurrent modification on heads/prooflib during --append".into(),
+                ));
             }
-            modules.extend(ex.modules);
-            bids.extend(ex.provenance.spec_behavior_ids);
-            migrated_from_legacy_receipt = ex.provenance.migrated_from_legacy_receipt;
-            migrated_from_legacy_manifest = ex.provenance.migrated_from_legacy_manifest;
-            migrated_from_legacy_record = ex.provenance.migrated_from_legacy_record;
-        }
-        actual
-    } else {
-        match cas.read_head(&slot)? {
-            Some(h) => {
-                let _ = cas.verify_install_chain(&slot, h.record_digest)?;
-                Some(h.record_digest)
+            if let Some((_, _, ex)) = parent {
+                if ex
+                    .modules
+                    .iter()
+                    .any(|m| m.module_name == entry.module_name)
+                {
+                    return Err(CasError::InvalidInput(format!(
+                        "duplicate prooflib module '{}'",
+                        entry.module_name
+                    )));
+                }
+                modules.extend(ex.modules);
+                bids.extend(ex.provenance.spec_behavior_ids);
+                migrated_from_legacy_receipt = ex.provenance.migrated_from_legacy_receipt;
+                migrated_from_legacy_manifest = ex.provenance.migrated_from_legacy_manifest;
+                migrated_from_legacy_record = ex.provenance.migrated_from_legacy_record;
             }
-            None => None,
-        }
-    };
+            actual
+        } else {
+            match cas.read_head(&slot)? {
+                Some(h) => {
+                    let prev_chain = cas.verify_install_chain(&slot, h.record_digest)?;
+                    if let Some((leg_rd, leg_rec)) = prev_chain
+                        .iter()
+                        .find(|(_, rec)| rec.kind == InstallKind::Stdlib)
+                    {
+                        let leg_rcpt = cas.get_verified_receipt(leg_rec.target_digest)?;
+                        let leg_md = leg_rcpt.body.stdlib_digest.ok_or_else(|| {
+                            CasError::CorruptReceipt {
+                                path: cas.receipt_path(leg_rcpt.receipt_id),
+                                reason:
+                                    "migrated legacy StdlibAdmission receipt missing stdlib_digest"
+                                        .into(),
+                            }
+                        })?;
+                        migrated_from_legacy_record = Some(*leg_rd);
+                        migrated_from_legacy_receipt = Some(leg_rec.target_digest);
+                        migrated_from_legacy_manifest = Some(leg_md);
+                    }
+                    Some(h.record_digest)
+                }
+                None => None,
+            }
+        };
     modules.push(entry);
     bids.sort();
     bids.dedup();
@@ -860,6 +878,7 @@ pub fn install_verified_spec_stdlib(
         |_| true,
         None,
     )?;
+    cas.check_no_orphaned_legacy_stdlib_with_lock(Some(&l))?;
 
     let existing = cas.verify_spec_stdlib_head_with_lock(&l, None)?;
     let actual_parent = existing.as_ref().map(|r| r.record_digest);
@@ -983,6 +1002,32 @@ pub fn install_verified_spec_stdlib(
         )?;
     }
 
+    // Refuse unauthorized eviction of existing official `std` / `std.*` packages on replace (!append).
+    if !append && let Some(ref ex) = existing {
+        for p in &ex.manifest.packages {
+            if p.official_namespace && !incoming_by_name.contains_key(&p.package_name) {
+                let Some(policy) = official_policy else {
+                    return Err(CasError::UnauthorizedNamespace {
+                        package_name: p.package_name.clone(),
+                        reason: "refusing to evict official `std` / `std.*` package without a trusted --official-policy and --official-publisher-key".into(),
+                    });
+                };
+                let Some(key) = official_key_bytes else {
+                    return Err(CasError::UnauthorizedNamespace {
+                        package_name: p.package_name.clone(),
+                        reason: "refusing to evict official `std` / `std.*` package without --official-publisher-key".into(),
+                    });
+                };
+                policy
+                    .authorize_key(key)
+                    .map_err(|reason| CasError::UnauthorizedNamespace {
+                        package_name: p.package_name.clone(),
+                        reason,
+                    })?;
+            }
+        }
+    }
+
     let mut combined: BTreeMap<String, SpecStdlibPackageEntry> = existing_map;
     let now = now_unix_secs();
     for idx in topo_incoming {
@@ -1056,15 +1101,6 @@ pub fn install_verified_spec_stdlib(
     let total_bytes: u64 = payloads.iter().fold(0u64, |acc, p| {
         acc.saturating_add(p.source_bytes.len() as u64)
     });
-    let kernel_names = vec![
-        "Lean default".to_string(),
-        "Lean paranoid".to_string(),
-        "lean4lean".to_string(),
-        "nanoda".to_string(),
-        "con-leche".to_string(),
-        "con-ron".to_string(),
-    ];
-    let k = kernel_names.len() as u64;
     let body = ReceiptBody {
         schema_version: 3,
         kind: ReceiptKind::SpecStdlibAdmission,
@@ -1073,8 +1109,8 @@ pub fn install_verified_spec_stdlib(
         core_kernel_id: kid,
         target_cone_id: TargetConeId::empty(),
         target_modules: Vec::new(),
-        checker_mode: "root".into(),
-        sandboxed: true,
+        checker_mode: SPEC_STDLIB_CHECKER_MODE.into(),
+        sandboxed: false,
         spec_digest: Some(manifest_digest),
         bin_digest: manifest_digest,
         challenge_export_digest: None,
@@ -1094,9 +1130,9 @@ pub fn install_verified_spec_stdlib(
             reuse_bucket: ReuseBucket::Standalone,
             composition_style: CompositionStyle::Standalone,
         },
-        kernels_ok: k,
-        kernels_total: k,
-        kernel_names,
+        kernels_ok: 0,
+        kernels_total: 0,
+        kernel_names: Vec::new(),
     };
     let rid = put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)))?;
     let rd = write_head(
@@ -1485,7 +1521,8 @@ pub fn migrate_stdlib_heads_with_crash_point(
 
     // Phase 3: LegacyRetired
     if journal.phase == MigrationPhase::ProoflibInstalled {
-        // Re-verify heads/prooflib before removing legacy heads/stdlib.
+        // Re-verify heads/prooflib, its receipt, manifest, lineage, and all module objects
+        // BEFORE unlinking legacy `.cas/heads/stdlib`.
         let phead = cas
             .read_head(&HeadSlot::Prooflib)?
             .ok_or_else(|| CasError::CorruptHead {
@@ -1498,7 +1535,79 @@ pub fn migrate_stdlib_heads_with_crash_point(
                 reason: "heads/prooflib diverged from migration journal".into(),
             });
         }
-        let _ = cas.verify_install_chain(&HeadSlot::Prooflib, phead.record_digest)?;
+        let pchain = cas.verify_install_chain(&HeadSlot::Prooflib, phead.record_digest)?;
+        if pchain[0].1.target_digest != journal.target_prooflib_receipt_id {
+            return Err(CasError::CorruptHead {
+                path: cas.head_path(&HeadSlot::Prooflib),
+                reason: "heads/prooflib receipt target diverged from migration journal".into(),
+            });
+        }
+        let pr = cas.get_verified_receipt(journal.target_prooflib_receipt_id)?;
+        cas.verify_receipt_canonical_copy(&pr)?;
+        if pr.body.kind != ReceiptKind::ProoflibAdmission || pr.body.checker_mode != "root" {
+            return Err(CasError::MixedHeadKind {
+                path: cas.receipt_path(pr.receipt_id),
+                expected_kind: ReceiptKind::ProoflibAdmission.as_str().into(),
+                actual_kind: pr.body.kind.as_str().into(),
+                reason: "migrated prooflib target is not a root ProoflibAdmission receipt".into(),
+            });
+        }
+        if pr.body.core_kernel_id != journal.core_kernel_id {
+            return Err(CasError::CoreKernelIdMismatch {
+                expected: journal.core_kernel_id,
+                actual: pr.body.core_kernel_id,
+                context: "Phase 3 migrated prooflib receipt".into(),
+            });
+        }
+        if pr.body.target_cone_id != journal.target_cone_id {
+            return Err(CasError::TargetConeIdMismatch {
+                expected: journal.target_cone_id,
+                actual: pr.body.target_cone_id,
+                target_modules: pr.body.target_modules.clone(),
+                context: "Phase 3 migrated prooflib receipt".into(),
+            });
+        }
+        cas.verify_receipt_checker_trust(&pr, Some(journal.core_kernel_id))?;
+        if pr.body.stdlib_digest != Some(journal.target_prooflib_manifest_digest) {
+            return Err(CasError::CorruptReceipt {
+                path: cas.receipt_path(pr.receipt_id),
+                reason: "Phase 3 migrated prooflib receipt stdlib_digest mismatch".into(),
+            });
+        }
+        let pm = ProoflibManifest::from_json(
+            &cas.get_verified_json_object(journal.target_prooflib_manifest_digest)?,
+        )
+        .map_err(|reason| CasError::CorruptRecord {
+            digest: journal.target_prooflib_manifest_digest,
+            reason,
+        })?;
+        if pm.core_kernel_id != pr.body.core_kernel_id {
+            return Err(CasError::CoreKernelIdMismatch {
+                expected: pr.body.core_kernel_id,
+                actual: pm.core_kernel_id,
+                context: "Phase 3 migrated prooflib manifest".into(),
+            });
+        }
+        if pm.target_cone_id != pr.body.target_cone_id {
+            return Err(CasError::TargetConeIdMismatch {
+                expected: pr.body.target_cone_id,
+                actual: pm.target_cone_id,
+                target_modules: pm.target_modules.clone(),
+                context: "Phase 3 migrated prooflib manifest".into(),
+            });
+        }
+        cas.verify_prooflib_legacy_lineage(
+            &pchain,
+            &pm,
+            journal.target_prooflib_manifest_digest,
+            root,
+        )?;
+        for entry in &pm.modules {
+            let _ = cas.get_verified_object(entry.source_digest)?;
+            let _ = cas.get_verified_object(entry.olean_digest)?;
+            cas.verify_export_object_integrity(entry.export_digest)?;
+        }
+        cas.verify_receipt_objects(&pr.body)?;
 
         let legacy_head_path = cas.head_path(&HeadSlot::Stdlib);
         if legacy_head_path.is_file() {
@@ -1783,6 +1892,21 @@ pub fn recover_prooflib_head(
         })?;
     let m = ProoflibManifest::from_json(&cas.get_verified_json_object(md)?)
         .map_err(|reason| CasError::CorruptRecord { digest: md, reason })?;
+    if m.core_kernel_id != r.body.core_kernel_id {
+        return Err(CasError::CoreKernelIdMismatch {
+            expected: r.body.core_kernel_id,
+            actual: m.core_kernel_id,
+            context: "recover_prooflib manifest".into(),
+        });
+    }
+    if m.target_cone_id != r.body.target_cone_id {
+        return Err(CasError::TargetConeIdMismatch {
+            expected: r.body.target_cone_id,
+            actual: m.target_cone_id,
+            target_modules: m.target_modules.clone(),
+            context: "recover_prooflib manifest".into(),
+        });
+    }
     for e in &m.modules {
         let _ = cas.get_verified_object(e.source_digest)?;
         let _ = cas.get_verified_object(e.olean_digest)?;
@@ -1791,11 +1915,20 @@ pub fn recover_prooflib_head(
     cas.verify_receipt_objects(&r.body)?;
     let _ = put_receipt(cas, &r)?;
     cas.verify_receipt_canonical_copy(&r)?;
+    let mut prev = check_healthy_recover(cas, &HeadSlot::Prooflib, force)?;
+    if let Some(prev_rd) = prev {
+        let prev_chain = cas.verify_install_chain(&HeadSlot::Prooflib, prev_rd)?;
+        cas.verify_prooflib_legacy_lineage(&prev_chain, &m, md, root)?;
+    } else if let Some(leg_rd) = m.provenance.migrated_from_legacy_record {
+        let leg_chain = cas.verify_legacy_stdlib_install_chain(leg_rd)?;
+        cas.verify_prooflib_legacy_lineage(&leg_chain, &m, md, root)?;
+        prev = Some(leg_rd);
+    }
     write_head(
         cas,
         &HeadSlot::Prooflib,
         rid,
-        check_healthy_recover(cas, &HeadSlot::Prooflib, force)?,
+        prev,
         kid,
         r.body.target_cone_id,
         reason,
@@ -1829,7 +1962,7 @@ pub fn recover_stdlib_head(
         root,
         "recover_stdlib",
     )?;
-    cas.verify_receipt_checker_trust(&r, Some(kid))?;
+    cas.verify_spec_stdlib_receipt_attestation(&r)?;
     let md = r
         .body
         .stdlib_digest
@@ -2397,6 +2530,673 @@ mod px10_crash_migration_tests {
             install_verified_spec_stdlib(&cas, &user_payload2, None, None, kid, true, Some(u_rd))
                 .unwrap();
         assert_eq!(man_both.packages.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocking1_spec_stdlib_receipt_uses_honest_non_lean_attestation_and_rejects_faked_lean_quorum()
+     {
+        let (dir, cas) = temp_cas("blocking1_honest_attestation");
+        let kid = CoreKernelId::new(sha256(b"b1_kid"));
+
+        let payload = [SpecStdlibPackagePayload {
+            package_name: "acme.honest",
+            version: "1.0.0",
+            source_bytes: b"vocab AcmeHonest { def x() -> U64 = 1 }",
+            deps: Vec::new(),
+            author: "acme",
+            origin: "acme/specs",
+            claim_official_namespace: false,
+        }];
+        let (_rd, rid, md, _man) =
+            install_verified_spec_stdlib(&cas, &payload, None, None, kid, false, None).unwrap();
+
+        let rcpt = cas.get_verified_receipt(rid).unwrap();
+        assert_eq!(rcpt.body.kind, ReceiptKind::SpecStdlibAdmission);
+        assert_eq!(rcpt.body.checker_mode, SPEC_STDLIB_CHECKER_MODE);
+        assert!(!rcpt.body.sandboxed);
+        assert_eq!(rcpt.body.kernels_ok, 0);
+        assert_eq!(rcpt.body.kernels_total, 0);
+        assert!(rcpt.body.kernel_names.is_empty());
+        assert!(cas.verify_spec_stdlib_head(Some(kid)).unwrap().is_some());
+        assert!(cas.verify_receipt_checker_trust(&rcpt, Some(kid)).is_ok());
+
+        // Adversarial: craft a tampered SpecStdlibAdmission receipt claiming 6 Lean kernels + checker_mode="root".
+        let mut fake_body = rcpt.body.clone();
+        fake_body.checker_mode = "root".into();
+        fake_body.sandboxed = true;
+        fake_body.kernels_ok = 6;
+        fake_body.kernels_total = 6;
+        fake_body.kernel_names = six_kernels();
+        let fake_rcpt = AdmissionReceipt::new(fake_body, ReceiptTelemetry::now(0));
+        let fake_rid = put_receipt(&cas, &fake_rcpt).unwrap();
+
+        // Must be rejected by verify_receipt_checker_trust, verify_spec_stdlib_receipt_attestation,
+        // recover_stdlib_head, and verify_spec_stdlib_head!
+        assert!(matches!(
+            cas.verify_receipt_checker_trust(&fake_rcpt, Some(kid)),
+            Err(CasError::CorruptReceipt { .. })
+        ));
+        assert!(matches!(
+            cas.verify_spec_stdlib_receipt_attestation(&fake_rcpt),
+            Err(CasError::CorruptReceipt { .. })
+        ));
+        fs::remove_file(cas.head_path(&HeadSlot::Stdlib)).unwrap();
+        assert!(matches!(
+            recover_stdlib_head(&cas, fake_rid, kid, None, "forged recover", false),
+            Err(CasError::CorruptReceipt { .. })
+        ));
+
+        // Point heads/stdlib directly at the forged 6-kernel SpecStdlibAdmission receipt -> verify MUST reject!
+        let _ = write_head(
+            &cas,
+            &HeadSlot::Stdlib,
+            fake_rid,
+            None,
+            kid,
+            TargetConeId::empty(),
+            "forged head",
+        )
+        .unwrap();
+        assert!(matches!(
+            cas.verify_spec_stdlib_head(Some(kid)),
+            Err(CasError::CorruptReceipt { .. })
+        ));
+
+        // Adversarial: craft a ProoflibAdmission receipt trying to claim checker_mode="spec_stdlib_manifest"
+        // with 0 kernels -> MUST be rejected!
+        let mut fake_pf_body = rcpt.body.clone();
+        fake_pf_body.kind = ReceiptKind::ProoflibAdmission;
+        fake_pf_body.stdlib_digest = Some(md);
+        let fake_pf = AdmissionReceipt::new(fake_pf_body, ReceiptTelemetry::now(0));
+        assert!(matches!(
+            cas.verify_receipt_checker_trust(&fake_pf, Some(kid)),
+            Err(CasError::CorruptReceipt { .. })
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocking2_orphaned_legacy_stdlib_receipt_blocks_spec_install_prooflib_and_recovery_invariant()
+     {
+        let (dir, cas) = temp_cas("blocking2_orphaned_legacy");
+        let kid = CoreKernelId::new(sha256(b"b2_kid"));
+        let (_leg_rd, leg_rid, _leg_md) = seed_legacy_proof_store(&cas, kid);
+
+        // Delete legacy `.cas/heads/stdlib` while `.cas/heads/prooflib` does NOT exist.
+        fs::remove_file(cas.head_path(&HeadSlot::Stdlib)).unwrap();
+
+        // 1. `install_verified_spec_stdlib` MUST fail closed with RecoveryRequired!
+        let payload = [SpecStdlibPackagePayload {
+            package_name: "acme.intruder",
+            version: "1.0.0",
+            source_bytes: b"vocab AcmeIntruder { def x() -> U64 = 1 }",
+            deps: Vec::new(),
+            author: "acme",
+            origin: "acme/specs",
+            claim_official_namespace: false,
+        }];
+        let err = install_verified_spec_stdlib(&cas, &payload, None, None, kid, false, None)
+            .expect_err("installing curated spec stdlib over orphaned legacy receipt must fail");
+        assert!(
+            matches!(err, CasError::RecoveryRequired { ref orphan_receipts, .. } if orphan_receipts.contains(&leg_rid)),
+            "expected RecoveryRequired containing legacy receipt, got: {err:?}"
+        );
+
+        // 2. `verify_prooflib_head` MUST fail closed with RecoveryRequired!
+        assert!(matches!(
+            cas.verify_prooflib_head(Some(kid), None),
+            Err(CasError::RecoveryRequired { .. })
+        ));
+
+        // 3. Even if an attacker manually seeds a valid curated SpecStdlib head at `.cas/heads/stdlib`,
+        //    `check_recovery_invariant()` MUST STILL fail closed with RecoveryRequired!
+        let raw = b"vocab ManualCurated { def x() -> U64 = 7 }";
+        let raw_d = put_obj(&cas, raw).unwrap();
+        let sem_d = compute_spec_package_semantic_digest(raw, &[]).unwrap();
+        let man = SpecStdlibManifest::new(vec![SpecStdlibPackageEntry {
+            package_name: "acme.manual".into(),
+            version: "1.0.0".into(),
+            official_namespace: false,
+            raw_source_digest: raw_d,
+            semantic_digest: sem_d,
+            deps: Vec::new(),
+            provenance: SpecStdlibProvenance {
+                author: "a".into(),
+                origin: "o".into(),
+                published_unix_secs: 1,
+                official_auth: None,
+            },
+        }])
+        .unwrap();
+        let md = put_obj(&cas, &man.to_json().to_canonical_string().into_bytes()).unwrap();
+        let r = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 3,
+                kind: ReceiptKind::SpecStdlibAdmission,
+                behavior_id: None,
+                deploy_id: None,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
+                checker_mode: SPEC_STDLIB_CHECKER_MODE.into(),
+                sandboxed: false,
+                spec_digest: Some(md),
+                bin_digest: md,
+                challenge_export_digest: None,
+                proof_export_digest: None,
+                solution_source_digest: Some(md),
+                stdlib_digest: Some(md),
+                cost_bound: CostBound::zero(),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec::default(),
+                code_bytes: raw.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: NicheKey {
+                    control_style: ControlStyle::Branchless,
+                    isa_profile: IsaProfile::Rv64I,
+                    size_bucket: SizeBucket::Tiny,
+                    reuse_bucket: ReuseBucket::Standalone,
+                    composition_style: CompositionStyle::Standalone,
+                },
+                kernels_ok: 0,
+                kernels_total: 0,
+                kernel_names: Vec::new(),
+            },
+            ReceiptTelemetry::now(0),
+        );
+        let rid = put_receipt(&cas, &r).unwrap();
+        let _ = write_head(
+            &cas,
+            &HeadSlot::Stdlib,
+            rid,
+            None,
+            kid,
+            TargetConeId::empty(),
+            "manual curated stdlib",
+        )
+        .unwrap();
+
+        let inv_err = cas
+            .check_recovery_invariant()
+            .expect_err("check_recovery_invariant must catch orphaned legacy receipt even with curated heads/stdlib");
+        assert!(
+            matches!(inv_err, CasError::RecoveryRequired { ref orphan_receipts, .. } if orphan_receipts.contains(&leg_rid)),
+            "expected RecoveryRequired containing legacy receipt, got: {inv_err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocking5_prooflib_cross_verifies_one_way_legacy_lineage_and_rejects_forgeries() {
+        let (dir, cas) = temp_cas("blocking5_legacy_lineage");
+        let kid = CoreKernelId::new(sha256(b"b5_kid"));
+
+        let src = b"namespace Forged\ntheorem f : True := trivial\nend Forged\n";
+        let ol = b"FORGED_OL";
+        let exp = b"{\"mod\":\"Forged\"}\n";
+        let (sd, od, ed) = (
+            put_obj(&cas, src).unwrap(),
+            put_obj(&cas, ol).unwrap(),
+            put_exp(&cas, exp, None).unwrap(),
+        );
+        let make_pf_receipt = |md: Digest| {
+            AdmissionReceipt::new(
+                ReceiptBody {
+                    schema_version: 3,
+                    kind: ReceiptKind::ProoflibAdmission,
+                    behavior_id: None,
+                    deploy_id: None,
+                    core_kernel_id: kid,
+                    target_cone_id: TargetConeId::empty(),
+                    target_modules: Vec::new(),
+                    checker_mode: "root".into(),
+                    sandboxed: true,
+                    spec_digest: None,
+                    bin_digest: sd,
+                    challenge_export_digest: None,
+                    proof_export_digest: Some(ed),
+                    solution_source_digest: Some(sd),
+                    stdlib_digest: Some(md),
+                    cost_bound: CostBound::zero(),
+                    min_n: 1,
+                    representative_n: 1,
+                    representative_cost: CostVec::default(),
+                    code_bytes: src.len() as u64,
+                    composition_style: CompositionStyle::Standalone,
+                    niche: NicheKey {
+                        control_style: ControlStyle::Branchless,
+                        isa_profile: IsaProfile::Rv64I,
+                        size_bucket: SizeBucket::Tiny,
+                        reuse_bucket: ReuseBucket::StdlibBacked,
+                        composition_style: CompositionStyle::Standalone,
+                    },
+                    kernels_ok: 6,
+                    kernels_total: 6,
+                    kernel_names: six_kernels(),
+                },
+                ReceiptTelemetry::now(0),
+            )
+        };
+        let make_pf_manifest = |prov: ProoflibProvenance| ProoflibManifest {
+            schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
+            schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
+            modules: vec![ProoflibModuleEntry {
+                module_name: "Forged".into(),
+                source_digest: sd,
+                olean_digest: od,
+                export_digest: ed,
+                const_names: vec!["Forged.f".into()],
+                deps: Vec::new(),
+                library_size: 10,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
+            }],
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            provenance: prov,
+        };
+
+        // Case A: Forged `migrated_from_legacy_*` on a prooflib head with NO legacy boundary record in chain.
+        let fake_dig = sha256(b"nonexistent_legacy");
+        let man_forged_prov = make_pf_manifest(ProoflibProvenance {
+            label: "forged_prov".into(),
+            spec_behavior_ids: Vec::new(),
+            mdl_before_total: 10,
+            mdl_after_total: 5,
+            mdl_saved_units: 5,
+            migrated_from_legacy_receipt: Some(fake_dig),
+            migrated_from_legacy_manifest: Some(fake_dig),
+            migrated_from_legacy_record: Some(fake_dig),
+        });
+        let md_a = put_obj(
+            &cas,
+            &man_forged_prov.to_json().to_canonical_string().into_bytes(),
+        )
+        .unwrap();
+        let rid_a = put_receipt(&cas, &make_pf_receipt(md_a)).unwrap();
+        let _ = write_head(
+            &cas,
+            &HeadSlot::Prooflib,
+            rid_a,
+            None,
+            kid,
+            TargetConeId::empty(),
+            "forged prov",
+        )
+        .unwrap();
+        assert!(matches!(
+            cas.verify_prooflib_head(Some(kid), None),
+            Err(CasError::CorruptRecord { .. })
+        ));
+
+        // Case B: Forged legacy boundary record in chain (points to non-StdlibAdmission target) + matching provenance.
+        let forged_leg_rec = InstallRecord {
+            schema_version: 2,
+            kind: InstallKind::Stdlib,
+            slot: "stdlib".into(),
+            target_digest: rid_a, // NOT a StdlibAdmission receipt!
+            prev_record_digest: None,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            reason: "forged legacy boundary".into(),
+        };
+        let forged_leg_rd = put_obj(
+            &cas,
+            &forged_leg_rec.to_json().to_canonical_string().into_bytes(),
+        )
+        .unwrap();
+        let man_b = make_pf_manifest(ProoflibProvenance {
+            label: "forged_boundary".into(),
+            spec_behavior_ids: Vec::new(),
+            mdl_before_total: 10,
+            mdl_after_total: 5,
+            mdl_saved_units: 5,
+            migrated_from_legacy_receipt: Some(rid_a),
+            migrated_from_legacy_manifest: Some(md_a),
+            migrated_from_legacy_record: Some(forged_leg_rd),
+        });
+        let md_b = put_obj(&cas, &man_b.to_json().to_canonical_string().into_bytes()).unwrap();
+        let rid_b = put_receipt(&cas, &make_pf_receipt(md_b)).unwrap();
+        let _ = write_head(
+            &cas,
+            &HeadSlot::Prooflib,
+            rid_b,
+            Some(forged_leg_rd),
+            kid,
+            TargetConeId::empty(),
+            "forged boundary head",
+        )
+        .unwrap();
+        assert!(matches!(
+            cas.verify_prooflib_head(Some(kid), None),
+            Err(CasError::MixedHeadKind { .. })
+        ));
+
+        // Case C: Real migrated store, then a prooflib head chains onto the real legacy boundary
+        //         but OMITS migrated_from_legacy_* in its ProoflibManifest -> MUST be rejected!
+        let (dir_c, cas_c) = temp_cas("blocking5_omit_prov");
+        let (leg_rd, _leg_rid, _leg_md) = seed_legacy_proof_store(&cas_c, kid);
+        let _ = migrate_stdlib_heads(&cas_c, None).unwrap();
+        let (sd_c, od_c, ed_c) = (
+            put_obj(&cas_c, src).unwrap(),
+            put_obj(&cas_c, ol).unwrap(),
+            put_exp(&cas_c, exp, None).unwrap(),
+        );
+        let man_omit = ProoflibManifest {
+            schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
+            schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
+            modules: vec![ProoflibModuleEntry {
+                module_name: "Forged".into(),
+                source_digest: sd_c,
+                olean_digest: od_c,
+                export_digest: ed_c,
+                const_names: vec!["Forged.f".into()],
+                deps: Vec::new(),
+                library_size: 10,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
+            }],
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            provenance: ProoflibProvenance {
+                label: "omitted_prov".into(),
+                spec_behavior_ids: Vec::new(),
+                mdl_before_total: 10,
+                mdl_after_total: 5,
+                mdl_saved_units: 5,
+                migrated_from_legacy_receipt: None,
+                migrated_from_legacy_manifest: None,
+                migrated_from_legacy_record: None,
+            },
+        };
+        let md_c = put_obj(
+            &cas_c,
+            &man_omit.to_json().to_canonical_string().into_bytes(),
+        )
+        .unwrap();
+        let rcpt_c = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 3,
+                kind: ReceiptKind::ProoflibAdmission,
+                behavior_id: None,
+                deploy_id: None,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
+                checker_mode: "root".into(),
+                sandboxed: true,
+                spec_digest: None,
+                bin_digest: sd_c,
+                challenge_export_digest: None,
+                proof_export_digest: Some(ed_c),
+                solution_source_digest: Some(sd_c),
+                stdlib_digest: Some(md_c),
+                cost_bound: CostBound::zero(),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec::default(),
+                code_bytes: src.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: NicheKey {
+                    control_style: ControlStyle::Branchless,
+                    isa_profile: IsaProfile::Rv64I,
+                    size_bucket: SizeBucket::Tiny,
+                    reuse_bucket: ReuseBucket::StdlibBacked,
+                    composition_style: CompositionStyle::Standalone,
+                },
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: six_kernels(),
+            },
+            ReceiptTelemetry::now(0),
+        );
+        let rid_c = put_receipt(&cas_c, &rcpt_c).unwrap();
+        let _ = write_head(
+            &cas_c,
+            &HeadSlot::Prooflib,
+            rid_c,
+            Some(leg_rd),
+            kid,
+            TargetConeId::empty(),
+            "missing provenance",
+        )
+        .unwrap();
+        assert!(matches!(
+            cas_c.verify_prooflib_head(Some(kid), None),
+            Err(CasError::CorruptRecord { .. })
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir_c);
+    }
+
+    #[test]
+    fn defense6_phase3_verifies_prooflib_objects_before_unlinking_legacy_head() {
+        let (dir, cas) = temp_cas("defense6_phase3_order");
+        let kid = CoreKernelId::new(sha256(b"d6_kid"));
+        let (_leg_rd, _leg_rid, _leg_md) = seed_legacy_proof_store(&cas, kid);
+
+        // Crash right after Phase 2 (`ProoflibInstalled`), while legacy `heads/stdlib` still exists.
+        let _ = migrate_stdlib_heads_with_crash_point(
+            &cas,
+            None,
+            Some(MigrationCrashPoint::AfterProoflibInstalled),
+        )
+        .unwrap_err();
+        assert!(cas.head_path(&HeadSlot::Stdlib).is_file());
+        assert!(cas.head_path(&HeadSlot::Prooflib).is_file());
+
+        // Corrupt the migrated prooflib manifest object before Phase 3 runs.
+        let j = cas.read_migration_journal().unwrap().unwrap();
+        let man_path = cas.object_path(j.target_prooflib_manifest_digest);
+        let orig_man = fs::read(&man_path).unwrap();
+        fs::write(&man_path, b"CORRUPTED_MANIFEST").unwrap();
+
+        // Resuming migration MUST fail BEFORE unlinking legacy `.cas/heads/stdlib`!
+        let err = migrate_stdlib_heads(&cas, None)
+            .expect_err("Phase 3 must fail when prooflib manifest is corrupt");
+        assert!(matches!(err, CasError::CorruptObject { .. }));
+        assert!(
+            cas.head_path(&HeadSlot::Stdlib).is_file(),
+            "legacy heads/stdlib MUST NOT be unlinked before Phase 3 verifies prooflib artifacts!"
+        );
+
+        // Restoring the manifest lets recovery finish cleanly.
+        fs::write(&man_path, &orig_man).unwrap();
+        let out = migrate_stdlib_heads(&cas, None).unwrap();
+        assert_eq!(out.status, "recovered");
+        assert!(!cas.head_path(&HeadSlot::Stdlib).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defense7_official_package_eviction_requires_auth_and_read_policy_verification() {
+        let (dir, cas) = temp_cas("defense7_eviction_and_policy");
+        let kid = CoreKernelId::new(sha256(b"d7_kid"));
+
+        let key = b"official-eviction-test-key";
+        let policy = OfficialPublisherPolicy {
+            schema_version: 1,
+            publisher_id: "wrela-official".into(),
+            authorized_key_sha256s: vec![sha256(key)],
+        };
+        let other_policy = OfficialPublisherPolicy {
+            schema_version: 1,
+            publisher_id: "other-publisher".into(),
+            authorized_key_sha256s: vec![sha256(b"other-key")],
+        };
+
+        let std_pkg = [SpecStdlibPackagePayload {
+            package_name: "std",
+            version: "1.0.0",
+            source_bytes: b"vocab Std { def id(x : U64) -> U64 = x }",
+            deps: Vec::new(),
+            author: "wrela",
+            origin: "official",
+            claim_official_namespace: true,
+        }];
+        let _ = install_verified_spec_stdlib(
+            &cas,
+            &std_pkg,
+            Some(&policy),
+            Some(key),
+            kid,
+            false,
+            None,
+        )
+        .unwrap();
+
+        // Read with matching policy succeeds; read with wrong policy fails with UnauthorizedNamespace!
+        assert!(
+            cas.verify_spec_stdlib_head_with_policy(Some(kid), Some(&policy))
+                .unwrap()
+                .is_some()
+        );
+        assert!(matches!(
+            cas.verify_spec_stdlib_head_with_policy(Some(kid), Some(&other_policy)),
+            Err(CasError::UnauthorizedNamespace { .. })
+        ));
+
+        // Non-`--append` replace with a user package MUST fail closed without official auth!
+        let user_pkg = [SpecStdlibPackagePayload {
+            package_name: "acme.evictor",
+            version: "1.0.0",
+            source_bytes: b"vocab AcmeEvictor { def z() -> U64 = 0 }",
+            deps: Vec::new(),
+            author: "eve",
+            origin: "evil",
+            claim_official_namespace: false,
+        }];
+        assert!(matches!(
+            install_verified_spec_stdlib(&cas, &user_pkg, None, None, kid, false, None),
+            Err(CasError::UnauthorizedNamespace { .. })
+        ));
+        // Wrong key also rejected!
+        assert!(matches!(
+            install_verified_spec_stdlib(
+                &cas,
+                &user_pkg,
+                Some(&policy),
+                Some(b"wrong-key"),
+                kid,
+                false,
+                None
+            ),
+            Err(CasError::UnauthorizedNamespace { .. })
+        ));
+        // Authorized official key CAN perform the replacement.
+        assert!(
+            install_verified_spec_stdlib(
+                &cas,
+                &user_pkg,
+                Some(&policy),
+                Some(key),
+                kid,
+                false,
+                None
+            )
+            .is_ok()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defense9_recover_prooflib_verifies_manifest_core_kernel_and_target_cone_ids() {
+        let (dir, cas) = temp_cas("defense9_recover_prooflib");
+        let kid = CoreKernelId::new(sha256(b"d9_kid"));
+        let wrong_kid = CoreKernelId::new(sha256(b"d9_wrong_kid"));
+
+        let src = b"namespace BadMan\ntheorem t : True := trivial\nend BadMan\n";
+        let ol = b"OL_D9";
+        let exp = b"{\"mod\":\"BadMan\"}\n";
+        let (sd, od, ed) = (
+            put_obj(&cas, src).unwrap(),
+            put_obj(&cas, ol).unwrap(),
+            put_exp(&cas, exp, None).unwrap(),
+        );
+        let bad_man = ProoflibManifest {
+            schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
+            schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
+            modules: vec![ProoflibModuleEntry {
+                module_name: "BadMan".into(),
+                source_digest: sd,
+                olean_digest: od,
+                export_digest: ed,
+                const_names: vec!["BadMan.t".into()],
+                deps: Vec::new(),
+                library_size: 10,
+                core_kernel_id: wrong_kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
+            }],
+            core_kernel_id: wrong_kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            provenance: ProoflibProvenance {
+                label: "bad".into(),
+                spec_behavior_ids: Vec::new(),
+                mdl_before_total: 10,
+                mdl_after_total: 5,
+                mdl_saved_units: 5,
+                migrated_from_legacy_receipt: None,
+                migrated_from_legacy_manifest: None,
+                migrated_from_legacy_record: None,
+            },
+        };
+        let md = put_obj(&cas, &bad_man.to_json().to_canonical_string().into_bytes()).unwrap();
+        let r = AdmissionReceipt::new(
+            ReceiptBody {
+                schema_version: 3,
+                kind: ReceiptKind::ProoflibAdmission,
+                behavior_id: None,
+                deploy_id: None,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                target_modules: Vec::new(),
+                checker_mode: "root".into(),
+                sandboxed: true,
+                spec_digest: None,
+                bin_digest: sd,
+                challenge_export_digest: None,
+                proof_export_digest: Some(ed),
+                solution_source_digest: Some(sd),
+                stdlib_digest: Some(md),
+                cost_bound: CostBound::zero(),
+                min_n: 1,
+                representative_n: 1,
+                representative_cost: CostVec::default(),
+                code_bytes: src.len() as u64,
+                composition_style: CompositionStyle::Standalone,
+                niche: NicheKey {
+                    control_style: ControlStyle::Branchless,
+                    isa_profile: IsaProfile::Rv64I,
+                    size_bucket: SizeBucket::Tiny,
+                    reuse_bucket: ReuseBucket::StdlibBacked,
+                    composition_style: CompositionStyle::Standalone,
+                },
+                kernels_ok: 6,
+                kernels_total: 6,
+                kernel_names: six_kernels(),
+            },
+            ReceiptTelemetry::now(0),
+        );
+        let rid = put_receipt(&cas, &r).unwrap();
+
+        assert!(matches!(
+            recover_prooflib_head(&cas, rid, kid, None, "recover bad manifest", false),
+            Err(CasError::CoreKernelIdMismatch { .. })
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

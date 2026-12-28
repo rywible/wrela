@@ -1627,7 +1627,26 @@ impl AdmissionReceipt {
                 "receipt digest mismatch: {expected_id} vs {actual}"
             )));
         }
-        if !body.sandboxed {
+        if body.kind == ReceiptKind::SpecStdlibAdmission {
+            if body.checker_mode != crate::cas::SPEC_STDLIB_CHECKER_MODE
+                || body.sandboxed
+                || body.kernels_ok != 0
+                || body.kernels_total != 0
+                || !body.kernel_names.is_empty()
+                || !body.target_cone_id.is_empty()
+                || !body.target_modules.is_empty()
+            {
+                return Err(mk(format!(
+                    "invalid SpecStdlibAdmission attestation (expected checker_mode='{}', sandboxed=false, kernels=0/0, kernel_names=[], empty target cone; got checker_mode='{}', sandboxed={}, kernels={}/{}, kernel_names_len={})",
+                    crate::cas::SPEC_STDLIB_CHECKER_MODE,
+                    body.checker_mode,
+                    body.sandboxed,
+                    body.kernels_ok,
+                    body.kernels_total,
+                    body.kernel_names.len()
+                )));
+            }
+        } else if !body.sandboxed {
             return Err(mk("receipt sandboxed=false".into()));
         }
         Ok(Self {

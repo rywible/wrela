@@ -10,12 +10,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{fix_admit_app, fix_install_legacy_stdlib, fix_install_prooflib};
+use common::{
+    fix_admit_app, fix_install_legacy_stdlib, fix_install_prooflib, fix_put_obj, fix_put_receipt,
+    fix_write_head,
+};
 use wrela_admit::cas::{
-    AdmissionReceipt, CasError, CasStore, CompositionStyle, ControlStyle, CostBound, CostVec,
-    HeadSlot, IsaProfile, NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND,
-    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND,
-    SizeBucket,
+    AdmissionReceipt, CasError, CasStore, ChecksummedHead, CompositionStyle, ControlStyle,
+    CostBound, CostVec, HeadSlot, IsaProfile, MigrationPhase, NicheKey, OfficialPublisherPolicy,
+    PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket,
+    SPEC_STDLIB_CHECKER_MODE, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SizeBucket, SpecStdlibManifest,
+    SpecStdlibPackageEntry, SpecStdlibProvenance, StdlibMigrationJournal, atomic_write,
+    compute_spec_package_semantic_digest,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::parse_json;
@@ -448,4 +453,319 @@ fn px10_cli_legacy_refusal_migration_curated_stdlib_install_resolve_and_prooflib
     assert!(cas.read_verified_prooflib().unwrap().is_some());
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn px10_cli_ls_fails_closed_on_pending_journal_and_mixed_heads_while_inspect_works_and_gc_protects_orphans()
+ {
+    let root = repo_root();
+    let tmp = fresh_dir("ls_and_gc_guards");
+    let cas_dir = tmp.join(".cas");
+    let cas = CasStore::new(&cas_dir);
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let sample_spec = root.join("specs/algorithms/sum_to_n.wrela");
+
+    // 1. Seed a legacy proof store and test Phase 3 (`LegacyRetired`) & Phase 4 (`Completed`) journals
+    //    where `.cas/heads/stdlib` is ALREADY absent!
+    let (leg_rd, leg_rid, leg_md) = fix_install_legacy_stdlib(
+        &cas,
+        "LegacyLsMod",
+        b"namespace LegacyLsMod\ntheorem ok : True := trivial\nend LegacyLsMod\n",
+        b"LEGACY_LS_OLEAN",
+        b"{\"mod\":\"LegacyLsMod\"}\n",
+        vec!["LegacyLsMod.ok".into()],
+        Vec::new(),
+        12,
+        vec![BehaviorId::new(sha256(b"ls_legacy_bid"))],
+        100,
+        50,
+        50,
+        six_kernels(),
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+    );
+
+    // Unmigrated legacy store: BOTH `wrela ls` and `wrela ls --spec <app>` MUST fail with MigrationRequired!
+    for extra in [vec![], vec!["--spec", sample_spec.to_str().unwrap()]] {
+        let mut args = vec![
+            "ls",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ];
+        args.extend(extra);
+        let out = Command::new(wrela_bin()).args(&args).output().unwrap();
+        assert!(!out.status.success(), "wrela ls must fail on legacy store");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("MigrationRequired"),
+            "expected MigrationRequired, got: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Defense-in-Depth #8: `load_stdlib_modules_for_proof` with explicit `--prooflib` MUST propagate
+    // MigrationRequired (NOT swallow it)!
+    let oob_dir = tmp.join("oob_prooflib");
+    fs::create_dir_all(&oob_dir).unwrap();
+    fs::write(
+        oob_dir.join("OobMod.lean"),
+        "namespace OobMod\ntheorem t : True := trivial\nend OobMod\n",
+    )
+    .unwrap();
+    let oob_err =
+        wrela_cli::load_stdlib_modules_for_proof(Some(oob_dir.to_str().unwrap()), &cas, &root, kid)
+            .err()
+            .expect("--prooflib MUST NOT swallow MigrationRequired");
+    assert!(
+        oob_err.contains("MigrationRequired"),
+        "expected MigrationRequired from load_stdlib_modules_for_proof, got: {oob_err}"
+    );
+
+    // Migrate cleanly first so we have a valid prooflib head + digests.
+    let mig = Command::new(wrela_bin())
+        .args([
+            "migrate-stdlib-heads",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(mig.status.success());
+    let pf = cas.read_verified_prooflib().unwrap().unwrap();
+
+    // Inject Phase 3 (`LegacyRetired`) and Phase 4 (`Completed`) pending migration journals:
+    // BOTH `wrela ls` and `wrela ls --spec <app>` MUST fail closed with MigrationRequired!
+    for phase in [MigrationPhase::LegacyRetired, MigrationPhase::Completed] {
+        let j = StdlibMigrationJournal::new(
+            phase,
+            leg_rd,
+            leg_rid,
+            leg_md,
+            pf.manifest_digest,
+            pf.receipt_id,
+            pf.record_digest,
+            kid,
+            TargetConeId::empty(),
+            1000,
+            1001,
+        );
+        atomic_write(
+            &cas.migration_journal_path(),
+            j.to_json().to_pretty_string().as_bytes(),
+        )
+        .unwrap();
+
+        for extra in [vec![], vec!["--spec", sample_spec.to_str().unwrap()]] {
+            let mut args = vec![
+                "ls",
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+                "--json",
+            ];
+            args.extend(extra);
+            let out = Command::new(wrela_bin()).args(&args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "wrela ls must fail on pending {} journal",
+                phase.as_str()
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("MigrationRequired"),
+                "expected MigrationRequired for phase {}, got: {}",
+                phase.as_str(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        // `wrela inspect prooflib` stays forensic-friendly for rescue!
+        let insp = Command::new(wrela_bin())
+            .args([
+                "inspect",
+                "prooflib",
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            insp.status.success(),
+            "wrela inspect prooflib should remain forensic-friendly: {}",
+            String::from_utf8_lossy(&insp.stderr)
+        );
+        fs::remove_file(cas.migration_journal_path()).unwrap();
+    }
+
+    // Mixed dual-head store (legacy `heads/stdlib` + active `heads/prooflib`, no journal):
+    // BOTH `wrela ls` and `wrela ls --spec <app>` MUST fail closed with MixedHeadKind!
+    atomic_write(
+        &cas.head_path(&HeadSlot::Stdlib),
+        ChecksummedHead::new("stdlib", leg_rd)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    for extra in [vec![], vec!["--spec", sample_spec.to_str().unwrap()]] {
+        let mut args = vec![
+            "ls",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ];
+        args.extend(extra);
+        let out = Command::new(wrela_bin()).args(&args).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "wrela ls must fail on mixed dual-head store"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("MixedHeadKind"),
+            "expected MixedHeadKind, got: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // `load_stdlib_modules_for_proof` with `--prooflib` MUST ALSO propagate MixedHeadKind!
+    let mix_oob =
+        wrela_cli::load_stdlib_modules_for_proof(Some(oob_dir.to_str().unwrap()), &cas, &root, kid)
+            .err()
+            .expect("--prooflib MUST NOT swallow MixedHeadKind");
+    assert!(
+        mix_oob.contains("MixedHeadKind"),
+        "expected MixedHeadKind, got: {mix_oob}"
+    );
+    // `wrela inspect prooflib` still works forensically!
+    let insp_mix = Command::new(wrela_bin())
+        .args([
+            "inspect",
+            "prooflib",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(insp_mix.status.success());
+
+    // Blocking #2 live `gc()` regression: orphaned legacy `StdlibAdmission` receipt, NO `heads/prooflib`,
+    // manually seeded curated `heads/stdlib` -> `gc(false)` MUST fail closed with `RecoveryRequired`
+    // and MUST NOT delete the legacy manifest/module blobs!
+    let tmp_gc = fresh_dir("gc_orphan_legacy_guard");
+    let cas_gc = CasStore::new(tmp_gc.join(".cas"));
+    let (_gc_leg_rd, gc_leg_rid, gc_leg_md) = fix_install_legacy_stdlib(
+        &cas_gc,
+        "LegacyKeepMe",
+        b"namespace LegacyKeepMe\ntheorem keep : True := trivial\nend LegacyKeepMe\n",
+        b"KEEP_ME_OLEAN",
+        b"{\"mod\":\"LegacyKeepMe\"}\n",
+        vec!["LegacyKeepMe.keep".into()],
+        Vec::new(),
+        10,
+        vec![BehaviorId::new(sha256(b"gc_keep_bid"))],
+        100,
+        50,
+        50,
+        six_kernels(),
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+    );
+    fs::remove_file(cas_gc.head_path(&HeadSlot::Stdlib)).unwrap();
+
+    // Manually seed a curated SpecStdlib head at `.cas/heads/stdlib`.
+    let raw = b"vocab CuratedSeed { def k() -> U64 = 1 }";
+    let raw_d = fix_put_obj(&cas_gc, raw);
+    let sem_d = compute_spec_package_semantic_digest(raw, &[]).unwrap();
+    let cur_man = SpecStdlibManifest::new(vec![SpecStdlibPackageEntry {
+        package_name: "acme.seed".into(),
+        version: "1.0.0".into(),
+        official_namespace: false,
+        raw_source_digest: raw_d,
+        semantic_digest: sem_d,
+        deps: Vec::new(),
+        provenance: SpecStdlibProvenance {
+            author: "a".into(),
+            origin: "o".into(),
+            published_unix_secs: 1,
+            official_auth: None,
+        },
+    }])
+    .unwrap();
+    let cur_md = fix_put_obj(
+        &cas_gc,
+        &cur_man.to_json().to_canonical_string().into_bytes(),
+    );
+    let cur_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 3,
+            kind: ReceiptKind::SpecStdlibAdmission,
+            behavior_id: None,
+            deploy_id: None,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            checker_mode: SPEC_STDLIB_CHECKER_MODE.into(),
+            sandboxed: false,
+            spec_digest: Some(cur_md),
+            bin_digest: cur_md,
+            challenge_export_digest: None,
+            proof_export_digest: None,
+            solution_source_digest: Some(cur_md),
+            stdlib_digest: Some(cur_md),
+            cost_bound: CostBound::zero(),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostVec::default(),
+            code_bytes: raw.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: NicheKey {
+                control_style: ControlStyle::Branchless,
+                isa_profile: IsaProfile::Rv64I,
+                size_bucket: SizeBucket::Tiny,
+                reuse_bucket: ReuseBucket::Standalone,
+                composition_style: CompositionStyle::Standalone,
+            },
+            kernels_ok: 0,
+            kernels_total: 0,
+            kernel_names: Vec::new(),
+        },
+        ReceiptTelemetry::now(0),
+    );
+    let cur_rid = fix_put_receipt(&cas_gc, &cur_rcpt);
+    let _ = fix_write_head(
+        &cas_gc,
+        &HeadSlot::Stdlib,
+        cur_rid,
+        None,
+        kid,
+        TargetConeId::empty(),
+        "seeded curated stdlib",
+    );
+
+    let gc_err = cas_gc
+        .gc(false)
+        .expect_err("gc() MUST fail closed when orphaned legacy StdlibAdmission receipt exists");
+    assert!(
+        matches!(gc_err, CasError::RecoveryRequired { ref orphan_receipts, .. } if orphan_receipts.contains(&gc_leg_rid)),
+        "expected RecoveryRequired containing legacy receipt, got: {gc_err:?}"
+    );
+    // Legacy objects and receipt MUST remain untouched!
+    assert!(cas_gc.object_path(gc_leg_md).is_file());
+    assert!(cas_gc.receipt_path(gc_leg_rid).is_file());
+
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::remove_dir_all(&tmp_gc);
 }

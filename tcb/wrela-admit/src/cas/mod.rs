@@ -1170,18 +1170,27 @@ impl CasStore {
         expected_kid: Option<CoreKernelId>,
     ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError> {
         let _l = self.lock_shared()?;
-        self.verify_spec_stdlib_head_unlocked(expected_kid)
+        self.verify_spec_stdlib_head_unlocked(expected_kid, None)
+    }
+    pub fn verify_spec_stdlib_head_with_policy(
+        &self,
+        expected_kid: Option<CoreKernelId>,
+        official_policy: Option<&OfficialPublisherPolicy>,
+    ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError> {
+        let _l = self.lock_shared()?;
+        self.verify_spec_stdlib_head_unlocked(expected_kid, official_policy)
     }
     pub fn verify_spec_stdlib_head_with_lock(
         &self,
         _l: &CasLockGuard,
         expected_kid: Option<CoreKernelId>,
     ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError> {
-        self.verify_spec_stdlib_head_unlocked(expected_kid)
+        self.verify_spec_stdlib_head_unlocked(expected_kid, None)
     }
     fn verify_spec_stdlib_head_unlocked(
         &self,
         expected_kid: Option<CoreKernelId>,
+        official_policy: Option<&OfficialPublisherPolicy>,
     ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError> {
         self.ensure_no_pending_migration_journal()?;
         let slot = HeadSlot::Stdlib;
@@ -1217,7 +1226,7 @@ impl CasStore {
                 context: "spec stdlib receipt".into(),
             });
         }
-        self.verify_receipt_checker_trust(&receipt, Some(hr.core_kernel_id))?;
+        self.verify_spec_stdlib_receipt_attestation(&receipt)?;
         let manifest_digest =
             receipt
                 .body
@@ -1234,6 +1243,14 @@ impl CasStore {
                 })?;
         let mut packages = Vec::with_capacity(manifest.packages.len());
         for entry in &manifest.packages {
+            if let Some(policy) = official_policy {
+                policy.verify_package_entry(entry).map_err(|reason| {
+                    CasError::UnauthorizedNamespace {
+                        package_name: entry.package_name.clone(),
+                        reason,
+                    }
+                })?;
+            }
             let raw_source_bytes = self.get_verified_object(entry.raw_source_digest)?;
             let recomputed = compute_spec_package_semantic_digest(&raw_source_bytes, &entry.deps)
                 .map_err(|reason| CasError::CorruptRecord {
@@ -1277,7 +1294,7 @@ impl CasStore {
         let t0 = Instant::now();
         let _l = self.lock_shared()?;
         let rec = self
-            .verify_spec_stdlib_head_unlocked(expected_kid)?
+            .verify_spec_stdlib_head_unlocked(expected_kid, None)?
             .ok_or_else(|| CasError::NotFound {
                 what: "verified curated spec stdlib at .cas/heads/stdlib".into(),
             })?;
@@ -1333,6 +1350,156 @@ impl CasStore {
     ) -> Result<Option<VerifiedProoflibRecord>, CasError> {
         self.verify_prooflib_head_unlocked(expected_kid, repo_root)
     }
+    pub fn verify_prooflib_legacy_lineage(
+        &self,
+        chain: &[(Digest, InstallRecord)],
+        manifest: &ProoflibManifest,
+        manifest_digest: Digest,
+        repo_root: Option<&Path>,
+    ) -> Result<(), CasError> {
+        manifest
+            .provenance
+            .validate()
+            .map_err(|reason| CasError::CorruptRecord {
+                digest: manifest_digest,
+                reason,
+            })?;
+        let legacy_boundary = chain
+            .iter()
+            .find(|(_, rec)| rec.kind == InstallKind::Stdlib);
+        let prov = (
+            manifest.provenance.migrated_from_legacy_record,
+            manifest.provenance.migrated_from_legacy_receipt,
+            manifest.provenance.migrated_from_legacy_manifest,
+        );
+        match (legacy_boundary, prov) {
+            (None, (None, None, None)) => Ok(()),
+            (Some((leg_rd, leg_rec)), (Some(prov_rec), Some(prov_rcpt), Some(prov_man))) => {
+                if *leg_rd != prov_rec {
+                    return Err(CasError::CorruptRecord {
+                        digest: manifest_digest,
+                        reason: format!(
+                            "prooflib legacy lineage record mismatch (chain boundary {leg_rd} != provenance {prov_rec})"
+                        ),
+                    });
+                }
+                if leg_rec.slot != "stdlib" || leg_rec.kind != InstallKind::Stdlib {
+                    return Err(CasError::MixedHeadKind {
+                        path: self.head_path(&HeadSlot::Prooflib),
+                        expected_kind: InstallKind::Stdlib.as_str().into(),
+                        actual_kind: format!("{}/{}", leg_rec.slot, leg_rec.kind.as_str()),
+                        reason: "invalid legacy boundary record in prooflib lineage".into(),
+                    });
+                }
+                if leg_rec.target_digest != prov_rcpt {
+                    return Err(CasError::CorruptRecord {
+                        digest: manifest_digest,
+                        reason: format!(
+                            "prooflib legacy lineage receipt mismatch (chain target {} != provenance {prov_rcpt})",
+                            leg_rec.target_digest
+                        ),
+                    });
+                }
+                let leg_receipt = self.get_verified_receipt(prov_rcpt)?;
+                self.verify_receipt_canonical_copy(&leg_receipt)?;
+                if leg_receipt.body.kind != ReceiptKind::StdlibAdmission
+                    || leg_receipt.body.checker_mode != "root"
+                {
+                    return Err(CasError::MixedHeadKind {
+                        path: self.receipt_path(leg_receipt.receipt_id),
+                        expected_kind: ReceiptKind::StdlibAdmission.as_str().into(),
+                        actual_kind: leg_receipt.body.kind.as_str().into(),
+                        reason:
+                            "migrated legacy boundary target is not a root StdlibAdmission receipt"
+                                .into(),
+                    });
+                }
+                if leg_receipt.body.core_kernel_id != leg_rec.core_kernel_id {
+                    return Err(CasError::CoreKernelIdMismatch {
+                        expected: leg_rec.core_kernel_id,
+                        actual: leg_receipt.body.core_kernel_id,
+                        context: "migrated legacy stdlib receipt".into(),
+                    });
+                }
+                if leg_receipt.body.target_cone_id != leg_rec.target_cone_id {
+                    return Err(CasError::TargetConeIdMismatch {
+                        expected: leg_rec.target_cone_id,
+                        actual: leg_receipt.body.target_cone_id,
+                        target_modules: leg_receipt.body.target_modules.clone(),
+                        context: "migrated legacy stdlib receipt".into(),
+                    });
+                }
+                if repo_root.is_some() || leg_receipt.body.target_cone_id.is_empty() {
+                    self.verify_receipt_target_cone(
+                        &leg_receipt,
+                        repo_root,
+                        "migrated legacy stdlib receipt",
+                    )?;
+                }
+                self.verify_receipt_checker_trust(&leg_receipt, Some(leg_rec.core_kernel_id))?;
+                if leg_receipt.body.stdlib_digest != Some(prov_man) {
+                    return Err(CasError::CorruptRecord {
+                        digest: manifest_digest,
+                        reason: format!(
+                            "prooflib legacy lineage manifest mismatch (legacy receipt stdlib_digest {:?} != provenance {prov_man})",
+                            leg_receipt.body.stdlib_digest
+                        ),
+                    });
+                }
+                let _ = StdlibManifest::from_json(&self.get_verified_json_object(prov_man)?)
+                    .map_err(|reason| CasError::CorruptRecord {
+                        digest: prov_man,
+                        reason,
+                    })?;
+                Ok(())
+            }
+            (Some((leg_rd, _)), (None, None, None)) => Err(CasError::CorruptRecord {
+                digest: manifest_digest,
+                reason: format!(
+                    "prooflib install chain transitions to legacy stdlib record {leg_rd} but ProoflibManifest provenance omits migrated_from_legacy_*"
+                ),
+            }),
+            (None, (Some(prov_rec), _, _)) => Err(CasError::CorruptRecord {
+                digest: manifest_digest,
+                reason: format!(
+                    "ProoflibManifest claims migrated_from_legacy_record {prov_rec} but heads/prooflib install chain has no legacy stdlib boundary record"
+                ),
+            }),
+            _ => Err(CasError::CorruptRecord {
+                digest: manifest_digest,
+                reason: "inconsistent ProoflibProvenance legacy migration fields".into(),
+            }),
+        }
+    }
+
+    pub fn check_no_orphaned_legacy_stdlib_with_lock(
+        &self,
+        _l: Option<&CasLockGuard>,
+    ) -> Result<(), CasError> {
+        self.check_no_orphaned_legacy_stdlib_unlocked()
+    }
+    fn check_no_orphaned_legacy_stdlib_unlocked(&self) -> Result<(), CasError> {
+        if self.head_path(&HeadSlot::Prooflib).is_file() {
+            return Ok(());
+        }
+        let orphans: Vec<Digest> = self
+            .list_verified_receipts_unlocked()?
+            .into_iter()
+            .filter(|r| r.body.kind == ReceiptKind::StdlibAdmission)
+            .map(|r| r.receipt_id)
+            .collect();
+        if !orphans.is_empty() {
+            return Err(CasError::RecoveryRequired {
+                reason:
+                    "orphaned legacy StdlibAdmission receipt(s) exist without .cas/heads/prooflib"
+                        .into(),
+                behavior_id: None,
+                orphan_receipts: orphans,
+            });
+        }
+        Ok(())
+    }
+
     fn verify_prooflib_head_unlocked(
         &self,
         expected_kid: Option<CoreKernelId>,
@@ -1364,6 +1531,7 @@ impl CasStore {
         }
         let slot = HeadSlot::Prooflib;
         self.check_slot_not_orphaned(&slot, ReceiptKind::ProoflibAdmission, |_| true, None)?;
+        self.check_no_orphaned_legacy_stdlib_unlocked()?;
         let Some(head) = self.read_head(&slot)? else {
             return Ok(None);
         };
@@ -1440,6 +1608,7 @@ impl CasStore {
                 context: "prooflib manifest".into(),
             });
         }
+        self.verify_prooflib_legacy_lineage(&chain, &manifest, manifest_digest, repo_root)?;
         let mut modules = Vec::with_capacity(manifest.modules.len());
         for entry in &manifest.modules {
             let source_bytes = self.get_verified_object(entry.source_digest)?;
@@ -1556,7 +1725,7 @@ impl CasStore {
                     }
                 }
                 ReceiptKind::StdlibAdmission => {
-                    if !has_prooflib && !self.head_path(&HeadSlot::Stdlib).is_file() {
+                    if !has_prooflib {
                         m_leg_std.push(r.receipt_id);
                     }
                 }
@@ -1698,11 +1867,48 @@ impl CasStore {
         }
         Ok(())
     }
+    pub fn verify_spec_stdlib_receipt_attestation(
+        &self,
+        r: &AdmissionReceipt,
+    ) -> Result<(), CasError> {
+        let mk = |reason: String| CasError::CorruptReceipt {
+            path: self.receipt_path(r.receipt_id),
+            reason,
+        };
+        r.body.validate_target_cone_fields().map_err(mk)?;
+        if r.body.kind != ReceiptKind::SpecStdlibAdmission {
+            return Err(mk(format!(
+                "expected SpecStdlibAdmission receipt, got {}",
+                r.body.kind.as_str()
+            )));
+        }
+        if r.body.checker_mode != SPEC_STDLIB_CHECKER_MODE
+            || r.body.sandboxed
+            || r.body.kernels_ok != 0
+            || r.body.kernels_total != 0
+            || !r.body.kernel_names.is_empty()
+            || !r.body.target_cone_id.is_empty()
+            || !r.body.target_modules.is_empty()
+        {
+            return Err(mk(format!(
+                "invalid SpecStdlibAdmission attestation (expected checker_mode='{SPEC_STDLIB_CHECKER_MODE}', sandboxed=false, kernels=0/0, kernel_names=[], empty target cone; got checker_mode='{}', sandboxed={}, kernels={}/{}, kernel_names_len={})",
+                r.body.checker_mode,
+                r.body.sandboxed,
+                r.body.kernels_ok,
+                r.body.kernels_total,
+                r.body.kernel_names.len()
+            )));
+        }
+        Ok(())
+    }
     pub fn verify_receipt_checker_trust(
         &self,
         r: &AdmissionReceipt,
         expected_kid: Option<CoreKernelId>,
     ) -> Result<(), CasError> {
+        if r.body.kind == ReceiptKind::SpecStdlibAdmission {
+            return self.verify_spec_stdlib_receipt_attestation(r);
+        }
         r.body
             .validate_target_cone_fields()
             .map_err(|reason| CasError::CorruptReceipt {

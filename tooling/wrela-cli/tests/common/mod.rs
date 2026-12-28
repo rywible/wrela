@@ -241,6 +241,30 @@ pub fn fix_install_prooflib(
     let sd = fix_put_obj(cas, source_bytes);
     let od = fix_put_obj(cas, olean_bytes);
     let ed = fix_put_export(cas, export_bytes);
+    let prev = cas
+        .read_head(&HeadSlot::Prooflib)
+        .unwrap()
+        .map(|h| h.record_digest);
+    let (leg_rec_opt, leg_rcpt_opt, leg_man_opt) = if let Some(prev_rd) = prev {
+        let chain = cas
+            .verify_install_chain(&HeadSlot::Prooflib, prev_rd)
+            .unwrap();
+        if let Some((leg_rd, leg_rec)) = chain
+            .iter()
+            .find(|(_, rec)| rec.kind == InstallKind::Stdlib)
+        {
+            let leg_rcpt = cas.get_verified_receipt(leg_rec.target_digest).unwrap();
+            (
+                Some(*leg_rd),
+                Some(leg_rec.target_digest),
+                leg_rcpt.body.stdlib_digest,
+            )
+        } else {
+            (None, None, None)
+        }
+    } else {
+        (None, None, None)
+    };
     let man = ProoflibManifest {
         schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
         schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
@@ -265,9 +289,9 @@ pub fn fix_install_prooflib(
             mdl_before_total: mdl_before,
             mdl_after_total: mdl_after,
             mdl_saved_units: mdl_saved,
-            migrated_from_legacy_receipt: None,
-            migrated_from_legacy_manifest: None,
-            migrated_from_legacy_record: None,
+            migrated_from_legacy_receipt: leg_rcpt_opt,
+            migrated_from_legacy_manifest: leg_man_opt,
+            migrated_from_legacy_record: leg_rec_opt,
         },
     };
     let md = fix_put_obj(cas, &man.to_json().to_canonical_string().into_bytes());
@@ -306,10 +330,6 @@ pub fn fix_install_prooflib(
         kernel_names,
     };
     let rid = fix_put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)));
-    let prev = cas
-        .read_head(&HeadSlot::Prooflib)
-        .unwrap()
-        .map(|h| h.record_digest);
     let rd = fix_write_head(
         cas,
         &HeadSlot::Prooflib,
