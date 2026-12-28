@@ -30,6 +30,7 @@ Run on the heavy remote VM:
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import dataclasses
 import json
@@ -50,6 +51,9 @@ SUITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SUITE_DIR.parent.parent
 LEAN_DIR = SUITE_DIR / "lean"
 CHEATS_DIR = SUITE_DIR / "cheats"
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import parallel_six_kernels as p6k  # noqa: E402
 
 AUDITED_WRELA_MODULES: List[str] = [
     "WrelaTargets.Domains.SecHw",
@@ -260,6 +264,8 @@ def check_source_hygiene() -> List[str]:
 # ---------------------------------------------------------------------------
 
 def build_audited_wrela_modules() -> None:
+    if p6k.should_skip_lake_build():
+        return
     cmd = ["lake", "build", *AUDITED_WRELA_MODULES]
     proc = subprocess.run(
         cmd,
@@ -461,48 +467,18 @@ def run_six_kernels(
     work_root: Path,
     timeout: int = 600,
 ) -> Dict[str, Any]:
-    """Run `lake check --paranoid --json --from-export` in an isolated workspace
-    (executes all 6 independent kernels + check_axioms inside `bwrap`)."""
+    """Run all 6 independent paranoid kernels + check_axioms in parallel inside `bwrap`."""
     check_dir = work_root / f"check_{ndjson_path.stem}"
-    check_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "lean-toolchain", check_dir / "lean-toolchain")
-    manifest = REPO_ROOT / "lake-manifest.json"
-    if manifest.is_file():
-        shutil.copy2(manifest, check_dir / "lake-manifest.json")
-    (check_dir / "lakefile.toml").write_text(
-        'name = "sechw_uc_nvme_check"\nversion = "0.1.0"\n', encoding="utf-8"
-    )
-
-    proc = subprocess.run(
-        [
-            env_info["lake"],
-            "check",
-            "--paranoid",
-            "--json",
-            "--from-export",
-            str(ndjson_path.resolve()),
-        ],
-        cwd=check_dir,
-        capture_output=True,
-        text=True,
+    return p6k.run_parallel_six_kernels_check(
+        REPO_ROOT,
+        env_info["sysroot"],
+        ndjson_path,
+        check_dir,
+        lake_bin=env_info["lake"],
+        bwrap_bin=env_info["bwrap"],
         timeout=timeout,
-        check=False,
+        pkg_name="sechw_uc_nvme_check",
     )
-    raw_out = proc.stdout.strip()
-    if not raw_out:
-        raise RuntimeError(
-            f"lake check produced empty output for {ndjson_path.name} "
-            f"(rc={proc.returncode}): {proc.stderr[:2000]}"
-        )
-    jstart = raw_out.find("{")
-    if jstart == -1:
-        raise RuntimeError(
-            f"lake check did not return JSON for {ndjson_path.name}: "
-            f"{raw_out[:1000]} | {proc.stderr[:1000]}"
-        )
-    payload = json.loads(raw_out[jstart:])
-    payload["_returncode"] = proc.returncode
-    return payload
 
 
 @dataclasses.dataclass
@@ -892,6 +868,9 @@ def verify_sorry_smuggling_rejected(
 # ---------------------------------------------------------------------------
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify Wrela v4 SecHw/UC/NVMe 6-kernel proof & cheat suite.")
+    parser.add_argument("--jobs", type=int, default=0, help="Max parallel verification workers (0 = auto)")
+    args = parser.parse_args()
     t_start = time.monotonic()
     print("=" * 98)
     print("WRELA v4 SecHw + UC/BFT + NVMe DMA — 6-KERNEL (bwrap) & ADVERSARIAL CHEAT VERIFICATION")
@@ -919,7 +898,8 @@ def main() -> int:
     tmp_dir = Path(tempfile.mkdtemp(prefix="wrela_v4_sechw_uc_nvme_"))
     try:
         # 3. Compile in bwrap, leanexport cone in bwrap, run 6 independent kernels + check_axioms in bwrap
-        max_workers = min(4, max(1, (os.cpu_count() or 4) // 2))
+        default_workers = p6k.inner_jobs(min(16, max(1, (os.cpu_count() or 4) // 2)), cap=16)
+        max_workers = max(1, args.jobs) if args.jobs > 0 else default_workers
         print(
             f"\n[3/5] Running bwrap compile + leanexport + 6-kernel paranoid verification "
             f"on 3/3 modules (workers={max_workers})...",

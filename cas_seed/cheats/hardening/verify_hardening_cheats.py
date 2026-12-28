@@ -40,6 +40,7 @@ Run on the heavy remote VM:
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import dataclasses
 import json
@@ -58,10 +59,11 @@ REPO_ROOT = THIS_DIR.parent.parent.parent
 V4_V5_DIR = REPO_ROOT / "cas_seed" / "domain_target_proofs"
 
 sys.dont_write_bytecode = True
-for p in (str(THIS_DIR), str(V4_V5_DIR)):
+for p in (str(THIS_DIR), str(V4_V5_DIR), str(REPO_ROOT / "scripts")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import parallel_six_kernels as p6k  # noqa: E402
 import verify_domain_target_proofs as v45  # noqa: E402
 import cheat_lean_escape_hatches as esc_hatches  # noqa: E402
 
@@ -180,12 +182,9 @@ def _check_lean_cheat_sandboxed(
         if "sorryAx" not in axioms:
             return HardeningResult(idx, name, "lean+6K", False, f"missing sorryAx in NDJSON: {axioms}")
         ws_dir = outer / "ws"
-        v45._make_check_workspace(ws_dir)
-        kproc = subprocess.run(
-            ["lake", "check", "--paranoid", "--json", "--from-export", str(ndjson_path)],
-            cwd=ws_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180,
+        payload = p6k.run_parallel_six_kernels_check(
+            REPO_ROOT, sysroot, ndjson_path, ws_dir, timeout=180, pkg_name="hc_check_ws"
         )
-        payload = json.loads(kproc.stdout.strip())
         judgement = payload.get("judgement")
         if judgement == "accepted":
             return HardeningResult(idx, name, "lean+6K", False, "6-kernel gate ACCEPTED sorry-smuggled cheat!")
@@ -257,20 +256,28 @@ def _check_shadow_escape(wrela_bin: Path) -> HardeningResult:
     if rc != 0:
         return HardeningResult(6, "shadow_escape", "wrela-serve", False, f"shadow spec failed check-spec: {out[:200]}")
     # Run the live `wrela-sidecars` capture-only shadow isolation test proving ZERO shadow effects escape!
-    proc = subprocess.run(
-        [
+    if shutil.which("cargo-nextest"):
+        shadow_cmd = [
+            "bash", str(REPO_ROOT / "scripts" / "run_guarded.sh"),
+            "cargo", "nextest", "run", "-p", "wrela-sidecars", "--test", "shadow_telemetry_tests",
+            "live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_semantic_diffs",
+        ]
+    else:
+        shadow_cmd = [
             "bash", str(REPO_ROOT / "scripts" / "run_guarded.sh"),
             "cargo", "test", "-p", "wrela-sidecars", "--test", "shadow_telemetry_tests",
             "live_primary_plus_two_capture_only_shadows_zero_shadow_side_effects_and_semantic_diffs",
             "--", "--nocapture",
-        ],
+        ]
+    proc = subprocess.run(
+        shadow_cmd,
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         timeout=300,
     )
-    if proc.returncode != 0 or "1 passed" not in proc.stdout:
+    if proc.returncode != 0 or ("1 passed" not in proc.stdout and "PASS" not in proc.stdout):
         return HardeningResult(6, "shadow_escape", "wrela-sidecars", False, f"shadow isolation test failed:\n{proc.stdout[-500:]}")
     return HardeningResult(
         6, "shadow_escape", "wrela-sidecars", True,
@@ -328,20 +335,26 @@ def _check_untested_wrela_plus_lean(
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify Wrela 18-class adversarial hardening suite.")
+    parser.add_argument("--jobs", type=int, default=0, help="Max parallel workers (0 = auto)")
+    args = parser.parse_args()
     t0 = time.monotonic()
     print("=" * 100)
     print("WRELA ADVERSARIAL HARDENING SUITE (§8.3) — ALL 14 MISSING CLASSES + 4 UNTESTED CHEATS (18/18)")
     print("=" * 100)
 
     bwrap = v45._require_bwrap()
-    print(f"\n[1/4] Building audited Lean TCB modules + wrela CLI (bwrap={bwrap})...")
-    proc = subprocess.run(
-        ["lake", "build", *EXTRA_LEAN_MODULES],
-        cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
-    )
-    if proc.returncode != 0:
-        print(f"FAIL: lake build failed:\n{proc.stdout[-2000:]}")
-        return 1
+    if p6k.should_skip_lake_build():
+        print(f"\n[1/4] Skipping redundant lake build (WRELA_SKIP_LAKE_BUILD=1, bwrap={bwrap})...")
+    else:
+        print(f"\n[1/4] Building audited Lean TCB modules + wrela CLI (bwrap={bwrap})...")
+        proc = subprocess.run(
+            ["lake", "build", *EXTRA_LEAN_MODULES],
+            cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
+        )
+        if proc.returncode != 0:
+            print(f"FAIL: lake build failed:\n{proc.stdout[-2000:]}")
+            return 1
     sysroot, lean_path = v45.get_lean_env()
     wrela_bin = _ensure_wrela_cli_binary()
     print(f"      OK (sysroot={sysroot}, wrela={wrela_bin.name})")
@@ -403,7 +416,8 @@ def main() -> int:
          V4_V5_DIR / "cheats" / "cheat_unsafe_ode.lean"),
     ]
 
-    max_workers = min(8, max(1, (os.cpu_count() or 4) // 2))
+    default_workers = p6k.inner_jobs(min(16, max(1, (os.cpu_count() or 4) // 2)), cap=16)
+    max_workers = max(1, args.jobs) if args.jobs > 0 else default_workers
     lean_results_by_name = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [

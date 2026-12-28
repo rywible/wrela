@@ -12,8 +12,58 @@
 #   bash scripts/run_guarded.sh <command> [args...]
 set -euo pipefail
 
-MEM_CAP="${WRELA_GUARD_MEM:-3500M}"
-MAX_SLOTS="${WRELA_GUARD_SLOTS:-3}"
+# Auto-scale safe defaults dynamically from host cores & RAM (scales from 4-core laptops
+# to 16/32+ vCPU / 64+ GiB build hosts without hardcoded 10/12 caps) when not overridden.
+_auto_host_defaults() {
+  local cpus=4 mem_gib=16
+  if command -v nproc >/dev/null 2>&1; then
+    cpus="$(nproc 2>/dev/null || echo 4)"
+  fi
+  if [[ -r /proc/meminfo ]]; then
+    local mem_kb
+    mem_kb="$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+    if [[ "$mem_kb" =~ ^[0-9]+$ ]] && (( mem_kb > 0 )); then
+      mem_gib=$(( mem_kb / 1048576 ))
+    fi
+  fi
+  if (( mem_gib >= 48 && cpus >= 12 )); then
+    local ram_slots=$(( mem_gib / 3 ))
+    _DEF_SLOTS="$cpus"
+    (( ram_slots < _DEF_SLOTS )) && _DEF_SLOTS="$ram_slots"
+    (( _DEF_SLOTS > 24 )) && _DEF_SLOTS=24
+    (( _DEF_SLOTS < 8 )) && _DEF_SLOTS=8
+    if (( cpus >= 24 )); then
+      _DEF_MEM="12G"
+    else
+      _DEF_MEM="10G"
+    fi
+    _DEF_CARGO_JOBS="$cpus"
+    _DEF_LEAN_THREADS=4
+    _DEF_RAYON_THREADS="$cpus"
+  elif (( mem_gib >= 28 && cpus >= 8 )); then
+    _DEF_SLOTS=6
+    _DEF_MEM="6G"
+    _DEF_CARGO_JOBS="$cpus"
+    _DEF_LEAN_THREADS=3
+    _DEF_RAYON_THREADS="$cpus"
+  elif (( mem_gib >= 14 && cpus >= 4 )); then
+    _DEF_SLOTS=3
+    _DEF_MEM="3500M"
+    _DEF_CARGO_JOBS=3
+    _DEF_LEAN_THREADS=2
+    _DEF_RAYON_THREADS=3
+  else
+    _DEF_SLOTS=2
+    _DEF_MEM="2500M"
+    _DEF_CARGO_JOBS=2
+    _DEF_LEAN_THREADS=2
+    _DEF_RAYON_THREADS=2
+  fi
+}
+
+_auto_host_defaults
+MEM_CAP="${WRELA_GUARD_MEM:-$_DEF_MEM}"
+MAX_SLOTS="${WRELA_GUARD_SLOTS:-$_DEF_SLOTS}"
 USER_UID="$(id -u)"
 SLOT_DIR="${WRELA_GUARD_SLOT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/wrela_builder_slots_${USER_UID}}"
 
@@ -116,9 +166,9 @@ trap release_slot EXIT
 
 acquire_slot
 
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
-export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"
-export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-3}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$_DEF_CARGO_JOBS}"
+export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-$_DEF_LEAN_THREADS}"
+export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-$_DEF_RAYON_THREADS}"
 
 # Optional host-local Rust build acceleration (only enabled when installed).
 if [[ "${WRELA_NO_SCCACHE:-0}" != "1" ]] && [[ -z "${RUSTC_WRAPPER:-}" ]]; then
@@ -137,10 +187,18 @@ if [[ "${WRELA_NO_MOLD:-0}" != "1" ]] && [[ -z "${CARGO_TARGET_X86_64_UNKNOWN_LI
       fi
     done
     if [[ -n "$MOLD_LIBEXEC" ]]; then
-      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}"
+      if command -v clang >/dev/null 2>&1; then
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-clang}"
+      else
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}"
+      fi
       export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-B${MOLD_LIBEXEC}"
     elif command -v mold >/dev/null 2>&1; then
-      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}"
+      if command -v clang >/dev/null 2>&1; then
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-clang}"
+      else
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-cc}"
+      fi
       export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
     fi
   fi

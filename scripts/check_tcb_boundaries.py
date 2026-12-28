@@ -923,7 +923,7 @@ def _compute_kernel_id_loc(
     return lean_loc, rust_loc, breakdown
 
 
-def check_repo(repo_root: Path, phase: int) -> Dict[str, Any]:
+def check_repo(repo_root: Path, phase: int, *, skip_fmt: bool = False) -> Dict[str, Any]:
     repo_root = repo_root.resolve()
     rule = PHASE_RULES[phase]
     violations: List[Dict[str, Any]] = []
@@ -1314,7 +1314,7 @@ def check_repo(repo_root: Path, phase: int) -> Dict[str, Any]:
     ).is_file()
 
     # 10. Read-only `cargo fmt --all -- --check` enforcement (never autoformats!)
-    if rule.require_cargo_fmt_check:
+    if rule.require_cargo_fmt_check and not skip_fmt:
         cargo_toml = repo_root / "Cargo.toml"
         if cargo_toml.is_file():
             fmt_proc = subprocess.run(
@@ -1945,6 +1945,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run synthetic fixture self-test suite verifying illegal edges fail.",
     )
     p.add_argument(
+        "--skip-fmt",
+        action="store_true",
+        help="Skip `cargo fmt --all -- --check` (internal optimization when caller just ran cargo fmt --check).",
+    )
+    p.add_argument(
         "--repo-root",
         type=Path,
         default=Path(__file__).resolve().parent.parent,
@@ -1964,7 +1969,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     phase = 5 if args.strict else (args.phase if args.phase is not None else 0)
-    report = check_repo(args.repo_root, phase=phase)
+    report = check_repo(args.repo_root, phase=phase, skip_fmt=args.skip_fmt)
 
     if args.as_json:
         print(json.dumps(report, indent=2))

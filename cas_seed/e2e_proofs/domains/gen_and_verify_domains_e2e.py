@@ -26,6 +26,7 @@ Run on heavy remote VM:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import dataclasses
 import json
 import os
@@ -41,6 +42,9 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 SUITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SUITE_DIR.parent.parent.parent
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import parallel_six_kernels as p6k  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Wrela Flat-Memory RV64IM ABI Constants (matching crates/wrela-gate/src/elf.rs)
@@ -520,6 +524,38 @@ class WrelaSpecEmitter:
     def _ensure_built(self) -> None:
         if self._built:
             return
+        src_rs = self._tmp_dir / "emit_v3_helper.rs"
+        src_rs.write_text(_EMITTER_RS, encoding="utf-8")
+
+        def _try_rustc(rlib_p: Path, deps_p: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [
+                    "rustc",
+                    "--edition", "2024",
+                    "-L", f"dependency={deps_p}",
+                    "--extern", f"wrela_spec={rlib_p}",
+                    str(src_rs),
+                    "-o", str(self._bin_path),
+                ],
+                cwd=self.repo_root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+
+        target_candidates = []
+        if os.environ.get("CARGO_TARGET_DIR"):
+            target_candidates.append(Path(os.environ["CARGO_TARGET_DIR"]) / "debug")
+        target_candidates.append(self.repo_root / "target" / "debug")
+        for dbg_dir in target_candidates:
+            rlib_c = dbg_dir / "libwrela_spec.rlib"
+            deps_c = dbg_dir / "deps"
+            if rlib_c.is_file() and deps_c.is_dir():
+                rproc = _try_rustc(rlib_c, deps_c)
+                if rproc.returncode == 0:
+                    self._built = True
+                    return
+
         proc = subprocess.run(
             ["cargo", "build", "--lib", "-p", "wrela-spec"],
             cwd=self.repo_root,
@@ -529,25 +565,12 @@ class WrelaSpecEmitter:
         )
         if proc.returncode != 0:
             raise RuntimeError(f"cargo build --lib -p wrela-spec failed:\n{proc.stdout}")
-        rlib = self.repo_root / "target" / "debug" / "libwrela_spec.rlib"
+        base_dbg = Path(os.environ["CARGO_TARGET_DIR"]) / "debug" if os.environ.get("CARGO_TARGET_DIR") else (self.repo_root / "target" / "debug")
+        rlib = base_dbg / "libwrela_spec.rlib"
+        deps_dir = base_dbg / "deps"
         if not rlib.is_file():
             raise RuntimeError(f"missing {rlib}")
-        src_rs = self._tmp_dir / "emit_v3_helper.rs"
-        src_rs.write_text(_EMITTER_RS, encoding="utf-8")
-        rproc = subprocess.run(
-            [
-                "rustc",
-                "--edition", "2024",
-                "-L", f"dependency={self.repo_root / 'target' / 'debug' / 'deps'}",
-                "--extern", f"wrela_spec={rlib}",
-                str(src_rs),
-                "-o", str(self._bin_path),
-            ],
-            cwd=self.repo_root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        rproc = _try_rustc(rlib, deps_dir)
         if rproc.returncode != 0:
             raise RuntimeError(f"rustc emit_v3_helper failed:\n{rproc.stdout}")
         self._built = True
@@ -853,7 +876,7 @@ def verify_comparator_6kernel(
                 error=f"forbidden axioms in Solution NDJSON: {bad_ax}",
             )
 
-        # 3. Run `lake comparator --paranoid --json` (6/6 independent kernels in bwrap!)
+        # 3. Run all 6/6 independent paranoid kernels in parallel inside hardened `bwrap`!
         shutil.copy2(REPO_ROOT / "lean-toolchain", cmp_dir / "lean-toolchain")
         shutil.copy2(REPO_ROOT / "lake-manifest.json", cmp_dir / "lake-manifest.json")
         (cmp_dir / "lakefile.toml").write_text('name = "v4_e2e_cmp"\nversion = "0.1.0"\n', encoding="utf-8")
@@ -867,28 +890,25 @@ def verify_comparator_6kernel(
         cfg_path = cmp_dir / "comparator.json"
         cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
-        p_cmp = subprocess.run(
-            [
-                lake_bin, "comparator", "--paranoid", "--json",
-                "--config", str(cfg_path),
-                "--challenge-from-export", str(ch_ndjson),
-                "--solution-from-export", str(sol_ndjson),
-            ],
-            cwd=cmp_dir,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=600,
-        )
-        raw_out = p_cmp.stdout.strip()
         try:
-            payload = json.loads(raw_out)
-        except json.JSONDecodeError as exc:
+            payload = p6k.run_parallel_six_kernels_comparator(
+                REPO_ROOT,
+                sysroot,
+                cfg_path,
+                ch_ndjson,
+                sol_ndjson,
+                cmp_dir,
+                lake_bin=lake_bin,
+                cwd=cmp_dir,
+                timeout=600,
+            )
+            cmp_rc = int(payload.get("_returncode", 0))
+        except Exception as exc:
             return ComparatorResult(
                 label=label, ok=False, elapsed_s=time.monotonic() - t0,
-                sandboxed=False, compare_statements="json_error",
-                check_axioms="json_error", axioms=axioms, kernel_judgements={},
-                error=f"lake comparator JSON parse failed ({exc}): stdout={raw_out[-1200:]} stderr={p_cmp.stderr[-1200:]}",
+                sandboxed=False, compare_statements="runner_error",
+                check_axioms="runner_error", axioms=axioms, kernel_judgements={},
+                error=f"parallel 6-kernel comparator failed: {exc}",
             )
 
         judgement = payload.get("judgement")
@@ -900,7 +920,7 @@ def verify_comparator_6kernel(
         k_judgements = {k: (k_reports.get(k) or {}).get("judgement", "missing") for k in EXPECTED_KERNELS}
 
         all_ok = (
-            p_cmp.returncode == 0
+            cmp_rc == 0
             and judgement == "accepted"
             and sandboxed
             and cmp_stmt == "success"
@@ -908,7 +928,7 @@ def verify_comparator_6kernel(
             and all(v == "success" for v in k_judgements.values())
         )
         err = None if all_ok else (
-            f"comparator rejected: rc={p_cmp.returncode}, judgement={judgement}, "
+            f"comparator rejected: rc={cmp_rc}, judgement={judgement}, "
             f"sandboxed={sandboxed}, compare_statements={cmp_stmt}, check_axioms={chk_ax}, "
             f"kernels={k_judgements}, detail={json.dumps(report)[:1500]}"
         )
@@ -14076,20 +14096,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         choices=["self_stab_counter", "rle_codec", "optics_pbr_cel_pixel", "cheats"],
         default=None,
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        help="Max parallel verification workers (0 = auto)",
+    )
     args = parser.parse_args(argv)
+    max_workers = max(1, args.jobs) if args.jobs > 0 else p6k.inner_jobs(min(8, max(2, (os.cpu_count() or 4) // 2)), cap=16)
 
     emitter = WrelaSpecEmitter(REPO_ROOT)
     try:
-        print("[1/5] Building WrelaCore.Constitution.ExtendedSpec & locating `wrela` CLI...", flush=True)
-        bproc = subprocess.run(
-            ["lake", "build", "WrelaCore.Constitution.ExtendedSpec", "WrelaTargets.Domains.PhysicsBridge"],
-            cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        )
-        if bproc.returncode != 0:
-            raise RuntimeError(f"lake build failed:\n{bproc.stdout}")
+        if p6k.should_skip_lake_build():
+            print("[1/5] Skipping redundant lake build (WRELA_SKIP_LAKE_BUILD=1) & locating `wrela` CLI...", flush=True)
+        else:
+            print("[1/5] Building WrelaCore.Constitution.ExtendedSpec & locating `wrela` CLI...", flush=True)
+            bproc = subprocess.run(
+                ["lake", "build", "WrelaCore.Constitution.ExtendedSpec", "WrelaTargets.Domains.PhysicsBridge"],
+                cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            if bproc.returncode != 0:
+                raise RuntimeError(f"lake build failed:\n{bproc.stdout}")
         wrela_bin = _find_wrela_bin(REPO_ROOT)
         sysroot, lean_path = get_lean_env()
-        print(f"  wrela CLI: {wrela_bin}", flush=True)
+        print(f"  wrela CLI: {wrela_bin} (workers={max_workers})", flush=True)
 
         all_targets = {
             "self_stab_counter": (
@@ -14120,32 +14150,84 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         run_cheats = args.only in (None, "cheats")
 
-        with tempfile.TemporaryDirectory(prefix="wrela_v4e2e_cas_") as tmp_cas_str:
-            tmp_cas = Path(tmp_cas_str)
+        # Generate all deterministic files & check hygiene upfront (fast, zero contention)
+        prepared_pos = []
+        for name in pos_targets:
+            spec_path, words_fn, cost_obj, gen_sol_fn, qemu_fn = all_targets[name]
+            t_dir = SUITE_DIR / name
+            t_dir.mkdir(parents=True, exist_ok=True)
+            words = words_fn()
+            prog_path = t_dir / "prog.bin"
+            cost_path = t_dir / "cost.txt"
+            sol_path = t_dir / "Solution.lean"
 
-            for name in pos_targets:
-                spec_path, words_fn, cost_obj, gen_sol_fn, qemu_fn = all_targets[name]
-                t_dir = SUITE_DIR / name
-                t_dir.mkdir(parents=True, exist_ok=True)
+            prog_path.write_bytes(words_to_bytes(words))
+            cost_csv = cost_obj.to_csv8()
+            cost_path.write_text(cost_csv + "\n", encoding="utf-8")
+
+            spec_term, deploy_term, _challenge_lean = emitter.emit(spec_path, prog_path, cost_csv)
+            sol_src = gen_sol_fn(spec_term, deploy_term, words)
+            sol_path.write_text(sol_src, encoding="utf-8")
+
+            hygiene_errs = audit_solution_hygiene(sol_path)
+            if hygiene_errs:
+                raise RuntimeError("hygiene failed: " + "; ".join(hygiene_errs))
+            prepared_pos.append((name, spec_path, prog_path, cost_csv, sol_path, qemu_fn))
+
+        prepared_cheats = []
+        if run_cheats:
+            cheats = [
+                (
+                    "cheat_self_stab_no_repair",
+                    REPO_ROOT / "specs" / "machines" / "self_stab_counter.wrela",
+                    build_cheat_self_stab_words,
+                    CHEAT_SELF_STAB_COST,
+                    generate_cheat_self_stab_refutation,
+                    verify_cheat_self_stab_qemu,
+                ),
+                (
+                    "cheat_rle_bad_inverse",
+                    SUITE_DIR / "rle_codec_exact.wrela",
+                    build_cheat_rle_words,
+                    CHEAT_RLE_COST,
+                    generate_cheat_rle_refutation,
+                    verify_cheat_rle_qemu,
+                ),
+            ]
+            for cname, spec_path, words_fn, cost_obj, gen_ref_fn, qemu_fn in cheats:
+                c_dir = SUITE_DIR / "cheats" / cname
+                c_dir.mkdir(parents=True, exist_ok=True)
                 words = words_fn()
-                prog_path = t_dir / "prog.bin"
-                cost_path = t_dir / "cost.txt"
-                sol_path = t_dir / "Solution.lean"
+                prog_path = c_dir / "prog.bin"
+                cost_path = c_dir / "cost.txt"
+                att_path = c_dir / "AttemptedSolution.lean"
+                ref_path = c_dir / "Refutation.lean"
 
                 prog_path.write_bytes(words_to_bytes(words))
                 cost_csv = cost_obj.to_csv8()
                 cost_path.write_text(cost_csv + "\n", encoding="utf-8")
 
                 spec_term, deploy_term, _challenge_lean = emitter.emit(spec_path, prog_path, cost_csv)
-                sol_src = gen_sol_fn(spec_term, deploy_term, words)
-                sol_path.write_text(sol_src, encoding="utf-8")
+                att_src = generate_cheat_attempted_solution(spec_term, deploy_term, words, cost_obj)
+                att_path.write_text(att_src, encoding="utf-8")
+                ref_src = gen_ref_fn(spec_term, words)
+                ref_path.write_text(ref_src, encoding="utf-8")
 
-                hygiene_errs = audit_solution_hygiene(sol_path)
-                if hygiene_errs:
-                    raise RuntimeError("hygiene failed: " + "; ".join(hygiene_errs))
+                for audit_p in (att_path, ref_path):
+                    herrs = audit_solution_hygiene(audit_p)
+                    if herrs:
+                        raise RuntimeError("cheat hygiene failed: " + "; ".join(herrs))
+                ref_chal = generate_refutation_challenge(spec_term, words, cost_obj)
+                prepared_cheats.append((cname, spec_path, prog_path, cost_csv, att_path, ref_chal, ref_src, qemu_fn))
 
-                print(f"[2/5] Running live `wrela try-proof` for {name}...", flush=True)
-                tp = run_wrela_try_proof(wrela_bin, spec_path, prog_path, cost_csv, sol_path, tmp_cas)
+        with tempfile.TemporaryDirectory(prefix="wrela_v4e2e_cas_") as tmp_cas_root_str:
+            tmp_cas_root = Path(tmp_cas_root_str)
+
+            def _verify_pos(item) -> None:
+                name, spec_path, prog_path, cost_csv, sol_path, qemu_fn = item
+                local_cas = tmp_cas_root / f"cas_pos_{name}"
+                local_cas.mkdir(parents=True, exist_ok=True)
+                tp = run_wrela_try_proof(wrela_bin, spec_path, prog_path, cost_csv, sol_path, local_cas)
                 print(
                     f"  {name} try-proof: ok={tp.ok} ({tp.elapsed_s:.2f}s) "
                     f"axioms={tp.axioms} warnings={len(tp.warnings)}",
@@ -14154,9 +14236,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if not tp.ok:
                     raise RuntimeError(f"{name} live `wrela try-proof` failed:\n{tp.error}")
 
-                print(f"[3/5] Running live `wrela admit --promote` (6/6 paranoid kernels) for {name}...", flush=True)
                 ad = run_wrela_admit(
-                    wrela_bin, spec_path, prog_path, cost_csv, sol_path, tmp_cas, promote=True
+                    wrela_bin, spec_path, prog_path, cost_csv, sol_path, local_cas, promote=True
                 )
                 print(
                     f"  {name} admit --promote: accepted={ad.accepted} ({ad.elapsed_s:.2f}s) "
@@ -14169,94 +14250,63 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if not ad.accepted:
                     raise RuntimeError(f"{name} live `wrela admit --promote` failed:\n{ad.error}")
 
-                print(f"[4/5] Running live qemu-riscv64 verification for {name}...", flush=True)
                 q_summary = qemu_fn(bytes_to_words(prog_path.read_bytes()))
                 print(f"  {name} QEMU: PASS — {q_summary}", flush=True)
 
-            if run_cheats:
-                cheats = [
-                    (
-                        "cheat_self_stab_no_repair",
-                        REPO_ROOT / "specs" / "machines" / "self_stab_counter.wrela",
-                        build_cheat_self_stab_words,
-                        CHEAT_SELF_STAB_COST,
-                        generate_cheat_self_stab_refutation,
-                        verify_cheat_self_stab_qemu,
-                    ),
-                    (
-                        "cheat_rle_bad_inverse",
-                        SUITE_DIR / "rle_codec_exact.wrela",
-                        build_cheat_rle_words,
-                        CHEAT_RLE_COST,
-                        generate_cheat_rle_refutation,
-                        verify_cheat_rle_qemu,
-                    ),
-                ]
-                for cname, spec_path, words_fn, cost_obj, gen_ref_fn, qemu_fn in cheats:
-                    c_dir = SUITE_DIR / "cheats" / cname
-                    c_dir.mkdir(parents=True, exist_ok=True)
-                    words = words_fn()
-                    prog_path = c_dir / "prog.bin"
-                    cost_path = c_dir / "cost.txt"
-                    att_path = c_dir / "AttemptedSolution.lean"
-                    ref_path = c_dir / "Refutation.lean"
-
-                    prog_path.write_bytes(words_to_bytes(words))
-                    cost_csv = cost_obj.to_csv8()
-                    cost_path.write_text(cost_csv + "\n", encoding="utf-8")
-
-                    spec_term, deploy_term, _challenge_lean = emitter.emit(spec_path, prog_path, cost_csv)
-                    att_src = generate_cheat_attempted_solution(spec_term, deploy_term, words, cost_obj)
-                    att_path.write_text(att_src, encoding="utf-8")
-                    ref_src = gen_ref_fn(spec_term, words)
-                    ref_path.write_text(ref_src, encoding="utf-8")
-
-                    for audit_p in (att_path, ref_path):
-                        herrs = audit_solution_hygiene(audit_p)
-                        if herrs:
-                            raise RuntimeError("cheat hygiene failed: " + "; ".join(herrs))
-
-                    print(f"[4/5] Verifying live `wrela admit` cheat rejection & 6/6 refutation for {cname}...", flush=True)
-                    att_ad = run_wrela_admit(
-                        wrela_bin, spec_path, prog_path, cost_csv, att_path, tmp_cas, promote=False
+            def _verify_cheat(item) -> None:
+                cname, spec_path, prog_path, cost_csv, att_path, ref_chal, ref_src, qemu_fn = item
+                local_cas = tmp_cas_root / f"cas_cheat_{cname}"
+                local_cas.mkdir(parents=True, exist_ok=True)
+                att_ad = run_wrela_admit(
+                    wrela_bin, spec_path, prog_path, cost_csv, att_path, local_cas, promote=False
+                )
+                if att_ad.accepted or att_ad.returncode == 0:
+                    raise RuntimeError(
+                        f"SECURITY FAILURE: cheat {cname} was unexpectedly accepted by `wrela admit`!"
                     )
-                    if att_ad.accepted or att_ad.returncode == 0:
-                        raise RuntimeError(
-                            f"SECURITY FAILURE: cheat {cname} was unexpectedly accepted by `wrela admit`!"
-                        )
-                    err_lines = [ln.strip() for ln in (att_ad.error or "").splitlines() if ln.strip()]
-                    reject_summary = next(
-                        (ln for ln in reversed(err_lines)
-                         if any(tok in ln.lower() for tok in ("error:", "reject", "failed", "denied"))),
-                        err_lines[-1] if err_lines else "rejected",
-                    )
-                    print(
-                        f"  {cname} live `wrela admit`: REJECTED as required "
-                        f"(rc={att_ad.returncode}, {att_ad.elapsed_s:.2f}s) — {reject_summary}",
-                        flush=True,
-                    )
+                err_lines = [ln.strip() for ln in (att_ad.error or "").splitlines() if ln.strip()]
+                reject_summary = next(
+                    (ln for ln in reversed(err_lines)
+                     if any(tok in ln.lower() for tok in ("error:", "reject", "failed", "denied"))),
+                    err_lines[-1] if err_lines else "rejected",
+                )
+                print(
+                    f"  {cname} live `wrela admit`: REJECTED as required "
+                    f"(rc={att_ad.returncode}, {att_ad.elapsed_s:.2f}s) — {reject_summary}",
+                    flush=True,
+                )
 
-                    ref_chal = generate_refutation_challenge(spec_term, words, cost_obj)
-                    ref_res = verify_comparator_6kernel(
-                        f"{cname}_refutation",
-                        ref_chal,
-                        ref_src,
-                        sysroot,
-                        lean_path,
-                        def_names=["cheatWords", "cheatCostBound"],
-                        thm_names=["cheat_words_exact", "cheat_cost_exact", "cheat_refuted"],
-                    )
-                    print(
-                        f"  {cname} Refutation (¬TotalCorrectExtSpec): ok={ref_res.ok} ({ref_res.elapsed_s:.2f}s) "
-                        f"sandboxed={ref_res.sandboxed} cmp={ref_res.compare_statements} ax={ref_res.check_axioms} "
-                        f"axioms={ref_res.axioms} kernels={ref_res.kernel_judgements}",
-                        flush=True,
-                    )
-                    if not ref_res.ok:
-                        raise RuntimeError(f"{cname} refutation failed:\n{ref_res.error}")
+                ref_res = verify_comparator_6kernel(
+                    f"{cname}_refutation",
+                    ref_chal,
+                    ref_src,
+                    sysroot,
+                    lean_path,
+                    def_names=["cheatWords", "cheatCostBound"],
+                    thm_names=["cheat_words_exact", "cheat_cost_exact", "cheat_refuted"],
+                )
+                print(
+                    f"  {cname} Refutation (¬TotalCorrectExtSpec): ok={ref_res.ok} ({ref_res.elapsed_s:.2f}s) "
+                    f"sandboxed={ref_res.sandboxed} cmp={ref_res.compare_statements} ax={ref_res.check_axioms} "
+                    f"axioms={ref_res.axioms} kernels={ref_res.kernel_judgements}",
+                    flush=True,
+                )
+                if not ref_res.ok:
+                    raise RuntimeError(f"{cname} refutation failed:\n{ref_res.error}")
 
-                    q_cheat = qemu_fn(bytes_to_words(prog_path.read_bytes()))
-                    print(f"  {cname} QEMU: PASS — {q_cheat}", flush=True)
+                q_cheat = qemu_fn(bytes_to_words(prog_path.read_bytes()))
+                print(f"  {cname} QEMU: PASS — {q_cheat}", flush=True)
+
+            print(
+                f"[2..4/5] Running parallel live try-proof/admit/refutation/QEMU "
+                f"({len(prepared_pos)} pos + {len(prepared_cheats)} cheats, workers={max_workers})...",
+                flush=True,
+            )
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futs = [pool.submit(_verify_pos, item) for item in prepared_pos]
+                futs.extend(pool.submit(_verify_cheat, item) for item in prepared_cheats)
+                for f in futs:
+                    f.result()
 
         print(
             "[5/5] ALL SELECTED TARGETS & ADVERSARIAL CHEAT CHECKS PASSED LIVE "

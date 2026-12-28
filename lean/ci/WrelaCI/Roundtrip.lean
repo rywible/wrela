@@ -76,7 +76,10 @@ def main (args : List String) : IO Unit := do
   let entries ← System.FilePath.readDir directory
   unless entries.size == 41 do
     throw (IO.userError s!"expected 41 fixtures, got {entries.size}")
+  let tasks ← entries.mapM fun entry =>
+    IO.asTask (prio := .dedicated) do
+      check entry.fileName (← loadFixture entry.path defaults)
   let mut negatives := 0
-  for entry in entries do
-    negatives := negatives + (← check entry.fileName (← loadFixture entry.path defaults))
+  for task in tasks do
+    negatives := negatives + (← IO.ofExcept task.get)
   IO.println s!"Lean WrelaRoundtripBundle: {entries.size} accepted, {negatives} mutations rejected"
