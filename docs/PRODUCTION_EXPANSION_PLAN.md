@@ -389,9 +389,9 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** PX-10, PX-11. **Owners:** `lean/core/WrelaCore/Core/{DataAndStreams,RelationsAndOwnership,HyperProbReflect}.lean`, `Constitution/ExtendedSpec.lean`, new focused core modules as required.
 
-- [ ] Introduce the minimal checked basis for the values and binders in contract A. Prove canonical codec laws and size bounds, support a 256-entry map, bounded trees, structural folds, slices and concatenation. Prove the positive finite fixed-point rules and derive graph reachability. Preserve reflection stratification. Do not reintroduce a second ISA decoder or a global collection-size constant.
-- [ ] Formalize trace assumptions, response, productivity and recovery separately. Bind exact finite queries to a specified distribution and evaluator. Separate universal safety from distributional claims, including the entropy realization obligation.
-- [ ] **Live:** check cyclic graphs, unreachable pairs, shortest-path ties, invalid negative recursion, unbounded recursive descent, duplicate keys, mismatched bounds, malformed encodings, normalization, full maps, deadline boundaries, unmatched responses and non-normalized mass. Include exact uniform thirds as an incompatibility case for a fixed fair-bit source. Measure maximum-size well-formed and rejected fixtures.
+- [x] Introduce the minimal checked basis for the values and binders in contract A. Prove canonical codec laws and size bounds, support a 256-entry map, bounded trees, structural folds, slices and concatenation. Prove the positive finite fixed-point rules and derive graph reachability. Preserve reflection stratification. Do not reintroduce a second ISA decoder or a global collection-size constant.
+- [x] Formalize trace assumptions, response, productivity and recovery separately. Bind exact finite queries to a specified distribution and evaluator. Separate universal safety from distributional claims, including the entropy realization obligation.
+- [x] **Live:** check cyclic graphs, unreachable pairs, shortest-path ties, invalid negative recursion, unbounded recursive descent, duplicate keys, mismatched bounds, malformed encodings, normalization, full maps, deadline boundaries, unmatched responses and non-normalized mass. Include exact uniform thirds as an incompatibility case for a fixed fair-bit source. Measure maximum-size well-formed and rejected fixtures.
 
 ### PX-13 · Bind canonical grammar, wire and RV64 admission
 
