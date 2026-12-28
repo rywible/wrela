@@ -434,6 +434,7 @@
       }
     },
     "git": {
+      "baseline_rev": "2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa",
       "head_sha": "2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa",
       "head_short": "2dd4871",
       "head_subject": "docs: retain Tier 0A Rust canonical round-trip checker in expansion plan",
@@ -6331,6 +6332,7 @@
         ],
         "tree": "cas_seed",
         "type_bounds": [
+          "Array<Fixed<65536>>[4]",
           "Array<SpectrumRGB>[4]",
           "Fixed<65536>",
           "Real +- 1/256"
@@ -7541,6 +7543,7 @@
         ],
         "tree": "specs",
         "type_bounds": [
+          "Array<Fixed<1000>>[1..64]",
           "Fixed<1000>"
         ],
         "vocabs_imported": [],
@@ -8421,6 +8424,7 @@
         ],
         "tree": "specs",
         "type_bounds": [
+          "Array<Fixed<1000>>[4]",
           "Array<U64>[4]",
           "Fixed<1000>"
         ],
@@ -9351,6 +9355,7 @@
         ],
         "tree": "specs",
         "type_bounds": [
+          "Array<Fixed<65536>>[256]",
           "Array<SpectrumRGB>[256]",
           "Array<SurfaceSample>[256]",
           "Array<U64>[256]",
@@ -10471,6 +10476,7 @@
         ],
         "tree": "specs",
         "type_bounds": [
+          "Array<Fixed<65536>>[4]",
           "Array<SpectrumRGB>[4]",
           "Fixed<65536>"
         ],
@@ -18738,7 +18744,7 @@
     "counts": {
       "cas_seed_lean_files": 102,
       "cas_seed_lean_public_theorems": 1131,
-      "curated_theorem_bound_entries": 36,
+      "curated_theorem_bound_entries": 42,
       "lean_core_modules": 12,
       "lean_core_public_theorems": 720,
       "lean_target_modules": 19,
@@ -18916,9 +18922,9 @@
         "historical_spec": "specs/v3/ml_scorer.wrela",
         "id": "ml_scorer_e2e",
         "lean_proof_file": "cas_seed/e2e_proofs/extended/ml_scorer/Solution.lean",
-        "proved_theorem_bounds": "Exact match: Array<I64>[1..64], clamped score [0..1000], 2-run Lipschitz <= 50, 26 words (104 B), cost 6n + 20 <= 32n + 64 (plus standalone MlScorerProof.lean with Fixed 1000 quantization)",
+        "proved_theorem_bounds": "Exact match: Array<Fixed<1000>>[1..64], clamped score [0..1000], decision threshold 500, 2-run Lipschitz <= 50, 26 words (104 B), cost 6n + 20 <= 32n + 128 (plus standalone MlScorerProof.lean)",
         "reference_spec": "specs/algorithms/ml_scorer.wrela",
-        "spec_bounds": "features : Array<I64>[1..64], 2-run Lipschitz hyper <= 50 for |f1[i]-f2[i]| <= 10, budget steps <= 32*len(features)+64",
+        "spec_bounds": "features : Array<Fixed<1000>>[1..64] in [-10000, 10000], score : Fixed<1000> in [0, 1000], decision <= 1, 2-run Lipschitz hyper <= fixed_raw(50) for |f1[i]-f2[i]| <= fixed_raw(10), budget steps <= 32*len(features)+128",
         "target_imports": [
           "WrelaCore.Constitution.ExtendedSpec"
         ],
@@ -19129,18 +19135,18 @@
       {
         "binary_artifact": null,
         "corpus_rule": {
-          "bounds_parity_with_reference_spec": "exact_match_model_only",
+          "bounds_parity_with_reference_spec": "narrowed_or_adapted",
           "exact_binary_receipt_status": "standalone_6k_model_proof_no_bin",
           "faithfully_represented": "standalone_lean_model",
           "meaningful_and_realizable": "realizable_model_only"
         },
-        "cost_bound": "expected_steps <= 4*n + 32 (model-level)",
+        "cost_bound": "expected_steps <= 12*n + 32 (uniform4Tapes, 1 <= n <= 25); worst_case <= 4*n^2 + 64 (model-level)",
         "historical_spec": "specs/v3/randomized_select.wrela",
         "id": "randomized_select_standalone",
         "lean_proof_file": "cas_seed/extended_proofs/lean/RandomizedSelectProof.lean",
-        "proved_theorem_bounds": "Model-level FinDist proof over xs.length <= 256 (1 <= len <= 256, k < len), Las Vegas prob=1 and expected steps <= 4n + 32; no compiled RV64 binary",
+        "proved_theorem_bounds": "NARROWED (model-level, no RV64 binary): rselect_las_vegas_prob_one (prob = 1) and rselect_worst_case_steps_bound (<= 4*n^2 + 64) hold for all xs; rselect_expectedStepsBound proves ExpectedStepsBound <= 12*n + 32 over uniform4Tapes ONLY for 1 <= len(xs) <= 25 (narrowed from 1..1024!), while quickselect_general_linear_expected_steps bounds the abstract recurrence quickselectRecurrence n <= 4*n <= 12*n + 32 for all n",
         "reference_spec": "specs/algorithms/randomized_select.wrela",
-        "spec_bounds": "xs : Array<U64>[1..256], k < len(xs), prob(exact) == 1, expected_steps <= 4*len(xs)+32",
+        "spec_bounds": "xs : Array<U64>[1..1024], k < len(xs), prob(exact) >= 1/1, budget expected_steps <= 12*len(xs)+32, budget steps <= 4*len(xs)*len(xs)+64, target(rv64ima_zkr)",
         "target_imports": [
           "WrelaCore.Core.HyperProbReflect"
         ],
@@ -19164,9 +19170,9 @@
         "historical_spec": "specs/v3/causal_pricing.wrela",
         "id": "causal_pricing_standalone",
         "lean_proof_file": "cas_seed/extended_proofs/lean/CausalPricingProof.lean",
-        "proved_theorem_bounds": "Model-level SCM theorem over ValidPricingExog u; no compiled RV64 binary",
+        "proved_theorem_bounds": "Model-level SCM theorem over ValidPricingExog u (output bounds, interventional monotonicity, counterfactual fairness, zero protected causal effect); no compiled RV64 binary",
         "reference_spec": "specs/algorithms/causal_pricing.wrela",
-        "spec_bounds": "SCM over exogenous noise ValidPricingExog, interventional monotonicity + zero protected causal effect, budget steps <= 128",
+        "spec_bounds": "SCM over ValidPricingExog (base_cost in [100..100000], price in [base_cost..10*base_cost], protected_group < 4, demand_signal in [0..10000]), interventional monotonicity + counterfactual fairness, budget steps <= 256, target(rv64ima_zkr)",
         "target_imports": [
           "WrelaCore.Core.HyperProbReflect"
         ],
@@ -19191,13 +19197,13 @@
           "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
           "meaningful_and_realizable": "realizable"
         },
-        "cost_bound": "steps <= 16*n + 32",
+        "cost_bound": "6*n + 3 <= 10*n + 10",
         "historical_spec": "specs/search_argmin.wrela",
         "id": "lift_v2_search_argmin",
         "lean_proof_file": "cas_seed/extended_proofs/lean/LiftV2ReceiptProof.lean",
-        "proved_theorem_bounds": "Exact match: Array<U64>[1..1024], 15 words (60 B), lifted TotalCorrect -> TotalCorrectLifted",
+        "proved_theorem_bounds": "Exact match: Array<U64>[1..1024], 15 words (60 B), cost 6n + 3 <= 10n + 10, lifted TotalCorrect -> TotalCorrectLifted (also Stage-1 compiled in Pillar 6)",
         "reference_spec": "specs/algorithms/search_argmin.wrela",
-        "spec_bounds": "xs : Array<U64>[1..1024], smallest_index tie, budget steps <= 16*len(xs)+32",
+        "spec_bounds": "xs : Array<U64>[1..1024], smallest_index tie, budget steps <= 10*len(xs)+10",
         "target_imports": [
           "WrelaCore.Constitution.Bridge",
           "WrelaCore.Constitution.Lift"
@@ -19249,8 +19255,8 @@
           "sha256": "2848d9641be16bbe6143ff6afde38f2174b66a80f4731cdb2e1e19b06c50cd25"
         },
         "corpus_rule": {
-          "bounds_parity_with_reference_spec": "narrowed_or_adapted",
-          "exact_binary_receipt_status": "standalone_6k_narrowed_proof",
+          "bounds_parity_with_reference_spec": "exact_match",
+          "exact_binary_receipt_status": "standalone_6k_exact_bounds",
           "faithfully_represented": "standalone_lean_model",
           "meaningful_and_realizable": "realizable"
         },
@@ -19258,9 +19264,9 @@
         "historical_spec": "specs/v4/fixed_sqrt.wrela",
         "id": "fixed_sqrt_standalone",
         "lean_proof_file": "cas_seed/domain_target_proofs/domains/FixedSqrtProof.lean",
-        "proved_theorem_bounds": "SPLIT BOUNDS: `fixed_sqrt_rv64_exact` & `fixed_sqrt_rv64_realBound` proved for x <= 65536000000 (steps <= 163 <= 256); `fixed_sqrt_rv64_spec_precision` (squared error <= 1/256) proved ONLY for x <= 4 * 65536 (x <= 4.0)!",
+        "proved_theorem_bounds": "Exact match over FULL [0, 1_000_000] domain (x <= 65536000000): fixed_sqrt_rv64_exact & fixed_sqrt_rv64_realBound prove exact 1-ULP bracket, exact ULP residual <= (2*out + 1/65536)/65536, uniform global bound <= 1/32, zero anchor, and steps <= 163 <= 256 (plus fixed_sqrt_monotone and bonus stricter fixed_sqrt_rv64_spec_precision proving <= 1/16384 on [0, 4.0])",
         "reference_spec": "specs/algorithms/fixed_sqrt.wrela",
-        "spec_bounds": "x : Fixed<65536>, 0 <= x <= 1000000 (MAX_FIXED_X = 65536000000), |r^2 - x| <= 1/256, budget steps <= 256",
+        "spec_bounds": "x : Fixed<65536>, 0 <= x <= 1_000_000 (MAX_INPUT_FIXED = 65536000000), eps in [1/32, 1], exact 1-ULP bracket out^2 <= x < (out + 1/65536)^2, |out^2 - x| <= (2*out + 1/65536)/65536 <= eps, monotone, budget steps <= 256",
         "target_imports": [
           "WrelaCore.Constitution.Bridge",
           "WrelaCore.Core.DataAndStreams"
@@ -19675,12 +19681,12 @@
           "meaningful_and_realizable": "realizable"
         },
         "cost_bound": "generated dynamically in Pillar 13 (modular vs fused)",
-        "historical_spec": "specs/payment_gateway.wrela",
+        "historical_spec": "specs/v2/payment_gateway.wrela",
         "id": "payment_gateway_compose_generator",
         "lean_proof_file": "cas_seed/payment_gateway/gen_payment_gateway.py",
-        "proved_theorem_bounds": "Generates BOTH modular and fused RV64IM binaries + 6-kernel proofs in Pillar 13, exact match to compose spec",
+        "proved_theorem_bounds": "Generates BOTH modular and fused RV64IM binaries + 6-kernel proofs in Pillar 13, exact match to compose spec (steps <= 512, effects <= 4)",
         "reference_spec": "specs/machines/payment_gateway.wrela",
-        "spec_bounds": "compose gw_seats (64 seats) + gw_ledger (4 accounts), max_hops = 4, budget steps <= 256, effects <= 4",
+        "spec_bounds": "compose gw_seats (64 seats) + gw_ledger (4 accounts), max_hops = 4, budget steps <= 512, effects <= 4",
         "target_imports": [
           "WrelaCore.Constitution.Bridge"
         ],
@@ -19703,16 +19709,179 @@
         "historical_spec": "specs/seats.wrela",
         "id": "isa_ext_zbb_seats_and_rvv_dot",
         "lean_proof_file": "cas_seed/isa_ext/gen_zbb_seats.py",
-        "proved_theorem_bounds": "Exact match: Zbb cpop/ctz seats strictly dominates RV64IM baseline; RVV 1.0 vle64/vmul/vadd dot_product strictly dominates scalar loop, admitted 6/6 in Pillar v3-2",
+        "proved_theorem_bounds": "Exact match: Zbb cpop/ctz seats (35w, 18 steps <= 128) strictly dominates scalar RV64IM baseline (59w, 38 steps); RVV 1.0 vle64/vmul/vadd dot_product (n in [1..512], <= 16n+24) strictly dominates scalar loop, admitted 6/6 in Pillar v3-2 (scalar baselines also Stage-1 admitted in Pillars 6 & 8)",
         "reference_spec": "specs/machines/seats.wrela",
+        "secondary_historical_spec": "specs/v2/dot_product.wrela",
         "secondary_lean_proof_file": "cas_seed/isa_ext/gen_rvv_dot_product.py",
         "secondary_reference_spec": "specs/algorithms/dot_product.wrela",
-        "spec_bounds": "seats: Bitset<64>, budget <= 256; dot_product: Array<U64>[1..1024] x 2, budget <= 16*len(a)+32",
+        "spec_bounds": "seats: Bitset<64>, budget steps <= 128; dot_product: a, b : Array<U64>[1..512], len(a) == len(b), budget steps <= 16*len(a)+24",
         "target_imports": [
           "WrelaCore.Constitution.Bridge",
           "WrelaCore.Isa.Rv64"
         ],
         "target_isa": "RV64IM+Zbb (seats) and RV64IM+RVV 1.0 (dot_product)",
+        "theorem_names": [
+          "candidate_words_exact",
+          "candidate_cost_exact",
+          "candidate_total_correct",
+          "candidate_budget_ok",
+          "spec_non_vacuous"
+        ]
+      },
+      {
+        "binary_artifact": null,
+        "corpus_rule": {
+          "bounds_parity_with_reference_spec": "exact_match",
+          "exact_binary_receipt_status": "generator_6k_admitted",
+          "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
+          "meaningful_and_realizable": "realizable"
+        },
+        "cost_bound": "4*n + 4 <= 10*n + 10 (generated dynamically in Pillar 6)",
+        "historical_spec": "specs/array_contains.wrela",
+        "id": "array_contains_stage1",
+        "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_contains_standalone / compile_contains_stdlib) emits RV64IM binary + 6-kernel proof in Pillar 6 (and MDL distill Pillar 10), cost 4n + 4 <= 10n + 10",
+        "reference_spec": "specs/algorithms/array_contains.wrela",
+        "spec_bounds": "xs : Array<U64>[1..1024], target : U64, found <= 1, (found == 1) <-> (exists j in 0..len(xs): xs[j] == target), budget steps <= 10*len(xs)+10",
+        "target_imports": [
+          "WrelaCore.Constitution.Bridge"
+        ],
+        "target_isa": "RV64IM",
+        "theorem_names": [
+          "candidate_words_exact",
+          "candidate_cost_exact",
+          "candidate_total_correct",
+          "candidate_budget_ok",
+          "spec_non_vacuous"
+        ]
+      },
+      {
+        "binary_artifact": null,
+        "corpus_rule": {
+          "bounds_parity_with_reference_spec": "exact_match",
+          "exact_binary_receipt_status": "generator_6k_admitted",
+          "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
+          "meaningful_and_realizable": "realizable"
+        },
+        "cost_bound": "6*n + 3 <= 10*n + 10 (generated dynamically in Pillar 6)",
+        "historical_spec": "specs/search_argmax.wrela",
+        "id": "search_argmax_stage1",
+        "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_extremum_fast_standalone / stdlib) emits RV64IM binary + 6-kernel proof in Pillar 6 (and MDL distill Pillar 10), cost 6n + 3 <= 10n + 10",
+        "reference_spec": "specs/algorithms/search_argmax.wrela",
+        "spec_bounds": "xs : Array<U64>[1..1024], idx < len(xs), forall j in 0..len(xs): xs[j] <= xs[idx], tie smallest_index, budget steps <= 10*len(xs)+10",
+        "target_imports": [
+          "WrelaCore.Constitution.Bridge"
+        ],
+        "target_isa": "RV64IM",
+        "theorem_names": [
+          "candidate_words_exact",
+          "candidate_cost_exact",
+          "candidate_total_correct",
+          "candidate_budget_ok",
+          "spec_non_vacuous"
+        ]
+      },
+      {
+        "binary_artifact": null,
+        "corpus_rule": {
+          "bounds_parity_with_reference_spec": "exact_match",
+          "exact_binary_receipt_status": "generator_6k_admitted",
+          "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
+          "meaningful_and_realizable": "realizable"
+        },
+        "cost_bound": "5*n + 2 <= 12*n + 16 (generated dynamically in Pillar 8)",
+        "historical_spec": "specs/v2/is_sorted.wrela",
+        "id": "is_sorted_stage1",
+        "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_is_sorted_standalone / compile_is_sorted_stdlib) emits RV64IM binary + 6-kernel proof in Pillar 8 (and MDL distill Pillar 10), cost 5n + 2 <= 12n + 16",
+        "reference_spec": "specs/algorithms/is_sorted.wrela",
+        "spec_bounds": "xs : Array<U64>[1..1024], ok <= 1, (ok == 1) <-> (forall i, j >= i: xs[i] <= xs[j]), budget steps <= 12*len(xs)+16",
+        "target_imports": [
+          "WrelaCore.Constitution.Bridge"
+        ],
+        "target_isa": "RV64IM",
+        "theorem_names": [
+          "candidate_words_exact",
+          "candidate_cost_exact",
+          "candidate_total_correct",
+          "candidate_budget_ok",
+          "spec_non_vacuous"
+        ]
+      },
+      {
+        "binary_artifact": null,
+        "corpus_rule": {
+          "bounds_parity_with_reference_spec": "exact_match",
+          "exact_binary_receipt_status": "generator_6k_admitted",
+          "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
+          "meaningful_and_realizable": "realizable"
+        },
+        "cost_bound": "10*log2(n) + 14 <= 16*log2(n) + 32 (generated dynamically in Pillar 8)",
+        "historical_spec": "specs/v2/binary_search.wrela",
+        "id": "binary_search_stage1",
+        "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_binary_search) emits 17-word O(log n) RV64IM binary + 6-kernel proof in Pillar 8, cost 10*log2(n) + 14 <= 16*log2(n) + 32",
+        "reference_spec": "specs/algorithms/binary_search.wrela",
+        "spec_bounds": "xs : Array<U64>[1..1024] sorted, target : U64, idx <= len(xs), sublinear budget steps <= 16*log2(len(xs))+32",
+        "target_imports": [
+          "WrelaCore.Constitution.Bridge"
+        ],
+        "target_isa": "RV64IM",
+        "theorem_names": [
+          "candidate_words_exact",
+          "candidate_cost_exact",
+          "candidate_total_correct",
+          "candidate_budget_ok",
+          "spec_non_vacuous"
+        ]
+      },
+      {
+        "binary_artifact": null,
+        "corpus_rule": {
+          "bounds_parity_with_reference_spec": "exact_match",
+          "exact_binary_receipt_status": "generator_6k_admitted",
+          "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
+          "meaningful_and_realizable": "realizable"
+        },
+        "cost_bound": "21 <= 128 (generated dynamically in Pillar 8)",
+        "historical_spec": "specs/v2/rate_limiter.wrela",
+        "id": "rate_limiter_stage1",
+        "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_rate_limiter) emits 28-word RV64IM binary + 6-kernel proof in Pillar 8 (and runtime Pillar 12), cost 21 <= 128",
+        "reference_spec": "specs/machines/rate_limiter.wrela",
+        "spec_bounds": "param cap = 100, durable tokens : U64 = 100, ephemeral last_tick : U64 = 0, invariant tokens <= cap, consume/refill handlers, budget steps <= 128",
+        "target_imports": [
+          "WrelaCore.Constitution.Bridge"
+        ],
+        "target_isa": "RV64IM",
+        "theorem_names": [
+          "candidate_words_exact",
+          "candidate_cost_exact",
+          "candidate_total_correct",
+          "candidate_budget_ok",
+          "spec_non_vacuous"
+        ]
+      },
+      {
+        "binary_artifact": null,
+        "corpus_rule": {
+          "bounds_parity_with_reference_spec": "exact_match",
+          "exact_binary_receipt_status": "generator_6k_admitted",
+          "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
+          "meaningful_and_realizable": "realizable"
+        },
+        "cost_bound": "5*accounts + 37 = 57 <= 256, effects <= 2 (generated dynamically in Pillar 11)",
+        "historical_spec": "specs/v2/echo_ledger.wrela",
+        "id": "echo_ledger_stage1",
+        "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+        "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_echo_ledger) emits 60-word effectful RV64IM binary + 6-kernel proof in Pillar 11 (and runtime Pillars 12 / v4-3), cost 5*accounts + 37 = 57 <= 256, effects <= 2",
+        "reference_spec": "specs/machines/echo_ledger.wrela",
+        "spec_bounds": "param accounts = 4, durable bal : Array<U64>[4] = [100, 50, 0, 0], ordered tcp_send/set_timer effects, transfer/balance handlers, budget steps <= 256, effects <= 2",
+        "target_imports": [
+          "WrelaCore.Constitution.Bridge"
+        ],
+        "target_isa": "RV64IM",
         "theorem_names": [
           "candidate_words_exact",
           "candidate_cost_exact",

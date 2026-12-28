@@ -30,13 +30,18 @@ sys.dont_write_bytecode = True
 
 SCHEMA_VERSION = "wrela.px00_inventory.v1"
 
+# Pinned post-separation baseline commit SHA (overridable via `--baseline-rev`).
+# Pinning git queries to BASELINE_REV ensures `--verify` is deterministic on
+# the PX-00 commit itself and on all subsequent commits without a HEAD paradox.
+BASELINE_REV = "2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa"
+
 # Live digests captured from `wrela kernel-id --json` on wrela-aws-heavy
 # via `wrela-gcp-exec --cwd /home/ryanwible/.t3/worktrees/wrela/wt-px-00 --name px-00-a`
-# at post-separation baseline HEAD `2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa`.
+# at post-separation baseline commit `2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa`.
 LIVE_CAPTURED_IDENTITIES = {
     "captured_on_host": "wrela-aws-heavy",
     "captured_via": "wrela-gcp-exec --name px-00-a -- ./target/debug/wrela kernel-id --json",
-    "baseline_head_sha": "2dd4871021adbc8fc5b4faf0b33864ea3182c7fdf14c94c5067033368e5e27aa",
+    "baseline_head_sha": BASELINE_REV,
     "domain": "wrela.kernel_id.v4",
     "core_kernel_id": "3748e05cb33b9d6d7141d45d1846144bf29ebee31d62fb11eb10cd1f193f5245",
     "empty_target_cone_id": "0f1159d2c6f0519c489a2bb535267969a8d5c393edf171a478e24b451bfb7245",
@@ -116,9 +121,9 @@ def git_blob_oid(data: bytes, use_sha256: bool) -> str:
     return h.hexdigest()
 
 
-def build_git_history_index(repo: Path) -> Dict[str, Any]:
+def build_git_history_index(repo: Path, baseline_rev: str) -> Dict[str, Any]:
     """Build exact blob-OID and rename indices for pre-PR-6 historical path mapping."""
-    sample_oid = git_cmd(repo, ["rev-parse", "HEAD"]).strip()
+    sample_oid = git_cmd(repo, ["rev-parse", baseline_rev]).strip()
     use_sha256 = len(sample_oid) == 64
 
     def tree_maps(rev: str) -> Tuple[Dict[str, List[str]], Dict[str, str]]:
@@ -138,9 +143,11 @@ def build_git_history_index(repo: Path) -> Dict[str, Any]:
     f8_by_oid, f8_by_path = tree_maps("f833819")
     c35_by_oid, c35_by_path = tree_maps("35006e0")
 
-    # Full git log --all --raw --no-renames for every historical path that ever held a blob
+    # Full git log up to baseline_rev (not --all) for deterministic historical blob paths
     all_oid_paths: Dict[str, set[str]] = {}
-    raw_out = git_cmd(repo, ["log", "--all", "--raw", "--no-renames", "--format="])
+    raw_out = git_cmd(
+        repo, ["log", baseline_rev, "--raw", "--no-renames", "--format="]
+    )
     for line in raw_out.splitlines():
         if not line.startswith(":"):
             continue
@@ -153,18 +160,28 @@ def build_git_history_index(repo: Path) -> Dict[str, Any]:
             if new_oid and set(new_oid) != {"0"}:
                 all_oid_paths.setdefault(new_oid, set()).add(path)
 
-    # Git rename map from f833819 -> HEAD for files whose bytes changed during/after PR-6
-    rename_f8_to_head: Dict[str, Dict[str, str]] = {}
+    # Git rename map from f833819 -> baseline_rev for files whose bytes changed during/after PR-6
+    rename_f8_to_baseline: Dict[str, Dict[str, str]] = {}
     diff_out = git_cmd(
-        repo, ["diff", "--name-status", "-M30%", "f833819", "HEAD", "--", "specs", "cas_seed"]
+        repo,
+        [
+            "diff",
+            "--name-status",
+            "-M30%",
+            "f833819",
+            baseline_rev,
+            "--",
+            "specs",
+            "cas_seed",
+        ],
     )
     for line in diff_out.splitlines():
         parts = line.split("\t")
         st = parts[0]
         if st.startswith("R") and len(parts) == 3:
-            rename_f8_to_head[parts[2]] = {"status": st, "old_path": parts[1]}
+            rename_f8_to_baseline[parts[2]] = {"status": st, "old_path": parts[1]}
         elif st == "M" and len(parts) == 2:
-            rename_f8_to_head[parts[1]] = {"status": "M", "old_path": parts[1]}
+            rename_f8_to_baseline[parts[1]] = {"status": "M", "old_path": parts[1]}
 
     # Also check e192107~1 -> e192107 specifically (exact PR-6 commit)
     rename_pr6: Dict[str, Dict[str, str]] = {}
@@ -186,7 +203,7 @@ def build_git_history_index(repo: Path) -> Dict[str, Any]:
         "c35_by_oid": c35_by_oid,
         "c35_by_path": c35_by_path,
         "all_oid_paths": {k: sorted(v) for k, v in all_oid_paths.items()},
-        "rename_f8_to_head": rename_f8_to_head,
+        "rename_f8_to_baseline": rename_f8_to_baseline,
         "rename_pr6": rename_pr6,
     }
 
@@ -200,7 +217,7 @@ def resolve_historical_mapping(
     all_exact = sorted(
         p for p in hist_idx["all_oid_paths"].get(oid, []) if p != rel_path
     )
-    ren_f8 = hist_idx["rename_f8_to_head"].get(rel_path)
+    ren_f8 = hist_idx["rename_f8_to_baseline"].get(rel_path)
     ren_pr6 = hist_idx["rename_pr6"].get(rel_path)
 
     # Determine primary pre-PR-6 path & match method
@@ -355,13 +372,13 @@ def compute_identities_from_kernel_id_rs(repo: Path) -> Dict[str, Any]:
     }
 
 
-def collect_baseline_identity(repo: Path) -> Dict[str, Any]:
-    head_sha = git_cmd(repo, ["rev-parse", "HEAD"]).strip()
-    head_short = git_cmd(repo, ["rev-parse", "--short=7", "HEAD"]).strip()
-    head_subject = git_cmd(repo, ["show", "-s", "--format=%s", "HEAD"]).strip()
+def collect_baseline_identity(repo: Path, baseline_rev: str) -> Dict[str, Any]:
+    head_sha = git_cmd(repo, ["rev-parse", baseline_rev]).strip()
+    head_short = git_cmd(repo, ["rev-parse", "--short=7", baseline_rev]).strip()
+    head_subject = git_cmd(repo, ["show", "-s", "--format=%s", baseline_rev]).strip()
 
     parents: List[Dict[str, Any]] = []
-    log_out = git_cmd(repo, ["log", "-n", "12", "--format=%H|%h|%P|%s", "HEAD"])
+    log_out = git_cmd(repo, ["log", "-n", "12", "--format=%H|%h|%P|%s", baseline_rev])
     for line in log_out.splitlines():
         full, short, par_str, subj = line.split("|", 3)
         parents.append(
@@ -456,6 +473,7 @@ def collect_baseline_identity(repo: Path) -> Dict[str, Any]:
 
     return {
         "git": {
+            "baseline_rev": baseline_rev,
             "head_sha": head_sha,
             "head_short": head_short,
             "head_subject": head_subject,
@@ -960,6 +978,43 @@ def collect_public_cli_inventory(repo: Path) -> Dict[str, Any]:
 # Section 3: Complete Reference Specs & Seed Fixtures Inventory
 # ---------------------------------------------------------------------------
 
+def _extract_type_bounds(clean: str) -> List[str]:
+    """Extract type bounds with balanced angle-bracket nesting (e.g. Array<Fixed<1000>>[1..64])."""
+    found: set[str] = set()
+    n = len(clean)
+    for m in re.finditer(r"\b(Array|Bitset|Map|Fixed|Bag)<", clean):
+        ctor = m.group(1)
+        start = m.start()
+        i = m.end() - 1  # points at '<'
+        depth = 0
+        ok = False
+        while i < n:
+            ch = clean[i]
+            if ch in "\n;{}":
+                break
+            if ch == "<":
+                depth += 1
+            elif ch == ">":
+                depth -= 1
+                if depth == 0:
+                    ok = True
+                    i += 1
+                    break
+            i += 1
+        if not ok:
+            continue
+        if ctor == "Array":
+            if i < n and clean[i] == "[":
+                j = clean.find("]", i + 1)
+                if j != -1 and "\n" not in clean[i : j + 1]:
+                    found.add(clean[start : j + 1])
+        else:
+            found.add(clean[start:i])
+    for m in re.finditer(r"\b(?:Bytes\[[^\]]+\]|Real\s*\+-\s*[^\s,)\]]+)", clean):
+        found.add(m.group(0))
+    return sorted(found)
+
+
 def parse_wrela_spec_file(rel_path: str, txt: str) -> Dict[str, Any]:
     lines = txt.splitlines()
     # Strip comments for declaration parsing
@@ -1062,14 +1117,7 @@ def parse_wrela_spec_file(rel_path: str, txt: str) -> Dict[str, Any]:
     ]
     roundtrips = re.findall(r"^\s*roundtrip\s+([A-Za-z0-9_]+)", clean, re.M)
     targets = sorted(set(re.findall(r"\btarget\(([^)]+)\)", clean)))
-    type_bounds = sorted(
-        set(
-            re.findall(
-                r"\b(?:Array<[^>]+>\[[^\]]+\]|Bytes\[[^\]]+\]|Bitset<[^>]+>|Map<[^>]+>|Fixed<[^>]+>|Real\s*\+-\s*[^\s,)\]]+|Bag<[^>]+>)",
-                clean,
-            )
-        )
-    )
+    type_bounds = _extract_type_bounds(clean)
 
     return {
         "spec_kind": spec_kind,
@@ -1406,8 +1454,8 @@ def build_curated_theorem_bounds_matrix(repo: Path) -> List[Dict[str, Any]]:
             "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
             "target_isa": "RV64IM",
             "target_imports": ["WrelaCore.Constitution.ExtendedSpec"],
-            "spec_bounds": "features : Array<I64>[1..64], 2-run Lipschitz hyper <= 50 for |f1[i]-f2[i]| <= 10, budget steps <= 32*len(features)+64",
-            "proved_theorem_bounds": "Exact match: Array<I64>[1..64], clamped score [0..1000], 2-run Lipschitz <= 50, 26 words (104 B), cost 6n + 20 <= 32n + 64 (plus standalone MlScorerProof.lean with Fixed 1000 quantization)",
+            "spec_bounds": "features : Array<Fixed<1000>>[1..64] in [-10000, 10000], score : Fixed<1000> in [0, 1000], decision <= 1, 2-run Lipschitz hyper <= fixed_raw(50) for |f1[i]-f2[i]| <= fixed_raw(10), budget steps <= 32*len(features)+128",
+            "proved_theorem_bounds": "Exact match: Array<Fixed<1000>>[1..64], clamped score [0..1000], decision threshold 500, 2-run Lipschitz <= 50, 26 words (104 B), cost 6n + 20 <= 32n + 128 (plus standalone MlScorerProof.lean)",
             "binary_artifact": bin_info("cas_seed/e2e_proofs/extended/ml_scorer/prog.bin"),
             "cost_bound": cost_info("cas_seed/e2e_proofs/extended/ml_scorer/cost.txt"),
             "corpus_rule": {
@@ -1557,15 +1605,15 @@ def build_curated_theorem_bounds_matrix(repo: Path) -> List[Dict[str, Any]]:
             ],
             "target_isa": "Model-level (no RV64 binary)",
             "target_imports": ["WrelaCore.Core.HyperProbReflect"],
-            "spec_bounds": "xs : Array<U64>[1..256], k < len(xs), prob(exact) == 1, expected_steps <= 4*len(xs)+32",
-            "proved_theorem_bounds": "Model-level FinDist proof over xs.length <= 256 (1 <= len <= 256, k < len), Las Vegas prob=1 and expected steps <= 4n + 32; no compiled RV64 binary",
+            "spec_bounds": "xs : Array<U64>[1..1024], k < len(xs), prob(exact) >= 1/1, budget expected_steps <= 12*len(xs)+32, budget steps <= 4*len(xs)*len(xs)+64, target(rv64ima_zkr)",
+            "proved_theorem_bounds": "NARROWED (model-level, no RV64 binary): rselect_las_vegas_prob_one (prob = 1) and rselect_worst_case_steps_bound (<= 4*n^2 + 64) hold for all xs; rselect_expectedStepsBound proves ExpectedStepsBound <= 12*n + 32 over uniform4Tapes ONLY for 1 <= len(xs) <= 25 (narrowed from 1..1024!), while quickselect_general_linear_expected_steps bounds the abstract recurrence quickselectRecurrence n <= 4*n <= 12*n + 32 for all n",
             "binary_artifact": None,
-            "cost_bound": "expected_steps <= 4*n + 32 (model-level)",
+            "cost_bound": "expected_steps <= 12*n + 32 (uniform4Tapes, 1 <= n <= 25); worst_case <= 4*n^2 + 64 (model-level)",
             "corpus_rule": {
                 "faithfully_represented": "standalone_lean_model",
                 "meaningful_and_realizable": "realizable_model_only",
                 "exact_binary_receipt_status": "standalone_6k_model_proof_no_bin",
-                "bounds_parity_with_reference_spec": "exact_match_model_only",
+                "bounds_parity_with_reference_spec": "narrowed_or_adapted",
             },
         },
         {
@@ -1581,8 +1629,8 @@ def build_curated_theorem_bounds_matrix(repo: Path) -> List[Dict[str, Any]]:
             ],
             "target_isa": "Model-level (no RV64 binary)",
             "target_imports": ["WrelaCore.Core.HyperProbReflect"],
-            "spec_bounds": "SCM over exogenous noise ValidPricingExog, interventional monotonicity + zero protected causal effect, budget steps <= 128",
-            "proved_theorem_bounds": "Model-level SCM theorem over ValidPricingExog u; no compiled RV64 binary",
+            "spec_bounds": "SCM over ValidPricingExog (base_cost in [100..100000], price in [base_cost..10*base_cost], protected_group < 4, demand_signal in [0..10000]), interventional monotonicity + counterfactual fairness, budget steps <= 256, target(rv64ima_zkr)",
+            "proved_theorem_bounds": "Model-level SCM theorem over ValidPricingExog u (output bounds, interventional monotonicity, counterfactual fairness, zero protected causal effect); no compiled RV64 binary",
             "binary_artifact": None,
             "cost_bound": None,
             "corpus_rule": {
@@ -1605,10 +1653,10 @@ def build_curated_theorem_bounds_matrix(repo: Path) -> List[Dict[str, Any]]:
             ],
             "target_isa": "RV64IM",
             "target_imports": ["WrelaCore.Constitution.Bridge", "WrelaCore.Constitution.Lift"],
-            "spec_bounds": "xs : Array<U64>[1..1024], smallest_index tie, budget steps <= 16*len(xs)+32",
-            "proved_theorem_bounds": "Exact match: Array<U64>[1..1024], 15 words (60 B), lifted TotalCorrect -> TotalCorrectLifted",
+            "spec_bounds": "xs : Array<U64>[1..1024], smallest_index tie, budget steps <= 10*len(xs)+10",
+            "proved_theorem_bounds": "Exact match: Array<U64>[1..1024], 15 words (60 B), cost 6n + 3 <= 10n + 10, lifted TotalCorrect -> TotalCorrectLifted (also Stage-1 compiled in Pillar 6)",
             "binary_artifact": bin_info("cas_seed/extended_proofs/bins/search_argmin_v2.bin"),
-            "cost_bound": "steps <= 16*n + 32",
+            "cost_bound": "6*n + 3 <= 10*n + 10",
             "corpus_rule": {
                 "faithfully_represented": "certified_via_lex_roundtrip_and_challenge",
                 "meaningful_and_realizable": "realizable",
@@ -1653,15 +1701,15 @@ def build_curated_theorem_bounds_matrix(repo: Path) -> List[Dict[str, Any]]:
             ],
             "target_isa": "RV64IM",
             "target_imports": ["WrelaCore.Constitution.Bridge", "WrelaCore.Core.DataAndStreams"],
-            "spec_bounds": "x : Fixed<65536>, 0 <= x <= 1000000 (MAX_FIXED_X = 65536000000), |r^2 - x| <= 1/256, budget steps <= 256",
-            "proved_theorem_bounds": "SPLIT BOUNDS: `fixed_sqrt_rv64_exact` & `fixed_sqrt_rv64_realBound` proved for x <= 65536000000 (steps <= 163 <= 256); `fixed_sqrt_rv64_spec_precision` (squared error <= 1/256) proved ONLY for x <= 4 * 65536 (x <= 4.0)!",
+            "spec_bounds": "x : Fixed<65536>, 0 <= x <= 1_000_000 (MAX_INPUT_FIXED = 65536000000), eps in [1/32, 1], exact 1-ULP bracket out^2 <= x < (out + 1/65536)^2, |out^2 - x| <= (2*out + 1/65536)/65536 <= eps, monotone, budget steps <= 256",
+            "proved_theorem_bounds": "Exact match over FULL [0, 1_000_000] domain (x <= 65536000000): fixed_sqrt_rv64_exact & fixed_sqrt_rv64_realBound prove exact 1-ULP bracket, exact ULP residual <= (2*out + 1/65536)/65536, uniform global bound <= 1/32, zero anchor, and steps <= 163 <= 256 (plus fixed_sqrt_monotone and bonus stricter fixed_sqrt_rv64_spec_precision proving <= 1/16384 on [0, 4.0])",
             "binary_artifact": bin_info("cas_seed/domain_target_proofs/bins/fixed_sqrt.bin"),
             "cost_bound": "steps <= 163 <= 256",
             "corpus_rule": {
                 "faithfully_represented": "standalone_lean_model",
                 "meaningful_and_realizable": "realizable",
-                "exact_binary_receipt_status": "standalone_6k_narrowed_proof",
-                "bounds_parity_with_reference_spec": "narrowed_or_adapted",
+                "exact_binary_receipt_status": "standalone_6k_exact_bounds",
+                "bounds_parity_with_reference_spec": "exact_match",
             },
         },
         {
@@ -1934,13 +1982,13 @@ def build_curated_theorem_bounds_matrix(repo: Path) -> List[Dict[str, Any]]:
         {
             "id": "payment_gateway_compose_generator",
             "reference_spec": "specs/machines/payment_gateway.wrela",
-            "historical_spec": "specs/payment_gateway.wrela",
+            "historical_spec": "specs/v2/payment_gateway.wrela",
             "lean_proof_file": "cas_seed/payment_gateway/gen_payment_gateway.py",
             "theorem_names": ["candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
             "target_isa": "RV64IM",
             "target_imports": ["WrelaCore.Constitution.Bridge"],
-            "spec_bounds": "compose gw_seats (64 seats) + gw_ledger (4 accounts), max_hops = 4, budget steps <= 256, effects <= 4",
-            "proved_theorem_bounds": "Generates BOTH modular and fused RV64IM binaries + 6-kernel proofs in Pillar 13, exact match to compose spec",
+            "spec_bounds": "compose gw_seats (64 seats) + gw_ledger (4 accounts), max_hops = 4, budget steps <= 512, effects <= 4",
+            "proved_theorem_bounds": "Generates BOTH modular and fused RV64IM binaries + 6-kernel proofs in Pillar 13, exact match to compose spec (steps <= 512, effects <= 4)",
             "binary_artifact": None,
             "cost_bound": "generated dynamically in Pillar 13 (modular vs fused)",
             "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
@@ -1950,15 +1998,101 @@ def build_curated_theorem_bounds_matrix(repo: Path) -> List[Dict[str, Any]]:
             "reference_spec": "specs/machines/seats.wrela",
             "secondary_reference_spec": "specs/algorithms/dot_product.wrela",
             "historical_spec": "specs/seats.wrela",
+            "secondary_historical_spec": "specs/v2/dot_product.wrela",
             "lean_proof_file": "cas_seed/isa_ext/gen_zbb_seats.py",
             "secondary_lean_proof_file": "cas_seed/isa_ext/gen_rvv_dot_product.py",
             "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
             "target_isa": "RV64IM+Zbb (seats) and RV64IM+RVV 1.0 (dot_product)",
             "target_imports": ["WrelaCore.Constitution.Bridge", "WrelaCore.Isa.Rv64"],
-            "spec_bounds": "seats: Bitset<64>, budget <= 256; dot_product: Array<U64>[1..1024] x 2, budget <= 16*len(a)+32",
-            "proved_theorem_bounds": "Exact match: Zbb cpop/ctz seats strictly dominates RV64IM baseline; RVV 1.0 vle64/vmul/vadd dot_product strictly dominates scalar loop, admitted 6/6 in Pillar v3-2",
+            "spec_bounds": "seats: Bitset<64>, budget steps <= 128; dot_product: a, b : Array<U64>[1..512], len(a) == len(b), budget steps <= 16*len(a)+24",
+            "proved_theorem_bounds": "Exact match: Zbb cpop/ctz seats (35w, 18 steps <= 128) strictly dominates scalar RV64IM baseline (59w, 38 steps); RVV 1.0 vle64/vmul/vadd dot_product (n in [1..512], <= 16n+24) strictly dominates scalar loop, admitted 6/6 in Pillar v3-2 (scalar baselines also Stage-1 admitted in Pillars 6 & 8)",
             "binary_artifact": None,
             "cost_bound": "generated dynamically in Pillar v3-2",
+            "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
+        },
+        # ---- Core Stage-1 Compiler 6-Kernel Admitted Reference Specs ----
+        {
+            "id": "array_contains_stage1",
+            "reference_spec": "specs/algorithms/array_contains.wrela",
+            "historical_spec": "specs/array_contains.wrela",
+            "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+            "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
+            "target_isa": "RV64IM",
+            "target_imports": ["WrelaCore.Constitution.Bridge"],
+            "spec_bounds": "xs : Array<U64>[1..1024], target : U64, found <= 1, (found == 1) <-> (exists j in 0..len(xs): xs[j] == target), budget steps <= 10*len(xs)+10",
+            "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_contains_standalone / compile_contains_stdlib) emits RV64IM binary + 6-kernel proof in Pillar 6 (and MDL distill Pillar 10), cost 4n + 4 <= 10n + 10",
+            "binary_artifact": None,
+            "cost_bound": "4*n + 4 <= 10*n + 10 (generated dynamically in Pillar 6)",
+            "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
+        },
+        {
+            "id": "search_argmax_stage1",
+            "reference_spec": "specs/algorithms/search_argmax.wrela",
+            "historical_spec": "specs/search_argmax.wrela",
+            "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+            "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
+            "target_isa": "RV64IM",
+            "target_imports": ["WrelaCore.Constitution.Bridge"],
+            "spec_bounds": "xs : Array<U64>[1..1024], idx < len(xs), forall j in 0..len(xs): xs[j] <= xs[idx], tie smallest_index, budget steps <= 10*len(xs)+10",
+            "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_extremum_fast_standalone / stdlib) emits RV64IM binary + 6-kernel proof in Pillar 6 (and MDL distill Pillar 10), cost 6n + 3 <= 10n + 10",
+            "binary_artifact": None,
+            "cost_bound": "6*n + 3 <= 10*n + 10 (generated dynamically in Pillar 6)",
+            "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
+        },
+        {
+            "id": "is_sorted_stage1",
+            "reference_spec": "specs/algorithms/is_sorted.wrela",
+            "historical_spec": "specs/v2/is_sorted.wrela",
+            "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+            "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
+            "target_isa": "RV64IM",
+            "target_imports": ["WrelaCore.Constitution.Bridge"],
+            "spec_bounds": "xs : Array<U64>[1..1024], ok <= 1, (ok == 1) <-> (forall i, j >= i: xs[i] <= xs[j]), budget steps <= 12*len(xs)+16",
+            "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_is_sorted_standalone / compile_is_sorted_stdlib) emits RV64IM binary + 6-kernel proof in Pillar 8 (and MDL distill Pillar 10), cost 5n + 2 <= 12n + 16",
+            "binary_artifact": None,
+            "cost_bound": "5*n + 2 <= 12*n + 16 (generated dynamically in Pillar 8)",
+            "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
+        },
+        {
+            "id": "binary_search_stage1",
+            "reference_spec": "specs/algorithms/binary_search.wrela",
+            "historical_spec": "specs/v2/binary_search.wrela",
+            "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+            "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
+            "target_isa": "RV64IM",
+            "target_imports": ["WrelaCore.Constitution.Bridge"],
+            "spec_bounds": "xs : Array<U64>[1..1024] sorted, target : U64, idx <= len(xs), sublinear budget steps <= 16*log2(len(xs))+32",
+            "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_binary_search) emits 17-word O(log n) RV64IM binary + 6-kernel proof in Pillar 8, cost 10*log2(n) + 14 <= 16*log2(n) + 32",
+            "binary_artifact": None,
+            "cost_bound": "10*log2(n) + 14 <= 16*log2(n) + 32 (generated dynamically in Pillar 8)",
+            "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
+        },
+        {
+            "id": "rate_limiter_stage1",
+            "reference_spec": "specs/machines/rate_limiter.wrela",
+            "historical_spec": "specs/v2/rate_limiter.wrela",
+            "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+            "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
+            "target_isa": "RV64IM",
+            "target_imports": ["WrelaCore.Constitution.Bridge"],
+            "spec_bounds": "param cap = 100, durable tokens : U64 = 100, ephemeral last_tick : U64 = 0, invariant tokens <= cap, consume/refill handlers, budget steps <= 128",
+            "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_rate_limiter) emits 28-word RV64IM binary + 6-kernel proof in Pillar 8 (and runtime Pillar 12), cost 21 <= 128",
+            "binary_artifact": None,
+            "cost_bound": "21 <= 128 (generated dynamically in Pillar 8)",
+            "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
+        },
+        {
+            "id": "echo_ledger_stage1",
+            "reference_spec": "specs/machines/echo_ledger.wrela",
+            "historical_spec": "specs/v2/echo_ledger.wrela",
+            "lean_proof_file": "cas_seed/stage1_compiler/wrela_compiler.py",
+            "theorem_names": ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"],
+            "target_isa": "RV64IM",
+            "target_imports": ["WrelaCore.Constitution.Bridge"],
+            "spec_bounds": "param accounts = 4, durable bal : Array<U64>[4] = [100, 50, 0, 0], ordered tcp_send/set_timer effects, transfer/balance handlers, budget steps <= 256, effects <= 2",
+            "proved_theorem_bounds": "Exact match: Stage-1 compiler (compile_echo_ledger) emits 60-word effectful RV64IM binary + 6-kernel proof in Pillar 11 (and runtime Pillars 12 / v4-3), cost 5*accounts + 37 = 57 <= 256, effects <= 2",
+            "binary_artifact": None,
+            "cost_bound": "5*accounts + 37 = 57 <= 256, effects <= 2 (generated dynamically in Pillar 11)",
             "corpus_rule": {"faithfully_represented": "certified_via_lex_roundtrip_and_challenge", "meaningful_and_realizable": "realizable", "exact_binary_receipt_status": "generator_6k_admitted", "bounds_parity_with_reference_spec": "exact_match"},
         },
         {
@@ -2092,11 +2226,11 @@ def collect_theorems_and_bounds(repo: Path) -> Dict[str, Any]:
 # Full Inventory Assembly & Markdown Renderer
 # ---------------------------------------------------------------------------
 
-def build_inventory(repo: Path) -> Dict[str, Any]:
-    hist_idx = build_git_history_index(repo)
+def build_inventory(repo: Path, baseline_rev: str = BASELINE_REV) -> Dict[str, Any]:
+    hist_idx = build_git_history_index(repo, baseline_rev)
     return {
         "schema_version": SCHEMA_VERSION,
-        "baseline_identity": collect_baseline_identity(repo),
+        "baseline_identity": collect_baseline_identity(repo, baseline_rev),
         "verification_and_cli": {
             "verify_sh": collect_verify_suites(repo),
             "public_cli_and_tooling": collect_public_cli_inventory(repo),
@@ -2137,7 +2271,7 @@ def render_markdown(inv: Dict[str, Any]) -> str:
     add("")
     add("### 1.1 Git Baseline & Toolchains")
     add("")
-    add(f"- **HEAD SHA:** `{git_info['head_sha']}` (`{git_info['head_short']}` — {git_info['head_subject']})")
+    add(f"- **Pinned Baseline SHA:** `{git_info['head_sha']}` (`{git_info['head_short']}` — {git_info['head_subject']})")
     add(f"- **Lean Toolchain:** `{tc['lean_toolchain']['value']}` (SHA-256: `{tc['lean_toolchain']['sha256']}`)")
     add(f"- **Lakefile (`lakefile.toml`):** SHA-256 `{tc['lakefile_toml']['sha256']}`")
     add(
@@ -2511,7 +2645,8 @@ def render_markdown(inv: Dict[str, Any]) -> str:
     add("   - `specs/machines/sealed_auction.wrela` (`Map<U64, U64>`, 4-slot canonical cap) vs E2E `sealed_auction_array.wrela` (`Array<U64>[4]`).")
     add("   - `specs/algorithms/graph_shortest_path.wrela` (`GRAPH_N=16`, `adj[256]`) vs standalone `GraphShortestPathProof.lean` (fixed 4-node / 6-edge DAG).")
     add("   - `specs/streams/acoustics_wave.wrela` (`GRID_NODES=64`, `CHUNK_SAMPLES=64`) vs standalone `AcousticsWaveProof.lean` (8-cell single step).")
-    add("   - `specs/algorithms/fixed_sqrt.wrela` (`0 <= x <= 10^6`, error `<= 1/256`): `fixed_sqrt_rv64_exact` holds up to `10^6`, whereas `fixed_sqrt_rv64_spec_precision` (`<= 1/256`) is proved only for `x <= 4.0` (`4 * 65536`).")
+    add("   - `specs/algorithms/randomized_select.wrela` (`xs : Array<U64>[1..1024]`, `expected_steps <= 12*len(xs)+32`, `steps <= 4*len(xs)^2+64`): `rselect_expectedStepsBound` proves `ExpectedStepsBound <= 12*n + 32` over `uniform4Tapes` only for `1 <= len(xs) <= 25` (while `quickselect_general_linear_expected_steps` bounds the abstract recurrence `quickselectRecurrence n <= 4*n <= 12*n + 32` for all `n`), with no compiled RV64 binary.")
+    add("   - _(Note: `specs/algorithms/fixed_sqrt.wrela` is an exact full-domain match: `FixedSqrtProof.lean` proves both exact 1-ULP residual `<= (2*out + 1/65536)/65536` and uniform `<= 1/32` over the entire `[0, 1_000_000]` domain in `<= 163 <= 256` steps via `fixed_sqrt_rv64_realBound`, plus a bonus stricter `<= 1/16384` bound on `[0, 4.0]` via `fixed_sqrt_rv64_spec_precision`.)_")
     add(
         f"4. **Legacy `heads/stdlib` migration surface (`PX-10`):** `HeadSlot::Stdlib` currently stores distilled Lean proof libraries "
         f"(`StdlibManifest` / `ReceiptKind::StdlibAdmission`) across {len(cas['consumers']['legacy_stdlib_head_consumers'])} Rust source/test files "
@@ -2526,9 +2661,11 @@ def render_markdown(inv: Dict[str, Any]) -> str:
 # Verification & CLI Entrypoint
 # ---------------------------------------------------------------------------
 
-def verify_inventory(repo: Path, json_out: Path, md_out: Path) -> None:
-    inv1 = build_inventory(repo)
-    inv2 = build_inventory(repo)
+def verify_inventory(
+    repo: Path, json_out: Path, md_out: Path, baseline_rev: str = BASELINE_REV
+) -> None:
+    inv1 = build_inventory(repo, baseline_rev)
+    inv2 = build_inventory(repo, baseline_rev)
     json1 = json.dumps(inv1, indent=2, sort_keys=True) + "\n"
     json2 = json.dumps(inv2, indent=2, sort_keys=True) + "\n"
     md1 = render_markdown(inv1)
@@ -2618,6 +2755,76 @@ def verify_inventory(repo: Path, json_out: Path, md_out: Path) -> None:
     if c["total_cas_seed_files"] != disk_cas:
         errors.append(f"cas_seed/ count mismatch: {c['total_cas_seed_files']} vs {disk_cas}")
 
+    # Cross-check curated_theorem_bounds_matrix historical_spec & complete coverage of non-vocab specs/
+    spec_by_path = {
+        s["path"]: s for s in inv1["specs_and_seed_fixtures"]["wrela_specs"]
+    }
+    matrix = inv1["theorems_and_bounds"]["curated_theorem_bounds_matrix"]
+    covered_specs: set[str] = set()
+    for row in matrix:
+        ref = row["reference_spec"]
+        covered_specs.add(ref)
+        if ref not in spec_by_path:
+            errors.append(
+                f"Matrix entry {row['id']!r} references unknown spec {ref!r}"
+            )
+        else:
+            expected_hist = spec_by_path[ref]["historical"]["pre_pr6_path"]
+            if row.get("historical_spec") != expected_hist:
+                errors.append(
+                    f"Matrix entry {row['id']!r} historical_spec mismatch: "
+                    f"got {row.get('historical_spec')!r}, expected {expected_hist!r} for {ref!r}"
+                )
+        sec = row.get("secondary_reference_spec")
+        if sec:
+            covered_specs.add(sec)
+            if sec not in spec_by_path:
+                errors.append(
+                    f"Matrix entry {row['id']!r} secondary_reference_spec unknown: {sec!r}"
+                )
+            elif "secondary_historical_spec" in row:
+                exp_sec_hist = spec_by_path[sec]["historical"]["pre_pr6_path"]
+                if row["secondary_historical_spec"] != exp_sec_hist:
+                    errors.append(
+                        f"Matrix entry {row['id']!r} secondary_historical_spec mismatch: "
+                        f"got {row['secondary_historical_spec']!r}, expected {exp_sec_hist!r}"
+                    )
+        for extra_ref in row.get("secondary_reference_specs", []):
+            covered_specs.add(extra_ref)
+            if extra_ref not in spec_by_path:
+                errors.append(
+                    f"Matrix entry {row['id']!r} secondary_reference_specs unknown: {extra_ref!r}"
+                )
+
+    uncovered_ref_specs = sorted(
+        s["path"]
+        for s in inv1["specs_and_seed_fixtures"]["wrela_specs"]
+        if s["tree"] == "specs"
+        and s["spec_kind"] != "vocab"
+        and s["path"] not in covered_specs
+    )
+    if uncovered_ref_specs:
+        errors.append(
+            f"Non-vocab reference specs missing from curated_theorem_bounds_matrix: {uncovered_ref_specs}"
+        )
+
+    # Verify nested generic Array<Fixed<...>>[...] extraction across all 5 affected specs
+    expected_nested_arrays = {
+        "specs/algorithms/ml_scorer.wrela": "Array<Fixed<1000>>[1..64]",
+        "specs/machines/online_bandit.wrela": "Array<Fixed<1000>>[4]",
+        "specs/streams/optics_pbr_cel.wrela": "Array<Fixed<65536>>[256]",
+        "cas_seed/e2e_proofs/domains/optics_pbr_cel_pixel.wrela": "Array<Fixed<65536>>[4]",
+        "specs/vocabs/vocab_physics.wrela": "Array<Fixed<65536>>[4]",
+    }
+    for spath, expected_tb in expected_nested_arrays.items():
+        if spath not in spec_by_path:
+            errors.append(f"Expected nested-generic spec missing: {spath}")
+        elif expected_tb not in spec_by_path[spath]["type_bounds"]:
+            errors.append(
+                f"Nested generic {expected_tb!r} missing from type_bounds of {spath}: "
+                f"{spec_by_path[spath]['type_bounds']}"
+            )
+
     if errors:
         for e in errors:
             print(f"ERROR: {e}", file=sys.stderr)
@@ -2625,11 +2832,12 @@ def verify_inventory(repo: Path, json_out: Path, md_out: Path) -> None:
 
     print(
         "[px00_inventory --verify] PASS: deterministic JSON & Markdown in sync; "
-        f"HEAD={inv1['baseline_identity']['git']['head_short']}; "
+        f"BASELINE={inv1['baseline_identity']['git']['head_short']}; "
         f"core_kernel_id={kid['computed']['core_kernel_id']}; "
         f"runtime_id={kid['computed']['runtime_id']}; "
         f"specs={c['specs_wrela']} (+{c['cas_seed_wrela']} cas_seed .wrela, "
         f"{c['total_cas_seed_files']} total cas_seed files); "
+        f"matrix={len(matrix)} entries (100% non-vocab specs/ covered); "
         f"lean_core={inv1['theorems_and_bounds']['counts']['lean_core_modules']}m, "
         f"lean_targets={inv1['theorems_and_bounds']['counts']['lean_target_modules']}m, "
         f"cas_seed_lean={inv1['theorems_and_bounds']['counts']['cas_seed_lean_files']}f; "
@@ -2646,6 +2854,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Verify determinism, on-disk sync, live identity parity, and completeness.",
     )
+    parser.add_argument(
+        "--baseline-rev",
+        default=BASELINE_REV,
+        help=f"Git revision to treat as the post-separation baseline (default: {BASELINE_REV[:12]}).",
+    )
     args = parser.parse_args(argv)
 
     repo = Path(__file__).resolve().parent.parent
@@ -2653,10 +2866,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     md_out = repo / "docs/expansion/px00_inventory.md"
 
     if args.verify:
-        verify_inventory(repo, json_out, md_out)
+        verify_inventory(repo, json_out, md_out, baseline_rev=args.baseline_rev)
         return 0
 
-    inv = build_inventory(repo)
+    inv = build_inventory(repo, baseline_rev=args.baseline_rev)
     json_str = json.dumps(inv, indent=2, sort_keys=True) + "\n"
     md_str = render_markdown(inv)
 

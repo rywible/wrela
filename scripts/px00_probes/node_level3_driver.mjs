@@ -68,6 +68,13 @@ function partitionHosts(H, W) {
   return slices;
 }
 
+function publishIfCommitted(currentGen, expectedGen, completedWorkers, workerCount, outSlice) {
+  if (currentGen !== expectedGen || completedWorkers !== workerCount) {
+    return null;
+  }
+  return outSlice;
+}
+
 function assertDisjointRegions(slices, numRows, mode) {
   if (mode !== "shared_regions_v1") return true;
   const intervals = [];
@@ -183,7 +190,18 @@ async function runSingleMode({ mode, profile, wasmBytes, H, J, W, rounds, avail,
   let totalMatches = 0n;
   const tGather0 = performance.now();
   if (mode === "shared_regions_v1") {
-    const outView = new Uint8Array(sharedMem.buffer, OUT_BASE, H * J);
+    const outView = publishIfCommitted(
+      Atomics.load(ctrl, 4),
+      generation,
+      Atomics.load(ctrl, 2),
+      W,
+      new Uint8Array(sharedMem.buffer, OUT_BASE, H * J)
+    );
+    if (outView === null) {
+      throw new Error(
+        `publishIfCommitted rejected committed run: gen=${Atomics.load(ctrl, 4)} expected=${generation} done=${Atomics.load(ctrl, 2)}/${W}`
+      );
+    }
     // Hash directly over the frozen shared backing (copy-free gather verification)
     const hash = crypto.createHash("sha256");
     // Feed in 1 MiB chunks because Node crypto rejects SharedArrayBuffer directly in some versions
@@ -347,9 +365,34 @@ async function runForcedCancellationTest(wasmBytes, H, J, avail, req) {
   const exitCodes = await Promise.all(exitPromises);
   const tCancel1 = performance.now();
 
-  // Verify zero partial output published & scrub/discard quarantined backing
-  const publishedOutput = null;
-  new Uint8Array(sharedMem.buffer, OUT_BASE, Math.min(4096, H * J)).fill(0);
+  // Evaluate real publication gate: must reject because generation changed AND completedWorkers < W
+  const completedAfterCancel = Atomics.load(ctrl, 2);
+  const currentGenAfterCancel = Atomics.load(ctrl, 4);
+  const publishedOutput = publishIfCommitted(
+    currentGenAfterCancel,
+    invalidatedGeneration,
+    completedAfterCancel,
+    W,
+    new Uint8Array(sharedMem.buffer, OUT_BASE, H * J)
+  );
+  if (publishedOutput !== null) {
+    throw new Error("Publication gate failed to reject cancelled generation");
+  }
+
+  // Scrub the ENTIRE shared backing and verify every 64-bit word is zero before discarding
+  const fullBacking = new Uint8Array(sharedMem.buffer);
+  const scrubbedBytes = fullBacking.byteLength;
+  fullBacking.fill(0);
+  let nonZeroWordsAfterScrub = 0;
+  const fullBackingU64 = new BigUint64Array(sharedMem.buffer);
+  for (let idx = 0; idx < fullBackingU64.length; idx++) {
+    if (fullBackingU64[idx] !== 0n) {
+      nonZeroWordsAfterScrub += 1;
+    }
+  }
+  if (nonZeroWordsAfterScrub !== 0) {
+    throw new Error(`Scrub verification failed: ${nonZeroWordsAfterScrub} non-zero u64 words remain`);
+  }
   sharedMem = null;
 
   // Verify fresh generation succeeds cleanly after teardown
@@ -370,13 +413,21 @@ async function runForcedCancellationTest(wasmBytes, H, J, avail, req) {
     workers_spawned: W,
     active_at_cancel: Atomics.load(ctrl, 3),
     completed_before_cancel: doneBeforeCancel,
+    completed_after_cancel: completedAfterCancel,
     invalidated_generation: invalidatedGeneration,
     new_generation: activeGeneration,
+    generation_mismatch_at_gate: currentGenAfterCancel !== invalidatedGeneration,
+    incomplete_workers_at_gate: completedAfterCancel < W,
     terminate_join_ms: tCancel1 - tCancel0,
     exit_codes: exitCodes,
     all_workers_joined: exitCodes.length === W,
     partial_output_published: publishedOutput !== null,
-    backing_scrubbed_and_discarded: sharedMem === null,
+    scrubbed_bytes: scrubbedBytes,
+    non_zero_words_after_scrub: nonZeroWordsAfterScrub,
+    backing_scrubbed_and_discarded:
+      scrubbedBytes === SHARED_PAGES * 65536 &&
+      nonZeroWordsAfterScrub === 0 &&
+      sharedMem === null,
     fresh_generation_recovery_ok:
       postCancelRun.backing_identity_all_ok && postCancelRun.generation === activeGeneration,
   };
