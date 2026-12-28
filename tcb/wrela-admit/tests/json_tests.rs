@@ -11,10 +11,7 @@ fn roundtrip_nested_and_canonical_key_order() {
             "nested",
             JsonValue::Array(vec![
                 JsonValue::Str("hello\n\"world\"\\/\t\x01".to_string()),
-                JsonValue::object(vec![
-                    ("b", JsonValue::Uint(2)),
-                    ("a", JsonValue::Uint(1)),
-                ]),
+                JsonValue::object(vec![("b", JsonValue::Uint(2)), ("a", JsonValue::Uint(1))]),
             ]),
         ),
     ]);
@@ -35,7 +32,8 @@ fn roundtrip_nested_and_canonical_key_order() {
 
 #[test]
 fn parses_unicode_escapes_and_surrogate_pairs() {
-    let raw = r#"{"greek":"\u03bb","emoji":"\uD83D\uDE80","neg_min":-9223372036854775808,"zero":0}"#;
+    let raw =
+        r#"{"greek":"\u03bb","emoji":"\uD83D\uDE80","neg_min":-9223372036854775808,"zero":0}"#;
     let parsed = parse_json(raw).expect("unicode escapes should parse");
     assert_eq!(parsed.get("greek").and_then(JsonValue::as_str), Some("λ"));
     assert_eq!(parsed.get("emoji").and_then(JsonValue::as_str), Some("🚀"));

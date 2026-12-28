@@ -892,7 +892,11 @@ deploy s8 { budget steps <= 128 }
     assert!(err_ow.contains("machineDomain"), "got: {err_ow}");
 
     let ledger_path = repo.join("l4.wrela");
-    fs::write(&ledger_path, include_str!("../../../specs/ledger.wrela")).unwrap();
+    fs::write(
+        &ledger_path,
+        include_str!("../../../specs/machines/ledger.wrela"),
+    )
+    .unwrap();
     let (ledger_bytes, ledger_checked) = load_and_check_spec(&ledger_path, &repo).unwrap();
     let ledger_receipt = AdmissionReceipt::new(
         ReceiptBody {
@@ -1162,13 +1166,21 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     ];
 
     let ledger_path = repo.join("ledger.wrela");
-    fs::write(&ledger_path, include_str!("../../../specs/ledger.wrela")).unwrap();
+    fs::write(
+        &ledger_path,
+        include_str!("../../../specs/machines/ledger.wrela"),
+    )
+    .unwrap();
     let (_, ledger_checked) = load_and_check_spec(&ledger_path, &repo).unwrap();
     assert_eq!(representative_n_for_spec(&ledger_checked), 4);
     assert_eq!(min_n_for_spec(&ledger_checked), 4);
 
     let seats_path = repo.join("seats.wrela");
-    fs::write(&seats_path, include_str!("../../../specs/seats.wrela")).unwrap();
+    fs::write(
+        &seats_path,
+        include_str!("../../../specs/machines/seats.wrela"),
+    )
+    .unwrap();
     let (_, seats_checked) = load_and_check_spec(&seats_path, &repo).unwrap();
     assert_eq!(representative_n_for_spec(&seats_checked), 1);
     assert_eq!(min_n_for_spec(&seats_checked), 1);
@@ -1176,7 +1188,7 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     let argmin_path = repo.join("argmin.wrela");
     fs::write(
         &argmin_path,
-        include_str!("../../../specs/search_argmin.wrela"),
+        include_str!("../../../specs/algorithms/search_argmin.wrela"),
     )
     .unwrap();
     let (_, argmin_checked) = load_and_check_spec(&argmin_path, &repo).unwrap();

@@ -481,9 +481,7 @@ impl<'a> Lexer<'a> {
             }
 
             // Three-character operator: `<->`
-            if b == b'<'
-                && self.peek_byte_at(1) == Some(b'-')
-                && self.peek_byte_at(2) == Some(b'>')
+            if b == b'<' && self.peek_byte_at(1) == Some(b'-') && self.peek_byte_at(2) == Some(b'>')
             {
                 self.advance_ascii();
                 self.advance_ascii();
@@ -1011,7 +1009,10 @@ impl<'a> Lexer<'a> {
                             return Err(LexError {
                                 span: Span::new(esc_line, esc_col, esc_pos, 1),
                                 kind: LexErrorKind::InvalidEscape,
-                                message: format!("unsupported escape sequence '\\{}'", esc_b as char),
+                                message: format!(
+                                    "unsupported escape sequence '\\{}'",
+                                    esc_b as char
+                                ),
                             });
                         }
                     }

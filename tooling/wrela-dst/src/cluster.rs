@@ -14,7 +14,7 @@
 //!   intersection) OR causal `happens-before` partial order, global state conservation/invariants,
 //!   and bit-for-bit identical SHA-256 `trace_digest` on repeated runs with the same seed!
 //! - Supports both the built-in BFT payment cluster state machine (matching
-//!   `specs/v4/bft_payment_cluster.wrela`) and real verified RV64IM binaries executed per honest
+//!   `specs/machines/bft_payment_cluster.wrela`) and real verified RV64IM binaries executed per honest
 //!   node via `wrela_admit::elf::run_verified_binary`.
 
 use std::cmp::{Ordering, Reverse};
@@ -195,7 +195,7 @@ impl ConsistencyModel {
 /// Execution backend run by each honest cluster node upon quorum-certified commit.
 #[derive(Debug, Clone)]
 pub enum ClusterNodeBackend {
-    /// Built-in quorum-replicated BFT payment ledger matching `specs/v4/bft_payment_cluster.wrela`:
+    /// Built-in quorum-replicated BFT payment ledger matching `specs/machines/bft_payment_cluster.wrela`:
     /// 16 durable balances conserving `1_000_000` plus durable WAL + ephemeral working state.
     BftPaymentLedger,
     /// Real verified RV64IM binary executed via `wrela_admit::elf::run_verified_binary` on every

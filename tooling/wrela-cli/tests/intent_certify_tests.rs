@@ -183,7 +183,7 @@ fn cli_probe_badge_honesty_and_certify_lean() {
     // 1. Default `wrela probe` without `--certify-lean`: ZERO `[PROVED]` badges
     let out_uncert = run_wrela(&[
         "probe",
-        "specs/search_argmin.wrela",
+        "specs/algorithms/search_argmin.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -206,7 +206,7 @@ fn cli_probe_badge_honesty_and_certify_lean() {
     // 2. `wrela probe --certify-lean`: real `bwrap` + Lean 4 awards `[PROVED]`
     let out_cert = run_wrela(&[
         "probe",
-        "specs/search_argmin.wrela",
+        "specs/algorithms/search_argmin.wrela",
         "--certify-lean",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
@@ -237,7 +237,7 @@ fn cli_probe_badge_honesty_and_certify_lean() {
     // 3. Human-readable summary surfaces badges and Lean certification counts cleanly
     let out_human = run_wrela(&[
         "probe",
-        "specs/search_argmin.wrela",
+        "specs/algorithms/search_argmin.wrela",
         "--certify-lean",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
@@ -267,11 +267,11 @@ fn cli_imply_badge_honesty_and_certify_lean() {
     let cas_dir = tmp.join(".cas");
     fs::create_dir_all(&cas_dir).unwrap();
 
-    // 1. `wrela imply specs/v3/sealed_auction.wrela --json` (no --certify-lean):
+    // 1. `wrela imply specs/machines/sealed_auction.wrela --json` (no --certify-lean):
     //    inductive_invariant / irreversible_latch / monotonic_state MUST be [SMT-UNSAT-CORE], NEVER [PROVED].
     let out_auc = run_wrela(&[
         "imply",
-        "specs/v3/sealed_auction.wrela",
+        "specs/machines/sealed_auction.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -286,7 +286,11 @@ fn cli_imply_badge_honesty_and_certify_lean() {
     let json_auc = parse_stdout_json(&out_auc, "imply_sealed_auction_uncert");
     assert_zero_proved_badges(&json_auc, "imply_sealed_auction_uncert");
     let implications = json_auc.req_array("implications").unwrap();
-    for cat in ["inductive_invariant", "irreversible_latch", "monotonic_state"] {
+    for cat in [
+        "inductive_invariant",
+        "irreversible_latch",
+        "monotonic_state",
+    ] {
         assert!(
             implications.iter().any(|i| {
                 i.get("category").and_then(JsonValue::as_str) == Some(cat)
@@ -297,11 +301,11 @@ fn cli_imply_badge_honesty_and_certify_lean() {
     }
     assert!(!scratch_dir.exists());
 
-    // 2. `wrela imply specs/v4/bft_payment_cluster.wrela --json` (no --certify-lean):
+    // 2. `wrela imply specs/machines/bft_payment_cluster.wrela --json` (no --certify-lean):
     //    value_conservation MUST be [SMT-UNSAT-CORE], ZERO [PROVED] badges.
     let out_bft = run_wrela(&[
         "imply",
-        "specs/v4/bft_payment_cluster.wrela",
+        "specs/machines/bft_payment_cluster.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -312,23 +316,19 @@ fn cli_imply_badge_honesty_and_certify_lean() {
     let json_bft = parse_stdout_json(&out_bft, "imply_bft_uncert");
     assert_zero_proved_badges(&json_bft, "imply_bft_uncert");
     assert!(
-        json_bft
-            .req_array("implications")
-            .unwrap()
-            .iter()
-            .any(|i| {
-                i.get("category").and_then(JsonValue::as_str) == Some("value_conservation")
-                    && i.get("badge").and_then(JsonValue::as_str) == Some("[SMT-UNSAT-CORE]")
-            }),
+        json_bft.req_array("implications").unwrap().iter().any(|i| {
+            i.get("category").and_then(JsonValue::as_str) == Some("value_conservation")
+                && i.get("badge").and_then(JsonValue::as_str) == Some("[SMT-UNSAT-CORE]")
+        }),
         "expected value_conservation downgraded to [SMT-UNSAT-CORE]"
     );
     assert!(!scratch_dir.exists());
 
-    // 3. `wrela imply cas_seed/cheats/v3/secret_branch_leak.wrela`:
+    // 3. `wrela imply cas_seed/cheats/extended/secret_branch_leak.wrela`:
     //    without `--certify-lean` -> 0 `[PROVED]`; with `--certify-lean` -> real `bwrap` + Lean 4 `[PROVED]`.
     let out_leak_uncert = run_wrela(&[
         "imply",
-        "cas_seed/cheats/v3/secret_branch_leak.wrela",
+        "cas_seed/cheats/extended/secret_branch_leak.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -342,7 +342,7 @@ fn cli_imply_badge_honesty_and_certify_lean() {
 
     let out_leak_cert = run_wrela(&[
         "imply",
-        "cas_seed/cheats/v3/secret_branch_leak.wrela",
+        "cas_seed/cheats/extended/secret_branch_leak.wrela",
         "--certify-lean",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
@@ -377,11 +377,11 @@ fn cli_lint_spec_badge_honesty_and_certify_lean() {
     let cas_dir = tmp.join(".cas");
     fs::create_dir_all(&cas_dir).unwrap();
 
-    // 1. `wrela lint-spec cas_seed/cheats/v3/garden_of_eden.wrela --json` WITHOUT `--certify-lean`:
+    // 1. `wrela lint-spec cas_seed/cheats/extended/garden_of_eden.wrela --json` WITHOUT `--certify-lean`:
     //    inductively unreachable `eden_backdoor` MUST emit `[SMT-UNSAT-CORE]`, ZERO `[PROVED]`.
     let out_goe_uncert = run_wrela(&[
         "lint-spec",
-        "cas_seed/cheats/v3/garden_of_eden.wrela",
+        "cas_seed/cheats/extended/garden_of_eden.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -407,11 +407,11 @@ fn cli_lint_spec_badge_honesty_and_certify_lean() {
     );
     assert!(!scratch_dir.exists());
 
-    // 2. `wrela lint-spec cas_seed/cheats/v3/garden_of_eden.wrela --certify-lean --json`:
+    // 2. `wrela lint-spec cas_seed/cheats/extended/garden_of_eden.wrela --certify-lean --json`:
     //    real `bwrap` + Lean 4 certifies `eden_backdoor` and `step` and awards `[PROVED]`.
     let out_goe_cert = run_wrela(&[
         "lint-spec",
-        "cas_seed/cheats/v3/garden_of_eden.wrela",
+        "cas_seed/cheats/extended/garden_of_eden.wrela",
         "--certify-lean",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
@@ -436,10 +436,10 @@ fn cli_lint_spec_badge_honesty_and_certify_lean() {
     );
     assert!(!scratch_dir.exists());
 
-    // 3. `wrela lint-spec specs/seats.wrela` WITHOUT vs WITH `--certify-lean`:
+    // 3. `wrela lint-spec specs/machines/seats.wrela` WITHOUT vs WITH `--certify-lean`:
     let out_seats_uncert = run_wrela(&[
         "lint-spec",
-        "specs/seats.wrela",
+        "specs/machines/seats.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -457,7 +457,7 @@ fn cli_lint_spec_badge_honesty_and_certify_lean() {
 
     let out_seats_cert = run_wrela(&[
         "lint-spec",
-        "specs/seats.wrela",
+        "specs/machines/seats.wrela",
         "--certify-lean",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),

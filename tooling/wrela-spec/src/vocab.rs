@@ -258,36 +258,51 @@ pub struct ResolvedVocabs {
     pub disk_source_paths: Vec<PathBuf>,
 }
 
-/// Scans `dir` for `vocab_*.wrela` (and `<lowercase>.wrela`) files, parsing every `vocab` block
-/// into a deterministic `BTreeMap`.
+/// Scans `dir` (and adjacent `vocabs/` directories) for `vocab_*.wrela` files, parsing every
+/// `vocab` block into a deterministic `BTreeMap`.
+///
+/// Precedence order (first match wins via `entry(...).or_insert(...)`):
+/// 1. `dir` itself (sibling overrides in tests and standalone directories win),
+/// 2. `dir.join("vocabs")` (when `dir` is a spec root such as `specs/`),
+/// 3. `dir.parent().map(|p| p.join("vocabs"))` (when `dir` is a domain folder such as
+///    `specs/machines/` or `specs/streams/`, resolving `specs/vocabs/vocab_*.wrela`).
 fn load_disk_vocabs_from_dir(
     dir: &Path,
 ) -> Result<BTreeMap<String, (VocabBlock, PathBuf)>, SpecError> {
     let mut found = BTreeMap::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(found);
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension().and_then(|s| s.to_str()) == Some("wrela")
-                && p.file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.starts_with("vocab_"))
-        })
-        .collect();
-    paths.sort();
+    let mut search_dirs: Vec<PathBuf> = vec![dir.to_path_buf(), dir.join("vocabs")];
+    if let Some(parent) = dir.parent() {
+        search_dirs.push(parent.join("vocabs"));
+    }
 
-    for path in paths {
-        let Ok(src) = fs::read_to_string(&path) else {
+    for candidate_dir in search_dirs {
+        let Ok(entries) = fs::read_dir(&candidate_dir) else {
             continue;
         };
-        let parsed = parse_source(&src)?;
-        for item in parsed.items {
-            if let TopItem::Vocab(vb) = item {
-                found.insert(vb.name.node.clone(), (vb, path.clone()));
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().and_then(|s| s.to_str()) == Some("wrela")
+                    && p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.starts_with("vocab_"))
+            })
+            .collect();
+        paths.sort();
+
+        for path in paths {
+            let Ok(src) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let parsed = parse_source(&src)?;
+            for item in parsed.items {
+                if let TopItem::Vocab(vb) = item {
+                    found
+                        .entry(vb.name.node.clone())
+                        .or_insert((vb, path.clone()));
+                }
             }
         }
     }

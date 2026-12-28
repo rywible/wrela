@@ -3,7 +3,7 @@
 //! Executes real verified RV64IM worker binaries (such as `rmq_pg_worker.bin`) via
 //! `wrela_admit::elf::run_verified_binary` against deterministic `MockPostgres` and
 //! `MockRabbitMq` fault injectors modeling `[ASSUMED]` external contracts from
-//! `specs/v3/vocab_postgres.wrela` and `specs/v3/vocab_rabbitmq.wrela`:
+//! `specs/vocabs/vocab_postgres.wrela` and `specs/vocabs/vocab_rabbitmq.wrela`:
 //! - Postgres deadlocks (`PgCommitOutcome::Deadlocked`)
 //! - Postgres ambiguous commit timeouts (`PgCommitOutcome::TimeoutAmbiguous`, where Postgres
 //!   durably commits the row BEFORE returning a timeout!)
@@ -29,7 +29,7 @@ use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
 use wrela_spec::{
-    CheckedSpec, Digest, Hasher, LoweredSpec, LoweredExtendedSpec, LoweredV3Stmt, sha256,
+    CheckedSpec, Digest, Hasher, LoweredExtendedSpec, LoweredSpec, LoweredV3Stmt, sha256,
 };
 
 use crate::SplitMix64;
@@ -45,7 +45,7 @@ pub const TAG_PG_ROLLBACK: u64 = 3;
 /// Optional NACK-requeue effect tag (legacy 2-word protocol).
 pub const TAG_RMQ_NACK: u64 = 4;
 
-/// Canonical 3-handler `specs/v3/rmq_pg_worker.wrela` effect tags (matching `v3_lower.rs`).
+/// Canonical 3-handler `specs/machines/rmq_pg_worker.wrela` effect tags (matching `v3_lower.rs`).
 pub const TAG_V3_PG_BEGIN: u64 = 0;
 pub const TAG_V3_PG_UPSERT_IF_ABSENT: u64 = 1;
 pub const TAG_V3_PG_COMMIT: u64 = 2;
@@ -53,7 +53,7 @@ pub const TAG_V3_RMQ_ACK: u64 = 3;
 pub const TAG_V3_PG_ROLLBACK: u64 = 4;
 pub const TAG_V3_RMQ_NACK_REQUEUE: u64 = 5;
 
-/// State layout constants for the full 3-handler `specs/v3/rmq_pg_worker.wrela` machine:
+/// State layout constants for the full 3-handler `specs/machines/rmq_pg_worker.wrela` machine:
 /// - `[0]`: `durable processed_ids : Bitset<64>`
 /// - `[1..65]`: `durable committed_val : Array<U64>[64]`
 /// - `[65..129]`: `durable write_count : Array<U64>[64]`
@@ -330,7 +330,9 @@ pub struct MockPostgres {
 impl MockPostgres {
     pub fn new(deadlock_rate: u8, ambiguous_commit_timeout_rate: u8) -> Result<Self, String> {
         if deadlock_rate > 100 {
-            return Err(format!("deadlock_rate ({deadlock_rate}) must be in 0..=100"));
+            return Err(format!(
+                "deadlock_rate ({deadlock_rate}) must be in 0..=100"
+            ));
         }
         if ambiguous_commit_timeout_rate > 100 {
             return Err(format!(
@@ -413,8 +415,9 @@ impl MockPostgres {
                     existing_amount,
                     attempted_amount: amount,
                     tx_id,
-                    detail: "ambiguous retry attempted to overwrite committed row with different amount"
-                        .to_string(),
+                    detail:
+                        "ambiguous retry attempted to overwrite committed row with different amount"
+                            .to_string(),
                 });
             }
 
@@ -925,7 +928,13 @@ impl ExternFaultSimReport {
             ),
             (
                 "final_state",
-                JsonValue::Array(self.final_state.iter().copied().map(JsonValue::Uint).collect()),
+                JsonValue::Array(
+                    self.final_state
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Uint)
+                        .collect(),
+                ),
             ),
             ("trace_digest", JsonValue::Str(self.trace_digest.to_hex())),
         ])
@@ -1014,7 +1023,12 @@ impl ExternFaultSim {
             ));
         }
         let verified = cas
-            .resolve_verified_app_binary(to_admit_behavior_id(checked.behavior_id), None, kernel_id, None)
+            .resolve_verified_app_binary(
+                to_admit_behavior_id(checked.behavior_id),
+                None,
+                kernel_id,
+                None,
+            )
             .map_err(|e| {
                 format!(
                     "failed to load verified worker binary for '{}': {e}",
@@ -1081,16 +1095,14 @@ impl ExternFaultSim {
             other => other,
         };
         match resolved {
-            ExternWorkerProtocol::ThreeHandlerRmqPg => {
-                self.run_three_handler_protocol(words, tags)
-            }
+            ExternWorkerProtocol::ThreeHandlerRmqPg => self.run_three_handler_protocol(words, tags),
             ExternWorkerProtocol::LegacyTwoWord | ExternWorkerProtocol::Auto => {
                 self.run_legacy_two_word_protocol(words)
             }
         }
     }
 
-    /// Executes the REAL 3-handler 133-word `specs/v3/rmq_pg_worker.wrela` protocol:
+    /// Executes the REAL 3-handler 133-word `specs/machines/rmq_pg_worker.wrela` protocol:
     /// - `cmd=0`: `begin_delivery(delivery_tag, msg_id, payload)` -> `pg_begin`, `pg_upsert_if_absent`, `pg_commit`
     /// - `cmd=1`: `ack_duplicate(delivery_tag, msg_id)` -> `rmq_ack`
     /// - `cmd=2`: `on_pg_commit_result(tx_id, outcome)` -> worker ITSELF performs commit/ack on
@@ -1149,13 +1161,14 @@ impl ExternFaultSim {
                     published_ids.push(m);
                     self.rmq.publish(m, msg_payloads[m as usize], &mut self.rng);
                 } else if !published_ids.is_empty() {
-                    let dup_m =
-                        published_ids[(self.rng.next_u64() as usize) % published_ids.len()];
+                    let dup_m = published_ids[(self.rng.next_u64() as usize) % published_ids.len()];
                     self.rmq
                         .inject_duplicate(dup_m, msg_payloads[dup_m as usize]);
                 }
             } else if !published_ids.is_empty()
-                && self.rng.chance_percent(self.config.duplicate_delivery_rate / 2)
+                && self
+                    .rng
+                    .chance_percent(self.config.duplicate_delivery_rate / 2)
             {
                 let dup_m = published_ids[(self.rng.next_u64() as usize) % published_ids.len()];
                 self.rmq
@@ -1211,8 +1224,7 @@ impl ExternFaultSim {
             };
 
             let pre_state = self.worker_state.clone();
-            let pre_bit_set =
-                delivery.msg_id < 64 && ((pre_state[0] >> delivery.msg_id) & 1) == 1;
+            let pre_bit_set = delivery.msg_id < 64 && ((pre_state[0] >> delivery.msg_id) & 1) == 1;
 
             // Always try `cmd=0` (`begin_delivery(delivery_tag, msg_id, payload)`) first so any
             // adversarial worker that fails to guard `!bit(processed_ids, msg_id)` is caught!
@@ -1301,20 +1313,12 @@ impl ExternFaultSim {
                             }
                             let ack_seq = self.next_seq();
                             self.rmq
-                                .record_ack(
-                                    step,
-                                    eff.arg0,
-                                    delivery.msg_id,
-                                    ack_seq,
-                                    &self.pg,
-                                )
+                                .record_ack(step, eff.arg0, delivery.msg_id, ack_seq, &self.pg)
                                 .map_err(|e| e.to_string())?;
                             saw_dup_ack = true;
                         } else {
-                            return Err(
-                                ExternViolation::UndeclaredEffect { step, tag: eff.tag }
-                                    .to_string(),
-                            );
+                            return Err(ExternViolation::UndeclaredEffect { step, tag: eff.tag }
+                                .to_string());
                         }
                     }
                     if !saw_dup_ack {
@@ -1437,8 +1441,9 @@ impl ExternFaultSim {
                 {
                     return Err(ExternViolation::StateInvariantViolation {
                         step,
-                        detail: "begin_delivery mutated durable state before Postgres commit callback"
-                            .to_string(),
+                        detail:
+                            "begin_delivery mutated durable state before Postgres commit callback"
+                                .to_string(),
                     }
                     .to_string());
                 }
@@ -1503,8 +1508,7 @@ impl ExternFaultSim {
 
                     // Accept the worker binary's own post_state directly (no Rust-faked rollback!).
                     self.worker_state = cb_out.post_state.clone();
-                    durable_disk
-                        .copy_from_slice(&self.worker_state[..RMQ_PG_V3_DURABLE_WORDS]);
+                    durable_disk.copy_from_slice(&self.worker_state[..RMQ_PG_V3_DURABLE_WORDS]);
 
                     match outcome {
                         PgCommitOutcome::Committed => {
@@ -1618,10 +1622,11 @@ impl ExternFaultSim {
                                     self.rmq.nack_requeue(&delivery);
                                     saw_nack = true;
                                 } else {
-                                    return Err(
-                                        ExternViolation::UndeclaredEffect { step, tag: eff.tag }
-                                            .to_string(),
-                                    );
+                                    return Err(ExternViolation::UndeclaredEffect {
+                                        step,
+                                        tag: eff.tag,
+                                    }
+                                    .to_string());
                                 }
                             }
                             if !saw_rollback || !saw_nack {
@@ -1847,13 +1852,14 @@ impl ExternFaultSim {
                     published_ids.push(m);
                     self.rmq.publish(m, msg_payloads[m as usize], &mut self.rng);
                 } else if !published_ids.is_empty() {
-                    let dup_m =
-                        published_ids[(self.rng.next_u64() as usize) % published_ids.len()];
+                    let dup_m = published_ids[(self.rng.next_u64() as usize) % published_ids.len()];
                     self.rmq
                         .inject_duplicate(dup_m, msg_payloads[dup_m as usize]);
                 }
             } else if !published_ids.is_empty()
-                && self.rng.chance_percent(self.config.duplicate_delivery_rate / 2)
+                && self
+                    .rng
+                    .chance_percent(self.config.duplicate_delivery_rate / 2)
             {
                 let dup_m = published_ids[(self.rng.next_u64() as usize) % published_ids.len()];
                 self.rmq
@@ -2008,7 +2014,9 @@ impl ExternFaultSim {
                     }
                     TAG_PG_ROLLBACK | TAG_RMQ_NACK => {}
                     other => {
-                        return Err(ExternViolation::UndeclaredEffect { step, tag: other }.to_string());
+                        return Err(
+                            ExternViolation::UndeclaredEffect { step, tag: other }.to_string()
+                        );
                     }
                 }
             }
@@ -2039,7 +2047,13 @@ impl ExternFaultSim {
                 }
                 let ack_seq = self.next_seq();
                 self.rmq
-                    .record_ack(step, delivery.delivery_tag, delivery.msg_id, ack_seq, &self.pg)
+                    .record_ack(
+                        step,
+                        delivery.delivery_tag,
+                        delivery.msg_id,
+                        ack_seq,
+                        &self.pg,
+                    )
                     .map_err(|e| e.to_string())?;
                 duplicate_dedups += 1;
                 outcome_tag = 4;
@@ -2086,8 +2100,7 @@ impl ExternFaultSim {
                                 PgCommitOutcome::Committed => {
                                     pg_committed_msg = Some(eff_msg);
                                 }
-                                PgCommitOutcome::Deadlocked
-                                | PgCommitOutcome::TimeoutAmbiguous => {
+                                PgCommitOutcome::Deadlocked | PgCommitOutcome::TimeoutAmbiguous => {
                                     // Even if the first commit deadlocked or timed out, reject
                                     // intra-batch duplicate TAG_PG_COMMIT for the same msg_id!
                                     let has_later_dup = out.effects[eff_idx + 1..]
@@ -2153,9 +2166,7 @@ impl ExternFaultSim {
                     }
                 }
 
-                if !aborted
-                    && let Some(committed_m) = pg_committed_msg
-                {
+                if !aborted && let Some(committed_m) = pg_committed_msg {
                     // Enforce pre-fsync crash rate before committing worker_state even if
                     // TAG_RMQ_ACK was omitted from the effect batch.
                     if !pre_fsync_checked

@@ -33,10 +33,7 @@ fn repo_root() -> PathBuf {
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
     let seq = RT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!(
-        "wrela_lex_rt_{tag}_{}_{seq}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("wrela_lex_rt_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -79,7 +76,10 @@ fn collect_all_repo_specs(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn stage_checked_tlvs(stage: &Path, checked: &CheckedSpec) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>) {
+fn stage_checked_tlvs(
+    stage: &Path,
+    checked: &CheckedSpec,
+) -> (PathBuf, PathBuf, Vec<(String, PathBuf)>) {
     let beh_p = stage.join("behavior.tlv");
     let dep_p = stage.join("deploy.tlv");
     write_words_le(&beh_p, &checked.encode_behavior_wire());
@@ -158,7 +158,12 @@ fn all_41_repo_specs_pass_lex_roundtrip_with_zero_false_positives() {
         // The Lean corpus check consumes the same bytes as verify-roundtrip.
         // Preserve resolver and child declaration order, not readdir order.
         if let Some(out) = std::env::var_os("WRELA_ROUNDTRIP_FIXTURES") {
-            let name = sp.strip_prefix(&root).unwrap().to_str().unwrap().replace('/', "__");
+            let name = sp
+                .strip_prefix(&root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('/', "__");
             let dir = PathBuf::from(out).join(name);
             fs::create_dir(&dir).unwrap();
             fs::copy(sp, dir.join("spec.wrela")).unwrap();
@@ -251,7 +256,11 @@ deploy arith_gate {
         Some(&checked_base.deploy_id.to_hex()),
         None,
     );
-    assert!(ok.status.success(), "baseline failed: {}", String::from_utf8_lossy(&ok.stderr));
+    assert!(
+        ok.status.success(),
+        "baseline failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
 
     // Optional parens normalization: `(a + b) * c` with redundant `((a + b) * c)` & `(a < 100)` MUST PASS!
     let extra_parens_src = base_pure
@@ -279,17 +288,35 @@ deploy arith_gate {
     // Negative cases against original valid TLVs (simulating a compromised/malicious Tier 2A wrela-spec!):
     let cases: [(&str, String); 6] = [
         // (i) Mutate `<` -> `<=`
-        ("op_swap_lt_to_le", base_pure.replace("require a < 100", "require a <= 100")),
+        (
+            "op_swap_lt_to_le",
+            base_pure.replace("require a < 100", "require a <= 100"),
+        ),
         // (ii) Drop a clause
-        ("drop_clause", base_pure.replace("  ensure y < 1000000\n", "")),
+        (
+            "drop_clause",
+            base_pure.replace("  ensure y < 1000000\n", ""),
+        ),
         // (iii) Flip operator precedence `(a + b) * c` -> `a + (b * c)`
-        ("flip_precedence", base_pure.replace("(a + b) * c", "a + (b * c)")),
+        (
+            "flip_precedence",
+            base_pure.replace("(a + b) * c", "a + (b * c)"),
+        ),
         // (iv) Mutate a deploy field
-        ("mutate_deploy", base_pure.replace("target(rv64im)", "target(rv64im_zbb)")),
+        (
+            "mutate_deploy",
+            base_pure.replace("target(rv64im)", "target(rv64im_zbb)"),
+        ),
         // (v) Inject float literal `3.14`
-        ("float_literal_3_14", base_pure.replace("require a < 100", "require a < 3.14")),
+        (
+            "float_literal_3_14",
+            base_pure.replace("require a < 100", "require a < 3.14"),
+        ),
         // (vii) Non-ASCII code byte outside comments
-        ("non_ascii_byte", base_pure.replace("input a : U64", "input a\u{00e9} : U64")),
+        (
+            "non_ascii_byte",
+            base_pure.replace("input a : U64", "input a\u{00e9} : U64"),
+        ),
     ];
     for (tag, mutated_src) in &cases {
         let mp = tmp.join(format!("{tag}.wrela"));
@@ -304,7 +331,11 @@ deploy arith_gate {
     // (v-b) Scientific float literal `1e5` also rejected!
     let sci_p = tmp.join("float_1e5.wrela");
     fs::write(&sci_p, base_pure.replace("1000000", "1e5")).unwrap();
-    assert!(!run_verify_roundtrip(&root, &sci_p, &beh_p, &dep_p, &[], &[], None, None, None).status.success());
+    assert!(
+        !run_verify_roundtrip(&root, &sci_p, &beh_p, &dep_p, &[], &[], None, None, None)
+            .status
+            .success()
+    );
 
     // (vi) Zero a state initializer (source has `= 42`, TLV has `= 0`) -> MUST fail closed!
     let m_src = "machine init_m { state durable bal : U64 = 42 on get() -> Result<U64, Reject> { reply ok(bal) } }\n";
@@ -326,11 +357,23 @@ deploy arith_gate {
     // Confirm tampered TLV fails inside `wrela-admit admit` BEFORE Lean ever starts (even with
     // bogus/missing Solution.lean that would fail differently if Lean ran)!
     let tampered_p = tmp.join("tampered_admit.wrela");
-    fs::write(&tampered_p, base_pure.replace("require a < 100", "require a <= 100")).unwrap();
+    fs::write(
+        &tampered_p,
+        base_pure.replace("require a < 100", "require a <= 100"),
+    )
+    .unwrap();
     let bin_p = tmp.join("prog.bin");
-    fs::write(&bin_p, wrela_admit::elf::encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    fs::write(
+        &bin_p,
+        wrela_admit::elf::encode_program_bytes(&[0x0000_0513, 0x0000_8067]),
+    )
+    .unwrap();
     let fake_ch = tmp.join("FakeCh.lean");
-    fs::write(&fake_ch, "THIS_IS_NOT_EVEN_VALID_LEAN_IF_LEAN_RAN_IT_WOULD_FAIL_HERE").unwrap();
+    fs::write(
+        &fake_ch,
+        "THIS_IS_NOT_EVEN_VALID_LEAN_IF_LEAN_RAN_IT_WOULD_FAIL_HERE",
+    )
+    .unwrap();
     let out_admit = Command::new(wrela_admit_bin())
         .args([
             "admit",
@@ -405,7 +448,11 @@ fn vocab_edit_changes_behavior_id_and_unresolved_cyclic_or_cas_vocab_fails_close
         Some(&c1.deploy_id.to_hex()),
         None,
     );
-    assert!(o1.status.success(), "initial vocab roundtrip failed: {}", String::from_utf8_lossy(&o1.stderr));
+    assert!(
+        o1.status.success(),
+        "initial vocab roundtrip failed: {}",
+        String::from_utf8_lossy(&o1.stderr)
+    );
 
     // Edit vocab_demo.wrela (`10` -> `20`): BehaviorId MUST change AND old TLV MUST fail closed!
     fs::write(
@@ -419,7 +466,17 @@ fn vocab_edit_changes_behavior_id_and_unresolved_cyclic_or_cas_vocab_fails_close
         "editing vocab_demo.wrela MUST change BehaviorId"
     );
     // Feeding old TLV against edited vocab_demo.wrela MUST fail closed!
-    let o_stale = run_verify_roundtrip(&root, &spec_p, &b1, &d1, &c1.vocab_source_paths, &[], None, None, None);
+    let o_stale = run_verify_roundtrip(
+        &root,
+        &spec_p,
+        &b1,
+        &d1,
+        &c1.vocab_source_paths,
+        &[],
+        None,
+        None,
+        None,
+    );
     assert!(
         !o_stale.status.success(),
         "stale TLV after editing vocab_demo.wrela MUST fail closed"
@@ -439,18 +496,26 @@ fn vocab_edit_changes_behavior_id_and_unresolved_cyclic_or_cas_vocab_fails_close
         Some(&c2.deploy_id.to_hex()),
         None,
     );
-    assert!(o2.status.success(), "updated vocab roundtrip failed: {}", String::from_utf8_lossy(&o2.stderr));
+    assert!(
+        o2.status.success(),
+        "updated vocab roundtrip failed: {}",
+        String::from_utf8_lossy(&o2.stderr)
+    );
 
     // Unresolved `use vocab Missing` MUST fail closed in Tier 0A!
     let unres_p = tmp.join("unres.wrela");
-    let unres_src = "use vocab MissingVocab\nspec u { input x : U64 output y : U64 ensure y == x }\n";
+    let unres_src =
+        "use vocab MissingVocab\nspec u { input x : U64 output y : U64 ensure y == x }\n";
     fs::write(&unres_p, unres_src).unwrap();
     let cu = check_source_with_dir(unres_src, &defaults, None).unwrap();
     let su = tmp.join("su");
     fs::create_dir_all(&su).unwrap();
     let (bu, du, _) = stage_checked_tlvs(&su, &cu);
     let o_unres = run_verify_roundtrip(&root, &unres_p, &bu, &du, &[], &[], None, None, None);
-    assert!(!o_unres.status.success(), "unresolved use vocab MUST fail closed");
+    assert!(
+        !o_unres.status.success(),
+        "unresolved use vocab MUST fail closed"
+    );
     assert!(
         String::from_utf8_lossy(&o_unres.stderr).contains("unresolved"),
         "expected unresolved vocab error, got: {}",
@@ -488,7 +553,10 @@ fn vocab_edit_changes_behavior_id_and_unresolved_cyclic_or_cas_vocab_fails_close
         None,
         Some(&cas_dir),
     );
-    assert!(!o_cas.status.success(), "vocab path inside .cas/ MUST fail closed");
+    assert!(
+        !o_cas.status.success(),
+        "vocab path inside .cas/ MUST fail closed"
+    );
     assert!(
         String::from_utf8_lossy(&o_cas.stderr).contains(".cas"),
         "expected forbidden .cas/ error, got: {}",
@@ -502,11 +570,15 @@ fn vocab_edit_changes_behavior_id_and_unresolved_cyclic_or_cas_vocab_fails_close
 fn omitted_tlv_on_admit_fails_closed_before_lean_runs() {
     let root = repo_root();
     let defaults = fs::read(root.join("wrela").join("defaults.wrela")).unwrap();
-    let spec_p = root.join("specs").join("search_argmin.wrela");
+    let spec_p = root.join("specs/algorithms/search_argmin.wrela");
     let checked = check_file_on_disk(&spec_p, &defaults).unwrap();
     let tmp = fresh_temp_dir("omit_tlv");
     let bin_p = tmp.join("prog.bin");
-    fs::write(&bin_p, wrela_admit::elf::encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    fs::write(
+        &bin_p,
+        wrela_admit::elf::encode_program_bytes(&[0x0000_0513, 0x0000_8067]),
+    )
+    .unwrap();
     let fake_ch = tmp.join("FakeCh.lean");
     fs::write(&fake_ch, "INVALID_LEAN_NOT_REACHED").unwrap();
 
@@ -535,7 +607,10 @@ fn omitted_tlv_on_admit_fails_closed_before_lean_runs() {
         ])
         .output()
         .unwrap();
-    assert!(!out.status.success(), "admit without --behavior-tlv/--deploy-tlv MUST fail closed");
+    assert!(
+        !out.status.success(),
+        "admit without --behavior-tlv/--deploy-tlv MUST fail closed"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("--behavior-tlv"),
@@ -548,7 +623,7 @@ fn omitted_tlv_on_admit_fails_closed_before_lean_runs() {
 fn bytes_filter_10_run_roundtrip_latency_baseline() {
     let root = repo_root();
     let defaults = fs::read(root.join("wrela").join("defaults.wrela")).unwrap();
-    let spec_p = root.join("specs").join("v3").join("bytes_filter.wrela");
+    let spec_p = root.join("specs/algorithms/bytes_filter.wrela");
     let checked = check_file_on_disk(&spec_p, &defaults).unwrap();
     let tmp = fresh_temp_dir("latency10");
     let (beh_p, dep_p, children) = stage_checked_tlvs(&tmp, &checked);
@@ -614,7 +689,12 @@ fn skip_beh_header_to_items(words: &[u64]) -> usize {
     i
 }
 
-fn rewrite_first_item_subslice(words: &[u64], target_tag: u64, old_pat: &[u64], new_pat: &[u64]) -> Vec<u64> {
+fn rewrite_first_item_subslice(
+    words: &[u64],
+    target_tag: u64,
+    old_pat: &[u64],
+    new_pat: &[u64],
+) -> Vec<u64> {
     let items_pos = skip_beh_header_to_items(words);
     let item_count = words[items_pos] as usize;
     let mut cur = items_pos + 1;
@@ -647,8 +727,8 @@ fn finding1_challenge_and_stage2_wire_spec_binding_blocks_forged_admit_refute_an
     let tmp = fresh_temp_dir("finding1_bind");
     let cas_dir = tmp.join(".cas");
 
-    // 1. Live `zkrTrojanSpec` `Challenge.lean` mismatch on `wrela-admit admit` for honest `specs/search_argmin.wrela`!
-    let argmin_p = root.join("specs").join("search_argmin.wrela");
+    // 1. Live `zkrTrojanSpec` `Challenge.lean` mismatch on `wrela-admit admit` for honest `specs/algorithms/search_argmin.wrela`!
+    let argmin_p = root.join("specs/algorithms/search_argmin.wrela");
     let checked_argmin = check_file_on_disk(&argmin_p, &defaults).unwrap();
     let stage_a = tmp.join("argmin_tlv");
     fs::create_dir_all(&stage_a).unwrap();
@@ -705,16 +785,24 @@ theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous (.pure WrelaCore.Co
         ])
         .output()
         .unwrap();
-    assert!(!out_trojan.status.success(), "zkrTrojanSpec Challenge.lean on search_argmin MUST fail closed!");
+    assert!(
+        !out_trojan.status.success(),
+        "zkrTrojanSpec Challenge.lean on search_argmin MUST fail closed!"
+    );
     let err_trojan = String::from_utf8_lossy(&out_trojan.stderr);
     assert!(
-        err_trojan.contains("PureSpecDef") || err_trojan.contains("WrelaSpec") || err_trojan.contains("zkrTrojanSpec"),
+        err_trojan.contains("PureSpecDef")
+            || err_trojan.contains("WrelaSpec")
+            || err_trojan.contains("zkrTrojanSpec"),
         "expected Challenge.lean WrelaSpec binding rejection, got: {err_trojan}"
     );
-    assert!(!cas_dir.join("heads").exists(), "forged admit must write ZERO heads into .cas/");
+    assert!(
+        !cas_dir.join("heads").exists(),
+        "forged admit must write ZERO heads into .cas/"
+    );
 
     // 2. Live `WPred.ff` `Challenge.lean` + genuine sorry-free `Solution.lean` mismatch on `wrela-admit refute`
-    //    against honest satisfiable `specs/search_argmin.wrela` -> MUST FAIL CLOSED!
+    //    against honest satisfiable `specs/algorithms/search_argmin.wrela` -> MUST FAIL CLOSED!
     let ff_spec = "(WrelaCore.Semantics.WrelaSpec.pure { arrayBounds := [], scalarCount := 0, outWords := 1, outIsArray := false, requires := [], ensures := [WrelaCore.Semantics.WPred.ff], tie := WrelaCore.Semantics.TiePolicy.any, budget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 16 } })";
     let ff_ch = tmp.join("RefuteFFChallenge.lean");
     fs::write(
@@ -752,15 +840,21 @@ theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous (.pure WrelaCore.Co
         ])
         .output()
         .unwrap();
-    assert!(!out_refute.status.success(), "forged WPred.ff refute on satisfiable search_argmin MUST fail closed!");
+    assert!(
+        !out_refute.status.success(),
+        "forged WPred.ff refute on satisfiable search_argmin MUST fail closed!"
+    );
     let err_refute = String::from_utf8_lossy(&out_refute.stderr);
     assert!(
         err_refute.contains("Challenge.lean WrelaSpec does not match"),
         "expected WrelaSpec binding error on forged refute, got: {err_refute}"
     );
-    assert!(!cas_dir.join("heads").exists(), "forged refute must write ZERO heads into .cas/");
+    assert!(
+        !cas_dir.join("heads").exists(),
+        "forged refute must write ZERO heads into .cas/"
+    );
 
-    // 3. Live `admit-stage2-app` `--spec-wire-file` mismatch on honest `specs/search_argmin.wrela`!
+    // 3. Live `admit-stage2-app` `--spec-wire-file` mismatch on honest `specs/algorithms/search_argmin.wrela`!
     let bad_s2_wire_p = tmp.join("bad_stage2_spec.wire");
     write_words_le(&bad_s2_wire_p, &[0, 0, 0, 1, 0, 0, 0, 0, 64, 1, 0, 0, 256]);
     let out_s2 = Command::new(wrela_admit_bin())
@@ -785,21 +879,27 @@ theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous (.pure WrelaCore.Co
         ])
         .output()
         .unwrap();
-    assert!(!out_s2.status.success(), "mismatched --spec-wire-file on admit-stage2-app MUST fail closed!");
     assert!(
-        String::from_utf8_lossy(&out_s2.stderr).contains("--spec-wire-file WrelaSpec does not match"),
+        !out_s2.status.success(),
+        "mismatched --spec-wire-file on admit-stage2-app MUST fail closed!"
+    );
+    assert!(
+        String::from_utf8_lossy(&out_s2.stderr)
+            .contains("--spec-wire-file WrelaSpec does not match"),
         "expected --spec-wire-file binding error, got: {}",
         String::from_utf8_lossy(&out_s2.stderr)
     );
 
-    // 4. Live v3 `Challenge.lean` tampering (`ExtSpec`, `DeployBudgetExtSpec`, `DomainHooks`) on `specs/v3/bytes_filter.wrela`!
-    let bf_p = root.join("specs").join("v3").join("bytes_filter.wrela");
+    // 4. Live v3 `Challenge.lean` tampering (`ExtSpec`, `DeployBudgetExtSpec`, `DomainHooks`) on `specs/algorithms/bytes_filter.wrela`!
+    let bf_p = root.join("specs/algorithms/bytes_filter.wrela");
     let checked_bf = check_file_on_disk(&bf_p, &defaults).unwrap();
     let stage_bf = tmp.join("bf_tlv");
     fs::create_dir_all(&stage_bf).unwrap();
     let (beh_bf, dep_bf, _) = stage_checked_tlvs(&stage_bf, &checked_bf);
     let cost_v3 = CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0);
-    let real_v3_ch = checked_bf.emit_v3_challenge_lean(&prog_words, &cost_v3).unwrap();
+    let real_v3_ch = checked_bf
+        .emit_v3_challenge_lean(&prog_words, &cost_v3)
+        .unwrap();
 
     // (a) Tamper `ExtSpec` name (`bytes_filter` -> `bytes_filtez`)
     let mut_spec_ch = real_v3_ch.replace("name := \"bytes_filter\"", "name := \"bytes_filtez\"");
@@ -816,15 +916,29 @@ theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous (.pure WrelaCore.Co
                 "candidateCostBound WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks := sorry",
             )
             .strip_suffix(" := sorry\n")
-            .map(|s| format!("{s} WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks := sorry\n"))
+            .map(|s| format!(
+                "{s} WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks := sorry\n"
+            ))
             .expect("expected spec_non_vacuous suffix")
     );
     assert_ne!(mut_hk_ch, real_v3_ch);
 
     for (tag, ch_src, want_err) in [
-        ("v3_extspec", mut_spec_ch, "Challenge.lean ExtSpec does not match"),
-        ("v3_deploy", mut_dep_ch, "Challenge.lean DeployBudgetExtSpec does not match"),
-        ("v3_hooks", mut_hk_ch, "Challenge.lean DomainHooks does not match"),
+        (
+            "v3_extspec",
+            mut_spec_ch,
+            "Challenge.lean ExtSpec does not match",
+        ),
+        (
+            "v3_deploy",
+            mut_dep_ch,
+            "Challenge.lean DeployBudgetExtSpec does not match",
+        ),
+        (
+            "v3_hooks",
+            mut_hk_ch,
+            "Challenge.lean DomainHooks does not match",
+        ),
     ] {
         let ch_p = tmp.join(format!("{tag}.lean"));
         fs::write(&ch_p, &ch_src).unwrap();
@@ -856,7 +970,10 @@ theorem spec_non_vacuous : WrelaCore.Constitution.NonVacuous (.pure WrelaCore.Co
             ])
             .output()
             .unwrap();
-        assert!(!out.status.success(), "tampered v3 case '{tag}' MUST fail closed!");
+        assert!(
+            !out.status.success(),
+            "tampered v3 case '{tag}' MUST fail closed!"
+        );
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
             err.contains(want_err),
@@ -883,27 +1000,76 @@ fn finding2_clauses_inline_budget_deploy_and_canonical_tlv_rejections() {
     // 1..3. Cross-block clauses, duplicates, inline budget on non-(spec|machine|compose),
     //       unitless telemetry, zero denominator, u64>i64::MAX overflow, and Quad division -> ALL FAIL CLOSED!
     let bad_sources: &[(&str, &str)] = &[
-        ("tie_on_machine", "machine m { state durable x : U64 = 0 tie smallest_index on g() -> Result<U64, Reject> { reply ok(x) } }\n"),
-        ("dup_tie", "spec s { input x : U64 output y : U64 ensure y == x tie any tie smallest_index }\n"),
-        ("max_hops_on_spec", "spec s { input x : U64 output y : U64 ensure y == x max_hops 4 }\n"),
-        ("dup_max_hops", "machine m { state durable x : U64 = 0 on g() -> Result<U64, Reject> { reply ok(x) } } compose c { use a : m expose on g() -> a.g() max_hops 4 max_hops 8 }\n"),
-        ("within_on_spec", "spec s { input x : U64 output y : U64 ensure y == x within unbounded steps }\n"),
-        ("dup_within", "stream st { input x : U64 output y : U64 within unbounded steps within unbounded steps on chunk { reply x } }\n"),
-        ("budget_on_relate", "relate r(a : U64, b : U64) { budget steps <= 10 ensure a == b }\n"),
-        ("budget_on_stream", "stream st { input x : U64 output y : U64 budget steps <= 10 on chunk { reply x } }\n"),
-        ("budget_on_crn", "crn c { enum S { A } population p : Bag<S>[4] budget steps <= 10 rule r1 : A -> A rate 1 }\n"),
-        ("budget_on_protocol", "protocol p { role R budget steps <= 10 state durable x : U64 = 0 step s from R to R() -> Result<U64, Reject> { reply ok(x) } }\n"),
-        ("dup_budget_steps", "spec s { input x : U64 output y : U64 budget steps <= 10 budget steps <= 20 ensure y == x }\n"),
-        ("unitless_tel_retention", "spec s { input x : U64 output y : U64 ensure y == x } deploy s { telemetry { retention = 10 } }\n"),
-        ("unitless_tel_max_size", "spec s { input x : U64 output y : U64 ensure y == x } deploy s { telemetry { max_size = 10 } }\n"),
-        ("require_zero_den", "spec s { input x : U64 output y : U64 ensure y == x } deploy s { require lat <= 1 / 0 }\n"),
-        ("require_i64_overflow", "spec s { input x : U64 output y : U64 ensure y == x } deploy s { require lat <= 18446744073709551615 }\n"),
-        ("quad_division", "spec s { input xs : Array<U64>[1..8] output y : U64 ensure y == 0 } deploy s { budget steps <= 1 / 2 * len(xs) * len(xs) }\n"),
+        (
+            "tie_on_machine",
+            "machine m { state durable x : U64 = 0 tie smallest_index on g() -> Result<U64, Reject> { reply ok(x) } }\n",
+        ),
+        (
+            "dup_tie",
+            "spec s { input x : U64 output y : U64 ensure y == x tie any tie smallest_index }\n",
+        ),
+        (
+            "max_hops_on_spec",
+            "spec s { input x : U64 output y : U64 ensure y == x max_hops 4 }\n",
+        ),
+        (
+            "dup_max_hops",
+            "machine m { state durable x : U64 = 0 on g() -> Result<U64, Reject> { reply ok(x) } } compose c { use a : m expose on g() -> a.g() max_hops 4 max_hops 8 }\n",
+        ),
+        (
+            "within_on_spec",
+            "spec s { input x : U64 output y : U64 ensure y == x within unbounded steps }\n",
+        ),
+        (
+            "dup_within",
+            "stream st { input x : U64 output y : U64 within unbounded steps within unbounded steps on chunk { reply x } }\n",
+        ),
+        (
+            "budget_on_relate",
+            "relate r(a : U64, b : U64) { budget steps <= 10 ensure a == b }\n",
+        ),
+        (
+            "budget_on_stream",
+            "stream st { input x : U64 output y : U64 budget steps <= 10 on chunk { reply x } }\n",
+        ),
+        (
+            "budget_on_crn",
+            "crn c { enum S { A } population p : Bag<S>[4] budget steps <= 10 rule r1 : A -> A rate 1 }\n",
+        ),
+        (
+            "budget_on_protocol",
+            "protocol p { role R budget steps <= 10 state durable x : U64 = 0 step s from R to R() -> Result<U64, Reject> { reply ok(x) } }\n",
+        ),
+        (
+            "dup_budget_steps",
+            "spec s { input x : U64 output y : U64 budget steps <= 10 budget steps <= 20 ensure y == x }\n",
+        ),
+        (
+            "unitless_tel_retention",
+            "spec s { input x : U64 output y : U64 ensure y == x } deploy s { telemetry { retention = 10 } }\n",
+        ),
+        (
+            "unitless_tel_max_size",
+            "spec s { input x : U64 output y : U64 ensure y == x } deploy s { telemetry { max_size = 10 } }\n",
+        ),
+        (
+            "require_zero_den",
+            "spec s { input x : U64 output y : U64 ensure y == x } deploy s { require lat <= 1 / 0 }\n",
+        ),
+        (
+            "require_i64_overflow",
+            "spec s { input x : U64 output y : U64 ensure y == x } deploy s { require lat <= 18446744073709551615 }\n",
+        ),
+        (
+            "quad_division",
+            "spec s { input xs : Array<U64>[1..8] output y : U64 ensure y == 0 } deploy s { budget steps <= 1 / 2 * len(xs) * len(xs) }\n",
+        ),
     ];
     for &(tag, src) in bad_sources {
         let sp = tmp.join(format!("{tag}.wrela"));
         fs::write(&sp, src).unwrap();
-        let out = run_verify_roundtrip(&root, &sp, &beh_base, &dep_base, &[], &[], None, None, None);
+        let out =
+            run_verify_roundtrip(&root, &sp, &beh_base, &dep_base, &[], &[], None, None, None);
         assert!(
             !out.status.success(),
             "Finding 2 negative source '{tag}' MUST fail closed!"
@@ -919,7 +1085,21 @@ fn finding2_clauses_inline_budget_deploy_and_canonical_tlv_rejections() {
         fs::create_dir_all(tmp.join("opt_ok")).unwrap();
         &checked_opt
     });
-    assert!(run_verify_roundtrip(&root, &opt_p, &beh_opt, &dep_opt, &[], &[], None, None, None).status.success());
+    assert!(
+        run_verify_roundtrip(
+            &root,
+            &opt_p,
+            &beh_opt,
+            &dep_opt,
+            &[],
+            &[],
+            None,
+            None,
+            None
+        )
+        .status
+        .success()
+    );
 
     let dep_opt_w = checked_opt.encode_deploy_wire();
     let alu_d = digest_u64_words("alu_ops");
@@ -931,28 +1111,53 @@ fn finding2_clauses_inline_budget_deploy_and_canonical_tlv_rejections() {
     bad_dir[pos + 4] = 1; // kind=0 (minimize) but is_max=1 (maximize)
     let mut bad_n2 = Vec::new();
     bad_n2.extend_from_slice(&dep_opt_w[..pos]);
-    bad_n2.extend_from_slice(&[13, 6, 0, 2, 0, alu_d[0], alu_d[1], alu_d[2], alu_d[3], 0, alu_d[0], alu_d[1], alu_d[2], alu_d[3]]);
+    bad_n2.extend_from_slice(&[
+        13, 6, 0, 2, 0, alu_d[0], alu_d[1], alu_d[2], alu_d[3], 0, alu_d[0], alu_d[1], alu_d[2],
+        alu_d[3],
+    ]);
     bad_n2.extend_from_slice(&dep_opt_w[pos + opt_pat.len()..]);
     let mut bad_pareto0 = Vec::new();
     bad_pareto0.extend_from_slice(&dep_opt_w[..pos]);
     bad_pareto0.extend_from_slice(&[3, 6, 2, 0]);
     bad_pareto0.extend_from_slice(&dep_opt_w[pos + opt_pat.len()..]);
-    for (tag, ws) in [("opt_kind999", bad_kind), ("opt_dir_mismatch", bad_dir), ("opt_min_n2", bad_n2), ("opt_pareto0", bad_pareto0)] {
+    for (tag, ws) in [
+        ("opt_kind999", bad_kind),
+        ("opt_dir_mismatch", bad_dir),
+        ("opt_min_n2", bad_n2),
+        ("opt_pareto0", bad_pareto0),
+    ] {
         let dp = tmp.join(format!("{tag}.tlv"));
         write_words_le(&dp, &ws);
         let out = run_verify_roundtrip(&root, &opt_p, &beh_opt, &dp, &[], &[], None, None, None);
-        assert!(!out.status.success(), "tampered deploy.tlv '{tag}' MUST fail closed!");
+        assert!(
+            !out.status.success(),
+            "tampered deploy.tlv '{tag}' MUST fail closed!"
+        );
     }
 
     // 5a. Non-canonical `behavior.tlv` Tag 8 `LenExpr(Tag 3 Var)` replacing `Tag 7 Len(Var)` -> MUST fail closed!
     let xs_d = digest_u64_words("xs");
     let old_len = [7u64, xs_d[0], xs_d[1], xs_d[2], xs_d[3]];
     let new_len = [8u64, 3, xs_d[0], xs_d[1], xs_d[2], xs_d[3]];
-    let noncanon_len_w = rewrite_first_item_subslice(&checked_base.encode_behavior_wire(), 3, &old_len, &new_len);
+    let noncanon_len_w =
+        rewrite_first_item_subslice(&checked_base.encode_behavior_wire(), 3, &old_len, &new_len);
     let nc_len_p = tmp.join("nc_len.tlv");
     write_words_le(&nc_len_p, &noncanon_len_w);
-    let o_nclen = run_verify_roundtrip(&root, &base_p, &nc_len_p, &dep_base, &[], &[], None, None, None);
-    assert!(!o_nclen.status.success(), "non-canonical Tag 8 LenExpr(Var) MUST fail closed!");
+    let o_nclen = run_verify_roundtrip(
+        &root,
+        &base_p,
+        &nc_len_p,
+        &dep_base,
+        &[],
+        &[],
+        None,
+        None,
+        None,
+    );
+    assert!(
+        !o_nclen.status.success(),
+        "non-canonical Tag 8 LenExpr(Var) MUST fail closed!"
+    );
     assert!(
         String::from_utf8_lossy(&o_nclen.stderr).contains("non-canon LenExpr"),
         "expected non-canon LenExpr error, got: {}",
@@ -960,7 +1165,8 @@ fn finding2_clauses_inline_budget_deploy_and_canonical_tlv_rejections() {
     );
 
     // 5b. Non-canonical `behavior.tlv` Tag 33 `PostfixField(Tag 3 Var, f)` replacing `Tag 4 Field(Var, f)`!
-    let pf_src = "struct Pair { a : U64 }\nspec pf_s { input p : Pair output y : U64 ensure y == p.a }\n";
+    let pf_src =
+        "struct Pair { a : U64 }\nspec pf_s { input p : Pair output y : U64 ensure y == p.a }\n";
     let pf_p = tmp.join("pf_s.wrela");
     fs::write(&pf_p, pf_src).unwrap();
     let checked_pf = check_file_on_disk(&pf_p, &defaults).unwrap();
@@ -968,12 +1174,22 @@ fn finding2_clauses_inline_budget_deploy_and_canonical_tlv_rejections() {
     fs::create_dir_all(&pf_stage).unwrap();
     let (_, dep_pf, _) = stage_checked_tlvs(&pf_stage, &checked_pf);
     let (p_d, a_d) = (digest_u64_words("p"), digest_u64_words("a"));
-    let old_f = [4, p_d[0], p_d[1], p_d[2], p_d[3], a_d[0], a_d[1], a_d[2], a_d[3]];
-    let new_f = [33, 3, p_d[0], p_d[1], p_d[2], p_d[3], a_d[0], a_d[1], a_d[2], a_d[3]];
+    let old_f = [
+        4, p_d[0], p_d[1], p_d[2], p_d[3], a_d[0], a_d[1], a_d[2], a_d[3],
+    ];
+    let new_f = [
+        33, 3, p_d[0], p_d[1], p_d[2], p_d[3], a_d[0], a_d[1], a_d[2], a_d[3],
+    ];
     let nc_f_p = tmp.join("nc_field.tlv");
-    write_words_le(&nc_f_p, &rewrite_first_item_subslice(&checked_pf.encode_behavior_wire(), 3, &old_f, &new_f));
+    write_words_le(
+        &nc_f_p,
+        &rewrite_first_item_subslice(&checked_pf.encode_behavior_wire(), 3, &old_f, &new_f),
+    );
     let o_ncf = run_verify_roundtrip(&root, &pf_p, &nc_f_p, &dep_pf, &[], &[], None, None, None);
-    assert!(!o_ncf.status.success(), "non-canonical Tag 33 PostfixField(Var, f) MUST fail closed!");
+    assert!(
+        !o_ncf.status.success(),
+        "non-canonical Tag 33 PostfixField(Var, f) MUST fail closed!"
+    );
 
     // 5c. Non-canonical `LValue Tag 2 Path(v, [Index(i)])` replacing `LValue Tag 1 Index(v, i)`!
     let lv_src = "machine lv_m { state durable arr : Array<U64>[4] = [0, 0, 0, 0] on set(i : U64, v : U64) -> Result<Unit, Reject> { require i < 4 next arr[i] = v reply ok(()) } }\n";
@@ -987,9 +1203,15 @@ fn finding2_clauses_inline_budget_deploy_and_canonical_tlv_rejections() {
     let old_lv = [6, 1, arr_d[0], arr_d[1], arr_d[2], arr_d[3]];
     let new_lv = [6, 2, arr_d[0], arr_d[1], arr_d[2], arr_d[3], 1, 1];
     let nc_lv_p = tmp.join("nc_lv.tlv");
-    write_words_le(&nc_lv_p, &rewrite_first_item_subslice(&checked_lv.encode_behavior_wire(), 4, &old_lv, &new_lv));
+    write_words_le(
+        &nc_lv_p,
+        &rewrite_first_item_subslice(&checked_lv.encode_behavior_wire(), 4, &old_lv, &new_lv),
+    );
     let o_nclv = run_verify_roundtrip(&root, &lv_p, &nc_lv_p, &dep_lv, &[], &[], None, None, None);
-    assert!(!o_nclv.status.success(), "non-canonical LValue Tag 2 single-index MUST fail closed!");
+    assert!(
+        !o_nclv.status.success(),
+        "non-canonical LValue Tag 2 single-index MUST fail closed!"
+    );
 
     // 5d. Unreduced rational `4/2` in `deploy.tlv` BTerm::Lin -> MUST fail closed!
     let br_src = "spec br_s { input xs : Array<U64>[1..8] output y : U64 ensure y == 0 }\ndeploy br_s { budget steps <= 2 * len(xs) + 10 target(rv64im) }\n";
@@ -1007,7 +1229,10 @@ fn finding2_clauses_inline_budget_deploy_and_canonical_tlv_rejections() {
     let nc_br_p = tmp.join("nc_brat.tlv");
     write_words_le(&nc_br_p, &dep_br_w);
     let o_ncbr = run_verify_roundtrip(&root, &br_p, &beh_br, &nc_br_p, &[], &[], None, None, None);
-    assert!(!o_ncbr.status.success(), "unreduced rational 4/2 in BTerm MUST fail closed!");
+    assert!(
+        !o_ncbr.status.success(),
+        "unreduced rational 4/2 in BTerm MUST fail closed!"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1019,7 +1244,7 @@ fn finding3_cas_before_open_lazy_vocab_scan_and_compose_child_linear_state() {
     let tmp = fresh_temp_dir("finding3_rules");
 
     // 1. `--vocab-source <cas_dir>/does_not_exist.wrela` MUST reject `.cas/` BEFORE opening the file!
-    let spec_p = root.join("specs").join("search_argmin.wrela");
+    let spec_p = root.join("specs/algorithms/search_argmin.wrela");
     let checked = check_file_on_disk(&spec_p, &defaults).unwrap();
     let stage = tmp.join("s1");
     fs::create_dir_all(&stage).unwrap();
@@ -1037,7 +1262,10 @@ fn finding3_cas_before_open_lazy_vocab_scan_and_compose_child_linear_state() {
         None,
         Some(&cas_dir),
     );
-    assert!(!out_cas.status.success(), "non-existent vocab under --cas MUST fail closed!");
+    assert!(
+        !out_cas.status.success(),
+        "non-existent vocab under --cas MUST fail closed!"
+    );
     let err_cas = String::from_utf8_lossy(&out_cas.stderr);
     assert!(
         err_cas.contains(".cas"),
@@ -1052,9 +1280,17 @@ fn finding3_cas_before_open_lazy_vocab_scan_and_compose_child_linear_state() {
     //    MUST NOT break a spec with ZERO `use vocab`!
     let lazy_dir = tmp.join("lazy_proj");
     fs::create_dir_all(&lazy_dir).unwrap();
-    fs::write(lazy_dir.join("vocab_broken.wrela"), "vocab Broken { param X : U64 = 3.14 }\n").unwrap();
+    fs::write(
+        lazy_dir.join("vocab_broken.wrela"),
+        "vocab Broken { param X : U64 = 3.14 }\n",
+    )
+    .unwrap();
     let clean_p = lazy_dir.join("clean.wrela");
-    fs::write(&clean_p, "spec clean_s { input x : U64 output y : U64 ensure y == x }\n").unwrap();
+    fs::write(
+        &clean_p,
+        "spec clean_s { input x : U64 output y : U64 ensure y == x }\n",
+    )
+    .unwrap();
     let checked_clean = check_file_on_disk(&clean_p, &defaults).unwrap();
     let stage2 = tmp.join("s2");
     fs::create_dir_all(&stage2).unwrap();

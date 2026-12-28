@@ -217,7 +217,10 @@ const fn imm_j(word: u32) -> i64 {
     let b11 = ((word >> 20) & 1) as u64;
     let b10_1 = ((word >> 21) & 0x3ff) as u64;
     let b20 = ((word >> 31) & 1) as u64;
-    sign_extend((b20 << 20) | (b19_12 << 12) | (b11 << 11) | (b10_1 << 1), 21)
+    sign_extend(
+        (b20 << 20) | (b19_12 << 12) | (b11 << 11) | (b10_1 << 1),
+        21,
+    )
 }
 
 fn ram_offset(addr: u64, len: usize) -> Option<usize> {
@@ -518,9 +521,7 @@ pub fn measure_rv64im_dynamic_cost_seeded(
                     (0x01, 0x1) => {
                         ((((v1 as i64) as i128).wrapping_mul((v2 as i64) as i128)) >> 64) as u64
                     }
-                    (0x01, 0x2) => {
-                        ((((v1 as i64) as i128).wrapping_mul(v2 as i128)) >> 64) as u64
-                    }
+                    (0x01, 0x2) => ((((v1 as i64) as i128).wrapping_mul(v2 as i128)) >> 64) as u64,
                     (0x01, 0x3) => (((v1 as u128).wrapping_mul(v2 as u128)) >> 64) as u64,
                     (0x01, 0x4) => {
                         let a = v1 as i64;

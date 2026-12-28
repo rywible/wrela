@@ -91,7 +91,10 @@ impl CostHeadroomSummary {
             ("has_cost_data", JsonValue::Bool(self.has_cost_data)),
             ("has_bound", JsonValue::Bool(self.has_bound)),
             ("observed_max", cost_vec_to_json(self.observed_max)),
-            ("observed_max_total", JsonValue::Uint(self.observed_max_total)),
+            (
+                "observed_max_total",
+                JsonValue::Uint(self.observed_max_total),
+            ),
             ("bound", cost_vec_to_json(self.bound)),
             ("bound_total", JsonValue::Uint(self.bound_total)),
             (
@@ -207,9 +210,17 @@ impl TopReport {
             ("totals", self.totals.to_json()),
             (
                 "handlers",
-                JsonValue::Array(self.handlers.iter().map(HandlerMetricsSummary::to_json).collect()),
+                JsonValue::Array(
+                    self.handlers
+                        .iter()
+                        .map(HandlerMetricsSummary::to_json)
+                        .collect(),
+                ),
             ),
-            ("disk", self.disk_usage.to_json(self.retention.max_size_bytes)),
+            (
+                "disk",
+                self.disk_usage.to_json(self.retention.max_size_bytes),
+            ),
             ("retention", self.retention.to_json()),
             (
                 "runs",
@@ -550,16 +561,22 @@ impl LatencyAccum {
                 return LatencyStats::default();
             }
             let weighted_vec: Vec<(u64, u64)> = combined_buckets.into_iter().collect();
-            let p50 = weighted_percentile(&weighted_vec, 50).min(exact_max).max(exact_min);
-            let p95 = weighted_percentile(&weighted_vec, 95).min(exact_max).max(p50);
-            let p99 = weighted_percentile(&weighted_vec, 99).min(exact_max).max(p95);
+            let p50 = weighted_percentile(&weighted_vec, 50)
+                .min(exact_max)
+                .max(exact_min);
+            let p95 = weighted_percentile(&weighted_vec, 95)
+                .min(exact_max)
+                .max(p50);
+            let p99 = weighted_percentile(&weighted_vec, 99)
+                .min(exact_max)
+                .max(p95);
             if !all_have_total {
                 total_us = u128::from(p50).saturating_mul(u128::from(total_samples));
                 all_have_total = true;
             }
             let _ = all_have_total;
-            let mean_us = u64::try_from(total_us / u128::from(total_samples.max(1)))
-                .unwrap_or(u64::MAX);
+            let mean_us =
+                u64::try_from(total_us / u128::from(total_samples.max(1))).unwrap_or(u64::MAX);
             return LatencyStats {
                 samples: total_samples,
                 min_us: if exact_min == u64::MAX { 0 } else { exact_min },
@@ -807,9 +824,7 @@ pub fn build_top_from_records(
             .map(ToOwned::to_owned);
 
         let (ok_n, rej_n, cap_denied_n) = extract_event_counts(rec);
-        let event_count = ok_n
-            .saturating_add(rej_n)
-            .saturating_add(cap_denied_n);
+        let event_count = ok_n.saturating_add(rej_n).saturating_add(cap_denied_n);
         let (lat_raw, lat_summary) = extract_latency_data(rec, event_count);
         let (fsync_raw, fsync_summary) = extract_fsync_data(rec, ok_n);
         let effects = extract_effect_count(rec);
@@ -841,9 +856,8 @@ pub fn build_top_from_records(
 
         global.ok_count = global.ok_count.saturating_add(ok_n);
         global.reject_count = global.reject_count.saturating_add(rej_n);
-        global.capability_denied_count = global
-            .capability_denied_count
-            .saturating_add(cap_denied_n);
+        global.capability_denied_count =
+            global.capability_denied_count.saturating_add(cap_denied_n);
         global.latencies.extend_raw(&lat_raw);
         if let Some(sum) = lat_summary {
             global.latencies.record_summary(sum);

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{
-    Expr, HandlerStmt, HyperBody, LValue, LValueSegment, ReplyKind, SpecError, Spanned, TypeExpr,
+    Expr, HandlerStmt, HyperBody, LValue, LValueSegment, ReplyKind, Spanned, SpecError, TypeExpr,
 };
 
 use super::ExtendedSpecMeta;
@@ -133,11 +133,12 @@ fn infer_expr_type_for_strat(
             let t = infer_expr_type_for_strat(&then_branch.node, var_types, ctx);
             let e = infer_expr_type_for_strat(&else_branch.node, var_types, ctx);
             match (t, e) {
-                (Some(TypeExpr::Spec { level: Some(a) }), Some(TypeExpr::Spec { level: Some(b) })) => {
-                    Some(TypeExpr::Spec {
-                        level: Some(a.max(b)),
-                    })
-                }
+                (
+                    Some(TypeExpr::Spec { level: Some(a) }),
+                    Some(TypeExpr::Spec { level: Some(b) }),
+                ) => Some(TypeExpr::Spec {
+                    level: Some(a.max(b)),
+                }),
                 (Some(a), _) => Some(a),
                 (None, Some(b)) => Some(b),
                 (None, None) => None,

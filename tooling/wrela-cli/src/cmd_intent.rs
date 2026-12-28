@@ -75,13 +75,8 @@ fn parse_intent_common(
         .flag_str("--scratch-dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join(".scratch"));
-    let _ = reject_path_overlapping_any_cas(
-        &scratch_root,
-        "--scratch-dir",
-        cas.root(),
-        &root,
-        true,
-    )?;
+    let _ =
+        reject_path_overlapping_any_cas(&scratch_root, "--scratch-dir", cas.root(), &root, true)?;
 
     // Resolve spec path relative to CWD when it exists locally so callers in arbitrary working
     // directories work alongside `--root <repo_root>`, otherwise let `intent.rs` join with `root`.
@@ -146,11 +141,7 @@ pub fn cmd_probe(args: &[String]) -> Result<(), String> {
         for finding in &report.findings {
             println!(
                 "  {} [{}] {} ({}): {}",
-                finding.badge,
-                finding.severity,
-                finding.category,
-                finding.target,
-                finding.scenario
+                finding.badge, finding.severity, finding.category, finding.target, finding.scenario
             );
             if let Some(ref fix) = finding.suggested_fix {
                 println!("    suggested fix: {fix}");

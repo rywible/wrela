@@ -825,11 +825,11 @@ fn cli_p1_try_proof_autoloads_active_verified_cas_stdlib() {
     );
 
     // Generate a real spec + Solution.lean that imports `AutoStdlib` WITHOUT passing `--stdlib`!
-    let spec_p = root.join("specs/search_argmin.wrela");
+    let spec_p = root.join("specs/algorithms/search_argmin.wrela");
     let comp_out = tmp.join("comp");
     fs::create_dir_all(&comp_out).unwrap();
     let comp_st = Command::new("python3")
-        .arg(root.join("cas_seed/compiler_v1/wrela_compiler_v1.py"))
+        .arg(root.join("cas_seed/stage1_compiler/wrela_compiler.py"))
         .arg(&spec_p)
         .arg("--out")
         .arg(&comp_out)

@@ -30,11 +30,8 @@ fn generates_diverse_specs_that_all_check_and_lower() {
         };
         families.insert(fam);
 
-        let inputs = generate_pure_test_inputs(
-            generated.min_len as usize,
-            generated.max_len as usize,
-            99,
-        );
+        let inputs =
+            generate_pure_test_inputs(generated.min_len as usize, generated.max_len as usize, 99);
         assert!(inputs.len() >= 10);
         for tc in &inputs {
             let expected = eval_pure_reference(generated, &tc.xs, tc.arg).expect("reference eval");

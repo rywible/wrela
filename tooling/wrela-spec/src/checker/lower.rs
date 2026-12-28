@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    BinOp, BudgetExprAst, ComposeSpec, DeployBlock, Expr, HandlerStmt, LValue,
-    MachineSpec, OnHandler, PureSpec, ReplyKind, SpecError, Spanned,
+    BinOp, BudgetExprAst, ComposeSpec, DeployBlock, Expr, HandlerStmt, LValue, MachineSpec,
+    OnHandler, PureSpec, ReplyKind, Spanned, SpecError,
 };
 use crate::token::Span;
 
@@ -14,12 +14,12 @@ use super::validate::{
 };
 use super::{
     ArithOp, CheckOutput, CmpOp, DEFAULT_COMPOSE_BUDGET, DEFAULT_MACHINE_BUDGET, DEFAULT_MAX_HOPS,
-    DEFAULT_PURE_BUDGET, EffectMeta, ExtendedSpecKind, HandlerMeta, LoweredComposeSpec,
-    LoweredEmitDef, LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef,
-    LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec,
-    LoweredStateUpdate, MAX_ARRAY_LEN, MAX_EFFECT_ARGS, MAX_EFFECTS, MAX_HANDLER_ARGS,
-    MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta, ExtendedSpecMeta, StateFieldMeta, TiePolicy,
-    Type, WExpr, WPred,
+    DEFAULT_PURE_BUDGET, EffectMeta, ExtendedSpecKind, ExtendedSpecMeta, HandlerMeta,
+    LoweredComposeSpec, LoweredEmitDef, LoweredExposedEffect, LoweredExposedHandler,
+    LoweredHandlerDef, LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge,
+    LoweredSpec, LoweredStateUpdate, MAX_ARRAY_LEN, MAX_EFFECT_ARGS, MAX_EFFECTS, MAX_HANDLER_ARGS,
+    MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS, PureArrayMeta, StateFieldMeta, TiePolicy, Type, WExpr,
+    WPred,
 };
 
 // ---------------------------------------------------------------------------
@@ -33,7 +33,10 @@ pub(super) fn check_pure_spec(
     if spec.inputs.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
-            message: format!("pure spec '{}' must declare at least one input", spec.name.node),
+            message: format!(
+                "pure spec '{}' must declare at least one input",
+                spec.name.node
+            ),
         });
     }
     if spec.outputs.is_empty() {
@@ -60,7 +63,10 @@ pub(super) fn check_pure_spec(
     if spec.ties.len() > 1 {
         return Err(SpecError::Parse {
             span: spec.ties[1].span,
-            message: format!("pure spec '{}' may declare at most one 'tie' clause", spec.name.node),
+            message: format!(
+                "pure spec '{}' may declare at most one 'tie' clause",
+                spec.name.node
+            ),
         });
     }
 
@@ -80,11 +86,12 @@ pub(super) fn check_pure_spec(
         let ty = resolve_type(&inp.ty, &empty_params)?;
         match ty {
             Type::ArrayU64 { min_len, max_len } => {
-                total_max_array_words = total_max_array_words
-                    .checked_add(max_len)
-                    .ok_or_else(|| SpecError::InvalidDomain {
-                        span: inp.ty.span,
-                        message: "total input array length overflows U64".to_string(),
+                total_max_array_words =
+                    total_max_array_words.checked_add(max_len).ok_or_else(|| {
+                        SpecError::InvalidDomain {
+                            span: inp.ty.span,
+                            message: "total input array length overflows U64".to_string(),
+                        }
                     })?;
                 if total_max_array_words > MAX_ARRAY_LEN {
                     return Err(SpecError::InvalidDomain {
@@ -416,27 +423,29 @@ fn check_machine_internal(
                 };
                 let word = match init_ty {
                     Type::Bool => {
-                        let b = eval_const_bool(&init_expr.node, &param_only_env).ok_or_else(|| {
-                            SpecError::InvalidDomain {
-                                span: init_expr.span,
-                                message: format!(
-                                    "state '{}' initializer must be a compile-time constant",
-                                    st.name.node
-                                ),
-                            }
-                        })?;
+                        let b =
+                            eval_const_bool(&init_expr.node, &param_only_env).ok_or_else(|| {
+                                SpecError::InvalidDomain {
+                                    span: init_expr.span,
+                                    message: format!(
+                                        "state '{}' initializer must be a compile-time constant",
+                                        st.name.node
+                                    ),
+                                }
+                            })?;
                         u64::from(b)
                     }
                     _ => {
-                        let v = eval_const_u64(&init_expr.node, &param_only_env).ok_or_else(|| {
-                            SpecError::InvalidDomain {
-                                span: init_expr.span,
-                                message: format!(
-                                    "state '{}' initializer must be a compile-time constant",
-                                    st.name.node
-                                ),
-                            }
-                        })?;
+                        let v =
+                            eval_const_u64(&init_expr.node, &param_only_env).ok_or_else(|| {
+                                SpecError::InvalidDomain {
+                                    span: init_expr.span,
+                                    message: format!(
+                                        "state '{}' initializer must be a compile-time constant",
+                                        st.name.node
+                                    ),
+                                }
+                            })?;
                         if let Type::Bitset { width } = ty
                             && width < 64
                             && (v >> width) != 0
@@ -460,7 +469,8 @@ fn check_machine_internal(
 
         let field_idx = fields.len();
         env.insert_var(&st.name, ty)?;
-        env.state_names.insert(st.name.node.clone(), (field_idx, ty));
+        env.state_names
+            .insert(st.name.node.clone(), (field_idx, ty));
         field_map.insert(st.name.node.clone(), (field_idx, ty));
 
         fields.push(StateFieldMeta {
@@ -578,13 +588,8 @@ fn check_machine_internal(
                 name: h.name.node.clone(),
             });
         }
-        let (lowered_h, p_types) = check_and_lower_handler(
-            h,
-            cmd_idx as u64,
-            &env,
-            &field_map,
-            &effect_map,
-        )?;
+        let (lowered_h, p_types) =
+            check_and_lower_handler(h, cmd_idx as u64, &env, &field_map, &effect_map)?;
         let emit_count = lowered_h.emits.len() as u64;
         if emit_count > MAX_EFFECTS {
             return Err(SpecError::InvalidDomain {
@@ -931,11 +936,7 @@ fn check_and_lower_handler(
                             value: val_w,
                         });
                     }
-                    LValue::Index {
-                        array,
-                        index,
-                        span,
-                    } => {
+                    LValue::Index { array, index, span } => {
                         let Some(&(field_idx, state_ty)) = env.state_names.get(&array.node) else {
                             return Err(SpecError::UnboundIdent {
                                 span: array.span,
@@ -1147,11 +1148,8 @@ pub(super) fn check_compose_spec(
         .map(|m| (m.name.node.as_str(), *m))
         .collect();
 
-    let used_machine_names: HashSet<&str> = spec
-        .uses
-        .iter()
-        .map(|u| u.machine.node.as_str())
-        .collect();
+    let used_machine_names: HashSet<&str> =
+        spec.uses.iter().map(|u| u.machine.node.as_str()).collect();
     for m in machines {
         if !used_machine_names.contains(m.name.node.as_str()) {
             return Err(SpecError::InvalidComposition {
@@ -1220,7 +1218,8 @@ pub(super) fn check_compose_spec(
         }
 
         global_field_offset += checked_child.lowered.fields.len();
-        global_word_offset = global_word_offset.saturating_add(checked_child.lowered.state_word_count);
+        global_word_offset =
+            global_word_offset.saturating_add(checked_child.lowered.state_word_count);
 
         env.children.insert(
             u.alias.node.clone(),
@@ -1256,13 +1255,19 @@ pub(super) fn check_compose_spec(
         let Some(&src_idx) = alias_to_idx.get(&r.src_alias.node) else {
             return Err(SpecError::InvalidComposition {
                 span: r.src_alias.span,
-                message: format!("route references unknown child alias '{}'", r.src_alias.node),
+                message: format!(
+                    "route references unknown child alias '{}'",
+                    r.src_alias.node
+                ),
             });
         };
         let Some(&dst_idx) = alias_to_idx.get(&r.dst_alias.node) else {
             return Err(SpecError::InvalidComposition {
                 span: r.dst_alias.span,
-                message: format!("route references unknown child alias '{}'", r.dst_alias.node),
+                message: format!(
+                    "route references unknown child alias '{}'",
+                    r.dst_alias.node
+                ),
             });
         };
 
@@ -1414,7 +1419,10 @@ pub(super) fn check_compose_spec(
                     ),
                 });
             }
-            if param_idx_map.insert(p.name.node.as_str(), (i, ty)).is_some() {
+            if param_idx_map
+                .insert(p.name.node.as_str(), (i, ty))
+                .is_some()
+            {
                 return Err(SpecError::DuplicateIdent {
                     span: p.name.span,
                     name: p.name.node.clone(),
@@ -1708,7 +1716,6 @@ pub(super) fn check_compose_spec(
         deploy_budget_v3: None,
     })
 }
-
 
 // ---------------------------------------------------------------------------
 // Direct open-world AST lowering (`Expr` -> `WExpr` / `WPred`)

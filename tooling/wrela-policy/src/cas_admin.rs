@@ -68,10 +68,9 @@ impl VerifiedCompilerManifest {
         }
         let proof_export_digest = match val.get("proof_export_digest") {
             None | Some(JsonValue::Null) => None,
-            Some(JsonValue::Str(s)) => Some(
-                Digest::from_hex(s)
-                    .map_err(|e| format!("invalid proof_export_digest: {e}"))?,
-            ),
+            Some(JsonValue::Str(s)) => {
+                Some(Digest::from_hex(s).map_err(|e| format!("invalid proof_export_digest: {e}"))?)
+            }
             Some(_) => return Err("proof_export_digest must be string or null".to_string()),
         };
         let cost_bound = match val.get("cost_bound_csv").and_then(JsonValue::as_str) {
@@ -159,13 +158,19 @@ pub fn extract_canonical_blob_references(bytes: &[u8]) -> (Vec<Digest>, Vec<Dige
         return (refs, Vec::new());
     }
     if let Ok(body) = ReceiptBody::from_json(&val) {
-        return (body.non_export_object_digests(), body.export_object_digests());
+        return (
+            body.non_export_object_digests(),
+            body.export_object_digests(),
+        );
     }
     if let Ok(archive) = MapElitesArchive::from_json(&val) {
         return (archive.referenced_receipts(), Vec::new());
     }
     if let Ok(stdlib) = StdlibManifest::from_json(&val) {
-        return (stdlib.non_export_blob_digests(), stdlib.export_blob_digests());
+        return (
+            stdlib.non_export_blob_digests(),
+            stdlib.export_blob_digests(),
+        );
     }
     if let Ok(lift) = LiftReceipt::from_json(&val) {
         return (
@@ -185,7 +190,10 @@ pub fn extract_canonical_blob_references(bytes: &[u8]) -> (Vec<Digest>, Vec<Dige
 
 /// Non-TCB administrative read/query/GC extension trait for `wrela_admit::cas::CasStore`.
 pub trait CasAdminExt {
-    fn read_archive(&self, behavior_id: BehaviorId) -> Result<Option<(Digest, MapElitesArchive)>, CasError>;
+    fn read_archive(
+        &self,
+        behavior_id: BehaviorId,
+    ) -> Result<Option<(Digest, MapElitesArchive)>, CasError>;
     fn verify_refutation_head(
         &self,
         behavior_id: BehaviorId,
@@ -199,7 +207,10 @@ pub trait CasAdminExt {
         expected_core_kernel_id: CoreKernelId,
         repo_root: Option<&Path>,
     ) -> Result<Option<VerifiedStdlibRecord>, CasError>;
-    fn verify_compiler_head(&self, expected_core_kernel_id: CoreKernelId) -> Result<VerifiedCompilerRecord, CasError>;
+    fn verify_compiler_head(
+        &self,
+        expected_core_kernel_id: CoreKernelId,
+    ) -> Result<VerifiedCompilerRecord, CasError>;
     fn resolve_active_compiler(
         &self,
         expected_core_kernel_id: Option<CoreKernelId>,
@@ -208,7 +219,10 @@ pub trait CasAdminExt {
 }
 
 impl CasAdminExt for CasStore {
-    fn read_archive(&self, behavior_id: BehaviorId) -> Result<Option<(Digest, MapElitesArchive)>, CasError> {
+    fn read_archive(
+        &self,
+        behavior_id: BehaviorId,
+    ) -> Result<Option<(Digest, MapElitesArchive)>, CasError> {
         let _lock = self.lock_shared()?;
         let slot = HeadSlot::Archive(behavior_id);
         let Some(head) = self.read_head(&slot)? else {
@@ -217,10 +231,11 @@ impl CasAdminExt for CasStore {
         let chain = self.verify_install_chain(&slot, head.record_digest)?;
         let target = chain[0].1.target_digest;
         let val = self.get_verified_json_object(target)?;
-        let archive = MapElitesArchive::from_json(&val).map_err(|reason| CasError::CorruptRecord {
-            digest: target,
-            reason,
-        })?;
+        let archive =
+            MapElitesArchive::from_json(&val).map_err(|reason| CasError::CorruptRecord {
+                digest: target,
+                reason,
+            })?;
         Ok(Some((head.record_digest, archive)))
     }
 
@@ -279,21 +294,37 @@ impl CasAdminExt for CasStore {
                 context: format!("refutation receipt {receipt_id}"),
             });
         }
-        self.verify_receipt_target_cone(&receipt, repo_root, &format!("refutation receipt {receipt_id}"))?;
+        self.verify_receipt_target_cone(
+            &receipt,
+            repo_root,
+            &format!("refutation receipt {receipt_id}"),
+        )?;
         self.verify_receipt_checker_trust(&receipt, expected_core_kernel_id)?;
 
-        let spec_digest = receipt.body.spec_digest.ok_or_else(|| CasError::CorruptReceipt {
-            path: self.receipt_path(receipt_id),
-            reason: "RefutationAdmission receipt missing spec_digest".to_string(),
-        })?;
-        let ch_digest = receipt.body.challenge_export_digest.ok_or_else(|| CasError::CorruptReceipt {
-            path: self.receipt_path(receipt_id),
-            reason: "RefutationAdmission receipt missing challenge_export_digest".to_string(),
-        })?;
-        let sol_digest = receipt.body.proof_export_digest.ok_or_else(|| CasError::CorruptReceipt {
-            path: self.receipt_path(receipt_id),
-            reason: "RefutationAdmission receipt missing proof_export_digest".to_string(),
-        })?;
+        let spec_digest = receipt
+            .body
+            .spec_digest
+            .ok_or_else(|| CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "RefutationAdmission receipt missing spec_digest".to_string(),
+            })?;
+        let ch_digest =
+            receipt
+                .body
+                .challenge_export_digest
+                .ok_or_else(|| CasError::CorruptReceipt {
+                    path: self.receipt_path(receipt_id),
+                    reason: "RefutationAdmission receipt missing challenge_export_digest"
+                        .to_string(),
+                })?;
+        let sol_digest =
+            receipt
+                .body
+                .proof_export_digest
+                .ok_or_else(|| CasError::CorruptReceipt {
+                    path: self.receipt_path(receipt_id),
+                    reason: "RefutationAdmission receipt missing proof_export_digest".to_string(),
+                })?;
         self.verify_receipt_objects(&receipt.body)?;
         let spec_bytes = Some(self.get_verified_object(spec_digest)?);
         let challenge_export = Some(self.get_verified_export_object(ch_digest)?);
@@ -354,15 +385,19 @@ impl CasAdminExt for CasStore {
         }
         self.verify_receipt_checker_trust(&receipt, Some(head_rec.core_kernel_id))?;
 
-        let man_digest = receipt.body.stdlib_digest.ok_or_else(|| CasError::CorruptReceipt {
-            path: self.receipt_path(receipt_id),
-            reason: "StdlibAdmission receipt missing stdlib_digest".to_string(),
-        })?;
+        let man_digest = receipt
+            .body
+            .stdlib_digest
+            .ok_or_else(|| CasError::CorruptReceipt {
+                path: self.receipt_path(receipt_id),
+                reason: "StdlibAdmission receipt missing stdlib_digest".to_string(),
+            })?;
         let val = self.get_verified_json_object(man_digest)?;
-        let manifest = StdlibManifest::from_json(&val).map_err(|reason| CasError::CorruptRecord {
-            digest: man_digest,
-            reason,
-        })?;
+        let manifest =
+            StdlibManifest::from_json(&val).map_err(|reason| CasError::CorruptRecord {
+                digest: man_digest,
+                reason,
+            })?;
 
         let mut modules = Vec::with_capacity(manifest.modules.len());
         for entry in &manifest.modules {
@@ -413,8 +448,12 @@ impl CasAdminExt for CasStore {
                     rec.target_cone_id
                 ))
             })?;
-            let live_cone = target_cone_identity_digest(root, &rec.target_modules)
-                .map_err(|e| CasError::InvalidInput(format!("failed to recompute stdlib target_cone_id: {e}")))?;
+            let live_cone =
+                target_cone_identity_digest(root, &rec.target_modules).map_err(|e| {
+                    CasError::InvalidInput(format!(
+                        "failed to recompute stdlib target_cone_id: {e}"
+                    ))
+                })?;
             if live_cone != rec.target_cone_id {
                 return Err(CasError::TargetConeIdMismatch {
                     expected: live_cone,
@@ -427,7 +466,10 @@ impl CasAdminExt for CasStore {
         Ok(Some(rec))
     }
 
-    fn verify_compiler_head(&self, expected_core_kernel_id: CoreKernelId) -> Result<VerifiedCompilerRecord, CasError> {
+    fn verify_compiler_head(
+        &self,
+        expected_core_kernel_id: CoreKernelId,
+    ) -> Result<VerifiedCompilerRecord, CasError> {
         let lock = self.lock_shared()?;
         let slot = HeadSlot::Compiler;
         self.check_slot_not_orphaned_with_lock(
@@ -533,11 +575,21 @@ impl CasAdminExt for CasStore {
             let hk = chain[0].1.core_kernel_id;
             let hc = chain[0].1.target_cone_id;
             match slot {
-                HeadSlot::App(bid) => { healthy_app.insert(*bid, (hk, hc)); }
-                HeadSlot::Refutation(bid) => { healthy_ref.insert(*bid, (hk, hc)); }
-                HeadSlot::Lift(bid) => { healthy_lift.insert(*bid, (hk, hc)); }
-                HeadSlot::Checker(bin) => { healthy_chk.insert(*bin, hk); }
-                HeadSlot::Compiler => { healthy_cmp = Some(hk); }
+                HeadSlot::App(bid) => {
+                    healthy_app.insert(*bid, (hk, hc));
+                }
+                HeadSlot::Refutation(bid) => {
+                    healthy_ref.insert(*bid, (hk, hc));
+                }
+                HeadSlot::Lift(bid) => {
+                    healthy_lift.insert(*bid, (hk, hc));
+                }
+                HeadSlot::Checker(bin) => {
+                    healthy_chk.insert(*bin, hk);
+                }
+                HeadSlot::Compiler => {
+                    healthy_cmp = Some(hk);
+                }
                 HeadSlot::Stdlib => {
                     healthy_std = Some((hk, hc));
                     for (_, rec) in &chain {
@@ -555,14 +607,33 @@ impl CasAdminExt for CasStore {
         for r in &all_receipts {
             let rid_pair = (r.body.core_kernel_id, r.body.target_cone_id);
             let keep = match r.body.kind {
-                ReceiptKind::AppAdmission => r.body.behavior_id.and_then(|b| healthy_app.get(&b).copied()).is_some_and(|h| rid_pair != h),
-                ReceiptKind::RefutationAdmission => r.body.behavior_id.and_then(|b| healthy_ref.get(&b).copied()).is_some_and(|h| rid_pair != h),
-                ReceiptKind::LiftAdmission => r.body.behavior_id.and_then(|b| healthy_lift.get(&b).copied()).is_some_and(|h| rid_pair != h),
-                ReceiptKind::CheckerAdmission => healthy_chk.get(&r.body.bin_digest).copied().is_some_and(|h| r.body.core_kernel_id != h),
-                ReceiptKind::CompilerAdmission => healthy_cmp.is_some_and(|h| r.body.core_kernel_id != h),
+                ReceiptKind::AppAdmission => r
+                    .body
+                    .behavior_id
+                    .and_then(|b| healthy_app.get(&b).copied())
+                    .is_some_and(|h| rid_pair != h),
+                ReceiptKind::RefutationAdmission => r
+                    .body
+                    .behavior_id
+                    .and_then(|b| healthy_ref.get(&b).copied())
+                    .is_some_and(|h| rid_pair != h),
+                ReceiptKind::LiftAdmission => r
+                    .body
+                    .behavior_id
+                    .and_then(|b| healthy_lift.get(&b).copied())
+                    .is_some_and(|h| rid_pair != h),
+                ReceiptKind::CheckerAdmission => healthy_chk
+                    .get(&r.body.bin_digest)
+                    .copied()
+                    .is_some_and(|h| r.body.core_kernel_id != h),
+                ReceiptKind::CompilerAdmission => {
+                    healthy_cmp.is_some_and(|h| r.body.core_kernel_id != h)
+                }
                 ReceiptKind::StdlibAdmission => {
                     let anchored = live_stdlib_targets.contains(&r.receipt_id)
-                        || r.body.stdlib_digest.is_some_and(|m| live_stdlib_targets.contains(&m));
+                        || r.body
+                            .stdlib_digest
+                            .is_some_and(|m| live_stdlib_targets.contains(&m));
                     let cross = healthy_std.is_some_and(|h| rid_pair != h);
                     anchored || cross
                 }
@@ -656,7 +727,9 @@ impl CasAdminExt for CasStore {
             entries.sort_by(|a, b| a.0.cmp(&b.0));
 
             for (name, path) in entries {
-                let is_live = Digest::from_hex(&name).map(|d| live.contains(&d)).unwrap_or(false);
+                let is_live = Digest::from_hex(&name)
+                    .map(|d| live.contains(&d))
+                    .unwrap_or(false);
                 if !is_live {
                     let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     if !dry_run {
@@ -680,9 +753,18 @@ impl CasAdminExt for CasStore {
                 continue;
             }
             let head_healthy = match r.body.kind {
-                ReceiptKind::AppAdmission => r.body.behavior_id.is_some_and(|b| healthy_app.contains_key(&b)),
-                ReceiptKind::RefutationAdmission => r.body.behavior_id.is_some_and(|b| healthy_ref.contains_key(&b)),
-                ReceiptKind::LiftAdmission => r.body.behavior_id.is_some_and(|b| healthy_lift.contains_key(&b)),
+                ReceiptKind::AppAdmission => r
+                    .body
+                    .behavior_id
+                    .is_some_and(|b| healthy_app.contains_key(&b)),
+                ReceiptKind::RefutationAdmission => r
+                    .body
+                    .behavior_id
+                    .is_some_and(|b| healthy_ref.contains_key(&b)),
+                ReceiptKind::LiftAdmission => r
+                    .body
+                    .behavior_id
+                    .is_some_and(|b| healthy_lift.contains_key(&b)),
                 ReceiptKind::CheckerAdmission => healthy_chk.contains_key(&r.body.bin_digest),
                 ReceiptKind::CompilerAdmission => healthy_cmp.is_some(),
                 ReceiptKind::StdlibAdmission => healthy_std.is_some(),

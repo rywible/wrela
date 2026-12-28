@@ -5,7 +5,7 @@ use crate::ast::{
     DefDecl, DeployBlock, DimExpr, Durability, EffectDecl, EntropyDecl, EnumDecl, Expr,
     ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
     InductiveDecl, LValue, LValueSegment, MachineSpec, NetworkModel, OnHandler, ParamDecl,
-    ProtocolBlock, PureSpec, RelateSpec, ReplyKind, Secrecy, SpecError, SpecFile, Spanned,
+    ProtocolBlock, PureSpec, RelateSpec, ReplyKind, Secrecy, Spanned, SpecError, SpecFile,
     StateDecl, StreamSpec, StructDecl, TopItem, TypeExpr, UseVocabDecl, VarDecl, VocabBlock,
     VocabItem,
 };
@@ -15,7 +15,7 @@ use crate::vocab::{ResolvedVocabs, resolve_vocabs_for_file};
 
 use super::extended::{eval_param_u64, lower_v3_budget_expr, type_len_bounds};
 use super::{
-    BudgetExpr, DEFAULT_MAX_HOPS, ExtendedSpecKind, LoweredSpec, MAX_ARRAY_LEN, ExtendedSpecMeta,
+    BudgetExpr, DEFAULT_MAX_HOPS, ExtendedSpecKind, ExtendedSpecMeta, LoweredSpec, MAX_ARRAY_LEN,
     TiePolicy, gcd_u128, nat_log2,
 };
 
@@ -646,9 +646,9 @@ impl LoweredExtendedSpec {
             }
             Self::Compose(c) => {
                 !c.children.is_empty()
-                    && c.children
-                        .iter()
-                        .all(|(_, ch)| !ch.handlers.is_empty() && ch.handlers.iter().all(|h| !h.stmts.is_empty()))
+                    && c.children.iter().all(|(_, ch)| {
+                        !ch.handlers.is_empty() && ch.handlers.iter().all(|h| !h.stmts.is_empty())
+                    })
             }
             Self::Crn(crn) => {
                 !crn.populations.is_empty() && (!crn.rules.is_empty() || !crn.handlers.is_empty())
@@ -757,9 +757,7 @@ impl<'a> ExprLowerCtx<'a> {
         if self.depth >= MAX_V3_LOWER_DEPTH {
             return Err(SpecError::Parse {
                 span,
-                message: format!(
-                    "v3 lowering nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"
-                ),
+                message: format!("v3 lowering nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"),
             });
         }
         self.depth += 1;
@@ -954,8 +952,10 @@ fn prescan_vocab_types(
             }
             VocabItem::Struct(st) => {
                 for f in &st.fields {
-                    struct_field_types
-                        .insert((st.name.node.clone(), f.name.node.clone()), f.ty.node.clone());
+                    struct_field_types.insert(
+                        (st.name.node.clone(), f.name.node.clone()),
+                        f.ty.node.clone(),
+                    );
                 }
             }
             VocabItem::Def(d) => {
@@ -1142,8 +1142,10 @@ fn collect_file_top_context<'a>(
             }
             TopItem::Struct(st) => {
                 for f in &st.fields {
-                    struct_field_types
-                        .insert((st.name.node.clone(), f.name.node.clone()), f.ty.node.clone());
+                    struct_field_types.insert(
+                        (st.name.node.clone(), f.name.node.clone()),
+                        f.ty.node.clone(),
+                    );
                 }
             }
             TopItem::Def(d) => {
@@ -1362,17 +1364,26 @@ type PureLowerResult = (
     HashMap<String, (u64, u64)>,
 );
 
-fn lower_pure_spec(spec: &PureSpec, top: &FileTopContext<'_>) -> Result<PureLowerResult, SpecError> {
+fn lower_pure_spec(
+    spec: &PureSpec,
+    top: &FileTopContext<'_>,
+) -> Result<PureLowerResult, SpecError> {
     if spec.inputs.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
-            message: format!("pure spec '{}' must declare at least one input", spec.name.node),
+            message: format!(
+                "pure spec '{}' must declare at least one input",
+                spec.name.node
+            ),
         });
     }
     if spec.outputs.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
-            message: format!("pure spec '{}' must declare at least one output", spec.name.node),
+            message: format!(
+                "pure spec '{}' must declare at least one output",
+                spec.name.node
+            ),
         });
     }
     if spec.ensures.is_empty() {
@@ -2365,11 +2376,7 @@ fn lower_compose_spec(
     for r in &comp.routes {
         let mut arg_map = Vec::with_capacity(r.dst_args.len());
         for dst_arg in &r.dst_args {
-            let Some(pos) = r
-                .src_params
-                .iter()
-                .position(|sp| sp.node == dst_arg.node)
-            else {
+            let Some(pos) = r.src_params.iter().position(|sp| sp.node == dst_arg.node) else {
                 return Err(SpecError::InvalidComposition {
                     span: dst_arg.span,
                     message: format!(
@@ -2711,8 +2718,7 @@ fn extract_deploy_budget_v3(
         let non_lin = (eb.log_mul as u128)
             .saturating_mul(nat_log2(rep_n) as u128)
             .saturating_add(
-                (eb.quad_mul as u128)
-                    .saturating_mul((rep_n as u128).saturating_mul(rep_n as u128)),
+                (eb.quad_mul as u128).saturating_mul((rep_n as u128).saturating_mul(rep_n as u128)),
             )
             .saturating_add(eb.const_val as u128);
         let raw_num = (eb.lin_num as u128)
@@ -3281,7 +3287,9 @@ fn lower_handler_stmt(
     if depth >= MAX_V3_LOWER_DEPTH {
         return Err(SpecError::Parse {
             span: Span::new(1, 1, 0, 0),
-            message: format!("handler statement nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"),
+            message: format!(
+                "handler statement nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"
+            ),
         });
     }
     let lowered = match stmt {
@@ -3539,8 +3547,9 @@ fn lower_type(
                 if r.den == 0 || r.num < 0 {
                     return Err(SpecError::InvalidDomain {
                         span: r.span,
-                        message: "Real +- eps error bound must be non-negative with denominator >= 1"
-                            .to_string(),
+                        message:
+                            "Real +- eps error bound must be non-negative with denominator >= 1"
+                                .to_string(),
                     });
                 }
                 let (num, den) = r.normalized_parts();
@@ -3667,10 +3676,7 @@ fn container_elem_type(ty: &TypeExpr) -> Option<TypeExpr> {
 fn infer_lvalue_type(lv: &LValue, ctx: &ExprLowerCtx<'_>) -> Option<TypeExpr> {
     match lv {
         LValue::Var(v) => ctx.var_types.get(&v.node).cloned(),
-        LValue::Index { array, .. } => ctx
-            .var_types
-            .get(&array.node)
-            .and_then(container_elem_type),
+        LValue::Index { array, .. } => ctx.var_types.get(&array.node).and_then(container_elem_type),
         LValue::Chain { base, segments, .. } => {
             let mut cur = ctx.var_types.get(&base.node).cloned()?;
             for seg in segments {
@@ -3737,10 +3743,9 @@ fn infer_expr_type(expr: &Expr, ctx: &ExprLowerCtx<'_>, depth: usize) -> Option<
             }?;
             container_elem_type(&ft)
         }
-        Expr::Index { array, .. } | Expr::OldIndex { array, .. } => ctx
-            .var_types
-            .get(&array.node)
-            .and_then(container_elem_type),
+        Expr::Index { array, .. } | Expr::OldIndex { array, .. } => {
+            ctx.var_types.get(&array.node).and_then(container_elem_type)
+        }
         Expr::PostfixField { base, field } => {
             if let Expr::Var(ref alias) = base.node {
                 if let Some(ty) = ctx
@@ -3761,9 +3766,11 @@ fn infer_expr_type(expr: &Expr, ctx: &ExprLowerCtx<'_>, depth: usize) -> Option<
             container_elem_type(&bt)
         }
         Expr::Prob(_) | Expr::Expected(_) => Some(TypeExpr::Rat),
-        Expr::Len(_) | Expr::LenExpr(_) | Expr::Popcount(_) | Expr::Log2(_) | Expr::Count { .. } => {
-            Some(TypeExpr::U64)
-        }
+        Expr::Len(_)
+        | Expr::LenExpr(_)
+        | Expr::Popcount(_)
+        | Expr::Log2(_)
+        | Expr::Count { .. } => Some(TypeExpr::U64),
         Expr::Not(_)
         | Expr::Bit { .. }
         | Expr::Forall { .. }
@@ -3873,11 +3880,7 @@ fn infer_expr_type(expr: &Expr, ctx: &ExprLowerCtx<'_>, depth: usize) -> Option<
     }
 }
 
-fn try_extract_rat_lit(
-    lhs: &Spanned<Expr>,
-    rhs: &Spanned<Expr>,
-    span: Span,
-) -> Option<(i64, u64)> {
+fn try_extract_rat_lit(lhs: &Spanned<Expr>, rhs: &Spanned<Expr>, span: Span) -> Option<(i64, u64)> {
     let Expr::Int(den) = rhs.node else {
         return None;
     };
@@ -3922,7 +3925,10 @@ fn lower_field_access(alias: &str, field: &str, ctx: &ExprLowerCtx<'_>) -> Lower
     }
 }
 
-fn lower_expr(expr: &Spanned<Expr>, ctx: &mut ExprLowerCtx<'_>) -> Result<LoweredV3Expr, SpecError> {
+fn lower_expr(
+    expr: &Spanned<Expr>,
+    ctx: &mut ExprLowerCtx<'_>,
+) -> Result<LoweredV3Expr, SpecError> {
     lower_expr_expected(expr, None, ctx)
 }
 
@@ -3956,9 +3962,7 @@ fn lower_expr_inner(
         Expr::Bool(b) => Ok(LoweredV3Expr::BoolLit(*b)),
         Expr::Unit => Ok(LoweredV3Expr::UnitLit),
         Expr::Var(name) => Ok(LoweredV3Expr::Var(name.clone())),
-        Expr::FieldAccess { alias, field } => {
-            Ok(lower_field_access(&alias.node, &field.node, ctx))
-        }
+        Expr::FieldAccess { alias, field } => Ok(lower_field_access(&alias.node, &field.node, ctx)),
         Expr::Index { array, index } => Ok(LoweredV3Expr::Index {
             base: Box::new(LoweredV3Expr::Var(array.node.clone())),
             idx: Box::new(lower_expr(index, ctx)?),
@@ -4118,7 +4122,11 @@ fn lower_expr_inner(
                 op: LoweredV3UnOp::Neg,
                 expr: Box::new(lower_expr_expected(
                     inner,
-                    if is_rat_ctx { Some(&TypeExpr::Rat) } else { None },
+                    if is_rat_ctx {
+                        Some(&TypeExpr::Rat)
+                    } else {
+                        None
+                    },
                     ctx,
                 )?),
             })
@@ -4346,9 +4354,7 @@ fn lower_expr_inner(
             let mut saved_types: Vec<(String, Option<TypeExpr>)> =
                 Vec::with_capacity(binders.len());
             for (bvar, bty) in binders {
-                let prev = ctx
-                    .var_types
-                    .insert(bvar.node.clone(), bty.node.clone());
+                let prev = ctx.var_types.insert(bvar.node.clone(), bty.node.clone());
                 saved_types.push((bvar.node.clone(), prev));
             }
             ctx.depth += extra_depth;
@@ -4387,9 +4393,7 @@ fn lower_expr_inner(
             let mut saved_types: Vec<(String, Option<TypeExpr>)> =
                 Vec::with_capacity(binders.len());
             for (bvar, bty) in binders {
-                let prev = ctx
-                    .var_types
-                    .insert(bvar.node.clone(), bty.node.clone());
+                let prev = ctx.var_types.insert(bvar.node.clone(), bty.node.clone());
                 saved_types.push((bvar.node.clone(), prev));
             }
             ctx.depth += extra_depth;
@@ -4494,11 +4498,7 @@ fn lower_expr_inner(
     }
 }
 
-fn restore_var_type(
-    var_types: &mut HashMap<String, TypeExpr>,
-    name: &str,
-    prev: Option<TypeExpr>,
-) {
+fn restore_var_type(var_types: &mut HashMap<String, TypeExpr>, name: &str, prev: Option<TypeExpr>) {
     match prev {
         Some(ty) => {
             var_types.insert(name.to_string(), ty);

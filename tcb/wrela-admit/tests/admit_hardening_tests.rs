@@ -20,7 +20,9 @@ fn push_h256(out: &mut Vec<u64>, s: &str) {
     let b = sha256(s.as_bytes());
     let raw = b.as_bytes();
     for k in 0..4 {
-        out.push(u64::from_le_bytes(raw[k * 8..(k + 1) * 8].try_into().unwrap()));
+        out.push(u64::from_le_bytes(
+            raw[k * 8..(k + 1) * 8].try_into().unwrap(),
+        ));
     }
 }
 
@@ -198,7 +200,11 @@ fn blocking1_hostile_challenge_lean_eval_and_import_lean_blocked_with_zero_host_
     let sol = tmp.join("Sol.lean");
     fs::write(&sol, "theorem candidate_total_correct : True := trivial\n").unwrap();
     let spec = tmp.join("s.wrela");
-    fs::write(&spec, "spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 0 }\n").unwrap();
+    fs::write(
+        &spec,
+        "spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 0 }\n",
+    )
+    .unwrap();
     let bin = tmp.join("p.bin");
     fs::write(&bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
 
@@ -277,11 +283,26 @@ fn blocking1_hostile_challenge_lean_eval_and_import_lean_blocked_with_zero_host_
 
     // Additional forbidden constructs in Challenge.lean: #check, run_cmd, axiom, unsafe, opaque
     for (tag, snippet) in [
-        ("hash_check", "import WrelaCore.Constitution.Bridge\n#check Nat\ntheorem t : True := sorry\n"),
-        ("run_cmd", "import WrelaCore.Constitution.Bridge\nrun_cmd pure ()\ntheorem t : True := sorry\n"),
-        ("axiom", "import WrelaCore.Constitution.Bridge\naxiom fake : False\ntheorem t : True := sorry\n"),
-        ("unsafe", "import WrelaCore.Constitution.Bridge\nunsafe def bad : Nat := 0\ntheorem t : True := sorry\n"),
-        ("opaque", "import WrelaCore.Constitution.Bridge\nopaque bad : Nat\ntheorem t : True := sorry\n"),
+        (
+            "hash_check",
+            "import WrelaCore.Constitution.Bridge\n#check Nat\ntheorem t : True := sorry\n",
+        ),
+        (
+            "run_cmd",
+            "import WrelaCore.Constitution.Bridge\nrun_cmd pure ()\ntheorem t : True := sorry\n",
+        ),
+        (
+            "axiom",
+            "import WrelaCore.Constitution.Bridge\naxiom fake : False\ntheorem t : True := sorry\n",
+        ),
+        (
+            "unsafe",
+            "import WrelaCore.Constitution.Bridge\nunsafe def bad : Nat := 0\ntheorem t : True := sorry\n",
+        ),
+        (
+            "opaque",
+            "import WrelaCore.Constitution.Bridge\nopaque bad : Nat\ntheorem t : True := sorry\n",
+        ),
     ] {
         let p = tmp.join(format!("forbid_{tag}.lean"));
         fs::write(&p, snippet).unwrap();
@@ -294,7 +315,10 @@ fn blocking1_hostile_challenge_lean_eval_and_import_lean_blocked_with_zero_host_
             "--solution-lean",
             sol.to_str().unwrap(),
         ]);
-        assert!(!o.status.success(), "try-proof MUST reject forbidden construct '{tag}'");
+        assert!(
+            !o.status.success(),
+            "try-proof MUST reject forbidden construct '{tag}'"
+        );
     }
 
     let _ = fs::remove_dir_all(&tmp);
@@ -464,7 +488,13 @@ fn blocking2_comment_smuggled_true_challenge_rejected_by_admit_and_lift() {
     let mut arch = MapElitesArchive::new();
     arch.record(src_rcpt.body.niche, src_rcpt.body.to_candidate_metrics(rid));
     let ab = fix_put_obj(&cas, &arch.to_json().to_canonical_string().into_bytes());
-    fix_write_head(&cas, &HeadSlot::Archive(bid), ab, kid, "lift fixture archive");
+    fix_write_head(
+        &cas,
+        &HeadSlot::Archive(bid),
+        ab,
+        kid,
+        "lift fixture archive",
+    );
     fix_write_head(&cas, &HeadSlot::App(bid), rid, kid, "lift fixture app");
 
     let lift_smug_ch = tmp.join("LiftSmuggled.lean");
@@ -548,7 +578,12 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
             cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
             min_n: 1,
             representative_n: 1,
-            representative_cost: CostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
+            representative_cost: CostVec {
+                alu: 2,
+                mem: 0,
+                branch: 1,
+                mul_div: 0,
+            },
             code_bytes: k1_bytes.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche: classify_rv64_niche(&k1_words, false, CompositionStyle::Standalone),
@@ -569,7 +604,11 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
     let cand_path = tmp.join("cand.bin");
     fs::write(&cand_path, &cand_bytes).unwrap();
     let spec_path = tmp.join("spec.wrela");
-    fs::write(&spec_path, "spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 1 }\n").unwrap();
+    fs::write(
+        &spec_path,
+        "spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 1 }\n",
+    )
+    .unwrap();
     let cost = CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0);
     let (beh_p, dep_p, bid_v, did_v) = write_simple_pure_tlvs(&root, &tmp, "b3", "s", Some(4), 1);
     let (bid, did) = (bid_v.to_hex(), did_v.to_hex());
@@ -577,7 +616,9 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
     // Exact PureSpecDef wire matching `spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 1 }`:
     // tag=0, arrayBounds=[1:(1,4)], scalarCount=0, outWords=1, outIsArray=0, reqs=0,
     // ens=[1: Cmp(Eq=0, OutWord(0), Lit(1))], tie=0, budget=(64,1,0,0,256)
-    let valid_spec_wire: Vec<u64> = vec![0, 1, 1, 4, 0, 1, 0, 0, 1, 2, 0, 4, 0, 0, 1, 0, 64, 1, 0, 0, 256];
+    let valid_spec_wire: Vec<u64> = vec![
+        0, 1, 1, 4, 0, 1, 0, 0, 1, 2, 0, 4, 0, 0, 1, 0, 64, 1, 0, 0, 256,
+    ];
     let write_wire = |name: &str, words_u64: &[u64]| -> PathBuf {
         let p = tmp.join(name);
         let mut raw = Vec::with_capacity(words_u64.len() * 8);
@@ -599,26 +640,68 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
     *bad_inst_wire.last_mut().unwrap() ^= 1;
     let bad_inst_p = write_wire("bad_inst.wire", &bad_inst_wire);
     let o1 = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--checker", &k1_dig.to_hex(), "--checker-wire-file", bad_inst_p.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        bad_inst_p.to_str().unwrap(),
     ]);
-    assert!(!o1.status.success(), "K1 mode MUST reject mismatched instruction word in wire");
+    assert!(
+        !o1.status.success(),
+        "K1 mode MUST reject mismatched instruction word in wire"
+    );
 
     // 2. Mismatched CostBound in wire -> REJECTED!
     let mut bad_cost_wire = good_wire.clone();
     bad_cost_wire[valid_spec_wire.len() + 4] += 1;
     let bad_cost_p = write_wire("bad_cost.wire", &bad_cost_wire);
     let o2 = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--checker", &k1_dig.to_hex(), "--checker-wire-file", bad_cost_p.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        bad_cost_p.to_str().unwrap(),
     ]);
-    assert!(!o2.status.success(), "K1 mode MUST reject mismatched CostBound in wire");
+    assert!(
+        !o2.status.success(),
+        "K1 mode MUST reject mismatched CostBound in wire"
+    );
 
     // 2b. Syntactically valid DIFFERENT WrelaSpec prefix in wire (ensures = [] vs ensure y == 1) -> REJECTED!
     let mut bad_spec_wire: Vec<u64> = vec![0, 1, 1, 4, 0, 1, 0, 0, 0, 0, 64, 1, 0, 0, 256];
@@ -627,13 +710,34 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
     bad_spec_wire.push((cand_words[0] as u64) | ((cand_words[1] as u64) << 32));
     let bad_spec_p = write_wire("bad_spec.wire", &bad_spec_wire);
     let o2b = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--checker", &k1_dig.to_hex(), "--checker-wire-file", bad_spec_p.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        bad_spec_p.to_str().unwrap(),
     ]);
-    assert!(!o2b.status.success(), "K1 mode MUST reject mismatched WrelaSpec prefix in wire");
+    assert!(
+        !o2b.status.success(),
+        "K1 mode MUST reject mismatched WrelaSpec prefix in wire"
+    );
     assert!(
         String::from_utf8_lossy(&o2b.stderr).contains("WrelaSpec prefix does not match"),
         "expected K1 WrelaSpec mismatch error, got: {}",
@@ -642,36 +746,100 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
 
     // 3. `--allow-zkr` in K1 mode -> REJECTED!
     let o3 = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--allow-zkr", "--checker", &k1_dig.to_hex(), "--checker-wire-file", good_wire_p.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--allow-zkr",
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        good_wire_p.to_str().unwrap(),
     ]);
     assert!(!o3.status.success(), "K1 mode MUST reject --allow-zkr");
     assert!(String::from_utf8_lossy(&o3.stderr).contains("allow-zkr"));
 
     // 4. `--composition-style modular` in K1 mode -> REJECTED!
     let o4 = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--composition-style", "modular", "--checker", &k1_dig.to_hex(), "--checker-wire-file", good_wire_p.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--composition-style",
+        "modular",
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        good_wire_p.to_str().unwrap(),
     ]);
-    assert!(!o4.status.success(), "K1 mode MUST reject --composition-style modular");
+    assert!(
+        !o4.status.success(),
+        "K1 mode MUST reject --composition-style modular"
+    );
     assert!(String::from_utf8_lossy(&o4.stderr).contains("modular"));
 
     // 5. Valid matching wire succeeds cleanly!
     let o5 = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--checker", &k1_dig.to_hex(), "--checker-wire-file", good_wire_p.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        good_wire_p.to_str().unwrap(),
         "--json",
     ]);
-    assert!(o5.status.success(), "valid K1 wire must succeed: {}", String::from_utf8_lossy(&o5.stderr));
+    assert!(
+        o5.status.success(),
+        "valid K1 wire must succeed: {}",
+        String::from_utf8_lossy(&o5.stderr)
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -683,53 +851,121 @@ fn blocking6_refute_required_const_whitelist_and_stage2_cost_ceiling_in_tier0a()
     let cas_dir = tmp.join(".cas");
 
     let spec_p = tmp.join("imp.wrela");
-    fs::write(&spec_p, "spec imp { input xs: Array<U64>[1..4] output y: U64 ensure y == 0 }\n").unwrap();
+    fs::write(
+        &spec_p,
+        "spec imp { input xs: Array<U64>[1..4] output y: U64 ensure y == 0 }\n",
+    )
+    .unwrap();
     let bin_p = tmp.join("s2.bin");
     fs::write(&bin_p, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
     let ch_p = tmp.join("RefuteCh.lean");
-    fs::write(&ch_p, "import WrelaCore.Constitution.Lift\ntheorem spec_impossible : True := sorry\n").unwrap();
+    fs::write(
+        &ch_p,
+        "import WrelaCore.Constitution.Lift\ntheorem spec_impossible : True := sorry\n",
+    )
+    .unwrap();
     let sol_p = tmp.join("RefuteSol.lean");
-    fs::write(&sol_p, "import WrelaCore.Constitution.Lift\ntheorem spec_impossible : True := trivial\n").unwrap();
+    fs::write(
+        &sol_p,
+        "import WrelaCore.Constitution.Lift\ntheorem spec_impossible : True := trivial\n",
+    )
+    .unwrap();
     let (beh_p, dep_p, bid_v, _) = write_simple_pure_tlvs(&root, &tmp, "b6", "imp", Some(4), 0);
     let bid = bid_v.to_hex();
 
     // 1. Non-whitelisted --required-const Nat -> REJECTED!
     let o_nat = run_admit(&[
-        "refute", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--behavior-id", &bid,
-        "--challenge-lean", ch_p.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
-        "--required-const", "Nat",
+        "refute",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--behavior-id",
+        &bid,
+        "--challenge-lean",
+        ch_p.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
+        "--required-const",
+        "Nat",
     ]);
-    assert!(!o_nat.status.success(), "refute MUST reject --required-const Nat");
+    assert!(
+        !o_nat.status.success(),
+        "refute MUST reject --required-const Nat"
+    );
     assert!(String::from_utf8_lossy(&o_nat.stderr).contains("forbidden --required-const"));
 
     // 2. Whitelisted --required-const but `: True` in Challenge.lean -> REJECTED!
     let o_true = run_admit(&[
-        "refute", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--behavior-id", &bid,
-        "--challenge-lean", ch_p.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
-        "--required-const", "WrelaCore.Constitution.Lift.SpecImpossible",
+        "refute",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--behavior-id",
+        &bid,
+        "--challenge-lean",
+        ch_p.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
+        "--required-const",
+        "WrelaCore.Constitution.Lift.SpecImpossible",
     ]);
-    assert!(!o_true.status.success(), "refute MUST reject : True in spec_impossible");
+    assert!(
+        !o_true.status.success(),
+        "refute MUST reject : True in spec_impossible"
+    );
 
     // 3. admit-checker enforces validate_stage2_cost_ceiling inside Tier 0A!
     let o_chk = run_admit(&[
-        "admit-checker", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--bin", bin_p.to_str().unwrap(), "--cost", "18446744073709551615,0,0,0,0,0,0,0",
-        "--solution-lean", sol_p.to_str().unwrap(),
+        "admit-checker",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--bin",
+        bin_p.to_str().unwrap(),
+        "--cost",
+        "18446744073709551615,0,0,0,0,0,0,0",
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
     ]);
-    assert!(!o_chk.status.success(), "admit-checker MUST enforce cost ceiling");
+    assert!(
+        !o_chk.status.success(),
+        "admit-checker MUST enforce cost ceiling"
+    );
     assert!(String::from_utf8_lossy(&o_chk.stderr).contains("exceeds ceiling"));
 
     // 4. admit-compiler enforces validate_stage2_cost_ceiling inside Tier 0A!
     let o_cmp = run_admit(&[
-        "admit-compiler", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--bin", bin_p.to_str().unwrap(), "--cost", "18446744073709551615,0,0,0,0,0,0,0",
-        "--solution-lean", sol_p.to_str().unwrap(),
+        "admit-compiler",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--bin",
+        bin_p.to_str().unwrap(),
+        "--cost",
+        "18446744073709551615,0,0,0,0,0,0,0",
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
     ]);
-    assert!(!o_cmp.status.success(), "admit-compiler MUST enforce cost ceiling");
+    assert!(
+        !o_cmp.status.success(),
+        "admit-compiler MUST enforce cost ceiling"
+    );
     assert!(String::from_utf8_lossy(&o_cmp.stderr).contains("exceeds ceiling"));
 
     let _ = fs::remove_dir_all(&tmp);
@@ -756,10 +992,22 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
     .unwrap();
 
     let inst1 = run_admit(&[
-        "install-stdlib", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--name", "BaseHardLib", "--source", base_lean.to_str().unwrap(), "--json",
+        "install-stdlib",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--name",
+        "BaseHardLib",
+        "--source",
+        base_lean.to_str().unwrap(),
+        "--json",
     ]);
-    assert!(inst1.status.success(), "initial install-stdlib must succeed: {}", String::from_utf8_lossy(&inst1.stderr));
+    assert!(
+        inst1.status.success(),
+        "initial install-stdlib must succeed: {}",
+        String::from_utf8_lossy(&inst1.stderr)
+    );
     let j1 = parse_json(String::from_utf8_lossy(&inst1.stdout).trim()).unwrap();
     let parent_rec = j1.req_str("install_record_digest").unwrap().to_string();
     let parent_rid = Digest::from_hex(j1.req_str("receipt_id").unwrap()).unwrap();
@@ -773,9 +1021,19 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
 
     let try_append = || {
         run_admit(&[
-            "install-stdlib", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-            "--name", "ExtHardLib", "--source", ext_lean.to_str().unwrap(),
-            "--append", "--expected-parent-record", &parent_rec, "--json",
+            "install-stdlib",
+            "--root",
+            root.to_str().unwrap(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--name",
+            "ExtHardLib",
+            "--source",
+            ext_lean.to_str().unwrap(),
+            "--append",
+            "--expected-parent-record",
+            &parent_rec,
+            "--json",
         ])
     };
 
@@ -783,33 +1041,49 @@ fn blocking5_install_stdlib_append_rejects_corrupted_parent_receipt_and_blobs() 
     let op = cas.object_path(olean_d);
     let orig_o = fs::read(&op).unwrap();
     fs::write(&op, b"CORRUPTED_OLEAN").unwrap();
-    assert!(!try_append().status.success(), "append MUST fail when parent .olean is corrupted");
+    assert!(
+        !try_append().status.success(),
+        "append MUST fail when parent .olean is corrupted"
+    );
     fs::write(&op, &orig_o).unwrap();
 
     // 2. Corrupt parent export blob -> MUST fail closed!
     let ep = cas.object_path(export_d);
     let orig_e = fs::read(&ep).unwrap();
     fs::write(&ep, b"CORRUPTED_EXPORT").unwrap();
-    assert!(!try_append().status.success(), "append MUST fail when parent export is corrupted");
+    assert!(
+        !try_append().status.success(),
+        "append MUST fail when parent export is corrupted"
+    );
     fs::write(&ep, &orig_e).unwrap();
 
     // 3. Corrupt parent canonical receipt copy in objects/<rid> -> MUST fail closed!
     let cp = cas.object_path(parent_rid);
     let orig_c = fs::read(&cp).unwrap();
     fs::write(&cp, b"CORRUPTED_CANON_RECEIPT").unwrap();
-    assert!(!try_append().status.success(), "append MUST fail when parent canonical receipt copy is corrupted");
+    assert!(
+        !try_append().status.success(),
+        "append MUST fail when parent canonical receipt copy is corrupted"
+    );
     fs::write(&cp, &orig_c).unwrap();
 
     // 4. Delete parent source blob -> MUST fail closed!
     let sp = cas.object_path(source_d);
     let orig_s = fs::read(&sp).unwrap();
     fs::remove_file(&sp).unwrap();
-    assert!(!try_append().status.success(), "append MUST fail when parent source blob is missing");
+    assert!(
+        !try_append().status.success(),
+        "append MUST fail when parent source blob is missing"
+    );
     fs::write(&sp, &orig_s).unwrap();
 
     // 5. Restored parent -> clean `--append` succeeds across 6/6 kernels with 2 modules in DAG!
     let ok2 = try_append();
-    assert!(ok2.status.success(), "clean install-stdlib --append must succeed: {}", String::from_utf8_lossy(&ok2.stderr));
+    assert!(
+        ok2.status.success(),
+        "clean install-stdlib --append must succeed: {}",
+        String::from_utf8_lossy(&ok2.stderr)
+    );
     let j2 = parse_json(String::from_utf8_lossy(&ok2.stdout).trim()).unwrap();
     assert_eq!(j2.get("module_count").and_then(JsonValue::as_u64), Some(2));
 
@@ -876,19 +1150,43 @@ fn r2_1_detached_args_and_split_spec_vacuity_rejected_by_admit() {
     )
     .unwrap();
     let out_a = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_a.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", loop_bin.to_str().unwrap(),
-        "--cost", &zero_cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--challenge-lean", ch_a.to_str().unwrap(), "--solution-lean", sol_a.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_a.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        loop_bin.to_str().unwrap(),
+        "--cost",
+        &zero_cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--challenge-lean",
+        ch_a.to_str().unwrap(),
+        "--solution-lean",
+        sol_a.to_str().unwrap(),
     ]);
-    assert!(!out_a.status.success(), "R2-1 Exploit A (detached args) MUST be rejected");
+    assert!(
+        !out_a.status.success(),
+        "R2-1 Exploit A (detached args) MUST be rejected"
+    );
     let err_a = String::from_utf8_lossy(&out_a.stderr);
     assert!(
         err_a.contains("positional arg must be exact const"),
         "expected AST positional arg mismatch error on Exploit A, got: {err_a}"
     );
-    assert!(!cas_a.join("heads").exists(), "Exploit A MUST write zero heads");
+    assert!(
+        !cas_a.join("heads").exists(),
+        "Exploit A MUST write zero heads"
+    );
 
     // Exploit B: split-spec vacuity (`vac_spec` in TotalCorrect vs `real_spec` in WithinBudget & NonVacuous),
     // sorry-free & axiom-free across all 6 kernels on infinite loop `[0x0000006f]` at cost 0!
@@ -923,19 +1221,43 @@ fn r2_1_detached_args_and_split_spec_vacuity_rejected_by_admit() {
     )
     .unwrap();
     let out_b = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_b.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", loop_bin.to_str().unwrap(),
-        "--cost", &zero_cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--challenge-lean", ch_b.to_str().unwrap(), "--solution-lean", sol_b.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_b.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        loop_bin.to_str().unwrap(),
+        "--cost",
+        &zero_cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--challenge-lean",
+        ch_b.to_str().unwrap(),
+        "--solution-lean",
+        sol_b.to_str().unwrap(),
     ]);
-    assert!(!out_b.status.success(), "R2-1 Exploit B (split-spec vacuity) MUST be rejected");
+    assert!(
+        !out_b.status.success(),
+        "R2-1 Exploit B (split-spec vacuity) MUST be rejected"
+    );
     let err_b = String::from_utf8_lossy(&out_b.stderr);
     assert!(
         err_b.contains("spec/hooks mismatch") || err_b.contains("spine mismatch"),
         "expected AST spine/spec mismatch error, got: {err_b}"
     );
-    assert!(!cas_b.join("heads").exists(), "Exploit B MUST write zero heads");
+    assert!(
+        !cas_b.join("heads").exists(),
+        "Exploit B MUST write zero heads"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -959,13 +1281,31 @@ fn r2_2_split_spec_vacuous_lift_rejected() {
     let (ch_exp, pf_exp) = (b"{\"in\":1}\n", b"{\"in\":2}\n");
     let src_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3, kind: ReceiptKind::AppAdmission, behavior_id: Some(bid), deploy_id: Some(did),
-            core_kernel_id: kid, target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
-            checker_mode: "root".into(), sandboxed: true, spec_digest: Some(sha256(spec_bytes)), bin_digest: sha256(&bin_bytes),
-            challenge_export_digest: Some(sha256(ch_exp)), proof_export_digest: Some(sha256(pf_exp)),
-            solution_source_digest: None, stdlib_digest: None, cost_bound: cost, min_n: 1, representative_n: 1,
-            representative_cost: cost.eval(1), code_bytes: bin_bytes.len() as u64, composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(&words, false, CompositionStyle::Standalone), kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
+            schema_version: 3,
+            kind: ReceiptKind::AppAdmission,
+            behavior_id: Some(bid),
+            deploy_id: Some(did),
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            checker_mode: "root".into(),
+            sandboxed: true,
+            spec_digest: Some(sha256(spec_bytes)),
+            bin_digest: sha256(&bin_bytes),
+            challenge_export_digest: Some(sha256(ch_exp)),
+            proof_export_digest: Some(sha256(pf_exp)),
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: cost,
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: cost.eval(1),
+            code_bytes: bin_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&words, false, CompositionStyle::Standalone),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: six_kernels(),
         },
         ReceiptTelemetry::now(1),
     );
@@ -1013,18 +1353,41 @@ fn r2_2_split_spec_vacuous_lift_rejected() {
     )
     .unwrap();
     let out = run_admit(&[
-        "lift", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--v2-receipt", &rid.to_hex(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
-        "--challenge-lean", lift_ch.to_str().unwrap(), "--solution-lean", lift_sol.to_str().unwrap(),
+        "lift",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--v2-receipt",
+        &rid.to_hex(),
+        "--behavior-id",
+        &bid.to_hex(),
+        "--deploy-id",
+        &did.to_hex(),
+        "--challenge-lean",
+        lift_ch.to_str().unwrap(),
+        "--solution-lean",
+        lift_sol.to_str().unwrap(),
     ]);
-    assert!(!out.status.success(), "R2-2 Exploit C (split-spec vacuous lift) MUST be rejected");
+    assert!(
+        !out.status.success(),
+        "R2-2 Exploit C (split-spec vacuous lift) MUST be rejected"
+    );
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("spec/hooks mismatch"),
         "expected liftBaseSpec mismatch error, got: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(!cas_dir.join("heads").join("lift").exists(), "Exploit C MUST write zero lift heads");
+    assert!(
+        !cas_dir.join("heads").join("lift").exists(),
+        "Exploit C MUST write zero lift heads"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1050,11 +1413,26 @@ fn r2_3_interpolated_string_lexer_bypass_and_guard_rejected() {
 
     // Legitimate Solution.lean with benign `s!"ok {1 + 2}"` MUST still pass `try-proof`!
     let ok_tp = run_admit(&[
-        "try-proof", "--root", root.to_str().unwrap(),
-        "--challenge-lean", benign_ch.to_str().unwrap(), "--solution-lean", benign_sol.to_str().unwrap(), "--json",
+        "try-proof",
+        "--root",
+        root.to_str().unwrap(),
+        "--challenge-lean",
+        benign_ch.to_str().unwrap(),
+        "--solution-lean",
+        benign_sol.to_str().unwrap(),
+        "--json",
     ]);
-    assert!(ok_tp.status.success(), "benign s! in Solution.lean failed: {}", String::from_utf8_lossy(&ok_tp.stderr));
-    assert_eq!(parse_json(String::from_utf8_lossy(&ok_tp.stdout).trim()).unwrap().get("ok"), Some(&JsonValue::Bool(true)));
+    assert!(
+        ok_tp.status.success(),
+        "benign s! in Solution.lean failed: {}",
+        String::from_utf8_lossy(&ok_tp.stderr)
+    );
+    assert_eq!(
+        parse_json(String::from_utf8_lossy(&ok_tp.stdout).trim())
+            .unwrap()
+            .get("ok"),
+        Some(&JsonValue::Bool(true))
+    );
 
     // Smuggling payloads: `s!"{"\""}"`, space-separated `s! "{"\""}"`, `dbg_trace "{"\""}"`, `#guard`, `run_tac`
     let interp_eval = format!(
@@ -1099,44 +1477,95 @@ fn r2_3_interpolated_string_lexer_bypass_and_guard_rejected() {
 
         // 1. try-proof (as Solution.lean)
         let tp_s = run_admit(&[
-            "try-proof", "--root", root.to_str().unwrap(),
-            "--challenge-lean", benign_ch.to_str().unwrap(), "--solution-lean", p.to_str().unwrap(), "--json",
+            "try-proof",
+            "--root",
+            root.to_str().unwrap(),
+            "--challenge-lean",
+            benign_ch.to_str().unwrap(),
+            "--solution-lean",
+            p.to_str().unwrap(),
+            "--json",
         ]);
         let tp_s_rej = !tp_s.status.success()
-            || parse_json(String::from_utf8_lossy(&tp_s.stdout).trim()).ok().and_then(|v| v.get("ok").and_then(JsonValue::as_bool)) == Some(false);
+            || parse_json(String::from_utf8_lossy(&tp_s.stdout).trim())
+                .ok()
+                .and_then(|v| v.get("ok").and_then(JsonValue::as_bool))
+                == Some(false);
         assert!(tp_s_rej, "try-proof MUST reject '{tag}' in Solution.lean");
 
         // 2. try-proof (as Challenge.lean)
         let tp_c = run_admit(&[
-            "try-proof", "--root", root.to_str().unwrap(),
-            "--challenge-lean", p.to_str().unwrap(), "--solution-lean", benign_sol.to_str().unwrap(), "--json",
+            "try-proof",
+            "--root",
+            root.to_str().unwrap(),
+            "--challenge-lean",
+            p.to_str().unwrap(),
+            "--solution-lean",
+            benign_sol.to_str().unwrap(),
+            "--json",
         ]);
-        assert!(!tp_c.status.success(), "try-proof MUST reject '{tag}' in Challenge.lean");
+        assert!(
+            !tp_c.status.success(),
+            "try-proof MUST reject '{tag}' in Challenge.lean"
+        );
 
         // 3. verify-challenge (as Challenge.lean AND as Solution.lean)
         let vc_c = run_admit(&[
-            "verify-challenge", "--root", root.to_str().unwrap(),
-            "--challenge-lean", p.to_str().unwrap(), "--solution-lean", benign_sol.to_str().unwrap(),
-            "--defs", "target_prop", "--theorems", "candidate_total_correct", "--json",
+            "verify-challenge",
+            "--root",
+            root.to_str().unwrap(),
+            "--challenge-lean",
+            p.to_str().unwrap(),
+            "--solution-lean",
+            benign_sol.to_str().unwrap(),
+            "--defs",
+            "target_prop",
+            "--theorems",
+            "candidate_total_correct",
+            "--json",
         ]);
-        assert!(!vc_c.status.success(), "verify-challenge MUST reject '{tag}' in Challenge.lean");
+        assert!(
+            !vc_c.status.success(),
+            "verify-challenge MUST reject '{tag}' in Challenge.lean"
+        );
 
         let vc_s = run_admit(&[
-            "verify-challenge", "--root", root.to_str().unwrap(),
-            "--challenge-lean", benign_ch.to_str().unwrap(), "--solution-lean", p.to_str().unwrap(),
-            "--defs", "target_prop", "--theorems", "candidate_total_correct", "--json",
+            "verify-challenge",
+            "--root",
+            root.to_str().unwrap(),
+            "--challenge-lean",
+            benign_ch.to_str().unwrap(),
+            "--solution-lean",
+            p.to_str().unwrap(),
+            "--defs",
+            "target_prop",
+            "--theorems",
+            "candidate_total_correct",
+            "--json",
         ]);
-        assert!(!vc_s.status.success(), "verify-challenge MUST reject '{tag}' in Solution.lean");
+        assert!(
+            !vc_s.status.success(),
+            "verify-challenge MUST reject '{tag}' in Solution.lean"
+        );
 
         // 4. verify-stdlib
         let mod_name = format!("EvilStd_{tag}");
         let vs = run_admit(&[
-            "verify-stdlib", "--root", root.to_str().unwrap(),
-            "--name", &mod_name, "--source", p.to_str().unwrap(), "--json",
+            "verify-stdlib",
+            "--root",
+            root.to_str().unwrap(),
+            "--name",
+            &mod_name,
+            "--source",
+            p.to_str().unwrap(),
+            "--json",
         ]);
         assert!(!vs.status.success(), "verify-stdlib MUST reject '{tag}'");
     }
-    assert!(!marker.exists(), "R2-3 smuggled #eval MUST never write host files");
+    assert!(
+        !marker.exists(),
+        "R2-3 smuggled #eval MUST never write host files"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1156,14 +1585,36 @@ fn r2_4_inverted_min_n_rep_n_and_monotone_promotion_range_bypass_rejected() {
     let (ch_raw, pf_raw) = (b"{\"in\":1}\n", b"{\"in\":2}\n");
     let k1_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3, kind: ReceiptKind::CheckerAdmission, behavior_id: None, deploy_id: None,
-            core_kernel_id: kid, target_cone_id: TargetConeId::empty(), target_modules: Vec::new(),
-            checker_mode: "root".into(), sandboxed: true, spec_digest: None, bin_digest: k1_dig,
-            challenge_export_digest: Some(sha256(ch_raw)), proof_export_digest: Some(sha256(pf_raw)),
-            solution_source_digest: None, stdlib_digest: None, cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
-            min_n: 1, representative_n: 1, representative_cost: CostVec { alu: 2, mem: 0, branch: 1, mul_div: 0 },
-            code_bytes: k1_bytes.len() as u64, composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(&k1_words, false, CompositionStyle::Standalone), kernels_ok: 6, kernels_total: 6, kernel_names: six_kernels(),
+            schema_version: 3,
+            kind: ReceiptKind::CheckerAdmission,
+            behavior_id: None,
+            deploy_id: None,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            checker_mode: "root".into(),
+            sandboxed: true,
+            spec_digest: None,
+            bin_digest: k1_dig,
+            challenge_export_digest: Some(sha256(ch_raw)),
+            proof_export_digest: Some(sha256(pf_raw)),
+            solution_source_digest: None,
+            stdlib_digest: None,
+            cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostVec {
+                alu: 2,
+                mem: 0,
+                branch: 1,
+                mul_div: 0,
+            },
+            code_bytes: k1_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: classify_rv64_niche(&k1_words, false, CompositionStyle::Standalone),
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: six_kernels(),
         },
         ReceiptTelemetry::now(1),
     );
@@ -1177,16 +1628,26 @@ fn r2_4_inverted_min_n_rep_n_and_monotone_promotion_range_bypass_rejected() {
     let cand_path = tmp.join("cand.bin");
     fs::write(&cand_path, encode_program_bytes(&cand_words)).unwrap();
     let spec_path = tmp.join("spec.wrela");
-    fs::write(&spec_path, "spec s { input xs: Array<U64>[1..1024] output y: U64 ensure y == 1 }\n").unwrap();
+    fs::write(
+        &spec_path,
+        "spec s { input xs: Array<U64>[1..1024] output y: U64 ensure y == 1 }\n",
+    )
+    .unwrap();
     let (beh_p, dep_p, bid, did) = write_simple_pure_tlvs(&root, &tmp, "r24", "s", Some(1024), 1);
-    let spec_wire: Vec<u64> = vec![0, 1, 1, 1024, 0, 1, 0, 0, 1, 2, 0, 4, 0, 0, 1, 0, 64, 1, 0, 0, 256];
+    let spec_wire: Vec<u64> = vec![
+        0, 1, 1, 1024, 0, 1, 0, 0, 1, 2, 0, 4, 0, 0, 1, 0, 64, 1, 0, 0, 256,
+    ];
     let mk_wire = |name: &str, cost: &CostBound| -> PathBuf {
         let mut w = spec_wire.clone();
         w.extend_from_slice(&cost.to_wire_words());
         w.push(cand_words.len() as u64);
         w.push((cand_words[0] as u64) | ((cand_words[1] as u64) << 32));
         let p = tmp.join(name);
-        fs::write(&p, w.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+        fs::write(
+            &p,
+            w.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>(),
+        )
+        .unwrap();
         p
     };
 
@@ -1194,67 +1655,220 @@ fn r2_4_inverted_min_n_rep_n_and_monotone_promotion_range_bypass_rejected() {
     let c_gen = CostBound::from_linear(3, 3, 0, 0, 0, 1, 0, 0);
     let w_gen = mk_wire("gen.wire", &c_gen);
     let inv_out = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &c_gen.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
-        "--min-n", "100", "--rep-n", "1", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_gen.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &c_gen.to_csv(),
+        "--behavior-id",
+        &bid.to_hex(),
+        "--deploy-id",
+        &did.to_hex(),
+        "--min-n",
+        "100",
+        "--rep-n",
+        "1",
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        w_gen.to_str().unwrap(),
     ]);
-    assert!(!inv_out.status.success(), "R2-4 E1 MUST reject --min-n 100 > --rep-n 1");
+    assert!(
+        !inv_out.status.success(),
+        "R2-4 E1 MUST reject --min-n 100 > --rep-n 1"
+    );
 
     // Exploit E1b: inverted `--min-n 100 --rep-n 1` rejected by `admit-stage2-app`!
     let sw_path = tmp.join("spec.wire");
-    fs::write(&sw_path, spec_wire.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+    fs::write(
+        &sw_path,
+        spec_wire
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
     let inv_s2 = run_admit(&[
-        "admit-stage2-app", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--spec-wire-file", sw_path.to_str().unwrap(),
-        "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(), "--min-n", "100", "--rep-n", "1",
+        "admit-stage2-app",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--spec-wire-file",
+        sw_path.to_str().unwrap(),
+        "--behavior-id",
+        &bid.to_hex(),
+        "--deploy-id",
+        &did.to_hex(),
+        "--min-n",
+        "100",
+        "--rep-n",
+        "1",
     ]);
-    assert!(!inv_s2.status.success(), "R2-4 E1 MUST reject --min-n 100 > --rep-n 1 in admit-stage2-app");
+    assert!(
+        !inv_s2.status.success(),
+        "R2-4 E1 MUST reject --min-n 100 > --rep-n 1 in admit-stage2-app"
+    );
 
     // Exploit E1c: `ReceiptBody::from_json` rejects inverted `min_n > representative_n`!
     let mut bad_body = k1_rcpt.body.clone();
     bad_body.min_n = 100;
     bad_body.representative_n = 1;
-    assert!(ReceiptBody::from_json(&bad_body.to_json()).is_err(), "ReceiptBody::from_json MUST reject min_n > representative_n");
+    assert!(
+        ReceiptBody::from_json(&bad_body.to_json()).is_err(),
+        "ReceiptBody::from_json MUST reject min_n > representative_n"
+    );
 
     // Exploit E2: admit genesis head (`3*n + 3` over `1..=1024`), then attempt to promote a 33x
     // WORSE candidate (`100*n + 1`, cheaper ONLY at `n = 0`) using `--min-n 0 --rep-n 0 --promote`!
     let gen_out = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &c_gen.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
-        "--min-n", "1", "--rep-n", "1024", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_gen.to_str().unwrap(), "--json",
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &c_gen.to_csv(),
+        "--behavior-id",
+        &bid.to_hex(),
+        "--deploy-id",
+        &did.to_hex(),
+        "--min-n",
+        "1",
+        "--rep-n",
+        "1024",
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        w_gen.to_str().unwrap(),
+        "--json",
     ]);
-    assert!(gen_out.status.success(), "genesis admit failed: {}", String::from_utf8_lossy(&gen_out.stderr));
-    let head_before = cas.read_head(&HeadSlot::App(bid)).unwrap().unwrap().record_digest;
+    assert!(
+        gen_out.status.success(),
+        "genesis admit failed: {}",
+        String::from_utf8_lossy(&gen_out.stderr)
+    );
+    let head_before = cas
+        .read_head(&HeadSlot::App(bid))
+        .unwrap()
+        .unwrap()
+        .record_digest;
 
     let c_worse = CostBound::from_linear(100, 1, 0, 0, 0, 1, 0, 0);
     let w_worse = mk_wire("worse.wire", &c_worse);
     let bypass_out = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &c_worse.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
-        "--min-n", "0", "--rep-n", "0", "--promote", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_worse.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &c_worse.to_csv(),
+        "--behavior-id",
+        &bid.to_hex(),
+        "--deploy-id",
+        &did.to_hex(),
+        "--min-n",
+        "0",
+        "--rep-n",
+        "0",
+        "--promote",
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        w_worse.to_str().unwrap(),
     ]);
-    assert!(!bypass_out.status.success(), "R2-4 E2 MUST reject --min-n 0 --rep-n 0 promotion of worse candidate");
-    assert_eq!(cas.read_head(&HeadSlot::App(bid)).unwrap().unwrap().record_digest, head_before, "active head must remain unchanged");
+    assert!(
+        !bypass_out.status.success(),
+        "R2-4 E2 MUST reject --min-n 0 --rep-n 0 promotion of worse candidate"
+    );
+    assert_eq!(
+        cas.read_head(&HeadSlot::App(bid))
+            .unwrap()
+            .unwrap()
+            .record_digest,
+        head_before,
+        "active head must remain unchanged"
+    );
 
     // Genuine dominating candidate (`2*n + 2` over `1..=1024`) MUST still promote cleanly!
     let c_better = CostBound::from_linear(2, 2, 0, 0, 0, 1, 0, 0);
     let w_better = mk_wire("better.wire", &c_better);
     let ok_promo = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_path.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", cand_path.to_str().unwrap(),
-        "--cost", &c_better.to_csv(), "--behavior-id", &bid.to_hex(), "--deploy-id", &did.to_hex(),
-        "--min-n", "1", "--rep-n", "1024", "--promote", "--checker", &k1_dig.to_hex(), "--checker-wire-file", w_better.to_str().unwrap(), "--json",
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_path.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        cand_path.to_str().unwrap(),
+        "--cost",
+        &c_better.to_csv(),
+        "--behavior-id",
+        &bid.to_hex(),
+        "--deploy-id",
+        &did.to_hex(),
+        "--min-n",
+        "1",
+        "--rep-n",
+        "1024",
+        "--promote",
+        "--checker",
+        &k1_dig.to_hex(),
+        "--checker-wire-file",
+        w_better.to_str().unwrap(),
+        "--json",
     ]);
-    assert!(ok_promo.status.success(), "legitimate dominating promotion must succeed: {}", String::from_utf8_lossy(&ok_promo.stderr));
-    assert_ne!(cas.read_head(&HeadSlot::App(bid)).unwrap().unwrap().record_digest, head_before);
+    assert!(
+        ok_promo.status.success(),
+        "legitimate dominating promotion must succeed: {}",
+        String::from_utf8_lossy(&ok_promo.stderr)
+    );
+    assert_ne!(
+        cas.read_head(&HeadSlot::App(bid))
+            .unwrap()
+            .unwrap()
+            .record_digest,
+        head_before
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1274,7 +1888,11 @@ fn r2_5_unverified_stdlib_oob_blob_rejected_and_writes_zero_objects() {
     let (beh_p, dep_p, bid_v, did_v) = write_simple_pure_tlvs(&root, &tmp, "r25", "s", None, 0);
     let (bid, did) = (bid_v.to_hex(), did_v.to_hex());
     let garbage = tmp.join("garbage_oob.bin");
-    fs::write(&garbage, b"UNVERIFIED_ARBITRARY_JUNK_BLOB_FOR_CAS_POLLUTION").unwrap();
+    fs::write(
+        &garbage,
+        b"UNVERIFIED_ARBITRARY_JUNK_BLOB_FOR_CAS_POLLUTION",
+    )
+    .unwrap();
     let wrong_digest = sha256(b"not_the_garbage_blob").to_hex();
 
     let ch_ad = tmp.join("AdCh.lean");
@@ -1299,65 +1917,181 @@ fn r2_5_unverified_stdlib_oob_blob_rejected_and_writes_zero_objects() {
 
     // 1. admit with --stdlib-oob-blob and NO --stdlib-digest -> REJECTED!
     let a1 = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", bin_p.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--challenge-lean", ch_ad.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
-        "--stdlib-oob-blob", garbage.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        bin_p.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--challenge-lean",
+        ch_ad.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
+        "--stdlib-oob-blob",
+        garbage.to_str().unwrap(),
     ]);
-    assert!(!a1.status.success(), "admit MUST reject --stdlib-oob-blob without --stdlib-digest");
+    assert!(
+        !a1.status.success(),
+        "admit MUST reject --stdlib-oob-blob without --stdlib-digest"
+    );
     assert!(String::from_utf8_lossy(&a1.stderr).contains("--stdlib-digest"));
 
     // 2. admit with --stdlib-oob-blob and mismatched --stdlib-digest -> REJECTED!
     let a2 = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--bin", bin_p.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--challenge-lean", ch_ad.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
-        "--stdlib-digest", &wrong_digest, "--stdlib-oob-blob", garbage.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--bin",
+        bin_p.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--challenge-lean",
+        ch_ad.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
+        "--stdlib-digest",
+        &wrong_digest,
+        "--stdlib-oob-blob",
+        garbage.to_str().unwrap(),
     ]);
-    assert!(!a2.status.success(), "admit MUST reject mismatched --stdlib-oob-blob");
+    assert!(
+        !a2.status.success(),
+        "admit MUST reject mismatched --stdlib-oob-blob"
+    );
     assert!(String::from_utf8_lossy(&a2.stderr).contains("--stdlib-oob-blob sha256"));
 
     // 3. refute with --stdlib-oob-blob and NO --stdlib-digest -> REJECTED!
     let r1 = run_admit(&[
-        "refute", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--behavior-id", &bid,
-        "--challenge-lean", ch_ref.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
-        "--stdlib-oob-blob", garbage.to_str().unwrap(),
+        "refute",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--behavior-id",
+        &bid,
+        "--challenge-lean",
+        ch_ref.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
+        "--stdlib-oob-blob",
+        garbage.to_str().unwrap(),
     ]);
-    assert!(!r1.status.success(), "refute MUST reject --stdlib-oob-blob without --stdlib-digest");
+    assert!(
+        !r1.status.success(),
+        "refute MUST reject --stdlib-oob-blob without --stdlib-digest"
+    );
 
     // 4. refute with --stdlib-oob-blob and mismatched --stdlib-digest -> REJECTED!
     let r2 = run_admit(&[
-        "refute", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-tlv", beh_p.to_str().unwrap(), "--deploy-tlv", dep_p.to_str().unwrap(),
-        "--behavior-id", &bid,
-        "--challenge-lean", ch_ref.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
-        "--stdlib-digest", &wrong_digest, "--stdlib-oob-blob", garbage.to_str().unwrap(),
+        "refute",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-tlv",
+        beh_p.to_str().unwrap(),
+        "--deploy-tlv",
+        dep_p.to_str().unwrap(),
+        "--behavior-id",
+        &bid,
+        "--challenge-lean",
+        ch_ref.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
+        "--stdlib-digest",
+        &wrong_digest,
+        "--stdlib-oob-blob",
+        garbage.to_str().unwrap(),
     ]);
-    assert!(!r2.status.success(), "refute MUST reject mismatched --stdlib-oob-blob");
+    assert!(
+        !r2.status.success(),
+        "refute MUST reject mismatched --stdlib-oob-blob"
+    );
 
     // 5. Omitting --behavior-tlv or --deploy-tlv fails closed on admit / refute / lift / admit-stage2-app!
     let miss_ad = run_admit(&[
-        "admit", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--bin", bin_p.to_str().unwrap(),
-        "--cost", &cost.to_csv(), "--behavior-id", &bid, "--deploy-id", &did,
-        "--challenge-lean", ch_ad.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
+        "admit",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--bin",
+        bin_p.to_str().unwrap(),
+        "--cost",
+        &cost.to_csv(),
+        "--behavior-id",
+        &bid,
+        "--deploy-id",
+        &did,
+        "--challenge-lean",
+        ch_ad.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
     ]);
-    assert!(!miss_ad.status.success(), "admit MUST fail closed when --behavior-tlv is omitted");
+    assert!(
+        !miss_ad.status.success(),
+        "admit MUST fail closed when --behavior-tlv is omitted"
+    );
     let miss_ref = run_admit(&[
-        "refute", "--root", root.to_str().unwrap(), "--cas", cas_dir.to_str().unwrap(),
-        "--spec", spec_p.to_str().unwrap(), "--behavior-id", &bid,
-        "--challenge-lean", ch_ref.to_str().unwrap(), "--solution-lean", sol_p.to_str().unwrap(),
+        "refute",
+        "--root",
+        root.to_str().unwrap(),
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--spec",
+        spec_p.to_str().unwrap(),
+        "--behavior-id",
+        &bid,
+        "--challenge-lean",
+        ch_ref.to_str().unwrap(),
+        "--solution-lean",
+        sol_p.to_str().unwrap(),
     ]);
-    assert!(!miss_ref.status.success(), "refute MUST fail closed when --behavior-tlv is omitted");
+    assert!(
+        !miss_ref.status.success(),
+        "refute MUST fail closed when --behavior-tlv is omitted"
+    );
 
     // Zero objects written into .cas/!
-    assert!(!cas_dir.join("objects").exists(), "R2-5 rejected OOB blobs MUST write zero objects into .cas/");
+    assert!(
+        !cas_dir.join("objects").exists(),
+        "R2-5 rejected OOB blobs MUST write zero objects into .cas/"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

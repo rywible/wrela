@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::{
-    BinOp, DefDecl, Expr, HandlerStmt, LValue, LValueSegment, RelateSpec, ReplyKind, SpecError,
-    Spanned, TypeExpr,
+    BinOp, DefDecl, Expr, HandlerStmt, LValue, LValueSegment, RelateSpec, ReplyKind, Spanned,
+    SpecError, TypeExpr,
 };
 use crate::canonical::canonical_type_string;
 use crate::token::Span;
@@ -77,9 +77,7 @@ pub(super) fn compute_struct_contains_linear_memo(
             TypeExpr::Graded { linear, inner, .. } => {
                 *linear || type_has_lin(&inner.node, structs, linear_structs, memo, visiting)
             }
-            TypeExpr::Array { elem, .. }
-            | TypeExpr::Set { elem, .. }
-            | TypeExpr::Chan { elem } => {
+            TypeExpr::Array { elem, .. } | TypeExpr::Set { elem, .. } | TypeExpr::Chan { elem } => {
                 type_has_lin(&elem.node, structs, linear_structs, memo, visiting)
             }
             TypeExpr::Map { key, val, .. } => {
@@ -91,9 +89,9 @@ pub(super) fn compute_struct_contains_linear_memo(
             }
             TypeExpr::Result { ok, err } => {
                 type_has_lin(&ok.node, structs, linear_structs, memo, visiting)
-                    || err
-                        .as_ref()
-                        .is_some_and(|e| type_has_lin(&e.node, structs, linear_structs, memo, visiting))
+                    || err.as_ref().is_some_and(|e| {
+                        type_has_lin(&e.node, structs, linear_structs, memo, visiting)
+                    })
             }
             TypeExpr::Named(name) => {
                 if let Some(&cached) = memo.get(name) {
@@ -108,10 +106,9 @@ pub(super) fn compute_struct_contains_linear_memo(
                 }
                 let res = structs.get(name).is_some_and(|st| {
                     st.is_linear
-                        || st
-                            .fields
-                            .iter()
-                            .any(|f| type_has_lin(&f.ty.node, structs, linear_structs, memo, visiting))
+                        || st.fields.iter().any(|f| {
+                            type_has_lin(&f.ty.node, structs, linear_structs, memo, visiting)
+                        })
                 });
                 visiting.remove(name);
                 memo.insert(name.clone(), res);
@@ -169,7 +166,11 @@ pub(super) fn contains_linear_type(ty: &TypeExpr, ctx: &V3Context<'_>) -> bool {
         }
         TypeExpr::Named(name) => {
             ctx.linear_structs.contains(name)
-                || ctx.struct_contains_linear.get(name).copied().unwrap_or(false)
+                || ctx
+                    .struct_contains_linear
+                    .get(name)
+                    .copied()
+                    .unwrap_or(false)
         }
         _ => false,
     }
@@ -198,9 +199,7 @@ pub(super) fn expr_produces_linear(
         Expr::EnumVariant { args, .. } => args
             .iter()
             .any(|a| expr_produces_linear(&a.node, linear_vars, ctx)),
-        Expr::Binary { lhs, rhs, .. }
-        | Expr::Min { lhs, rhs }
-        | Expr::Max { lhs, rhs } => {
+        Expr::Binary { lhs, rhs, .. } | Expr::Min { lhs, rhs } | Expr::Max { lhs, rhs } => {
             expr_produces_linear(&lhs.node, linear_vars, ctx)
                 || expr_produces_linear(&rhs.node, linear_vars, ctx)
         }
@@ -218,11 +217,9 @@ pub(super) fn expr_produces_linear(
         Expr::FieldAccess { alias, field } => {
             if linear_vars.contains(&alias.node) {
                 // Only linear if the projected field itself has a linear type.
-                ctx.struct_field_types
-                    .iter()
-                    .any(|((_, fn_name), fty)| {
-                        fn_name == &field.node && contains_linear_type(fty, ctx)
-                    })
+                ctx.struct_field_types.iter().any(|((_, fn_name), fty)| {
+                    fn_name == &field.node && contains_linear_type(fty, ctx)
+                })
             } else {
                 false
             }
@@ -614,9 +611,14 @@ pub(super) fn check_def_linearity(d: &DefDecl, ctx: &V3Context<'_>) -> Result<()
 }
 
 /// Validates linearity inside `relate` specifications (§3.2 Bypass #4).
-pub(super) fn check_relate_linearity(spec: &RelateSpec, ctx: &V3Context<'_>) -> Result<(), SpecError> {
-    let lhs_lin = is_linear_type(&spec.lhs.ty.node, ctx) || contains_linear_type(&spec.lhs.ty.node, ctx);
-    let rhs_lin = is_linear_type(&spec.rhs.ty.node, ctx) || contains_linear_type(&spec.rhs.ty.node, ctx);
+pub(super) fn check_relate_linearity(
+    spec: &RelateSpec,
+    ctx: &V3Context<'_>,
+) -> Result<(), SpecError> {
+    let lhs_lin =
+        is_linear_type(&spec.lhs.ty.node, ctx) || contains_linear_type(&spec.lhs.ty.node, ctx);
+    let rhs_lin =
+        is_linear_type(&spec.rhs.ty.node, ctx) || contains_linear_type(&spec.rhs.ty.node, ctx);
     if !lhs_lin && !rhs_lin {
         return Ok(());
     }
@@ -639,7 +641,10 @@ pub(super) fn check_relate_linearity(spec: &RelateSpec, ctx: &V3Context<'_>) -> 
     let mut lin_out = HashMap::new();
     lin_in.insert(
         spec.lhs.name.node.clone(),
-        (spec.lhs.span, canonical_stripped_type_key(&spec.lhs.ty.node)),
+        (
+            spec.lhs.span,
+            canonical_stripped_type_key(&spec.lhs.ty.node),
+        ),
     );
     lin_out.insert(
         spec.rhs.name.node.clone(),
@@ -752,7 +757,11 @@ fn consume_linear_whole(var: &str, span: Span, env: &mut LinearEnv) -> Result<()
     Ok(())
 }
 
-fn consume_linear_field_transfer(var: &str, span: Span, env: &mut LinearEnv) -> Result<(), SpecError> {
+fn consume_linear_field_transfer(
+    var: &str,
+    span: Span,
+    env: &mut LinearEnv,
+) -> Result<(), SpecError> {
     if let Some(u) = env.vars.get_mut(var) {
         if u.whole_moves >= 1 {
             return Err(SpecError::LinearDoubleUse {
@@ -790,7 +799,10 @@ fn consume_linear_field_transfer(var: &str, span: Span, env: &mut LinearEnv) -> 
     Ok(())
 }
 
-fn check_no_unconsumed_linear_lit(expr: &Spanned<Expr>, ctx: &V3Context<'_>) -> Result<(), SpecError> {
+fn check_no_unconsumed_linear_lit(
+    expr: &Spanned<Expr>,
+    ctx: &V3Context<'_>,
+) -> Result<(), SpecError> {
     if let Expr::StructLit { name, .. } = &expr.node
         && ctx.linear_structs.contains(&name.node)
     {
@@ -963,7 +975,8 @@ fn collect_linear_field_refs(
             collect_linear_field_refs(&index.node, env, ctx, out, skip_linear_struct_lits);
         }
         Expr::PostfixIndex { base, index } => {
-            if !matches!(&base.node, Expr::Var(v) if env.vars.contains_key(v) || env.linear_states.contains_key(v)) {
+            if !matches!(&base.node, Expr::Var(v) if env.vars.contains_key(v) || env.linear_states.contains_key(v))
+            {
                 collect_linear_field_refs(&base.node, env, ctx, out, skip_linear_struct_lits);
             }
             collect_linear_field_refs(&index.node, env, ctx, out, skip_linear_struct_lits);
@@ -1029,9 +1042,7 @@ pub(super) fn scan_emit_linearity(
         scan_expr_linearity(arg, env, ctx)?;
     }
 
-    let span = args
-        .first()
-        .map_or(Span::new(1, 1, 0, 0), |a| a.span);
+    let span = args.first().map_or(Span::new(1, 1, 0, 0), |a| a.span);
     for src in emit_field_sources {
         consume_linear_field_transfer(&src, span, env)?;
     }
@@ -1193,7 +1204,9 @@ pub(super) fn scan_expr_linearity(
             env.linear_states = inner_env.linear_states;
             Ok(())
         }
-        _ => visit_child_exprs(&expr.node, &mut |child| scan_expr_linearity(child, env, ctx)),
+        _ => visit_child_exprs(&expr.node, &mut |child| {
+            scan_expr_linearity(child, env, ctx)
+        }),
     }
 }
 

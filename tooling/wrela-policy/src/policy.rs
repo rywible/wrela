@@ -88,9 +88,17 @@ pub struct DistillPair {
 pub enum PolicyError {
     EmptyLibraryName,
     EmptyLibraryBody,
-    InsufficientSpecs { found: usize, required: usize },
-    DuplicateBehaviorId { behavior_id: BehaviorId },
-    UnusedLibrary { lib_name: String, behavior_id: BehaviorId },
+    InsufficientSpecs {
+        found: usize,
+        required: usize,
+    },
+    DuplicateBehaviorId {
+        behavior_id: BehaviorId,
+    },
+    UnusedLibrary {
+        lib_name: String,
+        behavior_id: BehaviorId,
+    },
     NoMdlCompression {
         lib_size: usize,
         before_total: usize,
@@ -109,10 +117,9 @@ impl fmt::Display for PolicyError {
                 f,
                 "MDL distillation requires at least {required} distinct specs, found {found}"
             ),
-            Self::DuplicateBehaviorId { behavior_id } => write!(
-                f,
-                "duplicate behavior_id {behavior_id} in distillation set"
-            ),
+            Self::DuplicateBehaviorId { behavior_id } => {
+                write!(f, "duplicate behavior_id {behavior_id} in distillation set")
+            }
             Self::UnusedLibrary {
                 lib_name,
                 behavior_id,
@@ -298,9 +305,7 @@ pub fn strip_lean_comments(lean_src: &str) -> String {
             continue;
         }
 
-        if !prev_is_ident
-            && let Some(rlen) = match_lean_raw_string(&lean_src[i..])
-        {
+        if !prev_is_ident && let Some(rlen) = match_lean_raw_string(&lean_src[i..]) {
             out.push_str(&lean_src[i..i + rlen]);
             prev_is_ident = false;
             i += rlen;
@@ -346,9 +351,7 @@ fn strip_lean_comments_and_literals(lean_src: &str) -> String {
             i += glen;
             continue;
         }
-        if !prev_is_ident
-            && let Some(rlen) = match_lean_raw_string(&stripped[i..])
-        {
+        if !prev_is_ident && let Some(rlen) = match_lean_raw_string(&stripped[i..]) {
             out.push_str(" \"\" ");
             i += rlen;
             prev_is_ident = false;
@@ -414,9 +417,7 @@ pub fn normalized_proof_size(lean_src: &str) -> usize {
             continue;
         }
 
-        if !prev_char_was_ident
-            && let Some(rlen) = match_lean_raw_string(&stripped[i..])
-        {
+        if !prev_char_was_ident && let Some(rlen) = match_lean_raw_string(&stripped[i..]) {
             if prev_was_ws && prev_was_word {
                 normalized.push(' ');
             }
@@ -1276,10 +1277,14 @@ fn ln_ratio_pico_bounds(num: u128, den: u128) -> Result<(i128, i128), Statistica
     let lo_u = ln_ge1_pico_floor(num, den);
     let hi_u = ln_ge1_pico_ceil(num, den);
     let lo = i128::try_from(lo_u).map_err(|_| {
-        StatisticalGateError::InvalidSample("ln_ratio_pico_bounds lower overflowed i128".to_string())
+        StatisticalGateError::InvalidSample(
+            "ln_ratio_pico_bounds lower overflowed i128".to_string(),
+        )
     })?;
     let hi = i128::try_from(hi_u).map_err(|_| {
-        StatisticalGateError::InvalidSample("ln_ratio_pico_bounds upper overflowed i128".to_string())
+        StatisticalGateError::InvalidSample(
+            "ln_ratio_pico_bounds upper overflowed i128".to_string(),
+        )
     })?;
     Ok((lo, hi))
 }
@@ -1411,7 +1416,9 @@ pub fn wilson_interval_ppm(
     let denom = 2u128
         .checked_mul(n)
         .and_then(|v| v.checked_mul(n * s + z2))
-        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson denominator overflow".to_string()))?;
+        .ok_or_else(|| {
+            StatisticalGateError::InvalidSample("Wilson denominator overflow".to_string())
+        })?;
 
     let center_num = 2u128
         .checked_mul(n)
@@ -1426,15 +1433,17 @@ pub fn wilson_interval_ppm(
         .and_then(|v| v.checked_mul(z2))
         .and_then(|v| v.checked_mul(k))
         .and_then(|v| v.checked_mul(n - k))
-        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson variance term overflow".to_string()))?;
+        .ok_or_else(|| {
+            StatisticalGateError::InvalidSample("Wilson variance term overflow".to_string())
+        })?;
 
-    let z_term = (n * z2)
-        .checked_mul(n * z2)
-        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson z^4 term overflow".to_string()))?;
+    let z_term = (n * z2).checked_mul(n * z2).ok_or_else(|| {
+        StatisticalGateError::InvalidSample("Wilson z^4 term overflow".to_string())
+    })?;
 
-    let radicand = var_term
-        .checked_add(z_term)
-        .ok_or_else(|| StatisticalGateError::InvalidSample("Wilson radicand overflow".to_string()))?;
+    let radicand = var_term.checked_add(z_term).ok_or_else(|| {
+        StatisticalGateError::InvalidSample("Wilson radicand overflow".to_string())
+    })?;
 
     let rad_num = isqrt_ceil_u128(radicand);
 
@@ -1498,7 +1507,9 @@ pub fn hoeffding_interval(
     let den = 2u128
         .checked_mul(trials as u128)
         .and_then(|v| v.checked_mul(STAT_SCALE_PPM as u128))
-        .ok_or_else(|| StatisticalGateError::InvalidSample("Hoeffding denominator overflow".to_string()))?;
+        .ok_or_else(|| {
+            StatisticalGateError::InvalidSample("Hoeffding denominator overflow".to_string())
+        })?;
 
     let half_u128 = hoeffding_half_width_exact_u128(w, l2, den);
     let (half_width_scaled, lower_scaled, upper_scaled) = scalar_ci_bounds(mean_scaled, half_u128);
@@ -1566,7 +1577,9 @@ pub fn empirical_bernstein_interval(
         .checked_mul(range_width as u128)
         .and_then(|v| v.checked_mul(l4))
         .ok_or_else(|| {
-            StatisticalGateError::InvalidSample("Empirical-Bernstein tail term overflow".to_string())
+            StatisticalGateError::InvalidSample(
+                "Empirical-Bernstein tail term overflow".to_string(),
+            )
         })?;
     let tail_den = 3u128
         .checked_mul(n - 1)
@@ -1646,8 +1659,7 @@ pub fn wald_sprt_bernoulli(
 
     let s = STAT_SCALE_PPM as u128;
     let (ln_p1_p0_lo, ln_p1_p0_hi) = ln_ratio_pico_bounds(p1_ppm as u128, p0_ppm as u128)?;
-    let (ln_q1_q0_lo, ln_q1_q0_hi) =
-        ln_ratio_pico_bounds(s - p1_ppm as u128, s - p0_ppm as u128)?;
+    let (ln_q1_q0_lo, ln_q1_q0_hi) = ln_ratio_pico_bounds(s - p1_ppm as u128, s - p0_ppm as u128)?;
 
     let k = successes as i128;
     let f = (trials - successes) as i128;
@@ -2329,8 +2341,7 @@ pub fn evaluate_critic_eval_json(val: &JsonValue) -> Result<CriticEvalReport, St
             .as_bool()
             .ok_or_else(|| "critic eval field 'require_sprt' must be a bool".to_string())?,
     };
-    let sprt_beta_ppm =
-        parse_optional_u64(val, "sprt_beta_ppm")?.unwrap_or(confidence.alpha_ppm());
+    let sprt_beta_ppm = parse_optional_u64(val, "sprt_beta_ppm")?.unwrap_or(confidence.alpha_ppm());
 
     let mut cfg = StatisticalGateConfig::new(direction, confidence, min_held_out_samples);
     cfg.min_effect_margin = min_effect_margin;

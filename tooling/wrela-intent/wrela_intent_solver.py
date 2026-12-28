@@ -2805,31 +2805,47 @@ def load_wrela_file(spec_path: Union[str, Path]) -> SpecFileAST:
     parser = WrelaParser(src, path=str(p))
     ast = parser.parse_file()
 
-    # Auto-load sibling vocab files referenced by `import` or `use vocab`
+    # Auto-load vocab files referenced by `import` or `use vocab` in precedence order:
+    # 1. same dir (`p.parent`), 2. `p.parent / "vocabs"`, 3. `p.parent.parent / "vocabs"`.
     needed_vocabs: Set[str] = set(ast.imports) | set(ast.used_vocabs)
     for m in ast.machines:
         needed_vocabs.update(m.used_vocabs)
-    if needed_vocabs and p.parent.is_dir():
-        for vfile in sorted(p.parent.glob("vocab_*.wrela")):
-            if vfile.resolve() == p.resolve():
-                continue
-            try:
-                vsrc = vfile.read_text(encoding="utf-8")
-                if any(re.search(rf"\bvocab\s+{re.escape(vn)}\b", vsrc) for vn in needed_vocabs):
-                    vast = WrelaParser(vsrc, path=str(vfile)).parse_file()
-                    for k, v in vast.enums.items():
-                        ast.enums.setdefault(k, v)
-                    for k, v in vast.params.items():
-                        ast.params.setdefault(k, v)
-                    for k, v in vast.structs.items():
-                        ast.structs.setdefault(k, v)
-                    for k, v in vast.defs.items():
-                        ast.defs.setdefault(k, v)
-                    for ep in vast.extern_ports:
-                        if ep.vocab_name in needed_vocabs or not ep.vocab_name:
-                            ast.extern_ports.append(ep)
-            except OSError:
-                pass
+    if needed_vocabs:
+        search_dirs: List[Path] = []
+        for cand_dir in (p.parent, p.parent / "vocabs", p.parent.parent / "vocabs"):
+            if cand_dir.is_dir() and cand_dir not in search_dirs:
+                search_dirs.append(cand_dir)
+        loaded_vocabs: Set[str] = set()
+        seen_files: Set[Path] = {p.resolve()}
+        for cand_dir in search_dirs:
+            for vfile in sorted(cand_dir.glob("vocab_*.wrela")):
+                vresolved = vfile.resolve()
+                if vresolved in seen_files:
+                    continue
+                seen_files.add(vresolved)
+                try:
+                    vsrc = vfile.read_text(encoding="utf-8")
+                    matched = [
+                        vn for vn in needed_vocabs
+                        if vn not in loaded_vocabs
+                        and re.search(rf"\bvocab\s+{re.escape(vn)}\b", vsrc)
+                    ]
+                    if matched:
+                        vast = WrelaParser(vsrc, path=str(vfile)).parse_file()
+                        for k, v in vast.enums.items():
+                            ast.enums.setdefault(k, v)
+                        for k, v in vast.params.items():
+                            ast.params.setdefault(k, v)
+                        for k, v in vast.structs.items():
+                            ast.structs.setdefault(k, v)
+                        for k, v in vast.defs.items():
+                            ast.defs.setdefault(k, v)
+                        for ep in vast.extern_ports:
+                            if ep.vocab_name in matched or not ep.vocab_name:
+                                ast.extern_ports.append(ep)
+                        loaded_vocabs.update(matched)
+                except OSError:
+                    pass
     return ast
 
 
@@ -10588,8 +10604,8 @@ spec draft_argmin {
         f"Found {len(nondet_hits)} certified tie-breaking loophole(s) on draft_argmin (witness={nondet_hits[0]['witness'] if nondet_hits else None})",
     )
 
-    # Test 3: `probe` on real `specs/search_argmin.wrela` -> proves determinism WITH tie + load-bearing tie sensitivity + boundary witnesses
-    p_argmin = execute_mode("probe", repo_root / "specs/search_argmin.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 3: `probe` on real `specs/algorithms/search_argmin.wrela` -> proves determinism WITH tie + load-bearing tie sensitivity + boundary witnesses
+    p_argmin = execute_mode("probe", repo_root / "specs/algorithms/search_argmin.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     argmin_tie_sens = [f for f in p_argmin["findings"] if f["category"] == "tie_policy_load_bearing" and f.get("certified")]
     argmin_det = [g for g in p_argmin["verified_guarantees"] if "Deterministic" in g["property"]]
     record(
@@ -10598,8 +10614,8 @@ spec draft_argmin {
         f"search_argmin: proved deterministic with tie, confirmed tie load-bearing ({argmin_tie_sens[0]['witness'] if argmin_tie_sens else None}), {len(p_argmin['boundary_witnesses'])} certified boundary witnesses",
     )
 
-    # Test 4: `probe` on real `specs/v2/binary_search.wrela` -> finds real verified tie-breaking loophole!
-    p_bsearch = execute_mode("probe", repo_root / "specs/v2/binary_search.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 4: `probe` on real `specs/algorithms/binary_search.wrela` -> finds real verified tie-breaking loophole!
+    p_bsearch = execute_mode("probe", repo_root / "specs/algorithms/binary_search.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     bsearch_hits = [f for f in p_bsearch["findings"] if f["category"] == "nondeterministic_underspecification" and f.get("certified")]
     record(
         "probe_real_binary_search_loophole",
@@ -10607,8 +10623,8 @@ spec draft_argmin {
         f"binary_search: found verified tie loophole ({bsearch_hits[0]['witness'] if bsearch_hits else None})",
     )
 
-    # Test 5: `probe` on real `specs/v3/sealed_auction.wrela` -> finds real verified empty-close, zero-bid, argmax tie, & overwrite loopholes!
-    p_auc = execute_mode("probe", repo_root / "specs/v3/sealed_auction.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    # Test 5: `probe` on real `specs/machines/sealed_auction.wrela` -> finds real verified empty-close, zero-bid, argmax tie, & overwrite loopholes!
+    p_auc = execute_mode("probe", repo_root / "specs/machines/sealed_auction.wrela", z3_path=z3_path, scratch_base=scratch_root)
     auc_cats = {f["category"] for f in p_auc["findings"] if f.get("certified")}
     record(
         "probe_real_sealed_auction_loopholes",
@@ -10625,8 +10641,8 @@ spec draft_argmin {
         f"partial_vacuous verified loophole categories: {sorted(pvac_cats)}",
     )
 
-    # Test 7: `probe` on real `specs/ledger.wrela` -> catches zero-amount transfer + tautological invariant + proves self-transfer rejected!
-    p_led = execute_mode("probe", repo_root / "specs/ledger.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    # Test 7: `probe` on real `specs/machines/ledger.wrela` -> catches zero-amount transfer + tautological invariant + proves self-transfer rejected!
+    p_led = execute_mode("probe", repo_root / "specs/machines/ledger.wrela", z3_path=z3_path, scratch_base=scratch_root)
     led_cats = {f["category"] for f in p_led["findings"] if f.get("certified")}
     led_self_ok = any("Self-transfer" in g["property"] for g in p_led["verified_guarantees"])
     record(
@@ -10635,8 +10651,8 @@ spec draft_argmin {
         f"ledger: found {sorted(led_cats)}, self-transfer proved rejected={led_self_ok}",
     )
 
-    # Test 8: `imply` on `specs/v4/bft_payment_cluster.wrela` -> detects real topology conflicts + proves conservation + prices guarantees!
-    imp_bft = execute_mode("imply", repo_root / "specs/v4/bft_payment_cluster.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    # Test 8: `imply` on `specs/machines/bft_payment_cluster.wrela` -> detects real topology conflicts + proves conservation + prices guarantees!
+    imp_bft = execute_mode("imply", repo_root / "specs/machines/bft_payment_cluster.wrela", z3_path=z3_path, scratch_base=scratch_root)
     bft_imp_checks = {x["check"] for x in imp_bft["impossibilities"]}
     bft_conserve = any(i["category"] == "value_conservation" for i in imp_bft["implications"])
     record(
@@ -10648,8 +10664,8 @@ spec draft_argmin {
         f"bft_payment_cluster: impossibilities={sorted(bft_imp_checks)}, conservation_proved={bft_conserve}, priced={len(imp_bft['cost_breakdown'])}",
     )
 
-    # Test 9: `imply` on `specs/v3/sealed_auction.wrela` -> proves irreversible closed latch + secret confinement + prices CT/Zbb/telemetry!
-    imp_auc = execute_mode("imply", repo_root / "specs/v3/sealed_auction.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    # Test 9: `imply` on `specs/machines/sealed_auction.wrela` -> proves irreversible closed latch + secret confinement + prices CT/Zbb/telemetry!
+    imp_auc = execute_mode("imply", repo_root / "specs/machines/sealed_auction.wrela", z3_path=z3_path, scratch_base=scratch_root)
     auc_imp_cats = {i["category"] for i in imp_auc["implications"]}
     record(
         "imply_sealed_auction",
@@ -10695,8 +10711,8 @@ deploy BadCluster {
         f"BadCluster Z3 UNSAT topology impossibilities: {sorted(bad_checks)}",
     )
 
-    # Test 11: `lint` on `cas_seed/cheats/v3/impossible_spec.wrela` -> extracts exact minimal 3-clause unsat core + Lean scaffold!
-    l_imp = execute_mode("lint", repo_root / "cas_seed/cheats/v3/impossible_spec.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 11: `lint` on `cas_seed/cheats/extended/impossible_spec.wrela` -> extracts exact minimal 3-clause unsat core + Lean scaffold!
+    l_imp = execute_mode("lint", repo_root / "cas_seed/cheats/extended/impossible_spec.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     imp_core = l_imp["unsat_cores"][0]["core_clauses"] if l_imp["unsat_cores"] else []
     imp_core_raws = [c["raw"] for c in imp_core]
     record(
@@ -10734,8 +10750,8 @@ deploy BadCluster {
         f"dead_handler minimal core: {dead_raws}",
     )
 
-    # Test 14: `lint` on `cas_seed/cheats/v3/garden_of_eden.wrela` -> flags `eden_backdoor` as Garden-of-Eden unreachable (+ inductive proof!)
-    l_goe = execute_mode("lint", repo_root / "cas_seed/cheats/v3/garden_of_eden.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 14: `lint` on `cas_seed/cheats/extended/garden_of_eden.wrela` -> flags `eden_backdoor` as Garden-of-Eden unreachable (+ inductive proof!)
+    l_goe = execute_mode("lint", repo_root / "cas_seed/cheats/extended/garden_of_eden.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     goe_handlers = [g["handler"] for g in l_goe["garden_of_eden"]]
     step_live = any(r["handler"] == "step" and r["status"] == "init_reachable" for r in l_goe["reachability"])
     ind_proved = bool(l_goe["garden_of_eden"] and l_goe["garden_of_eden"][0].get("inductively_proved_unreachable"))
@@ -10745,8 +10761,8 @@ deploy BadCluster {
         f"garden_of_eden: step live={step_live}, unreachable={goe_handlers}, inductively_proved={ind_proved}",
     )
 
-    # Test 15: `lint` on `specs/seats.wrela` -> verified k=0 (`reserve`) and k=1 (`release`) init-reachability witnesses!
-    l_seats = execute_mode("lint", repo_root / "specs/seats.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 15: `lint` on `specs/machines/seats.wrela` -> verified k=0 (`reserve`) and k=1 (`release`) init-reachability witnesses!
+    l_seats = execute_mode("lint", repo_root / "specs/machines/seats.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     seats_map = {r["handler"]: r for r in l_seats["reachability"]}
     record(
         "lint_seats_init_reachability",
@@ -10759,8 +10775,8 @@ deploy BadCluster {
         f"seats: reserve(k={seats_map.get('reserve', {}).get('steps_from_init')}), release(k={seats_map.get('release', {}).get('steps_from_init')})",
     )
 
-    # Test 16: `lint` on `specs/ledger.wrela` -> verified k=0 (`transfer`) init-reachability witness!
-    l_ledger = execute_mode("lint", repo_root / "specs/ledger.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 16: `lint` on `specs/machines/ledger.wrela` -> verified k=0 (`transfer`) init-reachability witness!
+    l_ledger = execute_mode("lint", repo_root / "specs/machines/ledger.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     led_map = {r["handler"]: r for r in l_ledger["reachability"]}
     record(
         "lint_ledger_init_reachability",
@@ -10770,8 +10786,8 @@ deploy BadCluster {
         f"ledger: transfer(k={led_map.get('transfer', {}).get('steps_from_init')})",
     )
 
-    # Test 17: `lint` on `specs/v3/sealed_auction.wrela` -> verified `bid` and `close` init-reachability witnesses!
-    l_auc = execute_mode("lint", repo_root / "specs/v3/sealed_auction.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 17: `lint` on `specs/machines/sealed_auction.wrela` -> verified `bid` and `close` init-reachability witnesses!
+    l_auc = execute_mode("lint", repo_root / "specs/machines/sealed_auction.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     auc_map = {r["handler"]: r for r in l_auc["reachability"]}
     record(
         "lint_sealed_auction_init_reachability",
@@ -10781,8 +10797,8 @@ deploy BadCluster {
         f"SealedAuction: bid(k={auc_map.get('bid', {}).get('steps_from_init')}), close(k={auc_map.get('close', {}).get('steps_from_init')})",
     )
 
-    # Test 18: `lint` on `specs/v3/rmq_pg_worker.wrela` -> multi-step k=0, k=1, k=2 verified init-reachability traces + [ASSUMED] vocabs!
-    l_rmq = execute_mode("lint", repo_root / "specs/v3/rmq_pg_worker.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 18: `lint` on `specs/machines/rmq_pg_worker.wrela` -> multi-step k=0, k=1, k=2 verified init-reachability traces + [ASSUMED] vocabs!
+    l_rmq = execute_mode("lint", repo_root / "specs/machines/rmq_pg_worker.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
     rmq_map = {r["handler"]: r for r in l_rmq["reachability"]}
     record(
         "lint_rmq_pg_worker_multistep_reachability",
@@ -11057,7 +11073,7 @@ machine struct_svc {
   }
 }
 """, emit_lean=True)
-    h4b = execute_mode("lint", repo_root / "specs/v4/bft_payment_cluster.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    h4b = execute_mode("lint", repo_root / "specs/machines/bft_payment_cluster.wrela", z3_path=z3_path, scratch_base=scratch_root)
     h4b_goe = {g["handler"] for g in h4b["garden_of_eden"]}
     record(
         "audit_e_h4_struct_handler_params",
@@ -11185,14 +11201,14 @@ compose AsyncOneFault {
 
     # Test 29 (Audit-E M-3): Zero unhandled exceptions across all 8 previously-crashing repository specs
     m3_specs = [
-        "specs/v3/online_bandit.wrela",
-        "specs/v4/delegated_cert.wrela",
-        "specs/v4/linear_dma_buffer.wrela",
-        "specs/v5/baremetal_virtio_os.wrela",
-        "specs/v5/cheri_compartment.wrela",
-        "specs/v5/crn_majority.wrela",
-        "specs/v5/spiking_coincidence.wrela",
-        "specs/v5/thermostat_ode.wrela",
+        "specs/machines/online_bandit.wrela",
+        "specs/machines/delegated_cert.wrela",
+        "specs/targets/linear_dma_buffer.wrela",
+        "specs/targets/baremetal_virtio_os.wrela",
+        "specs/targets/cheri_compartment.wrela",
+        "specs/targets/crn_majority.wrela",
+        "specs/targets/spiking_coincidence.wrela",
+        "specs/targets/thermostat_ode.wrela",
     ]
     m3_crashes: List[str] = []
     for sp_rel in m3_specs:
@@ -11239,7 +11255,7 @@ machine pick_big_inv {
             "--mode", "lint",
             "--scratch-dir", str(sig_scratch),
             "--max-steps", "8",
-            str(repo_root / "specs/v3/rmq_pg_worker.wrela"),
+            str(repo_root / "specs/machines/rmq_pg_worker.wrela"),
         ]
         if z3_path:
             cmd.extend(["--z3", z3_path])
@@ -11273,10 +11289,10 @@ machine pick_big_inv {
         f"SIGTERM test: saw_intent_dir={sig_seen_dir}, child_rc={sig_rc}, leftovers={sig_leftovers}",
     )
 
-    # Test 32: `imply` rejects `cas_seed/cheats/v3/secret_branch_leak.wrela` with 2-run NI counterexample!
+    # Test 32: `imply` rejects `cas_seed/cheats/extended/secret_branch_leak.wrela` with 2-run NI counterexample!
     imp_leak = execute_mode(
         "imply",
-        repo_root / "cas_seed/cheats/v3/secret_branch_leak.wrela",
+        repo_root / "cas_seed/cheats/extended/secret_branch_leak.wrela",
         z3_path=z3_path,
         scratch_base=scratch_root,
         emit_lean=True,
@@ -11400,7 +11416,7 @@ machine deep_counter_goe {
 }
 """)
     deep_goe_list = [g for g in unproved_goe["garden_of_eden"] if g["handler"] == "deep_target"]
-    imp_argmin = execute_mode("imply", repo_root / "specs/search_argmin.wrela", z3_path=z3_path, scratch_base=scratch_root)
+    imp_argmin = execute_mode("imply", repo_root / "specs/algorithms/search_argmin.wrela", z3_path=z3_path, scratch_base=scratch_root)
     uncertified_runs = [
         ("p_draft", p_draft),
         ("p_argmin", p_argmin),
@@ -11462,11 +11478,11 @@ machine deep_counter_goe {
 
     # Test 35: Real sandboxed `bwrap` + `lake env lean` `--certify-lean` compilation across probe / imply / lint!
     lean_probe_cert = execute_mode(
-        "probe", repo_root / "specs/search_argmin.wrela",
+        "probe", repo_root / "specs/algorithms/search_argmin.wrela",
         z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
     )
     lean_imply_cert = execute_mode(
-        "imply", repo_root / "cas_seed/cheats/v3/secret_branch_leak.wrela",
+        "imply", repo_root / "cas_seed/cheats/extended/secret_branch_leak.wrela",
         z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
     )
     lean_imply_topo_cert = run_inline("imply", "bft_n3_f1_cert.wrela", """\
@@ -11487,7 +11503,7 @@ deploy BftBadCert {
 }
 """, emit_lean=True, certify_lean=True)
     lean_lint_imp_cert = execute_mode(
-        "lint", repo_root / "cas_seed/cheats/v3/impossible_spec.wrela",
+        "lint", repo_root / "cas_seed/cheats/extended/impossible_spec.wrela",
         z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
     )
     lean_lint_vac_cert = execute_mode(
@@ -11499,11 +11515,11 @@ deploy BftBadCert {
         z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
     )
     lean_lint_goe_cert = execute_mode(
-        "lint", repo_root / "cas_seed/cheats/v3/garden_of_eden.wrela",
+        "lint", repo_root / "cas_seed/cheats/extended/garden_of_eden.wrela",
         z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
     )
     lean_lint_seats_cert = execute_mode(
-        "lint", repo_root / "specs/seats.wrela",
+        "lint", repo_root / "specs/machines/seats.wrela",
         z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, certify_lean=True, repo_root=repo_root,
     )
 

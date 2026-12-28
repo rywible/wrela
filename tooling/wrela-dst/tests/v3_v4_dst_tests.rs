@@ -2,7 +2,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wrela_dst::*;
 use wrela_admit::cas::{
     AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound, DominanceVerdict,
     ReceiptBody, ReceiptKind, ReceiptTelemetry, classify_rv64_niche,
@@ -10,9 +9,8 @@ use wrela_admit::cas::{
 use wrela_admit::elf::{encode_program_bytes, read_program_file};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_admit::sha256::sha256 as admit_sha256;
-use wrela_policy::bridge::{
-    to_admit_behavior_id, to_admit_cost_vec, to_admit_deploy_id,
-};
+use wrela_dst::*;
+use wrela_policy::bridge::{to_admit_behavior_id, to_admit_cost_vec, to_admit_deploy_id};
 use wrela_spec::{CheckedSpec, check_bytes};
 
 static V3_V4_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -29,10 +27,7 @@ fn repo_root() -> PathBuf {
 
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = V3_V4_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!(
-        "wrela_dst_v3v4_{tag}_{}_{seq}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("wrela_dst_v3v4_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -140,24 +135,53 @@ fn admit_test_binary(
         wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
         d
     };
-    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, reason: &str| {
-        let rec = wrela_admit::cas::InstallRecord {
-            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
-            target_digest: target, prev_record_digest: None, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+    let write_head =
+        |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, reason: &str| {
+            let rec = wrela_admit::cas::InstallRecord {
+                schema_version: 2,
+                kind: slot.kind(),
+                slot: slot.canonical_slot_key(),
+                target_digest: target,
+                prev_record_digest: None,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                reason: reason.into(),
+            };
+            let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+            wrela_admit::cas::atomic_write(
+                &cas.head_path(slot),
+                wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd)
+                    .to_json()
+                    .to_pretty_string()
+                    .as_bytes(),
+            )
+            .unwrap();
         };
-        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
-        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
-    };
     write_obj(bin_bytes.as_slice());
     write_obj(spec_bytes);
     write_obj(&receipt.body.canonical_json_bytes());
-    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    wrela_admit::cas::atomic_write(
+        &cas.receipt_path(receipt.receipt_id),
+        receipt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
     let bid = receipt.body.behavior_id.unwrap();
     let mut arch = wrela_admit::cas::MapElitesArchive::new();
-    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    arch.record(
+        receipt.body.niche,
+        receipt.body.to_candidate_metrics(receipt.receipt_id),
+    );
     let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
-    write_head(&wrela_admit::cas::HeadSlot::Archive(bid), ab, "fixture archive");
-    write_head(&wrela_admit::cas::HeadSlot::App(bid), receipt.receipt_id, "fixture app");
+    write_head(
+        &wrela_admit::cas::HeadSlot::Archive(bid),
+        ab,
+        "fixture archive",
+    );
+    write_head(
+        &wrela_admit::cas::HeadSlot::App(bid),
+        receipt.receipt_id,
+        "fixture app",
+    );
 }
 
 /// Real RV64IM argmin binary over `IN_BASE[0..n-1]` (x10 = IN_BASE, x11 = n):
@@ -304,7 +328,7 @@ fn echo_ledger_words(emit_audit: bool) -> Vec<u32> {
 
 #[test]
 fn extern_sim_real_rmq_pg_worker_200_steps_zero_double_writes_and_exact_ordering() {
-    let bin_path = repo_root().join("cas_seed/v3_proofs/bins/rmq_pg_worker.bin");
+    let bin_path = repo_root().join("cas_seed/extended_proofs/bins/rmq_pg_worker.bin");
     assert!(
         bin_path.is_file(),
         "expected verified rmq_pg_worker.bin at {}",
@@ -350,10 +374,7 @@ fn extern_sim_real_rmq_pg_worker_200_steps_zero_double_writes_and_exact_ordering
     assert!(r1.rmq_nacked_requeued > 0);
     assert!(r1.rejected_calls > 0);
     assert!(r1.pre_fsync_crashes > 0);
-    assert_eq!(
-        u64::from(r1.final_state[0].count_ones()),
-        r1.final_state[1]
-    );
+    assert_eq!(u64::from(r1.final_state[0].count_ones()), r1.final_state[1]);
 
     // JSON serialization check
     let j = r1.to_json();
@@ -376,7 +397,7 @@ fn extern_sim_real_rmq_pg_worker_200_steps_zero_double_writes_and_exact_ordering
 
 #[test]
 fn extern_sim_catches_adversarial_ack_before_commit_and_double_write_binaries() {
-    let bin_path = repo_root().join("cas_seed/v3_proofs/bins/rmq_pg_worker.bin");
+    let bin_path = repo_root().join("cas_seed/extended_proofs/bins/rmq_pg_worker.bin");
     let (_, orig_words) = read_program_file(&bin_path).unwrap();
 
     // Adversarial binary 1: flips emitted effect tags so EFFECT[0]=RMQ_ACK(2) BEFORE EFFECT[1]=PG_COMMIT(1)!
@@ -557,7 +578,7 @@ fn compare_binaries_machine_identical_diverging_and_cli_entrypoint() {
     let dir = temp_dir("compare_machine");
 
     // 1. Real verified `sealed_auction.bin` compared with itself -> 0 diffs!
-    let auction_path = repo_root().join("cas_seed/v3_proofs/bins/sealed_auction.bin");
+    let auction_path = repo_root().join("cas_seed/extended_proofs/bins/sealed_auction.bin");
     let (_, auction_words) = read_program_file(&auction_path).unwrap();
     let eq_rep = run_compare_binaries(
         "sealed_auction_a",
@@ -804,8 +825,8 @@ fn cluster_dst_1000_ticks_real_verified_rv64_binary_and_cmd_dst_wiring() {
 
     let rep1 = run_cluster_dst(&cfg)
         .expect("1,000-tick Cluster DST with REAL verified RV64IM binary must pass");
-    let rep2 = run_cluster_dst(&cfg)
-        .expect("second identical-seed RV64IM Cluster DST run must succeed");
+    let rep2 =
+        run_cluster_dst(&cfg).expect("second identical-seed RV64IM Cluster DST run must succeed");
 
     assert_eq!(rep1.trace_digest, rep2.trace_digest);
     assert_eq!(rep1, rep2);
@@ -879,7 +900,7 @@ fn cluster_dst_1000_ticks_real_verified_rv64_binary_and_cmd_dst_wiring() {
     cmd_dst(&cli_causal).expect("cmd_dst --cluster causal must succeed");
 
     // Verify `cmd_dst --extern-sim` CLI wiring against real rmq_pg_worker.bin!
-    let rmq_bin = repo_root().join("cas_seed/v3_proofs/bins/rmq_pg_worker.bin");
+    let rmq_bin = repo_root().join("cas_seed/extended_proofs/bins/rmq_pg_worker.bin");
     let cli_ext: Vec<String> = vec![
         "--extern-sim",
         "--bin",
@@ -895,7 +916,6 @@ fn cluster_dst_1000_ticks_real_verified_rv64_binary_and_cmd_dst_wiring() {
     .collect();
     cmd_dst(&cli_ext).expect("cmd_dst --extern-sim must succeed");
 }
-
 
 // ===========================================================================
 // 4. Audit-F Root-Cause Closure Verification Tests (H4, H5, H6, L1, L4)
@@ -923,30 +943,30 @@ fn build_mixed_durable_ephemeral_words() -> Vec<u32> {
 
     // x5 = in[0] (bal_a), x6 = in[1] (eph_ops), x7 = in[2] (bal_b), x15 = amt, x13 = src
     vec![
-        enc_ld(5, 10, 0),    // 0: bal_a
-        enc_ld(6, 10, 8),    // 1: eph_ops
-        enc_ld(7, 10, 16),   // 2: bal_b
-        andi(28, 13, 1),     // 3: dir = src & 1
-        beq(28, 0, 5 * 4),   // 4 -> 9: if dir == 0 transfer bal_b -> bal_a
+        enc_ld(5, 10, 0),  // 0: bal_a
+        enc_ld(6, 10, 8),  // 1: eph_ops
+        enc_ld(7, 10, 16), // 2: bal_b
+        andi(28, 13, 1),   // 3: dir = src & 1
+        beq(28, 0, 5 * 4), // 4 -> 9: if dir == 0 transfer bal_b -> bal_a
         // dir == 1: transfer bal_a -> bal_b if bal_a >= amt
-        bltu(5, 15, 7 * 4),  // 5 -> 12 (done_xfer)
-        sub(5, 5, 15),       // 6
-        add(7, 7, 15),       // 7
-        beq(0, 0, 4 * 4),    // 8 -> 12 (done_xfer)
+        bltu(5, 15, 7 * 4), // 5 -> 12 (done_xfer)
+        sub(5, 5, 15),      // 6
+        add(7, 7, 15),      // 7
+        beq(0, 0, 4 * 4),   // 8 -> 12 (done_xfer)
         // 9: dir == 0: transfer bal_b -> bal_a if bal_b >= amt
-        bltu(7, 15, 3 * 4),  // 9 -> 12 (done_xfer)
-        sub(7, 7, 15),       // 10
-        add(5, 5, 15),       // 11
+        bltu(7, 15, 3 * 4), // 9 -> 12 (done_xfer)
+        sub(7, 7, 15),      // 10
+        add(5, 5, 15),      // 11
         // 12 (done_xfer): update ephemeral words from live_state!
-        enc_addi(6, 6, 1),   // 12: eph_ops = live[1] + 1
-        enc_sd(16, 5, 0),    // 13: out[0] = bal_a
-        enc_sd(16, 6, 8),    // 14: out[1] = eph_ops
-        enc_sd(16, 7, 16),   // 15: out[2] = bal_b
-        enc_sd(16, 15, 24),  // 16: out[3] = last_amt
-        enc_addi(10, 0, 0),  // 17: status = 0
-        enc_addi(11, 6, 0),  // 18: reply = eph_ops
-        enc_addi(12, 0, 0),  // 19: effects = 0
-        RET,                 // 20
+        enc_addi(6, 6, 1),  // 12: eph_ops = live[1] + 1
+        enc_sd(16, 5, 0),   // 13: out[0] = bal_a
+        enc_sd(16, 6, 8),   // 14: out[1] = eph_ops
+        enc_sd(16, 7, 16),  // 15: out[2] = bal_b
+        enc_sd(16, 15, 24), // 16: out[3] = last_amt
+        enc_addi(10, 0, 0), // 17: status = 0
+        enc_addi(11, 6, 0), // 18: reply = eph_ops
+        enc_addi(12, 0, 0), // 19: effects = 0
+        RET,                // 20
     ]
 }
 
@@ -988,8 +1008,9 @@ fn audit_f_h4_cluster_wal_monotonicity_replay_state_and_causal_cert_probes() {
 
     // 3. Lagging/honest replica durable_state corruption (sum-preserving!) -> caught by replay!
     let err_corrupt =
-        run_cluster_dst_with_probe(&base_lin, ClusterSafetyProbe::CorruptDurableState)
-            .expect_err("sum-preserving durable_state corruption must be caught by canonical replay");
+        run_cluster_dst_with_probe(&base_lin, ClusterSafetyProbe::CorruptDurableState).expect_err(
+            "sum-preserving durable_state corruption must be caught by canonical replay",
+        );
     assert!(
         err_corrupt.contains("CLUSTER REPLAY STATE VIOLATION"),
         "expected replay state violation, got: {err_corrupt}"
@@ -1019,9 +1040,8 @@ fn audit_f_h4_cluster_wal_monotonicity_replay_state_and_causal_cert_probes() {
     );
 
     // 6. Forged/under-quorum CausalCert on a committed causal entry -> caught!
-    let err_cert =
-        run_cluster_dst_with_probe(&base_causal, ClusterSafetyProbe::ForgeCausalCert)
-            .expect_err("under-quorum CausalCert in durable_causal_log must be caught");
+    let err_cert = run_cluster_dst_with_probe(&base_causal, ClusterSafetyProbe::ForgeCausalCert)
+        .expect_err("under-quorum CausalCert in durable_causal_log must be caught");
     assert!(
         err_cert.contains("CLUSTER CAUSAL CERT VIOLATION"),
         "expected causal cert violation, got: {err_cert}"
@@ -1064,8 +1084,14 @@ fn audit_f_h4_cluster_mixed_durable_mask_wipes_ephemeral_words_on_crash() {
     for s in &rep_clean.node_summaries {
         if !s.is_byzantine {
             assert_eq!(s.final_state[0] + s.final_state[2], 200);
-            assert_eq!(s.final_state[1], 0, "ephemeral word 1 must stay reset in durable_state");
-            assert_eq!(s.final_state[3], 0, "ephemeral word 3 must stay reset in durable_state");
+            assert_eq!(
+                s.final_state[1], 0,
+                "ephemeral word 1 must stay reset in durable_state"
+            );
+            assert_eq!(
+                s.final_state[3], 0,
+                "ephemeral word 3 must stay reset in durable_state"
+            );
             assert_eq!(
                 s.final_live_state[1], s.committed_len as u64,
                 "without crashes, live_state ephemeral counter must track every committed tx"
@@ -1086,16 +1112,22 @@ fn audit_f_h4_cluster_mixed_durable_mask_wipes_ephemeral_words_on_crash() {
         backend,
         ..no_crash_cfg
     };
-    let rep_crash = run_cluster_dst(&crash_cfg)
-        .expect("mixed durable_mask cluster DST with crashes must pass");
+    let rep_crash =
+        run_cluster_dst(&crash_cfg).expect("mixed durable_mask cluster DST with crashes must pass");
     assert!(rep_crash.min_honest_committed >= 5);
     assert!(rep_crash.pre_fsync_crashes + rep_crash.post_fsync_crashes > 0);
     let mut observed_ephemeral_wipe = false;
     for s in &rep_crash.node_summaries {
         if !s.is_byzantine {
             assert_eq!(s.final_state[0] + s.final_state[2], 200);
-            assert_eq!(s.final_state[1], 0, "durable_state[1] must never hold ephemeral counter");
-            assert_eq!(s.final_state[3], 0, "durable_state[3] must never hold ephemeral amt");
+            assert_eq!(
+                s.final_state[1], 0,
+                "durable_state[1] must never hold ephemeral counter"
+            );
+            assert_eq!(
+                s.final_state[3], 0,
+                "durable_state[3] must never hold ephemeral amt"
+            );
             assert_eq!(s.final_live_state[0], s.final_state[0]);
             assert_eq!(s.final_live_state[2], s.final_state[2]);
             if s.final_live_state[1] < s.committed_len as u64 {
@@ -1179,7 +1211,7 @@ fn audit_f_h4_l4_cluster_skewed_clocks_clamp_and_split_brain_byzantine() {
 
 #[test]
 fn audit_f_h5_l1_extern_sim_rejects_intra_batch_double_commit_arg_mismatch_empty_and_missing_ack() {
-    let bin_path = repo_root().join("cas_seed/v3_proofs/bins/rmq_pg_worker.bin");
+    let bin_path = repo_root().join("cas_seed/extended_proofs/bins/rmq_pg_worker.bin");
     let (_, orig_words) = read_program_file(&bin_path).unwrap();
 
     let cfg_clean = ExternFaultSimConfig {
@@ -1351,19 +1383,54 @@ fn audit_f_h6_l4_rv64_cost_all_88_instructions_and_real_zbb_rvv_dynamic_measurem
     use wrela_admit::elf::ElfMode;
     use wrela_spec::CostVec;
 
-    let alu = Some(CostVec { alu: 1, mem: 0, branch: 0, mul_div: 0 });
-    let mem = Some(CostVec { alu: 0, mem: 1, branch: 0, mul_div: 0 });
-    let br = Some(CostVec { alu: 0, mem: 0, branch: 1, mul_div: 0 });
-    let md = Some(CostVec { alu: 0, mem: 0, branch: 0, mul_div: 1 });
+    let alu = Some(CostVec {
+        alu: 1,
+        mem: 0,
+        branch: 0,
+        mul_div: 0,
+    });
+    let mem = Some(CostVec {
+        alu: 0,
+        mem: 1,
+        branch: 0,
+        mul_div: 0,
+    });
+    let br = Some(CostVec {
+        alu: 0,
+        mem: 0,
+        branch: 1,
+        mul_div: 0,
+    });
+    let md = Some(CostVec {
+        alu: 0,
+        mem: 0,
+        branch: 0,
+        mul_div: 1,
+    });
 
     let enc_i_op = |imm: u32, rs1: u32, f3: u32, rd: u32, op: u32| -> u32 {
-        ((imm & 0xfff) << 20) | ((rs1 & 0x1f) << 15) | ((f3 & 0x7) << 12) | ((rd & 0x1f) << 7) | (op & 0x7f)
+        ((imm & 0xfff) << 20)
+            | ((rs1 & 0x1f) << 15)
+            | ((f3 & 0x7) << 12)
+            | ((rd & 0x1f) << 7)
+            | (op & 0x7f)
     };
     let enc_r_op = |f7: u32, rs2: u32, rs1: u32, f3: u32, rd: u32, op: u32| -> u32 {
-        ((f7 & 0x7f) << 25) | ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | ((f3 & 0x7) << 12) | ((rd & 0x1f) << 7) | (op & 0x7f)
+        ((f7 & 0x7f) << 25)
+            | ((rs2 & 0x1f) << 20)
+            | ((rs1 & 0x1f) << 15)
+            | ((f3 & 0x7) << 12)
+            | ((rd & 0x1f) << 7)
+            | (op & 0x7f)
     };
     let enc_opv = |f6: u32, vm: u32, vs2: u32, vs1: u32, f3: u32, vd: u32| -> u32 {
-        ((f6 & 0x3f) << 26) | ((vm & 1) << 25) | ((vs2 & 0x1f) << 20) | ((vs1 & 0x1f) << 15) | ((f3 & 0x7) << 12) | ((vd & 0x1f) << 7) | 0x57
+        ((f6 & 0x3f) << 26)
+            | ((vm & 1) << 25)
+            | ((vs2 & 0x1f) << 20)
+            | ((vs1 & 0x1f) << 15)
+            | ((f3 & 0x7) << 12)
+            | ((vd & 0x1f) << 7)
+            | 0x57
     };
     let enc_vmem = |vm: u32, rs1: u32, vreg: u32, op: u32| -> u32 {
         ((vm & 1) << 25) | ((rs1 & 0x1f) << 15) | (0x7 << 12) | ((vreg & 0x1f) << 7) | (op & 0x7f)
@@ -1374,11 +1441,26 @@ fn audit_f_h6_l4_rv64_cost_all_88_instructions_and_real_zbb_rvv_dynamic_measurem
 
     // --- 1. Exhaustively verify ALL 88 instructions match WrelaCore.Isa.Rv64.instrCost + instrCostExt ---
     // Zbb (5): clz, ctz, cpop, minu, maxu -> alu = 1
-    assert_eq!(classify_rv64_word_cost(enc_i_op(0x600, 5, 0x1, 6, 0x13)), alu);
-    assert_eq!(classify_rv64_word_cost(enc_i_op(0x601, 5, 0x1, 6, 0x13)), alu);
-    assert_eq!(classify_rv64_word_cost(enc_i_op(0x602, 5, 0x1, 6, 0x13)), alu);
-    assert_eq!(classify_rv64_word_cost(enc_r_op(0x05, 7, 5, 0x5, 6, 0x33)), alu);
-    assert_eq!(classify_rv64_word_cost(enc_r_op(0x05, 7, 5, 0x7, 6, 0x33)), alu);
+    assert_eq!(
+        classify_rv64_word_cost(enc_i_op(0x600, 5, 0x1, 6, 0x13)),
+        alu
+    );
+    assert_eq!(
+        classify_rv64_word_cost(enc_i_op(0x601, 5, 0x1, 6, 0x13)),
+        alu
+    );
+    assert_eq!(
+        classify_rv64_word_cost(enc_i_op(0x602, 5, 0x1, 6, 0x13)),
+        alu
+    );
+    assert_eq!(
+        classify_rv64_word_cost(enc_r_op(0x05, 7, 5, 0x5, 6, 0x33)),
+        alu
+    );
+    assert_eq!(
+        classify_rv64_word_cost(enc_r_op(0x05, 7, 5, 0x7, 6, 0x33)),
+        alu
+    );
 
     // RVV 1.0 (10): vle64/vse64 -> mem, vmul_vv -> mul_div, other 7 -> alu
     let vsetvli_w = (0x018u32 << 20) | (11 << 15) | (0x7 << 12) | (5 << 7) | 0x57;
@@ -1389,8 +1471,14 @@ fn audit_f_h6_l4_rv64_cost_all_88_instructions_and_real_zbb_rvv_dynamic_measurem
     assert_eq!(classify_rv64_word_cost(enc_opv(0x02, 1, 2, 1, 0x0, 3)), alu); // vsub.vv
     assert_eq!(classify_rv64_word_cost(enc_opv(0x25, 1, 2, 1, 0x2, 3)), md); // vmul.vv
     assert_eq!(classify_rv64_word_cost(enc_opv(0x00, 1, 2, 1, 0x2, 3)), alu); // vredsum.vs
-    assert_eq!(classify_rv64_word_cost(enc_opv(0x10, 1, 4, 0, 0x2, 10)), alu); // vmv.x.s
-    assert_eq!(classify_rv64_word_cost(enc_opv(0x17, 1, 0, 10, 0x4, 4)), alu); // vmv.v.x
+    assert_eq!(
+        classify_rv64_word_cost(enc_opv(0x10, 1, 4, 0, 0x2, 10)),
+        alu
+    ); // vmv.x.s
+    assert_eq!(
+        classify_rv64_word_cost(enc_opv(0x17, 1, 0, 10, 0x4, 4)),
+        alu
+    ); // vmv.v.x
     assert_eq!(classify_rv64_word_cost(enc_opv(0x17, 1, 0, 3, 0x3, 4)), alu); // vmv.v.i
 
     // RV64A (9) + FENCE (1) -> mem, Zkr SEED (1) -> alu
@@ -1404,14 +1492,32 @@ fn audit_f_h6_l4_rv64_cost_all_88_instructions_and_real_zbb_rvv_dynamic_measurem
     assert_eq!(classify_rv64_word_cost(seed_w), alu);
 
     // Base RV64IM spot checks + illegal 0x3b, f7=0x01, f3 in {1, 2, 3} -> None!
-    assert_eq!(classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x0, 7, 0x3b)), md); // MULW
-    assert_eq!(classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x4, 7, 0x3b)), md); // DIVW
-    assert_eq!(classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x1, 7, 0x3b)), None);
-    assert_eq!(classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x2, 7, 0x3b)), None);
-    assert_eq!(classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x3, 7, 0x3b)), None);
+    assert_eq!(
+        classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x0, 7, 0x3b)),
+        md
+    ); // MULW
+    assert_eq!(
+        classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x4, 7, 0x3b)),
+        md
+    ); // DIVW
+    assert_eq!(
+        classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x1, 7, 0x3b)),
+        None
+    );
+    assert_eq!(
+        classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x2, 7, 0x3b)),
+        None
+    );
+    assert_eq!(
+        classify_rv64_word_cost(enc_r_op(0x01, 6, 5, 0x3, 7, 0x3b)),
+        None
+    );
     assert_eq!(classify_rv64_word_cost(RET), br);
     assert_eq!(classify_rv64_word_cost(0x0000_0000), None);
-    assert_eq!(try_static_rv64_cost(&[enc_r_op(0x01, 6, 5, 0x1, 7, 0x3b)]), None);
+    assert_eq!(
+        try_static_rv64_cost(&[enc_r_op(0x01, 6, 5, 0x1, 7, 0x3b)]),
+        None
+    );
 
     // --- 2. Measure REAL `gen_zbb_seats.py` & `gen_rvv_dot_product.py` binaries dynamically! ---
     let dir = temp_dir("zbb_rvv_dynamic");
@@ -1420,7 +1526,7 @@ fn audit_f_h6_l4_rv64_cost_all_88_instructions_and_real_zbb_rvv_dynamic_measurem
     let root = repo_root();
 
     let st_zbb = std::process::Command::new("python3")
-        .arg(root.join("cas_seed/v3_isa/gen_zbb_seats.py"))
+        .arg(root.join("cas_seed/isa_ext/gen_zbb_seats.py"))
         .arg("--out")
         .arg(&zbb_dir)
         .status()
@@ -1476,7 +1582,7 @@ fn audit_f_h6_l4_rv64_cost_all_88_instructions_and_real_zbb_rvv_dynamic_measurem
     );
 
     let st_rvv = std::process::Command::new("python3")
-        .arg(root.join("cas_seed/v3_isa/gen_rvv_dot_product.py"))
+        .arg(root.join("cas_seed/isa_ext/gen_rvv_dot_product.py"))
         .arg("--out")
         .arg(&rvv_dir)
         .status()
@@ -1594,13 +1700,14 @@ fn audit_f_h6_l4_compare_consistent_fallback_and_both_sides_init_state_validatio
     // Right: tiny 7-word binary that loops 110,000 times (> MAX_DYNAMIC_COST_STEPS = 200,000),
     // so QEMU executes it cleanly in ~1ms while dynamic cost returns None!
     // LUI x5, 0x1b (0x1b000 = 110,592) -> loop: addi x5, x5, -1; bne x5, x0, -4 -> ld x10, 0(x10); ret
-    let enc_lui = |rd: u32, imm20: u32| -> u32 { ((imm20 & 0xf_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37 };
+    let enc_lui =
+        |rd: u32, imm20: u32| -> u32 { ((imm20 & 0xf_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37 };
     let bne = |rs1, rs2, off| enc_b(0x1, rs1, rs2, off);
     let slow_fallback_prog = vec![
-        enc_lui(5, 0x1b),        // x5 = 110,592
-        enc_addi(5, 5, -1),      // loop: x5 -= 1
-        bne(5, 0, -4),           // if x5 != 0 goto loop (221,184 dynamic steps!)
-        enc_ld(10, 10, 0),       // x10 = arr[0]
+        enc_lui(5, 0x1b),   // x5 = 110,592
+        enc_addi(5, 5, -1), // loop: x5 -= 1
+        bne(5, 0, -4),      // if x5 != 0 goto loop (221,184 dynamic steps!)
+        enc_ld(10, 10, 0),  // x10 = arr[0]
         RET,
     ];
 
@@ -1673,7 +1780,13 @@ fn audit_f_h6_l4_compare_consistent_fallback_and_both_sides_init_state_validatio
         RET,
     ];
     admit_test_binary(&cas, &checked_wide, spec_wide.as_bytes(), &noop_words, kid);
-    admit_test_binary(&cas, &checked_narrow, spec_narrow.as_bytes(), &noop_words, kid);
+    admit_test_binary(
+        &cas,
+        &checked_narrow,
+        spec_narrow.as_bytes(),
+        &noop_words,
+        kid,
+    );
 
     // init_state = [75] satisfies left (<= 100) but VIOLATES right (<= 50) -> MUST be rejected!
     let err_init = run_compare_specs(

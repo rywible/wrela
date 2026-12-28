@@ -7,11 +7,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wrela_dst::{
-    ClusterDstConfig, ClusterNodeBackend, ConsistencyModel, cmd_dst,
-    extract_spec_cluster_topology, run_cluster_dst,
-};
 use wrela_admit::elf::encode_program_bytes;
+use wrela_dst::{
+    ClusterDstConfig, ClusterNodeBackend, ConsistencyModel, cmd_dst, extract_spec_cluster_topology,
+    run_cluster_dst,
+};
 use wrela_spec::check_bytes;
 
 const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
@@ -49,11 +49,7 @@ fn enc_slli(rd: u32, rs1: u32, shamt: u32) -> u32 {
 }
 
 fn enc_ld(rd: u32, rs1: u32, imm: i32) -> u32 {
-    (((imm as u32) & 0x0fff) << 20)
-        | ((rs1 & 0x1f) << 15)
-        | (0x3 << 12)
-        | ((rd & 0x1f) << 7)
-        | 0x03
+    (((imm as u32) & 0x0fff) << 20) | ((rs1 & 0x1f) << 15) | (0x3 << 12) | ((rd & 0x1f) << 7) | 0x03
 }
 
 fn enc_sd(rs1: u32, rs2: u32, imm: i32) -> u32 {
@@ -113,7 +109,8 @@ impl MiniAsm {
     fn branch(&mut self, funct3: u32, rs1: u32, rs2: u32, target: &str) {
         let idx = self.words.len();
         self.words.push(0);
-        self.fixups.push((idx, funct3, rs1, rs2, target.to_string()));
+        self.fixups
+            .push((idx, funct3, rs1, rs2, target.to_string()));
     }
 
     fn assemble(mut self) -> Vec<u32> {
@@ -241,7 +238,11 @@ fn require_verified_binary_fails_closed_without_cas_spec() {
 
     // 2. CLI: `--require-verified-binary` with raw `--bin` (even with `--allow-unverified-bin`) MUST fail closed.
     let raw_bin = dir.join("raw.bin");
-    fs::write(&raw_bin, encode_program_bytes(&build_ledger_rv64_words(0, false))).unwrap();
+    fs::write(
+        &raw_bin,
+        encode_program_bytes(&build_ledger_rv64_words(0, false)),
+    )
+    .unwrap();
     let raw_bin_args: Vec<String> = vec![
         "--cluster",
         "--require-verified-binary",
@@ -266,7 +267,7 @@ fn require_verified_binary_fails_closed_without_cas_spec() {
         "--cluster",
         "--require-verified-binary=true",
         "--spec",
-        "specs/v2/echo_ledger.wrela",
+        "specs/machines/echo_ledger.wrela",
     ]
     .into_iter()
     .map(String::from)
@@ -280,7 +281,7 @@ fn require_verified_binary_fails_closed_without_cas_spec() {
 
     // 4. CLI: `--require-verified-binary --spec ... --cas <empty>` MUST fail closed on missing .cas/ receipt.
     let empty_cas = dir.join("empty_cas");
-    let spec_path = root.join("specs/v2/echo_ledger.wrela");
+    let spec_path = root.join("specs/machines/echo_ledger.wrela");
     let empty_cas_args: Vec<String> = vec![
         "--cluster",
         "--require-verified-binary",
@@ -321,8 +322,9 @@ fn require_verified_binary_fails_closed_without_cas_spec() {
         },
         ..ClusterDstConfig::default()
     };
-    let err_zero_exec = run_cluster_dst(&zero_exec_cfg)
-        .expect_err("run_cluster_dst must fail closed when VerifiedRv64Binary has binary_executions == 0");
+    let err_zero_exec = run_cluster_dst(&zero_exec_cfg).expect_err(
+        "run_cluster_dst must fail closed when VerifiedRv64Binary has binary_executions == 0",
+    );
     assert!(
         err_zero_exec.contains("CLUSTER SAFETY VIOLATION")
             && err_zero_exec.contains("binary_executions == 0")
@@ -362,10 +364,10 @@ fn verified_rv64_cluster_dst_deterministic_trace_and_nonzero_executions() {
         },
     };
 
-    let rep1 = run_cluster_dst(&lin_cfg)
-        .expect("verified linearizable RV64 cluster DST run 1 must pass");
-    let rep2 = run_cluster_dst(&lin_cfg)
-        .expect("verified linearizable RV64 cluster DST run 2 must pass");
+    let rep1 =
+        run_cluster_dst(&lin_cfg).expect("verified linearizable RV64 cluster DST run 1 must pass");
+    let rep2 =
+        run_cluster_dst(&lin_cfg).expect("verified linearizable RV64 cluster DST run 2 must pass");
 
     assert_eq!(rep1.trace_digest, rep2.trace_digest);
     assert_eq!(rep1, rep2);
@@ -397,8 +399,7 @@ fn verified_rv64_cluster_dst_deterministic_trace_and_nonzero_executions() {
         },
         ..lin_cfg
     };
-    let rep_c = run_cluster_dst(&causal_cfg)
-        .expect("verified causal RV64 cluster DST must pass");
+    let rep_c = run_cluster_dst(&causal_cfg).expect("verified causal RV64 cluster DST must pass");
     assert_eq!(rep_c.safety_violations, 0);
     assert!(rep_c.binary_sha256.is_some());
     assert!(
@@ -515,8 +516,8 @@ fn faulty_rv64_binary_triggers_safety_violation() {
         },
         ..ClusterDstConfig::default()
     };
-    let err_rej = run_cluster_dst(&faulty_rej_cfg)
-        .expect_err("reject-mutating RV64 binary must fail closed");
+    let err_rej =
+        run_cluster_dst(&faulty_rej_cfg).expect_err("reject-mutating RV64 binary must fail closed");
     assert!(
         err_rej.contains("rejected RV64IM step mutated state")
             && err_rej.contains("safety_violations=1"),
@@ -530,7 +531,8 @@ fn faulty_rv64_binary_triggers_safety_violation() {
 fn v4_reference_specs_are_non_vacuous_and_typecheck() {
     let root = repo_root();
 
-    let bft_src = fs::read_to_string(root.join("specs/v4/bft_payment_cluster.wrela")).unwrap();
+    let bft_src =
+        fs::read_to_string(root.join("specs/machines/bft_payment_cluster.wrela")).unwrap();
     assert!(
         !bft_src.contains("committed_digest[s] == ledger.committed_digest[s]"),
         "bft_payment_cluster.wrela must not contain vacuous self-equality tautology"
@@ -538,13 +540,13 @@ fn v4_reference_specs_are_non_vacuous_and_typecheck() {
     assert!(bft_src.contains("ledger.committed_digest[s] != 0"));
     assert!(bft_src.contains("popcount(ledger.slashed) <= 1"));
     let bft_checked = check_bytes(bft_src.as_bytes(), DEFAULTS)
-        .expect("specs/v4/bft_payment_cluster.wrela must pass check_bytes");
+        .expect("specs/machines/bft_payment_cluster.wrela must pass check_bytes");
     let topo = extract_spec_cluster_topology(&bft_checked);
     assert_eq!(topo.topology_nodes, Some(4));
     assert_eq!(topo.at_most_faulty, Some(1));
     assert_eq!(topo.at_most_total, Some(4));
 
-    let optics_src = fs::read_to_string(root.join("specs/v4/optics_pbr_cel.wrela")).unwrap();
+    let optics_src = fs::read_to_string(root.join("specs/streams/optics_pbr_cel.wrela")).unwrap();
     assert!(
         !optics_src.contains("jitter_raw >= 0"),
         "optics_pbr_cel.wrela must not contain vacuous jitter_raw >= 0 tautology"
@@ -552,5 +554,5 @@ fn v4_reference_specs_are_non_vacuous_and_typecheck() {
     assert!(optics_src.contains("jitter_delta"));
     assert!(optics_src.contains("kajiya_radiance_bound(radiance[p], sampled_rad, RADIANCE_EPS)"));
     check_bytes(optics_src.as_bytes(), DEFAULTS)
-        .expect("specs/v4/optics_pbr_cel.wrela must pass check_bytes");
+        .expect("specs/streams/optics_pbr_cel.wrela must pass check_bytes");
 }

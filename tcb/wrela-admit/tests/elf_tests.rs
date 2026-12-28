@@ -205,10 +205,22 @@ fn elf_header_page_is_read_only_and_write_to_ro_init_table_faults_on_qemu() {
         u64::from_le_bytes(elf[off + 32..off + 40].try_into().unwrap())
     };
 
-    assert_eq!((phdr_flags(0), phdr_vaddr(0), phdr_size(0)), (4, 0x3fff_f000, 0x1000));
-    assert_eq!((phdr_flags(1), phdr_vaddr(1), phdr_size(1)), (6, 0x4000_0000, 0x10000));
-    assert_eq!((phdr_flags(2), phdr_vaddr(2), phdr_size(2)), (5, 0x8000_0000, 0x1000));
-    assert_eq!((phdr_flags(3), phdr_vaddr(3), phdr_size(3)), (1, 0x8000_1000, 0x1000));
+    assert_eq!(
+        (phdr_flags(0), phdr_vaddr(0), phdr_size(0)),
+        (4, 0x3fff_f000, 0x1000)
+    );
+    assert_eq!(
+        (phdr_flags(1), phdr_vaddr(1), phdr_size(1)),
+        (6, 0x4000_0000, 0x10000)
+    );
+    assert_eq!(
+        (phdr_flags(2), phdr_vaddr(2), phdr_size(2)),
+        (5, 0x8000_0000, 0x1000)
+    );
+    assert_eq!(
+        (phdr_flags(3), phdr_vaddr(3), phdr_size(3)),
+        (1, 0x8000_1000, 0x1000)
+    );
     assert_eq!(phdr_flags(4), 1);
     assert_eq!(phdr_size(4), 0x1000);
     assert!((STUB_VADDR_MIN..STUB_VADDR_MAX_EXCL).contains(&phdr_vaddr(4)));
@@ -231,7 +243,11 @@ fn audit_l10_seccomp_bwrap_caps_output_and_enforces_timeout() {
     let loop_elf = build_static_elf64(
         &[0x0000_006f],
         &[0],
-        ElfMode::Pure { meta_args: [1, 0, 0, 0, 0], out_words: 1, out_is_array: false },
+        ElfMode::Pure {
+            meta_args: [1, 0, 0, 0, 0],
+            out_words: 1,
+            out_is_array: false,
+        },
     )
     .expect("build loop ELF");
     let to_err = exec_raw_elf_in_seccomp_bwrap(
@@ -240,7 +256,10 @@ fn audit_l10_seccomp_bwrap_caps_output_and_enforces_timeout() {
         Duration::from_millis(400),
     )
     .expect_err("infinite loop MUST time out");
-    assert!(matches!(to_err, ElfError::QemuTimeout { .. }), "expected QemuTimeout, got {to_err:?}");
+    assert!(
+        matches!(to_err, ElfError::QemuTimeout { .. }),
+        "expected QemuTimeout, got {to_err:?}"
+    );
 
     // 2. Patch code page to spam > 64 KiB via `write(fd, RAM_BASE, 4096)` x 24 then `exit(code)`;
     //    `exec_raw_elf_in_seccomp_bwrap` MUST cap captured stdout and stderr.
@@ -248,7 +267,11 @@ fn audit_l10_seccomp_bwrap_caps_output_and_enforces_timeout() {
         let mut patched = build_static_elf64(
             &[0x0000_0013; 16],
             &[0],
-            ElfMode::Pure { meta_args: [1, 0, 0, 0, 0], out_words: 1, out_is_array: false },
+            ElfMode::Pure {
+                meta_args: [1, 0, 0, 0, 0],
+                out_words: 1,
+                out_is_array: false,
+            },
         )
         .expect("build spam ELF");
         const ECALL: u32 = 0x0000_0073;
@@ -625,15 +648,19 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
     // 2. Pure extended entropy ABI: verify `x2 == V3_INIT_SP`, `x17 == V3_ENTROPY_BASE`,
     //    and `x18 == entropy.len()` register-for-register against `ExtendedSpec.initExtPureState`!
     let pure_reg_probe = [
-        stub_sd(16, 2, 0),   // OUT[0] = x2 (V3_INIT_SP)
-        stub_sd(16, 17, 8),  // OUT[1] = x17 (V3_ENTROPY_BASE)
-        stub_sd(16, 18, 16), // OUT[2] = x18 (entropy.len())
-        stub_ld(5, 17, 8),   // t0 = entropy[1]
-        stub_sd(16, 5, 24),  // OUT[3] = entropy[1]
+        stub_sd(16, 2, 0),    // OUT[0] = x2 (V3_INIT_SP)
+        stub_sd(16, 17, 8),   // OUT[1] = x17 (V3_ENTROPY_BASE)
+        stub_sd(16, 18, 16),  // OUT[2] = x18 (entropy.len())
+        stub_ld(5, 17, 8),    // t0 = entropy[1]
+        stub_sd(16, 5, 24),   // OUT[3] = entropy[1]
         stub_addi(10, 18, 0), // scalar return = x18
         RET,
     ];
-    let ent = [0x1111_2222_3333_4444u64, 0xaaaa_bbbb_cccc_dddd, 0x9999_8888_7777_6666];
+    let ent = [
+        0x1111_2222_3333_4444u64,
+        0xaaaa_bbbb_cccc_dddd,
+        0x9999_8888_7777_6666,
+    ];
     let pure_out = run_pure_v3_entropy_qemu(&pure_reg_probe, &[0], [1, 0, 0, 0, 0], &ent, 4, true)
         .expect("extended pure entropy probe must succeed");
     assert_eq!(pure_out.scalar, 3);
@@ -662,25 +689,31 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
     assert_eq!(bytes_out.out_bytes, b"ok!");
     let cap_err = run_pure_v3_bytes_qemu(&bytes_prog, &[0], [0; 5], None, 2)
         .expect_err("length > bytes_out_cap must fail closed");
-    assert_eq!(cap_err, ElfError::BadOutputLength { expected: 2, actual: 3 });
+    assert_eq!(
+        cap_err,
+        ElfError::BadOutputLength {
+            expected: 2,
+            actual: 3
+        }
+    );
 
     // 4. Extended Machine disjoint `PUBLIC_OUT_BASE` (`0x4001_c000`) + `SECRET_STATE_BASE` (`0x4002_0000`)
     //    + `x18 == V3_ENTROPY_BASE` + `x19 == entropy.len()` + `x2 == INIT_SP`!
     const CANARY: u64 = 0x5EC7_E700_CAFE_BABE;
     let ext_mach_prog = [
-        lui(25, (PUBLIC_OUT_BASE >> 12) as u32),   // s9  = PUBLIC_OUT_BASE
+        lui(25, (PUBLIC_OUT_BASE >> 12) as u32), // s9  = PUBLIC_OUT_BASE
         lui(26, (SECRET_STATE_BASE >> 12) as u32), // s10 = SECRET_STATE_BASE
-        stub_sd(25, 2, 0),                         // PUBLIC_OUT[0] = x2 (INIT_SP)
-        stub_sd(25, 18, 8),                        // PUBLIC_OUT[1] = x18 (V3_ENTROPY_BASE)
-        stub_sd(25, 19, 16),                       // PUBLIC_OUT[2] = x19 (entropy.len())
-        stub_ld(5, 18, 0),                         // t0 = entropy[0]
-        stub_sd(25, 5, 24),                        // PUBLIC_OUT[3] = entropy[0]
-        stub_ld(6, 10, 0),                         // t1 = IN_BASE[0] (secret canary)
-        stub_sd(26, 6, 0),                         // SECRET_STATE[0] = secret canary
-        stub_sd(26, 13, 8),                        // SECRET_STATE[1] = a0
-        stub_addi(10, 0, 0),                       // status = 0 (ok)
-        stub_addi(11, 0, 77),                      // reply = 77
-        stub_addi(12, 0, 0),                       // effects = 0
+        stub_sd(25, 2, 0),                       // PUBLIC_OUT[0] = x2 (INIT_SP)
+        stub_sd(25, 18, 8),                      // PUBLIC_OUT[1] = x18 (V3_ENTROPY_BASE)
+        stub_sd(25, 19, 16),                     // PUBLIC_OUT[2] = x19 (entropy.len())
+        stub_ld(5, 18, 0),                       // t0 = entropy[0]
+        stub_sd(25, 5, 24),                      // PUBLIC_OUT[3] = entropy[0]
+        stub_ld(6, 10, 0),                       // t1 = IN_BASE[0] (secret canary)
+        stub_sd(26, 6, 0),                       // SECRET_STATE[0] = secret canary
+        stub_sd(26, 13, 8),                      // SECRET_STATE[1] = a0
+        stub_addi(10, 0, 0),                     // status = 0 (ok)
+        stub_addi(11, 0, 77),                    // reply = 77
+        stub_addi(12, 0, 0),                     // effects = 0
         RET,
     ];
     let em = run_ext_machine_qemu(
@@ -697,7 +730,10 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
     .expect("ExtMachine disjoint region run must succeed");
     assert_eq!(em.status, 0);
     assert_eq!(em.reply, 77);
-    assert_eq!(em.public_out, vec![INIT_SP, V3_ENTROPY_BASE, 1, 0xfeed_face]);
+    assert_eq!(
+        em.public_out,
+        vec![INIT_SP, V3_ENTROPY_BASE, 1, 0xfeed_face]
+    );
     assert!(!em.public_out.contains(&CANARY));
     let mut expected_sec = Vec::new();
     expected_sec.extend_from_slice(&CANARY.to_le_bytes());

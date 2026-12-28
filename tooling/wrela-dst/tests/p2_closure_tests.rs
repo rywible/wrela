@@ -10,7 +10,7 @@
 //!    (including non-commutative RV64IM binaries + negative divergence probe), and incremental
 //!    O(quorum) verification per newly committed entry + full final audit.
 //! 3. `ExternFaultSim`: `.cas/`-verified `--spec` loading + real 133-word 3-handler
-//!    `specs/v3/rmq_pg_worker.wrela` protocol (`begin_delivery`, `ack_duplicate`,
+//!    `specs/machines/rmq_pg_worker.wrela` protocol (`begin_delivery`, `ack_duplicate`,
 //!    `on_pg_commit_result` with worker-driven rollback/nack + adversarial mutants).
 //! 4. `compare-specs` & single-node `run_dst`: pure `require` preconditions (`binary_search`),
 //!    both-side handler comparison, differing `state_word_count` public-IO comparison,
@@ -30,9 +30,7 @@ use wrela_admit::elf::{ElfMode, encode_program_bytes};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, core_kernel_identity_digest};
 use wrela_admit::sha256::sha256 as admit_sha256;
 use wrela_dst::*;
-use wrela_policy::bridge::{
-    to_admit_behavior_id, to_admit_cost_vec, to_admit_deploy_id,
-};
+use wrela_policy::bridge::{to_admit_behavior_id, to_admit_cost_vec, to_admit_deploy_id};
 use wrela_spec::{CheckedSpec, CostVec, check_bytes};
 
 static P2_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -49,10 +47,7 @@ fn repo_root() -> PathBuf {
 
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = P2_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!(
-        "wrela_dst_p2_{tag}_{}_{seq}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("wrela_dst_p2_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -169,8 +164,16 @@ const RET: u32 = 0x0000_8067;
 
 enum AsmItem {
     Word(u32),
-    Branch { f3: u32, rs1: u32, rs2: u32, label: &'static str },
-    Jump { rd: u32, label: &'static str },
+    Branch {
+        f3: u32,
+        rs1: u32,
+        rs2: u32,
+        label: &'static str,
+    },
+    Jump {
+        rd: u32,
+        label: &'static str,
+    },
 }
 
 struct MiniAsm {
@@ -192,16 +195,36 @@ impl MiniAsm {
         self.items.push(AsmItem::Word(w));
     }
     fn beq(&mut self, rs1: u32, rs2: u32, label: &'static str) {
-        self.items.push(AsmItem::Branch { f3: 0x0, rs1, rs2, label });
+        self.items.push(AsmItem::Branch {
+            f3: 0x0,
+            rs1,
+            rs2,
+            label,
+        });
     }
     fn bne(&mut self, rs1: u32, rs2: u32, label: &'static str) {
-        self.items.push(AsmItem::Branch { f3: 0x1, rs1, rs2, label });
+        self.items.push(AsmItem::Branch {
+            f3: 0x1,
+            rs1,
+            rs2,
+            label,
+        });
     }
     fn bltu(&mut self, rs1: u32, rs2: u32, label: &'static str) {
-        self.items.push(AsmItem::Branch { f3: 0x6, rs1, rs2, label });
+        self.items.push(AsmItem::Branch {
+            f3: 0x6,
+            rs1,
+            rs2,
+            label,
+        });
     }
     fn bgeu(&mut self, rs1: u32, rs2: u32, label: &'static str) {
-        self.items.push(AsmItem::Branch { f3: 0x7, rs1, rs2, label });
+        self.items.push(AsmItem::Branch {
+            f3: 0x7,
+            rs1,
+            rs2,
+            label,
+        });
     }
     fn j(&mut self, label: &'static str) {
         self.items.push(AsmItem::Jump { rd: 0, label });
@@ -211,7 +234,12 @@ impl MiniAsm {
         for (idx, item) in self.items.into_iter().enumerate() {
             match item {
                 AsmItem::Word(w) => out.push(w),
-                AsmItem::Branch { f3, rs1, rs2, label } => {
+                AsmItem::Branch {
+                    f3,
+                    rs1,
+                    rs2,
+                    label,
+                } => {
                     let target = *self.labels.get(label).expect("missing branch label");
                     let off = ((target as i32) - (idx as i32)) * 4;
                     out.push(enc_b(f3, rs1, rs2, off));
@@ -278,24 +306,53 @@ fn admit_binary(
         wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
         d
     };
-    let write_head = |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, reason: &str| {
-        let rec = wrela_admit::cas::InstallRecord {
-            schema_version: 2, kind: slot.kind(), slot: slot.canonical_slot_key(),
-            target_digest: target, prev_record_digest: None, core_kernel_id: kid, target_cone_id: TargetConeId::empty(), reason: reason.into(),
+    let write_head =
+        |slot: &wrela_admit::cas::HeadSlot, target: wrela_admit::sha256::Digest, reason: &str| {
+            let rec = wrela_admit::cas::InstallRecord {
+                schema_version: 2,
+                kind: slot.kind(),
+                slot: slot.canonical_slot_key(),
+                target_digest: target,
+                prev_record_digest: None,
+                core_kernel_id: kid,
+                target_cone_id: TargetConeId::empty(),
+                reason: reason.into(),
+            };
+            let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+            wrela_admit::cas::atomic_write(
+                &cas.head_path(slot),
+                wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd)
+                    .to_json()
+                    .to_pretty_string()
+                    .as_bytes(),
+            )
+            .unwrap();
         };
-        let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
-        wrela_admit::cas::atomic_write(&cas.head_path(slot), wrela_admit::cas::ChecksummedHead::new(&slot.canonical_slot_key(), rd).to_json().to_pretty_string().as_bytes()).unwrap();
-    };
     write_obj(bin_bytes.as_slice());
     write_obj(spec_bytes);
     write_obj(&receipt.body.canonical_json_bytes());
-    wrela_admit::cas::atomic_write(&cas.receipt_path(receipt.receipt_id), receipt.to_json().to_pretty_string().as_bytes()).unwrap();
+    wrela_admit::cas::atomic_write(
+        &cas.receipt_path(receipt.receipt_id),
+        receipt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
     let bid = receipt.body.behavior_id.unwrap();
     let mut arch = wrela_admit::cas::MapElitesArchive::new();
-    arch.record(receipt.body.niche, receipt.body.to_candidate_metrics(receipt.receipt_id));
+    arch.record(
+        receipt.body.niche,
+        receipt.body.to_candidate_metrics(receipt.receipt_id),
+    );
     let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
-    write_head(&wrela_admit::cas::HeadSlot::Archive(bid), ab, "fixture archive");
-    write_head(&wrela_admit::cas::HeadSlot::App(bid), receipt.receipt_id, "fixture app");
+    write_head(
+        &wrela_admit::cas::HeadSlot::Archive(bid),
+        ab,
+        "fixture archive",
+    );
+    write_head(
+        &wrela_admit::cas::HeadSlot::App(bid),
+        receipt.receipt_id,
+        "fixture app",
+    );
 }
 
 // ===========================================================================
@@ -407,11 +464,11 @@ fn p2_rv64_cost_all_5_divergences_fence_tso_lr_clear_vtype_vill_and_zkr_seed() {
             "expected valid e64,m1 vtype 0x{valid_vt:03x}"
         );
         let rvv_prog = vec![
-            enc_vsetvli(5, 11, valid_vt),      // alu
-            enc_vmem(1, 10, 1, 0x07),          // vle64 v1, (x10) [mem]
-            enc_opv(0x00, 1, 1, 1, 0x0, 2),    // vadd.vv v2, v1, v1 [alu]
-            enc_opv(0x10, 1, 2, 0, 0x2, 10),   // vmv.x.s x10, v2 [alu]
-            RET,                               // branch
+            enc_vsetvli(5, 11, valid_vt),    // alu
+            enc_vmem(1, 10, 1, 0x07),        // vle64 v1, (x10) [mem]
+            enc_opv(0x00, 1, 1, 1, 0x0, 2),  // vadd.vv v2, v1, v1 [alu]
+            enc_opv(0x10, 1, 2, 0, 0x2, 10), // vmv.x.s x10, v2 [alu]
+            RET,                             // branch
         ];
         assert_eq!(
             measure_rv64im_dynamic_cost(&rvv_prog, &[11, 22], pure_mode, 100),
@@ -518,8 +575,8 @@ fn p2_rv64_cost_all_5_divergences_fence_tso_lr_clear_vtype_vill_and_zkr_seed() {
     assert_eq!(
         seed_cost,
         CostVec {
-            alu: 5, // 3x seed + srli + addi
-            mem: 1, // ld
+            alu: 5,    // 3x seed + srli + addi
+            mem: 1,    // ld
             branch: 3, // 2x bne + ret
             mul_div: 0
         }
@@ -743,7 +800,7 @@ fn p2_cluster_dst_cas_spec_topology_validation_unverified_bin_rejection_and_effe
     );
 
     // 5. Validate `deploy_topology` node count `N` and `at_most f of N` from `bft_payment_cluster.wrela`!
-    let bft_spec_bytes = fs::read(root.join("specs/v4/bft_payment_cluster.wrela")).unwrap();
+    let bft_spec_bytes = fs::read(root.join("specs/machines/bft_payment_cluster.wrela")).unwrap();
     let bft_checked = check_bytes(&bft_spec_bytes, DEFAULTS).unwrap();
     let topo = extract_spec_cluster_topology(&bft_checked);
     assert_eq!(topo.topology_nodes, Some(4));
@@ -776,10 +833,7 @@ fn p2_cluster_dst_cas_spec_topology_validation_unverified_bin_rejection_and_effe
         ..ClusterDstConfig::default()
     })
     .expect_err("mismatched deploy_topology nodes=7 vs spec nodes=4 must fail");
-    assert!(
-        err_n.contains("deploy topology nodes (4)"),
-        "got: {err_n}"
-    );
+    assert!(err_n.contains("deploy topology nodes (4)"), "got: {err_n}");
 
     // Excessive faulty count f=2 on N=4 (exceeds both 3f+1 and at_most 1 of 4):
     let err_f = run_cluster_dst(&ClusterDstConfig {
@@ -808,15 +862,15 @@ fn p2_cluster_dst_ephemeral_preserved_across_non_crash_replay_and_causal_converg
     // If `replay_tx_canonical` falsely reset ephemeral `streak` to 0 on every tx, it would compute
     // `acc' = acc + 1` instead of `acc + streak + 1` and falsely fail with REPLAY STATE VIOLATION!
     let eph_dep_words = vec![
-        enc_ld(5, 10, 0),    // x5 = acc (durable)
-        enc_ld(6, 10, 8),    // x6 = streak (ephemeral)
-        enc_addi(6, 6, 1),   // streak' = streak + 1
-        enc_add(5, 5, 6),    // acc' = acc + streak'
-        enc_sd(16, 5, 0),    // out[0] = acc'
-        enc_sd(16, 6, 8),    // out[1] = streak'
-        enc_addi(10, 0, 0),  // status = 0
-        enc_addi(11, 5, 0),  // reply = acc'
-        enc_addi(12, 0, 0),  // effects = 0
+        enc_ld(5, 10, 0),   // x5 = acc (durable)
+        enc_ld(6, 10, 8),   // x6 = streak (ephemeral)
+        enc_addi(6, 6, 1),  // streak' = streak + 1
+        enc_add(5, 5, 6),   // acc' = acc + streak'
+        enc_sd(16, 5, 0),   // out[0] = acc'
+        enc_sd(16, 6, 8),   // out[1] = streak'
+        enc_addi(10, 0, 0), // status = 0
+        enc_addi(11, 5, 0), // reply = acc'
+        enc_addi(12, 0, 0), // effects = 0
         RET,
     ];
     let rep_eph = run_cluster_dst(&ClusterDstConfig {
@@ -859,18 +913,18 @@ fn p2_cluster_dst_ephemeral_preserved_across_non_crash_replay_and_causal_converg
     // Applying concurrent ops `(opA, opB)` vs `(opB, opA)` yields completely different states
     // unless Causal mode heals partitions, drains quiescence, and converges deterministically!
     let noncomm_words = vec![
-        enc_ld(5, 10, 0),      // x5 = state[0]
-        enc_addi(6, 0, 3),     // x6 = 3
-        enc_r(0x01, 6, 5, 0x0, 5, 0x33), // x5 = x5 * 3
-        enc_addi(7, 13, 1),    // x7 = src + 1
-        enc_addi(28, 0, 7),    // x28 = 7
+        enc_ld(5, 10, 0),                 // x5 = state[0]
+        enc_addi(6, 0, 3),                // x6 = 3
+        enc_r(0x01, 6, 5, 0x0, 5, 0x33),  // x5 = x5 * 3
+        enc_addi(7, 13, 1),               // x7 = src + 1
+        enc_addi(28, 0, 7),               // x28 = 7
         enc_r(0x01, 28, 7, 0x0, 7, 0x33), // x7 = (src + 1) * 7
-        enc_add(5, 5, 7),      // x5 += (src + 1) * 7
-        enc_add(5, 5, 15),     // x5 += amt
-        enc_sd(16, 5, 0),      // out[0] = state[0]'
-        enc_addi(10, 0, 0),    // status = 0
-        enc_addi(11, 5, 0),    // reply = state[0]'
-        enc_addi(12, 0, 0),    // effects = 0
+        enc_add(5, 5, 7),                 // x5 += (src + 1) * 7
+        enc_add(5, 5, 15),                // x5 += amt
+        enc_sd(16, 5, 0),                 // out[0] = state[0]'
+        enc_addi(10, 0, 0),               // status = 0
+        enc_addi(11, 5, 0),               // reply = state[0]'
+        enc_addi(12, 0, 0),               // effects = 0
         RET,
     ];
     let causal_cfg = ClusterDstConfig {
@@ -934,7 +988,7 @@ fn p2_cluster_dst_ephemeral_preserved_across_non_crash_replay_and_causal_converg
 // 3. `ExternFaultSim`: `.cas/` --spec + REAL 133-word 3-handler `rmq_pg_worker`
 // ===========================================================================
 
-/// Real 133-word 3-handler RV64IM binary faithfully implementing `specs/v3/rmq_pg_worker.wrela`:
+/// Real 133-word 3-handler RV64IM binary faithfully implementing `specs/machines/rmq_pg_worker.wrela`:
 /// - `cmd=0`: `begin_delivery(delivery_tag, msg_id, payload)`
 /// - `cmd=1`: `ack_duplicate(delivery_tag, msg_id)`
 /// - `cmd=2`: `on_pg_commit_result(tx_id, outcome)` (`0=Committed`, `1=Deadlocked`, `2=TimeoutAmbiguous`)
@@ -1107,7 +1161,7 @@ fn p2_extern_sim_real_3_handler_rmq_pg_worker_from_cas_spec_and_adversarial_muta
     let root = repo_root();
     let kid = core_kernel_identity_digest(&root).unwrap();
 
-    let spec_path = root.join("specs/v3/rmq_pg_worker.wrela");
+    let spec_path = root.join("specs/machines/rmq_pg_worker.wrela");
     let spec_bytes = fs::read(&spec_path).unwrap();
     let checked = check_bytes(&spec_bytes, DEFAULTS).unwrap();
     assert_eq!(checked.lowered.state_word_count(), RMQ_PG_V3_STATE_WORDS);
@@ -1226,7 +1280,9 @@ fn p2_extern_sim_real_3_handler_rmq_pg_worker_from_cas_spec_and_adversarial_muta
             ExternWorkerProtocol::ThreeHandlerRmqPg,
             ThreeHandlerEffectTags::default(),
         )
-        .expect_err("3-handler worker accepting duplicate begin_delivery must be caught as DOUBLE-WRITE");
+        .expect_err(
+            "3-handler worker accepting duplicate begin_delivery must be caught as DOUBLE-WRITE",
+        );
     assert!(
         err_dup.contains("DOUBLE-WRITE"),
         "expected DOUBLE-WRITE violation, got: {err_dup}"
@@ -1329,8 +1385,8 @@ fn p2_compare_specs_preconditions_handlers_state_width_array_x10_and_cost_units(
     let root = repo_root();
     let kid = core_kernel_identity_digest(&root).unwrap();
 
-    // --- 1. Pure `require` preconditions (`specs/v2/binary_search.wrela`) ---
-    let bs_bytes = fs::read(root.join("specs/v2/binary_search.wrela")).unwrap();
+    // --- 1. Pure `require` preconditions (`specs/algorithms/binary_search.wrela`) ---
+    let bs_bytes = fs::read(root.join("specs/algorithms/binary_search.wrela")).unwrap();
     let bs_checked = check_bytes(&bs_bytes, DEFAULTS).unwrap();
     let bs_a = build_binary_search_words();
     let bs_b = build_sorted_checked_binary_search_words();
@@ -1818,7 +1874,13 @@ fn p2_run_dst_no_bogus_bal_sum_conservation_and_no_hardcoded_gateway_price_10() 
     a_gw.emit(RET);
 
     let gw_words = a_gw.assemble();
-    admit_binary(&cas, &gw_checked, custom_price_spec.as_bytes(), &gw_words, kid);
+    admit_binary(
+        &cas,
+        &gw_checked,
+        custom_price_spec.as_bytes(),
+        &gw_words,
+        kid,
+    );
 
     let gw_rep = run_dst(
         &gw_checked,

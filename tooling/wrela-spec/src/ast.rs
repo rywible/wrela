@@ -229,8 +229,12 @@ impl SpecFile {
             match item {
                 TopItem::Deploy(d) if d.is_v3_plus() => return true,
                 TopItem::Pure(p) if p.budgets.iter().any(BudgetClause::is_v3_plus) => return true,
-                TopItem::Machine(m) if m.budgets.iter().any(BudgetClause::is_v3_plus) => return true,
-                TopItem::Compose(c) if c.budgets.iter().any(BudgetClause::is_v3_plus) => return true,
+                TopItem::Machine(m) if m.budgets.iter().any(BudgetClause::is_v3_plus) => {
+                    return true;
+                }
+                TopItem::Compose(c) if c.budgets.iter().any(BudgetClause::is_v3_plus) => {
+                    return true;
+                }
                 TopItem::Stream(_) => return true,
                 _ => {}
             }
@@ -1619,14 +1623,13 @@ impl TypeExpr {
     pub fn contains_linear(&self) -> bool {
         match self {
             Self::Graded { linear, inner, .. } => *linear || inner.node.contains_linear(),
-            Self::Array { elem, .. }
-            | Self::Set { elem, .. }
-            | Self::Chan { elem } => elem.node.contains_linear(),
+            Self::Array { elem, .. } | Self::Set { elem, .. } | Self::Chan { elem } => {
+                elem.node.contains_linear()
+            }
             Self::Map { key, val, .. } => key.node.contains_linear() || val.node.contains_linear(),
             Self::Option { inner } | Self::Dist { inner } => inner.node.contains_linear(),
             Self::Result { ok, err } => {
-                ok.node.contains_linear()
-                    || err.as_ref().is_some_and(|e| e.node.contains_linear())
+                ok.node.contains_linear() || err.as_ref().is_some_and(|e| e.node.contains_linear())
             }
             _ => false,
         }
@@ -1637,9 +1640,9 @@ impl TypeExpr {
             Self::Graded { secrecy, inner, .. } => {
                 *secrecy == Some(Secrecy::Secret) || inner.node.is_secret()
             }
-            Self::Array { elem, .. }
-            | Self::Set { elem, .. }
-            | Self::Chan { elem } => elem.node.is_secret(),
+            Self::Array { elem, .. } | Self::Set { elem, .. } | Self::Chan { elem } => {
+                elem.node.is_secret()
+            }
             Self::Map { key, val, .. } => key.node.is_secret() || val.node.is_secret(),
             Self::Option { inner } | Self::Dist { inner } => inner.node.is_secret(),
             Self::Result { ok, err } => {

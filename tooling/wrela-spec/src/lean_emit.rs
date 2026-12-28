@@ -4,8 +4,8 @@ use std::fmt::Write;
 use crate::ast::SpecError;
 use crate::checker::{
     ArithOp, BudgetExpr, CmpOp, DeployBudgetV3Spec, LoweredComposeSpec, LoweredEmitDef,
-    LoweredExposedEffect, LoweredExposedHandler, LoweredHandlerDef, LoweredMachineSpec,
-    LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec, LoweredExtendedSpec,
+    LoweredExposedEffect, LoweredExposedHandler, LoweredExtendedSpec, LoweredHandlerDef,
+    LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec,
     LoweredStateUpdate, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule, LoweredV3CrnSpec,
     LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl, LoweredV3EnumDecl,
     LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort, LoweredV3HandlerDef,
@@ -163,8 +163,8 @@ impl AxisBound {
         let lin_part =
             ceil_div_u128_exact((self.lin_num as u128) * (n as u128), self.lin_den as u128);
         let log_part = (self.log_mul as u128).saturating_mul(nat_log2(n) as u128);
-        let quad_part = (self.quad_mul as u128)
-            .saturating_mul((n as u128).saturating_mul(n as u128));
+        let quad_part =
+            (self.quad_mul as u128).saturating_mul((n as u128).saturating_mul(n as u128));
         lin_part
             .saturating_add(log_part)
             .saturating_add(quad_part)
@@ -602,38 +602,51 @@ fn parse_named_axis_expr(expr: &str) -> Result<AxisBound, SpecError> {
                 if *f0 == "n" {
                     add_rational_linear(&mut lin_num, &mut lin_den, 1, 1)?;
                 } else if *f0 == "n^2" {
-                    quad_mul = quad_mul.checked_add(1).ok_or_else(|| SpecError::InvalidCostBound {
-                        message: "quadratic cost coefficient overflow".to_string(),
-                    })?;
+                    quad_mul =
+                        quad_mul
+                            .checked_add(1)
+                            .ok_or_else(|| SpecError::InvalidCostBound {
+                                message: "quadratic cost coefficient overflow".to_string(),
+                            })?;
                 } else if is_log2_n_token(f0) {
-                    log_mul = log_mul.checked_add(1).ok_or_else(|| SpecError::InvalidCostBound {
-                        message: "logarithmic cost coefficient overflow".to_string(),
-                    })?;
+                    log_mul =
+                        log_mul
+                            .checked_add(1)
+                            .ok_or_else(|| SpecError::InvalidCostBound {
+                                message: "logarithmic cost coefficient overflow".to_string(),
+                            })?;
                 } else {
                     let c = parse_u64_coeff(f0, "constant")?;
-                    const_val = const_val.checked_add(c).ok_or_else(|| {
-                        SpecError::InvalidCostBound {
-                            message: "constant cost term overflow".to_string(),
-                        }
-                    })?;
+                    const_val =
+                        const_val
+                            .checked_add(c)
+                            .ok_or_else(|| SpecError::InvalidCostBound {
+                                message: "constant cost term overflow".to_string(),
+                            })?;
                 }
             }
             ["n", "n"] => {
-                quad_mul = quad_mul.checked_add(1).ok_or_else(|| SpecError::InvalidCostBound {
-                    message: "quadratic cost coefficient overflow".to_string(),
-                })?;
+                quad_mul = quad_mul
+                    .checked_add(1)
+                    .ok_or_else(|| SpecError::InvalidCostBound {
+                        message: "quadratic cost coefficient overflow".to_string(),
+                    })?;
             }
             [coeff_s, "n^2"] => {
                 let c = parse_u64_coeff(coeff_s, "quadratic")?;
-                quad_mul = quad_mul.checked_add(c).ok_or_else(|| SpecError::InvalidCostBound {
-                    message: "quadratic cost coefficient overflow".to_string(),
-                })?;
+                quad_mul = quad_mul
+                    .checked_add(c)
+                    .ok_or_else(|| SpecError::InvalidCostBound {
+                        message: "quadratic cost coefficient overflow".to_string(),
+                    })?;
             }
             [coeff_s, rhs] if is_log2_n_token(rhs) => {
                 let c = parse_u64_coeff(coeff_s, "logarithmic")?;
-                log_mul = log_mul.checked_add(c).ok_or_else(|| SpecError::InvalidCostBound {
-                    message: "logarithmic cost coefficient overflow".to_string(),
-                })?;
+                log_mul = log_mul
+                    .checked_add(c)
+                    .ok_or_else(|| SpecError::InvalidCostBound {
+                        message: "logarithmic cost coefficient overflow".to_string(),
+                    })?;
             }
             [coeff_s, "n"] => {
                 if let Some((num_s, den_s)) = coeff_s.split_once('/') {
@@ -652,9 +665,11 @@ fn parse_named_axis_expr(expr: &str) -> Result<AxisBound, SpecError> {
             }
             [coeff_s, "n", "n"] => {
                 let c = parse_u64_coeff(coeff_s, "quadratic")?;
-                quad_mul = quad_mul.checked_add(c).ok_or_else(|| SpecError::InvalidCostBound {
-                    message: "quadratic cost coefficient overflow".to_string(),
-                })?;
+                quad_mul = quad_mul
+                    .checked_add(c)
+                    .ok_or_else(|| SpecError::InvalidCostBound {
+                        message: "quadratic cost coefficient overflow".to_string(),
+                    })?;
             }
             _ => {
                 return Err(SpecError::InvalidCostBound {
@@ -710,9 +725,11 @@ fn add_rational_linear(
         .ok_or_else(|| SpecError::InvalidCostBound {
             message: "linear rational numerator overflow".to_string(),
         })?;
-    let new_num = a.checked_add(b).ok_or_else(|| SpecError::InvalidCostBound {
-        message: "linear rational numerator overflow".to_string(),
-    })?;
+    let new_num = a
+        .checked_add(b)
+        .ok_or_else(|| SpecError::InvalidCostBound {
+            message: "linear rational numerator overflow".to_string(),
+        })?;
     let new_den = lin_den
         .checked_mul(den as u128)
         .ok_or_else(|| SpecError::InvalidCostBound {
@@ -803,7 +820,11 @@ fn emit_wexpr(out: &mut String, expr: &WExpr) {
             let _ = write!(out, "(WrelaCore.Semantics.WExpr.bvar {depth})");
         }
         WExpr::BinOp { op, lhs, rhs } => {
-            let _ = write!(out, "(WrelaCore.Semantics.WExpr.binOp {} ", arith_op_lean(*op));
+            let _ = write!(
+                out,
+                "(WrelaCore.Semantics.WExpr.binOp {} ",
+                arith_op_lean(*op)
+            );
             emit_wexpr(out, lhs);
             out.push(' ');
             emit_wexpr(out, rhs);
@@ -3469,9 +3490,9 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         let kind = if o.is_pareto {
             2
         } else {
-            o.goals
-                .first()
-                .map_or(0, |g| u64::from(g.dir == crate::ast::OptDirection::Maximize))
+            o.goals.first().map_or(0, |g| {
+                u64::from(g.dir == crate::ast::OptDirection::Maximize)
+            })
         };
         c.push(kind);
         c.push(o.goals.len() as u64);
@@ -3589,7 +3610,10 @@ fn encode_deploy_block_wire(out: &mut Vec<u64>, d: &DeployBlock) {
         } else {
             c.push(0);
         }
-        push_opt_hash_256(&mut c, tel.sink_endpoint.as_ref().map(|ep| ep.node.as_str()));
+        push_opt_hash_256(
+            &mut c,
+            tel.sink_endpoint.as_ref().map(|ep| ep.node.as_str()),
+        );
         clauses.push(c);
     }
 
@@ -3768,7 +3792,10 @@ fn emit_v3_type(out: &mut String, ty: &LoweredV3Type) {
         LoweredV3Type::Unit => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.unit"),
         LoweredV3Type::Rat => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.rat"),
         LoweredV3Type::Fixed { scale } => {
-            let _ = write!(out, "(WrelaCore.Constitution.ExtendedSpec.ExtType.fixed {scale})");
+            let _ = write!(
+                out,
+                "(WrelaCore.Constitution.ExtendedSpec.ExtType.fixed {scale})"
+            );
         }
         LoweredV3Type::RealEps { eps_num, eps_den } => {
             let _ = write!(
@@ -3792,7 +3819,10 @@ fn emit_v3_type(out: &mut String, ty: &LoweredV3Type) {
             let _ = write!(out, " {min_len} {max_len})");
         }
         LoweredV3Type::Bitset { width } => {
-            let _ = write!(out, "(WrelaCore.Constitution.ExtendedSpec.ExtType.bitset {width})");
+            let _ = write!(
+                out,
+                "(WrelaCore.Constitution.ExtendedSpec.ExtType.bitset {width})"
+            );
         }
         LoweredV3Type::Map { key_ty, val_ty } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.map ");
@@ -3824,7 +3854,10 @@ fn emit_v3_type(out: &mut String, ty: &LoweredV3Type) {
             out.push(')');
         }
         LoweredV3Type::Entropy { len } => {
-            let _ = write!(out, "(WrelaCore.Constitution.ExtendedSpec.ExtType.entropy {len})");
+            let _ = write!(
+                out,
+                "(WrelaCore.Constitution.ExtendedSpec.ExtType.entropy {len})"
+            );
         }
         LoweredV3Type::Dist { inner } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.dist ");
@@ -3901,7 +3934,10 @@ fn v3_binop_lean(op: LoweredV3BinOp) -> &'static str {
 fn emit_v3_expr(out: &mut String, expr: &LoweredV3Expr) {
     match expr {
         LoweredV3Expr::U64Lit(n) => {
-            let _ = write!(out, "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit {n}#64)");
+            let _ = write!(
+                out,
+                "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit {n}#64)"
+            );
         }
         LoweredV3Expr::I64Lit(n) => {
             let _ = write!(
@@ -4711,7 +4747,11 @@ pub fn emit_v3_deploy_budget_lean(deploy: &DeployBudgetV3Spec) -> String {
     let mut out = String::new();
     out.push_str("{ stepBudget := ");
     emit_budget_expr(&mut out, deploy.step_budget);
-    let _ = write!(out, ", maxEffects := {}, streamWithinSteps := ", deploy.max_effects);
+    let _ = write!(
+        out,
+        ", maxEffects := {}, streamWithinSteps := ",
+        deploy.max_effects
+    );
     emit_option_budget(&mut out, deploy.stream_within_steps);
     out.push_str(", encodeStepBudget := ");
     emit_option_budget(&mut out, deploy.encode_step_budget);
@@ -4763,7 +4803,9 @@ fn expr_uses_builtin(e: &LoweredV3Expr, pred: &dyn Fn(&str) -> bool) -> bool {
         | LoweredV3Expr::Field { base: x, .. } => expr_uses_builtin(x, pred),
         LoweredV3Expr::BinOp { lhs: l, rhs: r, .. }
         | LoweredV3Expr::Index { base: l, idx: r }
-        | LoweredV3Expr::LetIn { val: l, body: r, .. }
+        | LoweredV3Expr::LetIn {
+            val: l, body: r, ..
+        }
         | LoweredV3Expr::CausalDo {
             val: l, target: r, ..
         } => expr_uses_builtin(l, pred) || expr_uses_builtin(r, pred),
@@ -4810,7 +4852,9 @@ fn stmt_uses_builtin(stmt: &LoweredV3Stmt, pred: &dyn Fn(&str) -> bool) -> bool 
             expr_uses_builtin(c, pred)
         }
         LoweredV3Stmt::LetBind { val, .. } => expr_uses_builtin(val, pred),
-        LoweredV3Stmt::Pick { lo, hi, pred: p, .. } => {
+        LoweredV3Stmt::Pick {
+            lo, hi, pred: p, ..
+        } => {
             expr_uses_builtin(lo, pred) || expr_uses_builtin(hi, pred) || expr_uses_builtin(p, pred)
         }
         LoweredV3Stmt::NextAssign { lv, val } => {
@@ -4819,7 +4863,9 @@ fn stmt_uses_builtin(stmt: &LoweredV3Stmt, pred: &dyn Fn(&str) -> bool) -> bool 
         LoweredV3Stmt::EmitEff { args, .. } => args.iter().any(|a| expr_uses_builtin(a, pred)),
         LoweredV3Stmt::Declassify { expr, when_opt, .. } => {
             expr_uses_builtin(expr, pred)
-                || when_opt.as_ref().is_some_and(|w| expr_uses_builtin(w, pred))
+                || when_opt
+                    .as_ref()
+                    .is_some_and(|w| expr_uses_builtin(w, pred))
         }
         LoweredV3Stmt::PersistBarrier | LoweredV3Stmt::ReplyReject => false,
         LoweredV3Stmt::IfElse { cond, thens, elses } => {
@@ -4903,7 +4949,8 @@ fn spec_uses_builtin(spec: &LoweredExtendedSpec, pred: &dyn Fn(&str) -> bool) ->
         LoweredExtendedSpec::Crn(crn) => {
             crn.params.iter().any(|x| expr_uses_builtin(&x.val, pred))
                 || crn.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
-                || crn.states
+                || crn
+                    .states
                     .iter()
                     .any(|st| st.init.as_ref().is_some_and(|e| expr_uses_builtin(e, pred)))
                 || crn.invariants.iter().any(|e| expr_uses_builtin(e, pred))
@@ -4917,10 +4964,7 @@ fn spec_uses_builtin(spec: &LoweredExtendedSpec, pred: &dyn Fn(&str) -> bool) ->
 }
 
 fn spec_has_physics_vocab(spec: &LoweredExtendedSpec) -> bool {
-    let has_any = |vs: &[String]| {
-        vs.iter()
-            .any(|v| PHYSICS_VOCAB_NAMES.contains(&v.as_str()))
-    };
+    let has_any = |vs: &[String]| vs.iter().any(|v| PHYSICS_VOCAB_NAMES.contains(&v.as_str()));
     match spec {
         LoweredExtendedSpec::Pure(s) => has_any(&s.vocabs),
         LoweredExtendedSpec::Machine(s) => has_any(&s.vocabs),

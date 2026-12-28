@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::{
     BinOp, ComposeSpec, Expr, HandlerStmt, HyperBody, LValue, LValueSegment, MachineSpec,
-    RelateSpec, ReplyKind, SpecError, Spanned, TypeExpr,
+    RelateSpec, ReplyKind, Spanned, SpecError, TypeExpr,
 };
 
 use super::extended::{
@@ -44,9 +44,9 @@ pub(super) fn compute_struct_is_secret_memo(
         }
         match ty {
             TypeExpr::Graded { inner, .. } => type_has_sec(&inner.node, structs, memo, visiting),
-            TypeExpr::Array { elem, .. }
-            | TypeExpr::Set { elem, .. }
-            | TypeExpr::Chan { elem } => type_has_sec(&elem.node, structs, memo, visiting),
+            TypeExpr::Array { elem, .. } | TypeExpr::Set { elem, .. } | TypeExpr::Chan { elem } => {
+                type_has_sec(&elem.node, structs, memo, visiting)
+            }
             TypeExpr::Map { key, val, .. } => {
                 type_has_sec(&key.node, structs, memo, visiting)
                     || type_has_sec(&val.node, structs, memo, visiting)
@@ -246,14 +246,8 @@ pub(super) fn expr_eq_span_free(a: &Expr, b: &Expr) -> bool {
                 index: i2,
             },
         )
-        | (
-            Expr::Min { lhs: t1, rhs: i1 },
-            Expr::Min { lhs: t2, rhs: i2 },
-        )
-        | (
-            Expr::Max { lhs: t1, rhs: i1 },
-            Expr::Max { lhs: t2, rhs: i2 },
-        )
+        | (Expr::Min { lhs: t1, rhs: i1 }, Expr::Min { lhs: t2, rhs: i2 })
+        | (Expr::Max { lhs: t1, rhs: i1 }, Expr::Max { lhs: t2, rhs: i2 })
         | (
             Expr::PostfixIndex {
                 base: t1,
@@ -274,18 +268,11 @@ pub(super) fn expr_eq_span_free(a: &Expr, b: &Expr) -> bool {
                 second: i2,
             },
         )
-        | (
-            Expr::Until { lhs: t1, rhs: i1 },
-            Expr::Until { lhs: t2, rhs: i2 },
-        )
-        | (
-            Expr::FrameRegion { base: t1, len: i1 },
-            Expr::FrameRegion { base: t2, len: i2 },
-        )
-        | (
-            Expr::FrameDisjoint { lhs: t1, rhs: i1 },
-            Expr::FrameDisjoint { lhs: t2, rhs: i2 },
-        ) => expr_eq_span_free(&t1.node, &t2.node) && expr_eq_span_free(&i1.node, &i2.node),
+        | (Expr::Until { lhs: t1, rhs: i1 }, Expr::Until { lhs: t2, rhs: i2 })
+        | (Expr::FrameRegion { base: t1, len: i1 }, Expr::FrameRegion { base: t2, len: i2 })
+        | (Expr::FrameDisjoint { lhs: t1, rhs: i1 }, Expr::FrameDisjoint { lhs: t2, rhs: i2 }) => {
+            expr_eq_span_free(&t1.node, &t2.node) && expr_eq_span_free(&i1.node, &i2.node)
+        }
         (
             Expr::Binary {
                 op: o1,
@@ -297,7 +284,11 @@ pub(super) fn expr_eq_span_free(a: &Expr, b: &Expr) -> bool {
                 lhs: l2,
                 rhs: r2,
             },
-        ) => o1 == o2 && expr_eq_span_free(&l1.node, &l2.node) && expr_eq_span_free(&r1.node, &r2.node),
+        ) => {
+            o1 == o2
+                && expr_eq_span_free(&l1.node, &l2.node)
+                && expr_eq_span_free(&r1.node, &r2.node)
+        }
         (
             Expr::PostfixField {
                 base: b1,
@@ -308,10 +299,7 @@ pub(super) fn expr_eq_span_free(a: &Expr, b: &Expr) -> bool {
                 field: f2,
             },
         ) => f1.node == f2.node && expr_eq_span_free(&b1.node, &b2.node),
-        (
-            Expr::Call { name: n1, args: a1 },
-            Expr::Call { name: n2, args: a2 },
-        ) => {
+        (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) => {
             n1.node == n2.node
                 && a1.len() == a2.len()
                 && a1
@@ -358,10 +346,9 @@ pub(super) fn expr_eq_span_free(a: &Expr, b: &Expr) -> bool {
         ) => {
             n1.node == n2.node
                 && f1.len() == f2.len()
-                && f1
-                    .iter()
-                    .zip(f2.iter())
-                    .all(|((k1, v1), (k2, v2))| k1.node == k2.node && expr_eq_span_free(&v1.node, &v2.node))
+                && f1.iter().zip(f2.iter()).all(|((k1, v1), (k2, v2))| {
+                    k1.node == k2.node && expr_eq_span_free(&v1.node, &v2.node)
+                })
         }
         (
             Expr::Ite {
@@ -616,9 +603,11 @@ pub(super) fn check_secrecy_stmts(
                 if is_expr_secret_for(&e.node, secret_vars, declassified, None, ctx) {
                     let mut refs = HashSet::new();
                     collect_expr_var_refs(&e.node, &mut refs);
-                    let mentions_non_secret = refs
-                        .iter()
-                        .any(|r| !secret_vars.contains(r) && !params.contains_key(r) && !ctx.top_params.contains_key(r));
+                    let mentions_non_secret = refs.iter().any(|r| {
+                        !secret_vars.contains(r)
+                            && !params.contains_key(r)
+                            && !ctx.top_params.contains_key(r)
+                    });
                     if mentions_non_secret {
                         return Err(SpecError::SecretLeakViolation {
                             span: e.span,
@@ -630,7 +619,8 @@ pub(super) fn check_secrecy_stmts(
             HandlerStmt::PersistBarrier { .. } | HandlerStmt::Label(_) => {}
             HandlerStmt::Let { name, value, .. } => {
                 check_expr_no_secret_side_channel(value, secret_vars, declassified, ctx)?;
-                let val_is_sec = is_expr_secret_for(&value.node, secret_vars, declassified, None, ctx);
+                let val_is_sec =
+                    is_expr_secret_for(&value.node, secret_vars, declassified, None, ctx);
                 declassified.retain(|entry| !entry.vars.contains(&name.node));
                 invalidate_guards_referencing(&name.node, active_guards);
                 if val_is_sec {
@@ -709,7 +699,8 @@ pub(super) fn check_secrecy_stmts(
                 check_lvalue_no_secret_index(target, secret_vars, declassified, ctx)?;
                 check_expr_no_secret_side_channel(value, secret_vars, declassified, ctx)?;
                 let target_name = &target.base_ident().node;
-                let val_is_sec = is_expr_secret_for(&value.node, secret_vars, declassified, None, ctx);
+                let val_is_sec =
+                    is_expr_secret_for(&value.node, secret_vars, declassified, None, ctx);
                 if !secret_states.contains(target_name) && val_is_sec {
                     return Err(SpecError::SecretLeakViolation {
                         span: *span,
@@ -752,7 +743,13 @@ pub(super) fn check_secrecy_stmts(
                     let arg_allows_secret =
                         param_secs.and_then(|v| v.get(i).copied()).unwrap_or(false);
                     if !arg_allows_secret
-                        && is_expr_secret_for(&arg.node, secret_vars, declassified, allowed_aud, ctx)
+                        && is_expr_secret_for(
+                            &arg.node,
+                            secret_vars,
+                            declassified,
+                            allowed_aud,
+                            ctx,
+                        )
                     {
                         return Err(SpecError::SecretLeakViolation {
                             span: arg.span,
@@ -831,10 +828,9 @@ pub(super) fn check_secrecy_stmts(
                         *secret_vars = then_sec.union(&else_sec).cloned().collect();
                         declassified.clear();
                         for td in then_dec {
-                            if else_dec
-                                .iter()
-                                .any(|ed| ed.audience == td.audience && expr_eq_span_free(&ed.expr, &td.expr))
-                            {
+                            if else_dec.iter().any(|ed| {
+                                ed.audience == td.audience && expr_eq_span_free(&ed.expr, &td.expr)
+                            }) {
                                 declassified.push(td);
                             }
                         }
@@ -1034,11 +1030,23 @@ pub(super) fn is_expr_secret_for(
         | Expr::SumField { alias, .. } => secret_vars.contains(&alias.node),
         Expr::Index { array, index } | Expr::OldIndex { array, index } => {
             secret_vars.contains(&array.node)
-                || is_expr_secret_for(&index.node, secret_vars, declassified, allowed_audiences, ctx)
+                || is_expr_secret_for(
+                    &index.node,
+                    secret_vars,
+                    declassified,
+                    allowed_audiences,
+                    ctx,
+                )
         }
         Expr::FieldIndex { alias, index, .. } | Expr::OldFieldIndex { alias, index, .. } => {
             secret_vars.contains(&alias.node)
-                || is_expr_secret_for(&index.node, secret_vars, declassified, allowed_audiences, ctx)
+                || is_expr_secret_for(
+                    &index.node,
+                    secret_vars,
+                    declassified,
+                    allowed_audiences,
+                    ctx,
+                )
         }
         Expr::Len(a) | Expr::OldVar(a) | Expr::Sum(a) => secret_vars.contains(&a.node),
         Expr::Call { name, args } => {
@@ -1049,12 +1057,18 @@ pub(super) fn is_expr_secret_for(
             {
                 return true;
             }
-            args.iter()
-                .any(|a| is_expr_secret_for(&a.node, secret_vars, declassified, allowed_audiences, ctx))
+            args.iter().any(|a| {
+                is_expr_secret_for(&a.node, secret_vars, declassified, allowed_audiences, ctx)
+            })
         }
         Expr::Let { var, value, body } => {
-            let val_sec =
-                is_expr_secret_for(&value.node, secret_vars, declassified, allowed_audiences, ctx);
+            let val_sec = is_expr_secret_for(
+                &value.node,
+                secret_vars,
+                declassified,
+                allowed_audiences,
+                ctx,
+            );
             let mut inner_sec = secret_vars.clone();
             let mut inner_dec = declassified.to_vec();
             inner_dec.retain(|entry| !entry.vars.contains(&var.node));
@@ -1473,16 +1487,15 @@ pub(super) fn check_pure_require_secrecy(
                         refs.iter()
                             .all(|r| params.contains_key(r) || ctx.top_params.contains_key(r))
                     };
-                    let l_simple_sec =
-                        matches!(&lhs.node, Expr::Var(v) if secret_vars.contains(v));
-                    let r_simple_sec =
-                        matches!(&rhs.node, Expr::Var(v) if secret_vars.contains(v));
+                    let l_simple_sec = matches!(&lhs.node, Expr::Var(v) if secret_vars.contains(v));
+                    let r_simple_sec = matches!(&rhs.node, Expr::Var(v) if secret_vars.contains(v));
                     return (l_simple_sec && is_pure_const(&rhs.node))
                         || (r_simple_sec && is_pure_const(&lhs.node));
                 }
                 false
             };
-            if is_const_domain_bound(&expr.node) && !expr_mentions_any_var(&expr.node, public_inputs)
+            if is_const_domain_bound(&expr.node)
+                && !expr_mentions_any_var(&expr.node, public_inputs)
             {
                 return Ok(());
             }

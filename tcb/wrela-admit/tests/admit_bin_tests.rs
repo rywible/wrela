@@ -66,17 +66,24 @@ fn admit_bin_kernel_id_and_resolve_env() {
 
     let env_doc = run_admit_json(&["resolve-env", "--root", root.to_str().unwrap(), "--json"]);
     assert!(
-        env_doc.get("lean").and_then(JsonValue::as_str).is_some_and(|s| !s.is_empty()),
+        env_doc
+            .get("lean")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|s| !s.is_empty()),
         "resolve-env must locate lean: {env_doc:?}"
     );
     assert!(
-        env_doc.get("lake").and_then(JsonValue::as_str).is_some_and(|s| !s.is_empty()),
+        env_doc
+            .get("lake")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|s| !s.is_empty()),
         "resolve-env must locate lake: {env_doc:?}"
     );
 }
 
 #[test]
-fn admit_bin_try_proof_accepts_valid_and_rejects_sorry_axiom_opaque_implemented_by_and_macro_spoof() {
+fn admit_bin_try_proof_accepts_valid_and_rejects_sorry_axiom_opaque_implemented_by_and_macro_spoof()
+{
     let root = repo_root();
     let tmp = fresh_temp_dir("try_proof");
 
@@ -103,7 +110,11 @@ fn admit_bin_try_proof_accepts_valid_and_rejects_sorry_axiom_opaque_implemented_
         valid_path.to_str().unwrap(),
         "--json",
     ]);
-    assert_eq!(ok.get("ok").and_then(JsonValue::as_bool), Some(true), "got: {ok:?}");
+    assert_eq!(
+        ok.get("ok").and_then(JsonValue::as_bool),
+        Some(true),
+        "got: {ok:?}"
+    );
 
     let cheats: [(&str, &str); 5] = [
         (
@@ -198,7 +209,9 @@ fn admit_bin_verify_stdlib_accepts_clean_module_and_rejects_sorry() {
         .and_then(JsonValue::as_array)
         .expect("const_names array");
     assert!(
-        consts.iter().any(|v| v.as_str() == Some("GoodAdmitStdlib.add_zero_eq")),
+        consts
+            .iter()
+            .any(|v| v.as_str() == Some("GoodAdmitStdlib.add_zero_eq")),
         "missing GoodAdmitStdlib.add_zero_eq in {consts:?}"
     );
 

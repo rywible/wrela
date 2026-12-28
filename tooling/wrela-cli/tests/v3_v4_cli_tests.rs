@@ -310,24 +310,36 @@ fn cli_help_and_check_spec_zoom_badges_and_behavior_id_invariance() {
         "`wrela --help` must not reintroduce unverified install-compiler"
     );
 
-    // 1a. `specs/v3/rmq_pg_worker.wrela` — [PROVED] + [ASSUMED] external vocabs
+    // 1a. `specs/machines/rmq_pg_worker.wrela` — [PROVED] + [ASSUMED] external vocabs
     let rmq_summary = run_wrela_ok_json(&[
         "check-spec",
-        "specs/v3/rmq_pg_worker.wrela",
+        "specs/machines/rmq_pg_worker.wrela",
         "--zoom",
         "summary",
         "--json",
     ]);
     assert_eq!(rmq_summary.req_str("zoom").unwrap(), "summary");
     let rmq_sum_audit = rmq_summary.req_str("english_audit").unwrap();
-    assert!(rmq_sum_audit.contains("[PROVED]"), "missing [PROVED]: {rmq_sum_audit}");
-    assert!(rmq_sum_audit.contains("[ASSUMED]"), "missing [ASSUMED]: {rmq_sum_audit}");
+    assert!(
+        rmq_sum_audit.contains("[PROVED]"),
+        "missing [PROVED]: {rmq_sum_audit}"
+    );
+    assert!(
+        rmq_sum_audit.contains("[ASSUMED]"),
+        "missing [ASSUMED]: {rmq_sum_audit}"
+    );
     assert!(rmq_sum_audit.contains("Zoom Level 0"));
-    assert!(rmq_summary.req_object("v3_metadata").unwrap().req_bool("is_v3_plus").unwrap());
+    assert!(
+        rmq_summary
+            .req_object("v3_metadata")
+            .unwrap()
+            .req_bool("is_v3_plus")
+            .unwrap()
+    );
 
     let rmq_full = run_wrela_ok_json(&[
         "check-spec",
-        "specs/v3/rmq_pg_worker.wrela",
+        "specs/machines/rmq_pg_worker.wrela",
         "--zoom",
         "full",
         "--json",
@@ -342,37 +354,51 @@ fn cli_help_and_check_spec_zoom_badges_and_behavior_id_invariance() {
     assert!(rmq_full_audit.contains("[ASSUMED]"));
     assert!(rmq_full_audit.len() > rmq_sum_audit.len());
 
-    // 1b. `specs/v3/sealed_auction.wrela` — [PROVED], secrets, hyperproperty, deploy telemetry
+    // 1b. `specs/machines/sealed_auction.wrela` — [PROVED], secrets, hyperproperty, deploy telemetry
     let auc_summary = run_wrela_ok_json(&[
         "check-spec",
-        "specs/v3/sealed_auction.wrela",
+        "specs/machines/sealed_auction.wrela",
         "--zoom",
         "summary",
         "--json",
     ]);
-    assert!(auc_summary.req_str("english_audit").unwrap().contains("[PROVED]"));
+    assert!(
+        auc_summary
+            .req_str("english_audit")
+            .unwrap()
+            .contains("[PROVED]")
+    );
     let auc_meta = auc_summary.req_object("v3_metadata").unwrap();
     assert!(auc_meta.req_bool("has_hyperproperty").unwrap());
     assert_eq!(auc_meta.req_u64("recover_steps").unwrap(), 1);
     assert!(!auc_meta.req_array("secret_fields").unwrap().is_empty());
     assert!(auc_meta.req_object("deploy_telemetry").is_ok());
 
-    // 1c. `specs/v4/optics_pbr_cel.wrela` — [PROVED] + [ASSUMED] + [CRITIC] badges!
+    // 1c. `specs/streams/optics_pbr_cel.wrela` — [PROVED] + [ASSUMED] + [CRITIC] badges!
     let opt_summary = run_wrela_ok_json(&[
         "check-spec",
-        "specs/v4/optics_pbr_cel.wrela",
+        "specs/streams/optics_pbr_cel.wrela",
         "--zoom",
         "summary",
         "--json",
     ]);
     let opt_sum_audit = opt_summary.req_str("english_audit").unwrap();
-    assert!(opt_sum_audit.contains("[PROVED]"), "missing [PROVED]: {opt_sum_audit}");
-    assert!(opt_sum_audit.contains("[ASSUMED]"), "missing [ASSUMED]: {opt_sum_audit}");
-    assert!(opt_sum_audit.contains("[CRITIC]"), "missing [CRITIC]: {opt_sum_audit}");
+    assert!(
+        opt_sum_audit.contains("[PROVED]"),
+        "missing [PROVED]: {opt_sum_audit}"
+    );
+    assert!(
+        opt_sum_audit.contains("[ASSUMED]"),
+        "missing [ASSUMED]: {opt_sum_audit}"
+    );
+    assert!(
+        opt_sum_audit.contains("[CRITIC]"),
+        "missing [CRITIC]: {opt_sum_audit}"
+    );
 
     let opt_full = run_wrela_ok_json(&[
         "check-spec",
-        "specs/v4/optics_pbr_cel.wrela",
+        "specs/streams/optics_pbr_cel.wrela",
         "--zoom",
         "full",
         "--json",
@@ -389,7 +415,8 @@ fn cli_help_and_check_spec_zoom_badges_and_behavior_id_invariance() {
 
     // 1d. BehaviorId invariance when `deploy` block changes (while DeployId changes)!
     let tmp = fresh_temp_dir("bid_inv");
-    let orig_src = fs::read_to_string(repo_root().join("specs/v3/sealed_auction.wrela")).unwrap();
+    let orig_src =
+        fs::read_to_string(repo_root().join("specs/machines/sealed_auction.wrela")).unwrap();
     let tweaked_src = orig_src
         .replace("budget steps <= 256", "budget steps <= 512")
         .replace("max_size = 2 GiB", "max_size = 4 GiB");
@@ -416,14 +443,24 @@ fn cli_help_and_check_spec_zoom_badges_and_behavior_id_invariance() {
     );
 
     // 1e. Text mode default (no --zoom) & invalid --zoom rejected
-    let text_out = run_wrela(&["check-spec", "specs/v4/optics_pbr_cel.wrela", "--zoom", "summary"]);
+    let text_out = run_wrela(&[
+        "check-spec",
+        "specs/streams/optics_pbr_cel.wrela",
+        "--zoom",
+        "summary",
+    ]);
     assert!(text_out.status.success());
     let txt = String::from_utf8_lossy(&text_out.stdout);
     assert!(txt.contains("[PROVED]"));
     assert!(txt.contains("[ASSUMED]"));
     assert!(txt.contains("[CRITIC]"));
 
-    let bad_zoom = run_wrela(&["check-spec", "specs/search_argmin.wrela", "--zoom", "invalid"]);
+    let bad_zoom = run_wrela(&[
+        "check-spec",
+        "specs/algorithms/search_argmin.wrela",
+        "--zoom",
+        "invalid",
+    ]);
     assert!(!bad_zoom.status.success());
 
     let _ = fs::remove_dir_all(&tmp);
@@ -440,10 +477,10 @@ fn cli_intent_probe_imply_lint_spec_live_z3_and_zero_scratch_leftovers() {
     let cas_dir = tmp.join(".cas");
     fs::create_dir_all(&cas_dir).unwrap();
 
-    // 2a. `wrela probe specs/search_argmin.wrela --emit-lean --json`
+    // 2a. `wrela probe specs/algorithms/search_argmin.wrela --emit-lean --json`
     let probe_json = run_wrela_ok_json(&[
         "probe",
-        "specs/search_argmin.wrela",
+        "specs/algorithms/search_argmin.wrela",
         "--emit-lean",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
@@ -468,10 +505,10 @@ fn cli_intent_probe_imply_lint_spec_live_z3_and_zero_scratch_leftovers() {
         ".scratch/ must have zero leftovers after `wrela probe`"
     );
 
-    // 2b. `wrela imply specs/v3/sealed_auction.wrela --json`
+    // 2b. `wrela imply specs/machines/sealed_auction.wrela --json`
     let imply_json = run_wrela_ok_json(&[
         "imply",
-        "specs/v3/sealed_auction.wrela",
+        "specs/machines/sealed_auction.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -488,10 +525,10 @@ fn cli_intent_probe_imply_lint_spec_live_z3_and_zero_scratch_leftovers() {
         ".scratch/ must have zero leftovers after `wrela imply`"
     );
 
-    // 2c. `wrela lint-spec cas_seed/cheats/v3/garden_of_eden.wrela --json` -> NONZERO exit!
+    // 2c. `wrela lint-spec cas_seed/cheats/extended/garden_of_eden.wrela --json` -> NONZERO exit!
     let goe_out = run_wrela(&[
         "lint-spec",
-        "cas_seed/cheats/v3/garden_of_eden.wrela",
+        "cas_seed/cheats/extended/garden_of_eden.wrela",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
         "--cas",
@@ -519,10 +556,10 @@ fn cli_intent_probe_imply_lint_spec_live_z3_and_zero_scratch_leftovers() {
         ".scratch/ must have zero leftovers even on nonzero lint-spec exit"
     );
 
-    // 2d. `wrela lint-spec cas_seed/cheats/v3/impossible_spec.wrela --emit-lean --json` -> NONZERO exit!
+    // 2d. `wrela lint-spec cas_seed/cheats/extended/impossible_spec.wrela --emit-lean --json` -> NONZERO exit!
     let imp_out = run_wrela(&[
         "lint-spec",
-        "cas_seed/cheats/v3/impossible_spec.wrela",
+        "cas_seed/cheats/extended/impossible_spec.wrela",
         "--emit-lean",
         "--scratch-dir",
         scratch_dir.to_str().unwrap(),
@@ -559,9 +596,9 @@ fn cli_compare_specs_dst_extern_sim_and_dst_cluster() {
     let eq_json = run_wrela_ok_json(&[
         "compare-specs",
         "--bin-a",
-        "cas_seed/v3_proofs/bins/rmq_pg_worker.bin",
+        "cas_seed/extended_proofs/bins/rmq_pg_worker.bin",
         "--bin-b",
-        "cas_seed/v3_proofs/bins/rmq_pg_worker.bin",
+        "cas_seed/extended_proofs/bins/rmq_pg_worker.bin",
         "--mode",
         "machine",
         "--state-words",
@@ -580,9 +617,9 @@ fn cli_compare_specs_dst_extern_sim_and_dst_cluster() {
     let div_json = run_wrela_ok_json(&[
         "compare-specs",
         "--bin-a",
-        "cas_seed/v3_proofs/bins/rmq_pg_worker.bin",
+        "cas_seed/extended_proofs/bins/rmq_pg_worker.bin",
         "--bin-b",
-        "cas_seed/v3_proofs/bins/sealed_auction.bin",
+        "cas_seed/extended_proofs/bins/sealed_auction.bin",
         "--mode",
         "machine",
         "--state-words",
@@ -604,7 +641,7 @@ fn cli_compare_specs_dst_extern_sim_and_dst_cluster() {
         "dst",
         "--extern-sim",
         "--bin",
-        "cas_seed/v3_proofs/bins/rmq_pg_worker.bin",
+        "cas_seed/extended_proofs/bins/rmq_pg_worker.bin",
         "--steps",
         "60",
         "--seed",
@@ -791,7 +828,11 @@ machine vault_shadow_strict {
     // Assert ZERO shadow side effects ever reached `--out-log`!
     let log_text = fs::read_to_string(&out_log).unwrap();
     let log_lines: Vec<&str> = log_text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(log_lines.len(), 2, "only primary's 2 audit effects may be dispatched");
+    assert_eq!(
+        log_lines.len(),
+        2,
+        "only primary's 2 audit effects may be dispatched"
+    );
     assert!(
         !log_text.contains("notify"),
         "CAPTURE_ONLY shadow effect `notify` MUST NEVER be dispatched to out-log: {log_text}"
@@ -799,7 +840,8 @@ machine vault_shadow_strict {
 
     // Assert Core #3 secret scrubbing: secret sentinel NEVER appears anywhere in telemetry!
     let sentinel_str = secret_sentinel.to_string();
-    let shadow_diffs_raw = maybe_decompress_zstd(&fs::read(tel_dir.join("shadow_diffs.zst")).unwrap()).unwrap();
+    let shadow_diffs_raw =
+        maybe_decompress_zstd(&fs::read(tel_dir.join("shadow_diffs.zst")).unwrap()).unwrap();
     let shadow_diffs_text = String::from_utf8_lossy(&shadow_diffs_raw);
     assert!(
         !shadow_diffs_text.contains(&sentinel_str),
@@ -897,9 +939,9 @@ machine vault_shadow_strict {
         "expected captured effect_sequence_diff.diverged == true in obs diffs"
     );
     assert!(
-        diffs_arr.iter().any(|d| {
-            d.get("state_diff_diverged").and_then(JsonValue::as_bool) == Some(true)
-        }),
+        diffs_arr
+            .iter()
+            .any(|d| { d.get("state_diff_diverged").and_then(JsonValue::as_bool) == Some(true) }),
         "expected captured state_diff_diverged == true in obs diffs"
     );
 
@@ -1085,20 +1127,20 @@ machine bit_clearer {
     // - OUT[0] = t0 ^ t1, x10 = 0 (ok), x11 = a0 (reply = s), x12 = 0 (effects)
     // - on reject: OUT[0] = t0, x10 = 1, x11 = 0, x12 = 0
     let mut words = vec![
-        enc_ld(5, 10, 0),      // 0: t0 = taken
-        enc_sd(16, 5, 0),      // 1: OUT[0] = taken (rollback default)
-        enc_addi(6, 0, 8),     // 2: t1 = 8
-        0,                     // 3: bgeu x13, x6, reject
-        enc_addi(7, 0, 1),     // 4: t2 = 1
-        enc_sll(7, 7, 13),     // 5: t2 = 1 << s (a0 = x13!)
-        enc_and(28, 5, 7),     // 6: t3 = taken & (1 << s)
-        0,                     // 7: beq x28, x0, reject
-        enc_xor(5, 5, 7),      // 8: taken' = taken ^ (1 << s)
-        enc_sd(16, 5, 0),      // 9: OUT[0] = taken'
-        enc_addi(10, 0, 0),    // 10: status = 0 (ok)
-        enc_addi(11, 13, 0),   // 11: reply = x13 (s)
-        enc_addi(12, 0, 0),    // 12: effects = 0
-        RET,                   // 13: ret
+        enc_ld(5, 10, 0),    // 0: t0 = taken
+        enc_sd(16, 5, 0),    // 1: OUT[0] = taken (rollback default)
+        enc_addi(6, 0, 8),   // 2: t1 = 8
+        0,                   // 3: bgeu x13, x6, reject
+        enc_addi(7, 0, 1),   // 4: t2 = 1
+        enc_sll(7, 7, 13),   // 5: t2 = 1 << s (a0 = x13!)
+        enc_and(28, 5, 7),   // 6: t3 = taken & (1 << s)
+        0,                   // 7: beq x28, x0, reject
+        enc_xor(5, 5, 7),    // 8: taken' = taken ^ (1 << s)
+        enc_sd(16, 5, 0),    // 9: OUT[0] = taken'
+        enc_addi(10, 0, 0),  // 10: status = 0 (ok)
+        enc_addi(11, 13, 0), // 11: reply = x13 (s)
+        enc_addi(12, 0, 0),  // 12: effects = 0
+        RET,                 // 13: ret
     ];
     let reject_idx = words.len();
     words.push(enc_addi(10, 0, 1));
@@ -1131,7 +1173,9 @@ machine bit_clearer {
     assert_eq!(run_json.req_u64("status").unwrap(), 0);
     assert_eq!(run_json.req_u64("reply").unwrap(), 3);
     assert_eq!(
-        run_json.req_array("post_state").unwrap()[0].as_u64().unwrap(),
+        run_json.req_array("post_state").unwrap()[0]
+            .as_u64()
+            .unwrap(),
         0x17,
         "--arg 3 MUST clear bit 3 (0x1f -> 0x17)"
     );
@@ -1171,11 +1215,10 @@ fn cli_live_six_kernel_refute_and_lift_receipt() {
     let cas = CasStore::new(&cas_dir);
     let current_kid = core_kernel_identity_digest(&root).unwrap();
 
-    // 6a. `wrela refute` on `cas_seed/cheats/v3/garden_of_eden.wrela` (real 6/6 kernels!)
-    let garden_spec_path = root.join("cas_seed/cheats/v3/garden_of_eden.wrela");
+    // 6a. `wrela refute` on `cas_seed/cheats/extended/garden_of_eden.wrela` (real 6/6 kernels!)
+    let garden_spec_path = root.join("cas_seed/cheats/extended/garden_of_eden.wrela");
     let defaults = fs::read(root.join("wrela/defaults.wrela")).unwrap();
-    let garden_checked =
-        check_bytes(&fs::read(&garden_spec_path).unwrap(), &defaults).unwrap();
+    let garden_checked = check_bytes(&fs::read(&garden_spec_path).unwrap(), &defaults).unwrap();
     let garden_term = garden_checked.emit_wrela_spec_lean();
 
     // First confirm a `sorry` refutation cheat is REJECTED!
@@ -1316,20 +1359,22 @@ theorem spec_impossible :
     assert!(r_verdict.req_bool("sandboxed").unwrap());
     assert_eq!(r_verdict.req_u64("kernels_ok").unwrap(), 6);
     assert_eq!(r_verdict.req_u64("kernels_total").unwrap(), 6);
-    assert!(cas
-        .verify_refutation_head(
+    assert!(
+        cas.verify_refutation_head(
             to_admit_behavior_id(garden_checked.behavior_id),
             Some(current_kid),
             Some(&root),
         )
-        .is_ok());
+        .is_ok()
+    );
 
     // 6b. `wrela lift-receipt` on a prior-epoch v2 verified `search_argmin` receipt (6/6 kernels!)
-    let argmin_spec_path = root.join("specs/search_argmin.wrela");
+    let argmin_spec_path = root.join("specs/algorithms/search_argmin.wrela");
     let argmin_spec_bytes = fs::read(&argmin_spec_path).unwrap();
     let argmin_checked = check_bytes(&argmin_spec_bytes, &defaults).unwrap();
     let (argmin_bin_bytes, argmin_words) =
-        read_program_file(&root.join("cas_seed/v3_proofs/bins/search_argmin_v2.bin")).unwrap();
+        read_program_file(&root.join("cas_seed/extended_proofs/bins/search_argmin_v2.bin"))
+            .unwrap();
     let prior_kid = CoreKernelId::new(admit_sha256(b"prior_epoch_v2_cli_lift_test"));
     let cost_bound = AdmitCostBound::from_linear(3, 3, 1, 0, 2, 0, 0, 0);
     let v2_ch_export = b"{\"v2_ch\":1}\n";
@@ -1438,9 +1483,14 @@ theorem spec_impossible :
         lift_json.req_str("target_kernel_id").unwrap(),
         current_kid.to_hex()
     );
-    assert!(cas
-        .verify_lift_head(to_admit_behavior_id(argmin_checked.behavior_id), Some(current_kid), Some(&root))
-        .is_ok());
+    assert!(
+        cas.verify_lift_head(
+            to_admit_behavior_id(argmin_checked.behavior_id),
+            Some(current_kid),
+            Some(&root)
+        )
+        .is_ok()
+    );
 
     // Confirm `--receipt` alias also works cleanly (rejecting invalid digest fast, accepting valid)!
     let bad_alias = run_wrela(&[
@@ -1457,8 +1507,20 @@ theorem spec_impossible :
     // Inspect both newly created head slots via `wrela inspect`!
     let ref_slot = format!("refutation/{}", garden_checked.behavior_id);
     let lift_slot = format!("lift/{}", argmin_checked.behavior_id);
-    let _ = run_wrela_ok_json(&["inspect", &ref_slot, "--cas", cas_dir.to_str().unwrap(), "--json"]);
-    let _ = run_wrela_ok_json(&["inspect", &lift_slot, "--cas", cas_dir.to_str().unwrap(), "--json"]);
+    let _ = run_wrela_ok_json(&[
+        "inspect",
+        &ref_slot,
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    let _ = run_wrela_ok_json(&[
+        "inspect",
+        &lift_slot,
+        "--cas",
+        cas_dir.to_str().unwrap(),
+        "--json",
+    ]);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1525,7 +1587,10 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
 
     // C-1: Verify `admit-compiler` minted a real `ReceiptKind::CompilerAdmission` receipt!
     let comp_receipt_id = Digest::from_hex(admit_c_json.req_str("receipt_id").unwrap()).unwrap();
-    let comp_bin_hex = admit_c_json.req_str("compiler_bin_digest").unwrap().to_string();
+    let comp_bin_hex = admit_c_json
+        .req_str("compiler_bin_digest")
+        .unwrap()
+        .to_string();
     let cas_check = CasStore::new(&cas_dir);
     let comp_rcpt = cas_check
         .get_verified_receipt(to_admit_digest(comp_receipt_id))
@@ -1613,7 +1678,11 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
     assert!(dry_out_dir.join("cost.csv").is_file());
     let heldout_bid_hex = compile_no_admit.req_str("behavior_id").unwrap();
     assert!(
-        !cas_dir.join("heads").join("app").join(heldout_bid_hex).exists(),
+        !cas_dir
+            .join("heads")
+            .join("app")
+            .join(heldout_bid_hex)
+            .exists(),
         "H-2: compile --out without --admit/--promote must NOT mutate .cas/heads/app/"
     );
 
@@ -1674,8 +1743,13 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
 
     // C-1: Inspect the admitted Stage-2 app receipt directly in `.cas/receipts/`!
     let app_receipt_id = Digest::from_hex(compile_json.req_str("receipt_id").unwrap()).unwrap();
-    let app_rcpt = cas_check.get_verified_receipt(to_admit_digest(app_receipt_id)).unwrap();
-    assert_eq!(app_rcpt.body.checker_mode, format!("compiler:{comp_bin_hex}"));
+    let app_rcpt = cas_check
+        .get_verified_receipt(to_admit_digest(app_receipt_id))
+        .unwrap();
+    assert_eq!(
+        app_rcpt.body.checker_mode,
+        format!("compiler:{comp_bin_hex}")
+    );
     assert_eq!(app_rcpt.body.challenge_export_digest, None);
     assert_eq!(app_rcpt.body.proof_export_digest, None);
     assert_eq!(app_rcpt.body.kernels_ok, comp_rcpt.body.kernels_ok);
@@ -1786,13 +1860,20 @@ fn cli_live_stage2_c_compiler_admit_reject_cheat_compile_heldout_and_run() {
         "M-6: eval-compiler without --compiler must run Stage-2 C.bin on QEMU, not execve on host! stderr={eval_stderr} stdout={eval_stdout}"
     );
     let eval_json = parse_json(eval_stdout.trim()).expect("eval-compiler must emit valid JSON");
-    assert_eq!(eval_json.req_str("compiler_tier").unwrap(), "verified_stage2");
+    assert_eq!(
+        eval_json.req_str("compiler_tier").unwrap(),
+        "verified_stage2"
+    );
     assert_eq!(eval_json.req_u64("total").unwrap(), 2);
 
     // 7i (C-1): Tampering with `.cas/heads/compiler` causes `wrela run` on Stage-2 app to FAIL CLOSED!
     let comp_head_path = cas_dir.join("heads").join("compiler");
     let orig_comp_head = fs::read(&comp_head_path).unwrap();
-    fs::write(&comp_head_path, b"{\"record_digest\":\"00\",\"head_sha256\":\"bad\"}").unwrap();
+    fs::write(
+        &comp_head_path,
+        b"{\"record_digest\":\"00\",\"head_sha256\":\"bad\"}",
+    )
+    .unwrap();
     let run_tampered = run_wrela(&[
         "run",
         "--spec",
@@ -1865,16 +1946,20 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
     let cas = CasStore::new(&cas_dir);
     let kid = core_kernel_identity_digest(&root).unwrap();
 
-    // 8a (C-2): Unlowered/vocab-only v3+ library (`specs/v3/vocab_postgres.wrela`) MUST be
+    // 8a (C-2): Unlowered/vocab-only v3+ library (`specs/vocabs/vocab_postgres.wrela`) MUST be
     //     rejected fail-closed by `admit`, `refute`, `compile`, `lift-receipt`, and `try-proof`!
-    //     Executable v3+ behavioral specs (`specs/v3/sealed_auction.wrela`) MUST still be rejected
+    //     Executable v3+ behavioral specs (`specs/machines/sealed_auction.wrela`) MUST still be rejected
     //     fail-closed on v2-only wire/lift paths (`compile`, `lift-receipt`, `admit --checker <k1>`).
     let dummy_bin = tmp.join("dummy.bin");
-    fs::write(&dummy_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    fs::write(
+        &dummy_bin,
+        encode_program_bytes(&[0x0000_0513, 0x0000_8067]),
+    )
+    .unwrap();
     let dummy_sol = tmp.join("dummy.lean");
     fs::write(&dummy_sol, "import WrelaCore.Constitution.Bridge\n").unwrap();
 
-    let vocab_spec = "specs/v3/vocab_postgres.wrela";
+    let vocab_spec = "specs/vocabs/vocab_postgres.wrela";
     for (label, args) in [
         (
             "admit",
@@ -1963,7 +2048,7 @@ fn cli_audit_i_c2_hollow_v3_rejection_h4_no_panic_and_live_deploy_telemetry_obs_
         );
     }
 
-    let v3_exec_spec = "specs/v3/sealed_auction.wrela";
+    let v3_exec_spec = "specs/machines/sealed_auction.wrela";
     for (label, args) in [
         (
             "compile",
@@ -2101,8 +2186,11 @@ machine vault_deploy_shadow {
     let s_rid = admit_test_machine_into_cas(&cas, &deploy_shadow, &s_words, kid);
 
     let caps_path = tmp.join("caps_m1.json");
-    fs::write(&caps_path, r#"{"allowed_effects":["audit","notify"],"allow_tcp_send":false}"#)
-        .unwrap();
+    fs::write(
+        &caps_path,
+        r#"{"allowed_effects":["audit","notify"],"allow_tcp_send":false}"#,
+    )
+    .unwrap();
     let events_path = tmp.join("events_m1.ndjson");
     fs::write(
         &events_path,
@@ -2389,17 +2477,21 @@ fn cli_live_v3_native_try_proof_admit_deploy_separation_cheats_and_refute() {
     let cheat_cas_dir = tmp.join(".cas_cheats");
     let kid = core_kernel_identity_digest(&root).unwrap();
 
-    // 9a. Vocab-only library (`specs/v3/vocab_postgres.wrela`) MUST be rejected fail-closed
+    // 9a. Vocab-only library (`specs/vocabs/vocab_postgres.wrela`) MUST be rejected fail-closed
     //     by `admit`, `try-proof`, and `refute` with ZERO `.cas/` pollution!
     let dummy_bin = tmp.join("dummy.bin");
-    fs::write(&dummy_bin, encode_program_bytes(&[0x0000_0513, 0x0000_8067])).unwrap();
+    fs::write(
+        &dummy_bin,
+        encode_program_bytes(&[0x0000_0513, 0x0000_8067]),
+    )
+    .unwrap();
     let dummy_sol = tmp.join("dummy.lean");
     fs::write(&dummy_sol, "import WrelaCore.Constitution.ExtendedSpec\n").unwrap();
     for args in [
         vec![
             "admit",
             "--spec",
-            "specs/v3/vocab_postgres.wrela",
+            "specs/vocabs/vocab_postgres.wrela",
             "--bin",
             dummy_bin.to_str().unwrap(),
             "--cost",
@@ -2414,7 +2506,7 @@ fn cli_live_v3_native_try_proof_admit_deploy_separation_cheats_and_refute() {
         vec![
             "try-proof",
             "--spec",
-            "specs/v3/vocab_postgres.wrela",
+            "specs/vocabs/vocab_postgres.wrela",
             "--bin",
             dummy_bin.to_str().unwrap(),
             "--cost",
@@ -2427,7 +2519,7 @@ fn cli_live_v3_native_try_proof_admit_deploy_separation_cheats_and_refute() {
         vec![
             "refute",
             "--spec",
-            "specs/v3/vocab_postgres.wrela",
+            "specs/vocabs/vocab_postgres.wrela",
             "--solution-lean",
             dummy_sol.to_str().unwrap(),
             "--cas",
@@ -2583,7 +2675,11 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
     assert_eq!(insp1.req_str("slot").unwrap(), app_slot);
     assert_eq!(insp1.req_array("lineage").unwrap().len(), 1);
     assert_eq!(
-        insp1.req_object("target").unwrap().req_str("deploy_id").unwrap(),
+        insp1
+            .req_object("target")
+            .unwrap()
+            .req_str("deploy_id")
+            .unwrap(),
         checked_v1.deploy_id.to_hex()
     );
 
@@ -2631,7 +2727,11 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
     ]);
     assert!(!admit2.req_bool("was_genesis").unwrap());
     assert_eq!(admit2.req_str("behavior_id").unwrap(), bid_hex);
-    assert!(admit2.get("promoted_head_record").is_some_and(|v| v.as_str().is_some()));
+    assert!(
+        admit2
+            .get("promoted_head_record")
+            .is_some_and(|v| v.as_str().is_some())
+    );
 
     let insp2 = run_wrela_ok_json(&[
         "inspect",
@@ -2647,15 +2747,19 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
         "monotone promotion under mutated deploy must append lineage on the SAME BehaviorId slot"
     );
     assert_eq!(
-        insp2.req_object("target").unwrap().req_str("deploy_id").unwrap(),
+        insp2
+            .req_object("target")
+            .unwrap()
+            .req_str("deploy_id")
+            .unwrap(),
         checked_v2.deploy_id.to_hex(),
         "promoted head must record the updated DeployId"
     );
 
     // (iv) Adversarial cheat rejection directly under `wrela admit` -> ZERO `.cas/` pollution!
     //      (1) Wrong binary (`addi x10, x0, 0; ret`) on `bytes_len_v3`
-    //      (2) `cas_seed/cheats/v3/secret_branch_leak.wrela`
-    //      (3) `cas_seed/cheats/v3/non_productive_stream.wrela`
+    //      (2) `cas_seed/cheats/extended/secret_branch_leak.wrela`
+    //      (3) `cas_seed/cheats/extended/non_productive_stream.wrela`
     let wrong_bin_path = tmp.join("wrong_zero.bin");
     fs::write(&wrong_bin_path, encode_program_bytes(&[0x0000_0513, RET])).unwrap();
     for (cheat_label, cheat_spec, cheat_bin, cheat_sol) in [
@@ -2667,13 +2771,13 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
         ),
         (
             "secret_branch_leak",
-            "cas_seed/cheats/v3/secret_branch_leak.wrela",
+            "cas_seed/cheats/extended/secret_branch_leak.wrela",
             wrong_bin_path.to_str().unwrap(),
             dummy_sol.to_str().unwrap(),
         ),
         (
             "non_productive_stream",
-            "cas_seed/cheats/v3/non_productive_stream.wrela",
+            "cas_seed/cheats/extended/non_productive_stream.wrela",
             wrong_bin_path.to_str().unwrap(),
             dummy_sol.to_str().unwrap(),
         ),
@@ -2844,7 +2948,11 @@ theorem spec_impossible :
     ]);
     assert_eq!(insp_ref.req_str("slot").unwrap(), ref_slot);
     assert_eq!(
-        insp_ref.req_object("target").unwrap().req_str("kind").unwrap(),
+        insp_ref
+            .req_object("target")
+            .unwrap()
+            .req_str("kind")
+            .unwrap(),
         "refutation_admission"
     );
 
@@ -2854,14 +2962,17 @@ theorem spec_impossible :
         CompositionStyle::Standalone
     );
     assert!(
-        wrela_cli::resolve_composition_style_for_checked(&checked_v1, Some(CompositionStyle::Fused))
-            .is_err()
+        wrela_cli::resolve_composition_style_for_checked(
+            &checked_v1,
+            Some(CompositionStyle::Fused)
+        )
+        .is_err()
     );
     for non_compose in [
-        "specs/v3/dbsp_running_sum.wrela",
-        "specs/v4/rle_codec.wrela",
-        "specs/v4/session_escrow.wrela",
-        "specs/v5/crn_majority.wrela",
+        "specs/streams/dbsp_running_sum.wrela",
+        "specs/algorithms/rle_codec.wrela",
+        "specs/machines/session_escrow.wrela",
+        "specs/targets/crn_majority.wrela",
     ] {
         let checked_nc =
             check_bytes(&fs::read(root.join(non_compose)).unwrap(), &defaults).unwrap();
@@ -2872,7 +2983,7 @@ theorem spec_impossible :
         );
     }
     let v4_compose_checked = check_bytes(
-        &fs::read(root.join("specs/v4/bft_payment_cluster.wrela")).unwrap(),
+        &fs::read(root.join("specs/machines/bft_payment_cluster.wrela")).unwrap(),
         &defaults,
     )
     .unwrap();

@@ -8,7 +8,7 @@ This document is the authoritative, frozen specification extending Wrela v2's [w
 
 ## 1. Design Principles
 
-1. **Eight orthogonal Core primitives:** All surface constructs desugar cleanly into the 8 irreducible Core primitives in `Wrela/Semantics.lean`. No category-theory or PL-theory jargon appears in `.wrela` syntax or `wrela check-spec` audit output.
+1. **Eight orthogonal Core primitives:** All surface constructs desugar cleanly into the 8 irreducible Core primitives in `lean/core/WrelaCore/Semantics.lean` and `lean/core/WrelaCore/Core/`. No category-theory or PL-theory jargon appears in `.wrela` syntax or `wrela check-spec` audit output.
 2. **Zero IEEE-754 floats, forever:** Floating-point literals (e.g., `3.14`), `NaN`, `-0.0`, and rounding-mode pragmas are lexically rejected. Exact math uses `U8`, `U64`, `I64`, `Fixed<scale>`, `Rat`, and error-bounded `Real +- eps`.
 3. **Strict `BehaviorId` vs. `DeployId` separation:** Wire encoding is split structurally into `encode_behavior_wire` (hashed for `BehaviorId` and quoted inside `Spec<L>`, containing **strictly zero** numeric `budget`, `within B steps`, `expected_steps`, or `deploy` fields) and `encode_deploy_wire` (hashed only into `DeployId`). Every `deploy` clause (`budget`, `within B steps`, `expected_steps`, `queries`, `len(delta)`, `erased_bits`, `within T unit`, `jitter`, `optimize`, `critic`, `topology`, `telemetry`, `target(...)`) affects **ONLY `DeployId`**, **NEVER `BehaviorId`**.
 4. **Zoomable Controlled-English auditability:** `vocab` libraries allow large specs to read as concise top-level design contracts while expanding deterministically into the 8 Core primitives. Every guarantee in `wrela check-spec` carries an explicit evidence badge: **`[PROVED]`**, **`[ASSUMED]`**, or **`[CRITIC]`**.
@@ -587,7 +587,7 @@ Every binding has a pair `(qty, sec)` where `qty in {0, 1, omega}` and `sec in {
    - Strengthens v2's `machineSpecNonVacuous` / `composeSpecNonVacuous`: for EVERY `on` handler `h`, the `NonVacuous` witness MUST exhibit a concrete finite trace `[step_1, ..., step_k]` starting from the machine's declared `init` state (all `state` initializers, default `0`/`false`/`empty`) such that:
      - every intermediate step is a valid accepting transition preserving all `invariant`s, and
      - in the resulting reachable state `s_reach`, handler `h` has an accepting call (`status = 0`), a rejecting call (`status = 1`) whenever `h` is guarded by `require`/`pick`, and a forbidden output.
-   - Any handler whose guard is satisfied ONLY by an unreachable state (e.g., `cas_seed/cheats/v3/garden_of_eden.wrela`) fails `InitReachableNonVacuous`.
+   - Any handler whose guard is satisfied ONLY by an unreachable state (e.g., `cas_seed/cheats/extended/garden_of_eden.wrela`) fails `InitReachableNonVacuous`.
 3. **CAS Refutation Proofs (`SpecImpossible`):**
    - `wrela refute` admits a 6-kernel-verified proof of `SpecImpossible spec := exists inp, domain spec inp /\ forall out, not (valid spec inp out)` (or unreachable-handler refutation for machines).
    - `wrela lint-spec` runs Z3/Bitwuzla ephemerally in `.scratch/` to extract minimal conflicting clause subsets (*unsat cores*) and emit Lean witnesses checked by the trusted core.
@@ -600,7 +600,7 @@ Every binding has a pair `(qty, sec)` where `qty in {0, 1, omega}` and `sec in {
 
 ---
 
-## 5. Lowering to the 8 Core Primitives (`Wrela/Semantics.lean`)
+## 5. Lowering to the 8 Core Primitives (`lean/core/WrelaCore/Semantics.lean`)
 
 | Surface Feature | Lowering / Desugaring Target | New Core Primitive? |
 |---|---|---|
@@ -625,7 +625,7 @@ Every binding has a pair `(qty, sec)` where `qty in {0, 1, omega}` and `sec in {
 | `entropy` / `prob` / `expected` / `Dist(... over ...)` / `do(...)` / `crn` | Pure deterministic `(input, entropy_tape)` measure + Pearl structural override `do` + `Bag` multiset transition | Core #7 |
 | `stratified level` / `Spec<L>` / `satisfies` / `verify_cert` | Stratified quoted **`encode_behavior_wire`** words + certificate verification predicate | Core #8 |
 
-### Conservative Lifting (`Wrela/Constitution/Lift.lean`)
+### Conservative Lifting (`lean/core/WrelaCore/Constitution/Lift.lean`)
 
 Every v2 `WrelaSpec` (`pure`, `machine`, `compose`) embeds injectively into v3 `WrelaSpecV3` via `liftSpecV2ToV3 : WrelaSpec -> WrelaSpecV3` with a proved soundness theorem preserving v2 `.cas/` receipts forever without re-proving v2 binaries.
 
@@ -633,14 +633,14 @@ Every v2 `WrelaSpec` (`pure`, `machine`, `compose`) embeds injectively into v3 `
 
 ## 6. Canonical Wire-Tag Specification (`encode_behavior_wire` vs. `encode_deploy_wire`)
 
-Wrela splits canonical v3/v4/v5 wire serialization (`crates/wrela-spec/src/lean_emit.rs`) into **two strictly disjoint `U64` word streams** so that `DeployId` fields are **structurally incapable of leaking into `BehaviorId` or `Spec<L>`**, paired with lossless v3+ Lean AST lowering (`crates/wrela-spec/src/checker/v3_lower.rs` -> `emit_v3_spec_lean` -> `Wrela/Constitution/V3Semantics.lean::LoweredSpecV3`):
+Wrela splits canonical v3/v4/v5 wire serialization (`tooling/wrela-spec/src/lean_emit.rs`) into **two strictly disjoint `U64` word streams** so that `DeployId` fields are **structurally incapable of leaking into `BehaviorId` or `Spec<L>`**, paired with lossless v3+ Lean AST lowering (`tooling/wrela-spec/src/checker/v3_lower.rs` -> `emit_v3_spec_lean` -> `lean/core/WrelaCore/Constitution/ExtendedSpec.lean`), and checked inside Tier 0A via `tcb/wrela-admit/src/lex_roundtrip.rs` (matching the formal specification in `lean/core/WrelaCore/Grammar.lean` and differential corpus harness `lean/ci/WrelaCI/Roundtrip.lean`; PR-5B's `wrela_roundtrip.bin` swap is explicitly deferred on `t3/pr5b-track-a-roundtrip-gen` and will be superseded by the normalized canonical checker in Wave 1 `PX-13`):
 
 1. **`encode_behavior_wire(canonical_behavior, v3_meta)`** — Encodes **ONLY** behavioral semantics: top-level `BehaviorWire` kind tag (`3..9`, with `9 = Vocab`), `stratification_level`, boolean `productive_stream` flag, `recover_steps`, `has_hyperproperty`, `has_persist_barrier`, `has_ode`, hashed `secret_fields`, `linear_types`, `extern_ports`, and the length-prefixed little-endian `U64`-packed canonical behavioral payload bytes. Contains **STRICTLY ZERO** numeric `budget`, `within B steps`, `expected_steps`, `queries`, `len(delta)`, `effects`, `erased_bits`, `deadline`, `target`, `optimize`, `critic`, `topology`, or `telemetry` fields.
-   - Hashed directly via **domain-separated SHA-256** (`crates/wrela-spec/src/sha256.rs`, `"wrela.behavior.v3" || defaults_bytes || encode_behavior_wire(...)`) to compute **`BehaviorId`**.
+   - Hashed directly via **domain-separated SHA-256** (`tooling/wrela-spec/src/sha256.rs`, `"wrela.behavior.v3" || defaults_bytes || encode_behavior_wire(...)`) to compute **`BehaviorId`**.
    - Quoted verbatim inside Core #8 **`Spec<L>`** values.
 2. **`encode_deploy_wire(file, lowered, v3_meta)`** — Encodes **ALL** deployment, resource-bound, numeric `within B steps`, hardware target, SLA, critic, topology, and telemetry clauses (`DeployWire` TLV tags `0..14`).
    - Hashed via **domain-separated SHA-256** (`"wrela.deploy.v3" || BehaviorId || canonical_deploy || encode_deploy_wire(...)`) to compute **`DeployId`**.
-3. **v2 compatibility (`encode_spec_wire`, tags `0..2`):** Legacy v2 `encode_spec_wire` (`crates/wrela-spec/src/lean_emit.rs` <-> `Wrela.Constitution.decodeSpecWire`, tags `0..2`) remains frozen verbatim for existing v2 `.cas/` proofs; v2 `BehaviorId` already excludes v2 `budget` clauses (`wrela.behavior.v2`, SHA-256). For all v3+ specs (tags `3..9`), `BehaviorId` / `DeployId` separation is enforced directly at the encoder boundary (`encode_behavior_wire` vs. `encode_deploy_wire`), while executable verification lowers directly into `Wrela.Constitution.V3Semantics.LoweredSpecV3` via `emit_v3_spec_lean` / `emit_v3_challenge_lean` / `emit_v3_refute_challenge_lean`.
+3. **v2 compatibility (`encode_spec_wire`, tags `0..2`):** Legacy v2 `encode_spec_wire` (`tooling/wrela-spec/src/lean_emit.rs` <-> `WrelaCore.Constitution.decodeSpecWire`, tags `0..2`) remains frozen verbatim for existing v2 `.cas/` proofs; v2 `BehaviorId` already excludes v2 `budget` clauses (`wrela.behavior.v2`, SHA-256). For all v3+ specs (tags `3..9`), `BehaviorId` / `DeployId` separation is enforced directly at the encoder boundary (`encode_behavior_wire` vs. `encode_deploy_wire`), while executable verification lowers directly into `WrelaCore.Constitution.ExtendedSpec.LoweredSpecV3` via `emit_v3_spec_lean` / `emit_v3_challenge_lean` / `emit_v3_refute_challenge_lean`.
 
 ### 6.1 Top-Level `BehaviorWire` Tags (`encode_behavior_wire`)
 
@@ -657,7 +657,7 @@ Wrela splits canonical v3/v4/v5 wire serialization (`crates/wrela-spec/src/lean_
 | `8` | v5 | `BehaviorWire.crn` | Multiset `CrnSpecDef`: state enum, `Bag` population cap, state fields, reaction rules + rational rates, invariants, ensures, handlers (**no budget**) |
 | `9` | v3 | `BehaviorWire.vocab` | Reusable `vocab` library declarations (`param`, `struct`, `enum`, `def`, `extern`, `assume`) (**no budget**) |
 
-*(Note: Sections 6.2–6.4 below specify the normative structural TLV tag vocabulary for binary AST serialization; current HEAD implements `encode_behavior_wire` using the header + canonical length-prefixed payload schema above in `crates/wrela-spec/src/lean_emit.rs` and emits full typed ASTs directly to `Wrela/Constitution/V3Semantics.lean` via `emit_v3_spec_lean`.)*
+*(Note: Sections 6.2–6.4 below specify the normative structural TLV tag vocabulary for binary AST serialization; current HEAD implements `encode_behavior_wire` using the header + canonical length-prefixed payload schema above in `tooling/wrela-spec/src/lean_emit.rs` and emits full typed ASTs directly to `lean/core/WrelaCore/Constitution/ExtendedSpec.lean` via `emit_v3_spec_lean`.)*
 
 ### 6.2 Type Descriptor Wire Tags (`TypeWire`, inside `encode_behavior_wire`)
 
@@ -761,8 +761,8 @@ Each graded type wraps `TypeWire` with a 1-word grade header: `gradeWord = (qty 
 
 ## 7. Strict `BehaviorId` vs. `DeployId` Separation Contract
 
-- **Cryptographic hash function:** **SHA-256** (zero-dependency pure-Rust implementation in `crates/wrela-spec/src/sha256.rs`; zero BLAKE3 anywhere in the repository).
-- **Domain tags (`crates/wrela-spec/src/canonical.rs`):**
+- **Cryptographic hash function:** **SHA-256** (zero-dependency pure-Rust implementation in `tooling/wrela-spec/src/sha256.rs`; zero BLAKE3 anywhere in the repository).
+- **Domain tags (`tooling/wrela-spec/src/canonical.rs`):**
   - v2 specs (no v3+ features): `BEHAVIOR_DOMAIN_TAG = "wrela.behavior.v2"`, `DEPLOY_DOMAIN_TAG = "wrela.deploy.v2"` (bit-for-bit preserved).
   - v3+ specs:
     - `BehaviorId = SHA-256("wrela.behavior.v3" || defaults_bytes || canonical_behavior || encode_behavior_wire(spec))`

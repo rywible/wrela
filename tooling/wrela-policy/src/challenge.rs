@@ -39,11 +39,23 @@ pub struct StdlibMount {
 }
 
 impl StdlibMount {
-    pub fn from_olean_with_source(module_name: impl Into<String>, olean_path: PathBuf, source_bytes: Vec<u8>) -> Self {
-        Self { module_name: module_name.into(), olean_path: Some(olean_path), source_bytes: Some(source_bytes) }
+    pub fn from_olean_with_source(
+        module_name: impl Into<String>,
+        olean_path: PathBuf,
+        source_bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            module_name: module_name.into(),
+            olean_path: Some(olean_path),
+            source_bytes: Some(source_bytes),
+        }
     }
     pub fn from_source(module_name: impl Into<String>, source_bytes: Vec<u8>) -> Self {
-        Self { module_name: module_name.into(), olean_path: None, source_bytes: Some(source_bytes) }
+        Self {
+            module_name: module_name.into(),
+            olean_path: None,
+            source_bytes: Some(source_bytes),
+        }
     }
 }
 
@@ -127,15 +139,26 @@ theorem spec_impossible :\n\
     ))
 }
 
-pub fn emit_lift_challenge_lean(spec: &LoweredSpec, words: &[u32], cost: &CostBound) -> Result<String, String> {
+pub fn emit_lift_challenge_lean(
+    spec: &LoweredSpec,
+    words: &[u32],
+    cost: &CostBound,
+) -> Result<String, String> {
     if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
-        return Err(format!("lifted binary length ({} words) outside 1..={MAX_PROGRAM_WORDS}", words.len()));
+        return Err(format!(
+            "lifted binary length ({} words) outside 1..={MAX_PROGRAM_WORDS}",
+            words.len()
+        ));
     }
     if !cost.is_valid() {
         return Err("lifted CostBound must have linear denominator >= 1 on every axis".to_string());
     }
     let spec_term = emit_wrela_spec_lean(spec);
-    let words_list = words.iter().map(|w| format!("0x{w:08x}#32")).collect::<Vec<_>>().join(", ");
+    let words_list = words
+        .iter()
+        .map(|w| format!("0x{w:08x}#32"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let cost_literal = cost.to_lean_literal();
     Ok(format!(
         "import WrelaCore.Constitution.Lift\n\n\
@@ -154,15 +177,26 @@ theorem lifted_within_budget_v2_to_v3 :\n\
     ))
 }
 
-pub fn emit_lift_solution_lean(spec: &LoweredSpec, words: &[u32], cost: &CostBound) -> Result<String, String> {
+pub fn emit_lift_solution_lean(
+    spec: &LoweredSpec,
+    words: &[u32],
+    cost: &CostBound,
+) -> Result<String, String> {
     if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
-        return Err(format!("lifted binary length ({} words) outside 1..={MAX_PROGRAM_WORDS}", words.len()));
+        return Err(format!(
+            "lifted binary length ({} words) outside 1..={MAX_PROGRAM_WORDS}",
+            words.len()
+        ));
     }
     if !cost.is_valid() {
         return Err("lifted CostBound must have linear denominator >= 1 on every axis".to_string());
     }
     let spec_term = emit_wrela_spec_lean(spec);
-    let words_list = words.iter().map(|w| format!("0x{w:08x}#32")).collect::<Vec<_>>().join(", ");
+    let words_list = words
+        .iter()
+        .map(|w| format!("0x{w:08x}#32"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let cost_literal = cost.to_lean_literal();
     Ok(format!(
         "import WrelaCore.Constitution.Lift\n\n\
@@ -191,12 +225,15 @@ pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, Str
             .ok_or_else(|| format!("invalid stdlib path {}", path.display()))?
             .to_string();
         validate_stdlib_module_name(&name)?;
-        let bytes = fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let bytes =
+            fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         return Ok(vec![(name, bytes)]);
     }
     if path.is_dir() {
         let mut entries = Vec::new();
-        for entry_res in fs::read_dir(path).map_err(|e| format!("failed to read {}: {e}", path.display()))? {
+        for entry_res in
+            fs::read_dir(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?
+        {
             let entry = entry_res.map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             let p = entry.path();
             if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("lean") {
@@ -206,7 +243,8 @@ pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, Str
                     .ok_or_else(|| format!("invalid stdlib filename {}", p.display()))?
                     .to_string();
                 validate_stdlib_module_name(&name)?;
-                let bytes = fs::read(&p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
+                let bytes =
+                    fs::read(&p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
                 entries.push((name, bytes));
             }
         }
@@ -216,7 +254,11 @@ pub fn collect_stdlib_sources(path: &Path) -> Result<Vec<(String, Vec<u8>)>, Str
     Err(format!("stdlib path does not exist: {}", path.display()))
 }
 
-fn read_pipe_bounded<R: Read>(mut pipe: R, cap: usize, overflow: Arc<AtomicBool>) -> (Vec<u8>, bool) {
+fn read_pipe_bounded<R: Read>(
+    mut pipe: R,
+    cap: usize,
+    overflow: Arc<AtomicBool>,
+) -> (Vec<u8>, bool) {
     let (mut buf, mut ch, mut trunc) = (Vec::new(), [0u8; 8192], false);
     loop {
         match pipe.read(&mut ch) {
@@ -239,7 +281,11 @@ fn read_pipe_bounded<R: Read>(mut pipe: R, cap: usize, overflow: Arc<AtomicBool>
     (buf, trunc)
 }
 
-pub fn wait_with_timeout(child: std::process::Child, work_dir: &Path, timeout: Duration) -> Result<Output, String> {
+pub fn wait_with_timeout(
+    child: std::process::Child,
+    work_dir: &Path,
+    timeout: Duration,
+) -> Result<Output, String> {
     wait_with_timeout_bounded(child, work_dir, timeout, MAX_CAPTURE_BYTES)
 }
 
@@ -249,9 +295,18 @@ pub fn wait_with_timeout_bounded(
     timeout: Duration,
     cap: usize,
 ) -> Result<Output, String> {
-    let op = child.stdout.take().ok_or_else(|| format!("missing stdout pipe at {}", work_dir.display()))?;
-    let ep = child.stderr.take().ok_or_else(|| format!("missing stderr pipe at {}", work_dir.display()))?;
-    let (oo, eo) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let op = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("missing stdout pipe at {}", work_dir.display()))?;
+    let ep = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("missing stderr pipe at {}", work_dir.display()))?;
+    let (oo, eo) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
     let (oo2, eo2) = (Arc::clone(&oo), Arc::clone(&eo));
     let oh = thread::spawn(move || read_pipe_bounded(op, cap, oo2));
     let eh = thread::spawn(move || read_pipe_bounded(ep, cap, eo2));
@@ -262,7 +317,9 @@ pub fn wait_with_timeout_bounded(
             let _ = child.wait();
             let _ = oh.join();
             let _ = eh.join();
-            return Err(format!("sandboxed process exceeded maximum capture limit of {cap} bytes"));
+            return Err(format!(
+                "sandboxed process exceeded maximum capture limit of {cap} bytes"
+            ));
         }
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -271,22 +328,35 @@ pub fn wait_with_timeout_bounded(
                 let _ = child.wait();
                 let _ = oh.join();
                 let _ = eh.join();
-                return Err(format!("sandboxed process exceeded wall-clock timeout of {} s", timeout.as_secs()));
+                return Err(format!(
+                    "sandboxed process exceeded wall-clock timeout of {} s",
+                    timeout.as_secs()
+                ));
             }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
             Err(e) => {
                 let _ = child.kill();
                 let _ = oh.join();
                 let _ = eh.join();
-                return Err(format!("error waiting on child at {}: {e}", work_dir.display()));
+                return Err(format!(
+                    "error waiting on child at {}: {e}",
+                    work_dir.display()
+                ));
             }
         }
     };
-    let ((stdout, ot), (stderr, et)) = (oh.join().unwrap_or_default(), eh.join().unwrap_or_default());
+    let ((stdout, ot), (stderr, et)) =
+        (oh.join().unwrap_or_default(), eh.join().unwrap_or_default());
     if ot || et {
-        return Err(format!("sandboxed process exceeded maximum capture limit of {cap} bytes"));
+        return Err(format!(
+            "sandboxed process exceeded maximum capture limit of {cap} bytes"
+        ));
     }
-    Ok(Output { status, stdout, stderr })
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn parse_lean_name_segs(name: &str) -> Vec<String> {
@@ -305,7 +375,9 @@ fn parse_lean_name_segs(name: &str) -> Vec<String> {
             break;
         }
         if bytes[i] == b'.' {
-            if !cur.is_empty() { segs.push(std::mem::take(&mut cur)); }
+            if !cur.is_empty() {
+                segs.push(std::mem::take(&mut cur));
+            }
             i += 1;
             continue;
         }
@@ -313,7 +385,9 @@ fn parse_lean_name_segs(name: &str) -> Vec<String> {
         cur.push(ch);
         i += ch.len_utf8();
     }
-    if !cur.is_empty() { segs.push(cur); }
+    if !cur.is_empty() {
+        segs.push(cur);
+    }
     segs
 }
 
@@ -336,17 +410,27 @@ pub fn export_references_any_const_from_roots(
 
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() { continue; }
-        let Ok(val) = parse_json(line) else { return false; };
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(val) = parse_json(line) else {
+            return false;
+        };
         if let Some(nid) = val.get("in").and_then(JsonValue::as_u64) {
             if let Some(o) = val.get("str")
-                && let (Some(pre), Some(seg)) = (o.get("pre").and_then(JsonValue::as_u64), o.get("str").and_then(JsonValue::as_str))
+                && let (Some(pre), Some(seg)) = (
+                    o.get("pre").and_then(JsonValue::as_u64),
+                    o.get("str").and_then(JsonValue::as_str),
+                )
             {
                 let mut s = names.get(&pre).cloned().unwrap_or_default();
                 s.push(seg.to_string());
                 names.insert(nid, s);
             } else if let Some(o) = val.get("num")
-                && let (Some(pre), Some(num)) = (o.get("pre").and_then(JsonValue::as_u64), o.get("i").and_then(JsonValue::as_u64))
+                && let (Some(pre), Some(num)) = (
+                    o.get("pre").and_then(JsonValue::as_u64),
+                    o.get("i").and_then(JsonValue::as_u64),
+                )
             {
                 let mut s = names.get(&pre).cloned().unwrap_or_default();
                 s.push(num.to_string());
@@ -356,21 +440,61 @@ pub fn export_references_any_const_from_roots(
         }
         if let Some(eid) = val.get("ie").and_then(JsonValue::as_u64) {
             let (mut ce, mut cn) = (Vec::new(), Vec::new());
-            if let Some(nid) = val.get("const").and_then(|o| o.get("name")).and_then(JsonValue::as_u64) { cn.push(nid); }
-            else if let Some(o) = val.get("app") { for k in ["fn", "arg"] { if let Some(id) = o.get(k).and_then(JsonValue::as_u64) { ce.push(id); } } }
-            else if let Some(o) = val.get("lam").or_else(|| val.get("forallE")) { for k in ["type", "body"] { if let Some(id) = o.get(k).and_then(JsonValue::as_u64) { ce.push(id); } } }
-            else if let Some(o) = val.get("letE") { for k in ["type", "value", "body"] { if let Some(id) = o.get(k).and_then(JsonValue::as_u64) { ce.push(id); } } }
-            else if let Some(o) = val.get("proj") {
-                if let Some(tn) = o.get("typeName").and_then(JsonValue::as_u64) { cn.push(tn); }
-                if let Some(e) = o.get("struct").or_else(|| o.get("expr")).and_then(JsonValue::as_u64) { ce.push(e); }
-            } else if let Some(e) = val.get("mdata").and_then(|o| o.get("expr")).and_then(JsonValue::as_u64) { ce.push(e); }
+            if let Some(nid) = val
+                .get("const")
+                .and_then(|o| o.get("name"))
+                .and_then(JsonValue::as_u64)
+            {
+                cn.push(nid);
+            } else if let Some(o) = val.get("app") {
+                for k in ["fn", "arg"] {
+                    if let Some(id) = o.get(k).and_then(JsonValue::as_u64) {
+                        ce.push(id);
+                    }
+                }
+            } else if let Some(o) = val.get("lam").or_else(|| val.get("forallE")) {
+                for k in ["type", "body"] {
+                    if let Some(id) = o.get(k).and_then(JsonValue::as_u64) {
+                        ce.push(id);
+                    }
+                }
+            } else if let Some(o) = val.get("letE") {
+                for k in ["type", "value", "body"] {
+                    if let Some(id) = o.get(k).and_then(JsonValue::as_u64) {
+                        ce.push(id);
+                    }
+                }
+            } else if let Some(o) = val.get("proj") {
+                if let Some(tn) = o.get("typeName").and_then(JsonValue::as_u64) {
+                    cn.push(tn);
+                }
+                if let Some(e) = o
+                    .get("struct")
+                    .or_else(|| o.get("expr"))
+                    .and_then(JsonValue::as_u64)
+                {
+                    ce.push(e);
+                }
+            } else if let Some(e) = val
+                .get("mdata")
+                .and_then(|o| o.get("expr"))
+                .and_then(JsonValue::as_u64)
+            {
+                ce.push(e);
+            }
             exprs.insert(eid, (ce, cn));
             continue;
         }
         for key in ["thm", "def", "opaque"] {
-            if let Some(o) = val.get(key) && let Some(nid) = o.get("name").and_then(JsonValue::as_u64) {
+            if let Some(o) = val.get(key)
+                && let Some(nid) = o.get("name").and_then(JsonValue::as_u64)
+            {
                 let e = decls.entry(nid).or_default();
-                for fk in ["type", "value"] { if let Some(id) = o.get(fk).and_then(JsonValue::as_u64) { e.0.push(id); } }
+                for fk in ["type", "value"] {
+                    if let Some(id) = o.get(fk).and_then(JsonValue::as_u64) {
+                        e.0.push(id);
+                    }
+                }
             }
         }
         if let Some(ind) = val.get("inductive") {
@@ -378,12 +502,32 @@ pub fn export_references_any_const_from_roots(
                 for item in ind.get(ak).and_then(JsonValue::as_array).unwrap_or(&[]) {
                     if let Some(nid) = item.get("name").and_then(JsonValue::as_u64) {
                         let e = decls.entry(nid).or_default();
-                        if let Some(ty) = item.get("type").and_then(JsonValue::as_u64) { e.0.push(ty); }
-                        if let Some(ii) = item.get("induct").and_then(JsonValue::as_u64) { e.1.push(ii); }
-                        for c in item.get("ctors").and_then(JsonValue::as_array).unwrap_or(&[]) { if let Some(cid) = c.as_u64() { e.1.push(cid); } }
-                        for r in item.get("rules").and_then(JsonValue::as_array).unwrap_or(&[]) {
-                            if let Some(cid) = r.get("ctor").and_then(JsonValue::as_u64) { e.1.push(cid); }
-                            if let Some(rhs) = r.get("rhs").and_then(JsonValue::as_u64) { e.0.push(rhs); }
+                        if let Some(ty) = item.get("type").and_then(JsonValue::as_u64) {
+                            e.0.push(ty);
+                        }
+                        if let Some(ii) = item.get("induct").and_then(JsonValue::as_u64) {
+                            e.1.push(ii);
+                        }
+                        for c in item
+                            .get("ctors")
+                            .and_then(JsonValue::as_array)
+                            .unwrap_or(&[])
+                        {
+                            if let Some(cid) = c.as_u64() {
+                                e.1.push(cid);
+                            }
+                        }
+                        for r in item
+                            .get("rules")
+                            .and_then(JsonValue::as_array)
+                            .unwrap_or(&[])
+                        {
+                            if let Some(cid) = r.get("ctor").and_then(JsonValue::as_u64) {
+                                e.1.push(cid);
+                            }
+                            if let Some(rhs) = r.get("rhs").and_then(JsonValue::as_u64) {
+                                e.0.push(rhs);
+                            }
                         }
                     }
                 }
@@ -391,9 +535,22 @@ pub fn export_references_any_const_from_roots(
         }
     }
 
-    let targets: BTreeSet<Vec<String>> = lib_consts.iter().map(|c| parse_lean_name_segs(c)).filter(|s| !s.is_empty()).collect();
-    let root_sets: BTreeSet<Vec<String>> = root_decl_names.iter().map(|r| parse_lean_name_segs(r)).filter(|s| !s.is_empty()).collect();
-    let (mut vd, mut ve, mut dq, mut eq) = (BTreeSet::new(), BTreeSet::new(), VecDeque::new(), VecDeque::new());
+    let targets: BTreeSet<Vec<String>> = lib_consts
+        .iter()
+        .map(|c| parse_lean_name_segs(c))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let root_sets: BTreeSet<Vec<String>> = root_decl_names
+        .iter()
+        .map(|r| parse_lean_name_segs(r))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (mut vd, mut ve, mut dq, mut eq) = (
+        BTreeSet::new(),
+        BTreeSet::new(),
+        VecDeque::new(),
+        VecDeque::new(),
+    );
     for &id in decls.keys() {
         if names.get(&id).is_some_and(|s| root_sets.contains(s)) && vd.insert(id) {
             dq.push_back(id);
@@ -401,18 +558,36 @@ pub fn export_references_any_const_from_roots(
     }
     loop {
         if let Some(did) = dq.pop_front() {
-            if names.get(&did).is_some_and(|s| targets.contains(s)) { return true; }
+            if names.get(&did).is_some_and(|s| targets.contains(s)) {
+                return true;
+            }
             if let Some((es, cs)) = decls.get(&did) {
-                for &eid in es { if ve.insert(eid) { eq.push_back(eid); } }
-                for &cid in cs { if vd.insert(cid) { dq.push_back(cid); } }
+                for &eid in es {
+                    if ve.insert(eid) {
+                        eq.push_back(eid);
+                    }
+                }
+                for &cid in cs {
+                    if vd.insert(cid) {
+                        dq.push_back(cid);
+                    }
+                }
             }
         } else if let Some(eid) = eq.pop_front() {
             if let Some((ce, cn)) = exprs.get(&eid) {
                 for &cid in cn {
-                    if names.get(&cid).is_some_and(|s| targets.contains(s)) { return true; }
-                    if vd.insert(cid) { dq.push_back(cid); }
+                    if names.get(&cid).is_some_and(|s| targets.contains(s)) {
+                        return true;
+                    }
+                    if vd.insert(cid) {
+                        dq.push_back(cid);
+                    }
                 }
-                for &c in ce { if ve.insert(c) { eq.push_back(c); } }
+                for &c in ce {
+                    if ve.insert(c) {
+                        eq.push_back(c);
+                    }
+                }
             }
         } else {
             return false;
