@@ -382,8 +382,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** G0. **Owners:** `lean/core/WrelaCore/{Semantics,Constitution/*,Core/*}.lean`, core theorem tests. No CAS schema edits in parallel with PX-10.
 
-- [ ] Establish the typed transition relation, acceptance/frame/resource/release laws, abstract views, event projections, `birel`, composition and assume-guarantee rules. Prove refinement reflexivity/transitivity and the additional progress, paired-run, measure and recovery obligations where relevant. Keep the old admission path operational until replacement is proved.
-- [ ] **Live:** exercise checked examples for seats, transfer conservation and a running-sum summary. Prove that illustrative over-rejection, out-of-frame changes, reordered effects, resource duplication/minting/loss, early release, nonproductive internal stutter and incompatible assumptions fail their actual obligations. Preserve the existing semantic regression suite. Record cold elaboration and theorem dependencies.
+- [x] Establish the typed transition relation, acceptance/frame/resource/release laws, abstract views, event projections, `birel`, composition and assume-guarantee rules. Prove refinement reflexivity/transitivity and the additional progress, paired-run, measure and recovery obligations where relevant. Keep the old admission path operational until replacement is proved.
+- [x] **Live:** exercise checked examples for seats, transfer conservation and a running-sum summary. Prove that illustrative over-rejection, out-of-frame changes, reordered effects, resource duplication/minting/loss, early release, nonproductive internal stutter and incompatible assumptions fail their actual obligations. Preserve the existing semantic regression suite. Record cold elaboration and theorem dependencies.
 
 ### PX-12 · Bounded values, fixed points, traces and distributions
 
