@@ -26,11 +26,19 @@
 #       Tier 0B WrelaTargets.Isa.Wasm (`wasm_int`) build + dynamic
 #       Lean.collectAxioms audit across all constants + 4-engine differential
 #       oracle (Lean wasm_diff_runner, W3C wasm, wasmtime, node).
+#   - ir             (ir-rv64-pipeline):
+#       Shared untrusted IR (`WrelaIR`, `WrelaIRSpecLib`) + reusable RV64IM
+#       lowering (`WrelaIRToRv64`), dynamic Lean.collectAxioms audit across
+#       all IR modules and app fixtures, 3-way Lean/RV64/QEMU 81-step parity,
+#       live 6-kernel prooflib + 4 IR-backed RV64 admissions (including dual
+#       `seats_bitset` & `seats_sorted_set` under identical BehaviorId), 2 live
+#       negative rejections with 0 CAS leaks, post-IR-edit prooflib immutability,
+#       and measured direct-vs-IR 6-kernel admission timing comparison.
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -98,18 +106,20 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
                          runtime        runtime-core (wrela-serve-core, sidecars, dst, obs)
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
                          wasm           wasm-diff-oracle (WrelaTargets.Isa.Wasm + 4-engine diff oracle)
+                         ir             ir-rv64-pipeline (shared IR + RV64 lowering + live 6-kernel admissions)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
                          corpus-distilled, runtime-core, baremetal-qemu,
-                         sechw-uc-nvme, exotic-targets, wasm-diff-oracle
+                         sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
+                         ir-rv64-pipeline
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -171,9 +181,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets|wasm) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, or all)" >&2
     exit 2
     ;;
 esac
@@ -205,6 +215,7 @@ ALL_PILLAR_ORDER=(
   sechw-uc-nvme
   exotic-targets
   wasm-diff-oracle
+  ir-rv64-pipeline
 )
 
 is_valid_pillar_id() {
@@ -248,6 +259,9 @@ else
       ;;
     wasm)
       RUN_PILLAR["wasm-diff-oracle"]=1
+      ;;
+    ir)
+      RUN_PILLAR["ir-rv64-pipeline"]=1
       ;;
   esac
 fi
@@ -576,7 +590,7 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets ir-rv64-pipeline; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
@@ -595,7 +609,7 @@ if any_pillar_selected wasm-diff-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core ir-rv64-pipeline; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -656,7 +670,7 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled ir-rv64-pipeline; then
   T_WARM=$(date +%s)
   warm_tcb_olean_manifests \
     "WrelaCore.Constitution.Bridge" \
@@ -1209,6 +1223,19 @@ PY
   echo "  Pillar wasm-diff-oracle complete (${secs}s)"
 }
 
+run_ir_rv64_pipeline_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR ir-rv64-pipeline: Shared IR + RV64 Lowering + Live 6-Kernel Prooflib & App Admissions"
+  python3 "$REPO_ROOT/cas_seed/ir/verify_ir_rv64.py" \
+    --wrela "$WRELA" \
+    --wrela-admit "$WRELA_ADMIT" \
+    --jobs "${CORPUS_INNER_JOBS:-$WRELA_INNER_JOBS}"
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "ir-rv64-pipeline" "ir" "Shared IR + RV64 live 6-kernel admissions" "PASS" "$secs"
+  echo "  Pillar ir-rv64-pipeline complete (${secs}s)"
+}
+
 # ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
@@ -1223,7 +1250,7 @@ if (( _POOL_COUNT > 0 )); then
     _HOST_CPUS="$(nproc 2>/dev/null || echo 4)"
   fi
   _HEAVY_COUNT=0
-  for _hp in corpus-distilled sechw-uc-nvme exotic-targets; do
+  for _hp in corpus-distilled sechw-uc-nvme exotic-targets ir-rv64-pipeline; do
     if should_run_pillar "$_hp"; then _HEAVY_COUNT=$((_HEAVY_COUNT + 1)); fi
   done
   if (( _POOL_COUNT >= 6 )); then
@@ -1298,6 +1325,9 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "wasm-diff-oracle"; then
     launch_job_slots "$MED_SLOTS" "wasm_diff_oracle" run_wasm_diff_oracle_job
   fi
+  if should_run_pillar "ir-rv64-pipeline"; then
+    launch_job_slots "$HEAVY_SLOTS" "ir_rv64_pipeline" run_ir_rv64_pipeline_job
+  fi
   if should_run_pillar "baremetal-qemu"; then
     launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
   fi
@@ -1347,7 +1377,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm; do
+for _sname in roundtrip core-distilled runtime targets wasm ir; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi
