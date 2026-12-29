@@ -1,8 +1,8 @@
 /-
   refute_sealed_auction_map/Solution.lean:
   Exact 6-kernel v3 behavioral CAS refutation proof (`WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt`)
-  for `cas_seed/v3_e2e_proofs/v3/impossible_sealed_auction_map.wrela`, matching the EXACT
-  `emit_v3_refute_challenge_lean` output from `crates/wrela-spec`.
+  for `cas_seed/e2e_proofs/extended/v3/impossible_sealed_auction_map.wrela`, matching the EXACT
+  `emit_ext_refute_challenge_lean` output from `crates/wrela-spec`.
 
   Mathematical obstruction proved formally (under Audit-J1 C4 canonical 4-slot `Map` typing):
   In `V3Semantics.lean`, `ExtVal.hasTypeBool` for `.map .u64 .u64` enforces canonical 4-slot keys

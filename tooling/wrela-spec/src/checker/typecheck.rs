@@ -10,9 +10,9 @@ use crate::ast::{
 use crate::token::Span;
 
 use super::MAX_CHECK_DEPTH;
-use super::extended::{V3Context, eval_const_bool_simple, eval_param_u64, visit_child_exprs};
+use super::extended::{ExtContext, eval_const_bool_simple, eval_param_u64, visit_child_exprs};
 
-/// Resolved static type for Wrela v3/v4/v5 expression typechecking and name resolution.
+/// Resolved static type for Wrela expression typechecking and name resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Ty {
     U64,
@@ -158,7 +158,7 @@ impl Ty {
 pub(super) fn resolve_ty(
     ty: &Spanned<TypeExpr>,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<Ty, SpecError> {
     match &ty.node {
         TypeExpr::Graded { inner, .. } => resolve_ty(inner, params, ctx),
@@ -331,7 +331,7 @@ fn check_assignable(actual: &Ty, expected: &Ty, span: Span, what: &str) -> Resul
 /// and checks acyclic `struct` and `def` dependency graphs.
 pub(super) fn validate_file_structure_and_cycles(
     file: &SpecFile,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     // 1. Duplicate top-level declaration names (excluding `deploy`, which targets a behavioral item
     //    and has its own duplicate-deploy check).
@@ -557,13 +557,13 @@ fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
     }
 }
 
-fn check_struct_acyclic(ctx: &V3Context<'_>) -> Result<(), SpecError> {
+fn check_struct_acyclic(ctx: &ExtContext<'_>) -> Result<(), SpecError> {
     // 0 = unvisited, 1 = visiting, 2 = done
     let mut state: BTreeMap<&str, u8> = BTreeMap::new();
 
     fn dfs<'a>(
         name: &'a str,
-        ctx: &'a V3Context<'a>,
+        ctx: &'a ExtContext<'a>,
         state: &mut BTreeMap<&'a str, u8>,
     ) -> Result<(), SpecError> {
         state.insert(name, 1);
@@ -612,12 +612,12 @@ fn collect_expr_call_names(expr: &Expr, out: &mut BTreeSet<String>) {
     });
 }
 
-fn check_def_acyclic(ctx: &V3Context<'_>) -> Result<(), SpecError> {
+fn check_def_acyclic(ctx: &ExtContext<'_>) -> Result<(), SpecError> {
     let mut state: BTreeMap<&str, u8> = BTreeMap::new();
 
     fn dfs<'a>(
         name: &'a str,
-        ctx: &'a V3Context<'a>,
+        ctx: &'a ExtContext<'a>,
         state: &mut BTreeMap<&'a str, u8>,
     ) -> Result<(), SpecError> {
         state.insert(name, 1);
@@ -671,7 +671,7 @@ struct HyperTargetFields {
 }
 
 struct TcEnv<'a> {
-    ctx: &'a V3Context<'a>,
+    ctx: &'a ExtContext<'a>,
     params: &'a HashMap<String, u64>,
     vars: BTreeMap<String, Ty>,
     states: BTreeMap<String, Ty>,
@@ -693,7 +693,7 @@ struct TcEnv<'a> {
 }
 
 impl<'a> TcEnv<'a> {
-    fn new(ctx: &'a V3Context<'a>, params: &'a HashMap<String, u64>) -> Result<Self, SpecError> {
+    fn new(ctx: &'a ExtContext<'a>, params: &'a HashMap<String, u64>) -> Result<Self, SpecError> {
         let mut env = Self {
             ctx,
             params,
@@ -1777,7 +1777,7 @@ impl<'a> TcEnv<'a> {
             }
         }
 
-        // 5. Standard Wrela built-in pure functions (`docs/V3_V4_GRAMMAR_SPEC.md` §4.1).
+        // 5. Standard Wrela built-in pure functions (`wrela/GRAMMAR.md` §4.1).
         match fname {
             "fixed_raw" => {
                 check_arity(fname, args, 1, span)?;
@@ -2735,7 +2735,7 @@ fn check_binary_op(op: BinOp, lt: &Ty, rt: &Ty, span: Span) -> Result<Ty, SpecEr
 pub(super) fn typecheck_param_decl(
     p: &ParamDecl,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, params)?;
     let exp = resolve_ty(&p.ty, params, ctx)?;
@@ -2747,7 +2747,7 @@ pub(super) fn typecheck_param_decl(
 pub(super) fn typecheck_struct_decl(
     st: &StructDecl,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     for f in &st.fields {
         let _ = resolve_ty(&f.ty, params, ctx)?;
@@ -2758,7 +2758,7 @@ pub(super) fn typecheck_struct_decl(
 pub(super) fn typecheck_enum_decl(
     en: &EnumDecl,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     for v in &en.variants {
         for pt in &v.payload_types {
@@ -2771,7 +2771,7 @@ pub(super) fn typecheck_enum_decl(
 pub(super) fn typecheck_def_decl(
     d: &DefDecl,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, params)?;
     for p in &d.params {
@@ -2792,7 +2792,7 @@ pub(super) fn typecheck_def_decl(
 pub(super) fn typecheck_inductive_decl(
     ind: &InductiveDecl,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, params)?;
     for p in &ind.params {
@@ -2851,7 +2851,7 @@ fn typecheck_assume_clause(a: &AssumeClause, env: &mut TcEnv<'_>) -> Result<(), 
 pub(super) fn typecheck_extern_port(
     ep: &ExternPortDecl,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     forbidden_machine_states: &BTreeSet<String>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, params)?;
@@ -2866,7 +2866,7 @@ pub(super) fn typecheck_extern_port(
 pub(super) fn typecheck_vocab_block(
     vb: &VocabBlock,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut local_params = params.clone();
     for vi in &vb.items {
@@ -2913,7 +2913,7 @@ pub(super) fn typecheck_vocab_block(
 pub(super) fn typecheck_pure_spec(
     spec: &PureSpec,
     local_params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, local_params)?;
     env.register_local_params(&spec.params)?;
@@ -2995,7 +2995,7 @@ pub(super) fn typecheck_pure_spec(
 pub(super) fn typecheck_machine_spec(
     spec: &MachineSpec,
     local_params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, local_params)?;
     env.register_local_params(&spec.params)?;
@@ -3142,7 +3142,7 @@ fn typecheck_on_handler(
 pub(super) fn typecheck_stream_spec(
     spec: &StreamSpec,
     local_params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, local_params)?;
     env.register_local_params(&spec.params)?;
@@ -3301,7 +3301,7 @@ pub(super) fn typecheck_stream_spec(
 pub(super) fn typecheck_relate_spec(
     spec: &RelateSpec,
     local_params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if spec.lhs.name.node == spec.rhs.name.node {
         return Err(SpecError::DuplicateIdent {
@@ -3373,7 +3373,7 @@ pub(super) fn typecheck_relate_spec(
 pub(super) fn typecheck_protocol_block(
     proto: &ProtocolBlock,
     local_params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, local_params)?;
     env.register_local_params(&proto.params)?;
@@ -3451,7 +3451,7 @@ pub(super) fn typecheck_protocol_block(
 pub(super) fn typecheck_compose_spec(
     comp: &ComposeSpec,
     machines: &BTreeMap<String, &MachineSpec>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, &ctx.top_params)?;
 
@@ -3900,7 +3900,7 @@ fn extend_local_params(base: &HashMap<String, u64>, decls: &[ParamDecl]) -> Hash
 fn register_machine_fields_in_env(
     m: &MachineSpec,
     env: &mut TcEnv<'_>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if env.machine_fields.contains_key(&m.name.node) {
         return Ok(());
@@ -3948,7 +3948,7 @@ fn has_route_cycle(edges: &BTreeMap<&str, BTreeSet<&str>>) -> bool {
 pub(super) fn typecheck_crn_spec(
     crn: &CrnSpec,
     local_params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, local_params)?;
     env.register_local_params(&crn.params)?;
@@ -4076,7 +4076,7 @@ pub(super) fn typecheck_crn_spec(
 pub(super) fn typecheck_hyperproperty_block(
     hp: &HyperpropertyBlock,
     file: &SpecFile,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut env = TcEnv::new(ctx, &ctx.top_params)?;
     let mut hf = HyperTargetFields::default();

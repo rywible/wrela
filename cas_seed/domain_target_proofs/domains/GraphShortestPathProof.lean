@@ -9,14 +9,14 @@
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
 
-namespace WrelaV4V5.GraphShortestPath
+namespace WrelaDomainTargets.GraphShortestPath
 
 open WrelaCore.Semantics
 open WrelaCore.Isa.Rv64
 open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
 
-/-- Exact 25-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/graph_shortest_path.bin`. -/
+/-- Exact 25-word RV64IM binary matching `cas_seed/domain_target_proofs/bins/graph_shortest_path.bin`. -/
 def graphShortestPathWords : List InstWord :=
   [ 0x00053283#32, 0x00853303#32, 0x01053383#32, 0x01853e03#32, 0x02053e83#32
   , 0x02853f03#32, 0x007303b3#32, 0x0072bfb3#32, 0x41f00fb3#32, 0x0072c2b3#32
@@ -428,4 +428,4 @@ theorem graph_shortest_path_sample_optimal :
   rw [hnat]
   exact shortestPath_optimal
 
-end WrelaV4V5.GraphShortestPath
+end WrelaDomainTargets.GraphShortestPath

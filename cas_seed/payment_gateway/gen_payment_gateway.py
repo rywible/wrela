@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrela v2 Phase 2C/2D competing realizations generator for payment_gateway.wrela.
+"""Wrela Stage 2C/2D competing realizations generator for payment_gateway.wrela.
 
 Generates TWO verified RV64I realizations under the exact same composite BehaviorId:
   - --mode modular : Genuine assume-guarantee composition of independently verified

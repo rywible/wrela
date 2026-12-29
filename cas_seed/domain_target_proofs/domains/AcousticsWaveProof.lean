@@ -9,7 +9,7 @@
 import WrelaCore.Constitution.Bridge
 import WrelaTargets.Domains.Physics
 
-namespace WrelaV4V5.AcousticsWave
+namespace WrelaDomainTargets.AcousticsWave
 
 open WrelaCore.Semantics
 open WrelaCore.Isa.Rv64
@@ -17,7 +17,7 @@ open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
 open WrelaTargets.Domains.Physics
 
-/-- Exact 21-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/acoustics_wave.bin`. -/
+/-- Exact 21-word RV64IM binary matching `cas_seed/domain_target_proofs/bins/acoustics_wave.bin`. -/
 def acousticsWaveWords : List InstWord :=
   [ 0x00083023#32, 0x02083c23#32, 0x00800293#32, 0x03800313#32, 0x005503b3#32
   , 0xff83be03#32, 0x0003be83#32, 0x0083bf03#32, 0x0403bf83#32, 0x01de83b3#32
@@ -572,4 +572,4 @@ theorem waveCellBV_realBound_waveStep1D (u v : Nat → Word)
     rw [h0, hw0]
     exact RealBound.refl WRat.zero ⟨3, 4, by decide⟩ (by unfold WRat.le WRat.zero; decide)
 
-end WrelaV4V5.AcousticsWave
+end WrelaDomainTargets.AcousticsWave

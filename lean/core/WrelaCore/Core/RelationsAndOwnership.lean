@@ -888,7 +888,7 @@ theorem writeCell_frame_safe (addr : Nat) (v0 val : U64) (R : HeapPred) :
 
 /-! ## Core #4: `extern`/`assume` Service Ports, Self-Stabilization, & `protocol` Sugar -/
 
-/-- Explicit Controlled-English evidence badges matching `docs/V3_PLUS_ROADMAP.md`. -/
+/-- Explicit Controlled-English evidence badges. -/
 inductive EvidenceBadge where
   | proved   -- `[PROVED]`
   | assumed  -- `[ASSUMED]`

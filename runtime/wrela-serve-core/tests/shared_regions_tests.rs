@@ -65,7 +65,7 @@ fn memory_mode_policy_and_seccomp_bpf_and_pinned_driver_digests() {
         MemoryModePolicy::parse("shared_regions").unwrap(),
         MemoryModePolicy::SharedRegions
     );
-    assert!(MemoryModePolicy::parse("shared_regions_v1").is_err());
+    assert!(MemoryModePolicy::parse("shared_regions_unknown").is_err());
     assert!(MemoryModePolicy::parse("").is_err());
 
     // Pinned driver & worker digests are deterministic and distinct.

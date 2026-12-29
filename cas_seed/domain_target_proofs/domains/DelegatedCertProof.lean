@@ -9,7 +9,7 @@
 import WrelaCore.Core.HyperProbReflect
 import WrelaCore.Core.DataAndStreams
 
-namespace WrelaV4V5.DelegatedCert
+namespace WrelaDomainTargets.DelegatedCert
 
 open WrelaCore.Semantics
 open WrelaCore.Core.HyperProbReflect
@@ -212,4 +212,4 @@ theorem stratified_reflection_anti_paradox :
    fun lvl => Nat.lt_irrefl lvl,
    fun q => quotedSpec_no_self_level q⟩
 
-end WrelaV4V5.DelegatedCert
+end WrelaDomainTargets.DelegatedCert

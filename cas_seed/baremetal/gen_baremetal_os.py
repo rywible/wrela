@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrela v5+ Bare-Metal Privileged RISC-V OS Kernel & Proof Generator.
+"""Wrela Bare-Metal Privileged RISC-V OS Kernel & Proof Generator.
 
 Assembles a real bare-metal RV64IM+Priv ELF64 kernel image targeting
 `qemu-system-riscv64 -machine virt -nographic -bios none` with genuine
@@ -74,7 +74,7 @@ VQ_USED_ADDR = 0x80011000      # PPN 0x80011: 4 KiB-aligned for v1 QueueAlign = 
 ALIAS_PA = 0x80012000          # PPN 0x80012: Physical target of non-identity ALIAS_VA
 ALIAS_VA = 0xC0000000          # Non-identity Sv39 virtual alias -> ALIAS_PA
 # Page 0x80013000 is intentionally left unmapped (guard page)
-SV39_CANARY = 0x5752454C41563521  # "WRELAV5!"
+SV39_CANARY = 0x5752454C41424D21  # "WRELABM!"
 
 SATP_SV39_VAL = (8 << 60) | (PT_L2_ADDR >> 12)  # 0x8000000000080008
 
@@ -87,9 +87,9 @@ DMA_RX_BUF = 0x80014500        # 512 bytes (rxBufId = 1, distinct from DMA_TX_BU
 REQ_ST_READ = 0x80014700       # 1 byte
 
 # Verified UART messages
-MSG_BOOT_OK = "WRELA-V5-OS-BOOT-OK\n"
-MSG_SV39_OK = "WRELA-V5-SV39-OK\n"
-MSG_DMA_OK = "WRELA-V5-VIRTIO-DMA-OK\n"
+MSG_BOOT_OK = "WRELA-BM-OS-BOOT-OK\n"
+MSG_SV39_OK = "WRELA-BM-SV39-OK\n"
+MSG_DMA_OK = "WRELA-BM-VIRTIO-DMA-OK\n"
 MSG_FULL_TRACE = MSG_BOOT_OK + MSG_SV39_OK + MSG_DMA_OK
 
 # Error messages (diagnostic on unexpected failure)
@@ -167,7 +167,7 @@ PTE_L0_ALIAS_LEAF = mk_leaf_pte(ALIAS_PA >> 12, r=True, w=True, x=False, a=True,
 
 def build_sector0_pattern() -> bytes:
     """Deterministic 512-byte sector 0 pattern (matches Lean `kernelSector0Pattern`)."""
-    header = b"WRELA-V5-SECTOR0-DMA-VERIFIED!!\n"
+    header = b"WRELA-BM-SECTOR0-DMA-VERIFIED!!\n"
     assert len(header) == 32
     out = bytearray(512)
     out[:32] = header
@@ -1139,7 +1139,7 @@ def generate_lean_proof(
     step-by-step execution of the ELF words via `Rv64Priv.stepPrivN` (both VirtIO v2 & v1),
     explicit NOP-ELF cheat rejection, UART trace, VirtIO pairwise-disjoint linear DMA
     ownership (including live vring descriptor corruption rejection), and standalone ITree."""
-    header_bytes = list(b"WRELA-V5-SECTOR0-DMA-VERIFIED!!\n")
+    header_bytes = list(b"WRELA-BM-SECTOR0-DMA-VERIFIED!!\n")
     header_list_str = ", ".join(f"0x{b:02x}#8" for b in header_bytes)
 
     msg_boot_esc = MSG_BOOT_OK.replace("\n", "\\n")
@@ -1704,7 +1704,7 @@ def checkKernelExecResult (s : PrivSystemState) : Bool :=
     (priv == .S) &&
     (csrs.satp == KERNEL_SATP_WORD) &&
     (uart.uartTxTrace == KERNEL_EXPECTED_UART_BYTES) &&
-    (dram.readDword KERNEL_ALIAS_PA == 0x5752454c41563521#64) &&
+    (dram.readDword KERNEL_ALIAS_PA == 0x5752454c41424d21#64) &&
     (virtio.readDiskDwords 0 == kernelSector0Dwords) &&
     (virtio.notifyCount == 2)
 
@@ -1716,7 +1716,7 @@ private theorem checkKernelExecResult_sound (s : PrivSystemState)
     s.priv = .S ∧
     s.csrs.satp = KERNEL_SATP_WORD ∧
     s.uart.uartTxTrace = KERNEL_EXPECTED_UART_BYTES ∧
-    s.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41563521#64 ∧
+    s.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41424d21#64 ∧
     s.virtio.readDiskDwords 0 = kernelSector0Dwords ∧
     s.virtio.notifyCount = 2 := by
   cases s with
@@ -1729,7 +1729,7 @@ private theorem checkKernelExecResult_sound (s : PrivSystemState)
 
 set_option maxRecDepth 65536 in
 set_option maxHeartbeats 2000000 in
-private theorem kernel_elf_exec_v2_ok :
+private theorem kernel_elf_exec_modern_ok :
     checkKernelExecResult
       (stepPrivN KERNEL_EXEC_STEPS (kernelInitialSysState kernelCodeChunks VIRTIO_VERSION_V2)) = true := by
   decide
@@ -1751,7 +1751,7 @@ private theorem kernel_elf_exec_v1_ok :
       1. Clean halt (`halted = true`, `exitCode = some 0`, `trapCount = 0`) in S-mode
          with `satp = KERNEL_SATP_WORD`,
       2. Exact 3-banner UART byte stream written directly to `0x10000000`,
-      3. Non-identity Sv39 alias canary `0x5752454C41563521` ("WRELAV5!") landed at
+      3. Non-identity Sv39 alias canary `0x5752454C41424D21` ("WRELABM!") landed at
          physical `0x80012000` via virtual `0xC0000000`,
       4. Exact 512-byte sector-0 pattern persisted to VirtIO backing disk sector 0
          (`notifyCount = 2`, write + read-back verified in guest RAM!). -/
@@ -1764,7 +1764,7 @@ theorem kernel_elf_real_exec_verified :
      sV2.priv = .S ∧
      sV2.csrs.satp = KERNEL_SATP_WORD ∧
      sV2.uart.uartTxTrace = KERNEL_EXPECTED_UART_BYTES ∧
-     sV2.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41563521#64 ∧
+     sV2.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41424d21#64 ∧
      sV2.virtio.readDiskDwords 0 = kernelSector0Dwords ∧
      sV2.virtio.notifyCount = 2) ∧
     (sV1.halted = true ∧
@@ -1773,10 +1773,10 @@ theorem kernel_elf_real_exec_verified :
      sV1.priv = .S ∧
      sV1.csrs.satp = KERNEL_SATP_WORD ∧
      sV1.uart.uartTxTrace = KERNEL_EXPECTED_UART_BYTES ∧
-     sV1.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41563521#64 ∧
+     sV1.dram.readDword KERNEL_ALIAS_PA = 0x5752454c41424d21#64 ∧
      sV1.virtio.readDiskDwords 0 = kernelSector0Dwords ∧
      sV1.virtio.notifyCount = 2) :=
-  ⟨checkKernelExecResult_sound _ kernel_elf_exec_v2_ok,
+  ⟨checkKernelExecResult_sound _ kernel_elf_exec_modern_ok,
    checkKernelExecResult_sound _ kernel_elf_exec_v1_ok⟩
 
 /-- Replacing the ELF code body with decodable RV64 `ADDI x0, x0, 0` (`0x00000013`) NOPs
@@ -2070,13 +2070,13 @@ end Wrela.BaremetalOsProof
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate Wrela v5+ bare-metal RV64IM+Priv OS ELF64 kernel and Lean 4 proof."
+        description="Generate Wrela bare-metal RV64IM+Priv OS ELF64 kernel and Lean 4 proof."
     )
     parser.add_argument(
         "--out-dir",
         type=Path,
         required=True,
-        help="Output directory for wrela_v5_os.elf, BaremetalOsProof.lean, and manifest.json",
+        help="Output directory for wrela_baremetal_os.elf, BaremetalOsProof.lean, and manifest.json",
     )
     args = parser.parse_args()
     out_dir: Path = args.out_dir
@@ -2085,7 +2085,7 @@ def main() -> int:
     elf_bytes, ro_addrs, code_words, labels = assemble_kernel()
     elf_sha = hashlib.sha256(elf_bytes).hexdigest()
 
-    elf_path = out_dir / "wrela_v5_os.elf"
+    elf_path = out_dir / "wrela_baremetal_os.elf"
     elf_path.write_bytes(elf_bytes)
     os.chmod(elf_path, 0o755)
 

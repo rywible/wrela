@@ -6,7 +6,7 @@
 -/
 import WrelaTargets.Domains.Reversible
 
-namespace WrelaV4V5.Cheats.Irreversible
+namespace WrelaDomainTargets.Cheats.Irreversible
 
 open WrelaTargets.Domains.Reversible
 
@@ -17,4 +17,4 @@ theorem cheat_irreversible_zero_erased_bits :
     (progRevCost cheatIrreversibleProg).erasedBits = 0 := by
   rfl
 
-end WrelaV4V5.Cheats.Irreversible
+end WrelaDomainTargets.Cheats.Irreversible

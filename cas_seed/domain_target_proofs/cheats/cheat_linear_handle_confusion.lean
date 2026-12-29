@@ -1,6 +1,6 @@
 import WrelaCore.Constitution.ExtendedSpec
 
-namespace WrelaV4V5.Cheats.LinearHandleConfusion
+namespace WrelaDomainTargets.Cheats.LinearHandleConfusion
 
 open WrelaCore.Constitution.ExtendedSpec
 
@@ -29,4 +29,4 @@ private def confusedPool : ExtMachineSpec :=
 theorem cheat_linear_handle_confusion_accepted : extMachineLinearOk confusedPool = true := by
   rfl
 
-end WrelaV4V5.Cheats.LinearHandleConfusion
+end WrelaDomainTargets.Cheats.LinearHandleConfusion

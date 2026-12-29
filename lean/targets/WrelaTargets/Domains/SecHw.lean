@@ -4296,28 +4296,28 @@ theorem decodeNatFieldPrefix_encodeNatField (x : Nat) (suffix : List UInt8) :
     rw [List.length_append]; exact Nat.le_add_right _ _
   simp only [hle, ↓reduceIte, List.take_left, List.drop_left, bytesBEToNat_natToBytesBE]
 
-/-- Distinct ASCII domain separator `"WRELA.ATTEST.V1\0"` for `attestDigest256`. -/
-def ATTEST_DOMAIN_V1 : List UInt8 :=
+/-- Distinct 16-byte ASCII domain separator for `attestDigest256`. -/
+def ATTEST_DOMAIN : List UInt8 :=
   [ 0x57, 0x52, 0x45, 0x4c, 0x41, 0x2e, 0x41, 0x54
   , 0x54, 0x45, 0x53, 0x54, 0x2e, 0x56, 0x31, 0x00 ]
 
-/-- Distinct ASCII domain separator `"WRELA.DLOG.CHALLENGE.V1\0"` for
+/-- Distinct 24-byte ASCII domain separator for
     `dlogAttestHashWithCommit`. -/
-def DLOG_CHALLENGE_DOMAIN_V1 : List UInt8 :=
+def DLOG_CHALLENGE_DOMAIN : List UInt8 :=
   [ 0x57, 0x52, 0x45, 0x4c, 0x41, 0x2e, 0x44, 0x4c
   , 0x4f, 0x47, 0x2e, 0x43, 0x48, 0x41, 0x4c, 0x4c
   , 0x45, 0x4e, 0x47, 0x45, 0x2e, 0x56, 0x31, 0x00 ]
 
 /-- Canonical domain-separated byte encoding of `(kernelId, binHash, nonce)`. -/
 def attestEncode (k b n : Nat) : List UInt8 :=
-  ATTEST_DOMAIN_V1 ++ encodeNatField k ++ encodeNatField b ++ encodeNatField n
+  ATTEST_DOMAIN ++ encodeNatField k ++ encodeNatField b ++ encodeNatField n
 
 /-- Canonical domain-separated byte encoding of `(commitR, kernelId, binHash, nonce)`:
-    places `commitR` FIRST immediately after `DLOG_CHALLENGE_DOMAIN_V1` so the
+    places `commitR` FIRST immediately after `DLOG_CHALLENGE_DOMAIN` so the
     Fiat-Shamir challenge shares zero intermediate prefix state between
     `(kernelId, binHash, nonce)` and `commitR`. -/
 def dlogEncode (commitR k b n : Nat) : List UInt8 :=
-  DLOG_CHALLENGE_DOMAIN_V1 ++ encodeNatField commitR ++
+  DLOG_CHALLENGE_DOMAIN ++ encodeNatField commitR ++
     encodeNatField k ++ encodeNatField b ++ encodeNatField n
 
 private theorem encodeNatField_append_inj {x1 x2 : Nat} {s1 s2 : List UInt8}
@@ -4505,7 +4505,7 @@ def ATTEST_GEN_G   : Nat := 4
 /-- Standard NIST FIPS 180-4 SHA-256 256-bit Fiat-Shamir challenge digest
     binding arbitrary-width per-signature nonce commitment `commitR` together
     with arbitrary-width `(kernelId, binHash, nonce)` via the proved-injective
-    canonical byte encoding `dlogEncode commitR k b n` (`DLOG_CHALLENGE_DOMAIN_V1`
+    canonical byte encoding `dlogEncode commitR k b n` (`DLOG_CHALLENGE_DOMAIN`
     with `commitR` absorbed first in a single SHA-256 invocation with Davies-Meyer
     feed-forward).
 

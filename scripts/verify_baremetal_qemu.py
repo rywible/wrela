@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Live QEMU `-machine virt` Bare-Metal RISC-V OS Boot & 6-Kernel Paranoid Lean Proof Verifier.
 
-Generates the Wrela v5+ bare-metal RV64IM+Priv kernel via `cas_seed/baremetal/gen_baremetal_os.py`,
+Generates the Wrela bare-metal RV64IM+Priv kernel via `cas_seed/baremetal/gen_baremetal_os.py`,
 boots it LIVE on `/usr/bin/qemu-system-riscv64 -machine virt -nographic -bios none` (testing
-BOTH VirtIO MMIO v2 modern AND v1 legacy under real 4 KiB W^X Sv39 page tables!), and verifies:
+BOTH VirtIO MMIO 2.0 modern AND 1.0 legacy under real 4 KiB W^X Sv39 page tables!), and verifies:
   1. Exit code == 0 (clean SiFive Test Finisher 0x100000 <- 0x5555 shutdown),
   2. Exact NS16550A UART16550 serial output:
-       WRELA-V5-OS-BOOT-OK
-       WRELA-V5-SV39-OK
-       WRELA-V5-VIRTIO-DMA-OK
+       WRELA-BM-OS-BOOT-OK
+       WRELA-BM-SV39-OK
+       WRELA-BM-VIRTIO-DMA-OK
   3. On-disk raw block image sector 0 holds the EXACT 512-byte pattern written via VirtIO DMA,
      with zero out-of-bounds writes past sector 0,
   4. By default (unless `--skip-lean` is passed):
@@ -664,7 +664,7 @@ def check_lean_stack_and_proof(lean_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Boot and verify Wrela v5+ bare-metal RV64 OS kernel on live qemu-system-riscv64 + 6 paranoid Lean kernels."
+        description="Boot and verify Wrela bare-metal RV64 OS kernel on live qemu-system-riscv64 + 6 paranoid Lean kernels."
     )
     parser.add_argument(
         "--out-dir",
@@ -710,13 +710,13 @@ def _run_all(out_dir: Path, check_lean: bool) -> None:
         "--out-dir", str(out_dir),
     ]
     subprocess.run(gen_cmd, check=True)
-    elf_path = out_dir / "wrela_v5_os.elf"
+    elf_path = out_dir / "wrela_baremetal_os.elf"
     lean_path = out_dir / "BaremetalOsProof.lean"
 
-    # Boot & verify LIVE on VirtIO MMIO v2 (modern) with W^X 4 KiB Sv39
-    run_qemu_boot(elf_path, out_dir / "disk_v2.img", force_legacy=False)
-    # Boot & verify LIVE on VirtIO MMIO v1 (legacy) with W^X 4 KiB Sv39
-    run_qemu_boot(elf_path, out_dir / "disk_v1.img", force_legacy=True)
+    # Boot & verify LIVE on VirtIO MMIO modern (2.0) with W^X 4 KiB Sv39
+    run_qemu_boot(elf_path, out_dir / "disk_modern.img", force_legacy=False)
+    # Boot & verify LIVE on VirtIO MMIO legacy (1.0) with W^X 4 KiB Sv39
+    run_qemu_boot(elf_path, out_dir / "disk_legacy.img", force_legacy=True)
 
     if check_lean:
         check_lean_stack_and_proof(lean_path)

@@ -1501,7 +1501,7 @@ fn stage3_eval_compiler_clean_single_json_and_seed_decoupling() {
     let tmp = make_temp_dir("eval_clean_json");
     let cas_dir = tmp.join("cas");
     let scratch_dir = tmp.join("scratch");
-    let compiler_v2 = tmp.join("test_v2_compiler.py");
+    let compiler_base = tmp.join("test_base_compiler.py");
     let compiler_src = r#"#!/usr/bin/env python3
 import argparse, pathlib, re, struct, sys
 
@@ -1554,19 +1554,19 @@ def main():
 if __name__ == "__main__":
     main()
 "#;
-    fs::write(&compiler_v2, compiler_src).unwrap();
+    fs::write(&compiler_base, compiler_src).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let mut perms = fs::metadata(&compiler_v2).unwrap().permissions();
+        let mut perms = fs::metadata(&compiler_base).unwrap().permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(&compiler_v2, perms).unwrap();
+        fs::set_permissions(&compiler_base, perms).unwrap();
     }
     let out = Command::new(&bin)
         .args([
             "eval-compiler",
             "--compiler",
-            compiler_v2.to_str().unwrap(),
+            compiler_base.to_str().unwrap(),
             "--seed",
             "2026",
             "--count",

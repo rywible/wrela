@@ -1,4 +1,4 @@
-# Wrela v4 Core #5 specification: dynamic async Byzantine replicated payment cluster.
+# Wrela Core #5 specification: dynamic async Byzantine replicated payment cluster.
 # Exercises `compose`, `principal`, `at_most 1 of 4 faulty`, `partial_synchrony`,
 # cryptographic equivocation evidence, `happens_before`, `always` / `eventually`,
 # cryptographic accountability (`blame`), game-theoretic incentives (`utility`),

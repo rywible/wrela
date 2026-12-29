@@ -1,6 +1,6 @@
 /-
   Exact 6-kernel `Solution.lean` for `specs/v3/bytes_filter.wrela` matching
-  `crates/wrela-spec/src/lean_emit.rs` (`emit_v3_challenge_lean`) character-for-character.
+  `crates/wrela-spec/src/lean_emit.rs` (`emit_ext_challenge_lean`) character-for-character.
 
   ZERO `sorry`, ZERO `admit`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/

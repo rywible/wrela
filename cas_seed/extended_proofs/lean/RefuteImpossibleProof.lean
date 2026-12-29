@@ -17,7 +17,7 @@ import WrelaCore.Constitution.Bridge
 import WrelaCore.Constitution.Lift
 import WrelaCore.Core.DataAndStreams
 
-namespace V3Proofs.RefuteImpossible
+namespace ExtendedProofs.RefuteImpossible
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
@@ -94,7 +94,7 @@ theorem impossiblePigeonholeSpec_no_binary_exists (words : List (BitVec 32)) (cb
 
 /-- **Universal Impossibility Corollary (v3):** NO RV64IM binary and NO `CostBound` can ever
     satisfy `TotalCorrectLifted` for ANY deterministic v3 specification extension wrapping `impossiblePigeonholeSpec`. -/
-theorem impossiblePigeonholeSpec_blocks_v3 (spec : LiftedSpec)
+theorem impossiblePigeonholeSpec_blocks_ext (spec : LiftedSpec)
     (hbase : spec.base = .pure impossiblePigeonholeSpec)
     (hnoEnt : spec.entropyDomain = none)
     (hnoStr : spec.streamMeta = none)
@@ -270,4 +270,4 @@ def nonProductiveV3Stream : StreamSpec Nat Nat Nat :=
 theorem nonProductiveV3Stream_rejected : ¬ ProductiveStream nonProductiveV3Stream :=
   non_productive_stream_rejected 64
 
-end V3Proofs.RefuteImpossible
+end ExtendedProofs.RefuteImpossible

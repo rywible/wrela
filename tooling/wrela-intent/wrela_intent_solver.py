@@ -913,8 +913,8 @@ def _try_lower_spec_for_lean(spec_path: Union[str, Path], repo_root: Path) -> Op
         if proc.returncode != 0:
             return None
         data = json.loads(proc.stdout)
-        v3_meta = data.get("v3_metadata") or {}
-        if v3_meta.get("is_v3_plus"):
+        spec_meta = data.get("ext_metadata") or {}
+        if spec_meta.get("is_extended"):
             return None
         lowered = data.get("lowered_lean")
         kind = data.get("kind")

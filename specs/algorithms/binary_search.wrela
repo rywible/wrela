@@ -1,4 +1,4 @@
-# Wrela v2 pure open-world specification: binary search over a sorted array.
+# Wrela pure open-world specification: binary search over a sorted array.
 # Exercises pure `require` preconditions and sublinear O(log n) step budgets.
 
 spec binary_search {

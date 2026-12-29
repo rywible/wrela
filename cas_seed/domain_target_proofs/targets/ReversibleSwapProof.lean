@@ -8,7 +8,7 @@
 -/
 import WrelaTargets.Domains.Reversible
 
-namespace WrelaV4V5.ReversibleSwap
+namespace WrelaDomainTargets.ReversibleSwap
 
 open WrelaCore.Semantics
 open WrelaTargets.Domains.Reversible
@@ -99,4 +99,4 @@ theorem irreversible_overwrite_cheat_rejected (dst : RegId) (val : U64) (st : Re
   exact ⟨st', progRevCost [.rswap 0 1, .overwrite dst val], hrun,
          herase.1, herase.2, overwrite_not_injective dst val⟩
 
-end WrelaV4V5.ReversibleSwap
+end WrelaDomainTargets.ReversibleSwap

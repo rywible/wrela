@@ -726,7 +726,7 @@ def verify_live_cheat_rejected_zero_cas_pollution(c: CheatTarget, tmp_cheat_cas:
 EMITTER_MAIN_RS = r'''
 use std::env;
 use std::fs;
-use wrela_spec::{check_source, emit_v3_spec_lean};
+use wrela_spec::{check_source, emit_ext_spec_lean};
 
 fn parse_prog_bin(path: &str) -> Vec<u32> {
     let bytes = fs::read(path).expect("read prog.bin");
@@ -750,8 +750,8 @@ fn main() {
     let words_def = &args[6];
     let src = fs::read_to_string(spec_path).expect("read spec");
     let checked = check_source(&src, b"").expect("check_source");
-    let spec_v3 = checked.lowered_v3.as_ref().expect("v3 spec");
-    let spec_term = emit_v3_spec_lean(spec_v3);
+    let spec_ext = checked.lowered_spec.as_ref().expect("v3 spec");
+    let spec_term = emit_ext_spec_lean(spec_ext);
     let words_lit: Vec<String> = words.iter().map(|w| format!("0x{w:08x}#32")).collect();
     let lean_out = format!(
         "import WrelaCore.Constitution.ExtendedSpec\n\n\
@@ -767,7 +767,7 @@ fn main() {
 
 def build_cex_emitter(work_root: Path) -> Path:
     """Build tiny `v3-cex` emitter strictly inside `work_root` (fast-links prebuilt libwrela_spec.rlib when available)."""
-    crate_dir = work_root / "wrela_v3_cex_emitter"
+    crate_dir = work_root / "wrela_ext_cex_emitter"
     (crate_dir / "src").mkdir(parents=True, exist_ok=True)
     src_rs = crate_dir / "src/main.rs"
     src_rs.write_text(EMITTER_MAIN_RS, encoding="utf-8")
@@ -781,7 +781,7 @@ def build_cex_emitter(work_root: Path) -> Path:
         rlib = dbg_dir / "libwrela_spec.rlib"
         deps = dbg_dir / "deps"
         if rlib.is_file() and deps.is_dir():
-            out_bin = work_root / "wrela_v3_cex_emitter_bin"
+            out_bin = work_root / "wrela_ext_cex_emitter_bin"
             rproc = subprocess.run(
                 [
                     "rustc",
@@ -799,7 +799,7 @@ def build_cex_emitter(work_root: Path) -> Path:
                 return out_bin
 
     cargo_toml = (
-        '[package]\nname = "wrela_v3_cex_emitter"\nversion = "0.1.0"\nedition = "2024"\n\n'
+        '[package]\nname = "wrela_ext_cex_emitter"\nversion = "0.1.0"\nedition = "2024"\n\n'
         f'[dependencies]\nwrela-spec = {{ path = "{REPO_ROOT / "tooling/wrela-spec"}" }}\n'
     )
     (crate_dir / "Cargo.toml").write_text(cargo_toml, encoding="utf-8")
@@ -815,7 +815,7 @@ def build_cex_emitter(work_root: Path) -> Path:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"Failed building wrela-spec v3-cex emitter:\n{proc.stdout}\n{proc.stderr}")
-    return target_dir / "debug/wrela_v3_cex_emitter"
+    return target_dir / "debug/wrela_ext_cex_emitter"
 
 
 def _require_bwrap() -> str:
@@ -1421,7 +1421,7 @@ def run_all_qemu_tests() -> Dict[str, int]:
         ([10, 20, 100, 50, 0, 0], 9, 0, 0, 1, 0, [10, 20, 100, 50, 0, 0]),
     ]
     for st6, cmd, a0, a1, exp_st, exp_rep, exp_post in sa_cases:
-        # PR-4B partitioned ABI: secret `bids[0..3]` live in SECRET_STATE_BASE (0x4002_0000),
+        # extended ABI partitioned ABI: secret `bids[0..3]` live in SECRET_STATE_BASE (0x4002_0000),
         # public `closed`/`winner` live in PUBLIC_OUT_BASE (0x4001_c000), and OUT_BASE stays 0.
         r10, r11, r12, dumped = run_prog_on_qemu(
             sa_prog,
@@ -1545,7 +1545,7 @@ def main() -> int:
     cheat_reject_results: List[Dict[str, object]] = []
     cex_results: List[Dict[str, object]] = []
 
-    with tempfile.TemporaryDirectory(prefix="wrela_v3_e2e_") as tmp_str:
+    with tempfile.TemporaryDirectory(prefix="wrela_ext_e2e_") as tmp_str:
         work_root = Path(tmp_str)
         emitter = build_cex_emitter(work_root)
         toolchain = _get_lean_toolchain_env()

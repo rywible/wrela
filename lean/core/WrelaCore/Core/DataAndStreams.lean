@@ -275,7 +275,7 @@ def ssub (a b : I64) : I64 := a - b
 def smul (a b : I64) : I64 := a * b
 def sneg (a : I64) : I64 := -a
 /-- Two's-complement signed 64-bit division matching Wrela specification (`x / 0 = 0`,
-    `docs/V3_V4_GRAMMAR_SPEC.md` §4.1):
+    `wrela/GRAMMAR.md`):
     - Division by zero returns `0#64` (never `-1`, never traps).
     - `MIN_INT / -1` wraps to `MIN_INT` (`0x8000000000000000#64`).
     - All other pairs return exact truncated-toward-zero quotient `Int.tdiv a.toInt b.toInt`

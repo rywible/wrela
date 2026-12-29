@@ -95,7 +95,7 @@ fn registered_shared_regions_targets_and_memory_mode_separation() {
         MemoryMode::from_canon(CanonMemoryMode::SharedRegions).unwrap(),
         MemoryMode::SharedRegions
     );
-    assert!(MemoryMode::parse("shared_regions_v1").is_err());
+    assert!(MemoryMode::parse("shared_regions_unknown").is_err());
 
     let priv_scalar = TargetDescriptor::for_registered_target("wasm_int").unwrap();
     let priv_simd = TargetDescriptor::for_registered_target("wasm_simd128").unwrap();

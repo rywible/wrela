@@ -1,4 +1,4 @@
-# Wrela v3 online-learning stateful machine specification.
+# Wrela online-learning stateful machine specification.
 # Proves [PROVED] durable weight boundedness, step-cap non-divergence, and pull conservation
 # under every `on observe(...)` update, while optimizing empirical regret strictly in `deploy` ([CRITIC]).
 
@@ -46,7 +46,7 @@ deploy online_bandit {
   budget steps <= 256
   target(rv64ima_zkr)
   critic bandit_regret_gate {
-    dataset = "held_out_v3_bandit_stream"
+    dataset = "held_out_bandit_stream"
     min_samples = 5000
     confidence >= 95 / 100
   }

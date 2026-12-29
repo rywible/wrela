@@ -1,5 +1,5 @@
 /-
-  WrelaCore.Constitution.Defaults: Ambient constitutional guarantees for Wrela v2
+  WrelaCore.Constitution.Defaults: Ambient constitutional guarantees for Wrela
   matching `wrela/defaults.wrela`, backed by real semantic soundness theorems
   connecting `ConstitutionalDefaults` directly to `WrelaCore.Semantics` and
   `WrelaCore.Isa.Rv64` (division/mod-by-zero totality & RV64M parity, explicit
@@ -27,7 +27,7 @@ structure ConstitutionalDefaults where
   bitExactViews           : Bool
   deriving DecidableEq, BEq, Repr
 
-/-- Default v2 Wrela constitution (`wrela/defaults.wrela`): all guarantees active. -/
+/-- Default Wrela constitution (`wrela/defaults.wrela`): all guarantees active. -/
 def wrelaDefaults : ConstitutionalDefaults :=
   { deterministicTotal      := true
     noSilentOverflow        := true

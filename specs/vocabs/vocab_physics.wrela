@@ -1,4 +1,4 @@
-# Wrela v4 composable domain vocabularies: OpticsPBR, Acoustics, and CelStyle.
+# Wrela composable domain vocabularies: OpticsPBR, Acoustics, and CelStyle.
 # Every vocabulary desugars strictly into the 8 Core primitives over exact fixed-point
 # and rational arithmetic (zero IEEE-754 floats, zero graphics/DSP engine "how" internals).
 # Fixed<S> `*` and `/` are scaled fixed-point operations (`(a * b) / S` and `(a * S) / b`);

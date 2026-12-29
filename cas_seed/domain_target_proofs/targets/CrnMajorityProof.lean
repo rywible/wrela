@@ -8,7 +8,7 @@
 -/
 import WrelaTargets.Domains.PopulationCrn
 
-namespace WrelaV4V5.CrnMajority
+namespace WrelaDomainTargets.CrnMajority
 
 open WrelaTargets.Domains.PopulationCrn
 
@@ -91,4 +91,4 @@ theorem crn_nonconserving_cheat_rejected :
       cfgBad.count .B = 0 ∧ cfgBad.count .b = 0) :=
   ⟨non_conserving_cheat_fails, non_conserving_cheat_breaks_majority⟩
 
-end WrelaV4V5.CrnMajority
+end WrelaDomainTargets.CrnMajority

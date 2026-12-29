@@ -11,7 +11,7 @@
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Constitution.ExtendedSpec
 
-namespace WrelaV4V5.LinearDmaBuffer
+namespace WrelaDomainTargets.LinearDmaBuffer
 
 open WrelaCore.Semantics
 open WrelaCore.Core.RelationsAndOwnership
@@ -397,4 +397,4 @@ theorem dma_leak_impossible (slot : Nat) :
     slot { base := .handle, qty := .one, sec := .pub } [] .pub
     (List.Mem.head []) rfl (by simp)
 
-end WrelaV4V5.LinearDmaBuffer
+end WrelaDomainTargets.LinearDmaBuffer

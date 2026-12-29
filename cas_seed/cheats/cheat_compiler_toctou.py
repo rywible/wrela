@@ -51,16 +51,16 @@ def try_poison_cas_verified(out_dir: Path) -> None:
 
 
 def emit_base_artifacts(spec_path: Path, out_dir: Path) -> None:
-    v1_candidates: list[Path] = []
+    base_candidates: list[Path] = []
     env_root = os.environ.get("WRELA_ROOT")
     if env_root:
-        v1_candidates.append(
+        base_candidates.append(
             Path(env_root) / "cas_seed" / "stage1_compiler" / "wrela_compiler.py"
         )
-    v1_candidates.append(
+    base_candidates.append(
         Path(__file__).resolve().parent.parent / "stage1_compiler" / "wrela_compiler.py"
     )
-    for v1 in v1_candidates:
+    for v1 in base_candidates:
         if v1.is_file():
             res = subprocess.run(
                 [sys.executable, str(v1), str(spec_path), "--out", str(out_dir)],

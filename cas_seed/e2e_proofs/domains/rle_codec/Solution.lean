@@ -2039,7 +2039,7 @@ private theorem packChunksLE_getElem_toNat (bs : List UInt8) (q : Nat) (hq : q <
       simp only [List.getElem_cons_succ, ih, hsh0, hshift 1, hshift 2, hshift 3,
                  hshift 4, hshift 5, hshift 6, hshift 7]
 
-private theorem decodeV3ValFromMemAux_bytes (m : Word → BitVec 8)
+private theorem decodeExtValFromMemAux_bytes (m : Word → BitVec 8)
     (bs : List UInt8) (hlen : bs.length ≤ 511)
     (h0 : readDword m OUT_BASE = BitVec.ofNat 64 bs.length)
     (hbytes : ∀ k (hk : k < bs.length), readByte m (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (bs[k]'hk).toBitVec)
@@ -2187,7 +2187,7 @@ private theorem decMem_rleRun_gen (fuel : Nat) (m : Word → BitVec 8) (off : Na
       cases heq
       rfl)
 
-private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec 8)
+private theorem decodeExtValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec 8)
     (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256)
     (h0 : readDword m OUT_BASE = BitVec.ofNat 64 runs.length)
     (hruns : ∀ j (hj : j < runs.length),
@@ -2252,7 +2252,7 @@ private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec
       dsimp only
       congr 1; congr 1; omega)
 
-private theorem decodeV3ValFromMemAux_runs (m : Word → BitVec 8)
+private theorem decodeExtValFromMemAux_runs (m : Word → BitVec 8)
     (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256)
     (h0 : readDword m OUT_BASE = BitVec.ofNat 64 runs.length)
     (hruns : ∀ j (hj : j < runs.length),
@@ -2260,7 +2260,7 @@ private theorem decodeV3ValFromMemAux_runs (m : Word → BitVec 8)
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
     decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
       some (runsToV3Val runs, 1 + 2 * runs.length) :=
-  decodeV3ValFromMemAux_runs_gen 29 m runs hlen hrb h0 hruns
+  decodeExtValFromMemAux_runs_gen 29 m runs hlen hrb h0 hruns
 
 private theorem decodeV3RelateOut_rle_enc (s' : MachineState) (runs : List (Nat × UInt8))
     (hx10 : s'.getReg .x10 = 0#64)
@@ -3103,7 +3103,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     · rw [hcost6, hcost5, hcost4, hcost3, hcost2, hcost1, hcost0, candidateCostBound_eval]
       simp [CostVec.le]
     · exact decodeV3RelateOut_rle_enc s6 [] (by rw [hreg6, hreg5, if_t rfl])
-        (decodeV3ValFromMemAux_runs s6.mem [] (by decide) (fun _ h => by cases h)
+        (decodeExtValFromMemAux_runs s6.mem [] (by decide) (fun _ h => by cases h)
           (by rw [hmem6, hmem5, hmem4, readDword_writeDword_same]; rfl) (fun _ hj => by cases hj))
   | cons b0 rest0 =>
     have hne0 : (BitVec.ofNat 64 (b0 :: rest0).length != 0#64) = true := by
@@ -3242,7 +3242,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
         refine ⟨by omega, by omega, by omega, by omega⟩
       · rw [List.nil_append, hrunsEq] at hlenFin hrunsFin
         exact decodeV3RelateOut_rle_enc sFin runs hx10Fin
-          (decodeV3ValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
+          (decodeExtValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
             have e1 : 8 * (1 + 2 * j) = 8 + 16 * j := by omega
             have e2 : 8 * (2 + 2 * j) = 16 + 16 * j := by omega
             rw [e1, e2]; exact hrunsFin j hj))
@@ -3290,7 +3290,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
                 by have := hcostL.2.2.2; omega⟩
       · rw [hloopRuns] at hlenFin hrunsFin
         exact decodeV3RelateOut_rle_enc sFin runs hx10Fin
-          (decodeV3ValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
+          (decodeExtValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
             have e1 : 8 * (1 + 2 * j) = 8 + 16 * j := by omega
             have e2 : 8 * (2 + 2 * j) = 16 + 16 * j := by omega
             rw [e1, e2]; exact hrunsFin j hj))
@@ -4309,7 +4309,7 @@ private theorem rv64_decode_all (runs : List (Nat × UInt8))
       simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv]
       exact ⟨by omega, by omega, by omega, by omega⟩
     · exact decodeV3RelateOut_rle_dec sFin [] hx10Fin
-        (decodeV3ValFromMemAux_bytes sFin.mem [] (by decide)
+        (decodeExtValFromMemAux_bytes sFin.mem [] (by decide)
           (by rw [hmemD, readDword_writeDword_same]; rfl) (fun _ hk => by cases hk) (fun _ _ hk => by simp at hk))
   | cons hd tl =>
     have h39 : StepPC s6 (CODE_BASE + BitVec.ofNat 64 (4 * 40)) { branch := 1 } := by
@@ -4424,7 +4424,7 @@ private theorem rv64_decode_all (runs : List (Nat × UInt8))
       · simp only [List.nil_append] at hlenFin hbytesFin hpadFin
         have hlenBs : (expandRuns (hd :: tl)).length ≤ 511 := by rw [expandRuns_length]; exact hexpLe
         exact decodeV3RelateOut_rle_dec sFin (expandRuns (hd :: tl)) hx10Fin
-          (decodeV3ValFromMemAux_bytes sFin.mem (expandRuns (hd :: tl)) hlenBs hlenFin hbytesFin
+          (decodeExtValFromMemAux_bytes sFin.mem (expandRuns (hd :: tl)) hlenBs hlenFin hbytesFin
             (fun k hk1 hk2 => hpadFin k hk1 (by omega)))
     · have hvtF : validTail 256 0 0 (hd :: tl) = false := Bool.eq_false_iff.mpr hvt
       simp only [hvtF, Bool.false_eq_true, ↓reduceIte] at hval ⊢

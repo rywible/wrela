@@ -1,6 +1,6 @@
 /-
   UcBftVerifiedProof.lean:
-  Standalone 6-kernel-verified proof suite for Wrela v4 Distributed Universal
+  Standalone 6-kernel-verified proof suite for Wrela Distributed Universal
   Composability, Byzantine Fault Tolerance & Game-Theoretic Incentives
   (`WrelaTargets.Domains.UC`):
     1. `uc_bft_quorum_safety_and_blame_verified`:

@@ -174,16 +174,16 @@ pub const EFFECT_BASE: u64 = 0x4000_6000;
 pub const SCRATCH_BASE: u64 = 0x4000_8000;
 pub const INIT_SP: u64 = 0x4000_fff0;
 pub const RAM_END: u64 = 0x4001_0000;
-pub const V3_RAM_SIZE: u64 = 0x0003_0000;
-pub const V3_RAM_END: u64 = 0x4003_0000;
-pub const V3_ENTROPY_BASE: u64 = 0x4001_4000;
-pub const V3_BYTES_OUT_BASE: u64 = 0x4001_8000;
+pub const EXT_RAM_SIZE: u64 = 0x0003_0000;
+pub const EXT_RAM_END: u64 = 0x4003_0000;
+pub const EXT_ENTROPY_BASE: u64 = 0x4001_4000;
+pub const EXT_BYTES_OUT_BASE: u64 = 0x4001_8000;
 pub const PUBLIC_OUT_BASE: u64 = 0x4001_c000;
 pub const SECRET_STATE_BASE: u64 = 0x4002_0000;
-pub const V3_SCRATCH_BASE: u64 = 0x4002_4000;
-pub const V3_INIT_SP: u64 = 0x4002_fff0;
-pub const MAX_V3_ENTROPY_WORDS: usize = 2048;
-pub const MAX_V3_BYTES_LEN: usize = 4096;
+pub const EXT_SCRATCH_BASE: u64 = 0x4002_4000;
+pub const EXT_INIT_SP: u64 = 0x4002_fff0;
+pub const MAX_EXT_ENTROPY_WORDS: usize = 2048;
+pub const MAX_EXT_BYTES_LEN: usize = 4096;
 pub const MAX_PUBLIC_OUT_WORDS: usize = 2048;
 pub const MAX_SECRET_STATE_WORDS: usize = 2048;
 pub const CODE_BASE: u64 = 0x8000_0000;
@@ -658,7 +658,7 @@ fn build_static_elf64_framed_for_profile(
     input_words: &[u64],
     mode: BuildMode,
     allow_zkr: bool,
-    v3_entropy: Option<&[u64]>,
+    extended_entropy: Option<&[u64]>,
 ) -> Result<FramedElfOutput, ElfError> {
     let max_words = profile.max_program_words();
     if words.is_empty() || words.len() > max_words {
@@ -683,7 +683,7 @@ fn build_static_elf64_framed_for_profile(
             out_is_array,
             bytes_out_cap,
             ..
-        } if (out_is_array && out_words > max_out) || bytes_out_cap > MAX_V3_BYTES_LEN => {
+        } if (out_is_array && out_words > max_out) || bytes_out_cap > MAX_EXT_BYTES_LEN => {
             return Err(ElfError::InvalidInput {
                 message: "pure out_words/bytes_out_cap overflow".into(),
             });
@@ -712,14 +712,14 @@ fn build_static_elf64_framed_for_profile(
         }
         _ => {}
     }
-    if v3_entropy.is_some_and(|e| e.len() > MAX_V3_ENTROPY_WORDS) {
+    if extended_entropy.is_some_and(|e| e.len() > MAX_EXT_ENTROPY_WORDS) {
         return Err(ElfError::InvalidInput {
             message: "extended entropy overflow".into(),
         });
     }
 
-    let ent_len = v3_entropy.map_or(0, <[u64]>::len);
-    let use_v3 = v3_entropy.is_some()
+    let ent_len = extended_entropy.map_or(0, <[u64]>::len);
+    let use_extended = extended_entropy.is_some()
         || matches!(
             mode,
             BuildMode::ExtMachine { .. }
@@ -728,15 +728,15 @@ fn build_static_elf64_framed_for_profile(
                     ..
                 }
         );
-    if use_v3 && profile != Rv64ElfProfile::Standard64k {
+    if use_extended && profile != Rv64ElfProfile::Standard64k {
         return Err(ElfError::InvalidInput {
-            message: "v3 extended RAM mode is only supported for Standard64k profile".into(),
+            message: "extended RAM mode is only supported for Standard64k profile".into(),
         });
     }
 
     let (stub_vaddr, prefix, suffix) = sample_per_run_elf_secrets()?;
-    let ram_sz = if use_v3 {
-        V3_RAM_SIZE
+    let ram_sz = if use_extended {
+        EXT_RAM_SIZE
     } else {
         profile.ram_size()
     };
@@ -750,8 +750,8 @@ fn build_static_elf64_framed_for_profile(
     let halt_addr = profile.halt_addr();
     let out_base = profile.out_base();
     let effect_base = profile.effect_base();
-    let init_sp = if use_v3 && matches!(mode, BuildMode::Pure { .. }) {
-        V3_INIT_SP
+    let init_sp = if use_extended && matches!(mode, BuildMode::Pure { .. }) {
+        EXT_INIT_SP
     } else {
         profile.init_sp()
     };
@@ -818,7 +818,7 @@ fn build_static_elf64_framed_for_profile(
             m[3],
             m[4],
             out_base,
-            if has_ent { V3_ENTROPY_BASE } else { 0 },
+            if has_ent { EXT_ENTROPY_BASE } else { 0 },
             if out_is_array {
                 out_words as u64 * 8
             } else {
@@ -849,7 +849,7 @@ fn build_static_elf64_framed_for_profile(
             effect_base,
             out_words as u64 * 8,
             max_effects as u64 * 32,
-            if has_ent { V3_ENTROPY_BASE } else { 0 },
+            if has_ent { EXT_ENTROPY_BASE } else { 0 },
             if has_ent { ent_len as u64 } else { 0 },
             0,
             0,
@@ -870,7 +870,7 @@ fn build_static_elf64_framed_for_profile(
             effect_base,
             public_out_words as u64 * 8,
             max_effects as u64 * 32,
-            if has_ent { V3_ENTROPY_BASE } else { 0 },
+            if has_ent { EXT_ENTROPY_BASE } else { 0 },
             if has_ent { ent_len as u64 } else { 0 },
             secret_state_words as u64 * 8,
             0,
@@ -887,8 +887,8 @@ fn build_static_elf64_framed_for_profile(
     for (i, &v) in input_words.iter().enumerate() {
         put_u64(&mut img, hdr + i * 8, v);
     }
-    if let Some(ent) = v3_entropy {
-        let eo = hdr + (V3_ENTROPY_BASE - RAM_BASE) as usize;
+    if let Some(ent) = extended_entropy {
+        let eo = hdr + (EXT_ENTROPY_BASE - RAM_BASE) as usize;
         for (i, &v) in ent.iter().enumerate() {
             put_u64(&mut img, eo + i * 8, v);
         }
@@ -982,7 +982,7 @@ fn build_static_elf64_framed_for_profile(
                 emit_region(&mut ep, out_base, INIT_OUT_BYTES_OFF);
             }
             if bytes_out_cap > 0 {
-                emit_region(&mut ep, V3_BYTES_OUT_BASE, INIT_BYTES_OUT_OFF);
+                emit_region(&mut ep, EXT_BYTES_OUT_BASE, INIT_BYTES_OUT_OFF);
             }
         }
         BuildMode::Machine {
@@ -1072,12 +1072,12 @@ fn build_static_elf64_framed_for_profile(
     }
     Ok((img, prefix.to_le_bytes(), suffix.to_le_bytes()))
 }
-fn build_static_elf64_framed_with_v3_ram(
+fn build_static_elf64_framed_with_ext_ram(
     words: &[u32],
     input_words: &[u64],
     mode: BuildMode,
     allow_zkr: bool,
-    v3_entropy: Option<&[u64]>,
+    extended_entropy: Option<&[u64]>,
 ) -> Result<FramedElfOutput, ElfError> {
     build_static_elf64_framed_for_profile(
         Rv64ElfProfile::Standard64k,
@@ -1085,7 +1085,7 @@ fn build_static_elf64_framed_with_v3_ram(
         input_words,
         mode,
         allow_zkr,
-        v3_entropy,
+        extended_entropy,
     )
 }
 pub fn build_static_elf64_for_profile(
@@ -1530,7 +1530,7 @@ pub fn run_verified_binary(
 ) -> Result<VerifiedRunOutput, ElfError> {
     run_verified_binary_with_zkr(words, input_words, mode, false)
 }
-pub fn run_pure_qemu_v2_with_zkr(
+pub fn run_pure_qemu_meta_with_zkr(
     words: &[u32],
     input_words: &[u64],
     meta_args: [u64; 5],
@@ -1552,14 +1552,14 @@ pub fn run_pure_qemu_v2_with_zkr(
         VerifiedRunOutput::Machine(_) => unreachable!(),
     }
 }
-pub fn run_pure_qemu_v2(
+pub fn run_pure_qemu_meta(
     words: &[u32],
     input_words: &[u64],
     meta_args: [u64; 5],
     out_words: usize,
     out_is_array: bool,
 ) -> Result<PureRunOutput, ElfError> {
-    run_pure_qemu_v2_with_zkr(
+    run_pure_qemu_meta_with_zkr(
         words,
         input_words,
         meta_args,
@@ -1574,7 +1574,7 @@ pub fn run_pure_qemu_with_zkr(
     extra: u64,
     allow_zkr: bool,
 ) -> Result<u64, ElfError> {
-    Ok(run_pure_qemu_v2_with_zkr(
+    Ok(run_pure_qemu_meta_with_zkr(
         words,
         xs,
         [xs.len() as u64, extra, 0, 0, 0],
@@ -1645,7 +1645,7 @@ fn parse_effects(
         })
         .collect())
 }
-pub fn run_pure_v3_entropy_qemu(
+pub fn run_pure_ext_entropy_qemu(
     words: &[u32],
     input_words: &[u64],
     meta_args: [u64; 5],
@@ -1653,7 +1653,7 @@ pub fn run_pure_v3_entropy_qemu(
     out_words: usize,
     out_is_array: bool,
 ) -> Result<PureRunOutput, ElfError> {
-    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_ext_ram(
         words,
         input_words,
         BuildMode::Pure {
@@ -1688,14 +1688,14 @@ pub fn run_pure_v3_entropy_qemu(
         out_words: arr,
     })
 }
-pub fn run_pure_v3_bytes_qemu(
+pub fn run_pure_ext_bytes_qemu(
     words: &[u32],
     input_words: &[u64],
     meta_args: [u64; 5],
     entropy: Option<&[u64]>,
     bytes_out_cap: usize,
 ) -> Result<PureBytesRunOutput, ElfError> {
-    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_ext_ram(
         words,
         input_words,
         BuildMode::Pure {
@@ -1754,7 +1754,7 @@ pub fn run_ext_machine_qemu(
     entropy: Option<&[u64]>,
     allow_zkr: bool,
 ) -> Result<ExtMachineRunOutput, ElfError> {
-    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_ext_ram(
         words,
         input_words,
         BuildMode::ExtMachine {
@@ -1791,7 +1791,7 @@ pub fn run_ext_machine_qemu(
     })
 }
 pub fn run_compiler_qemu(words: &[u32], spec_wire: &[u64]) -> Result<CompilerRunOutput, ElfError> {
-    let (elf, pfx, sfx) = build_static_elf64_framed_with_v3_ram(
+    let (elf, pfx, sfx) = build_static_elf64_framed_with_ext_ram(
         words,
         spec_wire,
         BuildMode::Machine {

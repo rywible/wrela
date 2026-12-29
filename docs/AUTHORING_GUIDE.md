@@ -1,12 +1,9 @@
-# Wrela v4 Authoring Language Guide (Tier 2A — Untrusted Surface)
+# Wrela Authoring Language Guide (Tier 2A — Untrusted Surface)
 
-> **Source Authority Notice (`PX-14` -> `PX-15`):**
-> The Wrela v4 authoring frontend (`tooling/wrela-spec/src/authoring_v4.rs` and `wrela expand`) lives strictly in **Tier 2A** and carries **zero soundness trust**. It does **not** touch `core_kernel_id`.
-> Every expansion produced by `wrela expand` is explicitly labeled:
-> - `"source_authority": "canonical_only"`
-> - `"authored_certified": false`
->
-> Until Wave 1 `PX-15` lands six-kernel Lean verification of the emitted `ElaborationWitness` (`wrela.elab_witness.v1`), only the emitted **Canonical v4** file (`canonical.wrela`) and its matching TLVs (`behavior.tlv`, `deploy.tlv`) are certified by Tier 0A (`wrela-admit verify-canonical-v4`).
+> **Source Authority & Certified Elaboration:**
+> The Wrela authoring frontend (`tooling/wrela-spec/src/authoring.rs` and `wrela expand`) lives strictly in **Tier 2A** and carries **zero soundness trust**. It does **not** touch `core_kernel_id`.
+> - Every expansion emits a normalized **Canonical** file (`canonical.wrela`), canonical TLVs (`behavior.tlv`, `deploy.tlv`), and a linearly checkable `ElaborationWitness` (`derivation.json`, schema `wrela.elab_witness`).
+> - Tier 0A (`wrela-admit verify-canonical` and `wrela-admit check-elaboration`, backed by `WrelaCore.Core.ElaborationWitness`) independently verifies the canonical source, TLVs, and elaboration witness before 6-kernel admission.
 
 ---
 
@@ -20,12 +17,12 @@ When `--out-dir <dir>` is passed, `wrela expand` writes a deterministic expansio
 
 | Output File | Purpose |
 |---|---|
-| `canonical.wrela` | Normalized Canonical v4 source (`wrela/GRAMMAR_V4.md`), verified by `canonical_v4::parse_canonical_v4` and ready for Tier 0A `wrela-admit verify-canonical-v4`. |
-| `behavior.tlv` | Canonical `WRL4BEH\0` binary TLV (exact mirror of Tier 0A). |
-| `deploy.tlv` | Canonical `WRL4DEP\0` binary TLV (empty if no `deploy` block). |
+| `canonical.wrela` | Normalized Canonical source ([wrela/GRAMMAR.md](../wrela/GRAMMAR.md)), verified by `canonical::parse_canonical` and Tier 0A `wrela-admit verify-canonical`. |
+| `behavior.tlv` | Canonical `WRLBEH\0\0` binary TLV (exact mirror of Tier 0A). |
+| `deploy.tlv` | Canonical `WRLDEP\0\0` binary TLV (empty if no `deploy` block). |
 | `source_map.json` | Maps each emitted canonical line/item back to authored span and template instantiation stack. |
-| `import_lock.json` | Immutable list of pinned imports with `raw_source_sha256` and Tier-0A-matching `semantic_digest` (`wrela.spec_stdlib_semantic.v1`). |
-| `derivation.json` | Linearly checkable `ElaborationWitness` (`schema_version: "wrela.elab_witness.v1"`) binding authored source SHA-256, import lock, instantiations, rule-by-rule steps, and emitted canonical/TLV SHA-256s for `PX-15`. |
+| `import_lock.json` | Immutable list of pinned imports with `raw_source_sha256` and Tier-0A-matching `semantic_digest` (`wrela.spec_stdlib_semantic`). |
+| `derivation.json` | Linearly checkable `ElaborationWitness` (`schema_version: "wrela.elab_witness"`) binding authored source SHA-256, import lock, instantiations, rule-by-rule steps, and emitted canonical/TLV SHA-256s. |
 | `obligations.json` | Readable summary of `accepted_domain`, `rejected_domain`, `exposed_choices`, `emitted_effects`, `env_assumptions`, and `required_proofs`. |
 
 Idempotence invariant: for any expanded canonical output `c = expand(x).canonical_source`, running `expand(c)` reproduces the exact same `canonical_source`, `behavior_tlv`, `deploy_tlv`, and `DeployId` (and identical `BehaviorId` under identical imports).
@@ -39,7 +36,7 @@ Idempotence invariant: for any expanded canonical output `c = expand(x).canonica
 import std.std
 import std.time
 ```
-Imports resolve deterministically against `--stdlib-dir <dir>` (`manifest.json` + transitive `deps`) or an explicit in-memory package map. Every resolved package is recorded in `import_lock.json`, and its transitive semantic digests are pinned into `BehaviorId` (`wrela.behavior.v4`).
+Imports resolve deterministically against `--stdlib-dir <dir>` (`manifest.json` + transitive `deps`) or an explicit in-memory package map. Every resolved package is recorded in `import_lock.json`, and its transitive semantic digests are pinned into `BehaviorId` (`wrela.behavior`).
 
 ### 2.2 Hygienic Generics & Compile-Time `const` Parameters
 ```wrela
@@ -63,7 +60,7 @@ instantiate Queue<U64, 16> as Queue16 {
     budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 128;
     max_effects <= 0;
     max_mem_bytes <= 8192;
-    memory_mode private_v1;
+    memory_mode private;
   }
 }
 ```
@@ -91,7 +88,7 @@ Views expand hygienically at use sites with zero runtime storage requirement. Ev
 ```wrela
 ensure result == [b for b in data where b >= threshold]
 ```
-- Sequence comprehensions lower to exact count + prefix-rank subsequence bijection in Canonical v4, strictly preserving **duplicates** and **stable order**.
+- Sequence comprehensions lower to exact count + prefix-rank subsequence bijection in Canonical Wrela, strictly preserving **duplicates** and **stable order**.
 - Supports `sum(... for x in src [where p] [group by k])`, `count(... for x in src [where p] [group by k])`, and `distinct(xs)`.
 
 ### 2.6 Declarative Selection (`best`) & Approximation
@@ -112,9 +109,9 @@ ensure result == best {
 - `changes only f1, f2` (closed by default; unknown or duplicate state names are rejected; omitted `changes only` freezes all state fields).
 - Post-state `x'` normalizes to `next(x)`.
 - `conserve sum(...)` lowers to exact relational equality `next(expr) == old(expr)` (never a reflexive tautology).
-- `unique(xs)`, `preserves(P)`, `nondecreasing(e)`, `nonincreasing(e)` lower to explicit Canonical v4 invariants and transition constraints.
+- `unique(xs)`, `preserves(P)`, `nondecreasing(e)`, `nonincreasing(e)` lower to explicit Canonical invariants and transition constraints.
 - `assume P` lowers to explicit domain premises and is surfaced with `[ASSUMED]` in `obligations.json`.
-- `release name on handler when cond reveal expr` lowers directly to Canonical v4 `release`.
+- `release name on handler when cond reveal expr` lowers directly to Canonical `release`.
 
 ---
 

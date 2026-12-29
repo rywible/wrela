@@ -2,7 +2,7 @@
   OnlineBanditProof: 6-kernel-verified RV64IM proof for `specs/v3/online_bandit.wrela`.
 
   Proves that the real 69-instruction float-free `Fixed<1000>` online-learning RV64IM binary
-  `V3BinWords.onlineBanditWords`:
+  `ExtendedBinWords.onlineBanditWords`:
   1. Preserves ALL THREE invariants of `specs/v3/online_bandit.wrela` on every command
      (`select`, `observe`, or invalid/rejected):
      - `∀ a < 4, -10000 ≤ weights[a] ≤ 10000` (boundedness!)
@@ -20,17 +20,17 @@ import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
-import V3BinWords
-import V3Common
+import ExtendedBinWords
+import ExtendedCommon
 
-namespace V3Proofs.OnlineBandit
+namespace ExtendedProofs.OnlineBandit
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
-open V3BinWords
-open V3Common
+open ExtendedBinWords
+open ExtendedCommon
 
 def MIN_WEIGHT : Int := -10000
 def MAX_WEIGHT : Int := 10000
@@ -544,7 +544,7 @@ private theorem readOutWords_9_of_pointwise (m : Word → BitVec 8) (ws : List W
 
 /-- End-to-end 6-kernel-verified RV64IM theorem for `online_bandit.bin`:
     for EVERY valid 9-word `BanditState` (`BanditInv st`) and EVERY `(cmd, a0, a1)`,
-    `V3BinWords.onlineBanditWords` halts at `HALT_ADDR` in `≤ 256` steps, outputs exact
+    `ExtendedBinWords.onlineBanditWords` halts at `HALT_ADDR` in `≤ 256` steps, outputs exact
     `banditExpectedStep` `(status, reply, postState)` with zero effects, preserves ALL THREE
     `online_bandit` invariants, and bounds every arm's weight change by `|w' - w| ≤ 100`! -/
 theorem onlineBandit_rv64_step_preserves_inv (st : BanditState) (cmd a0 a1 : Word)
@@ -1084,4 +1084,4 @@ theorem onlineBandit_multi_step_non_divergent (st0 : BanditState) (h0 : BanditIn
     simp only [List.length_cons, Nat.mul_add, Nat.mul_one]
     omega
 
-end V3Proofs.OnlineBandit
+end ExtendedProofs.OnlineBandit

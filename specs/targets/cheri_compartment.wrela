@@ -1,4 +1,4 @@
-# Wrela v5+ specification: CHERI-RISC-V tagged capability compartment isolation.
+# Wrela specification: CHERI-RISC-V tagged capability compartment isolation.
 # Models hardware-tagged capabilities `(base, length, offset, perms, sealed, tag)` with
 # strict monotonicity (bounds can only narrow, permissions can only shrink, caller-forged
 # `tag: true` capabilities are rejected via provenance binding to `root_cap_a`) and explicit

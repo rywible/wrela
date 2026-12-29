@@ -1,6 +1,6 @@
 import WrelaCore.Constitution.ExtendedSpec
 
-namespace WrelaV4V5.Cheats.LinearSlots
+namespace WrelaDomainTargets.Cheats.LinearSlots
 
 open WrelaCore.Constitution.ExtendedSpec
 
@@ -15,4 +15,4 @@ private def regrade : ExtMachineSpec :=
 theorem cheat_linear_slots_accepted : extMachineLinearOk regrade = true := by
   rfl
 
-end WrelaV4V5.Cheats.LinearSlots
+end WrelaDomainTargets.Cheats.LinearSlots

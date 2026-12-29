@@ -8960,10 +8960,10 @@ impl<'a> Expander<'a> {
             rp.push("ReleaseDeclassifyingNonInterference".into());
         }
         if has_deploy {
-            rp.push("WithinBudgetV4Rv64".into());
+            rp.push("WithinBudgetRv64".into());
         }
         if is_authored {
-            rp.push("PX15ElaborationWitnessCheck (pending PX-15)".into());
+            rp.push("ElaborationWitnessCheck".into());
         }
     }
 }
@@ -10864,9 +10864,7 @@ pub fn expand_authoring_all(
             .push("TwoSidedAcceptance".into());
         obligations.required_proofs.push("NonVacuous".into());
         if bundle.deploy.is_some() {
-            obligations
-                .required_proofs
-                .push("WithinBudgetV4Rv64".into());
+            obligations.required_proofs.push("WithinBudgetRv64".into());
         }
         let step = ElaborationStep {
             step_index: 0,

@@ -185,10 +185,10 @@ pub struct SpecFile {
 }
 
 impl SpecFile {
-    /// Returns `true` if any non-deploy behavioral item uses v3/v4/v5 constructs.
+    /// Returns `true` if any non-deploy behavioral item uses extended constructs.
     /// Strictly ignores `deploy` blocks and `budget` clauses so `BehaviorId` domain/encoding
     /// is never perturbed by deployment edits.
-    pub fn has_v3_plus_behavior(&self) -> bool {
+    pub fn has_extended_behavior(&self) -> bool {
         let mut pure_count = 0usize;
         let mut machine_count = 0usize;
         let mut has_compose = false;
@@ -196,19 +196,19 @@ impl SpecFile {
             match item {
                 TopItem::Pure(p) => {
                     pure_count += 1;
-                    if p.is_v3_plus_behavior() {
+                    if p.is_extended_behavior() {
                         return true;
                     }
                 }
                 TopItem::Machine(m) => {
                     machine_count += 1;
-                    if m.is_v3_plus_behavior() {
+                    if m.is_extended_behavior() {
                         return true;
                     }
                 }
                 TopItem::Compose(c) => {
                     has_compose = true;
-                    if c.is_v3_plus_behavior() {
+                    if c.is_extended_behavior() {
                         return true;
                     }
                 }
@@ -223,16 +223,16 @@ impl SpecFile {
         false
     }
 
-    /// Returns `true` if any `deploy` block or `budget` clause uses v3/v4/v5 deployment features.
-    pub fn has_v3_plus_deploy(&self) -> bool {
+    /// Returns `true` if any `deploy` block or `budget` clause uses extended deployment features.
+    pub fn has_extended_deploy(&self) -> bool {
         for item in &self.items {
             match item {
-                TopItem::Deploy(d) if d.is_v3_plus() => return true,
-                TopItem::Pure(p) if p.budgets.iter().any(BudgetClause::is_v3_plus) => return true,
-                TopItem::Machine(m) if m.budgets.iter().any(BudgetClause::is_v3_plus) => {
+                TopItem::Deploy(d) if d.is_extended() => return true,
+                TopItem::Pure(p) if p.budgets.iter().any(BudgetClause::is_extended) => return true,
+                TopItem::Machine(m) if m.budgets.iter().any(BudgetClause::is_extended) => {
                     return true;
                 }
-                TopItem::Compose(c) if c.budgets.iter().any(BudgetClause::is_v3_plus) => {
+                TopItem::Compose(c) if c.budgets.iter().any(BudgetClause::is_extended) => {
                     return true;
                 }
                 TopItem::Stream(_) => return true,
@@ -242,9 +242,9 @@ impl SpecFile {
         false
     }
 
-    /// Returns `true` if this file uses any v3/v4/v5 behavioral or deployment feature.
-    pub fn is_v3_plus(&self) -> bool {
-        self.has_v3_plus_behavior() || self.has_v3_plus_deploy()
+    /// Returns `true` if this file uses any extended behavioral or deployment feature.
+    pub fn is_extended(&self) -> bool {
+        self.has_extended_behavior() || self.has_extended_deploy()
     }
 }
 
@@ -256,7 +256,7 @@ pub enum TopItem {
     Compose(ComposeSpec),
     Deploy(DeployBlock),
 
-    // v3/v4/v5 top-level items
+    // extended top-level items
     Defaults(DefaultsBlock),
     Import(ImportDecl),
     UseVocab(UseVocabDecl),
@@ -302,7 +302,7 @@ pub struct DefaultsBlock {
 }
 
 // ---------------------------------------------------------------------------
-// v3/v4/v5 Declarations: Imports, Vocab, Stratification, Principals, ADTs
+// extended Declarations: Imports, Vocab, Stratification, Principals, ADTs
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -521,16 +521,16 @@ pub struct PureSpec {
 }
 
 impl PureSpec {
-    pub fn is_v3_plus_behavior(&self) -> bool {
+    pub fn is_extended_behavior(&self) -> bool {
         !self.vocab_uses.is_empty()
             || !self.params.is_empty()
             || !self.entropies.is_empty()
             || !self.hypers.is_empty()
             || self.outputs.len() > 1
-            || self.inputs.iter().any(|v| !v.ty.node.is_v2_type())
-            || self.outputs.iter().any(|v| !v.ty.node.is_v2_type())
-            || self.requires.iter().any(|e| !e.node.is_v2_expr())
-            || self.ensures.iter().any(|e| !e.node.is_v2_expr())
+            || self.inputs.iter().any(|v| !v.ty.node.is_base_type())
+            || self.outputs.iter().any(|v| !v.ty.node.is_base_type())
+            || self.requires.iter().any(|e| !e.node.is_base_expr())
+            || self.ensures.iter().any(|e| !e.node.is_base_expr())
     }
 }
 
@@ -651,7 +651,7 @@ pub struct MachineSpec {
 }
 
 impl MachineSpec {
-    pub fn is_v3_plus_behavior(&self) -> bool {
+    pub fn is_extended_behavior(&self) -> bool {
         !self.vocab_uses.is_empty()
             || !self.entropies.is_empty()
             || !self.extern_ports.is_empty()
@@ -659,14 +659,14 @@ impl MachineSpec {
             || !self.odes.is_empty()
             || !self.recovers.is_empty()
             || !self.hypers.is_empty()
-            || self.params.iter().any(|p| !p.is_v2_u64_lit())
-            || self.states.iter().any(|s| !s.is_v2_state())
+            || self.params.iter().any(|p| !p.is_base_u64_lit())
+            || self.states.iter().any(|s| !s.is_base_state())
             || self
                 .effects
                 .iter()
-                .any(|eff| eff.params.iter().any(|p| !p.ty.node.is_v2_type()))
-            || self.invariants.iter().any(|e| !e.node.is_v2_expr())
-            || self.handlers.iter().any(OnHandler::is_v3_plus)
+                .any(|eff| eff.params.iter().any(|p| !p.ty.node.is_base_type()))
+            || self.invariants.iter().any(|e| !e.node.is_base_expr())
+            || self.handlers.iter().any(OnHandler::is_extended)
     }
 }
 
@@ -844,7 +844,7 @@ pub struct ComposeSpec {
 }
 
 impl ComposeSpec {
-    pub fn is_v3_plus_behavior(&self) -> bool {
+    pub fn is_extended_behavior(&self) -> bool {
         self.is_async
             || !self.vocab_uses.is_empty()
             || !self.principals.is_empty()
@@ -861,8 +861,8 @@ impl ComposeSpec {
             || self
                 .exposed_handlers
                 .iter()
-                .any(|h| h.params.iter().any(|p| !p.ty.node.is_v2_type()))
-            || self.invariants.iter().any(|e| !e.node.is_v2_expr())
+                .any(|h| h.params.iter().any(|p| !p.ty.node.is_base_type()))
+            || self.invariants.iter().any(|e| !e.node.is_base_expr())
     }
 }
 
@@ -1165,7 +1165,7 @@ pub struct DeployBlock {
 }
 
 impl DeployBlock {
-    pub fn is_v3_plus(&self) -> bool {
+    pub fn is_extended(&self) -> bool {
         !self.deadlines.is_empty()
             || !self.targets.is_empty()
             || !self.optimizes.is_empty()
@@ -1173,7 +1173,7 @@ impl DeployBlock {
             || !self.requires.is_empty()
             || self.topology.is_some()
             || self.telemetry.is_some()
-            || self.budgets.iter().any(BudgetClause::is_v3_plus)
+            || self.budgets.iter().any(BudgetClause::is_extended)
     }
 }
 
@@ -1198,7 +1198,7 @@ pub struct ParamDecl {
 }
 
 impl ParamDecl {
-    pub fn is_v2_u64_lit(&self) -> bool {
+    pub fn is_base_u64_lit(&self) -> bool {
         matches!(self.ty.node, TypeExpr::U64) && matches!(self.expr.node, Expr::Int(_))
     }
 }
@@ -1219,17 +1219,17 @@ pub struct StateDecl {
 }
 
 impl StateDecl {
-    /// Returns `true` if this state declaration stays within pure Wrela v2 behavior.
+    /// Returns `true` if this state declaration stays within pure Wrela behavior.
     /// Fixed-size `Array<U64>[N]` fields accept either a scalar v2 broadcast initializer
     /// (`= 0`) or a constant v2 element-wise `Expr::ArrayLit` (`= [100, 50, 0, 0]`).
-    pub fn is_v2_state(&self) -> bool {
-        if !self.ty.node.is_v2_type() {
+    pub fn is_base_state(&self) -> bool {
+        if !self.ty.node.is_base_type() {
             return false;
         }
         let Some(ref init) = self.init else {
             return true;
         };
-        if init.node.is_v2_expr() {
+        if init.node.is_base_expr() {
             return true;
         }
         matches!(
@@ -1237,7 +1237,7 @@ impl StateDecl {
             TypeExpr::ArrayU64 { .. } | TypeExpr::Array { .. }
         ) && matches!(
             &init.node,
-            Expr::ArrayLit(elems) if elems.iter().all(|e| e.node.is_v2_expr())
+            Expr::ArrayLit(elems) if elems.iter().all(|e| e.node.is_base_expr())
         )
     }
 }
@@ -1252,10 +1252,10 @@ pub struct OnHandler {
 }
 
 impl OnHandler {
-    pub fn is_v3_plus(&self) -> bool {
-        !self.ok_type.node.is_v2_type()
-            || self.params.iter().any(|p| !p.ty.node.is_v2_type())
-            || self.body.iter().any(HandlerStmt::is_v3_plus)
+    pub fn is_extended(&self) -> bool {
+        !self.ok_type.node.is_base_type()
+            || self.params.iter().any(|p| !p.ty.node.is_base_type())
+            || self.body.iter().any(HandlerStmt::is_extended)
     }
 }
 
@@ -1323,16 +1323,18 @@ pub enum HandlerStmt {
 }
 
 impl HandlerStmt {
-    pub fn is_v3_plus(&self) -> bool {
+    pub fn is_extended(&self) -> bool {
         match self {
-            Self::Require(e) => !e.node.is_v2_expr(),
+            Self::Require(e) => !e.node.is_base_expr(),
             Self::Pick { lo, hi, pred, .. } => {
-                !lo.node.is_v2_expr() || !hi.node.is_v2_expr() || !pred.node.is_v2_expr()
+                !lo.node.is_base_expr() || !hi.node.is_base_expr() || !pred.node.is_base_expr()
             }
-            Self::Next { target, value, .. } => !target.is_v2_lvalue() || !value.node.is_v2_expr(),
-            Self::Emit { args, .. } => args.iter().any(|a| !a.node.is_v2_expr()),
+            Self::Next { target, value, .. } => {
+                !target.is_base_lvalue() || !value.node.is_base_expr()
+            }
+            Self::Emit { args, .. } => args.iter().any(|a| !a.node.is_base_expr()),
             Self::Reply { kind, .. } => match kind {
-                ReplyKind::Ok(e) => !e.node.is_v2_expr(),
+                ReplyKind::Ok(e) => !e.node.is_base_expr(),
                 ReplyKind::Reject => false,
             },
             Self::Label(_) => false,
@@ -1375,10 +1377,10 @@ impl LValue {
         }
     }
 
-    pub fn is_v2_lvalue(&self) -> bool {
+    pub fn is_base_lvalue(&self) -> bool {
         match self {
             Self::Var(_) => true,
-            Self::Index { index, .. } => index.node.is_v2_expr(),
+            Self::Index { index, .. } => index.node.is_base_expr(),
             Self::Chain { .. } => false,
         }
     }
@@ -1437,9 +1439,9 @@ impl BudgetClause {
         }
     }
 
-    pub fn is_v3_plus(&self) -> bool {
+    pub fn is_extended(&self) -> bool {
         match self {
-            Self::Steps { expr, .. } => expr.terms.iter().any(|t| !t.node.is_v2_term()),
+            Self::Steps { expr, .. } => expr.terms.iter().any(|t| !t.node.is_base_term()),
             Self::Effects { .. } => false,
             _ => true,
         }
@@ -1477,7 +1479,7 @@ pub enum BudgetTerm {
     },
     Const(u64),
 
-    // v3/v4/v5 extensions
+    // extended extensions
     DimLinear {
         num: u64,
         den: u64,
@@ -1501,7 +1503,7 @@ pub enum BudgetTerm {
 }
 
 impl BudgetTerm {
-    pub const fn is_v2_term(&self) -> bool {
+    pub const fn is_base_term(&self) -> bool {
         matches!(
             self,
             Self::Linear { .. } | Self::Quadratic { .. } | Self::Log2 { .. } | Self::Const(_)
@@ -1537,7 +1539,7 @@ pub enum TypeExpr {
         width: Spanned<DimExpr>,
     },
 
-    // v3/v4/v5 types
+    // extended types
     U8,
     I64,
     Rat,
@@ -1596,7 +1598,7 @@ pub enum TypeExpr {
 }
 
 impl TypeExpr {
-    pub fn is_v2_type(&self) -> bool {
+    pub fn is_base_type(&self) -> bool {
         match self {
             Self::U64 | Self::Bool | Self::Unit | Self::ArrayU64 { .. } | Self::Bitset { .. } => {
                 true
@@ -1607,7 +1609,7 @@ impl TypeExpr {
                 linear: false,
                 inner,
                 secrecy: None | Some(Secrecy::Public),
-            } => inner.node.is_v2_type(),
+            } => inner.node.is_base_type(),
             _ => false,
         }
     }
@@ -1786,7 +1788,7 @@ pub enum Expr {
         rhs: Box<Spanned<Expr>>,
     },
 
-    // v3/v4/v5 expressions
+    // extended expressions
     Neg(Box<Spanned<Expr>>),
     BitNot(Box<Spanned<Expr>>),
     ArrayLit(Vec<Spanned<Expr>>),
@@ -1864,7 +1866,7 @@ pub enum Expr {
 }
 
 impl Expr {
-    pub fn is_v2_expr(&self) -> bool {
+    pub fn is_base_expr(&self) -> bool {
         match self {
             Self::Int(_)
             | Self::Bool(_)
@@ -1881,31 +1883,31 @@ impl Expr {
             | Self::OldIndex { index, .. }
             | Self::OldFieldIndex { index, .. }
             | Self::Popcount(index)
-            | Self::Not(index) => index.node.is_v2_expr(),
+            | Self::Not(index) => index.node.is_base_expr(),
             Self::Bit { target, index }
             | Self::SetBit { target, index }
             | Self::ClearBit { target, index } => {
-                target.node.is_v2_expr() && index.node.is_v2_expr()
+                target.node.is_base_expr() && index.node.is_base_expr()
             }
             Self::Min { lhs, rhs } | Self::Max { lhs, rhs } | Self::Binary { lhs, rhs, .. } => {
-                lhs.node.is_v2_expr() && rhs.node.is_v2_expr()
+                lhs.node.is_base_expr() && rhs.node.is_base_expr()
             }
             Self::SumRange { lo, hi, body, .. }
             | Self::Count { lo, hi, body, .. }
             | Self::Forall { lo, hi, body, .. }
             | Self::Exists { lo, hi, body, .. } => {
-                lo.node.is_v2_expr() && hi.node.is_v2_expr() && body.node.is_v2_expr()
+                lo.node.is_base_expr() && hi.node.is_base_expr() && body.node.is_base_expr()
             }
             Self::Ite {
                 cond,
                 then_branch,
                 else_branch,
             } => {
-                cond.node.is_v2_expr()
-                    && then_branch.node.is_v2_expr()
-                    && else_branch.node.is_v2_expr()
+                cond.node.is_base_expr()
+                    && then_branch.node.is_base_expr()
+                    && else_branch.node.is_base_expr()
             }
-            Self::Let { value, body, .. } => value.node.is_v2_expr() && body.node.is_v2_expr(),
+            Self::Let { value, body, .. } => value.node.is_base_expr() && body.node.is_base_expr(),
             _ => false,
         }
     }

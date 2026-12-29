@@ -1,7 +1,7 @@
-# Wrela v3 buyer-ownership + supply-conservation counterpart to v2 `specs/v2/payment_gateway.wrela`.
-# NOTE: `specs/v2/echo_ledger.wrela` and `specs/v2/payment_gateway.wrela` include explicit non-zero
-# initial balances so they satisfy hardened `specNonVacuousInit` while keeping exact v2 ABI layouts
-# (`cas_seed/compiler_v1`, `cas_seed/payment_gateway`). This v3 counterpart adds:
+# Wrela buyer-ownership + supply-conservation counterpart to `specs/machines/payment_gateway.wrela`.
+# NOTE: `specs/machines/echo_ledger.wrela` and `specs/machines/payment_gateway.wrela` include explicit non-zero
+# initial balances so they satisfy hardened `specNonVacuousInit` while keeping exact base ABI layouts
+# (`cas_seed/stage1_compiler`, `cas_seed/payment_gateway`). This extended counterpart adds:
 #   1. Explicit per-seat buyer ownership (`seat_owner : Array<U64>[64]`): `cancel(s, buyer)`
 #      strictly requires `seat_owner[s] == buyer` (prevents unauthorized cancellation & refund theft).
 #   2. Non-tautological value conservation (`sum(bal) == INITIAL_SUPPLY`) initialized at `init`.

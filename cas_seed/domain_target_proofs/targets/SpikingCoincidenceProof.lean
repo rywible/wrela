@@ -8,7 +8,7 @@
 -/
 import WrelaTargets.Isa.Spiking
 
-namespace WrelaV4V5.SpikingCoincidence
+namespace WrelaDomainTargets.SpikingCoincidence
 
 open WrelaTargets.Isa.Spiking
 
@@ -111,4 +111,4 @@ theorem spiking_zero_refractory_runaway_witness (k : Nat) :
       spikesInWindow (stN.fireLog 0) 5 0 = k :=
   zero_refractory_unbounded_burst k
 
-end WrelaV4V5.SpikingCoincidence
+end WrelaDomainTargets.SpikingCoincidence

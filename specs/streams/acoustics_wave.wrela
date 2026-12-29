@@ -1,4 +1,4 @@
-# Wrela v4 Physics-by-Construction specification: 1D wave-equation modal audio DSP stream.
+# Wrela Physics-by-Construction specification: 1D wave-equation modal audio DSP stream.
 # Uses `vocab Acoustics` with exact CFL numerical stability, clamped Dirichlet string
 # endpoints, passive energy conservation, fully constrained 64-sample 24-bit PCM chunk,
 # and a productive real-time 48 kHz sample stream.

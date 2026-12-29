@@ -1,4 +1,4 @@
-# Wrela v4 Physics-by-Construction specification (self-contained, RV64IM ABI-feasible):
+# Wrela Physics-by-Construction specification (self-contained, RV64IM ABI-feasible):
 # Single-pixel fixed-point PBR + Cel-Shaded productive rendering stream.
 #
 # Why `optics_pbr_cel_pixel.wrela` complements `specs/v4/optics_pbr_cel.wrela`:
@@ -132,7 +132,7 @@ deploy optics_pbr_cel_pixel {
 
   critic silhouette_readability {
     label "Perceptual edge contrast score on held-out stylized test scenes"
-    dataset = "held_out_v4_cel_scenes"
+    dataset = "held_out_cel_scenes"
     min_samples = 2000
     confidence >= 95 / 100
     metric edge_clarity_bps = heldout_edge_clarity_bps
@@ -140,7 +140,7 @@ deploy optics_pbr_cel_pixel {
 
   critic temporal_stability {
     label "Anti-flicker temporal consistency score across camera motion sequences"
-    dataset = "held_out_v4_cel_motion"
+    dataset = "held_out_cel_motion"
     min_samples = 2000
     confidence >= 95 / 100
     metric flicker_free_bps = heldout_flicker_free_bps

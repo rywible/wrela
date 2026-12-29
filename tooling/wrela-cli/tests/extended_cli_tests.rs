@@ -57,10 +57,7 @@ fn wrela_bin() -> PathBuf {
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
     let seq = EXT_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = env::temp_dir().join(format!(
-        "wrela_v3_v4_cli_{tag}_{}_{seq}",
-        std::process::id()
-    ));
+    let dir = env::temp_dir().join(format!("wrela_ext_cli_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -348,7 +345,7 @@ machine rmq_pg_worker {
         rmq_summary
             .req_object("ext_metadata")
             .unwrap()
-            .req_bool("is_v3_plus")
+            .req_bool("is_extended")
             .unwrap()
     );
 

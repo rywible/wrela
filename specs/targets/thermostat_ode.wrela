@@ -1,4 +1,4 @@
-# Wrela v5+ specification: exact rational continuous hybrid ODE thermostat with barrier certificate.
+# Wrela specification: exact rational continuous hybrid ODE thermostat with barrier certificate.
 # Uses exact `Rat` / `Real` differential dynamics `d(temp)/dt = K_COOL * (T_AMB - temp) + HEAT_GAIN * u`
 # with zero IEEE-754 floats. Proves safety envelope `[18, 24]` via an exact polynomial
 # barrier certificate `B(temp) = (temp - 18) * (24 - temp) >= 0` AND discrete-sampling-safe

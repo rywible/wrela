@@ -9,7 +9,7 @@
 -/
 import WrelaCore.Core.HyperProbReflect
 
-namespace WrelaV4V5.ZkCommit
+namespace WrelaDomainTargets.ZkCommit
 
 open WrelaCore.Core.HyperProbReflect
 
@@ -46,4 +46,4 @@ theorem zk_leaky_witness_cheat_rejected :
     ¬ ZkWitnessHiding xorSplitRel uniform4Tapes leakyWitnessView :=
   leakyWitnessView_not_zkWitnessHiding
 
-end WrelaV4V5.ZkCommit
+end WrelaDomainTargets.ZkCommit

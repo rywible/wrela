@@ -180,12 +180,12 @@ fn all_58_repo_wrela_files_parse_cleanly() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. ALL 11 v1/v2 specs + ALL 30 v3/v4/v5 specs (41/41) pass check_source
+// 2. ALL 11 base specs + ALL 30 extended specs (41/41) pass check_source
 // ---------------------------------------------------------------------------
 
-// Exact set of 11 classic v1/v2 specifications (which preserve pure v2 mode and
+// Exact set of 11 classic base specifications (which preserve pure v2 mode and
 // `WrelaCore.Constitution.Bridge` challenges after `specs/` domain reorganization).
-const PURE_V2_SPECS: &[&str] = &[
+const PURE_BASE_SPECS: &[&str] = &[
     "array_contains.wrela",
     "binary_search.wrela",
     "dot_product.wrela",
@@ -199,14 +199,14 @@ const PURE_V2_SPECS: &[&str] = &[
     "seats.wrela",
 ];
 
-fn is_pure_v2_spec(path: &Path) -> bool {
+fn is_pure_base_spec(path: &Path) -> bool {
     path.file_name()
         .and_then(|s| s.to_str())
-        .is_some_and(|name| PURE_V2_SPECS.contains(&name))
+        .is_some_and(|name| PURE_BASE_SPECS.contains(&name))
 }
 
 #[test]
-fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
+fn all_41_valid_specs_check_cleanly() {
     let root = repo_root();
     let mut all_files = Vec::new();
     collect_wrela_files(&root.join("specs"), &mut all_files);
@@ -225,7 +225,7 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
     assert_eq!(
         legacy_files.len(),
         39,
-        "expected 11 v1/v2 + 28 legacy v3/v4/v5 = 39 legacy specs under specs/, found {}",
+        "expected 11 base + 28 legacy extended = 39 legacy specs under specs/, found {}",
         legacy_files.len()
     );
     assert!(
@@ -250,8 +250,8 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
         );
     }
 
-    let mut v2_count = 0usize;
-    let mut v3_plus_count = 0usize;
+    let mut base_count = 0usize;
+    let mut ext_count = 0usize;
 
     for (path, src) in &legacy_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
@@ -284,25 +284,25 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
             rel.display()
         );
 
-        if !is_pure_v2_spec(path) {
-            v3_plus_count += 1;
+        if !is_pure_base_spec(path) {
+            ext_count += 1;
             assert!(
-                checked.v3_meta.is_v3_plus,
-                "v3/v4/v5 spec {} must set v3_meta.is_v3_plus",
+                checked.spec_meta.is_extended,
+                "extended spec {} must set spec_meta.is_extended",
                 rel.display()
             );
         } else {
-            v2_count += 1;
+            base_count += 1;
             assert!(
-                !checked.v3_meta.is_v3_plus,
-                "v1/v2 spec {} must preserve pure v2 mode",
+                !checked.spec_meta.is_extended,
+                "base spec {} must preserve pure v2 mode",
                 rel.display()
             );
         }
     }
 
-    assert_eq!(v2_count, 11, "expected 11 v1/v2 specs");
-    assert_eq!(v3_plus_count, 28, "expected 28 legacy v3/v4/v5 specs");
+    assert_eq!(base_count, 11, "expected 11 base specs");
+    assert_eq!(ext_count, 28, "expected 28 legacy extended specs");
 }
 
 // ---------------------------------------------------------------------------
@@ -475,7 +475,7 @@ fn adversarial_static_rejections_linearity_productivity_secrecy_vacuity_budget_f
 // ---------------------------------------------------------------------------
 
 #[test]
-fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
+fn behavior_id_invariance_across_deploy_mutations_on_ext_specs() {
     // 4a. SealedAuction: mutate telemetry, target, budget, and strip deploy entirely
     let auction_base = include_str!("../../../specs/machines/sealed_auction.wrela");
     let auction_tel = auction_base
@@ -607,15 +607,15 @@ fn behavior_id_invariance_across_deploy_mutations_on_v3_v4_v5_specs() {
 
     // 4e. Adding v3 deploy clauses onto a pure v2 spec (`specs/machines/seats.wrela`) MUST leave its
     // v2 BehaviorId 100% bit-for-bit identical while changing DeployId!
-    let seats_v2 = include_str!("../../../specs/machines/seats.wrela");
-    let seats_with_tel = seats_v2.replace(
+    let seats_base = include_str!("../../../specs/machines/seats.wrela");
+    let seats_with_tel = seats_base.replace(
         "budget steps <= 128\n}",
         "budget steps <= 128\n  target(rv64im_zbb)\n  telemetry {\n    retention = 3 days\n    max_size = 512 MiB\n    replays = on_reject\n    sink = local_ring\n  }\n}",
     );
-    let cs_v2 = check_source(seats_v2, DEFAULTS).unwrap();
+    let cs_base = check_source(seats_base, DEFAULTS).unwrap();
     let cs_tel = check_source(&seats_with_tel, DEFAULTS).unwrap();
-    assert_eq!(cs_v2.behavior_id, cs_tel.behavior_id);
-    assert_ne!(cs_v2.deploy_id, cs_tel.deploy_id);
+    assert_eq!(cs_base.behavior_id, cs_tel.behavior_id);
+    assert_ne!(cs_base.deploy_id, cs_tel.deploy_id);
     let tel = cs_tel
         .deploy_telemetry()
         .expect("telemetry config must be extracted on v2+deploy");
@@ -639,9 +639,9 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
     .unwrap();
     assert_eq!(auction.secret_fields(), &["bids"]);
     assert_eq!(auction.secret_word_indices(), &[0]);
-    assert_eq!(auction.v3_meta.recover_steps, Some(1));
-    assert_eq!(auction.v3_meta.target_isa.as_deref(), Some("rv64im_zbb"));
-    assert!(auction.v3_meta.has_hyperproperty);
+    assert_eq!(auction.spec_meta.recover_steps, Some(1));
+    assert_eq!(auction.spec_meta.target_isa.as_deref(), Some("rv64im_zbb"));
+    assert!(auction.spec_meta.has_hyperproperty);
     let a_tel = auction.deploy_telemetry().expect("SealedAuction telemetry");
     assert_eq!(a_tel.retention_secs, 7 * 86_400);
     assert_eq!(a_tel.max_size_bytes, 2 * 1024 * 1024 * 1024);
@@ -656,8 +656,8 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
     .unwrap();
     assert_eq!(enclave.secret_fields(), &["sealed_key"]);
     assert_eq!(enclave.secret_word_indices(), &[0, 1, 2, 3]);
-    assert!(enclave.v3_meta.has_persist_barrier);
-    assert!(enclave.v3_meta.has_hyperproperty);
+    assert!(enclave.spec_meta.has_persist_barrier);
+    assert!(enclave.spec_meta.has_hyperproperty);
 
     // cheri_compartment: `comp_a_mem` (64 words) followed by `comp_b_vault` secret (64 words) -> indices 64..128
     let cheri = check_source(
@@ -670,11 +670,11 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
         cheri.secret_word_indices(),
         &(64..128).collect::<Vec<usize>>()[..]
     );
-    assert_eq!(cheri.v3_meta.target_isa.as_deref(), Some("cheri_rv64"));
+    assert_eq!(cheri.spec_meta.target_isa.as_deref(), Some("cheri_rv64"));
 
     // rmq_pg_worker (authored vocab-import fixture): vocab imports + telemetry
     let worker = check_source(AUTHORED_RMQ_PG_WORKER_FIXTURE, DEFAULTS).unwrap();
-    assert_eq!(worker.v3_meta.vocab_imports, vec!["Postgres", "RabbitMQ"]);
+    assert_eq!(worker.spec_meta.vocab_imports, vec!["Postgres", "RabbitMQ"]);
     let w_tel = worker.deploy_telemetry().expect("rmq_pg_worker telemetry");
     assert_eq!(w_tel.retention_secs, 7 * 86_400);
     assert_eq!(w_tel.max_size_bytes, 1024 * 1024 * 1024);
@@ -697,7 +697,7 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
     )
     .unwrap();
     let topo = bft
-        .v3_meta
+        .spec_meta
         .deploy_topology
         .as_ref()
         .expect("PaymentCluster topology");
@@ -715,13 +715,13 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
         ]
     );
     let opt = bft
-        .v3_meta
+        .spec_meta
         .deploy_optimize
         .as_ref()
         .expect("PaymentCluster optimize");
     assert!(opt.is_pareto);
     assert_eq!(opt.goals.len(), 3);
-    assert!(bft.v3_meta.has_critic);
+    assert!(bft.spec_meta.has_critic);
 
     // baremetal_virtio_os: extern port metadata + linear type + target
     let os = check_source(
@@ -730,46 +730,46 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
     )
     .unwrap();
     assert!(
-        os.v3_meta
+        os.spec_meta
             .linear_types
             .contains(&"VirtioDmaDesc".to_string())
     );
-    assert_eq!(os.v3_meta.extern_ports.len(), 1);
-    assert_eq!(os.v3_meta.extern_ports[0].name, "rv64_virt_mmio");
-    assert_eq!(os.v3_meta.extern_ports[0].assumptions.len(), 3);
-    assert_eq!(os.v3_meta.target_isa.as_deref(), Some("rv64_priv"));
+    assert_eq!(os.spec_meta.extern_ports.len(), 1);
+    assert_eq!(os.spec_meta.extern_ports[0].name, "rv64_virt_mmio");
+    assert_eq!(os.spec_meta.extern_ports[0].assumptions.len(), 3);
+    assert_eq!(os.spec_meta.target_isa.as_deref(), Some("rv64_priv"));
 
-    // Additional v3/v4/v5 metadata spot checks
+    // Additional extended metadata spot checks
     let dbsp = check_source(
         include_str!("../../../specs/streams/dbsp_running_sum.wrela"),
         DEFAULTS,
     )
     .unwrap();
-    assert!(dbsp.v3_meta.productive_stream);
-    assert_eq!(dbsp.v3_meta.delta_len_budget, Some(256));
+    assert!(dbsp.spec_meta.productive_stream);
+    assert_eq!(dbsp.spec_meta.delta_len_budget, Some(256));
 
     let ode = check_source(
         include_str!("../../../specs/targets/thermostat_ode.wrela"),
         DEFAULTS,
     )
     .unwrap();
-    assert!(ode.v3_meta.has_ode);
-    assert_eq!(ode.v3_meta.target_isa.as_deref(), Some("hybrid_ode"));
+    assert!(ode.spec_meta.has_ode);
+    assert_eq!(ode.spec_meta.target_isa.as_deref(), Some("hybrid_ode"));
 
     let rev = check_source(
         include_str!("../../../specs/targets/reversible_swap.wrela"),
         DEFAULTS,
     )
     .unwrap();
-    assert_eq!(rev.v3_meta.erased_bits_budget, Some(0));
+    assert_eq!(rev.spec_meta.erased_bits_budget, Some(0));
 
     let qbdj = check_source(
         include_str!("../../../specs/targets/quantum_bell_dj.wrela"),
         DEFAULTS,
     )
     .unwrap();
-    assert_eq!(qbdj.v3_meta.queries_budget, Some(1));
-    assert_eq!(qbdj.v3_meta.target_isa.as_deref(), Some("quantum"));
+    assert_eq!(qbdj.spec_meta.queries_budget, Some(1));
+    assert_eq!(qbdj.spec_meta.target_isa.as_deref(), Some("quantum"));
 }
 
 // ---------------------------------------------------------------------------
@@ -992,7 +992,7 @@ fn audit_h_c1_m5_span_free_deploy_id_and_declassify_expr() {
 }
 
 #[test]
-fn audit_h_c2_m2_behavior_id_collisions_spawns_v3_child_entropy_vocab() {
+fn behavior_id_collisions_spawns_ext_child_entropy_vocab() {
     // C2: Mutating a `spawn`ed machine's guard/body MUST change BehaviorId!
     let spawn_a = r#"
         machine worker {
@@ -1018,7 +1018,7 @@ fn audit_h_c2_m2_behavior_id_collisions_spawns_v3_child_entropy_vocab() {
     );
 
     // M2: Child BehaviorId of a v3 machine inside `compose` MUST equal its standalone v3 BehaviorId!
-    let standalone_v3 = r#"
+    let standalone_ext = r#"
         machine worker {
           state durable count : U64 = 0
           on step(x : U64) -> Result<U64, Reject> {
@@ -1028,11 +1028,11 @@ fn audit_h_c2_m2_behavior_id_collisions_spawns_v3_child_entropy_vocab() {
           }
         }
     "#;
-    let composed_v3 = format!(
-        "{standalone_v3}\ncompose sys {{\n  use w : worker\n  expose on step(x : U64) -> w.step(x)\n}}"
+    let composed_ext = format!(
+        "{standalone_ext}\ncompose sys {{\n  use w : worker\n  expose on step(x : U64) -> w.step(x)\n}}"
     );
-    let c_solo = check_source(standalone_v3, DEFAULTS).unwrap();
-    let c_comp = check_source(&composed_v3, DEFAULTS).unwrap();
+    let c_solo = check_source(standalone_ext, DEFAULTS).unwrap();
+    let c_comp = check_source(&composed_ext, DEFAULTS).unwrap();
     let LoweredSpec::Compose(ref comp) = c_comp.lowered else {
         panic!("expected compose");
     };
@@ -1844,15 +1844,15 @@ fn audit_h_h2_l3_hex_floats_float_tokens_control_bytes() {
 
 #[test]
 fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
-    // H3: Adding `label` inside a pure v2 `deploy` block MUST NOT change DeployId or flip is_v3_plus!
-    let seats_v2 = include_str!("../../../specs/machines/seats.wrela");
-    let seats_labeled_deploy = seats_v2.replace(
+    // H3: Adding `label` inside a pure v2 `deploy` block MUST NOT change DeployId or flip is_extended!
+    let seats_base = include_str!("../../../specs/machines/seats.wrela");
+    let seats_labeled_deploy = seats_base.replace(
         "deploy seats {\n",
         "deploy seats {\n  label \"ops deployment comment\"\n",
     );
-    let c1 = check_source(seats_v2, DEFAULTS).unwrap();
+    let c1 = check_source(seats_base, DEFAULTS).unwrap();
     let c2 = check_source(&seats_labeled_deploy, DEFAULTS).unwrap();
-    assert!(!c2.v3_meta.is_v3_plus);
+    assert!(!c2.spec_meta.is_extended);
     assert_eq!(c1.behavior_id, c2.behavior_id);
     assert_eq!(c1.deploy_id, c2.deploy_id);
 
@@ -2048,12 +2048,12 @@ fn audit_h_h3_h4_h5_m6_l1_l2_deploy_wire_and_validation() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Lossless v3/v4/v5 Behavioral Lowering (`LoweredExtendedSpec` + `DeployBudgetV3Spec`)
+// 8. Lossless extended Behavioral Lowering (`LoweredExtendedSpec` + `DeployBudgetSpec`)
 //    and `Wrela.Constitution.V3Semantics` Lean 4 Emission
 // ---------------------------------------------------------------------------
 
 #[test]
-fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges() {
+fn all_27_executable_ext_specs_lower_losslessly_and_emit_ext_lean_challenges() {
     let root = repo_root();
     let mut valid_files = Vec::new();
     collect_wrela_files(&root.join("specs"), &mut valid_files);
@@ -2062,9 +2062,9 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
     let dummy_words = [0x0000_8067u32];
     let dummy_cost = CostBound::from_linear(4, 16, 2, 8, 1, 4, 0, 0);
 
-    let mut v2_count = 0usize;
+    let mut base_count = 0usize;
     let mut vocab_count = 0usize;
-    let mut exec_v3_count = 0usize;
+    let mut exec_ext_count = 0usize;
 
     let mut seen_kinds = [false; 7]; // pure, machine, stream, relate, protocol, compose, crn
 
@@ -2078,71 +2078,71 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         let checked = check_source(&src, DEFAULTS)
             .unwrap_or_else(|e| panic!("check_source failed on {rel_str}: {e}"));
 
-        if is_pure_v2_spec(path) {
-            // Pure v2 specs: `lowered_v3` and `deploy_budget_v3` MUST be `None`,
+        if is_pure_base_spec(path) {
+            // Pure v2 specs: `lowered_spec` and `deploy_budget` MUST be `None`,
             // and v2 `emit_challenge_lean` MUST remain 100% unchanged!
-            v2_count += 1;
+            base_count += 1;
             assert!(
-                checked.lowered_v3.is_none(),
-                "pure v2 spec {rel_str} must keep lowered_v3 == None"
+                checked.lowered_spec.is_none(),
+                "pure v2 spec {rel_str} must keep lowered_spec == None"
             );
             assert!(
-                checked.deploy_budget_v3.is_none(),
-                "pure v2 spec {rel_str} must keep deploy_budget_v3 == None"
+                checked.deploy_budget.is_none(),
+                "pure v2 spec {rel_str} must keep deploy_budget == None"
             );
-            let v2_chal = checked
+            let base_chal = checked
                 .emit_challenge_lean(&dummy_words, &dummy_cost)
                 .unwrap_or_else(|e| panic!("v2 emit_challenge_lean failed on {rel_str}: {e}"));
-            assert!(v2_chal.contains("import WrelaCore.Constitution.Bridge"));
-            assert!(v2_chal.contains("WrelaCore.Constitution.TotalCorrect"));
+            assert!(base_chal.contains("import WrelaCore.Constitution.Bridge"));
+            assert!(base_chal.contains("WrelaCore.Constitution.TotalCorrect"));
             assert!(
                 checked
-                    .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+                    .emit_ext_challenge_lean(&dummy_words, &dummy_cost)
                     .is_err(),
                 "pure v2 spec {rel_str} must not emit v3 Challenge.lean via CheckedSpec"
             );
             continue;
         }
 
-        if checked.v3_meta.spec_kind == ExtendedSpecKind::Vocab {
-            // Vocab-only libraries: `check_source` succeeds, `lowered_v3` is `None`,
-            // and `emit_v3_challenge_lean` / `lower_v3_file` reject them cleanly!
+        if checked.spec_meta.spec_kind == ExtendedSpecKind::Vocab {
+            // Vocab-only libraries: `check_source` succeeds, `lowered_spec` is `None`,
+            // and `emit_ext_challenge_lean` / `lower_ext_file` reject them cleanly!
             vocab_count += 1;
             assert!(
-                checked.lowered_v3.is_none(),
-                "vocab-only file {rel_str} must have lowered_v3 == None"
+                checked.lowered_spec.is_none(),
+                "vocab-only file {rel_str} must have lowered_spec == None"
             );
             assert!(
-                checked.deploy_budget_v3.is_none(),
-                "vocab-only file {rel_str} must have deploy_budget_v3 == None"
+                checked.deploy_budget.is_none(),
+                "vocab-only file {rel_str} must have deploy_budget == None"
             );
             assert!(
                 checked
-                    .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+                    .emit_ext_challenge_lean(&dummy_words, &dummy_cost)
                     .is_err(),
-                "vocab-only file {rel_str} must reject emit_v3_challenge_lean"
+                "vocab-only file {rel_str} must reject emit_ext_challenge_lean"
             );
             assert!(
-                checked.emit_v3_refute_challenge_lean().is_err(),
-                "vocab-only file {rel_str} must reject emit_v3_refute_challenge_lean"
+                checked.emit_ext_refute_challenge_lean().is_err(),
+                "vocab-only file {rel_str} must reject emit_ext_refute_challenge_lean"
             );
             assert!(
-                lower_v3_file(&checked.ast, &checked.v3_meta, &checked.lowered, None).is_err(),
-                "vocab-only file {rel_str} must be rejected by lower_v3_file"
+                lower_ext_file(&checked.ast, &checked.spec_meta, &checked.lowered, None).is_err(),
+                "vocab-only file {rel_str} must be rejected by lower_ext_file"
             );
             continue;
         }
 
-        // Executable v3/v4/v5 spec: MUST have lossless non-empty `lowered_v3` AND `deploy_budget_v3`!
-        exec_v3_count += 1;
+        // Executable extended spec: MUST have lossless non-empty `lowered_spec` AND `deploy_budget`!
+        exec_ext_count += 1;
         let v3 = checked
-            .lowered_v3
+            .lowered_spec
             .as_ref()
-            .unwrap_or_else(|| panic!("executable v3+ spec {rel_str} missing lowered_v3"));
+            .unwrap_or_else(|| panic!("executable v3+ spec {rel_str} missing lowered_spec"));
         let deploy = checked
-            .deploy_budget_v3
+            .deploy_budget
             .as_ref()
-            .unwrap_or_else(|| panic!("executable v3+ spec {rel_str} missing deploy_budget_v3"));
+            .unwrap_or_else(|| panic!("executable v3+ spec {rel_str} missing deploy_budget"));
 
         assert!(
             v3.has_non_empty_behavior(),
@@ -2150,7 +2150,7 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         );
         assert!(
             deploy.is_valid(),
-            "executable v3+ spec {rel_str} produced invalid DeployBudgetV3Spec"
+            "executable v3+ spec {rel_str} produced invalid DeployBudgetSpec"
         );
         assert_eq!(v3.name(), checked.name());
 
@@ -2239,12 +2239,12 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         }
 
         // Emit Challenge.lean and Refute Challenge.lean via BOTH free functions and CheckedSpec methods.
-        let spec_lean = emit_v3_spec_lean(v3);
-        let deploy_lean = emit_v3_deploy_budget_lean(deploy);
-        let chal = emit_v3_challenge_lean(v3, deploy, &dummy_words, &dummy_cost)
-            .unwrap_or_else(|e| panic!("emit_v3_challenge_lean failed on {rel_str}: {e}"));
+        let spec_lean = emit_ext_spec_lean(v3);
+        let deploy_lean = emit_ext_deploy_budget_lean(deploy);
+        let chal = emit_ext_challenge_lean(v3, deploy, &dummy_words, &dummy_cost)
+            .unwrap_or_else(|e| panic!("emit_ext_challenge_lean failed on {rel_str}: {e}"));
         let chal_via_method = checked
-            .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+            .emit_ext_challenge_lean(&dummy_words, &dummy_cost)
             .unwrap();
         assert_eq!(chal, chal_via_method);
 
@@ -2260,7 +2260,7 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         assert!(chal.contains("WrelaCore.Constitution.ExtendedSpec.NonVacuousExt ("));
         assert!(chal.contains(&spec_lean));
         assert!(chal.contains(&deploy_lean));
-        // Audit-J1 global invariants across all 27 executable v3/v4/v5 specs:
+        // Audit-J1 global invariants across all 27 executable extended specs:
         assert!(
             !spec_lean.contains("ExtType.entropy 0"),
             "{rel_str}: unsized Entropy must lower to canonical 16 words, never 0"
@@ -2274,17 +2274,17 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         );
         assert!(
             deploy_lean.contains("expectedStepBudget := "),
-            "{rel_str}: DeployBudgetV3Spec must emit expectedStepBudget"
+            "{rel_str}: DeployBudgetSpec must emit expectedStepBudget"
         );
 
-        let refute = emit_v3_refute_challenge_lean(v3);
-        assert_eq!(refute, checked.emit_v3_refute_challenge_lean().unwrap());
+        let refute = emit_ext_refute_challenge_lean(v3);
+        assert_eq!(refute, checked.emit_ext_refute_challenge_lean().unwrap());
         assert!(refute.starts_with("import WrelaCore.Constitution.ExtendedSpec\n"));
         assert!(refute.contains("theorem spec_impossible :"));
         assert!(refute.contains("WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt ("));
         assert!(refute.contains(&spec_lean));
 
-        if let Ok(dump_dir) = std::env::var("WRELA_DUMP_V3_CHALLENGES") {
+        if let Ok(dump_dir) = std::env::var("WRELA_DUMP_EXT_CHALLENGES") {
             let dump_path = std::path::Path::new(&dump_dir);
             let _ = fs::create_dir_all(dump_path);
             let stem = rel_str.replace(['/', '.'], "_");
@@ -2293,11 +2293,11 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         }
     }
 
-    assert_eq!(v2_count, 11, "expected 11 pure v2 specs");
+    assert_eq!(base_count, 11, "expected 11 pure v2 specs");
     assert_eq!(vocab_count, 3, "expected 3 vocab-only libraries");
     assert_eq!(
-        exec_v3_count, 25,
-        "expected 25 legacy executable v3/v4/v5 specs"
+        exec_ext_count, 25,
+        "expected 25 legacy executable extended specs"
     );
     assert!(
         seen_kinds.iter().all(|&b| b),
@@ -2306,7 +2306,7 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
 }
 
 #[test]
-fn v3_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
+fn ext_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
     let dummy_words = [0x0000_8067u32];
     let dummy_cost = CostBound::from_linear(0, 1, 0, 0, 0, 1, 0, 0);
 
@@ -2318,14 +2318,14 @@ fn v3_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
     )
     .expect("check optics_pbr_cel.wrela");
     let optics_chal = optics
-        .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+        .emit_ext_challenge_lean(&dummy_words, &dummy_cost)
         .expect("emit optics challenge");
     assert!(optics_chal.contains(
         "import WrelaCore.Constitution.ExtendedSpec\nimport WrelaTargets.Domains.PhysicsBridge\n"
     ));
     assert!(optics_chal.contains("WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks := sorry"));
     assert!(!optics_chal.contains("WrelaTargets.Domains.PopulationCrn"));
-    let optics_refute = optics.emit_v3_refute_challenge_lean().unwrap();
+    let optics_refute = optics.emit_ext_refute_challenge_lean().unwrap();
     assert!(optics_refute.contains("import WrelaTargets.Domains.PhysicsBridge\n"));
     assert!(
         optics_refute.contains("WrelaTargets.Domains.PhysicsBridge.physicsDomainHooks := sorry")
@@ -2339,14 +2339,14 @@ fn v3_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
     )
     .expect("check crn_majority.wrela");
     let crn_chal = crn
-        .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+        .emit_ext_challenge_lean(&dummy_words, &dummy_cost)
         .expect("emit crn challenge");
     assert!(crn_chal.contains(
         "import WrelaCore.Constitution.ExtendedSpec\nimport WrelaTargets.Domains.PopulationCrn\n"
     ));
     assert!(crn_chal.contains("WrelaTargets.Domains.PopulationCrn.crnDomainHooks := sorry"));
     assert!(!crn_chal.contains("WrelaTargets.Domains.PhysicsBridge"));
-    let crn_refute = crn.emit_v3_refute_challenge_lean().unwrap();
+    let crn_refute = crn.emit_ext_refute_challenge_lean().unwrap();
     assert!(crn_refute.contains("import WrelaTargets.Domains.PopulationCrn\n"));
     assert!(crn_refute.contains("WrelaTargets.Domains.PopulationCrn.crnDomainHooks := sorry"));
 
@@ -2358,7 +2358,7 @@ fn v3_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
     )
     .expect("check fixed_sqrt.wrela");
     let core_chal = core
-        .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
+        .emit_ext_challenge_lean(&dummy_words, &dummy_cost)
         .expect("emit core challenge");
     assert!(core_chal.starts_with("import WrelaCore.Constitution.ExtendedSpec\n\n"));
     assert!(!core_chal.contains("WrelaTargets"));
@@ -2366,14 +2366,14 @@ fn v3_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
 }
 
 #[test]
-fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
+fn ext_spec_lean_detailed_clause_preservation_across_all_constructs() {
     // 1. Pure with causalDo + hyperField + entropies (causal_pricing.wrela)
     let causal = check_source(
         include_str!("../../../specs/algorithms/causal_pricing.wrela"),
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Pure(ref cp) = *causal.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref cp) = *causal.lowered_spec.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(cp.inputs.len(), 4);
@@ -2382,7 +2382,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(cp.requires.len(), 4);
     assert_eq!(cp.ensures.len(), 2);
     assert_eq!(cp.hypers.len(), 2);
-    let causal_lean = causal.emit_v3_spec_lean().unwrap();
+    let causal_lean = causal.emit_ext_spec_lean().unwrap();
     assert!(causal_lean.contains("ExtExpr.causalDo"));
     assert!(causal_lean.contains("ExtExpr.hyperField"));
 
@@ -2392,7 +2392,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Machine(ref am) = *auction.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref am) = *auction.lowered_spec.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(am.states.len(), 3);
@@ -2401,7 +2401,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(am.recovers[0].steps, 1);
     assert_eq!(am.hypers.len(), 1);
     assert_eq!(am.handlers.len(), 2);
-    let auction_lean = auction.emit_v3_spec_lean().unwrap();
+    let auction_lean = auction.emit_ext_spec_lean().unwrap();
     assert!(auction_lean.contains("ExtSecrecy.sec"));
     assert!(auction_lean.contains("ExtStmt.declassify"));
 
@@ -2411,12 +2411,12 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Machine(ref em) = *enclave.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref em) = *enclave.lowered_spec.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(em.hypers.len(), 1);
     assert_eq!(em.handlers.len(), 3);
-    let enclave_lean = enclave.emit_v3_spec_lean().unwrap();
+    let enclave_lean = enclave.emit_ext_spec_lean().unwrap();
     assert!(enclave_lean.contains("ExtStmt.persistBarrier"));
     assert!(enclave_lean.contains("ExtExpr.hyperField"));
 
@@ -2426,14 +2426,14 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Machine(ref om) = *os.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref om) = *os.lowered_spec.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(om.extern_ports.len(), 1);
     assert_eq!(om.extern_ports[0].name, "rv64_virt_mmio");
     assert_eq!(om.extern_ports[0].assumptions.len(), 3);
     assert!(
-        os.emit_v3_spec_lean()
+        os.emit_ext_spec_lean()
             .unwrap()
             .contains("uart_lsr_tx_empty_bit")
     );
@@ -2444,13 +2444,17 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Machine(ref sm) = *stab.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref sm) = *stab.lowered_spec.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(sm.recovers.len(), 1);
     assert_eq!(sm.recovers[0].steps, 2);
     assert_eq!(sm.recovers[0].via_handler.as_deref(), Some("scrub"));
-    assert!(stab.emit_v3_spec_lean().unwrap().contains("ExtStmt.ifElse"));
+    assert!(
+        stab.emit_ext_spec_lean()
+            .unwrap()
+            .contains("ExtStmt.ifElse")
+    );
 
     // 6. Pure with inductive predicate lowered into defs (graph_shortest_path.wrela)
     let gsp = check_source(
@@ -2458,7 +2462,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Pure(ref gp) = *gsp.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref gp) = *gsp.lowered_spec.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(gp.defs.len(), 1);
@@ -2472,12 +2476,12 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Relate(ref rr) = *rle.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Relate(ref rr) = *rle.lowered_spec.as_ref().unwrap() else {
         panic!("expected Relate");
     };
     assert_eq!(rr.ensures.len(), 3);
     assert_eq!(rr.roundtrips.len(), 2);
-    let rle_dep = rle.deploy_budget_v3.unwrap();
+    let rle_dep = rle.deploy_budget.unwrap();
     assert_eq!(rle_dep.encode_step_budget.unwrap().lin_num, 24);
     assert_eq!(rle_dep.encode_step_budget.unwrap().const_val, 64);
     assert_eq!(rle_dep.decode_step_budget.unwrap().lin_num, 24);
@@ -2489,7 +2493,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let rsel_dep = rsel.deploy_budget_v3.unwrap();
+    let rsel_dep = rsel.deploy_budget.unwrap();
     assert_eq!(rsel_dep.step_budget.quad_mul, 4);
     assert_eq!(rsel_dep.expected_steps_num, Some(12 * 1024 + 32));
     assert_eq!(rsel_dep.expected_steps_den, Some(1));
@@ -2500,7 +2504,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Compose(ref bc) = *bft.lowered_spec.as_ref().unwrap() else {
         panic!("expected Compose");
     };
     assert!(bc.is_async);
@@ -2518,7 +2522,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Crn(ref cs) = *crn.lowered_spec.as_ref().unwrap() else {
         panic!("expected Crn");
     };
     assert_eq!(cs.populations.len(), 1);
@@ -2526,7 +2530,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
     assert_eq!(cs.states.len(), 2);
     assert_eq!(cs.invariants.len(), 6);
     assert_eq!(cs.handlers.len(), 2);
-    let crn_dep = crn.deploy_budget_v3.unwrap();
+    let crn_dep = crn.deploy_budget.unwrap();
     assert_eq!(crn_dep.expected_steps_num, Some(4 * 64 * 6));
     assert_eq!(crn_dep.expected_steps_den, Some(1));
 
@@ -2536,7 +2540,7 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Protocol(ref ep) = *escrow.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Protocol(ref ep) = *escrow.lowered_spec.as_ref().unwrap() else {
         panic!("expected Protocol");
     };
     assert_eq!(ep.roles, vec!["Buyer", "Seller", "Escrow"]);
@@ -2553,21 +2557,21 @@ fn v3_spec_lean_detailed_clause_preservation_across_all_constructs() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Pure(ref zp) = *zk.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref zp) = *zk.lowered_spec.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(zp.defs.len(), 6);
     assert_eq!(zp.ensures.len(), 5);
     assert_eq!(zp.hypers.len(), 1);
     assert!(
-        zk.emit_v3_spec_lean()
+        zk.emit_ext_spec_lean()
             .unwrap()
             .contains("ExtExpr.forallTyped")
     );
 }
 
 #[test]
-fn v3_spec_lean_strict_deploy_and_label_invariance() {
+fn ext_spec_lean_strict_deploy_and_label_invariance() {
     // 1. Machine deploy mutations: budget, target, telemetry, stripping deploy, and label prose
     let auction_base = include_str!("../../../specs/machines/sealed_auction.wrela");
     let auction_budget = auction_base.replace("budget steps <= 256", "budget steps <= 1024");
@@ -2583,8 +2587,8 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     );
 
     let c_base = check_source(auction_base, DEFAULTS).unwrap();
-    let base_v3_lean = c_base.emit_v3_spec_lean().unwrap();
-    let base_dep_lean = c_base.emit_v3_deploy_budget_lean().unwrap();
+    let base_ext_lean = c_base.emit_ext_spec_lean().unwrap();
+    let base_dep_lean = c_base.emit_ext_deploy_budget_lean().unwrap();
 
     for (label, mutated) in [
         ("budget", auction_budget.as_str()),
@@ -2595,17 +2599,17 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     ] {
         let c_mut = check_source(mutated, DEFAULTS).unwrap();
         assert_eq!(
-            base_v3_lean,
-            c_mut.emit_v3_spec_lean().unwrap(),
-            "mutating {label} MUST leave emit_v3_spec_lean 100% bit-for-bit identical"
+            base_ext_lean,
+            c_mut.emit_ext_spec_lean().unwrap(),
+            "mutating {label} MUST leave emit_ext_spec_lean 100% bit-for-bit identical"
         );
-        assert_eq!(c_base.lowered_v3, c_mut.lowered_v3);
+        assert_eq!(c_base.lowered_spec, c_mut.lowered_spec);
     }
-    // Budget mutation MUST change emit_v3_deploy_budget_lean and DeployId!
+    // Budget mutation MUST change emit_ext_deploy_budget_lean and DeployId!
     let c_budget = check_source(&auction_budget, DEFAULTS).unwrap();
     assert_ne!(
         base_dep_lean,
-        c_budget.emit_v3_deploy_budget_lean().unwrap()
+        c_budget.emit_ext_deploy_budget_lean().unwrap()
     );
     assert_ne!(c_base.deploy_id, c_budget.deploy_id);
     // Target / telemetry mutations MUST change DeployId!
@@ -2632,19 +2636,19 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     let co_critic = check_source(&opt_critic, DEFAULTS).unwrap();
 
     assert_eq!(
-        co_base.emit_v3_spec_lean().unwrap(),
-        co_within.emit_v3_spec_lean().unwrap(),
-        "mutating stream `within B steps` MUST leave emit_v3_spec_lean bit-identical"
+        co_base.emit_ext_spec_lean().unwrap(),
+        co_within.emit_ext_spec_lean().unwrap(),
+        "mutating stream `within B steps` MUST leave emit_ext_spec_lean bit-identical"
     );
     assert_ne!(
-        co_base.emit_v3_deploy_budget_lean().unwrap(),
-        co_within.emit_v3_deploy_budget_lean().unwrap(),
-        "mutating stream `within B steps` MUST change emit_v3_deploy_budget_lean"
+        co_base.emit_ext_deploy_budget_lean().unwrap(),
+        co_within.emit_ext_deploy_budget_lean().unwrap(),
+        "mutating stream `within B steps` MUST change emit_ext_deploy_budget_lean"
     );
     assert_eq!(
-        co_base.emit_v3_spec_lean().unwrap(),
-        co_critic.emit_v3_spec_lean().unwrap(),
-        "mutating critic/optimize/deadline/jitter MUST leave emit_v3_spec_lean bit-identical"
+        co_base.emit_ext_spec_lean().unwrap(),
+        co_critic.emit_ext_spec_lean().unwrap(),
+        "mutating critic/optimize/deadline/jitter MUST leave emit_ext_spec_lean bit-identical"
     );
     assert_ne!(co_base.deploy_id, co_critic.deploy_id);
 
@@ -2658,13 +2662,13 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     let cb_base = check_source(bft_base, DEFAULTS).unwrap();
     let cb_mut = check_source(&bft_mut, DEFAULTS).unwrap();
     assert_eq!(
-        cb_base.emit_v3_spec_lean().unwrap(),
-        cb_mut.emit_v3_spec_lean().unwrap(),
-        "mutating compose topology/budget/effects/optimize MUST leave emit_v3_spec_lean bit-identical"
+        cb_base.emit_ext_spec_lean().unwrap(),
+        cb_mut.emit_ext_spec_lean().unwrap(),
+        "mutating compose topology/budget/effects/optimize MUST leave emit_ext_spec_lean bit-identical"
     );
     assert_ne!(
-        cb_base.emit_v3_deploy_budget_lean().unwrap(),
-        cb_mut.emit_v3_deploy_budget_lean().unwrap()
+        cb_base.emit_ext_deploy_budget_lean().unwrap(),
+        cb_mut.emit_ext_deploy_budget_lean().unwrap()
     );
     assert_ne!(cb_base.deploy_id, cb_mut.deploy_id);
 
@@ -2677,12 +2681,12 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     let cr_base = check_source(rle_base, DEFAULTS).unwrap();
     let cr_mut = check_source(&rle_mut, DEFAULTS).unwrap();
     assert_eq!(
-        cr_base.emit_v3_spec_lean().unwrap(),
-        cr_mut.emit_v3_spec_lean().unwrap()
+        cr_base.emit_ext_spec_lean().unwrap(),
+        cr_mut.emit_ext_spec_lean().unwrap()
     );
     assert_ne!(
-        cr_base.emit_v3_deploy_budget_lean().unwrap(),
-        cr_mut.emit_v3_deploy_budget_lean().unwrap()
+        cr_base.emit_ext_deploy_budget_lean().unwrap(),
+        cr_mut.emit_ext_deploy_budget_lean().unwrap()
     );
 
     // 5. Extern port `assume "label": expr` MUST emit formal expr (over external hardware symbols,
@@ -2703,8 +2707,8 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
     let ext_b = ext_a.replace("untrusted label alpha", "COMPLETELY DIFFERENT FAKE PROSE");
     let cea = check_source(ext_a, DEFAULTS).unwrap();
     let ceb = check_source(&ext_b, DEFAULTS).unwrap();
-    let lean_a = cea.emit_v3_spec_lean().unwrap();
-    let lean_b = ceb.emit_v3_spec_lean().unwrap();
+    let lean_a = cea.emit_ext_spec_lean().unwrap();
+    let lean_b = ceb.emit_ext_spec_lean().unwrap();
     assert_eq!(lean_a, lean_b);
     assert!(!lean_a.contains("untrusted label alpha"));
     assert!(!lean_b.contains("COMPLETELY DIFFERENT"));
@@ -2713,11 +2717,11 @@ fn v3_spec_lean_strict_deploy_and_label_invariance() {
 }
 
 #[test]
-fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exact() {
-    // Fail-closed: `emit_v3_challenge_lean` rejects hollow PureSpec (empty ensures),
+fn ext_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_base_bit_exact() {
+    // Fail-closed: `emit_ext_challenge_lean` rejects hollow PureSpec (empty ensures),
     // hollow MachineSpec (empty handlers), empty candidate_words, oversized candidate_words,
-    // and invalid CostBound / DeployBudgetV3Spec denominators!
-    let valid_deploy = DeployBudgetV3Spec {
+    // and invalid CostBound / DeployBudgetSpec denominators!
+    let valid_deploy = DeployBudgetSpec {
         step_budget: BudgetExpr::constant(64),
         max_effects: 0,
         stream_within_steps: None,
@@ -2729,20 +2733,20 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
     };
     let valid_cost = CostBound::from_linear(1, 8, 0, 4, 0, 2, 0, 0);
 
-    let hollow_pure = LoweredExtendedSpec::Pure(LoweredV3PureSpec {
+    let hollow_pure = LoweredExtendedSpec::Pure(LoweredExtPureSpec {
         name: "hollow".to_string(),
         params: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),
         defs: Vec::new(),
         vocabs: Vec::new(),
-        inputs: vec![LoweredV3VarDecl {
+        inputs: vec![LoweredExtVarDecl {
             name: "x".to_string(),
-            ty: LoweredV3Type::U64,
+            ty: LoweredExtType::U64,
         }],
-        outputs: vec![LoweredV3VarDecl {
+        outputs: vec![LoweredExtVarDecl {
             name: "y".to_string(),
-            ty: LoweredV3Type::U64,
+            ty: LoweredExtType::U64,
         }],
         entropies: Vec::new(),
         requires: Vec::new(),
@@ -2751,11 +2755,11 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
         hypers: Vec::new(),
     });
     assert!(matches!(
-        emit_v3_challenge_lean(&hollow_pure, &valid_deploy, &[0x0000_8067], &valid_cost),
+        emit_ext_challenge_lean(&hollow_pure, &valid_deploy, &[0x0000_8067], &valid_cost),
         Err(SpecError::VacuousSpec { .. })
     ));
 
-    let hollow_machine = LoweredExtendedSpec::Machine(LoweredV3MachineSpec {
+    let hollow_machine = LoweredExtendedSpec::Machine(LoweredExtMachineSpec {
         name: "hollow_m".to_string(),
         params: Vec::new(),
         structs: Vec::new(),
@@ -2772,37 +2776,37 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
         handlers: Vec::new(),
     });
     assert!(matches!(
-        emit_v3_challenge_lean(&hollow_machine, &valid_deploy, &[0x0000_8067], &valid_cost),
+        emit_ext_challenge_lean(&hollow_machine, &valid_deploy, &[0x0000_8067], &valid_cost),
         Err(SpecError::VacuousSpec { .. })
     ));
 
-    let real_v3 = check_source(
+    let real_ext = check_source(
         include_str!("../../../specs/algorithms/fixed_sqrt.wrela"),
         DEFAULTS,
     )
     .unwrap();
-    let v3_spec = real_v3.lowered_v3.as_ref().unwrap();
-    let v3_deploy = real_v3.deploy_budget_v3.as_ref().unwrap();
+    let ext_spec = real_ext.lowered_spec.as_ref().unwrap();
+    let ext_deploy = real_ext.deploy_budget.as_ref().unwrap();
 
     // Empty words rejected
     assert!(matches!(
-        emit_v3_challenge_lean(v3_spec, v3_deploy, &[], &valid_cost),
+        emit_ext_challenge_lean(ext_spec, ext_deploy, &[], &valid_cost),
         Err(SpecError::InvalidProgram { .. })
     ));
-    // Oversized words (> MAX_V3_PROGRAM_WORDS) rejected
-    let too_big = vec![0x0000_0013u32; MAX_V3_PROGRAM_WORDS + 1];
+    // Oversized words (> MAX_EXT_PROGRAM_WORDS) rejected
+    let too_big = vec![0x0000_0013u32; MAX_EXT_PROGRAM_WORDS + 1];
     assert!(matches!(
-        emit_v3_challenge_lean(v3_spec, v3_deploy, &too_big, &valid_cost),
+        emit_ext_challenge_lean(ext_spec, ext_deploy, &too_big, &valid_cost),
         Err(SpecError::InvalidProgram { .. })
     ));
     // Zero-denominator expectedStepsDen rejected
-    let bad_deploy = DeployBudgetV3Spec {
+    let bad_deploy = DeployBudgetSpec {
         expected_steps_num: Some(10),
         expected_steps_den: Some(0),
-        ..*v3_deploy
+        ..*ext_deploy
     };
     assert!(matches!(
-        emit_v3_challenge_lean(v3_spec, &bad_deploy, &[0x0000_8067], &valid_cost),
+        emit_ext_challenge_lean(ext_spec, &bad_deploy, &[0x0000_8067], &valid_cost),
         Err(SpecError::InvalidCostBound { .. })
     ));
 }
@@ -2812,32 +2816,32 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
 //    (C1 #2, C3 #2/#3, H4 #1/#5, H5 #2/#3, H6, M2, M3, M5, L1)
 // ---------------------------------------------------------------------------
 
-fn expr_contains(e: &LoweredV3Expr, pred: &dyn Fn(&LoweredV3Expr) -> bool) -> bool {
+fn expr_contains(e: &LoweredExtExpr, pred: &dyn Fn(&LoweredExtExpr) -> bool) -> bool {
     if pred(e) {
         return true;
     }
     match e {
-        LoweredV3Expr::Old(inner)
-        | LoweredV3Expr::UnOp { expr: inner, .. }
-        | LoweredV3Expr::Len(inner)
-        | LoweredV3Expr::ForallTyped { body: inner, .. }
-        | LoweredV3Expr::ExistsTyped { body: inner, .. } => expr_contains(inner, pred),
-        LoweredV3Expr::BinOp { lhs, rhs, .. }
-        | LoweredV3Expr::Index {
+        LoweredExtExpr::Old(inner)
+        | LoweredExtExpr::UnOp { expr: inner, .. }
+        | LoweredExtExpr::Len(inner)
+        | LoweredExtExpr::ForallTyped { body: inner, .. }
+        | LoweredExtExpr::ExistsTyped { body: inner, .. } => expr_contains(inner, pred),
+        LoweredExtExpr::BinOp { lhs, rhs, .. }
+        | LoweredExtExpr::Index {
             base: lhs,
             idx: rhs,
         }
-        | LoweredV3Expr::LetIn {
+        | LoweredExtExpr::LetIn {
             val: lhs,
             body: rhs,
             ..
         }
-        | LoweredV3Expr::CausalDo {
+        | LoweredExtExpr::CausalDo {
             val: lhs,
             target: rhs,
             ..
         } => expr_contains(lhs, pred) || expr_contains(rhs, pred),
-        LoweredV3Expr::Ite {
+        LoweredExtExpr::Ite {
             cond,
             then_expr,
             else_expr,
@@ -2846,27 +2850,27 @@ fn expr_contains(e: &LoweredV3Expr, pred: &dyn Fn(&LoweredV3Expr) -> bool) -> bo
                 || expr_contains(then_expr, pred)
                 || expr_contains(else_expr, pred)
         }
-        LoweredV3Expr::Field { base, .. } => expr_contains(base, pred),
-        LoweredV3Expr::StructLit { fields, .. } => {
+        LoweredExtExpr::Field { base, .. } => expr_contains(base, pred),
+        LoweredExtExpr::StructLit { fields, .. } => {
             fields.iter().any(|(_, fe)| expr_contains(fe, pred))
         }
-        LoweredV3Expr::ArrayLit(xs)
-        | LoweredV3Expr::EnumLit { args: xs, .. }
-        | LoweredV3Expr::Call { args: xs, .. } => xs.iter().any(|x| expr_contains(x, pred)),
-        LoweredV3Expr::ForallRange { lo, hi, body, .. }
-        | LoweredV3Expr::ExistsRange { lo, hi, body, .. }
-        | LoweredV3Expr::SumRange { lo, hi, body, .. }
-        | LoweredV3Expr::CountRange { lo, hi, body, .. } => {
+        LoweredExtExpr::ArrayLit(xs)
+        | LoweredExtExpr::EnumLit { args: xs, .. }
+        | LoweredExtExpr::Call { args: xs, .. } => xs.iter().any(|x| expr_contains(x, pred)),
+        LoweredExtExpr::ForallRange { lo, hi, body, .. }
+        | LoweredExtExpr::ExistsRange { lo, hi, body, .. }
+        | LoweredExtExpr::SumRange { lo, hi, body, .. }
+        | LoweredExtExpr::CountRange { lo, hi, body, .. } => {
             expr_contains(lo, pred) || expr_contains(hi, pred) || expr_contains(body, pred)
         }
         _ => false,
     }
 }
 
-fn expr_or_depth(e: &LoweredV3Expr) -> usize {
+fn expr_or_depth(e: &LoweredExtExpr) -> usize {
     match e {
-        LoweredV3Expr::BinOp {
-            op: LoweredV3BinOp::Or,
+        LoweredExtExpr::BinOp {
+            op: LoweredExtBinOp::Or,
             lhs,
             rhs,
         } => 1 + expr_or_depth(lhs).max(expr_or_depth(rhs)),
@@ -2891,13 +2895,13 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
         ),
     ] {
         let checked = check_source(src, DEFAULTS).unwrap();
-        let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+        let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_spec.as_ref().unwrap() else {
             panic!("expected Pure for {label}");
         };
         assert_eq!(p.entropies.len(), 1, "{label}: expected 1 entropy decl");
         assert_eq!(
             p.entropies[0].1, 16,
-            "{label}: unsized Entropy must lower to DEFAULT_V3_ENTROPY_WORDS (16), never 0"
+            "{label}: unsized Entropy must lower to DEFAULT_EXT_ENTROPY_WORDS (16), never 0"
         );
     }
 
@@ -2906,7 +2910,7 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Crn(ref cs) = *crn.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Crn(ref cs) = *crn.lowered_spec.as_ref().unwrap() else {
         panic!("expected Crn");
     };
     let interact = cs
@@ -2916,10 +2920,10 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
         .expect("interact handler");
     assert_eq!(
         interact.params[0].ty,
-        LoweredV3Type::Entropy { len: 16 },
+        LoweredExtType::Entropy { len: 16 },
         "Entropy type param must lower to canonical len=16"
     );
-    let lean = crn.emit_v3_spec_lean().unwrap();
+    let lean = crn.emit_ext_spec_lean().unwrap();
     assert!(lean.contains("ExtType.entropy 16"));
     assert!(!lean.contains("ExtType.entropy 0"));
 }
@@ -2928,14 +2932,14 @@ fn audit_j1_c1_unsized_entropy_lowers_to_canonical_16_words() {
 fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
     let bft_src = include_str!("../../../specs/machines/bft_payment_cluster.wrela");
     let bft = check_source(bft_src, DEFAULTS).unwrap();
-    let LoweredExtendedSpec::Compose(ref bc) = *bft.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Compose(ref bc) = *bft.lowered_spec.as_ref().unwrap() else {
         panic!("expected Compose");
     };
 
     // 1. ZERO invalid synthetic V3ParamDecls (no Named("Principal")/FaultModel/NetworkModel/Refines,
     //    no unknown Call("at_most_faulty"), no Chan = ArrayLit/UnitLit).
     for p in &bc.params {
-        if let LoweredV3Type::Named(ref n) = p.ty {
+        if let LoweredExtType::Named(ref n) = p.ty {
             assert!(
                 !matches!(
                     n.as_str(),
@@ -2945,9 +2949,9 @@ fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
                 p.name
             );
         }
-        if matches!(p.ty, LoweredV3Type::Chan { .. }) {
+        if matches!(p.ty, LoweredExtType::Chan { .. }) {
             assert!(
-                matches!(p.val, LoweredV3Expr::U64Lit(_)),
+                matches!(p.val, LoweredExtExpr::U64Lit(_)),
                 "channel param '{}' must lower to U64Lit matching V3Val.hasTypeBool",
                 p.name
             );
@@ -2955,7 +2959,7 @@ fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
         assert!(
             !expr_contains(&p.val, &|e| matches!(
                 e,
-                LoweredV3Expr::Call { fn_name, .. } if fn_name == "at_most_faulty"
+                LoweredExtExpr::Call { fn_name, .. } if fn_name == "at_most_faulty"
             )),
             "at_most param '{}' must not emit unbound Call(\"at_most_faulty\")",
             p.name
@@ -2966,13 +2970,13 @@ fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
         .iter()
         .find(|p| p.name == "__at_most_0")
         .expect("__at_most_0 param");
-    assert_eq!(at_most.ty, LoweredV3Type::Bool);
+    assert_eq!(at_most.ty, LoweredExtType::Bool);
     assert_eq!(
         at_most.val,
-        LoweredV3Expr::BinOp {
-            op: LoweredV3BinOp::Le,
-            lhs: Box::new(LoweredV3Expr::U64Lit(1)),
-            rhs: Box::new(LoweredV3Expr::U64Lit(4)),
+        LoweredExtExpr::BinOp {
+            op: LoweredExtBinOp::Le,
+            lhs: Box::new(LoweredExtExpr::U64Lit(1)),
+            rhs: Box::new(LoweredExtExpr::U64Lit(4)),
         }
     );
 
@@ -2995,7 +2999,7 @@ fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
     // 3. RouteDecl argument projection preserved as `arg_map` and emitted as `argMap := [...]`.
     assert_eq!(bc.routes.len(), 1);
     assert_eq!(bc.routes[0].arg_map, vec![0, 1]);
-    let bft_lean = bft.emit_v3_spec_lean().unwrap();
+    let bft_lean = bft.emit_ext_spec_lean().unwrap();
     assert!(bft_lean.contains("argMap := [0, 1]"));
 
     // 4. Reordered route arguments `route a.ev(x, y, z) -> b.handle(z, x)` -> `arg_map == [2, 0]`
@@ -3027,12 +3031,16 @@ fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
         }
     "#;
     let rc = check_source(reordered_compose, DEFAULTS).unwrap();
-    let LoweredExtendedSpec::Compose(ref rc_v3) = *rc.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Compose(ref rc_ext) = *rc.lowered_spec.as_ref().unwrap() else {
         panic!("expected Compose");
     };
-    assert_eq!(rc_v3.routes.len(), 1);
-    assert_eq!(rc_v3.routes[0].arg_map, vec![2, 0]);
-    assert!(rc.emit_v3_spec_lean().unwrap().contains("argMap := [2, 0]"));
+    assert_eq!(rc_ext.routes.len(), 1);
+    assert_eq!(rc_ext.routes[0].arg_map, vec![2, 0]);
+    assert!(
+        rc.emit_ext_spec_lean()
+            .unwrap()
+            .contains("argMap := [2, 0]")
+    );
     // M5: state_word_count includes BOTH `use a` (1 word) AND `spawn b` (2 words) = 3 words!
     assert_eq!(rc.lowered.state_word_count(), 3);
 }
@@ -3042,7 +3050,7 @@ fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
     // 1. Authored `rmq_pg_worker` fixture: imported Postgres & RabbitMQ vocab effects populate `m.effects`
     //    with canonical tags `0..=5` and real typed parameters (matching `decodeV3EffectRecord?`).
     let worker = check_source(AUTHORED_RMQ_PG_WORKER_FIXTURE, DEFAULTS).unwrap();
-    let LoweredExtendedSpec::Machine(ref wm) = *worker.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref wm) = *worker.lowered_spec.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     let expected_effects = [
@@ -3058,16 +3066,16 @@ fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
         assert_eq!(actual.name, *name);
         assert_eq!(actual.tag, *tag);
         assert_eq!(actual.params.len(), *arity);
-        assert!(actual.params.iter().all(|p| p.ty == LoweredV3Type::U64));
+        assert!(actual.params.iter().all(|p| p.ty == LoweredExtType::U64));
     }
     assert!(
         wm.enums.iter().any(|e| e.name == "PgCommitOutcome"),
-        "imported Postgres enum PgCommitOutcome must be present in LoweredV3MachineSpec"
+        "imported Postgres enum PgCommitOutcome must be present in LoweredExtMachineSpec"
     );
     assert!(
         wm.extern_ports.iter().any(|ep| ep.name == "pg_db")
             && wm.extern_ports.iter().any(|ep| ep.name == "rmq_broker"),
-        "imported Postgres/RabbitMQ extern ports must be present in LoweredV3MachineSpec"
+        "imported Postgres/RabbitMQ extern ports must be present in LoweredExtMachineSpec"
     );
 
     // 2. Inline vocab with `invariant` + `assume` + `extern port` effect:
@@ -3095,7 +3103,7 @@ fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
         }
     "#;
     let vm_checked = check_source(vocab_machine, DEFAULTS).unwrap();
-    let LoweredExtendedSpec::Machine(ref vm) = *vm_checked.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref vm) = *vm_checked.lowered_spec.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     assert_eq!(vm.effects.len(), 1);
@@ -3129,7 +3137,7 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Machine(ref tm) = *thermo.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref tm) = *thermo.lowered_spec.as_ref().unwrap() else {
         panic!("expected Machine");
     };
     let max_cool = tm
@@ -3139,13 +3147,13 @@ fn audit_j1_h6_rational_division_literals_inside_expressions_lower_to_rat_lit() 
         .expect("MAX_COOL_STEP param");
     assert!(
         expr_contains(&max_cool.val, &|n| {
-            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 4 })
+            matches!(n, LoweredExtExpr::RatLit { num: 1, den: 4 })
         }),
         "thermostat_ode MAX_COOL_STEP must lower to RatLit(1, 4)"
     );
     let has_zero_rat_inv = tm.invariants.iter().any(|inv| {
         expr_contains(inv, &|n| {
-            matches!(n, LoweredV3Expr::RatLit { num: 0, den: 1 })
+            matches!(n, LoweredExtExpr::RatLit { num: 0, den: 1 })
         })
     });
     assert!(
@@ -3171,13 +3179,14 @@ deploy inline_rat_require {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Machine(ref itm) = *inline_thermo.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Machine(ref itm) = *inline_thermo.lowered_spec.as_ref().unwrap()
+    else {
         panic!("expected Machine");
     };
     let handler = &itm.handlers[0];
     let has_quarter_rat = handler.stmts.iter().any(|st| match st {
-        LoweredV3Stmt::Req(e) => expr_contains(e, &|n| {
-            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 4 })
+        LoweredExtStmt::Req(e) => expr_contains(e, &|n| {
+            matches!(n, LoweredExtExpr::RatLit { num: 1, den: 4 })
         }),
         _ => false,
     });
@@ -3186,15 +3195,15 @@ deploy inline_rat_require {
         "inline require `abs(measured_temp - temp) <= 1 / 4` must contain RatLit(1, 4)"
     );
     let has_int_div_quarter = handler.stmts.iter().any(|st| match st {
-        LoweredV3Stmt::Req(e) => expr_contains(e, &|n| {
+        LoweredExtStmt::Req(e) => expr_contains(e, &|n| {
             matches!(
                 n,
-                LoweredV3Expr::BinOp {
-                    op: LoweredV3BinOp::Div,
+                LoweredExtExpr::BinOp {
+                    op: LoweredExtBinOp::Div,
                     lhs,
                     rhs
-                } if matches!(**lhs, LoweredV3Expr::U64Lit(1))
-                    && matches!(**rhs, LoweredV3Expr::U64Lit(4))
+                } if matches!(**lhs, LoweredExtExpr::U64Lit(1))
+                    && matches!(**rhs, LoweredExtExpr::U64Lit(4))
             )
         }),
         _ => false,
@@ -3211,10 +3220,10 @@ deploy inline_rat_require {
         .find(|d| d.name == "heater_input")
         .expect("heater_input def");
     assert!(expr_contains(&heater_def.body, &|n| {
-        matches!(n, LoweredV3Expr::RatLit { num: 1, den: 1 })
+        matches!(n, LoweredExtExpr::RatLit { num: 1, den: 1 })
     }));
     assert!(expr_contains(&heater_def.body, &|n| {
-        matches!(n, LoweredV3Expr::RatLit { num: 0, den: 1 })
+        matches!(n, LoweredExtExpr::RatLit { num: 0, den: 1 })
     }));
 
     // 2. `fixed_sqrt.wrela`: `require eps >= 1 / 32` -> `RatLit { num: 1, den: 32 }`,
@@ -3224,17 +3233,17 @@ deploy inline_rat_require {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Pure(ref fp) = *fsqrt.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref fp) = *fsqrt.lowered_spec.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert!(fp.requires.iter().any(|r| {
         expr_contains(r, &|n| {
-            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 32 })
+            matches!(n, LoweredExtExpr::RatLit { num: 1, den: 32 })
         })
     }));
     assert!(fp.ensures.iter().any(|e| {
         expr_contains(e, &|n| {
-            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 65536 })
+            matches!(n, LoweredExtExpr::RatLit { num: 1, den: 65536 })
         })
     }));
 
@@ -3244,12 +3253,12 @@ deploy inline_rat_require {
         DEFAULTS,
     )
     .unwrap();
-    let LoweredExtendedSpec::Pure(ref qp) = *qbdj.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref qp) = *qbdj.lowered_spec.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert!(qp.ensures.iter().any(|e| {
         expr_contains(e, &|n| {
-            matches!(n, LoweredV3Expr::RatLit { num: 1, den: 2 })
+            matches!(n, LoweredExtExpr::RatLit { num: 1, den: 2 })
         })
     }));
 
@@ -3259,7 +3268,7 @@ deploy inline_rat_require {
         DEFAULTS,
     )
     .unwrap();
-    let cheri_lean = cheri.emit_v3_spec_lean().unwrap();
+    let cheri_lean = cheri.emit_ext_spec_lean().unwrap();
     assert!(cheri_lean.contains("ExtBinOp.div"));
 }
 
@@ -3275,7 +3284,7 @@ fn audit_j1_m2_constant_time_hyper_desugars_to_explicit_two_run_formula() {
         }
     "#;
     let checked = check_source(ct_src, DEFAULTS).unwrap();
-    let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_spec.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(p.hypers.len(), 1);
@@ -3283,7 +3292,7 @@ fn audit_j1_m2_constant_time_hyper_desugars_to_explicit_two_run_formula() {
     assert!(
         !expr_contains(body, &|e| matches!(
             e,
-            LoweredV3Expr::Call { fn_name, .. } if fn_name == "constant_time"
+            LoweredExtExpr::Call { fn_name, .. } if fn_name == "constant_time"
         )),
         "HyperBody::ConstantTime must desugar into explicit 2-run V3Expr formula"
     );
@@ -3298,15 +3307,15 @@ fn audit_j1_m2_constant_time_hyper_desugars_to_explicit_two_run_formula() {
         assert!(
             expr_contains(body, &|e| matches!(
                 e,
-                LoweredV3Expr::HyperField { field_name, .. } if field_name == field
+                LoweredExtExpr::HyperField { field_name, .. } if field_name == field
             )),
             "desugared constant_time formula must constrain hyperField '{field}'"
         );
     }
     assert!(matches!(
         body,
-        LoweredV3Expr::BinOp {
-            op: LoweredV3BinOp::Implies,
+        LoweredExtExpr::BinOp {
+            op: LoweredExtBinOp::Implies,
             ..
         }
     ));
@@ -3328,7 +3337,7 @@ fn audit_j1_m3_balanced_inductive_lowering_and_depth_caps() {
          }}\n"
     );
     let checked = check_source(&ind_src, DEFAULTS).unwrap();
-    let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Pure(ref p) = *checked.lowered_spec.as_ref().unwrap() else {
         panic!("expected Pure");
     };
     assert_eq!(p.defs.len(), 1);
@@ -3356,10 +3365,10 @@ fn audit_j1_m3_balanced_inductive_lowering_and_depth_caps() {
             check_source(&huge_ind, DEFAULTS),
             Err(SpecError::Parse { .. })
         ),
-        "inductive predicate exceeding MAX_V3_LOWER_DEPTH rules must fail closed"
+        "inductive predicate exceeding MAX_EXT_LOWER_DEPTH rules must fail closed"
     );
 
-    // 3. Type nesting depth cap at 32 (matching V3_TYPE_FUEL = 32): depth 33 rejected!
+    // 3. Type nesting depth cap at 32 (matching EXT_TYPE_FUEL = 32): depth 33 rejected!
     let mut deep_ty = "U64".to_string();
     for _ in 0..33 {
         deep_ty = format!("Option<{deep_ty}>");
@@ -3379,7 +3388,7 @@ fn audit_j1_m3_balanced_inductive_lowering_and_depth_caps() {
         "type nesting depth > 32 must be rejected cleanly"
     );
 
-    // 4. ForallTyped binder count exceeding MAX_V3_LOWER_DEPTH (128) rejected cleanly!
+    // 4. ForallTyped binder count exceeding MAX_EXT_LOWER_DEPTH (128) rejected cleanly!
     let binders = (0..130)
         .map(|i| format!("b{i} : U64"))
         .collect::<Vec<_>>()
@@ -3408,7 +3417,7 @@ fn audit_j1_m5_h4_expected_step_budget_crn_species_and_state_word_parity() {
         DEFAULTS,
     )
     .unwrap();
-    let rsel_dep = rsel.deploy_budget_v3.unwrap();
+    let rsel_dep = rsel.deploy_budget.unwrap();
     assert_eq!(
         rsel_dep.expected_step_budget,
         Some(BudgetExpr {
@@ -3419,7 +3428,7 @@ fn audit_j1_m5_h4_expected_step_budget_crn_species_and_state_word_parity() {
             const_val: 32,
         })
     );
-    let rsel_dep_lean = rsel.emit_v3_deploy_budget_lean().unwrap();
+    let rsel_dep_lean = rsel.emit_ext_deploy_budget_lean().unwrap();
     assert!(rsel_dep_lean.contains(
         "expectedStepBudget := (some { linNum := 12, linDen := 1, logMul := 0, quadMul := 0, constVal := 32 })"
     ));
@@ -3433,7 +3442,7 @@ fn audit_j1_m5_h4_expected_step_budget_crn_species_and_state_word_parity() {
     .unwrap();
     assert_eq!(crn.lowered.state_word_count(), 6);
     assert_eq!(
-        crn.deploy_budget_v3.unwrap().expected_step_budget,
+        crn.deploy_budget.unwrap().expected_step_budget,
         Some(BudgetExpr::constant(4 * 64 * 6))
     );
 
@@ -3455,7 +3464,7 @@ fn audit_j1_m5_h4_expected_step_budget_crn_species_and_state_word_parity() {
         }
     "#;
     let me = check_source(multi_enum_crn, DEFAULTS).unwrap();
-    let LoweredExtendedSpec::Crn(ref me_crn) = *me.lowered_v3.as_ref().unwrap() else {
+    let LoweredExtendedSpec::Crn(ref me_crn) = *me.lowered_spec.as_ref().unwrap() else {
         panic!("expected Crn");
     };
     assert_eq!(

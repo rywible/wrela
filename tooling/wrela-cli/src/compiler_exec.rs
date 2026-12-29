@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wrela_admit::cas::{CasStore, classify_rv64_niche};
 use wrela_admit::elf::{
     MAX_INPUT_WORDS, decode_program_bytes, encode_program_bytes, read_program_file,
-    run_compiler_qemu, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2,
+    run_compiler_qemu, run_machine_qemu, run_pure_qemu, run_pure_qemu_meta,
 };
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::core_kernel_identity_digest;
@@ -967,7 +967,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                     flat.extend_from_slice(&tc.xs);
                     flat.extend_from_slice(&b);
                     let meta = [tc.xs.len() as u64, b.len() as u64, 0, 0, 0];
-                    let out = run_pure_qemu_v2(words, &flat, meta, 1, false)
+                    let out = run_pure_qemu_meta(words, &flat, meta, 1, false)
                         .map_err(|e| format!("qemu failure on '{}': {e}", tc.label))?;
                     let expected = eval_dot_product_reference(&tc.xs, &b)?;
                     if out.scalar != expected {

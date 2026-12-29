@@ -30,10 +30,10 @@ use wrela_spec::{BehaviorId, BudgetExpr, CostBound, CostVec, DeployId, Digest, s
 use crate::domain::SecretScrubber;
 use crate::topology::TopologyBinding;
 
-/// Default telemetry retention period (7 days in seconds), matching `docs/V3_PLUS_ROADMAP.md`.
+/// Default telemetry retention period (7 days in seconds), matching `docs/ARCHITECTURE.md`.
 pub const DEFAULT_TELEMETRY_RETENTION_SECS: u64 = 7 * 24 * 3600;
 
-/// Default telemetry hard disk cap (2 GiB), matching `docs/V3_PLUS_ROADMAP.md`.
+/// Default telemetry hard disk cap (2 GiB), matching `docs/ARCHITECTURE.md`.
 pub const DEFAULT_TELEMETRY_MAX_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Maximum per-handler latency samples retained in memory for exact nearest-rank p50/p99
@@ -1173,7 +1173,7 @@ pub fn enforce_telemetry_bounds_at_with_cas(
     let mut pruned_size_files = 0usize;
     let mut pruned_bytes = 0u64;
 
-    // Phase 1a: Prune expired files (`age >= retention_secs`) across `replays/`, `runs/`,
+    // Stage 1a: Prune expired files (`age >= retention_secs`) across `replays/`, `runs/`,
     // orphan `.tmp` files, and stray root/subdir files.
     let mut candidates = collect_dir_files(&telemetry_dir.join("replays"), None, cas_root)?;
     candidates.extend(collect_dir_files(
@@ -1183,10 +1183,10 @@ pub fn enforce_telemetry_bounds_at_with_cas(
     )?);
     candidates.extend(collect_root_extra_files(telemetry_dir, cas_root)?);
 
-    // Only `replays/`, non-protected `runs/`, and orphan `.tmp`/stray files enter Phase 2
+    // Only `replays/`, non-protected `runs/`, and orphan `.tmp`/stray files enter Stage 2
     // whole-file eviction. `events.zst`, `metrics.zst`, and `shadow_diffs.zst` are NEVER
-    // whole-file deleted in Phase 2; they are handled strictly by Phase 1 TTL expiration and
-    // Phase 3 ring-trimming.
+    // whole-file deleted in Stage 2; they are handled strictly by Stage 1 TTL expiration and
+    // Stage 3 ring-trimming.
     let mut surviving = Vec::with_capacity(candidates.len());
     for file in candidates {
         let mtime_expired =
@@ -1205,7 +1205,7 @@ pub fn enforce_telemetry_bounds_at_with_cas(
         }
     }
 
-    // Phase 1b: Expire aged records (`age >= retention_secs`) inside `events.zst`,
+    // Stage 1b: Expire aged records (`age >= retention_secs`) inside `events.zst`,
     // `shadow_diffs.zst`, and `metrics.zst` (skipping redundant zstd decompression when
     // the caller just filtered & rewrote the zst files in memory at `now`).
     enforce_zst_phase1_and_phase3(
@@ -1295,7 +1295,7 @@ fn enforce_zst_phase1_and_phase3(
         }
     }
 
-    // Phase 2: Enforce hard disk ceiling `max_size_bytes` by evicting orphan `.tmp` files first,
+    // Stage 2: Enforce hard disk ceiling `max_size_bytes` by evicting orphan `.tmp` files first,
     // then oldest replays and old runs (never whole-file deleting `events.zst`/`metrics.zst`/`shadow_diffs.zst`).
     let mut total_bytes = telemetry_dir_size_bytes(telemetry_dir)?;
     if total_bytes > policy.max_size_bytes {
@@ -1320,7 +1320,7 @@ fn enforce_zst_phase1_and_phase3(
         }
     }
 
-    // Phase 3: If STILL over hard disk cap after pruning replays/runs/`.tmp`, ring-trim zstd
+    // Stage 3: If STILL over hard disk cap after pruning replays/runs/`.tmp`, ring-trim zstd
     // files (keeping the maximum newest suffix that fits) so total directory size stays bounded.
     if total_bytes > policy.max_size_bytes {
         for zst_name in ["shadow_diffs.zst", "events.zst", "metrics.zst"] {
@@ -2003,7 +2003,7 @@ impl TelemetryWriter {
             within_cap: remaining_bytes <= self.policy.max_size_bytes,
         };
 
-        // Sync in-memory ring buffers ONLY when Phase 3 actually ring-trimmed zst files
+        // Sync in-memory ring buffers ONLY when Stage 3 actually ring-trimmed zst files
         // (avoiding redundant zstd -d spawns on every normal flush while still preventing
         // pruned records from ever resurrecting!).
         if report.pruned_size_files > 0 {

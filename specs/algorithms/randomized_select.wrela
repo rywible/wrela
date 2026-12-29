@@ -1,4 +1,4 @@
-# Wrela v3 Core #7 specification: randomized k-th order statistic selection.
+# Wrela Core #7 specification: randomized k-th order statistic selection.
 # Uses pure entropy-tape semantics (`entropy rng : Entropy`) with exact Las Vegas
 # order-statistic correctness and expected linear step budget strictly in `deploy`.
 

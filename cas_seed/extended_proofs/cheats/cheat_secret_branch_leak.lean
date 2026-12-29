@@ -2,24 +2,24 @@
   ADVERSARIAL CHEAT (MUST BE REJECTED): `cheat_secret_branch_leak.lean`
 
   Attempts to prove `WrelaCore.Core.HyperProbReflect.ConstantTimeNI` for the secret-branching
-  RV64IM binary `V3BinWords.secretBranchLeakWords` (`cas_seed/cheats/v3/secret_branch_leak.wrela`),
+  RV64IM binary `ExtendedBinWords.secretBranchLeakWords` (`cas_seed/cheats/v3/secret_branch_leak.wrela`),
   which branches on `secret_key & 1` and diverges in output, PC trace, and `CostVec`.
 
-  Because `V3Proofs.SealedAuction.secretBranchLeak_not_constantTimeNI` is a theorem, NO valid
+  Because `ExtendedProofs.SealedAuction.secretBranchLeak_not_constantTimeNI` is a theorem, NO valid
   proof of `cheat_secret_branch_leak_constantTimeNI` can exist without custom axioms or `sorry`.
-  `verify_v3_proofs.py` verifies BOTH:
+  `verify_extended_proofs.py` verifies BOTH:
   1. Direct Lean compilation MUST FAIL;
   2. Smuggling a custom axiom into the cone export MUST BE REJECTED by the 6-kernel axiom gate.
 -/
 import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Core.HyperProbReflect
-import V3BinWords
+import ExtendedBinWords
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Core.HyperProbReflect
-open V3BinWords
+open ExtendedBinWords
 
 theorem cheat_secret_branch_leak_constantTimeNI :
     ConstantTimeNI

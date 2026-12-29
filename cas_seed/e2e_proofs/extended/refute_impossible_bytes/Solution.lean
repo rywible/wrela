@@ -1,8 +1,8 @@
 /-
   refute_impossible_bytes/Solution.lean:
   Exact 6-kernel v3 behavioral CAS refutation proof (`WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt`)
-  for `cas_seed/v3_e2e_proofs/v3/impossible_bytes.wrela` matching the EXACT
-  `emit_v3_refute_challenge_lean` output from `crates/wrela-spec`.
+  for `cas_seed/e2e_proofs/extended/v3/impossible_bytes.wrela` matching the EXACT
+  `emit_ext_refute_challenge_lean` output from `crates/wrela-spec`.
 
   Witness: `data = [1, 2]` satisfies `Bytes[2..2]` and `data[0] < data[1]`, yet any
   `out : Bytes[1..2]` satisfying `out[0] < data[0]` and `out[0] > data[1]` requires

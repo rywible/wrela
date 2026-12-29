@@ -168,10 +168,10 @@ theorem lifted_words_exact :\n\
     liftedWords = [{words_list}] := sorry\n\n\
 theorem lifted_cost_exact :\n\
     liftedCostBound = {cost_literal} := sorry\n\n\
-theorem lifted_total_correct_v2_to_v3 :\n\
+theorem lifted_total_correct_base_to_ext :\n\
     WrelaCore.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
     WrelaCore.Constitution.Lift.TotalCorrectLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) liftedWords liftedCostBound := sorry\n\n\
-theorem lifted_within_budget_v2_to_v3 :\n\
+theorem lifted_within_budget_base_to_ext :\n\
     WrelaCore.Constitution.WithinBudget {spec_term} liftedCostBound → \
     WrelaCore.Constitution.Lift.WithinBudgetLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : WrelaCore.Constitution.Lift.DeployBudget) liftedWords liftedCostBound := sorry\n"
     ))
@@ -206,11 +206,11 @@ theorem lifted_words_exact :\n\
     liftedWords = [{words_list}] := rfl\n\n\
 theorem lifted_cost_exact :\n\
     liftedCostBound = {cost_literal} := rfl\n\n\
-theorem lifted_total_correct_v2_to_v3 :\n\
+theorem lifted_total_correct_base_to_ext :\n\
     WrelaCore.Constitution.TotalCorrect {spec_term} liftedWords liftedCostBound → \
     WrelaCore.Constitution.Lift.TotalCorrectLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) liftedWords liftedCostBound :=\n  \
 WrelaCore.Constitution.Lift.totalCorrect_lift {spec_term} liftedWords liftedCostBound\n\n\
-theorem lifted_within_budget_v2_to_v3 :\n\
+theorem lifted_within_budget_base_to_ext :\n\
     WrelaCore.Constitution.WithinBudget {spec_term} liftedCostBound → \
     WrelaCore.Constitution.Lift.WithinBudgetLifted (WrelaCore.Constitution.Lift.liftBaseSpec {spec_term}) ({{ maxStepsPerChunk := none, expectedBound := none }} : WrelaCore.Constitution.Lift.DeployBudget) liftedWords liftedCostBound :=\n  \
 WrelaCore.Constitution.Lift.withinBudget_lift {spec_term} liftedWords liftedCostBound\n"

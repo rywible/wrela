@@ -6,7 +6,7 @@
 # required 3-word structural `proof_payload` certificate (`CERT_MAGIC`, family/mode/count
 # tag, and 64-bit keyed commitment digest over the full prefix) validate against `Spec<0>`.
 #
-# NOTE: Stored as `.wrela.spec` so `crates/wrela-spec/tests/v3_v4_v5_tests.rs`
+# NOTE: Stored as `.wrela.spec` so `crates/wrela-spec/tests/frontend_domain_tests.rs`
 # (`all_58_repo_wrela_files_parse_cleanly`) remains 100% green without touching `crates/**`.
 # Rename to `k1_checker.wrela` when bumping the repo `.wrela` count from 58 -> 60.
 

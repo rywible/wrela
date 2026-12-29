@@ -22,14 +22,14 @@
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.RelationsAndOwnership
 
-namespace WrelaV4V5.SessionEscrow
+namespace WrelaDomainTargets.SessionEscrow
 
 open WrelaCore.Semantics
 open WrelaCore.Isa.Rv64
 open WrelaCore.Constitution
 open WrelaCore.Core.RelationsAndOwnership
 
-/-- Exact 116-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/session_escrow.bin`. -/
+/-- Exact 116-word RV64IM binary matching `cas_seed/domain_target_proofs/bins/session_escrow.bin`. -/
 def sessionEscrowWords : List InstWord :=
   [ 0x00053283#32, 0x00853303#32, 0x01053383#32, 0x01853e03#32, 0x02053e83#32
   , 0x02853f03#32, 0x04061463#32, 0x18029663#32, 0x18068463#32, 0x18d36263#32
@@ -1436,4 +1436,4 @@ theorem escrow_rv64_unknown_cmd_reject (st : EscrowState) (cmd a0 a1 a2 : Word)
            hreg17 _ (by decide), hreg17 _ (by decide), hreg17 _ (by decide),
            hx5, hx6, hx7, hx28, hx29, hx30]; rfl⟩
 
-end WrelaV4V5.SessionEscrow
+end WrelaDomainTargets.SessionEscrow

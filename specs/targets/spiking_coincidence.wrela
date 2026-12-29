@@ -1,4 +1,4 @@
-# Wrela v5+ specification: event-driven LIF spiking coincidence detector.
+# Wrela specification: event-driven LIF spiking coincidence detector.
 # Pure exact Fixed<1024> neuromorphic dynamics (zero IEEE-754 floats):
 # - Single isolated input spike (weight 640/1024 < 1024/1024) never fires alone.
 # - Repeated spikes on the SAME channel never trigger a false coincidence firing.

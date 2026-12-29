@@ -1,4 +1,4 @@
-# Wrela v3 float-free quantized ML inference specification.
+# Wrela float-free quantized ML inference specification.
 # Hard [PROVED] bounds and 2-run Lipschitz robustness live in `spec` (`BehaviorId`);
 # empirical cross-entropy optimization and held-out statistical gates live strictly in `deploy` (`DeployId`).
 
@@ -26,7 +26,7 @@ deploy ml_scorer {
   budget steps <= 32 * len(features) + 128
   target(rv64imv)
   critic held_out_scoring_gate {
-    dataset = "held_out_v3_scorer_eval"
+    dataset = "held_out_scorer_eval"
     min_samples = 10000
     confidence >= 99 / 100
   }

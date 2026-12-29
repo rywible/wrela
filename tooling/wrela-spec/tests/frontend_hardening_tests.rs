@@ -28,7 +28,7 @@ fn fresh_temp_dir(tag: &str) -> PathBuf {
 // ===========================================================================
 
 #[test]
-fn section_2_2_nonzero_state_init_and_bare_public_v2_preservation() {
+fn nonzero_state_init_and_bare_public_base_preservation() {
     // 1. Non-zero state initializers MUST be evaluated into `init_words`, never zeroed!
     let src = r#"
         param INIT_CAP : U64 = 99
@@ -66,7 +66,7 @@ fn section_2_2_nonzero_state_init_and_bare_public_v2_preservation() {
     assert_eq!(find_field("cap").init_words, vec![99]);
 
     // 2. Bare `public` on a pure v2 spec MUST NOT flip it into a hollow v3 stub!
-    let v2_pure_pub = r#"
+    let base_pure_pub = r#"
         spec inc_pub {
           input x : U64 public
           output y : U64 public
@@ -74,9 +74,9 @@ fn section_2_2_nonzero_state_init_and_bare_public_v2_preservation() {
           ensure y == x + 1
         }
     "#;
-    let cp = check_source(v2_pure_pub, DEFAULTS).unwrap();
+    let cp = check_source(base_pure_pub, DEFAULTS).unwrap();
     assert!(
-        !cp.v3_meta.has_v3_plus_behavior,
+        !cp.spec_meta.has_extended_behavior,
         "bare `public` on v2 pure spec must not flip into v3 behavior"
     );
     let LoweredSpec::Pure(ref lp) = cp.lowered else {
@@ -90,7 +90,7 @@ fn section_2_2_nonzero_state_init_and_bare_public_v2_preservation() {
     assert!(cp.emit_challenge_lean(&[0x0000_8067], &dummy_cost).is_ok());
 
     // 3. Bare `public` on a v2 machine MUST NOT wipe invariants or handlers!
-    let v2_mach_pub = r#"
+    let base_mach_pub = r#"
         machine ctr_pub {
           state durable bal : U64 public = 0
           invariant bal <= 1000
@@ -102,8 +102,8 @@ fn section_2_2_nonzero_state_init_and_bare_public_v2_preservation() {
           }
         }
     "#;
-    let cm = check_source(v2_mach_pub, DEFAULTS).unwrap();
-    assert!(!cm.v3_meta.has_v3_plus_behavior);
+    let cm = check_source(base_mach_pub, DEFAULTS).unwrap();
+    assert!(!cm.spec_meta.has_extended_behavior);
     let LoweredSpec::Machine(ref lm) = cm.lowered else {
         panic!("expected lowered v2 Machine");
     };
@@ -112,7 +112,7 @@ fn section_2_2_nonzero_state_init_and_bare_public_v2_preservation() {
 }
 
 // ===========================================================================
-// §3.1: Real v3/v4/v5 Expression Typechecking, Name Resolution & Cycles
+// §3.1: Real extended Expression Typechecking, Name Resolution & Cycles
 // ===========================================================================
 
 #[test]
@@ -358,7 +358,7 @@ fn section_3_1_fixed_point_real_eps_extern_assume_defaults_and_disk_vocab() {
     let defaults_src = std::str::from_utf8(DEFAULTS).unwrap();
     let checked_defaults = check_source(defaults_src, DEFAULTS)
         .unwrap_or_else(|e| panic!("wrela/defaults.wrela must check cleanly: {e}"));
-    assert_eq!(checked_defaults.name(), "wrela_v1");
+    assert_eq!(checked_defaults.name(), "wrela_core");
     assert!(
         !checked_defaults.english_audit.contains("[PROVED]"),
         "defaults.wrela must never claim [PROVED]: {}",

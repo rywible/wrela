@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrela v3 ISA realization generator: Zbb (`cpop` + `ctz`) `seats.wrela` allocator.
+"""Wrela ISA realization generator: Zbb (`cpop` + `ctz`) `seats.wrela` allocator.
 
 Emits a verified RV64IM + Zbb binary for `specs/machines/seats.wrela` using:
   - `cpop` (1-cycle population count to detect full 64-seat bitset)

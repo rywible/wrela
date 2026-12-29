@@ -287,12 +287,12 @@ pub(super) fn check_pure_spec(
         explicit_step_budget: budgets.explicit_steps,
         explicit_effect_budget: None,
         effective_max_hops: None,
-        v3_meta: ExtendedSpecMeta {
+        spec_meta: ExtendedSpecMeta {
             spec_kind: ExtendedSpecKind::Pure,
             ..ExtendedSpecMeta::default()
         },
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
@@ -320,12 +320,12 @@ pub(super) fn check_machine_spec(
         explicit_step_budget: checked.explicit_steps,
         explicit_effect_budget: checked.explicit_effects,
         effective_max_hops: None,
-        v3_meta: ExtendedSpecMeta {
+        spec_meta: ExtendedSpecMeta {
             spec_kind: ExtendedSpecKind::Machine,
             ..ExtendedSpecMeta::default()
         },
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
@@ -1708,12 +1708,12 @@ pub(super) fn check_compose_spec(
         explicit_step_budget: budgets.explicit_steps,
         explicit_effect_budget: budgets.explicit_effects,
         effective_max_hops: Some(effective_max_hops),
-        v3_meta: ExtendedSpecMeta {
+        spec_meta: ExtendedSpecMeta {
             spec_kind: ExtendedSpecKind::Compose,
             ..ExtendedSpecMeta::default()
         },
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 

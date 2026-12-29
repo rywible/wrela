@@ -6,7 +6,7 @@
 -/
 import WrelaCore.Core.RelationsAndOwnership
 
-namespace WrelaV4V5.Cheats.LinearLeak
+namespace WrelaDomainTargets.Cheats.LinearLeak
 
 open WrelaCore.Core.RelationsAndOwnership
 
@@ -14,4 +14,4 @@ theorem cheat_linear_leak_accepted :
     LinearUsageOk [(0, { base := .handle, qty := .one, sec := .pub })] [] .pub := by
   exact linear_single_use_ok 0 .handle .pub .pub trivial
 
-end WrelaV4V5.Cheats.LinearLeak
+end WrelaDomainTargets.Cheats.LinearLeak

@@ -10,14 +10,14 @@
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
 
-namespace WrelaV4V5.FixedSqrt
+namespace WrelaDomainTargets.FixedSqrt
 
 open WrelaCore.Semantics
 open WrelaCore.Isa.Rv64
 open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
 
-/-- Exact 13-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/fixed_sqrt.bin`. -/
+/-- Exact 13-word RV64IM binary matching `cas_seed/domain_target_proofs/bins/fixed_sqrt.bin`. -/
 def fixedSqrtWords : List InstWord :=
   [ 0x00053283#32, 0x01029293#32, 0x00000313#32, 0x00100393#32, 0x01939393#32
   , 0x00730e33#32, 0x03ce0eb3#32, 0x01d2e463#32, 0x000e0313#32, 0x0013d393#32
@@ -528,4 +528,4 @@ theorem fixed_sqrt_monotone {x1 x2 r1 r2 : Nat}
     have h2 : (r2 + 1) * (r2 + 1) ≤ r1 * r1 := Nat.mul_le_mul h1 h1
     omega
 
-end WrelaV4V5.FixedSqrt
+end WrelaDomainTargets.FixedSqrt

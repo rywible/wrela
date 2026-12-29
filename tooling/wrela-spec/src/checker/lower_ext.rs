@@ -13,21 +13,21 @@ use crate::audit::canonical_type_string;
 use crate::token::Span;
 use crate::vocab::{ResolvedVocabs, resolve_vocabs_for_file};
 
-use super::extended::{eval_param_u64, lower_v3_budget_expr, type_len_bounds};
+use super::extended::{eval_param_u64, lower_ext_budget_expr, type_len_bounds};
 use super::{
     BudgetExpr, DEFAULT_MAX_HOPS, ExtendedSpecKind, ExtendedSpecMeta, LoweredSpec, MAX_ARRAY_LEN,
     TiePolicy, gcd_u128, nat_log2,
 };
 
-/// Maximum recursion depth for lossless v3/v4/v5 expression and statement lowering.
-const MAX_V3_LOWER_DEPTH: usize = 128;
+/// Maximum recursion depth for lossless extended expression and statement lowering.
+const MAX_EXT_LOWER_DEPTH: usize = 128;
 
-/// Maximum type nesting depth matching `WrelaCore.Constitution.ExtendedSpec.V3_TYPE_FUEL = 32`.
-const MAX_V3_TYPE_DEPTH: usize = 32;
+/// Maximum type nesting depth matching `WrelaCore.Constitution.ExtendedSpec.EXT_TYPE_FUEL = 32`.
+const MAX_EXT_TYPE_DEPTH: usize = 32;
 
 /// Canonical non-zero entropy word count for unsized `entropy rng : Entropy`, matching
-/// `WrelaCore.Constitution.ExtendedSpec.DEFAULT_V3_ENTROPY_WORDS = 16`.
-pub const DEFAULT_V3_ENTROPY_WORDS: u64 = 16;
+/// `WrelaCore.Constitution.ExtendedSpec.DEFAULT_EXT_ENTROPY_WORDS = 16`.
+pub const DEFAULT_EXT_ENTROPY_WORDS: u64 = 16;
 
 // ---------------------------------------------------------------------------
 // Frozen `WrelaCore.Constitution.ExtendedSpec` Rust Mirror Types
@@ -35,19 +35,19 @@ pub const DEFAULT_V3_ENTROPY_WORDS: u64 = 16;
 
 /// Secrecy grade matching `WrelaCore.Constitution.ExtendedSpec.ExtSecrecy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LoweredV3Secrecy {
+pub enum LoweredExtSecrecy {
     Pub,
     Sec,
 }
 
 /// State durability matching `WrelaCore.Constitution.ExtendedSpec.ExtDurability`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LoweredV3Durability {
+pub enum LoweredExtDurability {
     Durable,
     Ephemeral,
 }
 
-impl From<Durability> for LoweredV3Durability {
+impl From<Durability> for LoweredExtDurability {
     fn from(value: Durability) -> Self {
         match value {
             Durability::Durable => Self::Durable,
@@ -56,9 +56,9 @@ impl From<Durability> for LoweredV3Durability {
     }
 }
 
-/// Full v3/v4/v5 type AST matching `WrelaCore.Constitution.ExtendedSpec.ExtType`.
+/// Full extended type AST matching `WrelaCore.Constitution.ExtendedSpec.ExtType`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum LoweredV3Type {
+pub enum LoweredExtType {
     U64,
     I64,
     U8,
@@ -77,7 +77,7 @@ pub enum LoweredV3Type {
         max_len: u64,
     },
     Array {
-        elem: Box<LoweredV3Type>,
+        elem: Box<LoweredExtType>,
         min_len: u64,
         max_len: u64,
     },
@@ -85,45 +85,45 @@ pub enum LoweredV3Type {
         width: u64,
     },
     Map {
-        key_ty: Box<LoweredV3Type>,
-        val_ty: Box<LoweredV3Type>,
+        key_ty: Box<LoweredExtType>,
+        val_ty: Box<LoweredExtType>,
     },
     Set {
-        elem: Box<LoweredV3Type>,
+        elem: Box<LoweredExtType>,
     },
     Option {
-        inner: Box<LoweredV3Type>,
+        inner: Box<LoweredExtType>,
     },
     Result {
-        ok_ty: Box<LoweredV3Type>,
-        err_ty: Box<LoweredV3Type>,
+        ok_ty: Box<LoweredExtType>,
+        err_ty: Box<LoweredExtType>,
     },
     Named(String),
     Entropy {
         len: u64,
     },
     Dist {
-        inner: Box<LoweredV3Type>,
+        inner: Box<LoweredExtType>,
     },
     SpecLevel {
         lvl: u64,
     },
     Bag {
-        inner: Box<LoweredV3Type>,
+        inner: Box<LoweredExtType>,
     },
     Chan {
-        inner: Box<LoweredV3Type>,
+        inner: Box<LoweredExtType>,
     },
     Graded {
         is_linear: bool,
-        secrecy: LoweredV3Secrecy,
-        inner: Box<LoweredV3Type>,
+        secrecy: LoweredExtSecrecy,
+        inner: Box<LoweredExtType>,
     },
 }
 
 /// Unary operator matching `WrelaCore.Constitution.ExtendedSpec.ExtUnOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LoweredV3UnOp {
+pub enum LoweredExtUnOp {
     Not,
     Neg,
     BitNot,
@@ -131,7 +131,7 @@ pub enum LoweredV3UnOp {
 
 /// Binary operator matching `WrelaCore.Constitution.ExtendedSpec.ExtBinOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LoweredV3BinOp {
+pub enum LoweredExtBinOp {
     Add,
     Sub,
     Mul,
@@ -154,7 +154,7 @@ pub enum LoweredV3BinOp {
     Iff,
 }
 
-impl From<BinOp> for LoweredV3BinOp {
+impl From<BinOp> for LoweredExtBinOp {
     fn from(op: BinOp) -> Self {
         match op {
             BinOp::Add => Self::Add,
@@ -181,9 +181,9 @@ impl From<BinOp> for LoweredV3BinOp {
     }
 }
 
-/// Full lossless v3/v4/v5 expression AST matching `WrelaCore.Constitution.ExtendedSpec.ExtExpr`.
+/// Full lossless extended expression AST matching `WrelaCore.Constitution.ExtendedSpec.ExtExpr`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum LoweredV3Expr {
+pub enum LoweredExtExpr {
     U64Lit(u64),
     I64Lit(i64),
     RatLit {
@@ -194,87 +194,87 @@ pub enum LoweredV3Expr {
     UnitLit,
     StrLit(String),
     Var(String),
-    Old(Box<LoweredV3Expr>),
+    Old(Box<LoweredExtExpr>),
     UnOp {
-        op: LoweredV3UnOp,
-        expr: Box<LoweredV3Expr>,
+        op: LoweredExtUnOp,
+        expr: Box<LoweredExtExpr>,
     },
     BinOp {
-        op: LoweredV3BinOp,
-        lhs: Box<LoweredV3Expr>,
-        rhs: Box<LoweredV3Expr>,
+        op: LoweredExtBinOp,
+        lhs: Box<LoweredExtExpr>,
+        rhs: Box<LoweredExtExpr>,
     },
     Ite {
-        cond: Box<LoweredV3Expr>,
-        then_expr: Box<LoweredV3Expr>,
-        else_expr: Box<LoweredV3Expr>,
+        cond: Box<LoweredExtExpr>,
+        then_expr: Box<LoweredExtExpr>,
+        else_expr: Box<LoweredExtExpr>,
     },
     LetIn {
         name: String,
-        val: Box<LoweredV3Expr>,
-        body: Box<LoweredV3Expr>,
+        val: Box<LoweredExtExpr>,
+        body: Box<LoweredExtExpr>,
     },
     Index {
-        base: Box<LoweredV3Expr>,
-        idx: Box<LoweredV3Expr>,
+        base: Box<LoweredExtExpr>,
+        idx: Box<LoweredExtExpr>,
     },
     Field {
-        base: Box<LoweredV3Expr>,
+        base: Box<LoweredExtExpr>,
         field_name: String,
     },
-    Len(Box<LoweredV3Expr>),
+    Len(Box<LoweredExtExpr>),
     StructLit {
         name: String,
-        fields: Vec<(String, LoweredV3Expr)>,
+        fields: Vec<(String, LoweredExtExpr)>,
     },
-    ArrayLit(Vec<LoweredV3Expr>),
+    ArrayLit(Vec<LoweredExtExpr>),
     EnumLit {
         enum_name: String,
         variant: String,
-        args: Vec<LoweredV3Expr>,
+        args: Vec<LoweredExtExpr>,
     },
     Call {
         fn_name: String,
-        args: Vec<LoweredV3Expr>,
+        args: Vec<LoweredExtExpr>,
     },
     ForallRange {
         var: String,
-        lo: Box<LoweredV3Expr>,
-        hi: Box<LoweredV3Expr>,
-        body: Box<LoweredV3Expr>,
+        lo: Box<LoweredExtExpr>,
+        hi: Box<LoweredExtExpr>,
+        body: Box<LoweredExtExpr>,
     },
     ExistsRange {
         var: String,
-        lo: Box<LoweredV3Expr>,
-        hi: Box<LoweredV3Expr>,
-        body: Box<LoweredV3Expr>,
+        lo: Box<LoweredExtExpr>,
+        hi: Box<LoweredExtExpr>,
+        body: Box<LoweredExtExpr>,
     },
     SumRange {
         var: String,
-        lo: Box<LoweredV3Expr>,
-        hi: Box<LoweredV3Expr>,
-        body: Box<LoweredV3Expr>,
+        lo: Box<LoweredExtExpr>,
+        hi: Box<LoweredExtExpr>,
+        body: Box<LoweredExtExpr>,
     },
     CountRange {
         var: String,
-        lo: Box<LoweredV3Expr>,
-        hi: Box<LoweredV3Expr>,
-        body: Box<LoweredV3Expr>,
+        lo: Box<LoweredExtExpr>,
+        hi: Box<LoweredExtExpr>,
+        body: Box<LoweredExtExpr>,
     },
     ForallTyped {
         var: String,
-        ty: LoweredV3Type,
-        body: Box<LoweredV3Expr>,
+        ty: LoweredExtType,
+        body: Box<LoweredExtExpr>,
     },
     ExistsTyped {
         var: String,
-        ty: LoweredV3Type,
-        body: Box<LoweredV3Expr>,
+        ty: LoweredExtType,
+        body: Box<LoweredExtExpr>,
     },
     CausalDo {
         var: String,
-        val: Box<LoweredV3Expr>,
-        target: Box<LoweredV3Expr>,
+        val: Box<LoweredExtExpr>,
+        target: Box<LoweredExtExpr>,
     },
     HyperField {
         run_var: String,
@@ -284,159 +284,159 @@ pub enum LoweredV3Expr {
 
 /// Parameter declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtParamDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3ParamDecl {
+pub struct LoweredExtParamDecl {
     pub name: String,
-    pub ty: LoweredV3Type,
-    pub val: LoweredV3Expr,
+    pub ty: LoweredExtType,
+    pub val: LoweredExtExpr,
 }
 
 /// Named variable / parameter / field declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtVarDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3VarDecl {
+pub struct LoweredExtVarDecl {
     pub name: String,
-    pub ty: LoweredV3Type,
+    pub ty: LoweredExtType,
 }
 
 /// Struct declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtStructDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3StructDecl {
+pub struct LoweredExtStructDecl {
     pub name: String,
     pub is_linear: bool,
-    pub fields: Vec<LoweredV3VarDecl>,
+    pub fields: Vec<LoweredExtVarDecl>,
 }
 
 /// Enum declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtEnumDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3EnumDecl {
+pub struct LoweredExtEnumDecl {
     pub name: String,
-    pub variants: Vec<(String, Vec<LoweredV3Type>)>,
+    pub variants: Vec<(String, Vec<LoweredExtType>)>,
 }
 
 /// Helper definition matching `WrelaCore.Constitution.ExtendedSpec.ExtDefDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3DefDecl {
+pub struct LoweredExtDefDecl {
     pub name: String,
-    pub params: Vec<LoweredV3VarDecl>,
-    pub ret_ty: LoweredV3Type,
-    pub body: LoweredV3Expr,
+    pub params: Vec<LoweredExtVarDecl>,
+    pub ret_ty: LoweredExtType,
+    pub body: LoweredExtExpr,
 }
 
 /// State variable declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtStateDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3StateDecl {
+pub struct LoweredExtStateDecl {
     pub name: String,
-    pub durability: LoweredV3Durability,
-    pub ty: LoweredV3Type,
-    pub init: Option<LoweredV3Expr>,
+    pub durability: LoweredExtDurability,
+    pub ty: LoweredExtType,
+    pub init: Option<LoweredExtExpr>,
 }
 
 /// Effect declaration matching `WrelaCore.Constitution.ExtendedSpec.ExtEffectDecl`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3EffectDecl {
+pub struct LoweredExtEffectDecl {
     pub name: String,
     pub tag: u64,
-    pub params: Vec<LoweredV3VarDecl>,
+    pub params: Vec<LoweredExtVarDecl>,
 }
 
 /// External port trust boundary matching `WrelaCore.Constitution.ExtendedSpec.ExtExternPort`.
-/// Assumptions ALWAYS carry lossless formal `LoweredV3Expr` predicates — NEVER untrusted `label` prose.
+/// Assumptions ALWAYS carry lossless formal `LoweredExtExpr` predicates — NEVER untrusted `label` prose.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3ExternPort {
+pub struct LoweredExtExternPort {
     pub name: String,
     pub effects: Vec<String>,
     pub events: Vec<String>,
-    pub assumptions: Vec<LoweredV3Expr>,
+    pub assumptions: Vec<LoweredExtExpr>,
 }
 
 /// Two-run hyperproperty clause matching `WrelaCore.Constitution.ExtendedSpec.ExtHyperClause`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3HyperClause {
+pub struct LoweredExtHyperClause {
     pub run1: String,
     pub run2: String,
-    pub body: LoweredV3Expr,
+    pub body: LoweredExtExpr,
 }
 
 /// Self-stabilizing recovery clause matching `WrelaCore.Constitution.ExtendedSpec.ExtRecoverClause`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3RecoverClause {
+pub struct LoweredExtRecoverClause {
     pub steps: u64,
     pub via_handler: Option<String>,
 }
 
 /// Assignment lvalue matching `WrelaCore.Constitution.ExtendedSpec.ExtLValue`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum LoweredV3LValue {
+pub enum LoweredExtLValue {
     Var(String),
     Index {
-        base: Box<LoweredV3LValue>,
-        idx: LoweredV3Expr,
+        base: Box<LoweredExtLValue>,
+        idx: LoweredExtExpr,
     },
     Field {
-        base: Box<LoweredV3LValue>,
+        base: Box<LoweredExtLValue>,
         field_name: String,
     },
 }
 
 /// Handler / stream-chunk statement matching `WrelaCore.Constitution.ExtendedSpec.ExtStmt`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum LoweredV3Stmt {
-    Req(LoweredV3Expr),
-    Ens(LoweredV3Expr),
+pub enum LoweredExtStmt {
+    Req(LoweredExtExpr),
+    Ens(LoweredExtExpr),
     LetBind {
         name: String,
-        val: LoweredV3Expr,
+        val: LoweredExtExpr,
     },
     Pick {
         var: String,
-        lo: LoweredV3Expr,
-        hi: LoweredV3Expr,
-        pred: LoweredV3Expr,
+        lo: LoweredExtExpr,
+        hi: LoweredExtExpr,
+        pred: LoweredExtExpr,
         tie: TiePolicy,
     },
     NextAssign {
-        lv: LoweredV3LValue,
-        val: LoweredV3Expr,
+        lv: LoweredExtLValue,
+        val: LoweredExtExpr,
     },
     EmitEff {
         name: String,
         tag: u64,
-        args: Vec<LoweredV3Expr>,
+        args: Vec<LoweredExtExpr>,
     },
     Declassify {
-        expr: LoweredV3Expr,
-        when_opt: Option<LoweredV3Expr>,
+        expr: LoweredExtExpr,
+        when_opt: Option<LoweredExtExpr>,
         to_opt: Option<String>,
     },
     PersistBarrier,
     IfElse {
-        cond: LoweredV3Expr,
-        thens: Vec<LoweredV3Stmt>,
-        elses: Vec<LoweredV3Stmt>,
+        cond: LoweredExtExpr,
+        thens: Vec<LoweredExtStmt>,
+        elses: Vec<LoweredExtStmt>,
     },
-    ReplyOk(LoweredV3Expr),
+    ReplyOk(LoweredExtExpr),
     ReplyReject,
 }
 
 /// Command handler or protocol step matching `WrelaCore.Constitution.ExtendedSpec.ExtHandlerDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3HandlerDef {
+pub struct LoweredExtHandlerDef {
     pub name: String,
     pub cmd_id: u64,
-    pub params: Vec<LoweredV3VarDecl>,
-    pub ok_ty: LoweredV3Type,
-    pub stmts: Vec<LoweredV3Stmt>,
+    pub params: Vec<LoweredExtVarDecl>,
+    pub ok_ty: LoweredExtType,
+    pub stmts: Vec<LoweredExtStmt>,
 }
 
 /// Bidirectional roundtrip obligation matching `WrelaCore.Constitution.ExtendedSpec.ExtRoundtrip`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3Roundtrip {
+pub struct LoweredExtRoundtrip {
     pub name: String,
-    pub body: LoweredV3Expr,
+    pub body: LoweredExtExpr,
 }
 
 /// Composition route edge matching `WrelaCore.Constitution.ExtendedSpec.ExtRouteEdge`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3RouteEdge {
+pub struct LoweredExtRouteEdge {
     pub src_alias: String,
     pub src_eff: String,
     pub dst_alias: String,
@@ -446,170 +446,170 @@ pub struct LoweredV3RouteEdge {
 
 /// Composition exposed handler matching `WrelaCore.Constitution.ExtendedSpec.ExtExposedHandler`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3ExposedHandler {
+pub struct LoweredExtExposedHandler {
     pub name: String,
     pub cmd_id: u64,
-    pub params: Vec<LoweredV3VarDecl>,
+    pub params: Vec<LoweredExtVarDecl>,
     pub target_alias: String,
     pub target_cmd: String,
-    pub arg_exprs: Vec<LoweredV3Expr>,
+    pub arg_exprs: Vec<LoweredExtExpr>,
 }
 
 /// Anonymous CRN reaction rule matching `WrelaCore.Constitution.ExtendedSpec.ExtCrnRule`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3CrnRule {
+pub struct LoweredExtCrnRule {
     pub reactants: Vec<String>,
     pub products: Vec<String>,
     pub rate_num: u64,
     pub rate_den: u64,
 }
 
-/// Pure behavioral v3/v4/v5 spec matching `WrelaCore.Constitution.ExtendedSpec.ExtPureSpec`
+/// Pure behavioral extended spec matching `WrelaCore.Constitution.ExtendedSpec.ExtPureSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3PureSpec {
+pub struct LoweredExtPureSpec {
     pub name: String,
-    pub params: Vec<LoweredV3ParamDecl>,
-    pub structs: Vec<LoweredV3StructDecl>,
-    pub enums: Vec<LoweredV3EnumDecl>,
-    pub defs: Vec<LoweredV3DefDecl>,
+    pub params: Vec<LoweredExtParamDecl>,
+    pub structs: Vec<LoweredExtStructDecl>,
+    pub enums: Vec<LoweredExtEnumDecl>,
+    pub defs: Vec<LoweredExtDefDecl>,
     pub vocabs: Vec<String>,
-    pub inputs: Vec<LoweredV3VarDecl>,
-    pub outputs: Vec<LoweredV3VarDecl>,
+    pub inputs: Vec<LoweredExtVarDecl>,
+    pub outputs: Vec<LoweredExtVarDecl>,
     pub entropies: Vec<(String, u64)>,
-    pub requires: Vec<LoweredV3Expr>,
-    pub ensures: Vec<LoweredV3Expr>,
+    pub requires: Vec<LoweredExtExpr>,
+    pub ensures: Vec<LoweredExtExpr>,
     pub tie: TiePolicy,
-    pub hypers: Vec<LoweredV3HyperClause>,
+    pub hypers: Vec<LoweredExtHyperClause>,
 }
 
-/// Stateful machine behavioral v3/v4/v5 spec matching `WrelaCore.Constitution.ExtendedSpec.ExtMachineSpec`
+/// Stateful machine behavioral extended spec matching `WrelaCore.Constitution.ExtendedSpec.ExtMachineSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3MachineSpec {
+pub struct LoweredExtMachineSpec {
     pub name: String,
-    pub params: Vec<LoweredV3ParamDecl>,
-    pub structs: Vec<LoweredV3StructDecl>,
-    pub enums: Vec<LoweredV3EnumDecl>,
-    pub defs: Vec<LoweredV3DefDecl>,
+    pub params: Vec<LoweredExtParamDecl>,
+    pub structs: Vec<LoweredExtStructDecl>,
+    pub enums: Vec<LoweredExtEnumDecl>,
+    pub defs: Vec<LoweredExtDefDecl>,
     pub vocabs: Vec<String>,
-    pub states: Vec<LoweredV3StateDecl>,
-    pub effects: Vec<LoweredV3EffectDecl>,
-    pub extern_ports: Vec<LoweredV3ExternPort>,
+    pub states: Vec<LoweredExtStateDecl>,
+    pub effects: Vec<LoweredExtEffectDecl>,
+    pub extern_ports: Vec<LoweredExtExternPort>,
     pub entropies: Vec<(String, u64)>,
-    pub invariants: Vec<LoweredV3Expr>,
-    pub recovers: Vec<LoweredV3RecoverClause>,
-    pub hypers: Vec<LoweredV3HyperClause>,
-    pub handlers: Vec<LoweredV3HandlerDef>,
+    pub invariants: Vec<LoweredExtExpr>,
+    pub recovers: Vec<LoweredExtRecoverClause>,
+    pub hypers: Vec<LoweredExtHyperClause>,
+    pub handlers: Vec<LoweredExtHandlerDef>,
 }
 
 /// Productive coinductive stream behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtStreamSpec`
-/// (ZERO deploy-only fields; numeric `within B steps` lives strictly in `DeployBudgetV3Spec`).
+/// (ZERO deploy-only fields; numeric `within B steps` lives strictly in `DeployBudgetSpec`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3StreamSpec {
+pub struct LoweredExtStreamSpec {
     pub name: String,
-    pub params: Vec<LoweredV3ParamDecl>,
-    pub structs: Vec<LoweredV3StructDecl>,
-    pub enums: Vec<LoweredV3EnumDecl>,
-    pub defs: Vec<LoweredV3DefDecl>,
+    pub params: Vec<LoweredExtParamDecl>,
+    pub structs: Vec<LoweredExtStructDecl>,
+    pub enums: Vec<LoweredExtEnumDecl>,
+    pub defs: Vec<LoweredExtDefDecl>,
     pub vocabs: Vec<String>,
-    pub states: Vec<LoweredV3StateDecl>,
-    pub inputs: Vec<LoweredV3VarDecl>,
-    pub outputs: Vec<LoweredV3VarDecl>,
+    pub states: Vec<LoweredExtStateDecl>,
+    pub inputs: Vec<LoweredExtVarDecl>,
+    pub outputs: Vec<LoweredExtVarDecl>,
     pub entropies: Vec<(String, u64)>,
-    pub invariants: Vec<LoweredV3Expr>,
-    pub chunk_stmts: Vec<LoweredV3Stmt>,
-    pub requires: Vec<LoweredV3Expr>,
-    pub ensures: Vec<LoweredV3Expr>,
-    pub hypers: Vec<LoweredV3HyperClause>,
+    pub invariants: Vec<LoweredExtExpr>,
+    pub chunk_stmts: Vec<LoweredExtStmt>,
+    pub requires: Vec<LoweredExtExpr>,
+    pub ensures: Vec<LoweredExtExpr>,
+    pub hypers: Vec<LoweredExtHyperClause>,
     pub productive: bool,
 }
 
 /// Bidirectional relation behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtRelateSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3RelateSpec {
+pub struct LoweredExtRelateSpec {
     pub name: String,
-    pub params: Vec<LoweredV3ParamDecl>,
-    pub structs: Vec<LoweredV3StructDecl>,
-    pub enums: Vec<LoweredV3EnumDecl>,
-    pub defs: Vec<LoweredV3DefDecl>,
+    pub params: Vec<LoweredExtParamDecl>,
+    pub structs: Vec<LoweredExtStructDecl>,
+    pub enums: Vec<LoweredExtEnumDecl>,
+    pub defs: Vec<LoweredExtDefDecl>,
     pub vocabs: Vec<String>,
-    pub lhs: LoweredV3VarDecl,
-    pub rhs: LoweredV3VarDecl,
-    pub requires: Vec<LoweredV3Expr>,
-    pub ensures: Vec<LoweredV3Expr>,
-    pub roundtrips: Vec<LoweredV3Roundtrip>,
+    pub lhs: LoweredExtVarDecl,
+    pub rhs: LoweredExtVarDecl,
+    pub requires: Vec<LoweredExtExpr>,
+    pub ensures: Vec<LoweredExtExpr>,
+    pub roundtrips: Vec<LoweredExtRoundtrip>,
 }
 
 /// Multiparty session protocol behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtProtocolSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3ProtocolSpec {
+pub struct LoweredExtProtocolSpec {
     pub name: String,
-    pub params: Vec<LoweredV3ParamDecl>,
-    pub structs: Vec<LoweredV3StructDecl>,
-    pub enums: Vec<LoweredV3EnumDecl>,
-    pub defs: Vec<LoweredV3DefDecl>,
+    pub params: Vec<LoweredExtParamDecl>,
+    pub structs: Vec<LoweredExtStructDecl>,
+    pub enums: Vec<LoweredExtEnumDecl>,
+    pub defs: Vec<LoweredExtDefDecl>,
     pub vocabs: Vec<String>,
     pub roles: Vec<String>,
-    pub states: Vec<LoweredV3StateDecl>,
-    pub effects: Vec<LoweredV3EffectDecl>,
-    pub invariants: Vec<LoweredV3Expr>,
-    pub steps: Vec<LoweredV3HandlerDef>,
+    pub states: Vec<LoweredExtStateDecl>,
+    pub effects: Vec<LoweredExtEffectDecl>,
+    pub invariants: Vec<LoweredExtExpr>,
+    pub steps: Vec<LoweredExtHandlerDef>,
 }
 
 /// Sync/async multi-machine composition behavioral spec matching
 /// `WrelaCore.Constitution.ExtendedSpec.ExtComposeSpec` (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3ComposeSpec {
+pub struct LoweredExtComposeSpec {
     pub name: String,
     pub is_async: bool,
-    pub params: Vec<LoweredV3ParamDecl>,
-    pub structs: Vec<LoweredV3StructDecl>,
-    pub enums: Vec<LoweredV3EnumDecl>,
-    pub defs: Vec<LoweredV3DefDecl>,
+    pub params: Vec<LoweredExtParamDecl>,
+    pub structs: Vec<LoweredExtStructDecl>,
+    pub enums: Vec<LoweredExtEnumDecl>,
+    pub defs: Vec<LoweredExtDefDecl>,
     pub vocabs: Vec<String>,
-    pub children: Vec<(String, LoweredV3MachineSpec)>,
+    pub children: Vec<(String, LoweredExtMachineSpec)>,
     pub spawns: Vec<(String, String)>,
-    pub routes: Vec<LoweredV3RouteEdge>,
-    pub exposed_handlers: Vec<LoweredV3ExposedHandler>,
+    pub routes: Vec<LoweredExtRouteEdge>,
+    pub exposed_handlers: Vec<LoweredExtExposedHandler>,
     pub exposed_effects: Vec<(String, String, String)>,
-    pub invariants: Vec<LoweredV3Expr>,
-    pub ensures: Vec<LoweredV3Expr>,
+    pub invariants: Vec<LoweredExtExpr>,
+    pub ensures: Vec<LoweredExtExpr>,
     pub max_hops: u64,
 }
 
 /// Anonymous multiset / CRN behavioral spec matching `WrelaCore.Constitution.ExtendedSpec.ExtCrnSpec`
 /// (ZERO deploy-only fields).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LoweredV3CrnSpec {
+pub struct LoweredExtCrnSpec {
     pub name: String,
-    pub params: Vec<LoweredV3ParamDecl>,
-    pub structs: Vec<LoweredV3StructDecl>,
-    pub enums: Vec<LoweredV3EnumDecl>,
-    pub defs: Vec<LoweredV3DefDecl>,
+    pub params: Vec<LoweredExtParamDecl>,
+    pub structs: Vec<LoweredExtStructDecl>,
+    pub enums: Vec<LoweredExtEnumDecl>,
+    pub defs: Vec<LoweredExtDefDecl>,
     pub vocabs: Vec<String>,
     pub populations: Vec<(String, u64)>,
-    pub rules: Vec<LoweredV3CrnRule>,
-    pub states: Vec<LoweredV3StateDecl>,
-    pub invariants: Vec<LoweredV3Expr>,
-    pub ensures: Vec<LoweredV3Expr>,
-    pub handlers: Vec<LoweredV3HandlerDef>,
+    pub rules: Vec<LoweredExtCrnRule>,
+    pub states: Vec<LoweredExtStateDecl>,
+    pub invariants: Vec<LoweredExtExpr>,
+    pub ensures: Vec<LoweredExtExpr>,
+    pub handlers: Vec<LoweredExtHandlerDef>,
 }
 
-/// Unified lossless behavioral v3/v4/v5 specification matching `WrelaCore.Constitution.ExtendedSpec.ExtSpec`.
+/// Unified lossless behavioral extended specification matching `WrelaCore.Constitution.ExtendedSpec.ExtSpec`.
 /// Strictly separated from `DeployId` — contains ZERO deploy-only budgets, targets, telemetry,
 /// topology, optimize, or critic clauses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoweredExtendedSpec {
-    Pure(LoweredV3PureSpec),
-    Machine(LoweredV3MachineSpec),
-    Stream(LoweredV3StreamSpec),
-    Relate(LoweredV3RelateSpec),
-    Protocol(LoweredV3ProtocolSpec),
-    Compose(LoweredV3ComposeSpec),
-    Crn(LoweredV3CrnSpec),
+    Pure(LoweredExtPureSpec),
+    Machine(LoweredExtMachineSpec),
+    Stream(LoweredExtStreamSpec),
+    Relate(LoweredExtRelateSpec),
+    Protocol(LoweredExtProtocolSpec),
+    Compose(LoweredExtComposeSpec),
+    Crn(LoweredExtCrnSpec),
 }
 
 impl LoweredExtendedSpec {
@@ -660,7 +660,7 @@ impl LoweredExtendedSpec {
 /// Strictly deploy-only resource budget specification matching
 /// `WrelaCore.Constitution.ExtendedSpec.DeployBudgetExtSpec` (`DeployId` layer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DeployBudgetV3Spec {
+pub struct DeployBudgetSpec {
     pub step_budget: BudgetExpr,
     pub max_effects: u64,
     pub stream_within_steps: Option<BudgetExpr>,
@@ -671,7 +671,7 @@ pub struct DeployBudgetV3Spec {
     pub expected_step_budget: Option<BudgetExpr>,
 }
 
-impl DeployBudgetV3Spec {
+impl DeployBudgetSpec {
     pub const fn is_valid(&self) -> bool {
         self.step_budget.is_valid()
             && match (self.expected_steps_num, self.expected_steps_den) {
@@ -704,14 +704,14 @@ impl DeployBudgetV3Spec {
 
 struct FileTopContext<'a> {
     param_vals: HashMap<String, u64>,
-    params: Vec<LoweredV3ParamDecl>,
-    structs: Vec<LoweredV3StructDecl>,
-    enums: Vec<LoweredV3EnumDecl>,
-    defs: Vec<LoweredV3DefDecl>,
+    params: Vec<LoweredExtParamDecl>,
+    structs: Vec<LoweredExtStructDecl>,
+    enums: Vec<LoweredExtEnumDecl>,
+    defs: Vec<LoweredExtDefDecl>,
     vocabs: Vec<String>,
-    extern_ports: Vec<LoweredV3ExternPort>,
+    extern_ports: Vec<LoweredExtExternPort>,
     port_effects: Vec<&'a EffectDecl>,
-    vocab_invariants: Vec<LoweredV3Expr>,
+    vocab_invariants: Vec<LoweredExtExpr>,
     var_types: HashMap<String, TypeExpr>,
     def_ret_types: HashMap<String, TypeExpr>,
     def_param_types: HashMap<String, Vec<TypeExpr>>,
@@ -754,10 +754,10 @@ impl<'a> ExprLowerCtx<'a> {
     }
 
     fn enter(&mut self, span: Span) -> Result<(), SpecError> {
-        if self.depth >= MAX_V3_LOWER_DEPTH {
+        if self.depth >= MAX_EXT_LOWER_DEPTH {
             return Err(SpecError::Parse {
                 span,
-                message: format!("v3 lowering nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"),
+                message: format!("v3 lowering nesting depth exceeds limit ({MAX_EXT_LOWER_DEPTH})"),
             });
         }
         self.depth += 1;
@@ -773,39 +773,39 @@ impl<'a> ExprLowerCtx<'a> {
     }
 }
 
-/// Losslessly lowers any executable v3/v4/v5 `SpecFile` into strictly separated behavioral
-/// (`LoweredExtendedSpec`) and deploy-budget (`DeployBudgetV3Spec`) structures matching the frozen
+/// Losslessly lowers any executable extended `SpecFile` into strictly separated behavioral
+/// (`LoweredExtendedSpec`) and deploy-budget (`DeployBudgetSpec`) structures matching the frozen
 /// `WrelaCore.Constitution.ExtendedSpec` Lean schema.
 ///
 /// Resolves built-in external vocabularies automatically; callers that already resolved disk and
-/// built-in vocabularies via `resolve_vocabs_for_file` should call `lower_v3_file_with_vocabs`.
+/// built-in vocabularies via `resolve_vocabs_for_file` should call `lower_ext_file_with_vocabs`.
 ///
 /// Fails closed with `Err(SpecError::...)` on vocab-only files, empty `ensures`, empty `handlers`,
 /// unbound type dimensions, or unsupported AST constructs — NEVER emits hollow stubs.
-pub fn lower_v3_file(
+pub fn lower_ext_file(
     ast: &SpecFile,
-    v3_meta: &ExtendedSpecMeta,
-    lowered_v2: &LoweredSpec,
+    spec_meta: &ExtendedSpecMeta,
+    lowered_base: &LoweredSpec,
     explicit_effect_budget: Option<u64>,
-) -> Result<(LoweredExtendedSpec, DeployBudgetV3Spec), SpecError> {
+) -> Result<(LoweredExtendedSpec, DeployBudgetSpec), SpecError> {
     let resolved_vocabs = resolve_vocabs_for_file(ast, None)?;
-    lower_v3_file_with_vocabs(
+    lower_ext_file_with_vocabs(
         ast,
         &resolved_vocabs,
-        v3_meta,
-        lowered_v2,
+        spec_meta,
+        lowered_base,
         explicit_effect_budget,
     )
 }
 
-pub(super) fn lower_v3_file_with_vocabs(
+pub(super) fn lower_ext_file_with_vocabs(
     ast: &SpecFile,
     resolved_vocabs: &ResolvedVocabs,
-    v3_meta: &ExtendedSpecMeta,
-    lowered_v2: &LoweredSpec,
+    spec_meta: &ExtendedSpecMeta,
+    lowered_base: &LoweredSpec,
     explicit_effect_budget: Option<u64>,
-) -> Result<(LoweredExtendedSpec, DeployBudgetV3Spec), SpecError> {
-    if v3_meta.spec_kind == ExtendedSpecKind::Vocab {
+) -> Result<(LoweredExtendedSpec, DeployBudgetSpec), SpecError> {
+    if spec_meta.spec_kind == ExtendedSpecKind::Vocab {
         return Err(SpecError::VacuousSpec {
             span: Span::new(1, 1, 0, 0),
             message: "vocab-only specification library has no primary executable v3+ spec to lower"
@@ -815,7 +815,7 @@ pub(super) fn lower_v3_file_with_vocabs(
 
     let top = collect_file_top_context(ast, resolved_vocabs)?;
 
-    // Deterministic primary-item selection strictly mirroring `checker::extended::check_v3_file` Pass 3
+    // Deterministic primary-item selection strictly mirroring `checker::extended::check_ext_file` Pass 3
     // (behavioral items only, zero dependence on deploy blocks!).
     let mut composes: Vec<&ComposeSpec> = Vec::new();
     let mut machines: Vec<&MachineSpec> = Vec::new();
@@ -838,7 +838,7 @@ pub(super) fn lower_v3_file_with_vocabs(
         }
     }
 
-    let (lowered_v3, primary_name, local_params, array_lens, inline_budgets) =
+    let (lowered_spec, primary_name, local_params, array_lens, inline_budgets) =
         if let Some(&comp) = composes.first() {
             let lowered = lower_compose_spec(comp, &top)?;
             (
@@ -858,7 +858,7 @@ pub(super) fn lower_v3_file_with_vocabs(
                 m.budgets.as_slice(),
             )
         } else if let Some(&s) = streams.first() {
-            let (lowered, lparams, alens) = lower_stream_spec(s, &top, v3_meta)?;
+            let (lowered, lparams, alens) = lower_stream_spec(s, &top, spec_meta)?;
             (
                 LoweredExtendedSpec::Stream(lowered),
                 s.name.node.as_str(),
@@ -910,28 +910,28 @@ pub(super) fn lower_v3_file_with_vocabs(
             });
         };
 
-    if !lowered_v3.has_non_empty_behavior() {
+    if !lowered_spec.has_non_empty_behavior() {
         return Err(SpecError::VacuousSpec {
             span: Span::new(1, 1, 0, 0),
             message: format!(
                 "v3+ specification '{}' lowered without non-empty behavioral obligations",
-                lowered_v3.name()
+                lowered_spec.name()
             ),
         });
     }
 
     let deploy = top.deploys_by_name.get(primary_name).copied();
-    let deploy_budget = extract_deploy_budget_v3(
+    let deploy_budget = extract_deploy_budget(
         inline_budgets,
         deploy,
-        v3_meta,
-        lowered_v2,
+        spec_meta,
+        lowered_base,
         explicit_effect_budget,
         &local_params,
         &array_lens,
     )?;
 
-    Ok((lowered_v3, deploy_budget))
+    Ok((lowered_spec, deploy_budget))
 }
 
 // ---------------------------------------------------------------------------
@@ -981,21 +981,21 @@ fn prescan_vocab_types(
 fn collect_vocab_block<'a>(
     vb: &'a VocabBlock,
     param_vals: &mut HashMap<String, u64>,
-    params: &mut Vec<LoweredV3ParamDecl>,
-    structs: &mut Vec<LoweredV3StructDecl>,
-    enums: &mut Vec<LoweredV3EnumDecl>,
-    defs: &mut Vec<LoweredV3DefDecl>,
+    params: &mut Vec<LoweredExtParamDecl>,
+    structs: &mut Vec<LoweredExtStructDecl>,
+    enums: &mut Vec<LoweredExtEnumDecl>,
+    defs: &mut Vec<LoweredExtDefDecl>,
     vocabs: &mut Vec<String>,
-    extern_ports: &mut Vec<LoweredV3ExternPort>,
+    extern_ports: &mut Vec<LoweredExtExternPort>,
     port_effects: &mut Vec<&'a EffectDecl>,
-    vocab_invariants: &mut Vec<LoweredV3Expr>,
+    vocab_invariants: &mut Vec<LoweredExtExpr>,
     var_types: &HashMap<String, TypeExpr>,
     def_ret_types: &HashMap<String, TypeExpr>,
     def_param_types: &HashMap<String, Vec<TypeExpr>>,
     struct_field_types: &HashMap<(String, String), TypeExpr>,
 ) -> Result<(), SpecError> {
     push_unique(vocabs, &vb.name.node);
-    let mut vocab_assumes: Vec<LoweredV3Expr> = Vec::new();
+    let mut vocab_assumes: Vec<LoweredExtExpr> = Vec::new();
     for vi in &vb.items {
         match vi {
             VocabItem::UseVocab(uv) => {
@@ -1092,7 +1092,7 @@ fn collect_vocab_block<'a>(
     if !vocab_assumes.is_empty() {
         upsert_extern_port(
             extern_ports,
-            LoweredV3ExternPort {
+            LoweredExtExternPort {
                 name: format!("{}_assumptions", vb.name.node),
                 effects: Vec::new(),
                 events: Vec::new(),
@@ -1108,14 +1108,14 @@ fn collect_file_top_context<'a>(
     resolved_vocabs: &'a ResolvedVocabs,
 ) -> Result<FileTopContext<'a>, SpecError> {
     let mut param_vals: HashMap<String, u64> = HashMap::new();
-    let mut params: Vec<LoweredV3ParamDecl> = Vec::new();
-    let mut structs: Vec<LoweredV3StructDecl> = Vec::new();
-    let mut enums: Vec<LoweredV3EnumDecl> = Vec::new();
-    let mut defs: Vec<LoweredV3DefDecl> = Vec::new();
+    let mut params: Vec<LoweredExtParamDecl> = Vec::new();
+    let mut structs: Vec<LoweredExtStructDecl> = Vec::new();
+    let mut enums: Vec<LoweredExtEnumDecl> = Vec::new();
+    let mut defs: Vec<LoweredExtDefDecl> = Vec::new();
     let mut vocabs: Vec<String> = Vec::new();
-    let mut extern_ports: Vec<LoweredV3ExternPort> = Vec::new();
+    let mut extern_ports: Vec<LoweredExtExternPort> = Vec::new();
     let mut port_effects: Vec<&'a EffectDecl> = Vec::new();
-    let mut vocab_invariants: Vec<LoweredV3Expr> = Vec::new();
+    let mut vocab_invariants: Vec<LoweredExtExpr> = Vec::new();
     let mut var_types: HashMap<String, TypeExpr> = HashMap::new();
     let mut def_ret_types: HashMap<String, TypeExpr> = HashMap::new();
     let mut def_param_types: HashMap<String, Vec<TypeExpr>> = HashMap::new();
@@ -1209,10 +1209,10 @@ fn collect_file_top_context<'a>(
             TopItem::Stratified(s) => {
                 upsert_param(
                     &mut params,
-                    LoweredV3ParamDecl {
+                    LoweredExtParamDecl {
                         name: "__stratified_level".to_string(),
-                        ty: LoweredV3Type::SpecLevel { lvl: s.level },
-                        val: LoweredV3Expr::U64Lit(s.level),
+                        ty: LoweredExtType::SpecLevel { lvl: s.level },
+                        val: LoweredExtExpr::U64Lit(s.level),
                     },
                 );
             }
@@ -1234,14 +1234,14 @@ fn collect_file_top_context<'a>(
                 // Emit a strictly valid `U64` principal cardinality param (never ill-typed
                 // `Named("Principal")` which collapses `v3ParamsValid` to `False`!).
                 let count_expr = match &pr.count {
-                    Some(dim) => LoweredV3Expr::U64Lit(resolve_dim_strict(dim, &param_vals)?),
-                    None => LoweredV3Expr::U64Lit(1),
+                    Some(dim) => LoweredExtExpr::U64Lit(resolve_dim_strict(dim, &param_vals)?),
+                    None => LoweredExtExpr::U64Lit(1),
                 };
                 upsert_param(
                     &mut params,
-                    LoweredV3ParamDecl {
+                    LoweredExtParamDecl {
                         name: format!("__principal_{}", pr.name.node),
-                        ty: LoweredV3Type::U64,
+                        ty: LoweredExtType::U64,
                         val: count_expr,
                     },
                 );
@@ -1359,7 +1359,7 @@ fn collect_file_top_context<'a>(
 // ---------------------------------------------------------------------------
 
 type PureLowerResult = (
-    LoweredV3PureSpec,
+    LoweredExtPureSpec,
     HashMap<String, u64>,
     HashMap<String, (u64, u64)>,
 );
@@ -1451,7 +1451,7 @@ fn lower_pure_spec(
     )?;
 
     Ok((
-        LoweredV3PureSpec {
+        LoweredExtPureSpec {
             name: spec.name.node.clone(),
             params,
             structs: top.structs.clone(),
@@ -1474,7 +1474,7 @@ fn lower_pure_spec(
 fn lower_machine_spec(
     spec: &MachineSpec,
     top: &FileTopContext<'_>,
-) -> Result<(LoweredV3MachineSpec, HashMap<String, u64>), SpecError> {
+) -> Result<(LoweredExtMachineSpec, HashMap<String, u64>), SpecError> {
     if spec.handlers.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: spec.span,
@@ -1521,7 +1521,7 @@ fn lower_machine_spec(
         for p in &eff.params {
             eff_params.push(lower_var_decl(p, &param_vals)?);
         }
-        effects.push(LoweredV3EffectDecl {
+        effects.push(LoweredExtEffectDecl {
             name: eff.name.node.clone(),
             tag,
             params: eff_params,
@@ -1569,7 +1569,7 @@ fn lower_machine_spec(
         // assumptions ≠ []` triggers on every accepting transition).
         upsert_extern_port(
             &mut extern_ports,
-            LoweredV3ExternPort {
+            LoweredExtExternPort {
                 name: format!("{}_assumptions", spec.name.node),
                 effects: Vec::new(),
                 events: Vec::new(),
@@ -1581,10 +1581,10 @@ fn lower_machine_spec(
     // Preserve ODE clauses losslessly as typed helper definitions (in `Real` expression context).
     let real_hint = TypeExpr::Real { eps: None };
     for ode in &spec.odes {
-        defs.push(LoweredV3DefDecl {
+        defs.push(LoweredExtDefDecl {
             name: format!("__ode_{}", ode.var.node),
             params: Vec::new(),
-            ret_ty: LoweredV3Type::RealEps {
+            ret_ty: LoweredExtType::RealEps {
                 eps_num: 0,
                 eps_den: 1,
             },
@@ -1600,10 +1600,10 @@ fn lower_machine_spec(
         invariants.push(lower_expr(inv, &mut ectx)?);
     }
 
-    let recovers: Vec<LoweredV3RecoverClause> = spec
+    let recovers: Vec<LoweredExtRecoverClause> = spec
         .recovers
         .iter()
-        .map(|r| LoweredV3RecoverClause {
+        .map(|r| LoweredExtRecoverClause {
             steps: r.steps,
             via_handler: r.via_handler.as_ref().map(|h| h.node.clone()),
         })
@@ -1640,7 +1640,7 @@ fn lower_machine_spec(
     )?;
 
     Ok((
-        LoweredV3MachineSpec {
+        LoweredExtMachineSpec {
             name: spec.name.node.clone(),
             params,
             structs: top.structs.clone(),
@@ -1661,7 +1661,7 @@ fn lower_machine_spec(
 }
 
 type StreamLowerResult = (
-    LoweredV3StreamSpec,
+    LoweredExtStreamSpec,
     HashMap<String, u64>,
     HashMap<String, (u64, u64)>,
 );
@@ -1669,9 +1669,9 @@ type StreamLowerResult = (
 fn lower_stream_spec(
     spec: &StreamSpec,
     top: &FileTopContext<'_>,
-    v3_meta: &ExtendedSpecMeta,
+    spec_meta: &ExtendedSpecMeta,
 ) -> Result<StreamLowerResult, SpecError> {
-    if !v3_meta.productive_stream {
+    if !spec_meta.productive_stream {
         return Err(SpecError::NonProductiveStream {
             span: spec.span,
             message: format!("stream '{}' is not productive", spec.name.node),
@@ -1800,7 +1800,7 @@ fn lower_stream_spec(
     )?;
 
     Ok((
-        LoweredV3StreamSpec {
+        LoweredExtStreamSpec {
             name: spec.name.node.clone(),
             params,
             structs: top.structs.clone(),
@@ -1816,7 +1816,7 @@ fn lower_stream_spec(
             requires,
             ensures,
             hypers,
-            productive: v3_meta.productive_stream,
+            productive: spec_meta.productive_stream,
         },
         param_vals,
         array_lens,
@@ -1824,7 +1824,7 @@ fn lower_stream_spec(
 }
 
 type RelateLowerResult = (
-    LoweredV3RelateSpec,
+    LoweredExtRelateSpec,
     HashMap<String, u64>,
     HashMap<String, (u64, u64)>,
 );
@@ -1879,7 +1879,7 @@ fn lower_relate_spec(
 
     let mut roundtrips = Vec::with_capacity(spec.roundtrips.len());
     for rt in &spec.roundtrips {
-        roundtrips.push(LoweredV3Roundtrip {
+        roundtrips.push(LoweredExtRoundtrip {
             name: rt.name.node.clone(),
             body: lower_expr(&rt.expr, &mut ectx)?,
         });
@@ -1895,16 +1895,16 @@ fn lower_relate_spec(
         &relate_var_types,
     )?;
     for (idx, hc) in hypers.into_iter().enumerate() {
-        defs.push(LoweredV3DefDecl {
+        defs.push(LoweredExtDefDecl {
             name: format!("__relate_hyper_{idx}_{}_{}", hc.run1, hc.run2),
             params: Vec::new(),
-            ret_ty: LoweredV3Type::Bool,
+            ret_ty: LoweredExtType::Bool,
             body: hc.body,
         });
     }
 
     Ok((
-        LoweredV3RelateSpec {
+        LoweredExtRelateSpec {
             name: spec.name.node.clone(),
             params,
             structs: top.structs.clone(),
@@ -1925,7 +1925,7 @@ fn lower_relate_spec(
 fn lower_protocol_spec(
     proto: &ProtocolBlock,
     top: &FileTopContext<'_>,
-) -> Result<(LoweredV3ProtocolSpec, HashMap<String, u64>), SpecError> {
+) -> Result<(LoweredExtProtocolSpec, HashMap<String, u64>), SpecError> {
     if proto.roles.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: proto.span,
@@ -1977,7 +1977,7 @@ fn lower_protocol_spec(
         for p in &eff.params {
             eff_params.push(lower_var_decl(p, &param_vals)?);
         }
-        effects.push(LoweredV3EffectDecl {
+        effects.push(LoweredExtEffectDecl {
             name: eff.name.node.clone(),
             tag,
             params: eff_params,
@@ -2012,10 +2012,10 @@ fn lower_protocol_spec(
         &proto_var_types,
     )?;
     for (idx, hc) in hypers.into_iter().enumerate() {
-        defs.push(LoweredV3DefDecl {
+        defs.push(LoweredExtDefDecl {
             name: format!("__protocol_hyper_{idx}_{}_{}", hc.run1, hc.run2),
             params: Vec::new(),
-            ret_ty: LoweredV3Type::Bool,
+            ret_ty: LoweredExtType::Bool,
             body: hc.body,
         });
     }
@@ -2040,7 +2040,7 @@ fn lower_protocol_spec(
             &top.struct_field_types,
         );
         for w in &step.whens {
-            stmts.push(LoweredV3Stmt::Req(lower_expr(w, &mut wctx)?));
+            stmts.push(LoweredExtStmt::Req(lower_expr(w, &mut wctx)?));
         }
         for stmt in &step.body {
             if let Some(lowered) = lower_handler_stmt(
@@ -2063,7 +2063,7 @@ fn lower_protocol_spec(
                 ),
             });
         }
-        steps.push(LoweredV3HandlerDef {
+        steps.push(LoweredExtHandlerDef {
             name: step.name.node.clone(),
             cmd_id: idx as u64,
             params: step_params,
@@ -2080,7 +2080,7 @@ fn lower_protocol_spec(
     )?;
 
     Ok((
-        LoweredV3ProtocolSpec {
+        LoweredExtProtocolSpec {
             name: proto.name.node.clone(),
             params,
             structs: top.structs.clone(),
@@ -2113,7 +2113,7 @@ fn channel_mode_mask(is_async: bool, modes: &[ChannelMode]) -> u64 {
 fn lower_compose_spec(
     comp: &ComposeSpec,
     top: &FileTopContext<'_>,
-) -> Result<LoweredV3ComposeSpec, SpecError> {
+) -> Result<LoweredExtComposeSpec, SpecError> {
     if comp.uses.is_empty() && comp.spawns.is_empty() {
         return Err(SpecError::InvalidComposition {
             span: comp.span,
@@ -2134,14 +2134,14 @@ fn lower_compose_spec(
     // (`U64`, `Bool`, `Chan<T> = U64Lit`, `Bytes = StrLit`) so `v3ParamsValid` NEVER collapses!
     for pr in &comp.principals {
         let count_expr = match &pr.count {
-            Some(dim) => LoweredV3Expr::U64Lit(resolve_dim_strict(dim, &top.param_vals)?),
-            None => LoweredV3Expr::U64Lit(1),
+            Some(dim) => LoweredExtExpr::U64Lit(resolve_dim_strict(dim, &top.param_vals)?),
+            None => LoweredExtExpr::U64Lit(1),
         };
         upsert_param(
             &mut params,
-            LoweredV3ParamDecl {
+            LoweredExtParamDecl {
                 name: format!("__principal_{}", pr.name.node),
-                ty: LoweredV3Type::U64,
+                ty: LoweredExtType::U64,
                 val: count_expr,
             },
         );
@@ -2154,10 +2154,10 @@ fn lower_compose_spec(
         };
         upsert_param(
             &mut params,
-            LoweredV3ParamDecl {
+            LoweredExtParamDecl {
                 name: "__fault_model".to_string(),
-                ty: LoweredV3Type::U64,
-                val: LoweredV3Expr::U64Lit(code),
+                ty: LoweredExtType::U64,
+                val: LoweredExtExpr::U64Lit(code),
             },
         );
     }
@@ -2169,23 +2169,23 @@ fn lower_compose_spec(
         };
         upsert_param(
             &mut params,
-            LoweredV3ParamDecl {
+            LoweredExtParamDecl {
                 name: "__network_model".to_string(),
-                ty: LoweredV3Type::U64,
-                val: LoweredV3Expr::U64Lit(code),
+                ty: LoweredExtType::U64,
+                val: LoweredExtExpr::U64Lit(code),
             },
         );
     }
     for (idx, am) in comp.at_most.iter().enumerate() {
         upsert_param(
             &mut params,
-            LoweredV3ParamDecl {
+            LoweredExtParamDecl {
                 name: format!("__at_most_{idx}"),
-                ty: LoweredV3Type::Bool,
-                val: LoweredV3Expr::BinOp {
-                    op: LoweredV3BinOp::Le,
-                    lhs: Box::new(LoweredV3Expr::U64Lit(am.faulty)),
-                    rhs: Box::new(LoweredV3Expr::U64Lit(am.total)),
+                ty: LoweredExtType::Bool,
+                val: LoweredExtExpr::BinOp {
+                    op: LoweredExtBinOp::Le,
+                    lhs: Box::new(LoweredExtExpr::U64Lit(am.faulty)),
+                    rhs: Box::new(LoweredExtExpr::U64Lit(am.total)),
                 },
             },
         );
@@ -2210,12 +2210,12 @@ fn lower_compose_spec(
         );
         upsert_param(
             &mut params,
-            LoweredV3ParamDecl {
+            LoweredExtParamDecl {
                 name: format!("__channel_{}", ch.name.node),
-                ty: LoweredV3Type::Chan {
+                ty: LoweredExtType::Chan {
                     inner: Box::new(elem),
                 },
-                val: LoweredV3Expr::U64Lit(mode_mask),
+                val: LoweredExtExpr::U64Lit(mode_mask),
             },
         );
     }
@@ -2239,25 +2239,25 @@ fn lower_compose_spec(
         );
         upsert_param(
             &mut params,
-            LoweredV3ParamDecl {
+            LoweredExtParamDecl {
                 name: format!("__new_channel_{}", nc.name.node),
-                ty: LoweredV3Type::Chan {
+                ty: LoweredExtType::Chan {
                     inner: Box::new(elem),
                 },
-                val: LoweredV3Expr::U64Lit(chan_id),
+                val: LoweredExtExpr::U64Lit(chan_id),
             },
         );
     }
     for (idx, rf) in comp.refines.iter().enumerate() {
         upsert_param(
             &mut params,
-            LoweredV3ParamDecl {
+            LoweredExtParamDecl {
                 name: format!("__refines_{idx}"),
-                ty: LoweredV3Type::Bytes {
+                ty: LoweredExtType::Bytes {
                     min_len: 0,
                     max_len: rf.node.len() as u64,
                 },
-                val: LoweredV3Expr::StrLit(rf.node.clone()),
+                val: LoweredExtExpr::StrLit(rf.node.clone()),
             },
         );
     }
@@ -2276,10 +2276,10 @@ fn lower_compose_spec(
             &top.def_param_types,
             &top.struct_field_types,
         );
-        defs.push(LoweredV3DefDecl {
+        defs.push(LoweredExtDefDecl {
             name: format!("__utility_{}", util.principal.node),
             params: u_params,
-            ret_ty: LoweredV3Type::U64,
+            ret_ty: LoweredExtType::U64,
             body: lower_expr(&util.expr, &mut ectx)?,
         });
     }
@@ -2304,8 +2304,8 @@ fn lower_compose_spec(
                 st.ty.node.clone(),
             );
         }
-        let (child_v3, _) = lower_machine_spec(m, top)?;
-        children.push((u.alias.node.clone(), child_v3));
+        let (child_ext, _) = lower_machine_spec(m, top)?;
+        children.push((u.alias.node.clone(), child_ext));
     }
 
     // Recursively lower EVERY `spawn` child machine WITH full top-level decls AND record in `spawns`.
@@ -2326,7 +2326,7 @@ fn lower_compose_spec(
                 st.ty.node.clone(),
             );
         }
-        let (mut child_v3, _) = lower_machine_spec(m, top)?;
+        let (mut child_ext, _) = lower_machine_spec(m, top)?;
         if !sp.args.is_empty() {
             let mut ectx = ExprLowerCtx::from_maps(
                 &top.param_vals,
@@ -2342,21 +2342,21 @@ fn lower_compose_spec(
                 {
                     let lowered_ty =
                         lower_type(&Spanned::new(cty.clone(), arg.span), &top.param_vals, 0)?;
-                    (lowered_ty, LoweredV3Expr::U64Lit(cid))
+                    (lowered_ty, LoweredExtExpr::U64Lit(cid))
                 } else {
                     let inferred = infer_expr_type(&arg.node, &ectx, 0);
                     let lowered_ty = match &inferred {
                         Some(t) => {
                             lower_type(&Spanned::new(t.clone(), arg.span), &top.param_vals, 0)?
                         }
-                        None => LoweredV3Type::U64,
+                        None => LoweredExtType::U64,
                     };
                     let val = lower_expr_expected(arg, inferred.as_ref(), &mut ectx)?;
                     (lowered_ty, val)
                 };
                 upsert_param(
-                    &mut child_v3.params,
-                    LoweredV3ParamDecl {
+                    &mut child_ext.params,
+                    LoweredExtParamDecl {
                         name: format!("__spawn_arg_{arg_idx}"),
                         ty: arg_ty,
                         val: arg_val,
@@ -2365,7 +2365,7 @@ fn lower_compose_spec(
             }
         }
         if !children.iter().any(|(a, _)| a == &sp.alias.node) {
-            children.push((sp.alias.node.clone(), child_v3));
+            children.push((sp.alias.node.clone(), child_ext));
         }
         spawns.push((sp.alias.node.clone(), sp.machine.node.clone()));
     }
@@ -2391,7 +2391,7 @@ fn lower_compose_spec(
             };
             arg_map.push(pos as u64);
         }
-        routes.push(LoweredV3RouteEdge {
+        routes.push(LoweredExtRouteEdge {
             src_alias: r.src_alias.node.clone(),
             src_eff: r.src_effect.node.clone(),
             dst_alias: r.dst_alias.node.clone(),
@@ -2406,12 +2406,12 @@ fn lower_compose_spec(
         for p in &eh.params {
             h_params.push(lower_var_decl(p, &top.param_vals)?);
         }
-        let arg_exprs: Vec<LoweredV3Expr> = eh
+        let arg_exprs: Vec<LoweredExtExpr> = eh
             .dst_args
             .iter()
-            .map(|a| LoweredV3Expr::Var(a.node.clone()))
+            .map(|a| LoweredExtExpr::Var(a.node.clone()))
             .collect();
-        exposed_handlers.push(LoweredV3ExposedHandler {
+        exposed_handlers.push(LoweredExtExposedHandler {
             name: eh.name.node.clone(),
             cmd_id: idx as u64,
             params: h_params,
@@ -2456,20 +2456,20 @@ fn lower_compose_spec(
     let mut ensures = Vec::with_capacity(comp.ensures.len());
     for ens in &comp.ensures {
         ensures.push(match ens {
-            ComposeEnsureClause::IncentiveCompatible { principal, .. } => LoweredV3Expr::Call {
+            ComposeEnsureClause::IncentiveCompatible { principal, .. } => LoweredExtExpr::Call {
                 fn_name: "incentive_compatible".to_string(),
-                args: vec![LoweredV3Expr::Var(principal.node.clone())],
+                args: vec![LoweredExtExpr::Var(principal.node.clone())],
             },
-            ComposeEnsureClause::NashEquilibrium { .. } => LoweredV3Expr::Call {
+            ComposeEnsureClause::NashEquilibrium { .. } => LoweredExtExpr::Call {
                 fn_name: "nash_equilibrium".to_string(),
                 args: Vec::new(),
             },
             ComposeEnsureClause::Accountable {
                 principal, pred, ..
-            } => LoweredV3Expr::Call {
+            } => LoweredExtExpr::Call {
                 fn_name: "accountable".to_string(),
                 args: vec![
-                    LoweredV3Expr::Var(principal.node.clone()),
+                    LoweredExtExpr::Var(principal.node.clone()),
                     lower_expr(pred, &mut ectx)?,
                 ],
             },
@@ -2486,17 +2486,17 @@ fn lower_compose_spec(
         &compose_var_types,
     )?;
     for (idx, hc) in hypers.into_iter().enumerate() {
-        defs.push(LoweredV3DefDecl {
+        defs.push(LoweredExtDefDecl {
             name: format!("__compose_hyper_{idx}_{}_{}", hc.run1, hc.run2),
             params: Vec::new(),
-            ret_ty: LoweredV3Type::Bool,
+            ret_ty: LoweredExtType::Bool,
             body: hc.body,
         });
     }
 
     let max_hops = comp.max_hops.first().map_or(DEFAULT_MAX_HOPS, |m| m.node);
 
-    Ok(LoweredV3ComposeSpec {
+    Ok(LoweredExtComposeSpec {
         name: comp.name.node.clone(),
         is_async: comp.is_async,
         params,
@@ -2518,7 +2518,7 @@ fn lower_compose_spec(
 fn lower_crn_spec(
     crn: &CrnSpec,
     top: &FileTopContext<'_>,
-) -> Result<(LoweredV3CrnSpec, HashMap<String, u64>), SpecError> {
+) -> Result<(LoweredExtCrnSpec, HashMap<String, u64>), SpecError> {
     if crn.populations.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: crn.span,
@@ -2571,10 +2571,10 @@ fn lower_crn_spec(
             let v = resolve_dim_strict(cap, &param_vals)?;
             upsert_param(
                 &mut params,
-                LoweredV3ParamDecl {
+                LoweredExtParamDecl {
                     name: format!("__pop_cap_{}", pop.name.node),
-                    ty: LoweredV3Type::U64,
-                    val: LoweredV3Expr::U64Lit(v),
+                    ty: LoweredExtType::U64,
+                    val: LoweredExtExpr::U64Lit(v),
                 },
             );
             v
@@ -2596,7 +2596,7 @@ fn lower_crn_spec(
             });
         }
         let (num, den) = rule.rate.normalized_parts();
-        rules.push(LoweredV3CrnRule {
+        rules.push(LoweredExtCrnRule {
             reactants: rule.reactants.iter().map(|r| r.node.clone()).collect(),
             products: rule.products.iter().map(|p| p.node.clone()).collect(),
             rate_num: num as u64,
@@ -2652,7 +2652,7 @@ fn lower_crn_spec(
     }
 
     Ok((
-        LoweredV3CrnSpec {
+        LoweredExtCrnSpec {
             name: crn.name.node.clone(),
             params,
             structs: top.structs.clone(),
@@ -2671,21 +2671,21 @@ fn lower_crn_spec(
 }
 
 // ---------------------------------------------------------------------------
-// Deploy-Only Budget Extraction (`DeployBudgetV3Spec`)
+// Deploy-Only Budget Extraction (`DeployBudgetSpec`)
 // ---------------------------------------------------------------------------
 
-fn extract_deploy_budget_v3(
+fn extract_deploy_budget(
     inline_budgets: &[BudgetClause],
     deploy: Option<&DeployBlock>,
-    v3_meta: &ExtendedSpecMeta,
-    lowered_v2: &LoweredSpec,
+    spec_meta: &ExtendedSpecMeta,
+    lowered_base: &LoweredSpec,
     explicit_effect_budget: Option<u64>,
     params: &HashMap<String, u64>,
     array_lens: &HashMap<String, (u64, u64)>,
-) -> Result<DeployBudgetV3Spec, SpecError> {
-    let step_budget = lowered_v2.budget_expr().normalize();
-    let max_effects = explicit_effect_budget.unwrap_or_else(|| lowered_v2.max_effects());
-    let stream_within_steps = v3_meta.stream_within_steps.map(BudgetExpr::normalize);
+) -> Result<DeployBudgetSpec, SpecError> {
+    let step_budget = lowered_base.budget_expr().normalize();
+    let max_effects = explicit_effect_budget.unwrap_or_else(|| lowered_base.max_effects());
+    let stream_within_steps = spec_meta.stream_within_steps.map(BudgetExpr::normalize);
 
     let mut encode_step_budget: Option<BudgetExpr> = None;
     let mut decode_step_budget: Option<BudgetExpr> = None;
@@ -2698,7 +2698,7 @@ fn extract_deploy_budget_v3(
     for clause in all_clauses {
         match clause {
             BudgetClause::DirSteps { dir, expr, .. } => {
-                let lowered = lower_v3_budget_expr(expr, params, array_lens)?.normalize();
+                let lowered = lower_ext_budget_expr(expr, params, array_lens)?.normalize();
                 match dir.node.as_str() {
                     "encode" | "forward" => encode_step_budget = Some(lowered),
                     "decode" | "inverse" => decode_step_budget = Some(lowered),
@@ -2706,14 +2706,15 @@ fn extract_deploy_budget_v3(
                 }
             }
             BudgetClause::ExpectedSteps { expr, .. } => {
-                expected_budget = Some(lower_v3_budget_expr(expr, params, array_lens)?.normalize());
+                expected_budget =
+                    Some(lower_ext_budget_expr(expr, params, array_lens)?.normalize());
             }
             _ => {}
         }
     }
 
     let (expected_steps_num, expected_steps_den) = if let Some(eb) = expected_budget {
-        let rep_n = lowered_v2.representative_n();
+        let rep_n = lowered_base.representative_n();
         let lin_den = eb.lin_den.max(1) as u128;
         let non_lin = (eb.log_mul as u128)
             .saturating_mul(nat_log2(rep_n) as u128)
@@ -2737,7 +2738,7 @@ fn extract_deploy_budget_v3(
         (None, None)
     };
 
-    Ok(DeployBudgetV3Spec {
+    Ok(DeployBudgetSpec {
         step_budget,
         max_effects,
         stream_within_steps,
@@ -2754,13 +2755,13 @@ fn extract_deploy_budget_v3(
 // ---------------------------------------------------------------------------
 
 type ExtendedParamsResult = (
-    Vec<LoweredV3ParamDecl>,
+    Vec<LoweredExtParamDecl>,
     HashMap<String, u64>,
     HashMap<String, TypeExpr>,
 );
 
 fn extend_lowered_params(
-    base_decls: &[LoweredV3ParamDecl],
+    base_decls: &[LoweredExtParamDecl],
     base_vals: &HashMap<String, u64>,
     local_decls: &[ParamDecl],
     top: &FileTopContext<'_>,
@@ -2793,7 +2794,7 @@ fn lower_param_decl(
     def_ret_types: &HashMap<String, TypeExpr>,
     def_param_types: &HashMap<String, Vec<TypeExpr>>,
     struct_field_types: &HashMap<(String, String), TypeExpr>,
-) -> Result<LoweredV3ParamDecl, SpecError> {
+) -> Result<LoweredExtParamDecl, SpecError> {
     let ty = lower_type(&p.ty, params, 0)?;
     let mut ectx = ExprLowerCtx::from_maps(
         params,
@@ -2804,7 +2805,7 @@ fn lower_param_decl(
         struct_field_types,
     );
     let val = lower_expr_expected(&p.expr, Some(&p.ty.node), &mut ectx)?;
-    Ok(LoweredV3ParamDecl {
+    Ok(LoweredExtParamDecl {
         name: p.name.node.clone(),
         ty,
         val,
@@ -2814,8 +2815,8 @@ fn lower_param_decl(
 fn lower_var_decl(
     v: &VarDecl,
     params: &HashMap<String, u64>,
-) -> Result<LoweredV3VarDecl, SpecError> {
-    Ok(LoweredV3VarDecl {
+) -> Result<LoweredExtVarDecl, SpecError> {
+    Ok(LoweredExtVarDecl {
         name: v.name.node.clone(),
         ty: lower_type(&v.ty, params, 0)?,
     })
@@ -2824,12 +2825,12 @@ fn lower_var_decl(
 fn lower_struct_decl(
     st: &StructDecl,
     params: &HashMap<String, u64>,
-) -> Result<LoweredV3StructDecl, SpecError> {
+) -> Result<LoweredExtStructDecl, SpecError> {
     let mut fields = Vec::with_capacity(st.fields.len());
     for f in &st.fields {
         fields.push(lower_var_decl(f, params)?);
     }
-    Ok(LoweredV3StructDecl {
+    Ok(LoweredExtStructDecl {
         name: st.name.node.clone(),
         is_linear: st.is_linear,
         fields,
@@ -2839,7 +2840,7 @@ fn lower_struct_decl(
 fn lower_enum_decl(
     en: &EnumDecl,
     params: &HashMap<String, u64>,
-) -> Result<LoweredV3EnumDecl, SpecError> {
+) -> Result<LoweredExtEnumDecl, SpecError> {
     let mut variants = Vec::with_capacity(en.variants.len());
     for v in &en.variants {
         let mut payload_tys = Vec::with_capacity(v.payload_types.len());
@@ -2848,7 +2849,7 @@ fn lower_enum_decl(
         }
         variants.push((v.name.node.clone(), payload_tys));
     }
-    Ok(LoweredV3EnumDecl {
+    Ok(LoweredExtEnumDecl {
         name: en.name.node.clone(),
         variants,
     })
@@ -2861,7 +2862,7 @@ fn lower_def_decl(
     def_ret_types: &HashMap<String, TypeExpr>,
     def_param_types: &HashMap<String, Vec<TypeExpr>>,
     struct_field_types: &HashMap<(String, String), TypeExpr>,
-) -> Result<LoweredV3DefDecl, SpecError> {
+) -> Result<LoweredExtDefDecl, SpecError> {
     let mut local_var_types = var_types.clone();
     let mut fn_params = Vec::with_capacity(d.params.len());
     for p in &d.params {
@@ -2878,7 +2879,7 @@ fn lower_def_decl(
         struct_field_types,
     );
     let body = lower_expr_expected(&d.body, Some(&d.ret_ty.node), &mut ectx)?;
-    Ok(LoweredV3DefDecl {
+    Ok(LoweredExtDefDecl {
         name: d.name.node.clone(),
         params: fn_params,
         ret_ty,
@@ -2888,7 +2889,7 @@ fn lower_def_decl(
 
 /// Folds a slice of expressions into a balanced binary `Or` tree (depth `ceil(log2(N))`),
 /// eliminating linear stack-overflow / Lean evaluation-fuel DoS and panic-prone `.expect()`.
-fn fold_balanced_or(exprs: &mut [Option<LoweredV3Expr>]) -> Option<LoweredV3Expr> {
+fn fold_balanced_or(exprs: &mut [Option<LoweredExtExpr>]) -> Option<LoweredExtExpr> {
     match exprs.len() {
         0 => None,
         1 => exprs[0].take(),
@@ -2897,8 +2898,8 @@ fn fold_balanced_or(exprs: &mut [Option<LoweredV3Expr>]) -> Option<LoweredV3Expr
             let (left, right) = exprs.split_at_mut(mid);
             let lhs = fold_balanced_or(left)?;
             let rhs = fold_balanced_or(right)?;
-            Some(LoweredV3Expr::BinOp {
-                op: LoweredV3BinOp::Or,
+            Some(LoweredExtExpr::BinOp {
+                op: LoweredExtBinOp::Or,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             })
@@ -2913,7 +2914,7 @@ fn lower_inductive_as_def(
     def_ret_types: &HashMap<String, TypeExpr>,
     def_param_types: &HashMap<String, Vec<TypeExpr>>,
     struct_field_types: &HashMap<(String, String), TypeExpr>,
-) -> Result<LoweredV3DefDecl, SpecError> {
+) -> Result<LoweredExtDefDecl, SpecError> {
     if ind.rules.is_empty() {
         return Err(SpecError::VacuousSpec {
             span: ind.span,
@@ -2923,11 +2924,11 @@ fn lower_inductive_as_def(
             ),
         });
     }
-    if ind.rules.len() > MAX_V3_LOWER_DEPTH {
+    if ind.rules.len() > MAX_EXT_LOWER_DEPTH {
         return Err(SpecError::Parse {
             span: ind.span,
             message: format!(
-                "inductive predicate '{}' rule count ({}) exceeds limit ({MAX_V3_LOWER_DEPTH})",
+                "inductive predicate '{}' rule count ({}) exceeds limit ({MAX_EXT_LOWER_DEPTH})",
                 ind.name.node,
                 ind.rules.len()
             ),
@@ -2947,7 +2948,7 @@ fn lower_inductive_as_def(
         def_param_types,
         struct_field_types,
     );
-    let mut lowered_rules: Vec<Option<LoweredV3Expr>> = Vec::with_capacity(ind.rules.len());
+    let mut lowered_rules: Vec<Option<LoweredExtExpr>> = Vec::with_capacity(ind.rules.len());
     for rule in &ind.rules {
         lowered_rules.push(Some(lower_expr(&rule.body, &mut ectx)?));
     }
@@ -2960,10 +2961,10 @@ fn lower_inductive_as_def(
             ),
         });
     };
-    Ok(LoweredV3DefDecl {
+    Ok(LoweredExtDefDecl {
         name: ind.name.node.clone(),
         params: fn_params,
-        ret_ty: LoweredV3Type::Bool,
+        ret_ty: LoweredExtType::Bool,
         body,
     })
 }
@@ -2975,7 +2976,7 @@ fn lower_state_decl(
     def_ret_types: &HashMap<String, TypeExpr>,
     def_param_types: &HashMap<String, Vec<TypeExpr>>,
     struct_field_types: &HashMap<(String, String), TypeExpr>,
-) -> Result<LoweredV3StateDecl, SpecError> {
+) -> Result<LoweredExtStateDecl, SpecError> {
     let ty = lower_type(&st.ty, params, 0)?;
     let init = match &st.init {
         Some(expr) => {
@@ -2991,9 +2992,9 @@ fn lower_state_decl(
         }
         None => None,
     };
-    Ok(LoweredV3StateDecl {
+    Ok(LoweredExtStateDecl {
         name: st.name.node.clone(),
-        durability: LoweredV3Durability::from(st.durability),
+        durability: LoweredExtDurability::from(st.durability),
         ty,
         init,
     })
@@ -3006,7 +3007,7 @@ fn lower_extern_port(
     def_ret_types: &HashMap<String, TypeExpr>,
     def_param_types: &HashMap<String, Vec<TypeExpr>>,
     struct_field_types: &HashMap<(String, String), TypeExpr>,
-) -> Result<LoweredV3ExternPort, SpecError> {
+) -> Result<LoweredExtExternPort, SpecError> {
     let mut ectx = ExprLowerCtx::from_maps(
         params,
         &[],
@@ -3019,7 +3020,7 @@ fn lower_extern_port(
     for a in &ep.assumes {
         assumptions.push(lower_expr(&a.expr, &mut ectx)?);
     }
-    Ok(LoweredV3ExternPort {
+    Ok(LoweredExtExternPort {
         name: ep.name.node.clone(),
         effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
         events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
@@ -3038,12 +3039,12 @@ fn lower_entropy_decls(
             Some(d) => {
                 let resolved = resolve_dim_strict(d, params)?;
                 if resolved == 0 {
-                    DEFAULT_V3_ENTROPY_WORDS
+                    DEFAULT_EXT_ENTROPY_WORDS
                 } else {
                     resolved
                 }
             }
-            None => DEFAULT_V3_ENTROPY_WORDS,
+            None => DEFAULT_EXT_ENTROPY_WORDS,
         };
         out.push((ent.name.node.clone(), len));
     }
@@ -3056,7 +3057,7 @@ fn lower_all_hypers(
     top: &FileTopContext<'_>,
     params: &HashMap<String, u64>,
     var_types: &HashMap<String, TypeExpr>,
-) -> Result<Vec<LoweredV3HyperClause>, SpecError> {
+) -> Result<Vec<LoweredExtHyperClause>, SpecError> {
     let mut out = Vec::new();
     for h in inline {
         out.push(lower_hyper_body(&h.body, params, var_types, top)?);
@@ -3074,7 +3075,7 @@ fn lower_hyper_body(
     params: &HashMap<String, u64>,
     var_types: &HashMap<String, TypeExpr>,
     top: &FileTopContext<'_>,
-) -> Result<LoweredV3HyperClause, SpecError> {
+) -> Result<LoweredExtHyperClause, SpecError> {
     match body {
         HyperBody::ForallRuns { run1, run2, body } => {
             let runs = [run1.node.as_str(), run2.node.as_str()];
@@ -3086,7 +3087,7 @@ fn lower_hyper_body(
                 &top.def_param_types,
                 &top.struct_field_types,
             );
-            Ok(LoweredV3HyperClause {
+            Ok(LoweredExtHyperClause {
                 run1: run1.node.clone(),
                 run2: run2.node.clone(),
                 body: lower_expr(body, &mut ectx)?,
@@ -3095,19 +3096,19 @@ fn lower_hyper_body(
         HyperBody::ConstantTime => {
             // Desugar directly into the canonical 2-run constant-time noninterference formula
             // matching `WrelaCore.Constitution.ExtendedSpec` (`extHyperRunBindings` & `constant_time`).
-            let eq_field = |field: &str| LoweredV3Expr::BinOp {
-                op: LoweredV3BinOp::Eq,
-                lhs: Box::new(LoweredV3Expr::HyperField {
+            let eq_field = |field: &str| LoweredExtExpr::BinOp {
+                op: LoweredExtBinOp::Eq,
+                lhs: Box::new(LoweredExtExpr::HyperField {
                     run_var: "run1".to_string(),
                     field_name: field.to_string(),
                 }),
-                rhs: Box::new(LoweredV3Expr::HyperField {
+                rhs: Box::new(LoweredExtExpr::HyperField {
                     run_var: "run2".to_string(),
                     field_name: field.to_string(),
                 }),
             };
-            let and_expr = |lhs: LoweredV3Expr, rhs: LoweredV3Expr| LoweredV3Expr::BinOp {
-                op: LoweredV3BinOp::And,
+            let and_expr = |lhs: LoweredExtExpr, rhs: LoweredExtExpr| LoweredExtExpr::BinOp {
+                op: LoweredExtBinOp::And,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
@@ -3119,11 +3120,11 @@ fn lower_hyper_body(
                     and_expr(eq_field("mem_trace"), eq_field("cost")),
                 ),
             );
-            Ok(LoweredV3HyperClause {
+            Ok(LoweredExtHyperClause {
                 run1: "run1".to_string(),
                 run2: "run2".to_string(),
-                body: LoweredV3Expr::BinOp {
-                    op: LoweredV3BinOp::Implies,
+                body: LoweredExtExpr::BinOp {
+                    op: LoweredExtBinOp::Implies,
                     lhs: Box::new(premise),
                     rhs: Box::new(conclusion),
                 },
@@ -3138,15 +3139,15 @@ fn lower_hyper_body(
                 });
             }
             let (num, den) = rat.normalized_parts();
-            Ok(LoweredV3HyperClause {
+            Ok(LoweredExtHyperClause {
                 run1: "run1".to_string(),
                 run2: "run2".to_string(),
-                body: LoweredV3Expr::Call {
+                body: LoweredExtExpr::Call {
                     fn_name: "diff_private".to_string(),
                     args: vec![
-                        LoweredV3Expr::Var("run1".to_string()),
-                        LoweredV3Expr::Var("run2".to_string()),
-                        LoweredV3Expr::RatLit { num, den },
+                        LoweredExtExpr::Var("run1".to_string()),
+                        LoweredExtExpr::Var("run2".to_string()),
+                        LoweredExtExpr::RatLit { num, den },
                     ],
                 },
             })
@@ -3162,7 +3163,7 @@ fn lower_handler_def(
     top: &FileTopContext<'_>,
     effect_tags: &mut HashMap<String, u64>,
     effect_param_types: &HashMap<String, Vec<TypeExpr>>,
-) -> Result<LoweredV3HandlerDef, SpecError> {
+) -> Result<LoweredExtHandlerDef, SpecError> {
     let mut h_var_types = base_var_types.clone();
     let mut h_params = Vec::with_capacity(handler.params.len());
     for p in &handler.params {
@@ -3202,7 +3203,7 @@ fn lower_handler_def(
         });
     }
 
-    Ok(LoweredV3HandlerDef {
+    Ok(LoweredExtHandlerDef {
         name: handler.name.node.clone(),
         cmd_id,
         params: h_params,
@@ -3222,7 +3223,7 @@ fn resolve_effect_tag(effect_tags: &mut HashMap<String, u64>, name: &str) -> u64
 }
 
 fn append_port_and_emitted_effects(
-    effects: &mut Vec<LoweredV3EffectDecl>,
+    effects: &mut Vec<LoweredExtEffectDecl>,
     effect_tags: &mut HashMap<String, u64>,
     port_effects: &[&EffectDecl],
     params: &HashMap<String, u64>,
@@ -3250,7 +3251,7 @@ fn append_port_and_emitted_effects(
             }
         }
         existing.insert(name.clone());
-        effects.push(LoweredV3EffectDecl {
+        effects.push(LoweredExtEffectDecl {
             name,
             tag,
             params: eff_params,
@@ -3265,7 +3266,7 @@ fn append_port_and_emitted_effects(
             for p in &decl.params {
                 eff_params.push(lower_var_decl(p, params)?);
             }
-            effects.push(LoweredV3EffectDecl {
+            effects.push(LoweredExtEffectDecl {
                 name: decl.name.node.clone(),
                 tag,
                 params: eff_params,
@@ -3283,25 +3284,25 @@ fn lower_handler_stmt(
     effect_param_types: &HashMap<String, Vec<TypeExpr>>,
     ok_ty: &TypeExpr,
     depth: usize,
-) -> Result<Option<LoweredV3Stmt>, SpecError> {
-    if depth >= MAX_V3_LOWER_DEPTH {
+) -> Result<Option<LoweredExtStmt>, SpecError> {
+    if depth >= MAX_EXT_LOWER_DEPTH {
         return Err(SpecError::Parse {
             span: Span::new(1, 1, 0, 0),
             message: format!(
-                "handler statement nesting depth exceeds limit ({MAX_V3_LOWER_DEPTH})"
+                "handler statement nesting depth exceeds limit ({MAX_EXT_LOWER_DEPTH})"
             ),
         });
     }
     let lowered = match stmt {
-        HandlerStmt::Require(e) => LoweredV3Stmt::Req(lower_expr(e, ectx)?),
-        HandlerStmt::Ensure(e) => LoweredV3Stmt::Ens(lower_expr(e, ectx)?),
+        HandlerStmt::Require(e) => LoweredExtStmt::Req(lower_expr(e, ectx)?),
+        HandlerStmt::Ensure(e) => LoweredExtStmt::Ens(lower_expr(e, ectx)?),
         HandlerStmt::Let { name, value, .. } => {
             let inferred = infer_expr_type(&value.node, ectx, 0);
             let val = lower_expr_expected(value, inferred.as_ref(), ectx)?;
             if let Some(ty) = inferred {
                 ectx.var_types.insert(name.node.clone(), ty);
             }
-            LoweredV3Stmt::LetBind {
+            LoweredExtStmt::LetBind {
                 name: name.node.clone(),
                 val,
             }
@@ -3320,7 +3321,7 @@ fn lower_handler_stmt(
             let lowered_pred = lower_expr(pred, ectx)?;
             restore_var_type(&mut ectx.var_types, &var.node, prev);
             ectx.var_types.insert(var.node.clone(), TypeExpr::U64);
-            LoweredV3Stmt::Pick {
+            LoweredExtStmt::Pick {
                 var: var.node.clone(),
                 lo: lowered_lo,
                 hi: lowered_hi,
@@ -3333,7 +3334,7 @@ fn lower_handler_stmt(
             to_principal,
             when_cond,
             ..
-        } => LoweredV3Stmt::Declassify {
+        } => LoweredExtStmt::Declassify {
             expr: lower_expr(expr, ectx)?,
             when_opt: match when_cond {
                 Some(w) => Some(lower_expr(w, ectx)?),
@@ -3341,12 +3342,12 @@ fn lower_handler_stmt(
             },
             to_opt: to_principal.as_ref().map(|p| p.node.clone()),
         },
-        HandlerStmt::PersistBarrier { .. } => LoweredV3Stmt::PersistBarrier,
+        HandlerStmt::PersistBarrier { .. } => LoweredExtStmt::PersistBarrier,
         HandlerStmt::Next { target, value, .. } => {
             let target_ty = infer_lvalue_type(target, ectx);
             let lv = lower_lvalue(target, ectx)?;
             let val = lower_expr_expected(value, target_ty.as_ref(), ectx)?;
-            LoweredV3Stmt::NextAssign { lv, val }
+            LoweredExtStmt::NextAssign { lv, val }
         }
         HandlerStmt::Emit { port, args, .. } => {
             let tag = resolve_effect_tag(effect_tags, &port.node);
@@ -3356,7 +3357,7 @@ fn lower_handler_stmt(
                 let expected = param_tys.and_then(|tys| tys.get(idx));
                 lowered_args.push(lower_expr_expected(a, expected, ectx)?);
             }
-            LoweredV3Stmt::EmitEff {
+            LoweredExtStmt::EmitEff {
                 name: port.node.clone(),
                 tag,
                 args: lowered_args,
@@ -3395,15 +3396,15 @@ fn lower_handler_stmt(
                 }
             }
             ectx.var_types = saved_var_types;
-            LoweredV3Stmt::IfElse {
+            LoweredExtStmt::IfElse {
                 cond: lowered_cond,
                 thens,
                 elses,
             }
         }
         HandlerStmt::Reply { kind, .. } => match kind {
-            ReplyKind::Ok(e) => LoweredV3Stmt::ReplyOk(lower_expr_expected(e, Some(ok_ty), ectx)?),
-            ReplyKind::Reject => LoweredV3Stmt::ReplyReject,
+            ReplyKind::Ok(e) => LoweredExtStmt::ReplyOk(lower_expr_expected(e, Some(ok_ty), ectx)?),
+            ReplyKind::Reject => LoweredExtStmt::ReplyReject,
         },
         // Untrusted prose labels are strictly excluded from behavioral semantics.
         HandlerStmt::Label(_) => return Ok(None),
@@ -3417,17 +3418,17 @@ fn lower_chunk_stmt(
     effect_tags: &mut HashMap<String, u64>,
     effect_param_types: &HashMap<String, Vec<TypeExpr>>,
     reply_ty: Option<&TypeExpr>,
-) -> Result<Option<LoweredV3Stmt>, SpecError> {
+) -> Result<Option<LoweredExtStmt>, SpecError> {
     let lowered = match stmt {
-        ChunkStmt::Require(e) => LoweredV3Stmt::Req(lower_expr(e, ectx)?),
-        ChunkStmt::Ensure(e) => LoweredV3Stmt::Ens(lower_expr(e, ectx)?),
+        ChunkStmt::Require(e) => LoweredExtStmt::Req(lower_expr(e, ectx)?),
+        ChunkStmt::Ensure(e) => LoweredExtStmt::Ens(lower_expr(e, ectx)?),
         ChunkStmt::Let { name, value, .. } => {
             let inferred = infer_expr_type(&value.node, ectx, 0);
             let val = lower_expr_expected(value, inferred.as_ref(), ectx)?;
             if let Some(ty) = inferred {
                 ectx.var_types.insert(name.node.clone(), ty);
             }
-            LoweredV3Stmt::LetBind {
+            LoweredExtStmt::LetBind {
                 name: name.node.clone(),
                 val,
             }
@@ -3436,7 +3437,7 @@ fn lower_chunk_stmt(
             let target_ty = infer_lvalue_type(target, ectx);
             let lv = lower_lvalue(target, ectx)?;
             let val = lower_expr_expected(value, target_ty.as_ref(), ectx)?;
-            LoweredV3Stmt::NextAssign { lv, val }
+            LoweredExtStmt::NextAssign { lv, val }
         }
         ChunkStmt::Emit { port, args, .. } => {
             let tag = resolve_effect_tag(effect_tags, &port.node);
@@ -3446,25 +3447,25 @@ fn lower_chunk_stmt(
                 let expected = param_tys.and_then(|tys| tys.get(idx));
                 lowered_args.push(lower_expr_expected(a, expected, ectx)?);
             }
-            LoweredV3Stmt::EmitEff {
+            LoweredExtStmt::EmitEff {
                 name: port.node.clone(),
                 tag,
                 args: lowered_args,
             }
         }
         ChunkStmt::Reply { value, .. } => {
-            LoweredV3Stmt::ReplyOk(lower_expr_expected(value, reply_ty, ectx)?)
+            LoweredExtStmt::ReplyOk(lower_expr_expected(value, reply_ty, ectx)?)
         }
         ChunkStmt::Label(_) => return Ok(None),
     };
     Ok(Some(lowered))
 }
 
-fn lower_lvalue(lv: &LValue, ctx: &mut ExprLowerCtx<'_>) -> Result<LoweredV3LValue, SpecError> {
+fn lower_lvalue(lv: &LValue, ctx: &mut ExprLowerCtx<'_>) -> Result<LoweredExtLValue, SpecError> {
     match lv {
-        LValue::Var(v) => Ok(LoweredV3LValue::Var(v.node.clone())),
-        LValue::Index { array, index, .. } => Ok(LoweredV3LValue::Index {
-            base: Box::new(LoweredV3LValue::Var(array.node.clone())),
+        LValue::Var(v) => Ok(LoweredExtLValue::Var(v.node.clone())),
+        LValue::Index { array, index, .. } => Ok(LoweredExtLValue::Index {
+            base: Box::new(LoweredExtLValue::Var(array.node.clone())),
             idx: lower_expr(index, ctx)?,
         }),
         LValue::Chain {
@@ -3472,23 +3473,23 @@ fn lower_lvalue(lv: &LValue, ctx: &mut ExprLowerCtx<'_>) -> Result<LoweredV3LVal
             segments,
             span,
         } => {
-            if segments.len() > MAX_V3_LOWER_DEPTH {
+            if segments.len() > MAX_EXT_LOWER_DEPTH {
                 return Err(SpecError::Parse {
                     span: *span,
                     message: format!(
-                        "lvalue chain depth ({}) exceeds limit ({MAX_V3_LOWER_DEPTH})",
+                        "lvalue chain depth ({}) exceeds limit ({MAX_EXT_LOWER_DEPTH})",
                         segments.len()
                     ),
                 });
             }
-            let mut acc = LoweredV3LValue::Var(base.node.clone());
+            let mut acc = LoweredExtLValue::Var(base.node.clone());
             for seg in segments {
                 acc = match seg {
-                    LValueSegment::Field(f) => LoweredV3LValue::Field {
+                    LValueSegment::Field(f) => LoweredExtLValue::Field {
                         base: Box::new(acc),
                         field_name: f.node.clone(),
                     },
-                    LValueSegment::Index(idx) => LoweredV3LValue::Index {
+                    LValueSegment::Index(idx) => LoweredExtLValue::Index {
                         base: Box::new(acc),
                         idx: lower_expr(idx, ctx)?,
                     },
@@ -3519,20 +3520,20 @@ fn lower_type(
     ty: &Spanned<TypeExpr>,
     params: &HashMap<String, u64>,
     depth: usize,
-) -> Result<LoweredV3Type, SpecError> {
-    if depth >= MAX_V3_TYPE_DEPTH {
+) -> Result<LoweredExtType, SpecError> {
+    if depth >= MAX_EXT_TYPE_DEPTH {
         return Err(SpecError::Parse {
             span: ty.span,
-            message: format!("type nesting depth exceeds limit ({MAX_V3_TYPE_DEPTH})"),
+            message: format!("type nesting depth exceeds limit ({MAX_EXT_TYPE_DEPTH})"),
         });
     }
     match &ty.node {
-        TypeExpr::U64 => Ok(LoweredV3Type::U64),
-        TypeExpr::I64 => Ok(LoweredV3Type::I64),
-        TypeExpr::U8 => Ok(LoweredV3Type::U8),
-        TypeExpr::Bool => Ok(LoweredV3Type::Bool),
-        TypeExpr::Unit => Ok(LoweredV3Type::Unit),
-        TypeExpr::Rat => Ok(LoweredV3Type::Rat),
+        TypeExpr::U64 => Ok(LoweredExtType::U64),
+        TypeExpr::I64 => Ok(LoweredExtType::I64),
+        TypeExpr::U8 => Ok(LoweredExtType::U8),
+        TypeExpr::Bool => Ok(LoweredExtType::Bool),
+        TypeExpr::Unit => Ok(LoweredExtType::Unit),
+        TypeExpr::Rat => Ok(LoweredExtType::Rat),
         TypeExpr::Fixed { scale } => {
             if *scale == 0 {
                 return Err(SpecError::InvalidDomain {
@@ -3540,7 +3541,7 @@ fn lower_type(
                     message: "Fixed<S> scale must be at least 1".to_string(),
                 });
             }
-            Ok(LoweredV3Type::Fixed { scale: *scale })
+            Ok(LoweredExtType::Fixed { scale: *scale })
         }
         TypeExpr::Real { eps } => match eps {
             Some(r) => {
@@ -3553,12 +3554,12 @@ fn lower_type(
                     });
                 }
                 let (num, den) = r.normalized_parts();
-                Ok(LoweredV3Type::RealEps {
+                Ok(LoweredExtType::RealEps {
                     eps_num: num as u64,
                     eps_den: den,
                 })
             }
-            None => Ok(LoweredV3Type::RealEps {
+            None => Ok(LoweredExtType::RealEps {
                 eps_num: 0,
                 eps_den: 1,
             }),
@@ -3572,7 +3573,7 @@ fn lower_type(
                 Some(d) => resolve_dim_strict(d, params)?,
                 None => MAX_ARRAY_LEN,
             };
-            Ok(LoweredV3Type::Bytes {
+            Ok(LoweredExtType::Bytes {
                 min_len: min,
                 max_len: max,
             })
@@ -3580,8 +3581,8 @@ fn lower_type(
         TypeExpr::ArrayU64 { min_len, max_len } => {
             let min = resolve_dim_strict(min_len, params)?;
             let max = resolve_dim_strict(max_len, params)?;
-            Ok(LoweredV3Type::Array {
-                elem: Box::new(LoweredV3Type::U64),
+            Ok(LoweredExtType::Array {
+                elem: Box::new(LoweredExtType::U64),
                 min_len: min,
                 max_len: max,
             })
@@ -3593,51 +3594,51 @@ fn lower_type(
         } => {
             let min = resolve_dim_strict(min_len, params)?;
             let max = resolve_dim_strict(max_len, params)?;
-            Ok(LoweredV3Type::Array {
+            Ok(LoweredExtType::Array {
                 elem: Box::new(lower_type(elem, params, depth + 1)?),
                 min_len: min,
                 max_len: max,
             })
         }
-        TypeExpr::Bitset { width } => Ok(LoweredV3Type::Bitset {
+        TypeExpr::Bitset { width } => Ok(LoweredExtType::Bitset {
             width: resolve_dim_strict(width, params)?,
         }),
-        TypeExpr::Map { key, val, .. } => Ok(LoweredV3Type::Map {
+        TypeExpr::Map { key, val, .. } => Ok(LoweredExtType::Map {
             key_ty: Box::new(lower_type(key, params, depth + 1)?),
             val_ty: Box::new(lower_type(val, params, depth + 1)?),
         }),
-        TypeExpr::Set { elem, .. } => Ok(LoweredV3Type::Set {
+        TypeExpr::Set { elem, .. } => Ok(LoweredExtType::Set {
             elem: Box::new(lower_type(elem, params, depth + 1)?),
         }),
-        TypeExpr::Option { inner } => Ok(LoweredV3Type::Option {
+        TypeExpr::Option { inner } => Ok(LoweredExtType::Option {
             inner: Box::new(lower_type(inner, params, depth + 1)?),
         }),
         TypeExpr::Result { ok, err } => {
             let ok_ty = lower_type(ok, params, depth + 1)?;
             let err_ty = match err {
                 Some(e) => lower_type(e, params, depth + 1)?,
-                None => LoweredV3Type::Named("Reject".to_string()),
+                None => LoweredExtType::Named("Reject".to_string()),
             };
-            Ok(LoweredV3Type::Result {
+            Ok(LoweredExtType::Result {
                 ok_ty: Box::new(ok_ty),
                 err_ty: Box::new(err_ty),
             })
         }
-        TypeExpr::Named(name) => Ok(LoweredV3Type::Named(name.clone())),
-        TypeExpr::Cert => Ok(LoweredV3Type::Named("Cert".to_string())),
-        TypeExpr::Entropy => Ok(LoweredV3Type::Entropy {
-            len: DEFAULT_V3_ENTROPY_WORDS,
+        TypeExpr::Named(name) => Ok(LoweredExtType::Named(name.clone())),
+        TypeExpr::Cert => Ok(LoweredExtType::Named("Cert".to_string())),
+        TypeExpr::Entropy => Ok(LoweredExtType::Entropy {
+            len: DEFAULT_EXT_ENTROPY_WORDS,
         }),
-        TypeExpr::Dist { inner } => Ok(LoweredV3Type::Dist {
+        TypeExpr::Dist { inner } => Ok(LoweredExtType::Dist {
             inner: Box::new(lower_type(inner, params, depth + 1)?),
         }),
-        TypeExpr::Spec { level } => Ok(LoweredV3Type::SpecLevel {
+        TypeExpr::Spec { level } => Ok(LoweredExtType::SpecLevel {
             lvl: level.unwrap_or(0),
         }),
-        TypeExpr::Bag { species, .. } => Ok(LoweredV3Type::Bag {
-            inner: Box::new(LoweredV3Type::Named(species.node.clone())),
+        TypeExpr::Bag { species, .. } => Ok(LoweredExtType::Bag {
+            inner: Box::new(LoweredExtType::Named(species.node.clone())),
         }),
-        TypeExpr::Chan { elem } => Ok(LoweredV3Type::Chan {
+        TypeExpr::Chan { elem } => Ok(LoweredExtType::Chan {
             inner: Box::new(lower_type(elem, params, depth + 1)?),
         }),
         TypeExpr::Graded {
@@ -3646,10 +3647,10 @@ fn lower_type(
             secrecy,
         } => {
             let sec = match secrecy {
-                Some(Secrecy::Secret) => LoweredV3Secrecy::Sec,
-                _ => LoweredV3Secrecy::Pub,
+                Some(Secrecy::Secret) => LoweredExtSecrecy::Sec,
+                _ => LoweredExtSecrecy::Pub,
             };
-            Ok(LoweredV3Type::Graded {
+            Ok(LoweredExtType::Graded {
                 is_linear: *linear,
                 secrecy: sec,
                 inner: Box::new(lower_type(inner, params, depth + 1)?),
@@ -3707,7 +3708,7 @@ fn infer_field_type(base_ty: &TypeExpr, field: &str, ctx: &ExprLowerCtx<'_>) -> 
 }
 
 fn infer_expr_type(expr: &Expr, ctx: &ExprLowerCtx<'_>, depth: usize) -> Option<TypeExpr> {
-    if depth >= MAX_V3_TYPE_DEPTH {
+    if depth >= MAX_EXT_TYPE_DEPTH {
         return None;
     }
     match expr {
@@ -3911,15 +3912,15 @@ fn try_extract_rat_lit(lhs: &Spanned<Expr>, rhs: &Spanned<Expr>, span: Span) -> 
     Some(rat.normalized_parts())
 }
 
-fn lower_field_access(alias: &str, field: &str, ctx: &ExprLowerCtx<'_>) -> LoweredV3Expr {
+fn lower_field_access(alias: &str, field: &str, ctx: &ExprLowerCtx<'_>) -> LoweredExtExpr {
     if ctx.is_hyper_run(alias) {
-        LoweredV3Expr::HyperField {
+        LoweredExtExpr::HyperField {
             run_var: alias.to_string(),
             field_name: field.to_string(),
         }
     } else {
-        LoweredV3Expr::Field {
-            base: Box::new(LoweredV3Expr::Var(alias.to_string())),
+        LoweredExtExpr::Field {
+            base: Box::new(LoweredExtExpr::Var(alias.to_string())),
             field_name: field.to_string(),
         }
     }
@@ -3928,7 +3929,7 @@ fn lower_field_access(alias: &str, field: &str, ctx: &ExprLowerCtx<'_>) -> Lower
 fn lower_expr(
     expr: &Spanned<Expr>,
     ctx: &mut ExprLowerCtx<'_>,
-) -> Result<LoweredV3Expr, SpecError> {
+) -> Result<LoweredExtExpr, SpecError> {
     lower_expr_expected(expr, None, ctx)
 }
 
@@ -3936,7 +3937,7 @@ fn lower_expr_expected(
     expr: &Spanned<Expr>,
     expected: Option<&TypeExpr>,
     ctx: &mut ExprLowerCtx<'_>,
-) -> Result<LoweredV3Expr, SpecError> {
+) -> Result<LoweredExtExpr, SpecError> {
     ctx.enter(expr.span)?;
     let res = lower_expr_inner(expr, expected, ctx);
     ctx.exit();
@@ -3947,7 +3948,7 @@ fn lower_expr_inner(
     expr: &Spanned<Expr>,
     expected: Option<&TypeExpr>,
     ctx: &mut ExprLowerCtx<'_>,
-) -> Result<LoweredV3Expr, SpecError> {
+) -> Result<LoweredExtExpr, SpecError> {
     let is_rat_ctx = expected.is_some_and(is_rat_or_real_type);
 
     match &expr.node {
@@ -3955,66 +3956,68 @@ fn lower_expr_inner(
             if expected.is_some_and(|t| matches!(t.strip_grade(), TypeExpr::I64))
                 && let Ok(signed) = i64::try_from(*v)
             {
-                return Ok(LoweredV3Expr::I64Lit(signed));
+                return Ok(LoweredExtExpr::I64Lit(signed));
             }
-            Ok(LoweredV3Expr::U64Lit(*v))
+            Ok(LoweredExtExpr::U64Lit(*v))
         }
-        Expr::Bool(b) => Ok(LoweredV3Expr::BoolLit(*b)),
-        Expr::Unit => Ok(LoweredV3Expr::UnitLit),
-        Expr::Var(name) => Ok(LoweredV3Expr::Var(name.clone())),
+        Expr::Bool(b) => Ok(LoweredExtExpr::BoolLit(*b)),
+        Expr::Unit => Ok(LoweredExtExpr::UnitLit),
+        Expr::Var(name) => Ok(LoweredExtExpr::Var(name.clone())),
         Expr::FieldAccess { alias, field } => Ok(lower_field_access(&alias.node, &field.node, ctx)),
-        Expr::Index { array, index } => Ok(LoweredV3Expr::Index {
-            base: Box::new(LoweredV3Expr::Var(array.node.clone())),
+        Expr::Index { array, index } => Ok(LoweredExtExpr::Index {
+            base: Box::new(LoweredExtExpr::Var(array.node.clone())),
             idx: Box::new(lower_expr(index, ctx)?),
         }),
         Expr::FieldIndex {
             alias,
             field,
             index,
-        } => Ok(LoweredV3Expr::Index {
+        } => Ok(LoweredExtExpr::Index {
             base: Box::new(lower_field_access(&alias.node, &field.node, ctx)),
             idx: Box::new(lower_expr(index, ctx)?),
         }),
-        Expr::Len(ident) => Ok(LoweredV3Expr::Len(Box::new(LoweredV3Expr::Var(
+        Expr::Len(ident) => Ok(LoweredExtExpr::Len(Box::new(LoweredExtExpr::Var(
             ident.node.clone(),
         )))),
-        Expr::LenExpr(inner) => Ok(LoweredV3Expr::Len(Box::new(lower_expr(inner, ctx)?))),
-        Expr::OldVar(ident) => Ok(LoweredV3Expr::Old(Box::new(LoweredV3Expr::Var(
+        Expr::LenExpr(inner) => Ok(LoweredExtExpr::Len(Box::new(lower_expr(inner, ctx)?))),
+        Expr::OldVar(ident) => Ok(LoweredExtExpr::Old(Box::new(LoweredExtExpr::Var(
             ident.node.clone(),
         )))),
-        Expr::OldField { alias, field } => Ok(LoweredV3Expr::Old(Box::new(lower_field_access(
+        Expr::OldField { alias, field } => Ok(LoweredExtExpr::Old(Box::new(lower_field_access(
             &alias.node,
             &field.node,
             ctx,
         )))),
-        Expr::OldIndex { array, index } => Ok(LoweredV3Expr::Old(Box::new(LoweredV3Expr::Index {
-            base: Box::new(LoweredV3Expr::Var(array.node.clone())),
-            idx: Box::new(lower_expr(index, ctx)?),
-        }))),
+        Expr::OldIndex { array, index } => {
+            Ok(LoweredExtExpr::Old(Box::new(LoweredExtExpr::Index {
+                base: Box::new(LoweredExtExpr::Var(array.node.clone())),
+                idx: Box::new(lower_expr(index, ctx)?),
+            })))
+        }
         Expr::OldFieldIndex {
             alias,
             field,
             index,
-        } => Ok(LoweredV3Expr::Old(Box::new(LoweredV3Expr::Index {
+        } => Ok(LoweredExtExpr::Old(Box::new(LoweredExtExpr::Index {
             base: Box::new(lower_field_access(&alias.node, &field.node, ctx)),
             idx: Box::new(lower_expr(index, ctx)?),
         }))),
-        Expr::OldExpr(inner) => Ok(LoweredV3Expr::Old(Box::new(lower_expr_expected(
+        Expr::OldExpr(inner) => Ok(LoweredExtExpr::Old(Box::new(lower_expr_expected(
             inner, expected, ctx,
         )?))),
-        Expr::Bit { target, index } => Ok(LoweredV3Expr::Call {
+        Expr::Bit { target, index } => Ok(LoweredExtExpr::Call {
             fn_name: "bit".to_string(),
             args: vec![lower_expr(target, ctx)?, lower_expr(index, ctx)?],
         }),
-        Expr::SetBit { target, index } => Ok(LoweredV3Expr::Call {
+        Expr::SetBit { target, index } => Ok(LoweredExtExpr::Call {
             fn_name: "set_bit".to_string(),
             args: vec![lower_expr(target, ctx)?, lower_expr(index, ctx)?],
         }),
-        Expr::ClearBit { target, index } => Ok(LoweredV3Expr::Call {
+        Expr::ClearBit { target, index } => Ok(LoweredExtExpr::Call {
             fn_name: "clear_bit".to_string(),
             args: vec![lower_expr(target, ctx)?, lower_expr(index, ctx)?],
         }),
-        Expr::Popcount(inner) => Ok(LoweredV3Expr::Call {
+        Expr::Popcount(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "popcount".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
@@ -4027,7 +4030,7 @@ fn lower_expr_inner(
                     .as_ref()
                     .is_some_and(is_rat_or_real_type);
             let child_exp = if rat_op { Some(&TypeExpr::Rat) } else { None };
-            Ok(LoweredV3Expr::Call {
+            Ok(LoweredExtExpr::Call {
                 fn_name: "min".to_string(),
                 args: vec![
                     lower_expr_expected(lhs, child_exp, ctx)?,
@@ -4044,7 +4047,7 @@ fn lower_expr_inner(
                     .as_ref()
                     .is_some_and(is_rat_or_real_type);
             let child_exp = if rat_op { Some(&TypeExpr::Rat) } else { None };
-            Ok(LoweredV3Expr::Call {
+            Ok(LoweredExtExpr::Call {
                 fn_name: "max".to_string(),
                 args: vec![
                     lower_expr_expected(lhs, child_exp, ctx)?,
@@ -4052,19 +4055,19 @@ fn lower_expr_inner(
                 ],
             })
         }
-        Expr::Log2(inner) => Ok(LoweredV3Expr::Call {
+        Expr::Log2(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "log2".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::Sum(ident) => Ok(LoweredV3Expr::Call {
+        Expr::Sum(ident) => Ok(LoweredExtExpr::Call {
             fn_name: "sum".to_string(),
-            args: vec![LoweredV3Expr::Var(ident.node.clone())],
+            args: vec![LoweredExtExpr::Var(ident.node.clone())],
         }),
-        Expr::SumField { alias, field } => Ok(LoweredV3Expr::Call {
+        Expr::SumField { alias, field } => Ok(LoweredExtExpr::Call {
             fn_name: "sum".to_string(),
             args: vec![lower_field_access(&alias.node, &field.node, ctx)],
         }),
-        Expr::SumExpr(inner) => Ok(LoweredV3Expr::Call {
+        Expr::SumExpr(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "sum".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
@@ -4074,7 +4077,7 @@ fn lower_expr_inner(
             let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
             let lowered_body = lower_expr_expected(body, expected, ctx)?;
             restore_var_type(&mut ctx.var_types, &var.node, prev);
-            Ok(LoweredV3Expr::SumRange {
+            Ok(LoweredExtExpr::SumRange {
                 var: var.node.clone(),
                 lo: Box::new(lowered_lo),
                 hi: Box::new(lowered_hi),
@@ -4087,15 +4090,15 @@ fn lower_expr_inner(
             let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
             let lowered_body = lower_expr(body, ctx)?;
             restore_var_type(&mut ctx.var_types, &var.node, prev);
-            Ok(LoweredV3Expr::CountRange {
+            Ok(LoweredExtExpr::CountRange {
                 var: var.node.clone(),
                 lo: Box::new(lowered_lo),
                 hi: Box::new(lowered_hi),
                 body: Box::new(lowered_body),
             })
         }
-        Expr::Not(inner) => Ok(LoweredV3Expr::UnOp {
-            op: LoweredV3UnOp::Not,
+        Expr::Not(inner) => Ok(LoweredExtExpr::UnOp {
+            op: LoweredExtUnOp::Not,
             expr: Box::new(lower_expr(inner, ctx)?),
         }),
         Expr::Neg(inner) => {
@@ -4108,18 +4111,18 @@ fn lower_expr_inner(
                 && let Some((num, den)) = try_extract_rat_lit(lhs, rhs, inner.span)
                 && let Some(neg_num) = num.checked_neg()
             {
-                return Ok(LoweredV3Expr::RatLit { num: neg_num, den });
+                return Ok(LoweredExtExpr::RatLit { num: neg_num, den });
             }
             if let Expr::Int(v) = inner.node {
                 if v <= i64::MAX as u64 {
-                    return Ok(LoweredV3Expr::I64Lit(-(v as i64)));
+                    return Ok(LoweredExtExpr::I64Lit(-(v as i64)));
                 }
                 if v == (i64::MAX as u64) + 1 {
-                    return Ok(LoweredV3Expr::I64Lit(i64::MIN));
+                    return Ok(LoweredExtExpr::I64Lit(i64::MIN));
                 }
             }
-            Ok(LoweredV3Expr::UnOp {
-                op: LoweredV3UnOp::Neg,
+            Ok(LoweredExtExpr::UnOp {
+                op: LoweredExtUnOp::Neg,
                 expr: Box::new(lower_expr_expected(
                     inner,
                     if is_rat_ctx {
@@ -4131,8 +4134,8 @@ fn lower_expr_inner(
                 )?),
             })
         }
-        Expr::BitNot(inner) => Ok(LoweredV3Expr::UnOp {
-            op: LoweredV3UnOp::BitNot,
+        Expr::BitNot(inner) => Ok(LoweredExtExpr::UnOp {
+            op: LoweredExtUnOp::BitNot,
             expr: Box::new(lower_expr(inner, ctx)?),
         }),
         Expr::Ite {
@@ -4154,7 +4157,7 @@ fn lower_expr_inner(
                     None
                 }
             };
-            Ok(LoweredV3Expr::Ite {
+            Ok(LoweredExtExpr::Ite {
                 cond: Box::new(lowered_cond),
                 then_expr: Box::new(lower_expr_expected(then_branch, branch_exp.as_ref(), ctx)?),
                 else_expr: Box::new(lower_expr_expected(else_branch, branch_exp.as_ref(), ctx)?),
@@ -4169,7 +4172,7 @@ fn lower_expr_inner(
             };
             let lowered_body = lower_expr_expected(body, expected, ctx)?;
             restore_var_type(&mut ctx.var_types, &var.node, prev);
-            Ok(LoweredV3Expr::LetIn {
+            Ok(LoweredExtExpr::LetIn {
                 name: var.node.clone(),
                 val: Box::new(lowered_val),
                 body: Box::new(lowered_body),
@@ -4181,7 +4184,7 @@ fn lower_expr_inner(
             let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
             let lowered_body = lower_expr(body, ctx)?;
             restore_var_type(&mut ctx.var_types, &var.node, prev);
-            Ok(LoweredV3Expr::ForallRange {
+            Ok(LoweredExtExpr::ForallRange {
                 var: var.node.clone(),
                 lo: Box::new(lowered_lo),
                 hi: Box::new(lowered_hi),
@@ -4194,7 +4197,7 @@ fn lower_expr_inner(
             let prev = ctx.var_types.insert(var.node.clone(), TypeExpr::U64);
             let lowered_body = lower_expr(body, ctx)?;
             restore_var_type(&mut ctx.var_types, &var.node, prev);
-            Ok(LoweredV3Expr::ExistsRange {
+            Ok(LoweredExtExpr::ExistsRange {
                 var: var.node.clone(),
                 lo: Box::new(lowered_lo),
                 hi: Box::new(lowered_hi),
@@ -4206,7 +4209,7 @@ fn lower_expr_inner(
                 && *op == BinOp::Div
                 && let Some((num, den)) = try_extract_rat_lit(lhs, rhs, expr.span)
             {
-                return Ok(LoweredV3Expr::RatLit { num, den });
+                return Ok(LoweredExtExpr::RatLit { num, den });
             }
             let operand_exp = match op {
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -4236,8 +4239,8 @@ fn lower_expr_inner(
                 }
                 _ => None,
             };
-            Ok(LoweredV3Expr::BinOp {
-                op: LoweredV3BinOp::from(*op),
+            Ok(LoweredExtExpr::BinOp {
+                op: LoweredExtBinOp::from(*op),
                 lhs: Box::new(lower_expr_expected(lhs, operand_exp, ctx)?),
                 rhs: Box::new(lower_expr_expected(rhs, operand_exp, ctx)?),
             })
@@ -4248,7 +4251,7 @@ fn lower_expr_inner(
             for e in elems {
                 out.push(lower_expr_expected(e, elem_exp.as_ref(), ctx)?);
             }
-            Ok(LoweredV3Expr::ArrayLit(out))
+            Ok(LoweredExtExpr::ArrayLit(out))
         }
         Expr::StructLit { name, fields } => {
             let mut out = Vec::with_capacity(fields.len());
@@ -4262,7 +4265,7 @@ fn lower_expr_inner(
                     lower_expr_expected(fexpr, f_exp.as_ref(), ctx)?,
                 ));
             }
-            Ok(LoweredV3Expr::StructLit {
+            Ok(LoweredExtExpr::StructLit {
                 name: name.node.clone(),
                 fields: out,
             })
@@ -4288,7 +4291,7 @@ fn lower_expr_inner(
                 };
                 out.push(lower_expr_expected(a, arg_exp.as_ref(), ctx)?);
             }
-            Ok(LoweredV3Expr::EnumLit {
+            Ok(LoweredExtExpr::EnumLit {
                 enum_name: enum_name.node.clone(),
                 variant: variant.node.clone(),
                 args: out,
@@ -4312,7 +4315,7 @@ fn lower_expr_inner(
                 };
                 out.push(lower_expr_expected(a, arg_exp, ctx)?);
             }
-            Ok(LoweredV3Expr::Call {
+            Ok(LoweredExtExpr::Call {
                 fn_name: name.node.clone(),
                 args: out,
             })
@@ -4321,17 +4324,17 @@ fn lower_expr_inner(
             if let Expr::Var(ref name) = base.node
                 && ctx.is_hyper_run(name)
             {
-                return Ok(LoweredV3Expr::HyperField {
+                return Ok(LoweredExtExpr::HyperField {
                     run_var: name.clone(),
                     field_name: field.node.clone(),
                 });
             }
-            Ok(LoweredV3Expr::Field {
+            Ok(LoweredExtExpr::Field {
                 base: Box::new(lower_expr(base, ctx)?),
                 field_name: field.node.clone(),
             })
         }
-        Expr::PostfixIndex { base, index } => Ok(LoweredV3Expr::Index {
+        Expr::PostfixIndex { base, index } => Ok(LoweredExtExpr::Index {
             base: Box::new(lower_expr(base, ctx)?),
             idx: Box::new(lower_expr(index, ctx)?),
         }),
@@ -4343,11 +4346,11 @@ fn lower_expr_inner(
                 });
             }
             let extra_depth = binders.len().saturating_sub(1);
-            if ctx.depth.saturating_add(extra_depth) >= MAX_V3_LOWER_DEPTH {
+            if ctx.depth.saturating_add(extra_depth) >= MAX_EXT_LOWER_DEPTH {
                 return Err(SpecError::Parse {
                     span: expr.span,
                     message: format!(
-                        "typed forall binder depth exceeds limit ({MAX_V3_LOWER_DEPTH})"
+                        "typed forall binder depth exceeds limit ({MAX_EXT_LOWER_DEPTH})"
                     ),
                 });
             }
@@ -4366,7 +4369,7 @@ fn lower_expr_inner(
             let mut acc = body_res?;
             for (bvar, bty) in binders.iter().rev() {
                 let lty = lower_type(bty, ctx.params, 0)?;
-                acc = LoweredV3Expr::ForallTyped {
+                acc = LoweredExtExpr::ForallTyped {
                     var: bvar.node.clone(),
                     ty: lty,
                     body: Box::new(acc),
@@ -4382,11 +4385,11 @@ fn lower_expr_inner(
                 });
             }
             let extra_depth = binders.len().saturating_sub(1);
-            if ctx.depth.saturating_add(extra_depth) >= MAX_V3_LOWER_DEPTH {
+            if ctx.depth.saturating_add(extra_depth) >= MAX_EXT_LOWER_DEPTH {
                 return Err(SpecError::Parse {
                     span: expr.span,
                     message: format!(
-                        "typed exists binder depth exceeds limit ({MAX_V3_LOWER_DEPTH})"
+                        "typed exists binder depth exceeds limit ({MAX_EXT_LOWER_DEPTH})"
                     ),
                 });
             }
@@ -4405,7 +4408,7 @@ fn lower_expr_inner(
             let mut acc = body_res?;
             for (bvar, bty) in binders.iter().rev() {
                 let lty = lower_type(bty, ctx.params, 0)?;
-                acc = LoweredV3Expr::ExistsTyped {
+                acc = LoweredExtExpr::ExistsTyped {
                     var: bvar.node.clone(),
                     ty: lty,
                     body: Box::new(acc),
@@ -4413,15 +4416,15 @@ fn lower_expr_inner(
             }
             Ok(acc)
         }
-        Expr::NewChan(elem_ty) => Ok(LoweredV3Expr::Call {
+        Expr::NewChan(elem_ty) => Ok(LoweredExtExpr::Call {
             fn_name: "new_chan".to_string(),
-            args: vec![LoweredV3Expr::StrLit(canonical_type_string(&elem_ty.node))],
+            args: vec![LoweredExtExpr::StrLit(canonical_type_string(&elem_ty.node))],
         }),
-        Expr::Prob(inner) => Ok(LoweredV3Expr::Call {
+        Expr::Prob(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "prob".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::Expected(inner) => Ok(LoweredV3Expr::Call {
+        Expr::Expected(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "expected".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
@@ -4431,67 +4434,67 @@ fn lower_expr_inner(
             for o in over {
                 args.push(lower_expr(o, ctx)?);
             }
-            Ok(LoweredV3Expr::Call {
+            Ok(LoweredExtExpr::Call {
                 fn_name: "dist_over".to_string(),
                 args,
             })
         }
         Expr::DoIntervene { run, var, value } => {
             let target = match run {
-                Some(r) => LoweredV3Expr::Var(r.node.clone()),
-                None => LoweredV3Expr::UnitLit,
+                Some(r) => LoweredExtExpr::Var(r.node.clone()),
+                None => LoweredExtExpr::UnitLit,
             };
             let var_ty = ctx.var_types.get(&var.node).cloned();
-            Ok(LoweredV3Expr::CausalDo {
+            Ok(LoweredExtExpr::CausalDo {
                 var: var.node.clone(),
                 val: Box::new(lower_expr_expected(value, var_ty.as_ref(), ctx)?),
                 target: Box::new(target),
             })
         }
-        Expr::HappensBefore { first, second } => Ok(LoweredV3Expr::Call {
+        Expr::HappensBefore { first, second } => Ok(LoweredExtExpr::Call {
             fn_name: "happens_before".to_string(),
             args: vec![lower_expr(first, ctx)?, lower_expr(second, ctx)?],
         }),
-        Expr::Always(inner) => Ok(LoweredV3Expr::Call {
+        Expr::Always(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "always".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::Eventually(inner) => Ok(LoweredV3Expr::Call {
+        Expr::Eventually(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "eventually".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::Until { lhs, rhs } => Ok(LoweredV3Expr::Call {
+        Expr::Until { lhs, rhs } => Ok(LoweredExtExpr::Call {
             fn_name: "until".to_string(),
             args: vec![lower_expr(lhs, ctx)?, lower_expr(rhs, ctx)?],
         }),
-        Expr::Fair(inner) => Ok(LoweredV3Expr::Call {
+        Expr::Fair(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "fair".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::Knows { principal, pred } => Ok(LoweredV3Expr::Call {
+        Expr::Knows { principal, pred } => Ok(LoweredExtExpr::Call {
             fn_name: "knows".to_string(),
             args: vec![
-                LoweredV3Expr::StrLit(principal.node.clone()),
+                LoweredExtExpr::StrLit(principal.node.clone()),
                 lower_expr(pred, ctx)?,
             ],
         }),
-        Expr::CommonKnowledge(inner) => Ok(LoweredV3Expr::Call {
+        Expr::CommonKnowledge(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "common_knowledge".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::FrameOwns(inner) => Ok(LoweredV3Expr::Call {
+        Expr::FrameOwns(inner) => Ok(LoweredExtExpr::Call {
             fn_name: "owns".to_string(),
             args: vec![lower_expr(inner, ctx)?],
         }),
-        Expr::FrameRegion { base, len } => Ok(LoweredV3Expr::Call {
+        Expr::FrameRegion { base, len } => Ok(LoweredExtExpr::Call {
             fn_name: "mem_range".to_string(),
             args: vec![lower_expr(base, ctx)?, lower_expr(len, ctx)?],
         }),
-        Expr::FrameEmp => Ok(LoweredV3Expr::Call {
+        Expr::FrameEmp => Ok(LoweredExtExpr::Call {
             fn_name: "emp".to_string(),
             args: Vec::new(),
         }),
-        Expr::FrameDisjoint { lhs, rhs } => Ok(LoweredV3Expr::Call {
+        Expr::FrameDisjoint { lhs, rhs } => Ok(LoweredExtExpr::Call {
             fn_name: "disjoint".to_string(),
             args: vec![lower_expr(lhs, ctx)?, lower_expr(rhs, ctx)?],
         }),
@@ -4509,7 +4512,7 @@ fn restore_var_type(var_types: &mut HashMap<String, TypeExpr>, name: &str, prev:
     }
 }
 
-fn upsert_param(list: &mut Vec<LoweredV3ParamDecl>, item: LoweredV3ParamDecl) {
+fn upsert_param(list: &mut Vec<LoweredExtParamDecl>, item: LoweredExtParamDecl) {
     if let Some(slot) = list.iter_mut().find(|p| p.name == item.name) {
         *slot = item;
     } else {
@@ -4517,7 +4520,7 @@ fn upsert_param(list: &mut Vec<LoweredV3ParamDecl>, item: LoweredV3ParamDecl) {
     }
 }
 
-fn upsert_struct(list: &mut Vec<LoweredV3StructDecl>, item: LoweredV3StructDecl) {
+fn upsert_struct(list: &mut Vec<LoweredExtStructDecl>, item: LoweredExtStructDecl) {
     if let Some(slot) = list.iter_mut().find(|s| s.name == item.name) {
         *slot = item;
     } else {
@@ -4525,7 +4528,7 @@ fn upsert_struct(list: &mut Vec<LoweredV3StructDecl>, item: LoweredV3StructDecl)
     }
 }
 
-fn upsert_enum(list: &mut Vec<LoweredV3EnumDecl>, item: LoweredV3EnumDecl) {
+fn upsert_enum(list: &mut Vec<LoweredExtEnumDecl>, item: LoweredExtEnumDecl) {
     if let Some(slot) = list.iter_mut().find(|e| e.name == item.name) {
         *slot = item;
     } else {
@@ -4533,7 +4536,7 @@ fn upsert_enum(list: &mut Vec<LoweredV3EnumDecl>, item: LoweredV3EnumDecl) {
     }
 }
 
-fn upsert_def(list: &mut Vec<LoweredV3DefDecl>, item: LoweredV3DefDecl) {
+fn upsert_def(list: &mut Vec<LoweredExtDefDecl>, item: LoweredExtDefDecl) {
     if let Some(slot) = list.iter_mut().find(|d| d.name == item.name) {
         *slot = item;
     } else {
@@ -4541,7 +4544,7 @@ fn upsert_def(list: &mut Vec<LoweredV3DefDecl>, item: LoweredV3DefDecl) {
     }
 }
 
-fn upsert_extern_port(list: &mut Vec<LoweredV3ExternPort>, item: LoweredV3ExternPort) {
+fn upsert_extern_port(list: &mut Vec<LoweredExtExternPort>, item: LoweredExtExternPort) {
     if let Some(slot) = list.iter_mut().find(|p| p.name == item.name) {
         *slot = item;
     } else {

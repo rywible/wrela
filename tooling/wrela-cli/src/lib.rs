@@ -269,7 +269,7 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
         }
         Some(AuditZoom::Full) | None => checked.english_audit.clone(),
     };
-    let ext_meta_json = spec_ext_meta_to_json(&checked.v3_meta);
+    let ext_meta_json = spec_ext_meta_to_json(&checked.spec_meta);
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
@@ -296,15 +296,15 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
         println!("Spec:        {} ({kind_str})", checked.name());
         println!("BehaviorId:  {}", checked.behavior_id);
         println!("DeployId:    {}", checked.deploy_id);
-        if checked.v3_meta.is_v3_plus {
+        if checked.spec_meta.is_extended {
             println!(
                 "ExtMetadata: kind={} target={} secrets={} vocabs={} critic={} hyper={}",
-                extended_spec_kind_str(checked.v3_meta.spec_kind),
-                checked.v3_meta.target_isa.as_deref().unwrap_or("default"),
-                checked.v3_meta.secret_fields.len(),
-                checked.v3_meta.vocab_imports.len(),
-                checked.v3_meta.has_critic,
-                checked.v3_meta.has_hyperproperty
+                extended_spec_kind_str(checked.spec_meta.spec_kind),
+                checked.spec_meta.target_isa.as_deref().unwrap_or("default"),
+                checked.spec_meta.secret_fields.len(),
+                checked.spec_meta.vocab_imports.len(),
+                checked.spec_meta.has_critic,
+                checked.spec_meta.has_hyperproperty
             );
         }
         println!("WrelaSpec:   {lowered_lean}");
@@ -1182,7 +1182,7 @@ pub fn resolve_composition_style_for_checked(
     checked: &CheckedSpec,
     requested: Option<CompositionStyle>,
 ) -> Result<CompositionStyle, String> {
-    if let Some(ref v3) = checked.lowered_v3 {
+    if let Some(ref v3) = checked.lowered_spec {
         match v3 {
             LoweredExtendedSpec::Compose(_) => match requested {
                 None => Ok(CompositionStyle::Fused),

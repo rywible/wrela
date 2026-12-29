@@ -205,7 +205,7 @@ fn lexer_handles_utf8_comments_rejects_non_ascii_code_and_escapes() {
 // -----------------------------------------------------------------------
 
 #[test]
-fn v2_binary_search_with_require_and_log2_budget() {
+fn base_binary_search_with_require_and_log2_budget() {
     let src = r#"
             spec binary_search {
               label "Binary search on a non-decreasing array"
@@ -245,7 +245,7 @@ fn v2_binary_search_with_require_and_log2_budget() {
 }
 
 #[test]
-fn v2_dot_product_multi_array_and_sum_range() {
+fn base_dot_product_multi_array_and_sum_range() {
     let src = r#"
             spec dot_product {
               input xs : Array<U64>[1..512]
@@ -291,7 +291,7 @@ fn v2_dot_product_multi_array_and_sum_range() {
 }
 
 #[test]
-fn v2_array_output_dynamic_and_constant_indexing() {
+fn base_array_output_dynamic_and_constant_indexing() {
     let src = r#"
             spec prefix_copy {
               input xs : Array<U64>[4..4]
@@ -327,7 +327,7 @@ fn v2_array_output_dynamic_and_constant_indexing() {
 }
 
 #[test]
-fn v2_rate_limiter_ephemeral_min_ite_let_old() {
+fn base_rate_limiter_ephemeral_min_ite_let_old() {
     let src = r#"
             machine rate_limiter {
               param cap : U64 = 10
@@ -365,7 +365,7 @@ fn v2_rate_limiter_ephemeral_min_ite_let_old() {
 }
 
 #[test]
-fn v2_echo_ledger_with_effect_emit_and_budget_effects() {
+fn base_echo_ledger_with_effect_emit_and_budget_effects() {
     let src = r#"
             machine echo_ledger {
               param accounts : U64 = 4
@@ -406,7 +406,7 @@ fn v2_echo_ledger_with_effect_emit_and_budget_effects() {
 // -----------------------------------------------------------------------
 
 #[test]
-fn v2_payment_gateway_compose_lowering_and_behavior_id_sensitivity() {
+fn base_payment_gateway_compose_lowering_and_behavior_id_sensitivity() {
     let base_src = r#"
             machine gw_seats {
               label "Seat allocator child"
@@ -2007,7 +2007,7 @@ fn audit_finding_12_non_truncating_compose_english_audit() {
 // -----------------------------------------------------------------------
 
 #[test]
-fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
+fn base_pure_array_literal_state_initializer_stays_base_and_hashes_behavior_id() {
     let base_src = r#"
             machine init_ledger {
               param accounts : U64 = 4
@@ -2031,10 +2031,10 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
     let checked = check_source(base_src, DEFAULTS)
         .expect("pure-v2 Array<U64>[4] = [100, 50, 0, 0] should check");
     assert!(
-        !checked.v3_meta.has_v3_plus_behavior,
-        "constant v2 array-literal state initializer must keep has_v3_plus_behavior == false"
+        !checked.spec_meta.has_extended_behavior,
+        "constant v2 array-literal state initializer must keep has_extended_behavior == false"
     );
-    assert!(!checked.v3_meta.is_v3_plus);
+    assert!(!checked.spec_meta.is_extended);
     assert_eq!(checked.state_fields().len(), 1);
     assert!(checked.state_fields()[0].has_explicit_init);
     assert_eq!(checked.state_fields()[0].init_words, vec![100, 50, 0, 0]);
@@ -2062,7 +2062,7 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
     let tweaked_src = base_src.replace("[100, 50, 0, 0]", "[100, 51, 0, 0]");
     let tweaked = check_source(&tweaked_src, DEFAULTS)
         .expect("tweaked pure-v2 array-literal initializer should check");
-    assert!(!tweaked.v3_meta.has_v3_plus_behavior);
+    assert!(!tweaked.spec_meta.has_extended_behavior);
     assert_ne!(
         checked.behavior_id, tweaked.behavior_id,
         "changing an init element from 50 to 51 must change BehaviorId"
@@ -2076,7 +2076,7 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
     let broadcast_src = base_src.replace("[100, 50, 0, 0]", "100");
     let broadcast = check_source(&broadcast_src, DEFAULTS)
         .expect("scalar broadcast initializer on Array<U64>[4] should still check");
-    assert!(!broadcast.v3_meta.has_v3_plus_behavior);
+    assert!(!broadcast.spec_meta.has_extended_behavior);
     assert!(broadcast.state_fields()[0].has_explicit_init);
     assert_eq!(
         broadcast.state_fields()[0].init_words,
@@ -2113,7 +2113,7 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
         DEFAULTS,
     )
     .expect("specs/machines/echo_ledger.wrela should check");
-    assert!(!echo.v3_meta.has_v3_plus_behavior);
+    assert!(!echo.spec_meta.has_extended_behavior);
     assert_eq!(echo.state_fields()[0].init_words, vec![100, 50, 0, 0]);
     assert!(
         echo.emit_wrela_spec_lean()
@@ -2125,7 +2125,7 @@ fn v2_pure_array_literal_state_initializer_stays_v2_and_hashes_behavior_id() {
         DEFAULTS,
     )
     .expect("specs/machines/payment_gateway.wrela should check");
-    assert!(!pg.v3_meta.has_v3_plus_behavior);
+    assert!(!pg.spec_meta.has_extended_behavior);
     assert_eq!(pg.state_fields()[0].init_words, vec![0]);
     assert_eq!(pg.state_fields()[1].init_words, vec![100, 0, 0, 0]);
     assert!(

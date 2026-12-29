@@ -152,7 +152,6 @@ STRICT_POLICY = BoundaryPolicy(
         "Wrela",
         "crates",
         "tcb/wrela-admit/src/lex_roundtrip.rs",
-        "wrela/GRAMMAR_V4.md",
         "docs/MIGRATING_STDLIB_TO_PROOFLIB.md",
     ),
     forbidden_lean_basenames=("Rv64Zbb.lean", "Rv64V.lean"),

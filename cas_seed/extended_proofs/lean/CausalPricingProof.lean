@@ -27,7 +27,7 @@
 -/
 import WrelaCore.Core.HyperProbReflect
 
-namespace V3Proofs.CausalPricing
+namespace ExtendedProofs.CausalPricing
 
 open WrelaCore.Core.HyperProbReflect
 
@@ -184,4 +184,4 @@ theorem causalPricing_zero_protected_causal_effect (u : ExogNoise) (g0 g1 : Int)
   rw [eval_do_group_quoted, eval_do_group_quoted, eval_do_group_demand, eval_do_group_demand]
   exact ⟨by omega, by omega⟩
 
-end V3Proofs.CausalPricing
+end ExtendedProofs.CausalPricing

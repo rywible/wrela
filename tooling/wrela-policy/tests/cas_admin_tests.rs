@@ -505,18 +505,18 @@ fn statistical_gates_zstd_bomb_cap_and_scratch_cas_overlap_guards() {
     let cand_good = BinomialEvalSample {
         held_out_successes: 184,
         held_out_trials: 200,
-        held_out_dataset_digest: Some(spec_sha256(b"held_out_eval_v3")),
+        held_out_dataset_digest: Some(spec_sha256(b"held_out_eval_set")),
         train_successes: Some(190),
         train_trials: Some(200),
-        train_dataset_digest: Some(spec_sha256(b"train_split_v3")),
+        train_dataset_digest: Some(spec_sha256(b"train_split_set")),
     };
     let base_good = BinomialEvalSample {
         held_out_successes: 140,
         held_out_trials: 200,
-        held_out_dataset_digest: Some(spec_sha256(b"held_out_eval_v3")),
+        held_out_dataset_digest: Some(spec_sha256(b"held_out_eval_set")),
         train_successes: Some(144),
         train_trials: Some(200),
-        train_dataset_digest: Some(spec_sha256(b"train_split_v3")),
+        train_dataset_digest: Some(spec_sha256(b"train_split_set")),
     };
     let dec_accept = evaluate_binomial_promotion(&cand_good, &base_good, &bin_cfg).unwrap();
     assert!(dec_accept.accepted);

@@ -6,7 +6,7 @@ use crate::ast::{
 };
 
 use super::extended::{
-    V3Context, collect_expr_var_refs, eval_const_bool_simple, expr_mentions_any_var,
+    ExtContext, collect_expr_var_refs, eval_const_bool_simple, expr_mentions_any_var,
     visit_child_exprs,
 };
 
@@ -94,7 +94,7 @@ pub(super) fn compute_struct_is_secret_memo(
 }
 
 /// O(1) per named struct via precomputed memo table (zero exponential DAG DoS).
-pub(super) fn is_secret_type(ty: &TypeExpr, ctx: &V3Context<'_>) -> bool {
+pub(super) fn is_secret_type(ty: &TypeExpr, ctx: &ExtContext<'_>) -> bool {
     if ty.is_secret() {
         return true;
     }
@@ -581,7 +581,7 @@ pub(super) fn check_secrecy_stmts(
     secret_vars: &mut HashSet<String>,
     declassified: &mut Vec<DeclassifiedEntry>,
     active_guards: &mut Vec<Expr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<bool, SpecError> {
     for stmt in stmts {
         match stmt {
@@ -873,7 +873,7 @@ pub(super) fn check_lvalue_no_secret_index(
     lv: &LValue,
     secret_vars: &HashSet<String>,
     declassified: &[DeclassifiedEntry],
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     match lv {
         LValue::Var(_) => Ok(()),
@@ -913,7 +913,7 @@ pub(super) fn check_expr_no_secret_side_channel(
     expr: &Spanned<Expr>,
     secret_vars: &HashSet<String>,
     declassified: &[DeclassifiedEntry],
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     match &expr.node {
         Expr::Index { index, .. }
@@ -1008,7 +1008,7 @@ pub(super) fn is_expr_secret(
     expr: &Expr,
     secret_vars: &HashSet<String>,
     declassified: &[DeclassifiedEntry],
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> bool {
     is_expr_secret_for(expr, secret_vars, declassified, None, ctx)
 }
@@ -1018,7 +1018,7 @@ pub(super) fn is_expr_secret_for(
     secret_vars: &HashSet<String>,
     declassified: &[DeclassifiedEntry],
     allowed_audiences: Option<&BTreeSet<String>>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> bool {
     if is_declassified_for_audience(expr, declassified, allowed_audiences) {
         return false;
@@ -1147,7 +1147,7 @@ fn collect_dist_over_expr(expr: &Expr, out: &mut HashSet<String>) {
     });
 }
 
-fn eval_const_u64_top(expr: &Expr, ctx: &V3Context<'_>) -> Option<u64> {
+fn eval_const_u64_top(expr: &Expr, ctx: &ExtContext<'_>) -> Option<u64> {
     match expr {
         Expr::Int(n) => Some(*n),
         Expr::Var(v) => ctx.top_params.get(v).copied(),
@@ -1160,7 +1160,7 @@ fn eval_const_u64_top(expr: &Expr, ctx: &V3Context<'_>) -> Option<u64> {
 fn extract_clean_blinding_exponent<'a>(
     exp: &'a Expr,
     blinding_vars: &HashSet<String>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Option<&'a str> {
     match exp {
         Expr::Var(v) if blinding_vars.contains(v) => Some(v.as_str()),
@@ -1192,7 +1192,7 @@ fn is_verified_pedersen_mod_commitment(
     lhs: &Expr,
     mod_rhs: &Expr,
     blinding_vars: &HashSet<String>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> bool {
     let Some(p_val) = eval_const_u64_top(mod_rhs, ctx).filter(|&p| p > 2) else {
         return false;
@@ -1205,7 +1205,7 @@ fn is_verified_pedersen_mod_commitment(
     else {
         return false;
     };
-    fn extract_pow_mod<'a>(e: &'a Expr, ctx: &V3Context<'_>) -> Option<(u64, &'a Expr, u64)> {
+    fn extract_pow_mod<'a>(e: &'a Expr, ctx: &ExtContext<'_>) -> Option<(u64, &'a Expr, u64)> {
         if let Expr::Call { name, args } = e
             && name.node == "pow_mod"
             && args.len() == 3
@@ -1246,7 +1246,7 @@ fn is_expr_secret_pure(
     expr: &Expr,
     secret_vars: &HashSet<String>,
     blinding_vars: &HashSet<String>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> bool {
     let mut visited_defs = HashSet::new();
     is_expr_secret_pure_inner(expr, secret_vars, blinding_vars, ctx, &mut visited_defs)
@@ -1256,7 +1256,7 @@ fn is_expr_secret_pure_inner(
     expr: &Expr,
     secret_vars: &HashSet<String>,
     blinding_vars: &HashSet<String>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     visited_defs: &mut HashSet<String>,
 ) -> bool {
     match expr {
@@ -1457,7 +1457,7 @@ pub(super) fn check_pure_require_secrecy(
     secret_vars: &HashSet<String>,
     public_inputs: &HashSet<String>,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if secret_vars.is_empty() {
         return Ok(());
@@ -1514,7 +1514,7 @@ pub(super) fn check_pure_ensure_secrecy(
     secret_vars: &HashSet<String>,
     public_outputs: &HashSet<String>,
     blinding_vars: &HashSet<String>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if public_outputs.is_empty() || secret_vars.is_empty() {
         return Ok(());
@@ -1558,7 +1558,7 @@ pub(super) fn check_pure_ensure_secrecy(
 pub(super) fn check_relate_secrecy(
     spec: &RelateSpec,
     local_params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let lhs_sec = is_secret_type(&spec.lhs.ty.node, ctx);
     let rhs_sec = is_secret_type(&spec.rhs.ty.node, ctx);
@@ -1599,7 +1599,7 @@ pub(super) fn check_relate_secrecy(
 pub(super) fn check_compose_secrecy(
     comp: &ComposeSpec,
     machines: &BTreeMap<String, &MachineSpec>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut alias_to_machine: BTreeMap<&str, &MachineSpec> = BTreeMap::new();
     for u in &comp.uses {

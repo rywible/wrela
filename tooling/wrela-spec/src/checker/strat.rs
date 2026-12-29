@@ -5,7 +5,7 @@ use crate::ast::{
 };
 
 use super::ExtendedSpecMeta;
-use super::extended::{V3Context, eval_const_u64_expr, validate_type_expr_v3, visit_child_exprs};
+use super::extended::{ExtContext, eval_const_u64_expr, validate_type_expr_ext, visit_child_exprs};
 
 // ---------------------------------------------------------------------------
 // Core #8 Stratification Checker (Hardened: ALL 3 §3.4 Bypasses Closed)
@@ -28,7 +28,7 @@ pub(super) fn extract_direct_spec_level(ty: &TypeExpr) -> Option<u64> {
 /// `Spec` type violating `L < file_level` or omitting its explicit level (`Spec` without `<L>`).
 pub(super) fn validate_spec_type_stratification(
     ty: &Spanned<TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     match &ty.node {
         TypeExpr::Graded { inner, .. } => validate_spec_type_stratification(inner, ctx),
@@ -77,7 +77,7 @@ pub(super) fn validate_spec_type_stratification(
 fn infer_expr_type_for_strat(
     expr: &Expr,
     var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Option<TypeExpr> {
     match expr {
         Expr::Var(v) => var_types.get(v).cloned(),
@@ -151,7 +151,7 @@ fn infer_expr_type_for_strat(
 fn lookup_struct_field_type(
     base_ty: &TypeExpr,
     field_name: &str,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Option<TypeExpr> {
     if let TypeExpr::Named(struct_name) = base_ty.strip_grade() {
         ctx.struct_field_types
@@ -178,7 +178,7 @@ fn extract_indexed_elem_type(ty: &TypeExpr) -> Option<TypeExpr> {
 pub(super) fn infer_expr_spec_level(
     expr: &Expr,
     var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Option<u64> {
     if let Some(ty) = infer_expr_type_for_strat(expr, var_types, ctx) {
         if let Some(lvl) = extract_direct_spec_level(&ty) {
@@ -206,7 +206,7 @@ pub(super) fn check_stratification_hyper_body(
     body: &HyperBody,
     params: &HashMap<String, u64>,
     var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if let HyperBody::ForallRuns { body, .. } = body {
         check_stratification_expr(body, params, var_types, ctx)?;
@@ -218,7 +218,7 @@ pub(super) fn check_stratification_lvalue(
     lv: &LValue,
     params: &HashMap<String, u64>,
     var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     match lv {
         LValue::Var(_) => Ok(()),
@@ -238,7 +238,7 @@ pub(super) fn scan_handler_meta_and_strat(
     stmts: &[HandlerStmt],
     params: &HashMap<String, u64>,
     var_types: &mut BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     for stmt in stmts {
@@ -313,7 +313,7 @@ pub(super) fn check_stratification_expr(
     expr: &Spanned<Expr>,
     params: &HashMap<String, u64>,
     var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     match &expr.node {
         Expr::Call { name, args } => {
@@ -421,12 +421,12 @@ pub(super) fn check_stratification_expr(
         Expr::ForallTyped { binders, body } | Expr::ExistsTyped { binders, body } => {
             let mut inner_vt = var_types.clone();
             for (v, t) in binders {
-                validate_type_expr_v3(t, params, ctx, false)?;
+                validate_type_expr_ext(t, params, ctx, false)?;
                 inner_vt.insert(v.node.clone(), t.node.clone());
             }
             check_stratification_expr(body, params, &inner_vt, ctx)
         }
-        Expr::NewChan(ty) => validate_type_expr_v3(ty, params, ctx, false),
+        Expr::NewChan(ty) => validate_type_expr_ext(ty, params, ctx, false),
         _ => visit_child_exprs(&expr.node, &mut |child| {
             check_stratification_expr(child, params, var_types, ctx)
         }),

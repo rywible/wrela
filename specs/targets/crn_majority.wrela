@@ -1,4 +1,4 @@
-# Wrela v5+ Core #7 specification: anonymous multiset / CRN population-protocol majority.
+# Wrela Core #7 specification: anonymous multiset / CRN population-protocol majority.
 # Models an ID-free unordered chemical/swarm `Bag<AgentState>` executing stochastic
 # pairwise interaction rules `A + B -> C + D` (classic 4-state exact majority protocol).
 # Canonical initial population (`v3CrnInitState` = `bag_from_counts(POP_SIZE, 0, 0, 0)`)

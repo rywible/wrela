@@ -98,9 +98,9 @@ const fn enc_b(funct3: u32, rs1: u32, rs2: u32, imm13: i32) -> u32 {
 }
 const RET: u32 = 0x0000_8067;
 
-/// Production spec `vault_v1` with an off-by-one bug: `withdraw` rejects `amt == bal` (`amt < bal`).
+/// Production spec `vault_prod` with an off-by-one bug: `withdraw` rejects `amt == bal` (`amt < bal`).
 const VAULT_V1_SPEC: &str = r#"
-machine vault_v1 {
+machine vault_prod {
   state durable bal : U64 = 100
   effect audit(kind : U64, amt : U64, after : U64)
   invariant bal >= 0
@@ -126,9 +126,9 @@ machine vault_v1 {
 }
 "#;
 
-/// Fixed draft spec `vault_v2`: `withdraw` allows draining full balance (`amt <= bal`).
-const VAULT_V2_SPEC: &str = r#"
-machine vault_v2 {
+/// Fixed draft spec `vault_draft`: `withdraw` allows draining full balance (`amt <= bal`).
+const VAULT_DRAFT_SPEC: &str = r#"
+machine vault_draft {
   state durable bal : U64 = 100
   effect audit(kind : U64, amt : U64, after : U64)
   invariant bal >= 0
@@ -154,7 +154,7 @@ machine vault_v2 {
 }
 "#;
 
-/// Builds real RV64IM machine code for `vault_v1` (`strict_lt = true`) or `vault_v2` (`strict_lt = false`).
+/// Builds real RV64IM machine code for `vault_prod` (`strict_lt = true`) or `vault_draft` (`strict_lt = false`).
 /// ABI:
 /// - a0 (x10) = IN_BASE (`bal` at offset 0)
 /// - a2 (x12) = cmd (0 = deposit, 1 = withdraw)
@@ -556,7 +556,7 @@ fn obs_top_exact_percentiles_fsync_cost_bound_headroom_effects_and_plain_zstd() 
             "run_top_1",
             &JsonValue::object(vec![
                 ("run_id", JsonValue::from("run_top_1")),
-                ("spec", JsonValue::from("vault_v2")),
+                ("spec", JsonValue::from("vault_draft")),
                 ("started_unix_secs", JsonValue::Uint(1_700_000_000)),
                 (
                     "cost_bound",
@@ -828,7 +828,7 @@ fn telemetry_retention_prunes_by_ttl_and_max_size_bytes() {
     assert_eq!(layout.read_metrics_ndjson().unwrap().len(), 3);
     assert_eq!(layout.list_run_manifests().unwrap().len(), 2);
 
-    // Phase 2: Tight `max_size_bytes` cap evicts oldest surviving files until within cap!
+    // Stage 2: Tight `max_size_bytes` cap evicts oldest surviving files until within cap!
     let cap_cfg = TelemetryRetentionConfig {
         retention_secs: 3600,
         max_size_bytes: 600,
@@ -877,8 +877,8 @@ fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latenc
         // shadow is faster (-20us), strictly dominates CostVec, and wins [CRITIC] (+150).
         JsonValue::object(vec![
             ("event_seq", JsonValue::Uint(0)),
-            ("primary_id", JsonValue::from("vault_v1")),
-            ("shadow_id", JsonValue::from("vault_v2")),
+            ("primary_id", JsonValue::from("vault_prod")),
+            ("shadow_id", JsonValue::from("vault_draft")),
             ("primary_status", JsonValue::from("ok")),
             ("shadow_status", JsonValue::from("ok")),
             ("primary_reply", JsonValue::Uint(150)),
@@ -971,8 +971,8 @@ fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latenc
         // Event 1: Effect ORDER-ONLY swap (`[tag0, tag1]` vs `[tag1, tag0]`) — catches exact_effect_order violation!
         JsonValue::object(vec![
             ("event_seq", JsonValue::Uint(1)),
-            ("primary_id", JsonValue::from("vault_v1")),
-            ("shadow_id", JsonValue::from("vault_v2")),
+            ("primary_id", JsonValue::from("vault_prod")),
+            ("shadow_id", JsonValue::from("vault_draft")),
             ("primary_status", JsonValue::from("ok")),
             ("shadow_status", JsonValue::from("ok")),
             ("primary_reply", JsonValue::Uint(200)),
@@ -1042,8 +1042,8 @@ fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latenc
         // Event 2: Decision divergence (`reject` vs `ok`), reply divergence, effect divergence, AND public state divergence!
         JsonValue::object(vec![
             ("event_seq", JsonValue::Uint(2)),
-            ("primary_id", JsonValue::from("vault_v1")),
-            ("shadow_id", JsonValue::from("vault_v2")),
+            ("primary_id", JsonValue::from("vault_prod")),
+            ("shadow_id", JsonValue::from("vault_draft")),
             ("primary_status", JsonValue::from("reject")),
             ("shadow_status", JsonValue::from("ok")),
             ("primary_reply", JsonValue::Uint(0)),
@@ -1086,11 +1086,11 @@ fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latenc
             ("primary_critic_score", JsonValue::Int(600)),
             ("shadow_critic_score", JsonValue::Int(900)),
         ]),
-        // Event 3: Reply-only divergence (`100` vs `101`) with `primary_ok_shadow_reject` on a second shadow `vault_v3`.
+        // Event 3: Reply-only divergence (`100` vs `101`) with `primary_ok_shadow_reject` on a second shadow `vault_alt`.
         JsonValue::object(vec![
             ("event_seq", JsonValue::Uint(3)),
-            ("primary_id", JsonValue::from("vault_v1")),
-            ("shadow_id", JsonValue::from("vault_v3")),
+            ("primary_id", JsonValue::from("vault_prod")),
+            ("shadow_id", JsonValue::from("vault_alt")),
             ("primary_status", JsonValue::from("ok")),
             ("shadow_status", JsonValue::from("reject")),
             ("primary_reply", JsonValue::Uint(100)),
@@ -1121,7 +1121,7 @@ fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latenc
     let v2 = sc
         .shadows
         .iter()
-        .find(|s| s.shadow_id == "vault_v2")
+        .find(|s| s.shadow_id == "vault_draft")
         .unwrap();
     assert_eq!(v2.total_events_compared, 3);
     assert_eq!(v2.matching_events, 1); // Event 0 matched after secret scrubbing!
@@ -1164,7 +1164,7 @@ fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latenc
 
     // Verify human-readable table includes all scorecard axes.
     let table = sc.format_table();
-    assert!(table.contains("vault_v2"));
+    assert!(table.contains("vault_draft"));
     assert!(table.contains("shadow_dominates"));
     assert!(table.contains("[CRITIC]"));
     assert!(table.contains("shadow_better"));
@@ -1177,7 +1177,7 @@ fn obs_diffs_and_diff_shadow_scorecard_covers_decision_effect_order_state_latenc
             "--telemetry-dir".into(),
             tel_str.into(),
             "--shadow".into(),
-            "vault_v2".into(),
+            "vault_draft".into(),
             "--json".into(),
         ],
         &dir,
@@ -1265,19 +1265,19 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
     let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
     // Check & admit BOTH real RV64IM verified binaries:
-    //   - vault_v1 (production binary with strict `<` off-by-one bug)
-    //   - vault_v2 (candidate fix allowing full drain `amt <= bal`)
-    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
-    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
-    assert_ne!(v1_checked.behavior_id, v2_checked.behavior_id);
+    //   - vault_prod (production binary with strict `<` off-by-one bug)
+    //   - vault_draft (candidate fix allowing full drain `amt <= bal`)
+    let prod_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let draft_checked = check_bytes(VAULT_DRAFT_SPEC.as_bytes(), DEFAULTS).unwrap();
+    assert_ne!(prod_checked.behavior_id, draft_checked.behavior_id);
 
-    let v1_words = vault_words(true);
-    let v2_words = vault_words(false);
-    let v1_receipt = admit_binary(
+    let prod_words = vault_words(true);
+    let draft_words = vault_words(false);
+    let prod_receipt = admit_binary(
         &cas,
-        &v1_checked,
+        &prod_checked,
         VAULT_V1_SPEC.as_bytes(),
-        &v1_words,
+        &prod_words,
         kid,
         CostVec {
             alu: 24,
@@ -1288,9 +1288,9 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
     );
     let _v2_receipt = admit_binary(
         &cas,
-        &v2_checked,
-        VAULT_V2_SPEC.as_bytes(),
-        &v2_words,
+        &draft_checked,
+        VAULT_DRAFT_SPEC.as_bytes(),
+        &draft_words,
         kid,
         CostVec {
             alu: 20,
@@ -1300,22 +1300,22 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
         },
     );
 
-    // Write draft `vault_v2.wrela` on disk for `--spec <alt.wrela>` testing.
-    let v2_spec_path = dir.join("vault_v2.wrela");
-    fs::write(&v2_spec_path, VAULT_V2_SPEC).unwrap();
+    // Write draft `vault_draft.wrela` on disk for `--spec <alt.wrela>` testing.
+    let draft_spec_path = dir.join("vault_draft.wrela");
+    fs::write(&draft_spec_path, VAULT_DRAFT_SPEC).unwrap();
 
     // Store content-addressed production incident replay slice at `replays/<sha256>.json`:
     //   pre_state = [100]
     //   event 0: deposit(50)  -> ok, reply=150, post_state=[150], effect audit(1, 50, 150)
-    //   event 1: withdraw(150)-> production vault_v1 REJECTS (off-by-one bug!), post_state=[150]
+    //   event 1: withdraw(150)-> production vault_prod REJECTS (off-by-one bug!), post_state=[150]
     let incident_slice = JsonValue::object(vec![
         ("schema_version", JsonValue::Uint(1)),
-        ("spec_name", JsonValue::from("vault_v1")),
+        ("spec_name", JsonValue::from("vault_prod")),
         (
             "behavior_id",
-            JsonValue::Str(v1_checked.behavior_id.to_hex()),
+            JsonValue::Str(prod_checked.behavior_id.to_hex()),
         ),
-        ("receipt_id", JsonValue::Str(v1_receipt.to_hex())),
+        ("receipt_id", JsonValue::Str(prod_receipt.to_hex())),
         ("kernel_id", JsonValue::Str(kid.to_hex())),
         ("entropy_seed", JsonValue::Uint(777)),
         ("pre_state", JsonValue::Array(vec![JsonValue::Uint(100)])),
@@ -1404,14 +1404,14 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
     );
     assert!(orig1.steps[1].effects.is_empty());
 
-    // 2. Side-by-side replay against fixed `--spec vault_v2.wrela` proves bug fix resolves incident!
+    // 2. Side-by-side replay against fixed `--spec vault_draft.wrela` proves bug fix resolves incident!
     let cmp_rep = replay_slice(
         &layout,
         prefix,
         &repo_root,
         &cas,
         &ReplayOptions {
-            spec_path: Some(v2_spec_path.clone()),
+            spec_path: Some(draft_spec_path.clone()),
             ..ReplayOptions::default()
         },
     )
@@ -1452,12 +1452,12 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
             .contains("diff (original vs candidate)")
     );
 
-    // 3. CLI `wrela obs replay <prefix> --spec vault_v2.wrela --json` works end-to-end!
+    // 3. CLI `wrela obs replay <prefix> --spec vault_draft.wrela --json` works end-to-end!
     let cli_args: Vec<String> = [
         "replay",
         prefix,
         "--spec",
-        v2_spec_path.to_str().unwrap(),
+        draft_spec_path.to_str().unwrap(),
         "--telemetry-dir",
         tel_dir.to_str().unwrap(),
         "--json",
@@ -1479,8 +1479,8 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
         ]),
     ];
     let live_sc = compare_live_specs_on_events(
-        &v1_checked,
-        &v2_checked,
+        &prod_checked,
+        &draft_checked,
         &cas,
         kid,
         &live_events,
@@ -1496,8 +1496,8 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
     assert_eq!(live_sc.state_divergences, 1);
     assert_eq!(live_sc.shadows[0].cost.dominance, "shadow_dominates");
 
-    let v1_spec_path = dir.join("vault_v1.wrela");
-    fs::write(&v1_spec_path, VAULT_V1_SPEC).unwrap();
+    let prod_spec_path = dir.join("vault_prod.wrela");
+    fs::write(&prod_spec_path, VAULT_V1_SPEC).unwrap();
     let events_file = dir.join("live_events.ndjson");
     let mut ev_txt = String::new();
     for ev in &live_events {
@@ -1508,9 +1508,9 @@ fn obs_replay_real_rv64im_qemu_deterministic_bugfix_diff_prefix_and_tamper_rejec
     cmd_diff_shadow(
         &[
             "--primary-spec".into(),
-            v1_spec_path.to_str().unwrap().into(),
+            prod_spec_path.to_str().unwrap().into(),
             "--shadow-spec".into(),
-            v2_spec_path.to_str().unwrap().into(),
+            draft_spec_path.to_str().unwrap().into(),
             "--events".into(),
             events_file.to_str().unwrap().into(),
             "--init-state".into(),
@@ -1670,7 +1670,7 @@ fn obs_feed_scrubbing_held_out_seed_isolation_and_cas_rejection() {
     // 3. Reserved held-out band (`0x7E1D_0042`) AND held-out dataset marker in diff MUST be rejected!
     let held_out_diff = JsonValue::object(vec![
         ("event_seq", JsonValue::Uint(2)),
-        ("dataset", JsonValue::from("held_out_v3_scorer_eval")),
+        ("dataset", JsonValue::from("held_out_scorer_eval")),
         ("promotion_seed", JsonValue::Uint(0x7E1D_0042)),
         ("primary_reply", JsonValue::Uint(1)),
         ("shadow_reply", JsonValue::Uint(2)),
@@ -1715,7 +1715,7 @@ fn obs_feed_scrubbing_held_out_seed_isolation_and_cas_rejection() {
     assert_eq!(strip_rep.stripped_held_out_replays, 1);
     assert!(strip_rep.held_out_isolated);
     let stripped_txt = fs::read_to_string(&strip_rep.bundle_path).unwrap();
-    assert!(!stripped_txt.contains("held_out_v3_scorer_eval"));
+    assert!(!stripped_txt.contains("held_out_scorer_eval"));
     assert!(!stripped_txt.contains(&held_out_replay.to_hex()));
 
     // Remove the held-out replay so we can test custom `--held-out-seeds` and raw secret-marker rejection.
@@ -2186,7 +2186,7 @@ fn audit_f_c2_wrela_serve_shadow_diff_schema_capability_denied_and_only_divergen
             ("timestamp_unix_secs", JsonValue::Uint(1_700_000_001)),
             ("handler", JsonValue::from("withdraw")),
             ("cmd", JsonValue::Uint(1)),
-            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("shadow_id", JsonValue::from("shadow_0_vault_draft")),
             ("shadow_mode", JsonValue::from("CAPTURE_ONLY")),
             ("diverged", JsonValue::Bool(true)),
             ("decision_diff", JsonValue::Bool(true)),
@@ -2235,7 +2235,7 @@ fn audit_f_c2_wrela_serve_shadow_diff_schema_capability_denied_and_only_divergen
             ("timestamp_unix_secs", JsonValue::Uint(1_700_000_002)),
             ("handler", JsonValue::from("deposit")),
             ("cmd", JsonValue::Uint(0)),
-            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("shadow_id", JsonValue::from("shadow_0_vault_draft")),
             ("shadow_mode", JsonValue::from("CAPTURE_ONLY")),
             ("diverged", JsonValue::Bool(true)),
             ("decision_diff", JsonValue::Bool(false)),
@@ -2325,7 +2325,7 @@ fn audit_f_c2_wrela_serve_shadow_diff_schema_capability_denied_and_only_divergen
             ("run_id", JsonValue::from("run_serve_1")),
             ("event_seq", JsonValue::Uint(3)),
             ("timestamp_unix_secs", JsonValue::Uint(1_700_000_003)),
-            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("shadow_id", JsonValue::from("shadow_0_vault_draft")),
             ("diverged", JsonValue::Bool(true)),
             ("decision_diff", JsonValue::Bool(false)),
             ("primary_decision", JsonValue::from("ok")),
@@ -2354,7 +2354,7 @@ fn audit_f_c2_wrela_serve_shadow_diff_schema_capability_denied_and_only_divergen
             ("run_id", JsonValue::from("run_serve_1")),
             ("event_seq", JsonValue::Uint(4)),
             ("timestamp_unix_secs", JsonValue::Uint(1_700_000_004)),
-            ("shadow_id", JsonValue::from("shadow_0_vault_v2")),
+            ("shadow_id", JsonValue::from("shadow_0_vault_draft")),
             ("diverged", JsonValue::Bool(false)),
             ("decision_diff", JsonValue::Bool(false)),
             ("primary_decision", JsonValue::from("ok")),
@@ -3163,11 +3163,11 @@ fn audit_f_m6_stream_mismatch_latency_truncation_domain_validation_and_steps_cap
     let repo_root = workspace_root();
     let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
-    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let prod_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
     let sv_checked = check_bytes(SECRET_VAULT_SPEC.as_bytes(), DEFAULTS).unwrap();
     let _ = admit_binary(
         &cas,
-        &v1_checked,
+        &prod_checked,
         VAULT_V1_SPEC.as_bytes(),
         &vault_words(true),
         kid,
@@ -3192,10 +3192,10 @@ fn audit_f_m6_stream_mismatch_latency_truncation_domain_validation_and_steps_cap
         },
     );
 
-    // Shadow (`secret_vault`) has 2 state words while primary (`vault_v1`) has 1:
+    // Shadow (`secret_vault`) has 2 state words while primary (`vault_prod`) has 1:
     // passing 1-word `--init-state` MUST fail explicitly (never silently fall back to defaults)!
     let mismatch_err = compare_live_specs_on_events(
-        &v1_checked,
+        &prod_checked,
         &sv_checked,
         &cas,
         kid,
@@ -3273,11 +3273,11 @@ fn audit_f_end_to_end_live_wrela_serve_to_wrela_obs_pipeline() {
     let repo_root = workspace_root();
     let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
-    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
-    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let prod_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let draft_checked = check_bytes(VAULT_DRAFT_SPEC.as_bytes(), DEFAULTS).unwrap();
     let _ = admit_binary(
         &cas,
-        &v1_checked,
+        &prod_checked,
         VAULT_V1_SPEC.as_bytes(),
         &vault_words(true),
         kid,
@@ -3290,8 +3290,8 @@ fn audit_f_end_to_end_live_wrela_serve_to_wrela_obs_pipeline() {
     );
     let _ = admit_binary(
         &cas,
-        &v2_checked,
-        VAULT_V2_SPEC.as_bytes(),
+        &draft_checked,
+        VAULT_DRAFT_SPEC.as_bytes(),
         &vault_words(false),
         kid,
         CostVec {
@@ -3321,12 +3321,12 @@ fn audit_f_end_to_end_live_wrela_serve_to_wrela_obs_pipeline() {
         telemetry_dir: Some(tel_dir.clone()),
         allow_budget_mismatch: false,
     })
-    .with_shadow(ShadowTarget::new(v2_checked.clone()).with_init_state(vec![100]))
+    .with_shadow(ShadowTarget::new(draft_checked.clone()).with_init_state(vec![100]))
     .with_telemetry_policy(tel_policy)
     .with_secret_scrubber(SecretScrubber::new());
 
     let mut runtime =
-        ServeRuntime::load_with_options(v1_checked.clone(), deny_manifest, &cas, kid, opts)
+        ServeRuntime::load_with_options(prod_checked.clone(), deny_manifest, &cas, kid, opts)
             .unwrap();
     let _ = runtime
         .process_event(&JsonValue::object(vec![
@@ -4123,11 +4123,11 @@ fn obs_replay_dst_replay_verified_unified_retention_tmp_prune_and_entropy_seed()
     let repo_root = workspace_root();
     let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
-    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let draft_checked = check_bytes(VAULT_DRAFT_SPEC.as_bytes(), DEFAULTS).unwrap();
     let _ = admit_binary(
         &cas,
-        &v2_checked,
-        VAULT_V2_SPEC.as_bytes(),
+        &draft_checked,
+        VAULT_DRAFT_SPEC.as_bytes(),
         &vault_words(false),
         kid,
         CostVec {
@@ -4139,11 +4139,11 @@ fn obs_replay_dst_replay_verified_unified_retention_tmp_prune_and_entropy_seed()
     );
 
     // 1. Event-based `replay_slice` populates `dst_replay` cleanly with `"verified": true`
-    //    (fixing Pillar `v3-5` `dst_replay: null` breakage!), and passes `entropy_seed` deterministically!
+    //    (fixing Pillar `extended` `dst_replay: null` breakage!), and passes `entropy_seed` deterministically!
     let matching_slice = JsonValue::object(vec![
         (
             "behavior_id",
-            JsonValue::Str(v2_checked.behavior_id.to_hex()),
+            JsonValue::Str(draft_checked.behavior_id.to_hex()),
         ),
         ("kernel_id", JsonValue::Str(kid.to_hex())),
         ("entropy_seed", JsonValue::Uint(777_123)),
@@ -4199,7 +4199,7 @@ fn obs_replay_dst_replay_verified_unified_retention_tmp_prune_and_entropy_seed()
     let mismatch_slice = JsonValue::object(vec![
         (
             "behavior_id",
-            JsonValue::Str(v2_checked.behavior_id.to_hex()),
+            JsonValue::Str(draft_checked.behavior_id.to_hex()),
         ),
         ("kernel_id", JsonValue::Str(kid.to_hex())),
         ("entropy_seed", JsonValue::Uint(777_123)),
@@ -4355,11 +4355,11 @@ fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_di
     let repo_root = workspace_root();
     let kid = core_kernel_identity_digest(&repo_root).unwrap();
 
-    let v1_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
-    let v2_checked = check_bytes(VAULT_V2_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let prod_checked = check_bytes(VAULT_V1_SPEC.as_bytes(), DEFAULTS).unwrap();
+    let draft_checked = check_bytes(VAULT_DRAFT_SPEC.as_bytes(), DEFAULTS).unwrap();
     let _ = admit_binary(
         &cas,
-        &v1_checked,
+        &prod_checked,
         VAULT_V1_SPEC.as_bytes(),
         &vault_words(true), // buggy withdraw rejects amt == bal
         kid,
@@ -4372,8 +4372,8 @@ fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_di
     );
     let _ = admit_binary(
         &cas,
-        &v2_checked,
-        VAULT_V2_SPEC.as_bytes(),
+        &draft_checked,
+        VAULT_DRAFT_SPEC.as_bytes(),
         &vault_words(false), // fixed withdraw accepts amt == bal
         kid,
         CostVec {
@@ -4411,8 +4411,8 @@ fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_di
         allow_budget_mismatch: false,
     })
     .with_shadow(
-        ShadowTarget::new(v2_checked.clone())
-            .with_id("shadow_v2")
+        ShadowTarget::new(draft_checked.clone())
+            .with_id("shadow_draft")
             .with_init_state(vec![100]),
     )
     .with_telemetry_policy(TelemetryPolicy {
@@ -4422,7 +4422,7 @@ fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_di
         ..TelemetryPolicy::default()
     });
     let mut rt_p =
-        ServeRuntime::load_with_options(v1_checked.clone(), manifest.clone(), &cas, kid, opts_p)
+        ServeRuntime::load_with_options(prod_checked.clone(), manifest.clone(), &cas, kid, opts_p)
             .unwrap();
     let resps = rt_p.run_events_file(&events_file, None).unwrap();
     assert_eq!(resps.len(), 2);
@@ -4439,7 +4439,8 @@ fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_di
         allow_budget_mismatch: false,
     });
     let mut rt_s =
-        ServeRuntime::load_with_options(v2_checked.clone(), manifest, &cas, kid, opts_s).unwrap();
+        ServeRuntime::load_with_options(draft_checked.clone(), manifest, &cas, kid, opts_s)
+            .unwrap();
     let _ = rt_s.run_events_file(&events_file, None).unwrap();
     let _ = rt_s.flush_telemetry().unwrap();
     drop(rt_s);
@@ -4458,7 +4459,7 @@ fn e2e_live_wrela_serve_to_wrela_obs_full_pipeline_with_secrets_events_replay_di
 
     // 2. `obs diffs`: `shadow_diffs.zst` carries REAL non-empty `replay_digest` pointers!
     let diffs = layout_p.read_shadow_diffs_ndjson().unwrap();
-    let sc_diffs = build_shadow_scorecard(&diffs, Some("shadow_v2")).unwrap();
+    let sc_diffs = build_shadow_scorecard(&diffs, Some("shadow_draft")).unwrap();
     assert_eq!(sc_diffs.total_events_compared, 2);
     assert_eq!(sc_diffs.total_divergent_events, 1);
     assert_eq!(sc_diffs.decision_divergences, 1);

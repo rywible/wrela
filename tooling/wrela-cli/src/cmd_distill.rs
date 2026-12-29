@@ -486,8 +486,8 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                     to_spec_cost_bound(verified_baseline.receipt.body.cost_bound),
                 ),
             };
-            let ref_challenge = if checked.lowered_v3.is_some() {
-                checked.emit_v3_challenge_lean(&ref_words, &ref_cost)
+            let ref_challenge = if checked.lowered_spec.is_some() {
+                checked.emit_ext_challenge_lean(&ref_words, &ref_cost)
             } else {
                 checked.emit_challenge_lean(&ref_words, &ref_cost)
             }

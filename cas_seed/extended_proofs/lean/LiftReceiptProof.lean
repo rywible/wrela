@@ -1,6 +1,6 @@
 /-
-  LiftV2ReceiptProof: 6-kernel-verified proof applying `WrelaCore.Constitution.Lift.totalCorrect_lift`
-  to lift a genuine v2 `search_argmin` RV64IM `TotalCorrect` proof (`V3BinWords.searchArgminV2Words`)
+  LiftReceiptProof: 6-kernel-verified proof applying `WrelaCore.Constitution.Lift.totalCorrect_lift`
+  to lift a genuine v2 `search_argmin` RV64IM `TotalCorrect` proof (`ExtendedBinWords.searchArgminBaseWords`)
   losslessly into `TotalCorrectLifted`!
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
@@ -9,20 +9,20 @@ import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Constitution.Lift
-import V3BinWords
-import V3Common
+import ExtendedBinWords
+import ExtendedCommon
 
-namespace V3Proofs.LiftV2Receipt
+namespace ExtendedProofs.LiftReceipt
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
 open WrelaCore.Constitution.Lift
-open V3BinWords
-open V3Common
+open ExtendedBinWords
+open ExtendedCommon
 
 /-- Canonical v2 `PureSpecDef` matching `specs/search_argmin.wrela` verbatim. -/
-def searchArgminV2PureDef : PureSpecDef where
+def searchArgminBasePureDef : PureSpecDef where
   arrayBounds := [{ minLen := 1, maxLen := 1024 }]
   scalarCount := 0
   outWords    := 1
@@ -34,10 +34,10 @@ def searchArgminV2PureDef : PureSpecDef where
   tie         := .smallest
   budget      := { linNum := 10, linDen := 1, logMul := 0, quadMul := 0, constVal := 10 }
 
-def searchArgminV2Spec : WrelaSpec := .pure searchArgminV2PureDef
+def searchArgminBaseSpec : WrelaSpec := .pure searchArgminBasePureDef
 
-/-- Exact monotone 4-axis v2 `CostBound` (`6*n + 3 ≤ 10*n + 10`) for `search_argmin_v2.bin`. -/
-def searchArgminV2CostBound : CostBound where
+/-- Exact monotone 4-axis v2 `CostBound` (`6*n + 3 ≤ 10*n + 10`) for `search_argmin_base.bin`. -/
+def searchArgminBaseCostBound : CostBound where
   alu    := { linNum := 3, linDen := 1, logMul := 0, quadMul := 0, constVal := 3 }
   mem    := { linNum := 1, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }
   branch := { linNum := 2, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }
@@ -75,9 +75,9 @@ private theorem isSeedWord_encode (i : Instr) (hv : i.validEncoding) :
   unfold isSeedWord; rw [decode_encode i hv]
 
 private theorem searchArgminV2Words_noSeed :
-    ∀ w ∈ searchArgminV2Words, isSeedWord w = false := by
+    ∀ w ∈ searchArgminBaseWords, isSeedWord w = false := by
   intro w hw
-  simp only [searchArgminV2Words, List.mem_cons, List.not_mem_nil, or_false] at hw
+  simp only [searchArgminBaseWords, List.mem_cons, List.not_mem_nil, or_false] at hw
   rcases hw with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact isSeedWord_encode (.LD   .x5  .x10 0#12)  trivial
   · exact isSeedWord_encode (.ADDI .x6  .x10 0#12)  trivial
@@ -95,46 +95,46 @@ private theorem searchArgminV2Words_noSeed :
   · exact isSeedWord_encode (.SRLI .x10 .x10 3#6)   trivial
   · exact isSeedWord_encode (.JALR .x0  .x1  0#12)  trivial
 
-/-- Genuine, complete, sorry-free v2 `TotalCorrect` proof for `search_argmin_v2.bin`! -/
-theorem searchArgminV2_totalCorrect :
-    TotalCorrect searchArgminV2Spec searchArgminV2Words searchArgminV2CostBound := by
+/-- Genuine, complete, sorry-free v2 `TotalCorrect` proof for `search_argmin_base.bin`! -/
+theorem searchArgminBase_totalCorrect :
+    TotalCorrect searchArgminBaseSpec searchArgminBaseWords searchArgminBaseCostBound := by
   apply totalCorrectAtFrame_pure_of_noSeed (by decide) (by decide)
     (fun _ h => h.2.2.2.2.2.2.2.1) searchArgminV2Words_noSeed
   intro inp hdom
   rcases hdom with ⟨_, _, _, _, haLen, hsLen, hbounds, _, _⟩
   cases ha : inp.arrays with
-  | nil => simp [ha, searchArgminV2PureDef] at haLen
+  | nil => simp [ha, searchArgminBasePureDef] at haLen
   | cons xs rest =>
     cases rest with
-    | cons _ _ => simp [ha, searchArgminV2PureDef] at haLen
+    | cons _ _ => simp [ha, searchArgminBasePureDef] at haLen
     | nil =>
       cases hs : inp.scalars with
-      | cons _ _ => simp [hs, searchArgminV2PureDef] at hsLen
+      | cons _ _ => simp [hs, searchArgminBasePureDef] at hsLen
       | nil =>
         have hb0 := hbounds 0 (by decide) (by simp [ha])
-        simp only [ha, List.getElem_cons_zero, searchArgminV2PureDef] at hb0
+        simp only [ha, List.getElem_cons_zero, searchArgminBasePureDef] at hb0
         have h1len : 1 ≤ xs.length := by omega
         have hmax : xs.length ≤ MAX_ARRAY_LEN := by unfold MAX_ARRAY_LEN; omega
         have hinp : inp = { arrays := [xs], scalars := [] } := by cases inp; simp_all
         rw [hinp]
-        have hcode0  := fetch_at searchArgminV2Words 0  (.LD   .x5  .x10 0#12)  (by decide) (by decide)
-        have hcode1  := fetch_at searchArgminV2Words 1  (.ADDI .x6  .x10 0#12)  (by decide) (by decide)
-        have hcode2  := fetch_at searchArgminV2Words 2  (.SLLI .x11 .x11 3#6)   (by decide) (by decide)
-        have hcode3  := fetch_at searchArgminV2Words 3  (.ADD  .x11 .x10 .x11)  (by decide) (by decide)
-        have hcode4  := fetch_at searchArgminV2Words 4  (.ADDI .x7  .x10 8#12)  (by decide) (by decide)
-        have hcode5  := fetch_at searchArgminV2Words 5  (.BGEU .x7  .x11 28#13) (by decide) (by decide)
-        have hcode6  := fetch_at searchArgminV2Words 6  (.LD   .x29 .x7  0#12)  (by decide) (by decide)
-        have hcode7  := fetch_at searchArgminV2Words 7  (.BGEU .x29 .x5  12#13) (by decide) (by decide)
-        have hcode8  := fetch_at searchArgminV2Words 8  (.ADDI .x5  .x29 0#12)  (by decide) (by decide)
-        have hcode9  := fetch_at searchArgminV2Words 9  (.ADDI .x6  .x7  0#12)  (by decide) (by decide)
-        have hcode10 := fetch_at searchArgminV2Words 10 (.ADDI .x7  .x7  8#12)  (by decide) (by decide)
-        have hcode11 := fetch_at searchArgminV2Words 11 (.BLTU .x7  .x11 (BitVec.ofNat 13 (8192 - 20))) (by decide) (by decide)
-        have hcode12 := fetch_at searchArgminV2Words 12 (.SUB  .x10 .x6  .x10)  (by decide) (by decide)
-        have hcode13 := fetch_at searchArgminV2Words 13 (.SRLI .x10 .x10 3#6)   (by decide) (by decide)
-        have hcode14 := fetch_at searchArgminV2Words 14 (.JALR .x0  .x1  0#12)  (by decide) (by decide)
+        have hcode0  := fetch_at searchArgminBaseWords 0  (.LD   .x5  .x10 0#12)  (by decide) (by decide)
+        have hcode1  := fetch_at searchArgminBaseWords 1  (.ADDI .x6  .x10 0#12)  (by decide) (by decide)
+        have hcode2  := fetch_at searchArgminBaseWords 2  (.SLLI .x11 .x11 3#6)   (by decide) (by decide)
+        have hcode3  := fetch_at searchArgminBaseWords 3  (.ADD  .x11 .x10 .x11)  (by decide) (by decide)
+        have hcode4  := fetch_at searchArgminBaseWords 4  (.ADDI .x7  .x10 8#12)  (by decide) (by decide)
+        have hcode5  := fetch_at searchArgminBaseWords 5  (.BGEU .x7  .x11 28#13) (by decide) (by decide)
+        have hcode6  := fetch_at searchArgminBaseWords 6  (.LD   .x29 .x7  0#12)  (by decide) (by decide)
+        have hcode7  := fetch_at searchArgminBaseWords 7  (.BGEU .x29 .x5  12#13) (by decide) (by decide)
+        have hcode8  := fetch_at searchArgminBaseWords 8  (.ADDI .x5  .x29 0#12)  (by decide) (by decide)
+        have hcode9  := fetch_at searchArgminBaseWords 9  (.ADDI .x6  .x7  0#12)  (by decide) (by decide)
+        have hcode10 := fetch_at searchArgminBaseWords 10 (.ADDI .x7  .x7  8#12)  (by decide) (by decide)
+        have hcode11 := fetch_at searchArgminBaseWords 11 (.BLTU .x7  .x11 (BitVec.ofNat 13 (8192 - 20))) (by decide) (by decide)
+        have hcode12 := fetch_at searchArgminBaseWords 12 (.SUB  .x10 .x6  .x10)  (by decide) (by decide)
+        have hcode13 := fetch_at searchArgminBaseWords 13 (.SRLI .x10 .x10 3#6)   (by decide) (by decide)
+        have hcode14 := fetch_at searchArgminBaseWords 14 (.JALR .x0  .x1  0#12)  (by decide) (by decide)
         -- Epilogue (idx 12..14)
         have hepi : ∀ (s : MachineState) (bi : Nat),
-            s.code = loadWords CODE_BASE searchArgminV2Words →
+            s.code = loadWords CODE_BASE searchArgminBaseWords →
             s.pc = CODE_BASE + 48#64 →
             s.getReg .x1 = HALT_ADDR →
             s.getReg .x10 = IN_BASE →
@@ -161,7 +161,7 @@ theorem searchArgminV2_totalCorrect :
         -- Loop induction (idx 6..11)
         have hloop : ∀ (rem : Nat) (s : MachineState) (k bi : Nat)
             (_hsum : k + rem = xs.length) (_h1r : 1 ≤ rem),
-            s.code = loadWords CODE_BASE searchArgminV2Words →
+            s.code = loadWords CODE_BASE searchArgminBaseWords →
             s.mem = initMemWords IN_BASE xs →
             s.pc = CODE_BASE + 24#64 →
             s.getReg .x1 = HALT_ADDR →
@@ -175,7 +175,7 @@ theorem searchArgminV2_totalCorrect :
             (∀ (j : Nat) (hj : j < bi), BitVec.ult (xs[bi]'(by omega)) (xs[j]'(by omega)) = true) →
             ∃ steps s', stepN steps s = some s' ∧
               s'.pc = CODE_BASE + 48#64 ∧
-              s'.code = loadWords CODE_BASE searchArgminV2Words ∧
+              s'.code = loadWords CODE_BASE searchArgminBaseWords ∧
               s'.getReg .x1 = HALT_ADDR ∧
               s'.getReg .x10 = IN_BASE ∧
               s'.cost.le (s.cost + { alu := 3 * rem, mem := rem, branch := 2 * rem, mulDiv := 0 }) ∧
@@ -194,7 +194,7 @@ theorem searchArgminV2_totalCorrect :
               mk_step_reg (by decide) (step_LD s .x29 .x7 0#12 (by rw [hsc, hpc]; exact hcode6)
                 (by rw [hx7, add_zero_imm]; exact inBase_valid_dword k (by omega)))
             have hp1 : s1.pc = CODE_BASE + 28#64 := by rw [hp1', hpc]; rfl
-            have hcd1 : s1.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd1', hsc]
+            have hcd1 : s1.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd1', hsc]
             have hm1 : s1.mem = initMemWords IN_BASE xs := by rw [hm1', hsm]
             have hx29 : s1.getReg .x29 = xs[k]'hk_lt := by
               rw [hr1]; simp only [↓reduceIte, hsm, hx7, add_zero_imm]
@@ -207,7 +207,7 @@ theorem searchArgminV2_totalCorrect :
             have hjoin : ∃ (st_mid : Nat) (s_skip : MachineState) (bi1 : Nat) (_hbi1 : bi1 < k + 1),
                 stepN st_mid s = some s_skip ∧
                 s_skip.pc = CODE_BASE + 40#64 ∧
-                s_skip.code = loadWords CODE_BASE searchArgminV2Words ∧
+                s_skip.code = loadWords CODE_BASE searchArgminBaseWords ∧
                 s_skip.mem = initMemWords IN_BASE xs ∧
                 s_skip.getReg .x1 = HALT_ADDR ∧ s_skip.getReg .x10 = IN_BASE ∧
                 s_skip.getReg .x11 = IN_BASE + BitVec.ofNat 64 (8 * xs.length) ∧
@@ -237,11 +237,11 @@ theorem searchArgminV2_totalCorrect :
               | false =>
                 rw [hx29, hx5_1, hcond] at hs2_raw; simp only [Bool.false_eq_true, ↓reduceIte] at hs2_raw
                 obtain ⟨s2, hs2, hp2', hcd2', hm2', hco2, hr2⟩ := mk_step_pc hs2_raw
-                have hcd2 : s2.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd2', hcd1]
+                have hcd2 : s2.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd2', hcd1]
                 obtain ⟨s3, hs3, hp3', hcd3', hm3', hco3, hr3⟩ :=
                   mk_step_reg (by decide) (step_ADDI s2 .x5 .x29 0#12 (by rw [hcd2, hp2']; exact hcode8))
                 have hp3 : s3.pc = CODE_BASE + 36#64 := by rw [hp3', hp2']; rfl
-                have hcd3 : s3.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd3', hcd2]
+                have hcd3 : s3.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd3', hcd2]
                 obtain ⟨s4, hs4, hp4', hcd4', hm4', hco4, hr4⟩ :=
                   mk_step_reg (by decide) (step_ADDI s3 .x6 .x7 0#12 (by rw [hcd3, hp3]; exact hcode9))
                 have hst_cur : BitVec.ult (xs[k]'hk_lt) (xs[bi]'hbi_lt) = true := by
@@ -264,7 +264,7 @@ theorem searchArgminV2_totalCorrect :
             obtain ⟨s_inc, hs_inc, hp_inc', hcd_inc', hm_inc', hco_inc, hr_inc⟩ :=
               mk_step_reg (by decide) (step_ADDI s_skip .x7 .x7 8#12 (by rw [hsk_code, hsk_pc]; exact hcode10))
             have hp_inc : s_inc.pc = CODE_BASE + 44#64 := by rw [hp_inc', hsk_pc]; rfl
-            have hcd_inc : s_inc.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd_inc', hsk_code]
+            have hcd_inc : s_inc.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd_inc', hsk_code]
             have hx7_inc : s_inc.getReg .x7 = IN_BASE + BitVec.ofNat 64 (8 * (k + 1)) := by
               rw [hr_inc]; simp only [↓reduceIte, hsk_x7]
               exact addr_add_8 IN_BASE k (by have : IN_BASE.toNat = 0x40000000 := rfl; unfold MAX_ARRAY_LEN at hmax; omega)
@@ -303,24 +303,24 @@ theorem searchArgminV2_totalCorrect :
               obtain ⟨ha1, hm1, hb1, hd1⟩ := hcost_br; obtain ⟨ha2, hm2, hb2, hd2⟩ := hend_cost
               refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv, Nat.mul_add, Nat.mul_one] at ha1 hm1 hb1 hd1 ha2 hm2 hb2 hd2 ⊢ <;> omega
         -- Prologue (idx 0..5)
-        let s0 := initPureState searchArgminV2Words { arrays := [xs], scalars := [] }
+        let s0 := initPureState searchArgminBaseWords { arrays := [xs], scalars := [] }
         obtain ⟨p1, hp0, hp1', hcd1', hm1', hco1, hr1⟩ := mk_step_reg (by decide)
           (step_LD s0 .x5 .x10 0#12 (by simp only [s0, initPureState_code, initPureState_pc]; exact hcode0)
             (by simp only [s0, initPureState_x10, add_zero_imm]; exact inBase_valid_dword 0 (by unfold MAX_ARRAY_LEN; omega)))
         have hp1 : p1.pc = CODE_BASE + 4#64 := by rw [hp1']; rfl
-        have hcd1 : p1.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd1']; rfl
+        have hcd1 : p1.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd1']; rfl
         obtain ⟨p2, hp1s, hp2', hcd2', hm2', hco2, hr2⟩ := mk_step_reg (by decide) (step_ADDI p1 .x6 .x10 0#12 (by rw [hcd1, hp1]; exact hcode1))
         have hp2 : p2.pc = CODE_BASE + 8#64 := by rw [hp2', hp1]; rfl
-        have hcd2 : p2.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd2', hcd1]
+        have hcd2 : p2.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd2', hcd1]
         obtain ⟨p3, hp2s, hp3', hcd3', hm3', hco3, hr3⟩ := mk_step_reg (by decide) (step_SLLI p2 .x11 .x11 3#6 (by rw [hcd2, hp2]; exact hcode2))
         have hp3 : p3.pc = CODE_BASE + 12#64 := by rw [hp3', hp2]; rfl
-        have hcd3 : p3.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd3', hcd2]
+        have hcd3 : p3.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd3', hcd2]
         obtain ⟨p4, hp3s, hp4', hcd4', hm4', hco4, hr4⟩ := mk_step_reg (by decide) (step_ADD p3 .x11 .x10 .x11 (by rw [hcd3, hp3]; exact hcode3))
         have hp4 : p4.pc = CODE_BASE + 16#64 := by rw [hp4', hp3]; rfl
-        have hcd4 : p4.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd4', hcd3]
+        have hcd4 : p4.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd4', hcd3]
         obtain ⟨p5, hp4s, hp5', hcd5', hm5', hco5, hr5⟩ := mk_step_reg (by decide) (step_ADDI p4 .x7 .x10 8#12 (by rw [hcd4, hp4]; exact hcode4))
         have hp5 : p5.pc = CODE_BASE + 20#64 := by rw [hp5', hp4]; rfl
-        have hcd5 : p5.code = loadWords CODE_BASE searchArgminV2Words := by rw [hcd5', hcd4]
+        have hcd5 : p5.code = loadWords CODE_BASE searchArgminBaseWords := by rw [hcd5', hcd4]
         obtain ⟨p6, hp5s, hp6', hcd6', hm6', hco6, hr6⟩ := mk_step_pc
           (step_BGEU p5 .x7 .x11 28#13 (by rw [hcd5, hp5]; exact hcode5) (by decide) (fun _ => by rw [hp5]; rfl))
         have hproRun : stepN 6 s0 = some p6 := by
@@ -341,7 +341,7 @@ theorem searchArgminV2_totalCorrect :
           rw [hx7_p5, hx11_p5]
           exact ptr_ult_iff IN_BASE 1 xs.length (by have : IN_BASE.toNat = 0x40000000 := rfl; unfold MAX_ARRAY_LEN at hmax; omega)
         have hres : ∃ steps s_fin, stepN steps s0 = some s_fin ∧ s_fin.pc = HALT_ADDR ∧
-            s_fin.cost.le (searchArgminV2CostBound.eval (pureInputSize [xs])) ∧
+            s_fin.cost.le (searchArgminBaseCostBound.eval (pureInputSize [xs])) ∧
             ∃ hb : (s_fin.getReg .x10).toNat < xs.length,
               (∀ (j : Nat) (hj : j < xs.length), BitVec.ule (xs[(s_fin.getReg .x10).toNat]'hb) (xs[j]'hj) = true) ∧
               (∀ (j : Nat) (hj : j < xs.length), j < (s_fin.getReg .x10).toNat →
@@ -355,7 +355,7 @@ theorem searchArgminV2_totalCorrect :
               (by simp [hr6, hr5, hr4, hr3, hr2, hr1, s0]) (by omega)
             refine ⟨9, sf, stepN_trans hproRun hrE, hpE, ?_, by rw [hx10E]; simp; omega, ?_, ?_⟩
             · rw [hcoE, hproCost]
-              simp only [searchArgminV2CostBound, CostBound.eval, AxisBound.eval, pureInputSize,
+              simp only [searchArgminBaseCostBound, CostBound.eval, AxisBound.eval, pureInputSize,
                          Nat.add_zero, ceilDiv, hlen1]
               refine ⟨?_, ?_, ?_, ?_⟩ <;> decide
             · intro j hj
@@ -395,7 +395,7 @@ theorem searchArgminV2_totalCorrect :
             obtain ⟨ha, hm, hb, hd⟩ := hcoM
             rw [hproCost] at ha hm hb hd
             unfold CostVec.le
-            simp only [searchArgminV2CostBound, CostBound.eval, AxisBound.eval, pureInputSize,
+            simp only [searchArgminBaseCostBound, CostBound.eval, AxisBound.eval, pureInputSize,
                        Nat.add_zero,
                        ceilDiv, beq_iff_eq, Nat.one_ne_zero, ↓reduceIte, Nat.add_sub_cancel, Nat.div_one,
                        CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv,
@@ -405,7 +405,7 @@ theorem searchArgminV2_totalCorrect :
             exact ⟨by omega, by omega, by omega, by omega⟩
         obtain ⟨steps, s_fin, hrun, hpc, hcost, hb, hle, hst⟩ := hres
         refine ⟨steps, s_fin, hrun, hpc, hcost, ?_⟩
-        unfold denotePureValid searchArgminV2PureDef
+        unfold denotePureValid searchArgminBasePureDef
         dsimp only
         refine ⟨rfl, ⟨rfl, ?_⟩, ?_⟩
         · intro p hp
@@ -439,33 +439,33 @@ theorem searchArgminV2_totalCorrect :
           omega
 
 /-- v2 `WithinBudget` proof: `6*n + 3 ≤ 10*n + 10` for all `1 ≤ n ≤ 1024`. -/
-theorem searchArgminV2_withinBudget :
-    WithinBudget searchArgminV2Spec searchArgminV2CostBound := by
+theorem searchArgminBase_withinBudget :
+    WithinBudget searchArgminBaseSpec searchArgminBaseCostBound := by
   refine ⟨by decide, by decide, fun n hmin hmax => ?_⟩
   simp only [CostBound.totalSteps, CostBound.eval, CostVec.total, AxisBound.eval,
-             BudgetExpr.eval, searchArgminV2CostBound, searchArgminV2PureDef,
+             BudgetExpr.eval, searchArgminBaseCostBound, searchArgminBasePureDef,
              ceilDiv, beq_iff_eq, Nat.one_ne_zero, ↓reduceIte, Nat.add_sub_cancel, Nat.div_one]
   omega
 
 /-- v2 inherent `NonVacuous` witness for `search_argmin`. -/
-theorem searchArgminV2_nonVacuous : NonVacuous searchArgminV2Spec := by
+theorem searchArgminBase_nonVacuous : NonVacuous searchArgminBaseSpec := by
   refine ⟨⟨{ arrays := [[0#64]], scalars := [] }, ?_⟩, ?_⟩
   · refine ⟨by decide, by decide, fun _ => rfl, by decide, rfl, rfl, ?_, by decide, ?_⟩
-    · intro i hi ha; simp [searchArgminV2PureDef] at hi; subst hi; simp [searchArgminV2PureDef, MAX_ARRAY_LEN]
+    · intro i hi ha; simp [searchArgminBasePureDef] at hi; subst hi; simp [searchArgminBasePureDef, MAX_ARRAY_LEN]
     · intro p hp; cases hp
   · intro inp hdom
     let n := (inp.arrays.getD 0 []).length
     refine ⟨[BitVec.ofNat 64 n], rfl, fun hbad => ?_⟩
-    have hlt := hbad.2.1.2 (.cmp .lt (.outWord 0) (.arrLen 0)) (by simp [searchArgminV2PureDef])
+    have hlt := hbad.2.1.2 (.cmp .lt (.outWord 0) (.arrLen 0)) (by simp [searchArgminBasePureDef])
     simp only [evalPred, evalExpr, evalCmp, EvalEnv.ofPure, List.getD_cons_zero, BitVec.ult, decide_eq_true_eq] at hlt
     exact Nat.lt_irrefl _ hlt
 
 /-- **Conservative v2 → v3 Receipt Lift (`WrelaCore.Constitution.Lift.totalCorrect_lift`):**
     lifts the genuine v2 `search_argmin` RV64IM binary receipt directly into `TotalCorrectLifted`
     without re-proving the binary! -/
-theorem searchArgminV2_lifted_to_v3 :
-    TotalCorrectLifted (liftBaseSpec searchArgminV2Spec) searchArgminV2Words searchArgminV2CostBound :=
-  totalCorrect_lift searchArgminV2Spec searchArgminV2Words searchArgminV2CostBound
-    searchArgminV2_totalCorrect
+theorem searchArgminBase_lifted_to_ext :
+    TotalCorrectLifted (liftBaseSpec searchArgminBaseSpec) searchArgminBaseWords searchArgminBaseCostBound :=
+  totalCorrect_lift searchArgminBaseSpec searchArgminBaseWords searchArgminBaseCostBound
+    searchArgminBase_totalCorrect
 
-end V3Proofs.LiftV2Receipt
+end ExtendedProofs.LiftReceipt

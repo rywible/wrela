@@ -1,7 +1,7 @@
 /-
   RmqPgWorkerProof: 6-kernel-verified RV64IM proof for `specs/v3/rmq_pg_worker.wrela`.
 
-  Proves that the real 40-instruction RV64IM binary `V3BinWords.rmqPgWorkerWords`:
+  Proves that the real 40-instruction RV64IM binary `ExtendedBinWords.rmqPgWorkerWords`:
   1. Binds explicitly to `[ASSUMED]` `WrelaCore.Core.RelationsAndOwnership.ExternContract` ports
      for RabbitMQ (`atLeastOnce`, `mayDuplicate`, `mayTimeout`) and Postgres (`mayTimeout`).
   2. Executes total, bounded (`≤ 512` steps, `≤ 4` effects) transitions over every state
@@ -24,17 +24,17 @@ import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.RelationsAndOwnership
-import V3BinWords
-import V3Common
+import ExtendedBinWords
+import ExtendedCommon
 
-namespace V3Proofs.RmqPgWorker
+namespace ExtendedProofs.RmqPgWorker
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
 open WrelaCore.Core.RelationsAndOwnership
-open V3BinWords
-open V3Common
+open ExtendedBinWords
+open ExtendedCommon
 
 /-- Canonical effect tags emitted by `rmq_pg_worker.bin`. -/
 def TAG_PG_COMMIT : Word := 1#64
@@ -443,7 +443,7 @@ private theorem exec_fresh_commit_ack (s : MachineState) (bitset count msgId pay
 
 /-- End-to-end 6-kernel-verified RV64IM single-step theorem for `rmq_pg_worker.bin`:
     for EVERY state `[bitset, count]` and EVERY `(cmd, msgId, payload, tag)`,
-    `V3BinWords.rmqPgWorkerWords` halts at `HALT_ADDR` in `≤ 512` steps, emits `≤ 2 ≤ 4` effects,
+    `ExtendedBinWords.rmqPgWorkerWords` halts at `HALT_ADDR` in `≤ 512` steps, emits `≤ 2 ≤ 4` effects,
     and produces the exact `rmqPgExpected` status, reply, postState, and ordered effect list! -/
 theorem rmqPgWorker_rv64_step_correct (bitset count cmd msgId payload tag : Word) :
     let exp := rmqPgExpected bitset count cmd msgId payload tag
@@ -819,4 +819,4 @@ theorem rmqPgWorker_core_no_double_write (trace : List DeliveryEvent) :
     NoDoubleWrite finalSt ∧ CommitBeforeAck finalSt.emittedLog :=
   rmq_pg_worker_no_double_write trace
 
-end V3Proofs.RmqPgWorker
+end ExtendedProofs.RmqPgWorker

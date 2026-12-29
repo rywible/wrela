@@ -3,7 +3,7 @@
   for `specs/v3/sealed_auction.wrela` + positive `¬ ConstantTimeNI` counterexample for
   `cas_seed/cheats/v3/secret_branch_leak.wrela`.
 
-  Proves directly on the REAL 110-instruction branchless RV64IM binary `V3BinWords.sealedAuctionWords`:
+  Proves directly on the REAL 110-instruction branchless RV64IM binary `ExtendedBinWords.sealedAuctionWords`:
   1. `sealedAuction_bid_constantTimeNI`: Full `WrelaCore.Core.HyperProbReflect.ConstantTimeNI`
      via `Rv64RunOutcome` + `stepNWithObs` — across ARBITRARY secret `bids[0..3]` and secret
      bid `amount`, every run agreeing on public `(closed, winner, user)` emits BIT-FOR-BIT
@@ -17,7 +17,7 @@
   4. `sealedAuction_selfStabilizing_1`: Proves `WrelaCore.Core.RelationsAndOwnership.SelfStabilizing 1`
      directly for the RV64IM binary's `recover` transition from ANY arbitrary corrupted 6-word state.
   5. `secretBranchLeak_not_constantTimeNI`: Proves `¬ ConstantTimeNI` for the adversarial
-     secret-branching RV64IM binary `V3BinWords.secretBranchLeakWords`.
+     secret-branching RV64IM binary `ExtendedBinWords.secretBranchLeakWords`.
 
   ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
 -/
@@ -26,18 +26,18 @@ import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
-import V3BinWords
-import V3Common
+import ExtendedBinWords
+import ExtendedCommon
 
-namespace V3Proofs.SealedAuction
+namespace ExtendedProofs.SealedAuction
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
 open WrelaCore.Core.RelationsAndOwnership
 open WrelaCore.Core.HyperProbReflect
-open V3BinWords
-open V3Common
+open ExtendedBinWords
+open ExtendedCommon
 
 /-- Full 6-word auction input bundle `(closed, winner, b0, b1, b2, b3, cmd, user, amount)`. -/
 structure AuctionInput where
@@ -1063,7 +1063,7 @@ theorem sealedAuction_selfStabilizing_1 :
 /-! ## Positive Counterexample: Adversarial `secret_branch_leak.bin` Violates `ConstantTimeNI` -/
 
 /-- **Theorem 5 (`¬ ConstantTimeNI` Counterexample):** The secret-branching RV64IM binary
-    `V3BinWords.secretBranchLeakWords` (from `cas_seed/cheats/v3/secret_branch_leak.wrela`)
+    `ExtendedBinWords.secretBranchLeakWords` (from `cas_seed/cheats/v3/secret_branch_leak.wrela`)
     PROVABLY violates `ConstantTimeNI` because secret parity (`secret_key = 0` vs `1`)
     diverges in public output, PC trace, AND total `CostVec`! -/
 theorem secretBranchLeak_not_constantTimeNI :
@@ -1146,4 +1146,4 @@ theorem secretBranchLeak_not_constantTimeNI :
   have h01 : (0#64 : Word) = 1#64 := by rw [← hoA, ← hoB]; exact hres.1
   exact absurd h01 (by decide)
 
-end V3Proofs.SealedAuction
+end ExtendedProofs.SealedAuction

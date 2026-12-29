@@ -69,11 +69,11 @@ impl EvalSuite {
     }
 }
 
-/// Dispatches to `generate_specs` (`EvalSuite::Core`) or `generate_v2_specs` (`EvalSuite::Full`).
+/// Dispatches to `generate_specs` (`EvalSuite::Core`) or `generate_base_specs` (`EvalSuite::Full`).
 pub fn generate_suite_specs(suite: EvalSuite, seed: u64, count: usize) -> Vec<GeneratedSpec> {
     match suite {
         EvalSuite::Core => generate_specs(seed, count),
-        EvalSuite::Full => generate_v2_specs(seed, count),
+        EvalSuite::Full => generate_base_specs(seed, count),
     }
 }
 
@@ -205,12 +205,12 @@ pub fn generate_specs(seed: u64, count: usize) -> Vec<GeneratedSpec> {
 /// Generates `count` diverse, unseen v2 `.wrela` specifications deterministically from `seed`
 /// covering ALL 9 families: the 6 single-array pure families PLUS multi-array `DotProduct`,
 /// `require`-guarded sublinear `BinarySearch`, and stateful `BoundedCounterMachine` specs.
-pub fn generate_v2_specs(seed: u64, count: usize) -> Vec<GeneratedSpec> {
+pub fn generate_base_specs(seed: u64, count: usize) -> Vec<GeneratedSpec> {
     let mut rng = SplitMix64::new(seed ^ 0x517c_c1b7_2722_0a95);
     let mut out = Vec::with_capacity(count);
 
     for idx in 0..count {
-        let name = format!("eval_v2_task_{idx}");
+        let name = format!("eval_base_task_{idx}");
         let arr = *rng.choose(&ARR_NAMES);
         let arr2 = *rng.choose(&ARR2_NAMES);
         let out_var = *rng.choose(&OUT_NAMES);

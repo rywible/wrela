@@ -1,7 +1,7 @@
 /-
   DbspRunningSumProof: 6-kernel-verified RV64IM proof for `specs/v3/dbsp_running_sum.wrela`.
 
-  Proves that the real 15-instruction incremental DBSP RV64IM binary `V3BinWords.dbspRunningSumWords`:
+  Proves that the real 15-instruction incremental DBSP RV64IM binary `ExtendedBinWords.dbspRunningSumWords`:
   1. Processes any delta chunk `delta` (`len ≤ 256`) on top of durable `acc` in strictly
      `6 * len(delta) + 9 ≤ 16 * len(delta) + 32` steps (exact `O(len(delta))`, independent of
      total stream history!).
@@ -18,17 +18,17 @@ import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
-import V3BinWords
-import V3Common
+import ExtendedBinWords
+import ExtendedCommon
 
-namespace V3Proofs.DbspRunningSum
+namespace ExtendedProofs.DbspRunningSum
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
-open V3BinWords
-open V3Common
+open ExtendedBinWords
+open ExtendedCommon
 
 /-- Modular 64-bit word sum of a delta list matching RV64IM `ADD`. -/
 def sumWords : List Word → Word
@@ -65,7 +65,7 @@ private theorem in_out_dword_disjoint (i j : Nat) (hi : i < 512) (hj : j < 512) 
 
 /-- End-to-end 6-kernel-verified RV64IM chunk theorem for `dbsp_running_sum`:
     for EVERY initial accumulator `acc : I64` and EVERY delta chunk `delta : List I64`
-    (`delta.length ≤ 256`), executing `V3BinWords.dbspRunningSumWords`:
+    (`delta.length ≤ 256`), executing `ExtendedBinWords.dbspRunningSumWords`:
     - halts at `HALT_ADDR` in strictly `≤ 6 * delta.length + 9 ≤ 16 * delta.length + 32` steps,
     - writes `acc + sumWords delta` to `OUT_BASE[0]` and `x10`,
     - writes every prefix running sum `acc + sumWords (delta.take (j + 1))` to `OUT_BASE[1 + j]`. -/
@@ -434,4 +434,4 @@ theorem dbspRunningSum_incremental_equiv_batch (deltas : List Delta)
   unfold dbspSumStep I64.ofSignedInt
   exact (BitVec.ofInt_add (n := 64) acc (listIntSum d)).symm
 
-end V3Proofs.DbspRunningSum
+end ExtendedProofs.DbspRunningSum

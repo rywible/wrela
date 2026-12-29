@@ -59,12 +59,12 @@ pub use crate::compare::{
 };
 pub use crate::extern_sim::{
     ExternFaultSim, ExternFaultSimConfig, ExternFaultSimReport, ExternViolation,
-    ExternWorkerProtocol, MockPostgres, MockRabbitMq, PgCommitOutcome, PgRow,
-    RMQ_PG_V3_DURABLE_WORDS, RMQ_PG_V3_IDX_HAS_INFLIGHT, RMQ_PG_V3_IDX_INFLIGHT_MSG,
-    RMQ_PG_V3_IDX_INFLIGHT_PAYLOAD, RMQ_PG_V3_IDX_INFLIGHT_TAG, RMQ_PG_V3_STATE_WORDS,
-    RmqAckRecord, RmqDelivery, TAG_PG_COMMIT, TAG_PG_ROLLBACK, TAG_RMQ_ACK, TAG_RMQ_NACK,
-    TAG_V3_PG_BEGIN, TAG_V3_PG_COMMIT, TAG_V3_PG_ROLLBACK, TAG_V3_PG_UPSERT_IF_ABSENT,
-    TAG_V3_RMQ_ACK, TAG_V3_RMQ_NACK_REQUEUE, ThreeHandlerEffectTags,
+    ExternWorkerProtocol, MockPostgres, MockRabbitMq, PgCommitOutcome, PgRow, RMQ_PG_DURABLE_WORDS,
+    RMQ_PG_IDX_HAS_INFLIGHT, RMQ_PG_IDX_INFLIGHT_MSG, RMQ_PG_IDX_INFLIGHT_PAYLOAD,
+    RMQ_PG_IDX_INFLIGHT_TAG, RMQ_PG_STATE_WORDS, RmqAckRecord, RmqDelivery, TAG_EXT_PG_BEGIN,
+    TAG_EXT_PG_COMMIT, TAG_EXT_PG_ROLLBACK, TAG_EXT_PG_UPSERT_IF_ABSENT, TAG_EXT_RMQ_ACK,
+    TAG_EXT_RMQ_NACK_REQUEUE, TAG_PG_COMMIT, TAG_PG_ROLLBACK, TAG_RMQ_ACK, TAG_RMQ_NACK,
+    ThreeHandlerEffectTags,
 };
 pub use crate::multicore_dst::{
     MULTICORE_DST_PROJECTION_DOMAIN, MULTICORE_DST_TRACE_DOMAIN, MulticoreDstConfig,
@@ -76,7 +76,7 @@ pub use crate::rv64_cost::{
     try_static_rv64_cost,
 };
 
-const DST_TRACE_DOMAIN: &str = "wrela.dst.trace.v1";
+const DST_TRACE_DOMAIN: &str = "wrela.dst.trace";
 
 /// Deterministic SplitMix64 PRNG (zero external dependencies).
 #[derive(Debug, Clone)]

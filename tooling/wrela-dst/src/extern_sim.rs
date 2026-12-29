@@ -29,12 +29,12 @@ use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
 use wrela_spec::{
-    CheckedSpec, Digest, Hasher, LoweredExtendedSpec, LoweredSpec, LoweredV3Stmt, sha256,
+    CheckedSpec, Digest, Hasher, LoweredExtStmt, LoweredExtendedSpec, LoweredSpec, sha256,
 };
 
 use crate::SplitMix64;
 
-const EXTERN_SIM_TRACE_DOMAIN: &str = "wrela.dst.extern_sim.v1";
+const EXTERN_SIM_TRACE_DOMAIN: &str = "wrela.dst.extern_sim";
 
 /// Canonical effect tag for Postgres commit emitted by legacy 2-word `rmq_pg_worker.bin`.
 pub const TAG_PG_COMMIT: u64 = 1;
@@ -45,13 +45,13 @@ pub const TAG_PG_ROLLBACK: u64 = 3;
 /// Optional NACK-requeue effect tag (legacy 2-word protocol).
 pub const TAG_RMQ_NACK: u64 = 4;
 
-/// Canonical 3-handler `specs/machines/rmq_pg_worker.wrela` effect tags (matching `v3_lower.rs`).
-pub const TAG_V3_PG_BEGIN: u64 = 0;
-pub const TAG_V3_PG_UPSERT_IF_ABSENT: u64 = 1;
-pub const TAG_V3_PG_COMMIT: u64 = 2;
-pub const TAG_V3_RMQ_ACK: u64 = 3;
-pub const TAG_V3_PG_ROLLBACK: u64 = 4;
-pub const TAG_V3_RMQ_NACK_REQUEUE: u64 = 5;
+/// Canonical 3-handler `specs/machines/rmq_pg_worker.wrela` effect tags (matching `lower_ext.rs`).
+pub const TAG_EXT_PG_BEGIN: u64 = 0;
+pub const TAG_EXT_PG_UPSERT_IF_ABSENT: u64 = 1;
+pub const TAG_EXT_PG_COMMIT: u64 = 2;
+pub const TAG_EXT_RMQ_ACK: u64 = 3;
+pub const TAG_EXT_PG_ROLLBACK: u64 = 4;
+pub const TAG_EXT_RMQ_NACK_REQUEUE: u64 = 5;
 
 /// State layout constants for the full 3-handler `specs/machines/rmq_pg_worker.wrela` machine:
 /// - `[0]`: `durable processed_ids : Bitset<64>`
@@ -61,12 +61,12 @@ pub const TAG_V3_RMQ_NACK_REQUEUE: u64 = 5;
 /// - `[130]`: `ephemeral inflight_tag : U64`
 /// - `[131]`: `ephemeral inflight_msg : U64`
 /// - `[132]`: `ephemeral inflight_payload : U64`
-pub const RMQ_PG_V3_STATE_WORDS: usize = 133;
-pub const RMQ_PG_V3_DURABLE_WORDS: usize = 129;
-pub const RMQ_PG_V3_IDX_HAS_INFLIGHT: usize = 129;
-pub const RMQ_PG_V3_IDX_INFLIGHT_TAG: usize = 130;
-pub const RMQ_PG_V3_IDX_INFLIGHT_MSG: usize = 131;
-pub const RMQ_PG_V3_IDX_INFLIGHT_PAYLOAD: usize = 132;
+pub const RMQ_PG_STATE_WORDS: usize = 133;
+pub const RMQ_PG_DURABLE_WORDS: usize = 129;
+pub const RMQ_PG_IDX_HAS_INFLIGHT: usize = 129;
+pub const RMQ_PG_IDX_INFLIGHT_TAG: usize = 130;
+pub const RMQ_PG_IDX_INFLIGHT_MSG: usize = 131;
+pub const RMQ_PG_IDX_INFLIGHT_PAYLOAD: usize = 132;
 
 /// Worker ABI protocol executed by `ExternFaultSim`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +105,7 @@ impl ExternWorkerProtocol {
 }
 
 /// Effect tag mapping for the 3-handler `rmq_pg_worker` protocol (derived from `CheckedSpec`
-/// or defaulting to canonical `v3_lower.rs` emission order `0..=5`).
+/// or defaulting to canonical `lower_ext.rs` emission order `0..=5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThreeHandlerEffectTags {
     pub pg_begin: u64,
@@ -119,12 +119,12 @@ pub struct ThreeHandlerEffectTags {
 impl Default for ThreeHandlerEffectTags {
     fn default() -> Self {
         Self {
-            pg_begin: TAG_V3_PG_BEGIN,
-            pg_upsert_if_absent: TAG_V3_PG_UPSERT_IF_ABSENT,
-            pg_commit: TAG_V3_PG_COMMIT,
-            rmq_ack: TAG_V3_RMQ_ACK,
-            pg_rollback: TAG_V3_PG_ROLLBACK,
-            rmq_nack_requeue: TAG_V3_RMQ_NACK_REQUEUE,
+            pg_begin: TAG_EXT_PG_BEGIN,
+            pg_upsert_if_absent: TAG_EXT_PG_UPSERT_IF_ABSENT,
+            pg_commit: TAG_EXT_PG_COMMIT,
+            rmq_ack: TAG_EXT_RMQ_ACK,
+            pg_rollback: TAG_EXT_PG_ROLLBACK,
+            rmq_nack_requeue: TAG_EXT_RMQ_NACK_REQUEUE,
         }
     }
 }
@@ -136,12 +136,12 @@ impl ThreeHandlerEffectTags {
         for eff in checked.effect_decls() {
             map.insert(eff.name.clone(), eff.tag);
         }
-        if let Some(LoweredExtendedSpec::Machine(m)) = &checked.lowered_v3 {
+        if let Some(LoweredExtendedSpec::Machine(m)) = &checked.lowered_spec {
             for eff in &m.effects {
                 map.entry(eff.name.clone()).or_insert(eff.tag);
             }
             for h in &m.handlers {
-                collect_v3_emit_tags(&h.stmts, &mut map);
+                collect_ext_emit_tags(&h.stmts, &mut map);
             }
         }
         if let Some(&t) = map.get("pg_begin") {
@@ -166,15 +166,15 @@ impl ThreeHandlerEffectTags {
     }
 }
 
-fn collect_v3_emit_tags(stmts: &[LoweredV3Stmt], out: &mut BTreeMap<String, u64>) {
+fn collect_ext_emit_tags(stmts: &[LoweredExtStmt], out: &mut BTreeMap<String, u64>) {
     for stmt in stmts {
         match stmt {
-            LoweredV3Stmt::EmitEff { name, tag, .. } => {
+            LoweredExtStmt::EmitEff { name, tag, .. } => {
                 out.entry(name.clone()).or_insert(*tag);
             }
-            LoweredV3Stmt::IfElse { thens, elses, .. } => {
-                collect_v3_emit_tags(thens, out);
-                collect_v3_emit_tags(elses, out);
+            LoweredExtStmt::IfElse { thens, elses, .. } => {
+                collect_ext_emit_tags(thens, out);
+                collect_ext_emit_tags(elses, out);
             }
             _ => {}
         }
@@ -1118,8 +1118,8 @@ impl ExternFaultSim {
         let bin_bytes = encode_program_bytes(words);
         let binary_sha256 = sha256(&bin_bytes);
 
-        self.worker_state = vec![0u64; RMQ_PG_V3_STATE_WORDS];
-        let mut durable_disk = vec![0u64; RMQ_PG_V3_DURABLE_WORDS];
+        self.worker_state = vec![0u64; RMQ_PG_STATE_WORDS];
+        let mut durable_disk = vec![0u64; RMQ_PG_DURABLE_WORDS];
 
         let max_msg = self.config.max_msg_id;
         let mut msg_payloads = Vec::with_capacity(max_msg as usize);
@@ -1439,8 +1439,7 @@ impl ExternFaultSim {
                     }
                     .to_string());
                 }
-                if begin_out.post_state[..RMQ_PG_V3_DURABLE_WORDS]
-                    != pre_state[..RMQ_PG_V3_DURABLE_WORDS]
+                if begin_out.post_state[..RMQ_PG_DURABLE_WORDS] != pre_state[..RMQ_PG_DURABLE_WORDS]
                 {
                     return Err(ExternViolation::StateInvariantViolation {
                         step,
@@ -1481,8 +1480,8 @@ impl ExternFaultSim {
                     pre_fsync_crashes += 1;
                     crash_tag = 1;
                     self.pg.mark_ambiguous_crash(delivery.msg_id);
-                    self.worker_state = vec![0u64; RMQ_PG_V3_STATE_WORDS];
-                    self.worker_state[..RMQ_PG_V3_DURABLE_WORDS].copy_from_slice(&durable_disk);
+                    self.worker_state = vec![0u64; RMQ_PG_STATE_WORDS];
+                    self.worker_state[..RMQ_PG_DURABLE_WORDS].copy_from_slice(&durable_disk);
                     self.rmq.nack_requeue(&delivery);
                 } else {
                     // Deliver `cmd=2` (`on_pg_commit_result(tx_id, outcome)`) to the worker binary:
@@ -1511,7 +1510,7 @@ impl ExternFaultSim {
 
                     // Accept the worker binary's own post_state directly (no Rust-faked rollback!).
                     self.worker_state = cb_out.post_state.clone();
-                    durable_disk.copy_from_slice(&self.worker_state[..RMQ_PG_V3_DURABLE_WORDS]);
+                    durable_disk.copy_from_slice(&self.worker_state[..RMQ_PG_DURABLE_WORDS]);
 
                     match outcome {
                         PgCommitOutcome::Committed => {
@@ -1641,8 +1640,8 @@ impl ExternFaultSim {
                                 }
                                 .to_string());
                             }
-                            if self.worker_state[RMQ_PG_V3_IDX_HAS_INFLIGHT] != 0
-                                || self.worker_state[RMQ_PG_V3_IDX_INFLIGHT_TAG] != 0
+                            if self.worker_state[RMQ_PG_IDX_HAS_INFLIGHT] != 0
+                                || self.worker_state[RMQ_PG_IDX_INFLIGHT_TAG] != 0
                             {
                                 return Err(ExternViolation::StateInvariantViolation {
                                     step,
@@ -1652,8 +1651,8 @@ impl ExternFaultSim {
                                 }
                                 .to_string());
                             }
-                            if self.worker_state[..RMQ_PG_V3_DURABLE_WORDS]
-                                != pre_state[..RMQ_PG_V3_DURABLE_WORDS]
+                            if self.worker_state[..RMQ_PG_DURABLE_WORDS]
+                                != pre_state[..RMQ_PG_DURABLE_WORDS]
                             {
                                 return Err(ExternViolation::StateInvariantViolation {
                                     step,
@@ -1678,8 +1677,8 @@ impl ExternFaultSim {
             trace.update(&delivery.msg_id.to_le_bytes());
             trace.update(&delivery.payload.to_le_bytes());
             trace.update(&self.worker_state[0].to_le_bytes());
-            trace.update(&self.worker_state[RMQ_PG_V3_IDX_HAS_INFLIGHT].to_le_bytes());
-            trace.update(&self.worker_state[RMQ_PG_V3_IDX_INFLIGHT_TAG].to_le_bytes());
+            trace.update(&self.worker_state[RMQ_PG_IDX_HAS_INFLIGHT].to_le_bytes());
+            trace.update(&self.worker_state[RMQ_PG_IDX_INFLIGHT_TAG].to_le_bytes());
         }
 
         self.verify_three_handler_invariants(self.config.steps)
@@ -1723,20 +1722,20 @@ impl ExternFaultSim {
         self.pg.verify_no_double_writes(step)?;
         self.rmq.verify_commit_before_ack(step, &self.pg)?;
 
-        if self.worker_state.len() != RMQ_PG_V3_STATE_WORDS {
+        if self.worker_state.len() != RMQ_PG_STATE_WORDS {
             return Err(ExternViolation::StateInvariantViolation {
                 step,
                 detail: format!(
                     "expected {} state words for 3-handler rmq_pg_worker, got {}",
-                    RMQ_PG_V3_STATE_WORDS,
+                    RMQ_PG_STATE_WORDS,
                     self.worker_state.len()
                 ),
             });
         }
         let processed_ids = self.worker_state[0];
-        let has_inflight = self.worker_state[RMQ_PG_V3_IDX_HAS_INFLIGHT];
-        let inflight_tag = self.worker_state[RMQ_PG_V3_IDX_INFLIGHT_TAG];
-        let inflight_msg = self.worker_state[RMQ_PG_V3_IDX_INFLIGHT_MSG];
+        let has_inflight = self.worker_state[RMQ_PG_IDX_HAS_INFLIGHT];
+        let inflight_tag = self.worker_state[RMQ_PG_IDX_INFLIGHT_TAG];
+        let inflight_msg = self.worker_state[RMQ_PG_IDX_INFLIGHT_MSG];
 
         if has_inflight > 1 {
             return Err(ExternViolation::StateInvariantViolation {
@@ -2302,7 +2301,7 @@ fn detect_protocol_from_spec(
         && handlers.iter().any(|h| h.name == "ack_duplicate")
         && handlers.iter().any(|h| h.name == "on_pg_commit_result");
     let word_count = checked.lowered.state_word_count();
-    if has_three_handlers && word_count == RMQ_PG_V3_STATE_WORDS {
+    if has_three_handlers && word_count == RMQ_PG_STATE_WORDS {
         return Ok((
             ExternWorkerProtocol::ThreeHandlerRmqPg,
             ThreeHandlerEffectTags::from_checked_spec(checked),
@@ -2322,14 +2321,14 @@ fn detect_protocol_from_spec(
 }
 
 fn detect_protocol_from_binary(words: &[u32]) -> Result<ExternWorkerProtocol, String> {
-    let probe_state = vec![0u64; RMQ_PG_V3_STATE_WORDS];
+    let probe_state = vec![0u64; RMQ_PG_STATE_WORDS];
     let probe = run_verified_binary(
         words,
         &probe_state,
         ElfMode::Machine {
             cmd: 0,
             args: [1, 0, 42],
-            out_words: RMQ_PG_V3_STATE_WORDS,
+            out_words: RMQ_PG_STATE_WORDS,
             max_effects: 4,
         },
     )
@@ -2338,8 +2337,8 @@ fn detect_protocol_from_binary(words: &[u32]) -> Result<ExternWorkerProtocol, St
         unreachable!("Machine mode always yields Machine output");
     };
     if m.status == 0
-        && m.post_state.len() == RMQ_PG_V3_STATE_WORDS
-        && (m.post_state[RMQ_PG_V3_IDX_HAS_INFLIGHT] == 1 || m.effects.len() == 3)
+        && m.post_state.len() == RMQ_PG_STATE_WORDS
+        && (m.post_state[RMQ_PG_IDX_HAS_INFLIGHT] == 1 || m.effects.len() == 3)
     {
         Ok(ExternWorkerProtocol::ThreeHandlerRmqPg)
     } else {

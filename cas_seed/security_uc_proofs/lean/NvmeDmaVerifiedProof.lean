@@ -1,6 +1,6 @@
 /-
   NvmeDmaVerifiedProof.lean:
-  Standalone 6-kernel-verified proof suite for Wrela v4 Linear NVMe DMA
+  Standalone 6-kernel-verified proof suite for Wrela Linear NVMe DMA
   (`WrelaTargets.Devices.Nvme`):
     1. `nvme_linear_dma_race_free_verified`:
        Linear DMA discipline confinement/refinement preventing raw hardware DMA

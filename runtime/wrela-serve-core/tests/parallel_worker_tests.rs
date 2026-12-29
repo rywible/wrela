@@ -1054,7 +1054,7 @@ fn mode3_split_join_ordered_gather_uneven_and_more_slots_than_items_across_all_t
                         None,
                         Some(&ParallelFaultSpec {
                             // Reverse completion order at W=4 -> chunk 3 finishes BEFORE chunk 0!
-                            reverse_completion_delay_ms: if w == 4 && n >= 7 { 8 } else { 0 },
+                            reverse_completion_delay_ms: if w == 4 && n >= 7 { 40 } else { 0 },
                             ..ParallelFaultSpec::default()
                         }),
                     )

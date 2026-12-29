@@ -1,4 +1,4 @@
-# Wrela v4 Physics-by-Construction specification: fixed-point PBR + Cel-Shaded frame stream.
+# Wrela Physics-by-Construction specification: fixed-point PBR + Cel-Shaded frame stream.
 # Composes `vocab OpticsPBR` and `vocab CelStyle` over a coinductive productive `stream`
 # with Core #1 Real +/- eps Monte Carlo radiance bounds, Core #7 entropy tape,
 # a real-time 120 FPS `within 8 ms` deadline, and `[CRITIC]` aesthetic objectives in `deploy`.
@@ -107,7 +107,7 @@ deploy optics_pbr_cel {
 
   critic silhouette_readability {
     label "Perceptual edge contrast score on held-out stylized test scenes"
-    dataset = "held_out_v4_cel_scenes"
+    dataset = "held_out_cel_scenes"
     min_samples = 2000
     confidence >= 95 / 100
     metric edge_clarity_bps = heldout_edge_clarity_bps
@@ -115,7 +115,7 @@ deploy optics_pbr_cel {
 
   critic temporal_stability {
     label "Anti-flicker temporal consistency score across camera motion sequences"
-    dataset = "held_out_v4_cel_motion"
+    dataset = "held_out_cel_motion"
     min_samples = 2000
     confidence >= 95 / 100
     metric flicker_free_bps = heldout_flicker_free_bps

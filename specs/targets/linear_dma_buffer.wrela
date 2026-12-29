@@ -1,4 +1,4 @@
-# Wrela v4 Core #3 specification: linear DMA buffer ownership lifecycle.
+# Wrela Core #3 specification: linear DMA buffer ownership lifecycle.
 # Enforces exclusive single-use ownership (`linear DmaBuf`) across
 # acquire -> fill -> submit -> reclaim with disjoint slot memory framing.
 

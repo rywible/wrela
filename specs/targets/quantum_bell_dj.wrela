@@ -1,4 +1,4 @@
-# Wrela v5+ specification: float-free cyclotomic unitary quantum Bell-state + 1-qubit Deutsch-Jozsa.
+# Wrela specification: float-free cyclotomic unitary quantum Bell-state + 1-qubit Deutsch-Jozsa.
 # Represents Clifford+T amplitudes with 100% exact integer arithmetic in the cyclotomic ring
 # Z[zeta_8] scaled by 1 / sqrt(2)^k (zero IEEE-754 floats, zero rounding drift), with exact
 # Q(sqrt(2)) squared-modulus norm checking and exponent overflow guards (`inv_sqrt2_exp < 63`).

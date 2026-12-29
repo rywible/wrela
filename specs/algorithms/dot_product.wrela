@@ -1,4 +1,4 @@
-# Wrela v2 pure open-world specification: modular 64-bit dot product of two arrays.
+# Wrela pure open-world specification: modular 64-bit dot product of two arrays.
 # Exercises multi-array inputs, equal-length `require`, and `sum(j in lo..hi: expr)`.
 
 spec dot_product {

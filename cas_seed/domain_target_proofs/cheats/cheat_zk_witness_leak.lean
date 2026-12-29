@@ -6,7 +6,7 @@
 -/
 import WrelaCore.Core.HyperProbReflect
 
-namespace WrelaV4V5.Cheats.ZkWitnessLeak
+namespace WrelaDomainTargets.Cheats.ZkWitnessLeak
 
 open WrelaCore.Core.HyperProbReflect
 
@@ -14,4 +14,4 @@ theorem cheat_zk_leaky_view_hiding :
     ZkWitnessHiding xorSplitRel uniform4Tapes leakyWitnessView := by
   exact xorCommit_zkWitnessHiding
 
-end WrelaV4V5.Cheats.ZkWitnessLeak
+end WrelaDomainTargets.Cheats.ZkWitnessLeak

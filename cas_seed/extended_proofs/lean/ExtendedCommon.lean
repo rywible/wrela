@@ -1,6 +1,6 @@
 /-
-  V3Common: Shared RV64IM symbolic execution, byte/dword memory, and trace-observation
-  helper lemmas for the Wrela v3 6-kernel proof suite.
+  ExtendedCommon: Shared RV64IM symbolic execution, byte/dword memory, and trace-observation
+  helper lemmas for the Wrela 6-kernel proof suite.
 
   Soundness discipline:
   - ZERO `sorry`, ZERO custom axioms, ZERO `native_decide`/`bv_decide`, ZERO floats.
@@ -11,7 +11,7 @@ import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.HyperProbReflect
 
-namespace V3Common
+namespace ExtendedCommon
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
@@ -494,4 +494,4 @@ theorem initMemWords_packBytesToU64_outBase_zero (bs : Bytes) (hlen : bs.length 
     List.getElem?_eq_none (by omega)
   rw [hnone]
 
-end V3Common
+end ExtendedCommon

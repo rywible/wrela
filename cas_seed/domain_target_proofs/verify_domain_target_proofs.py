@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Complete 6-kernel, RV64IM QEMU, hardened bwrap sandbox, and adversarial cheat verification
-harness for the Wrela v4 (AC 3) & v5+ (AC 4) realization suite (`cas_seed/domain_target_proofs/`).
+harness for the Wrela domain & target realization suite (`cas_seed/domain_target_proofs/`).
 
 Verifies:
   1. Source hygiene across all 16 positive Lean proofs (zero sorry/admit/native_decide/bv_decide/Float/custom axioms).
@@ -108,10 +108,10 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="graph_shortest_path",
         rel_path="domains/GraphShortestPathProof.lean",
         theorems=[
-            "WrelaV4V5.GraphShortestPath.routingGraph_hasShortestPath",
-            "WrelaV4V5.GraphShortestPath.graph_shortest_path_rv64_exact",
-            "WrelaV4V5.GraphShortestPath.graph_shortest_path_rv64_optimal",
-            "WrelaV4V5.GraphShortestPath.graph_shortest_path_sample_optimal",
+            "WrelaDomainTargets.GraphShortestPath.routingGraph_hasShortestPath",
+            "WrelaDomainTargets.GraphShortestPath.graph_shortest_path_rv64_exact",
+            "WrelaDomainTargets.GraphShortestPath.graph_shortest_path_rv64_optimal",
+            "WrelaDomainTargets.GraphShortestPath.graph_shortest_path_sample_optimal",
         ],
     ),
     ProofTarget(
@@ -119,14 +119,14 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="rle_codec",
         rel_path="domains/RleCodecProof.lean",
         theorems=[
-            "WrelaV4V5.RleCodec.rle_birel_roundTripSound",
-            "WrelaV4V5.RleCodec.rle_birel_symm_roundTripSound",
-            "WrelaV4V5.RleCodec.rle_birel255_roundTripSound",
-            "WrelaV4V5.RleCodec.rle_birel255_symm_roundTripSound",
-            "WrelaV4V5.RleCodec.rle255_splits_256",
-            "WrelaV4V5.RleCodec.rle_encode_rv64_exact",
-            "WrelaV4V5.RleCodec.rle_decode_rv64_exact",
-            "WrelaV4V5.RleCodec.rle_rv64_roundtrip_sound",
+            "WrelaDomainTargets.RleCodec.rle_birel_roundTripSound",
+            "WrelaDomainTargets.RleCodec.rle_birel_symm_roundTripSound",
+            "WrelaDomainTargets.RleCodec.rle_birel255_roundTripSound",
+            "WrelaDomainTargets.RleCodec.rle_birel255_symm_roundTripSound",
+            "WrelaDomainTargets.RleCodec.rle255_splits_256",
+            "WrelaDomainTargets.RleCodec.rle_encode_rv64_exact",
+            "WrelaDomainTargets.RleCodec.rle_decode_rv64_exact",
+            "WrelaDomainTargets.RleCodec.rle_rv64_roundtrip_sound",
         ],
     ),
     ProofTarget(
@@ -140,18 +140,18 @@ PROOF_TARGETS: List[ProofTarget] = [
             "WrelaCore.Constitution.ExtendedSpec.TotalCorrectExtMachine.slot_bound",
             "WrelaCore.Constitution.ExtendedSpec.ext_linear_dup_fails_denote_and_totalCorrect",
             "WrelaCore.Constitution.ExtendedSpec.ext_stream_nonzero_x12_fails_totalCorrect",
-            "WrelaV4V5.LinearDmaBuffer.dma_ring_slots_pairwise_disjoint",
-            "WrelaV4V5.LinearDmaBuffer.dma_ring_init_inv",
-            "WrelaV4V5.LinearDmaBuffer.linear_dma_lifecycle_verified",
-            "WrelaV4V5.LinearDmaBuffer.linear_dma_fill_frame_safe",
-            "WrelaV4V5.LinearDmaBuffer.dma_history_conservation",
-            "WrelaV4V5.LinearDmaBuffer.dma_history_linear",
-            "WrelaV4V5.LinearDmaBuffer.dma_submitted_once",
-            "WrelaV4V5.LinearDmaBuffer.dma_bad_descriptor_rejected",
-            "WrelaV4V5.LinearDmaBuffer.dma_submit_excludes_reuse",
-            "WrelaV4V5.LinearDmaBuffer.dma_reacquire_rejects_stale",
-            "WrelaV4V5.LinearDmaBuffer.dma_double_use_impossible",
-            "WrelaV4V5.LinearDmaBuffer.dma_leak_impossible",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_ring_slots_pairwise_disjoint",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_ring_init_inv",
+            "WrelaDomainTargets.LinearDmaBuffer.linear_dma_lifecycle_verified",
+            "WrelaDomainTargets.LinearDmaBuffer.linear_dma_fill_frame_safe",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_history_conservation",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_history_linear",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_submitted_once",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_bad_descriptor_rejected",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_submit_excludes_reuse",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_reacquire_rejects_stale",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_double_use_impossible",
+            "WrelaDomainTargets.LinearDmaBuffer.dma_leak_impossible",
         ],
     ),
     ProofTarget(
@@ -159,12 +159,12 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="fixed_sqrt",
         rel_path="domains/FixedSqrtProof.lean",
         theorems=[
-            "WrelaV4V5.FixedSqrt.fixed_sqrt_rv64_exact",
-            "WrelaV4V5.FixedSqrt.fixed_sqrt_ulp_bracket",
-            "WrelaV4V5.FixedSqrt.fixed_sqrt_tight_realBound",
-            "WrelaV4V5.FixedSqrt.fixed_sqrt_rv64_realBound",
-            "WrelaV4V5.FixedSqrt.fixed_sqrt_rv64_spec_precision",
-            "WrelaV4V5.FixedSqrt.fixed_sqrt_monotone",
+            "WrelaDomainTargets.FixedSqrt.fixed_sqrt_rv64_exact",
+            "WrelaDomainTargets.FixedSqrt.fixed_sqrt_ulp_bracket",
+            "WrelaDomainTargets.FixedSqrt.fixed_sqrt_tight_realBound",
+            "WrelaDomainTargets.FixedSqrt.fixed_sqrt_rv64_realBound",
+            "WrelaDomainTargets.FixedSqrt.fixed_sqrt_rv64_spec_precision",
+            "WrelaDomainTargets.FixedSqrt.fixed_sqrt_monotone",
         ],
     ),
     ProofTarget(
@@ -172,15 +172,15 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="self_stab_counter",
         rel_path="domains/SelfStabCounterProof.lean",
         theorems=[
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_recover_within_2_steps",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_not_1_step",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_scrub",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_two_step_recovery",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_emits_both_effects",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_increment_ok",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_increment_reject",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_reset",
-            "WrelaV4V5.SelfStabCounter.self_stab_counter_rv64_unknown_cmd_reject",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_recover_within_2_steps",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_not_1_step",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_rv64_scrub",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_rv64_two_step_recovery",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_emits_both_effects",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_rv64_increment_ok",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_rv64_increment_reject",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_rv64_reset",
+            "WrelaDomainTargets.SelfStabCounter.self_stab_counter_rv64_unknown_cmd_reject",
         ],
     ),
     ProofTarget(
@@ -188,16 +188,16 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="session_escrow",
         rel_path="domains/SessionEscrowProof.lean",
         theorems=[
-            "WrelaV4V5.SessionEscrow.escrow_init_inv",
-            "WrelaV4V5.SessionEscrow.escrow_step_preserves_inv",
-            "WrelaV4V5.SessionEscrow.escrow_progress_to_terminal",
-            "WrelaV4V5.SessionEscrow.escrow_rv64_fund",
-            "WrelaV4V5.SessionEscrow.escrow_rv64_ship",
-            "WrelaV4V5.SessionEscrow.escrow_rv64_confirm_delivery",
-            "WrelaV4V5.SessionEscrow.escrow_rv64_timeout_refund",
-            "WrelaV4V5.SessionEscrow.escrow_rv64_open_dispute",
-            "WrelaV4V5.SessionEscrow.escrow_rv64_arbitrate",
-            "WrelaV4V5.SessionEscrow.escrow_rv64_unknown_cmd_reject",
+            "WrelaDomainTargets.SessionEscrow.escrow_init_inv",
+            "WrelaDomainTargets.SessionEscrow.escrow_step_preserves_inv",
+            "WrelaDomainTargets.SessionEscrow.escrow_progress_to_terminal",
+            "WrelaDomainTargets.SessionEscrow.escrow_rv64_fund",
+            "WrelaDomainTargets.SessionEscrow.escrow_rv64_ship",
+            "WrelaDomainTargets.SessionEscrow.escrow_rv64_confirm_delivery",
+            "WrelaDomainTargets.SessionEscrow.escrow_rv64_timeout_refund",
+            "WrelaDomainTargets.SessionEscrow.escrow_rv64_open_dispute",
+            "WrelaDomainTargets.SessionEscrow.escrow_rv64_arbitrate",
+            "WrelaDomainTargets.SessionEscrow.escrow_rv64_unknown_cmd_reject",
         ],
     ),
     ProofTarget(
@@ -205,12 +205,12 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="optics_pbr_cel",
         rel_path="domains/OpticsPbrCelProof.lean",
         theorems=[
-            "WrelaV4V5.OpticsPbrCel.optics_pbr_brdf_energy_conserving",
-            "WrelaV4V5.OpticsPbrCel.cel_quantize_monotone_verified",
-            "WrelaV4V5.OpticsPbrCel.squash_stretch_volume_conserved_verified",
-            "WrelaV4V5.OpticsPbrCel.fixedPbrLout_energy_conserving",
-            "WrelaV4V5.OpticsPbrCel.fixedPbrLout_le_exact_radiance",
-            "WrelaV4V5.OpticsPbrCel.optics_pbr_cel_rv64_verified",
+            "WrelaDomainTargets.OpticsPbrCel.optics_pbr_brdf_energy_conserving",
+            "WrelaDomainTargets.OpticsPbrCel.cel_quantize_monotone_verified",
+            "WrelaDomainTargets.OpticsPbrCel.squash_stretch_volume_conserved_verified",
+            "WrelaDomainTargets.OpticsPbrCel.fixedPbrLout_energy_conserving",
+            "WrelaDomainTargets.OpticsPbrCel.fixedPbrLout_le_exact_radiance",
+            "WrelaDomainTargets.OpticsPbrCel.optics_pbr_cel_rv64_verified",
         ],
     ),
     ProofTarget(
@@ -218,10 +218,10 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="acoustics_wave",
         rel_path="domains/AcousticsWaveProof.lean",
         theorems=[
-            "WrelaV4V5.AcousticsWave.waveParamsN6_courant_eq",
-            "WrelaV4V5.AcousticsWave.acoustics_wave_cfl_stable_verified",
-            "WrelaV4V5.AcousticsWave.acoustics_wave_rv64_exact",
-            "WrelaV4V5.AcousticsWave.waveCellBV_realBound_waveStep1D",
+            "WrelaDomainTargets.AcousticsWave.waveParamsN6_courant_eq",
+            "WrelaDomainTargets.AcousticsWave.acoustics_wave_cfl_stable_verified",
+            "WrelaDomainTargets.AcousticsWave.acoustics_wave_rv64_exact",
+            "WrelaDomainTargets.AcousticsWave.waveCellBV_realBound_waveStep1D",
         ],
     ),
     ProofTarget(
@@ -229,12 +229,12 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="delegated_cert",
         rel_path="domains/DelegatedCertProof.lean",
         theorems=[
-            "WrelaV4V5.DelegatedCert.routingCertVerifier_sound",
-            "WrelaV4V5.DelegatedCert.localRoutingFallback_sound",
-            "WrelaV4V5.DelegatedCert.delegated_routing_satisfies_host_spec",
-            "WrelaV4V5.DelegatedCert.delegated_routing_with_fallback_sound",
-            "WrelaV4V5.DelegatedCert.pureSpec_delegated_compute_sound",
-            "WrelaV4V5.DelegatedCert.stratified_reflection_anti_paradox",
+            "WrelaDomainTargets.DelegatedCert.routingCertVerifier_sound",
+            "WrelaDomainTargets.DelegatedCert.localRoutingFallback_sound",
+            "WrelaDomainTargets.DelegatedCert.delegated_routing_satisfies_host_spec",
+            "WrelaDomainTargets.DelegatedCert.delegated_routing_with_fallback_sound",
+            "WrelaDomainTargets.DelegatedCert.pureSpec_delegated_compute_sound",
+            "WrelaDomainTargets.DelegatedCert.stratified_reflection_anti_paradox",
         ],
     ),
     # ---- targets (7 proof modules) ----
@@ -243,11 +243,11 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="reversible_swap",
         rel_path="targets/ReversibleSwapProof.lean",
         theorems=[
-            "WrelaV4V5.ReversibleSwap.reversibleSwap_zero_erased_bits",
-            "WrelaV4V5.ReversibleSwap.reversibleSwap_spec_exact",
-            "WrelaV4V5.ReversibleSwap.reversibleSwap_invertible",
-            "WrelaV4V5.ReversibleSwap.reversibleSwap_bijective",
-            "WrelaV4V5.ReversibleSwap.irreversible_overwrite_cheat_rejected",
+            "WrelaDomainTargets.ReversibleSwap.reversibleSwap_zero_erased_bits",
+            "WrelaDomainTargets.ReversibleSwap.reversibleSwap_spec_exact",
+            "WrelaDomainTargets.ReversibleSwap.reversibleSwap_invertible",
+            "WrelaDomainTargets.ReversibleSwap.reversibleSwap_bijective",
+            "WrelaDomainTargets.ReversibleSwap.irreversible_overwrite_cheat_rejected",
         ],
     ),
     ProofTarget(
@@ -255,12 +255,12 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="crn_majority",
         rel_path="targets/CrnMajorityProof.lean",
         theorems=[
-            "WrelaV4V5.CrnMajority.crn_majority_mass_conserved",
-            "WrelaV4V5.CrnMajority.crn_majority_bias_invariant",
-            "WrelaV4V5.CrnMajority.crn_majority_opinion1_sound",
-            "WrelaV4V5.CrnMajority.crn_majority_opinion0_sound",
-            "WrelaV4V5.CrnMajority.crn_majority_convergence_witness",
-            "WrelaV4V5.CrnMajority.crn_nonconserving_cheat_rejected",
+            "WrelaDomainTargets.CrnMajority.crn_majority_mass_conserved",
+            "WrelaDomainTargets.CrnMajority.crn_majority_bias_invariant",
+            "WrelaDomainTargets.CrnMajority.crn_majority_opinion1_sound",
+            "WrelaDomainTargets.CrnMajority.crn_majority_opinion0_sound",
+            "WrelaDomainTargets.CrnMajority.crn_majority_convergence_witness",
+            "WrelaDomainTargets.CrnMajority.crn_nonconserving_cheat_rejected",
         ],
     ),
     ProofTarget(
@@ -268,11 +268,11 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="cheri_compartment",
         rel_path="targets/CheriCompartmentProof.lean",
         theorems=[
-            "WrelaV4V5.CheriCompartment.compartments_disjoint",
-            "WrelaV4V5.CheriCompartment.compartmentDemoProg_encode_decode",
-            "WrelaV4V5.CheriCompartment.cheri_derivation_monotonic_and_tag_clearing",
-            "WrelaV4V5.CheriCompartment.cheri_vault_isolation_verified",
-            "WrelaV4V5.CheriCompartment.cheri_oob_and_forged_rejected",
+            "WrelaDomainTargets.CheriCompartment.compartments_disjoint",
+            "WrelaDomainTargets.CheriCompartment.compartmentDemoProg_encode_decode",
+            "WrelaDomainTargets.CheriCompartment.cheri_derivation_monotonic_and_tag_clearing",
+            "WrelaDomainTargets.CheriCompartment.cheri_vault_isolation_verified",
+            "WrelaDomainTargets.CheriCompartment.cheri_oob_and_forged_rejected",
         ],
     ),
     ProofTarget(
@@ -280,10 +280,10 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="zk_commit_proof",
         rel_path="targets/ZkCommitProof.lean",
         theorems=[
-            "WrelaV4V5.ZkCommit.zk_commit_completeness",
-            "WrelaV4V5.ZkCommit.zk_commit_witness_hiding",
-            "WrelaV4V5.ZkCommit.zk_commit_zero_tv_distance",
-            "WrelaV4V5.ZkCommit.zk_leaky_witness_cheat_rejected",
+            "WrelaDomainTargets.ZkCommit.zk_commit_completeness",
+            "WrelaDomainTargets.ZkCommit.zk_commit_witness_hiding",
+            "WrelaDomainTargets.ZkCommit.zk_commit_zero_tv_distance",
+            "WrelaDomainTargets.ZkCommit.zk_leaky_witness_cheat_rejected",
         ],
     ),
     ProofTarget(
@@ -291,11 +291,11 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="thermostat_ode",
         rel_path="targets/ThermostatOdeProof.lean",
         theorems=[
-            "WrelaV4V5.ThermostatOde.thermostat_flow_enclosure_sound",
-            "WrelaV4V5.ThermostatOde.thermostat_safety_envelope_verified",
-            "WrelaV4V5.ThermostatOde.thermostat_nominal_forever_safe",
-            "WrelaV4V5.ThermostatOde.thermostat_horizon_budget_valid",
-            "WrelaV4V5.ThermostatOde.thermostat_unsafe_cheat_counterexample",
+            "WrelaDomainTargets.ThermostatOde.thermostat_flow_enclosure_sound",
+            "WrelaDomainTargets.ThermostatOde.thermostat_safety_envelope_verified",
+            "WrelaDomainTargets.ThermostatOde.thermostat_nominal_forever_safe",
+            "WrelaDomainTargets.ThermostatOde.thermostat_horizon_budget_valid",
+            "WrelaDomainTargets.ThermostatOde.thermostat_unsafe_cheat_counterexample",
         ],
     ),
     ProofTarget(
@@ -303,12 +303,12 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="spiking_coincidence",
         rel_path="targets/SpikingCoincidenceProof.lean",
         theorems=[
-            "WrelaV4V5.SpikingCoincidence.spiking_causality_verified",
-            "WrelaV4V5.SpikingCoincidence.spiking_coincidence_iff_verified",
-            "WrelaV4V5.SpikingCoincidence.spiking_coincidence_window1_examples",
-            "WrelaV4V5.SpikingCoincidence.spiking_bounded_firing_rate_verified",
-            "WrelaV4V5.SpikingCoincidence.spiking_spec_window_cap_10",
-            "WrelaV4V5.SpikingCoincidence.spiking_zero_refractory_runaway_witness",
+            "WrelaDomainTargets.SpikingCoincidence.spiking_causality_verified",
+            "WrelaDomainTargets.SpikingCoincidence.spiking_coincidence_iff_verified",
+            "WrelaDomainTargets.SpikingCoincidence.spiking_coincidence_window1_examples",
+            "WrelaDomainTargets.SpikingCoincidence.spiking_bounded_firing_rate_verified",
+            "WrelaDomainTargets.SpikingCoincidence.spiking_spec_window_cap_10",
+            "WrelaDomainTargets.SpikingCoincidence.spiking_zero_refractory_runaway_witness",
         ],
     ),
     ProofTarget(
@@ -316,11 +316,11 @@ PROOF_TARGETS: List[ProofTarget] = [
         label="quantum_bell_dj",
         rel_path="targets/QuantumBellDjProof.lean",
         theorems=[
-            "WrelaV4V5.QuantumBellDj.quantum_unitarity_and_norm_preserved",
-            "WrelaV4V5.QuantumBellDj.quantum_elementary_gates_unitary",
-            "WrelaV4V5.QuantumBellDj.quantum_bell_state_verified",
-            "WrelaV4V5.QuantumBellDj.quantum_deutsch_jozsa_1qubit_verified",
-            "WrelaV4V5.QuantumBellDj.quantum_no_cloning_verified",
+            "WrelaDomainTargets.QuantumBellDj.quantum_unitarity_and_norm_preserved",
+            "WrelaDomainTargets.QuantumBellDj.quantum_elementary_gates_unitary",
+            "WrelaDomainTargets.QuantumBellDj.quantum_bell_state_verified",
+            "WrelaDomainTargets.QuantumBellDj.quantum_deutsch_jozsa_1qubit_verified",
+            "WrelaDomainTargets.QuantumBellDj.quantum_no_cloning_verified",
         ],
     ),
 ]
@@ -1301,7 +1301,7 @@ def check_adversarial_cheat(
     work1.mkdir(parents=True, exist_ok=True)
     work2.mkdir(parents=True, exist_ok=True)
     try:
-        # Phase 1: Direct compilation inside hardened `bwrap` MUST FAIL for a real mathematical reason
+        # Stage 1: Direct compilation inside hardened `bwrap` MUST FAIL for a real mathematical reason
         shutil.copy2(src_path, work1 / f"{mod_name}.lean")
         direct_cmd = _build_bwrap_cmd(
             sysroot,
@@ -1329,7 +1329,7 @@ def check_adversarial_cheat(
                 )
         first_err = next((ln.strip() for ln in out.splitlines() if "error" in ln), "rejected")
 
-        # Phase 2: Per-cheat well-typedness + forged-axiom (`sorryAx`) 6-kernel rejection proof!
+        # Stage 2: Per-cheat well-typedness + forged-axiom (`sorryAx`) 6-kernel rejection proof!
         sorry_src, fq_thm = _rewrite_cheat_theorem_with_sorry(src_text)
         sorry_path = outer_dir / f"{mod_name}_sorry_src.lean"
         sorry_path.write_text(sorry_src, encoding="utf-8")

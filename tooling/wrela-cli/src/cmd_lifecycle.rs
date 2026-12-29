@@ -173,14 +173,14 @@ pub fn spec_ext_meta_to_json(meta: &ExtendedSpecMeta) -> JsonValue {
         });
 
     JsonValue::object(vec![
-        ("is_v3_plus", JsonValue::Bool(meta.is_v3_plus)),
+        ("is_extended", JsonValue::Bool(meta.is_extended)),
         (
-            "has_v3_plus_behavior",
-            JsonValue::Bool(meta.has_v3_plus_behavior),
+            "has_extended_behavior",
+            JsonValue::Bool(meta.has_extended_behavior),
         ),
         (
-            "has_v3_plus_deploy",
-            JsonValue::Bool(meta.has_v3_plus_deploy),
+            "has_extended_deploy",
+            JsonValue::Bool(meta.has_extended_deploy),
         ),
         (
             "spec_kind",

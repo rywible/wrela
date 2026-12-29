@@ -1,4 +1,4 @@
-# Wrela v4 Core #2 specification: symmetric bidirectional run-length codec.
+# Wrela Core #2 specification: symmetric bidirectional run-length codec.
 # Uses `relate raw, encoded` to define both encode (raw -> encoded) and decode (encoded -> raw)
 # from a single canonical relation with automatic round-trip proof obligations.
 

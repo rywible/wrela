@@ -1,4 +1,4 @@
-# Wrela v4 Hardware Security Contracts specification:
+# Wrela Hardware Security Contracts specification:
 # Combines three hardware-level guarantees in one auditable enclave machine:
 # 1. Speculative non-interference (Core #6 2-run hyperproperty against Spectre-v1 leaks)
 #    with a non-invertible two-key ARX/Feistel PRF MAC (preventing 1-query key recovery)

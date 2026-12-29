@@ -500,7 +500,7 @@ pub fn machine_meta_from_checked(
     let mut durable_word_indices = Vec::new();
     let mut schema_fields = Vec::with_capacity(fields.len());
     for f in fields {
-        let is_secret = checked.v3_meta.secret_fields.iter().any(|s| s == &f.name)
+        let is_secret = checked.spec_meta.secret_fields.iter().any(|s| s == &f.name)
             || (f.offset..f.offset + f.word_count)
                 .any(|idx| scrubber.as_mask().is_secret_word(idx));
         let durability = if is_secret {
@@ -522,9 +522,9 @@ pub fn machine_meta_from_checked(
             durability,
         });
     }
-    let allow_zkr = checked.v3_meta.has_v3_plus_behavior
+    let allow_zkr = checked.spec_meta.has_extended_behavior
         && checked
-            .v3_meta
+            .spec_meta
             .target_isa
             .as_deref()
             .is_some_and(|isa| isa.to_ascii_lowercase().contains("zkr"));
@@ -1507,7 +1507,7 @@ pub fn derive_deterministic_seed(
     scrubbed_args: [u64; 3],
 ) -> u64 {
     let mut h = wrela_spec::Hasher::new();
-    h.update_domain("wrela.serve.replay_seed.v1");
+    h.update_domain("wrela.serve.replay_seed");
     h.update_len_prefixed(behavior_id.as_bytes());
     h.update_len_prefixed(&cmd.to_le_bytes());
     for a in scrubbed_args {

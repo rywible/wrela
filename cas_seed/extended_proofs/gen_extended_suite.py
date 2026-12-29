@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Wrela v3 Proof & Binary Realization Suite Generator.
+"""Wrela Proof & Binary Realization Suite Generator.
 
 Deterministically assembles all real RV64IM binaries under `cas_seed/extended_proofs/bins/`,
-emits the exact bit-synced Lean 4 word definitions `cas_seed/extended_proofs/lean/V3BinWords.lean`,
+emits the exact bit-synced Lean 4 word definitions `cas_seed/extended_proofs/lean/ExtendedBinWords.lean`,
 and writes `cas_seed/extended_proofs/manifest.json` binding every `.bin`, `.lean` proof module,
 exported theorem root list, and adversarial cheat file.
 
@@ -587,7 +587,7 @@ def build_dbsp_running_sum() -> List[int]:
     return a.assemble()
 
 
-def build_search_argmin_v2() -> List[int]:
+def build_search_argmin_base() -> List[int]:
     """Exact v2 `search_argmin` RV64IM binary (for v2 -> v3 receipt lifting)."""
     a = Rv64Asm()
     a.ld(5, 10, 0)               # 0: bestVal = xs[0]
@@ -644,7 +644,7 @@ BINARY_SPECS: List[BinaryEntry] = [
     BinaryEntry("ml_scorer", "mlScorerWords", build_ml_scorer),
     BinaryEntry("online_bandit", "onlineBanditWords", build_online_bandit),
     BinaryEntry("dbsp_running_sum", "dbspRunningSumWords", build_dbsp_running_sum),
-    BinaryEntry("search_argmin_v2", "searchArgminV2Words", build_search_argmin_v2),
+    BinaryEntry("search_argmin_base", "searchArgminBaseWords", build_search_argmin_base),
     BinaryEntry("secret_branch_leak", "secretBranchLeakWords", build_secret_branch_leak, adversarial=True),
 ]
 
@@ -655,9 +655,9 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": "bytes_filter",
         "spec": "specs/algorithms/bytes_filter.wrela",
         "theorems": [
-            "V3Proofs.BytesFilter.bytesFilter_rv64_correct",
-            "V3Proofs.BytesFilter.bytesFilter_unpack_roundtrip",
-            "V3Proofs.BytesFilter.bytesFilter_spec_ensures",
+            "ExtendedProofs.BytesFilter.bytesFilter_rv64_correct",
+            "ExtendedProofs.BytesFilter.bytesFilter_unpack_roundtrip",
+            "ExtendedProofs.BytesFilter.bytesFilter_spec_ensures",
         ],
     },
     {
@@ -666,10 +666,10 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": "rmq_pg_worker",
         "spec": "specs/machines/rmq_pg_worker.wrela",
         "theorems": [
-            "V3Proofs.RmqPgWorker.rmqPgWorker_extern_assumed",
-            "V3Proofs.RmqPgWorker.rmqPgWorker_rv64_step_correct",
-            "V3Proofs.RmqPgWorker.rmqPgWorker_rv64_trace_safety",
-            "V3Proofs.RmqPgWorker.rmqPgWorker_core_no_double_write",
+            "ExtendedProofs.RmqPgWorker.rmqPgWorker_extern_assumed",
+            "ExtendedProofs.RmqPgWorker.rmqPgWorker_rv64_step_correct",
+            "ExtendedProofs.RmqPgWorker.rmqPgWorker_rv64_trace_safety",
+            "ExtendedProofs.RmqPgWorker.rmqPgWorker_core_no_double_write",
         ],
     },
     {
@@ -678,11 +678,11 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": "sealed_auction",
         "spec": "specs/machines/sealed_auction.wrela",
         "theorems": [
-            "V3Proofs.SealedAuction.sealedAuction_bid_constantTimeNI",
-            "V3Proofs.SealedAuction.sealedAuction_declassifyingNI",
-            "V3Proofs.SealedAuction.sealedAuction_close_exact_argmax",
-            "V3Proofs.SealedAuction.sealedAuction_selfStabilizing_1",
-            "V3Proofs.SealedAuction.secretBranchLeak_not_constantTimeNI",
+            "ExtendedProofs.SealedAuction.sealedAuction_bid_constantTimeNI",
+            "ExtendedProofs.SealedAuction.sealedAuction_declassifyingNI",
+            "ExtendedProofs.SealedAuction.sealedAuction_close_exact_argmax",
+            "ExtendedProofs.SealedAuction.sealedAuction_selfStabilizing_1",
+            "ExtendedProofs.SealedAuction.secretBranchLeak_not_constantTimeNI",
         ],
     },
     {
@@ -691,10 +691,10 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": None,
         "spec": "specs/algorithms/randomized_select.wrela",
         "theorems": [
-            "V3Proofs.RandomizedSelect.rselect_las_vegas_prob_one",
-            "V3Proofs.RandomizedSelect.rselect_expectedStepsBound",
-            "V3Proofs.RandomizedSelect.quickselect_general_linear_expected_steps",
-            "V3Proofs.RandomizedSelect.rselect_worst_case_steps_bound",
+            "ExtendedProofs.RandomizedSelect.rselect_las_vegas_prob_one",
+            "ExtendedProofs.RandomizedSelect.rselect_expectedStepsBound",
+            "ExtendedProofs.RandomizedSelect.quickselect_general_linear_expected_steps",
+            "ExtendedProofs.RandomizedSelect.rselect_worst_case_steps_bound",
         ],
     },
     {
@@ -703,11 +703,11 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": None,
         "spec": "specs/algorithms/causal_pricing.wrela",
         "theorems": [
-            "V3Proofs.CausalPricing.causalPricing_output_bounds",
-            "V3Proofs.CausalPricing.causalPricing_interventional_monotonicity",
-            "V3Proofs.CausalPricing.causalPricing_strict_interior_slope",
-            "V3Proofs.CausalPricing.causalPricing_counterfactual_fairness",
-            "V3Proofs.CausalPricing.causalPricing_zero_protected_causal_effect",
+            "ExtendedProofs.CausalPricing.causalPricing_output_bounds",
+            "ExtendedProofs.CausalPricing.causalPricing_interventional_monotonicity",
+            "ExtendedProofs.CausalPricing.causalPricing_strict_interior_slope",
+            "ExtendedProofs.CausalPricing.causalPricing_counterfactual_fairness",
+            "ExtendedProofs.CausalPricing.causalPricing_zero_protected_causal_effect",
         ],
     },
     {
@@ -716,9 +716,9 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": "ml_scorer",
         "spec": "specs/algorithms/ml_scorer.wrela",
         "theorems": [
-            "V3Proofs.MlScorer.mlScorer_rv64_correct",
-            "V3Proofs.MlScorer.mlScorer_lipschitz_50",
-            "V3Proofs.MlScorer.mlScorer_fixed_quantization_realBound",
+            "ExtendedProofs.MlScorer.mlScorer_rv64_correct",
+            "ExtendedProofs.MlScorer.mlScorer_lipschitz_50",
+            "ExtendedProofs.MlScorer.mlScorer_fixed_quantization_realBound",
         ],
     },
     {
@@ -727,8 +727,8 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": "online_bandit",
         "spec": "specs/machines/online_bandit.wrela",
         "theorems": [
-            "V3Proofs.OnlineBandit.onlineBandit_rv64_step_preserves_inv",
-            "V3Proofs.OnlineBandit.onlineBandit_multi_step_non_divergent",
+            "ExtendedProofs.OnlineBandit.onlineBandit_rv64_step_preserves_inv",
+            "ExtendedProofs.OnlineBandit.onlineBandit_multi_step_non_divergent",
         ],
     },
     {
@@ -737,21 +737,21 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": "dbsp_running_sum",
         "spec": "specs/streams/dbsp_running_sum.wrela",
         "theorems": [
-            "V3Proofs.DbspRunningSum.dbspRunningSum_rv64_chunk_correct",
-            "V3Proofs.DbspRunningSum.dbspRunningSum_productive_stream",
-            "V3Proofs.DbspRunningSum.dbspRunningSum_incremental_equiv_batch",
+            "ExtendedProofs.DbspRunningSum.dbspRunningSum_rv64_chunk_correct",
+            "ExtendedProofs.DbspRunningSum.dbspRunningSum_productive_stream",
+            "ExtendedProofs.DbspRunningSum.dbspRunningSum_incremental_equiv_batch",
         ],
     },
     {
-        "name": "lift_v2_receipt",
-        "module": "LiftV2ReceiptProof",
-        "binary": "search_argmin_v2",
+        "name": "lift_base_receipt",
+        "module": "LiftReceiptProof",
+        "binary": "search_argmin_base",
         "spec": "specs/algorithms/search_argmin.wrela",
         "theorems": [
-            "V3Proofs.LiftV2Receipt.searchArgminV2_totalCorrect",
-            "V3Proofs.LiftV2Receipt.searchArgminV2_withinBudget",
-            "V3Proofs.LiftV2Receipt.searchArgminV2_nonVacuous",
-            "V3Proofs.LiftV2Receipt.searchArgminV2_lifted_to_v3",
+            "ExtendedProofs.LiftReceipt.searchArgminBase_totalCorrect",
+            "ExtendedProofs.LiftReceipt.searchArgminBase_withinBudget",
+            "ExtendedProofs.LiftReceipt.searchArgminBase_nonVacuous",
+            "ExtendedProofs.LiftReceipt.searchArgminBase_lifted_to_ext",
         ],
     },
     {
@@ -760,13 +760,13 @@ POSITIVE_MODULES: List[Dict[str, object]] = [
         "binary": None,
         "spec": "cas_seed/cheats/extended/impossible_spec.wrela",
         "theorems": [
-            "V3Proofs.RefuteImpossible.impossiblePigeonholeSpec_is_impossible",
-            "V3Proofs.RefuteImpossible.impossiblePigeonholeSpec_no_binary_exists",
-            "V3Proofs.RefuteImpossible.impossiblePigeonholeSpec_blocks_v3",
-            "V3Proofs.RefuteImpossible.gardenOfEdenV3_passes_v2_nonVacuous",
-            "V3Proofs.RefuteImpossible.gardenOfEdenV3_fails_init_nonVacuous",
-            "V3Proofs.RefuteImpossible.gardenOfEdenV3_is_specImpossible",
-            "V3Proofs.RefuteImpossible.nonProductiveV3Stream_rejected",
+            "ExtendedProofs.RefuteImpossible.impossiblePigeonholeSpec_is_impossible",
+            "ExtendedProofs.RefuteImpossible.impossiblePigeonholeSpec_no_binary_exists",
+            "ExtendedProofs.RefuteImpossible.impossiblePigeonholeSpec_blocks_ext",
+            "ExtendedProofs.RefuteImpossible.gardenOfEdenV3_passes_v2_nonVacuous",
+            "ExtendedProofs.RefuteImpossible.gardenOfEdenV3_fails_init_nonVacuous",
+            "ExtendedProofs.RefuteImpossible.gardenOfEdenV3_is_specImpossible",
+            "ExtendedProofs.RefuteImpossible.nonProductiveV3Stream_rejected",
         ],
     },
 ]
@@ -804,16 +804,16 @@ def _format_lean_words(words: List[int]) -> str:
     return "[\n" + ",\n".join(lines) + "\n  ]"
 
 
-def render_v3_bin_words_lean(assembled: Dict[str, List[int]]) -> str:
+def render_ext_bin_words_lean(assembled: Dict[str, List[int]]) -> str:
     parts = [
         "/-",
-        "  V3BinWords: Auto-generated by `cas_seed/extended_proofs/gen_extended_suite.py`.",
+        "  ExtendedBinWords: Auto-generated by `cas_seed/extended_proofs/gen_extended_suite.py`.",
         "  Exact bit-synced RV64IM 32-bit machine instruction word lists for all v3 binaries.",
         "  ZERO `sorry`, ZERO custom axioms, ZERO floats.",
         "-/",
         "import WrelaCore.Isa.Rv64",
         "",
-        "namespace V3BinWords",
+        "namespace ExtendedBinWords",
         "",
         "open WrelaCore.Isa.Rv64",
         "",
@@ -825,7 +825,7 @@ def render_v3_bin_words_lean(assembled: Dict[str, List[int]]) -> str:
         parts.append(f"def {entry.lean_def} : List InstWord :=")
         parts.append(f"  {w_str}")
         parts.append("")
-    parts.append("end V3BinWords")
+    parts.append("end ExtendedBinWords")
     parts.append("")
     return "\n".join(parts)
 
@@ -852,7 +852,7 @@ def generate(check_only: bool = False) -> int:
             bin_path.write_bytes(raw)
         bin_meta[entry.name] = {
             "path": f"bins/{entry.name}.bin",
-            "lean_def": f"V3BinWords.{entry.lean_def}",
+            "lean_def": f"ExtendedBinWords.{entry.lean_def}",
             "word_count": len(words),
             "byte_len": len(raw),
             "sha256": sha,
@@ -860,8 +860,8 @@ def generate(check_only: bool = False) -> int:
             "words_hex": [f"0x{w:08x}" for w in words],
         }
 
-    lean_words_src = render_v3_bin_words_lean(assembled)
-    lean_words_path = LEAN_DIR / "V3BinWords.lean"
+    lean_words_src = render_ext_bin_words_lean(assembled)
+    lean_words_path = LEAN_DIR / "ExtendedBinWords.lean"
     if check_only:
         if not lean_words_path.is_file() or lean_words_path.read_text(encoding="utf-8") != lean_words_src:
             print(f"DRIFT: {lean_words_path} does not match gen_extended_suite.py", file=sys.stderr)
@@ -871,7 +871,7 @@ def generate(check_only: bool = False) -> int:
 
     manifest = {
         "schema_version": 1,
-        "suite": "wrela_v3_proofs",
+        "suite": "wrela_ext_proofs",
         "binaries": bin_meta,
         "positive_modules": POSITIVE_MODULES,
         "adversarial_cheats": ADVERSARIAL_CHEATS,
@@ -885,7 +885,7 @@ def generate(check_only: bool = False) -> int:
         MANIFEST_PATH.write_text(manifest_text, encoding="utf-8")
 
     mode = "VERIFIED" if check_only else "GENERATED"
-    print(f"[gen_extended_suite] {mode} {len(BINARY_SPECS)} RV64IM binaries + V3BinWords.lean + manifest.json")
+    print(f"[gen_extended_suite] {mode} {len(BINARY_SPECS)} RV64IM binaries + ExtendedBinWords.lean + manifest.json")
     for entry in BINARY_SPECS:
         m = bin_meta[entry.name]
         tag = " [adversarial]" if entry.adversarial else ""
@@ -894,7 +894,7 @@ def generate(check_only: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate or check Wrela v3 RV64IM binaries and manifest.")
+    parser = argparse.ArgumentParser(description="Generate or check Wrela RV64IM binaries and manifest.")
     parser.add_argument("--check", action="store_true", help="Verify generated files match without modifying them.")
     args = parser.parse_args()
     return generate(check_only=args.check)

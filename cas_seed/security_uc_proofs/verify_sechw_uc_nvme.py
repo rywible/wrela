@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Standalone 6-kernel + bwrap + adversarial cheat verification harness for
-Wrela v4 Constitutional Hardware Security (`SecHw`), Distributed UC & BFT (`UC`),
+Wrela Constitutional Hardware Security (`SecHw`), Distributed UC & BFT (`UC`),
 and Linear NVMe DMA (`Nvme`) under `cas_seed/security_uc_proofs/`.
 
 Pure Python standard library only (zero external dependencies).
@@ -868,7 +868,7 @@ def verify_sorry_smuggling_rejected(
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify Wrela v4 SecHw/UC/NVMe 6-kernel proof & cheat suite.")
+    parser = argparse.ArgumentParser(description="Verify Wrela SecHw/UC/NVMe 6-kernel proof & cheat suite.")
     parser.add_argument("--jobs", type=int, default=0, help="Max parallel verification workers (0 = auto)")
     args = parser.parse_args()
     t_start = time.monotonic()
@@ -895,7 +895,7 @@ def main() -> int:
     env_info = resolve_lean_env()
     print(f"      OK (sysroot={env_info['sysroot']}, bwrap={env_info['bwrap']})", flush=True)
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="wrela_v4_sechw_uc_nvme_"))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="wrela_sechw_uc_nvme_"))
     try:
         # 3. Compile in bwrap, leanexport cone in bwrap, run 6 independent kernels + check_axioms in bwrap
         default_workers = p6k.inner_jobs(min(16, max(1, (os.cpu_count() or 4) // 2)), cap=16)

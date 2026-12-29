@@ -1,4 +1,4 @@
-# Wrela v5+ specification: Landauer strictly reversible permutation and XOR/Toffoli transform.
+# Wrela specification: Landauer strictly reversible permutation and XOR/Toffoli transform.
 # Enforces `budget erased_bits <= 0` in `deploy`: every bit of input information is preserved
 # bijectively with zero destructive overwrites, zero bit erasure, and exact round-trip inversion.
 
