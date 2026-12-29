@@ -1162,6 +1162,113 @@ pub fn lean_wasm_app_contract(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedWasmSimdCostVec {
+    pub alu: u64,
+    pub mem: u64,
+    pub branch: u64,
+    pub mul_div: u64,
+    pub call: u64,
+    pub simd: u64,
+}
+
+impl DecodedWasmSimdCostVec {
+    pub fn total(&self) -> u64 {
+        self.alu
+            .saturating_add(self.mem)
+            .saturating_add(self.branch)
+            .saturating_add(self.mul_div)
+            .saturating_add(self.call)
+            .saturating_add(self.simd)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedWasmSimdAppContract {
+    pub is_simd_private_profile: bool,
+    pub layout_name: String,
+    pub layout_mem_bytes: u64,
+    pub entry_name: String,
+    pub is_i32_pair_to_i32: bool,
+    pub expected_digest: Option<Vec<u8>>,
+    pub fuel_limit: u64,
+    pub cost_bound: DecodedWasmSimdCostVec,
+}
+
+fn lean_wasm_simd_cost_vec(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<DecodedWasmSimdCostVec, String> {
+    let (s, a) = sp_any(g, eid)?;
+    if a.is_empty() && seg_eq(&s, "WrelaTargets.Isa.WasmSimd.WasmSimdCostVec.zero") {
+        return Ok(DecodedWasmSimdCostVec {
+            alu: 0,
+            mem: 0,
+            branch: 0,
+            mul_div: 0,
+            call: 0,
+            simd: 0,
+        });
+    }
+    let a = sp_eq(g, eid, "WrelaTargets.Isa.WasmSimd.WasmSimdCostVec.mk", 6)?;
+    Ok(DecodedWasmSimdCostVec {
+        alu: lean_nat(g, a[0])?,
+        mem: lean_nat(g, a[1])?,
+        branch: lean_nat(g, a[2])?,
+        mul_div: lean_nat(g, a[3])?,
+        call: lean_nat(g, a[4])?,
+        simd: lean_nat(g, a[5])?,
+    })
+}
+
+pub fn lean_wasm_simd_app_contract(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<DecodedWasmSimdAppContract, String> {
+    let a = sp_eq(
+        g,
+        eid,
+        "WrelaTargets.Isa.WasmSimdTarget.WasmSimdAppContract.mk",
+        7,
+    )?;
+    let (ps, pa) = sp_any(g, a[0])?;
+    if !pa.is_empty() {
+        return Err("WasmSimdExecProfile takes 0 args".into());
+    }
+    let is_simd_private_profile = seg_eq(
+        &ps,
+        "WrelaTargets.Isa.WasmSimdTarget.WasmSimdExecProfile.wasm_simd128_private",
+    );
+    if !is_simd_private_profile {
+        return Err(format!("unknown WasmSimdExecProfile '{}'", ps.join(".")));
+    }
+    let (layout_name, layout_mem_bytes) = lean_wasm_private_layout(g, a[1])?;
+    let entry_name = lean_str(g, a[2])?.to_string();
+    let (es, ea) = sp_any(g, a[3])?;
+    let is_i32_pair_to_i32 = if !ea.is_empty() {
+        return Err(format!("unsupported WasmEntrySig '{}'", es.join(".")));
+    } else if seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i32PairToI32") {
+        true
+    } else if seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i64PairToI64") {
+        false
+    } else {
+        return Err(format!("unsupported WasmEntrySig '{}'", es.join(".")));
+    };
+    let expected_digest = lean_option_bytes(g, a[4])?;
+    let fuel_limit = lean_nat(g, a[5])?;
+    let cost_bound = lean_wasm_simd_cost_vec(g, a[6])?;
+    Ok(DecodedWasmSimdAppContract {
+        is_simd_private_profile,
+        layout_name,
+        layout_mem_bytes,
+        entry_name,
+        is_i32_pair_to_i32,
+        expected_digest,
+        fuel_limit,
+        cost_bound,
+    })
+}
+
 pub fn lean_wasm_adapter_profile(
     g: &ParsedExportGraph,
     eid: u64,

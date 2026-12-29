@@ -56,6 +56,7 @@ pub const CANONICAL_TARGETS: &[&str] = &[
     "rv64imv",
     "rv64ima_zkr",
     "wasm_int",
+    "wasm_simd128",
     "simt",
     "dataflow",
     "ising_pbit",

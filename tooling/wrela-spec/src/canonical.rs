@@ -2481,9 +2481,9 @@ pub fn emit_canonical_wasm_challenge_lean(
             bundle.behavior.name()
         )));
     };
-    if dep.target != "wasm_int" {
+    if dep.target != "wasm_int" && dep.target != "wasm_simd128" {
         return Err(CanonSpecError::InvalidProgram(format!(
-            "emit_canonical_wasm_challenge_lean requires deploy target 'wasm_int', got '{}'",
+            "emit_canonical_wasm_challenge_lean requires deploy target 'wasm_int' or 'wasm_simd128', got '{}'",
             dep.target
         )));
     }
@@ -2507,6 +2507,23 @@ pub fn emit_canonical_wasm_challenge_lean(
         .join(", ");
     let cost_literal = cost.to_lean_literal();
     let eval_cost = cost.eval(max_n);
+    if dep.target == "wasm_simd128" {
+        return Ok(format!(
+            "import WrelaCore.Core.Canonical\nimport WrelaTargets.Isa.WasmSimdTarget\n\n\
+def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n  {beh_lean}\n\n\
+def canonicalDeploy : WrelaCore.Core.Canonical.CanonDeploy :=\n  {dep_lean}\n\n\
+def candidateContract : WrelaTargets.Isa.WasmSimdTarget.WasmSimdAppContract :=\n\
+  {{ profile := .wasm_simd128_private, layout := WrelaTargets.Isa.WasmTarget.standardPrivateLayout, entryName := \"handle_frame\", entrySig := .i32PairToI32, expectedDigest := some [{digest_list}], fuelLimit := {fuel_limit}, costBound := {{ alu := {}, mem := {}, branch := {}, mulDiv := {}, call := 0, simd := 0 }} }}\n\n\
+def candidateBytes : List UInt8 := sorry\n\n\
+def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
+theorem candidate_bytes_exact :\n  candidateBytes = [{bytes_list}] := sorry\n\n\
+theorem candidate_cost_exact :\n  candidateCostBound = {cost_literal} := sorry\n\n\
+theorem candidate_total_correct :\n  WrelaTargets.Isa.WasmSimdTarget.TotalCorrectWasmSimdCanon canonicalBehavior canonicalDeploy candidateContract candidateBytes candidateCostBound {min_n} {max_n} (some [{digest_list}]) := sorry\n\n\
+theorem candidate_budget_ok :\n  WrelaTargets.Isa.WasmSimdTarget.WithinBudgetWasmSimdCanon canonicalBehavior canonicalDeploy candidateContract candidateCostBound {min_n} {max_n} := sorry\n\n\
+theorem spec_non_vacuous :\n  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := sorry\n",
+            eval_cost.alu, eval_cost.mem, eval_cost.branch, eval_cost.mul_div
+        ));
+    }
     Ok(format!(
         "import WrelaCore.Core.Canonical\nimport WrelaTargets.Isa.WasmTarget\n\n\
 def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n  {beh_lean}\n\n\

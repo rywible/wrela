@@ -2038,6 +2038,16 @@ impl CasStore {
                     .into(),
             });
         }
+        if matches!(target_kind, RegisteredTargetKind::WasmSimdPrivate)
+            && (r.body.target_cone_id.is_empty()
+                || !has_required_wasm_simd_target_modules(&r.body.target_modules))
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "wasm_simd128 receipt missing required WrelaTargets.Isa.Wasm / WasmTarget / WasmSimd / WasmSimdTarget target_cone_id"
+                    .into(),
+            });
+        }
 
         if let Err(reason) = filter_index_entry(&actual_entry, constraints, kid) {
             return Ok(Err(reason));
@@ -2071,7 +2081,7 @@ impl CasStore {
                     })?;
                 VerifiedPayload::Rv64 { profile, words }
             }
-            RegisteredTargetKind::WasmPrivate => {
+            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
                 let _ = td
                     .validate_raw_artifact(&artifact_bytes)
                     .map_err(|reason| CasError::CorruptReceipt {
@@ -2299,7 +2309,16 @@ impl CasStore {
             }
         }
 
-        let summary = if let Some(first) = rejected.first() {
+        let primary_rejection = rejected
+            .iter()
+            .find(|r| {
+                !matches!(
+                    r.reason,
+                    RejectionReason::TargetMismatch(_) | RejectionReason::NotPinnedReceipt
+                )
+            })
+            .or_else(|| rejected.first());
+        let summary = if let Some(first) = primary_rejection {
             format!(
                 "zero compatible verified candidates (e.g. {})",
                 first.reason

@@ -29,6 +29,12 @@
 #       Tier 0B WrelaTargets.Isa.WasmTarget + live 6/6 sandboxed smoke &
 #       frame-adapter admission, isolated CAS execution, negative gates &
 #       authenticated `.olean` tamper isolation.
+#   - wasm-simd      (wasm-simd-oracle):
+#       Tier 0B WrelaTargets.Isa.WasmSimd & WasmSimdTarget (`wasm_simd128`)
+#       conservative extension build + dynamic Lean.collectAxioms audit +
+#       4-engine SIMD differential oracle + live 6/6 sandboxed scalar & SIMD
+#       admissions for dot_product_u16 and feature_mask_batch_u32 + negative,
+#       capability-selection, and target-isolation gates.
 #   - ir             (ir-rv64-pipeline):
 #       Shared untrusted IR (`WrelaIR`, `WrelaIRSpecLib`) + reusable RV64IM
 #       lowering (`WrelaIRToRv64`), dynamic Lean.collectAxioms audit across
@@ -41,7 +47,7 @@
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -109,20 +115,21 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, wasm-simd, ir)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
                          runtime        runtime-core (wrela-serve-core, sidecars, dst, obs)
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
                          wasm           wasm-diff-oracle, wasm-target-smoke
+                         wasm-simd      wasm-simd-oracle (WrelaTargets.Isa.WasmSimd + WasmSimdTarget + 4-engine SIMD oracle & live 6/6 admissions)
                          ir             ir-rv64-pipeline (shared IR + RV64 lowering + live 6-kernel admissions)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
                          corpus-distilled, runtime-core, baremetal-qemu,
                          sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
-                         wasm-target-smoke, ir-rv64-pipeline
+                         wasm-target-smoke, wasm-simd-oracle, ir-rv64-pipeline
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -184,9 +191,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, wasm-simd, ir, or all)" >&2
     exit 2
     ;;
 esac
@@ -219,6 +226,7 @@ ALL_PILLAR_ORDER=(
   exotic-targets
   wasm-diff-oracle
   wasm-target-smoke
+  wasm-simd-oracle
   ir-rv64-pipeline
 )
 
@@ -266,6 +274,9 @@ else
       ;;
     ir)
       RUN_PILLAR["ir-rv64-pipeline"]=1
+      ;;
+    wasm-simd)
+      RUN_PILLAR["wasm-simd-oracle"]=1
       ;;
   esac
 fi
@@ -594,15 +605,21 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke ir-rv64-pipeline; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
   BUILD_LAKE_TARGETS+=("WrelaTargets")
-elif any_pillar_selected wasm-target-smoke; then
-  BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
-elif any_pillar_selected wasm-diff-oracle; then
-  BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm")
+else
+  if any_pillar_selected wasm-diff-oracle; then
+    BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm")
+  fi
+  if any_pillar_selected wasm-target-smoke; then
+    BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
+  fi
+  if any_pillar_selected wasm-simd-oracle; then
+    BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaTargets.Isa.WasmSeqTarget" "WrelaTargets.Isa.WasmSimd" "WrelaTargets.Isa.WasmSimdTarget")
+  fi
 fi
 if any_pillar_selected roundtrip-parity lean-core-oracle; then
   BUILD_LAKE_TARGETS+=("WrelaCI")
@@ -610,12 +627,15 @@ fi
 if any_pillar_selected lean-core-oracle; then
   BUILD_LAKE_TARGETS+=("rv64_diff_runner")
 fi
-if any_pillar_selected wasm-diff-oracle; then
+if any_pillar_selected wasm-diff-oracle wasm-simd-oracle; then
   BUILD_LAKE_TARGETS+=("wasm_diff_runner")
+fi
+if any_pillar_selected wasm-simd-oracle; then
+  BUILD_LAKE_TARGETS+=("wasm_simd_diff_runner")
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke ir-rv64-pipeline; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -676,7 +696,7 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke ir-rv64-pipeline; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline; then
   T_WARM=$(date +%s)
   _WARM_MODS=(
     "WrelaCore.Constitution.Bridge"
@@ -685,6 +705,9 @@ if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admi
   )
   if any_pillar_selected wasm-target-smoke; then
     _WARM_MODS+=("WrelaTargets.Isa.WasmTarget")
+  fi
+  if any_pillar_selected wasm-simd-oracle; then
+    _WARM_MODS+=("WrelaTargets.Isa.WasmSeqTarget" "WrelaTargets.Isa.WasmSimdTarget")
   fi
   warm_tcb_olean_manifests "${_WARM_MODS[@]}"
   if (( ${#BUILD_LAKE_TARGETS[@]} > 0 )); then
@@ -1263,6 +1286,56 @@ PY
   echo "  Pillar wasm-target-smoke complete (${secs}s)"
 }
 
+run_wasm_simd_oracle_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR wasm-simd-oracle: WrelaTargets.Isa.WasmSimd Dynamic Axiom Audit + 4-Engine SIMD Oracle + Live 6/6 Admissions"
+
+  local simd_diff_out
+  simd_diff_out=$(bash "$GUARD" python3 scripts/diff_wasm_simd_engines.py --seed 2026 --count 220)
+  printf '%s\n' "$simd_diff_out"
+  python3 - "$simd_diff_out" <<'PY'
+import re, sys
+out = sys.argv[1]
+if "Dynamic axiom audit:      WrelaTargets.Isa.WasmSimd " not in out or "forbidden=0" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing clean dynamic axiom audit line:\n{out}")
+if "18/18 required SIMD ops" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: expected 18/18 SIMD instruction coverage:\n{out}")
+if not re.search(r"Discrepancies:\s+0\b", out):
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: expected 0 discrepancies:\n{out}")
+print("  OK  WrelaTargets.Isa.WasmSimd dynamic collectAxioms + 18/18 wasm_simd128 4-engine oracle verified (0 discrepancies)")
+PY
+
+  local simd_wk_out
+  simd_wk_out=$(bash "$GUARD" python3 cas_seed/targets/wasm/simd_workloads/verify_simd_workloads.py)
+  printf '%s\n' "$simd_wk_out"
+  python3 - "$simd_wk_out" <<'PY'
+import re, sys
+out = sys.argv[1]
+if "Dynamic axiom audit:" not in out or "forbidden=0" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing clean workload dynamic axiom audit:\n{out}")
+if "-> 0 discrepancies" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: expected 0 workload discrepancies:\n{out}")
+if "SIMD REJECTED with SIMD diagnostic (2/2)" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing -W simd=n rejection confirmation:\n{out}")
+if "REJECTED with simdForbidden (2/2)" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing scalar decoder simdForbidden confirmation:\n{out}")
+if "Live 6/6 admits:   4/4 sandboxed" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing live 6/6 sandboxed admission confirmation:\n{out}")
+if "mandatory wasm_simd128 -> REFUSED with simd128 diag (2/2)" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing capability-aware selection confirmation:\n{out}")
+if "Negative admits:   4/4 REJECTED (0 CAS leaks" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing negative admission rejection confirmation:\n{out}")
+if "WrelaCore_rebuilds=0 scalar_Wasm_rebuilds=0 RV64_valid=True scalar_valid=True simd_tamper_rejected=True" not in out:
+    raise SystemExit(f"FAIL [wasm-simd-oracle]: missing target-isolation gate confirmation:\n{out}")
+print("  OK  Verified Wasm SIMD workloads: dynamic collectAxioms + 4-engine parity + live 6/6 admissions + capability selection + negative & target-isolation gates")
+PY
+
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "wasm-simd-oracle" "wasm-simd" "Wasm SIMD dynamic axioms + 4-engine oracle & live 6/6 admissions" "PASS" "$secs"
+  echo "  Pillar wasm-simd-oracle complete (${secs}s)"
+}
+
 run_ir_rv64_pipeline_job() {
   local t0
   t0=$(date +%s)
@@ -1368,6 +1441,9 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "wasm-target-smoke"; then
     launch_job_slots "$MED_SLOTS" "wasm_target_smoke" run_wasm_target_smoke_job
   fi
+  if should_run_pillar "wasm-simd-oracle"; then
+    launch_job_slots "$MED_SLOTS" "wasm_simd_oracle" run_wasm_simd_oracle_job
+  fi
   if should_run_pillar "ir-rv64-pipeline"; then
     launch_job_slots "$HEAVY_SLOTS" "ir_rv64_pipeline" run_ir_rv64_pipeline_job
   fi
@@ -1420,7 +1496,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm ir; do
+for _sname in roundtrip core-distilled runtime targets wasm wasm-simd ir; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi

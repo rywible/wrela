@@ -19,7 +19,8 @@ use crate::comparator::{
     export_references_any_const_from_roots, resolve_trusted_lean_env, run_try_proof,
     sync_trusted_oleans, validate_admit_challenge_source, validate_authored_admit_challenge_source,
     validate_refute_challenge_source, validate_wasm_admit_challenge_source,
-    verify_challenge_and_solution_impl, verify_stdlib_module,
+    validate_wasm_simd_admit_challenge_source, verify_challenge_and_solution_impl,
+    verify_stdlib_module,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -32,8 +33,9 @@ use wrela_admit::cas::{
     PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket,
     SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SelectionConstraints, SizeBucket, SpecStdlibDepPin,
     TargetDescriptor, TargetId, classify_rv64_niche, classify_wasm_adapter_niche,
-    classify_wasm_niche, compute_spec_package_semantic_digest, reject_path_overlapping_cas,
-    validate_spec_package_name, validate_spec_version, validate_stdlib_module_name,
+    classify_wasm_niche, classify_wasm_simd_niche, compute_spec_package_semantic_digest,
+    reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
+    validate_stdlib_module_name,
 };
 use wrela_admit::elf::{
     max_program_words_for_target, read_program_file, read_program_file_for_limit,
@@ -1349,7 +1351,64 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     let lib_target_mods = merged_flags(&f, "--prooflib-target-module", "--stdlib-target-module");
     let ch = f.read_str("--challenge-lean")?;
 
-    let (bin_bytes, bin_d, thm_names, art, wall_ms, niche) = if target_desc.is_wasm() {
+    let (bin_bytes, bin_d, thm_names, art, wall_ms, niche) = if target_desc.is_wasm_simd() {
+        if authored_inputs.is_some() {
+            return Err(
+                "authored elaboration witness admission for wasm_simd128 is not yet enabled; submit normalized canonical source"
+                    .into(),
+            );
+        }
+        let bin_bytes = f.read_bytes("--bin")?;
+        let _ = target_desc.validate_raw_artifact(&bin_bytes)?;
+        let bin_d = sha256(&bin_bytes);
+        validate_wasm_simd_admit_challenge_source(&ch, &cost).map_err(|e| e.to_string())?;
+        let t0 = Instant::now();
+        let art = verify_challenge_and_solution_impl(
+            &root,
+            &ch,
+            sol.as_deref(),
+            exp.as_deref(),
+            &mounts,
+            WASM_CHALLENGE_DEF_NAMES,
+            WASM_CHALLENGE_THEOREM_NAMES,
+            true,
+            Some(&["WrelaTargets.Isa.WasmSimdTarget.TotalCorrectWasmSimdCanon"]),
+            ChallengeCheck::WasmSimdApp {
+                beh: &verified.behavior,
+                dep,
+                raw_bytes: &bin_bytes,
+                artifact_sha256: bin_d.as_bytes(),
+                cost: &cost,
+                min_n,
+                max_n: rep_n,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let wall_ms = t0.elapsed().as_millis() as u64;
+        if art.target_cone_id.is_empty()
+            || !wrela_admit::cas::has_required_wasm_simd_target_modules(&art.target_modules)
+        {
+            return Err(
+                "wasm_simd128 admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget"
+                    .into(),
+            );
+        }
+        let uses_std = !lib_const_names.is_empty()
+            && export_references_any_const_from_roots(
+                &art.solution_export,
+                WASM_CHALLENGE_THEOREM_NAMES,
+                &lib_const_names,
+            );
+        let niche = classify_wasm_simd_niche(&bin_bytes, uses_std, style);
+        (
+            bin_bytes,
+            bin_d,
+            WASM_CHALLENGE_THEOREM_NAMES,
+            art,
+            wall_ms,
+            niche,
+        )
+    } else if target_desc.is_wasm() {
         if authored_inputs.is_some() {
             return Err(
                 "authored elaboration witness admission for wasm_int is not yet enabled; submit normalized canonical source"
@@ -1370,7 +1429,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             WASM_CHALLENGE_DEF_NAMES,
             WASM_CHALLENGE_THEOREM_NAMES,
             true,
-            Some(&["WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon"]),
+            None,
             ChallengeCheck::WasmApp {
                 beh: &verified.behavior,
                 dep,
@@ -2409,6 +2468,7 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
             "--max-total-steps",
             "--max-mem-bytes",
             "--max-code-bytes",
+            "--supported-features",
             "--receipt",
             "--cas",
             "--root",
@@ -2478,6 +2538,15 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
     }
     if let Some(mc) = f.get("--max-code-bytes") {
         constraints.max_code_bytes = Some(parse_u64(mc, "--max-code-bytes")?);
+    }
+    if let Some(sf) = f.get("--supported-features") {
+        let set: BTreeSet<String> = sf
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        constraints.supported_features = Some(set);
     }
     constraints.pinned_receipt_id = f.opt_digest("--receipt")?;
 
@@ -2715,6 +2784,7 @@ mod tests {
             "rv64im_standard_16m",
             "rv64im_bulk_64m",
             "wasm_int",
+            "wasm_simd128",
         ] {
             let (td, mode) = resolve_target_for_admission(ok_target, CanonMemoryMode::Private)
                 .unwrap_or_else(|e| panic!("target '{ok_target}' must be registered: {e}"));
@@ -2725,12 +2795,7 @@ mod tests {
                 "shared_regions memory_mode must fail closed for '{ok_target}'"
             );
         }
-        for bad_target in [
-            "wasm_frame_adapter",
-            "wasm_simd128",
-            "x86_64",
-            "unknown_isa",
-        ] {
+        for bad_target in ["wasm_frame_adapter", "x86_64", "unknown_isa"] {
             let err = resolve_target_for_admission(bad_target, CanonMemoryMode::Private)
                 .expect_err("unrecognized or restricted target must fail closed");
             assert!(
@@ -2777,10 +2842,10 @@ mod tests {
                 CanonMemoryMode::Private,
             ),
             (
-                "unreg_simd",
+                "shared_mem_wasm_simd",
                 "wasm_simd128",
-                "private",
-                CanonMemoryMode::Private,
+                "shared_regions",
+                CanonMemoryMode::SharedRegions,
             ),
             (
                 "unreg_isa",

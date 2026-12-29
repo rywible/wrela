@@ -461,9 +461,17 @@ impl HostCapabilities {
         }
     }
 
+    pub fn wasm_simd_default() -> Self {
+        let mut caps = Self::wasm_private_default();
+        caps.supported_features.insert("simd128".into());
+        caps.supported_obs_models
+            .insert("wasm_simd_step_obs".into());
+        caps
+    }
+
     pub fn rv64_and_wasm_default() -> Self {
         let mut caps = Self::rv64_default();
-        let wasm = Self::wasm_private_default();
+        let wasm = Self::wasm_simd_default();
         caps.supported_arches.extend(wasm.supported_arches);
         caps.supported_abis.extend(wasm.supported_abis);
         caps.supported_features.extend(wasm.supported_features);

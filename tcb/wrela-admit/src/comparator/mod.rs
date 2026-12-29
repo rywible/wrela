@@ -31,11 +31,12 @@ pub use self::inspect::{
     extract_referenced_target_modules, inspect_stdlib_module_sandboxed,
     validate_admit_challenge_source, validate_authored_admit_challenge_source,
     validate_refute_challenge_source, validate_stdlib_module_name,
-    validate_wasm_admit_challenge_source, verify_export_axioms_permitted,
+    validate_wasm_admit_challenge_source, validate_wasm_simd_admit_challenge_source,
+    verify_export_axioms_permitted,
 };
 use self::inspect::{
     verify_adapter_challenge_export, verify_challenge_export, verify_refute_challenge_export,
-    verify_wasm_challenge_export,
+    verify_wasm_challenge_export, verify_wasm_simd_challenge_export,
 };
 #[derive(Clone, Copy)]
 pub(crate) enum ChallengeCheck<'a> {
@@ -50,6 +51,15 @@ pub(crate) enum ChallengeCheck<'a> {
         authored: Option<&'a AuthoredBinding<'a>>,
     },
     WasmApp {
+        beh: &'a CanonBehavior,
+        dep: &'a CanonDeploy,
+        raw_bytes: &'a [u8],
+        artifact_sha256: &'a [u8; 32],
+        cost: &'a CostBound,
+        min_n: u64,
+        max_n: u64,
+    },
+    WasmSimdApp {
         beh: &'a CanonBehavior,
         dep: &'a CanonDeploy,
         raw_bytes: &'a [u8],
@@ -2461,7 +2471,10 @@ pub(crate) fn verify_challenge_and_solution_impl(
             compile_lean_sandboxed(&env, ws.path(), None, "Challenge", &lp)?;
             let mut roots: Vec<&str> = def_names.to_vec();
             roots.extend_from_slice(thm_names);
-            if matches!(ch_check, ChallengeCheck::WasmApp { .. }) {
+            if matches!(
+                ch_check,
+                ChallengeCheck::WasmApp { .. } | ChallengeCheck::WasmSimdApp { .. }
+            ) {
                 roots.push("canonicalBehavior");
                 roots.push("canonicalDeploy");
             }
@@ -2486,6 +2499,24 @@ pub(crate) fn verify_challenge_and_solution_impl(
                     min_n,
                     max_n,
                 } => verify_wasm_challenge_export(
+                    &exp,
+                    beh,
+                    dep,
+                    raw_bytes,
+                    artifact_sha256,
+                    cost,
+                    min_n,
+                    max_n,
+                )?,
+                ChallengeCheck::WasmSimdApp {
+                    beh,
+                    dep,
+                    raw_bytes,
+                    artifact_sha256,
+                    cost,
+                    min_n,
+                    max_n,
+                } => verify_wasm_simd_challenge_export(
                     &exp,
                     beh,
                     dep,

@@ -28,6 +28,8 @@ pub const RV64_OBS_MODEL: &str = "rv64_step_obs";
 pub const RV64_COST_MODEL: &str = "rv64_4axis_cost";
 pub const WASM_OBS_MODEL: &str = "wasm_step_obs";
 pub const WASM_COST_MODEL: &str = "wasm_5axis_cost";
+pub const WASM_SIMD_OBS_MODEL: &str = "wasm_simd_step_obs";
+pub const WASM_SIMD_COST_MODEL: &str = "wasm_simd_6axis_cost";
 pub const WASM_ADAPTER_OBS_MODEL: &str = "wasm_adapter_transport";
 pub const WASM_ADAPTER_COST_MODEL: &str = "wasm_adapter_fixed";
 pub const WASM_STANDARD_MAX_CODE_BYTES: u64 = 1_048_576;
@@ -44,12 +46,14 @@ pub const REGISTERED_TARGET_NAMES: &[&str] = &[
     "rv64im_standard_16m",
     "rv64im_bulk_64m",
     "wasm_int",
+    "wasm_simd128",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisteredTargetKind {
     Rv64(Rv64ElfProfile),
     WasmPrivate,
+    WasmSimdPrivate,
 }
 
 macro_rules! impl_cas_id {
@@ -255,6 +259,19 @@ impl TargetDescriptor {
                 obs_model: WASM_OBS_MODEL.into(),
                 cost_model: WASM_COST_MODEL.into(),
             },
+            "wasm_simd128" => Self {
+                target_arch: "wasm32".into(),
+                isa_profile: "wasm_simd128".into(),
+                mem_profile: "wasm_standard".into(),
+                artifact_format: ARTIFACT_FORMAT_WASM_MODULE_BYTES.into(),
+                guest_abi: "wasm_private_frame".into(),
+                memory_mode: MemoryMode::Private,
+                max_code_bytes: WASM_STANDARD_MAX_CODE_BYTES,
+                max_mem_bytes: WASM_STANDARD_MEM_BYTES,
+                required_engine_features: vec!["simd128".into()],
+                obs_model: WASM_SIMD_OBS_MODEL.into(),
+                cost_model: WASM_SIMD_COST_MODEL.into(),
+            },
             "wasm_frame_adapter" => {
                 return Err(
                     "target 'wasm_frame_adapter' is a restricted host adapter profile and cannot be requested by applications (fail-closed)".into(),
@@ -280,6 +297,10 @@ impl TargetDescriptor {
         Self::for_registered_target("wasm_int").unwrap()
     }
 
+    pub fn wasm_simd128_default() -> Self {
+        Self::for_registered_target("wasm_simd128").unwrap()
+    }
+
     /// Restricted fixed host frame-adapter profile (`wasm_frame_adapter`).
     /// Strictly separated from application targets: NEVER accepted by
     /// `for_registered_target`, `validate_registered_target`, or `AppAdmission`.
@@ -301,6 +322,10 @@ impl TargetDescriptor {
 
     pub fn is_wasm(&self) -> bool {
         self.target_arch == "wasm32" && self.artifact_format == ARTIFACT_FORMAT_WASM_MODULE_BYTES
+    }
+
+    pub fn is_wasm_simd(&self) -> bool {
+        self.is_wasm() && self.isa_profile == "wasm_simd128"
     }
 
     pub fn is_wasm_adapter(&self) -> bool {
@@ -347,6 +372,9 @@ impl TargetDescriptor {
                 if name == "wasm_int" {
                     return Ok(RegisteredTargetKind::WasmPrivate);
                 }
+                if name == "wasm_simd128" {
+                    return Ok(RegisteredTargetKind::WasmSimdPrivate);
+                }
                 return Rv64ElfProfile::from_target(name)
                     .map(RegisteredTargetKind::Rv64)
                     .map_err(|e| e.to_string());
@@ -367,10 +395,12 @@ impl TargetDescriptor {
     pub fn validate_registered(&self) -> Result<Rv64ElfProfile, String> {
         match self.validate_registered_target()? {
             RegisteredTargetKind::Rv64(profile) => Ok(profile),
-            RegisteredTargetKind::WasmPrivate => Err(format!(
-                "target descriptor '{}' is wasm32, not an RV64 ELF profile",
-                self.isa_profile
-            )),
+            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
+                Err(format!(
+                    "target descriptor '{}' is wasm32, not an RV64 ELF profile",
+                    self.isa_profile
+                ))
+            }
         }
     }
 
@@ -449,7 +479,7 @@ impl TargetDescriptor {
                 let (profile, words) = self.decode_rv64_artifact(raw_bytes)?;
                 Ok((Some(profile), words))
             }
-            RegisteredTargetKind::WasmPrivate => {
+            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
                 if self.artifact_format != ARTIFACT_FORMAT_WASM_MODULE_BYTES {
                     return Err(format!(
                         "unsupported artifact_format '{}' for Wasm target",
