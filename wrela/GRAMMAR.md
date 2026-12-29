@@ -1,193 +1,264 @@
-# Wrela language grammar and ABI contract (v2 greenfield)
+# Wrela Canonical Language Grammar and Wire Contract (Frozen Tier 0A)
 
-This document is the authoritative specification for the Wrela v2 surface language, canonical open-world AST, flat-memory RV64IM ABI (`EFFECT_BASE` and `RelocatableFrame`), unified `CostBound`, and Lean `Challenge.lean` interface.
+This document is the authoritative, frozen Tier 0A specification for Wrela's **already-normalized Canonical** declarative grammar, binary TLV wire format (`WRLBEH\0\0` and `WRLDEP\0\0`), structural caps, and content-addressed identity domains (`wrela.behavior` and `wrela.deploy`).
 
-## Lexical grammar
+It is hashed directly into `core_kernel_id` (`tcb/wrela-admit/src/kernel_id.rs`).
 
-- Encoding is UTF-8. Identifiers must be ASCII (`[A-Za-z_][A-Za-z0-9_]*`). Non-ASCII bytes outside `#` / `//` comments are rejected (including inside string literals).
-- Line comments start with `#` or `//` and run to the end of the line. Comments and whitespace do not affect `BehaviorId` or `DeployId`.
-- Integer literals are unsigned 64-bit decimal (`0`, `1024`) or hexadecimal (`0x40000000`).
-- String literals are double-quoted ASCII with `\"`, `\\`, `\n`, `\t` escapes. String labels on clauses are human prose and do not affect `BehaviorId`.
-- Keywords: `spec`, `machine`, `compose`, `deploy`, `defaults`, `input`, `output`, `ensure`, `tie`, `budget`, `steps`, `effects`, `forall`, `exists`, `in`, `param`, `state`, `durable`, `ephemeral`, `invariant`, `effect`, `emit`, `on`, `require`, `pick`, `where`, `next`, `reply`, `reject`, `label`, `any`, `smallest_index`, `largest_index`, `smallest`, `largest`, `true`, `false`, `if`, `then`, `else`, `let`, `old`, `use`, `route`, `expose`, `as`, `max_hops`, `len`, `bit`, `set_bit`, `clear_bit`, `popcount`, `sum`, `count`, `min`, `max`, `log2`, `U64`, `Bool`, `Unit`, `Reject`, `Array`, `Bitset`, `Result`.
-- Contextual keywords: `ok` is contextual (recognized inside `reply ok(...)`, usable as an ordinary identifier elsewhere).
-- Operators and delimiters: `..`, `<=`, `>=`, `==`, `!=`, `<->`, `->`, `&&`, `||`, `<<`, `>>`, `!`, `<`, `>`, `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `=`, `:`, `,`, `.`, `{`, `}`, `(`, `)`, `[`, `]`.
+## 1. Design Principles (Zero Sugar in Tier 0A)
 
-## Surface syntax (EBNF)
+1. **Already-Normalized Surface Syntax:** Tier 0A accepts strictly normalized Canonical source. All authoring sugar (implicit precedence, parenthesis stripping, generics, views, comprehensions, `x'` shorthand, and library expansion) lives outside Tier 0A and must be lowered into Canonical source (with an optional certified elaboration witness) before Tier 0A admission.
+2. **Unambiguous, Injective Unprinting:** Every compound expression and contract clause has fixed explicit delimiters so that TLV unprinting produces a unique canonical token stream with zero precedence-disambiguation logic.
+3. **Strict Domain Separation:**
+   - `wrela.behavior`: pins `wrela/defaults.wrela`, the canonical behavior TLV (`WRLBEH\0\0`), and sorted, deduplicated transitive imported `SpecStdlib` semantic digests. Strictly excludes deploy constraints, comments, whitespace, targets, and `prooflib`.
+   - `wrela.deploy`: pins `BehaviorId` and the canonical deploy TLV (`WRLDEP\0\0`).
+   - Unsupported TLV format values (`!= 1`), unsupported checker versions (`!= 1`), unknown magics, and trailing bytes are rejected unconditionally.
+4. **Differential Parity:** `tcb/wrela-admit/src/canon_roundtrip.rs` (Tier 0A Rust, `#![forbid(unsafe_code)]`, zero third-party crates) is the exact byte-for-byte mirror of `lean/core/WrelaCore/Core/Canonical.lean`, continuously cross-checked by `lean/ci/WrelaCI/Roundtrip.lean`.
+
+## 2. Structural Caps (Frozen)
+
+| Constant | Value | Enforcement |
+|---|---:|---|
+| `CANON_TLV_VERSION` | `1` | Exact `u64` match in both `WRLBEH\0\0` and `WRLDEP\0\0` headers |
+| `CANON_CHECKER_VERSION` | `1` | Exact `u64` match in both headers and `WithinBudgetRv64` |
+| `CANON_MAX_BYTES` | `262_144` (256 KiB) | Maximum byte length for canonical source, behavior TLV, and deploy TLV |
+| `CANON_MAX_DEPTH` | `64` | Maximum syntactic nesting depth for types and expressions |
+| `CANON_MAX_IDENT_LEN` | `128` | Maximum ASCII identifier byte length |
+| `CANON_MAX_STR_LEN` | `4_096` | Maximum unescaped string literal byte length |
+| `CANON_MAX_LIST_LEN` | `1_024` | Maximum element count per TLV list |
+| `CANON_MAX_EFFECTS_PER_STEP` | `64` | Maximum declared effects per transition step |
+
+## 3. Lexical Grammar (`lexCanon`)
+
+- **Encoding:** Strict printable ASCII (`0x20..=0x7E`) plus ASCII whitespace (`0x20`, `0x09`, `0x0A`, `0x0D`) outside comments. Any non-ASCII byte (`>= 0x80`) or control byte outside comments is rejected.
+- **Comments (invariant):** Line comments start with `#` or `//` and extend to `\n` (`0x0A`) or EOF. Whitespace and line comments are stripped by the lexer and never alter the token stream, `BehaviorId`, or `DeployId`.
+- **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`, length `1..=128`. The 13 floating-point keywords (`NaN`, `nan`, `NAN`, `inf`, `Inf`, `INF`, `Infinity`, `f32`, `f64`, `F32`, `F64`, `float`, `double`) are unconditionally rejected. Emitted as `WTok::Word(sha256(ident_bytes))`.
+- **Integer literals:** Unsigned 64-bit decimal (`[0-9]+`) or hexadecimal (`0x[0-9a-fA-F]+` / `0X[0-9a-fA-F]+`) fitting in `0..=2^64-1`. All floating-point literals (`3.14`, `.5`, `1e5`, `1e-3`, `0x1p2`) and invalid suffixes (`123abc`) are rejected; `0..n` range punctuation (`..`) is permitted. Emitted as `WTok::Num(u64)`.
+- **String literals:** Double-quoted printable ASCII (`0x20..=0x7E`) supporting escapes `\"`, `\\`, `\n`, `\t`. Unterminated strings or invalid escapes are rejected. Emitted as `WTok::Str(sha256(unescaped_bytes))`.
+- **Operators & Punctuation (aligned with `WrelaCore.Grammar`):**
+  - Binary operator codes (`WTok::Op(code)`):
+    - `0: <->`, `1: ->`, `2: ||`, `3: &&`, `4: ==`, `5: !=`, `6: <`, `7: <=`, `8: >`, `9: >=`,
+    - `10: |`, `11: ^`, `12: &`, `13: <<`, `14: >>`, `15: +`, `16: -`, `17: *`, `18: /`, `19: %`.
+  - Multi-char punctuation (`WTok::Pun(code)`): `1: ..`, `2: ::`, `3: +-`.
+  - Single-char punctuation (`WTok::Pun(ascii_byte)`): `!`, `~`, `=`, `:`, `,`, `.`, `;`, `{`, `}`, `(`, `)`, `[`, `]`, `'`.
+
+## 4. Normalized Surface Grammar (EBNF)
 
 ```ebnf
-file         ::= (pure_spec | machine_spec | compose_spec | deploy_block)+
+file        ::= "canonical" behavior_decl deploy_block?
 
-pure_spec    ::= "spec" IDENT "{" pure_item* "}"
-pure_item    ::= input_decl
-               | output_decl
-               | require_clause
-               | ensure_clause
-               | tie_clause
-               | budget_clause
-               | label_clause
+behavior_decl ::= pure_decl | transition_decl | birel_decl | compose_decl
 
-input_decl   ::= "input" IDENT ":" type_expr
-output_decl  ::= "output" IDENT ":" type_expr
-require_clause ::= "require" expr
-ensure_clause::= "ensure" expr
-tie_clause   ::= "tie" ("any" | "smallest_index" | "largest_index")
-budget_clause::= "budget" "steps" "<=" budget_expr
-               | "budget" "effects" "<=" INT
-label_clause ::= "label" STRING
+pure_decl   ::= "pure" IDENT "(" param_list? ")" "->" type_expr "{"
+                  "dom" expr ";"
+                  "accept" "iff" expr ";"
+                  "ensure" expr ";"
+                  "tie" tie_policy ";"
+                "}"
 
-machine_spec ::= "machine" IDENT "{" machine_item* "}"
-machine_item ::= param_decl
-               | state_decl
-               | effect_decl
-               | invariant_cl
-               | on_handler
-               | budget_clause
-               | label_clause
+transition_decl ::= "transition" IDENT "{"
+                      state_decl*
+                      handler_decl*
+                      invariant_cl*
+                      conserve_cl*
+                      release_cl*
+                    "}"
 
-param_decl   ::= "param" IDENT ":" "U64" "=" INT
-state_decl   ::= "state" ("durable" | "ephemeral") IDENT ":" type_expr ("=" expr)?
-effect_decl  ::= "effect" IDENT "(" param_list? ")"
-invariant_cl ::= "invariant" expr
-on_handler   ::= "on" IDENT "(" param_list? ")" "->" "Result" "<" type_expr "," "Reject" ">" "{" handler_stmt* "}"
-param_list   ::= IDENT ":" type_expr ("," IDENT ":" type_expr)*
-handler_stmt ::= "require" expr
-               | "pick" IDENT "in" expr ".." expr "where" expr ("tie" ("any" | "smallest" | "largest"))?
-               | "next" lvalue "=" expr
-               | "emit" IDENT "(" expr_list? ")"
-               | "reply" ("ok" "(" expr? ")" | "reject")
-               | label_clause
+state_decl  ::= "state" durability IDENT ":" type_expr "=" expr ";"
+durability  ::= "durable" | "ephemeral" | "secret"
 
-lvalue       ::= IDENT ("[" expr "]")?
-expr_list    ::= expr ("," expr)*
+handler_decl ::= "on" IDENT "(" param_list? ")" "->" "Result" "<" type_expr "," type_expr ">" "{"
+                   "dom" expr ";"
+                   "accept" "iff" expr ";"
+                   "changes" "only" ident_list? ";"
+                   "emit" effect_call_list? ";"
+                   "ensure" expr ";"
+                 "}"
 
-compose_spec ::= "compose" IDENT "{" compose_item* "}"
-compose_item ::= "use" IDENT ":" IDENT
-               | "route" IDENT "." IDENT "(" ident_list? ")" "->" IDENT "." IDENT "(" ident_list? ")"
-               | "expose" "on" IDENT "(" param_list? ")" "->" IDENT "." IDENT "(" ident_list? ")"
-               | "expose" "effect" IDENT "." IDENT ("as" IDENT)?
-               | "invariant" expr
-               | "max_hops" INT
-               | budget_clause
-               | label_clause
-ident_list   ::= IDENT ("," IDENT)*
+effect_call ::= IDENT "(" expr_list? ")"
+invariant_cl ::= "invariant" expr ";"
+conserve_cl ::= "conserve" expr ";"
+release_cl  ::= "release" IDENT "on" IDENT "when" expr "reveal" expr ";"
 
-deploy_block ::= "deploy" IDENT "{" budget_clause* "}"
+birel_decl  ::= "birel" IDENT "(" IDENT ":" type_expr "<->" IDENT ":" type_expr ")" "{"
+                  "dom_fwd" expr ";"
+                  "dom_inv" expr ";"
+                  "canon_a" expr ";"
+                  "canon_b" expr ";"
+                  "rel" expr ";"
+                "}"
 
-type_expr    ::= "U64"
-               | "Bool"
-               | "Unit"
-               | "Array" "<" "U64" ">" "[" dim_expr (".." dim_expr)? "]"
-               | "Bitset" "<" dim_expr ">"
-dim_expr     ::= INT | IDENT
+compose_decl ::= "compose" IDENT "{"
+                   child_decl*
+                   route_decl*
+                   invariant_cl*
+                 "}"
 
-budget_expr  ::= budget_term ("+" budget_term)*
-budget_term  ::= INT ("/" INT)? "*" "len" "(" IDENT ")" ("*" "len" "(" IDENT ")")?
-               | INT "*" "log2" "(" "len" "(" IDENT ")" ")"
-               | INT
+child_decl  ::= "child" IDENT ":" STRING_64HEX ";"
+route_decl  ::= "route" IDENT "." IDENT "->" IDENT "." IDENT ";"
 
-expr         ::= iff_expr
-iff_expr     ::= imp_expr ("<->" imp_expr)*
-imp_expr     ::= or_expr ("->" or_expr)*
-or_expr      ::= and_expr ("||" and_expr)*
-and_expr     ::= cmp_expr ("&&" cmp_expr)*
-cmp_expr     ::= bitor_expr (("==" | "!=" | "<=" | ">=" | "<" | ">") bitor_expr)?
-bitor_expr   ::= bitxor_expr ("|" bitxor_expr)*
-bitxor_expr  ::= bitand_expr ("^" bitand_expr)*
-bitand_expr  ::= shift_expr ("&" shift_expr)*
-shift_expr   ::= add_expr (("<<" | ">>") add_expr)*
-add_expr     ::= mul_expr (("+" | "-") mul_expr)*
-mul_expr     ::= unary_expr (("*" | "/" | "%") unary_expr)*
-unary_expr   ::= "!" unary_expr
-               | "forall" IDENT "in" expr ".." expr ":" expr
-               | "exists" IDENT "in" expr ".." expr ":" expr
-               | "if" expr "then" expr "else" expr
-               | "let" IDENT "=" expr "in" expr
-               | primary_expr
-primary_expr ::= INT
-               | "true" | "false"
-               | "len" "(" IDENT ")"
-               | "old" "(" IDENT ("[" expr "]")? ")"
-               | "bit" "(" expr "," expr ")"
-               | "set_bit" "(" expr "," expr ")"
-               | "clear_bit" "(" expr "," expr ")"
-               | "popcount" "(" expr ")"
-               | "min" "(" expr "," expr ")"
-               | "max" "(" expr "," expr ")"
-               | "sum" "(" IDENT ("." IDENT)? ")"
-               | "sum" "(" IDENT "in" expr ".." expr ":" expr ")"
-               | "count" "(" IDENT "in" expr ".." expr ":" expr ")"
-               | IDENT ("." IDENT)? ("[" expr "]")?
-               | "(" expr ")"
+deploy_block ::= "deploy" "{"
+                   "checker_version" UINT ";"
+                   "target" IDENT ";"
+                   "budget" "steps" "<=" UINT "/" UINT "*" "n"
+                     "+" UINT "*" "log2" "(" "n" ")"
+                     "+" UINT "*" "n" "^" "2"
+                     "+" UINT ";"
+                   "max_effects" "<=" UINT ";"
+                   "max_mem_bytes" "<=" UINT ";"
+                   "memory_mode" memory_mode ";"
+                   constraint_cl*
+                 "}"
+
+memory_mode ::= "private" | "shared_regions"
+constraint_cl ::= "constraint" IDENT "=" STRING ";"
+
+tie_policy  ::= "any" | "smallest" | "largest" | "lexicographic" | "unique"
+param_list  ::= param ("," param)*
+param       ::= IDENT ":" type_expr
+ident_list  ::= IDENT ("," IDENT)*
+expr_list   ::= expr ("," expr)*
+effect_call_list ::= effect_call ("," effect_call)*
+
+type_expr   ::= "Unit" | "Bool" | "U8" | "U64" | "I64" | "Int" | "Rat"
+              | "BitVec" "<" UINT ">"
+              | "Seq" "<" type_expr ">" "[" UINT ".." UINT "]"
+              | "Map" "<" type_expr "," type_expr ">" "[" UINT "]"
+              | "Result" "<" type_expr "," type_expr ">"
+              | "Option" "<" type_expr ">"
+              | "linear" type_expr
+              | "secret" type_expr
+              | IDENT
+
+expr        ::= "(" ")"
+              | "true" | "false"
+              | UINT
+              | "i64" "(" "-"? UINT ")"
+              | "rat" "(" "-"? UINT "/" UINT ")"
+              | STRING
+              | IDENT
+              | "old" "(" IDENT ")"
+              | "next" "(" IDENT ")"
+              | expr "." IDENT
+              | expr "[" expr "]"
+              | IDENT "(" expr_list? ")"
+              | "(" unop expr ")"
+              | "(" expr binop expr ")"
+              | "let" "(" IDENT "=" expr ")" "in" "(" expr ")"
+              | "if" "(" expr ")" "then" "(" expr ")" "else" "(" expr ")"
+              | "match" "(" expr ")" "{" match_arm+ "}"
+              | quant_kind "(" IDENT "in" expr ".." expr ":" expr ")"
+
+match_arm   ::= IDENT "(" ident_list? ")" "->" expr ";"
+quant_kind  ::= "forall" | "exists" | "sum" | "count"
+unop        ::= "!" | "-" | "~"
+binop       ::= "<->" | "->" | "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">="
+              | "|" | "^" | "&" | "<<" | ">>" | "+" | "-" | "*" | "/" | "%"
 ```
 
-## Automatic constitutional checks (inherent in `Challenge.lean`)
+Note: Authored `x'` post-state references normalize strictly to `next(x)` in Canonical syntax. Adjacent closing angle brackets in nested parameterized types (e.g., `Map<U64, BitVec<64> >[256]`) are separated by whitespace so `>>` remains unambiguously the right-shift operator.
 
-Every spec is checked automatically with zero `expect` boilerplate:
+## 5. Binary TLV Wire Format (`WRLBEH\0\0` and `WRLDEP\0\0`)
 
-1. **Pointwise non-vacuity (pure specs):** `(∃ inp, pureDomain def inp) ∧ (∀ inp, pureDomain def inp → ∃ out, out.length = def.outWords ∧ ¬ denotePureValid def inp out)`. Blocks empty domains, unsatisfiable `require` preconditions, always-true specs, and partial "accept-everything on `n > 1`" loopholes.
-2. **Per-handler non-vacuity (machines and compositions):** every individual `on` handler (or `expose on` handler) must have at least one valid state where it accepts (`status = 0`), when guarded by `require`/`pick` at least one valid state where it rejects (`status = 1`), and at least one forbidden output. Blocks dead handlers.
-3. **Exact effect order and zero effects on rejection (`exact_effect_order`, `atomic_snapshot`):** on any `machine` or `compose` handler, accepted calls emit the exact evaluated effect sequence in declared order; rejected calls (including routed child rejections or hop overflow) leave all state unchanged and emit `[]`.
-4. **Dead guards and budgets:** literal `false`, contradictory constants, zero step budgets (`steps <= 0`), empty constant ranges, unrouted/unexposed child effects in `compose`, and dual inline+`deploy` budgets are rejected at `check-spec`.
+All fixed-width integers are **little-endian**. Zero trailing bytes are permitted after the root structure.
 
-## Separate `BehaviorId` and `DeployId`
+### Primitive Encodings
 
-- `BehaviorId` hashes `wrela/defaults.wrela` plus the canonical AST of the target `spec`, `machine`, or `compose` block (for `compose`, incorporating each referenced child machine's `BehaviorId`, never child binary hashes), strictly excluding comments, whitespace, `label` prose, `budget` clauses, and `deploy` blocks.
-- `DeployId` hashes `BehaviorId` plus the normalized effective `budget` (`steps` and `effects`) and `deploy` constraints.
+- `u8`: 1 byte.
+- `bool`: `u8` (`0x00` = `false`, `0x01` = `true`; any value `>= 2` rejected).
+- `u32`: 4-byte little-endian unsigned integer.
+- `u64`: 8-byte little-endian unsigned integer.
+- `i64`: 8-byte little-endian two's-complement signed integer.
+- `Ident`: `u32` byte length `1..=128` + ASCII bytes matching `[A-Za-z_][A-Za-z0-9_]*` and not in the 13 forbidden float keywords.
+- `Str`: `u32` byte length `0..=4096` + bytes each in `{0x09, 0x0A} ∪ [0x20, 0x7E]`.
+- `Hex64`: `u32` length `64` + 64 lowercase hex ASCII bytes `[0-9a-f]`.
+- `List<T>`: `u32` count (`<= 1024`) + `count` encoded elements.
 
-## Unified Canonical Lean `WrelaSpec`
+### `CanonType` Tag Table (`u8`)
 
-`Wrela.Semantics` defines pure mathematical spec semantics with zero dependence on RISC-V:
+| Tag | Variant | Payload |
+|---:|---|---|
+| `0` | `Unit` | — |
+| `1` | `Bool` | — |
+| `2` | `U8` | — |
+| `3` | `U64` | — |
+| `4` | `I64` | — |
+| `5` | `Int` | — |
+| `6` | `Rat` | — |
+| `7` | `BitVec` | `width: u64` (`1 <= width <= 256`) |
+| `8` | `Seq` | `elem: Type`, `min: u64`, `max: u64` (`min <= max`) |
+| `9` | `Map` | `key: Type`, `val: Type`, `max_cap: u64` (`1 <= max_cap`) |
+| `10` | `Result` | `ok: Type`, `err: Type` |
+| `11` | `Option` | `inner: Type` |
+| `12` | `Named` | `name: Ident` |
+| `13` | `Linear` | `inner: Type` |
+| `14` | `Secret` | `inner: Type` |
 
-- Positional (de Bruijn) `WExpr` / `WPred` AST with total `evalExpr`, `evalPred`, computable `evalPredBool`, and proved `evalPredBool_eq_true_iff`.
-- Arithmetic semantics on `U64 = BitVec 64`: modular `+`, `-`, `*`; total unsigned `/` (`a / 0 = 0`) and `%` (`a % 0 = a`); bitwise `&`, `|`, `^`, `<<` / `>>` (shift amount mod 64); unsigned `min` and `max`.
-- Three unified `WrelaSpec` constructors:
-  - `WrelaSpec.pure (def : PureSpecDef)`
-  - `WrelaSpec.machine (def : MachineSpecDef)`
-  - `WrelaSpec.compose (def : ComposeSpecDef)` (deterministic depth-first bounded routing with `maxHops <= 16` and atomic product-state rollback)
+### `CanonExpr` Tag Table (`u8`)
 
-## Flat-memory RV64IM ABI
+| Tag | Variant | Payload |
+|---:|---|---|
+| `0` | `UnitLit` | — |
+| `1` | `BoolLit` | `b: bool` |
+| `2` | `U64Lit` | `v: u64` |
+| `3` | `I64Lit` | `v: i64` |
+| `4` | `RatLit` | `num: i64`, `den: u64` (`den >= 1`, `gcd(|num|, den) == 1`, `num == 0 -> den == 1`) |
+| `5` | `StrLit` | `s: Str` |
+| `6` | `Var` | `name: Ident` |
+| `7` | `Old` | `name: Ident` |
+| `8` | `Next` | `name: Ident` |
+| `9` | `Field` | `base: Expr`, `field: Ident` |
+| `10` | `Index` | `base: Expr`, `idx: Expr` |
+| `11` | `Call` | `func: Ident`, `args: List<Expr>` |
+| `12` | `UnOp` | `op: u8` (`0=!, 1=-, 2=~`), `arg: Expr` |
+| `13` | `BinOp` | `op: u8` (`0..=19`), `lhs: Expr`, `rhs: Expr` |
+| `14` | `Let` | `var: Ident`, `val: Expr`, `body: Expr` |
+| `15` | `If` | `cond: Expr`, `then_e: Expr`, `else_e: Expr` |
+| `16` | `Match` | `scrut: Expr`, `arms: List<(Ident, List<Ident>, Expr)>` (`arms.len >= 1`) |
+| `17` | `Quant` | `kind: u8` (`0=forall, 1=exists, 2=sum, 3=count`), `var: Ident`, `lo: Expr`, `hi: Expr`, `body: Expr` |
 
-- `CODE_BASE    = 0x80000000` (RX program words, max 1020 instructions = 4080 bytes)
-- `START_ADDR   = 0x80000ff0` (RX ELF64 entry shim)
-- `HALT_ADDR    = 0x80001000` (RX return and exit trampoline)
-- `ELF_RO_BASE  = 0x3ffff000` (`PF_R` read-only ELF header and init register table page)
-- `RAM_BASE     = 0x40000000` (`PF_R | PF_W` RW data segment, 64 KiB total: `0x40000000..0x40010000`)
-- `IN_BASE      = 0x40000000` (`0x40000000..0x40003fff`, up to 2048 `U64` words; total input words capped at `MAX_ARRAY_LEN = 1024`)
-- `OUT_BASE     = 0x40004000` (`0x40004000..0x40005fff`, up to 1024 `U64` words)
-- `EFFECT_BASE  = 0x40006000` (`0x40006000..0x40007fff`, up to `MAX_EFFECTS = 64` canonical `EffectRecord`s of 4 `U64` words each: `(tag, arg0, arg1, arg2)`)
-- `SCRATCH_BASE = 0x40008000` (`0x40008000..0x4000ffff`, `INIT_SP = 0x4000fff0`)
-- `RAM_END      = 0x40010000` (exclusive upper bound of valid RW memory)
+### Behavior TLV (`WRLBEH\0\0`)
 
-### Calling conventions
+1. `magic`: 8 bytes `b"WRLBEH\0\0"`
+2. `tlv_version`: `u64 = 1`
+3. `checker_version`: `u64 = 1`
+4. `kind`: `u8`:
+   - `0` (`pure`): `name: Ident`, `params: List<(Ident, Type)>` (distinct parameter names), `ret: Type`, `dom: Expr`, `accept: Expr`, `ensure: Expr`, `tie: u8` (`0=any, 1=smallest, 2=largest, 3=lexicographic, 4=unique`).
+   - `1` (`transition`): `name: Ident`, `states: List<(durability: u8, name: Ident, ty: Type, init: Expr)>` (distinct state names), `handlers: List<Handler>` (distinct handler names), `invariants: List<Expr>`, `conserves: List<Expr>`, `releases: List<(name: Ident, handler: Ident, when_e: Expr, reveal_e: Expr)>`, where `Handler` = `(name: Ident, params: List<(Ident, Type)>` [distinct parameter names]`, ok_ty: Type, err_ty: Type, dom: Expr, accept: Expr, changes: List<Ident>, emits: List<(Ident, List<Expr>)>, ensure: Expr)` and `durability` ∈ `{0=durable, 1=ephemeral, 2=secret}`.
+   - `2` (`birel`): `name: Ident`, `a_name: Ident`, `a_ty: Type`, `b_name: Ident` (`a_name != b_name`), `b_ty: Type`, `dom_fwd: Expr`, `dom_inv: Expr`, `canon_a: Expr`, `canon_b: Expr`, `rel: Expr`.
+   - `3` (`compose`): `name: Ident`, `children: List<(alias: Ident, behavior_id_hex: Hex64)>` (distinct child aliases), `routes: List<(src: Ident, eff: Ident, dst: Ident, cmd: Ident)>`, `invariants: List<Expr>`.
 
-- **Pure (`WrelaSpec.pure`):**
-  - Inputs: `x1=haltAddr`, `x2=spInit`, `x10=inBase` (all input arrays concatenated contiguously), `x11..x15 = arrayLengths ++ scalars` (at most 5 total), `x16=outBase`, others `0`.
-  - Outputs: when `outIsArray = false` (`outWords = 1`), scalar result in `x10`; when `outIsArray = true`, `outWords` little-endian `U64` words at `outBase[0..outWords]`.
-- **Machine and Compose (`WrelaSpec.machine`, `WrelaSpec.compose`):**
-  - Inputs: `x1=haltAddr`, `x2=spInit`, `x10=inBase` (initial flattened state words), `x11=st.length`, `x12=cmd`, `x13=a0`, `x14=a1`, `x15=a2`, `x16=outBase`, `x17=effectBase`, others `0`.
-  - Outputs: `x10=status` (`0=ok`, `1=reject`), `x11=reply`, `x12=effect_count` (`<= maxEffects`), `outBase[0..stateLen]`, and `effectBase[0..4*effect_count]` (`(tag, arg0, arg1, arg2)` per record).
-- **Relocatable frame (`RelocatableFrame`):**
-  - `Wrela.Constitution.Bridge` defines `RelocatableFrame { codeBase, inBase, outBase, effectBase, scratchBase, haltAddr, spInit }`, `standardFrame`, `TotalCorrectAtFrame`, `TotalCorrect := TotalCorrectAtFrame standardFrame`, `RelocatableContract`, and `relocatable_call_lemma` for assume-guarantee modular composition.
+### Deploy TLV (`WRLDEP\0\0`)
 
-## Unified Monotone `CostBound`
+1. `magic`: 8 bytes `b"WRLDEP\0\0"`
+2. `tlv_version`: `u64 = 1`
+3. `checker_version`: `u64 = 1`
+4. `target`: `Ident`
+5. `step_budget`: `(lin_num: u64, lin_den: u64, log_mul: u64, quad_mul: u64, const_val: u64)` with `lin_den >= 1`
+6. `max_effects`: `u64`
+7. `max_mem_bytes`: `u64`
+8. `memory_mode`: `u8` (`0 = private`, `1 = shared_regions`)
+9. `extra_constraints`: `List<(key: Ident, val: Str)>` (keys strictly ascending by ASCII byte order, no duplicates).
 
-Every RV64IM instruction belongs to one of four disjoint hardware classes (`alu`, `mem`, `branch`, `mulDiv`).
+## 6. Content-Addressed Identities (`wrela.behavior` and `wrela.deploy`)
 
-- `AxisBound { linNum, linDen, logMul, quadMul, constVal }` (`1 <= linDen`), evaluated at `n` as:
-  `ceilDiv (linNum * n) linDen + logMul * natLog2 n + quadMul * n * n + constVal`
-  where `natLog2 0 = 0`, `natLog2 n = Nat.log2 n` for `n >= 1`, and `ceilDiv num den = (num + den - 1) / den`.
-- `CostBound { alu, mem, branch, mulDiv : AxisBound }` (`CostBound.valid` requires `1 <= linDen` on all four axes).
-- CLI `--cost` accepts:
-  - 8-field linear shorthand CSV (`a1,a0,m1,m0,b1,b0,md1,md0` -> `linDen=1, logMul=0, quadMul=0`),
-  - 20-field full CSV (`alu_num,alu_den,alu_log,alu_quad,alu_const,...`),
-  - named syntax (`alu=3/2*n+4,mem=1*n+0,branch=1*n+2,mul_div=0`, also supporting `*log2(n)` and `*n^2`).
+Using the domain-separated SHA-256 framing in `tcb/wrela-admit/src/sha256.rs` (`update_domain(tag)` = `0x00 || u64_be(len) || tag`, `update_len_prefixed(bs)` = `0x01 || u64_be(len) || bs`):
 
-## Lean `Challenge.lean` contract
-
-- `definition_names = ["candidateWords", "candidateCostBound"]`
-- `theorem_names = ["candidate_words_exact", "candidate_cost_exact", "candidate_total_correct", "candidate_budget_ok", "spec_non_vacuous"]`
-- `permitted_axioms = ["propext", "Quot.sound", "Classical.choice"]`
-- `candidateCostBound : Wrela.Constitution.CostBound`
-- `candidate_total_correct : Wrela.Constitution.TotalCorrect <spec> candidateWords candidateCostBound`
-- `candidate_budget_ok : Wrela.Constitution.WithinBudget <spec> candidateCostBound`
-- `spec_non_vacuous : Wrela.Constitution.NonVacuous <spec>`
+- **`BehaviorId` (`wrela.behavior`):**
+  ```text
+  SHA-256(
+    update_domain("wrela.behavior"),
+    update_len_prefixed(defaults_bytes),
+    update_len_prefixed(behavior_tlv_bytes),
+    for d in sorted_dedup(imported_semantic_digests):
+      update_len_prefixed(d.bytes_32)
+  )
+  ```
+  (Imported semantic digests are sorted lexicographically and deduplicated so repeated imports yield the exact same `BehaviorId`.)
+- **`DeployId` (`wrela.deploy`):**
+  ```text
+  SHA-256(
+    update_domain("wrela.deploy"),
+    update_len_prefixed(behavior_id.bytes_32),
+    update_len_prefixed(deploy_tlv_bytes)
+  )
+  ```

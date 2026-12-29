@@ -6,13 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wrela_admit::cas::{
-    CasStore, CompositionStyle, IsaProfile, VerifiedProoflibRecord, classify_rv64_niche,
-};
+use wrela_admit::cas::{CasStore, VerifiedProoflibRecord};
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_policy::challenge::StdlibMount;
 use wrela_policy::scratch::{TempDirGuard, reject_path_overlapping_cas};
-use wrela_spec::{CheckedSpec, check_bytes};
+use wrela_spec::{BehaviorId, CheckedSpec, DeployId, check_bytes};
 
 static CLI_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -23,18 +21,18 @@ pub fn next_tmp_seq() -> u64 {
 pub fn print_help() {
     println!(
         "\
-wrela — Verified RV64IM gatekeeper and CLI (v3/v4/v5 pure-verified .cas/)
+wrela — Verified RV64IM gatekeeper and CLI (pure-verified .cas/)
 
 USAGE:
   wrela <SUBCOMMAND> [OPTIONS]
 
 SUBCOMMANDS:
   check-spec <spec.wrela> [--zoom summary|full] [--json] [--root <dir>]
-      Parse, typecheck, and render Zoomable Controlled-English audit ([PROVED]/[ASSUMED]/[CRITIC]) or Canonical v4 metadata.
+      Parse, typecheck, and render canonical spec metadata or Zoomable Controlled-English audit ([PROVED]/[ASSUMED]/[CRITIC]).
   expand <spec.wrela> [--out-dir <dir>] [--stdlib-dir <dir>] [--root <dir>] [--json]
-      Deterministically expand Wrela v4 authoring syntax into Canonical v4 source, TLVs, source map, import lock, elaboration witness, and obligations.
+      Deterministically expand authored Wrela syntax into canonical source, TLVs, source map, import lock, elaboration witness, and obligations.
   emit-challenge (--spec <spec.wrela> | --authored <spec.wrela>) --bin <prog.bin> --cost <bound> [--stdlib-dir <dir>] [--out <Challenge.lean>] [--canonical-out <file>] [--derivation-out <file>] [--min-n <u64>] [--max-n <u64>] [--root <dir>] [--json]
-      Emit deterministic Challenge.lean for an authored v4 (with ElabWitness), Canonical v4, or legacy v2/v3 specification.
+      Emit deterministic Challenge.lean for an authored (with ElabWitness) or canonical specification.
   probe <spec.wrela> [--emit-lean] [--max-steps <k>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Run Z3 adversarial edge-case prober in ephemeral .scratch/ (zero leftover files).
   imply <spec.wrela> [--emit-lean] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
@@ -46,40 +44,31 @@ SUBCOMMANDS:
         [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
       Compare two verified specs or RV64 binaries side-by-side over identical seeded traces.
   kernel-id [--root <dir>] [--json]
-      Compute domain-separated SHA-256 core_kernel_identity_digest (wrela.kernel_id.v4) over the Tier 0A TCB.
+      Compute domain-separated SHA-256 core_kernel_identity_digest (wrela.kernel_id) over the Tier 0A TCB.
   capabilities [--warm-cache] [--cas <dir>] [--root <dir>] [--json]
       Report toolchain availability, binary SHA-256 digests, kernel_id, verified Stage-2 compiler, spec stdlib, prooflib, and checkers.
-  compile (<spec.wrela> | --spec <spec.wrela>) [--compiler <cmd>] [--admit] [--promote] [--strict-5d]
-        [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
-      Compile via verified Stage-2 C.bin in .cas/heads/compiler (admitting directly without per-program Lean)
-      or invoke an external Stage-1 compiler via --compiler into --out or ephemeral .scratch/.
+  compile (<spec.wrela> | --spec <spec.wrela>) [--compiler <cmd>] [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
+      Compile via verified Stage-2 C.bin in .cas/heads/compiler or invoke an external Stage-1 compiler via --compiler into --out or ephemeral .scratch/.
   admit (--spec <spec.wrela> [--canonical-only] | --authored <spec.wrela> --derivation <derivation.json> [--spec <canonical.wrela>] [--stdlib-dir <dir>] [--import-src <pkg=file>]...)
         --bin <prog.bin> --cost <bound>
         [--solution-lean <file> | --solution-export <file>]
-        [--checker root|<k1_hash>] [--proof-payload <csv>]
         [--composition-style <standalone|modular|fused>] [--promote] [--strict-5d]
         [--prooflib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
-      Verify candidate via parallel 6-kernel comparator (or verified K1 checker) and admit into .cas/ (authored_certified when --authored + --derivation pass 6-kernel witness verification).
+      Verify canonical or authored candidate via parallel 6-kernel comparator and admit into .cas/ (authored_certified when --authored + --derivation pass 6-kernel witness verification).
   admit-checker --bin <k1.bin> --cost <bound> --solution-lean <file>
         [--cas <dir>] [--root <dir>] [--json]
       Verify a Stage-2 fast checker (CheckerSound) across 6/6 kernels and admit into .cas/heads/checker/.
   admit-compiler --bin <C.bin> --cost <bound> --solution-lean <file>
         [--name <name>] [--cas <dir>] [--root <dir>] [--json]
       Verify a Stage-2 self-hosted compiler (CompilerSound) across 6/6 kernels and admit into .cas/heads/compiler.
-  refute --spec <spec.wrela> (--solution-lean <file> | --solution-export <file>)
-        [--prooflib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
-      Verify a SpecImpossible refutation proof across 6/6 kernels and admit into .cas/heads/refutation/.
-  lift-receipt (--v2-receipt <digest> | --receipt <digest>) --spec <spec.wrela>
-        [--trusted-source-kernel-id <64-hex>]... [--cas <dir>] [--root <dir>] [--json]
-      Lift an attested prior-epoch verified v2 receipt to v3 via 6/6-kernel totalCorrect_v2_to_v3 into .cas/heads/lift/.
   promote --spec <spec.wrela> --receipt <digest> [--critic-eval <eval.json>] [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
       Promote a verified receipt to .cas/heads/app/<behavior_id> under monotone dominance (and optional statistical critic gate).
-  run --spec <spec.wrela> [--receipt <digest>] [--allow-lifted]
+  run --spec <spec.wrela> [--receipt <digest>]
       (--input <csv> [--input2 <csv>] | --inputs <a;b;...> | --state <csv>)
       [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]
       [--cmd <u64|handler>] [--out-words <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Execute ONLY verified binaries from .cas/ (including lifted heads) on qemu-riscv64.
+      Execute ONLY verified binaries from .cas/ on qemu-riscv64.
   serve --spec <spec.wrela> --caps <caps.json>
       [--receipt <digest>] [--shadow <spec>[@<receipt_id>]]... [--secret-fields <idx_csv>]
       [--state-file <state.json>] [--init-state <csv>] [--out-log <effects.ndjson>]
@@ -94,7 +83,7 @@ SUBCOMMANDS:
        | --cluster --nodes <N> --faulty <f> --ticks <T> [--seed <u64>] [--consistency <model>] [--spec <file> | --bin <file>]
        | --extern-sim --bin <worker.bin> [--seed <u64>] [--steps <n>])
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Deterministic simulation tester (single-node, v4 multi-node BFT/causal cluster, or v3 Postgres/RabbitMQ fault sim).
+      Deterministic simulation tester (single-node, multi-node BFT/causal cluster, or Postgres/RabbitMQ fault sim).
   diff-shadow [--telemetry-dir <dir>] [--shadow <id>]
       [--primary-run <dir|file> --shadow-run <dir|file>]
       [--primary-spec <spec.wrela> --shadow-spec <spec.wrela> --events <events.ndjson>]
@@ -111,9 +100,9 @@ SUBCOMMANDS:
       [--prooflib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
       Run fast single-kernel Lean statement + axiom verification against Challenge.lean (< 2.5s).
   ls [--cas <dir>] [--spec <spec.wrela>] [--root <dir>] [--json]
-      List verified heads (app, archive, refutation, lift, checker, compiler, stdlib, prooflib) and Pareto frontiers.
+      List verified heads (app, archive, checker, compiler, stdlib, prooflib) and Pareto frontiers.
   inspect <digest_or_slot> [--cas <dir>] [--root <dir>] [--json]
-      Verify and display a head slot (app/<id>, archive/<id>, refutation/<id>, lift/<id>, checker/<id>, compiler, stdlib, prooflib) or digest.
+      Verify and display a head slot (app/<id>, archive/<id>, checker/<id>, compiler, stdlib, prooflib) or digest.
   distill --lib <Lib.lean> --baseline <s1:p1,s2:p2,...>
       --refactored <s1:p1[,s2:p2] | s1:b1:cost1:p1,...>
       [--append] [--jobs <n>] [--dry-run] [--cas <dir>] [--root <dir>] [--json]
@@ -122,9 +111,7 @@ SUBCOMMANDS:
       Display active verified Lean proof library DAG (.cas/heads/prooflib).
   stdlib [show|install|resolve] [--cas <dir>] [--root <dir>] [--json]
       Inspect, install, or resolve transitive import closures over curated .wrela spec packages (.cas/heads/stdlib).
-  migrate-stdlib-heads [--cas <dir>] [--root <dir>] [--json]
-      Run locked, crash-recoverable migration of legacy proof library .cas/heads/stdlib -> .cas/heads/prooflib.
-  eval-compiler --compiler <cmd> [--seed <u64>] [--count <n>] [--suite core|full|v1|v2] [--scratch-dir <dir>]
+  eval-compiler --compiler <cmd> [--seed <u64>] [--count <n>] [--suite core|full] [--scratch-dir <dir>]
       [--admit] [--deterministic-tests] [--cas <dir>] [--root <dir>] [--json]
       Evaluate a compiler in ephemeral .scratch/ on fresh held-out procedurally generated .wrela specs.
   gc [--cas <dir>] [--root <dir>] [--dry-run] [--json]
@@ -297,15 +284,44 @@ pub fn load_and_check_spec(
     let defaults_bytes = read_defaults_bytes(root)?;
     let spec_bytes = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
-    if wrela_spec::canonical_v4::is_canonical_v4_source(&spec_bytes) {
+    if wrela_spec::canonical::is_canonical_source(&spec_bytes) {
         return Err(format!(
-            "spec {} uses canonical_v4 syntax and cannot be loaded through legacy v2/v3 parser",
+            "spec {} uses canonical syntax; use canonical parser/admission path",
             spec_path.display()
         ));
     }
     let checked = check_bytes(&spec_bytes, &defaults_bytes)
         .map_err(|e| format!("spec check failed for {}: {e}", spec_path.display()))?;
     Ok((spec_bytes, checked))
+}
+
+/// Resolves `(name, BehaviorId, DeployId)` for either a canonical specification or an
+/// auxiliary frontend specification so `promote`, `ls --spec`, and `recover --spec` work
+/// seamlessly on canonical specs.
+pub fn resolve_spec_ids(
+    spec_path: &Path,
+    root: &Path,
+) -> Result<(String, BehaviorId, DeployId), String> {
+    let defaults_bytes = read_defaults_bytes(root)?;
+    let spec_bytes = fs::read(spec_path)
+        .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
+    if wrela_spec::canonical::is_canonical_source(&spec_bytes) {
+        let checked =
+            wrela_spec::canonical::check_canonical_bytes(&spec_bytes, &defaults_bytes, &[])
+                .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
+        return Ok((
+            checked.name().to_string(),
+            checked.behavior_id,
+            checked.deploy_id,
+        ));
+    }
+    let checked = check_bytes(&spec_bytes, &defaults_bytes)
+        .map_err(|e| format!("spec check failed for {}: {e}", spec_path.display()))?;
+    Ok((
+        checked.name().to_string(),
+        checked.behavior_id,
+        checked.deploy_id,
+    ))
 }
 
 pub fn parse_u64_token(raw: &str) -> Result<u64, String> {
@@ -478,16 +494,13 @@ pub fn verify_kernel_id_unchanged(root: &Path, expected: CoreKernelId) -> Result
     Ok(())
 }
 
-/// Fails closed when a v3+ behavioral spec has no lossless executable `LoweredExtendedSpec` /
-/// `DeployBudgetV3Spec` lowering (e.g., vocab-only library specs such as `vocab_postgres.wrela`).
-/// Pure v2 specs, v2 specs with v3 `deploy` blocks, and executable v3/v4/v5 specs pass cleanly.
-pub fn reject_unlowered_v3_behavior(checked: &CheckedSpec, subcommand: &str) -> Result<(), String> {
+/// Fails closed when an extended behavioral spec has no executable lowering.
+pub fn reject_unlowered_behavior(checked: &CheckedSpec, subcommand: &str) -> Result<(), String> {
     if checked.v3_meta.has_v3_plus_behavior
         && (checked.lowered_v3.is_none() || checked.deploy_budget_v3.is_none())
     {
         return Err(format!(
-            "`wrela {subcommand}` cannot verify unlowered/vocab-only v3+ behavioral specification '{}' (kind={}): \
-             specification has no executable LoweredExtendedSpec / DeployBudgetV3Spec lowering",
+            "`wrela {subcommand}` cannot verify unlowered/vocab-only behavioral specification '{}' (kind={})",
             checked.name(),
             crate::cmd_lifecycle::extended_spec_kind_str(checked.v3_meta.spec_kind)
         ));
@@ -495,32 +508,8 @@ pub fn reject_unlowered_v3_behavior(checked: &CheckedSpec, subcommand: &str) -> 
     Ok(())
 }
 
-/// Fails closed on v3+ behavioral specs for paths strictly bound to v2 `encode_spec_wire`
-/// or v2 -> v3 `totalCorrect_v2_to_v3` lifting (`admit --checker <k1_hash>`, Stage-2 `compile`,
-/// and `lift-receipt`). Pure v2 specs and v2 specs with v3 `deploy` blocks pass cleanly.
-pub fn reject_v3_behavior_for_v2_only_path(
-    checked: &CheckedSpec,
-    subcommand: &str,
-) -> Result<(), String> {
-    if checked.v3_meta.has_v3_plus_behavior {
-        return Err(format!(
-            "`wrela {subcommand}` only supports v2 behavioral specifications (including v2 specs with v3 `deploy` blocks): \
-             v3+ behavioral specification '{}' (kind={}) uses native WrelaCore.Constitution.ExtendedSpec and cannot use v2-only wire/lift paths",
-            checked.name(),
-            crate::cmd_lifecycle::extended_spec_kind_str(checked.v3_meta.spec_kind)
-        ));
-    }
-    Ok(())
-}
-
-/// Returns `true` iff `checked` is a v3+ behavioral specification that explicitly authorizes
-/// RISC-V Zkr (`seed` CSR) hardware entropy instructions via a Zkr ISA profile (`target_isa`
-/// containing `"zkr"`).
-///
-/// Both deterministic v2 specs and v3+ specs declaring memory-mapped `entropy` tapes
-/// (`ENTROPY_BASE = 0x4001_4000`) return `false`, ensuring hardware Zkr `csrrw seed` is
-/// rejected both statically and at QEMU execution time (`zkr=false`) unless explicitly
-/// targeted.
+/// Returns `true` iff `checked` explicitly authorizes RISC-V Zkr (`seed` CSR) hardware entropy
+/// instructions via a Zkr ISA profile (`target_isa` containing `"zkr"`).
 pub fn spec_allows_zkr(checked: &CheckedSpec) -> bool {
     if !checked.v3_meta.has_v3_plus_behavior {
         return false;
@@ -530,93 +519,6 @@ pub fn spec_allows_zkr(checked: &CheckedSpec) -> bool {
         .target_isa
         .as_deref()
         .is_some_and(|isa| isa.to_ascii_lowercase().contains("zkr"))
-}
-
-/// Fails closed when a v2 behavioral specification (`!has_v3_plus_behavior`) attaches v3
-/// `deploy` resource/optimization/topology clauses (`erased_bits`, `queries`, `delta_len`,
-/// `deadline_ns`, `jitter_ns`, `optimize`, `topology`, `expected_steps`) that v2
-/// `WrelaCore.Constitution.WithinBudget` does NOT prove or enforce!
-pub fn reject_unverified_v3_deploy_clauses_on_v2(
-    checked: &CheckedSpec,
-    subcommand: &str,
-) -> Result<(), String> {
-    if checked.v3_meta.has_v3_plus_behavior {
-        return Ok(());
-    }
-    let mut unverified = Vec::new();
-    if checked.v3_meta.erased_bits_budget.is_some() {
-        unverified.push("erased_bits");
-    }
-    if checked.v3_meta.queries_budget.is_some() {
-        unverified.push("queries");
-    }
-    if checked.v3_meta.delta_len_budget.is_some() {
-        unverified.push("delta_len");
-    }
-    if checked.v3_meta.deadline_ns.is_some() {
-        unverified.push("deadline_ns");
-    }
-    if checked.v3_meta.jitter_ns.is_some() {
-        unverified.push("jitter_ns");
-    }
-    if checked.v3_meta.deploy_optimize.is_some() {
-        unverified.push("optimize");
-    }
-    if checked.v3_meta.deploy_topology.is_some() {
-        unverified.push("topology");
-    }
-    if checked.v3_meta.expected_steps_budget.is_some() {
-        unverified.push("expected_steps");
-    }
-    if !unverified.is_empty() {
-        return Err(format!(
-            "`wrela {subcommand}` refuses to accept v2 specification '{}' with unverified v3 deploy resource clause(s) [{}]: \
-             v2 WithinBudget does not verify these deploy constraints (migrate spec to native ExtendedSpec or remove unverified clauses)",
-            checked.name(),
-            unverified.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-/// Enforces `deploy { target(<isa>) }` against `classify_rv64_niche` for v2 behavioral
-/// specifications (`!has_v3_plus_behavior`) so a scalar RV64I/RV64IM binary cannot be admitted
-/// under a `target(rv64im_zbb)` / `target(rv64imv)` / `target(rv64ima_zkr)` / non-RV64 hardware
-/// target declaration!
-pub fn enforce_target_isa_on_v2(
-    checked: &CheckedSpec,
-    words: &[u32],
-    composition_style: CompositionStyle,
-    subcommand: &str,
-) -> Result<(), String> {
-    if checked.v3_meta.has_v3_plus_behavior {
-        return Ok(());
-    }
-    let Some(raw_target) = checked.v3_meta.target_isa.as_deref() else {
-        return Ok(());
-    };
-    let niche = classify_rv64_niche(words, false, composition_style);
-    let actual = niche.isa_profile;
-    let target = raw_target.trim().to_ascii_lowercase();
-    let ok = match target.as_str() {
-        "rv64i" => matches!(actual, IsaProfile::Rv64I),
-        "rv64im" => matches!(actual, IsaProfile::Rv64I | IsaProfile::Rv64IM),
-        "rv64i_zbb" => matches!(actual, IsaProfile::Rv64IZbb),
-        "rv64im_zbb" => matches!(actual, IsaProfile::Rv64IZbb | IsaProfile::Rv64IMZbb),
-        "rv64imv" | "rvv" => matches!(actual, IsaProfile::Rv64IMV),
-        "rv64ima" => matches!(actual, IsaProfile::Rv64Ima | IsaProfile::Rv64ImaZkr),
-        "rv64ima_zkr" => matches!(actual, IsaProfile::Rv64ImaZkr),
-        _ => false,
-    };
-    if !ok {
-        return Err(format!(
-            "`wrela {subcommand}` refuses binary for v2 specification '{}': declared target_isa '{}' is not satisfied by candidate ISA profile '{}' (classify_rv64_niche)",
-            checked.name(),
-            raw_target,
-            actual.as_str()
-        ));
-    }
-    Ok(())
 }
 
 /// Rejects any writable runtime/scratch path overlapping EITHER the active `cas_root` OR

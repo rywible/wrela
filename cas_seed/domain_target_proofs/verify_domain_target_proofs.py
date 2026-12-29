@@ -62,7 +62,6 @@ AUDITED_WRELA_MODULES: List[str] = [
     "WrelaCore.Constitution.Bridge",
     "WrelaCore.Core.DataAndStreams",
     "WrelaCore.Core.RelationsAndOwnership",
-    "WrelaCore.Constitution.ExtendedSpec",
     "WrelaCore.Core.HyperProbReflect",
     "WrelaTargets.Domains.Physics",
     "WrelaTargets.Domains.Reversible",

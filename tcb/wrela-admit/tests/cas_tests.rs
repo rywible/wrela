@@ -79,7 +79,7 @@ fn fix_write_head(
     reason: &str,
 ) -> Digest {
     let rec = InstallRecord {
-        schema_version: 2,
+        schema_version: 1,
         kind: slot.kind(),
         slot: slot.canonical_slot_key(),
         target_digest: target,
@@ -207,7 +207,7 @@ fn make_app_receipt_with_cone(
     let spec_bytes = b"spec demo {}".to_vec();
     let proof_bytes = b"{\"export\":1}".to_vec();
     let body = ReceiptBody {
-        schema_version: 3,
+        schema_version: 1,
         kind: ReceiptKind::AppAdmission,
         behavior_id: Some(bid),
         deploy_id: Some(DeployId::new(sha256(b"deploy"))),
@@ -319,7 +319,7 @@ fn install_chain_tamper_detection_and_recovery_guard_via_wrela_admit() {
     assert_eq!(exec.words, vec![0x0020_0513, 0x0000_8067]);
     assert_eq!(exec.lineage_len, 2);
 
-    let stale_kid = CoreKernelId::new(sha256(b"kernel_v2"));
+    let stale_kid = CoreKernelId::new(sha256(b"kernel_other"));
     assert!(matches!(
         store.resolve_verified_app_binary(bid, None, stale_kid, None),
         Err(CasError::CoreKernelIdMismatch { .. })
@@ -552,7 +552,7 @@ fn bare_rel_atomic_write_stdlib_validation_and_compiler_transitive_trust() {
         let pf = format!("{{\"pf\":\"{tag}\"}}\n").into_bytes();
         let rcpt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 3,
+                schema_version: 1,
                 kind: ReceiptKind::CompilerAdmission,
                 behavior_id: None,
                 deploy_id: None,
@@ -605,7 +605,7 @@ fn bare_rel_atomic_write_stdlib_validation_and_compiler_transitive_trust() {
     let app_spec = b"spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 2 }\n".to_vec();
     let app_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(bid),
             deploy_id: Some(DeployId::new(sha256(b"dep"))),
@@ -683,12 +683,12 @@ fn target_cone_selective_invalidation_and_zstd_level_invariance() {
     fs::create_dir_all(repo.join("lean/targets/WrelaTargets/Domains")).unwrap();
     fs::write(
         repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"),
-        "-- q v1\n",
+        "-- q initial\n",
     )
     .unwrap();
     fs::write(
         repo.join("lean/targets/WrelaTargets/Domains/SecHw.lean"),
-        "-- s v1\n",
+        "-- s initial\n",
     )
     .unwrap();
 
@@ -750,7 +750,7 @@ fn target_cone_selective_invalidation_and_zstd_level_invariance() {
 
     fs::write(
         repo.join("lean/targets/WrelaTargets/Isa/Quantum.lean"),
-        "-- q v2\n",
+        "-- q edited\n",
     )
     .unwrap();
     assert!(matches!(

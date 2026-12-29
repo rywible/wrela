@@ -1,5 +1,5 @@
 /-
-  WrelaCore.Core.TracesAndDist: Wave 1 (PX-12) chronological trace temporal logic,
+  WrelaCore.Core.TracesAndDist: chronological trace temporal logic,
   bounded-tick correlated response, environment trace assumptions, budget-independent
   stream productivity, clock/epoch regression & authority suspension, bounded-state
   3-valued finite DST monitors, normalized finite distributions, universal-safety vs

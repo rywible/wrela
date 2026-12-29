@@ -177,7 +177,7 @@ fn admit_spec(
     let did = AdmitDeployId::new(wrela_admit::sha256::Digest(checked.deploy_id.0.0));
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(bid),
             deploy_id: Some(did),
@@ -229,7 +229,7 @@ fn admit_spec(
                       target: wrela_admit::sha256::Digest,
                       prev: Option<wrela_admit::sha256::Digest>| {
         let rec = InstallRecord {
-            schema_version: 2,
+            schema_version: 1,
             kind: slot.kind(),
             slot: slot.canonical_slot_key(),
             target_digest: target,

@@ -1,5 +1,5 @@
 /-
-  WrelaCore.Core.LeastFixedPoint: Wave 1 (PX-12) positive finite least fixed points,
+  WrelaCore.Core.LeastFixedPoint: positive finite least fixed points,
   syntactic positivity discipline, Knaster-Tarski / Kleene stabilization bounded by
   finite universe cardinality `|U|`, and derived cyclic-safe graph reachability &
   lexicographic shortest paths.

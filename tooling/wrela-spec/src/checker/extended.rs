@@ -9,28 +9,28 @@ use crate::ast::{
     StateDecl, StreamSpec, StructDecl, TargetClause, TargetOpt, TargetOptValue, TopItem, TypeExpr,
     VocabBlock, VocabItem, WithinStepsBound,
 };
-use crate::canonical::canonical_expr_string;
+use crate::audit::canonical_expr_string;
 use crate::token::Span;
 use crate::vocab::{ResolvedVocabs, resolve_vocabs_for_file};
 
-use super::v3_linearity::{
+use super::linearity::{
     LinearEnv, LinearUsage, canonical_stripped_type_key, check_def_linearity, check_let_linearity,
     check_linearity_stmts, check_next_linearity, check_no_use_after_move, check_pure_linearity,
     check_relate_linearity, collect_machine_linear_state_provenance,
     compute_struct_contains_linear_memo, contains_linear_type, is_linear_type, scan_emit_linearity,
     scan_expr_linearity, verify_all_linear_consumed,
 };
-use super::v3_secrecy::{
+use super::secrecy::{
     DeclassifiedEntry, check_compose_secrecy, check_expr_no_secret_side_channel,
     check_lvalue_no_secret_index, check_pure_ensure_secrecy, check_pure_require_secrecy,
     check_relate_secrecy, check_secrecy_stmts, collect_dist_marginalized_vars,
     compute_struct_is_secret_memo, expr_eq_span_free, is_expr_secret, is_secret_type,
 };
-use super::v3_strat::{
+use super::strat::{
     check_stratification_expr, check_stratification_hyper_body, check_stratification_lvalue,
     infer_expr_spec_level, scan_handler_meta_and_strat, validate_spec_type_stratification,
 };
-use super::v3_typecheck::{
+use super::typecheck::{
     typecheck_compose_spec, typecheck_crn_spec, typecheck_def_decl, typecheck_enum_decl,
     typecheck_extern_port, typecheck_hyperproperty_block, typecheck_inductive_decl,
     typecheck_machine_spec, typecheck_param_decl, typecheck_protocol_block, typecheck_pure_spec,
@@ -1071,7 +1071,7 @@ fn check_v3_file_with_resolved_vocabs(
     )?;
 
     if result.v3_meta.spec_kind != ExtendedSpecKind::Vocab {
-        let (lowered_v3, deploy_budget_v3) = super::v3_lower::lower_v3_file_with_vocabs(
+        let (lowered_v3, deploy_budget_v3) = super::lower_ext::lower_v3_file_with_vocabs(
             file,
             resolved_vocabs,
             &result.v3_meta,
@@ -2742,7 +2742,7 @@ fn is_len_of_any(expr: &Expr, names: &HashSet<String>) -> bool {
     match expr {
         Expr::Len(a) => names.contains(&a.node),
         Expr::LenExpr(inner) => {
-            super::v3_linearity::expr_root_ident(&inner.node).is_some_and(|n| names.contains(n))
+            super::linearity::expr_root_ident(&inner.node).is_some_and(|n| names.contains(n))
         }
         _ => false,
     }
@@ -4691,7 +4691,7 @@ fn build_v3_compose_output<'a>(
     let empty_arrs = HashMap::new();
 
     // Include BOTH `use` and deduplicated `spawn` child machines in `children` and
-    // `state_word_count` so `v3.rs` matches `ExtendedSpec.extComposeStateSize` and `v3_lower.rs`.
+    // `state_word_count` so `v3.rs` matches `ExtendedSpec.extComposeStateSize` and `lower_ext.rs`.
     let mut child_entries: Vec<(&str, &str, Span)> =
         Vec::with_capacity(comp.uses.len() + comp.spawns.len());
     let mut seen_child_aliases: BTreeSet<&str> = BTreeSet::new();

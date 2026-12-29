@@ -1,7 +1,7 @@
 //! Non-TCB heuristics: Wake-Sleep MDL lemma distillation scoring and exact float-free
 //! anti-Goodharting statistical promotion gates (`deploy optimize` / `critic`).
 //!
-//! Strictly EXCLUDED from `CoreKernelId` (`wrela.kernel_id.v4`): tuning distillation or
+//! Strictly EXCLUDED from `CoreKernelId` (`wrela.kernel_id`): tuning distillation or
 //! statistical promotion heuristics can never admit an unsound binary into `.cas/` and never
 //! invalidates verified admission receipts.
 //!

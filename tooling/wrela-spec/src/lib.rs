@@ -3,9 +3,9 @@
 use std::path::Path;
 
 pub mod ast;
-pub mod authoring_v4;
+pub mod audit;
+pub mod authoring;
 pub mod canonical;
-pub mod canonical_v4;
 pub mod checker;
 pub mod lean_emit;
 pub mod parser;
@@ -30,7 +30,7 @@ pub use ast::{
     TransportEntry, TypeExpr, UseDecl, UseVocabDecl, UtilityDecl, VarDecl, VocabBlock, VocabItem,
     WithinStepsBound, WithinStepsClause,
 };
-pub use canonical::{
+pub use audit::{
     AuditZoom, CheckedSpec, canonicalize_behavior, canonicalize_deploy, canonicalize_deploy_v3,
     compute_behavior_id, compute_behavior_id_v3, compute_compose_child_behavior_ids,
     compute_compose_child_behavior_ids_with_vocabs, compute_deploy_id, compute_deploy_id_tlv,
@@ -89,7 +89,7 @@ pub fn check_source_with_dir(
     finish_check_with_dir(ast, defaults_bytes, vocab_dir)
 }
 
-/// Validates UTF-8 on raw source bytes and runs the full Wrela v2/v3/v4/v5 frontend check pipeline.
+/// Validates UTF-8 on raw source bytes and runs the full Wrela frontend check pipeline.
 pub fn check_bytes(source_bytes: &[u8], defaults_bytes: &[u8]) -> Result<CheckedSpec, SpecError> {
     check_bytes_with_dir(source_bytes, defaults_bytes, None)
 }

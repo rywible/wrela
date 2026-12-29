@@ -2,7 +2,6 @@
 //! cone-only `.olean` manager, `bwrap` sandboxed `leanexport` driver, and `try-proof` checker.
 
 use crate::challenge::{LEAN_SPECIAL_CONSTS, PERMITTED_AXIOMS};
-use crate::lex_roundtrip::VerifiedSpec;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -15,44 +14,37 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
-use wrela_admit::canon_v4_roundtrip::{CanonV4Behavior, CanonV4Deploy};
+use wrela_admit::canon_roundtrip::{CanonBehavior, CanonDeploy};
 use wrela_admit::cas::{CostBound, MAX_ZSTD_OUTPUT_BYTES, MIN_PARANOID_KERNELS};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{
     TargetConeId, compute_target_cone_identity, core_kernel_identity_digest,
-    parse_wrela_lean_imports, parse_wrela_lean_imports_strict, reject_shadowing_configs,
-    target_cone_identity_digest, validate_target_module_name,
+    parse_wrela_lean_imports_strict, reject_shadowing_configs, target_cone_identity_digest,
+    validate_target_module_name,
 };
 use wrela_admit::sha256::{Digest, Hasher, ct_eq_digest, hmac_sha256, sha256};
 pub mod inspect;
-pub(crate) use self::inspect::AuthoredV4Binding;
+pub(crate) use self::inspect::AuthoredBinding;
+use self::inspect::verify_challenge_export;
 pub use self::inspect::{
     check_challenge_source_forbidden_constructs, check_solution_source_forbidden_constructs,
     check_stdlib_source_forbidden_constructs, export_references_any_const_from_roots,
     inspect_stdlib_module_sandboxed, validate_admit_challenge_source,
-    validate_lift_challenge_source, validate_refute_challenge_source, validate_stdlib_module_name,
-    validate_v4_admit_challenge_source, validate_v4_authored_admit_challenge_source,
+    validate_authored_admit_challenge_source, validate_stdlib_module_name,
     verify_export_axioms_permitted,
-};
-use self::inspect::{
-    verify_app_challenge_export, verify_lift_challenge_export, verify_refute_challenge_export,
-    verify_v4_challenge_export,
 };
 #[derive(Clone, Copy)]
 pub(crate) enum ChallengeCheck<'a> {
     None,
-    App(bool, &'a VerifiedSpec),
-    AppV4 {
-        beh: &'a CanonV4Behavior,
-        dep: &'a CanonV4Deploy,
+    App {
+        beh: &'a CanonBehavior,
+        dep: &'a CanonDeploy,
         words: &'a [u32],
         cost: &'a CostBound,
         min_n: u64,
         max_n: u64,
-        authored: Option<&'a AuthoredV4Binding<'a>>,
+        authored: Option<&'a AuthoredBinding<'a>>,
     },
-    Lift(&'a VerifiedSpec),
-    Refute(&'a str, &'a VerifiedSpec),
 }
 pub const DEFAULT_SANDBOX_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_COMPARATOR_TIMEOUT: Duration = Duration::from_secs(300);
@@ -565,10 +557,7 @@ pub fn read_regular_non_symlink(path: &Path) -> Result<Vec<u8>, ComparatorError>
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OleanTarget {
-    Wrela,
-    Lift,
-    V3Semantics,
-    FullCore,
+    Core,
     TargetCone(Vec<String>),
 }
 impl OleanTarget {
@@ -587,10 +576,7 @@ impl OleanTarget {
     }
     pub fn slug(&self) -> String {
         match self {
-            Self::Wrela => "wrela".into(),
-            Self::Lift => "lift".into(),
-            Self::V3Semantics => "v3_semantics".into(),
-            Self::FullCore => "full_core".into(),
+            Self::Core => "core".into(),
             Self::TargetCone(mods) => {
                 let mut s: Vec<&str> = mods.iter().map(String::as_str).collect();
                 s.sort_unstable();
@@ -604,18 +590,7 @@ impl OleanTarget {
     }
     pub fn root_modules(&self) -> Vec<String> {
         match self {
-            Self::Wrela => vec!["WrelaCore".into()],
-            Self::Lift => vec!["WrelaCore".into(), "WrelaCore.Constitution.Lift".into()],
-            Self::V3Semantics => vec![
-                "WrelaCore".into(),
-                "WrelaCore.Constitution.ExtendedSpec".into(),
-            ],
-            Self::FullCore => vec![
-                "WrelaCore".into(),
-                "WrelaCore.Constitution.Lift".into(),
-                "WrelaCore.Constitution.SpecBridge".into(),
-                "WrelaCore.Constitution.ExtendedSpec".into(),
-            ],
+            Self::Core => vec!["WrelaCore".into()],
             Self::TargetCone(mods) => {
                 let mut s = mods.clone();
                 s.sort();
@@ -636,7 +611,7 @@ fn manifest_filename_for(
 ) -> String {
     let rh = sha256(canon_repo(repo_root).as_os_str().as_encoded_bytes()).to_hex();
     let mut h = Hasher::new();
-    h.update_domain("wrela.olean_manifest_key.v3");
+    h.update_domain("wrela.olean_manifest_key");
     h.update(core_kid.as_bytes());
     h.update(b":");
     h.update(target_cone.as_bytes());
@@ -827,7 +802,7 @@ fn build_manifest_mac_input(
 ) -> Vec<u8> {
     let mut msg = Vec::with_capacity(4096);
     for s in [
-        b"wrela.tcb.olean_manifest.hmac.v3".as_slice(),
+        b"wrela.tcb.olean_manifest.hmac".as_slice(),
         canon_repo.as_bytes(),
         core_kid.as_bytes(),
         cone.as_bytes(),
@@ -901,29 +876,8 @@ fn collect_and_validate_target_imports(sources: &[&str]) -> Result<Vec<String>, 
     }
     Ok(targets.into_iter().collect())
 }
-fn select_core_olean_target(sources: &[&str]) -> OleanTarget {
-    let (mut sb, mut v3, mut lift) = (false, false, false);
-    for src in sources {
-        for imp in parse_wrela_lean_imports(src) {
-            match imp.as_str() {
-                "WrelaCore.Constitution.SpecBridge" => sb = true,
-                "WrelaCore.Constitution.ExtendedSpec" => v3 = true,
-                "WrelaCore.Constitution.Lift"
-                | "WrelaCore.Core.DataAndStreams"
-                | "WrelaCore.Core.HyperProbReflect" => lift = true,
-                _ => {}
-            }
-        }
-    }
-    if sb || (lift && v3) {
-        OleanTarget::FullCore
-    } else if v3 {
-        OleanTarget::V3Semantics
-    } else if lift {
-        OleanTarget::Lift
-    } else {
-        OleanTarget::Wrela
-    }
+fn select_core_olean_target(_sources: &[&str]) -> OleanTarget {
+    OleanTarget::Core
 }
 fn collect_target_olean_closure(
     repo_root: &Path,
@@ -992,7 +946,7 @@ fn compute_manifest_identity_hexes(
             .map_err(|e| ComparatorError::InvalidInput(format!("core_kernel_id failed: {e}")))?
             .to_hex()
     } else {
-        let mut pre = b"wrela-synthetic-olean-manifest-v3\n".to_vec();
+        let mut pre = b"wrela-synthetic-olean-manifest\n".to_vec();
         for (rel, d) in lean_h {
             if !rel.starts_with("lean/targets/") {
                 pre.extend_from_slice(rel.as_bytes());
@@ -1065,7 +1019,7 @@ pub fn record_trusted_olean_manifest(
         )
     };
     let json = JsonValue::object(vec![
-        ("schema_version", JsonValue::Uint(3)),
+        ("schema_version", JsonValue::Uint(1)),
         ("repo_root", JsonValue::Str(crepo)),
         ("target", JsonValue::Str(slug.clone())),
         ("core_kernel_id", JsonValue::Str(ck.clone())),
@@ -1110,7 +1064,7 @@ fn verify_olean_manifest_closure(
     let root = std::str::from_utf8(&bytes)
         .ok()
         .and_then(|s| parse_json(s).ok())?;
-    if root.req_u64("schema_version").ok() != Some(3)
+    if root.req_u64("schema_version").ok() != Some(1)
         || root.req_str("target").ok() != Some(slug.as_str())
         || root.req_str("repo_root").ok() != Some(crepo.as_str())
         || root.req_str("core_kernel_id").ok() != Some(ck.as_str())
@@ -1192,19 +1146,8 @@ pub fn purge_unverified_oleans_before_build(repo_root: &Path, target: &OleanTarg
     };
     let mut trusted_core = BTreeSet::new();
     let preserve: &[OleanTarget] = match target {
-        OleanTarget::Wrela => &[],
-        OleanTarget::Lift | OleanTarget::V3Semantics => &[OleanTarget::Wrela],
-        OleanTarget::FullCore => &[
-            OleanTarget::V3Semantics,
-            OleanTarget::Lift,
-            OleanTarget::Wrela,
-        ],
-        OleanTarget::TargetCone(_) => &[
-            OleanTarget::FullCore,
-            OleanTarget::V3Semantics,
-            OleanTarget::Lift,
-            OleanTarget::Wrela,
-        ],
+        OleanTarget::Core => &[],
+        OleanTarget::TargetCone(_) => &[OleanTarget::Core],
     };
     for ct in preserve {
         if verify_olean_manifest_closure(repo_root, ct).is_some()
@@ -1350,19 +1293,7 @@ pub fn sync_trusted_oleans(repo_root: &Path, target: &OleanTarget) -> Result<(),
         });
     }
     let to_rec: Vec<OleanTarget> = match target {
-        OleanTarget::Wrela => vec![OleanTarget::Wrela],
-        OleanTarget::Lift => vec![OleanTarget::Wrela, OleanTarget::Lift],
-        OleanTarget::V3Semantics => vec![
-            OleanTarget::Wrela,
-            OleanTarget::Lift,
-            OleanTarget::V3Semantics,
-        ],
-        OleanTarget::FullCore => vec![
-            OleanTarget::Wrela,
-            OleanTarget::Lift,
-            OleanTarget::V3Semantics,
-            OleanTarget::FullCore,
-        ],
+        OleanTarget::Core => vec![OleanTarget::Core],
         OleanTarget::TargetCone(_) => vec![target.clone()],
     };
     for t in &to_rec {
@@ -2491,8 +2422,7 @@ pub(crate) fn verify_challenge_and_solution_impl(
             let exp = export_lean_sandboxed(&env, ws.path(), None, "Challenge", &roots)?;
             match ch_check {
                 ChallengeCheck::None => {}
-                ChallengeCheck::App(is_ext, sp) => verify_app_challenge_export(&exp, is_ext, sp)?,
-                ChallengeCheck::AppV4 {
+                ChallengeCheck::App {
                     beh,
                     dep,
                     words,
@@ -2500,11 +2430,7 @@ pub(crate) fn verify_challenge_and_solution_impl(
                     min_n,
                     max_n,
                     authored,
-                } => {
-                    verify_v4_challenge_export(&exp, beh, dep, words, cost, min_n, max_n, authored)?
-                }
-                ChallengeCheck::Lift(sp) => verify_lift_challenge_export(&exp, sp)?,
-                ChallengeCheck::Refute(req, sp) => verify_refute_challenge_export(&exp, req, sp)?,
+                } => verify_challenge_export(&exp, beh, dep, words, cost, min_n, max_n, authored)?,
             }
             Ok(exp)
         });

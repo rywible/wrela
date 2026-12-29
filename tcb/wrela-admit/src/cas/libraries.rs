@@ -1,31 +1,24 @@
-//! Typed, versioned Tier 0A manifests for split official `stdlib` (`SpecStdlibManifest`,
-//! `wrela.spec_stdlib_manifest.v1`) vs open `prooflib` (`ProoflibManifest`,
-//! `wrela.prooflib_manifest.v1`), canonical semantic digests, official namespace policy,
-//! and crash-recoverable migration journal (`StdlibMigrationJournal`).
+//! Typed Tier 0A manifests for split official `stdlib` (`SpecStdlibManifest`,
+//! `wrela.spec_stdlib_manifest`) vs open `prooflib` (`ProoflibManifest`,
+//! `wrela.prooflib_manifest`), canonical semantic digests, and official namespace policy.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::cas::records::{jopt, opt_digest, parse_str_vec, req_dig};
-use crate::cas::{CasError, StdlibManifest, StdlibModuleEntry, validate_stdlib_module_name};
-use crate::json::{JsonValue, parse_json};
+use crate::cas::records::{parse_str_vec, req_dig};
+use crate::cas::validate_stdlib_module_name;
+use crate::json::JsonValue;
 use crate::kernel_id::{CoreKernelId, TargetConeId, validate_target_module_name};
 use crate::sha256::{BehaviorId, Digest, Hasher, sha256};
 
-pub const SPEC_STDLIB_MANIFEST_SCHEMA_KIND: &str = "wrela.spec_stdlib_manifest.v1";
+pub const SPEC_STDLIB_MANIFEST_SCHEMA_KIND: &str = "wrela.spec_stdlib_manifest";
 pub const SPEC_STDLIB_MANIFEST_SCHEMA_VERSION: u64 = 1;
 pub const SPEC_STDLIB_CHECKER_MODE: &str = "spec_stdlib_manifest";
-pub const SPEC_STDLIB_SEMANTIC_DOMAIN: &str = "wrela.spec_stdlib_semantic.v1";
-pub const SPEC_STDLIB_CLOSURE_DOMAIN: &str = "wrela.spec_stdlib_closure.v1";
-pub const SPEC_STDLIB_OFFICIAL_AUTH_DOMAIN: &str = "wrela.spec_stdlib_official_auth.v1";
+pub const SPEC_STDLIB_SEMANTIC_DOMAIN: &str = "wrela.spec_stdlib_semantic";
+pub const SPEC_STDLIB_CLOSURE_DOMAIN: &str = "wrela.spec_stdlib_closure";
+pub const SPEC_STDLIB_OFFICIAL_AUTH_DOMAIN: &str = "wrela.spec_stdlib_official_auth";
 
-pub const PROOFLIB_MANIFEST_SCHEMA_KIND: &str = "wrela.prooflib_manifest.v1";
+pub const PROOFLIB_MANIFEST_SCHEMA_KIND: &str = "wrela.prooflib_manifest";
 pub const PROOFLIB_MANIFEST_SCHEMA_VERSION: u64 = 1;
-
-pub const MIGRATION_JOURNAL_DOMAIN: &str = "wrela.stdlib_migration_journal.v1";
-pub const MIGRATION_JOURNAL_SCHEMA_VERSION: u64 = 1;
-pub const MIGRATION_JOURNAL_FILENAME: &str = ".stdlib_migration.journal";
 
 pub const MAX_SPEC_PACKAGE_NAME_LEN: usize = 128;
 
@@ -820,25 +813,9 @@ pub struct ProoflibProvenance {
     pub mdl_before_total: u64,
     pub mdl_after_total: u64,
     pub mdl_saved_units: u64,
-    pub migrated_from_legacy_receipt: Option<Digest>,
-    pub migrated_from_legacy_manifest: Option<Digest>,
-    pub migrated_from_legacy_record: Option<Digest>,
 }
 
 impl ProoflibProvenance {
-    pub fn validate(&self) -> Result<(), String> {
-        let present = usize::from(self.migrated_from_legacy_receipt.is_some())
-            + usize::from(self.migrated_from_legacy_manifest.is_some())
-            + usize::from(self.migrated_from_legacy_record.is_some());
-        if present != 0 && present != 3 {
-            return Err(
-                "ProoflibProvenance migrated_from_legacy_{receipt,manifest,record} must be either all present or all absent"
-                    .into(),
-            );
-        }
-        Ok(())
-    }
-
     pub fn to_json(&self) -> JsonValue {
         let mut bids = self.spec_behavior_ids.clone();
         bids.sort();
@@ -856,18 +833,6 @@ impl ProoflibProvenance {
             ("mdl_before_total", JsonValue::Uint(self.mdl_before_total)),
             ("mdl_after_total", JsonValue::Uint(self.mdl_after_total)),
             ("mdl_saved_units", JsonValue::Uint(self.mdl_saved_units)),
-            (
-                "migrated_from_legacy_receipt",
-                jopt(self.migrated_from_legacy_receipt),
-            ),
-            (
-                "migrated_from_legacy_manifest",
-                jopt(self.migrated_from_legacy_manifest),
-            ),
-            (
-                "migrated_from_legacy_record",
-                jopt(self.migrated_from_legacy_record),
-            ),
         ])
     }
 
@@ -876,18 +841,13 @@ impl ProoflibProvenance {
             .into_iter()
             .map(|s| BehaviorId::from_hex(&s).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        let p = Self {
+        Ok(Self {
             label: v.req_str("label")?.to_string(),
             spec_behavior_ids,
             mdl_before_total: v.req_u64("mdl_before_total")?,
             mdl_after_total: v.req_u64("mdl_after_total")?,
             mdl_saved_units: v.req_u64("mdl_saved_units")?,
-            migrated_from_legacy_receipt: opt_digest(v, "migrated_from_legacy_receipt")?,
-            migrated_from_legacy_manifest: opt_digest(v, "migrated_from_legacy_manifest")?,
-            migrated_from_legacy_record: opt_digest(v, "migrated_from_legacy_record")?,
-        };
-        p.validate()?;
-        Ok(p)
+        })
     }
 }
 
@@ -907,26 +867,6 @@ pub struct ProoflibModuleEntry {
 }
 
 impl ProoflibModuleEntry {
-    pub fn from_legacy(
-        legacy: &StdlibModuleEntry,
-        core_kernel_id: CoreKernelId,
-        target_cone_id: TargetConeId,
-        target_modules: Vec<String>,
-    ) -> Self {
-        Self {
-            module_name: legacy.module_name.clone(),
-            source_digest: legacy.source_digest,
-            olean_digest: legacy.olean_digest,
-            export_digest: legacy.export_digest,
-            const_names: legacy.const_names.clone(),
-            deps: legacy.deps.clone(),
-            library_size: legacy.library_size,
-            core_kernel_id,
-            target_cone_id,
-            target_modules,
-        }
-    }
-
     pub fn to_json(&self) -> JsonValue {
         let (mut cs, mut ds, mut tmods) = (
             self.const_names.clone(),
@@ -997,7 +937,7 @@ impl ProoflibModuleEntry {
     }
 }
 
-/// Open verified Lean proof library manifest (`wrela.prooflib_manifest.v1`, `.cas/heads/prooflib`).
+/// Open verified Lean proof library manifest (`wrela.prooflib_manifest`, `.cas/heads/prooflib`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProoflibManifest {
     pub schema_version: u64,
@@ -1010,47 +950,6 @@ pub struct ProoflibManifest {
 }
 
 impl ProoflibManifest {
-    pub fn from_legacy(
-        legacy: &StdlibManifest,
-        core_kernel_id: CoreKernelId,
-        target_cone_id: TargetConeId,
-        target_modules: Vec<String>,
-        legacy_receipt_id: Digest,
-        legacy_manifest_digest: Digest,
-        legacy_record_digest: Digest,
-    ) -> Result<Self, String> {
-        let mut tmods = target_modules;
-        tmods.sort();
-        tmods.dedup();
-        let modules = legacy
-            .modules
-            .iter()
-            .map(|m| {
-                ProoflibModuleEntry::from_legacy(m, core_kernel_id, target_cone_id, tmods.clone())
-            })
-            .collect();
-        let manifest = Self {
-            schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
-            schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.to_string(),
-            modules,
-            core_kernel_id,
-            target_cone_id,
-            target_modules: tmods,
-            provenance: ProoflibProvenance {
-                label: "migrated_from_legacy_stdlib".to_string(),
-                spec_behavior_ids: legacy.spec_behavior_ids.clone(),
-                mdl_before_total: legacy.mdl_before_total,
-                mdl_after_total: legacy.mdl_after_total,
-                mdl_saved_units: legacy.mdl_saved_units,
-                migrated_from_legacy_receipt: Some(legacy_receipt_id),
-                migrated_from_legacy_manifest: Some(legacy_manifest_digest),
-                migrated_from_legacy_record: Some(legacy_record_digest),
-            },
-        };
-        manifest.validate_dag()?;
-        Ok(manifest)
-    }
-
     pub fn validate_dag(&self) -> Result<(), String> {
         if self.schema_version != PROOFLIB_MANIFEST_SCHEMA_VERSION {
             return Err(format!(
@@ -1073,7 +972,6 @@ impl ProoflibManifest {
         if self.target_modules.is_empty() != self.target_cone_id.is_empty() {
             return Err("ProoflibManifest inconsistent target_modules vs target_cone_id".into());
         }
-        self.provenance.validate()?;
         let mut seen = BTreeSet::new();
         for m in &self.modules {
             validate_stdlib_module_name(&m.module_name)?;
@@ -1102,22 +1000,10 @@ impl ProoflibManifest {
     }
 
     pub fn non_export_blob_digests(&self) -> Vec<Digest> {
-        let mut out: Vec<Digest> = self
-            .modules
+        self.modules
             .iter()
             .flat_map(|m| [m.source_digest, m.olean_digest])
-            .collect();
-        for opt in [
-            self.provenance.migrated_from_legacy_receipt,
-            self.provenance.migrated_from_legacy_manifest,
-            self.provenance.migrated_from_legacy_record,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            out.push(opt);
-        }
-        out
+            .collect()
     }
 
     pub fn export_blob_digests(&self) -> Vec<Digest> {
@@ -1186,266 +1072,6 @@ impl ProoflibManifest {
     }
 }
 
-/// Explicit phases of the crash-recoverable `.cas/heads/stdlib` -> `.cas/heads/prooflib` migration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MigrationPhase {
-    ValidatedLegacy,
-    ProoflibInstalled,
-    LegacyRetired,
-    Completed,
-}
-
-impl MigrationPhase {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ValidatedLegacy => "ValidatedLegacy",
-            Self::ProoflibInstalled => "ProoflibInstalled",
-            Self::LegacyRetired => "LegacyRetired",
-            Self::Completed => "Completed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s.trim() {
-            "ValidatedLegacy" => Ok(Self::ValidatedLegacy),
-            "ProoflibInstalled" => Ok(Self::ProoflibInstalled),
-            "LegacyRetired" => Ok(Self::LegacyRetired),
-            "Completed" => Ok(Self::Completed),
-            other => Err(format!("unknown MigrationPhase '{other}'")),
-        }
-    }
-}
-
-/// Atomic, fsynced, checksummed migration journal stored at `.cas/heads/.stdlib_migration.journal`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StdlibMigrationJournal {
-    pub schema_version: u64,
-    pub phase: MigrationPhase,
-    pub legacy_head_record_digest: Digest,
-    pub legacy_receipt_id: Digest,
-    pub legacy_manifest_digest: Digest,
-    pub target_prooflib_manifest_digest: Digest,
-    pub target_prooflib_receipt_id: Digest,
-    pub target_prooflib_record_digest: Digest,
-    pub core_kernel_id: CoreKernelId,
-    pub target_cone_id: TargetConeId,
-    pub started_unix_secs: u64,
-    pub updated_unix_secs: u64,
-    pub journal_sha256: Digest,
-}
-
-impl StdlibMigrationJournal {
-    #[allow(clippy::too_many_arguments)]
-    pub fn compute_checksum(
-        schema_version: u64,
-        phase: MigrationPhase,
-        legacy_head_record_digest: Digest,
-        legacy_receipt_id: Digest,
-        legacy_manifest_digest: Digest,
-        target_prooflib_manifest_digest: Digest,
-        target_prooflib_receipt_id: Digest,
-        target_prooflib_record_digest: Digest,
-        core_kernel_id: CoreKernelId,
-        target_cone_id: TargetConeId,
-        started_unix_secs: u64,
-        updated_unix_secs: u64,
-    ) -> Digest {
-        let mut h = Hasher::new();
-        h.update_domain(MIGRATION_JOURNAL_DOMAIN);
-        h.update(&schema_version.to_le_bytes());
-        h.update_len_prefixed(phase.as_str().as_bytes());
-        h.update(legacy_head_record_digest.as_bytes());
-        h.update(legacy_receipt_id.as_bytes());
-        h.update(legacy_manifest_digest.as_bytes());
-        h.update(target_prooflib_manifest_digest.as_bytes());
-        h.update(target_prooflib_receipt_id.as_bytes());
-        h.update(target_prooflib_record_digest.as_bytes());
-        h.update(core_kernel_id.0.as_bytes());
-        h.update(target_cone_id.0.as_bytes());
-        h.update(&started_unix_secs.to_le_bytes());
-        h.update(&updated_unix_secs.to_le_bytes());
-        h.finalize()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        phase: MigrationPhase,
-        legacy_head_record_digest: Digest,
-        legacy_receipt_id: Digest,
-        legacy_manifest_digest: Digest,
-        target_prooflib_manifest_digest: Digest,
-        target_prooflib_receipt_id: Digest,
-        target_prooflib_record_digest: Digest,
-        core_kernel_id: CoreKernelId,
-        target_cone_id: TargetConeId,
-        started_unix_secs: u64,
-        updated_unix_secs: u64,
-    ) -> Self {
-        let schema_version = MIGRATION_JOURNAL_SCHEMA_VERSION;
-        let journal_sha256 = Self::compute_checksum(
-            schema_version,
-            phase,
-            legacy_head_record_digest,
-            legacy_receipt_id,
-            legacy_manifest_digest,
-            target_prooflib_manifest_digest,
-            target_prooflib_receipt_id,
-            target_prooflib_record_digest,
-            core_kernel_id,
-            target_cone_id,
-            started_unix_secs,
-            updated_unix_secs,
-        );
-        Self {
-            schema_version,
-            phase,
-            legacy_head_record_digest,
-            legacy_receipt_id,
-            legacy_manifest_digest,
-            target_prooflib_manifest_digest,
-            target_prooflib_receipt_id,
-            target_prooflib_record_digest,
-            core_kernel_id,
-            target_cone_id,
-            started_unix_secs,
-            updated_unix_secs,
-            journal_sha256,
-        }
-    }
-
-    pub fn with_phase(&self, phase: MigrationPhase) -> Self {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(self.updated_unix_secs);
-        Self::new(
-            phase,
-            self.legacy_head_record_digest,
-            self.legacy_receipt_id,
-            self.legacy_manifest_digest,
-            self.target_prooflib_manifest_digest,
-            self.target_prooflib_receipt_id,
-            self.target_prooflib_record_digest,
-            self.core_kernel_id,
-            self.target_cone_id,
-            self.started_unix_secs,
-            now,
-        )
-    }
-
-    pub fn to_json(&self) -> JsonValue {
-        JsonValue::object(vec![
-            ("record_type", JsonValue::from("stdlib_migration_journal")),
-            ("schema_version", JsonValue::Uint(self.schema_version)),
-            ("phase", JsonValue::from(self.phase.as_str())),
-            (
-                "legacy_head_record_digest",
-                JsonValue::Str(self.legacy_head_record_digest.to_hex()),
-            ),
-            (
-                "legacy_receipt_id",
-                JsonValue::Str(self.legacy_receipt_id.to_hex()),
-            ),
-            (
-                "legacy_manifest_digest",
-                JsonValue::Str(self.legacy_manifest_digest.to_hex()),
-            ),
-            (
-                "target_prooflib_manifest_digest",
-                JsonValue::Str(self.target_prooflib_manifest_digest.to_hex()),
-            ),
-            (
-                "target_prooflib_receipt_id",
-                JsonValue::Str(self.target_prooflib_receipt_id.to_hex()),
-            ),
-            (
-                "target_prooflib_record_digest",
-                JsonValue::Str(self.target_prooflib_record_digest.to_hex()),
-            ),
-            (
-                "core_kernel_id",
-                JsonValue::Str(self.core_kernel_id.to_hex()),
-            ),
-            (
-                "target_cone_id",
-                JsonValue::Str(self.target_cone_id.to_hex()),
-            ),
-            ("started_unix_secs", JsonValue::Uint(self.started_unix_secs)),
-            ("updated_unix_secs", JsonValue::Uint(self.updated_unix_secs)),
-            (
-                "journal_sha256",
-                JsonValue::Str(self.journal_sha256.to_hex()),
-            ),
-        ])
-    }
-
-    pub fn parse_and_verify(bytes: &[u8], path: &Path) -> Result<Self, CasError> {
-        let mk = |reason: String| CasError::CorruptHead {
-            path: path.to_path_buf(),
-            reason: format!("corrupt/tampered migration journal: {reason}"),
-        };
-        let text = std::str::from_utf8(bytes).map_err(|e| mk(e.to_string()))?;
-        let v = parse_json(text).map_err(|e| mk(e.to_string()))?;
-        if v.req_str("record_type").map_err(mk)? != "stdlib_migration_journal" {
-            return Err(mk("record_type != stdlib_migration_journal".into()));
-        }
-        let schema_version = v.req_u64("schema_version").map_err(mk)?;
-        if schema_version != MIGRATION_JOURNAL_SCHEMA_VERSION {
-            return Err(mk(format!(
-                "unsupported journal schema_version {schema_version}"
-            )));
-        }
-        let phase = MigrationPhase::parse(v.req_str("phase").map_err(mk)?).map_err(mk)?;
-        let legacy_head_record_digest = req_dig(&v, "legacy_head_record_digest").map_err(mk)?;
-        let legacy_receipt_id = req_dig(&v, "legacy_receipt_id").map_err(mk)?;
-        let legacy_manifest_digest = req_dig(&v, "legacy_manifest_digest").map_err(mk)?;
-        let target_prooflib_manifest_digest =
-            req_dig(&v, "target_prooflib_manifest_digest").map_err(mk)?;
-        let target_prooflib_receipt_id = req_dig(&v, "target_prooflib_receipt_id").map_err(mk)?;
-        let target_prooflib_record_digest =
-            req_dig(&v, "target_prooflib_record_digest").map_err(mk)?;
-        let core_kernel_id = CoreKernelId::new(req_dig(&v, "core_kernel_id").map_err(mk)?);
-        let target_cone_id = TargetConeId::new(req_dig(&v, "target_cone_id").map_err(mk)?);
-        let started_unix_secs = v.req_u64("started_unix_secs").map_err(mk)?;
-        let updated_unix_secs = v.req_u64("updated_unix_secs").map_err(mk)?;
-        let claimed = req_dig(&v, "journal_sha256").map_err(mk)?;
-        let actual = Self::compute_checksum(
-            schema_version,
-            phase,
-            legacy_head_record_digest,
-            legacy_receipt_id,
-            legacy_manifest_digest,
-            target_prooflib_manifest_digest,
-            target_prooflib_receipt_id,
-            target_prooflib_record_digest,
-            core_kernel_id,
-            target_cone_id,
-            started_unix_secs,
-            updated_unix_secs,
-        );
-        if claimed != actual {
-            return Err(mk(format!(
-                "journal_sha256 mismatch (claimed {claimed}, actual {actual})"
-            )));
-        }
-        Ok(Self {
-            schema_version,
-            phase,
-            legacy_head_record_digest,
-            legacy_receipt_id,
-            legacy_manifest_digest,
-            target_prooflib_manifest_digest,
-            target_prooflib_receipt_id,
-            target_prooflib_record_digest,
-            core_kernel_id,
-            target_cone_id,
-            started_unix_secs,
-            updated_unix_secs,
-            journal_sha256: claimed,
-        })
-    }
-}
-
 /// Verified curated spec package resolved from `.cas/objects/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedSpecStdlibPackage {
@@ -1498,50 +1124,17 @@ pub struct VerifiedProoflibRecord {
     pub modules: Vec<VerifiedProoflibModule>,
 }
 
-/// One resolved legacy stdlib module (explicit legacy verification / migration ONLY).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedLegacyStdlibModule {
-    pub entry: StdlibModuleEntry,
-    pub source_bytes: Vec<u8>,
-    pub olean_bytes: Vec<u8>,
-    pub export_bytes: Vec<u8>,
-}
-
-/// Resolved legacy proof-library record at `.cas/heads/stdlib` (explicit legacy inspection/migration only).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedLegacyStdlibRecord {
-    pub record_digest: Digest,
-    pub receipt_id: Digest,
-    pub manifest_digest: Digest,
-    pub lineage_len: usize,
-    pub core_kernel_id: CoreKernelId,
-    pub target_cone_id: TargetConeId,
-    pub target_modules: Vec<String>,
-    pub manifest: StdlibManifest,
-    pub modules: Vec<VerifiedLegacyStdlibModule>,
-}
-
-/// Explicit classification of `.cas/heads/stdlib` & `.cas/heads/prooflib` state.
+/// Classification of `.cas/heads/stdlib` state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StdlibHeadStatus {
-    /// No `heads/stdlib` file present and no pending migration journal.
+    /// No `heads/stdlib` file present.
     Absent,
     /// Healthy curated spec stdlib head (`InstallKind::SpecStdlib`).
     CuratedSpecStdlib { record_digest: Digest },
-    /// Unmigrated legacy proof library head (`InstallKind::Stdlib`) at `.cas/heads/stdlib`.
-    LegacyProofHead {
-        record_digest: Digest,
-        receipt_id: Digest,
-    },
-    /// Interrupted migration journal present at `.cas/heads/.stdlib_migration.journal`.
-    MigrationInProgress {
-        phase: MigrationPhase,
-        legacy_record_digest: Digest,
-    },
 }
 
 #[cfg(test)]
-mod px10_libraries_unit_tests {
+mod libraries_unit_tests {
     use super::*;
 
     #[test]
@@ -1555,7 +1148,6 @@ mod px10_libraries_unit_tests {
             "// comments must not affect semantic_digest"
         );
 
-        // `//` inside a string literal is semantic content and MUST be preserved.
         let with_url = b"vocab U { def endpoint() -> Str = \"https://example.com\" }";
         let without_url = b"vocab U { def endpoint() -> Str = \"https:\" }";
         assert_ne!(
@@ -1566,21 +1158,17 @@ mod px10_libraries_unit_tests {
 
     #[test]
     fn canonical_tokenizer_rejects_unterminated_escaped_quote_string_literal() {
-        // `"abc\"` ends in `"` only because the quote was escaped!
         let bad_escaped = br#"vocab Bad { def s() -> Str = "abc\" }"#;
         let err = compute_spec_package_semantic_digest(bad_escaped, &[])
             .expect_err("unterminated escaped-quote string must be rejected");
         assert!(err.contains("unterminated string literal"), "got: {err}");
 
-        // Exact EOF case: `"abc\"`
         let bad_eof = br#"vocab Bad { def s = "abc\""#;
         assert!(compute_spec_package_semantic_digest(bad_eof, &[]).is_err());
 
-        // Trailing single backslash at EOF: `"abc\`
         let bad_backslash_eof = br#"vocab Bad { def s = "abc\"#.to_vec();
         assert!(compute_spec_package_semantic_digest(&bad_backslash_eof, &[]).is_err());
 
-        // Valid escaped backslash followed by closing quote: `"abc\\"`
         let ok_escaped_bs = br#"vocab Good { def s = "abc\\" }"#;
         assert!(compute_spec_package_semantic_digest(ok_escaped_bs, &[]).is_ok());
     }
@@ -1608,71 +1196,5 @@ mod px10_libraries_unit_tests {
             compute_spec_package_semantic_digest(split_shr, &[]).unwrap(),
             ">> must be distinct from > >"
         );
-    }
-
-    #[test]
-    fn prooflib_provenance_enforces_all_or_none_legacy_migration_fields() {
-        let d = sha256(b"legacy_dig");
-        let kid = CoreKernelId::new(sha256(b"kid"));
-        let make_prov =
-            |r: Option<Digest>, m: Option<Digest>, rec: Option<Digest>| ProoflibProvenance {
-                label: "p".into(),
-                spec_behavior_ids: Vec::new(),
-                mdl_before_total: 10,
-                mdl_after_total: 5,
-                mdl_saved_units: 5,
-                migrated_from_legacy_receipt: r,
-                migrated_from_legacy_manifest: m,
-                migrated_from_legacy_record: rec,
-            };
-        let make_manifest = |prov: ProoflibProvenance| ProoflibManifest {
-            schema_version: PROOFLIB_MANIFEST_SCHEMA_VERSION,
-            schema_kind: PROOFLIB_MANIFEST_SCHEMA_KIND.into(),
-            modules: vec![ProoflibModuleEntry {
-                module_name: "M".into(),
-                source_digest: sha256(b"s"),
-                olean_digest: sha256(b"o"),
-                export_digest: sha256(b"e"),
-                const_names: vec!["M.a".into()],
-                deps: Vec::new(),
-                library_size: 1,
-                core_kernel_id: kid,
-                target_cone_id: TargetConeId::empty(),
-                target_modules: Vec::new(),
-            }],
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            provenance: prov,
-        };
-
-        // All None and all Some are valid.
-        let p_none = make_prov(None, None, None);
-        assert!(ProoflibProvenance::from_json(&p_none.to_json()).is_ok());
-        assert!(make_manifest(p_none).validate_dag().is_ok());
-
-        let p_all = make_prov(Some(d), Some(d), Some(d));
-        assert!(ProoflibProvenance::from_json(&p_all.to_json()).is_ok());
-        assert!(make_manifest(p_all).validate_dag().is_ok());
-
-        // All 6 partial combinations MUST be rejected by BOTH from_json and validate_dag!
-        for (r, m, rec) in [
-            (Some(d), None, None),
-            (None, Some(d), None),
-            (None, None, Some(d)),
-            (Some(d), Some(d), None),
-            (Some(d), None, Some(d)),
-            (None, Some(d), Some(d)),
-        ] {
-            let p = make_prov(r, m, rec);
-            assert!(
-                ProoflibProvenance::from_json(&p.to_json()).is_err(),
-                "partial provenance ({r:?}, {m:?}, {rec:?}) must fail from_json"
-            );
-            assert!(
-                make_manifest(p).validate_dag().is_err(),
-                "partial provenance ({r:?}, {m:?}, {rec:?}) must fail validate_dag"
-            );
-        }
     }
 }

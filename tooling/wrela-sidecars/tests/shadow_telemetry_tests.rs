@@ -135,7 +135,7 @@ fn admit_machine_with_cost(
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(AdmitBehaviorId::new(AdmitDigest(checked.behavior_id.0.0))),
             deploy_id: Some(AdmitDeployId::new(AdmitDigest(checked.deploy_id.0.0))),
@@ -183,7 +183,7 @@ fn admit_machine_with_cost(
                       prev: Option<AdmitDigest>,
                       reason: &str| {
         let rec = wrela_admit::cas::InstallRecord {
-            schema_version: 2,
+            schema_version: 1,
             kind: slot.kind(),
             slot: slot.canonical_slot_key(),
             target_digest: target,

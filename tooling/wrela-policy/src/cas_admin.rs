@@ -6,10 +6,9 @@ use std::fs;
 use std::path::Path;
 
 use wrela_admit::cas::{
-    AdmissionReceipt, CasError, CasStore, CostBound, HeadSlot, InstallRecord, LiftReceipt,
-    MapElitesArchive, ProoflibManifest, ReceiptBody, ReceiptKind, SpecStdlibManifest,
-    StdlibManifest, VerifiedLegacyStdlibRecord, VerifiedProoflibRecord, VerifiedSpecStdlibRecord,
-    sync_dir,
+    AdmissionReceipt, CasError, CasStore, CostBound, HeadSlot, InstallRecord, MapElitesArchive,
+    ProoflibManifest, ReceiptBody, ReceiptKind, SpecStdlibManifest, VerifiedProoflibRecord,
+    VerifiedSpecStdlibRecord, sync_dir,
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
@@ -156,18 +155,6 @@ pub fn extract_canonical_blob_references(bytes: &[u8]) -> (Vec<Digest>, Vec<Dige
             prooflib.export_blob_digests(),
         );
     }
-    if let Ok(stdlib) = StdlibManifest::from_json(&val) {
-        return (
-            stdlib.non_export_blob_digests(),
-            stdlib.export_blob_digests(),
-        );
-    }
-    if let Ok(lift) = LiftReceipt::from_json(&val) {
-        return (
-            lift.non_export_object_digests().to_vec(),
-            lift.export_object_digests().to_vec(),
-        );
-    }
     if let Ok(comp) = VerifiedCompilerManifest::from_json(&val) {
         let mut exports = Vec::new();
         if let Some(p) = comp.proof_export_digest {
@@ -201,11 +188,6 @@ pub trait CasAdminExt {
         &self,
         expected_core_kernel_id: CoreKernelId,
     ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError>;
-    fn verify_legacy_proof_stdlib(
-        &self,
-        expected_core_kernel_id: Option<CoreKernelId>,
-        repo_root: Option<&Path>,
-    ) -> Result<Option<VerifiedLegacyStdlibRecord>, CasError>;
     fn verify_compiler_head(
         &self,
         expected_core_kernel_id: CoreKernelId,
@@ -366,14 +348,6 @@ impl CasAdminExt for CasStore {
         self.verify_spec_stdlib_head(Some(expected_core_kernel_id))
     }
 
-    fn verify_legacy_proof_stdlib(
-        &self,
-        expected_core_kernel_id: Option<CoreKernelId>,
-        repo_root: Option<&Path>,
-    ) -> Result<Option<VerifiedLegacyStdlibRecord>, CasError> {
-        self.verify_legacy_stdlib_head(expected_core_kernel_id, repo_root)
-    }
-
     fn verify_compiler_head(
         &self,
         expected_core_kernel_id: CoreKernelId,
@@ -448,7 +422,7 @@ impl CasAdminExt for CasStore {
             "compiler",
         )?;
         let manifest = VerifiedCompilerManifest {
-            schema_version: 2,
+            schema_version: 1,
             name: extract_compiler_name(&head_rec.reason, receipt.body.bin_digest),
             bin_digest: receipt.body.bin_digest,
             proof_export_digest: receipt.body.proof_export_digest,
@@ -472,7 +446,6 @@ impl CasAdminExt for CasStore {
         let mut queue: VecDeque<Digest> = VecDeque::new();
         let mut healthy_app: BTreeMap<BehaviorId, (CoreKernelId, TargetConeId)> = BTreeMap::new();
         let mut healthy_ref: BTreeMap<BehaviorId, (CoreKernelId, TargetConeId)> = BTreeMap::new();
-        let mut healthy_lift: BTreeMap<BehaviorId, (CoreKernelId, TargetConeId)> = BTreeMap::new();
         let mut healthy_chk: BTreeMap<Digest, CoreKernelId> = BTreeMap::new();
         let mut healthy_cmp: Option<CoreKernelId> = None;
         let mut healthy_spec_std: Option<(CoreKernelId, TargetConeId)> = None;
@@ -490,9 +463,6 @@ impl CasAdminExt for CasStore {
                 }
                 HeadSlot::Refutation(bid) => {
                     healthy_ref.insert(*bid, (hk, hc));
-                }
-                HeadSlot::Lift(bid) => {
-                    healthy_lift.insert(*bid, (hk, hc));
                 }
                 HeadSlot::Checker(bin) => {
                     healthy_chk.insert(*bin, hk);
@@ -533,11 +503,6 @@ impl CasAdminExt for CasStore {
                     .behavior_id
                     .and_then(|b| healthy_ref.get(&b).copied())
                     .is_some_and(|h| rid_pair != h),
-                ReceiptKind::LiftAdmission => r
-                    .body
-                    .behavior_id
-                    .and_then(|b| healthy_lift.get(&b).copied())
-                    .is_some_and(|h| rid_pair != h),
                 ReceiptKind::CheckerAdmission => healthy_chk
                     .get(&r.body.bin_digest)
                     .copied()
@@ -553,7 +518,7 @@ impl CasAdminExt for CasStore {
                     let cross = healthy_spec_std.is_some_and(|h| rid_pair != h);
                     anchored || cross
                 }
-                ReceiptKind::ProoflibAdmission | ReceiptKind::StdlibAdmission => {
+                ReceiptKind::ProoflibAdmission => {
                     let anchored = live_prooflib_targets.contains(&r.receipt_id)
                         || r.body
                             .stdlib_digest
@@ -685,16 +650,10 @@ impl CasAdminExt for CasStore {
                     .body
                     .behavior_id
                     .is_some_and(|b| healthy_ref.contains_key(&b)),
-                ReceiptKind::LiftAdmission => r
-                    .body
-                    .behavior_id
-                    .is_some_and(|b| healthy_lift.contains_key(&b)),
                 ReceiptKind::CheckerAdmission => healthy_chk.contains_key(&r.body.bin_digest),
                 ReceiptKind::CompilerAdmission => healthy_cmp.is_some(),
                 ReceiptKind::SpecStdlibAdmission => healthy_spec_std.is_some(),
-                ReceiptKind::ProoflibAdmission | ReceiptKind::StdlibAdmission => {
-                    healthy_prooflib.is_some()
-                }
+                ReceiptKind::ProoflibAdmission => healthy_prooflib.is_some(),
             };
             if head_healthy {
                 let rpath = self.receipt_path(r.receipt_id);

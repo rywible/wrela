@@ -1,5 +1,5 @@
-//! Cone-scoped Tier 0A `CoreKernelId` (`wrela.kernel_id.v4`), per-receipt Tier 0B
-//! `TargetConeId` (`wrela.target_cone.v1`), and separate Tier 1 `RuntimeId` (`wrela.runtime_id.v1`).
+//! Cone-scoped Tier 0A `CoreKernelId` (`wrela.kernel_id`), per-receipt Tier 0B
+//! `TargetConeId` (`wrela.target_cone`), and separate Tier 1 `RuntimeId` (`wrela.runtime_id`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -8,14 +8,13 @@ use std::{fmt, fs};
 
 use crate::sha256::{Digest, DigestParseError, Hasher, sha256};
 
-pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id.v4";
-pub const TARGET_CONE_DOMAIN: &str = "wrela.target_cone.v1";
-pub const RUNTIME_ID_DOMAIN: &str = "wrela.runtime_id.v1";
+pub const KERNEL_ID_DOMAIN: &str = "wrela.kernel_id";
+pub const TARGET_CONE_DOMAIN: &str = "wrela.target_cone";
+pub const RUNTIME_ID_DOMAIN: &str = "wrela.runtime_id";
 pub const FIXED_TCB_FILES: &[&str] = &[
     ".cargo/config.toml",
     "Cargo.lock",
     "Cargo.toml",
-    "docs/V3_V4_GRAMMAR_SPEC.md",
     "lake-manifest.json",
     "lakefile.toml",
     "lean-toolchain",
@@ -29,7 +28,6 @@ pub const FIXED_TCB_FILES: &[&str] = &[
     "tooling/wrela-sidecars/Cargo.toml",
     "tooling/wrela-spec/Cargo.toml",
     "wrela/GRAMMAR.md",
-    "wrela/GRAMMAR_V4.md",
     "wrela/defaults.wrela",
 ];
 pub const EXCLUDED_POLICY_PATH: &str = "tooling/wrela-policy/src/policy.rs";

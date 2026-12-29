@@ -552,7 +552,7 @@ def check_lean_stack_and_proof(lean_path: Path) -> None:
         print(f"  [CLEAN] {p}")
 
     if p6k.should_skip_lake_build():
-        print("\n=== Skipping redundant lake build (WRELA_SKIP_LAKE_BUILD=1; prebuilt in Phase 0) ===")
+        print("\n=== Skipping redundant lake build (WRELA_SKIP_LAKE_BUILD=1; prebuilt upfront) ===")
     else:
         print("\n=== Building Core Wrela Lean Modules via lake build ===")
         build_cmd = [

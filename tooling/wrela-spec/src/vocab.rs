@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ast::{SpecError, SpecFile, TopItem, VocabBlock, VocabItem};
@@ -254,59 +253,8 @@ pub struct ResolvedVocabs {
     pub external_vocabs: Vec<VocabBlock>,
     /// Map from vocab name to block (external only) for O(log n) lookup.
     pub by_name: BTreeMap<String, VocabBlock>,
-    /// Sorted unique disk `vocab_*.wrela` source files actually referenced by external vocabs.
+    /// Always empty: loose sibling `vocab_*.wrela` disk discovery is retired.
     pub disk_source_paths: Vec<PathBuf>,
-}
-
-/// Scans `dir` (and adjacent `vocabs/` directories) for `vocab_*.wrela` files, parsing every
-/// `vocab` block into a deterministic `BTreeMap`.
-///
-/// Precedence order (first match wins via `entry(...).or_insert(...)`):
-/// 1. `dir` itself (sibling overrides in tests and standalone directories win),
-/// 2. `dir.join("vocabs")` (when `dir` is a spec root such as `specs/`),
-/// 3. `dir.parent().map(|p| p.join("vocabs"))` (when `dir` is a domain folder such as
-///    `specs/machines/` or `specs/streams/`, resolving `specs/vocabs/vocab_*.wrela`).
-fn load_disk_vocabs_from_dir(
-    dir: &Path,
-) -> Result<BTreeMap<String, (VocabBlock, PathBuf)>, SpecError> {
-    let mut found = BTreeMap::new();
-    let mut search_dirs: Vec<PathBuf> = vec![dir.to_path_buf(), dir.join("vocabs")];
-    if let Some(parent) = dir.parent() {
-        search_dirs.push(parent.join("vocabs"));
-    }
-
-    for candidate_dir in search_dirs {
-        let Ok(entries) = fs::read_dir(&candidate_dir) else {
-            continue;
-        };
-        let mut paths: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension().and_then(|s| s.to_str()) == Some("wrela")
-                    && p.file_name()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|n| n.starts_with("vocab_"))
-            })
-            .collect();
-        paths.sort();
-
-        for path in paths {
-            let Ok(src) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let parsed = parse_source(&src)?;
-            for item in parsed.items {
-                if let TopItem::Vocab(vb) = item {
-                    found
-                        .entry(vb.name.node.clone())
-                        .or_insert((vb, path.clone()));
-                }
-            }
-        }
-    }
-    Ok(found)
 }
 
 fn load_builtin_vocabs() -> Result<BTreeMap<String, VocabBlock>, SpecError> {
@@ -387,17 +335,17 @@ pub fn collect_requested_vocab_names(file: &SpecFile) -> Vec<(String, Span)> {
     out
 }
 
-/// Resolves all transitively referenced external `vocab` contracts for `file`.
+/// Resolves all transitively referenced `vocab` contracts for `file`.
 ///
 /// Lookup order for each requested vocabulary name:
 /// 1. Inline `vocab Name { ... }` already defined inside `file` (checked for cycles, not duplicated).
-/// 2. Sibling `vocab_*.wrela` files inside `vocab_dir` (when `vocab_dir` is `Some`).
-/// 3. Built-in standard vocab contracts (`Postgres`, `RabbitMQ`, `OpticsPBR`, `Acoustics`, `CelStyle`).
+/// 2. Built-in curated vocab contracts (`Postgres`, `RabbitMQ`, `OpticsPBR`, `Acoustics`, `CelStyle`).
 ///
+/// Loose sibling `vocab_*.wrela` filesystem discovery is permanently removed.
 /// Detects and rejects cyclic `use vocab` dependencies (`InvalidDomain`).
 pub fn resolve_vocabs_for_file(
     file: &SpecFile,
-    vocab_dir: Option<&Path>,
+    _vocab_dir: Option<&Path>,
 ) -> Result<ResolvedVocabs, SpecError> {
     let requested = collect_requested_vocab_names(file);
     if requested.is_empty() {
@@ -411,22 +359,16 @@ pub fn resolve_vocabs_for_file(
         }
     }
 
-    let disk_vocabs = match vocab_dir {
-        Some(dir) => load_disk_vocabs_from_dir(dir)?,
-        None => BTreeMap::new(),
-    };
     let builtin_vocabs = load_builtin_vocabs()?;
 
     let mut resolved = ResolvedVocabs::default();
     let mut visiting = BTreeSet::new();
     let mut visited = BTreeSet::new();
 
-    #[allow(clippy::too_many_arguments)]
     fn dfs(
         name: &str,
         span: Span,
         inline_vocabs: &BTreeMap<String, &VocabBlock>,
-        disk_vocabs: &BTreeMap<String, (VocabBlock, PathBuf)>,
         builtin_vocabs: &BTreeMap<String, VocabBlock>,
         visiting: &mut BTreeSet<String>,
         visited: &mut BTreeSet<String>,
@@ -442,23 +384,19 @@ pub fn resolve_vocabs_for_file(
             });
         }
 
-        let block_opt: Option<(&VocabBlock, bool, Option<&Path>)> =
-            if let Some(&ib) = inline_vocabs.get(name) {
-                Some((ib, true, None))
-            } else if let Some((db, dp)) = disk_vocabs.get(name) {
-                Some((db, false, Some(dp.as_path())))
-            } else {
-                builtin_vocabs.get(name).map(|bb| (bb, false, None))
-            };
+        let block_opt: Option<(&VocabBlock, bool)> = if let Some(&ib) = inline_vocabs.get(name) {
+            Some((ib, true))
+        } else {
+            builtin_vocabs.get(name).map(|bb| (bb, false))
+        };
 
-        if let Some((block, is_inline, disk_path)) = block_opt {
+        if let Some((block, is_inline)) = block_opt {
             for vi in &block.items {
                 if let VocabItem::UseVocab(dep) = vi {
                     dfs(
                         &dep.name.node,
                         dep.span,
                         inline_vocabs,
-                        disk_vocabs,
                         builtin_vocabs,
                         visiting,
                         visited,
@@ -469,12 +407,6 @@ pub fn resolve_vocabs_for_file(
             if !is_inline && !resolved.by_name.contains_key(name) {
                 resolved.by_name.insert(name.to_string(), block.clone());
                 resolved.external_vocabs.push(block.clone());
-                if let Some(dp) = disk_path {
-                    let pb = dp.to_path_buf();
-                    if !resolved.disk_source_paths.contains(&pb) {
-                        resolved.disk_source_paths.push(pb);
-                    }
-                }
             }
         }
 
@@ -488,7 +420,6 @@ pub fn resolve_vocabs_for_file(
             name,
             *span,
             &inline_vocabs,
-            &disk_vocabs,
             &builtin_vocabs,
             &mut visiting,
             &mut visited,

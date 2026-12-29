@@ -1,5 +1,5 @@
 /-
-  WrelaCore.Core.RelationalContract: Wave 1 (PX-11) relational contract calculus.
+  WrelaCore.Core.RelationalContract: relational contract calculus.
 
   Provides the declarative mathematical basis of Contract A & Contract B:
   - `Outcome`, `TransitionContract`, and mandatory laws (`InvPreserved`, `AcceptIffLaw`,

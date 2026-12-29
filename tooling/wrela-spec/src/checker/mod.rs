@@ -1,10 +1,10 @@
 mod extended;
+mod linearity;
 mod lower;
-mod v3_linearity;
-pub mod v3_lower;
-mod v3_secrecy;
-mod v3_strat;
-mod v3_typecheck;
+pub mod lower_ext;
+mod secrecy;
+mod strat;
+mod typecheck;
 mod validate;
 
 use std::collections::{HashMap, HashSet};
@@ -20,7 +20,7 @@ use crate::token::Span;
 
 pub use self::extended::{CANONICAL_TARGETS, target_wire_id};
 use self::lower::{check_compose_spec, check_machine_spec, check_pure_spec};
-pub use self::v3_lower::{
+pub use self::lower_ext::{
     DeployBudgetV3Spec, LoweredExtendedSpec, LoweredV3BinOp, LoweredV3ComposeSpec,
     LoweredV3CrnRule, LoweredV3CrnSpec, LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl,
     LoweredV3EnumDecl, LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort,

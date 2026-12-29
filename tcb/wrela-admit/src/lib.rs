@@ -2,11 +2,11 @@
 
 //! Tier 0A standalone zero-dependency Wrela admission core library.
 //!
-//! Exports only read-only/core primitives (`cas`, `elf`, `json`, `kernel_id`, `sha256`).
+//! Exports only read-only/core primitives (`canon_roundtrip`, `cas`, `elf`, `json`, `kernel_id`, `sha256`).
 //! Six-kernel Lean comparator and challenge verification modules remain strictly private to
 //! the `wrela-admit` binary (`src/main.rs`).
 
-pub mod canon_v4_roundtrip;
+pub mod canon_roundtrip;
 pub mod cas;
 pub mod elf;
 pub mod json;

@@ -66,7 +66,7 @@ fn make_app(
         mul_div: 0,
     };
     let body = ReceiptBody {
-        schema_version: 3,
+        schema_version: 1,
         kind: ReceiptKind::AppAdmission,
         behavior_id: Some(bid),
         deploy_id: Some(DeployId::new(sha256(b"deploy"))),
@@ -131,7 +131,7 @@ fn fix_write_head(
     reason: &str,
 ) -> Digest {
     let rec = InstallRecord {
-        schema_version: 2,
+        schema_version: 1,
         kind: slot.kind(),
         slot: slot.canonical_slot_key(),
         target_digest: target,
@@ -271,15 +271,12 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
             mdl_before_total: 200,
             mdl_after_total: 100,
             mdl_saved_units: 100,
-            migrated_from_legacy_receipt: None,
-            migrated_from_legacy_manifest: None,
-            migrated_from_legacy_record: None,
         },
     };
     let md = fix_put_obj(&store, &man.to_json().to_canonical_string().into_bytes());
     let std_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::ProoflibAdmission,
             behavior_id: None,
             deploy_id: None,
@@ -349,7 +346,7 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
     let cpf = b"{\"c_pf\":1}\n";
     let comp_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::CompilerAdmission,
             behavior_id: None,
             deploy_id: None,
@@ -414,7 +411,7 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
     let ref_pf = b"{\"ref_pf\":1}\n";
     let ref_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::RefutationAdmission,
             behavior_id: Some(bid_ref),
             deploy_id: Some(DeployId::new(sha256(b"ref_dep"))),

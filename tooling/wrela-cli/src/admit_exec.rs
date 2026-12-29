@@ -13,13 +13,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use wrela_admit::cas::{CompositionStyle, validate_stdlib_module_name};
+use wrela_admit::cas::validate_stdlib_module_name;
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::TargetConeId;
-use wrela_admit::sha256::{BehaviorId, DeployId, Digest};
+use wrela_admit::sha256::{BehaviorId, Digest};
 use wrela_policy::challenge::StdlibMount;
 use wrela_policy::scratch::TempDirGuard;
-use wrela_spec::CheckedSpec;
 
 /// Explicit minimal environment allowlist forwarded across the `wrela` -> `wrela-admit` boundary.
 const ALLOWED_ENV_VARS: &[&str] = &[
@@ -128,54 +127,19 @@ pub fn run_wrela_admit_json(args: &[String]) -> Result<JsonValue, String> {
     parse_json(stdout.trim()).map_err(|e| format!("malformed JSON from wrela-admit: {e}"))
 }
 
-/// Stages `behavior.tlv`, `deploy.tlv`, resolved disk `vocab_*.wrela` paths, and `compose`
-/// child TLVs into `stage_dir` and appends the Tier 0A `lex_roundtrip` flags to `args`.
-pub fn push_spec_tlv_args(
-    args: &mut Vec<String>,
-    stage_dir: &Path,
-    checked: &CheckedSpec,
-) -> Result<(), String> {
-    let write_words = |path: &Path, words: &[u64], label: &str| -> Result<(), String> {
-        let mut raw = Vec::with_capacity(words.len() * 8);
-        for &w in words {
-            raw.extend_from_slice(&w.to_le_bytes());
-        }
-        fs::write(path, &raw).map_err(|e| format!("failed to stage {label}: {e}"))
-    };
-    let beh_path = stage_dir.join("behavior.tlv");
-    let dep_path = stage_dir.join("deploy.tlv");
-    write_words(&beh_path, &checked.encode_behavior_wire(), "behavior TLV")?;
-    write_words(&dep_path, &checked.encode_deploy_wire(), "deploy TLV")?;
-    args.push("--behavior-tlv".to_string());
-    args.push(beh_path.display().to_string());
-    args.push("--deploy-tlv".to_string());
-    args.push(dep_path.display().to_string());
-    for vp in &checked.vocab_source_paths {
-        args.push("--vocab-source".to_string());
-        args.push(vp.display().to_string());
-    }
-    for (alias, words) in checked.encode_compose_child_behavior_wires() {
-        let cp = stage_dir.join(format!("child_{alias}.tlv"));
-        write_words(&cp, &words, &format!("child TLV '{alias}'"))?;
-        args.push("--child-tlv".to_string());
-        args.push(format!("{alias}={}", cp.display()));
-    }
-    Ok(())
-}
-
-/// Stages Canonical v4 `behavior.tlv` (`WRL4BEH\0`) and `deploy.tlv` (`WRL4DEP\0`)
+/// Stages canonical `behavior.tlv` (`WRLBEH\0\0`) and `deploy.tlv` (`WRLDEP\0\0`)
 /// into `stage_dir` and appends `--behavior-tlv` / `--deploy-tlv` flags to `args`.
-pub fn push_canonical_v4_tlv_args(
+pub fn push_canonical_tlv_args(
     args: &mut Vec<String>,
     stage_dir: &Path,
-    checked: &wrela_spec::canonical_v4::CheckedCanonicalV4,
+    checked: &wrela_spec::canonical::CheckedCanonical,
 ) -> Result<(), String> {
     let beh_path = stage_dir.join("behavior.tlv");
     let dep_path = stage_dir.join("deploy.tlv");
     fs::write(&beh_path, &checked.behavior_tlv)
-        .map_err(|e| format!("failed to stage canonical v4 behavior TLV: {e}"))?;
+        .map_err(|e| format!("failed to stage canonical behavior TLV: {e}"))?;
     fs::write(&dep_path, &checked.deploy_tlv)
-        .map_err(|e| format!("failed to stage canonical v4 deploy TLV: {e}"))?;
+        .map_err(|e| format!("failed to stage canonical deploy TLV: {e}"))?;
     args.push("--behavior-tlv".to_string());
     args.push(beh_path.display().to_string());
     args.push("--deploy-tlv".to_string());
@@ -448,82 +412,6 @@ pub fn try_proof_via_admit(
     })
 }
 
-#[derive(Debug, Clone)]
-pub struct Stage2AdmitOutcome {
-    pub receipt_id: Digest,
-    pub bin_digest: Digest,
-    pub was_genesis: bool,
-    pub promoted_head_record: Option<Digest>,
-    pub archive_outcome: String,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn admit_stage2_app_via_admit(
-    root: &Path,
-    cas_root: &Path,
-    spec_bytes: &[u8],
-    checked: &CheckedSpec,
-    spec_wire: &[u64],
-    behavior_id: BehaviorId,
-    deploy_id: DeployId,
-    min_n: u64,
-    rep_n: u64,
-    composition_style: CompositionStyle,
-    promote: bool,
-    strict_5d: bool,
-) -> Result<Stage2AdmitOutcome, String> {
-    let tmp = TempDirGuard::create("cli_stage2_admit")?;
-    let spec_path = tmp.path().join("spec.wrela");
-    let wire_path = tmp.path().join("spec_wire.bin");
-    fs::write(&spec_path, spec_bytes).map_err(|e| format!("failed to stage spec: {e}"))?;
-    let mut wire_bytes = Vec::with_capacity(spec_wire.len() * 8);
-    for &w in spec_wire {
-        wire_bytes.extend_from_slice(&w.to_le_bytes());
-    }
-    fs::write(&wire_path, &wire_bytes).map_err(|e| format!("failed to stage spec wire: {e}"))?;
-    let mut args = vec![
-        "admit-stage2-app".to_string(),
-        "--spec".to_string(),
-        spec_path.display().to_string(),
-        "--spec-wire-file".to_string(),
-        wire_path.display().to_string(),
-        "--behavior-id".to_string(),
-        behavior_id.to_hex(),
-        "--deploy-id".to_string(),
-        deploy_id.to_hex(),
-        "--min-n".to_string(),
-        min_n.to_string(),
-        "--rep-n".to_string(),
-        rep_n.to_string(),
-        "--composition-style".to_string(),
-        composition_style.as_str().to_string(),
-        "--cas".to_string(),
-        cas_root.display().to_string(),
-        "--root".to_string(),
-        root.display().to_string(),
-        "--json".to_string(),
-    ];
-    push_spec_tlv_args(&mut args, tmp.path(), checked)?;
-    if promote {
-        args.push("--promote".to_string());
-    }
-    if strict_5d {
-        args.push("--strict-5d".to_string());
-    }
-    let val = run_wrela_admit_json(&args)?;
-    let promoted_head_record = match val.get("promoted_head_record") {
-        Some(JsonValue::Str(s)) => Some(Digest::from_hex(s).map_err(|e| e.to_string())?),
-        _ => None,
-    };
-    Ok(Stage2AdmitOutcome {
-        receipt_id: Digest::from_hex(val.req_str("receipt_id")?).map_err(|e| e.to_string())?,
-        bin_digest: Digest::from_hex(val.req_str("bin_digest")?).map_err(|e| e.to_string())?,
-        was_genesis: val.req_bool("was_genesis")?,
-        promoted_head_record,
-        archive_outcome: val.req_str("archive_outcome")?.to_string(),
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn install_prooflib_via_admit(
     root: &Path,
@@ -581,18 +469,6 @@ pub fn install_prooflib_via_admit(
     let rid = Digest::from_hex(val.req_str("receipt_id")?).map_err(|e| e.to_string())?;
     let cnt = usize::try_from(val.req_u64("module_count")?).map_err(|_| "module_count overflow")?;
     Ok((rec, rid, cnt))
-}
-
-pub fn migrate_stdlib_heads_via_admit(root: &Path, cas_root: &Path) -> Result<JsonValue, String> {
-    let args = vec![
-        "migrate-stdlib-heads".to_string(),
-        "--cas".to_string(),
-        cas_root.display().to_string(),
-        "--root".to_string(),
-        root.display().to_string(),
-        "--json".to_string(),
-    ];
-    run_wrela_admit_json(&args)
 }
 
 pub fn recover_prooflib_via_admit(

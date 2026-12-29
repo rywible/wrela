@@ -1,5 +1,5 @@
 /-
-  WrelaCore.Core.BoundedValues: Wave 1 (PX-12) bounded value types, exact normalized
+  WrelaCore.Core.BoundedValues: bounded value types, exact normalized
   rationals, total checked machine arithmetic, arbitrary-capacity canonical maps,
   bounded sequences with comprehensions/aggregations, bounded strictly-positive trees
   with preorder codecs, declarative selection (`BestSpec` / `ApproxSpec`), and

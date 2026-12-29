@@ -1,7 +1,6 @@
 //! Distilled prooflib DAG verification, MDL parent-module charging, parallel proof
-//! checking (`distill`), active prooflib inspection (`prooflib`), curated spec stdlib
-//! inspection/installation/resolution (`stdlib`), and crash-recoverable migration
-//! (`migrate-stdlib-heads`).
+//! checking (`distill`), active prooflib inspection (`prooflib`), and curated spec stdlib
+//! inspection/installation/resolution (`stdlib`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -11,8 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wrela_admit::cas::{
     CasStore, PROOFLIB_MANIFEST_SCHEMA_KIND, ProoflibManifest, ReceiptKind,
-    SPEC_STDLIB_MANIFEST_SCHEMA_KIND, StdlibManifest, VerifiedProoflibRecord,
-    validate_stdlib_module_name,
+    SPEC_STDLIB_MANIFEST_SCHEMA_KIND, VerifiedProoflibRecord, validate_stdlib_module_name,
 };
 use wrela_admit::elf::read_program_file_with_zkr;
 use wrela_admit::json::JsonValue;
@@ -29,13 +27,13 @@ use wrela_policy::scratch::TempDirGuard;
 use wrela_spec::{BehaviorId, CHALLENGE_THEOREM_NAMES, CheckedSpec, CostBound, Digest, sha256};
 
 use crate::admit_exec::{
-    install_prooflib_via_admit, migrate_stdlib_heads_via_admit, run_wrela_admit_json,
-    sync_oleans_via_admit, verify_challenge_via_admit, verify_stdlib_via_admit,
+    install_prooflib_via_admit, run_wrela_admit_json, sync_oleans_via_admit,
+    verify_challenge_via_admit, verify_stdlib_via_admit,
 };
 
 use crate::cli::{
     ParsedFlags, load_and_check_spec, materialize_verified_prooflib_mounts, parse_u64_token,
-    reject_unlowered_v3_behavior, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
+    reject_unlowered_behavior, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
     verify_kernel_id_unchanged,
 };
 
@@ -202,22 +200,12 @@ fn resolve_baseline_stdlib_module_digests(
     let Ok(val) = cas.get_verified_json_object(man_dig) else {
         return covered;
     };
-    match rcpt.body.kind {
-        ReceiptKind::ProoflibAdmission => {
-            if let Ok(manifest) = ProoflibManifest::from_json(&val) {
-                for m in manifest.modules {
-                    covered.insert((m.module_name, m.source_digest));
-                }
-            }
+    if rcpt.body.kind == ReceiptKind::ProoflibAdmission
+        && let Ok(manifest) = ProoflibManifest::from_json(&val)
+    {
+        for m in manifest.modules {
+            covered.insert((m.module_name, m.source_digest));
         }
-        ReceiptKind::StdlibAdmission => {
-            if let Ok(manifest) = StdlibManifest::from_json(&val) {
-                for m in manifest.modules {
-                    covered.insert((m.module_name, m.source_digest));
-                }
-            }
-        }
-        _ => {}
     }
     covered
 }
@@ -350,7 +338,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
 
     for entry in &ref_entries {
         let (_, checked) = load_and_check_spec(&entry.spec_path, &root)?;
-        reject_unlowered_v3_behavior(&checked, "distill")?;
+        reject_unlowered_behavior(&checked, "distill")?;
         let baseline_proof = base_map.get(&checked.behavior_id).ok_or_else(|| {
             format!(
                 "refactored spec {} ({}) has no matching entry in --baseline",
@@ -510,14 +498,7 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
             });
         }
 
-        if verify_jobs.iter().any(|j| {
-            j.ref_challenge
-                .contains("import WrelaCore.Constitution.ExtendedSpec")
-        }) {
-            sync_oleans_via_admit(&root, "v3")?;
-        } else {
-            sync_oleans_via_admit(&root, "wrela")?;
-        }
+        sync_oleans_via_admit(&root, "core")?;
 
         let worker_count = jobs.min(verify_jobs.len()).max(1);
         let next_idx = AtomicUsize::new(0);
@@ -713,11 +694,6 @@ pub fn cmd_prooflib(args: &[String]) -> Result<(), String> {
                 let kid_matches = current_kid.map(|c| c == rec.core_kernel_id);
                 let total_source_bytes: usize =
                     rec.modules.iter().map(|m| m.source_bytes.len()).sum();
-                let migrated = rec
-                    .manifest
-                    .provenance
-                    .migrated_from_legacy_receipt
-                    .is_some();
                 JsonValue::object(vec![
                     ("installed", JsonValue::Bool(true)),
                     ("head_slot", JsonValue::from("prooflib")),
@@ -760,7 +736,6 @@ pub fn cmd_prooflib(args: &[String]) -> Result<(), String> {
                     ),
                     ("module_count", JsonValue::from(rec.modules.len())),
                     ("total_source_bytes", JsonValue::from(total_source_bytes)),
-                    ("migrated_from_legacy", JsonValue::Bool(migrated)),
                     ("manifest", rec.manifest.to_json()),
                 ])
             }
@@ -1086,28 +1061,6 @@ fn cmd_stdlib_resolve(args: &[String]) -> Result<(), String> {
             closure.packages.len(),
             closure.elapsed_us,
             closure.closure_semantic_digest
-        );
-    }
-    Ok(())
-}
-
-pub fn cmd_migrate_stdlib_heads(args: &[String]) -> Result<(), String> {
-    let f = ParsedFlags::parse(args, &["--cas", "--root"], &["--json"])?;
-    f.ensure_no_positionals("migrate-stdlib-heads")?;
-    let root = resolve_repo_root(f.flag_str("--root"));
-    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let out = migrate_stdlib_heads_via_admit(&root, cas.root())?;
-    if f.flag_bool("--json") {
-        println!("{}", out.to_pretty_string());
-    } else {
-        let status = out.req_str("status").unwrap_or("unknown");
-        let mods = out.req_u64("module_count").unwrap_or(0);
-        let lin = out.req_u64("lineage_len").unwrap_or(0);
-        println!(
-            "migrate-stdlib-heads: status={status} modules={mods} lineage_len={lin} prooflib_record={}",
-            out.get("prooflib_record_digest")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("none")
         );
     }
     Ok(())

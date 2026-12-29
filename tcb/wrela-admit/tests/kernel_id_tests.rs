@@ -61,10 +61,8 @@ fn make_fake_tcb_repo() -> PathBuf {
             "tooling/wrela-cli/Cargo.toml",
             "[package]\nname = \"wrela-cli\"\n",
         ),
-        ("wrela/GRAMMAR.md", "# grammar v1\n"),
-        ("wrela/GRAMMAR_V4.md", "# grammar v4\n"),
-        ("docs/V3_V4_GRAMMAR_SPEC.md", "# v3 v4 grammar\n"),
-        ("wrela/defaults.wrela", "defaults wrela_v1 {}\n"),
+        ("wrela/GRAMMAR.md", "# grammar\n"),
+        ("wrela/defaults.wrela", "defaults wrela {}\n"),
         ("lean/core/WrelaCore/Isa/Rv64.lean", "-- rv64 isa\n"),
         ("lean/core/WrelaCore/Semantics.lean", "-- semantics\n"),
         (
@@ -93,8 +91,8 @@ fn make_fake_tcb_repo() -> PathBuf {
         ),
         ("tcb/wrela-admit/src/lib.rs", "pub mod cas;\n"),
         (
-            "tcb/wrela-admit/src/canon_v4_roundtrip.rs",
-            "pub struct V4;\n",
+            "tcb/wrela-admit/src/canon_roundtrip.rs",
+            "pub struct Canon;\n",
         ),
         ("tcb/wrela-admit/src/main.rs", "fn main() {}\n"),
         ("tcb/wrela-admit/src/json.rs", "pub struct J;\n"),
@@ -145,26 +143,26 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("tooling/wrela-policy/src/lib.rs", "pub mod policy;\n"),
         (
             "tooling/wrela-policy/src/policy.rs",
-            "pub fn policy_v1() {}\n",
+            "pub fn policy_fn() {}\n",
         ),
         (
             "tooling/wrela-policy/src/procgen.rs",
-            "pub fn procgen_v1() {}\n",
+            "pub fn procgen_fn() {}\n",
         ),
         (
             "tooling/wrela-policy/src/intent.rs",
-            "pub fn intent_v1() {}\n",
+            "pub fn intent_fn() {}\n",
         ),
         (
             "tooling/wrela-policy/tests/policy_tests.rs",
             "#[test] fn pt() {}\n",
         ),
-        ("tooling/wrela-dst/src/lib.rs", "pub fn dst_v1() {}\n"),
+        ("tooling/wrela-dst/src/lib.rs", "pub fn dst_fn() {}\n"),
         (
             "tooling/wrela-dst/tests/dst_tests.rs",
             "#[test] fn dt() {}\n",
         ),
-        ("tooling/wrela-obs/src/lib.rs", "pub fn obs_v1() {}\n"),
+        ("tooling/wrela-obs/src/lib.rs", "pub fn obs_fn() {}\n"),
         (
             "tooling/wrela-obs/tests/obs_tests.rs",
             "#[test] fn ot() {}\n",
@@ -174,7 +172,7 @@ fn make_fake_tcb_repo() -> PathBuf {
         ("tooling/wrela-cli/src/cli.rs", "pub struct Cli;\n"),
         (
             "tooling/wrela-cli/src/cmd_intent.rs",
-            "pub fn intent_v1() {}\n",
+            "pub fn intent_fn() {}\n",
         ),
         (
             "tooling/wrela-cli/tests/cli_tests.rs",
@@ -191,9 +189,9 @@ fn make_fake_tcb_repo() -> PathBuf {
 
 #[test]
 fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sensitive_to_core() {
-    assert_eq!(KERNEL_ID_DOMAIN, "wrela.kernel_id.v4");
-    assert_eq!(TARGET_CONE_DOMAIN, "wrela.target_cone.v1");
-    assert_eq!(RUNTIME_ID_DOMAIN, "wrela.runtime_id.v1");
+    assert_eq!(KERNEL_ID_DOMAIN, "wrela.kernel_id");
+    assert_eq!(TARGET_CONE_DOMAIN, "wrela.target_cone");
+    assert_eq!(RUNTIME_ID_DOMAIN, "wrela.runtime_id");
     let repo = make_fake_tcb_repo();
 
     let id1 = compute_core_kernel_identity(&repo).expect("initial core_kernel_id");
@@ -221,7 +219,7 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
 
     for required in [
         "tcb/wrela-admit/Cargo.toml",
-        "tcb/wrela-admit/src/canon_v4_roundtrip.rs",
+        "tcb/wrela-admit/src/canon_roundtrip.rs",
         "tcb/wrela-admit/src/main.rs",
         "tcb/wrela-admit/src/cas/libraries.rs",
         "tcb/wrela-admit/src/comparator/mod.rs",
@@ -234,8 +232,6 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
         "tooling/wrela-obs/Cargo.toml",
         ".cargo/config.toml",
         "wrela/GRAMMAR.md",
-        "wrela/GRAMMAR_V4.md",
-        "docs/V3_V4_GRAMMAR_SPEC.md",
         "lean-toolchain",
         "Cargo.toml",
     ] {
@@ -256,7 +252,7 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
     // Editing tooling/wrela-sidecars/src MUST preserve BOTH CoreKernelId AND RuntimeId!
     fs::write(
         repo.join("tooling/wrela-sidecars/src/telemetry.rs"),
-        "pub struct TelV2;\n",
+        "pub struct TelEdited;\n",
     )
     .unwrap();
     assert_eq!(
@@ -279,29 +275,32 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
         ),
         (
             "runtime/wrela-serve-core/src/sidecar.rs",
-            "pub struct SideV2;\n",
+            "pub struct SideEdited;\n",
         ),
-        ("tooling/wrela-spec/src/parser.rs", "pub fn parse_v2() {}\n"),
-        ("tooling/wrela-spec/src/lib.rs", "pub fn spec_v2() {}\n"),
-        ("tooling/wrela-cli/src/cli.rs", "pub struct CliV2;\n"),
+        (
+            "tooling/wrela-spec/src/parser.rs",
+            "pub fn parse_edited() {}\n",
+        ),
+        ("tooling/wrela-spec/src/lib.rs", "pub fn spec_edited() {}\n"),
+        ("tooling/wrela-cli/src/cli.rs", "pub struct CliEdited;\n"),
         (
             "tooling/wrela-cli/src/cmd_intent.rs",
-            "pub fn intent_v2() {}\n",
+            "pub fn intent_edited() {}\n",
         ),
         (
             "tooling/wrela-policy/src/policy.rs",
-            "pub fn policy_v2() {}\n",
+            "pub fn policy_edited() {}\n",
         ),
         (
             "tooling/wrela-policy/src/procgen.rs",
-            "pub fn procgen_v2() {}\n",
+            "pub fn procgen_edited() {}\n",
         ),
         (
             "tooling/wrela-policy/src/intent.rs",
-            "pub fn intent_v2() {}\n",
+            "pub fn intent_edited() {}\n",
         ),
-        ("tooling/wrela-dst/src/lib.rs", "pub fn dst_v2() {}\n"),
-        ("tooling/wrela-obs/src/lib.rs", "pub fn obs_v2() {}\n"),
+        ("tooling/wrela-dst/src/lib.rs", "pub fn dst_edited() {}\n"),
+        ("tooling/wrela-obs/src/lib.rs", "pub fn obs_edited() {}\n"),
     ] {
         fs::write(repo.join(rel), body).unwrap();
     }
@@ -337,20 +336,11 @@ fn deterministic_and_invariant_to_non_tcb_targets_serve_cli_and_tooling_but_sens
             "[package]\nname = \"wrela-cli\"\n# m\n",
         ),
         (".cargo/config.toml", "[build]\n", "[build]\njobs = 4\n"),
+        ("wrela/GRAMMAR.md", "# grammar\n", "# grammar changed\n"),
         (
-            "docs/V3_V4_GRAMMAR_SPEC.md",
-            "# v3 v4 grammar\n",
-            "# changed\n",
-        ),
-        (
-            "wrela/GRAMMAR_V4.md",
-            "# grammar v4\n",
-            "# grammar v4 changed\n",
-        ),
-        (
-            "tcb/wrela-admit/src/canon_v4_roundtrip.rs",
-            "pub struct V4;\n",
-            "pub struct V4Changed;\n",
+            "tcb/wrela-admit/src/canon_roundtrip.rs",
+            "pub struct Canon;\n",
+            "pub struct CanonChanged;\n",
         ),
         (
             "tcb/wrela-admit/src/comparator/mod.rs",
@@ -547,10 +537,12 @@ fn real_repo_computes_core_target_and_runtime_identities_cleanly() {
     for required in [
         "lean/core/WrelaCore/Constitution/Bridge.lean",
         "lean/core/WrelaCore/Constitution/Defaults.lean",
-        "lean/core/WrelaCore/Constitution/ExtendedSpec.lean",
+        "lean/core/WrelaCore/Core/Canonical.lean",
+        "lean/core/WrelaCore/Core/ElaborationWitness.lean",
         "lean/core/WrelaCore/Isa/Rv64.lean",
         "lean/core/WrelaCore/Semantics.lean",
         "tcb/wrela-admit/src/lib.rs",
+        "tcb/wrela-admit/src/canon_roundtrip.rs",
         "tcb/wrela-admit/src/main.rs",
         "tcb/wrela-admit/src/cas/mod.rs",
         "tcb/wrela-admit/src/cas/libraries.rs",

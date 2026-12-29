@@ -1,28 +1,15 @@
 //! Lifecycle TCB CLI subcommands delegating admission strictly to the adjacent `wrela-admit` binary:
-//! - 6-kernel CAS Refutation Proofs (`refute` -> `.cas/heads/refutation/<behavior_id>`)
-//! - 6-kernel Prior-Epoch Receipt Lifting (`lift-receipt` -> `.cas/heads/lift/<behavior_id>`)
 //! - 6-kernel Stage-2 Verified Compiler Admission (`admit-compiler` -> `.cas/heads/compiler`)
 //! - Structured `ExtendedSpecMeta` JSON serialization for `check-spec`.
 
-use std::fs;
 use std::path::Path;
 
-use wrela_admit::elf::{MAX_INPUT_WORDS, decode_program_bytes, read_program_file};
+use wrela_admit::elf::{MAX_INPUT_WORDS, read_program_file};
 use wrela_admit::json::JsonValue;
-use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
-use wrela_policy::bridge::{to_admit_digest, to_spec_cost_bound};
-use wrela_policy::challenge::{
-    emit_lift_challenge_lean, emit_lift_solution_lean, emit_refute_challenge_lean,
-};
-use wrela_policy::scratch::TempDirGuard;
-use wrela_spec::{CostBound, Digest, ExtendedSpecKind, ExtendedSpecMeta};
+use wrela_spec::{CostBound, ExtendedSpecKind, ExtendedSpecMeta};
 
-use crate::admit_exec::{push_spec_tlv_args, push_stdlib_mount_args, run_wrela_admit_json};
-use crate::cli::{
-    ParsedFlags, load_and_check_spec, reject_unlowered_v3_behavior,
-    reject_v3_behavior_for_v2_only_path, resolve_cas_store, resolve_repo_root,
-};
-use crate::load_stdlib_modules_for_proof;
+use crate::admit_exec::run_wrela_admit_json;
+use crate::cli::{ParsedFlags, resolve_cas_store, resolve_repo_root};
 
 const MAX_STAGE2_BOUND_PER_N: u64 = 10_000_000;
 const MAX_STAGE2_BOUND_CONST: u64 = 10_000_000;
@@ -43,7 +30,7 @@ pub const fn extended_spec_kind_str(kind: ExtendedSpecKind) -> &'static str {
 }
 
 /// Serializes `ExtendedSpecMeta` cleanly into structured JSON for `wrela check-spec --json`.
-pub fn spec_v3_meta_to_json(meta: &ExtendedSpecMeta) -> JsonValue {
+pub fn spec_ext_meta_to_json(meta: &ExtendedSpecMeta) -> JsonValue {
     let opt_u64 = |v: Option<u64>| v.map_or(JsonValue::Null, JsonValue::Uint);
     let opt_str = |v: Option<&str>| v.map_or(JsonValue::Null, JsonValue::from);
 
@@ -278,260 +265,6 @@ pub fn validate_stage2_cost_ceiling(cost_bound: &CostBound, label: &str) -> Resu
             "{label} cost bound '{}' exceeds ceiling (total_steps(0) <= {MAX_STAGE2_BOUND_CONST}, total_steps({max_n}) <= {max_total})",
             cost_bound.to_csv()
         ));
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// CAS Refutation Proofs (`wrela refute`)
-// ---------------------------------------------------------------------------
-
-pub fn cmd_refute(args: &[String]) -> Result<(), String> {
-    let f = ParsedFlags::parse(
-        args,
-        &[
-            "--spec",
-            "--solution-lean",
-            "--solution-export",
-            "--prooflib",
-            "--stdlib",
-            "--cas",
-            "--root",
-        ],
-        &["--json"],
-    )?;
-    f.ensure_max_positionals(1, "refute")?;
-
-    let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
-        (Some(_), Some(_)) => return Err("specify either --spec <file.wrela> or positional <file.wrela>, not both".into()),
-        (Some(s), None) => s,
-        (None, Some(s)) => s.as_str(),
-        (None, None) => return Err("usage: wrela refute --spec <spec.wrela> --solution-lean <file.lean> [--cas <dir>] [--root <dir>] [--json]".into()),
-    };
-    if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some() {
-        return Err("specify exactly one of --solution-lean or --solution-export, not both".into());
-    }
-    if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none() {
-        return Err(
-            "must specify either --solution-lean <file> or --solution-export <file>".into(),
-        );
-    }
-
-    let root = resolve_repo_root(f.flag_str("--root"));
-    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-    let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
-    reject_unlowered_v3_behavior(&checked, "refute")?;
-    if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
-        return Err("specify at most one of --prooflib or --stdlib, not both".into());
-    }
-    let prooflib_arg = f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib"));
-    let loaded_stdlib = load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
-
-    let (challenge_lean, req_const) = if checked.v3_meta.has_v3_plus_behavior {
-        let ch = checked
-            .emit_v3_refute_challenge_lean()
-            .map_err(|e| format!("failed to emit v3 refute Challenge.lean: {e}"))?;
-        (ch, "WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt")
-    } else {
-        let ch = emit_refute_challenge_lean(&checked.lowered)?;
-        (ch, "WrelaCore.Constitution.Lift.SpecImpossible")
-    };
-
-    let tmp = TempDirGuard::create("cli_refute")?;
-    let ch_path = tmp.path().join("Challenge.lean");
-    fs::write(&ch_path, &challenge_lean)
-        .map_err(|e| format!("failed to write staged refute Challenge.lean: {e}"))?;
-
-    let mut admit_args = vec![
-        "refute".to_string(),
-        "--spec".to_string(),
-        spec_arg.to_string(),
-        "--behavior-id".to_string(),
-        checked.behavior_id.to_hex(),
-        "--challenge-lean".to_string(),
-        ch_path.display().to_string(),
-        "--required-const".to_string(),
-        req_const.to_string(),
-        "--cas".to_string(),
-        cas.root().display().to_string(),
-        "--root".to_string(),
-        root.display().to_string(),
-        "--json".to_string(),
-    ];
-    push_spec_tlv_args(&mut admit_args, tmp.path(), &checked)?;
-    if let Some(p) = f.flag_str("--solution-lean") {
-        admit_args.push("--solution-lean".to_string());
-        admit_args.push(p.to_string());
-    }
-    if let Some(p) = f.flag_str("--solution-export") {
-        admit_args.push("--solution-export".to_string());
-        admit_args.push(p.to_string());
-    }
-    push_stdlib_mount_args(
-        &mut admit_args,
-        tmp.path(),
-        "prooflib",
-        &loaded_stdlib.mounts,
-    )?;
-    if let Some(d) = loaded_stdlib.digest {
-        admit_args.push("--prooflib-digest".to_string());
-        admit_args.push(d.to_hex());
-    }
-    if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
-        let oob_path = tmp.path().join("prooflib_oob.bin");
-        fs::write(&oob_path, oob).map_err(|e| format!("failed to write prooflib OOB blob: {e}"))?;
-        admit_args.push("--prooflib-oob-blob".to_string());
-        admit_args.push(oob_path.display().to_string());
-    }
-
-    let out = run_wrela_admit_json(&admit_args)?;
-    if f.flag_bool("--json") {
-        println!("{}", out.to_pretty_string());
-    } else {
-        let ref_kind = if checked.v3_meta.has_v3_plus_behavior {
-            "SpecImpossibleV3"
-        } else {
-            "SpecImpossible"
-        };
-        let v = out.req_object("verdict")?;
-        println!(
-            "Admitted verified {ref_kind} refutation {} for '{}' (slot {}, record {}, {}/{} kernels)",
-            out.req_str("receipt_id")?,
-            checked.name(),
-            out.req_str("slot")?,
-            out.req_str("record_digest")?,
-            v.req_u64("kernels_ok")?,
-            v.req_u64("kernels_total")?,
-        );
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Prior-Epoch Receipt Lifting (`wrela lift-receipt`)
-// ---------------------------------------------------------------------------
-
-pub fn cmd_lift_receipt(args: &[String]) -> Result<(), String> {
-    let f = ParsedFlags::parse(
-        args,
-        &[
-            "--v2-receipt",
-            "--receipt",
-            "--spec",
-            "--trusted-source-kernel-id",
-            "--cas",
-            "--root",
-        ],
-        &["--json"],
-    )?;
-    f.ensure_max_positionals(1, "lift-receipt")?;
-
-    let raw_receipt = match (f.flag_str("--v2-receipt"), f.flag_str("--receipt")) {
-        (Some(_), Some(_)) => return Err("specify either --v2-receipt or --receipt, not both".into()),
-        (Some(r), None) | (None, Some(r)) => r,
-        (None, None) => return Err("usage: wrela lift-receipt --v2-receipt <receipt_id> --spec <spec.wrela> [--trusted-source-kernel-id <64-hex>]... [--cas <dir>] [--root <dir>] [--json]".into()),
-    };
-    let source_receipt_id = Digest::from_hex(raw_receipt)
-        .map_err(|e| format!("invalid v2 receipt digest '{raw_receipt}': {e}"))?;
-
-    let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
-        (Some(_), Some(_)) => {
-            return Err(
-                "specify either --spec <file.wrela> or positional <file.wrela>, not both".into(),
-            );
-        }
-        (Some(s), None) => s,
-        (None, Some(s)) => s.as_str(),
-        (None, None) => return Err("missing required option '--spec'".into()),
-    };
-
-    let root = resolve_repo_root(f.flag_str("--root"));
-    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-    let (_, checked) = load_and_check_spec(Path::new(spec_arg), &root)?;
-    reject_v3_behavior_for_v2_only_path(&checked, "lift-receipt")?;
-
-    let raw_trusted = f.flag_strs("--trusted-source-kernel-id");
-    for raw in raw_trusted {
-        let _ = CoreKernelId::from_hex(raw)
-            .map_err(|e| format!("invalid --trusted-source-kernel-id '{raw}': {e}"))?;
-    }
-
-    let source_receipt = cas
-        .get_verified_receipt(to_admit_digest(source_receipt_id))
-        .map_err(|e| e.to_string())?;
-    if source_receipt.body.behavior_id.map(|b| b.to_hex()) != Some(checked.behavior_id.to_hex()) {
-        return Err(format!(
-            "source receipt {source_receipt_id} behavior_id ({:?}) does not match --spec '{}' behavior_id ({})",
-            source_receipt.body.behavior_id.map(|b| b.to_hex()),
-            checked.name(),
-            checked.behavior_id
-        ));
-    }
-
-    let bin_bytes = cas
-        .get_verified_object(source_receipt.body.bin_digest)
-        .map_err(|e| e.to_string())?;
-    let words = decode_program_bytes(&bin_bytes).map_err(|e| e.to_string())?;
-    let spec_cost = to_spec_cost_bound(source_receipt.body.cost_bound);
-    let challenge_lean = emit_lift_challenge_lean(&checked.lowered, &words, &spec_cost)?;
-    let solution_lean = emit_lift_solution_lean(&checked.lowered, &words, &spec_cost)?;
-
-    let tmp = TempDirGuard::create("cli_lift")?;
-    let ch_path = tmp.path().join("Challenge.lean");
-    let sol_path = tmp.path().join("Solution.lean");
-    fs::write(&ch_path, &challenge_lean)
-        .map_err(|e| format!("failed to write lift Challenge.lean: {e}"))?;
-    fs::write(&sol_path, &solution_lean)
-        .map_err(|e| format!("failed to write lift Solution.lean: {e}"))?;
-
-    let mut admit_args = vec![
-        "lift".to_string(),
-        "--v2-receipt".to_string(),
-        source_receipt_id.to_hex(),
-        "--spec".to_string(),
-        spec_arg.to_string(),
-        "--behavior-id".to_string(),
-        checked.behavior_id.to_hex(),
-        "--deploy-id".to_string(),
-        checked.deploy_id.to_hex(),
-        "--challenge-lean".to_string(),
-        ch_path.display().to_string(),
-        "--solution-lean".to_string(),
-        sol_path.display().to_string(),
-        "--cas".to_string(),
-        cas.root().display().to_string(),
-        "--root".to_string(),
-        root.display().to_string(),
-        "--json".to_string(),
-    ];
-    push_spec_tlv_args(&mut admit_args, tmp.path(), &checked)?;
-    if raw_trusted.is_empty() {
-        admit_args.push("--trusted-source-kernel-id".to_string());
-        admit_args.push(kernel_id.to_hex());
-    } else {
-        for raw in raw_trusted {
-            admit_args.push("--trusted-source-kernel-id".to_string());
-            admit_args.push(raw.clone());
-        }
-    }
-
-    let out = run_wrela_admit_json(&admit_args)?;
-    if f.flag_bool("--json") {
-        println!("{}", out.to_pretty_string());
-    } else {
-        let v = out.req_object("verdict")?;
-        println!(
-            "Lifted prior-epoch receipt {} -> {} for '{}' (slot {}, record {}, {}/{} kernels)",
-            out.req_str("source_receipt_id")?,
-            out.req_str("receipt_id")?,
-            checked.name(),
-            out.req_str("slot")?,
-            out.req_str("record_digest")?,
-            v.req_u64("kernels_ok")?,
-            v.req_u64("kernels_total")?,
-        );
     }
     Ok(())
 }

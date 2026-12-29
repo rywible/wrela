@@ -1,6 +1,6 @@
 /-
-  WrelaCore.Core.ElaborationWitness: Wave 1 (PX-15) Independent Tier 0A Source-Side
-  Authoring Elaboration Witness Checker (`wrela.elab_witness.v1`).
+  WrelaCore.Core.ElaborationWitness: Independent Tier 0A Source-Side
+  Authoring Elaboration Witness Checker (`wrela.elab_witness`).
 
   Trust & Soundness Discipline:
   - ZERO trust in frontend ASTs or frontend hashes: starts strictly from raw authored
@@ -9,27 +9,27 @@
     behavior TLV (`behTlv`), deploy TLV (`depTlv`), and explicit `ElabWitness`.
   - Independently lexes and parses `authoredSrc`, validates pinned imports (names,
     acyclicity, raw SHA-256, canonical semantic tokens), replays all supported
-    PX-14 authoring expansion rules hygienically, audits the linear `ElabStep`
-    trace, and proves `WrelaRoundtripV4Bundle canonSrc behTlv depTlv = true`.
+    authoring expansion rules hygienically, audits the linear `ElabStep`
+    trace, and proves `WrelaRoundtripBundle canonSrc behTlv depTlv = true`.
   - Zero `sorry`, zero custom axioms (strictly `{propext, Quot.sound, Classical.choice}`),
     zero `native_decide` / `bv_decide`, zero `unsafe` / `partial` / `implemented_by`,
     zero IEEE-754 floats.
   - Pure `WrelaCore` Tier 0A module: zero imports from `WrelaTargets` or `WrelaCI`.
 -/
 import WrelaCore.Grammar
-import WrelaCore.Core.CanonicalV4
+import WrelaCore.Core.Canonical
 
 namespace WrelaCore.Core.ElaborationWitness
 
 open WrelaCore.Grammar
-open WrelaCore.Core.CanonicalV4
+open WrelaCore.Core.Canonical
 
 /-! ============================================================================
-    1. Frozen Constants & Structural Caps (`wrela.elab_witness.v1`)
+    1. Frozen Constants & Structural Caps (`wrela.elab_witness`)
     ============================================================================ -/
 
-def ELAB_WITNESS_SCHEMA_VERSION : String := "wrela.elab_witness.v1"
-def ELAB_MAX_BYTES : Nat := CANON_V4_MAX_BYTES
+def ELAB_WITNESS_SCHEMA_VERSION : String := "wrela.elab_witness"
+def ELAB_MAX_BYTES : Nat := CANON_MAX_BYTES
 def ELAB_MAX_TEMPLATE_DEPTH : Nat := 32
 def ELAB_MAX_INSTANTIATIONS : Nat := 64
 def ELAB_MAX_PARSE_DEPTH : Nat := 64
@@ -66,11 +66,11 @@ structure ElabImportPin where
 
 /-- Compile-time template argument (strictly types or constant integers; never executable code). -/
 inductive ElabTemplateArg where
-  | tyArg    (ty : CanonV4Type)
+  | tyArg    (ty : CanonType)
   | constArg (val : Nat)
   deriving DecidableEq, BEq, Repr
 
-/-- Explicit, linearly checkable elaboration derivation steps (`wrela.elab_witness.v1`). -/
+/-- Explicit, linearly checkable elaboration derivation steps (`wrela.elab_witness`). -/
 inductive ElabStep where
   | parseAuthored
       (declName : String)
@@ -88,7 +88,7 @@ inductive ElabStep where
   | desugarRefinement
       (aliasName : String)
       (targetName : String)
-      (predicateTokens : List RawV4Tok)
+      (predicateTokens : List RawTok)
   | desugarView
       (viewName : String)
       (kind : String)
@@ -96,11 +96,11 @@ inductive ElabStep where
       (clauseKind : String)
       (detail : String)
   | emitCanonical
-      (canonBeh : CanonV4Behavior)
-      (canonDep : Option CanonV4Deploy)
+      (canonBeh : CanonBehavior)
+      (canonDep : Option CanonDeploy)
   deriving BEq, Repr
 
-/-- Complete linearly checkable derivation witness for `wrela.elab_witness.v1`. -/
+/-- Complete linearly checkable derivation witness for `wrela.elab_witness`. -/
 structure ElabWitness where
   schemaVersion : String
   imports       : List ElabImportPin
@@ -239,7 +239,7 @@ private def encodeU64LE (v : Nat) : List UInt8 :=
 def ElabImportPin.semanticTokenDigest (p : ElabImportPin) : Option Digest :=
   (tokenizeSpecPackageSemantic p.rawBytes).map fun toks =>
     let payload := toks.foldl (fun acc t => acc ++ encodeU64LE t.length ++ t)
-      (asciiBytes "wrela.spec_stdlib_semantic.v1" ++ encodeU64LE toks.length)
+      (asciiBytes "wrela.spec_stdlib_semantic" ++ encodeU64LE toks.length)
     sha256Words payload
 
 /-- Verify pinned imports form a valid, duplicate-free, acyclic topological DAG with
@@ -259,14 +259,14 @@ def verifyImportPinsAcyclic (pins : List ElabImportPin) : Bool :=
   go pins []
 
 /-! ============================================================================
-    4. Independent Authoring Lexer (`lexAuthoredV4`)
+    4. Independent Authoring Lexer (`lexAuthored`)
     ============================================================================ -/
 
 inductive AuthTok where
   | word (s : String)
   | num  (v : Nat)
   | str  (s : String)
-  | op   (op : CanonV4BinOp)
+  | op   (op : CanonBinOp)
   | dotDot
   | colonColon
   | pun  (c : UInt8)
@@ -283,26 +283,26 @@ private def authForbiddenFloats : List (List UInt8) :=
     [0x46, 0x36, 0x34], [0x66, 0x6C, 0x6F, 0x61, 0x74],
     [0x64, 0x6F, 0x75, 0x62, 0x6C, 0x65] ]
 
-private def rawV4TokToAuthTok : RawV4Tok → Option AuthTok
+private def rawTokToAuthTok : RawTok → Option AuthTok
   | .word bs => some (.word (bytesToStr bs))
   | .num v   => some (.num v.toNat)
   | .str bs  => some (.str (bytesToStr bs))
-  | .op c    => (CanonV4BinOp.ofCode c).map AuthTok.op
+  | .op c    => (CanonBinOp.ofCode c).map AuthTok.op
   | .pun 1   => some .dotDot
   | .pun 2   => some .colonColon
-  | .pun 3   => none -- `+-` unsupported in v4 authoring
+  | .pun 3   => none -- `+-` unsupported in authoring
   | .pun c   => some (.pun c)
 
 /-- Independent authoring lexer starting strictly from raw `authoredSrc : List UInt8`.
     Rejects non-ASCII, floats (`NaN`, `inf`, `f32`, `1.5`, `1e3`, `.5`), oversize
     identifiers/strings, and invalid escapes. -/
-def lexAuthoredV4 (src : List UInt8) : Option (List AuthTok) :=
-  match lexRawV4 src with
+def lexAuthored (src : List UInt8) : Option (List AuthTok) :=
+  match lexRaw src with
   | none => none
-  | some rawToks => rawToks.mapM rawV4TokToAuthTok
+  | some rawToks => rawToks.mapM rawTokToAuthTok
 
 /-! ============================================================================
-    5. Authoring Surface AST (Covering All Supported PX-14 Constructs)
+    5. Authoring Surface AST (Covering All Supported Constructs)
     ============================================================================ -/
 
 inductive AConstExpr where
@@ -389,19 +389,19 @@ mutual
     | field   (base : AExpr) (fname : String)
     | index   (base : AExpr) (idx : AExpr)
     | call    (func : String) (args : List AExpr)
-    | unOp    (op : CanonV4UnOp) (arg : AExpr)
-    | binOp   (op : CanonV4BinOp) (lhs rhs : AExpr)
+    | unOp    (op : CanonUnOp) (arg : AExpr)
+    | binOp   (op : CanonBinOp) (lhs rhs : AExpr)
     | letE    (name : String) (val body : AExpr)
     | ifE     (cond thenE elseE : AExpr)
     | matchE  (scrut : AExpr) (arms : List (String × List String × AExpr))
-    | quant   (kind : CanonV4QuantKind) (varName : String) (lo hi body : AExpr)
+    | quant   (kind : CanonQuantKind) (varName : String) (lo hi body : AExpr)
     | comp    (elemE : AExpr) (varName : String) (src : AExpr) (flt : Option AExpr)
-    | aggComp (kind : CanonV4QuantKind) (elemE : AExpr) (varName : String)
+    | aggComp (kind : CanonQuantKind) (elemE : AExpr) (varName : String)
               (src : AExpr) (rangeHi : Option AExpr) (flt : Option AExpr) (groupBy : Option AExpr)
     | orderBy (src : AExpr) (keys : List AOrderKey) (tie : Option AOrderTie)
     | best    (varName : String) (domTy : AType) (explicitRange : Option (AExpr × AExpr))
               (wherePred : AExpr) (dir : AOptDir) (objs : List AExpr)
-              (tie : CanonV4TiePolicy) (empty : Option ABestEmpty)
+              (tie : CanonTiePolicy) (empty : Option ABestEmpty)
     | distinct (src : AExpr)
     | groupBy  (varName : String) (src : AExpr) (keyE : AExpr)
     deriving BEq, Repr
@@ -426,7 +426,7 @@ structure AViewDecl where
   deriving BEq, Repr
 
 structure AStateField where
-  durability : CanonV4Durability
+  durability : CanonDurability
   name       : String
   ty         : AType
   initExpr   : AExpr
@@ -467,7 +467,7 @@ structure APure where
   accept  : Option AExpr
   ensures : List AExpr
   assumes : List AExpr
-  tie     : Option CanonV4TiePolicy
+  tie     : Option CanonTiePolicy
   deriving BEq, Repr
 
 structure AInstantiate where
@@ -478,7 +478,7 @@ structure AInstantiate where
   extraEnsures    : List AExpr
   extraAssumes    : List AExpr
   extraViews      : List AViewDecl
-  deploy          : Option CanonV4Deploy
+  deploy          : Option CanonDeploy
   deriving BEq, Repr
 
 structure ATransition where
@@ -513,8 +513,8 @@ structure ABiRel where
 
 structure ACompose where
   name       : String
-  children   : List CanonV4Child
-  routes     : List CanonV4Route
+  children   : List CanonChild
+  routes     : List CanonRoute
   invariants : List AExpr
   deriving BEq, Repr
 
@@ -539,11 +539,11 @@ structure AFile where
   templates         : List ATemplate
   instantiations    : List AInstantiate
   behaviors         : List ABehavior
-  deploy            : Option CanonV4Deploy
+  deploy            : Option CanonDeploy
   deriving BEq, Repr
 
 /-! ============================================================================
-    6. Independent Total Recursive-Descent Parser (`parseAuthoredV4`)
+    6. Independent Total Recursive-Descent Parser (`parseAuthored`)
     ============================================================================ -/
 
 
@@ -559,7 +559,7 @@ private def pPun (c : UInt8) : List AuthTok → Option (List AuthTok)
   | .pun b :: rest => if b == c then some rest else none
   | _ => none
 
-private def pOp (op : CanonV4BinOp) : List AuthTok → Option (List AuthTok)
+private def pOp (op : CanonBinOp) : List AuthTok → Option (List AuthTok)
   | .op o :: rest => if o == op then some rest else none
   | _ => none
 
@@ -618,7 +618,7 @@ mutual
     | _, _ => none
 end
 
-private def pTiePolicy : List AuthTok → Option (CanonV4TiePolicy × List AuthTok)
+private def pTiePolicy : List AuthTok → Option (CanonTiePolicy × List AuthTok)
   | .word "any" :: r => some (.any, r)
   | .word "smallest" :: r => some (.smallest, r)
   | .word "largest" :: r => some (.largest, r)
@@ -694,7 +694,7 @@ private def parseExprList (fuel : Nat) (closeTok : AuthTok)
     (pE : List AuthTok → Option (AExpr × List AuthTok)) (ts : List AuthTok) : Option ((List AExpr) × List AuthTok) :=
   parseCommaSep fuel closeTok pE ts
 
-private def isQuantKw : String → Option CanonV4QuantKind
+private def isQuantKw : String → Option CanonQuantKind
   | "forall" => some .forallQ
   | "exists" => some .existsQ
   | "sum"    => some .sumQ
@@ -726,7 +726,7 @@ private def pOrderKeys (ts : List AuthTok) : Option ((List AOrderKey) × List Au
     some ([{ field := fld, dir }], r2)
   | _ => none
 
-private def parseBinOpLoop (ops : List CanonV4BinOp)
+private def parseBinOpLoop (ops : List CanonBinOp)
     (pSub : List AuthTok → Option (AExpr × List AuthTok)) :
     Nat → AExpr → List AuthTok → Option (AExpr × List AuthTok)
   | 0, _, _ => none
@@ -1085,7 +1085,7 @@ mutual
         | _ => some (.var kw, r)
     | _, _ => none
 
-  private def pQuantOrAgg : Nat → CanonV4QuantKind → List AuthTok → Option (AExpr × List AuthTok)
+  private def pQuantOrAgg : Nat → CanonQuantKind → List AuthTok → Option (AExpr × List AuthTok)
     | 0, _, _ => none
     | d + 1, qk, .pun 0x28 :: r =>
       match r with
@@ -1218,7 +1218,7 @@ private def insertSortedKV (kv : String × String) : List (String × String) →
   | [] => [kv]
   | x :: xs => if kv.1 < x.1 then kv :: x :: xs else x :: insertSortedKV kv xs
 
-private def pStepBudget (ts : List AuthTok) : Option (CanonV4StepBudget × List AuthTok) := do
+private def pStepBudget (ts : List AuthTok) : Option (CanonStepBudget × List AuthTok) := do
   let (linNum, r1) ← pNum ts
   let (linDen, hasDiv, r2) ← match r1 with
     | .op .div :: r1' => do
@@ -1228,7 +1228,7 @@ private def pStepBudget (ts : List AuthTok) : Option (CanonV4StepBudget × List 
   match r2 with
   | .op .mul :: .word "n" :: r3 =>
     let rec go (f : Nat) (rem : List AuthTok)
-        (logM quadM constM : Option Nat) : Option (CanonV4StepBudget × List AuthTok) :=
+        (logM quadM constM : Option Nat) : Option (CanonStepBudget × List AuthTok) :=
       match f, rem with
       | 0, _ => none
       | f' + 1, .op .add :: .num coeff :: rTerm =>
@@ -1249,23 +1249,23 @@ private def pStepBudget (ts : List AuthTok) : Option (CanonV4StepBudget × List 
     if hasDiv then none
     else some ({ linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := linNum }, r2)
 
-private def pDeploy (ts : List AuthTok) : Option (CanonV4Deploy × List AuthTok) := do
+private def pDeploy (ts : List AuthTok) : Option (CanonDeploy × List AuthTok) := do
   let r0 ← pKw "deploy" ts
   let r1 ← pPun 0x7B r0
   let rec go (f : Nat) (rem : List AuthTok)
-      (chkVer : Option Nat) (tgt : Option String) (bud : Option CanonV4StepBudget)
-      (maxEff maxMem : Option Nat) (mm : Option CanonV4MemoryMode)
-      (extras : List (String × String)) : Option (CanonV4Deploy × List AuthTok) :=
+      (chkVer : Option Nat) (tgt : Option String) (bud : Option CanonStepBudget)
+      (maxEff maxMem : Option Nat) (mm : Option CanonMemoryMode)
+      (extras : List (String × String)) : Option (CanonDeploy × List AuthTok) :=
     match f, rem with
     | 0, _ => none
     | _, .pun 0x7D :: rEnd =>
       match tgt, bud with
       | some t, some b =>
-        let cv := chkVer.getD CANON_V4_CHECKER_VERSION
-        if cv != CANON_V4_CHECKER_VERSION || b.linDen == 0 then none
+        let cv := chkVer.getD CANON_CHECKER_VERSION
+        if cv != CANON_CHECKER_VERSION || b.linDen == 0 then none
         else some ({ checkerVersion := cv, target := t, stepBudget := b,
                      maxEffects := maxEff.getD 0, maxMemBytes := maxMem.getD 65536,
-                     memoryMode := mm.getD .privateV1, extraConstraints := extras }, rEnd)
+                     memoryMode := mm.getD .privateMem, extraConstraints := extras }, rEnd)
       | _, _ => none
     | f' + 1, .word "checker_version" :: .num v :: r =>
       if chkVer.isSome then none
@@ -1284,12 +1284,12 @@ private def pDeploy (ts : List AuthTok) : Option (CanonV4Deploy × List AuthTok)
     | f' + 1, .word "max_mem_bytes" :: .op .le :: .num v :: r =>
       if maxMem.isSome then none
       else go f' (skipOptSemi r) chkVer tgt bud maxEff (some v) mm extras
-    | f' + 1, .word "memory_mode" :: .word "private_v1" :: r =>
+    | f' + 1, .word "memory_mode" :: .word "private" :: r =>
       if mm.isSome then none
-      else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem (some .privateV1) extras
-    | f' + 1, .word "memory_mode" :: .word "shared_regions_v1" :: r =>
+      else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem (some .privateMem) extras
+    | f' + 1, .word "memory_mode" :: .word "shared_regions" :: r =>
       if mm.isSome then none
-      else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem (some .sharedRegionsV1) extras
+      else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem (some .sharedRegions) extras
     | f' + 1, .word "constraint" :: .word k :: .pun 0x3D :: .str v :: r =>
       if extras.any (fun p => p.1 == k) then none
       else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem mm (insertSortedKV (k, v) extras)
@@ -1308,7 +1308,7 @@ private def pPure (ts : List AuthTok) : Option (APure × List AuthTok) := do
   let r5 ← pPun 0x7B r4
   let rec go (f : Nat) (rem : List AuthTok)
       (lets : List (String × AExpr)) (doms : List AExpr) (acc : Option AExpr)
-      (ens : List AExpr) (asms : List AExpr) (tie : Option CanonV4TiePolicy) : Option (APure × List AuthTok) :=
+      (ens : List AExpr) (asms : List AExpr) (tie : Option CanonTiePolicy) : Option (APure × List AuthTok) :=
     match f, rem with
     | 0, _ => none
     | _, .pun 0x7D :: rEnd =>
@@ -1426,7 +1426,7 @@ private def pInstantiate (ts : List AuthTok) : Option (AInstantiate × List Auth
   | .pun 0x7B :: r6 =>
     let rec go (f : Nat) (rem : List AuthTok)
         (invs ens asms : List AExpr) (views : List AViewDecl)
-        (dep : Option CanonV4Deploy) : Option (AInstantiate × List AuthTok) :=
+        (dep : Option CanonDeploy) : Option (AInstantiate × List AuthTok) :=
       match f, rem with
       | 0, _ => none
       | _, .pun 0x7D :: rEnd =>
@@ -1481,10 +1481,10 @@ private def pTransitionBody (nm : String) (ts : List AuthTok) : Option (ATransit
       go f' r' ltys (v :: vs) sts hs invs cons uni pres nd ni asms rels ninsts
     | f' + 1, .word "state" :: r => do
       let (dur, r1) ← match r with
-        | .word "durable" :: ra => some (CanonV4Durability.durable, ra)
-        | .word "ephemeral" :: ra => some (CanonV4Durability.ephemeral, ra)
-        | .word "secret" :: ra => some (CanonV4Durability.secret, ra)
-        | _ => some (CanonV4Durability.durable, r)
+        | .word "durable" :: ra => some (CanonDurability.durable, ra)
+        | .word "ephemeral" :: ra => some (CanonDurability.ephemeral, ra)
+        | .word "secret" :: ra => some (CanonDurability.secret, ra)
+        | _ => some (CanonDurability.durable, r)
       let (snm, r2) ← pIdent r1
       let r3 ← pPun 0x3A r2
       let (ty, r4) ← pType ELAB_EXPR_PARSE_FUEL r3
@@ -1599,7 +1599,7 @@ private def pCompose (ts : List AuthTok) : Option (ACompose × List AuthTok) := 
   let (nm, r1) ← pIdent r0
   let r2 ← pPun 0x7B r1
   let rec go (f : Nat) (rem : List AuthTok)
-      (chs : List CanonV4Child) (rts : List CanonV4Route)
+      (chs : List CanonChild) (rts : List CanonRoute)
       (invs : List AExpr) : Option (ACompose × List AuthTok) :=
     match f, rem with
     | 0, _ => none
@@ -1667,14 +1667,14 @@ private def pImportPath (ts : List AuthTok) : Option (String × List AuthTok) :=
 
 /-- Total top-level authoring parser. Explicitly rejects ANY unsupported surface construct,
     duplicate singleton `deploy` block, or unexpected trailing token by returning `none`. -/
-def parseAuthoredV4 (toks : List AuthTok) : Option AFile :=
+def parseAuthored (toks : List AuthTok) : Option AFile :=
   let (isCanon, rest0) := match toks with
-    | .word "canonical_v4" :: r => (true, r)
+    | .word "canonical" :: r => (true, r)
     | _ => (false, toks)
   let rec go (f : Nat) (rem : List AuthTok)
       (imps : List String) (tals : List ATypeAlias) (vs : List AViewDecl)
       (tmpls : List ATemplate) (insts : List AInstantiate) (behs : List ABehavior)
-      (dep : Option CanonV4Deploy) : Option AFile :=
+      (dep : Option CanonDeploy) : Option AFile :=
     match f, rem with
     | 0, _ => none
     | _, [] =>
@@ -1716,7 +1716,7 @@ private structure ElabState where
   instCount    : Nat := 0
   activeStack  : List String := []
   activeViews  : List String := []
-  tieOverride  : Option CanonV4TiePolicy := none
+  tieOverride  : Option CanonTiePolicy := none
   typeAliases  : List ATypeAlias := []
   views        : List AViewDecl := []
   templates    : List ATemplate := []
@@ -1768,8 +1768,8 @@ private def beqList {α : Type} (eq : α → α → Bool) : List α → List α 
   | a :: as_, b :: bs => eq a b && beqList eq as_ bs
   | _, _ => false
 
-/-- Pure structural equality on `CanonV4Expr` (zero `WellFounded.fix`, reduces by `rfl`). -/
-private def beqCanonV4Expr : Nat → CanonV4Expr → CanonV4Expr → Bool
+/-- Pure structural equality on `CanonExpr` (zero `WellFounded.fix`, reduces by `rfl`). -/
+private def beqCanonExpr : Nat → CanonExpr → CanonExpr → Bool
   | 0, _, _ => false
   | d + 1, e1, e2 =>
     match e1, e2 with
@@ -1782,24 +1782,24 @@ private def beqCanonV4Expr : Nat → CanonV4Expr → CanonV4Expr → Bool
     | .var a, .var b => a == b
     | .old a, .old b => a == b
     | .next a, .next b => a == b
-    | .field b1 f1, .field b2 f2 => f1 == f2 && beqCanonV4Expr d b1 b2
-    | .index b1 i1, .index b2 i2 => beqCanonV4Expr d b1 b2 && beqCanonV4Expr d i1 i2
-    | .call f1 a1, .call f2 a2 => f1 == f2 && beqList (beqCanonV4Expr d) a1 a2
-    | .unOp o1 a1, .unOp o2 a2 => o1 == o2 && beqCanonV4Expr d a1 a2
-    | .binOp o1 l1 r1, .binOp o2 l2 r2 => o1 == o2 && beqCanonV4Expr d l1 l2 && beqCanonV4Expr d r1 r2
-    | .letE n1 v1 b1, .letE n2 v2 b2 => n1 == n2 && beqCanonV4Expr d v1 v2 && beqCanonV4Expr d b1 b2
-    | .ifE c1 t1 f1, .ifE c2 t2 f2 => beqCanonV4Expr d c1 c2 && beqCanonV4Expr d t1 t2 && beqCanonV4Expr d f1 f2
+    | .field b1 f1, .field b2 f2 => f1 == f2 && beqCanonExpr d b1 b2
+    | .index b1 i1, .index b2 i2 => beqCanonExpr d b1 b2 && beqCanonExpr d i1 i2
+    | .call f1 a1, .call f2 a2 => f1 == f2 && beqList (beqCanonExpr d) a1 a2
+    | .unOp o1 a1, .unOp o2 a2 => o1 == o2 && beqCanonExpr d a1 a2
+    | .binOp o1 l1 r1, .binOp o2 l2 r2 => o1 == o2 && beqCanonExpr d l1 l2 && beqCanonExpr d r1 r2
+    | .letE n1 v1 b1, .letE n2 v2 b2 => n1 == n2 && beqCanonExpr d v1 v2 && beqCanonExpr d b1 b2
+    | .ifE c1 t1 f1, .ifE c2 t2 f2 => beqCanonExpr d c1 c2 && beqCanonExpr d t1 t2 && beqCanonExpr d f1 f2
     | .matchE s1 a1, .matchE s2 a2 =>
-      beqCanonV4Expr d s1 s2 &&
-      beqList (fun x y => x.1 == y.1 && x.2.1 == y.2.1 && beqCanonV4Expr d x.2.2 y.2.2) a1 a2
+      beqCanonExpr d s1 s2 &&
+      beqList (fun x y => x.1 == y.1 && x.2.1 == y.2.1 && beqCanonExpr d x.2.2 y.2.2) a1 a2
     | .quant k1 v1 l1 h1 b1, .quant k2 v2 l2 h2 b2 =>
-      k1 == k2 && v1 == v2 && beqCanonV4Expr d l1 l2 && beqCanonV4Expr d h1 h2 && beqCanonV4Expr d b1 b2
+      k1 == k2 && v1 == v2 && beqCanonExpr d l1 l2 && beqCanonExpr d h1 h2 && beqCanonExpr d b1 b2
     | _, _ => false
 
-private def beqExpr (a b : CanonV4Expr) : Bool :=
-  beqCanonV4Expr CANON_V4_MAX_DEPTH a b
+private def beqExpr (a b : CanonExpr) : Bool :=
+  beqCanonExpr CANON_MAX_DEPTH a b
 
-private def beqCanonV4Beh (a b : CanonV4Behavior) : Bool :=
+private def beqCanonBeh (a b : CanonBehavior) : Bool :=
   match a, b with
   | .pure p1, .pure p2 =>
     p1.name == p2.name && p1.params == p2.params && p1.retTy == p2.retTy &&
@@ -1828,7 +1828,7 @@ private def beqCanonV4Beh (a b : CanonV4Behavior) : Bool :=
     beqList beqExpr c1.invariants c2.invariants
   | _, _ => false
 
-private def conjoinCanonExprs : List CanonV4Expr → CanonV4Expr
+private def conjoinCanonExprs : List CanonExpr → CanonExpr
   | [] => .boolLit true
   | e :: es =>
     es.foldl (fun acc nxt =>
@@ -1846,7 +1846,7 @@ private def conjoinAExprs : List AExpr → AExpr
       | _, .boolLit true => acc
       | _, _ => .binOp .and acc nxt) e
 
-private def canonMentionsVar : Nat → CanonV4Expr → String → Bool
+private def canonMentionsVar : Nat → CanonExpr → String → Bool
   | 0, _, _ => false
   | d + 1, e, t =>
     match e with
@@ -1877,9 +1877,9 @@ private def dropConst (cenv : List (String × Nat)) (nm : String) : List (String
 private def dropConsts (cenv : List (String × Nat)) (nms : List String) : List (String × Nat) :=
   cenv.filter (fun p => !(nms.contains p.1))
 
-/-- Shift state variable references on a lowered `CanonV4Expr` into `next(...)` or `old(...)`
+/-- Shift state variable references on a lowered `CanonExpr` into `next(...)` or `old(...)`
     for relational conservation and monotonicity laws. Fails closed (`none`) on fuel exhaustion. -/
-private def shiftCanonStateRefs : Nat → List String → Bool → CanonV4Expr → Option CanonV4Expr
+private def shiftCanonStateRefs : Nat → List String → Bool → CanonExpr → Option CanonExpr
   | 0, _, _, _ => none
   | d + 1, states, isNext, e =>
     match e with
@@ -1927,7 +1927,7 @@ private def shiftCanonStateRefs : Nat → List String → Bool → CanonV4Expr �
     | other => some other
 
 /-- Rename state references during nested mixin instantiation. Fails closed (`none`) on fuel exhaustion. -/
-private def renameCanonStateRefs : Nat → List (String × String) → CanonV4Expr → Option CanonV4Expr
+private def renameCanonStateRefs : Nat → List (String × String) → CanonExpr → Option CanonExpr
   | 0, _, _ => none
   | d + 1, rmap, e =>
     match e with
@@ -2359,10 +2359,10 @@ private def bindAliasArgs (tenv : List (String × AType)) (cenv : List (String �
     bindAliasArgs tenv cenv ps as_ ta ((pn, v) :: ca)
   | _, _, _, _ => none
 
-/-- Lower an authoring `AType` into `(CanonV4Type, List AExpr)` (lifted refinement predicates
-    and dependent bounds), matching `authoring_v4.rs::lower_type`. -/
+/-- Lower an authoring `AType` into `(CanonType, List AExpr)` (lifted refinement predicates
+    and dependent bounds), matching `authoring.rs::lower_type`. -/
 private def lowerAType : Nat → ElabState → List (String × AType) → List (String × Nat) →
-    List String → AType → Option (CanonV4Type × List AExpr × ElabState)
+    List String → AType → Option (CanonType × List AExpr × ElabState)
   | 0, _, _, _, _, _ => none
   | d + 1, st, tenv, cenv, vis, ty =>
     match ty with
@@ -2488,29 +2488,29 @@ private def lowerAType : Nat → ElabState → List (String × AType) → List (
               else some (cb, br ++ [pSub], { st2 with usedRefines := true })
             | none => some (cb, br, st1)
 
-private def lowerExprListWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
-    (st : ElabState) : List AExpr → List CanonV4Expr → Option (List CanonV4Expr × ElabState)
+private def lowerExprListWith (recLower : ElabState → AExpr → Option (CanonExpr × ElabState))
+    (st : ElabState) : List AExpr → List CanonExpr → Option (List CanonExpr × ElabState)
   | [], acc => some (acc.reverse, st)
   | a :: rest, acc => do
     let (ca, st1) ← recLower st a
     lowerExprListWith recLower st1 rest (ca :: acc)
 
-private def lowerArmsWith (recLower : ElabState → List String → AExpr → Option (CanonV4Expr × ElabState))
+private def lowerArmsWith (recLower : ElabState → List String → AExpr → Option (CanonExpr × ElabState))
     (st : ElabState) :
-    List (String × List String × AExpr) → List (String × List String × CanonV4Expr) →
-    Option (List (String × List String × CanonV4Expr) × ElabState)
+    List (String × List String × AExpr) → List (String × List String × CanonExpr) →
+    Option (List (String × List String × CanonExpr) × ElabState)
   | [], acc => some (acc.reverse, st)
   | (c, bs, bd) :: rest, acc => do
     let (cbd, st1) ← recLower st bs bd
     lowerArmsWith recLower st1 rest ((c, bs, cbd) :: acc)
 
-private def lowerEqCompWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
+private def lowerEqCompWith (recLower : ElabState → AExpr → Option (CanonExpr × ElabState))
     (st : ElabState) (lhs el : AExpr) (v : String) (src : AExpr) (flt : Option AExpr) :
-    Option (CanonV4Expr × ElabState) := do
+    Option (CanonExpr × ElabState) := do
   let (resC, st1) ← recLower { st with usedViews := true } lhs
   let (srcC, st2) ← recLower st1 src
-  let lenRes := CanonV4Expr.call "len" [resC]
-  let lenSrc := CanonV4Expr.call "len" [srcC]
+  let lenRes := CanonExpr.call "len" [resC]
+  let lenSrc := CanonExpr.call "len" [srcC]
   match flt with
   | some f => do
     let (i1, st3) := freshName st2 "i" "comp"
@@ -2525,32 +2525,32 @@ private def lowerEqCompWith (recLower : ElabState → AExpr → Option (CanonV4E
     let (pj1, s6) ← recLower s5 pj1A
     let (ei2A, s7) ← substAExpr s6 [(v, .index src (.var i2))] el
     let (ei2, s8) ← recLower s7 ei2A
-    let lenEq := CanonV4Expr.binOp .eq lenRes (.quant .countQ i1 (.u64Lit 0) lenSrc pi1)
-    let pfxEq := CanonV4Expr.binOp .eq (.quant .countQ j1 (.u64Lit 0) (.var i2) pj1) (.var k1)
-    let valEq := CanonV4Expr.binOp .eq (.index resC (.var k1)) ei2
-    let stable := CanonV4Expr.quant .forallQ k1 (.u64Lit 0) lenRes
+    let lenEq := CanonExpr.binOp .eq lenRes (.quant .countQ i1 (.u64Lit 0) lenSrc pi1)
+    let pfxEq := CanonExpr.binOp .eq (.quant .countQ j1 (.u64Lit 0) (.var i2) pj1) (.var k1)
+    let valEq := CanonExpr.binOp .eq (.index resC (.var k1)) ei2
+    let stable := CanonExpr.quant .forallQ k1 (.u64Lit 0) lenRes
       (.quant .existsQ i2 (.u64Lit 0) lenSrc (.binOp .and valEq (.binOp .and pi2 pfxEq)))
     some (.binOp .and lenEq stable, s8)
   | none => do
     let (k1, st3) := freshName st2 "k" "comp"
     let (elA, s1) ← substAExpr st3 [(v, .index src (.var k1))] el
     let (elC, s2) ← recLower s1 elA
-    let lenEq := CanonV4Expr.binOp .eq lenRes lenSrc
-    let mapEq := CanonV4Expr.quant .forallQ k1 (.u64Lit 0) lenRes
+    let lenEq := CanonExpr.binOp .eq lenRes lenSrc
+    let mapEq := CanonExpr.quant .forallQ k1 (.u64Lit 0) lenRes
       (.binOp .eq (.index resC (.var k1)) elC)
     some (.binOp .and lenEq mapEq, s2)
 
-private def lowerEqOrderByWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
+private def lowerEqOrderByWith (recLower : ElabState → AExpr → Option (CanonExpr × ElabState))
     (st : ElabState) (lhs src : AExpr) (ks : List AOrderKey) (tieOpt : Option AOrderTie) :
-    Option (CanonV4Expr × ElabState) := do
+    Option (CanonExpr × ElabState) := do
   let tie ← tieOpt
   let (resC, st1) ← recLower { st with usedViews := true } lhs
-  let lenRes := CanonV4Expr.call "len" [resC]
+  let lenRes := CanonExpr.call "len" [resC]
   let (baseSrc, fltOpt, compVar) := match src with
     | .comp (.var ev) v inner flt => if ev == v then (inner, flt, some v) else (src, none, none)
     | _ => (src, none, none)
   let (srcC, st2) ← recLower st1 baseSrc
-  let lenSrc := CanonV4Expr.call "len" [srcC]
+  let lenSrc := CanonExpr.call "len" [srcC]
   let (iCnt, st3) := freshName st2 "i" "ord"
   let (kM, st4) := freshName st3 "k" "ord"
   let (aM, st5) := freshName st4 "a" "ord"
@@ -2563,48 +2563,48 @@ private def lowerEqOrderByWith (recLower : ElabState → AExpr → Option (Canon
       let (pkC, s4) ← recLower s3 pkA
       let (pbA, s5) ← substAExpr s4 [(cv, .index baseSrc (.var bM))] flt
       let (pbC, s6) ← recLower s5 pbA
-      let le := CanonV4Expr.binOp .eq lenRes (.quant .countQ iCnt (.u64Lit 0) lenSrc piC)
-      let resK := CanonV4Expr.index resC (.var kM)
-      let cntRes := CanonV4Expr.quant .countQ aM (.u64Lit 0) lenRes
+      let le := CanonExpr.binOp .eq lenRes (.quant .countQ iCnt (.u64Lit 0) lenSrc piC)
+      let resK := CanonExpr.index resC (.var kM)
+      let cntRes := CanonExpr.quant .countQ aM (.u64Lit 0) lenRes
         (.binOp .eq (.index resC (.var aM)) resK)
-      let cntSrc := CanonV4Expr.quant .countQ bM (.u64Lit 0) lenSrc
+      let cntSrc := CanonExpr.quant .countQ bM (.u64Lit 0) lenSrc
         (.binOp .and pbC (.binOp .eq (.index srcC (.var bM)) resK))
-      let ms := CanonV4Expr.quant .forallQ kM (.u64Lit 0) lenRes
+      let ms := CanonExpr.quant .forallQ kM (.u64Lit 0) lenRes
         (.binOp .and pkC (.binOp .eq cntRes cntSrc))
       some (le, ms, s6)
     | _, _ =>
-      let le := CanonV4Expr.binOp .eq lenRes lenSrc
-      let resK := CanonV4Expr.index resC (.var kM)
-      let cntRes := CanonV4Expr.quant .countQ aM (.u64Lit 0) lenRes
+      let le := CanonExpr.binOp .eq lenRes lenSrc
+      let resK := CanonExpr.index resC (.var kM)
+      let cntRes := CanonExpr.quant .countQ aM (.u64Lit 0) lenRes
         (.binOp .eq (.index resC (.var aM)) resK)
-      let cntSrc := CanonV4Expr.quant .countQ bM (.u64Lit 0) lenSrc
+      let cntSrc := CanonExpr.quant .countQ bM (.u64Lit 0) lenSrc
         (.binOp .eq (.index srcC (.var bM)) resK)
-      let ms := CanonV4Expr.quant .forallQ kM (.u64Lit 0) lenRes (.binOp .eq cntRes cntSrc)
+      let ms := CanonExpr.quant .forallQ kM (.u64Lit 0) lenRes (.binOp .eq cntRes cntSrc)
       some (le, ms, st6)
   let (iOrd, st8) := freshName st7 "i" "ord"
   let (jOrd, st9) := freshName st8 "j" "ord"
-  let ei := CanonV4Expr.index resC (.var iOrd)
-  let ej := CanonV4Expr.index resC (.var jOrd)
+  let ei := CanonExpr.index resC (.var iOrd)
+  let ej := CanonExpr.index resC (.var jOrd)
   let tiePred := match tie with
-    | .fieldAsc f => CanonV4Expr.binOp .le (.field ei f) (.field ej f)
-    | .fieldDesc f => CanonV4Expr.binOp .ge (.field ei f) (.field ej f)
-    | .lexicographic | .smallest => CanonV4Expr.binOp .le ei ej
-    | .largest => CanonV4Expr.binOp .ge ei ej
-    | .unique => CanonV4Expr.boolLit false
-    | .any => CanonV4Expr.boolLit true
+    | .fieldAsc f => CanonExpr.binOp .le (.field ei f) (.field ej f)
+    | .fieldDesc f => CanonExpr.binOp .ge (.field ei f) (.field ej f)
+    | .lexicographic | .smallest => CanonExpr.binOp .le ei ej
+    | .largest => CanonExpr.binOp .ge ei ej
+    | .unique => CanonExpr.boolLit false
+    | .any => CanonExpr.boolLit true
   let ordPred := ks.reverse.foldl (fun acc key =>
-    let ki := CanonV4Expr.field ei key.field
-    let kj := CanonV4Expr.field ej key.field
-    let sop := match key.dir with | .asc => CanonV4BinOp.lt | .desc => CanonV4BinOp.gt
-    CanonV4Expr.binOp .or (.binOp sop ki kj) (.binOp .and (.binOp .eq ki kj) acc)) tiePred
-  let sorted := CanonV4Expr.quant .forallQ iOrd (.u64Lit 0) lenRes
+    let ki := CanonExpr.field ei key.field
+    let kj := CanonExpr.field ej key.field
+    let sop := match key.dir with | .asc => CanonBinOp.lt | .desc => CanonBinOp.gt
+    CanonExpr.binOp .or (.binOp sop ki kj) (.binOp .and (.binOp .eq ki kj) acc)) tiePred
+  let sorted := CanonExpr.quant .forallQ iOrd (.u64Lit 0) lenRes
     (.quant .forallQ jOrd (.binOp .add (.var iOrd) (.u64Lit 1)) lenRes ordPred)
   some (.binOp .and (.binOp .and lenEq msEq) sorted, st9)
 
-private def lowerEqBestWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
+private def lowerEqBestWith (recLower : ElabState → AExpr → Option (CanonExpr × ElabState))
     (st : ElabState) (lhs : AExpr) (v : String) (domTy : AType) (expRng : Option (AExpr × AExpr))
     (wp : AExpr) (dir : AOptDir) (objs : List AExpr)
-    (tie : CanonV4TiePolicy) (empOpt : Option ABestEmpty) : Option (CanonV4Expr × ElabState) := do
+    (tie : CanonTiePolicy) (empOpt : Option ABestEmpty) : Option (CanonExpr × ElabState) := do
   let emp ← empOpt
   let st0 := { st with usedViews := true, tieOverride := some tie }
   let (loC, hiC, st1) ← match expRng with
@@ -2626,22 +2626,22 @@ private def lowerEqBestWith (recLower : ElabState → AExpr → Option (CanonV4E
   let (pSelC, s4) ← recLower s3 pSelA
   let (pQA, s5) ← substAExpr s4 [(v, .var qV)] wp
   let (pQC, s6) ← recLower s5 pQA
-  let exFeas := CanonV4Expr.quant .existsQ pEx loC hiC pExC
+  let exFeas := CanonExpr.quant .existsQ pEx loC hiC pExC
   let tieCmp := match tie with
-    | .lexicographic | .smallest => CanonV4Expr.binOp .le (.var selV) (.var qV)
-    | .largest => CanonV4Expr.binOp .ge (.var selV) (.var qV)
-    | .unique => CanonV4Expr.binOp .eq (.var selV) (.var qV)
-    | .any => CanonV4Expr.boolLit true
-  let sop := match dir with | .minimize => CanonV4BinOp.lt | .maximize => CanonV4BinOp.gt
+    | .lexicographic | .smallest => CanonExpr.binOp .le (.var selV) (.var qV)
+    | .largest => CanonExpr.binOp .ge (.var selV) (.var qV)
+    | .unique => CanonExpr.binOp .eq (.var selV) (.var qV)
+    | .any => CanonExpr.boolLit true
+  let sop := match dir with | .minimize => CanonBinOp.lt | .maximize => CanonBinOp.gt
   let (optCmp, s7) ← objs.reverse.foldlM (fun (acc, s) obj => do
     let (oSelA, sa) ← substAExpr s [(v, .var selV)] obj
     let (oSelC, sb) ← recLower sa oSelA
     let (oQA, sc) ← substAExpr sb [(v, .var qV)] obj
     let (oQC, sd) ← recLower sc oQA
-    some (CanonV4Expr.binOp .or (.binOp sop oSelC oQC) (.binOp .and (.binOp .eq oSelC oQC) acc), sd))
+    some (CanonExpr.binOp .or (.binOp sop oSelC oQC) (.binOp .and (.binOp .eq oSelC oQC) acc), sd))
     (tieCmp, s6)
-  let inBnd := CanonV4Expr.binOp .and (.binOp .ge (.var selV) loC) (.binOp .lt (.var selV) hiC)
-  let optSel := CanonV4Expr.binOp .and (.binOp .and inBnd pSelC)
+  let inBnd := CanonExpr.binOp .and (.binOp .ge (.var selV) loC) (.binOp .lt (.var selV) hiC)
+  let optSel := CanonExpr.binOp .and (.binOp .and inBnd pSelC)
     (.quant .forallQ qV loC hiC (.binOp .imp pQC optCmp))
   match emp with
   | .noneVal =>
@@ -2652,42 +2652,42 @@ private def lowerEqBestWith (recLower : ElabState → AExpr → Option (CanonV4E
   | .reject _ =>
     some (.ifE exFeas (.letE selV resC optSel) (.boolLit false), s7)
 
-private def lowerEqDistinctWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
-    (st : ElabState) (lhs src : AExpr) : Option (CanonV4Expr × ElabState) := do
+private def lowerEqDistinctWith (recLower : ElabState → AExpr → Option (CanonExpr × ElabState))
+    (st : ElabState) (lhs src : AExpr) : Option (CanonExpr × ElabState) := do
   let (resC, st1) ← recLower { st with usedViews := true } lhs
   let (srcC, st2) ← recLower st1 src
-  let lenRes := CanonV4Expr.call "len" [resC]
-  let lenSrc := CanonV4Expr.call "len" [srcC]
+  let lenRes := CanonExpr.call "len" [resC]
+  let lenSrc := CanonExpr.call "len" [srcC]
   let (i1, st3) := freshName st2 "i" "dist"
   let (j1, st4) := freshName st3 "j" "dist"
   let (k1, st5) := freshName st4 "k" "dist"
   let (m1, st6) := freshName st5 "m" "dist"
   let (m2, st7) := freshName st6 "m" "dist"
   let (k2, st8) := freshName st7 "k" "dist"
-  let noDups := CanonV4Expr.quant .forallQ i1 (.u64Lit 0) lenRes
+  let noDups := CanonExpr.quant .forallQ i1 (.u64Lit 0) lenRes
     (.quant .forallQ j1 (.binOp .add (.var i1) (.u64Lit 1)) lenRes
       (.binOp .ne (.index resC (.var i1)) (.index resC (.var j1))))
-  let fwd := CanonV4Expr.quant .forallQ k1 (.u64Lit 0) lenSrc
+  let fwd := CanonExpr.quant .forallQ k1 (.u64Lit 0) lenSrc
     (.quant .existsQ m1 (.u64Lit 0) lenRes
       (.binOp .eq (.index resC (.var m1)) (.index srcC (.var k1))))
-  let rev := CanonV4Expr.quant .forallQ m2 (.u64Lit 0) lenRes
+  let rev := CanonExpr.quant .forallQ m2 (.u64Lit 0) lenRes
     (.quant .existsQ k2 (.u64Lit 0) lenSrc
       (.binOp .eq (.index resC (.var m2)) (.index srcC (.var k2))))
   some (conjoinCanonExprs [noDups, fwd, rev], st8)
 
-private def lowerEqGroupedAggWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
-    (st : ElabState) (lhs : AExpr) (k : CanonV4QuantKind) (el : AExpr) (v : String) (src : AExpr)
-    (flt : Option AExpr) (keyE : AExpr) : Option (CanonV4Expr × ElabState) := do
+private def lowerEqGroupedAggWith (recLower : ElabState → AExpr → Option (CanonExpr × ElabState))
+    (st : ElabState) (lhs : AExpr) (k : CanonQuantKind) (el : AExpr) (v : String) (src : AExpr)
+    (flt : Option AExpr) (keyE : AExpr) : Option (CanonExpr × ElabState) := do
   let (resC, st1) ← recLower { st with usedViews := true } lhs
   let (srcC, st2) ← recLower st1 src
-  let lenSrc := CanonV4Expr.call "len" [srcC]
+  let lenSrc := CanonExpr.call "len" [srcC]
   let (outI, st3) := freshName st2 "g" "grp"
   let (inJ, st4) := freshName st3 "j" "grp"
   let (koA, s1) ← substAExpr st4 [(v, .index src (.var outI))] keyE
   let (koC, s2) ← recLower s1 koA
   let (kiA, s3) ← substAExpr s2 [(v, .index src (.var inJ))] keyE
   let (kiC, s4) ← recLower s3 kiA
-  let keyEq := CanonV4Expr.binOp .eq kiC koC
+  let keyEq := CanonExpr.binOp .eq kiC koC
   let (cond, s5) ← match flt with
     | some f => do
       let (fA, sa) ← substAExpr s4 [(v, .index src (.var inJ))] f
@@ -2703,12 +2703,12 @@ private def lowerEqGroupedAggWith (recLower : ElabState → AExpr → Option (Ca
   some (.quant .forallQ outI (.u64Lit 0) lenSrc
     (.binOp .eq (.index resC koC) (.quant k inJ (.u64Lit 0) lenSrc inBody)), s6)
 
-/-- Lower an authoring `AExpr` into normalized `CanonV4Expr`, expanding views,
+/-- Lower an authoring `AExpr` into normalized `CanonExpr`, expanding views,
     comprehensions, `order by ... tie`, `best`, `distinct`, `group by` (both map-equality
     and indexed `...[k]`), primes, and compile-time const bindings (with lexical shadowing!).
     Pure structural recursion on fuel `d : Nat` (zero mutual WF!). -/
 private def lowerAExpr : Nat → ElabState → List (String × Nat) → List String →
-    AExpr → Option (CanonV4Expr × ElabState)
+    AExpr → Option (CanonExpr × ElabState)
   | 0, _, _, _, _ => none
   | d + 1, st, cenv, states, e =>
     let recL (s : ElabState) (ex : AExpr) := lowerAExpr d s cenv states ex
@@ -2718,7 +2718,7 @@ private def lowerAExpr : Nat → ElabState → List (String × Nat) → List Str
       | none => none
       | some (chain, rhs', stV) =>
         let stIn := { stV with activeViews := chain ++ stV.activeViews }
-        let res? : Option (CanonV4Expr × ElabState) :=
+        let res? : Option (CanonExpr × ElabState) :=
           match rhs' with
           | .comp el v src flt => lowerEqCompWith recL stIn lhs el v src flt
           | .orderBy src ks tie => lowerEqOrderByWith recL stIn lhs src ks tie
@@ -2762,7 +2762,7 @@ private def lowerAExpr : Nat → ElabState → List (String × Nat) → List Str
       let recInner (s : ElabState) (ex : AExpr) := lowerAExpr d s (dropConst cenv iv) states ex
       let (keySub, st4) ← substAExpr st3 smap keyE
       let (keySubC, st5) ← recInner st4 keySub
-      let keyMatch := CanonV4Expr.binOp .eq keySubC keyVal
+      let keyMatch := CanonExpr.binOp .eq keySubC keyVal
       let (cond, st6) ← match flt with
         | some f => do
           let (fSub, s1) ← substAExpr st5 smap f
@@ -2846,15 +2846,15 @@ private def lowerAExpr : Nat → ElabState → List (String × Nat) → List Str
     | _ => none
 
 private def lowerACompose (st : ElabState) (cenv : List (String × Nat))
-    (c : ACompose) : Option (CanonV4Behavior × ElabState) := do
+    (c : ACompose) : Option (CanonBehavior × ElabState) := do
   let (invs, st1) ← c.invariants.foldlM (fun (acc, s) iv => do
     let (ci, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s cenv [] iv
     some (acc ++ [ci], s')) ([], st)
   some (.compose { name := c.name, children := c.children, routes := c.routes, invariants := invs }, st1)
 
-/-- Lower `APure` to `CanonV4Behavior.pure` (with lexical `const` shadowing by parameters and `let`s). -/
+/-- Lower `APure` to `CanonBehavior.pure` (with lexical `const` shadowing by parameters and `let`s). -/
 private def lowerAPure (st : ElabState) (tenv : List (String × AType)) (cenv : List (String × Nat))
-    (p : APure) : Option (CanonV4Behavior × ElabState) := do
+    (p : APure) : Option (CanonBehavior × ElabState) := do
   let vis0 := cenv.map Prod.fst
   let (cparams, refDoms, vis1, cenv1, st1) ← p.params.foldlM (fun (ps, rds, vis, ce, s) pm => do
     let (cty, refs, s1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s tenv ce vis pm.ty
@@ -2894,9 +2894,9 @@ private def lowerAPure (st : ElabState) (tenv : List (String × AType)) (cenv : 
     let tie := p.tie.orElse (fun _ => st7.tieOverride) |>.getD .unique
     some (.pure { name := p.name, params := cparams, retTy, dom, accept, ensure, tie }, st7)
 
-/-- Lower `ABiRel` to `CanonV4Behavior.birel`. -/
+/-- Lower `ABiRel` to `CanonBehavior.birel`. -/
 private def lowerABiRel (st : ElabState) (tenv : List (String × AType)) (cenv : List (String × Nat))
-    (b : ABiRel) : Option (CanonV4Behavior × ElabState) := do
+    (b : ABiRel) : Option (CanonBehavior × ElabState) := do
   let vis := cenv.map Prod.fst
   let (aTy, aRefs, st1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH st tenv cenv vis b.aTy
   let cenvA := dropConst cenv b.aName
@@ -2982,12 +2982,12 @@ private def mergeInstExtras (beh : ABehavior) (inst : AInstantiate) : Option ABe
     else some (.compose { c with invariants := c.invariants ++ inst.extraInvariants })
 
 private def lowerNestedInstsWith
-    (recExpand : ElabState → List (String × Nat) → List String → AInstantiate → Option (CanonV4Behavior × ElabState))
-    (cs : List CanonV4StateField) (hs : List CanonV4Handler) (invs cons : List CanonV4Expr)
-    (rels : List CanonV4Release) (snms vis : List String) (cenv : List (String × Nat)) (s : ElabState) :
+    (recExpand : ElabState → List (String × Nat) → List String → AInstantiate → Option (CanonBehavior × ElabState))
+    (cs : List CanonStateField) (hs : List CanonHandler) (invs cons : List CanonExpr)
+    (rels : List CanonRelease) (snms vis : List String) (cenv : List (String × Nat)) (s : ElabState) :
     List AInstantiate →
-    Option (List CanonV4StateField × List CanonV4Handler × List CanonV4Expr × List CanonV4Expr ×
-            List CanonV4Release × List String × List String × List (String × Nat) × ElabState)
+    Option (List CanonStateField × List CanonHandler × List CanonExpr × List CanonExpr ×
+            List CanonRelease × List String × List String × List (String × Nat) × ElabState)
   | [] => some (cs, hs, invs, cons, rels, snms, vis, cenv, s)
   | ni :: rest => do
     let (subB, s1) ← recExpand s cenv vis ni
@@ -3022,7 +3022,7 @@ private def lowerNestedInstsWith
 
 mutual
   private def lowerATransition : Nat → ElabState → List (String × AType) → List (String × Nat) →
-      ATransition → Option (CanonV4Behavior × ElabState)
+      ATransition → Option (CanonBehavior × ElabState)
     | 0, _, _, _, _ => none
     | d + 1, st, tenv, cenv, tr => do
       let savedAliases := st.typeAliases
@@ -3124,8 +3124,8 @@ mutual
         let (cu, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } trCenv2 stNames2 uq
         let (iu, s2) := freshName s1 "i" "uniq"
         let (ju, s3) := freshName s2 "j" "uniq"
-        let lenU := CanonV4Expr.call "len" [cu]
-        let uInv := CanonV4Expr.quant .forallQ iu (.u64Lit 0) lenU
+        let lenU := CanonExpr.call "len" [cu]
+        let uInv := CanonExpr.quant .forallQ iu (.u64Lit 0) lenU
           (.quant .forallQ ju (.binOp .add (.var iu) (.u64Lit 1)) lenU
             (.binOp .ne (.index cu (.var iu)) (.index cu (.var ju))))
         some (acc ++ [uInv], s3)) (invs2, st8)
@@ -3156,7 +3156,7 @@ mutual
               { st11 with typeAliases := savedAliases, views := savedViews })
 
   private def expandAInst : Nat → ElabState → List (String × AType) → List (String × Nat) →
-      List String → AInstantiate → Option (CanonV4Behavior × ElabState)
+      List String → AInstantiate → Option (CanonBehavior × ElabState)
     | 0, _, _, _, _, _ => none
     | d + 1, st, outerT, outerC, callerScope, inst => do
       let depth := st.activeStack.length + 1
@@ -3191,13 +3191,13 @@ mutual
             some (beh, { stDone with activeStack := st.activeStack })
 end
 
-private def behaviorDeclKind : CanonV4Behavior → String
+private def behaviorDeclKind : CanonBehavior → String
   | .pure _ => "pure"
   | .transition _ => "transition"
   | .birel _ => "birel"
   | .compose _ => "compose"
 
-private def behaviorName : CanonV4Behavior → String
+private def behaviorName : CanonBehavior → String
   | .pure p => p.name
   | .transition t => t.name
   | .birel b => b.name
@@ -3206,11 +3206,11 @@ private def behaviorName : CanonV4Behavior → String
 /-- Independently parse and elaborate `authoredSrc : List UInt8` from scratch in Lean,
     returning `(expectedBeh, expectedDep, authFile, finalState)`. -/
 private def elaborateAuthoredFromBytes (authoredSrc : List UInt8) :
-    Option (CanonV4Behavior × Option CanonV4Deploy × AFile × ElabState) := do
+    Option (CanonBehavior × Option CanonDeploy × AFile × ElabState) := do
   if authoredSrc.length > ELAB_MAX_BYTES then none
   else do
-    let toks ← lexAuthoredV4 authoredSrc
-    let file ← parseAuthoredV4 toks
+    let toks ← lexAuthored authoredSrc
+    let file ← parseAuthored toks
     let st0 : ElabState := {
       typeAliases := file.typeAliases,
       views := file.views,
@@ -3258,7 +3258,7 @@ private def reachableImportPkgs (pins : List ElabImportPin) (fileImports : List 
     elaborated `(expectedBeh, expectedDep, file, st)` and pinned imports, failing closed
     if ANY phantom/unimported package appears in `pins`. -/
 def verifyWitnessSteps (file : AFile) (st : ElabState) (pins : List ElabImportPin)
-    (expectedBeh : CanonV4Behavior) (expectedDep : Option CanonV4Deploy)
+    (expectedBeh : CanonBehavior) (expectedDep : Option CanonDeploy)
     (steps : List ElabStep) : Bool :=
   if steps.isEmpty || steps.length > ELAB_MAX_STEPS then false
   else
@@ -3268,7 +3268,7 @@ def verifyWitnessSteps (file : AFile) (st : ElabState) (pins : List ElabImportPi
         (kd == behaviorDeclKind expectedBeh || kd == "template_inst")
       | _ => false
     let emitOk := match steps.getLast? with
-      | some (.emitCanonical b d) => beqCanonV4Beh b expectedBeh && d == expectedDep
+      | some (.emitCanonical b d) => beqCanonBeh b expectedBeh && d == expectedDep
       | _ => false
     let reachable := reachableImportPkgs pins file.imports
     let noPhantomPins := pins.all (fun p => reachable.contains p.pkgName)
@@ -3282,7 +3282,7 @@ def verifyWitnessSteps (file : AFile) (st : ElabState) (pins : List ElabImportPi
       match s with
       | .resolveImport r pk toks => checkImportStep pins r pk toks
       | .instantiateTemplate _ _ _ depth _ => depth > 0 && depth ≤ ELAB_MAX_TEMPLATE_DEPTH
-      | .emitCanonical b d => beqCanonV4Beh b expectedBeh && d == expectedDep
+      | .emitCanonical b d => beqCanonBeh b expectedBeh && d == expectedDep
       | _ => true
     let instsOk := st.instRecords.all fun (tnm, anm, args, depth) =>
       steps.any (fun s => match s with
@@ -3305,7 +3305,7 @@ private theorem beqByteList_eq : ∀ {a b : List UInt8}, beqByteList a b = true 
   | [], _ :: _, h => by cases h
   | _ :: _, [], h => by cases h
 
-private def beqRawV4Tok : RawV4Tok → RawV4Tok → Bool
+private def beqRawTok : RawTok → RawTok → Bool
   | .word a, .word b => beqByteList a b
   | .num a, .num b => a == b
   | .str a, .str b => beqByteList a b
@@ -3313,41 +3313,41 @@ private def beqRawV4Tok : RawV4Tok → RawV4Tok → Bool
   | .pun a, .pun b => a == b
   | _, _ => false
 
-private theorem beqRawV4Tok_eq : ∀ {a b : RawV4Tok}, beqRawV4Tok a b = true → a = b
-  | .word a, .word b, h => congrArg RawV4Tok.word (beqByteList_eq h)
-  | .num a, .num b, h => congrArg RawV4Tok.num (eq_of_beq h)
-  | .str a, .str b, h => congrArg RawV4Tok.str (beqByteList_eq h)
-  | .op a, .op b, h => congrArg RawV4Tok.op (eq_of_beq h)
-  | .pun a, .pun b, h => congrArg RawV4Tok.pun (eq_of_beq h)
+private theorem beqRawTok_eq : ∀ {a b : RawTok}, beqRawTok a b = true → a = b
+  | .word a, .word b, h => congrArg RawTok.word (beqByteList_eq h)
+  | .num a, .num b, h => congrArg RawTok.num (eq_of_beq h)
+  | .str a, .str b, h => congrArg RawTok.str (beqByteList_eq h)
+  | .op a, .op b, h => congrArg RawTok.op (eq_of_beq h)
+  | .pun a, .pun b, h => congrArg RawTok.pun (eq_of_beq h)
   | .word _, .num _, h | .word _, .str _, h | .word _, .op _, h | .word _, .pun _, h
   | .num _, .word _, h | .num _, .str _, h | .num _, .op _, h | .num _, .pun _, h
   | .str _, .word _, h | .str _, .num _, h | .str _, .op _, h | .str _, .pun _, h
   | .op _, .word _, h | .op _, .num _, h | .op _, .str _, h | .op _, .pun _, h
   | .pun _, .word _, h | .pun _, .num _, h | .pun _, .str _, h | .pun _, .op _, h => by cases h
 
-private def beqRawV4TokList : List RawV4Tok → List RawV4Tok → Bool
+private def beqRawTokList : List RawTok → List RawTok → Bool
   | [], [] => true
-  | a :: as_, b :: bs => beqRawV4Tok a b && beqRawV4TokList as_ bs
+  | a :: as_, b :: bs => beqRawTok a b && beqRawTokList as_ bs
   | _, _ => false
 
-private theorem beqRawV4TokList_eq : ∀ {a b : List RawV4Tok}, beqRawV4TokList a b = true → a = b
+private theorem beqRawTokList_eq : ∀ {a b : List RawTok}, beqRawTokList a b = true → a = b
   | [], [], _ => rfl
   | a :: as_, b :: bs, h => by
-    unfold beqRawV4TokList at h
+    unfold beqRawTokList at h
     have hAnd := Bool.and_eq_true_iff.mp h
-    rw [beqRawV4Tok_eq hAnd.1, beqRawV4TokList_eq hAnd.2]
+    rw [beqRawTok_eq hAnd.1, beqRawTokList_eq hAnd.2]
   | [], _ :: _, h => by cases h
   | _ :: _, [], h => by cases h
 
-private def eqOptRawV4TokList : Option (List RawV4Tok) → List RawV4Tok → Bool
-  | some xs, ys => beqRawV4TokList xs ys
+private def eqOptRawTokList : Option (List RawTok) → List RawTok → Bool
+  | some xs, ys => beqRawTokList xs ys
   | none, _ => false
 
-private theorem eqOptRawV4TokList_eq {ox : Option (List RawV4Tok)} {ys : List RawV4Tok}
-    (h : eqOptRawV4TokList ox ys = true) : ox = some ys := by
+private theorem eqOptRawTokList_eq {ox : Option (List RawTok)} {ys : List RawTok}
+    (h : eqOptRawTokList ox ys = true) : ox = some ys := by
   cases ox with
   | none => cases h
-  | some xs => exact congrArg some (beqRawV4TokList_eq h)
+  | some xs => exact congrArg some (beqRawTokList_eq h)
 
 /-- Raw-token deterministic elaboration & dual-wire checker (zero SHA-256 reduction needed
     to prove soundness via `checkAuthoredElaborationRaw_sound`!). -/
@@ -3358,9 +3358,9 @@ def checkAuthoredElaborationRaw
     (witness : ElabWitness) : Bool :=
   if witness.schemaVersion != ELAB_WITNESS_SCHEMA_VERSION then false
   else if authoredSrc.length > ELAB_MAX_BYTES ||
-          canonSrc.length > CANON_V4_MAX_BYTES ||
-          behTlv.length > CANON_V4_MAX_BYTES ||
-          depTlv.length > CANON_V4_MAX_BYTES then false
+          canonSrc.length > CANON_MAX_BYTES ||
+          behTlv.length > CANON_MAX_BYTES ||
+          depTlv.length > CANON_MAX_BYTES then false
   else if witness.imports.map (fun p => (p.pkgName, p.rawBytes)) != importPins then false
   else if !verifyImportPinsAcyclic witness.imports then false
   else
@@ -3369,30 +3369,30 @@ def checkAuthoredElaborationRaw
     | some (expBeh, expDep, file, st) =>
       if !verifyWitnessSteps file st witness.imports expBeh expDep witness.steps then false
       else
-        match decodeBehV4Tlv behTlv with
+        match decodeBehTlv behTlv with
         | none => false
         | some decBeh =>
-          if !beqCanonV4Beh decBeh expBeh then false
+          if !beqCanonBeh decBeh expBeh then false
           else
             match expDep with
             | none =>
               depTlv.isEmpty &&
-              eqOptRawV4TokList (lexRawV4 canonSrc) (unprintBehV4Raw decBeh)
+              eqOptRawTokList (lexRaw canonSrc) (unprintBehRaw decBeh)
             | some edep =>
               if depTlv.isEmpty then false
               else
-                match decodeDepV4Tlv depTlv with
+                match decodeDepTlv depTlv with
                 | none => false
                 | some decDep =>
                   decDep == edep &&
-                  eqOptRawV4TokList (lexRawV4 canonSrc) (unprintBehV4Raw decBeh ++ unprintDepV4Raw decDep)
+                  eqOptRawTokList (lexRaw canonSrc) (unprintBehRaw decBeh ++ unprintDepRaw decDep)
 
-/-- Constitutional Tier 0A Elaboration Soundness Predicate (`PX-15`):
+/-- Constitutional Tier 0A Elaboration Soundness Predicate (`certified elaboration`):
     establishes simultaneously that:
     1. Starting strictly from raw `authoredSrc` and raw `importPins`, independent Lean
        lexing, parsing, import-pin checking, hygienic elaboration replay, and linear
        witness auditing match `(canonSrc, behTlv, depTlv)` exactly;
-    2. Both wires pass `WrelaRoundtripV4Bundle canonSrc behTlv depTlv = true`;
+    2. Both wires pass `WrelaRoundtripBundle canonSrc behTlv depTlv = true`;
     3. Every pinned import in `witness.imports` binds the exact raw bytes in `importPins`
        with matching `sha256Words` digest and valid canonical semantic token digest. -/
 def AuthoredElaborationSound
@@ -3401,7 +3401,7 @@ def AuthoredElaborationSound
     (canonSrc behTlv depTlv : List UInt8)
     (witness : ElabWitness) : Prop :=
   checkAuthoredElaborationRaw authoredSrc importPins canonSrc behTlv depTlv witness = true ∧
-  WrelaRoundtripV4Bundle canonSrc behTlv depTlv = true ∧
+  WrelaRoundtripBundle canonSrc behTlv depTlv = true ∧
   (∀ p ∈ witness.imports,
     ∃ raw, (p.pkgName, raw) ∈ importPins ∧
       ElabImportPin.rawSha256 p = sha256Words raw ∧
@@ -3416,10 +3416,6 @@ private theorem wtok_beq_refl (x : WTok) : (x == x) = true := by
   | word d => rcases d with ⟨w0, w1, w2, w3⟩; simp [BEq.beq, instBEqWTok.beq]
   | num v => simp [BEq.beq, instBEqWTok.beq]
   | str d => rcases d with ⟨w0, w1, w2, w3⟩; simp [BEq.beq, instBEqWTok.beq]
-  | child a b =>
-    rcases a with ⟨a0, a1, a2, a3⟩
-    rcases b with ⟨b0, b1, b2, b3⟩
-    simp [BEq.beq, instBEqWTok.beq]
   | op c => simp [BEq.beq, instBEqWTok.beq]
   | pun c => simp [BEq.beq, instBEqWTok.beq]
 
@@ -3460,7 +3456,7 @@ private theorem map_pair_beq_mem
   exact List.mem_map_of_mem hp
 
 /-- Master Soundness Bridge: `checkAuthoredElaborationRaw = true` implies full
-    `AuthoredElaborationSound` (including `WrelaRoundtripV4Bundle = true` AND exact
+    `AuthoredElaborationSound` (including `WrelaRoundtripBundle = true` AND exact
     `sha256Words` / semantic token digest binding for every pinned import) WITHOUT
     ever requiring SHA-256 reduction in client `Solution.lean` proofs! -/
 theorem checkAuthoredElaborationRaw_sound
@@ -3471,7 +3467,7 @@ theorem checkAuthoredElaborationRaw_sound
     (h : checkAuthoredElaborationRaw authoredSrc importPins canonSrc behTlv depTlv witness = true) :
     AuthoredElaborationSound authoredSrc importPins canonSrc behTlv depTlv witness := by
   refine ⟨h, ?_, ?_⟩
-  · -- Prove `WrelaRoundtripV4Bundle canonSrc behTlv depTlv = true`
+  · -- Prove `WrelaRoundtripBundle canonSrc behTlv depTlv = true`
     have hCopy := h
     unfold checkAuthoredElaborationRaw at hCopy
     split at hCopy
@@ -3480,13 +3476,13 @@ theorem checkAuthoredElaborationRaw_sound
       · cases hCopy
       · rename_i hNotOver
         have hRtNotOver :
-            (canonSrc.length > CANON_V4_MAX_BYTES ||
-             behTlv.length > CANON_V4_MAX_BYTES ||
-             depTlv.length > CANON_V4_MAX_BYTES) = false := by
+            (canonSrc.length > CANON_MAX_BYTES ||
+             behTlv.length > CANON_MAX_BYTES ||
+             depTlv.length > CANON_MAX_BYTES) = false := by
           cases h1 : decide (authoredSrc.length > ELAB_MAX_BYTES) <;>
-          cases h2 : decide (canonSrc.length > CANON_V4_MAX_BYTES) <;>
-          cases h3 : decide (behTlv.length > CANON_V4_MAX_BYTES) <;>
-          cases h4 : decide (depTlv.length > CANON_V4_MAX_BYTES) <;>
+          cases h2 : decide (canonSrc.length > CANON_MAX_BYTES) <;>
+          cases h3 : decide (behTlv.length > CANON_MAX_BYTES) <;>
+          cases h4 : decide (depTlv.length > CANON_MAX_BYTES) <;>
           simp_all
         split at hCopy
         · cases hCopy
@@ -3500,7 +3496,7 @@ theorem checkAuthoredElaborationRaw_sound
               dsimp only at hCopy
               split at hCopy
               · cases hCopy
-              · cases hDecB : decodeBehV4Tlv behTlv with
+              · cases hDecB : decodeBehTlv behTlv with
                 | none => rw [hDecB] at hCopy; cases hCopy
                 | some decBeh =>
                   rw [hDecB] at hCopy
@@ -3512,13 +3508,13 @@ theorem checkAuthoredElaborationRaw_sound
                       dsimp only at hCopy
                       have hAnd := Bool.and_eq_true_iff.mp hCopy
                       have hDepEmpty : depTlv.isEmpty = true := hAnd.1
-                      have hLexRaw : lexRawV4 canonSrc = some (unprintBehV4Raw decBeh) :=
-                        eqOptRawV4TokList_eq hAnd.2
-                      have hLexCanon : lexCanonV4 canonSrc = some (unprintBehV4 decBeh) := by
-                        unfold lexCanonV4 unprintBehV4
+                      have hLexRaw : lexRaw canonSrc = some (unprintBehRaw decBeh) :=
+                        eqOptRawTokList_eq hAnd.2
+                      have hLexCanon : lexCanon canonSrc = some (unprintBeh decBeh) := by
+                        unfold lexCanon unprintBeh
                         rw [hLexRaw]
                         rfl
-                      unfold WrelaRoundtripV4Bundle
+                      unfold WrelaRoundtripBundle
                       rw [hRtNotOver]
                       simp only [Bool.false_eq_true, ↓reduceIte, hLexCanon, hDecB, hDepEmpty]
                       exact wtok_list_beq_refl _
@@ -3529,21 +3525,21 @@ theorem checkAuthoredElaborationRaw_sound
                       · rename_i hDepNotEmpty
                         have hDepFalse : depTlv.isEmpty = false := by
                           cases hE : depTlv.isEmpty <;> simp_all
-                        cases hDecD : decodeDepV4Tlv depTlv with
+                        cases hDecD : decodeDepTlv depTlv with
                         | none => rw [hDecD] at hCopy; cases hCopy
                         | some decDep =>
                           rw [hDecD] at hCopy
                           dsimp only at hCopy
                           have hAnd := Bool.and_eq_true_iff.mp hCopy
-                          have hLexRaw : lexRawV4 canonSrc =
-                              some (unprintBehV4Raw decBeh ++ unprintDepV4Raw decDep) :=
-                            eqOptRawV4TokList_eq hAnd.2
-                          have hLexCanon : lexCanonV4 canonSrc =
-                              some (unprintBehV4 decBeh ++ unprintDepV4 decDep) := by
-                            unfold lexCanonV4 unprintBehV4 unprintDepV4
+                          have hLexRaw : lexRaw canonSrc =
+                              some (unprintBehRaw decBeh ++ unprintDepRaw decDep) :=
+                            eqOptRawTokList_eq hAnd.2
+                          have hLexCanon : lexCanon canonSrc =
+                              some (unprintBeh decBeh ++ unprintDep decDep) := by
+                            unfold lexCanon unprintBeh unprintDep
                             rw [hLexRaw]
                             simp [List.map_append]
-                          unfold WrelaRoundtripV4Bundle
+                          unfold WrelaRoundtripBundle
                           rw [hRtNotOver]
                           simp only [Bool.false_eq_true, ↓reduceIte, hLexCanon, hDecB, hDepFalse,
                                      hDecD]
@@ -3576,15 +3572,15 @@ theorem checkAuthoredElaborationRaw_sound
             | none => rw [hT] at hTok; cases hTok
             | some _ => rfl
 
-/-- Projection theorem: `AuthoredElaborationSound` ALWAYS implies `WrelaRoundtripV4Bundle = true`
+/-- Projection theorem: `AuthoredElaborationSound` ALWAYS implies `WrelaRoundtripBundle = true`
     (binding BOTH behavior AND deploy wires!). -/
-theorem authoredElab_implies_roundtripV4
+theorem authoredElab_implies_roundtrip
     (authoredSrc : List UInt8)
     (importPins : List (String × List UInt8))
     (canonSrc behTlv depTlv : List UInt8)
     (witness : ElabWitness)
     (h : AuthoredElaborationSound authoredSrc importPins canonSrc behTlv depTlv witness) :
-    WrelaRoundtripV4Bundle canonSrc behTlv depTlv = true :=
+    WrelaRoundtripBundle canonSrc behTlv depTlv = true :=
   h.2.1
 
 /-- Fast decoupled proof combinator for client `Solution.lean` proofs: breaks the
@@ -3597,25 +3593,25 @@ theorem checkAuthoredElaborationRaw_sound_with_dep
     (importPins : List (String × List UInt8))
     (canonSrc behTlv depTlv : List UInt8)
     (witness : ElabWitness)
-    (expBeh : CanonV4Behavior) (expDep : CanonV4Deploy)
+    (expBeh : CanonBehavior) (expDep : CanonDeploy)
     (hHdr : (witness.schemaVersion == ELAB_WITNESS_SCHEMA_VERSION &&
              !(authoredSrc.length > ELAB_MAX_BYTES ||
-               canonSrc.length > CANON_V4_MAX_BYTES ||
-               behTlv.length > CANON_V4_MAX_BYTES ||
-               depTlv.length > CANON_V4_MAX_BYTES) &&
+               canonSrc.length > CANON_MAX_BYTES ||
+               behTlv.length > CANON_MAX_BYTES ||
+               depTlv.length > CANON_MAX_BYTES) &&
              (witness.imports.map (fun p => (p.pkgName, p.rawBytes)) == importPins) &&
              verifyImportPinsAcyclic witness.imports) = true)
     (hElabCheck :
       (match elaborateAuthoredFromBytes authoredSrc with
        | some (eb, some ed, f, s) =>
-         beqCanonV4Beh expBeh eb && (expDep == ed) &&
+         beqCanonBeh expBeh eb && (expDep == ed) &&
          verifyWitnessSteps f s witness.imports eb (some ed) witness.steps
        | _ => false) = true)
-    (hDecB : decodeBehV4Tlv behTlv = some expBeh)
-    (hDecD : decodeDepV4Tlv depTlv = some expDep)
+    (hDecB : decodeBehTlv behTlv = some expBeh)
+    (hDecD : decodeDepTlv depTlv = some expDep)
     (hNonE : depTlv.isEmpty = false)
-    (hToks : eqOptRawV4TokList (lexRawV4 canonSrc)
-               (unprintBehV4Raw expBeh ++ unprintDepV4Raw expDep) = true) :
+    (hToks : eqOptRawTokList (lexRaw canonSrc)
+               (unprintBehRaw expBeh ++ unprintDepRaw expDep) = true) :
     AuthoredElaborationSound authoredSrc importPins canonSrc behTlv depTlv witness := by
   apply checkAuthoredElaborationRaw_sound
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hHdr
@@ -3668,11 +3664,11 @@ private theorem checkRaw_false_of_beh_mismatch
     (authoredSrc : List UInt8)
     (importPins : List (String × List UInt8))
     (canonSrc behTlv depTlv : List UInt8)
-    (expBeh decBeh : CanonV4Behavior) (expDep : Option CanonV4Deploy)
+    (expBeh decBeh : CanonBehavior) (expDep : Option CanonDeploy)
     (file : AFile) (st : ElabState)
     (hElab : elaborateAuthoredFromBytes authoredSrc = some (expBeh, expDep, file, st))
-    (hDecB : decodeBehV4Tlv behTlv = some decBeh)
-    (hNe : beqCanonV4Beh decBeh expBeh = false) :
+    (hDecB : decodeBehTlv behTlv = some decBeh)
+    (hNe : beqCanonBeh decBeh expBeh = false) :
     ∀ w : ElabWitness, ¬ AuthoredElaborationSound authoredSrc importPins canonSrc behTlv depTlv w := by
   intro w hSound
   have hRaw := hSound.1
@@ -3698,10 +3694,10 @@ private theorem checkRaw_false_of_dep_mismatch
     (authoredSrc : List UInt8)
     (importPins : List (String × List UInt8))
     (canonSrc behTlv depTlv : List UInt8)
-    (expBeh : CanonV4Behavior) (expDep decDep : CanonV4Deploy)
+    (expBeh : CanonBehavior) (expDep decDep : CanonDeploy)
     (file : AFile) (st : ElabState)
     (hElab : elaborateAuthoredFromBytes authoredSrc = some (expBeh, some expDep, file, st))
-    (hDecD : decodeDepV4Tlv depTlv = some decDep)
+    (hDecD : decodeDepTlv depTlv = some decDep)
     (hNe : (decDep == expDep) = false) :
     ∀ w : ElabWitness, ¬ AuthoredElaborationSound authoredSrc importPins canonSrc behTlv depTlv w := by
   intro w hSound
@@ -3719,7 +3715,7 @@ private theorem checkRaw_false_of_dep_mismatch
           dsimp only at hRaw
           split at hRaw
           · cases hRaw
-          · cases hB : decodeBehV4Tlv behTlv with
+          · cases hB : decodeBehTlv behTlv with
             | none => rw [hB] at hRaw; cases hRaw
             | some db =>
               rw [hB] at hRaw
@@ -3737,7 +3733,7 @@ private theorem checkRaw_false_of_missing_import_pin
     (authoredSrc : List UInt8)
     (importPins : List (String × List UInt8))
     (canonSrc behTlv depTlv : List UInt8)
-    (expBeh : CanonV4Behavior) (expDep : Option CanonV4Deploy)
+    (expBeh : CanonBehavior) (expDep : Option CanonDeploy)
     (file : AFile) (st : ElabState)
     (req : String)
     (hElab : elaborateAuthoredFromBytes authoredSrc = some (expBeh, expDep, file, st))
@@ -3799,7 +3795,7 @@ private theorem checkRaw_false_of_phantom_import_pin
     (authoredSrc : List UInt8)
     (importPins : List (String × List UInt8))
     (canonSrc behTlv depTlv : List UInt8)
-    (expBeh : CanonV4Behavior) (expDep : Option CanonV4Deploy)
+    (expBeh : CanonBehavior) (expDep : Option CanonDeploy)
     (file : AFile) (st : ElabState)
     (hElab : elaborateAuthoredFromBytes authoredSrc = some (expBeh, expDep, file, st))
     (hNoImps : file.imports = [])
@@ -3844,7 +3840,7 @@ private theorem checkRaw_false_of_phantom_import_pin
                 simp only [List.all_cons, List.contains_nil, Bool.false_and] at hNoPhantom
                 cases hNoPhantom
 
-/-! ### Minimal Canonical v4 Binary TLV Encoders (for Self-Contained Anti-Tamper Witnesses) -/
+/-! ### Minimal Canonical Binary TLV Encoders (for Self-Contained Anti-Tamper Witnesses) -/
 
 private def encU32LE (v : Nat) : List UInt8 :=
   [ UInt8.ofNat (v % 256), UInt8.ofNat ((v / 256) % 256),
@@ -3857,7 +3853,7 @@ private def encStr (s : String) : List UInt8 :=
 private def encList {α : Type} (f : α → List UInt8) (xs : List α) : List UInt8 :=
   encU32LE xs.length ++ xs.foldl (fun acc x => acc ++ f x) []
 
-private def encType : CanonV4Type → List UInt8
+private def encType : CanonType → List UInt8
   | .unit => [0]
   | .bool => [1]
   | .u8 => [2]
@@ -3874,22 +3870,22 @@ private def encType : CanonV4Type → List UInt8
   | .linear inn => [13] ++ encType inn
   | .secret inn => [14] ++ encType inn
 
-private def encUnOp : CanonV4UnOp → UInt8
+private def encUnOp : CanonUnOp → UInt8
   | .not => 0 | .neg => 1 | .bitNot => 2
 
-private def encQuantKind : CanonV4QuantKind → UInt8
+private def encQuantKind : CanonQuantKind → UInt8
   | .forallQ => 0 | .existsQ => 1 | .sumQ => 2 | .countQ => 3
 
-private def encTie : CanonV4TiePolicy → UInt8
+private def encTie : CanonTiePolicy → UInt8
   | .any => 0 | .smallest => 1 | .largest => 2 | .lexicographic => 3 | .unique => 4
 
-private def encDur : CanonV4Durability → UInt8
+private def encDur : CanonDurability → UInt8
   | .durable => 0 | .ephemeral => 1 | .secret => 2
 
-private def encMemMode : CanonV4MemoryMode → UInt8
-  | .privateV1 => 0 | .sharedRegionsV1 => 1
+private def encMemMode : CanonMemoryMode → UInt8
+  | .privateMem => 0 | .sharedRegions => 1
 
-private def encExprGo : Nat → CanonV4Expr → List UInt8
+private def encExprGo : Nat → CanonExpr → List UInt8
   | 0, _ => []
   | d + 1, e =>
     match e with
@@ -3918,14 +3914,14 @@ private def encExprGo : Nat → CanonV4Expr → List UInt8
     | .quant k v lo hi bd =>
       [17, encQuantKind k] ++ encStr v ++ encExprGo d lo ++ encExprGo d hi ++ encExprGo d bd
 
-private def encExpr (e : CanonV4Expr) : List UInt8 :=
-  encExprGo CANON_V4_MAX_DEPTH e
+private def encExpr (e : CanonExpr) : List UInt8 :=
+  encExprGo CANON_MAX_DEPTH e
 
-private def encParam (p : CanonV4Param) : List UInt8 :=
+private def encParam (p : CanonParam) : List UInt8 :=
   encStr p.name ++ encType p.ty
 
-private def encBehTlv (beh : CanonV4Behavior) : List UInt8 :=
-  let hdr := CANON_V4_MAGIC_BEH ++ encodeU64LE CANON_V4_TLV_VERSION ++ encodeU64LE CANON_V4_CHECKER_VERSION
+private def encBehTlv (beh : CanonBehavior) : List UInt8 :=
+  let hdr := CANON_MAGIC_BEH ++ encodeU64LE CANON_TLV_VERSION ++ encodeU64LE CANON_CHECKER_VERSION
   match beh with
   | .pure p =>
     hdr ++ [0] ++ encStr p.name ++ encList encParam p.params ++ encType p.retTy ++
@@ -3948,8 +3944,8 @@ private def encBehTlv (beh : CanonV4Behavior) : List UInt8 :=
     encList (fun rt => encStr rt.srcAlias ++ encStr rt.srcEff ++ encStr rt.dstAlias ++ encStr rt.dstCmd) c.routes ++
     encList encExpr c.invariants
 
-private def encDepTlv (dep : CanonV4Deploy) : List UInt8 :=
-  CANON_V4_MAGIC_DEP ++ encodeU64LE CANON_V4_TLV_VERSION ++ encodeU64LE dep.checkerVersion ++
+private def encDepTlv (dep : CanonDeploy) : List UInt8 :=
+  CANON_MAGIC_DEP ++ encodeU64LE CANON_TLV_VERSION ++ encodeU64LE dep.checkerVersion ++
   encStr dep.target ++
   encodeU64LE dep.stepBudget.linNum ++ encodeU64LE dep.stepBudget.linDen ++
   encodeU64LE dep.stepBudget.logMul ++ encodeU64LE dep.stepBudget.quadMul ++
@@ -3983,20 +3979,20 @@ private def authoredGenericMinSrc : List UInt8 :=
      "    tie smallest\n" ++
      "  }\n" ++
      "}\n" ++
-     "instantiate MinPair<U64> as v4_min_u64 {\n" ++
+     "instantiate MinPair<U64> as min_u64 {\n" ++
      "  deploy {\n" ++
      "    checker_version 1;\n" ++
      "    target rv64im;\n" ++
      "    budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n" ++
      "    max_effects <= 0;\n" ++
      "    max_mem_bytes <= 4096;\n" ++
-     "    memory_mode private_v1;\n" ++
+     "    memory_mode private;\n" ++
      "  }\n" ++
      "}\n")
 
-private def expectedGenericMinBeh : CanonV4Behavior :=
+private def expectedGenericMinBeh : CanonBehavior :=
   .pure
-    { name := "v4_min_u64"
+    { name := "min_u64"
       params := [{ name := "a", ty := .u64 }, { name := "b", ty := .u64 }]
       retTy := .u64
       dom := .boolLit true
@@ -4007,29 +4003,29 @@ private def expectedGenericMinBeh : CanonV4Behavior :=
                                 (.binOp .eq (.var "result") (.var "b"))))
       tie := .smallest }
 
-private def expectedGenericMinDep : CanonV4Deploy :=
+private def expectedGenericMinDep : CanonDeploy :=
   { checkerVersion := 1
     target := "rv64im"
     stepBudget := { linNum := 4, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }
     maxEffects := 0
     maxMemBytes := 4096
-    memoryMode := .privateV1
+    memoryMode := .privateMem
     extraConstraints := [] }
 
 private def canonGenericMinSrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure v4_min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
+    ("canonical pure min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
      "ensure ((result <= a) && ((result <= b) && ((result == a) || (result == b)))); tie smallest; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def genericMinWitness : ElabWitness :=
   { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
     imports := [stdPin]
     steps := [
-      .parseAuthored "v4_min_u64" "template_inst",
+      .parseAuthored "min_u64" "template_inst",
       .resolveImport "std.std" "std" stdPinToks,
-      .instantiateTemplate "MinPair" "v4_min_u64" [.tyArg .u64] 1 [],
+      .instantiateTemplate "MinPair" "min_u64" [.tyArg .u64] 1 [],
       .emitCanonical expectedGenericMinBeh (some expectedGenericMinDep)
     ] }
 
@@ -4054,10 +4050,10 @@ private def authoredRefinedTransitionSrc : List UInt8 :=
      "  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n" ++
      "  max_effects <= 0;\n" ++
      "  max_mem_bytes <= 4096;\n" ++
-     "  memory_mode private_v1;\n" ++
+     "  memory_mode private;\n" ++
      "}\n")
 
-private def expectedVaultBeh : CanonV4Behavior :=
+private def expectedVaultBeh : CanonBehavior :=
   .transition
     { name := "vault"
       states := [
@@ -4082,12 +4078,12 @@ private def expectedVaultBeh : CanonV4Behavior :=
 
 private def canonVaultSrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 transition vault { state secret key : U64 = 7; state durable count : U64 = 0; " ++
+    ("canonical transition vault { state secret key : U64 = 7; state durable count : U64 = 0; " ++
      "on step(s : U64) -> Result<U64, U64> { dom ((count < 64) && (s < 64)); accept iff (count < 64); " ++
      "changes only count; emit; ensure (next(count) == (old(count) + 1)); } " ++
      "conserve (next(key) == old(key)); } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def vaultWitness : ElabWitness :=
   { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
@@ -4102,7 +4098,7 @@ private def vaultWitness : ElabWitness :=
     ] }
 
 /-- Non-vacuity positive witness: generic `MinPair<U64>` with pinned `import std.std` passes
-    `AuthoredElaborationSound` (and therefore `WrelaRoundtripV4Bundle = true`)! -/
+    `AuthoredElaborationSound` (and therefore `WrelaRoundtripBundle = true`)! -/
 theorem authoredElab_accepts_generic_min_witness :
     AuthoredElaborationSound authoredGenericMinSrc [("std", stdPinBytes)]
       canonGenericMinSrc (encBehTlv expectedGenericMinBeh) (encDepTlv expectedGenericMinDep)
@@ -4119,20 +4115,20 @@ theorem authoredElab_accepts_refined_transition_witness :
   checkAuthoredElaborationRaw_sound_with_dep
     _ _ _ _ _ _ expectedVaultBeh expectedGenericMinDep rfl rfl rfl rfl rfl rfl
 
-private theorem roundtrip_of_enc (src : List UInt8) (beh : CanonV4Behavior) (dep : CanonV4Deploy)
-    (hLen : (src.length > CANON_V4_MAX_BYTES || (encBehTlv beh).length > CANON_V4_MAX_BYTES ||
-             (encDepTlv dep).length > CANON_V4_MAX_BYTES) = false)
-    (hDecB : decodeBehV4Tlv (encBehTlv beh) = some beh)
-    (hDecD : decodeDepV4Tlv (encDepTlv dep) = some dep)
+private theorem roundtrip_of_enc (src : List UInt8) (beh : CanonBehavior) (dep : CanonDeploy)
+    (hLen : (src.length > CANON_MAX_BYTES || (encBehTlv beh).length > CANON_MAX_BYTES ||
+             (encDepTlv dep).length > CANON_MAX_BYTES) = false)
+    (hDecB : decodeBehTlv (encBehTlv beh) = some beh)
+    (hDecD : decodeDepTlv (encDepTlv dep) = some dep)
     (hNonE : (encDepTlv dep).isEmpty = false)
-    (hRaw : eqOptRawV4TokList (lexRawV4 src) (unprintBehV4Raw beh ++ unprintDepV4Raw dep) = true) :
-    WrelaRoundtripV4Bundle src (encBehTlv beh) (encDepTlv dep) = true := by
-  have hLexRaw := eqOptRawV4TokList_eq hRaw
-  have hLex : lexCanonV4 src = some (unprintBehV4 beh ++ unprintDepV4 dep) := by
-    unfold lexCanonV4 unprintBehV4 unprintDepV4
+    (hRaw : eqOptRawTokList (lexRaw src) (unprintBehRaw beh ++ unprintDepRaw dep) = true) :
+    WrelaRoundtripBundle src (encBehTlv beh) (encDepTlv dep) = true := by
+  have hLexRaw := eqOptRawTokList_eq hRaw
+  have hLex : lexCanon src = some (unprintBeh beh ++ unprintDep dep) := by
+    unfold lexCanon unprintBeh unprintDep
     rw [hLexRaw]
     simp [List.map_append]
-  unfold WrelaRoundtripV4Bundle
+  unfold WrelaRoundtripBundle
   rw [hLen]
   simp only [Bool.false_eq_true, ↓reduceIte, hLex, hDecB, hNonE, hDecD]
   exact wtok_list_beq_refl _
@@ -4150,10 +4146,10 @@ private theorem vault_elab_beh :
     (elaborateAuthoredFromBytes authoredRefinedTransitionSrc).map Prod.fst = some expectedVaultBeh := rfl
 
 /-- Anti-Tamper 1 (Comparison Mutation): mutating `<=` -> `<` in BOTH `canonSrc` AND `behTlv`
-    still passes `WrelaRoundtripV4Bundle`, yet FAILS `AuthoredElaborationSound` for EVERY witness `w`! -/
+    still passes `WrelaRoundtripBundle`, yet FAILS `AuthoredElaborationSound` for EVERY witness `w`! -/
 theorem authoredElab_rejects_comparison_mutation :
-    let mutBeh : CanonV4Behavior := .pure
-      { name := "v4_min_u64"
+    let mutBeh : CanonBehavior := .pure
+      { name := "min_u64"
         params := [{ name := "a", ty := .u64 }, { name := "b", ty := .u64 }]
         retTy := .u64, dom := .boolLit true, accept := .boolLit true
         ensure := .binOp .and (.binOp .lt (.var "result") (.var "a"))
@@ -4162,11 +4158,11 @@ theorem authoredElab_rejects_comparison_mutation :
                                   (.binOp .eq (.var "result") (.var "b"))))
         tie := .smallest }
     let mutCanon := asciiBytes
-      ("canonical_v4 pure v4_min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
+      ("canonical pure min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
        "ensure ((result < a) && ((result <= b) && ((result == a) || (result == b)))); tie smallest; } " ++
        "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
-    WrelaRoundtripV4Bundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
+       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
+    WrelaRoundtripBundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
     ∀ w : ElabWitness,
       ¬ AuthoredElaborationSound authoredGenericMinSrc [("std", stdPinBytes)]
           mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) w := by
@@ -4183,10 +4179,10 @@ theorem authoredElab_rejects_comparison_mutation :
           subst this; rfl)
 
 /-- Anti-Tamper 2 (Tie Policy Mutation): mutating `tie smallest` -> `tie any` in BOTH `canonSrc`
-    AND `behTlv` still passes `WrelaRoundtripV4Bundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
+    AND `behTlv` still passes `WrelaRoundtripBundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
 theorem authoredElab_rejects_tie_mutation :
-    let mutBeh : CanonV4Behavior := .pure
-      { name := "v4_min_u64"
+    let mutBeh : CanonBehavior := .pure
+      { name := "min_u64"
         params := [{ name := "a", ty := .u64 }, { name := "b", ty := .u64 }]
         retTy := .u64, dom := .boolLit true, accept := .boolLit true
         ensure := .binOp .and (.binOp .le (.var "result") (.var "a"))
@@ -4195,11 +4191,11 @@ theorem authoredElab_rejects_tie_mutation :
                                   (.binOp .eq (.var "result") (.var "b"))))
         tie := .any }
     let mutCanon := asciiBytes
-      ("canonical_v4 pure v4_min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
+      ("canonical pure min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
        "ensure ((result <= a) && ((result <= b) && ((result == a) || (result == b)))); tie any; } " ++
        "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
-    WrelaRoundtripV4Bundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
+       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
+    WrelaRoundtripBundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
     ∀ w : ElabWitness,
       ¬ AuthoredElaborationSound authoredGenericMinSrc [("std", stdPinBytes)]
           mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) w := by
@@ -4216,9 +4212,9 @@ theorem authoredElab_rejects_tie_mutation :
           subst this; rfl)
 
 /-- Anti-Tamper 3 (Refinement Bound Mutation): mutating `< 64` -> `< 32` in BOTH `canonSrc`
-    AND `behTlv` still passes `WrelaRoundtripV4Bundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
+    AND `behTlv` still passes `WrelaRoundtripBundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
 theorem authoredElab_rejects_bound_mutation :
-    let mutBeh : CanonV4Behavior := .transition
+    let mutBeh : CanonBehavior := .transition
       { name := "vault"
         states := [
           { durability := .secret, name := "key", ty := .u64, initExpr := .u64Lit 7 },
@@ -4234,13 +4230,13 @@ theorem authoredElab_rejects_bound_mutation :
         }]
         invariants := [], conserves := [.binOp .eq (.next "key") (.old "key")], releases := [] }
     let mutCanon := asciiBytes
-      ("canonical_v4 transition vault { state secret key : U64 = 7; state durable count : U64 = 0; " ++
+      ("canonical transition vault { state secret key : U64 = 7; state durable count : U64 = 0; " ++
        "on step(s : U64) -> Result<U64, U64> { dom ((count < 64) && (s < 32)); accept iff (count < 64); " ++
        "changes only count; emit; ensure (next(count) == (old(count) + 1)); } " ++
        "conserve (next(key) == old(key)); } " ++
        "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
-    WrelaRoundtripV4Bundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
+       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
+    WrelaRoundtripBundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
     ∀ w : ElabWitness,
       ¬ AuthoredElaborationSound authoredRefinedTransitionSrc []
           mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) w := by
@@ -4257,9 +4253,9 @@ theorem authoredElab_rejects_bound_mutation :
           subst this; rfl)
 
 /-- Anti-Tamper 4 (Assumption Mutation): dropping `assume count < 64` in BOTH `canonSrc`
-    AND `behTlv` still passes `WrelaRoundtripV4Bundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
+    AND `behTlv` still passes `WrelaRoundtripBundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
 theorem authoredElab_rejects_assumption_mutation :
-    let mutBeh : CanonV4Behavior := .transition
+    let mutBeh : CanonBehavior := .transition
       { name := "vault"
         states := [
           { durability := .secret, name := "key", ty := .u64, initExpr := .u64Lit 7 },
@@ -4274,13 +4270,13 @@ theorem authoredElab_rejects_assumption_mutation :
         }]
         invariants := [], conserves := [.binOp .eq (.next "key") (.old "key")], releases := [] }
     let mutCanon := asciiBytes
-      ("canonical_v4 transition vault { state secret key : U64 = 7; state durable count : U64 = 0; " ++
+      ("canonical transition vault { state secret key : U64 = 7; state durable count : U64 = 0; " ++
        "on step(s : U64) -> Result<U64, U64> { dom (s < 64); accept iff (count < 64); " ++
        "changes only count; emit; ensure (next(count) == (old(count) + 1)); } " ++
        "conserve (next(key) == old(key)); } " ++
        "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
-    WrelaRoundtripV4Bundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
+       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
+    WrelaRoundtripBundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
     ∀ w : ElabWitness,
       ¬ AuthoredElaborationSound authoredRefinedTransitionSrc []
           mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) w := by
@@ -4298,9 +4294,9 @@ theorem authoredElab_rejects_assumption_mutation :
 
 /-- Anti-Tamper 5 (Ownership / Frame / Secret Mutation): weakening `secret` -> `durable` and
     widening `changes only count` -> `changes only count, key` in BOTH `canonSrc` AND `behTlv`
-    still passes `WrelaRoundtripV4Bundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
+    still passes `WrelaRoundtripBundle`, yet FAILS `AuthoredElaborationSound` `∀ w`! -/
 theorem authoredElab_rejects_ownership_frame_mutation :
-    let mutBeh : CanonV4Behavior := .transition
+    let mutBeh : CanonBehavior := .transition
       { name := "vault"
         states := [
           { durability := .durable, name := "key", ty := .u64, initExpr := .u64Lit 7 },
@@ -4316,13 +4312,13 @@ theorem authoredElab_rejects_ownership_frame_mutation :
         }]
         invariants := [], conserves := [.binOp .eq (.next "key") (.old "key")], releases := [] }
     let mutCanon := asciiBytes
-      ("canonical_v4 transition vault { state durable key : U64 = 7; state durable count : U64 = 0; " ++
+      ("canonical transition vault { state durable key : U64 = 7; state durable count : U64 = 0; " ++
        "on step(s : U64) -> Result<U64, U64> { dom ((count < 64) && (s < 64)); accept iff (count < 64); " ++
        "changes only count, key; emit; ensure (next(count) == (old(count) + 1)); } " ++
        "conserve (next(key) == old(key)); } " ++
        "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
-    WrelaRoundtripV4Bundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
+       "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
+    WrelaRoundtripBundle mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) = true ∧
     ∀ w : ElabWitness,
       ¬ AuthoredElaborationSound authoredRefinedTransitionSrc []
           mutCanon (encBehTlv mutBeh) (encDepTlv expectedGenericMinDep) w := by
@@ -4378,22 +4374,22 @@ theorem authoredElab_rejects_import_mutation :
     rw [hF] at hRaw
     cases hRaw
 
-private def relaxedGenericMinDep : CanonV4Deploy :=
+private def relaxedGenericMinDep : CanonDeploy :=
   { expectedGenericMinDep with
     stepBudget := { linNum := 8, linDen := 1, logMul := 0, quadMul := 0, constVal := 128 } }
 
 private def relaxedGenericMinCanon : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure v4_min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
+    ("canonical pure min_u64(a : U64, b : U64) -> U64 { dom true; accept iff true; " ++
      "ensure ((result <= a) && ((result <= b) && ((result == a) || (result == b)))); tie smallest; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 128; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 /-- Anti-Tamper 7 (Deploy Budget Mutation): relaxing `steps <= 4/1*n + 64` -> `8/1*n + 128`
-    in BOTH `canonSrc` AND `depTlv` still passes `WrelaRoundtripV4Bundle`, yet FAILS
+    in BOTH `canonSrc` AND `depTlv` still passes `WrelaRoundtripBundle`, yet FAILS
     `AuthoredElaborationSound` for EVERY witness `w`! -/
 theorem authoredElab_rejects_deploy_budget_mutation :
-    WrelaRoundtripV4Bundle relaxedGenericMinCanon
+    WrelaRoundtripBundle relaxedGenericMinCanon
       (encBehTlv expectedGenericMinBeh) (encDepTlv relaxedGenericMinDep) = true ∧
     ∀ w : ElabWitness,
       ¬ AuthoredElaborationSound authoredGenericMinSrc [("std", stdPinBytes)]
@@ -4439,11 +4435,11 @@ private def authoredConstShadowSrc : List UInt8 :=
      "    budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n" ++
      "    max_effects <= 0;\n" ++
      "    max_mem_bytes <= 4096;\n" ++
-     "    memory_mode private_v1;\n" ++
+     "    memory_mode private;\n" ++
      "  }\n" ++
      "}\n")
 
-private def expectedConstShadowBeh : CanonV4Behavior :=
+private def expectedConstShadowBeh : CanonBehavior :=
   .pure
     { name := "bad_shadow"
       params := [{ name := "x", ty := .u64 }]
@@ -4453,7 +4449,7 @@ private def expectedConstShadowBeh : CanonV4Behavior :=
       ensure := .quant .forallQ "N" (.u64Lit 0) (.u64Lit 5) (.binOp .lt (.var "N") (.u64Lit 5))
       tie := .unique }
 
-private def corruptedConstShadowBeh : CanonV4Behavior :=
+private def corruptedConstShadowBeh : CanonBehavior :=
   .pure
     { name := "bad_shadow"
       params := [{ name := "x", ty := .u64 }]
@@ -4465,17 +4461,17 @@ private def corruptedConstShadowBeh : CanonV4Behavior :=
 
 private def canonConstShadowGoodSrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure bad_shadow(x : U64) -> U64 { dom true; accept iff true; " ++
+    ("canonical pure bad_shadow(x : U64) -> U64 { dom true; accept iff true; " ++
      "ensure forall (N in 0..5: (N < 5)); tie unique; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def canonConstShadowBadSrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure bad_shadow(x : U64) -> U64 { dom true; accept iff true; " ++
+    ("canonical pure bad_shadow(x : U64) -> U64 { dom true; accept iff true; " ++
      "ensure forall (N in 0..5: (3 < 5)); tie unique; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def constShadowWitness : ElabWitness :=
   { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
@@ -4527,10 +4523,10 @@ private def authoredGenericRefinementSrc : List UInt8 :=
      "  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n" ++
      "  max_effects <= 0;\n" ++
      "  max_mem_bytes <= 4096;\n" ++
-     "  memory_mode private_v1;\n" ++
+     "  memory_mode private;\n" ++
      "}\n")
 
-private def expectedBoundedBeh : CanonV4Behavior :=
+private def expectedBoundedBeh : CanonBehavior :=
   .pure
     { name := "f"
       params := [{ name := "x", ty := .u64 }]
@@ -4540,7 +4536,7 @@ private def expectedBoundedBeh : CanonV4Behavior :=
       ensure := .binOp .eq (.var "result") (.var "x")
       tie := .unique }
 
-private def corruptedBoundedBeh : CanonV4Behavior :=
+private def corruptedBoundedBeh : CanonBehavior :=
   .pure
     { name := "f"
       params := [{ name := "x", ty := .u64 }]
@@ -4552,17 +4548,17 @@ private def corruptedBoundedBeh : CanonV4Behavior :=
 
 private def canonBoundedGoodSrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure f(x : U64) -> U64 { dom (x <= 10); accept iff true; " ++
+    ("canonical pure f(x : U64) -> U64 { dom (x <= 10); accept iff true; " ++
      "ensure (result == x); tie unique; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def canonBoundedBadSrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure f(x : U64) -> U64 { dom (x <= MAX); accept iff true; " ++
+    ("canonical pure f(x : U64) -> U64 { dom (x <= MAX); accept iff true; " ++
      "ensure (result == x); tie unique; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def boundedWitness : ElabWitness :=
   { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
@@ -4652,10 +4648,10 @@ private def authoredCountAggSrc : List UInt8 :=
      "  budget steps <= 256;\n" ++
      "  max_effects <= 0;\n" ++
      "  max_mem_bytes <= 4096;\n" ++
-     "  memory_mode private_v1;\n" ++
+     "  memory_mode private;\n" ++
      "}\n")
 
-private def expectedCountAggBeh : CanonV4Behavior :=
+private def expectedCountAggBeh : CanonBehavior :=
   .pure
     { name := "cnt_pos"
       params := [{ name := "xs", ty := .seq .u64 0 16 }]
@@ -4671,22 +4667,22 @@ private def expectedCountAggBeh : CanonV4Behavior :=
           (.call "len" [.var "xs"]))
       tie := .unique }
 
-private def expectedConstBudgetDep : CanonV4Deploy :=
+private def expectedConstBudgetDep : CanonDeploy :=
   { checkerVersion := 1
     target := "rv64im"
     stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 256 }
     maxEffects := 0
     maxMemBytes := 4096
-    memoryMode := .privateV1
+    memoryMode := .privateMem
     extraConstraints := [] }
 
 private def canonCountAggSrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure cnt_pos(xs : Seq<U64>[0..16]) -> U64 { dom (len(xs) <= 16); accept iff true; " ++
+    ("canonical pure cnt_pos(xs : Seq<U64>[0..16]) -> U64 { dom (len(xs) <= 16); accept iff true; " ++
      "ensure ((result == count (i__agg_1 in 0..len(xs): (xs[i__agg_1] > 0))) && " ++
      "(count (i__agg_2 in 0..len(xs): true) == len(xs))); tie unique; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 256; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def countAggWitness : ElabWitness :=
   { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
@@ -4719,10 +4715,10 @@ private def authoredIndexedGroupBySrc : List UInt8 :=
      "  budget steps <= 256;\n" ++
      "  max_effects <= 0;\n" ++
      "  max_mem_bytes <= 4096;\n" ++
-     "  memory_mode private_v1;\n" ++
+     "  memory_mode private;\n" ++
      "}\n")
 
-private def expectedIndexedGroupByBeh : CanonV4Behavior :=
+private def expectedIndexedGroupByBeh : CanonBehavior :=
   .pure
     { name := "grp_sum"
       params := [{ name := "xs", ty := .seq .u64 0 16 }, { name := "k", ty := .u64 }]
@@ -4738,11 +4734,11 @@ private def expectedIndexedGroupByBeh : CanonV4Behavior :=
 
 private def canonIndexedGroupBySrc : List UInt8 :=
   asciiBytes
-    ("canonical_v4 pure grp_sum(xs : Seq<U64>[0..16], k : U64) -> U64 { dom true; accept iff true; " ++
+    ("canonical pure grp_sum(xs : Seq<U64>[0..16], k : U64) -> U64 { dom true; accept iff true; " ++
      "ensure (result == sum (i__grp_1 in 0..len(xs): if ((xs[i__grp_1].key == k)) then (xs[i__grp_1].val) else (0))); " ++
      "tie unique; } " ++
      "deploy { checker_version 1; target rv64im; budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 256; " ++
-     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private; }")
 
 private def indexedGroupByWitness : ElabWitness :=
   { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION

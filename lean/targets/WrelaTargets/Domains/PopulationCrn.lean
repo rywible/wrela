@@ -6,12 +6,10 @@
 -/
 
 import WrelaCore.Semantics
-import WrelaCore.Constitution.ExtendedSpec
 
 namespace WrelaTargets.Domains.PopulationCrn
 
 open WrelaCore.Semantics
-open WrelaCore.Constitution.ExtendedSpec
 
 /-! ## Anonymous ID-Free Multiset (`Bag`) & CRN Rules -/
 
@@ -1225,94 +1223,5 @@ theorem majority_ctmc_propensities_exact :
     · unfold rulePropensity majRuleConv0 massActionComb CrnRat.equiv
       simp [uniqueSpecies, listCount, hn1]
   · decide
-
-/-! ## Live `ExtendedSpec` Domain Plugin Evaluator (`crnDomainHooks`) -/
-
-/-- Convert a lowered `ExtCrnRule` (with positive integer rate) into a `CrnRule String`. -/
-def crnRuleToPopRule (r : ExtCrnRule) : CrnRule String :=
-  { reactants := r.reactants
-    products  := r.products
-    rateNum   := if 0 < r.rateNum then r.rateNum.toNat else 0
-    rateDen   := r.rateDen }
-
-/-- Decode an `ExtVal.arr` of `U64` species counts into a `Bag String`. -/
-def bagValToPopBag (species : List String) (v : ExtVal) : Option (Bag String) :=
-  match v with
-  | .arr counts =>
-    if counts.length != species.length then none
-    else if counts.all (fun c => match c with | .u64 _ => true | _ => false) then
-      some ⟨fun s =>
-        match species.findIdx? (· == s) with
-        | some idx => match counts[idx]? with | some (.u64 w) => w.toNat | _ => 0
-        | none     => 0⟩
-    else none
-  | _ => none
-
-/-- Encode a `Bag String` back into an `ExtVal.arr` of `U64` counts in `species` order. -/
-def popBagToBagVal (species : List String) (b : Bag String) : ExtVal :=
-  .arr (species.map (fun s => .u64 (BitVec.ofNat 64 (b.count s))))
-
-/-- Apply a single `ExtCrnRule` to an encoded population bag value `ExtVal` over `species`. -/
-def applyCrnRuleVal (species : List String) (r : ExtCrnRule) (bagVal : ExtVal) : Option ExtVal :=
-  match bagValToPopBag species bagVal with
-  | none => none
-  | some b => (applyRule (crnRuleToPopRule r) b).map (popBagToBagVal species)
-
-/-- Domain builtin evaluator for `"crn_step"` over `ExtVal` population bags. -/
-def evalCrnBuiltin (enums : List ExtEnumDecl) (rules : List ExtCrnRule)
-    (fnName : String) (args : List ExtVal) : Option ExtVal :=
-  match fnName, args with
-  | "crn_step", [bagVal, rngVal] =>
-    let species := match enums.head? with
-      | some ed => ed.variants.map Prod.fst
-      | none    => []
-    match bagValToPopBag species bagVal with
-    | none => some .err
-    | some bag =>
-      if rules.isEmpty then some .err
-      else
-        let enabled := rules.filterMap (fun r => applyRule (crnRuleToPopRule r) bag)
-        match enabled with
-        | [] => some bagVal
-        | b0 :: _ =>
-          let selNat : Option Nat := match rngVal with
-            | .arr (.u64 w :: _) => some w.toNat
-            | .u64 w             => some w.toNat
-            | .arr []            => some 0
-            | _                  => none
-          match selNat with
-          | none => some .err
-          | some rIdx =>
-            let chosen := enabled.getD (rIdx % enabled.length) b0
-            some (popBagToBagVal species chosen)
-  | _, _ => none
-
-/-- Concrete `DomainHooks` plugin wiring `WrelaTargets.Domains.PopulationCrn` into
-    `WrelaCore.Constitution.ExtendedSpec` without `WrelaCore` importing `WrelaTargets`. -/
-def crnDomainHooks : DomainHooks where
-  evalBuiltin  := evalCrnBuiltin
-  applyCrnRule := applyCrnRuleVal
-
-/-- Live witness proving `crnDomainHooks` dispatches `"crn_step"` through
-    `WrelaCore.Constitution.ExtendedSpec.evalExtExpr` AND validates CRN population transitions
-    via `applyCrnRuleVal` on the 4-state majority protocol (`A + B -> a + b`), while default
-    `DomainHooks.none` fails closed (`ExtVal.err` / `none`). -/
-theorem crnDomainHooks_majority_step_live :
-    let majEnum : ExtEnumDecl :=
-      { name := "MajState", variants := [("A", []), ("B", []), ("a", []), ("b", [])] }
-    let cancelRule : ExtCrnRule :=
-      { reactants := ["A", "B"], products := ["a", "b"], rateNum := 1, rateDen := 1 }
-    let bag0 : ExtVal := .arr [.u64 2#64, .u64 1#64, .u64 0#64, .u64 0#64]
-    let bag1 : ExtVal := .arr [.u64 1#64, .u64 0#64, .u64 1#64, .u64 1#64]
-    let callExpr : ExtExpr := .call "crn_step" [.var "pop", .u64Lit 0#64]
-    let envWithHook : ExtEnv :=
-      { vars := [("pop", bag0)], enums := [majEnum], crnRules := [cancelRule], hooks := crnDomainHooks }
-    let envNoHook : ExtEnv :=
-      { vars := [("pop", bag0)], enums := [majEnum], crnRules := [cancelRule] }
-    evalExtExpr 8 envWithHook callExpr = bag1 ∧
-    crnDomainHooks.applyCrnRule ["A", "B", "a", "b"] cancelRule bag0 = some bag1 ∧
-    evalExtExpr 8 envNoHook callExpr = .err ∧
-    DomainHooks.none.applyCrnRule ["A", "B", "a", "b"] cancelRule bag0 = none :=
-  ⟨rfl, rfl, rfl, rfl⟩
 
 end WrelaTargets.Domains.PopulationCrn
