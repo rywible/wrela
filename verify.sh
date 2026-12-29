@@ -742,10 +742,8 @@ T_PHASE0=$(date +%s)
 
 # Compute exact minimal Lean targets required by the selected pillars
 declare -a PHASE0_LAKE_TARGETS=()
-if any_pillar_selected 1 2 3 6 7 8 9 10 11 12 13 14 v3-1 v3-2 v3-3 v3-4 v3-5 v3-6 v4-1 v4-2 v4-3 v4-4 v4-5 v4-6 v5-1 v5-2; then
+if any_pillar_selected 1 2 3 6 7 8 9 10 11 12 13 14 roundtrip v3-1 v3-2 v3-3 v3-4 v3-5 v3-6 v4-1 v4-2 v4-3 v4-4 v4-5 v4-6 v5-1 v5-2; then
   PHASE0_LAKE_TARGETS+=("WrelaCore")
-elif should_run_pillar "roundtrip"; then
-  PHASE0_LAKE_TARGETS+=("WrelaCore.Grammar")
 fi
 if any_pillar_selected v3-1 v4-4 v4-5 v4-6 v5-1 v5-2; then
   PHASE0_LAKE_TARGETS+=("WrelaTargets")
@@ -758,7 +756,7 @@ if any_pillar_selected 1 2 3 14 v3-1; then
 fi
 
 NEED_RELEASE_WRELA=0
-if any_pillar_selected 1 3 4 5 6 7 8 9 10 11 12 13 14 v3-2 v3-4 v3-5 v3-6 v4-1 v4-2 v4-3 v4-6; then
+if any_pillar_selected 1 3 4 5 6 7 8 9 10 11 12 13 14 roundtrip v3-2 v3-4 v3-5 v3-6 v4-1 v4-2 v4-3 v4-6; then
   NEED_RELEASE_WRELA=1
 fi
 
@@ -790,10 +788,10 @@ run_phase0_rust_prep() {
       if should_run_pillar "roundtrip"; then
         run_cargo_test_env cargo build --bin wrela --bin wrela-admit
         if command -v cargo-nextest >/dev/null 2>&1; then
-          run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --no-run
+          run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests --no-run
           run_cargo_test_env cargo nextest run -p wrela-admit --test canon_v4_roundtrip_tests --no-run
         else
-          run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests --no-run
+          run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests --no-run
           run_cargo_test_env cargo test -p wrela-admit --test canon_v4_roundtrip_tests --no-run
         fi
       fi
@@ -845,6 +843,9 @@ if (( WRELA_BUILT == 1 )) && any_pillar_selected 3 5 6 7 8 9 10 11 12 13 14 roun
   fi
   if any_pillar_selected 3 roundtrip v3-6 v4-6; then
     WARM_MODS+=("WrelaCore.Constitution.ExtendedSpec")
+  fi
+  if any_pillar_selected 3 roundtrip; then
+    WARM_MODS+=("WrelaCore.Core.CanonicalV4")
   fi
   if should_run_pillar "v4-6"; then
     WARM_MODS+=("WrelaTargets.Domains.PhysicsBridge")
@@ -1697,11 +1698,11 @@ PY
   local pid_ax=$!
 
   if command -v cargo-nextest >/dev/null 2>&1; then
-    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --no-fail-fast
+    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests --no-fail-fast
     WRELA_V4_ROUNDTRIP_FIXTURES="$rt_v4_fixtures" run_cargo_test_env cargo nextest run -p wrela-admit --test canon_v4_roundtrip_tests --no-fail-fast
   else
     local rt_threads=$(( JOBS >= 3 ? 4 : 2 ))
-    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests
+    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests
     WRELA_V4_ROUNDTRIP_FIXTURES="$rt_v4_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-admit --test canon_v4_roundtrip_tests
   fi
 
@@ -1742,7 +1743,14 @@ if acc < 5 or rej < 60:
 print(f"  OK  WrelaCI.Roundtrip --v4 differential corpus verified ({acc} accepted, {rej} mutations rejected)")
 PY
 
-  echo "  OK  Tier 0A lex_roundtrip_tests passed live (41/41 + adversarial rejections)"
+  echo "  OK  Tier 0A lex_roundtrip_tests + px13_v4_admission_tests passed live (41/41 + v4 parity + adversarial rejections)"
+
+  ensure_wrela_built
+  python3 "$REPO_ROOT/scripts/verify_px13_v4_admit.py" \
+    --root "$REPO_ROOT" \
+    --wrela "$WRELA" \
+    --wrela-admit "$WRELA_ADMIT"
+
   echo "  NOTE [honesty]: PR-5B wrela_roundtrip.bin swap is explicitly deferred on branch"
   echo "        t3/pr5b-track-a-roundtrip-gen; tcb/wrela-admit/src/lex_roundtrip.rs remains"
   echo "        active in Tier 0A alongside WrelaCore.Grammar and WrelaCI.Roundtrip (to be"

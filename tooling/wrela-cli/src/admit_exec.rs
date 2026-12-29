@@ -163,6 +163,26 @@ pub fn push_spec_tlv_args(
     Ok(())
 }
 
+/// Stages Canonical v4 `behavior.tlv` (`WRL4BEH\0`) and `deploy.tlv` (`WRL4DEP\0`)
+/// into `stage_dir` and appends `--behavior-tlv` / `--deploy-tlv` flags to `args`.
+pub fn push_canonical_v4_tlv_args(
+    args: &mut Vec<String>,
+    stage_dir: &Path,
+    checked: &wrela_spec::canonical_v4::CheckedCanonicalV4,
+) -> Result<(), String> {
+    let beh_path = stage_dir.join("behavior.tlv");
+    let dep_path = stage_dir.join("deploy.tlv");
+    fs::write(&beh_path, &checked.behavior_tlv)
+        .map_err(|e| format!("failed to stage canonical v4 behavior TLV: {e}"))?;
+    fs::write(&dep_path, &checked.deploy_tlv)
+        .map_err(|e| format!("failed to stage canonical v4 deploy TLV: {e}"))?;
+    args.push("--behavior-tlv".to_string());
+    args.push(beh_path.display().to_string());
+    args.push("--deploy-tlv".to_string());
+    args.push(dep_path.display().to_string());
+    Ok(())
+}
+
 /// Stages `StdlibMount`s into `stage_dir` and appends `--<prefix>-olean` / `--<prefix>-source`
 /// arguments so `wrela-admit` receives both precompiled `.olean`s and `.lean` sources.
 pub fn push_stdlib_mount_args(

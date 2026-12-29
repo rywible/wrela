@@ -1392,6 +1392,8 @@ pub struct ReceiptBody {
     pub kernels_ok: u64,
     pub kernels_total: u64,
     pub kernel_names: Vec<String>,
+    pub source_authority: Option<String>,
+    pub checker_version: Option<u64>,
 }
 impl ReceiptBody {
     pub fn canonical_json_bytes(&self) -> Vec<u8> {
@@ -1417,7 +1419,7 @@ impl ReceiptBody {
         names.sort();
         tmods.sort();
         tmods.dedup();
-        JsonValue::object(vec![
+        let mut fields = vec![
             ("record_type", JsonValue::from("receipt_body")),
             ("schema_version", JsonValue::Uint(self.schema_version)),
             ("kind", JsonValue::from(self.kind.as_str())),
@@ -1470,7 +1472,14 @@ impl ReceiptBody {
                 "kernel_names",
                 JsonValue::Array(names.into_iter().map(JsonValue::Str).collect()),
             ),
-        ])
+        ];
+        if let Some(ref sa) = self.source_authority {
+            fields.push(("source_authority", JsonValue::Str(sa.clone())));
+        }
+        if let Some(cv) = self.checker_version {
+            fields.push(("checker_version", JsonValue::Uint(cv)));
+        }
+        JsonValue::object(fields)
     }
     pub fn from_json(v: &JsonValue) -> Result<Self, String> {
         if v.req_str("record_type")? != "receipt_body" {
@@ -1482,6 +1491,41 @@ impl ReceiptBody {
         );
         target_modules.sort();
         target_modules.dedup();
+        let source_authority = match v.get("source_authority") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::Str(s)) => Some(s.clone()),
+            Some(_) => return Err("field 'source_authority' must be string or null".into()),
+        };
+        let checker_version = match v.get("checker_version") {
+            None | Some(JsonValue::Null) => None,
+            Some(x) => Some(
+                x.as_u64()
+                    .ok_or_else(|| "field 'checker_version' must be u64 or null".to_string())?,
+            ),
+        };
+        match (&source_authority, checker_version) {
+            (None, None) => {}
+            (Some(sa), Some(cv)) => {
+                if sa != crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY {
+                    return Err(format!(
+                        "unsupported receipt source_authority '{sa}' (expected '{}')",
+                        crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY
+                    ));
+                }
+                if cv != crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION {
+                    return Err(format!(
+                        "unsupported receipt checker_version {cv} (expected {})",
+                        crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION
+                    ));
+                }
+            }
+            _ => {
+                return Err(
+                    "receipt_body must set both source_authority and checker_version together"
+                        .into(),
+                );
+            }
+        }
         let b = Self {
             schema_version: v.req_u64("schema_version")?,
             kind: ReceiptKind::parse(v.req_str("kind")?)?,
@@ -1513,6 +1557,8 @@ impl ReceiptBody {
             kernels_ok: v.req_u64("kernels_ok")?,
             kernels_total: v.req_u64("kernels_total")?,
             kernel_names: parse_str_vec(v, "kernel_names")?,
+            source_authority,
+            checker_version,
         };
         if b.min_n > b.representative_n {
             return Err(format!(

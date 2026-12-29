@@ -328,6 +328,8 @@ pub fn fix_install_prooflib(
         kernels_ok: k,
         kernels_total: k,
         kernel_names,
+        source_authority: None,
+        checker_version: None,
     };
     let rid = fix_put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)));
     let rd = fix_write_head(
@@ -414,6 +416,8 @@ pub fn fix_install_legacy_stdlib(
         kernels_ok: k,
         kernels_total: k,
         kernel_names,
+        source_authority: None,
+        checker_version: None,
     };
     let rid = fix_put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)));
     let prev = cas

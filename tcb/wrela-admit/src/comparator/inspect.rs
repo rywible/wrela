@@ -8,12 +8,15 @@ use super::{
 use crate::challenge::{PERMITTED_AXIOMS, format_words_lean_list};
 use crate::lex_roundtrip::VerifiedSpec;
 use crate::spec_bind::{
-    verify_lift_deploy_budget_empty, verify_v2_challenge_spec, verify_v3_challenge_spec,
+    lean_cost_bound, lean_v4_behavior, lean_v4_deploy, lean_v4_is_empty_list, lean_v4_nat,
+    lean_words_list, verify_lift_deploy_budget_empty, verify_v2_challenge_spec,
+    verify_v3_challenge_spec,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+use wrela_admit::canon_v4_roundtrip::{CanonV4Behavior, CanonV4Deploy};
 use wrela_admit::cas::CostBound;
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::parse_lean_header_imports;
@@ -870,6 +873,99 @@ pub fn validate_admit_challenge_source(
     }
     Ok(is_ext)
 }
+pub fn validate_v4_admit_challenge_source(
+    ch_lean: &str,
+    words: &[u32],
+    cost: &CostBound,
+) -> Result<(), ComparatorError> {
+    let d = parse_strict_challenge_decls(
+        ch_lean,
+        &[
+            ("def", "canonicalBehavior"),
+            ("def", "canonicalDeploy"),
+            ("def", "candidateWords"),
+            ("def", "candidateCostBound"),
+            ("theorem", "candidate_words_exact"),
+            ("theorem", "candidate_cost_exact"),
+            ("theorem", "candidate_total_correct"),
+            ("theorem", "candidate_budget_ok"),
+            ("theorem", "spec_non_vacuous"),
+        ],
+    )?;
+    if norm_ws(&d["canonicalBehavior"].0) != "WrelaCore.Core.CanonicalV4.CanonV4Behavior" {
+        return Err(ComparatorError::InvalidInput(
+            "Challenge.lean 'canonicalBehavior' must have type WrelaCore.Core.CanonicalV4.CanonV4Behavior".into(),
+        ));
+    }
+    if has_id(
+        &strip_lean_comments_ex(&d["canonicalBehavior"].1, true, true)?,
+        "sorry",
+    ) {
+        return Err(ComparatorError::InvalidInput(
+            "Challenge.lean 'canonicalBehavior' forbids 'sorry' in body".into(),
+        ));
+    }
+    if norm_ws(&d["canonicalDeploy"].0) != "WrelaCore.Core.CanonicalV4.CanonV4Deploy" {
+        return Err(ComparatorError::InvalidInput(
+            "Challenge.lean 'canonicalDeploy' must have type WrelaCore.Core.CanonicalV4.CanonV4Deploy".into(),
+        ));
+    }
+    if has_id(
+        &strip_lean_comments_ex(&d["canonicalDeploy"].1, true, true)?,
+        "sorry",
+    ) {
+        return Err(ComparatorError::InvalidInput(
+            "Challenge.lean 'canonicalDeploy' forbids 'sorry' in body".into(),
+        ));
+    }
+    check_words_cost(
+        &d,
+        "candidateWords",
+        "candidateCostBound",
+        "candidate_words_exact",
+        "candidate_cost_exact",
+        words,
+        cost,
+    )?;
+    let ((tc_t, tc_b), (bg_t, bg_b), (nv_t, nv_b)) = (
+        &d["candidate_total_correct"],
+        &d["candidate_budget_ok"],
+        &d["spec_non_vacuous"],
+    );
+    if !is_sorry_body(tc_b) || !is_sorry_body(bg_b) || !is_sorry_body(nv_b) {
+        return Err(ComparatorError::InvalidInput(
+            "v4 Challenge.lean theorems must have body ':= sorry'".into(),
+        ));
+    }
+    if !starts_pred(tc_t, "WrelaCore.Core.CanonicalV4.TotalCorrectV4Rv64")
+        || !has_id(tc_t, "canonicalBehavior")
+        || !has_id(tc_t, "candidateWords")
+        || !has_id(tc_t, "candidateCostBound")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "v4 Challenge.lean candidate_total_correct must apply WrelaCore.Core.CanonicalV4.TotalCorrectV4Rv64".into(),
+        ));
+    }
+    if !starts_pred(bg_t, "WrelaCore.Core.CanonicalV4.WithinBudgetV4Rv64")
+        || !has_id(bg_t, "canonicalBehavior")
+        || !has_id(bg_t, "canonicalDeploy")
+        || !has_id(bg_t, "candidateWords")
+        || !has_id(bg_t, "candidateCostBound")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "v4 Challenge.lean candidate_budget_ok must apply WrelaCore.Core.CanonicalV4.WithinBudgetV4Rv64".into(),
+        ));
+    }
+    if !starts_pred(nv_t, "WrelaCore.Core.CanonicalV4.NonVacuousV4")
+        || !has_id(nv_t, "canonicalBehavior")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "v4 Challenge.lean spec_non_vacuous must apply WrelaCore.Core.CanonicalV4.NonVacuousV4"
+                .into(),
+        ));
+    }
+    Ok(())
+}
 pub fn validate_lift_challenge_source(
     ch_lean: &str,
     words: &[u32],
@@ -1128,6 +1224,7 @@ pub(crate) struct ExprNode {
 #[derive(Default)]
 struct DeclNode {
     ty_expr: Option<u64>,
+    val_expr: Option<u64>,
     exprs: Vec<u64>,
     direct_consts: Vec<u64>,
 }
@@ -1332,6 +1429,7 @@ fn parse_export_ndjson_graph(
                     e.exprs.push(ty);
                 }
                 if let Some(v) = u64_f(o, "value") {
+                    e.val_expr = Some(v);
                     e.exprs.push(v);
                 }
                 if key == "axiom" {
@@ -1538,7 +1636,22 @@ fn decl_ty(g: &ParsedExportGraph, name: &str) -> Result<u64, ComparatorError> {
                 .flatten()
         })
         .ok_or_else(|| {
-            ComparatorError::InvalidInput(format!("exported Challenge missing theorem '{name}'"))
+            ComparatorError::InvalidInput(format!("exported Challenge missing decl '{name}'"))
+        })
+}
+fn decl_val(g: &ParsedExportGraph, name: &str) -> Result<u64, ComparatorError> {
+    let want = parse_const_segs(name);
+    g.decls
+        .iter()
+        .find_map(|(id, d)| {
+            (g.names.get(id) == Some(&want))
+                .then_some(d.val_expr)
+                .flatten()
+        })
+        .ok_or_else(|| {
+            ComparatorError::InvalidInput(format!(
+                "exported Challenge missing concrete definition body for '{name}'"
+            ))
         })
 }
 fn expect_spine(
@@ -1687,6 +1800,147 @@ pub(crate) fn verify_app_challenge_export(
             .map_err(ComparatorError::InvalidInput)?;
     } else {
         verify_v2_challenge_spec(&g, tc[0], spec).map_err(ComparatorError::InvalidInput)?;
+    }
+    Ok(())
+}
+pub(crate) fn verify_v4_challenge_export(
+    ch_export: &[u8],
+    beh: &CanonV4Behavior,
+    dep: &CanonV4Deploy,
+    words: &[u32],
+    cost: &CostBound,
+    min_n: u64,
+    max_n: u64,
+) -> Result<(), ComparatorError> {
+    let g = parse_export_ndjson_graph(ch_export, false)?;
+    expect_arg_const(
+        &g,
+        decl_ty(&g, "canonicalBehavior")?,
+        "canonicalBehavior(type)",
+        "WrelaCore.Core.CanonicalV4.CanonV4Behavior",
+    )?;
+    let decoded_beh = lean_v4_behavior(&g, decl_val(&g, "canonicalBehavior")?)
+        .map_err(ComparatorError::InvalidInput)?;
+    if &decoded_beh != beh {
+        return Err(ComparatorError::InvalidInput(
+            "exported Challenge 'canonicalBehavior' does not match verified behavior TLV".into(),
+        ));
+    }
+    expect_arg_const(
+        &g,
+        decl_ty(&g, "canonicalDeploy")?,
+        "canonicalDeploy(type)",
+        "WrelaCore.Core.CanonicalV4.CanonV4Deploy",
+    )?;
+    let decoded_dep = lean_v4_deploy(&g, decl_val(&g, "canonicalDeploy")?)
+        .map_err(ComparatorError::InvalidInput)?;
+    if &decoded_dep != dep {
+        return Err(ComparatorError::InvalidInput(
+            "exported Challenge 'canonicalDeploy' does not match verified deploy TLV".into(),
+        ));
+    }
+    let we = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_words_exact")?,
+        "candidate_words_exact",
+        "Eq",
+        3,
+    )?;
+    expect_arg_const(&g, we[1], "candidate_words_exact(lhs)", "candidateWords")?;
+    let decoded_words = lean_words_list(&g, we[2]).map_err(ComparatorError::InvalidInput)?;
+    if decoded_words != words {
+        return Err(ComparatorError::InvalidInput(
+            "exported Challenge 'candidate_words_exact' words do not match --bin".into(),
+        ));
+    }
+    let ce = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_cost_exact")?,
+        "candidate_cost_exact",
+        "Eq",
+        3,
+    )?;
+    expect_arg_const(&g, ce[1], "candidate_cost_exact(lhs)", "candidateCostBound")?;
+    let decoded_cost = lean_cost_bound(&g, ce[2]).map_err(ComparatorError::InvalidInput)?;
+    if &decoded_cost != cost {
+        return Err(ComparatorError::InvalidInput(
+            "exported Challenge 'candidate_cost_exact' cost bound does not match --cost".into(),
+        ));
+    }
+    let tc = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_total_correct")?,
+        "candidate_total_correct",
+        "WrelaCore.Core.CanonicalV4.TotalCorrectV4Rv64",
+        5,
+    )?;
+    expect_arg_const(
+        &g,
+        tc[0],
+        "candidate_total_correct(frame)",
+        "WrelaCore.Constitution.standardFrame",
+    )?;
+    expect_arg_const(
+        &g,
+        tc[1],
+        "candidate_total_correct(beh)",
+        "canonicalBehavior",
+    )?;
+    expect_arg_const(
+        &g,
+        tc[2],
+        "candidate_total_correct(words)",
+        "candidateWords",
+    )?;
+    expect_arg_const(
+        &g,
+        tc[3],
+        "candidate_total_correct(cost)",
+        "candidateCostBound",
+    )?;
+    if !lean_v4_is_empty_list(&g, tc[4]).map_err(ComparatorError::InvalidInput)? {
+        return Err(ComparatorError::InvalidInput(
+            "exported Challenge 'candidate_total_correct' must use empty childMap for standalone v4"
+                .into(),
+        ));
+    }
+    let bg = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_budget_ok")?,
+        "candidate_budget_ok",
+        "WrelaCore.Core.CanonicalV4.WithinBudgetV4Rv64",
+        7,
+    )?;
+    expect_arg_const(&g, bg[0], "candidate_budget_ok(beh)", "canonicalBehavior")?;
+    expect_arg_const(&g, bg[1], "candidate_budget_ok(dep)", "canonicalDeploy")?;
+    expect_arg_const(&g, bg[2], "candidate_budget_ok(words)", "candidateWords")?;
+    expect_arg_const(&g, bg[3], "candidate_budget_ok(cost)", "candidateCostBound")?;
+    let bg_min = lean_v4_nat(&g, bg[4]).map_err(ComparatorError::InvalidInput)?;
+    let bg_max = lean_v4_nat(&g, bg[5]).map_err(ComparatorError::InvalidInput)?;
+    if bg_min != min_n || bg_max != max_n {
+        return Err(ComparatorError::InvalidInput(format!(
+            "exported Challenge 'candidate_budget_ok' size range ({bg_min}..={bg_max}) != expected ({min_n}..={max_n})"
+        )));
+    }
+    if !lean_v4_is_empty_list(&g, bg[6]).map_err(ComparatorError::InvalidInput)? {
+        return Err(ComparatorError::InvalidInput(
+            "exported Challenge 'candidate_budget_ok' must use empty childMap for standalone v4"
+                .into(),
+        ));
+    }
+    let nv = expect_spine(
+        &g,
+        decl_ty(&g, "spec_non_vacuous")?,
+        "spec_non_vacuous",
+        "WrelaCore.Core.CanonicalV4.NonVacuousV4",
+        2,
+    )?;
+    expect_arg_const(&g, nv[0], "spec_non_vacuous(beh)", "canonicalBehavior")?;
+    if !lean_v4_is_empty_list(&g, nv[1]).map_err(ComparatorError::InvalidInput)? {
+        return Err(ComparatorError::InvalidInput(
+            "exported Challenge 'spec_non_vacuous' must use empty childMap for standalone v4"
+                .into(),
+        ));
     }
     Ok(())
 }

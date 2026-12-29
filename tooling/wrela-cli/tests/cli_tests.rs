@@ -323,6 +323,8 @@ spec demo_sum {
                 "con-leche".to_string(),
                 "con-ron".to_string(),
             ],
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(5),
     );
@@ -833,6 +835,8 @@ deploy s8 { budget steps <= 128 }
                 "con-leche".into(),
                 "con-ron".into(),
             ],
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -938,6 +942,8 @@ deploy s8 { budget steps <= 128 }
                 "con-leche".into(),
                 "con-ron".into(),
             ],
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -1065,6 +1071,8 @@ deploy s8 { budget steps <= 128 }
                 "con-leche".into(),
                 "con-ron".into(),
             ],
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -1377,6 +1385,8 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
                 kernels_ok: 6,
                 kernels_total: 6,
                 kernel_names: six_kernels.clone(),
+                source_authority: None,
+                checker_version: None,
             },
             ReceiptTelemetry::now(1),
         );
@@ -2067,6 +2077,8 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_kernels.clone(),
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -2379,6 +2391,8 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_kernels,
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -2970,6 +2984,8 @@ machine sidecar_counter {
                     kernels_ok: 6,
                     kernels_total: 6,
                     kernel_names: six_kernels.clone(),
+                    source_authority: None,
+                    checker_version: None,
                 },
                 ReceiptTelemetry::now(1),
             );

@@ -1,0 +1,16 @@
+canonical_v4
+birel v4_add1_codec(plain : U64 <-> wire : U64) {
+  dom_fwd (plain < 1000);
+  dom_inv ((wire >= 1) && (wire <= 1000));
+  canon_a (plain < 1000);
+  canon_b ((wire >= 1) && (wire <= 1000));
+  rel (wire == (plain + 1));
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 4096;
+  memory_mode private_v1;
+}

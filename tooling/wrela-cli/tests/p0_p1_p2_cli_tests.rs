@@ -446,6 +446,8 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_kernels(),
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -516,6 +518,8 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
                 kernels_ok: 6,
                 kernels_total: 6,
                 kernel_names: six_kernels(),
+                source_authority: None,
+                checker_version: None,
             },
             ReceiptTelemetry::now(1),
         )
@@ -621,6 +625,8 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_kernels(),
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -671,6 +677,8 @@ fn cli_p1_p2_deploy_gate_k1_flags_critic_promote_lifted_run_inspect_and_gc_cache
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_kernels(),
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );

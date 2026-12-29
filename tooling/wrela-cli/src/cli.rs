@@ -30,7 +30,9 @@ USAGE:
 
 SUBCOMMANDS:
   check-spec <spec.wrela> [--zoom summary|full] [--json] [--root <dir>]
-      Parse, typecheck, and render Zoomable Controlled-English audit ([PROVED]/[ASSUMED]/[CRITIC]).
+      Parse, typecheck, and render Zoomable Controlled-English audit ([PROVED]/[ASSUMED]/[CRITIC]) or Canonical v4 metadata.
+  emit-challenge --spec <spec.wrela> --bin <prog.bin> --cost <bound> [--out <Challenge.lean>] [--min-n <u64>] [--max-n <u64>] [--root <dir>] [--json]
+      Emit deterministic Challenge.lean for a Canonical v4 or legacy v2/v3 specification.
   probe <spec.wrela> [--emit-lean] [--max-steps <k>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Run Z3 adversarial edge-case prober in ephemeral .scratch/ (zero leftover files).
   imply <spec.wrela> [--emit-lean] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
@@ -275,19 +277,29 @@ pub fn resolve_cas_store(cas_flag: Option<&str>, root_flag: Option<&str>) -> Cas
     CasStore::new(PathBuf::from(".cas"))
 }
 
-pub fn load_and_check_spec(
-    spec_path: &Path,
-    root: &Path,
-) -> Result<(Vec<u8>, CheckedSpec), String> {
+pub fn read_defaults_bytes(root: &Path) -> Result<Vec<u8>, String> {
     let defaults_path = root.join("wrela").join("defaults.wrela");
-    let defaults_bytes = fs::read(&defaults_path).map_err(|e| {
+    fs::read(&defaults_path).map_err(|e| {
         format!(
             "failed to read ambient defaults at {}: {e}",
             defaults_path.display()
         )
-    })?;
+    })
+}
+
+pub fn load_and_check_spec(
+    spec_path: &Path,
+    root: &Path,
+) -> Result<(Vec<u8>, CheckedSpec), String> {
+    let defaults_bytes = read_defaults_bytes(root)?;
     let spec_bytes = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
+    if wrela_spec::canonical_v4::is_canonical_v4_source(&spec_bytes) {
+        return Err(format!(
+            "spec {} uses canonical_v4 syntax and cannot be loaded through legacy v2/v3 parser",
+            spec_path.display()
+        ));
+    }
     let checked = check_bytes(&spec_bytes, &defaults_bytes)
         .map_err(|e| format!("spec check failed for {}: {e}", spec_path.display()))?;
     Ok((spec_bytes, checked))

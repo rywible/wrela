@@ -4687,3 +4687,530 @@ pub fn verify_v3_challenge_spec(
     }
     Ok(())
 }
+
+// 4. Canonical v4 Lean Kernel Export Decoders (`WrelaCore.Core.CanonicalV4.*`)
+
+const V4PFX: &str = "WrelaCore.Core.CanonicalV4.";
+
+fn v4_var<'a>(segs: &'a [String], ty_name: &str) -> Result<&'a str, String> {
+    if segs.len() == 5
+        && segs[0] == "WrelaCore"
+        && segs[1] == "Core"
+        && segs[2] == "CanonicalV4"
+        && segs[3] == ty_name
+    {
+        Ok(segs[4].as_str())
+    } else {
+        Err(format!(
+            "expected {V4PFX}{ty_name}.*, got '{}'",
+            segs.join(".")
+        ))
+    }
+}
+
+fn lean_u32_bitvec(g: &ParsedExportGraph, eid: u64) -> Result<u32, String> {
+    let (s, a) = sp_any(g, eid)?;
+    let n = if seg_eq(&s, "BitVec.ofNat") && a.len() == 2 && lean_nat(g, a[0])? == 32 {
+        lean_nat(g, a[1])?
+    } else if seg_eq(&s, "OfNat.ofNat") && a.len() == 3 {
+        let bv = sp_eq(g, a[0], "BitVec", 1)?;
+        if lean_nat(g, bv[0])? != 32 {
+            return Err("non-32 BitVec".into());
+        }
+        let v = lean_nat(g, a[1])?;
+        let ia = sp_eq(g, a[2], "BitVec.instOfNat", 2)?;
+        if lean_nat(g, ia[0])? != 32 || lean_nat(g, ia[1])? != v {
+            return Err("BitVec.instOfNat 32 mismatch".into());
+        }
+        v
+    } else {
+        return Err(format!("invalid BitVec 32 term '{}'", s.join(".")));
+    };
+    u32::try_from(n).map_err(|_| "BitVec 32 value overflow".into())
+}
+
+pub fn lean_words_list(g: &ParsedExportGraph, eid: u64) -> Result<Vec<u32>, String> {
+    lean_list(g, eid)?
+        .into_iter()
+        .map(|x| lean_u32_bitvec(g, x))
+        .collect()
+}
+
+fn lean_axis_bound(g: &ParsedExportGraph, eid: u64) -> Result<wrela_admit::cas::AxisBound, String> {
+    let a = sp_eq(g, eid, "WrelaCore.Constitution.AxisBound.mk", 5)?;
+    Ok(wrela_admit::cas::AxisBound {
+        lin_num: lean_nat(g, a[0])?,
+        lin_den: lean_nat(g, a[1])?,
+        log_mul: lean_nat(g, a[2])?,
+        quad_mul: lean_nat(g, a[3])?,
+        const_val: lean_nat(g, a[4])?,
+    })
+}
+
+pub fn lean_cost_bound(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::cas::CostBound, String> {
+    let a = sp_eq(g, eid, "WrelaCore.Constitution.CostBound.mk", 4)?;
+    Ok(wrela_admit::cas::CostBound {
+        alu: lean_axis_bound(g, a[0])?,
+        mem: lean_axis_bound(g, a[1])?,
+        branch: lean_axis_bound(g, a[2])?,
+        mul_div: lean_axis_bound(g, a[3])?,
+    })
+}
+
+fn lean_v4_binop(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4BinOp, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4BinOp;
+    let (s, a) = sp_any(g, eid)?;
+    if !a.is_empty() {
+        return Err("CanonV4BinOp takes 0 args".into());
+    }
+    Ok(match v4_var(&s, "CanonV4BinOp")? {
+        "iff" => CanonV4BinOp::Iff,
+        "imp" => CanonV4BinOp::Imp,
+        "or" => CanonV4BinOp::Or,
+        "and" => CanonV4BinOp::And,
+        "eq" => CanonV4BinOp::Eq,
+        "ne" => CanonV4BinOp::Ne,
+        "lt" => CanonV4BinOp::Lt,
+        "le" => CanonV4BinOp::Le,
+        "gt" => CanonV4BinOp::Gt,
+        "ge" => CanonV4BinOp::Ge,
+        "bitOr" => CanonV4BinOp::BitOr,
+        "bitXor" => CanonV4BinOp::BitXor,
+        "bitAnd" => CanonV4BinOp::BitAnd,
+        "shl" => CanonV4BinOp::Shl,
+        "shr" => CanonV4BinOp::Shr,
+        "add" => CanonV4BinOp::Add,
+        "sub" => CanonV4BinOp::Sub,
+        "mul" => CanonV4BinOp::Mul,
+        "div" => CanonV4BinOp::Div,
+        "mod" => CanonV4BinOp::Mod,
+        other => return Err(format!("unknown CanonV4BinOp.{other}")),
+    })
+}
+
+fn lean_v4_unop(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4UnOp, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4UnOp;
+    let (s, a) = sp_any(g, eid)?;
+    if !a.is_empty() {
+        return Err("CanonV4UnOp takes 0 args".into());
+    }
+    Ok(match v4_var(&s, "CanonV4UnOp")? {
+        "not" => CanonV4UnOp::Not,
+        "neg" => CanonV4UnOp::Neg,
+        "bitNot" => CanonV4UnOp::BitNot,
+        other => return Err(format!("unknown CanonV4UnOp.{other}")),
+    })
+}
+
+fn lean_v4_quant(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4QuantKind, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4QuantKind;
+    let (s, a) = sp_any(g, eid)?;
+    if !a.is_empty() {
+        return Err("CanonV4QuantKind takes 0 args".into());
+    }
+    Ok(match v4_var(&s, "CanonV4QuantKind")? {
+        "forallQ" => CanonV4QuantKind::Forall,
+        "existsQ" => CanonV4QuantKind::Exists,
+        "sumQ" => CanonV4QuantKind::Sum,
+        "countQ" => CanonV4QuantKind::Count,
+        other => return Err(format!("unknown CanonV4QuantKind.{other}")),
+    })
+}
+
+fn lean_v4_tie(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4TiePolicy, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4TiePolicy;
+    let (s, a) = sp_any(g, eid)?;
+    if !a.is_empty() {
+        return Err("CanonV4TiePolicy takes 0 args".into());
+    }
+    Ok(match v4_var(&s, "CanonV4TiePolicy")? {
+        "any" => CanonV4TiePolicy::Any,
+        "smallest" => CanonV4TiePolicy::Smallest,
+        "largest" => CanonV4TiePolicy::Largest,
+        "lexicographic" => CanonV4TiePolicy::Lexicographic,
+        "unique" => CanonV4TiePolicy::Unique,
+        other => return Err(format!("unknown CanonV4TiePolicy.{other}")),
+    })
+}
+
+fn lean_v4_durability(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4Durability, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4Durability;
+    let (s, a) = sp_any(g, eid)?;
+    if !a.is_empty() {
+        return Err("CanonV4Durability takes 0 args".into());
+    }
+    Ok(match v4_var(&s, "CanonV4Durability")? {
+        "durable" => CanonV4Durability::Durable,
+        "ephemeral" => CanonV4Durability::Ephemeral,
+        "secret" => CanonV4Durability::Secret,
+        other => return Err(format!("unknown CanonV4Durability.{other}")),
+    })
+}
+
+fn lean_v4_mem_mode(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4MemoryMode, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4MemoryMode;
+    let (s, a) = sp_any(g, eid)?;
+    if !a.is_empty() {
+        return Err("CanonV4MemoryMode takes 0 args".into());
+    }
+    Ok(match v4_var(&s, "CanonV4MemoryMode")? {
+        "privateV1" => CanonV4MemoryMode::PrivateV1,
+        "sharedRegionsV1" => CanonV4MemoryMode::SharedRegionsV1,
+        other => return Err(format!("unknown CanonV4MemoryMode.{other}")),
+    })
+}
+
+fn lean_v4_type(
+    g: &ParsedExportGraph,
+    eid: u64,
+    depth: usize,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4Type, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4Type;
+    if depth > wrela_admit::canon_v4_roundtrip::CANON_V4_MAX_DEPTH {
+        return Err("CanonV4Type depth > 64".into());
+    }
+    let (s, a) = sp_any(g, eid)?;
+    Ok(match (v4_var(&s, "CanonV4Type")?, a.as_slice()) {
+        ("unit", []) => CanonV4Type::Unit,
+        ("bool", []) => CanonV4Type::Bool,
+        ("u8", []) => CanonV4Type::U8,
+        ("u64", []) => CanonV4Type::U64,
+        ("i64", []) => CanonV4Type::I64,
+        ("int", []) => CanonV4Type::Int,
+        ("rat", []) => CanonV4Type::Rat,
+        ("bitVec", [w]) => CanonV4Type::BitVec(lean_nat(g, *w)?),
+        ("seq", [el, mn, mx]) => CanonV4Type::Seq {
+            elem: Box::new(lean_v4_type(g, *el, depth + 1)?),
+            min_len: lean_nat(g, *mn)?,
+            max_len: lean_nat(g, *mx)?,
+        },
+        ("map", [k, v, cap]) => CanonV4Type::Map {
+            key: Box::new(lean_v4_type(g, *k, depth + 1)?),
+            val: Box::new(lean_v4_type(g, *v, depth + 1)?),
+            max_cap: lean_nat(g, *cap)?,
+        },
+        ("result", [ok, err]) => CanonV4Type::Result {
+            ok: Box::new(lean_v4_type(g, *ok, depth + 1)?),
+            err: Box::new(lean_v4_type(g, *err, depth + 1)?),
+        },
+        ("option", [inn]) => CanonV4Type::Option(Box::new(lean_v4_type(g, *inn, depth + 1)?)),
+        ("named", [nm]) => CanonV4Type::Named(lean_str(g, *nm)?.into()),
+        ("linear", [inn]) => CanonV4Type::Linear(Box::new(lean_v4_type(g, *inn, depth + 1)?)),
+        ("secret", [inn]) => CanonV4Type::Secret(Box::new(lean_v4_type(g, *inn, depth + 1)?)),
+        (v, _) => return Err(format!("bad CanonV4Type.{v}/{}", a.len())),
+    })
+}
+
+fn lean_v4_expr(
+    g: &ParsedExportGraph,
+    eid: u64,
+    depth: usize,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4Expr, String> {
+    use wrela_admit::canon_v4_roundtrip::CanonV4Expr;
+    if depth > wrela_admit::canon_v4_roundtrip::CANON_V4_MAX_DEPTH {
+        return Err("CanonV4Expr depth > 64".into());
+    }
+    let (s, a) = sp_any(g, eid)?;
+    Ok(match (v4_var(&s, "CanonV4Expr")?, a.as_slice()) {
+        ("unitLit", []) => CanonV4Expr::UnitLit,
+        ("boolLit", [b]) => CanonV4Expr::BoolLit(lean_bool(g, *b)?),
+        ("u64Lit", [v]) => CanonV4Expr::U64Lit(lean_nat(g, *v)?),
+        ("i64Lit", [v]) => CanonV4Expr::I64Lit(lean_i64(g, *v)?),
+        ("ratLit", [n, d]) => CanonV4Expr::RatLit {
+            num: lean_i64(g, *n)?,
+            den: lean_nat(g, *d)?,
+        },
+        ("strLit", [st]) => CanonV4Expr::StrLit(lean_str(g, *st)?.into()),
+        ("var", [nm]) => CanonV4Expr::Var(lean_str(g, *nm)?.into()),
+        ("old", [nm]) => CanonV4Expr::Old(lean_str(g, *nm)?.into()),
+        ("next", [nm]) => CanonV4Expr::Next(lean_str(g, *nm)?.into()),
+        ("field", [base, fnm]) => CanonV4Expr::Field {
+            base: Box::new(lean_v4_expr(g, *base, depth + 1)?),
+            field: lean_str(g, *fnm)?.into(),
+        },
+        ("index", [base, idx]) => CanonV4Expr::Index {
+            base: Box::new(lean_v4_expr(g, *base, depth + 1)?),
+            idx: Box::new(lean_v4_expr(g, *idx, depth + 1)?),
+        },
+        ("call", [fnm, args]) => CanonV4Expr::Call {
+            func: lean_str(g, *fnm)?.into(),
+            args: lean_list(g, *args)?
+                .into_iter()
+                .map(|x| lean_v4_expr(g, x, depth + 1))
+                .collect::<Result<_, _>>()?,
+        },
+        ("unOp", [op, arg]) => CanonV4Expr::UnOp {
+            op: lean_v4_unop(g, *op)?,
+            arg: Box::new(lean_v4_expr(g, *arg, depth + 1)?),
+        },
+        ("binOp", [op, lhs, rhs]) => CanonV4Expr::BinOp {
+            op: lean_v4_binop(g, *op)?,
+            lhs: Box::new(lean_v4_expr(g, *lhs, depth + 1)?),
+            rhs: Box::new(lean_v4_expr(g, *rhs, depth + 1)?),
+        },
+        ("letE", [nm, val, body]) => CanonV4Expr::Let {
+            name: lean_str(g, *nm)?.into(),
+            val: Box::new(lean_v4_expr(g, *val, depth + 1)?),
+            body: Box::new(lean_v4_expr(g, *body, depth + 1)?),
+        },
+        ("ifE", [c, t, e]) => CanonV4Expr::If {
+            cond: Box::new(lean_v4_expr(g, *c, depth + 1)?),
+            then_e: Box::new(lean_v4_expr(g, *t, depth + 1)?),
+            else_e: Box::new(lean_v4_expr(g, *e, depth + 1)?),
+        },
+        ("matchE", [sc, arms]) => {
+            let mut decoded_arms = Vec::new();
+            for arm_eid in lean_list(g, *arms)? {
+                let (ctor_e, rest) = lean_prod(g, arm_eid)?;
+                let (binds_e, body_e) = lean_prod(g, rest)?;
+                let binds = lean_list(g, binds_e)?
+                    .into_iter()
+                    .map(|b| Ok(lean_str(g, b)?.to_string()))
+                    .collect::<Result<Vec<_>, String>>()?;
+                decoded_arms.push((
+                    lean_str(g, ctor_e)?.to_string(),
+                    binds,
+                    lean_v4_expr(g, body_e, depth + 1)?,
+                ));
+            }
+            CanonV4Expr::Match {
+                scrut: Box::new(lean_v4_expr(g, *sc, depth + 1)?),
+                arms: decoded_arms,
+            }
+        }
+        ("quant", [k, vnm, lo, hi, body]) => CanonV4Expr::Quant {
+            kind: lean_v4_quant(g, *k)?,
+            var: lean_str(g, *vnm)?.into(),
+            lo: Box::new(lean_v4_expr(g, *lo, depth + 1)?),
+            hi: Box::new(lean_v4_expr(g, *hi, depth + 1)?),
+            body: Box::new(lean_v4_expr(g, *body, depth + 1)?),
+        },
+        (v, _) => return Err(format!("bad CanonV4Expr.{v}/{}", a.len())),
+    })
+}
+
+fn lean_v4_param(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4Param, String> {
+    let a = sp_eq(g, eid, &format!("{V4PFX}CanonV4Param.mk"), 2)?;
+    Ok(wrela_admit::canon_v4_roundtrip::CanonV4Param {
+        name: lean_str(g, a[0])?.into(),
+        ty: lean_v4_type(g, a[1], 0)?,
+    })
+}
+
+pub fn lean_v4_behavior(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4Behavior, String> {
+    use wrela_admit::canon_v4_roundtrip::*;
+    let (s, a) = sp_any(g, eid)?;
+    match (v4_var(&s, "CanonV4Behavior")?, a.as_slice()) {
+        ("pure", [x]) => {
+            let p = sp_eq(g, *x, &format!("{V4PFX}CanonV4Pure.mk"), 7)?;
+            Ok(CanonV4Behavior::Pure(CanonV4Pure {
+                name: lean_str(g, p[0])?.into(),
+                params: lean_list(g, p[1])?
+                    .into_iter()
+                    .map(|e| lean_v4_param(g, e))
+                    .collect::<Result<_, _>>()?,
+                ret_ty: lean_v4_type(g, p[2], 0)?,
+                dom: lean_v4_expr(g, p[3], 0)?,
+                accept: lean_v4_expr(g, p[4], 0)?,
+                ensure: lean_v4_expr(g, p[5], 0)?,
+                tie: lean_v4_tie(g, p[6])?,
+            }))
+        }
+        ("transition", [x]) => {
+            let t = sp_eq(g, *x, &format!("{V4PFX}CanonV4Transition.mk"), 6)?;
+            let states = lean_list(g, t[1])?
+                .into_iter()
+                .map(|se| {
+                    let sa = sp_eq(g, se, &format!("{V4PFX}CanonV4StateField.mk"), 4)?;
+                    Ok(CanonV4StateField {
+                        durability: lean_v4_durability(g, sa[0])?,
+                        name: lean_str(g, sa[1])?.into(),
+                        ty: lean_v4_type(g, sa[2], 0)?,
+                        init: lean_v4_expr(g, sa[3], 0)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let handlers = lean_list(g, t[2])?
+                .into_iter()
+                .map(|he| {
+                    let ha = sp_eq(g, he, &format!("{V4PFX}CanonV4Handler.mk"), 9)?;
+                    let emits = lean_list(g, ha[7])?
+                        .into_iter()
+                        .map(|ee| {
+                            let ea = sp_eq(g, ee, &format!("{V4PFX}CanonV4EffectCall.mk"), 2)?;
+                            Ok(CanonV4EffectCall {
+                                name: lean_str(g, ea[0])?.into(),
+                                args: lean_list(g, ea[1])?
+                                    .into_iter()
+                                    .map(|ae| lean_v4_expr(g, ae, 0))
+                                    .collect::<Result<_, _>>()?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    Ok(CanonV4Handler {
+                        name: lean_str(g, ha[0])?.into(),
+                        params: lean_list(g, ha[1])?
+                            .into_iter()
+                            .map(|pe| lean_v4_param(g, pe))
+                            .collect::<Result<_, _>>()?,
+                        ok_ty: lean_v4_type(g, ha[2], 0)?,
+                        err_ty: lean_v4_type(g, ha[3], 0)?,
+                        dom: lean_v4_expr(g, ha[4], 0)?,
+                        accept: lean_v4_expr(g, ha[5], 0)?,
+                        changes: lean_list(g, ha[6])?
+                            .into_iter()
+                            .map(|ce| Ok(lean_str(g, ce)?.to_string()))
+                            .collect::<Result<_, String>>()?,
+                        emits,
+                        ensure: lean_v4_expr(g, ha[8], 0)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let invariants = lean_list(g, t[3])?
+                .into_iter()
+                .map(|ie| lean_v4_expr(g, ie, 0))
+                .collect::<Result<Vec<_>, String>>()?;
+            let conserves = lean_list(g, t[4])?
+                .into_iter()
+                .map(|ce| lean_v4_expr(g, ce, 0))
+                .collect::<Result<Vec<_>, String>>()?;
+            let releases = lean_list(g, t[5])?
+                .into_iter()
+                .map(|re| {
+                    let ra = sp_eq(g, re, &format!("{V4PFX}CanonV4Release.mk"), 4)?;
+                    Ok(CanonV4Release {
+                        name: lean_str(g, ra[0])?.into(),
+                        handler: lean_str(g, ra[1])?.into(),
+                        when_e: lean_v4_expr(g, ra[2], 0)?,
+                        reveal_e: lean_v4_expr(g, ra[3], 0)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(CanonV4Behavior::Transition(CanonV4Transition {
+                name: lean_str(g, t[0])?.into(),
+                states,
+                handlers,
+                invariants,
+                conserves,
+                releases,
+            }))
+        }
+        ("birel", [x]) => {
+            let b = sp_eq(g, *x, &format!("{V4PFX}CanonV4BiRel.mk"), 10)?;
+            Ok(CanonV4Behavior::BiRel(CanonV4BiRel {
+                name: lean_str(g, b[0])?.into(),
+                a_name: lean_str(g, b[1])?.into(),
+                a_ty: lean_v4_type(g, b[2], 0)?,
+                b_name: lean_str(g, b[3])?.into(),
+                b_ty: lean_v4_type(g, b[4], 0)?,
+                dom_fwd: lean_v4_expr(g, b[5], 0)?,
+                dom_inv: lean_v4_expr(g, b[6], 0)?,
+                canon_a: lean_v4_expr(g, b[7], 0)?,
+                canon_b: lean_v4_expr(g, b[8], 0)?,
+                rel: lean_v4_expr(g, b[9], 0)?,
+            }))
+        }
+        ("compose", [x]) => {
+            let c = sp_eq(g, *x, &format!("{V4PFX}CanonV4Compose.mk"), 4)?;
+            let children = lean_list(g, c[1])?
+                .into_iter()
+                .map(|che| {
+                    let ca = sp_eq(g, che, &format!("{V4PFX}CanonV4Child.mk"), 2)?;
+                    Ok(CanonV4Child {
+                        alias: lean_str(g, ca[0])?.into(),
+                        behavior_id_hex: lean_str(g, ca[1])?.into(),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let routes = lean_list(g, c[2])?
+                .into_iter()
+                .map(|rte| {
+                    let ra = sp_eq(g, rte, &format!("{V4PFX}CanonV4Route.mk"), 4)?;
+                    Ok(CanonV4Route {
+                        src_alias: lean_str(g, ra[0])?.into(),
+                        src_eff: lean_str(g, ra[1])?.into(),
+                        dst_alias: lean_str(g, ra[2])?.into(),
+                        dst_cmd: lean_str(g, ra[3])?.into(),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let invariants = lean_list(g, c[3])?
+                .into_iter()
+                .map(|ie| lean_v4_expr(g, ie, 0))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(CanonV4Behavior::Compose(CanonV4Compose {
+                name: lean_str(g, c[0])?.into(),
+                children,
+                routes,
+                invariants,
+            }))
+        }
+        (v, _) => Err(format!("bad CanonV4Behavior.{v}/{}", a.len())),
+    }
+}
+
+pub fn lean_v4_deploy(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<wrela_admit::canon_v4_roundtrip::CanonV4Deploy, String> {
+    use wrela_admit::canon_v4_roundtrip::{CanonV4Deploy, CanonV4StepBudget};
+    let d = sp_eq(g, eid, &format!("{V4PFX}CanonV4Deploy.mk"), 7)?;
+    let sb = sp_eq(g, d[2], &format!("{V4PFX}CanonV4StepBudget.mk"), 5)?;
+    let extra_constraints = lean_list(g, d[6])?
+        .into_iter()
+        .map(|kv| {
+            let (k, v) = lean_prod(g, kv)?;
+            Ok((lean_str(g, k)?.to_string(), lean_str(g, v)?.to_string()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(CanonV4Deploy {
+        checker_version: lean_nat(g, d[0])?,
+        target: lean_str(g, d[1])?.into(),
+        step_budget: CanonV4StepBudget {
+            lin_num: lean_nat(g, sb[0])?,
+            lin_den: lean_nat(g, sb[1])?,
+            log_mul: lean_nat(g, sb[2])?,
+            quad_mul: lean_nat(g, sb[3])?,
+            const_val: lean_nat(g, sb[4])?,
+        },
+        max_effects: lean_nat(g, d[3])?,
+        max_mem_bytes: lean_nat(g, d[4])?,
+        memory_mode: lean_v4_mem_mode(g, d[5])?,
+        extra_constraints,
+    })
+}
+
+pub fn lean_v4_nat(g: &ParsedExportGraph, eid: u64) -> Result<u64, String> {
+    lean_nat(g, eid)
+}
+
+pub fn lean_v4_is_empty_list(g: &ParsedExportGraph, eid: u64) -> Result<bool, String> {
+    Ok(lean_list(g, eid)?.is_empty())
+}

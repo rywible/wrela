@@ -127,6 +127,8 @@ fn admit_test_binary(
                 "con-leche".into(),
                 "con-ron".into(),
             ],
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
