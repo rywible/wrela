@@ -33,6 +33,7 @@ pub mod clock_dst;
 pub mod cluster;
 pub mod compare;
 pub mod extern_sim;
+pub mod multicore_dst;
 pub mod rv64_cost;
 
 pub use crate::clock_dst::{
@@ -64,6 +65,10 @@ pub use crate::extern_sim::{
     RmqAckRecord, RmqDelivery, TAG_PG_COMMIT, TAG_PG_ROLLBACK, TAG_RMQ_ACK, TAG_RMQ_NACK,
     TAG_V3_PG_BEGIN, TAG_V3_PG_COMMIT, TAG_V3_PG_ROLLBACK, TAG_V3_PG_UPSERT_IF_ABSENT,
     TAG_V3_RMQ_ACK, TAG_V3_RMQ_NACK_REQUEUE, ThreeHandlerEffectTags,
+};
+pub use crate::multicore_dst::{
+    MULTICORE_DST_PROJECTION_DOMAIN, MULTICORE_DST_TRACE_DOMAIN, MulticoreDstConfig,
+    MulticoreDstReport, cmd_dst_multicore, run_multicore_dst,
 };
 pub use crate::rv64_cost::{
     DEFAULT_ZKR_ENTROPY_SEED, classify_rv64_word_cost, format_zkr_seed_es16, is_valid_vtype_e64_m1,
@@ -880,6 +885,9 @@ fn run_dst_with_repo_root(
 /// - v4 Multi-node Cluster DST (`--cluster --nodes <N> --faulty <f> --ticks <T> ...`)
 /// - v3 Fault-injecting external Postgres/RabbitMQ simulator (`--extern-sim --bin <worker.bin> ...`)
 pub fn cmd_dst(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--multicore") {
+        return cmd_dst_multicore(args);
+    }
     if args.iter().any(|a| a == "--clock-replay") {
         return cmd_dst_clock_replay(args);
     }

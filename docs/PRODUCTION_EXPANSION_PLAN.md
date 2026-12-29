@@ -529,8 +529,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** PX-33, PX-35. **Owners:** `tooling/wrela-dst/`, `scripts/`, runtime integration fixtures, `multicore` suite and performance evidence.
 
-- [ ] **Live:** run the measurement matrix below. Require actual overlapping CPU execution on independent requests, disjoint state owners and two chunks of **one** large request. Show that one heavily contended key stays serialized. Exercise both Wasm profiles and the RV64 reference. Verify SIMD operations execute in the admitted hot path; spawned workers, SIMD feature flags and queued requests alone do not pass.
-- [ ] Run repeated seeded 1,000-tick tests with worker turnover, storage faults, target/profile changes and bounded queues. Preserve the G2 replacement laws, G3 delta/clock checks, request IDs, state and effect sequence. Include a hard-minimum worker rejection and unsupported-host scalar selection. Record per-mode evidence and overhead as the private-memory baseline for PX-37.
+- [x] **Live:** run the measurement matrix below. Require actual overlapping CPU execution on independent requests, disjoint state owners and two chunks of **one** large request. Show that one heavily contended key stays serialized. Exercise both Wasm profiles and the RV64 reference. Verify SIMD operations execute in the admitted hot path; spawned workers, SIMD feature flags and queued requests alone do not pass.
+- [x] Run repeated seeded 1,000-tick tests with worker turnover, storage faults, target/profile changes and bounded queues. Preserve the G2 replacement laws, G3 delta/clock checks, request IDs, state and effect sequence. Include a hard-minimum worker rejection and unsupported-host scalar selection. Record per-mode evidence and overhead as the private-memory baseline for PX-37.
 
 ### PX-37 · Level 3 region proofs, runner and memory evidence
 

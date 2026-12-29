@@ -66,11 +66,19 @@
 #       zero secret-leakage tests; live dual-target (`rv64im` + `wasm_int`)
 #       15-scenario clock-fault matrix, paired 1,000-tick replays, memory vs
 #       trace length bound check, and clock persistence overhead measurement.
+#   - multicore      (multicore-gate):
+#       Live Parallelism Gate matrix across verified wasm_int (W=1,2,4),
+#       wasm_simd128 (W=1,2,4), and rv64im (W=1,2) in independent, partitioned
+#       (disjoint owners + contended key serialization), and single-request
+#       split-join modes, live SIMD hotpath verification, hard-minimum worker
+#       rejection, unsupported-host scalar selection, and repeated seeded
+#       1,000-tick multicore DST with worker turnover, storage faults, live
+#       target/profile swaps, bounded-queue backpressure, and clock checks.
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -138,7 +146,7 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, wasm-simd, ir, portability, scale, time)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, wasm-simd, ir, portability, scale, time, multicore)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
@@ -150,13 +158,15 @@ Options:
                          portability    portability-gate (2x2 seats & funded_ledger interchange, pending-outbox recovery, 1000-tick multi-target DST)
                          scale          scale-profiles (large-value profiles, 1 MiB framing & 65K scaling gate)
                          time           time-monitors (ClockMonitor axioms + Tier 1 + dual-target 1,000-tick replays)
+                         multicore      multicore-gate (live CPU overlap & SIMD hotpath matrix + repeated 1,000-tick multicore DST)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
                          corpus-distilled, runtime-core, baremetal-qemu,
                          sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
                          wasm-target-smoke, wasm-simd-oracle, ir-rv64-pipeline,
-                         ir-wasm-pipeline, portability-gate, scale-profiles, time-monitors
+                         ir-wasm-pipeline, portability-gate, scale-profiles,
+                         time-monitors, multicore-gate
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -218,9 +228,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, wasm-simd, ir, portability, scale, time, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, wasm-simd, ir, portability, scale, time, multicore, or all)" >&2
     exit 2
     ;;
 esac
@@ -259,6 +269,7 @@ ALL_PILLAR_ORDER=(
   portability-gate
   scale-profiles
   time-monitors
+  multicore-gate
 )
 
 is_valid_pillar_id() {
@@ -317,6 +328,9 @@ else
       ;;
     time)
       RUN_PILLAR["time-monitors"]=1
+      ;;
+    multicore)
+      RUN_PILLAR["multicore-gate"]=1
       ;;
   esac
 fi
@@ -645,7 +659,7 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline portability-gate scale-profiles time-monitors; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline portability-gate scale-profiles time-monitors multicore-gate; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
@@ -660,7 +674,7 @@ else
   if any_pillar_selected ir-wasm-pipeline portability-gate; then
     BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget")
   fi
-  if any_pillar_selected wasm-simd-oracle; then
+  if any_pillar_selected wasm-simd-oracle multicore-gate; then
     BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaTargets.Isa.WasmSeqTarget" "WrelaTargets.Isa.WasmSimd" "WrelaTargets.Isa.WasmSimdTarget")
   fi
 fi
@@ -686,7 +700,7 @@ if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace
 fi
 
 NEED_TEST_PREP=0
-if any_pillar_selected roundtrip-parity workspace-ci runtime-core time-monitors; then
+if any_pillar_selected roundtrip-parity workspace-ci runtime-core time-monitors multicore-gate; then
   NEED_TEST_PREP=1
 fi
 
@@ -721,6 +735,9 @@ run_upfront_rust_prep() {
       if should_run_pillar "time-monitors"; then
         run_cargo_test_env cargo test -p wrela-serve-core --test clock_monitor_tests --no-run
         run_cargo_test_env cargo test -p wrela-dst --test clock_replay_tests --no-run
+      fi
+      if should_run_pillar "multicore-gate"; then
+        run_cargo_test_env cargo test -p wrela-dst --test multicore_dst_tests --no-run
       fi
     fi
   fi
@@ -1535,12 +1552,47 @@ PY
   echo "  Pillar time-monitors complete (${secs}s)"
 }
 
+run_multicore_gate_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR multicore-gate: Live CPU Overlap & SIMD Hotpath Matrix + 1,000-Tick Multicore DST"
+
+  # 1. Live Parallelism Gate matrix across wasm_int (W=1,2,4), wasm_simd128 (W=1,2,4),
+  #    and rv64im (W=1,2) in independent, partitioned (disjoint + contended), and single-request
+  #    split-join modes, plus SIMD hotpath and policy rejections.
+  local mc_report="$STAGE/multicore_measurement_report.json"
+  local mc_out
+  mc_out=$(bash "$GUARD" python3 scripts/measure_multicore.py --profile release --json-out "$mc_report")
+  printf '%s\n' "$mc_out"
+  python3 - "$mc_out" "$mc_report" <<'PY'
+import json, pathlib, sys
+out = sys.argv[1]
+rep_path = pathlib.Path(sys.argv[2])
+if "PARALLELISM_GATE_OK " not in out:
+    raise SystemExit(f"FAIL [multicore-gate]: missing PARALLELISM_GATE_OK confirmation:\n{out}")
+rep = json.loads(rep_path.read_text(encoding="utf-8"))
+if len(rep.get("matrix", [])) < 40:
+    raise SystemExit(f"FAIL [multicore-gate]: incomplete measurement matrix ({len(rep.get('matrix', []))} rows)")
+print(f"  OK  Live Parallelism Gate verified ({len(rep['matrix'])} rows, host={rep['host']['host_vcpus']} vCPUs / {rep['host']['host_physical_cores']} physical cores)")
+PY
+
+  # 2. Repeated seeded 1,000-tick multicore DST (worker turnover, storage faults, live
+  #    target/profile swaps, bounded-queue backpressure, clock/temporal checks, W=1 vs W=N replay)
+  run_cargo_test_env cargo test -p wrela-dst --test multicore_dst_tests -- --nocapture
+
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "multicore-gate" "multicore" "Live CPU overlap/SIMD matrix + 1,000-tick multicore DST" "PASS" "$secs"
+  echo "  Pillar multicore-gate complete (${secs}s)"
+}
+
 # ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
 _POOL_COUNT=0
 for _p in "${ALL_PILLAR_ORDER[@]}"; do
-  if should_run_pillar "$_p"; then _POOL_COUNT=$((_POOL_COUNT + 1)); fi
+  if [[ "$_p" != "multicore-gate" ]] && should_run_pillar "$_p"; then
+    _POOL_COUNT=$((_POOL_COUNT + 1))
+  fi
 done
 
 if (( _POOL_COUNT > 0 )); then
@@ -1663,6 +1715,12 @@ if should_run_pillar "workspace-ci"; then
   record_pillar "workspace-ci" "core-distilled" "Cargo clippy + workspace tests + Intent Z3" "PASS" "$WS_SECS"
 fi
 
+# Run multicore-gate strictly on a quiet host after the worker pool completes so
+# cross-pillar CPU contention never distorts live CPU overlap measurements.
+if should_run_pillar "multicore-gate"; then
+  run_multicore_gate_job
+fi
+
 # ===========================================================================
 # Final Workspace Hygiene Check & Summary Table
 # ===========================================================================
@@ -1694,7 +1752,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm wasm-simd ir portability scale time; do
+for _sname in roundtrip core-distilled runtime targets wasm wasm-simd ir portability scale time multicore; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi
