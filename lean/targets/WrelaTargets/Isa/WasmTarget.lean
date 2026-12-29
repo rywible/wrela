@@ -1887,59 +1887,121 @@ def TotalCorrectWasmCanon
       (∀ kv ∈ dep.extraConstraints, SatisfiesWasmExtraConstraint dep contract (some rawBytes) kv) ∧
       match beh with
       | .pure p =>
-        (∀ param ∈ p.params, isWasmScalarType param.ty = true) ∧
-        isWasmScalarType p.retTy = true ∧
-        p.params.length * 8 ≤ contract.layout.inputRegion.len ∧
-        8 ≤ contract.layout.outputRegion.len ∧
-        (∀ (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (initMem : WasmMem),
-          argWords.length = p.params.length →
-          initMem.pages = contract.layout.pages →
-          initMem.bytes.size = contract.layout.memBytes →
-          entropyBytes.length ≤ contract.layout.entropyRegion.len →
-          let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
-          (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
-          let inputBytes := encodeWordsLE argWords
-          let m0 := preparePrivateMem contract.layout initMem [] inputBytes entropyBytes
-          ∃ retVal finalMem cost out,
-            Wasm.execModule vm.mod contract.entryName
-              [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
-              m0 contract.fuelLimit = .ok [.i32 retVal] finalMem cost ∧
-            finalMem.bytes.size = contract.layout.memBytes ∧
-            cost.le contract.costBound ∧
-            wasmCostWithinBound cost bound minN ∧
-            wasmCostWithinBound cost bound maxN ∧
-            let (_, outLen, effLen) := unpackFrameRet retVal
-            outLen ≤ contract.layout.outputRegion.len ∧
-            effLen = 0 ∧
-            decodeWasmScalarOutcome retVal
-              (readBytes finalMem contract.layout.outputRegion.base outLen) = some out ∧
-            (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).step
-              [] (p.name, argVals) [] out [] ∧
-            readBytes finalMem contract.layout.secretRegion.base contract.layout.secretRegion.len =
-              readBytes initMem contract.layout.secretRegion.base contract.layout.secretRegion.len) ∧
-        (∀ (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
-          argWords.length = p.params.length →
-          mem1.pages = contract.layout.pages → mem1.bytes.size = contract.layout.memBytes →
-          mem2.pages = contract.layout.pages → mem2.bytes.size = contract.layout.memBytes →
-          MemAgreeOutside contract.layout.secretRegion mem1 mem2 →
-          entropyBytes.length ≤ contract.layout.entropyRegion.len →
-          let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
-          (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
-          let inputBytes := encodeWordsLE argWords
-          let m1 := preparePrivateMem contract.layout mem1 [] inputBytes entropyBytes
-          let m2 := preparePrivateMem contract.layout mem2 [] inputBytes entropyBytes
-          ∀ ret1 f1 c1 ret2 f2 c2,
-            Wasm.execModule vm.mod contract.entryName
-              [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
-              m1 contract.fuelLimit = .ok [.i32 ret1] f1 c1 →
-            Wasm.execModule vm.mod contract.entryName
-              [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
-              m2 contract.fuelLimit = .ok [.i32 ret2] f2 c2 →
-            ret1 = ret2 ∧
-            let (st1, oLen1, eLen1) := unpackFrameRet ret1
-            let (st2, oLen2, eLen2) := unpackFrameRet ret2
-            extractPublicReplyMem contract.layout f1 st1 0 oLen1 eLen1 =
-              extractPublicReplyMem contract.layout f2 st2 0 oLen2 eLen2)
+        if p.params.all (fun param => isWasmScalarType param.ty) then
+          (∀ param ∈ p.params, isWasmScalarType param.ty = true) ∧
+          isWasmScalarType p.retTy = true ∧
+          p.params.length * 8 ≤ contract.layout.inputRegion.len ∧
+          8 ≤ contract.layout.outputRegion.len ∧
+          (∀ (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (initMem : WasmMem),
+            argWords.length = p.params.length →
+            initMem.pages = contract.layout.pages →
+            initMem.bytes.size = contract.layout.memBytes →
+            entropyBytes.length ≤ contract.layout.entropyRegion.len →
+            let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
+            (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
+            let inputBytes := encodeWordsLE argWords
+            let m0 := preparePrivateMem contract.layout initMem [] inputBytes entropyBytes
+            ∃ retVal finalMem cost out,
+              Wasm.execModule vm.mod contract.entryName
+                [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+                m0 contract.fuelLimit = .ok [.i32 retVal] finalMem cost ∧
+              finalMem.bytes.size = contract.layout.memBytes ∧
+              cost.le contract.costBound ∧
+              wasmCostWithinBound cost bound minN ∧
+              wasmCostWithinBound cost bound maxN ∧
+              let (_, outLen, effLen) := unpackFrameRet retVal
+              outLen ≤ contract.layout.outputRegion.len ∧
+              effLen = 0 ∧
+              decodeWasmScalarOutcome retVal
+                (readBytes finalMem contract.layout.outputRegion.base outLen) = some out ∧
+              (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).step
+                [] (p.name, argVals) [] out [] ∧
+              readBytes finalMem contract.layout.secretRegion.base contract.layout.secretRegion.len =
+                readBytes initMem contract.layout.secretRegion.base contract.layout.secretRegion.len) ∧
+          (∀ (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
+            argWords.length = p.params.length →
+            mem1.pages = contract.layout.pages → mem1.bytes.size = contract.layout.memBytes →
+            mem2.pages = contract.layout.pages → mem2.bytes.size = contract.layout.memBytes →
+            MemAgreeOutside contract.layout.secretRegion mem1 mem2 →
+            entropyBytes.length ≤ contract.layout.entropyRegion.len →
+            let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
+            (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
+            let inputBytes := encodeWordsLE argWords
+            let m1 := preparePrivateMem contract.layout mem1 [] inputBytes entropyBytes
+            let m2 := preparePrivateMem contract.layout mem2 [] inputBytes entropyBytes
+            ∀ ret1 f1 c1 ret2 f2 c2,
+              Wasm.execModule vm.mod contract.entryName
+                [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+                m1 contract.fuelLimit = .ok [.i32 ret1] f1 c1 →
+              Wasm.execModule vm.mod contract.entryName
+                [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+                m2 contract.fuelLimit = .ok [.i32 ret2] f2 c2 →
+              ret1 = ret2 ∧
+              let (st1, oLen1, eLen1) := unpackFrameRet ret1
+              let (st2, oLen2, eLen2) := unpackFrameRet ret2
+              extractPublicReplyMem contract.layout f1 st1 0 oLen1 eLen1 =
+                extractPublicReplyMem contract.layout f2 st2 0 oLen2 eLen2)
+        else
+          match p.params with
+          | [{ name := _, ty := .seq elemTy mn mx }] =>
+            isWasmScalarType elemTy = true ∧
+            isWasmScalarType p.retTy = true ∧
+            mn ≤ mx ∧
+            mx * 8 ≤ contract.layout.inputRegion.len ∧
+            8 ≤ contract.layout.outputRegion.len ∧
+            (∀ (xs : List (BitVec 64)) (entropyBytes : List UInt8) (initMem : WasmMem),
+              mn ≤ xs.length →
+              xs.length ≤ mx →
+              initMem.pages = contract.layout.pages →
+              initMem.bytes.size = contract.layout.memBytes →
+              entropyBytes.length ≤ contract.layout.entropyRegion.len →
+              let argVals := [WrelaCore.Core.Canonical.CanonVal.seq
+                (xs.map WrelaCore.Core.Canonical.wordToCanonVal)]
+              (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
+              let inputBytes := encodeWordsLE xs
+              let m0 := preparePrivateMem contract.layout initMem [] inputBytes entropyBytes
+              ∃ retVal finalMem cost out,
+                Wasm.execModule vm.mod contract.entryName
+                  [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+                  m0 contract.fuelLimit = .ok [.i32 retVal] finalMem cost ∧
+                finalMem.bytes.size = contract.layout.memBytes ∧
+                cost.le contract.costBound ∧
+                wasmCostWithinBound cost bound xs.length ∧
+                let (_, outLen, effLen) := unpackFrameRet retVal
+                outLen ≤ contract.layout.outputRegion.len ∧
+                effLen = 0 ∧
+                decodeWasmScalarOutcome retVal
+                  (readBytes finalMem contract.layout.outputRegion.base outLen) = some out ∧
+                (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).step
+                  [] (p.name, argVals) [] out [] ∧
+                readBytes finalMem contract.layout.secretRegion.base contract.layout.secretRegion.len =
+                  readBytes initMem contract.layout.secretRegion.base contract.layout.secretRegion.len) ∧
+            (∀ (xs : List (BitVec 64)) (entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
+              mn ≤ xs.length →
+              xs.length ≤ mx →
+              mem1.pages = contract.layout.pages → mem1.bytes.size = contract.layout.memBytes →
+              mem2.pages = contract.layout.pages → mem2.bytes.size = contract.layout.memBytes →
+              MemAgreeOutside contract.layout.secretRegion mem1 mem2 →
+              entropyBytes.length ≤ contract.layout.entropyRegion.len →
+              let argVals := [WrelaCore.Core.Canonical.CanonVal.seq
+                (xs.map WrelaCore.Core.Canonical.wordToCanonVal)]
+              (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
+              let inputBytes := encodeWordsLE xs
+              let m1 := preparePrivateMem contract.layout mem1 [] inputBytes entropyBytes
+              let m2 := preparePrivateMem contract.layout mem2 [] inputBytes entropyBytes
+              ∀ ret1 f1 c1 ret2 f2 c2,
+                Wasm.execModule vm.mod contract.entryName
+                  [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+                  m1 contract.fuelLimit = .ok [.i32 ret1] f1 c1 →
+                Wasm.execModule vm.mod contract.entryName
+                  [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+                  m2 contract.fuelLimit = .ok [.i32 ret2] f2 c2 →
+                ret1 = ret2 ∧
+                let (st1, oLen1, eLen1) := unpackFrameRet ret1
+                let (st2, oLen2, eLen2) := unpackFrameRet ret2
+                extractPublicReplyMem contract.layout f1 st1 0 oLen1 eLen1 =
+                  extractPublicReplyMem contract.layout f2 st2 0 oLen2 eLen2)
+          | _ => False
       | .transition t =>
         t.handlers.length > 0 ∧
         t.states.length * 8 ≤ contract.layout.stateRegion.len ∧

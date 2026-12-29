@@ -629,6 +629,16 @@ def WasmTargetSanityProp : Prop :=
       smokeAddU64Bytes testSmokeCostBound 1 1 none ∧
   ¬ WithinBudgetWasmCanon testCanonAddBeh testCanonWasmDeploy
       testPinnedAppContract testZeroCostBound 1 1 ∧
+  ¬ TotalCorrectWasmCanon
+      (.pure { name := "nested_seq",
+               params := [{ name := "xss", ty := .seq (.seq .u64 1 4) 1 4 }],
+               retTy := .u64,
+               dom := .boolLit true,
+               accept := .boolLit true,
+               ensure := .boolLit true,
+               tie := .any })
+      testCanonWasmDeploy testPinnedAppContract smokeAddU64Bytes testSmokeCostBound 1 4
+      (some smokeAddU64Sha256) ∧
   (∀ (layout : WasmPrivateLayout), layout.Valid → ∀ (m1 m2 : WasmMem),
     MemAgreeOutside layout.secretRegion m1 m2 →
     ∀ status stLen outLen effLen,
@@ -665,6 +675,10 @@ theorem wasm_target_sanity_check : WasmTargetSanityProp :=
   , neg_overlapping_wasm_layout.1
   , neg_wasm_canon_fail_closed.1
   , neg_wasm_canon_fail_closed.2.2.2.2.2.2.1
+  , (by
+      rintro ⟨_, _, _, _, _, _, _, _, _, _, _, hbad⟩
+      dsimp only at hbad
+      exact absurd hbad.1 (by decide))
   , fun _ hv _ _ hagree status stLen outLen effLen hst hout heff =>
       (public_reply_independent_of_secret_region hv hagree status stLen outLen effLen hst hout heff).1 ⟩
 
