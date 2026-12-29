@@ -1,0 +1,19 @@
+# Canonical unsigned 64-bit argmin over a bounded non-empty array.
+# Shares the exact canonical BehaviorId with specs/algorithms/search_argmin_canon.wrela
+# and targets the IR-compiled RV64IM lowering from WrelaIRToRv64.
+
+canonical
+pure search_argmin(xs : Seq<U64>[1..1024]) -> U64 {
+  dom true;
+  accept iff true;
+  ensure ((result < len(xs)) && (forall (j in 0..len(xs): (xs[result] <= xs[j])) && forall (j in 0..result: (xs[result] < xs[j]))));
+  tie smallest;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 65536;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

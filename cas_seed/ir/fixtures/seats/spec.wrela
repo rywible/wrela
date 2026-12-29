@@ -1,0 +1,31 @@
+# Shared canonical 64-seat allocator contract.
+# Both competing IR-compiled RV64IM representations (`seats_bitset` and
+# `seats_sorted_set`) are admitted against this exact identical BehaviorId.
+
+canonical
+transition seats {
+  state durable taken : U64 = 0;
+  on reserve() -> Result<U64, U64> {
+    dom true;
+    accept iff (taken != 18446744073709551615);
+    changes only taken;
+    emit ;
+    ensure ((result < 64) && ((((old(taken) >> result) & 1) == 0) && (forall (j in 0..result: (((old(taken) >> j) & 1) == 1)) && (next(taken) == (old(taken) | (1 << result))))));
+  }
+  on release(seat : U64) -> Result<U64, U64> {
+    dom (seat < 64);
+    accept iff true;
+    changes only taken;
+    emit ;
+    ensure ((result == 0) && (next(taken) == if ((((old(taken) >> seat) & 1) == 1)) then ((old(taken) ^ (1 << seat))) else (old(taken))));
+  }
+  invariant true;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 65536;
+  max_effects <= 0;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}
