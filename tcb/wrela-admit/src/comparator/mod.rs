@@ -28,9 +28,9 @@ pub(crate) use self::inspect::AuthoredBinding;
 pub use self::inspect::{
     check_challenge_source_forbidden_constructs, check_solution_source_forbidden_constructs,
     check_stdlib_source_forbidden_constructs, export_references_any_const_from_roots,
-    inspect_stdlib_module_sandboxed, validate_admit_challenge_source,
-    validate_authored_admit_challenge_source, validate_refute_challenge_source,
-    validate_stdlib_module_name, verify_export_axioms_permitted,
+    extract_referenced_target_modules, inspect_stdlib_module_sandboxed,
+    validate_admit_challenge_source, validate_authored_admit_challenge_source,
+    validate_refute_challenge_source, validate_stdlib_module_name, verify_export_axioms_permitted,
 };
 use self::inspect::{verify_challenge_export, verify_refute_challenge_export};
 #[derive(Clone, Copy)]
@@ -2398,6 +2398,12 @@ pub(crate) fn verify_challenge_and_solution_impl(
     }
     for m in stdlib_mounts {
         validate_stdlib_module_name(&m.module_name)?;
+        if m.source_bytes.is_none() {
+            return Err(ComparatorError::InvalidInput(format!(
+                "prooflib mount '{}' missing source_bytes; source is required so transitive WrelaTargets dependencies are audited",
+                m.module_name
+            )));
+        }
     }
     if let Some(exp) = pre_exp {
         verify_export_axioms_permitted(exp)?;
@@ -2407,9 +2413,13 @@ pub(crate) fn verify_challenge_and_solution_impl(
         scan.push(s);
     }
     for m in stdlib_mounts {
-        if let Some(ref b) = m.source_bytes
-            && let Ok(s) = std::str::from_utf8(b)
-        {
+        if let Some(ref b) = m.source_bytes {
+            let s = std::str::from_utf8(b).map_err(|e| {
+                ComparatorError::InvalidInput(format!(
+                    "prooflib mount '{}' source is not valid UTF-8: {e}",
+                    m.module_name
+                ))
+            })?;
             scan.push(s);
         }
     }
@@ -2461,6 +2471,16 @@ pub(crate) fn verify_challenge_and_solution_impl(
     });
     let (challenge_export, solution_export) = (ch_res?, sol_res?);
     verify_export_axioms_permitted(&solution_export)?;
+    // Verify that every WrelaTargets.* module referenced transitively in solution_export
+    // (including indirect imports through --prooflib) was captured in cone_mods_before!
+    let verified_target_set: BTreeSet<&str> = cone_mods_before.iter().map(String::as_str).collect();
+    for referenced_target in extract_referenced_target_modules(repo_root, &solution_export)? {
+        if !verified_target_set.contains(referenced_target.as_str()) {
+            return Err(ComparatorError::InvalidInput(format!(
+                "exported solution references unverified target module '{referenced_target}' outside target_cone_id"
+            )));
+        }
+    }
     if let Some(req) = req_consts
         && !req.is_empty()
     {

@@ -523,6 +523,38 @@ pub fn promote_via_admit(
     Digest::from_hex(val.req_str("install_record_digest")?).map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn rollback_via_admit(
+    root: &Path,
+    cas_root: &Path,
+    behavior_id: BehaviorId,
+    target: Option<&str>,
+    receipt_id: Option<Digest>,
+    reason: &str,
+) -> Result<JsonValue, String> {
+    let mut args = vec![
+        "rollback".to_string(),
+        "--behavior-id".to_string(),
+        behavior_id.to_hex(),
+        "--reason".to_string(),
+        reason.to_string(),
+        "--cas".to_string(),
+        cas_root.display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if let Some(t) = target {
+        args.push("--target".to_string());
+        args.push(t.to_string());
+    }
+    if let Some(rid) = receipt_id {
+        args.push("--receipt".to_string());
+        args.push(rid.to_hex());
+    }
+    run_wrela_admit_json(&args)
+}
+
 pub fn recover_app_via_admit(
     root: &Path,
     cas_root: &Path,

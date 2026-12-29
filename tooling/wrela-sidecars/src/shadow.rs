@@ -22,7 +22,8 @@ use std::time::Instant;
 
 use wrela_admit::cas::CasStore;
 use wrela_admit::elf::{
-    EffectRecord, ElfMode, VerifiedRunOutput, run_ext_machine_qemu, run_verified_binary,
+    EffectRecord, ElfMode, Rv64ElfProfile, VerifiedRunOutput, run_ext_machine_qemu,
+    run_verified_binary_for_profile,
 };
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
@@ -627,6 +628,8 @@ pub struct ShadowInstance {
     id: String,
     checked: CheckedSpec,
     words: Vec<u32>,
+    elf_profile: Rv64ElfProfile,
+    allows_zkr: bool,
     receipt_id: Digest,
     bin_digest: Digest,
     cost_bound: CostBound,
@@ -734,8 +737,10 @@ impl ShadowInstance {
             id,
             checked: target.checked,
             words: verified.words,
+            elf_profile: verified.elf_profile,
+            allows_zkr: verified.target.allows_zkr(),
             receipt_id: admit_to_spec_digest(verified.receipt.receipt_id),
-            bin_digest: admit_to_spec_digest(verified.receipt.body.bin_digest),
+            bin_digest: admit_to_spec_digest(verified.receipt.body.artifact_sha256),
             cost_bound: admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
             headroom,
             state,
@@ -1047,7 +1052,8 @@ impl ShadowRuntime {
                         Ok((o.status, o.reply, full, o.effects))
                     })
                 } else {
-                    run_verified_binary(
+                    run_verified_binary_for_profile(
+                        shadow.elf_profile,
                         &shadow.words,
                         &pre_state,
                         ElfMode::Machine {
@@ -1056,6 +1062,7 @@ impl ShadowRuntime {
                             out_words,
                             max_effects,
                         },
+                        shadow.allows_zkr,
                     )
                     .map_err(|e| e.to_string())
                     .and_then(|v| match v {

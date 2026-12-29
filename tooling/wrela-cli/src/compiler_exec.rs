@@ -576,7 +576,7 @@ fn compile_with_verified_stage2(
 
     let composition_style = resolve_composition_style(&checked.lowered, None)?;
     let niche = classify_rv64_niche(&out_words, false, composition_style);
-    let checker_mode = format!("compiler:{}", comp.receipt.body.bin_digest);
+    let checker_mode = format!("compiler:{}", comp.receipt.body.artifact_sha256);
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
@@ -592,7 +592,7 @@ fn compile_with_verified_stage2(
             ),
             (
                 "compiler_bin_digest",
-                JsonValue::Str(comp.receipt.body.bin_digest.to_hex()),
+                JsonValue::Str(comp.receipt.body.artifact_sha256.to_hex()),
             ),
             (
                 "compiler_proof_export_digest",

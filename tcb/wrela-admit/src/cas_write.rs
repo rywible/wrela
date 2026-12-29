@@ -7,18 +7,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
 use wrela_admit::cas::{
-    AdmissionReceipt, ArchiveInsertOutcome, CasError, CasLockGuard, CasStore, ChecksummedHead,
-    CompositionStyle, ControlStyle, CostBound, CostVec, DominanceVerdict, HeadSlot, InstallRecord,
-    IsaProfile, MIN_PARANOID_KERNELS, MapElitesArchive, NicheKey, OfficialPublisherAuth,
+    AdmissionReceipt, ArchiveInsertOutcome, CandidateIndex, CandidateScopeKey, CasError,
+    CasLockGuard, CasStore, ChecksummedHead, CompositionStyle, ControlStyle, CostBound, CostVec,
+    DominanceVerdict, EXEC_PLAN_KIND_SERIAL, HeadSlot, InstallRecord, IsaProfile,
+    MIN_PARANOID_KERNELS, MapElitesArchive, MemoryMode, NicheKey, OfficialPublisherAuth,
     OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND, PROOFLIB_MANIFEST_SCHEMA_VERSION,
     ProoflibManifest, ProoflibModuleEntry, ProoflibProvenance, ReceiptBody, ReceiptKind,
     ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_CHECKER_MODE, SizeBucket, SpecStdlibDepPin,
-    SpecStdlibManifest, SpecStdlibPackageEntry, SpecStdlibProvenance, atomic_write,
+    SpecStdlibManifest, SpecStdlibPackageEntry, SpecStdlibProvenance, TargetId, atomic_write,
     compare_5d_cost_bound_range, compare_cost_bound_range_with_rep, compute_official_auth_tag,
     compute_spec_package_semantic_digest, is_zstd_bytes, validate_spec_package_name,
     validate_spec_version, validate_stdlib_module_name, zstd_decompress,
 };
-use wrela_admit::elf::{decode_program_bytes, decode_program_bytes_with_zkr};
+use wrela_admit::elf::decode_program_bytes;
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, target_cone_identity_digest};
 use wrela_admit::sha256::{BehaviorId, Digest, sha256};
 
@@ -46,8 +47,18 @@ pub struct SpecStdlibPackagePayload<'a> {
 pub struct AppAdmissionOutcome {
     pub receipt_id: Digest,
     pub archive_outcome: ArchiveInsertOutcome,
+    pub index_record_digest: Digest,
     pub promoted_head_record: Option<Digest>,
     pub was_genesis: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollbackOutcome {
+    pub behavior_id: BehaviorId,
+    pub target_id: TargetId,
+    pub active_receipt_id: Digest,
+    pub previous_receipt_id: Digest,
+    pub install_record_digest: Digest,
+    pub lineage_len: usize,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefutationAdmissionOutcome {
@@ -58,7 +69,7 @@ fn ensure_layout(cas: &CasStore) -> Result<(), CasError> {
     for d in [
         cas.objects_dir(),
         cas.receipts_dir(),
-        cas.heads_dir().join("app"),
+        cas.heads_dir().join("candidates"),
         cas.heads_dir().join("archive"),
         cas.heads_dir().join("refutation"),
         cas.heads_dir().join("checker"),
@@ -131,7 +142,7 @@ fn put_blobs(cas: &CasStore, exports: &[Digest], blobs: &[&[u8]]) -> Result<(), 
 }
 fn put_receipt(cas: &CasStore, r: &AdmissionReceipt) -> Result<Digest, CasError> {
     r.body
-        .validate_target_cone_fields()
+        .validate_for_admission()
         .map_err(CasError::InvalidInput)?;
     let canon = r.body.canonical_json_bytes();
     let id = sha256(&canon);
@@ -199,17 +210,13 @@ fn check_healthy_recover(
         _ => Ok(None),
     }
 }
-fn check_promo(
+fn check_scoped_promo(
     cas: &CasStore,
-    bid: BehaviorId,
-    cur: &ChecksummedHead,
+    old_id: Digest,
     cand: &AdmissionReceipt,
     root: Option<&Path>,
     strict_5d: bool,
-) -> Result<(Digest, bool), CasError> {
-    let old_id = cas.verify_install_chain(&HeadSlot::App(bid), cur.record_digest)?[0]
-        .1
-        .target_digest;
+) -> Result<bool, CasError> {
     let old = cas.get_verified_receipt(old_id)?;
     let stale = old.body.core_kernel_id != cand.body.core_kernel_id
         || (!old.body.target_cone_id.is_empty()
@@ -219,7 +226,7 @@ fn check_promo(
                     .unwrap_or(true)
             }));
     if stale {
-        return Ok((old_id, true));
+        return Ok(true);
     }
     if cand.body.min_n > cand.body.representative_n || old.body.min_n > old.body.representative_n {
         return Err(CasError::InvalidInput(
@@ -233,9 +240,9 @@ fn check_promo(
     let v = if strict_5d {
         compare_5d_cost_bound_range(
             &cand.body.cost_bound,
-            cand.body.code_bytes as usize,
+            cand.body.artifact_len as usize,
             &old.body.cost_bound,
-            old.body.code_bytes as usize,
+            old.body.artifact_len as usize,
             lo,
             hi,
             hi,
@@ -246,32 +253,29 @@ fn check_promo(
     if v != DominanceVerdict::Dominates {
         return Err(CasError::PromotionRejected {
             verdict: v,
-            reason: format!("candidate does not strictly dominate active head {old_id}"),
+            reason: format!("candidate does not strictly dominate active scoped winner {old_id}"),
         });
     }
-    Ok((old_id, false))
+    Ok(false)
 }
-fn promote_locked(
+
+fn write_candidate_index_head(
     cas: &CasStore,
     bid: BehaviorId,
-    cur: ChecksummedHead,
-    cand: &AdmissionReceipt,
-    root: Option<&Path>,
-    strict_5d: bool,
+    index: &CandidateIndex,
+    prev: Option<Digest>,
+    kid: CoreKernelId,
+    cone: TargetConeId,
+    reason: impl Into<String>,
 ) -> Result<Digest, CasError> {
-    let (old_id, up) = check_promo(cas, bid, &cur, cand, root, strict_5d)?;
-    let reason = if up {
-        format!("epoch upgrade replacing stale head {old_id}")
-    } else {
-        format!("monotone promotion over {old_id} (strict_5d={strict_5d})")
-    };
+    let blob = put_obj(cas, &index.to_json().to_canonical_string().into_bytes())?;
     write_head(
         cas,
-        &HeadSlot::App(bid),
-        cand.receipt_id,
-        Some(cur.record_digest),
-        cand.body.core_kernel_id,
-        cand.body.target_cone_id,
+        &HeadSlot::Candidates(bid),
+        blob,
+        prev,
+        kid,
+        cone,
         reason,
     )
 }
@@ -287,14 +291,8 @@ pub fn admit_verified_app_with_repo_root(
     let l = cas.lock_exclusive()?;
     ensure_layout(cas)?;
     r.body
-        .validate_target_cone_fields()
+        .validate_for_admission()
         .map_err(CasError::InvalidInput)?;
-    if r.body.min_n > r.body.representative_n {
-        return Err(CasError::InvalidInput(format!(
-            "invalid receipt size range: min_n ({}) > representative_n ({})",
-            r.body.min_n, r.body.representative_n
-        )));
-    }
     let bid = r
         .body
         .behavior_id
@@ -304,20 +302,49 @@ pub fn admit_verified_app_with_repo_root(
     }
     cas.verify_receipt_checker_trust(r, None)?;
     cas.check_app_head_not_orphaned_with_lock(&l, bid)?;
-    let app_slot = HeadSlot::App(bid);
-    let existing = cas.read_head(&app_slot)?;
-    if let Some(ref cur) = existing
+
+    let existing = cas.read_candidate_index_with_lock(&l, bid)?;
+    let (prev_idx_rec, mut index) = match existing {
+        Some((rd, _, idx)) => (Some(rd), idx),
+        None => (None, CandidateIndex::new(bid)),
+    };
+    let entry = r
+        .body
+        .to_candidate_index_entry(r.receipt_id)
+        .map_err(CasError::InvalidInput)?;
+    let scope_key = entry.scope_key();
+    let existing_scope_active = index
+        .active_for_scope(&scope_key)
+        .map(|s| s.active_receipt_id);
+
+    // Pre-check scoped promotion BEFORE writing any blobs (fail-closed!).
+    let promo_upgrade = if let Some(old_id) = existing_scope_active
         && promote
+        && old_id != r.receipt_id
     {
-        let _ = check_promo(cas, bid, cur, r, root, strict_5d)?;
-    }
+        Some((old_id, check_scoped_promo(cas, old_id, r, root, strict_5d)?))
+    } else {
+        None
+    };
+
     put_blobs(cas, &r.body.export_object_digests(), blobs)?;
     cas.verify_receipt_objects(&r.body)?;
-    let _ = decode_program_bytes_with_zkr(
-        &cas.get_verified_object(r.body.bin_digest)?,
-        r.body.niche.isa_profile == IsaProfile::Rv64ImaZkr,
-    )
-    .map_err(|e| CasError::InvalidInput(format!("invalid RV64 binary: {e}")))?;
+    let artifact_bytes = cas.get_verified_object(r.body.artifact_sha256)?;
+    if artifact_bytes.len() as u64 != r.body.artifact_len {
+        return Err(CasError::InvalidInput(format!(
+            "artifact byte length ({}) != receipt artifact_len ({})",
+            artifact_bytes.len(),
+            r.body.artifact_len
+        )));
+    }
+    let td =
+        r.body.target_descriptor.as_ref().ok_or_else(|| {
+            CasError::InvalidInput("AppAdmission missing target_descriptor".into())
+        })?;
+    let _ = td
+        .decode_rv64_artifact(&artifact_bytes)
+        .map_err(CasError::InvalidInput)?;
+
     let rid = put_receipt(cas, r)?;
     let (prev_a, mut arch) = cas
         .read_archive_with_lock(&l, bid)?
@@ -333,29 +360,56 @@ pub fn admit_verified_app_with_repo_root(
         TargetConeId::empty(),
         format!("archive admission {rid} ({aout:?})"),
     )?;
-    let (was_genesis, promoted_head_record) = match existing {
-        None => (
-            true,
-            Some(write_head(
-                cas,
-                &app_slot,
-                rid,
-                None,
-                r.body.core_kernel_id,
-                r.body.target_cone_id,
-                format!("genesis verified admission {rid}"),
-            )?),
-        ),
-        Some(cur) if promote => (
+
+    index.insert_candidate(entry.clone());
+    let (was_genesis, activated, reason) = match existing_scope_active {
+        None => {
+            index.set_active(&entry);
+            (
+                true,
+                true,
+                format!(
+                    "genesis scoped admission {rid} (target={}/{}, mode={})",
+                    entry.isa_profile, entry.mem_profile, entry.memory_mode
+                ),
+            )
+        }
+        Some(old_id) if promote && old_id != rid => {
+            let up = promo_upgrade.is_some_and(|(_, u)| u);
+            index.set_active(&entry);
+            (
+                false,
+                true,
+                if up {
+                    format!("scoped epoch upgrade {rid} replacing stale {old_id}")
+                } else {
+                    format!("scoped monotone promotion {rid} over {old_id} (strict_5d={strict_5d})")
+                },
+            )
+        }
+        Some(_) => (
             false,
-            Some(promote_locked(cas, bid, cur, r, root, strict_5d)?),
+            false,
+            format!(
+                "indexed verified candidate {rid} (target={}/{}, mode={})",
+                entry.isa_profile, entry.mem_profile, entry.memory_mode
+            ),
         ),
-        Some(_) => (false, None),
     };
+    let index_record_digest = write_candidate_index_head(
+        cas,
+        bid,
+        &index,
+        prev_idx_rec,
+        r.body.core_kernel_id,
+        r.body.target_cone_id,
+        reason,
+    )?;
     Ok(AppAdmissionOutcome {
         receipt_id: rid,
         archive_outcome: aout,
-        promoted_head_record,
+        index_record_digest,
+        promoted_head_record: activated.then_some(index_record_digest),
         was_genesis,
     })
 }
@@ -371,6 +425,9 @@ pub fn promote_verified_app(
     let l = cas.lock_exclusive()?;
     cas.check_app_head_not_orphaned_with_lock(&l, bid)?;
     let r = cas.get_verified_receipt(rid)?;
+    r.body
+        .validate_for_admission()
+        .map_err(CasError::InvalidInput)?;
     if r.body.kind != ReceiptKind::AppAdmission || r.body.behavior_id != Some(bid) {
         return Err(CasError::InvalidInput("receipt behavior mismatch".into()));
     }
@@ -385,12 +442,177 @@ pub fn promote_verified_app(
     cas.verify_receipt_checker_trust(&r, Some(kid))?;
     cas.verify_receipt_objects(&r.body)?;
     cas.verify_receipt_canonical_copy(&r)?;
-    let cur = cas
-        .read_head(&HeadSlot::App(bid))?
-        .ok_or_else(|| CasError::NotFound {
-            what: format!("app head {bid}"),
-        })?;
-    promote_locked(cas, bid, cur, &r, root, strict_5d)
+
+    let (prev_rd, _, mut index) =
+        cas.read_candidate_index_with_lock(&l, bid)?
+            .ok_or_else(|| CasError::NotFound {
+                what: format!("candidate index for behavior {bid}"),
+            })?;
+    let entry = r
+        .body
+        .to_candidate_index_entry(rid)
+        .map_err(CasError::InvalidInput)?;
+    let scope_key = entry.scope_key();
+    let reason = match index
+        .active_for_scope(&scope_key)
+        .map(|s| s.active_receipt_id)
+    {
+        Some(old_id) if old_id == rid => {
+            return Err(CasError::PromotionRejected {
+                verdict: DominanceVerdict::Equal,
+                reason: format!(
+                    "receipt {rid} is already the active winner in its compatibility scope"
+                ),
+            });
+        }
+        Some(old_id) => {
+            let up = check_scoped_promo(cas, old_id, &r, root, strict_5d)?;
+            if up {
+                format!("scoped epoch upgrade {rid} replacing stale {old_id}")
+            } else {
+                format!("scoped monotone promotion {rid} over {old_id} (strict_5d={strict_5d})")
+            }
+        }
+        None => format!("scoped activation of verified candidate {rid}"),
+    };
+    index.insert_candidate(entry.clone());
+    index.set_active(&entry);
+    write_candidate_index_head(
+        cas,
+        bid,
+        &index,
+        Some(prev_rd),
+        r.body.core_kernel_id,
+        r.body.target_cone_id,
+        reason,
+    )
+}
+
+/// Scoped rollback preserving full hash-chained install history.
+///
+/// - If `target_receipt_id` is `Some(rid)`: verifies `rid` in the index and activates it for its
+///   own `(TargetId, plan_kind, MemoryMode)` scope.
+/// - Otherwise (`target_id` is `Some(tid)`): reverts `(tid, "serial", Private)` to the most recent
+///   distinct prior receipt in that scope's activation history.
+#[allow(clippy::too_many_arguments)]
+pub fn rollback_verified_app(
+    cas: &CasStore,
+    bid: BehaviorId,
+    target_id: Option<TargetId>,
+    target_receipt_id: Option<Digest>,
+    kid: CoreKernelId,
+    root: Option<&Path>,
+    reason: impl Into<String>,
+) -> Result<RollbackOutcome, CasError> {
+    if target_id.is_none() && target_receipt_id.is_none() {
+        return Err(CasError::InvalidInput(
+            "rollback requires either --target / --target-id or --receipt".into(),
+        ));
+    }
+    let l = cas.lock_exclusive()?;
+    cas.check_app_head_not_orphaned_with_lock(&l, bid)?;
+    let (prev_rd, prev_len, mut index) =
+        cas.read_candidate_index_with_lock(&l, bid)?
+            .ok_or_else(|| CasError::NotFound {
+                what: format!("candidate index for behavior {bid}"),
+            })?;
+
+    let (chosen_rid, prev_active_rid) = if let Some(rid) = target_receipt_id {
+        let Some(entry) = index.candidates.get(&rid) else {
+            return Err(CasError::NotFound {
+                what: format!("receipt {rid} in candidate index for behavior {bid}"),
+            });
+        };
+        if let Some(tid) = target_id
+            && entry.target_id != tid
+        {
+            return Err(CasError::InvalidInput(format!(
+                "rollback receipt {rid} target_id ({}) != requested --target ({tid})",
+                entry.target_id
+            )));
+        }
+        let scope_key = entry.scope_key();
+        let cur_active = index
+            .active_for_scope(&scope_key)
+            .map(|s| s.active_receipt_id)
+            .unwrap_or(rid);
+        (rid, cur_active)
+    } else {
+        let tid = target_id.unwrap();
+        let scope_key = CandidateScopeKey {
+            target_id: tid,
+            plan_kind: EXEC_PLAN_KIND_SERIAL.into(),
+            memory_mode: MemoryMode::Private,
+        };
+        let scope = index
+            .active_for_scope(&scope_key)
+            .ok_or_else(|| CasError::NotFound {
+                what: format!("active compatibility scope for behavior {bid} target {tid}"),
+            })?;
+        let cur_active = scope.active_receipt_id;
+        let prev = scope
+            .history
+            .iter()
+            .rev()
+            .skip(1)
+            .copied()
+            .find(|&h| h != cur_active)
+            .ok_or_else(|| {
+                CasError::InvalidInput(format!(
+                    "no prior receipt in rollback history for behavior {bid} target {tid}"
+                ))
+            })?;
+        (prev, cur_active)
+    };
+
+    let r = cas.get_verified_receipt(chosen_rid)?;
+    r.body
+        .validate_for_admission()
+        .map_err(CasError::InvalidInput)?;
+    if r.body.kind != ReceiptKind::AppAdmission || r.body.behavior_id != Some(bid) {
+        return Err(CasError::InvalidInput("rollback receipt mismatch".into()));
+    }
+    if r.body.core_kernel_id != kid {
+        return Err(CasError::CoreKernelIdMismatch {
+            expected: kid,
+            actual: r.body.core_kernel_id,
+            context: "rollback".into(),
+        });
+    }
+    cas.verify_receipt_target_cone(&r, root, "rollback")?;
+    cas.verify_receipt_checker_trust(&r, Some(kid))?;
+    cas.verify_receipt_objects(&r.body)?;
+    cas.verify_receipt_canonical_copy(&r)?;
+
+    let entry = r
+        .body
+        .to_candidate_index_entry(chosen_rid)
+        .map_err(CasError::InvalidInput)?;
+    let chosen_tid = entry.target_id;
+    index.insert_candidate(entry.clone());
+    index.set_active(&entry);
+
+    let full_reason = format!(
+        "rollback target={chosen_tid} from {prev_active_rid} to {chosen_rid}: {}",
+        reason.into()
+    );
+    let install_record_digest = write_candidate_index_head(
+        cas,
+        bid,
+        &index,
+        Some(prev_rd),
+        r.body.core_kernel_id,
+        r.body.target_cone_id,
+        full_reason,
+    )?;
+    Ok(RollbackOutcome {
+        behavior_id: bid,
+        target_id: chosen_tid,
+        active_receipt_id: chosen_rid,
+        previous_receipt_id: prev_active_rid,
+        install_record_digest,
+        lineage_len: prev_len + 1,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -421,7 +643,7 @@ fn admit_simple(
     put_blobs(cas, &r.body.export_object_digests(), blobs)?;
     cas.verify_receipt_objects(&r.body)?;
     if decode_bin {
-        let _ = decode_program_bytes(&cas.get_verified_object(r.body.bin_digest)?)
+        let _ = decode_program_bytes(&cas.get_verified_object(r.body.artifact_sha256)?)
             .map_err(|e| CasError::InvalidInput(e.to_string()))?;
     }
     let rid = put_receipt(cas, r)?;
@@ -489,11 +711,11 @@ pub fn admit_verified_checker(
     Ok(admit_simple(
         cas,
         &l,
-        &HeadSlot::Checker(r.body.bin_digest),
+        &HeadSlot::Checker(r.body.artifact_sha256),
         r,
         blobs,
         true,
-        |x| x.body.bin_digest == r.body.bin_digest,
+        |x| x.body.artifact_sha256 == r.body.artifact_sha256,
         None,
         format!("verified K1 checker admission {}", r.receipt_id),
     )?
@@ -666,22 +888,32 @@ pub fn install_verified_prooflib(
         kind: ReceiptKind::ProoflibAdmission,
         behavior_id: None,
         deploy_id: None,
+        target_id: None,
+        target_descriptor: None,
+        execution_plan_id: None,
+        execution_plan: None,
+        memory_mode: MemoryMode::Private,
+        target_arch: String::new(),
+        isa_profile: String::new(),
+        mem_profile: String::new(),
+        artifact_format: "lean_prooflib".into(),
+        artifact_sha256: sd,
+        artifact_len: module.source_bytes.len() as u64,
         core_kernel_id: kid,
         target_cone_id: cone_id,
         target_modules,
         checker_mode: "root".into(),
         sandboxed: true,
         spec_digest: None,
-        bin_digest: sd,
         challenge_export_digest: None,
         proof_export_digest: Some(ed),
         solution_source_digest: Some(sd),
         stdlib_digest: Some(md),
+        prooflib_deps: Vec::new(),
         cost_bound: CostBound::zero(),
         min_n: 1,
         representative_n: 1,
         representative_cost: CostVec::default(),
-        code_bytes: module.source_bytes.len() as u64,
         composition_style: CompositionStyle::Standalone,
         niche: NicheKey {
             control_style: ControlStyle::Branchless,
@@ -967,22 +1199,32 @@ pub fn install_verified_spec_stdlib(
         kind: ReceiptKind::SpecStdlibAdmission,
         behavior_id: None,
         deploy_id: None,
+        target_id: None,
+        target_descriptor: None,
+        execution_plan_id: None,
+        execution_plan: None,
+        memory_mode: MemoryMode::Private,
+        target_arch: String::new(),
+        isa_profile: String::new(),
+        mem_profile: String::new(),
+        artifact_format: "spec_stdlib".into(),
+        artifact_sha256: manifest_digest,
+        artifact_len: total_bytes,
         core_kernel_id: kid,
         target_cone_id: TargetConeId::empty(),
         target_modules: Vec::new(),
         checker_mode: SPEC_STDLIB_CHECKER_MODE.into(),
         sandboxed: false,
         spec_digest: Some(manifest_digest),
-        bin_digest: manifest_digest,
         challenge_export_digest: None,
         proof_export_digest: None,
         solution_source_digest: Some(manifest_digest),
         stdlib_digest: Some(manifest_digest),
+        prooflib_deps: Vec::new(),
         cost_bound: CostBound::zero(),
         min_n: 1,
         representative_n: 1,
         representative_cost: CostVec::default(),
-        code_bytes: total_bytes,
         composition_style: CompositionStyle::Standalone,
         niche: NicheKey {
             control_style: ControlStyle::Branchless,
@@ -1058,47 +1300,69 @@ pub fn recover_app_head(
         root,
         "recover_app_head",
     )?;
+    r.body
+        .validate_for_admission()
+        .map_err(CasError::InvalidInput)?;
     cas.verify_receipt_checker_trust(&r, Some(kid))?;
     cas.verify_receipt_objects(&r.body)?;
     let _ = put_receipt(cas, &r)?;
     cas.verify_receipt_canonical_copy(&r)?;
-    let app_slot = HeadSlot::App(bid);
+    let cand_slot = HeadSlot::Candidates(bid);
     let arch_ok = matches!(cas.read_archive_with_lock(&l, bid), Ok(Some(_)));
-    let (skip_app, prev) = match cas.read_head(&app_slot) {
-        Ok(Some(h)) => match cas.verify_install_chain(&app_slot, h.record_digest) {
-            Ok(_) if arch_ok && !force => {
+    let entry = r
+        .body
+        .to_candidate_index_entry(rid)
+        .map_err(CasError::InvalidInput)?;
+    let scope_key = entry.scope_key();
+    let (skip_cand, prev, existing_idx) = match cas.read_candidate_index_with_lock(&l, bid) {
+        Ok(Some((rd, _, idx))) => {
+            if arch_ok && !force {
                 return Err(CasError::InvalidInput(
-                    "app head healthy; pass --force-rollback".into(),
+                    "candidate index head healthy; pass --force-rollback".into(),
                 ));
             }
-            Ok(c) if !arch_ok && !force => {
-                if c[0].1.target_digest != rid {
+            if !arch_ok && !force {
+                let cur_active = idx
+                    .active_for_scope(&scope_key)
+                    .map(|s| s.active_receipt_id);
+                if cur_active != Some(rid) {
                     return Err(CasError::InvalidInput(
                         "refusing rollback while recovering archive without --force-rollback"
                             .into(),
                     ));
-                } else {
-                    (true, Some(h.record_digest))
                 }
+                (true, Some(rd), Some(idx))
+            } else {
+                (false, Some(rd), Some(idx))
             }
-            Ok(_) => (false, Some(h.record_digest)),
-            Err(_) => (false, None),
-        },
-        _ => (false, None),
+        }
+        _ => (false, None, None),
     };
     let rs = reason.into();
-    let app_rd = if skip_app {
+    let mut idx = existing_idx.unwrap_or_else(|| CandidateIndex::new(bid));
+    // Re-index all verified receipts for this behavior so recovery never drops sibling targets.
+    if let Ok(all) = cas.list_verified_receipts_with_lock(&l) {
+        for cand_r in all {
+            if cand_r.body.kind == ReceiptKind::AppAdmission
+                && cand_r.body.behavior_id == Some(bid)
+                && cand_r.body.validate_for_admission().is_ok()
+                && let Ok(e) = cand_r.body.to_candidate_index_entry(cand_r.receipt_id)
+            {
+                let sk = e.scope_key();
+                idx.insert_candidate(e.clone());
+                if idx.active_for_scope(&sk).is_none() && cand_r.receipt_id != rid {
+                    idx.set_active(&e);
+                }
+            }
+        }
+    }
+    idx.insert_candidate(entry.clone());
+    idx.set_active(&entry);
+
+    let app_rd = if skip_cand {
         prev.unwrap()
     } else {
-        write_head(
-            cas,
-            &app_slot,
-            rid,
-            prev,
-            kid,
-            r.body.target_cone_id,
-            rs.clone(),
-        )?
+        write_candidate_index_head(cas, bid, &idx, prev, kid, r.body.target_cone_id, rs.clone())?
     };
     let (pa, mut arch) = match cas.read_archive_with_lock(&l, bid) {
         Ok(Some((d, a))) => (Some(d), a),
@@ -1113,13 +1377,14 @@ pub fn recover_app_head(
         pa,
         kid,
         TargetConeId::empty(),
-        if skip_app {
+        if skip_cand {
             rs
         } else {
             "recover archive head".into()
         },
     )?;
-    Ok(if skip_app { ard } else { app_rd })
+    let _ = cand_slot;
+    Ok(if skip_cand { ard } else { app_rd })
 }
 pub fn recover_refutation_head(
     cas: &CasStore,
@@ -1378,47 +1643,42 @@ mod split_library_write_tests {
         let ch_exp = b"{\"ch\":1}\n";
         let pf_exp = b"{\"pf\":1}\n";
         let app_rcpt = AdmissionReceipt::new(
-            ReceiptBody {
-                schema_version: 1,
-                kind: ReceiptKind::AppAdmission,
-                behavior_id: Some(bid),
-                deploy_id: None,
-                core_kernel_id: kid,
-                target_cone_id: TargetConeId::empty(),
-                target_modules: Vec::new(),
-                checker_mode: "root".into(),
-                sandboxed: true,
-                spec_digest: Some(sha256(spec_bytes)),
-                bin_digest: sha256(&bin),
-                challenge_export_digest: Some(sha256(ch_exp)),
-                proof_export_digest: Some(sha256(pf_exp)),
-                solution_source_digest: None,
-                stdlib_digest: Some(pf1_rid),
-                cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 0, 0, 0),
-                min_n: 1,
-                representative_n: 1,
-                representative_cost: CostVec {
-                    alu: 2,
-                    mem: 0,
-                    branch: 0,
-                    mul_div: 0,
-                },
-                code_bytes: bin.len() as u64,
-                composition_style: CompositionStyle::Standalone,
-                niche: NicheKey {
+            ReceiptBody::executable_rv64(
+                ReceiptKind::AppAdmission,
+                Some(bid),
+                None,
+                wrela_admit::cas::TargetDescriptor::rv64im_default(),
+                sha256(&bin),
+                bin.len() as u64,
+                0,
+                kid,
+                TargetConeId::empty(),
+                Vec::new(),
+                "root".into(),
+                true,
+                Some(sha256(spec_bytes)),
+                Some(sha256(ch_exp)),
+                Some(sha256(pf_exp)),
+                None,
+                vec![pf1_rid],
+                CostBound::from_linear(0, 2, 0, 0, 0, 0, 0, 0),
+                1,
+                1,
+                CompositionStyle::Standalone,
+                NicheKey {
                     control_style: ControlStyle::Branchless,
                     isa_profile: IsaProfile::Rv64I,
                     size_bucket: SizeBucket::Tiny,
                     reuse_bucket: ReuseBucket::StdlibBacked,
                     composition_style: CompositionStyle::Standalone,
                 },
-                kernels_ok: 6,
-                kernels_total: 6,
-                kernel_names: six_kernels(),
-                source_authority: None,
-                checker_version: None,
-                authored_provenance: None,
-            },
+                6,
+                6,
+                six_kernels(),
+                None,
+                None,
+                None,
+            ),
             ReceiptTelemetry::now(0),
         );
         admit_verified_app_with_repo_root(
@@ -1736,22 +1996,32 @@ mod split_library_write_tests {
                 kind: ReceiptKind::ProoflibAdmission,
                 behavior_id: None,
                 deploy_id: None,
+                target_id: None,
+                target_descriptor: None,
+                execution_plan_id: None,
+                execution_plan: None,
+                memory_mode: MemoryMode::Private,
+                target_arch: String::new(),
+                isa_profile: String::new(),
+                mem_profile: String::new(),
+                artifact_format: "lean_prooflib".into(),
+                artifact_sha256: sd,
+                artifact_len: src.len() as u64,
                 core_kernel_id: kid,
                 target_cone_id: TargetConeId::empty(),
                 target_modules: Vec::new(),
                 checker_mode: "root".into(),
                 sandboxed: true,
                 spec_digest: None,
-                bin_digest: sd,
                 challenge_export_digest: None,
                 proof_export_digest: Some(ed),
                 solution_source_digest: Some(sd),
                 stdlib_digest: Some(md),
+                prooflib_deps: Vec::new(),
                 cost_bound: CostBound::zero(),
                 min_n: 1,
                 representative_n: 1,
                 representative_cost: CostVec::default(),
-                code_bytes: src.len() as u64,
                 composition_style: CompositionStyle::Standalone,
                 niche: NicheKey {
                     control_style: ControlStyle::Branchless,

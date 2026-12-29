@@ -155,7 +155,12 @@ fn map_elites_classifies_rv64im_words_and_updates_cells() {
         archive.record(n1, e2.clone()),
         ArchiveInsertOutcome::ReplacedSmallerCode
     );
-    assert_eq!(archive.cells[&n1].receipt_id, e2.receipt_id);
+    let cell_n1 = wrela_admit::cas::ArchiveCellKey {
+        target_id: e1.target_id,
+        cost_model: e1.cost_model.clone(),
+        niche: n1,
+    };
+    assert_eq!(archive.cells[&cell_n1].receipt_id, e2.receipt_id);
 
     let e3 = CandidateMetrics::from_constant_cost(
         admit_sha256(b"e3"),
@@ -171,7 +176,7 @@ fn map_elites_classifies_rv64im_words_and_updates_cells() {
         archive.record(n1, e3.clone()),
         ArchiveInsertOutcome::KeptExisting
     );
-    assert_eq!(archive.cells[&n1].receipt_id, e2.receipt_id);
+    assert_eq!(archive.cells[&cell_n1].receipt_id, e2.receipt_id);
     assert!(archive.pareto.iter().any(|p| p.receipt_id == e3.receipt_id));
 }
 
@@ -618,7 +623,12 @@ fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
         archive.record(niche, reg_entry.clone()),
         ArchiveInsertOutcome::KeptExisting
     );
-    assert_eq!(archive.cells[&niche].receipt_id, base_entry.receipt_id);
+    let cell_niche = wrela_admit::cas::ArchiveCellKey {
+        target_id: base_entry.target_id,
+        cost_model: base_entry.cost_model.clone(),
+        niche,
+    };
+    assert_eq!(archive.cells[&cell_niche].receipt_id, base_entry.receipt_id);
     assert_eq!(archive.pareto.len(), 2);
     assert!(
         archive
@@ -635,15 +645,90 @@ fn audit_m8_5d_range_dominance_and_archive_n1_regression_blocking() {
 
     let roundtrip = MapElitesArchive::from_json(&archive.to_json()).unwrap();
     assert_eq!(roundtrip, archive);
-    assert_eq!(roundtrip.cells[&niche].cost_bound, base_bound);
-    assert_eq!(roundtrip.cells[&niche].min_n, 1);
-    assert_eq!(roundtrip.cells[&niche].max_n, 1024);
+    assert_eq!(roundtrip.cells[&cell_niche].cost_bound, base_bound);
+    assert_eq!(roundtrip.cells[&cell_niche].min_n, 1);
+    assert_eq!(roundtrip.cells[&cell_niche].max_n, 1024);
 
     assert_eq!(
         archive.record(niche, dom_entry.clone()),
         ArchiveInsertOutcome::ReplacedDominated
     );
-    assert_eq!(archive.cells[&niche].receipt_id, dom_entry.receipt_id);
+    assert_eq!(archive.cells[&cell_niche].receipt_id, dom_entry.receipt_id);
     assert_eq!(archive.pareto.len(), 1);
     assert_eq!(archive.pareto[0].receipt_id, dom_entry.receipt_id);
+}
+
+#[test]
+fn map_elites_and_pareto_frontier_partition_by_target_id_and_cost_model() {
+    let addi = 0x0010_0513u32;
+    let ret = 0x0000_8067u32;
+    let niche = classify_rv64_niche(&[addi, ret], false, CompositionStyle::Standalone);
+
+    let t_64k = wrela_admit::cas::TargetDescriptor::for_registered_target("rv64im").unwrap();
+    let t_16m =
+        wrela_admit::cas::TargetDescriptor::for_registered_target("rv64im_standard_16m").unwrap();
+
+    let slow_bound = AdmitCostBound::from_linear(10, 100, 2, 20, 4, 40, 0, 0);
+    let fast_bound = AdmitCostBound::from_linear(1, 5, 0, 1, 0, 1, 0, 0);
+
+    let mut slow_64k =
+        ArchiveEntry::from_cost_bound(admit_sha256(b"slow_64k"), slow_bound, 1, 1024, 128);
+    slow_64k.target_id = t_64k.target_id();
+    slow_64k.cost_model = t_64k.cost_model.clone();
+
+    let mut fast_16m =
+        ArchiveEntry::from_cost_bound(admit_sha256(b"fast_16m"), fast_bound, 1, 1024, 32);
+    fast_16m.target_id = t_16m.target_id();
+    fast_16m.cost_model = t_16m.cost_model.clone();
+
+    let mut fast_64k =
+        ArchiveEntry::from_cost_bound(admit_sha256(b"fast_64k"), fast_bound, 1, 1024, 32);
+    fast_64k.target_id = t_64k.target_id();
+    fast_64k.cost_model = t_64k.cost_model.clone();
+
+    let mut archive = MapElitesArchive::new();
+    assert_eq!(
+        archive.record(niche, slow_64k.clone()),
+        ArchiveInsertOutcome::InsertedNewNiche
+    );
+    // A strictly faster candidate on a DIFFERENT TargetId must NEVER evict or dominate slow_64k!
+    assert_eq!(
+        archive.record(niche, fast_16m.clone()),
+        ArchiveInsertOutcome::InsertedNewNiche
+    );
+    assert_eq!(archive.cells.len(), 2);
+    assert_eq!(archive.pareto.len(), 2);
+    assert!(
+        archive
+            .pareto
+            .iter()
+            .any(|p| p.receipt_id == slow_64k.receipt_id)
+    );
+    assert!(
+        archive
+            .pareto
+            .iter()
+            .any(|p| p.receipt_id == fast_16m.receipt_id)
+    );
+
+    // A strictly faster candidate on the SAME (TargetId, cost_model) DOES replace slow_64k,
+    // while leaving fast_16m untouched!
+    assert_eq!(
+        archive.record(niche, fast_64k.clone()),
+        ArchiveInsertOutcome::ReplacedDominated
+    );
+    assert_eq!(archive.cells.len(), 2);
+    assert_eq!(archive.pareto.len(), 2);
+    assert!(
+        archive
+            .pareto
+            .iter()
+            .any(|p| p.receipt_id == fast_64k.receipt_id)
+    );
+    assert!(
+        archive
+            .pareto
+            .iter()
+            .any(|p| p.receipt_id == fast_16m.receipt_id)
+    );
 }

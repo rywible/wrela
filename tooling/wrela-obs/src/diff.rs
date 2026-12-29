@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use wrela_admit::cas::CasStore;
-use wrela_admit::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary};
+use wrela_admit::elf::{EffectRecord, ElfMode, VerifiedRunOutput, run_verified_binary_for_profile};
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_spec_cost_vec};
@@ -1574,7 +1574,8 @@ fn compare_live_specs_on_events_impl(
         let handler_str = handler_name.as_deref().unwrap_or("");
 
         let p_t0 = Instant::now();
-        let VerifiedRunOutput::Machine(p_out) = run_verified_binary(
+        let VerifiedRunOutput::Machine(p_out) = run_verified_binary_for_profile(
+            p_ver.elf_profile,
             &p_ver.words,
             &p_state,
             ElfMode::Machine {
@@ -1583,6 +1584,7 @@ fn compare_live_specs_on_events_impl(
                 out_words: p_words_len,
                 max_effects: p_max_eff,
             },
+            p_ver.target.allows_zkr(),
         )
         .map_err(|e| format!("primary binary failed on event #{idx}: {e}"))?
         else {
@@ -1594,7 +1596,8 @@ fn compare_live_specs_on_events_impl(
         }
 
         let s_t0 = Instant::now();
-        let VerifiedRunOutput::Machine(s_out) = run_verified_binary(
+        let VerifiedRunOutput::Machine(s_out) = run_verified_binary_for_profile(
+            s_ver.elf_profile,
             &s_ver.words,
             &s_state,
             ElfMode::Machine {
@@ -1603,6 +1606,7 @@ fn compare_live_specs_on_events_impl(
                 out_words: s_words_len,
                 max_effects: s_max_eff,
             },
+            s_ver.target.allows_zkr(),
         )
         .map_err(|e| format!("shadow binary failed on event #{idx}: {e}"))?
         else {

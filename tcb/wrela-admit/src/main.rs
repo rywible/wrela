@@ -26,9 +26,10 @@ use std::time::Instant;
 use std::{env, fs};
 use wrela_admit::cas::{
     AdmissionReceipt, AuthoredProvenance, CasStore, CompositionStyle, ControlStyle, CostBound,
-    IsaProfile, NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody,
-    ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SizeBucket,
-    SpecStdlibDepPin, classify_rv64_niche, compute_spec_package_semantic_digest,
+    ExecutionPlanId, IsaProfile, MemoryMode, NicheKey, OfficialPublisherPolicy,
+    PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket,
+    SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SelectionConstraints, SizeBucket, SpecStdlibDepPin,
+    TargetDescriptor, TargetId, classify_rv64_niche, compute_spec_package_semantic_digest,
     reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
     validate_stdlib_module_name,
 };
@@ -252,51 +253,51 @@ fn verdict_receipt(
     tmods: Vec<String>,
     checker_mode: String,
     spec_digest: Option<Digest>,
-    bin_digest: Digest,
+    artifact_sha256: Digest,
     ch_exp: Option<Digest>,
     sol_exp: Option<Digest>,
     sol_src: Option<Digest>,
-    stdlib_digest: Option<Digest>,
+    prooflib_deps: Vec<Digest>,
     cost_bound: CostBound,
     min_n: u64,
     rep_n: u64,
-    code_bytes: u64,
+    artifact_len: u64,
     comp_style: CompositionStyle,
     niche: NicheKey,
     v: &ComparatorVerdict,
     wall_ms: u64,
 ) -> AdmissionReceipt {
     AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
+        ReceiptBody::executable_rv64(
             kind,
             behavior_id,
             deploy_id,
-            core_kernel_id: kid,
-            target_cone_id: cone,
-            target_modules: tmods,
+            TargetDescriptor::rv64im_default(),
+            artifact_sha256,
+            artifact_len,
+            0,
+            kid,
+            cone,
+            tmods,
             checker_mode,
-            sandboxed: v.sandboxed,
+            v.sandboxed,
             spec_digest,
-            bin_digest,
-            challenge_export_digest: ch_exp,
-            proof_export_digest: sol_exp,
-            solution_source_digest: sol_src,
-            stdlib_digest,
+            ch_exp,
+            sol_exp,
+            sol_src,
+            prooflib_deps,
             cost_bound,
             min_n,
-            representative_n: rep_n,
-            representative_cost: cost_bound.eval(rep_n),
-            code_bytes,
-            composition_style: comp_style,
+            rep_n,
+            comp_style,
             niche,
-            kernels_ok: v.kernels_ok as u64,
-            kernels_total: v.kernels_total as u64,
-            kernel_names: v.kernel_details.iter().map(|k| k.name.clone()).collect(),
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
+            v.kernels_ok as u64,
+            v.kernels_total as u64,
+            v.kernel_details.iter().map(|k| k.name.clone()).collect(),
+            None,
+            None,
+            None,
+        ),
         ReceiptTelemetry::now(wall_ms),
     )
 }
@@ -453,7 +454,7 @@ enum RecoverTarget {
 
 fn run(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("usage: wrela-admit <admit|refute|admit-checker|admit-compiler|install-prooflib|install-spec-stdlib|promote|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-canonical|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
+        return Err("usage: wrela-admit <admit|refute|admit-checker|admit-compiler|install-prooflib|install-spec-stdlib|promote|select|rollback|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-canonical|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
     };
     if first.starts_with("--") {
         return cmd_admit(args);
@@ -467,6 +468,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "install-prooflib" => cmd_install_prooflib(r),
         "install-spec-stdlib" => cmd_install_spec_stdlib(r),
         "promote" => cmd_promote(r),
+        "select" => cmd_select(r),
+        "rollback" => cmd_rollback(r),
         "recover" => cmd_recover(r, RecoverTarget::Auto),
         "recover-stdlib" => cmd_recover(r, RecoverTarget::SpecStdlib),
         "recover-prooflib" => cmd_recover(r, RecoverTarget::Prooflib),
@@ -661,10 +664,11 @@ fn cmd_verify_challenge(args: &[String]) -> Result<(), String> {
     ]);
     Ok(())
 }
+#[allow(clippy::too_many_arguments)]
 fn emit_app_json(
     out: &cas_write::AppAdmissionOutcome,
     bid: BehaviorId,
-    bin_d: Digest,
+    receipt: &AdmissionReceipt,
     kid: CoreKernelId,
     style: CompositionStyle,
     niche: NicheKey,
@@ -673,10 +677,52 @@ fn emit_app_json(
     let mut fields = vec![
         ("receipt_id", JsonValue::Str(out.receipt_id.to_hex())),
         ("behavior_id", JsonValue::Str(bid.to_hex())),
-        ("bin_digest", JsonValue::Str(bin_d.to_hex())),
+        (
+            "artifact_sha256",
+            JsonValue::Str(receipt.body.artifact_sha256.to_hex()),
+        ),
+        ("artifact_len", JsonValue::Uint(receipt.body.artifact_len)),
+        (
+            "target_id",
+            receipt
+                .body
+                .target_id
+                .map_or(JsonValue::Null, |t| JsonValue::Str(t.to_hex())),
+        ),
+        (
+            "execution_plan_id",
+            receipt
+                .body
+                .execution_plan_id
+                .map_or(JsonValue::Null, |e| JsonValue::Str(e.to_hex())),
+        ),
+        (
+            "memory_mode",
+            JsonValue::from(receipt.body.memory_mode.as_str()),
+        ),
+        (
+            "target_arch",
+            JsonValue::from(receipt.body.target_arch.as_str()),
+        ),
+        (
+            "isa_profile",
+            JsonValue::from(receipt.body.isa_profile.as_str()),
+        ),
+        (
+            "mem_profile",
+            JsonValue::from(receipt.body.mem_profile.as_str()),
+        ),
+        (
+            "artifact_format",
+            JsonValue::from(receipt.body.artifact_format.as_str()),
+        ),
         ("core_kernel_id", JsonValue::Str(kid.to_hex())),
         ("kernel_id", JsonValue::Str(kid.to_hex())),
         ("was_genesis", JsonValue::Bool(out.was_genesis)),
+        (
+            "index_record_digest",
+            JsonValue::Str(out.index_record_digest.to_hex()),
+        ),
         (
             "promoted_head_record",
             out.promoted_head_record
@@ -894,16 +940,19 @@ fn recompute_elab_witness_digest(
     Ok(h.finalize())
 }
 
-fn ensure_cas_persistence_supported_for_target(target: &str) -> Result<(), String> {
-    match target {
-        "rv64im" | "rv64im_zbb" | "rv64imv" | "rv64ima_zkr" => Ok(()),
-        "rv64im_standard_16m" | "rv64im_bulk_64m" => Err(format!(
-            ".cas/ persistence for target '{target}' is fail-closed until TargetId receipt binding and runtime profile selection are enabled; refusing to write '{target}' artifact into un-scoped .cas/heads/app/<behavior_id>"
-        )),
-        other => Err(format!(
-            "unsupported canonical RV64 target profile '{other}' for .cas/ persistence"
-        )),
+fn resolve_target_for_admission(
+    target: &str,
+    canon_mode: wrela_admit::canon_roundtrip::CanonMemoryMode,
+) -> Result<(TargetDescriptor, MemoryMode), String> {
+    let memory_mode = MemoryMode::from_canon(canon_mode)?;
+    let target_desc = TargetDescriptor::for_registered_target(target)?;
+    if target_desc.memory_mode != memory_mode {
+        return Err(format!(
+            "target '{target}' memory_mode '{}' != deploy memory_mode '{memory_mode}'",
+            target_desc.memory_mode
+        ));
     }
+    Ok((target_desc, memory_mode))
 }
 
 fn cmd_admit(args: &[String]) -> Result<(), String> {
@@ -1268,14 +1317,14 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
         ));
     }
     let style = CompositionStyle::parse(f.get("--composition-style").unwrap_or("standalone"))?;
-    let target_allows_zkr = dep.target.eq_ignore_ascii_case("rv64ima_zkr");
+    let (target_desc, _memory_mode) = resolve_target_for_admission(&dep.target, dep.memory_mode)?;
+    let target_allows_zkr = target_desc.allows_zkr();
     if f.has("--allow-zkr") && !target_allows_zkr {
         return Err(format!(
             "--allow-zkr is forbidden because deploy target '{}' does not authorize Zkr; use target rv64ima_zkr",
             dep.target
         ));
     }
-    ensure_cas_persistence_supported_for_target(&dep.target)?;
     let max_words = max_program_words_for_target(&dep.target).map_err(|e| e.to_string())?;
     let (bin_bytes, words) =
         read_program_file_for_limit(Path::new(f.req("--bin")?), target_allows_zkr, max_words)
@@ -1334,7 +1383,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             &lib_const_names,
         );
     let niche = classify_rv64_niche(&words, uses_std, style);
-    let (cone_id, tmods) = if uses_std && !lib_target_mods.is_empty() {
+    let (cone_id, tmods) = if !lib_target_mods.is_empty() {
         let mut merged: BTreeSet<String> = art.target_modules.iter().cloned().collect();
         merged.extend(lib_target_mods.iter().cloned());
         let cone = compute_target_cone_identity(&root, &merged.into_iter().collect::<Vec<_>>())
@@ -1351,42 +1400,42 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
         ),
         None => (verified.source_authority, false, None),
     };
+    let prooflib_deps: Vec<Digest> = std_d.into_iter().collect();
     let receipt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(bid),
-            deploy_id: Some(did),
-            core_kernel_id: kid,
-            target_cone_id: cone_id,
-            target_modules: tmods.clone(),
-            checker_mode: "root".into(),
-            sandboxed: art.verdict.sandboxed,
-            spec_digest: Some(verified.spec_sha256),
-            bin_digest: bin_d,
-            challenge_export_digest: Some(sha256(&art.challenge_export)),
-            proof_export_digest: Some(sha256(&art.solution_export)),
-            solution_source_digest: sol.as_ref().map(|s| sha256(s.as_bytes())),
-            stdlib_digest: std_d,
-            cost_bound: cost,
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            Some(did),
+            target_desc,
+            bin_d,
+            bin_bytes.len() as u64,
+            dep.max_effects,
+            kid,
+            cone_id,
+            tmods.clone(),
+            "root".into(),
+            art.verdict.sandboxed,
+            Some(verified.spec_sha256),
+            Some(sha256(&art.challenge_export)),
+            Some(sha256(&art.solution_export)),
+            sol.as_ref().map(|s| sha256(s.as_bytes())),
+            prooflib_deps,
+            cost,
             min_n,
-            representative_n: rep_n,
-            representative_cost: cost.eval(rep_n),
-            code_bytes: bin_bytes.len() as u64,
-            composition_style: style,
+            rep_n,
+            style,
             niche,
-            kernels_ok: art.verdict.kernels_ok as u64,
-            kernels_total: art.verdict.kernels_total as u64,
-            kernel_names: art
-                .verdict
+            art.verdict.kernels_ok as u64,
+            art.verdict.kernels_total as u64,
+            art.verdict
                 .kernel_details
                 .iter()
                 .map(|k| k.name.clone())
                 .collect(),
-            source_authority: Some(source_authority.into()),
-            checker_version: Some(wrela_admit::canon_roundtrip::CANON_CHECKER_VERSION),
-            authored_provenance: authored_provenance.clone(),
-        },
+            Some(source_authority.into()),
+            Some(wrela_admit::canon_roundtrip::CANON_CHECKER_VERSION),
+            authored_provenance.clone(),
+        ),
         ReceiptTelemetry::now(wall_ms),
     );
     let mut blobs: Vec<&[u8]> = vec![
@@ -1433,7 +1482,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     if let Some(ref prov) = authored_provenance {
         extra_fields.push(("provenance", prov.to_json()));
     }
-    emit_app_json(&out, bid, bin_d, kid, style, niche, extra_fields);
+    emit_app_json(&out, bid, &receipt, kid, style, niche, extra_fields);
     Ok(())
 }
 fn cmd_refute(args: &[String]) -> Result<(), String> {
@@ -1529,22 +1578,32 @@ fn cmd_refute(args: &[String]) -> Result<(), String> {
             kind: ReceiptKind::RefutationAdmission,
             behavior_id: Some(bid),
             deploy_id: None,
+            target_id: None,
+            target_descriptor: None,
+            execution_plan_id: None,
+            execution_plan: None,
+            memory_mode: MemoryMode::Private,
+            target_arch: String::new(),
+            isa_profile: String::new(),
+            mem_profile: String::new(),
+            artifact_format: "spec_source".into(),
+            artifact_sha256: verified.spec_sha256,
+            artifact_len: spec_bytes.len() as u64,
             core_kernel_id: kid,
             target_cone_id: art.target_cone_id,
             target_modules: art.target_modules.clone(),
             checker_mode: "root".into(),
             sandboxed: art.verdict.sandboxed,
             spec_digest: Some(verified.spec_sha256),
-            bin_digest: verified.spec_sha256,
             challenge_export_digest: Some(sha256(&art.challenge_export)),
             proof_export_digest: Some(sha256(&art.solution_export)),
             solution_source_digest: sol.as_ref().map(|s| sha256(s.as_bytes())),
-            stdlib_digest: std_d,
+            stdlib_digest: None,
+            prooflib_deps: std_d.into_iter().collect(),
             cost_bound: CostBound::zero(),
             min_n: 1,
             representative_n: 1,
             representative_cost: CostBound::zero().eval(1),
-            code_bytes: spec_bytes.len() as u64,
             composition_style: CompositionStyle::Standalone,
             niche,
             kernels_ok: art.verdict.kernels_ok as u64,
@@ -1652,7 +1711,7 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
         Some(sha256(&art.challenge_export)),
         Some(sha256(&art.solution_export)),
         Some(sha256(sol.as_bytes())),
-        None,
+        Vec::new(),
         cost,
         1,
         1,
@@ -1746,7 +1805,7 @@ fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
         Some(ch_d),
         Some(sol_d),
         Some(sha256(sol.as_bytes())),
-        None,
+        Vec::new(),
         cost,
         1,
         1,
@@ -2119,6 +2178,144 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
     ]);
     Ok(())
 }
+
+fn cmd_select(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(
+        args,
+        &[
+            "--behavior-id",
+            "--target",
+            "--target-id",
+            "--target-arch",
+            "--isa-profile",
+            "--mem-profile",
+            "--guest-abi",
+            "--obs-model",
+            "--memory-mode",
+            "--execution-plan-id",
+            "--execution-plan-kind",
+            "--deploy-id",
+            "--max-budget",
+            "--max-total-steps",
+            "--max-mem-bytes",
+            "--max-code-bytes",
+            "--receipt",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    let (root, cas, kid) = f.cas_env()?;
+    let bid = f.req_bid("--behavior-id")?;
+    let mut constraints = SelectionConstraints::default();
+    if let Some(t) = f.get("--target") {
+        if let Ok(tid) = TargetId::from_hex(t) {
+            constraints.target_id = Some(tid);
+        } else {
+            constraints.target_name = Some(t.to_string());
+        }
+    }
+    if let Some(tid) = f.get("--target-id") {
+        constraints.target_id =
+            Some(TargetId::from_hex(tid).map_err(|e| format!("invalid --target-id: {e}"))?);
+    }
+    constraints.target_arch = f.get("--target-arch").map(ToOwned::to_owned);
+    constraints.isa_profile = f.get("--isa-profile").map(ToOwned::to_owned);
+    constraints.mem_profile = f.get("--mem-profile").map(ToOwned::to_owned);
+    constraints.guest_abi = f.get("--guest-abi").map(ToOwned::to_owned);
+    constraints.obs_model = f.get("--obs-model").map(ToOwned::to_owned);
+    constraints.memory_mode = f.get("--memory-mode").map(ToOwned::to_owned);
+    if let Some(ep) = f.get("--execution-plan-id") {
+        constraints.execution_plan_id = Some(
+            ExecutionPlanId::from_hex(ep)
+                .map_err(|e| format!("invalid --execution-plan-id: {e}"))?,
+        );
+    }
+    constraints.execution_plan_kind = f.get("--execution-plan-kind").map(ToOwned::to_owned);
+    if let Some(did) = f.get("--deploy-id") {
+        constraints.deploy_id =
+            Some(DeployId::from_hex(did).map_err(|e| format!("invalid --deploy-id: {e}"))?);
+    }
+    if let Some(cb) = f.get("--max-budget") {
+        constraints.max_budget =
+            Some(CostBound::parse(cb).map_err(|e| format!("invalid --max-budget: {e}"))?);
+    }
+    if let Some(ms) = f.get("--max-total-steps") {
+        constraints.max_total_steps = Some(parse_u64(ms, "--max-total-steps")?);
+    }
+    if let Some(mm) = f.get("--max-mem-bytes") {
+        constraints.max_mem_bytes = Some(parse_u64(mm, "--max-mem-bytes")?);
+    }
+    if let Some(mc) = f.get("--max-code-bytes") {
+        constraints.max_code_bytes = Some(parse_u64(mc, "--max-code-bytes")?);
+    }
+    constraints.pinned_receipt_id = f.opt_digest("--receipt")?;
+
+    let sel = cas
+        .select_candidate(bid, &constraints, None, kid, Some(&root))
+        .map_err(|e| e.to_string())?;
+    println!("{}", sel.to_json().to_pretty_string());
+    Ok(())
+}
+
+fn cmd_rollback(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(
+        args,
+        &[
+            "--behavior-id",
+            "--target",
+            "--target-id",
+            "--receipt",
+            "--reason",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    let (root, cas, kid) = f.cas_env()?;
+    let bid = f.req_bid("--behavior-id")?;
+    let target_id = if let Some(tid_s) = f.get("--target-id") {
+        Some(TargetId::from_hex(tid_s).map_err(|e| format!("invalid --target-id: {e}"))?)
+    } else if let Some(t) = f.get("--target") {
+        if let Ok(tid) = TargetId::from_hex(t) {
+            Some(tid)
+        } else {
+            Some(TargetDescriptor::for_registered_target(t)?.target_id())
+        }
+    } else {
+        None
+    };
+    let receipt_id = f.opt_digest("--receipt")?;
+    let reason = f.get("--reason").unwrap_or("explicit operator rollback");
+    let out = cas_write::rollback_verified_app(
+        &cas,
+        bid,
+        target_id,
+        receipt_id,
+        kid,
+        Some(&root),
+        reason,
+    )
+    .map_err(|e| e.to_string())?;
+    print_json(vec![
+        ("behavior_id", JsonValue::Str(out.behavior_id.to_hex())),
+        ("target_id", JsonValue::Str(out.target_id.to_hex())),
+        (
+            "active_receipt_id",
+            JsonValue::Str(out.active_receipt_id.to_hex()),
+        ),
+        (
+            "previous_receipt_id",
+            JsonValue::Str(out.previous_receipt_id.to_hex()),
+        ),
+        (
+            "install_record_digest",
+            JsonValue::Str(out.install_record_digest.to_hex()),
+        ),
+        ("lineage_len", JsonValue::from(out.lineage_len)),
+    ]);
+    Ok(())
+}
 fn cmd_recover(args: &[String], target: RecoverTarget) -> Result<(), String> {
     let f = Flags::parse(
         args,
@@ -2204,7 +2401,7 @@ fn cmd_recover(args: &[String], target: RecoverTarget) -> Result<(), String> {
     } else {
         let bid = f.req_bid("--behavior-id")?;
         (
-            format!("app/{bid}"),
+            format!("candidates/{bid}"),
             cas_write::recover_app_head(
                 &cas,
                 bid,
@@ -2249,28 +2446,37 @@ mod tests {
     }
 
     #[test]
-    fn ensure_cas_persistence_fails_closed_for_extensible_rv64_profiles() {
-        for ok_target in ["rv64im", "rv64im_zbb", "rv64imv", "rv64ima_zkr"] {
+    fn resolve_target_for_admission_accepts_registered_profiles_and_rejects_unregistered_or_shared()
+    {
+        for ok_target in [
+            "rv64im",
+            "rv64im_zbb",
+            "rv64imv",
+            "rv64ima_zkr",
+            "rv64im_standard_16m",
+            "rv64im_bulk_64m",
+        ] {
+            let (td, mode) = resolve_target_for_admission(ok_target, CanonMemoryMode::Private)
+                .unwrap_or_else(|e| panic!("target '{ok_target}' must be registered: {e}"));
+            assert_eq!(mode, MemoryMode::Private);
+            assert!(td.validate_registered().is_ok());
             assert!(
-                ensure_cas_persistence_supported_for_target(ok_target).is_ok(),
-                "standard 64 KiB target '{ok_target}' must remain allowed"
+                resolve_target_for_admission(ok_target, CanonMemoryMode::SharedRegions).is_err(),
+                "shared_regions memory_mode must fail closed for '{ok_target}'"
             );
         }
-        for blocked_target in ["rv64im_standard_16m", "rv64im_bulk_64m"] {
-            let err = ensure_cas_persistence_supported_for_target(blocked_target)
-                .expect_err("16m/64m targets MUST fail closed before TargetId receipt binding");
+        for bad_target in ["wasm_int", "wasm_simd128", "x86_64", "unknown_isa"] {
+            let err = resolve_target_for_admission(bad_target, CanonMemoryMode::Private)
+                .expect_err("unrecognized target must fail closed");
             assert!(
-                err.contains("fail-closed")
-                    && err.contains("TargetId")
-                    && err.contains(blocked_target),
-                "unexpected diagnostic for '{blocked_target}': {err}"
+                err.contains("unrecognized") && err.contains(bad_target),
+                "unexpected diagnostic for '{bad_target}': {err}"
             );
         }
-        assert!(ensure_cas_persistence_supported_for_target("unknown_isa").is_err());
     }
 
     #[test]
-    fn cmd_admit_fails_closed_before_cas_write_for_16m_and_64m_profiles() {
+    fn cmd_admit_fails_closed_before_cas_write_for_unregistered_targets_and_shared_regions() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -2297,11 +2503,27 @@ mod tests {
         let beh_tlv = encode_beh_tlv(&beh);
         let bid = compute_behavior_id(&defaults, &beh_tlv, &[]);
 
-        for (target, max_mem_bytes) in [
-            ("rv64im_standard_16m", 16_777_216u64),
-            ("rv64im_bulk_64m", 67_108_864u64),
+        for (tag, target, mode_kw, mode_enum) in [
+            (
+                "unreg_wasm",
+                "wasm_int",
+                "private",
+                CanonMemoryMode::Private,
+            ),
+            (
+                "unreg_isa",
+                "unknown_isa",
+                "private",
+                CanonMemoryMode::Private,
+            ),
+            (
+                "shared_mem",
+                "rv64im",
+                "shared_regions",
+                CanonMemoryMode::SharedRegions,
+            ),
         ] {
-            let tmp = fresh_temp_dir(target);
+            let tmp = fresh_temp_dir(tag);
             let cas_dir = tmp.join("cas");
             let spec_src = format!(
                 concat!(
@@ -2316,12 +2538,12 @@ mod tests {
                     "  target {target};\n",
                     "  budget steps <= 0 / 1 * n + 0 * log2(n) + 0 * n ^ 2 + 100;\n",
                     "  max_effects <= 0;\n",
-                    "  max_mem_bytes <= {max_mem_bytes};\n",
-                    "  memory_mode private;\n",
+                    "  max_mem_bytes <= 65536;\n",
+                    "  memory_mode {mode_kw};\n",
                     "}}\n"
                 ),
                 target = target,
-                max_mem_bytes = max_mem_bytes
+                mode_kw = mode_kw
             );
             let dep = CanonDeploy {
                 checker_version: CANON_CHECKER_VERSION,
@@ -2334,8 +2556,8 @@ mod tests {
                     const_val: 100,
                 },
                 max_effects: 0,
-                max_mem_bytes,
-                memory_mode: CanonMemoryMode::Private,
+                max_mem_bytes: 65_536,
+                memory_mode: mode_enum,
                 extra_constraints: Vec::new(),
             };
             let dep_tlv = encode_dep_tlv(&dep);
@@ -2375,15 +2597,17 @@ mod tests {
                 root.display().to_string(),
             ];
             let err = cmd_admit(&args).expect_err(
-                "cmd_admit MUST fail closed on 16m/64m targets before TargetId receipt binding",
+                "cmd_admit MUST fail closed on unrecognized targets and shared_regions",
             );
             assert!(
-                err.contains("fail-closed") && err.contains("TargetId") && err.contains(target),
-                "unexpected cmd_admit error for '{target}': {err}"
+                err.contains("fail-closed")
+                    || err.contains("unsupported")
+                    || err.contains("unrecognized"),
+                "unexpected cmd_admit error for '{tag}': {err}"
             );
             assert!(
                 !cas_dir.exists(),
-                "cmd_admit must NOT create or write into .cas/ when failing closed on '{target}'"
+                "cmd_admit must NOT create or write into .cas/ when failing closed on '{tag}'"
             );
             let _ = fs::remove_dir_all(&tmp);
         }

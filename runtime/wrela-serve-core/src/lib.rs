@@ -36,10 +36,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wrela_admit::cas::{CasStore, CostBound, CostVec, reject_path_overlapping_cas};
+use wrela_admit::cas::{
+    CasStore, CostBound, CostVec, ExecutionPlanId, MemoryMode, SelectionConstraints, TargetId,
+    reject_path_overlapping_cas,
+};
 use wrela_admit::elf::{
-    EffectRecord, ElfMode, VerifiedRunOutput, run_ext_machine_qemu, run_machine_qemu_with_zkr,
-    run_verified_binary,
+    EffectRecord, ElfMode, Rv64ElfProfile, VerifiedRunOutput, run_ext_machine_qemu,
+    run_verified_binary_for_profile,
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
@@ -335,6 +338,10 @@ pub struct ServeCoreConfig {
     pub secret_base_fallback: Option<PathBuf>,
     pub allow_budget_mismatch: bool,
     pub receipt_id: Option<Digest>,
+    pub target_name: Option<String>,
+    pub target_id: Option<TargetId>,
+    pub memory_mode: Option<String>,
+    pub execution_plan_id: Option<ExecutionPlanId>,
     pub repo_root: Option<PathBuf>,
 }
 
@@ -533,6 +540,11 @@ pub struct ServeCoreRuntime {
     meta: MachineRuntimeMeta,
     manifest: CapabilityManifest,
     words: Vec<u32>,
+    elf_profile: Rv64ElfProfile,
+    target_id: TargetId,
+    execution_plan_id: ExecutionPlanId,
+    memory_mode: MemoryMode,
+    target_allows_zkr: bool,
     receipt_id: Digest,
     bin_digest: Digest,
     representative_cost: CostVec,
@@ -580,10 +592,19 @@ impl ServeCoreRuntime {
         validate_state: V,
     ) -> Result<Self, String> {
         let cas_root = cas.root();
+        let constraints = SelectionConstraints {
+            target_id: config.target_id,
+            target_name: config.target_name.clone(),
+            memory_mode: config.memory_mode.clone(),
+            execution_plan_id: config.execution_plan_id,
+            pinned_receipt_id: config.receipt_id,
+            ..SelectionConstraints::default()
+        };
         let verified = cas
-            .resolve_verified_app_binary(
+            .select_and_load_verified_executable(
                 meta.behavior_id,
-                config.receipt_id,
+                &constraints,
+                None,
                 kernel_id,
                 config.repo_root.as_deref(),
             )
@@ -593,6 +614,16 @@ impl ServeCoreRuntime {
                     meta.spec_name
                 )
             })?;
+        if verified.receipt.body.memory_mode != MemoryMode::Private
+            || !verified.execution_plan.is_supported_serial()
+        {
+            return Err(format!(
+                "verified receipt {} uses unsupported runtime contract (memory_mode='{}', plan_kind='{}')",
+                verified.receipt.receipt_id,
+                verified.receipt.body.memory_mode,
+                verified.execution_plan.kind
+            ));
+        }
         if !config.allow_budget_mismatch && verified.receipt.body.deploy_id != Some(meta.deploy_id)
         {
             return Err(format!(
@@ -804,12 +835,21 @@ impl ServeCoreRuntime {
             })
             .unwrap_or_default();
 
+        let target_allows_zkr = verified.target.allows_zkr();
+        let target_id = verified.target.target_id();
+        let execution_plan_id = verified.execution_plan.execution_plan_id();
+        let memory_mode = verified.receipt.body.memory_mode;
         Ok(Self {
             meta,
             manifest,
             words: verified.words,
+            elf_profile: verified.elf_profile,
+            target_id,
+            execution_plan_id,
+            memory_mode,
+            target_allows_zkr,
             receipt_id: verified.receipt.receipt_id,
-            bin_digest: verified.receipt.body.bin_digest,
+            bin_digest: verified.receipt.body.artifact_sha256,
             representative_cost: verified.receipt.body.representative_cost,
             cost_bound: verified.receipt.body.cost_bound,
             kernel_id,
@@ -853,6 +893,18 @@ impl ServeCoreRuntime {
     }
     pub fn receipt_id(&self) -> Digest {
         self.receipt_id
+    }
+    pub fn target_id(&self) -> TargetId {
+        self.target_id
+    }
+    pub fn execution_plan_id(&self) -> ExecutionPlanId {
+        self.execution_plan_id
+    }
+    pub fn memory_mode(&self) -> MemoryMode {
+        self.memory_mode
+    }
+    pub fn elf_profile(&self) -> Rv64ElfProfile {
+        self.elf_profile
     }
     pub fn bin_digest(&self) -> Digest {
         self.bin_digest
@@ -1195,6 +1247,13 @@ impl ServeCoreRuntime {
         let (out_w, max_e) = (self.meta.state_word_count, self.meta.max_effects);
         let mut in_w = self.regions.assemble_in_base(out_w, all_sec)?;
         if !self.meta.abi_secret_indices.is_empty() {
+            if self.elf_profile != Rv64ElfProfile::Standard64k {
+                in_w.fill(0);
+                return Err(format!(
+                    "extended secret-state ABI is only supported for Standard64k profile (got {:?})",
+                    self.elf_profile
+                ));
+            }
             let res = run_ext_machine_qemu(
                 &self.words,
                 &in_w,
@@ -1204,7 +1263,7 @@ impl ServeCoreRuntime {
                 self.meta.abi_secret_indices.len(),
                 max_e,
                 None,
-                self.meta.allow_zkr,
+                self.meta.allow_zkr || self.target_allows_zkr,
             );
             in_w.fill(0);
             let ext = res.map_err(|e| format!("verified binary execution failed: {e}"))?;
@@ -1217,28 +1276,24 @@ impl ServeCoreRuntime {
             )?;
             return Ok((ext.status, ext.reply, regs, ext.effects));
         }
-        let mut out = if self.meta.allow_zkr {
-            let r = run_machine_qemu_with_zkr(&self.words, &in_w, cmd, args, out_w, max_e, true);
-            in_w.fill(0);
+        let allow_zkr = self.meta.allow_zkr || self.target_allows_zkr;
+        let r = run_verified_binary_for_profile(
+            self.elf_profile,
+            &self.words,
+            &in_w,
+            ElfMode::Machine {
+                cmd,
+                args,
+                out_words: out_w,
+                max_effects: max_e,
+            },
+            allow_zkr,
+        );
+        in_w.fill(0);
+        let VerifiedRunOutput::Machine(mut out) =
             r.map_err(|e| format!("verified binary execution failed: {e}"))?
-        } else {
-            let r = run_verified_binary(
-                &self.words,
-                &in_w,
-                ElfMode::Machine {
-                    cmd,
-                    args,
-                    out_words: out_w,
-                    max_effects: max_e,
-                },
-            );
-            in_w.fill(0);
-            let VerifiedRunOutput::Machine(o) =
-                r.map_err(|e| format!("verified binary execution failed: {e}"))?
-            else {
-                unreachable!()
-            };
-            o
+        else {
+            unreachable!()
         };
         let regs = ServeRunRegions::split_state(&out.post_state, all_sec);
         if !all_sec.is_empty() {

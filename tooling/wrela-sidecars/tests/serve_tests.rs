@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wrela_admit::cas::{
-    AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound,
-    CostVec as AdmitCostVec, ReceiptBody, ReceiptKind, ReceiptTelemetry, classify_rv64_niche,
+    AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound, ReceiptBody,
+    ReceiptKind, ReceiptTelemetry, classify_rv64_niche,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::parse_json;
@@ -80,41 +80,36 @@ fn admit_test_machine(
 ) {
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(AdmitBehaviorId::new(wrela_admit::sha256::Digest(
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(AdmitBehaviorId::new(wrela_admit::sha256::Digest(
                 checked.behavior_id.0.0,
             ))),
-            deploy_id: Some(AdmitDeployId::new(wrela_admit::sha256::Digest(
+            Some(AdmitDeployId::new(wrela_admit::sha256::Digest(
                 checked.deploy_id.0.0,
             ))),
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".to_string(),
-            sandboxed: true,
-            spec_digest: Some(sha256(spec_bytes)),
-            bin_digest: sha256(&bin_bytes),
-            challenge_export_digest: None,
-            proof_export_digest: None,
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: AdmitCostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
-            min_n: checked.size_range().0,
-            representative_n: checked.representative_n(),
-            representative_cost: AdmitCostVec {
-                alu: 32,
-                mem: 16,
-                branch: 4,
-                mul_div: 0,
-            },
-            code_bytes: bin_bytes.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: vec![
+            wrela_admit::cas::TargetDescriptor::rv64im_default(),
+            sha256(&bin_bytes),
+            bin_bytes.len() as u64,
+            checked.max_effects(),
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".to_string(),
+            true,
+            Some(sha256(spec_bytes)),
+            None,
+            None,
+            None,
+            Vec::new(),
+            AdmitCostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
+            checked.size_range().0,
+            checked.representative_n(),
+            CompositionStyle::Standalone,
+            classify_rv64_niche(words, false, CompositionStyle::Standalone),
+            6,
+            6,
+            vec![
                 "Lean default".into(),
                 "Lean paranoid".into(),
                 "lean4lean".into(),
@@ -122,10 +117,10 @@ fn admit_test_machine(
                 "con-leche".into(),
                 "con-ron".into(),
             ],
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
+            None,
+            None,
+            None,
+        ),
         ReceiptTelemetry::now(1),
     );
     let write_obj = |b: &[u8]| {
@@ -178,11 +173,19 @@ fn admit_test_machine(
         None,
         "fixture archive",
     );
+    let mut idx = wrela_admit::cas::CandidateIndex::new(bid);
+    let entry = receipt
+        .body
+        .to_candidate_index_entry(receipt.receipt_id)
+        .unwrap();
+    idx.insert_candidate(entry.clone());
+    idx.set_active(&entry);
+    let ib = write_obj(&idx.to_json().to_canonical_string().into_bytes());
     write_head(
-        &wrela_admit::cas::HeadSlot::App(bid),
-        receipt.receipt_id,
+        &wrela_admit::cas::HeadSlot::Candidates(bid),
+        ib,
         None,
-        "fixture app",
+        "fixture candidates",
     );
 }
 

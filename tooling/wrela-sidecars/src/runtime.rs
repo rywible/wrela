@@ -762,6 +762,10 @@ impl ServeRuntime {
             secret_base_fallback: config.telemetry_dir.clone(),
             allow_budget_mismatch: config.allow_budget_mismatch,
             receipt_id: options.primary_receipt_id.map(spec_to_admit_digest),
+            target_name: None,
+            target_id: None,
+            memory_mode: None,
+            execution_plan_id: None,
             repo_root: options.repo_root.clone(),
         };
         let mut core = ServeCoreRuntime::load_with_validator(

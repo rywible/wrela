@@ -4,8 +4,12 @@
 
 mod libraries;
 mod records;
+mod selector;
+mod target;
 pub use self::libraries::*;
 pub use self::records::*;
+pub use self::selector::*;
+pub use self::target::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -17,7 +21,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
-use crate::elf::{decode_program_bytes, decode_program_bytes_with_zkr};
+use crate::elf::decode_program_bytes;
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{CoreKernelId, TargetConeId, target_cone_identity_digest};
 use crate::sha256::{BehaviorId, Digest, Hasher, sha256};
@@ -874,7 +878,7 @@ impl CasStore {
         if !hd.is_dir() {
             return Ok(out);
         }
-        for sub in ["app", "archive", "refutation", "checker"] {
+        for sub in ["candidates", "archive", "refutation", "checker"] {
             let p = hd.join(sub);
             if !p.is_dir() {
                 continue;
@@ -1268,7 +1272,7 @@ impl CasStore {
             match r.body.kind {
                 ReceiptKind::AppAdmission => {
                     let b = r.body.behavior_id.ok_or_else(berr)?;
-                    if !self.head_path(&HeadSlot::App(b)).is_file() {
+                    if !self.head_path(&HeadSlot::Candidates(b)).is_file() {
                         m_app.entry(b).or_default().push(r.receipt_id);
                     }
                     if !self.head_path(&HeadSlot::Archive(b)).is_file() {
@@ -1283,7 +1287,7 @@ impl CasStore {
                 }
                 ReceiptKind::CheckerAdmission => {
                     if !self
-                        .head_path(&HeadSlot::Checker(r.body.bin_digest))
+                        .head_path(&HeadSlot::Checker(r.body.artifact_sha256))
                         .is_file()
                     {
                         m_chk.push(r.receipt_id);
@@ -1307,14 +1311,14 @@ impl CasStore {
             }
         }
         for (slot, _) in &self.list_verified_heads_unlocked()? {
-            if let HeadSlot::App(b) = slot
+            if let HeadSlot::Candidates(b) = slot
                 && !self.head_path(&HeadSlot::Archive(*b)).is_file()
             {
                 m_arch.entry(*b).or_default();
             }
         }
         for (map, msg) in [
-            (m_app, "missing app head"),
+            (m_app, "missing candidate index head"),
             (m_arch, "missing archive head"),
             (m_ref, "missing refutation head"),
         ] {
@@ -1386,7 +1390,7 @@ impl CasStore {
     }
     fn check_app_head_not_orphaned(&self, bid: BehaviorId) -> Result<(), CasError> {
         let (a, ar) = (
-            self.head_path(&HeadSlot::App(bid)).is_file(),
+            self.head_path(&HeadSlot::Candidates(bid)).is_file(),
             self.head_path(&HeadSlot::Archive(bid)).is_file(),
         );
         if a && ar {
@@ -1402,13 +1406,13 @@ impl CasStore {
                 .map(|r| r.receipt_id)
                 .collect();
             return Err(CasError::RecoveryRequired {
-                reason: "archive head missing while app head exists".into(),
+                reason: "archive head missing while candidate index head exists".into(),
                 behavior_id: Some(bid),
                 orphan_receipts: o,
             });
         }
         self.check_slot_not_orphaned(
-            &HeadSlot::App(bid),
+            &HeadSlot::Candidates(bid),
             ReceiptKind::AppAdmission,
             |r| r.body.behavior_id == Some(bid),
             Some(bid),
@@ -1559,10 +1563,47 @@ impl CasStore {
         }
         self.verify_quorum(r)?;
         self.verify_receipt_objects(&r.body)?;
-        let bin = self.get_verified_object(r.body.bin_digest)?;
+        let bin = self.get_verified_object(r.body.artifact_sha256)?;
         let words = decode_program_bytes(&bin)
             .map_err(|e| CasError::InvalidInput(format!("corrupt {ctx} binary: {e}")))?;
         Ok((bin, words))
+    }
+    pub fn read_candidate_index(
+        &self,
+        bid: BehaviorId,
+    ) -> Result<Option<(Digest, usize, CandidateIndex)>, CasError> {
+        let _l = self.lock_shared()?;
+        self.read_candidate_index_unlocked(bid)
+    }
+    pub fn read_candidate_index_with_lock(
+        &self,
+        _l: &CasLockGuard,
+        bid: BehaviorId,
+    ) -> Result<Option<(Digest, usize, CandidateIndex)>, CasError> {
+        self.read_candidate_index_unlocked(bid)
+    }
+    fn read_candidate_index_unlocked(
+        &self,
+        bid: BehaviorId,
+    ) -> Result<Option<(Digest, usize, CandidateIndex)>, CasError> {
+        let slot = HeadSlot::Candidates(bid);
+        let Some(h) = self.read_head(&slot)? else {
+            return Ok(None);
+        };
+        let chain = self.verify_install_chain(&slot, h.record_digest)?;
+        let t = chain[0].1.target_digest;
+        let idx = CandidateIndex::from_json(&self.get_verified_json_object(t)?)
+            .map_err(|reason| CasError::CorruptRecord { digest: t, reason })?;
+        if idx.behavior_id != bid {
+            return Err(CasError::CorruptRecord {
+                digest: t,
+                reason: format!(
+                    "candidate index behavior_id ({}) != slot behavior_id ({bid})",
+                    idx.behavior_id
+                ),
+            });
+        }
+        Ok(Some((h.record_digest, chain.len(), idx)))
     }
     pub fn read_archive_with_lock(
         &self,
@@ -1599,7 +1640,7 @@ impl CasStore {
         self.check_slot_not_orphaned(
             &slot,
             ReceiptKind::CheckerAdmission,
-            |r| r.body.bin_digest == bin_digest,
+            |r| r.body.artifact_sha256 == bin_digest,
             None,
         )?;
         let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
@@ -1613,10 +1654,10 @@ impl CasStore {
                 continue;
             }
             let r = self.get_verified_receipt(rec.target_digest)?;
-            if r.body.bin_digest != bin_digest {
+            if r.body.artifact_sha256 != bin_digest {
                 return Err(CasError::CorruptReceipt {
                     path: self.receipt_path(r.receipt_id),
-                    reason: "checker bin_digest mismatch".into(),
+                    reason: "checker artifact_sha256 mismatch".into(),
                 });
             }
             let _ = self.verify_root_stage2_receipt(
@@ -1686,7 +1727,7 @@ impl CasStore {
                     reason: "compiler lineage target invalid".into(),
                 });
             }
-            if c.body.bin_digest == bin_digest {
+            if c.body.artifact_sha256 == bin_digest {
                 if rec.core_kernel_id != kid {
                     mismatch = Some(rec.core_kernel_id);
                     continue;
@@ -1711,6 +1752,393 @@ impl CasStore {
             what: format!("compiler {bin_digest} in lineage"),
         })
     }
+    fn verify_candidate_for_selection(
+        &self,
+        bid: BehaviorId,
+        rid: Digest,
+        constraints: &SelectionConstraints,
+        host_probe: Option<&dyn HostCapabilityProbe>,
+        kid: CoreKernelId,
+        root: Option<&Path>,
+    ) -> Result<Result<VerifiedCandidateLoad, RejectionReason>, CasError> {
+        let r = match self.get_verified_receipt(rid) {
+            Ok(r) => r,
+            Err(err @ (CasError::CorruptReceipt { .. } | CasError::CorruptObject { .. })) => {
+                return Err(err);
+            }
+            Err(e) => {
+                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                    e.to_string(),
+                )));
+            }
+        };
+        match self.verify_receipt_canonical_copy(&r) {
+            Ok(()) => {}
+            Err(err @ (CasError::CorruptReceipt { .. } | CasError::CorruptObject { .. })) => {
+                return Err(err);
+            }
+            Err(e) => {
+                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                    e.to_string(),
+                )));
+            }
+        }
+        if r.body.kind != ReceiptKind::AppAdmission || r.body.behavior_id != Some(bid) {
+            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                "receipt kind or behavior_id mismatch".into(),
+            )));
+        }
+        if r.body.core_kernel_id != kid {
+            return Ok(Err(RejectionReason::CoreKernelIdMismatch {
+                expected: kid,
+                actual: r.body.core_kernel_id,
+            }));
+        }
+        if let Err(err) = self.verify_receipt_target_cone(&r, root, "select_candidate") {
+            return Ok(Err(match err {
+                CasError::TargetConeIdMismatch {
+                    expected, actual, ..
+                } => RejectionReason::TargetConeIdMismatch { expected, actual },
+                other => RejectionReason::ReceiptVerificationFailed(other.to_string()),
+            }));
+        }
+        match self.verify_receipt_checker_trust(&r, Some(kid)) {
+            Ok(()) => {}
+            Err(
+                err @ (CasError::CorruptObject { .. }
+                | CasError::CorruptReceipt { .. }
+                | CasError::CorruptRecord { .. }
+                | CasError::CorruptHead { .. }),
+            ) => return Err(err),
+            Err(e) => {
+                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                    e.to_string(),
+                )));
+            }
+        }
+
+        let Some(tid) = r.body.target_id else {
+            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                "receipt missing target_id".into(),
+            )));
+        };
+        let Some(td) = r.body.target_descriptor.clone() else {
+            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                "receipt missing target_descriptor".into(),
+            )));
+        };
+        let Some(epid) = r.body.execution_plan_id else {
+            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                "receipt missing execution_plan_id".into(),
+            )));
+        };
+        let Some(ep) = r.body.execution_plan.clone() else {
+            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                "receipt missing execution_plan".into(),
+            )));
+        };
+
+        if ep.execution_plan_id() != epid {
+            return Ok(Err(RejectionReason::SubstitutedExecutionPlan(format!(
+                "execution_plan_id mismatch: receipt {epid} vs descriptor {}",
+                ep.execution_plan_id()
+            ))));
+        }
+        if ep.target_id != tid || ep.artifact_digest != r.body.artifact_sha256 {
+            return Ok(Err(RejectionReason::SubstitutedExecutionPlan(format!(
+                "execution plan target/artifact mismatch (plan target={} artifact={})",
+                ep.target_id, ep.artifact_digest
+            ))));
+        }
+        for &comp_rid in &ep.component_receipts {
+            if self.get_verified_receipt(comp_rid).is_err() {
+                return Ok(Err(RejectionReason::MissingComponentReceipt(comp_rid)));
+            }
+        }
+        if !ep.is_supported_serial() {
+            return Ok(Err(RejectionReason::UnsupportedExecutionPlan(format!(
+                "execution plan kind='{}' workers=({},{}) components={} is unsupported (only serial (1,1) permitted)",
+                ep.kind,
+                ep.worker_min,
+                ep.worker_max,
+                ep.component_receipts.len()
+            ))));
+        }
+        if let Err(msg) = ep.validate_serial(tid, r.body.artifact_sha256, &td) {
+            return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg)));
+        }
+
+        let elf_profile = match td.validate_registered() {
+            Ok(p) => p,
+            Err(m) => return Ok(Err(RejectionReason::UnrecognizedTarget(m))),
+        };
+
+        let entry = match r.body.to_candidate_index_entry(rid) {
+            Ok(e) => e,
+            Err(m) => return Ok(Err(RejectionReason::ReceiptVerificationFailed(m))),
+        };
+        if let Err(reason) = filter_index_entry(&entry, constraints, kid) {
+            return Ok(Err(reason));
+        }
+
+        if let Some(probe) = host_probe
+            && let Err(m) = probe.check_candidate(&td, &ep, &r.body)
+        {
+            return Ok(Err(RejectionReason::HostCapabilityRejected(m)));
+        }
+
+        let artifact_bytes = match self.get_verified_object(r.body.artifact_sha256) {
+            Ok(b) => b,
+            Err(err @ CasError::CorruptObject { .. }) => return Err(err),
+            Err(e) => {
+                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
+                    e.to_string(),
+                )));
+            }
+        };
+        if artifact_bytes.len() as u64 != r.body.artifact_len {
+            return Ok(Err(RejectionReason::ReceiptVerificationFailed(format!(
+                "artifact byte length ({}) != receipt artifact_len ({})",
+                artifact_bytes.len(),
+                r.body.artifact_len
+            ))));
+        }
+        let (_, words) = match td.decode_rv64_artifact(&artifact_bytes) {
+            Ok(x) => x,
+            Err(m) => return Ok(Err(RejectionReason::ReceiptVerificationFailed(m))),
+        };
+
+        Ok(Ok(VerifiedCandidateLoad {
+            receipt: r,
+            target: td,
+            execution_plan: ep,
+            artifact_bytes,
+            words,
+            elf_profile,
+        }))
+    }
+
+    /// Deterministic, fail-closed compatibility-aware candidate selector across all indexed
+    /// candidates for `bid`. Filters by ALL support constraints before Pareto/cost ranking
+    /// strictly within comparable `(TargetId, cost_model)` cells.
+    pub fn select_candidate(
+        &self,
+        bid: BehaviorId,
+        constraints: &SelectionConstraints,
+        host_probe: Option<&dyn HostCapabilityProbe>,
+        kid: CoreKernelId,
+        root: Option<&Path>,
+    ) -> Result<SelectionResult, CasError> {
+        let (res, _) = self.select_candidate_inner(bid, constraints, host_probe, kid, root)?;
+        Ok(res)
+    }
+
+    /// Selects the winning compatible candidate and loads its verified executable artifact.
+    pub fn select_and_load_verified_executable(
+        &self,
+        bid: BehaviorId,
+        constraints: &SelectionConstraints,
+        host_probe: Option<&dyn HostCapabilityProbe>,
+        kid: CoreKernelId,
+        root: Option<&Path>,
+    ) -> Result<VerifiedExecutable, CasError> {
+        let (_, exec) = self.select_candidate_inner(bid, constraints, host_probe, kid, root)?;
+        Ok(exec)
+    }
+
+    /// Compatibility-aware verified executable loader returning `(raw_bytes, TargetDescriptor, ReceiptBody)`
+    /// decoded up to `profile.max_program_words()`.
+    pub fn load_verified_executable(
+        &self,
+        bid: BehaviorId,
+        constraints: &SelectionConstraints,
+        kid: CoreKernelId,
+        root: Option<&Path>,
+    ) -> Result<(Vec<u8>, TargetDescriptor, ReceiptBody), CasError> {
+        let exec = self.select_and_load_verified_executable(bid, constraints, None, kid, root)?;
+        Ok((exec.artifact_bytes, exec.target, exec.receipt.body))
+    }
+
+    fn select_candidate_inner(
+        &self,
+        bid: BehaviorId,
+        constraints: &SelectionConstraints,
+        host_probe: Option<&dyn HostCapabilityProbe>,
+        kid: CoreKernelId,
+        root: Option<&Path>,
+    ) -> Result<(SelectionResult, VerifiedExecutable), CasError> {
+        let t0 = Instant::now();
+        let _l = self.lock_shared()?;
+        self.check_app_head_not_orphaned(bid)?;
+        let Some((record_digest, lineage_len, index)) = self.read_candidate_index_unlocked(bid)?
+        else {
+            return Err(CasError::NotFound {
+                what: format!("verified candidate index for behavior {bid}"),
+            });
+        };
+
+        // Pre-validate globally unsupported constraint values so zero candidates match fail-closed
+        // with explicit structured rejection reasons.
+        let global_rejection: Option<RejectionReason> = if let Some(ref mm) =
+            constraints.memory_mode
+        {
+            MemoryMode::parse(mm)
+                .err()
+                .map(RejectionReason::UnsupportedMemoryMode)
+        } else if let Some(ref pk) = constraints.execution_plan_kind
+            && pk != EXEC_PLAN_KIND_SERIAL
+        {
+            Some(RejectionReason::UnsupportedExecutionPlan(format!(
+                "requested execution plan kind '{pk}' is unsupported (only '{EXEC_PLAN_KIND_SERIAL}' permitted)"
+            )))
+        } else if let Some(ref tn) = constraints.target_name {
+            TargetDescriptor::for_registered_target(tn)
+                .err()
+                .map(RejectionReason::UnrecognizedTarget)
+        } else {
+            None
+        };
+
+        let evaluated_count = index.candidates.len();
+        let active_set = index.active_receipt_ids();
+        let mut rejected: Vec<RejectedCandidate> = Vec::new();
+
+        if let Some(reason) = global_rejection {
+            for entry in index.candidates.values() {
+                rejected.push(RejectedCandidate {
+                    receipt_id: entry.receipt_id,
+                    target_id: Some(entry.target_id),
+                    reason: reason.clone(),
+                });
+            }
+            return Err(CasError::SelectionFailed {
+                behavior_id: bid,
+                reason: reason.to_string(),
+                rejected,
+            });
+        }
+
+        if let Some(pinned) = constraints.pinned_receipt_id
+            && !index.candidates.contains_key(&pinned)
+        {
+            for entry in index.candidates.values() {
+                rejected.push(RejectedCandidate {
+                    receipt_id: entry.receipt_id,
+                    target_id: Some(entry.target_id),
+                    reason: RejectionReason::NotPinnedReceipt,
+                });
+            }
+            return Err(CasError::NotFound {
+                what: format!("pinned receipt {pinned} in candidate index for behavior {bid}"),
+            });
+        }
+
+        // Step 1: filter all candidates by support constraints BEFORE ranking.
+        let mut passed_filter: Vec<(&CandidateIndexEntry, bool)> = Vec::new();
+        for entry in index.candidates.values() {
+            match filter_index_entry(entry, constraints, kid) {
+                Ok(()) => {
+                    let is_active = active_set.contains(&entry.receipt_id);
+                    passed_filter.push((entry, is_active));
+                }
+                Err(reason) => {
+                    rejected.push(RejectedCandidate {
+                        receipt_id: entry.receipt_id,
+                        target_id: Some(entry.target_id),
+                        reason,
+                    });
+                }
+            }
+        }
+
+        // Step 2: deterministic ranking strictly within comparable `(TargetId, cost_model)` cells
+        // (with scoped active winners preferred over inactive candidates).
+        passed_filter.sort_by(|a, b| cmp_compatible_entries(*a, *b));
+
+        // Step 3: cryptographically verify the top-ranked candidate(s) and check host probe.
+        // Corruption / tampering of a verified object or receipt in .cas/ ALWAYS fails closed
+        // immediately (never silently downgrading to an older candidate).
+        let total_filter_passed = passed_filter.len();
+        let mut extra_rejected = 0usize;
+        for (entry, is_active) in passed_filter {
+            match self.verify_candidate_for_selection(
+                bid,
+                entry.receipt_id,
+                constraints,
+                host_probe,
+                kid,
+                root,
+            )? {
+                Ok(VerifiedCandidateLoad {
+                    receipt,
+                    target,
+                    execution_plan,
+                    artifact_bytes,
+                    words,
+                    elf_profile,
+                }) => {
+                    let selected = SelectedCandidate {
+                        receipt_id: receipt.receipt_id,
+                        target_id: target.target_id(),
+                        execution_plan_id: execution_plan.execution_plan_id(),
+                        memory_mode: receipt.body.memory_mode,
+                        target_arch: receipt.body.target_arch.clone(),
+                        isa_profile: receipt.body.isa_profile.clone(),
+                        mem_profile: receipt.body.mem_profile.clone(),
+                        artifact_format: receipt.body.artifact_format.clone(),
+                        cost_model: target.cost_model.clone(),
+                        artifact_sha256: receipt.body.artifact_sha256,
+                        artifact_len: receipt.body.artifact_len,
+                        is_scoped_active: is_active,
+                        record_digest,
+                        lineage_len,
+                    };
+                    let sel_res = SelectionResult {
+                        behavior_id: bid,
+                        selected,
+                        evaluated_count,
+                        compatible_count: total_filter_passed.saturating_sub(extra_rejected),
+                        rejected,
+                        elapsed_us: t0.elapsed().as_micros() as u64,
+                    };
+                    let exec = VerifiedExecutable {
+                        receipt,
+                        target,
+                        execution_plan,
+                        record_digest,
+                        lineage_len,
+                        artifact_bytes,
+                        words,
+                        elf_profile,
+                    };
+                    return Ok((sel_res, exec));
+                }
+                Err(reason) => {
+                    extra_rejected += 1;
+                    rejected.push(RejectedCandidate {
+                        receipt_id: entry.receipt_id,
+                        target_id: Some(entry.target_id),
+                        reason,
+                    });
+                }
+            }
+        }
+
+        let summary = if let Some(first) = rejected.first() {
+            format!(
+                "zero compatible verified candidates (e.g. {})",
+                first.reason
+            )
+        } else {
+            "candidate index contains zero candidates".into()
+        };
+        Err(CasError::SelectionFailed {
+            behavior_id: bid,
+            reason: summary,
+            rejected,
+        })
+    }
+
     pub fn resolve_verified_app_binary(
         &self,
         bid: BehaviorId,
@@ -1718,114 +2146,55 @@ impl CasStore {
         kid: CoreKernelId,
         root: Option<&Path>,
     ) -> Result<VerifiedExecutable, CasError> {
-        let _l = self.lock_shared()?;
-        self.check_app_head_not_orphaned(bid)?;
-        let app_slot = HeadSlot::App(bid);
-        let app_head = self
-            .read_head(&app_slot)?
-            .ok_or_else(|| CasError::NotFound {
-                what: format!("verified app head {bid}"),
-            })?;
-        let app_c = self.verify_install_chain(&app_slot, app_head.record_digest)?;
-        let (rd, llen, rid, hcone) = match specific {
-            None => {
-                let hr = &app_c[0].1;
-                if hr.core_kernel_id != kid {
-                    return Err(CasError::CoreKernelIdMismatch {
-                        expected: kid,
-                        actual: hr.core_kernel_id,
-                        context: format!("app head {bid}"),
-                    });
-                }
-                (
-                    app_c[0].0,
-                    app_c.len(),
-                    hr.target_digest,
-                    Some(hr.target_cone_id),
-                )
-            }
-            Some(req) => {
-                if let Some((rd, rec)) = app_c.iter().find(|(_, r)| r.target_digest == req) {
-                    if rec.core_kernel_id != kid {
-                        return Err(CasError::CoreKernelIdMismatch {
-                            expected: kid,
-                            actual: rec.core_kernel_id,
-                            context: "lineage".into(),
-                        });
-                    }
-                    (*rd, app_c.len(), req, Some(rec.target_cone_id))
-                } else {
-                    let ah = self.read_head(&HeadSlot::Archive(bid))?.ok_or_else(|| {
-                        CasError::NotFound {
-                            what: format!("archive for {bid}"),
-                        }
-                    })?;
-                    let ar =
-                        &self.verify_install_chain(&HeadSlot::Archive(bid), ah.record_digest)?[0].1;
-                    if ar.core_kernel_id != kid {
-                        return Err(CasError::CoreKernelIdMismatch {
-                            expected: kid,
-                            actual: ar.core_kernel_id,
-                            context: "archive".into(),
-                        });
-                    }
-                    if !MapElitesArchive::from_json(
-                        &self.get_verified_json_object(ar.target_digest)?,
-                    )
-                    .map_err(|reason| CasError::CorruptRecord {
-                        digest: ar.target_digest,
-                        reason,
-                    })?
-                    .referenced_receipts()
-                    .contains(&req)
-                    {
-                        return Err(CasError::NotFound {
-                            what: format!("receipt {req} in lineage/archive"),
-                        });
-                    }
-                    (ah.record_digest, app_c.len(), req, None)
-                }
-            }
+        let constraints = SelectionConstraints {
+            pinned_receipt_id: specific,
+            ..SelectionConstraints::default()
         };
-        let r = self.get_verified_receipt(rid)?;
-        self.verify_receipt_canonical_copy(&r)?;
-        if r.body.kind != ReceiptKind::AppAdmission || r.body.behavior_id != Some(bid) {
-            return Err(CasError::CorruptReceipt {
-                path: self.receipt_path(rid),
-                reason: "behavior_id mismatch".into(),
-            });
+        match self.select_and_load_verified_executable(bid, &constraints, None, kid, root) {
+            Ok(exec) => Ok(exec),
+            Err(CasError::SelectionFailed {
+                rejected,
+                behavior_id,
+                reason,
+            }) => {
+                // Surface specific CoreKernelIdMismatch / TargetConeIdMismatch directly when all
+                // rejections share that root cause, preserving crisp diagnostics for callers.
+                if let Some(first) = rejected.first() {
+                    match &first.reason {
+                        RejectionReason::CoreKernelIdMismatch { expected, actual } => {
+                            return Err(CasError::CoreKernelIdMismatch {
+                                expected: *expected,
+                                actual: *actual,
+                                context: format!("candidate index for behavior {behavior_id}"),
+                            });
+                        }
+                        RejectionReason::TargetConeIdMismatch { expected, actual } => {
+                            return Err(CasError::TargetConeIdMismatch {
+                                expected: *expected,
+                                actual: *actual,
+                                target_modules: Vec::new(),
+                                context: format!("candidate index for behavior {behavior_id}"),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                Err(CasError::SelectionFailed {
+                    behavior_id,
+                    reason,
+                    rejected,
+                })
+            }
+            Err(other) => Err(other),
         }
-        if r.body.core_kernel_id != kid {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: kid,
-                actual: r.body.core_kernel_id,
-                context: "receipt".into(),
-            });
-        }
-        if let Some(hc) = hcone
-            && r.body.target_cone_id != hc
-        {
-            return Err(CasError::TargetConeIdMismatch {
-                expected: hc,
-                actual: r.body.target_cone_id,
-                target_modules: r.body.target_modules.clone(),
-                context: "receipt".into(),
-            });
-        }
-        self.verify_receipt_target_cone(&r, root, "receipt")?;
-        self.verify_receipt_checker_trust(&r, Some(kid))?;
-        let bin_bytes = self.get_verified_object(r.body.bin_digest)?;
-        let words = decode_program_bytes_with_zkr(
-            &bin_bytes,
-            r.body.niche.isa_profile == IsaProfile::Rv64ImaZkr,
-        )
-        .map_err(|e| CasError::InvalidInput(e.to_string()))?;
-        Ok(VerifiedExecutable {
-            receipt: r,
-            record_digest: rd,
-            lineage_len: llen,
-            bin_bytes,
-            words,
-        })
     }
+}
+
+struct VerifiedCandidateLoad {
+    receipt: AdmissionReceipt,
+    target: TargetDescriptor,
+    execution_plan: ExecutionPlanDescriptor,
+    artifact_bytes: Vec<u8>,
+    words: Vec<u32>,
+    elf_profile: crate::elf::Rv64ElfProfile,
 }

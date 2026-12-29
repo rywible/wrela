@@ -143,20 +143,26 @@ fn fix_admit_app(
         TargetConeId::empty(),
         "fixture archive",
     );
-    let app_slot = HeadSlot::App(bid);
-    let prev = store.read_head(&app_slot).unwrap().map(|h| h.record_digest);
-    match prev {
-        Some(p) if !update_app_head => p,
-        prev_opt => fix_write_head(
-            store,
-            &app_slot,
-            rid,
-            prev_opt,
-            r.body.core_kernel_id,
-            r.body.target_cone_id,
-            "fixture app",
-        ),
+    let cand_slot = HeadSlot::Candidates(bid);
+    let (prev, mut idx) = match store.read_candidate_index(bid).unwrap() {
+        Some((rd, _, idx)) => (Some(rd), idx),
+        None => (None, CandidateIndex::new(bid)),
+    };
+    let entry = r.body.to_candidate_index_entry(rid).unwrap();
+    idx.insert_candidate(entry.clone());
+    if update_app_head || idx.active_for_scope(&entry.scope_key()).is_none() {
+        idx.set_active(&entry);
     }
+    let idx_blob = fix_put_obj(store, &idx.to_json().to_canonical_string().into_bytes());
+    fix_write_head(
+        store,
+        &cand_slot,
+        idx_blob,
+        prev,
+        r.body.core_kernel_id,
+        r.body.target_cone_id,
+        "fixture candidates",
+    )
 }
 
 fn fix_admit_compiler(
@@ -206,45 +212,36 @@ fn make_app_receipt_with_cone(
     let bin_bytes = encode_program_bytes(words);
     let spec_bytes = b"spec demo {}".to_vec();
     let proof_bytes = b"{\"export\":1}".to_vec();
-    let body = ReceiptBody {
-        schema_version: 1,
-        kind: ReceiptKind::AppAdmission,
-        behavior_id: Some(bid),
-        deploy_id: Some(DeployId::new(sha256(b"deploy"))),
+    let body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(bid),
+        Some(DeployId::new(sha256(b"deploy"))),
+        TargetDescriptor::rv64im_default(),
+        sha256(&bin_bytes),
+        bin_bytes.len() as u64,
+        0,
         core_kernel_id,
         target_cone_id,
         target_modules,
-        checker_mode: "root".to_string(),
-        sandboxed: true,
-        spec_digest: Some(sha256(&spec_bytes)),
-        bin_digest: sha256(&bin_bytes),
-        challenge_export_digest: None,
-        proof_export_digest: Some(sha256(&proof_bytes)),
-        solution_source_digest: None,
-        stdlib_digest: None,
-        cost_bound: CostBound::from_linear(
-            0,
-            cost.alu,
-            0,
-            cost.mem,
-            0,
-            cost.branch,
-            0,
-            cost.mul_div,
-        ),
-        min_n: 1,
-        representative_n: 1,
-        representative_cost: cost,
-        code_bytes: bin_bytes.len() as u64,
-        composition_style: CompositionStyle::Standalone,
-        niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-        kernels_ok: 6,
-        kernels_total: 6,
-        kernel_names: six_kernels(),
-        source_authority: None,
-        checker_version: None,
-        authored_provenance: None,
-    };
+        "root".to_string(),
+        true,
+        Some(sha256(&spec_bytes)),
+        None,
+        Some(sha256(&proof_bytes)),
+        None,
+        Vec::new(),
+        CostBound::from_linear(0, cost.alu, 0, cost.mem, 0, cost.branch, 0, cost.mul_div),
+        1,
+        1,
+        CompositionStyle::Standalone,
+        classify_rv64_niche(words, false, CompositionStyle::Standalone),
+        6,
+        6,
+        six_kernels(),
+        None,
+        None,
+        None,
+    );
     (
         AdmissionReceipt::new(body, ReceiptTelemetry::now(12)),
         vec![bin_bytes, spec_bytes, proof_bytes],
@@ -306,18 +303,21 @@ fn install_chain_tamper_detection_and_recovery_guard_via_wrela_admit() {
         String::from_utf8_lossy(&prom_out.stderr)
     );
 
-    let head2 = store.read_head(&HeadSlot::App(bid)).unwrap().unwrap();
-    let chain = store
-        .verify_install_chain(&HeadSlot::App(bid), head2.record_digest)
+    let head2 = store
+        .read_head(&HeadSlot::Candidates(bid))
+        .unwrap()
         .unwrap();
-    assert_eq!(chain.len(), 2);
+    let chain = store
+        .verify_install_chain(&HeadSlot::Candidates(bid), head2.record_digest)
+        .unwrap();
+    assert_eq!(chain.len(), 3);
     assert_eq!(chain[0].1.prev_record_digest, Some(chain[1].0));
 
     let exec = store
         .resolve_verified_app_binary(bid, None, kid, Some(&root))
         .unwrap();
     assert_eq!(exec.words, vec![0x0020_0513, 0x0000_8067]);
-    assert_eq!(exec.lineage_len, 2);
+    assert_eq!(exec.lineage_len, 3);
 
     let stale_kid = CoreKernelId::new(sha256(b"kernel_other"));
     assert!(matches!(
@@ -326,7 +326,7 @@ fn install_chain_tamper_detection_and_recovery_guard_via_wrela_admit() {
     ));
 
     // Tampering with verified object, historical InstallRecord, or head fails closed.
-    let bin_path = store.object_path(r2.body.bin_digest);
+    let bin_path = store.object_path(r2.body.artifact_sha256);
     let orig_bytes = fs::read(&bin_path).unwrap();
     fs::write(&bin_path, b"TAMPERED").unwrap();
     assert!(matches!(
@@ -344,7 +344,7 @@ fn install_chain_tamper_detection_and_recovery_guard_via_wrela_admit() {
     ));
     fs::write(&genesis_rec_path, &orig_genesis).unwrap();
 
-    let head_path = store.head_path(&HeadSlot::App(bid));
+    let head_path = store.head_path(&HeadSlot::Candidates(bid));
     let orig_head = fs::read(&head_path).unwrap();
     fs::write(
         &head_path,
@@ -398,8 +398,8 @@ fn install_chain_tamper_detection_and_recovery_guard_via_wrela_admit() {
     assert!(!sneaky_arch.status.success());
     assert!(String::from_utf8_lossy(&sneaky_arch.stderr).contains("--force-rollback"));
 
-    // Deleting app head triggers RecoveryRequired, restored cleanly by `wrela-admit recover`.
-    fs::remove_file(store.head_path(&HeadSlot::App(bid))).unwrap();
+    // Deleting candidate index head triggers RecoveryRequired, restored cleanly by `wrela-admit recover`.
+    fs::remove_file(store.head_path(&HeadSlot::Candidates(bid))).unwrap();
     assert!(matches!(
         store.check_recovery_invariant(),
         Err(CasError::RecoveryRequired { .. })
@@ -551,41 +551,36 @@ fn bare_rel_atomic_write_stdlib_validation_and_compiler_transitive_trust() {
         let ch = format!("{{\"ch\":\"{tag}\"}}\n").into_bytes();
         let pf = format!("{{\"pf\":\"{tag}\"}}\n").into_bytes();
         let rcpt = AdmissionReceipt::new(
-            ReceiptBody {
-                schema_version: 1,
-                kind: ReceiptKind::CompilerAdmission,
-                behavior_id: None,
-                deploy_id: None,
-                core_kernel_id: kid,
-                target_cone_id: TargetConeId::empty(),
-                target_modules: Vec::new(),
-                checker_mode: "root".into(),
-                sandboxed: true,
-                spec_digest: None,
-                bin_digest: sha256(&bin),
-                challenge_export_digest: Some(sha256(&ch)),
-                proof_export_digest: Some(sha256(&pf)),
-                solution_source_digest: None,
-                stdlib_digest: None,
-                cost_bound: CostBound::from_linear(0, 8, 0, 0, 0, 1, 0, 0),
-                min_n: 1,
-                representative_n: 1,
-                representative_cost: CostVec {
-                    alu: 8,
-                    mem: 0,
-                    branch: 1,
-                    mul_div: 0,
-                },
-                code_bytes: bin.len() as u64,
-                composition_style: CompositionStyle::Standalone,
-                niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-                kernels_ok: 6,
-                kernels_total: 6,
-                kernel_names: six_kernels(),
-                source_authority: None,
-                checker_version: None,
-                authored_provenance: None,
-            },
+            ReceiptBody::executable_rv64(
+                ReceiptKind::CompilerAdmission,
+                None,
+                None,
+                TargetDescriptor::rv64im_default(),
+                sha256(&bin),
+                bin.len() as u64,
+                0,
+                kid,
+                TargetConeId::empty(),
+                Vec::new(),
+                "root".into(),
+                true,
+                None,
+                Some(sha256(&ch)),
+                Some(sha256(&pf)),
+                None,
+                Vec::new(),
+                CostBound::from_linear(0, 8, 0, 0, 0, 1, 0, 0),
+                1,
+                1,
+                CompositionStyle::Standalone,
+                classify_rv64_niche(words, false, CompositionStyle::Standalone),
+                6,
+                6,
+                six_kernels(),
+                None,
+                None,
+                None,
+            ),
             ReceiptTelemetry::now(1),
         );
         (rcpt, bin, ch, pf)
@@ -604,41 +599,36 @@ fn bare_rel_atomic_write_stdlib_validation_and_compiler_transitive_trust() {
     let app_bin = encode_program_bytes(&app_words);
     let app_spec = b"spec s { input xs: Array<U64>[1..4] output y: U64 ensure y == 2 }\n".to_vec();
     let app_rcpt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(bid),
-            deploy_id: Some(DeployId::new(sha256(b"dep"))),
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: format!("compiler:{}", c1.body.bin_digest),
-            sandboxed: true,
-            spec_digest: Some(sha256(&app_spec)),
-            bin_digest: sha256(&app_bin),
-            challenge_export_digest: None,
-            proof_export_digest: None,
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
-            min_n: 1,
-            representative_n: 4,
-            representative_cost: CostVec {
-                alu: 4,
-                mem: 0,
-                branch: 1,
-                mul_div: 0,
-            },
-            code_bytes: app_bin.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(&app_words, false, CompositionStyle::Standalone),
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: six_kernels(),
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            Some(DeployId::new(sha256(b"dep"))),
+            TargetDescriptor::rv64im_default(),
+            sha256(&app_bin),
+            app_bin.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            format!("compiler:{}", c1.body.artifact_sha256),
+            true,
+            Some(sha256(&app_spec)),
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 4, 0, 0, 0, 1, 0, 0),
+            1,
+            4,
+            CompositionStyle::Standalone,
+            classify_rv64_niche(&app_words, false, CompositionStyle::Standalone),
+            6,
+            6,
+            six_kernels(),
+            None,
+            None,
+            None,
+        ),
         ReceiptTelemetry::now(1),
     );
     fix_admit_app(&store, &app_rcpt, &[app_bin, app_spec], true);

@@ -61,8 +61,12 @@ SUBCOMMANDS:
   admit-compiler --bin <C.bin> --cost <bound> --solution-lean <file>
         [--name <name>] [--cas <dir>] [--root <dir>] [--json]
       Verify a Stage-2 self-hosted compiler (CompilerSound) across 6/6 kernels and admit into .cas/heads/compiler.
-  promote --spec <spec.wrela> --receipt <digest> [--critic-eval <eval.json>] [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
-      Promote a verified receipt to .cas/heads/app/<behavior_id> under monotone dominance (and optional statistical critic gate).
+  promote (--spec <spec.wrela> | --behavior <bid>) --receipt <digest> [--critic-eval <eval.json>] [--strict-5d] [--cas <dir>] [--root <dir>] [--json]
+      Promote a verified receipt within its (TargetId, plan_kind, MemoryMode) scope under monotone dominance.
+  select (--behavior <bid> | --spec <spec.wrela>) [--target <name_or_id>] [--target-arch <arch>] [--isa-profile <isa>] [--mem-profile <mem>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--max-budget <bound>] [--receipt <digest>] [--cas <dir>] [--root <dir>] [--json]
+      Deterministically select a compatible verified candidate (or report explicit per-candidate rejection reasons fail-closed).
+  rollback (--behavior <bid> | --spec <spec.wrela>) (--target <name_or_id> | --receipt <digest>) [--reason <text>] [--cas <dir>] [--root <dir>] [--json]
+      Roll back the active winner for a compatibility scope while preserving the full hash-chained install history.
   run --spec <spec.wrela> [--receipt <digest>]
       (--input <csv> [--input2 <csv>] | --inputs <a;b;...> | --state <csv>)
       [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]

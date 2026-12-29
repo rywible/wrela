@@ -13,7 +13,9 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use wrela_admit::cas::CasStore;
-use wrela_admit::elf::{ElfMode, VerifiedRunOutput, read_program_file, run_verified_binary};
+use wrela_admit::elf::{
+    ElfMode, VerifiedRunOutput, read_program_file, run_verified_binary_for_profile,
+};
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_spec_digest};
@@ -678,7 +680,8 @@ fn run_dst_with_repo_root(
         };
 
         let pre_state = state.clone();
-        let run_out = run_verified_binary(
+        let run_out = run_verified_binary_for_profile(
+            verified.elf_profile,
             &verified.words,
             &pre_state,
             ElfMode::Machine {
@@ -687,6 +690,7 @@ fn run_dst_with_repo_root(
                 out_words: state_word_count,
                 max_effects,
             },
+            verified.target.allows_zkr(),
         )
         .map_err(|e| format!("DST tick {tick} QEMU/ABI failure: {e}"))?;
 

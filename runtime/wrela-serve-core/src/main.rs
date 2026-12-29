@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use wrela_admit::cas::{CasStore, reject_path_overlapping_cas};
+use wrela_admit::cas::{CasStore, ExecutionPlanId, TargetId, reject_path_overlapping_cas};
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_admit::sha256::Digest;
 use wrela_serve_core::{
@@ -38,12 +38,14 @@ fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         eprintln!(
-            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--state-file <json>] [--init-state <csv>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
+            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--target <name>] [--target-id <hex>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--state-file <json>] [--init-state <csv>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
         );
         return Ok(());
     }
     let (mut meta_path, mut caps_path, mut cas_dir, mut root_dir) = (None, None, None, None);
     let (mut kid_hex, mut receipt_hex, mut state_file, mut init_csv) = (None, None, None, None);
+    let (mut target_name, mut target_id_hex, mut memory_mode, mut execution_plan_id_hex) =
+        (None, None, None, None);
     let (mut out_log, mut events_path, mut tcp_addr, mut max_events) = (None, None, None, None);
     let (mut s_tcps, mut s_unixs, mut s_pipes, mut sec_fields) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -73,6 +75,10 @@ fn run(args: &[String]) -> Result<(), String> {
             "--root" => root_dir = Some(PathBuf::from(val(&mut i)?)),
             "--kernel-id" => kid_hex = Some(val(&mut i)?),
             "--receipt" => receipt_hex = Some(val(&mut i)?),
+            "--target" => target_name = Some(val(&mut i)?),
+            "--target-id" => target_id_hex = Some(val(&mut i)?),
+            "--memory-mode" => memory_mode = Some(val(&mut i)?),
+            "--execution-plan-id" => execution_plan_id_hex = Some(val(&mut i)?),
             "--state-file" => state_file = Some(PathBuf::from(val(&mut i)?)),
             "--init-state" => init_csv = Some(val(&mut i)?),
             "--out-log" => out_log = Some(PathBuf::from(val(&mut i)?)),
@@ -139,6 +145,16 @@ fn run(args: &[String]) -> Result<(), String> {
         .as_deref()
         .map(|h| Digest::from_hex(h).map_err(|e| format!("invalid --receipt: {e}")))
         .transpose()?;
+    let target_id = target_id_hex
+        .as_deref()
+        .map(|h| TargetId::from_hex(h).map_err(|e| format!("invalid --target-id: {e}")))
+        .transpose()?;
+    let execution_plan_id = execution_plan_id_hex
+        .as_deref()
+        .map(|h| {
+            ExecutionPlanId::from_hex(h).map_err(|e| format!("invalid --execution-plan-id: {e}"))
+        })
+        .transpose()?;
     let init_state = init_csv.as_deref().map(parse_u64_csv).transpose()?;
 
     let mut rt = ServeCoreRuntime::load(
@@ -153,6 +169,10 @@ fn run(args: &[String]) -> Result<(), String> {
             secret_base_fallback: None,
             allow_budget_mismatch: allow_bm,
             receipt_id,
+            target_name,
+            target_id,
+            memory_mode,
+            execution_plan_id,
             repo_root: Some(root),
         },
     )?;
