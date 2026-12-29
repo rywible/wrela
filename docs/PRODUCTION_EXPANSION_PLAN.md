@@ -463,8 +463,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** PX-22, PX-24. **Owners:** `cas_seed/targets/wasm/` lowering, `verify_wasm_suite.py` and assembled proof fixtures.
 
-- [ ] Prove structured loop/branch and local allocation, stack typing, arithmetic guards, memory framing, effect order, trap avoidance on valid inputs, termination and cost bounds. Require paired-run preservation where declared. Reuse the recorded target-independent algorithm and data-refinement proofs without source forks or target conditionals.
-- [ ] **Live:** admit `search_argmin`, funded ledger and **both** seats representations to Wasm. Check unchanged `BehaviorId` and shared proof digests versus PX-22, distinct target receipts, and the same application bytes in the three engines. Reject a wrong tie, a shifted frame, an omitted divisor guard on a relevant fixture and an unauthorized release. Measure proof reuse, size and runtime.
+- [x] Prove structured loop/branch and local allocation, stack typing, arithmetic guards, memory framing, effect order, trap avoidance on valid inputs, termination and cost bounds. Require paired-run preservation where declared. Reuse the recorded target-independent algorithm and data-refinement proofs without source forks or target conditionals.
+- [x] **Live:** admit `search_argmin`, funded ledger and **both** seats representations to Wasm. Check unchanged `BehaviorId` and shared proof digests versus PX-22, distinct target receipts, and the same application bytes in the three engines. Reject a wrong tie, a shifted frame, an omitted divisor guard on a relevant fixture and an unauthorized release. Measure proof reuse, size and runtime.
 
 ### PX-26 · Ship isolated execution and candidate activation
 
