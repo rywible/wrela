@@ -1,4626 +1,2561 @@
-use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
-use std::path::PathBuf;
+//! Tier 2A Normalized Canonical Frontend (`canonical.rs`).
+//!
+//! Strictly parses normalized `canonical` specifications (matching `wrela/GRAMMAR.md`),
+//! emits canonical `WRLBEH\0\0` and `WRLDEP\0\0` binary TLVs, computes
+//! `BehaviorId` (`wrela.behavior`) and `DeployId` (`wrela.deploy`) byte-for-byte
+//! identical to Tier 0A `tcb/wrela-admit/src/canon_roundtrip.rs`, and emits deterministic
+//! `Challenge.lean` targeting `WrelaCore.Core.Canonical`.
+//!
+//! Single canonical specification path with zero legacy fallback.
 
-use crate::ast::{
-    AssumeClause, BinOp, BudgetClause, BudgetDim, BudgetExprAst, BudgetTerm, ChannelMode,
-    ChunkStmt, ComposeEnsureClause, ComposeSpec, CrnSpec, DeadlineClause, DefDecl, DefaultKind,
-    DefaultsBlock, DeployBlock, DeployMetricValue, DimExpr, Durability, EntropyDecl, EnumDecl,
-    Expr, ExternPortDecl, FaultModel, HandlerStmt, HyperBody, HyperClause, HyperpropertyBlock,
-    InductiveDecl, LValue, LValueSegment, MachineSpec, NetworkModel, OnHandler, ParamDecl,
-    PickTiePolicy, ProtocolBlock, PureSpec, PureTiePolicy, RelateSpec, ReplyKind, Secrecy, Spanned,
-    SpecError, SpecFile, StateDecl, StreamSpec, StructDecl, TargetClause, TargetOpt,
-    TargetOptValue, TopItem, TypeExpr, UseVocabDecl, VocabBlock, VocabItem, WithinStepsBound,
-};
-use crate::checker::{
-    BudgetExpr, DeployBudgetV3Spec, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind,
-    ExtendedSpecMeta, ExternPortMeta, HandlerMeta, LoweredExtendedSpec, LoweredSpec,
-    StateFieldMeta, gcd_u128,
-};
-use crate::lean_emit::{
-    CostBound, emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
-    emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean,
-    encode_behavior_wire_tlv_with_vocabs, encode_deploy_wire,
-};
-use crate::sha256::{BehaviorId, DeployId, Hasher};
-use crate::vocab::resolve_vocabs_for_file;
+use std::fmt;
 
-const BEHAVIOR_DOMAIN_TAG: &str = "wrela.behavior.v2";
-const DEPLOY_DOMAIN_TAG: &str = "wrela.deploy.v2";
-const BEHAVIOR_V3_DOMAIN_TAG: &str = "wrela.behavior.v3";
-const DEPLOY_V3_DOMAIN_TAG: &str = "wrela.deploy.v3";
+use crate::lean_emit::{CostBound, MAX_PROGRAM_WORDS};
+use crate::sha256::{BehaviorId, DeployId, Digest, Hasher, sha256};
 
-/// Zoom level for Controlled-English specification audit projection (`docs/V3_V4_GRAMMAR_SPEC.md` §8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AuditZoom {
-    /// Zoom Level 0: Executive contract summary grouped by `[PROVED]`, `[ASSUMED]`, and `[CRITIC]`
-    /// evidence badges and `vocab` boundaries.
-    Summary,
-    /// Zoom Level 1: Full expanded specification with every clause, handler, expression,
-    /// and deployment contract.
-    Full,
+pub const CANON_MAGIC_BEH: &[u8; 8] = b"WRLBEH\0\0";
+pub const CANON_MAGIC_DEP: &[u8; 8] = b"WRLDEP\0\0";
+pub const CANON_TLV_VERSION: u64 = 1;
+pub const CANON_CHECKER_VERSION: u64 = 1;
+pub const CANON_MAX_BYTES: usize = 262_144;
+pub const CANON_MAX_DEPTH: usize = 64;
+pub const CANON_MAX_IDENT_LEN: usize = 128;
+pub const CANON_MAX_STR_LEN: usize = 4_096;
+pub const CANON_MAX_LIST_LEN: usize = 1_024;
+pub const CANON_MAX_EFFECTS_PER_STEP: usize = 64;
+pub const BEHAVIOR_DOMAIN: &str = "wrela.behavior";
+pub const DEPLOY_DOMAIN: &str = "wrela.deploy";
+pub const CANONICAL_ONLY_AUTHORITY: &str = "canonical_only";
+pub const SPEC_VERSION_CANONICAL: &str = "canonical";
+
+const FORBIDDEN_FLOAT_WORDS: &[&[u8]] = &[
+    b"NaN",
+    b"nan",
+    b"NAN",
+    b"inf",
+    b"Inf",
+    b"INF",
+    b"Infinity",
+    b"f32",
+    b"f64",
+    b"F32",
+    b"F64",
+    b"float",
+    b"double",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanonSpecError {
+    Oversize(usize),
+    Lex(String),
+    Parse(String),
+    InvalidProgram(String),
+    InvalidCostBound(String),
+    MissingDeploy(String),
 }
 
-/// Fully validated Wrela v2/v3/v4/v5 specification with canonical serializations,
-/// strictly separated `BehaviorId` and `DeployId` digests, direct open-world Lean lowering,
-/// typed v3+ metadata (`ExtendedSpecMeta`), and deterministic Zoomable Controlled-English audit.
+impl fmt::Display for CanonSpecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Oversize(n) => {
+                write!(
+                    f,
+                    "canonical source exceeds max {CANON_MAX_BYTES} bytes ({n})"
+                )
+            }
+            Self::Lex(m) => write!(f, "canonical lex error: {m}"),
+            Self::Parse(m) => write!(f, "canonical parse error: {m}"),
+            Self::InvalidProgram(m) => write!(f, "canonical invalid program: {m}"),
+            Self::InvalidCostBound(m) => write!(f, "canonical invalid cost bound: {m}"),
+            Self::MissingDeploy(m) => write!(f, "canonical missing deploy block: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for CanonSpecError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CanonBinOp {
+    Iff = 0,
+    Imp = 1,
+    Or = 2,
+    And = 3,
+    Eq = 4,
+    Ne = 5,
+    Lt = 6,
+    Le = 7,
+    Gt = 8,
+    Ge = 9,
+    BitOr = 10,
+    BitXor = 11,
+    BitAnd = 12,
+    Shl = 13,
+    Shr = 14,
+    Add = 15,
+    Sub = 16,
+    Mul = 17,
+    Div = 18,
+    Mod = 19,
+}
+
+impl CanonBinOp {
+    pub fn lean_ctor(self) -> &'static str {
+        match self {
+            Self::Iff => "iff",
+            Self::Imp => "imp",
+            Self::Or => "or",
+            Self::And => "and",
+            Self::Eq => "eq",
+            Self::Ne => "ne",
+            Self::Lt => "lt",
+            Self::Le => "le",
+            Self::Gt => "gt",
+            Self::Ge => "ge",
+            Self::BitOr => "bitOr",
+            Self::BitXor => "bitXor",
+            Self::BitAnd => "bitAnd",
+            Self::Shl => "shl",
+            Self::Shr => "shr",
+            Self::Add => "add",
+            Self::Sub => "sub",
+            Self::Mul => "mul",
+            Self::Div => "div",
+            Self::Mod => "mod",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CanonUnOp {
+    Not = 0,
+    Neg = 1,
+    BitNot = 2,
+}
+
+impl CanonUnOp {
+    pub fn lean_ctor(self) -> &'static str {
+        match self {
+            Self::Not => "not",
+            Self::Neg => "neg",
+            Self::BitNot => "bitNot",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CanonQuantKind {
+    Forall = 0,
+    Exists = 1,
+    Sum = 2,
+    Count = 3,
+}
+
+impl CanonQuantKind {
+    pub fn lean_ctor(self) -> &'static str {
+        match self {
+            Self::Forall => "forallQ",
+            Self::Exists => "existsQ",
+            Self::Sum => "sumQ",
+            Self::Count => "countQ",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CanonTiePolicy {
+    Any = 0,
+    Smallest = 1,
+    Largest = 2,
+    Lexicographic = 3,
+    Unique = 4,
+}
+
+impl CanonTiePolicy {
+    pub fn lean_ctor(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Smallest => "smallest",
+            Self::Largest => "largest",
+            Self::Lexicographic => "lexicographic",
+            Self::Unique => "unique",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CanonDurability {
+    Durable = 0,
+    Ephemeral = 1,
+    Secret = 2,
+}
+
+impl CanonDurability {
+    pub fn lean_ctor(self) -> &'static str {
+        match self {
+            Self::Durable => "durable",
+            Self::Ephemeral => "ephemeral",
+            Self::Secret => "secret",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CanonMemoryMode {
+    Private = 0,
+    SharedRegions = 1,
+}
+
+impl CanonMemoryMode {
+    pub fn lean_ctor(self) -> &'static str {
+        match self {
+            Self::Private => "privateMem",
+            Self::SharedRegions => "sharedRegions",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::SharedRegions => "shared_regions",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckedSpec {
-    pub ast: SpecFile,
-    pub lowered: LoweredSpec,
+pub enum CanonType {
+    Unit,
+    Bool,
+    U8,
+    U64,
+    I64,
+    Int,
+    Rat,
+    BitVec(u64),
+    Seq {
+        elem: Box<CanonType>,
+        min_len: u64,
+        max_len: u64,
+    },
+    Map {
+        key: Box<CanonType>,
+        val: Box<CanonType>,
+        max_cap: u64,
+    },
+    Result {
+        ok: Box<CanonType>,
+        err: Box<CanonType>,
+    },
+    Option(Box<CanonType>),
+    Named(String),
+    Linear(Box<CanonType>),
+    Secret(Box<CanonType>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanonExpr {
+    UnitLit,
+    BoolLit(bool),
+    U64Lit(u64),
+    I64Lit(i64),
+    RatLit {
+        num: i64,
+        den: u64,
+    },
+    StrLit(String),
+    Var(String),
+    Old(String),
+    Next(String),
+    Field {
+        base: Box<CanonExpr>,
+        field: String,
+    },
+    Index {
+        base: Box<CanonExpr>,
+        idx: Box<CanonExpr>,
+    },
+    Call {
+        func: String,
+        args: Vec<CanonExpr>,
+    },
+    UnOp {
+        op: CanonUnOp,
+        arg: Box<CanonExpr>,
+    },
+    BinOp {
+        op: CanonBinOp,
+        lhs: Box<CanonExpr>,
+        rhs: Box<CanonExpr>,
+    },
+    Let {
+        name: String,
+        val: Box<CanonExpr>,
+        body: Box<CanonExpr>,
+    },
+    If {
+        cond: Box<CanonExpr>,
+        then_e: Box<CanonExpr>,
+        else_e: Box<CanonExpr>,
+    },
+    Match {
+        scrut: Box<CanonExpr>,
+        arms: Vec<(String, Vec<String>, CanonExpr)>,
+    },
+    Quant {
+        kind: CanonQuantKind,
+        var: String,
+        lo: Box<CanonExpr>,
+        hi: Box<CanonExpr>,
+        body: Box<CanonExpr>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonParam {
+    pub name: String,
+    pub ty: CanonType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonStateField {
+    pub durability: CanonDurability,
+    pub name: String,
+    pub ty: CanonType,
+    pub init: CanonExpr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonEffectCall {
+    pub name: String,
+    pub args: Vec<CanonExpr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonHandler {
+    pub name: String,
+    pub params: Vec<CanonParam>,
+    pub ok_ty: CanonType,
+    pub err_ty: CanonType,
+    pub dom: CanonExpr,
+    pub accept: CanonExpr,
+    pub changes: Vec<String>,
+    pub emits: Vec<CanonEffectCall>,
+    pub ensure: CanonExpr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonRelease {
+    pub name: String,
+    pub handler: String,
+    pub when_e: CanonExpr,
+    pub reveal_e: CanonExpr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonPure {
+    pub name: String,
+    pub params: Vec<CanonParam>,
+    pub ret_ty: CanonType,
+    pub dom: CanonExpr,
+    pub accept: CanonExpr,
+    pub ensure: CanonExpr,
+    pub tie: CanonTiePolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonTransition {
+    pub name: String,
+    pub states: Vec<CanonStateField>,
+    pub handlers: Vec<CanonHandler>,
+    pub invariants: Vec<CanonExpr>,
+    pub conserves: Vec<CanonExpr>,
+    pub releases: Vec<CanonRelease>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonBiRel {
+    pub name: String,
+    pub a_name: String,
+    pub a_ty: CanonType,
+    pub b_name: String,
+    pub b_ty: CanonType,
+    pub dom_fwd: CanonExpr,
+    pub dom_inv: CanonExpr,
+    pub canon_a: CanonExpr,
+    pub canon_b: CanonExpr,
+    pub rel: CanonExpr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonChild {
+    pub alias: String,
+    pub behavior_id_hex: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonRoute {
+    pub src_alias: String,
+    pub src_eff: String,
+    pub dst_alias: String,
+    pub dst_cmd: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonCompose {
+    pub name: String,
+    pub children: Vec<CanonChild>,
+    pub routes: Vec<CanonRoute>,
+    pub invariants: Vec<CanonExpr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanonBehavior {
+    Pure(CanonPure),
+    Transition(CanonTransition),
+    BiRel(CanonBiRel),
+    Compose(CanonCompose),
+}
+
+impl CanonBehavior {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Pure(p) => &p.name,
+            Self::Transition(t) => &t.name,
+            Self::BiRel(b) => &b.name,
+            Self::Compose(c) => &c.name,
+        }
+    }
+
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            Self::Pure(_) => "pure",
+            Self::Transition(_) => "transition",
+            Self::BiRel(_) => "birel",
+            Self::Compose(_) => "compose",
+        }
+    }
+
+    /// Canonical `(min_n, max_n)` size bounds used for `WithinBudgetRv64` and receipts.
+    /// Matches `WrelaCore.Semantics.pureInputSize` / `pureSizeRange` and Tier 0A `required_size_range`.
+    pub fn size_range(&self) -> (u64, u64) {
+        match self {
+            Self::Pure(p) => {
+                let mut has_seq = false;
+                let (mut lo, mut hi) = (0u64, 0u64);
+                for pm in &p.params {
+                    if let CanonType::Seq {
+                        min_len, max_len, ..
+                    } = pm.ty
+                    {
+                        if has_seq {
+                            lo = lo.max(min_len);
+                            hi = hi.max(max_len);
+                        } else {
+                            has_seq = true;
+                            lo = min_len;
+                            hi = max_len;
+                        }
+                    }
+                }
+                if has_seq { (lo, hi) } else { (1, 1) }
+            }
+            Self::Transition(t) => {
+                let n = t.states.len() as u64;
+                (n, n)
+            }
+            Self::BiRel(_) => (1, 1),
+            Self::Compose(_) => (1, 1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanonStepBudget {
+    pub lin_num: u64,
+    pub lin_den: u64,
+    pub log_mul: u64,
+    pub quad_mul: u64,
+    pub const_val: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonDeploy {
+    pub checker_version: u64,
+    pub target: String,
+    pub step_budget: CanonStepBudget,
+    pub max_effects: u64,
+    pub max_mem_bytes: u64,
+    pub memory_mode: CanonMemoryMode,
+    pub extra_constraints: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonBundle {
+    pub behavior: CanonBehavior,
+    pub deploy: Option<CanonDeploy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedCanonical {
+    pub bundle: CanonBundle,
+    pub spec_sha256: Digest,
+    pub behavior_tlv: Vec<u8>,
+    pub deploy_tlv: Vec<u8>,
     pub behavior_id: BehaviorId,
     pub deploy_id: DeployId,
-    pub canonical_behavior: String,
-    pub canonical_deploy: String,
-    pub english_audit: String,
-    pub explicit_step_budget: Option<BudgetExprAst>,
-    pub v3_meta: ExtendedSpecMeta,
-    pub lowered_v3: Option<LoweredExtendedSpec>,
-    pub deploy_budget_v3: Option<DeployBudgetV3Spec>,
-    pub external_vocabs: Vec<VocabBlock>,
-    pub vocab_source_paths: Vec<PathBuf>,
+    pub source_authority: &'static str,
+    pub spec_version: &'static str,
+    pub checker_version: u64,
+    pub tlv_version: u64,
+    pub min_n: u64,
+    pub max_n: u64,
 }
 
-impl CheckedSpec {
-    /// Returns the name of the primary `spec`, `machine`, `stream`, `relate`, `protocol`,
-    /// `compose`, `crn`, or `vocab` block.
+impl CheckedCanonical {
     pub fn name(&self) -> &str {
-        self.lowered.name()
+        self.bundle.behavior.name()
     }
 
-    /// Representative size `n`: `max_len` of first input array (or `1`) for pure specs;
-    /// flattened `state_word_count` for machines and compositions.
-    pub fn representative_n(&self) -> u64 {
-        self.lowered.representative_n()
+    pub fn kind_str(&self) -> &'static str {
+        self.bundle.behavior.kind_str()
     }
 
-    /// Size range `(min_n, max_n)` over which `WithinBudget` and monotone dominance are evaluated.
-    pub fn size_range(&self) -> (u64, u64) {
-        self.lowered.size_range()
+    pub fn max_effects(&self) -> u64 {
+        self.bundle.deploy.as_ref().map_or(0, |d| d.max_effects)
     }
 
-    pub const fn budget_expr(&self) -> BudgetExpr {
-        self.lowered.budget_expr()
-    }
-
-    pub const fn max_effects(&self) -> u64 {
-        self.lowered.max_effects()
-    }
-
-    pub fn state_fields(&self) -> &[StateFieldMeta] {
-        self.lowered.state_fields()
-    }
-
-    pub fn effect_decls(&self) -> &[EffectMeta] {
-        self.lowered.effect_decls()
-    }
-
-    pub fn handlers(&self) -> &[HandlerMeta] {
-        self.lowered.handlers()
-    }
-
-    pub fn secret_fields(&self) -> &[String] {
-        &self.v3_meta.secret_fields
-    }
-
-    pub fn secret_word_indices(&self) -> &[usize] {
-        &self.v3_meta.secret_word_indices
-    }
-
-    pub fn deploy_telemetry(&self) -> Option<&DeployTelemetryConfig> {
-        self.v3_meta.deploy_telemetry.as_ref()
-    }
-
-    /// Renders Zoomable Controlled-English audit output at `AuditZoom::Summary` (Level 0)
-    /// or `AuditZoom::Full` (Level 1) with `[PROVED]`, `[ASSUMED]`, and `[CRITIC]` badges.
-    pub fn render_english_audit_zoomed(&self, zoom: AuditZoom) -> String {
-        render_english_audit_zoomed(
-            &self.ast,
-            &self.lowered,
-            self.explicit_step_budget.as_ref(),
-            zoom,
-        )
-    }
-
-    /// Encodes behavioral semantics structurally as TLV strictly without `budget`, numeric
-    /// `within B steps`, or `deploy`, including resolved external `vocab` blocks in topological order.
-    pub fn encode_behavior_wire(&self) -> Vec<u64> {
-        let (child_bids, max_hops): (&[(String, BehaviorId)], Option<u64>) = match &self.lowered {
-            LoweredSpec::Compose(c) => (&c.child_behavior_ids, Some(c.max_hops)),
-            _ => (&[], None),
-        };
-        encode_behavior_wire_tlv_with_vocabs(
-            &self.ast,
-            &self.v3_meta,
-            child_bids,
-            max_hops,
-            &self.external_vocabs,
-        )
-    }
-
-    /// Encodes `(alias, behavior_wire_tlv)` for every `use`/`spawn` child machine in a `compose`
-    /// specification so Tier 0A `lex_roundtrip.rs` can verify child `BehaviorId` commitments.
-    pub fn encode_compose_child_behavior_wires(&self) -> Vec<(String, Vec<u64>)> {
-        let Some(compose) = self.ast.items.iter().find_map(|item| match item {
-            TopItem::Compose(c) => Some(c),
-            _ => None,
-        }) else {
-            return Vec::new();
-        };
-        encode_compose_child_wires(&self.ast, compose, &self.external_vocabs)
-    }
-
-    /// Encodes all deployment, budget, numeric `within B steps`, topology, telemetry, and critic clauses.
-    pub fn encode_deploy_wire(&self) -> Vec<u64> {
-        encode_deploy_wire(&self.ast, &self.lowered, &self.v3_meta)
-    }
-
-    /// Emits the canonical `WrelaCore.Semantics.WrelaSpec` Lean 4.37.1 term.
-    pub fn emit_wrela_spec_lean(&self) -> String {
-        emit_wrela_spec_lean(&self.lowered)
-    }
-
-    /// Emits a `Challenge.lean` file binding `words` and `cost` to this specification.
     pub fn emit_challenge_lean(
         &self,
         words: &[u32],
         cost: &CostBound,
-    ) -> Result<String, SpecError> {
-        emit_challenge_lean(&self.lowered, words, cost)
-    }
-
-    /// Emits the canonical lossless `WrelaCore.Constitution.ExtendedSpec.ExtSpec` Lean 4 term
-    /// for executable v3/v4/v5 specifications (rejects pure v2 and vocab-only files cleanly).
-    pub fn emit_v3_spec_lean(&self) -> Result<String, SpecError> {
-        let Some(ref v3) = self.lowered_v3 else {
-            return Err(SpecError::VacuousSpec {
-                span: crate::token::Span::new(1, 1, 0, 0),
-                message: format!(
-                    "specification '{}' has no executable v3+ behavioral lowering",
-                    self.name()
-                ),
-            });
-        };
-        Ok(emit_v3_spec_lean(v3))
-    }
-
-    /// Emits the canonical `WrelaCore.Constitution.ExtendedSpec.DeployBudgetExtSpec` Lean 4 term
-    /// for executable v3/v4/v5 specifications.
-    pub fn emit_v3_deploy_budget_lean(&self) -> Result<String, SpecError> {
-        let Some(ref deploy) = self.deploy_budget_v3 else {
-            return Err(SpecError::VacuousSpec {
-                span: crate::token::Span::new(1, 1, 0, 0),
-                message: format!(
-                    "specification '{}' has no executable v3+ deploy budget lowering",
-                    self.name()
-                ),
-            });
-        };
-        Ok(emit_v3_deploy_budget_lean(deploy))
-    }
-
-    /// Emits a lossless v3/v4/v5 `Challenge.lean` file targeting `WrelaCore.Constitution.ExtendedSpec`
-    /// (rejects pure v2 and vocab-only libraries cleanly).
-    pub fn emit_v3_challenge_lean(
-        &self,
-        words: &[u32],
-        cost: &CostBound,
-    ) -> Result<String, SpecError> {
-        let (Some(v3), Some(deploy)) = (&self.lowered_v3, &self.deploy_budget_v3) else {
-            return Err(SpecError::VacuousSpec {
-                span: crate::token::Span::new(1, 1, 0, 0),
-                message: format!(
-                    "specification '{}' cannot emit v3 Challenge.lean (no executable v3+ spec)",
-                    self.name()
-                ),
-            });
-        };
-        emit_v3_challenge_lean(v3, deploy, words, cost)
-    }
-
-    /// Emits a lossless v3/v4/v5 refutation `Challenge.lean` file targeting
-    /// `WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt`.
-    pub fn emit_v3_refute_challenge_lean(&self) -> Result<String, SpecError> {
-        let Some(ref v3) = self.lowered_v3 else {
-            return Err(SpecError::VacuousSpec {
-                span: crate::token::Span::new(1, 1, 0, 0),
-                message: format!(
-                    "specification '{}' cannot emit v3 refute Challenge.lean (no executable v3+ spec)",
-                    self.name()
-                ),
-            });
-        };
-        Ok(emit_v3_refute_challenge_lean(v3))
+        min_n: u64,
+        max_n: u64,
+    ) -> Result<String, CanonSpecError> {
+        emit_canonical_challenge_lean(&self.bundle, words, cost, min_n, max_n)
     }
 }
 
-/// Computes v2 `BehaviorId` from raw `defaults.wrela` bytes and canonical behavior serialization.
-pub fn compute_behavior_id(defaults_bytes: &[u8], canonical_behavior: &str) -> BehaviorId {
-    let mut hasher = Hasher::new();
-    hasher.update_domain(BEHAVIOR_DOMAIN_TAG);
-    hasher.update_len_prefixed(defaults_bytes);
-    hasher.update_len_prefixed(canonical_behavior.as_bytes());
-    BehaviorId(hasher.finalize())
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
 }
 
-/// Computes v3/v4/v5 `BehaviorId` using `"wrela.behavior.v3"` over `defaults_bytes` and
-/// split behavioral wire words (`encode_behavior_wire`), strictly excluding all `deploy` fields.
-pub fn compute_behavior_id_v3(defaults_bytes: &[u8], behavior_wire: &[u64]) -> BehaviorId {
-    let mut hasher = Hasher::new();
-    hasher.update_domain(BEHAVIOR_V3_DOMAIN_TAG);
-    hasher.update_len_prefixed(defaults_bytes);
-    let mut wire_bytes = Vec::with_capacity(behavior_wire.len() * 8);
-    for &w in behavior_wire {
-        wire_bytes.extend_from_slice(&w.to_le_bytes());
+fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || b.is_ascii_digit()
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
     }
-    hasher.update_len_prefixed(&wire_bytes);
-    BehaviorId(hasher.finalize())
+    a
 }
 
-/// Computes v2 `DeployId` from `BehaviorId` and canonical deploy/budget serialization.
-pub fn compute_deploy_id(behavior_id: BehaviorId, canonical_deploy: &str) -> DeployId {
-    let mut hasher = Hasher::new();
-    hasher.update_domain(DEPLOY_DOMAIN_TAG);
-    hasher.update_len_prefixed(behavior_id.as_bytes());
-    hasher.update_len_prefixed(canonical_deploy.as_bytes());
-    DeployId(hasher.finalize())
-}
-
-/// Computes `DeployId` strictly from `BehaviorId` and split deployment wire words
-/// (`encode_deploy_wire`), matching Tier 0A `lex_roundtrip.rs` bit-for-bit.
-pub fn compute_deploy_id_v3(
-    behavior_id: BehaviorId,
-    _canonical_deploy: &str,
-    deploy_wire: &[u64],
-) -> DeployId {
-    compute_deploy_id_tlv(behavior_id, deploy_wire, deploy_wire.len(), false)
-}
-
-/// Computes `DeployId` purely from `(behavior_id, deploy_wire)` using `"wrela.deploy.v3"`.
-/// When `is_v2_only` is true (pure v2 `budget steps`/`budget effects` with no v3 deploy clauses),
-/// hashes the normalized budget prefix (`deploy_wire[..prefix_len]`) so inline and `deploy`-block
-/// v2 budgets with equal normalized forms yield identical `DeployId`s.
-pub fn compute_deploy_id_tlv(
-    behavior_id: BehaviorId,
-    deploy_wire: &[u64],
-    prefix_len: usize,
-    is_v2_only: bool,
-) -> DeployId {
-    let slice = if is_v2_only && prefix_len <= deploy_wire.len() {
-        &deploy_wire[..prefix_len]
-    } else {
-        deploy_wire
-    };
-    let mut hasher = Hasher::new();
-    hasher.update_domain(DEPLOY_V3_DOMAIN_TAG);
-    hasher.update_len_prefixed(behavior_id.as_bytes());
-    let mut wire_bytes = Vec::with_capacity(slice.len() * 8);
-    for &w in slice {
-        wire_bytes.extend_from_slice(&w.to_le_bytes());
-    }
-    hasher.update_len_prefixed(&wire_bytes);
-    DeployId(hasher.finalize())
-}
-
-/// Returns `(budget_prefix_len, is_v2_only)` matching Tier 0A `lex_roundtrip.rs`.
-pub fn deploy_wire_v2_prefix_info(
-    file: &SpecFile,
-    lowered: &LoweredSpec,
-    v3_meta: &ExtendedSpecMeta,
-) -> (usize, bool) {
-    let prefix_len = match lowered {
-        LoweredSpec::Compose(c) => 8 + 1 + 8 * c.children.len(),
-        _ => 8,
-    };
-    let primary_name = lowered.name();
-    let has_finite_stream = file.items.iter().any(|item| {
-        matches!(
-            item,
-            TopItem::Stream(s)
-                if matches!(
-                    s.within_steps.as_ref().map(|ws| &ws.bound),
-                    Some(WithinStepsBound::Finite(_))
-                )
-        )
-    });
-    let has_inline_block = file.items.iter().any(|item| {
-        let (name, budgets) = match item {
-            TopItem::Pure(p) => (p.name.node.as_str(), p.budgets.as_slice()),
-            TopItem::Machine(m) => (m.name.node.as_str(), m.budgets.as_slice()),
-            TopItem::Compose(c) => (c.name.node.as_str(), c.budgets.as_slice()),
-            _ => return false,
-        };
-        budgets.iter().any(BudgetClause::is_v3_plus)
-            || (name != primary_name && !budgets.is_empty())
-    });
-    let deploys: Vec<&DeployBlock> = file
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            TopItem::Deploy(d) => Some(d),
-            _ => None,
-        })
-        .collect();
-    let deploys_v2_only = deploys.is_empty()
-        || (deploys.len() == 1
-            && deploys[0].name.node == primary_name
-            && deploys[0].targets.is_empty()
-            && deploys[0].optimizes.is_empty()
-            && deploys[0].critics.is_empty()
-            && deploys[0].requires.is_empty()
-            && deploys[0].telemetry.is_none()
-            && deploys[0].deadlines.is_empty()
-            && deploys[0].topology.is_none()
-            && deploys[0]
-                .budgets
-                .iter()
-                .all(|b| matches!(b, BudgetClause::Steps { .. } | BudgetClause::Effects { .. })));
-    let is_v2_only = v3_meta.stream_within_steps.is_none()
-        && !has_finite_stream
-        && !has_inline_block
-        && deploys_v2_only;
-    (prefix_len, is_v2_only)
-}
-
-fn type_is_secret_with_structs(
-    ty: &TypeExpr,
-    structs: &HashMap<&str, &StructDecl>,
-    memo: &mut HashMap<String, bool>,
-    visiting: &mut HashSet<String>,
-) -> bool {
-    if ty.is_secret() {
-        return true;
-    }
-    match ty {
-        TypeExpr::Graded { inner, .. } => {
-            type_is_secret_with_structs(&inner.node, structs, memo, visiting)
+fn has_dup_names<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut seen: Vec<&'a str> = Vec::new();
+    for n in names {
+        if seen.contains(&n) {
+            return true;
         }
-        TypeExpr::Array { elem, .. } | TypeExpr::Set { elem, .. } | TypeExpr::Chan { elem } => {
-            type_is_secret_with_structs(&elem.node, structs, memo, visiting)
-        }
-        TypeExpr::Map { key, val, .. } => {
-            type_is_secret_with_structs(&key.node, structs, memo, visiting)
-                || type_is_secret_with_structs(&val.node, structs, memo, visiting)
-        }
-        TypeExpr::Option { inner } | TypeExpr::Dist { inner } => {
-            type_is_secret_with_structs(&inner.node, structs, memo, visiting)
-        }
-        TypeExpr::Result { ok, err } => {
-            type_is_secret_with_structs(&ok.node, structs, memo, visiting)
-                || err
-                    .as_ref()
-                    .is_some_and(|e| type_is_secret_with_structs(&e.node, structs, memo, visiting))
-        }
-        TypeExpr::Named(name) => {
-            if let Some(&cached) = memo.get(name.as_str()) {
-                return cached;
-            }
-            if !visiting.insert(name.clone()) {
-                return false;
-            }
-            let res = structs.get(name.as_str()).is_some_and(|st| {
-                st.fields
-                    .iter()
-                    .any(|f| type_is_secret_with_structs(&f.ty.node, structs, memo, visiting))
-            });
-            visiting.remove(name.as_str());
-            memo.insert(name.clone(), res);
-            res
-        }
-        _ => false,
-    }
-}
-
-fn stmts_have_persist_barrier(stmts: &[HandlerStmt]) -> bool {
-    for stmt in stmts {
-        match stmt {
-            HandlerStmt::PersistBarrier { .. } => return true,
-            HandlerStmt::If {
-                then_body,
-                else_body,
-                ..
-            } if stmts_have_persist_barrier(then_body)
-                || else_body
-                    .as_ref()
-                    .is_some_and(|eb| stmts_have_persist_barrier(eb)) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
+        seen.push(n);
     }
     false
 }
 
-fn push_unique_str(list: &mut Vec<String>, item: &str) {
-    if !list.iter().any(|x| x == item) {
-        list.push(item.to_string());
+/// Explicit header detector for Canonical source files: skips ASCII whitespace and
+/// `#`/`//` line comments and checks whether the first token is strictly `canonical`.
+pub fn is_canonical_source(src: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < src.len() {
+        let c = src[i];
+        if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+        } else if c == b'#' || (c == b'/' && src.get(i + 1) == Some(&b'/')) {
+            i += if c == b'#' { 1 } else { 2 };
+            while i < src.len() && src[i] != b'\n' {
+                i += 1;
+            }
+            if i < src.len() {
+                i += 1;
+            }
+        } else {
+            break;
+        }
     }
+    const HDR: &[u8] = b"canonical";
+    src.get(i..i + HDR.len()) == Some(HDR)
+        && !src.get(i + HDR.len()).is_some_and(|&b| is_ident_cont(b))
 }
 
-fn build_child_machine_slice(file: &SpecFile, m: &MachineSpec) -> SpecFile {
-    let mut items = Vec::new();
-    for item in &file.items {
-        match item {
-            TopItem::Import(_)
-            | TopItem::UseVocab(_)
-            | TopItem::Stratified(_)
-            | TopItem::Param(_)
-            | TopItem::Principal(_)
-            | TopItem::Vocab(_)
-            | TopItem::ExternPort(_)
-            | TopItem::Struct(_)
-            | TopItem::Enum(_)
-            | TopItem::Def(_)
-            | TopItem::Inductive(_) => items.push(item.clone()),
-            TopItem::Hyperproperty(hp) if hp.target.node == m.name.node => {
-                items.push(item.clone());
-            }
-            TopItem::Machine(cand) if cand.name.node == m.name.node => {
-                items.push(item.clone());
-            }
-            _ => {}
-        }
-    }
-    SpecFile { items }
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    Word(String),
+    Num(u64),
+    Str(String),
+    Op(CanonBinOp),
+    DotDot,
+    ColonColon,
+    PlusMinus,
+    Pun(u8),
 }
 
-fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> ExtendedSpecMeta {
-    let mut strat_level = 0u64;
-    let mut structs: HashMap<&str, &StructDecl> = HashMap::new();
-    let mut linear_structs: HashSet<&str> = HashSet::new();
-    let mut has_top_hyper = false;
-    let mut linear_types: Vec<String> = Vec::new();
-    let mut extern_ports: Vec<ExternPortMeta> = Vec::new();
-
-    for item in &child_file.items {
-        match item {
-            TopItem::Stratified(s) => strat_level = s.level,
-            TopItem::Struct(st) => {
-                structs.insert(st.name.node.as_str(), st);
-                if st.is_linear {
-                    linear_structs.insert(st.name.node.as_str());
-                    push_unique_str(&mut linear_types, &st.name.node);
-                }
-            }
-            TopItem::ExternPort(ep) => {
-                extern_ports.push(ExternPortMeta {
-                    name: ep.name.node.clone(),
-                    effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
-                    events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
-                    assumptions: ep
-                        .assumes
-                        .iter()
-                        .map(|a| canonical_expr_string(&a.expr.node))
-                        .collect(),
-                });
-            }
-            TopItem::Vocab(vb) => {
-                for vi in &vb.items {
-                    match vi {
-                        VocabItem::Struct(st) => {
-                            structs.insert(st.name.node.as_str(), st);
-                            if st.is_linear {
-                                linear_structs.insert(st.name.node.as_str());
-                                push_unique_str(&mut linear_types, &st.name.node);
-                            }
-                        }
-                        VocabItem::ExternPort(ep) => {
-                            extern_ports.push(ExternPortMeta {
-                                name: ep.name.node.clone(),
-                                effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
-                                events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
-                                assumptions: ep
-                                    .assumes
-                                    .iter()
-                                    .map(|a| canonical_expr_string(&a.expr.node))
-                                    .collect(),
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            TopItem::Hyperproperty(_) => has_top_hyper = true,
-            _ => {}
-        }
-    }
-
-    let mut meta = ExtendedSpecMeta {
-        is_v3_plus: true,
-        has_v3_plus_behavior: true,
-        spec_kind: ExtendedSpecKind::Machine,
-        stratification_level: strat_level,
-        recover_steps: m.recovers.iter().map(|r| r.steps).min(),
-        has_hyperproperty: has_top_hyper || !m.hypers.is_empty(),
-        has_persist_barrier: m
-            .handlers
-            .iter()
-            .any(|h| stmts_have_persist_barrier(&h.body)),
-        has_ode: !m.odes.is_empty(),
-        linear_types,
-        extern_ports,
-        ..ExtendedSpecMeta::default()
-    };
-
-    let mut secret_memo: HashMap<String, bool> = HashMap::new();
-    let mut visiting: HashSet<String> = HashSet::new();
-    for st in &m.states {
-        if type_is_secret_with_structs(&st.ty.node, &structs, &mut secret_memo, &mut visiting) {
-            push_unique_str(&mut meta.secret_fields, &st.name.node);
-        }
-    }
-
-    let record_linear = |ty: &TypeExpr, out: &mut Vec<String>| {
-        if let TypeExpr::Named(n) = ty.strip_grade()
-            && (ty.is_linear() || linear_structs.contains(n.as_str()))
-        {
-            push_unique_str(out, n);
-        }
-    };
-    for st in &m.states {
-        record_linear(&st.ty.node, &mut meta.linear_types);
-    }
-    for eff in &m.effects {
-        for p in &eff.params {
-            record_linear(&p.ty.node, &mut meta.linear_types);
-        }
-    }
-    for h in &m.handlers {
-        record_linear(&h.ok_type.node, &mut meta.linear_types);
-        for p in &h.params {
-            record_linear(&p.ty.node, &mut meta.linear_types);
-        }
-    }
-
-    for ep in &m.extern_ports {
-        meta.extern_ports.push(ExternPortMeta {
-            name: ep.name.node.clone(),
-            effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
-            events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
-            assumptions: ep
-                .assumes
-                .iter()
-                .map(|a| canonical_expr_string(&a.expr.node))
-                .collect(),
-        });
-    }
-    if !m.assumes.is_empty() {
-        meta.extern_ports.push(ExternPortMeta {
-            name: format!("{}_assumptions", m.name.node),
-            effects: Vec::new(),
-            events: Vec::new(),
-            assumptions: m
-                .assumes
-                .iter()
-                .map(|a| canonical_expr_string(&a.expr.node))
-                .collect(),
-        });
-    }
-
-    meta
-}
-
-fn encode_child_machine_wire(
-    file: &SpecFile,
-    m: &MachineSpec,
-    external_vocabs: &[VocabBlock],
-) -> Vec<u64> {
-    let child_file = build_child_machine_slice(file, m);
-    let mut child_meta = compute_child_machine_v3_meta(&child_file, m);
-    for vb in external_vocabs {
-        for vi in &vb.items {
-            match vi {
-                VocabItem::Struct(st) if st.is_linear => {
-                    push_unique_str(&mut child_meta.linear_types, &st.name.node);
-                }
-                VocabItem::ExternPort(ep)
-                    if !child_meta
-                        .extern_ports
-                        .iter()
-                        .any(|x| x.name == ep.name.node) =>
-                {
-                    child_meta.extern_ports.push(ExternPortMeta {
-                        name: ep.name.node.clone(),
-                        effects: ep.effects.iter().map(|e| e.name.node.clone()).collect(),
-                        events: ep.events.iter().map(|e| e.name.node.clone()).collect(),
-                        assumptions: ep
-                            .assumes
-                            .iter()
-                            .map(|a| canonical_expr_string(&a.expr.node))
-                            .collect(),
-                    });
-                }
-                _ => {}
-            }
-        }
-    }
-    encode_behavior_wire_tlv_with_vocabs(&child_file, &child_meta, &[], None, external_vocabs)
-}
-
-pub(crate) fn encode_compose_child_wires(
-    file: &SpecFile,
-    compose: &ComposeSpec,
-    external_vocabs: &[VocabBlock],
-) -> Vec<(String, Vec<u64>)> {
-    let machines: HashMap<&str, &MachineSpec> = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TopItem::Machine(m) => Some((m.name.node.as_str(), m)),
-            _ => None,
-        })
-        .collect();
-    let mut out = Vec::with_capacity(compose.uses.len() + compose.spawns.len());
-    for u in &compose.uses {
-        if let Some(&m) = machines.get(u.machine.node.as_str()) {
-            out.push((
-                u.alias.node.clone(),
-                encode_child_machine_wire(file, m, external_vocabs),
-            ));
-        }
-    }
-    for sp in &compose.spawns {
-        if let Some(&m) = machines.get(sp.machine.node.as_str()) {
-            out.push((
-                sp.alias.node.clone(),
-                encode_child_machine_wire(file, m, external_vocabs),
-            ));
-        }
-    }
-    out
-}
-
-fn compute_child_machine_behavior_id(
-    file: &SpecFile,
-    m: &MachineSpec,
-    defaults_bytes: &[u8],
-    external_vocabs: &[VocabBlock],
-) -> BehaviorId {
-    let beh_wire = encode_child_machine_wire(file, m, external_vocabs);
-    compute_behavior_id_v3(defaults_bytes, &beh_wire)
-}
-
-/// Computes `(alias, BehaviorId)` pairs for every `use alias : MachineName` and
-/// `spawn alias : MachineName(...)` in a `ComposeSpec` using the unified TLV behavioral wire.
-pub fn compute_compose_child_behavior_ids(
-    file: &SpecFile,
-    compose: &ComposeSpec,
-    defaults_bytes: &[u8],
-) -> Vec<(String, BehaviorId)> {
-    compute_compose_child_behavior_ids_with_vocabs(file, compose, defaults_bytes, &[])
-}
-
-pub fn compute_compose_child_behavior_ids_with_vocabs(
-    file: &SpecFile,
-    compose: &ComposeSpec,
-    defaults_bytes: &[u8],
-    external_vocabs: &[VocabBlock],
-) -> Vec<(String, BehaviorId)> {
-    let machines: HashMap<&str, &MachineSpec> = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TopItem::Machine(m) => Some((m.name.node.as_str(), m)),
-            _ => None,
-        })
-        .collect();
-
-    let mut out = Vec::with_capacity(compose.uses.len() + compose.spawns.len());
-    for u in &compose.uses {
-        if let Some(&m) = machines.get(u.machine.node.as_str()) {
-            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes, external_vocabs);
-            out.push((u.alias.node.clone(), bid));
-        }
-    }
-    for sp in &compose.spawns {
-        if let Some(&m) = machines.get(sp.machine.node.as_str()) {
-            let bid = compute_child_machine_behavior_id(file, m, defaults_bytes, external_vocabs);
-            out.push((sp.alias.node.clone(), bid));
-        }
-    }
-    out
-}
-
-/// Serializes the semantic behavior of a `SpecFile` canonically, strictly excluding
-/// comments, whitespace, `label` strings, `budget` clauses, numeric `within B steps`,
-/// and `deploy` blocks.
-///
-/// For pure v2 files (`!file.has_v3_plus_behavior()`), output is 100% bit-for-bit identical
-/// to Wrela v2.
-pub fn canonicalize_behavior(
-    file: &SpecFile,
-    defaults_bytes: &[u8],
-    effective_max_hops: Option<u64>,
-) -> String {
-    let mut out = String::new();
-
-    if !file.has_v3_plus_behavior() {
-        if let Some(compose) = file.items.iter().find_map(|item| match item {
-            TopItem::Compose(c) => Some(c),
-            _ => None,
-        }) {
-            let child_bids = compute_compose_child_behavior_ids(file, compose, defaults_bytes);
-            write_canonical_compose(&mut out, compose, &child_bids, effective_max_hops);
-            return out;
-        }
-        for item in &file.items {
-            match item {
-                TopItem::Pure(p) => write_canonical_pure(&mut out, p),
-                TopItem::Machine(m) => write_canonical_machine(&mut out, m),
-                _ => {}
-            }
-        }
-        return out;
-    }
-
-    // Unified v3/v4/v5 canonical behavioral serialization (strictly excluding ALL deploy/budget/within-numeric/label).
-    // Hash EVERY TopItem::Machine not already hashed via `compose.uses` (so spawned or auxiliary
-    // machines always contribute to `BehaviorId`).
-    let compose_used_machines: HashSet<&str> = file
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            TopItem::Compose(c) => Some(c),
-            _ => None,
-        })
-        .flat_map(|c| c.uses.iter().map(|u| u.machine.node.as_str()))
-        .collect();
-
-    for item in &file.items {
-        match item {
-            TopItem::Import(imp) => {
-                let _ = write!(out, "import {}", imp.name.node);
-                if let Some(ref a) = imp.alias {
-                    let _ = write!(out, " as {}", a.node);
-                }
-                out.push('\n');
-            }
-            TopItem::UseVocab(uv) => write_canonical_use_vocab(&mut out, uv, ""),
-            TopItem::Stratified(s) => {
-                let _ = writeln!(out, "stratified level {}", s.level);
-            }
-            TopItem::Param(p) => write_canonical_param(&mut out, p, ""),
-            TopItem::Principal(pr) => {
-                let _ = write!(out, "principal {}", pr.name.node);
-                if let Some(ref c) = pr.count {
-                    out.push('[');
-                    write_canonical_dim(&mut out, &c.node);
-                    out.push(']');
-                }
-                out.push('\n');
-            }
-            TopItem::Vocab(vb) => write_canonical_vocab(&mut out, vb),
-            TopItem::ExternPort(ep) => write_canonical_extern_port(&mut out, ep, ""),
-            TopItem::Struct(st) => write_canonical_struct(&mut out, st, ""),
-            TopItem::Enum(en) => write_canonical_enum(&mut out, en, ""),
-            TopItem::Def(d) => write_canonical_def(&mut out, d, ""),
-            TopItem::Inductive(ind) => write_canonical_inductive(&mut out, ind, ""),
-            TopItem::Pure(p) => write_canonical_pure(&mut out, p),
-            TopItem::Relate(r) => write_canonical_relate(&mut out, r),
-            TopItem::Stream(s) => write_canonical_stream(&mut out, s),
-            TopItem::Machine(m) => {
-                if !compose_used_machines.contains(m.name.node.as_str()) {
-                    write_canonical_machine(&mut out, m);
-                }
-            }
-            TopItem::Protocol(pr) => write_canonical_protocol(&mut out, pr),
-            TopItem::Compose(c) => {
-                let child_bids = compute_compose_child_behavior_ids(file, c, defaults_bytes);
-                write_canonical_compose(&mut out, c, &child_bids, effective_max_hops);
-            }
-            TopItem::Crn(crn) => write_canonical_crn(&mut out, crn),
-            TopItem::Hyperproperty(hp) => write_canonical_hyperproperty(&mut out, hp),
-            TopItem::Defaults(d) => write_canonical_defaults(&mut out, d),
-            TopItem::Deploy(_) => {
-                // STRICTLY EXCLUDED from BehaviorId!
-            }
-        }
-    }
-    out
-}
-
-/// Serializes the effective v2 deployment constraints canonically from the normalized
-/// `BudgetExpr` and `max_effects`, strictly excluding comments, whitespace, and `label` strings.
-pub fn canonicalize_deploy(
-    lowered: &LoweredSpec,
-    _explicit_step_budget: Option<&BudgetExprAst>,
-) -> String {
-    let norm = lowered.budget_expr().normalize();
-    let max_effects = lowered.max_effects();
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "budget steps <= {}/{}*n+{}*log2(n)+{}*n^2+{}",
-        norm.lin_num, norm.lin_den, norm.log_mul, norm.quad_mul, norm.const_val
-    );
-    let _ = writeln!(out, "budget effects <= {max_effects}");
-    if let LoweredSpec::Compose(comp) = lowered {
-        for (i, child) in comp.children.iter().enumerate() {
-            let alias = comp
-                .child_aliases
-                .get(i)
-                .map_or(child.name.as_str(), String::as_str);
-            let c_norm = child.budget.normalize();
-            let _ = writeln!(
-                out,
-                "child {alias} budget steps <= {}/{}*n+{}*log2(n)+{}*n^2+{}",
-                c_norm.lin_num, c_norm.lin_den, c_norm.log_mul, c_norm.quad_mul, c_norm.const_val
-            );
-            let _ = writeln!(out, "child {alias} budget effects <= {}", child.max_effects);
-        }
-    }
-    out
-}
-
-/// Serializes ALL deployment clauses (v2 normalized budgets + inline v3 budgets + numeric
-/// `within B steps`, deadlines, targets, topology, telemetry, optimize, critics, deploy requires),
-/// excluding labels/comments.
-pub fn canonicalize_deploy_v3(
-    file: &SpecFile,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) -> String {
-    let mut out = canonicalize_deploy(lowered, explicit_step_budget);
-
-    // Numeric stream `within B steps` lives strictly in DeployId.
-    for item in &file.items {
-        if let TopItem::Stream(s) = item
-            && let Some(ref ws) = s.within_steps
-            && let WithinStepsBound::Finite(ref expr) = ws.bound
-        {
-            let _ = write!(out, "stream_within_steps {} ", s.name.node);
-            write_canonical_budget_expr(&mut out, expr);
-            out.push('\n');
-        }
-    }
-
-    // Inline v3 budgets on behavioral blocks live strictly in DeployId.
-    for item in &file.items {
-        let (target_name, budgets): (&str, &[BudgetClause]) = match item {
-            TopItem::Pure(p) => (p.name.node.as_str(), &p.budgets),
-            TopItem::Machine(m) => (m.name.node.as_str(), &m.budgets),
-            TopItem::Compose(c) => (c.name.node.as_str(), &c.budgets),
-            _ => continue,
-        };
-        let has_extra = budgets.iter().any(BudgetClause::is_v3_plus)
-            || (target_name != lowered.name() && !budgets.is_empty());
-        if has_extra {
-            let _ = writeln!(out, "inline_budgets {target_name} {{");
-            for b in budgets {
-                write_canonical_budget_clause(&mut out, b, "  ");
-            }
-            out.push_str("}\n");
-        }
-    }
-
-    for item in &file.items {
-        if let TopItem::Deploy(d) = item {
-            write_canonical_deploy_block(&mut out, d);
-        }
-    }
-    out
-}
-
-fn write_canonical_budget_clause(out: &mut String, b: &BudgetClause, indent: &str) {
-    match b {
-        BudgetClause::Steps { expr, .. } => {
-            let _ = write!(out, "{indent}budget steps <= ");
-            write_canonical_budget_expr(out, expr);
-            out.push('\n');
-        }
-        BudgetClause::Effects { max_effects, .. } => {
-            let _ = writeln!(out, "{indent}budget effects <= {max_effects}");
-        }
-        BudgetClause::DirSteps { dir, expr, .. } => {
-            let _ = write!(out, "{indent}budget {}.steps <= ", dir.node);
-            write_canonical_budget_expr(out, expr);
-            out.push('\n');
-        }
-        BudgetClause::ExpectedSteps { expr, .. } => {
-            let _ = write!(out, "{indent}budget expected_steps <= ");
-            write_canonical_budget_expr(out, expr);
-            out.push('\n');
-        }
-        BudgetClause::DeltaLen { name, max_len, .. } => {
-            let _ = writeln!(out, "{indent}budget len({}) <= {max_len}", name.node);
-        }
-        BudgetClause::Queries { max_queries, .. } => {
-            let _ = writeln!(out, "{indent}budget queries <= {max_queries}");
-        }
-        BudgetClause::ErasedBits {
-            max_erased_bits, ..
-        } => {
-            let _ = writeln!(out, "{indent}budget erased_bits <= {max_erased_bits}");
-        }
-    }
-}
-
-fn write_canonical_deploy_block(out: &mut String, d: &DeployBlock) {
-    let _ = writeln!(out, "deploy {} {{", d.name.node);
-    for b in &d.budgets {
-        write_canonical_budget_clause(out, b, "  ");
-    }
-    for dl in &d.deadlines {
-        match dl {
-            DeadlineClause::Within { duration, .. } => {
-                let _ = writeln!(out, "  within {} ns", duration.to_ns().unwrap_or(u64::MAX));
-            }
-            DeadlineClause::Jitter { duration, .. } => {
-                let _ = writeln!(
-                    out,
-                    "  jitter <= {} ns",
-                    duration.to_ns().unwrap_or(u64::MAX)
-                );
-            }
-        }
-    }
-    for t in &d.targets {
-        out.push_str("  ");
-        write_canonical_target(out, t);
-        out.push('\n');
-    }
-    for o in &d.optimizes {
-        out.push_str("  optimize ");
-        if o.is_pareto {
-            out.push_str("pareto(");
-        }
-        for (i, g) in o.goals.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{} {}", g.dir.as_str(), g.metric.node);
-        }
-        if o.is_pareto {
-            out.push(')');
-        }
-        out.push('\n');
-    }
-    for c in &d.critics {
-        let _ = writeln!(out, "  critic {} {{", c.name.node);
-        if let Some(ref ds) = c.dataset {
-            let _ = writeln!(out, "    dataset = {:?}", ds.node);
-        }
-        if let Some(ms) = c.min_samples {
-            let _ = writeln!(out, "    min_samples = {ms}");
-        }
-        if let Some(ref conf) = c.confidence {
-            let (n, den) = conf.normalized_parts();
-            let _ = writeln!(out, "    confidence >= {n}/{den}");
-        }
-        for m in &c.metrics {
-            let _ = write!(out, "    metric {} = ", m.name.node);
-            write_canonical_expr(out, &m.expr.node);
-            out.push('\n');
-        }
-        out.push_str("  }\n");
-    }
-    for req in &d.requires {
-        let _ = write!(out, "  require {} {} ", req.metric.node, binop_sym(req.op));
-        match &req.value {
-            DeployMetricValue::Duration(dl) => {
-                let _ = write!(out, "{} ns", dl.to_ns().unwrap_or(u64::MAX));
-            }
-            DeployMetricValue::Size(sz) => {
-                let _ = write!(out, "{} B", sz.to_bytes().unwrap_or(u64::MAX));
-            }
-            DeployMetricValue::Rat(r) => {
-                let (n, den) = r.normalized_parts();
-                let _ = write!(out, "{n}/{den}");
-            }
-        }
-        if let Some(ref conf) = req.confidence {
-            let (n, den) = conf.normalized_parts();
-            let _ = write!(out, " with confidence >= {n}/{den}");
-        }
-        if let Some(ref u) = req.under {
-            let _ = write!(out, " under {}", u.node);
-        }
-        out.push('\n');
-    }
-    if let Some(ref topo) = d.topology {
-        out.push_str("  topology {\n");
-        if let Some(n) = topo.nodes {
-            let _ = writeln!(out, "    nodes = {n}");
-        }
-        if !topo.replicas.is_empty() {
-            out.push_str("    replicas = {");
-            for (i, (k, v)) in topo.replicas.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                let _ = write!(out, "{}: {v}", k.node);
-            }
-            out.push_str("}\n");
-        }
-        if let Some((ref fd, ref opts)) = topo.failure_domains {
-            let _ = write!(out, "    failure_domains = {}", fd.node);
-            if !opts.is_empty() {
-                out.push('(');
-                write_canonical_target_opts(out, opts);
-                out.push(')');
-            }
-            out.push('\n');
-        }
-        for p in &topo.placements {
-            let _ = write!(out, "    placement {} -> ", p.role.node);
-            write_canonical_target(out, &p.target);
-            out.push('\n');
-        }
-        for tr in &topo.transports {
-            let _ = write!(
-                out,
-                "    transport {} -> {}",
-                tr.scope.node, tr.protocol.node
-            );
-            if !tr.options.is_empty() {
-                out.push('(');
-                write_canonical_target_opts(out, &tr.options);
-                out.push(')');
-            }
-            out.push('\n');
-        }
-        if let Some((x, y)) = topo.coord {
-            let _ = writeln!(out, "    coord = ({x}, {y})");
-        }
-        if let Some(r) = topo.neighborhood {
-            let _ = writeln!(out, "    neighborhood({r})");
-        }
-        if let Some(mw) = topo.max_wire_length {
-            let _ = writeln!(out, "    max_wire_length = {mw}");
-        }
-        out.push_str("  }\n");
-    }
-    if let Some(ref tel) = d.telemetry {
-        out.push_str("  telemetry {\n");
-        if let Some(r) = tel.retention {
-            let _ = writeln!(out, "    retention = {} ns", r.to_ns().unwrap_or(u64::MAX));
-        }
-        if let Some(sz) = tel.max_size {
-            let _ = writeln!(
-                out,
-                "    max_size = {} B",
-                sz.to_bytes().unwrap_or(u64::MAX)
-            );
-        }
-        if let Some(ref rp) = tel.replays {
-            let _ = writeln!(out, "    replays = {}", rp.node);
-        }
-        if let Some(ref sk) = tel.sink {
-            let _ = write!(out, "    sink = {}", sk.node);
-            if let Some(ref ep) = tel.sink_endpoint {
-                let _ = write!(out, "({:?})", ep.node);
-            }
-            out.push('\n');
-        }
-        out.push_str("  }\n");
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_target(out: &mut String, t: &TargetClause) {
-    let _ = write!(out, "target({}", t.name.node);
-    if !t.options.is_empty() {
-        out.push_str(", ");
-        write_canonical_target_opts(out, &t.options);
-    }
-    out.push(')');
-}
-
-fn write_canonical_target_opts(out: &mut String, opts: &[TargetOpt]) {
-    for (i, opt) in opts.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        let _ = write!(out, "{}=", opt.key.node);
-        match &opt.value {
-            TargetOptValue::Str(s) => {
-                let _ = write!(out, "{s:?}");
-            }
-            TargetOptValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            TargetOptValue::Ident(s) => out.push_str(s),
-            TargetOptValue::Duration(d) => {
-                let _ = write!(out, "{}ns", d.to_ns().unwrap_or(u64::MAX));
-            }
-            TargetOptValue::Size(s) => {
-                let _ = write!(out, "{}B", s.to_bytes().unwrap_or(u64::MAX));
-            }
-            TargetOptValue::Int(v) => {
-                let _ = write!(out, "{v}");
-            }
-        }
-    }
-}
-
-pub(crate) fn canonical_expr_string(expr: &Expr) -> String {
-    let mut out = String::new();
-    write_canonical_expr(&mut out, expr);
-    out
-}
-
-fn normalize_budget_rat(num: u64, den: u64) -> (u64, u64) {
-    if den == 0 {
-        return (num, 0);
-    }
-    if num == 0 {
-        return (0, 1);
-    }
-    let g = gcd_u128(u128::from(num), u128::from(den)) as u64;
-    (num / g, den / g)
-}
-
-pub(crate) fn write_canonical_budget_expr(out: &mut String, expr: &BudgetExprAst) {
-    for (i, term) in expr.terms.iter().enumerate() {
-        if i > 0 {
-            out.push_str(" + ");
-        }
-        match &term.node {
-            BudgetTerm::Linear { num, den, array } => {
-                let (rn, rd) = normalize_budget_rat(*num, *den);
-                let _ = write!(out, "{rn}/{rd}*len({})", array.node);
-            }
-            BudgetTerm::Quadratic {
-                coeff,
-                array1,
-                array2,
-            } => {
-                let _ = write!(out, "{coeff}*len({})*len({})", array1.node, array2.node);
-            }
-            BudgetTerm::Log2 { coeff, array } => {
-                let _ = write!(out, "{coeff}*log2(len({}))", array.node);
-            }
-            BudgetTerm::Const(c) => {
-                let _ = write!(out, "{c}");
-            }
-            BudgetTerm::DimLinear { num, den, dim } => {
-                let (rn, rd) = normalize_budget_rat(*num, *den);
-                let _ = write!(out, "{rn}/{rd}*");
-                write_canonical_budget_dim(out, dim);
-            }
-            BudgetTerm::DimQuadratic { coeff, dim1, dim2 } => {
-                let _ = write!(out, "{coeff}*");
-                write_canonical_budget_dim(out, dim1);
-                out.push('*');
-                write_canonical_budget_dim(out, dim2);
-            }
-            BudgetTerm::DimLog2 { coeff, dim } => {
-                let _ = write!(out, "{coeff}*log2(");
-                write_canonical_budget_dim(out, dim);
-                out.push(')');
-            }
-            BudgetTerm::NLogN {
-                num,
-                den,
-                dim1,
-                dim2,
-            } => {
-                let (rn, rd) = normalize_budget_rat(*num, *den);
-                let _ = write!(out, "{rn}/{rd}*");
-                write_canonical_budget_dim(out, dim1);
-                out.push_str("*log2(");
-                write_canonical_budget_dim(out, dim2);
-                out.push(')');
-            }
-        }
-    }
-}
-
-fn write_canonical_defaults(out: &mut String, d: &DefaultsBlock) {
-    let _ = writeln!(out, "defaults {} {{", d.name.node);
-    for e in &d.entries {
-        let kind = match e.kind {
-            DefaultKind::Core => "core",
-            DefaultKind::Default => "default",
-        };
-        let val = if e.value { "true" } else { "false" };
-        let _ = writeln!(out, "  {kind} {} = {val}", e.name.node);
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_budget_dim(out: &mut String, dim: &BudgetDim) {
-    match dim {
-        BudgetDim::Len(a) => {
-            let _ = write!(out, "len({})", a.node);
-        }
-        BudgetDim::Param(p) => out.push_str(&p.node),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Canonical Behavioral Writers (v2 preserved verbatim + v3/v4/v5 extensions)
-// ---------------------------------------------------------------------------
-
-fn write_canonical_param(out: &mut String, p: &ParamDecl, indent: &str) {
-    if p.is_v2_u64_lit() {
-        let _ = writeln!(out, "{indent}param {}: U64 = {}", p.name.node, p.value);
-    } else {
-        let _ = write!(out, "{indent}param {}: ", p.name.node);
-        write_canonical_type(out, &p.ty.node);
-        out.push_str(" = ");
-        write_canonical_expr(out, &p.expr.node);
-        out.push('\n');
-    }
-}
-
-fn write_canonical_struct(out: &mut String, st: &StructDecl, indent: &str) {
-    let lin = if st.is_linear { "linear " } else { "" };
-    let _ = writeln!(out, "{indent}{lin}struct {} {{", st.name.node);
-    for f in &st.fields {
-        let _ = write!(out, "{indent}  {}: ", f.name.node);
-        write_canonical_type(out, &f.ty.node);
-        out.push('\n');
-    }
-    let _ = writeln!(out, "{indent}}}");
-}
-
-fn write_canonical_enum(out: &mut String, en: &EnumDecl, indent: &str) {
-    let _ = writeln!(out, "{indent}enum {} {{", en.name.node);
-    for v in &en.variants {
-        let _ = write!(out, "{indent}  {}", v.name.node);
-        if !v.payload_types.is_empty() {
-            out.push('(');
-            for (i, pt) in v.payload_types.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical_type(out, &pt.node);
-            }
-            out.push(')');
-        }
-        out.push('\n');
-    }
-    let _ = writeln!(out, "{indent}}}");
-}
-
-fn write_canonical_def(out: &mut String, d: &DefDecl, indent: &str) {
-    let _ = write!(out, "{indent}def {}(", d.name.node);
-    for (i, p) in d.params.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        let _ = write!(out, "{}: ", p.name.node);
-        write_canonical_type(out, &p.ty.node);
-    }
-    out.push_str(") -> ");
-    write_canonical_type(out, &d.ret_ty.node);
-    out.push_str(" = ");
-    write_canonical_expr(out, &d.body.node);
-    out.push('\n');
-}
-
-fn write_canonical_inductive(out: &mut String, ind: &InductiveDecl, indent: &str) {
-    let _ = write!(out, "{indent}inductive {}(", ind.name.node);
-    for (i, p) in ind.params.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        let _ = write!(out, "{}: ", p.name.node);
-        write_canonical_type(out, &p.ty.node);
-    }
-    out.push_str(") {\n");
-    for r in &ind.rules {
-        let _ = write!(out, "{indent}  case {}: ", r.name.node);
-        write_canonical_expr(out, &r.body.node);
-        out.push('\n');
-    }
-    let _ = writeln!(out, "{indent}}}");
-}
-
-fn write_canonical_assume(out: &mut String, a: &AssumeClause, indent: &str) {
-    let _ = write!(out, "{indent}assume ");
-    write_canonical_expr(out, &a.expr.node);
-    out.push('\n');
-}
-
-fn write_canonical_extern_port(out: &mut String, ep: &ExternPortDecl, indent: &str) {
-    let _ = writeln!(out, "{indent}extern port {} {{", ep.name.node);
-    for eff in &ep.effects {
-        let _ = write!(out, "{indent}  effect {}(", eff.name.node);
-        for (i, p) in eff.params.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: ", p.name.node);
-            write_canonical_type(out, &p.ty.node);
-        }
-        out.push_str(")\n");
-    }
-    for ev in &ep.events {
-        let _ = write!(out, "{indent}  event {}(", ev.name.node);
-        for (i, p) in ev.params.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: ", p.name.node);
-            write_canonical_type(out, &p.ty.node);
-        }
-        out.push_str(")\n");
-    }
-    for a in &ep.assumes {
-        write_canonical_assume(out, a, &format!("{indent}  "));
-    }
-    let _ = writeln!(out, "{indent}}}");
-}
-
-fn write_canonical_use_vocab(out: &mut String, uv: &UseVocabDecl, indent: &str) {
-    let _ = write!(out, "{indent}use vocab {}", uv.name.node);
-    if let Some(ref a) = uv.alias {
-        let _ = write!(out, " as {}", a.node);
-    }
-    out.push('\n');
-}
-
-fn write_canonical_entropy(out: &mut String, ent: &EntropyDecl, indent: &str) {
-    let _ = write!(out, "{indent}entropy {}: Entropy", ent.name.node);
-    if let Some(ref l) = ent.len {
-        out.push('[');
-        write_canonical_dim(out, &l.node);
-        out.push(']');
-    }
-    out.push('\n');
-}
-
-fn write_canonical_vocab(out: &mut String, vb: &VocabBlock) {
-    let _ = writeln!(out, "vocab {} {{", vb.name.node);
-    for vi in &vb.items {
-        match vi {
-            VocabItem::UseVocab(uv) => write_canonical_use_vocab(out, uv, "  "),
-            VocabItem::Param(p) => write_canonical_param(out, p, "  "),
-            VocabItem::Struct(st) => write_canonical_struct(out, st, "  "),
-            VocabItem::Enum(en) => write_canonical_enum(out, en, "  "),
-            VocabItem::Def(d) => write_canonical_def(out, d, "  "),
-            VocabItem::Inductive(ind) => write_canonical_inductive(out, ind, "  "),
-            VocabItem::ExternPort(ep) => write_canonical_extern_port(out, ep, "  "),
-            VocabItem::Assume(a) => write_canonical_assume(out, a, "  "),
-            VocabItem::Invariant(inv) => {
-                out.push_str("  invariant ");
-                write_canonical_expr(out, &inv.node);
-                out.push('\n');
-            }
-            VocabItem::Label(_) => {}
-        }
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_hyper_body(out: &mut String, body: &HyperBody) {
-    match body {
-        HyperBody::ForallRuns { run1, run2, body } => {
-            let _ = write!(out, "forall {}, {}: ", run1.node, run2.node);
-            write_canonical_expr(out, &body.node);
-        }
-        HyperBody::ConstantTime => out.push_str("constant_time"),
-        HyperBody::DiffPrivate(r) => {
-            let (n, den) = r.normalized_parts();
-            let _ = write!(out, "diff_private({n}/{den})");
-        }
-    }
-}
-
-fn write_canonical_hyper(out: &mut String, h: &HyperClause, indent: &str) {
-    let _ = write!(out, "{indent}hyper ");
-    write_canonical_hyper_body(out, &h.body);
-    out.push('\n');
-}
-
-fn write_canonical_hyperproperty(out: &mut String, hp: &HyperpropertyBlock) {
-    let _ = writeln!(
-        out,
-        "hyperproperty {} on {} {{",
-        hp.name.node, hp.target.node
-    );
-    out.push_str("  ");
-    write_canonical_hyper_body(out, &hp.body);
-    out.push_str("\n}\n");
-}
-
-fn write_canonical_state(out: &mut String, s: &StateDecl, indent: &str) {
-    let dur = match s.durability {
-        Durability::Durable => "durable",
-        Durability::Ephemeral => "ephemeral",
-    };
-    let _ = write!(out, "{indent}state {dur} {}: ", s.name.node);
-    write_canonical_type(out, &s.ty.node);
-    if let Some(ref init) = s.init {
-        out.push_str(" = ");
-        write_canonical_expr(out, &init.node);
-    }
-    out.push('\n');
-}
-
-fn write_canonical_pure(out: &mut String, spec: &PureSpec) {
-    let _ = writeln!(out, "spec {} {{", spec.name.node);
-    for uv in &spec.vocab_uses {
-        write_canonical_use_vocab(out, uv, "  ");
-    }
-    for p in &spec.params {
-        write_canonical_param(out, p, "  ");
-    }
-    for inp in &spec.inputs {
-        let _ = write!(out, "  input {}: ", inp.name.node);
-        write_canonical_type(out, &inp.ty.node);
-        out.push('\n');
-    }
-    for ent in &spec.entropies {
-        write_canonical_entropy(out, ent, "  ");
-    }
-    for o in &spec.outputs {
-        let _ = write!(out, "  output {}: ", o.name.node);
-        write_canonical_type(out, &o.ty.node);
-        out.push('\n');
-    }
-    for req in &spec.requires {
-        out.push_str("  require ");
-        write_canonical_expr(out, &req.node);
-        out.push('\n');
-    }
-    for e in &spec.ensures {
-        out.push_str("  ensure ");
-        write_canonical_expr(out, &e.node);
-        out.push('\n');
-    }
-    for h in &spec.hypers {
-        write_canonical_hyper(out, h, "  ");
-    }
-    let effective_tie = match spec.ties.first().map(|t| t.node) {
-        None | Some(PureTiePolicy::Any) => "any",
-        Some(PureTiePolicy::SmallestIndex) => "smallest_index",
-        Some(PureTiePolicy::LargestIndex) => "largest_index",
-    };
-    let _ = writeln!(out, "  tie {effective_tie}");
-    out.push_str("}\n");
-}
-
-fn write_canonical_relate(out: &mut String, spec: &RelateSpec) {
-    let _ = write!(out, "relate {}({}: ", spec.name.node, spec.lhs.name.node);
-    write_canonical_type(out, &spec.lhs.ty.node);
-    let _ = write!(out, ", {}: ", spec.rhs.name.node);
-    write_canonical_type(out, &spec.rhs.ty.node);
-    out.push_str(") {\n");
-    for uv in &spec.vocab_uses {
-        write_canonical_use_vocab(out, uv, "  ");
-    }
-    for p in &spec.params {
-        write_canonical_param(out, p, "  ");
-    }
-    for req in &spec.requires {
-        out.push_str("  require ");
-        write_canonical_expr(out, &req.node);
-        out.push('\n');
-    }
-    for e in &spec.ensures {
-        out.push_str("  ensure ");
-        write_canonical_expr(out, &e.node);
-        out.push('\n');
-    }
-    for rt in &spec.roundtrips {
-        let _ = write!(out, "  roundtrip {}: ", rt.name.node);
-        write_canonical_expr(out, &rt.expr.node);
-        out.push('\n');
-    }
-    for h in &spec.hypers {
-        write_canonical_hyper(out, h, "  ");
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_stream(out: &mut String, spec: &StreamSpec) {
-    let _ = writeln!(out, "stream {} {{", spec.name.node);
-    for uv in &spec.vocab_uses {
-        write_canonical_use_vocab(out, uv, "  ");
-    }
-    for p in &spec.params {
-        write_canonical_param(out, p, "  ");
-    }
-    for s in &spec.states {
-        write_canonical_state(out, s, "  ");
-    }
-    for inp in &spec.inputs {
-        let _ = write!(out, "  input {}: ", inp.name.node);
-        write_canonical_type(out, &inp.ty.node);
-        out.push('\n');
-    }
-    for ent in &spec.entropies {
-        write_canonical_entropy(out, ent, "  ");
-    }
-    for o in &spec.outputs {
-        let _ = write!(out, "  output {}: ", o.name.node);
-        write_canonical_type(out, &o.ty.node);
-        out.push('\n');
-    }
-    for inv in &spec.invariants {
-        out.push_str("  invariant ");
-        write_canonical_expr(out, &inv.node);
-        out.push('\n');
-    }
-    for req in &spec.requires {
-        out.push_str("  require ");
-        write_canonical_expr(out, &req.node);
-        out.push('\n');
-    }
-    for e in &spec.ensures {
-        out.push_str("  ensure ");
-        write_canonical_expr(out, &e.node);
-        out.push('\n');
-    }
-    if let Some(ref chunk) = spec.chunk {
-        out.push_str("  on chunk {\n");
-        for stmt in &chunk.body {
-            match stmt {
-                ChunkStmt::Require(e) => {
-                    out.push_str("    require ");
-                    write_canonical_expr(out, &e.node);
-                    out.push('\n');
-                }
-                ChunkStmt::Let { name, value, .. } => {
-                    let _ = write!(out, "    let {} = ", name.node);
-                    write_canonical_expr(out, &value.node);
-                    out.push('\n');
-                }
-                ChunkStmt::Next { target, value, .. } => {
-                    out.push_str("    next ");
-                    write_canonical_lvalue(out, target);
-                    out.push_str(" = ");
-                    write_canonical_expr(out, &value.node);
-                    out.push('\n');
-                }
-                ChunkStmt::Ensure(e) => {
-                    out.push_str("    ensure ");
-                    write_canonical_expr(out, &e.node);
-                    out.push('\n');
-                }
-                ChunkStmt::Emit { port, args, .. } => {
-                    let _ = write!(out, "    emit {}(", port.node);
-                    for (i, a) in args.iter().enumerate() {
-                        if i > 0 {
-                            out.push_str(", ");
-                        }
-                        write_canonical_expr(out, &a.node);
-                    }
-                    out.push_str(")\n");
-                }
-                ChunkStmt::Reply { value, .. } => {
-                    out.push_str("    reply ");
-                    write_canonical_expr(out, &value.node);
-                    out.push('\n');
-                }
-                ChunkStmt::Label(_) => {}
-            }
-        }
-        out.push_str("  }\n");
-    }
-    // STRICT BehaviorId separation: ONLY boolean existence flag (`productive = true`),
-    // NEVER the numeric bound `B` from `within B steps`!
-    if matches!(
-        spec.within_steps.as_ref().map(|w| &w.bound),
-        Some(WithinStepsBound::Finite(_))
-    ) {
-        out.push_str("  productive true\n");
-    }
-    for h in &spec.hypers {
-        write_canonical_hyper(out, h, "  ");
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_machine(out: &mut String, spec: &MachineSpec) {
-    let _ = writeln!(out, "machine {} {{", spec.name.node);
-    for uv in &spec.vocab_uses {
-        write_canonical_use_vocab(out, uv, "  ");
-    }
-    for p in &spec.params {
-        write_canonical_param(out, p, "  ");
-    }
-    for s in &spec.states {
-        write_canonical_state(out, s, "  ");
-    }
-    for ent in &spec.entropies {
-        write_canonical_entropy(out, ent, "  ");
-    }
-    for eff in &spec.effects {
-        let _ = write!(out, "  effect {}(", eff.name.node);
-        for (i, p) in eff.params.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: ", p.name.node);
-            write_canonical_type(out, &p.ty.node);
-        }
-        out.push_str(")\n");
-    }
-    for ep in &spec.extern_ports {
-        write_canonical_extern_port(out, ep, "  ");
-    }
-    for a in &spec.assumes {
-        write_canonical_assume(out, a, "  ");
-    }
-    for ode in &spec.odes {
-        let _ = write!(out, "  ode d({}) / dt == ", ode.var.node);
-        write_canonical_expr(out, &ode.rhs.node);
-        out.push('\n');
-    }
-    for rec in &spec.recovers {
-        let _ = write!(out, "  recover within {} steps", rec.steps);
-        if let Some(ref v) = rec.via_handler {
-            let _ = write!(out, " via {}()", v.node);
-        }
-        out.push('\n');
-    }
-    for inv in &spec.invariants {
-        out.push_str("  invariant ");
-        write_canonical_expr(out, &inv.node);
-        out.push('\n');
-    }
-    for h in &spec.hypers {
-        write_canonical_hyper(out, h, "  ");
-    }
-    for h in &spec.handlers {
-        write_canonical_handler(out, h);
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_protocol(out: &mut String, pr: &ProtocolBlock) {
-    let _ = writeln!(out, "protocol {} {{", pr.name.node);
-    for uv in &pr.vocab_uses {
-        write_canonical_use_vocab(out, uv, "  ");
-    }
-    for p in &pr.params {
-        write_canonical_param(out, p, "  ");
-    }
-    for r in &pr.roles {
-        let _ = writeln!(out, "  role {}", r.node);
-    }
-    for s in &pr.states {
-        write_canonical_state(out, s, "  ");
-    }
-    for eff in &pr.effects {
-        let _ = write!(out, "  effect {}(", eff.name.node);
-        for (i, p) in eff.params.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: ", p.name.node);
-            write_canonical_type(out, &p.ty.node);
-        }
-        out.push_str(")\n");
-    }
-    for inv in &pr.invariants {
-        out.push_str("  invariant ");
-        write_canonical_expr(out, &inv.node);
-        out.push('\n');
-    }
-    for h in &pr.hypers {
-        write_canonical_hyper(out, h, "  ");
-    }
-    for step in &pr.steps {
-        let tos = step
-            .to_roles
-            .iter()
-            .map(|r| r.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = write!(
-            out,
-            "  step {} from {} to {tos}(",
-            step.name.node, step.from_role.node
-        );
-        for (i, p) in step.params.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: ", p.name.node);
-            write_canonical_type(out, &p.ty.node);
-        }
-        out.push_str(") -> Result<");
-        write_canonical_type(out, &step.ok_type.node);
-        out.push_str(", Reject> {\n");
-        for w in &step.whens {
-            out.push_str("    when ");
-            write_canonical_expr(out, &w.node);
-            out.push('\n');
-        }
-        write_canonical_handler_stmts(out, &step.body, "    ");
-        out.push_str("  }\n");
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_crn(out: &mut String, crn: &CrnSpec) {
-    let _ = writeln!(out, "crn {} {{", crn.name.node);
-    for uv in &crn.vocab_uses {
-        write_canonical_use_vocab(out, uv, "  ");
-    }
-    for p in &crn.params {
-        write_canonical_param(out, p, "  ");
-    }
-    for en in &crn.enums {
-        write_canonical_enum(out, en, "  ");
-    }
-    for pop in &crn.populations {
-        let _ = write!(
-            out,
-            "  population {}: Bag<{}>",
-            pop.name.node, pop.species.node
-        );
-        if let Some(ref c) = pop.cap {
-            out.push('[');
-            write_canonical_dim(out, &c.node);
-            out.push(']');
-        }
-        out.push('\n');
-    }
-    for s in &crn.states {
-        write_canonical_state(out, s, "  ");
-    }
-    for rule in &crn.rules {
-        let lhs = rule
-            .reactants
-            .iter()
-            .map(|r| r.node.as_str())
-            .collect::<Vec<_>>()
-            .join(" + ");
-        let rhs = rule
-            .products
-            .iter()
-            .map(|p| p.node.as_str())
-            .collect::<Vec<_>>()
-            .join(" + ");
-        let (rn, rden) = rule.rate.normalized_parts();
-        let _ = writeln!(
-            out,
-            "  rule {}: {lhs} -> {rhs} rate {rn}/{rden}",
-            rule.name.node
-        );
-    }
-    for inv in &crn.invariants {
-        out.push_str("  invariant ");
-        write_canonical_expr(out, &inv.node);
-        out.push('\n');
-    }
-    for e in &crn.ensures {
-        out.push_str("  ensure ");
-        write_canonical_expr(out, &e.node);
-        out.push('\n');
-    }
-    for h in &crn.handlers {
-        write_canonical_handler(out, h);
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_compose(
-    out: &mut String,
-    spec: &ComposeSpec,
-    child_bids: &[(String, BehaviorId)],
-    effective_max_hops: Option<u64>,
-) {
-    let prefix = if spec.is_async { "async " } else { "" };
-    let _ = writeln!(out, "{prefix}compose {} {{", spec.name.node);
-    for uv in &spec.vocab_uses {
-        write_canonical_use_vocab(out, uv, "  ");
-    }
-    let use_count = spec.uses.len().min(child_bids.len());
-    for (alias, bid) in &child_bids[..use_count] {
-        let _ = writeln!(out, "  use {alias}: behavior({})", bid.to_hex());
-    }
-    let spawn_bids: HashMap<&str, BehaviorId> = child_bids[use_count..]
-        .iter()
-        .map(|(a, b)| (a.as_str(), *b))
-        .collect();
-    for pr in &spec.principals {
-        let _ = write!(out, "  principal {}", pr.name.node);
-        if let Some(ref c) = pr.count {
-            out.push('[');
-            write_canonical_dim(out, &c.node);
-            out.push(']');
-        }
-        out.push('\n');
-    }
-    for ch in &spec.channels {
-        let a = if ch.is_async { "async " } else { "" };
-        let _ = write!(out, "  channel {}: {a}Chan<", ch.name.node);
-        write_canonical_type(out, &ch.elem_ty.node);
-        out.push('>');
-        for m in &ch.modes {
-            let ms = match m {
-                ChannelMode::Lossy => "lossy",
-                ChannelMode::Duplicating => "duplicating",
-                ChannelMode::Reordering => "reordering",
-                ChannelMode::Reliable => "reliable",
-            };
-            let _ = write!(out, " {ms}");
-        }
-        out.push('\n');
-    }
-    for nch in &spec.new_channels {
-        let _ = write!(out, "  new {}: Chan<", nch.name.node);
-        write_canonical_type(out, &nch.elem_ty.node);
-        out.push_str(">\n");
-    }
-    for sp in &spec.spawns {
-        let _ = write!(out, "  spawn {}: {}", sp.alias.node, sp.machine.node);
-        if let Some(bid) = spawn_bids.get(sp.alias.node.as_str()) {
-            let _ = write!(out, " behavior({})", bid.to_hex());
-        }
-        out.push('(');
-        for (i, a) in sp.args.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            write_canonical_expr(out, &a.node);
-        }
-        out.push_str(")\n");
-    }
-    if let Some(ref fm) = spec.fault_model {
-        let s = match fm.node {
-            FaultModel::CrashStop => "crash_stop",
-            FaultModel::CrashRecovery => "crash_recovery",
-            FaultModel::Byzantine => "byzantine",
-        };
-        let _ = writeln!(out, "  fault_model {s}");
-    }
-    if let Some(ref nm) = spec.network_model {
-        let s = match nm.node {
-            NetworkModel::Synchronous => "synchronous",
-            NetworkModel::PartialSynchrony => "partial_synchrony",
-            NetworkModel::Asynchronous => "asynchronous",
-        };
-        let _ = writeln!(out, "  network_model {s}");
-    }
-    for am in &spec.at_most {
-        let _ = write!(out, "  at_most {} of {} faulty", am.faulty, am.total);
-        if let Some(ref p) = am.among {
-            let _ = write!(out, " among {}", p.node);
-        }
-        out.push('\n');
-    }
-    for r in &spec.routes {
-        let src_p = r
-            .src_params
-            .iter()
-            .map(|p| p.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let dst_a = r
-            .dst_args
-            .iter()
-            .map(|a| a.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(
-            out,
-            "  route {}.{}({src_p}) -> {}.{}({dst_a})",
-            r.src_alias.node, r.src_effect.node, r.dst_alias.node, r.dst_handler.node
-        );
-    }
-    for eh in &spec.exposed_handlers {
-        let _ = write!(out, "  expose on {}(", eh.name.node);
-        for (i, p) in eh.params.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: ", p.name.node);
-            write_canonical_type(out, &p.ty.node);
-        }
-        let dst_a = eh
-            .dst_args
-            .iter()
-            .map(|a| a.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(
-            out,
-            ") -> {}.{}({dst_a})",
-            eh.dst_alias.node, eh.dst_handler.node
-        );
-    }
-    for ee in &spec.exposed_effects {
-        let ext = ee
-            .external_name
-            .as_ref()
-            .map_or(ee.src_effect.node.as_str(), |s| s.node.as_str());
-        let _ = writeln!(
-            out,
-            "  expose effect {}.{} as {ext}",
-            ee.src_alias.node, ee.src_effect.node
-        );
-    }
-    for u in &spec.utilities {
-        let _ = write!(out, "  utility {}(", u.principal.node);
-        for (i, p) in u.params.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            let _ = write!(out, "{}: ", p.name.node);
-            write_canonical_type(out, &p.ty.node);
-        }
-        out.push_str(") = ");
-        write_canonical_expr(out, &u.expr.node);
-        out.push('\n');
-    }
-    for ens in &spec.ensures {
-        match ens {
-            ComposeEnsureClause::IncentiveCompatible { principal, .. } => {
-                let _ = writeln!(out, "  ensure incentive_compatible({})", principal.node);
-            }
-            ComposeEnsureClause::NashEquilibrium { .. } => {
-                out.push_str("  ensure nash_equilibrium\n");
-            }
-            ComposeEnsureClause::Accountable {
-                principal, pred, ..
-            } => {
-                let _ = write!(out, "  ensure accountable({}, ", principal.node);
-                write_canonical_expr(out, &pred.node);
-                out.push_str(")\n");
-            }
-            ComposeEnsureClause::Expr(e) => {
-                out.push_str("  ensure ");
-                write_canonical_expr(out, &e.node);
-                out.push('\n');
-            }
-        }
-    }
-    for rf in &spec.refines {
-        let _ = writeln!(out, "  refines {}", rf.node);
-    }
-    for inv in &spec.invariants {
-        out.push_str("  invariant ");
-        write_canonical_expr(out, &inv.node);
-        out.push('\n');
-    }
-    for h in &spec.hypers {
-        write_canonical_hyper(out, h, "  ");
-    }
-    if let Some(mh) = effective_max_hops.or_else(|| spec.max_hops.first().map(|m| m.node)) {
-        let _ = writeln!(out, "  max_hops {mh}");
-    }
-    out.push_str("}\n");
-}
-
-fn write_canonical_lvalue(out: &mut String, target: &LValue) {
-    match target {
-        LValue::Var(v) => out.push_str(&v.node),
-        LValue::Index { array, index, .. } => {
-            out.push_str(&array.node);
-            out.push('[');
-            write_canonical_expr(out, &index.node);
-            out.push(']');
-        }
-        LValue::Chain { base, segments, .. } => {
-            out.push_str(&base.node);
-            for seg in segments {
-                match seg {
-                    LValueSegment::Field(f) => {
-                        out.push('.');
-                        out.push_str(&f.node);
-                    }
-                    LValueSegment::Index(idx) => {
-                        out.push('[');
-                        write_canonical_expr(out, &idx.node);
-                        out.push(']');
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn write_canonical_handler(out: &mut String, h: &OnHandler) {
-    let _ = write!(out, "  on {}(", h.name.node);
-    for (i, p) in h.params.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        let _ = write!(out, "{}: ", p.name.node);
-        write_canonical_type(out, &p.ty.node);
-    }
-    out.push_str(") -> Result<");
-    write_canonical_type(out, &h.ok_type.node);
-    out.push_str(", Reject> {\n");
-    write_canonical_handler_stmts(out, &h.body, "    ");
-    out.push_str("  }\n");
-}
-
-fn write_canonical_handler_stmts(out: &mut String, stmts: &[HandlerStmt], indent: &str) {
-    for stmt in stmts {
-        match stmt {
-            HandlerStmt::Require(e) => {
-                let _ = write!(out, "{indent}require ");
-                write_canonical_expr(out, &e.node);
-                out.push('\n');
-            }
-            HandlerStmt::Ensure(e) => {
-                let _ = write!(out, "{indent}ensure ");
-                write_canonical_expr(out, &e.node);
-                out.push('\n');
-            }
-            HandlerStmt::Let { name, value, .. } => {
-                let _ = write!(out, "{indent}let {} = ", name.node);
-                write_canonical_expr(out, &value.node);
-                out.push('\n');
-            }
-            HandlerStmt::Pick {
-                var,
-                lo,
-                hi,
-                pred,
-                tie,
-                ..
-            } => {
-                let _ = write!(out, "{indent}pick {} in ", var.node);
-                write_canonical_expr(out, &lo.node);
-                out.push_str("..");
-                write_canonical_expr(out, &hi.node);
-                out.push_str(" where ");
-                write_canonical_expr(out, &pred.node);
-                let effective_tie = match tie {
-                    None | Some(PickTiePolicy::Any) => "any",
-                    Some(PickTiePolicy::Smallest) => "smallest",
-                    Some(PickTiePolicy::Largest) => "largest",
-                };
-                let _ = writeln!(out, " tie {effective_tie}");
-            }
-            HandlerStmt::Declassify {
-                expr,
-                to_principal,
-                when_cond,
-                ..
-            } => {
-                let _ = write!(out, "{indent}declassify ");
-                write_canonical_expr(out, &expr.node);
-                if let Some(p) = to_principal {
-                    let _ = write!(out, " to {}", p.node);
-                }
-                if let Some(w) = when_cond {
-                    out.push_str(" when ");
-                    write_canonical_expr(out, &w.node);
-                }
-                out.push('\n');
-            }
-            HandlerStmt::PersistBarrier { .. } => {
-                let _ = writeln!(out, "{indent}persist_barrier");
-            }
-            HandlerStmt::Next { target, value, .. } => {
-                let _ = write!(out, "{indent}next ");
-                write_canonical_lvalue(out, target);
-                out.push_str(" = ");
-                write_canonical_expr(out, &value.node);
-                out.push('\n');
-            }
-            HandlerStmt::Emit { port, args, .. } => {
-                let _ = write!(out, "{indent}emit {}(", port.node);
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    write_canonical_expr(out, &a.node);
-                }
-                out.push_str(")\n");
-            }
-            HandlerStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                let _ = write!(out, "{indent}if ");
-                write_canonical_expr(out, &cond.node);
-                out.push_str(" {\n");
-                let sub = format!("{indent}  ");
-                write_canonical_handler_stmts(out, then_body, &sub);
-                if let Some(eb) = else_body {
-                    let _ = writeln!(out, "{indent}}} else {{");
-                    write_canonical_handler_stmts(out, eb, &sub);
-                }
-                let _ = writeln!(out, "{indent}}}");
-            }
-            HandlerStmt::Reply { kind, .. } => match kind {
-                ReplyKind::Ok(e) => {
-                    let _ = write!(out, "{indent}reply ok(");
-                    write_canonical_expr(out, &e.node);
-                    out.push_str(")\n");
-                }
-                ReplyKind::Reject => {
-                    let _ = writeln!(out, "{indent}reply reject");
-                }
-            },
-            HandlerStmt::Label(_) => {}
-        }
-    }
-}
-
-fn write_canonical_dim(out: &mut String, dim: &DimExpr) {
-    match dim {
-        DimExpr::Lit(v) => {
-            let _ = write!(out, "{v}");
-        }
-        DimExpr::Param(name) => out.push_str(name),
-    }
-}
-
-pub(crate) fn canonical_type_string(ty: &TypeExpr) -> String {
-    let mut out = String::new();
-    write_canonical_type(&mut out, ty);
-    out
-}
-
-fn write_canonical_type(out: &mut String, ty: &TypeExpr) {
-    match ty {
-        TypeExpr::U64 => out.push_str("U64"),
-        TypeExpr::Bool => out.push_str("Bool"),
-        TypeExpr::Unit => out.push_str("Unit"),
-        TypeExpr::U8 => out.push_str("U8"),
-        TypeExpr::I64 => out.push_str("I64"),
-        TypeExpr::Rat => out.push_str("Rat"),
-        TypeExpr::Real { eps: None } => out.push_str("Real"),
-        TypeExpr::Real { eps: Some(r) } => {
-            let (n, den) = r.normalized_parts();
-            let _ = write!(out, "Real +- {n}/{den}");
-        }
-        TypeExpr::Fixed { scale } => {
-            let _ = write!(out, "Fixed<{scale}>");
-        }
-        TypeExpr::Entropy => out.push_str("Entropy"),
-        TypeExpr::Bytes { min_len, max_len } => {
-            out.push_str("Bytes");
-            if let Some(mn) = min_len {
-                out.push('[');
-                write_canonical_dim(out, &mn.node);
-                if let Some(mx) = max_len
-                    && mx.node != mn.node
-                {
-                    out.push_str("..");
-                    write_canonical_dim(out, &mx.node);
-                }
-                out.push(']');
-            }
-        }
-        TypeExpr::ArrayU64 { min_len, max_len } => {
-            out.push_str("Array<U64>[");
-            write_canonical_dim(out, &min_len.node);
-            if min_len.node != max_len.node {
-                out.push_str("..");
-                write_canonical_dim(out, &max_len.node);
-            }
-            out.push(']');
-        }
-        TypeExpr::Array {
-            elem,
-            min_len,
-            max_len,
-        } => {
-            out.push_str("Array<");
-            write_canonical_type(out, &elem.node);
-            out.push_str(">[");
-            write_canonical_dim(out, &min_len.node);
-            if min_len.node != max_len.node {
-                out.push_str("..");
-                write_canonical_dim(out, &max_len.node);
-            }
-            out.push(']');
-        }
-        TypeExpr::Bitset { width } => {
-            out.push_str("Bitset<");
-            write_canonical_dim(out, &width.node);
-            out.push('>');
-        }
-        TypeExpr::Map { key, val, cap } => {
-            out.push_str("Map<");
-            write_canonical_type(out, &key.node);
-            out.push_str(", ");
-            write_canonical_type(out, &val.node);
-            out.push('>');
-            if let Some(c) = cap {
-                out.push('[');
-                write_canonical_dim(out, &c.node);
-                out.push(']');
-            }
-        }
-        TypeExpr::Set { elem, cap } => {
-            out.push_str("Set<");
-            write_canonical_type(out, &elem.node);
-            out.push('>');
-            if let Some(c) = cap {
-                out.push('[');
-                write_canonical_dim(out, &c.node);
-                out.push(']');
-            }
-        }
-        TypeExpr::Option { inner } => {
-            out.push_str("Option<");
-            write_canonical_type(out, &inner.node);
-            out.push('>');
-        }
-        TypeExpr::Result { ok, err } => {
-            out.push_str("Result<");
-            write_canonical_type(out, &ok.node);
-            out.push_str(", ");
-            if let Some(e) = err {
-                write_canonical_type(out, &e.node);
+fn lex_canon(src: &[u8]) -> Result<Vec<Tok>, CanonSpecError> {
+    if src.len() > CANON_MAX_BYTES {
+        return Err(CanonSpecError::Oversize(src.len()));
+    }
+    let (mut out, mut i) = (Vec::new(), 0usize);
+    while i < src.len() {
+        let c = src[i];
+        if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+        } else if c == b'#' || (c == b'/' && src.get(i + 1) == Some(&b'/')) {
+            i += if c == b'#' { 1 } else { 2 };
+            while i < src.len() && src[i] != b'\n' {
+                i += 1;
+            }
+            if i < src.len() {
+                i += 1;
+            }
+        } else if !(0x20..=0x7E).contains(&c) {
+            return Err(CanonSpecError::Lex(format!(
+                "non-printable/non-ASCII byte 0x{c:02x} at offset {i}"
+            )));
+        } else if is_ident_start(c) {
+            let start = i;
+            i += 1;
+            while i < src.len() && is_ident_cont(src[i]) {
+                i += 1;
+            }
+            if src.get(i).is_some_and(|&nx| nx >= 0x80) {
+                return Err(CanonSpecError::Lex(format!(
+                    "non-ASCII identifier byte at offset {i}"
+                )));
+            }
+            let slice = &src[start..i];
+            if slice.len() > CANON_MAX_IDENT_LEN {
+                return Err(CanonSpecError::Lex(
+                    "identifier exceeds CANON_MAX_IDENT_LEN".into(),
+                ));
+            }
+            if FORBIDDEN_FLOAT_WORDS.contains(&slice) {
+                return Err(CanonSpecError::Lex(
+                    "forbidden floating-point keyword".into(),
+                ));
+            }
+            out.push(Tok::Word(String::from_utf8(slice.to_vec()).unwrap()));
+        } else if c.is_ascii_digit() {
+            let (is_hex, base) = if c == b'0' && matches!(src.get(i + 1), Some(b'x' | b'X')) {
+                i += 2;
+                (true, 16u64)
             } else {
-                out.push_str("Reject");
+                (false, 10u64)
+            };
+            let (mut val, mut digits) = (0u64, 0usize);
+            while i < src.len() {
+                let dv = match src[i] {
+                    b @ b'0'..=b'9' => Some((b - b'0') as u64),
+                    b @ b'a'..=b'f' if is_hex => Some((b - b'a' + 10) as u64),
+                    b @ b'A'..=b'F' if is_hex => Some((b - b'A' + 10) as u64),
+                    _ => None,
+                };
+                let Some(d) = dv else { break };
+                val = val
+                    .checked_mul(base)
+                    .and_then(|v| v.checked_add(d))
+                    .ok_or_else(|| CanonSpecError::Lex("u64 integer overflow".into()))?;
+                digits += 1;
+                i += 1;
             }
-            out.push('>');
-        }
-        TypeExpr::Dist { inner } => {
-            out.push_str("Dist<");
-            write_canonical_type(out, &inner.node);
-            out.push('>');
-        }
-        TypeExpr::Bag { species, cap } => {
-            let _ = write!(out, "Bag<{}>", species.node);
-            if let Some(c) = cap {
-                out.push('[');
-                write_canonical_dim(out, &c.node);
-                out.push(']');
+            if digits == 0 {
+                return Err(CanonSpecError::Lex("empty integer literal".into()));
             }
-        }
-        TypeExpr::Chan { elem } => {
-            out.push_str("Chan<");
-            write_canonical_type(out, &elem.node);
-            out.push('>');
-        }
-        TypeExpr::Spec { level } => {
-            out.push_str("Spec");
-            if let Some(l) = level {
-                let _ = write!(out, "<{l}>");
-            }
-        }
-        TypeExpr::Cert => out.push_str("Cert"),
-        TypeExpr::Named(n) => out.push_str(n),
-        TypeExpr::Graded {
-            linear,
-            inner,
-            secrecy,
-        } => {
-            if *linear {
-                out.push_str("linear ");
-            }
-            write_canonical_type(out, &inner.node);
-            if let Some(sec) = secrecy {
-                match sec {
-                    Secrecy::Secret => out.push_str(" secret"),
-                    Secrecy::Public => out.push_str(" public"),
-                }
-            }
-        }
-    }
-}
-
-const fn binop_sym(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Iff => "<->",
-        BinOp::Implies => "->",
-        BinOp::Or => "||",
-        BinOp::And => "&&",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::BitOr => "|",
-        BinOp::BitXor => "^",
-        BinOp::BitAnd => "&",
-        BinOp::Shl => "<<",
-        BinOp::Shr => ">>",
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Mod => "%",
-    }
-}
-
-pub(crate) fn write_canonical_expr(out: &mut String, expr: &Expr) {
-    match expr {
-        Expr::Int(v) => {
-            let _ = write!(out, "{v}");
-        }
-        Expr::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Expr::Unit => out.push_str("()"),
-        Expr::Var(v) => out.push_str(v),
-        Expr::FieldAccess { alias, field } => {
-            let _ = write!(out, "{}.{}", alias.node, field.node);
-        }
-        Expr::Index { array, index } => {
-            out.push_str(&array.node);
-            out.push('[');
-            write_canonical_expr(out, &index.node);
-            out.push(']');
-        }
-        Expr::FieldIndex {
-            alias,
-            field,
-            index,
-        } => {
-            let _ = write!(out, "{}.{}[", alias.node, field.node);
-            write_canonical_expr(out, &index.node);
-            out.push(']');
-        }
-        Expr::Len(a) => {
-            let _ = write!(out, "len({})", a.node);
-        }
-        Expr::LenExpr(e) => {
-            out.push_str("len(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::OldVar(v) => {
-            let _ = write!(out, "old({})", v.node);
-        }
-        Expr::OldField { alias, field } => {
-            let _ = write!(out, "old({}.{})", alias.node, field.node);
-        }
-        Expr::OldIndex { array, index } => {
-            let _ = write!(out, "old({}[", array.node);
-            write_canonical_expr(out, &index.node);
-            out.push_str("])");
-        }
-        Expr::OldFieldIndex {
-            alias,
-            field,
-            index,
-        } => {
-            let _ = write!(out, "old({}.{}[", alias.node, field.node);
-            write_canonical_expr(out, &index.node);
-            out.push_str("])");
-        }
-        Expr::OldExpr(e) => {
-            out.push_str("old(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::Sum(a) => {
-            let _ = write!(out, "sum({})", a.node);
-        }
-        Expr::SumField { alias, field } => {
-            let _ = write!(out, "sum({}.{})", alias.node, field.node);
-        }
-        Expr::SumExpr(e) => {
-            out.push_str("sum(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::SumRange { var, lo, hi, body } => {
-            let _ = write!(out, "sum({} in ", var.node);
-            write_canonical_expr(out, &lo.node);
-            out.push_str("..");
-            write_canonical_expr(out, &hi.node);
-            out.push_str(": ");
-            write_canonical_expr(out, &body.node);
-            out.push(')');
-        }
-        Expr::Bit { target, index } => {
-            out.push_str("bit(");
-            write_canonical_expr(out, &target.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &index.node);
-            out.push(')');
-        }
-        Expr::SetBit { target, index } => {
-            out.push_str("set_bit(");
-            write_canonical_expr(out, &target.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &index.node);
-            out.push(')');
-        }
-        Expr::ClearBit { target, index } => {
-            out.push_str("clear_bit(");
-            write_canonical_expr(out, &target.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &index.node);
-            out.push(')');
-        }
-        Expr::Popcount(target) => {
-            out.push_str("popcount(");
-            write_canonical_expr(out, &target.node);
-            out.push(')');
-        }
-        Expr::Min { lhs, rhs } => {
-            out.push_str("min(");
-            write_canonical_expr(out, &lhs.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &rhs.node);
-            out.push(')');
-        }
-        Expr::Max { lhs, rhs } => {
-            out.push_str("max(");
-            write_canonical_expr(out, &lhs.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &rhs.node);
-            out.push(')');
-        }
-        Expr::Log2(inner) => {
-            out.push_str("log2(");
-            write_canonical_expr(out, &inner.node);
-            out.push(')');
-        }
-        Expr::Count { var, lo, hi, body } => {
-            let _ = write!(out, "count({} in ", var.node);
-            write_canonical_expr(out, &lo.node);
-            out.push_str("..");
-            write_canonical_expr(out, &hi.node);
-            out.push_str(": ");
-            write_canonical_expr(out, &body.node);
-            out.push(')');
-        }
-        Expr::Not(inner) => {
-            out.push_str("(!");
-            write_canonical_expr(out, &inner.node);
-            out.push(')');
-        }
-        Expr::Neg(inner) => {
-            out.push_str("(-");
-            write_canonical_expr(out, &inner.node);
-            out.push(')');
-        }
-        Expr::BitNot(inner) => {
-            out.push_str("(~");
-            write_canonical_expr(out, &inner.node);
-            out.push(')');
-        }
-        Expr::ArrayLit(elems) => {
-            out.push('[');
-            for (i, e) in elems.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical_expr(out, &e.node);
-            }
-            out.push(']');
-        }
-        Expr::StructLit { name, fields } => {
-            let _ = write!(out, "{} {{", name.node);
-            for (i, (k, v)) in fields.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                let _ = write!(out, "{}: ", k.node);
-                write_canonical_expr(out, &v.node);
-            }
-            out.push('}');
-        }
-        Expr::EnumVariant {
-            enum_name,
-            variant,
-            args,
-        } => {
-            let _ = write!(out, "{}::{}", enum_name.node, variant.node);
-            if !args.is_empty() {
-                out.push('(');
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    write_canonical_expr(out, &a.node);
-                }
-                out.push(')');
-            }
-        }
-        Expr::Call { name, args } => {
-            let _ = write!(out, "{}(", name.node);
-            for (i, a) in args.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical_expr(out, &a.node);
-            }
-            out.push(')');
-        }
-        Expr::PostfixField { base, field } => {
-            write_canonical_expr(out, &base.node);
-            let _ = write!(out, ".{}", field.node);
-        }
-        Expr::PostfixIndex { base, index } => {
-            write_canonical_expr(out, &base.node);
-            out.push('[');
-            write_canonical_expr(out, &index.node);
-            out.push(']');
-        }
-        Expr::Ite {
-            cond,
-            then_branch,
-            else_branch,
-        } => {
-            out.push_str("(if ");
-            write_canonical_expr(out, &cond.node);
-            out.push_str(" then ");
-            write_canonical_expr(out, &then_branch.node);
-            out.push_str(" else ");
-            write_canonical_expr(out, &else_branch.node);
-            out.push(')');
-        }
-        Expr::Let { var, value, body } => {
-            let _ = write!(out, "(let {} = ", var.node);
-            write_canonical_expr(out, &value.node);
-            out.push_str(" in ");
-            write_canonical_expr(out, &body.node);
-            out.push(')');
-        }
-        Expr::Forall { var, lo, hi, body } => {
-            let _ = write!(out, "(forall {} in ", var.node);
-            write_canonical_expr(out, &lo.node);
-            out.push_str("..");
-            write_canonical_expr(out, &hi.node);
-            out.push_str(": ");
-            write_canonical_expr(out, &body.node);
-            out.push(')');
-        }
-        Expr::Exists { var, lo, hi, body } => {
-            let _ = write!(out, "(exists {} in ", var.node);
-            write_canonical_expr(out, &lo.node);
-            out.push_str("..");
-            write_canonical_expr(out, &hi.node);
-            out.push_str(": ");
-            write_canonical_expr(out, &body.node);
-            out.push(')');
-        }
-        Expr::ForallTyped { binders, body } => {
-            out.push_str("(forall ");
-            for (i, (v, t)) in binders.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                let _ = write!(out, "{}: ", v.node);
-                write_canonical_type(out, &t.node);
-            }
-            out.push_str(": ");
-            write_canonical_expr(out, &body.node);
-            out.push(')');
-        }
-        Expr::ExistsTyped { binders, body } => {
-            out.push_str("(exists ");
-            for (i, (v, t)) in binders.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                let _ = write!(out, "{}: ", v.node);
-                write_canonical_type(out, &t.node);
-            }
-            out.push_str(": ");
-            write_canonical_expr(out, &body.node);
-            out.push(')');
-        }
-        Expr::NewChan(ty) => {
-            out.push_str("new Chan<");
-            write_canonical_type(out, &ty.node);
-            out.push('>');
-        }
-        Expr::Prob(e) => {
-            out.push_str("prob(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::Expected(e) => {
-            out.push_str("expected(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::DistOver { target, over } => {
-            out.push_str("Dist(");
-            write_canonical_expr(out, &target.node);
-            out.push_str(" over ");
-            for (i, o) in over.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical_expr(out, &o.node);
-            }
-            out.push(')');
-        }
-        Expr::DoIntervene { run, var, value } => {
-            out.push_str("do(");
-            if let Some(r) = run {
-                let _ = write!(out, "{}, ", r.node);
-            }
-            let _ = write!(out, "{} = ", var.node);
-            write_canonical_expr(out, &value.node);
-            out.push(')');
-        }
-        Expr::HappensBefore { first, second } => {
-            out.push_str("happens_before(");
-            write_canonical_expr(out, &first.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &second.node);
-            out.push(')');
-        }
-        Expr::Always(e) => {
-            out.push_str("always(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::Eventually(e) => {
-            out.push_str("eventually(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::Until { lhs, rhs } => {
-            out.push_str("until(");
-            write_canonical_expr(out, &lhs.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &rhs.node);
-            out.push(')');
-        }
-        Expr::Fair(e) => {
-            out.push_str("fair(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::Knows { principal, pred } => {
-            let _ = write!(out, "knows({}, ", principal.node);
-            write_canonical_expr(out, &pred.node);
-            out.push(')');
-        }
-        Expr::CommonKnowledge(e) => {
-            out.push_str("common_knowledge(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::FrameOwns(e) => {
-            out.push_str("owns(");
-            write_canonical_expr(out, &e.node);
-            out.push(')');
-        }
-        Expr::FrameRegion { base, len } => {
-            out.push_str("region(");
-            write_canonical_expr(out, &base.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &len.node);
-            out.push(')');
-        }
-        Expr::FrameEmp => out.push_str("emp"),
-        Expr::FrameDisjoint { lhs, rhs } => {
-            out.push_str("disjoint(");
-            write_canonical_expr(out, &lhs.node);
-            out.push_str(", ");
-            write_canonical_expr(out, &rhs.node);
-            out.push(')');
-        }
-        Expr::Binary { op, lhs, rhs } => {
-            let sym = binop_sym(*op);
-            out.push('(');
-            write_canonical_expr(out, &lhs.node);
-            let _ = write!(out, " {sym} ");
-            write_canonical_expr(out, &rhs.node);
-            out.push(')');
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Deterministic Zoomable Controlled-English Audit Projection
-// (`[PROVED]` / `[ASSUMED]` / `[CRITIC]` badges)
-// ---------------------------------------------------------------------------
-
-/// Renders a deterministic, human-auditable controlled-English reading (`AuditZoom::Full`)
-/// derived solely from the formal specification clauses (strictly ignoring comments and
-/// untrusted `label` prose), tagged with `[PROVED]`, `[ASSUMED]`, and `[CRITIC]` badges.
-pub fn render_english_audit(
-    file: &SpecFile,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) -> String {
-    render_english_audit_zoomed(file, lowered, explicit_step_budget, AuditZoom::Full)
-}
-
-/// Renders Zoomable Controlled-English audit output at `AuditZoom::Summary` (Zoom Level 0:
-/// concise executive contract grouped by `[PROVED]`/`[ASSUMED]`/`[CRITIC]` badges and `vocab`
-/// boundaries) or `AuditZoom::Full` (Zoom Level 1: full expanded mathematical clauses).
-pub fn render_english_audit_zoomed(
-    file: &SpecFile,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-    zoom: AuditZoom,
-) -> String {
-    match zoom {
-        AuditZoom::Summary => render_summary_english(file, lowered, explicit_step_budget),
-        AuditZoom::Full => render_full_english(file, lowered, explicit_step_budget),
-    }
-}
-
-/// Escapes an untrusted user string onto a single safe line so no string literal
-/// (e.g. `critic.dataset`, `sink_endpoint`) can inject fake audit lines or `[PROVED]` badges.
-fn escape_audit_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'"' => out.push_str("\\\""),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            0x20..=0x7e => out.push(b as char),
-            other => {
-                let _ = write!(out, "\\x{other:02x}");
-            }
-        }
-    }
-    out
-}
-
-fn describe_deploy_metric_value(val: &DeployMetricValue) -> String {
-    match val {
-        DeployMetricValue::Duration(dl) => format!("{} {}", dl.value, dl.unit.as_str()),
-        DeployMetricValue::Size(sz) => format!("{} {}", sz.value, sz.unit.as_str()),
-        DeployMetricValue::Rat(r) => {
-            let (n, den) = r.normalized_parts();
-            format!("{n}/{den}")
-        }
-    }
-}
-
-fn render_summary_english(
-    file: &SpecFile,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "=== Executive Contract Summary (Zoom Level 0): \"{}\" ===",
-        lowered.name()
-    );
-
-    // Collect vocab imports, extern ports / assumptions, proved counts, critic objectives, SLA reqs.
-    let mut vocabs: Vec<String> = Vec::new();
-    let mut assumed_lines: Vec<String> = Vec::new();
-    let mut proved_lines: Vec<String> = Vec::new();
-    let mut critic_lines: Vec<String> = Vec::new();
-    let mut deploy_sla_lines: Vec<String> = Vec::new();
-
-    for item in &file.items {
-        match item {
-            TopItem::Import(imp) => push_unique_str(&mut vocabs, &imp.name.node),
-            TopItem::UseVocab(uv) => push_unique_str(&mut vocabs, &uv.name.node),
-            TopItem::ExternPort(ep) => {
-                for a in &ep.assumes {
-                    assumed_lines.push(format!(
-                        "[ASSUMED] External port \"{}\": {}.",
-                        ep.name.node,
-                        describe_expr(&a.expr.node)
+            if let Some(&nx) = src.get(i) {
+                let sci_float = !is_hex
+                    && matches!(nx, b'e' | b'E')
+                    && (src.get(i + 1).is_some_and(|b| b.is_ascii_digit())
+                        || (matches!(src.get(i + 1), Some(b'+' | b'-'))
+                            && src.get(i + 2).is_some_and(|b| b.is_ascii_digit())));
+                if (nx == b'.' && src.get(i + 1) != Some(&b'.'))
+                    || nx >= 0x80
+                    || (is_hex && matches!(nx, b'p' | b'P'))
+                    || sci_float
+                    || is_ident_cont(nx)
+                {
+                    return Err(CanonSpecError::Lex(
+                        "invalid numeric literal or float rejected".into(),
                     ));
                 }
             }
-            TopItem::Defaults(d) => {
-                deploy_sla_lines.push(format!(
-                    "Constitutional defaults \"{}\" ({} flag(s); configuration only, not an executable proof target).",
-                    d.name.node,
-                    d.entries.len()
+            out.push(Tok::Num(val));
+        } else if c == b'.' && src.get(i + 1).is_some_and(|b| b.is_ascii_digit()) {
+            return Err(CanonSpecError::Lex("leading-dot float rejected".into()));
+        } else if c == b'"' {
+            i += 1;
+            let (mut sbytes, mut closed) = (Vec::new(), false);
+            while i < src.len() {
+                let b = src[i];
+                if !(0x20..=0x7E).contains(&b) {
+                    return Err(CanonSpecError::Lex("invalid byte in string".into()));
+                }
+                i += 1;
+                if b == b'"' {
+                    closed = true;
+                    break;
+                }
+                if b == b'\\' {
+                    let esc = *src
+                        .get(i)
+                        .ok_or_else(|| CanonSpecError::Lex("unterminated escape".into()))?;
+                    i += 1;
+                    sbytes.push(match esc {
+                        b'"' => b'"',
+                        b'\\' => b'\\',
+                        b'n' => b'\n',
+                        b't' => b'\t',
+                        _ => return Err(CanonSpecError::Lex("invalid string escape".into())),
+                    });
+                } else {
+                    sbytes.push(b);
+                }
+            }
+            if !closed {
+                return Err(CanonSpecError::Lex("unterminated string literal".into()));
+            }
+            if sbytes.len() > CANON_MAX_STR_LEN {
+                return Err(CanonSpecError::Lex(
+                    "string exceeds CANON_MAX_STR_LEN".into(),
                 ));
             }
-            TopItem::Vocab(vb) => {
-                deploy_sla_lines.push(format!(
-                    "Domain vocabulary \"{}\" ({} declaration(s); trust boundaries and reusable definitions).",
-                    vb.name.node,
-                    vb.items.len()
-                ));
-                for vi in &vb.items {
-                    match vi {
-                        VocabItem::UseVocab(uv) => push_unique_str(&mut vocabs, &uv.name.node),
-                        VocabItem::ExternPort(ep) => {
-                            for a in &ep.assumes {
-                                assumed_lines.push(format!(
-                                    "[ASSUMED] Vocab \"{}\" extern port \"{}\": {}.",
-                                    vb.name.node,
-                                    ep.name.node,
-                                    describe_expr(&a.expr.node)
+            out.push(Tok::Str(String::from_utf8(sbytes).unwrap()));
+        } else if c == b'\'' {
+            out.push(Tok::Pun(b'\''));
+            i += 1;
+        } else if src.get(i..i + 3) == Some(b"<->") {
+            out.push(Tok::Op(CanonBinOp::Iff));
+            i += 3;
+        } else if let Some(tok) = match src.get(i..i + 2) {
+            Some(b"->") => Some(Tok::Op(CanonBinOp::Imp)),
+            Some(b"||") => Some(Tok::Op(CanonBinOp::Or)),
+            Some(b"&&") => Some(Tok::Op(CanonBinOp::And)),
+            Some(b"==") => Some(Tok::Op(CanonBinOp::Eq)),
+            Some(b"!=") => Some(Tok::Op(CanonBinOp::Ne)),
+            Some(b"<=") => Some(Tok::Op(CanonBinOp::Le)),
+            Some(b">=") => Some(Tok::Op(CanonBinOp::Ge)),
+            Some(b"<<") => Some(Tok::Op(CanonBinOp::Shl)),
+            Some(b">>") => Some(Tok::Op(CanonBinOp::Shr)),
+            Some(b"..") => Some(Tok::DotDot),
+            Some(b"::") => Some(Tok::ColonColon),
+            Some(b"+-") => Some(Tok::PlusMinus),
+            _ => None,
+        } {
+            out.push(tok);
+            i += 2;
+        } else {
+            let tok = match c {
+                b'<' => Tok::Op(CanonBinOp::Lt),
+                b'>' => Tok::Op(CanonBinOp::Gt),
+                b'|' => Tok::Op(CanonBinOp::BitOr),
+                b'^' => Tok::Op(CanonBinOp::BitXor),
+                b'&' => Tok::Op(CanonBinOp::BitAnd),
+                b'+' => Tok::Op(CanonBinOp::Add),
+                b'-' => Tok::Op(CanonBinOp::Sub),
+                b'*' => Tok::Op(CanonBinOp::Mul),
+                b'/' => Tok::Op(CanonBinOp::Div),
+                b'%' => Tok::Op(CanonBinOp::Mod),
+                b'!' | b'~' | b'=' | b':' | b',' | b'.' | b';' | b'{' | b'}' | b'(' | b')'
+                | b'[' | b']' => Tok::Pun(c),
+                _ => {
+                    return Err(CanonSpecError::Lex(format!(
+                        "unexpected byte 0x{c:02x} at offset {i}"
+                    )));
+                }
+            };
+            out.push(tok);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+struct Parser {
+    toks: Vec<Tok>,
+    pos: usize,
+}
+
+impl Parser {
+    fn new(toks: Vec<Tok>) -> Self {
+        Self { toks, pos: 0 }
+    }
+
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn peek2(&self) -> Option<&Tok> {
+        self.toks.get(self.pos + 1)
+    }
+
+    fn next(&mut self) -> Result<Tok, CanonSpecError> {
+        if self.pos < self.toks.len() {
+            let t = self.toks[self.pos].clone();
+            self.pos += 1;
+            Ok(t)
+        } else {
+            Err(CanonSpecError::Parse("unexpected end of input".into()))
+        }
+    }
+
+    fn eat_kw(&mut self, kw: &str) -> bool {
+        if matches!(self.peek(), Some(Tok::Word(w)) if w == kw) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect_kw(&mut self, kw: &str) -> Result<(), CanonSpecError> {
+        match self.next()? {
+            Tok::Word(w) if w == kw => Ok(()),
+            other => Err(CanonSpecError::Parse(format!(
+                "expected keyword '{kw}', found {other:?}"
+            ))),
+        }
+    }
+
+    fn expect_ident(&mut self) -> Result<String, CanonSpecError> {
+        match self.next()? {
+            Tok::Word(w) => Ok(w),
+            other => Err(CanonSpecError::Parse(format!(
+                "expected identifier, found {other:?}"
+            ))),
+        }
+    }
+
+    fn expect_num(&mut self) -> Result<u64, CanonSpecError> {
+        match self.next()? {
+            Tok::Num(v) => Ok(v),
+            other => Err(CanonSpecError::Parse(format!(
+                "expected u64 literal, found {other:?}"
+            ))),
+        }
+    }
+
+    fn expect_str(&mut self) -> Result<String, CanonSpecError> {
+        match self.next()? {
+            Tok::Str(s) => Ok(s),
+            other => Err(CanonSpecError::Parse(format!(
+                "expected string literal, found {other:?}"
+            ))),
+        }
+    }
+
+    fn expect_pun(&mut self, ch: u8) -> Result<(), CanonSpecError> {
+        match self.next()? {
+            Tok::Pun(c) if c == ch => Ok(()),
+            other => Err(CanonSpecError::Parse(format!(
+                "expected '{}', found {other:?}",
+                ch as char
+            ))),
+        }
+    }
+
+    fn expect_op(&mut self, op: CanonBinOp) -> Result<(), CanonSpecError> {
+        match self.next()? {
+            Tok::Op(o) if o == op => Ok(()),
+            other => Err(CanonSpecError::Parse(format!(
+                "expected operator {op:?}, found {other:?}"
+            ))),
+        }
+    }
+
+    fn expect_dotdot(&mut self) -> Result<(), CanonSpecError> {
+        match self.next()? {
+            Tok::DotDot => Ok(()),
+            other => Err(CanonSpecError::Parse(format!(
+                "expected '..', found {other:?}"
+            ))),
+        }
+    }
+
+    fn eat_pun(&mut self, ch: u8) -> bool {
+        if matches!(self.peek(), Some(Tok::Pun(c)) if *c == ch) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_signed_i64(&mut self) -> Result<i64, CanonSpecError> {
+        let neg = if matches!(self.peek(), Some(Tok::Op(CanonBinOp::Sub))) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mag = self.expect_num()?;
+        if neg {
+            if mag == (i64::MAX as u64) + 1 {
+                Ok(i64::MIN)
+            } else if mag <= i64::MAX as u64 {
+                Ok(-(mag as i64))
+            } else {
+                Err(CanonSpecError::Parse(
+                    "i64 negative literal overflow".into(),
+                ))
+            }
+        } else if mag <= i64::MAX as u64 {
+            Ok(mag as i64)
+        } else {
+            Err(CanonSpecError::Parse(
+                "i64 positive literal overflow".into(),
+            ))
+        }
+    }
+
+    fn parse_type(&mut self, depth: usize) -> Result<CanonType, CanonSpecError> {
+        let d = depth
+            .checked_sub(1)
+            .ok_or_else(|| CanonSpecError::Parse("type nesting depth exceeds 64".into()))?;
+        let w = self.expect_ident()?;
+        Ok(match w.as_str() {
+            "Unit" => CanonType::Unit,
+            "Bool" => CanonType::Bool,
+            "U8" => CanonType::U8,
+            "U64" => CanonType::U64,
+            "I64" => CanonType::I64,
+            "Int" => CanonType::Int,
+            "Rat" => CanonType::Rat,
+            "BitVec" => {
+                self.expect_op(CanonBinOp::Lt)?;
+                let width = self.expect_num()?;
+                if !(1..=256).contains(&width) {
+                    return Err(CanonSpecError::Parse(
+                        "BitVec width must be in 1..=256".into(),
+                    ));
+                }
+                self.expect_op(CanonBinOp::Gt)?;
+                CanonType::BitVec(width)
+            }
+            "Seq" => {
+                self.expect_op(CanonBinOp::Lt)?;
+                let elem = Box::new(self.parse_type(d)?);
+                self.expect_op(CanonBinOp::Gt)?;
+                self.expect_pun(b'[')?;
+                let min_len = self.expect_num()?;
+                self.expect_dotdot()?;
+                let max_len = self.expect_num()?;
+                if min_len > max_len {
+                    return Err(CanonSpecError::Parse("Seq min_len > max_len".into()));
+                }
+                self.expect_pun(b']')?;
+                CanonType::Seq {
+                    elem,
+                    min_len,
+                    max_len,
+                }
+            }
+            "Map" => {
+                self.expect_op(CanonBinOp::Lt)?;
+                let key = Box::new(self.parse_type(d)?);
+                self.expect_pun(b',')?;
+                let val = Box::new(self.parse_type(d)?);
+                self.expect_op(CanonBinOp::Gt)?;
+                self.expect_pun(b'[')?;
+                let max_cap = self.expect_num()?;
+                if max_cap == 0 {
+                    return Err(CanonSpecError::Parse("Map max_cap must be >= 1".into()));
+                }
+                self.expect_pun(b']')?;
+                CanonType::Map { key, val, max_cap }
+            }
+            "Result" => {
+                self.expect_op(CanonBinOp::Lt)?;
+                let ok = Box::new(self.parse_type(d)?);
+                self.expect_pun(b',')?;
+                let err = Box::new(self.parse_type(d)?);
+                self.expect_op(CanonBinOp::Gt)?;
+                CanonType::Result { ok, err }
+            }
+            "Option" => {
+                self.expect_op(CanonBinOp::Lt)?;
+                let inner = Box::new(self.parse_type(d)?);
+                self.expect_op(CanonBinOp::Gt)?;
+                CanonType::Option(inner)
+            }
+            "linear" => CanonType::Linear(Box::new(self.parse_type(d)?)),
+            "secret" => CanonType::Secret(Box::new(self.parse_type(d)?)),
+            _ => CanonType::Named(w),
+        })
+    }
+
+    fn parse_expr(&mut self, depth: usize) -> Result<CanonExpr, CanonSpecError> {
+        let d = depth
+            .checked_sub(1)
+            .ok_or_else(|| CanonSpecError::Parse("expr nesting depth exceeds 64".into()))?;
+        let mut base = match self.peek().cloned() {
+            Some(Tok::Pun(b'(')) => {
+                self.pos += 1;
+                if self.eat_pun(b')') {
+                    CanonExpr::UnitLit
+                } else if matches!(
+                    self.peek(),
+                    Some(Tok::Pun(b'!')) | Some(Tok::Op(CanonBinOp::Sub)) | Some(Tok::Pun(b'~'))
+                ) {
+                    let op = match self.next()? {
+                        Tok::Pun(b'!') => CanonUnOp::Not,
+                        Tok::Op(CanonBinOp::Sub) => CanonUnOp::Neg,
+                        Tok::Pun(b'~') => CanonUnOp::BitNot,
+                        _ => unreachable!(),
+                    };
+                    let arg = Box::new(self.parse_expr(d)?);
+                    self.expect_pun(b')')?;
+                    CanonExpr::UnOp { op, arg }
+                } else {
+                    let lhs = Box::new(self.parse_expr(d)?);
+                    let op = match self.next()? {
+                        Tok::Op(o) => o,
+                        other => {
+                            return Err(CanonSpecError::Parse(format!(
+                                "expected binary operator inside parenthesized expr, found {other:?}"
+                            )));
+                        }
+                    };
+                    let rhs = Box::new(self.parse_expr(d)?);
+                    self.expect_pun(b')')?;
+                    CanonExpr::BinOp { op, lhs, rhs }
+                }
+            }
+            Some(Tok::Num(v)) => {
+                self.pos += 1;
+                CanonExpr::U64Lit(v)
+            }
+            Some(Tok::Str(s)) => {
+                self.pos += 1;
+                CanonExpr::StrLit(s)
+            }
+            Some(Tok::Word(w)) => {
+                self.pos += 1;
+                match w.as_str() {
+                    "true" => CanonExpr::BoolLit(true),
+                    "false" => CanonExpr::BoolLit(false),
+                    "i64" if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let v = self.parse_signed_i64()?;
+                        self.expect_pun(b')')?;
+                        CanonExpr::I64Lit(v)
+                    }
+                    "rat" if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let num = self.parse_signed_i64()?;
+                        self.expect_op(CanonBinOp::Div)?;
+                        let den = self.expect_num()?;
+                        self.expect_pun(b')')?;
+                        if den == 0
+                            || (num == 0 && den != 1)
+                            || gcd_u64(num.unsigned_abs(), den) != 1
+                        {
+                            return Err(CanonSpecError::Parse(format!(
+                                "non-canonical rational rat({num} / {den})"
+                            )));
+                        }
+                        CanonExpr::RatLit { num, den }
+                    }
+                    "old" if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let nm = self.expect_ident()?;
+                        self.expect_pun(b')')?;
+                        CanonExpr::Old(nm)
+                    }
+                    "next" if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let nm = self.expect_ident()?;
+                        self.expect_pun(b')')?;
+                        CanonExpr::Next(nm)
+                    }
+                    "let" if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let name = self.expect_ident()?;
+                        self.expect_pun(b'=')?;
+                        let val = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b')')?;
+                        self.expect_kw("in")?;
+                        self.expect_pun(b'(')?;
+                        let body = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b')')?;
+                        CanonExpr::Let { name, val, body }
+                    }
+                    "if" if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let cond = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b')')?;
+                        self.expect_kw("then")?;
+                        self.expect_pun(b'(')?;
+                        let then_e = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b')')?;
+                        self.expect_kw("else")?;
+                        self.expect_pun(b'(')?;
+                        let else_e = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b')')?;
+                        CanonExpr::If {
+                            cond,
+                            then_e,
+                            else_e,
+                        }
+                    }
+                    "match" if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let scrut = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b')')?;
+                        self.expect_pun(b'{')?;
+                        let mut arms = Vec::new();
+                        while !self.eat_pun(b'}') {
+                            let ctor = self.expect_ident()?;
+                            self.expect_pun(b'(')?;
+                            let binds = self.parse_ident_list_until(b')')?;
+                            self.expect_op(CanonBinOp::Imp)?;
+                            let body = self.parse_expr(d)?;
+                            self.expect_pun(b';')?;
+                            arms.push((ctor, binds, body));
+                            if arms.len() > CANON_MAX_LIST_LEN {
+                                return Err(CanonSpecError::Parse(
+                                    "match arm count exceeds cap".into(),
                                 ));
                             }
                         }
-                        VocabItem::Assume(a) => {
-                            assumed_lines.push(format!(
-                                "[ASSUMED] Vocab \"{}\": {}.",
-                                vb.name.node,
-                                describe_expr(&a.expr.node)
+                        if arms.is_empty() {
+                            return Err(CanonSpecError::Parse(
+                                "match requires at least one arm".into(),
                             ));
                         }
-                        _ => {}
+                        CanonExpr::Match { scrut, arms }
                     }
-                }
-            }
-            TopItem::Pure(p) => {
-                for uv in &p.vocab_uses {
-                    push_unique_str(&mut vocabs, &uv.name.node);
-                }
-                proved_lines.push(format!(
-                    "[PROVED] Pure spec \"{}\" enforces {} postcondition(s) and {} hyperproperty clause(s).",
-                    p.name.node,
-                    p.ensures.len(),
-                    p.hypers.len()
-                ));
-            }
-            TopItem::Machine(m) => {
-                for uv in &m.vocab_uses {
-                    push_unique_str(&mut vocabs, &uv.name.node);
-                }
-                for ep in &m.extern_ports {
-                    for a in &ep.assumes {
-                        assumed_lines.push(format!(
-                            "[ASSUMED] External port \"{}\": {}.",
-                            ep.name.node,
-                            describe_expr(&a.expr.node)
-                        ));
+                    q @ ("forall" | "exists" | "sum" | "count")
+                        if matches!(self.peek(), Some(Tok::Pun(b'('))) =>
+                    {
+                        let kind = match q {
+                            "forall" => CanonQuantKind::Forall,
+                            "exists" => CanonQuantKind::Exists,
+                            "sum" => CanonQuantKind::Sum,
+                            _ => CanonQuantKind::Count,
+                        };
+                        self.pos += 1;
+                        let var = self.expect_ident()?;
+                        self.expect_kw("in")?;
+                        let lo = Box::new(self.parse_expr(d)?);
+                        self.expect_dotdot()?;
+                        let hi = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b':')?;
+                        let body = Box::new(self.parse_expr(d)?);
+                        self.expect_pun(b')')?;
+                        CanonExpr::Quant {
+                            kind,
+                            var,
+                            lo,
+                            hi,
+                            body,
+                        }
                     }
-                }
-                for a in &m.assumes {
-                    assumed_lines.push(format!("[ASSUMED] {}.", describe_expr(&a.expr.node)));
-                }
-                proved_lines.push(format!(
-                    "[PROVED] Machine \"{}\" preserves {} invariant(s) across {} handler(s) with atomic rollback on rejection.",
-                    m.name.node,
-                    m.invariants.len(),
-                    m.handlers.len()
-                ));
-                for rec in &m.recovers {
-                    proved_lines.push(format!(
-                        "[PROVED] Self-stabilizes from any corrupted state within {} step(s).",
-                        rec.steps
-                    ));
-                }
-                if !m.hypers.is_empty() {
-                    proved_lines.push(format!(
-                        "[PROVED] Satisfies {} 2-run hyperproperty rule(s).",
-                        m.hypers.len()
-                    ));
-                }
-            }
-            TopItem::Stream(s) => {
-                for uv in &s.vocab_uses {
-                    push_unique_str(&mut vocabs, &uv.name.node);
-                }
-                proved_lines.push(format!(
-                    "[PROVED] Productive coinductive stream \"{}\" preserves {} invariant(s) and emits every chunk within finite step bound.",
-                    s.name.node,
-                    s.invariants.len()
-                ));
-            }
-            TopItem::Relate(r) => {
-                for uv in &r.vocab_uses {
-                    push_unique_str(&mut vocabs, &uv.name.node);
-                }
-                proved_lines.push(format!(
-                    "[PROVED] Bidirectional relation \"{}\" proves {} ensure(s) and {} round-trip theorem(s).",
-                    r.name.node,
-                    r.ensures.len(),
-                    r.roundtrips.len()
-                ));
-            }
-            TopItem::Protocol(pr) => {
-                for uv in &pr.vocab_uses {
-                    push_unique_str(&mut vocabs, &uv.name.node);
-                }
-                proved_lines.push(format!(
-                    "[PROVED] Multiparty protocol \"{}\" enforces {} invariant(s) over {} step(s).",
-                    pr.name.node,
-                    pr.invariants.len(),
-                    pr.steps.len()
-                ));
-            }
-            TopItem::Compose(c) => {
-                for uv in &c.vocab_uses {
-                    push_unique_str(&mut vocabs, &uv.name.node);
-                }
-                for am in &c.at_most {
-                    let among_s = am
-                        .among
-                        .as_ref()
-                        .map_or_else(String::new, |p| format!(" among {}", p.node));
-                    assumed_lines.push(format!(
-                        "[ASSUMED] Fault bound: at most {} of {} faulty{among_s}.",
-                        am.faulty, am.total
-                    ));
-                }
-                proved_lines.push(format!(
-                    "[PROVED] {}Composition \"{}\" enforces {} invariant(s) across {} child machine(s).",
-                    if c.is_async { "Async " } else { "" },
-                    c.name.node,
-                    c.invariants.len(),
-                    c.uses.len() + c.spawns.len()
-                ));
-            }
-            TopItem::Crn(crn) => {
-                for uv in &crn.vocab_uses {
-                    push_unique_str(&mut vocabs, &uv.name.node);
-                }
-                proved_lines.push(format!(
-                    "[PROVED] CRN swarm \"{}\" enforces {} invariant(s) over {} reaction rule(s).",
-                    crn.name.node,
-                    crn.invariants.len(),
-                    crn.rules.len()
-                ));
-            }
-            TopItem::Hyperproperty(hp) => {
-                proved_lines.push(format!(
-                    "[PROVED] Top-level hyperproperty \"{}\" on \"{}\".",
-                    hp.name.node, hp.target.node
-                ));
-            }
-            TopItem::Deploy(d) => {
-                for c in &d.critics {
-                    let ds = c
-                        .dataset
-                        .as_ref()
-                        .map_or_else(|| "unspecified".to_string(), |s| escape_audit_str(&s.node));
-                    critic_lines.push(format!(
-                        "[CRITIC] Critic \"{}\" on dataset \"{ds}\" (min_samples={}).",
-                        c.name.node,
-                        c.min_samples.unwrap_or(0)
-                    ));
-                }
-                for o in &d.optimizes {
-                    let goals = o
-                        .goals
-                        .iter()
-                        .map(|g| format!("{} {}", g.dir.as_str(), g.metric.node))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    critic_lines.push(format!(
-                        "[CRITIC] Optimize {}({goals}).",
-                        if o.is_pareto { "pareto" } else { "single" }
-                    ));
-                }
-                for req in &d.requires {
-                    let val_s = describe_deploy_metric_value(&req.value);
-                    let under_s = req
-                        .under
-                        .as_ref()
-                        .map_or_else(String::new, |u| format!(" under {}", u.node));
-                    if let Some(ref conf) = req.confidence {
-                        let (cn, cd) = conf.normalized_parts();
-                        critic_lines.push(format!(
-                            "[CRITIC] Statistical gate on metric \"{}\" {} {val_s} (confidence >= {cn}/{cd}){under_s}.",
-                            req.metric.node,
-                            binop_sym(req.op)
-                        ));
-                    } else {
-                        deploy_sla_lines.push(format!(
-                            "Deployment SLA requirement: {} {} {val_s}{under_s}.",
-                            req.metric.node,
-                            binop_sym(req.op)
-                        ));
+                    _ if matches!(self.peek(), Some(Tok::Pun(b'('))) => {
+                        self.pos += 1;
+                        let args = self.parse_expr_list_until(b')', d)?;
+                        CanonExpr::Call { func: w, args }
                     }
+                    _ => CanonExpr::Var(w),
                 }
             }
-            _ => {}
+            other => {
+                return Err(CanonSpecError::Parse(format!(
+                    "expected expression, found {other:?}"
+                )));
+            }
+        };
+
+        let mut postfix_depth = d;
+        loop {
+            if self.eat_pun(b'.') {
+                postfix_depth = postfix_depth
+                    .checked_sub(1)
+                    .ok_or_else(|| CanonSpecError::Parse("expr nesting depth exceeds 64".into()))?;
+                let field = self.expect_ident()?;
+                base = CanonExpr::Field {
+                    base: Box::new(base),
+                    field,
+                };
+            } else if self.eat_pun(b'[') {
+                postfix_depth = postfix_depth
+                    .checked_sub(1)
+                    .ok_or_else(|| CanonSpecError::Parse("expr nesting depth exceeds 64".into()))?;
+                let idx = Box::new(self.parse_expr(postfix_depth)?);
+                self.expect_pun(b']')?;
+                base = CanonExpr::Index {
+                    base: Box::new(base),
+                    idx,
+                };
+            } else {
+                break;
+            }
         }
+        Ok(base)
     }
 
-    if !vocabs.is_empty() {
-        let _ = writeln!(out, "Vocabularies: {}.", vocabs.join(", "));
-        // Imported external vocabularies carry external trust boundaries marked [ASSUMED].
-        let local_vocabs: Vec<&str> = file
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                TopItem::Vocab(v) => Some(v.name.node.as_str()),
-                _ => None,
-            })
-            .collect();
-        for v in &vocabs {
-            if !local_vocabs.contains(&v.as_str()) {
-                assumed_lines.push(format!(
-                    "[ASSUMED] External vocabulary boundary \"{v}\" imported (external port/assumption contracts audited in vocab {v})."
+    fn parse_ident_list_until(&mut self, close: u8) -> Result<Vec<String>, CanonSpecError> {
+        let mut out = Vec::new();
+        if self.eat_pun(close) {
+            return Ok(out);
+        }
+        loop {
+            out.push(self.expect_ident()?);
+            if out.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("ident list exceeds cap".into()));
+            }
+            if self.eat_pun(b',') {
+                continue;
+            }
+            self.expect_pun(close)?;
+            break;
+        }
+        Ok(out)
+    }
+
+    fn parse_expr_list_until(
+        &mut self,
+        close: u8,
+        depth: usize,
+    ) -> Result<Vec<CanonExpr>, CanonSpecError> {
+        let mut out = Vec::new();
+        if self.eat_pun(close) {
+            return Ok(out);
+        }
+        loop {
+            out.push(self.parse_expr(depth)?);
+            if out.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("expr list exceeds cap".into()));
+            }
+            if self.eat_pun(b',') {
+                continue;
+            }
+            self.expect_pun(close)?;
+            break;
+        }
+        Ok(out)
+    }
+
+    fn parse_params(&mut self) -> Result<Vec<CanonParam>, CanonSpecError> {
+        self.expect_pun(b'(')?;
+        let mut out = Vec::new();
+        if self.eat_pun(b')') {
+            return Ok(out);
+        }
+        loop {
+            let name = self.expect_ident()?;
+            self.expect_pun(b':')?;
+            let ty = self.parse_type(CANON_MAX_DEPTH)?;
+            out.push(CanonParam { name, ty });
+            if out.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("param list exceeds cap".into()));
+            }
+            if self.eat_pun(b',') {
+                continue;
+            }
+            self.expect_pun(b')')?;
+            break;
+        }
+        if has_dup_names(out.iter().map(|p| p.name.as_str())) {
+            return Err(CanonSpecError::Parse("duplicate parameter name".into()));
+        }
+        Ok(out)
+    }
+
+    fn parse_pure(&mut self) -> Result<CanonPure, CanonSpecError> {
+        let name = self.expect_ident()?;
+        let params = self.parse_params()?;
+        self.expect_op(CanonBinOp::Imp)?;
+        let ret_ty = self.parse_type(CANON_MAX_DEPTH)?;
+        self.expect_pun(b'{')?;
+        self.expect_kw("dom")?;
+        let dom = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_kw("accept")?;
+        self.expect_kw("iff")?;
+        let accept = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_kw("ensure")?;
+        let ensure = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_kw("tie")?;
+        let tie = match self.expect_ident()?.as_str() {
+            "any" => CanonTiePolicy::Any,
+            "smallest" => CanonTiePolicy::Smallest,
+            "largest" => CanonTiePolicy::Largest,
+            "lexicographic" => CanonTiePolicy::Lexicographic,
+            "unique" => CanonTiePolicy::Unique,
+            o => return Err(CanonSpecError::Parse(format!("unknown tie policy '{o}'"))),
+        };
+        self.expect_pun(b';')?;
+        self.expect_pun(b'}')?;
+        Ok(CanonPure {
+            name,
+            params,
+            ret_ty,
+            dom,
+            accept,
+            ensure,
+            tie,
+        })
+    }
+
+    fn parse_transition(&mut self) -> Result<CanonTransition, CanonSpecError> {
+        let name = self.expect_ident()?;
+        self.expect_pun(b'{')?;
+        let mut states = Vec::new();
+        let mut handlers = Vec::new();
+        let mut invariants = Vec::new();
+        let mut conserves = Vec::new();
+        let mut releases = Vec::new();
+
+        while self.eat_kw("state") {
+            let durability = match self.expect_ident()?.as_str() {
+                "durable" => CanonDurability::Durable,
+                "ephemeral" => CanonDurability::Ephemeral,
+                "secret" => CanonDurability::Secret,
+                o => return Err(CanonSpecError::Parse(format!("unknown durability '{o}'"))),
+            };
+            let sname = self.expect_ident()?;
+            self.expect_pun(b':')?;
+            let ty = self.parse_type(CANON_MAX_DEPTH)?;
+            self.expect_pun(b'=')?;
+            let init = self.parse_expr(CANON_MAX_DEPTH)?;
+            self.expect_pun(b';')?;
+            states.push(CanonStateField {
+                durability,
+                name: sname,
+                ty,
+                init,
+            });
+            if states.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("state count exceeds cap".into()));
+            }
+        }
+        if has_dup_names(states.iter().map(|s| s.name.as_str())) {
+            return Err(CanonSpecError::Parse(
+                "duplicate transition state name".into(),
+            ));
+        }
+
+        while self.eat_kw("on") {
+            let hname = self.expect_ident()?;
+            let params = self.parse_params()?;
+            self.expect_op(CanonBinOp::Imp)?;
+            self.expect_kw("Result")?;
+            self.expect_op(CanonBinOp::Lt)?;
+            let ok_ty = self.parse_type(CANON_MAX_DEPTH)?;
+            self.expect_pun(b',')?;
+            let err_ty = self.parse_type(CANON_MAX_DEPTH)?;
+            self.expect_op(CanonBinOp::Gt)?;
+            self.expect_pun(b'{')?;
+            self.expect_kw("dom")?;
+            let dom = self.parse_expr(CANON_MAX_DEPTH)?;
+            self.expect_pun(b';')?;
+            self.expect_kw("accept")?;
+            self.expect_kw("iff")?;
+            let accept = self.parse_expr(CANON_MAX_DEPTH)?;
+            self.expect_pun(b';')?;
+            self.expect_kw("changes")?;
+            self.expect_kw("only")?;
+            let changes = self.parse_ident_list_until(b';')?;
+            self.expect_kw("emit")?;
+            let mut emits = Vec::new();
+            if !self.eat_pun(b';') {
+                loop {
+                    let ename = self.expect_ident()?;
+                    self.expect_pun(b'(')?;
+                    let args = self.parse_expr_list_until(b')', CANON_MAX_DEPTH)?;
+                    emits.push(CanonEffectCall { name: ename, args });
+                    if emits.len() > CANON_MAX_EFFECTS_PER_STEP {
+                        return Err(CanonSpecError::Parse(
+                            "handler exceeds CANON_MAX_EFFECTS_PER_STEP".into(),
+                        ));
+                    }
+                    if self.eat_pun(b',') {
+                        continue;
+                    }
+                    self.expect_pun(b';')?;
+                    break;
+                }
+            }
+            self.expect_kw("ensure")?;
+            let ensure = self.parse_expr(CANON_MAX_DEPTH)?;
+            self.expect_pun(b';')?;
+            self.expect_pun(b'}')?;
+            handlers.push(CanonHandler {
+                name: hname,
+                params,
+                ok_ty,
+                err_ty,
+                dom,
+                accept,
+                changes,
+                emits,
+                ensure,
+            });
+            if handlers.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("handler count exceeds cap".into()));
+            }
+        }
+        if has_dup_names(handlers.iter().map(|h| h.name.as_str())) {
+            return Err(CanonSpecError::Parse(
+                "duplicate transition handler name".into(),
+            ));
+        }
+
+        while self.eat_kw("invariant") {
+            invariants.push(self.parse_expr(CANON_MAX_DEPTH)?);
+            self.expect_pun(b';')?;
+            if invariants.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("invariant count exceeds cap".into()));
+            }
+        }
+        while self.eat_kw("conserve") {
+            conserves.push(self.parse_expr(CANON_MAX_DEPTH)?);
+            self.expect_pun(b';')?;
+            if conserves.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("conserve count exceeds cap".into()));
+            }
+        }
+        while self.eat_kw("release") {
+            let rname = self.expect_ident()?;
+            self.expect_kw("on")?;
+            let handler = self.expect_ident()?;
+            self.expect_kw("when")?;
+            let when_e = self.parse_expr(CANON_MAX_DEPTH)?;
+            self.expect_kw("reveal")?;
+            let reveal_e = self.parse_expr(CANON_MAX_DEPTH)?;
+            self.expect_pun(b';')?;
+            releases.push(CanonRelease {
+                name: rname,
+                handler,
+                when_e,
+                reveal_e,
+            });
+            if releases.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("release count exceeds cap".into()));
+            }
+        }
+        self.expect_pun(b'}')?;
+        Ok(CanonTransition {
+            name,
+            states,
+            handlers,
+            invariants,
+            conserves,
+            releases,
+        })
+    }
+
+    fn parse_birel(&mut self) -> Result<CanonBiRel, CanonSpecError> {
+        let name = self.expect_ident()?;
+        self.expect_pun(b'(')?;
+        let a_name = self.expect_ident()?;
+        self.expect_pun(b':')?;
+        let a_ty = self.parse_type(CANON_MAX_DEPTH)?;
+        self.expect_op(CanonBinOp::Iff)?;
+        let b_name = self.expect_ident()?;
+        self.expect_pun(b':')?;
+        let b_ty = self.parse_type(CANON_MAX_DEPTH)?;
+        self.expect_pun(b')')?;
+        if a_name == b_name {
+            return Err(CanonSpecError::Parse(
+                "duplicate birel endpoint name".into(),
+            ));
+        }
+        self.expect_pun(b'{')?;
+        self.expect_kw("dom_fwd")?;
+        let dom_fwd = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_kw("dom_inv")?;
+        let dom_inv = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_kw("canon_a")?;
+        let canon_a = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_kw("canon_b")?;
+        let canon_b = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_kw("rel")?;
+        let rel = self.parse_expr(CANON_MAX_DEPTH)?;
+        self.expect_pun(b';')?;
+        self.expect_pun(b'}')?;
+        Ok(CanonBiRel {
+            name,
+            a_name,
+            a_ty,
+            b_name,
+            b_ty,
+            dom_fwd,
+            dom_inv,
+            canon_a,
+            canon_b,
+            rel,
+        })
+    }
+
+    fn parse_compose(&mut self) -> Result<CanonCompose, CanonSpecError> {
+        let name = self.expect_ident()?;
+        self.expect_pun(b'{')?;
+        let mut children = Vec::new();
+        let mut routes = Vec::new();
+        let mut invariants = Vec::new();
+
+        while self.eat_kw("child") {
+            let alias = self.expect_ident()?;
+            self.expect_pun(b':')?;
+            let hex = self.expect_str()?;
+            if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(CanonSpecError::Parse(
+                    "compose child behavior_id must be 64 lowercase hex chars".into(),
+                ));
+            }
+            self.expect_pun(b';')?;
+            children.push(CanonChild {
+                alias,
+                behavior_id_hex: hex,
+            });
+            if children.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("child count exceeds cap".into()));
+            }
+        }
+        if has_dup_names(children.iter().map(|c| c.alias.as_str())) {
+            return Err(CanonSpecError::Parse(
+                "duplicate compose child alias".into(),
+            ));
+        }
+
+        while self.eat_kw("route") {
+            let src_alias = self.expect_ident()?;
+            self.expect_pun(b'.')?;
+            let src_eff = self.expect_ident()?;
+            self.expect_op(CanonBinOp::Imp)?;
+            let dst_alias = self.expect_ident()?;
+            self.expect_pun(b'.')?;
+            let dst_cmd = self.expect_ident()?;
+            self.expect_pun(b';')?;
+            routes.push(CanonRoute {
+                src_alias,
+                src_eff,
+                dst_alias,
+                dst_cmd,
+            });
+            if routes.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("route count exceeds cap".into()));
+            }
+        }
+
+        while self.eat_kw("invariant") {
+            invariants.push(self.parse_expr(CANON_MAX_DEPTH)?);
+            self.expect_pun(b';')?;
+            if invariants.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse("invariant count exceeds cap".into()));
+            }
+        }
+        self.expect_pun(b'}')?;
+        Ok(CanonCompose {
+            name,
+            children,
+            routes,
+            invariants,
+        })
+    }
+
+    fn parse_deploy(&mut self) -> Result<CanonDeploy, CanonSpecError> {
+        self.expect_pun(b'{')?;
+        self.expect_kw("checker_version")?;
+        let checker_version = self.expect_num()?;
+        if checker_version != CANON_CHECKER_VERSION {
+            return Err(CanonSpecError::Parse(format!(
+                "unsupported checker_version {checker_version} (expected {CANON_CHECKER_VERSION})"
+            )));
+        }
+        self.expect_pun(b';')?;
+        self.expect_kw("target")?;
+        let target = self.expect_ident()?;
+        self.expect_pun(b';')?;
+        self.expect_kw("budget")?;
+        self.expect_kw("steps")?;
+        self.expect_op(CanonBinOp::Le)?;
+        let lin_num = self.expect_num()?;
+        self.expect_op(CanonBinOp::Div)?;
+        let lin_den = self.expect_num()?;
+        if lin_den == 0 {
+            return Err(CanonSpecError::Parse("step budget lin_den == 0".into()));
+        }
+        self.expect_op(CanonBinOp::Mul)?;
+        self.expect_kw("n")?;
+        self.expect_op(CanonBinOp::Add)?;
+        let log_mul = self.expect_num()?;
+        self.expect_op(CanonBinOp::Mul)?;
+        self.expect_kw("log2")?;
+        self.expect_pun(b'(')?;
+        self.expect_kw("n")?;
+        self.expect_pun(b')')?;
+        self.expect_op(CanonBinOp::Add)?;
+        let quad_mul = self.expect_num()?;
+        self.expect_op(CanonBinOp::Mul)?;
+        self.expect_kw("n")?;
+        self.expect_op(CanonBinOp::BitXor)?;
+        if self.expect_num()? != 2 {
+            return Err(CanonSpecError::Parse(
+                "expected 'n ^ 2' in step budget".into(),
+            ));
+        }
+        self.expect_op(CanonBinOp::Add)?;
+        let const_val = self.expect_num()?;
+        self.expect_pun(b';')?;
+        self.expect_kw("max_effects")?;
+        self.expect_op(CanonBinOp::Le)?;
+        let max_effects = self.expect_num()?;
+        self.expect_pun(b';')?;
+        self.expect_kw("max_mem_bytes")?;
+        self.expect_op(CanonBinOp::Le)?;
+        let max_mem_bytes = self.expect_num()?;
+        self.expect_pun(b';')?;
+        self.expect_kw("memory_mode")?;
+        let memory_mode = match self.expect_ident()?.as_str() {
+            "private" => CanonMemoryMode::Private,
+            "shared_regions" => CanonMemoryMode::SharedRegions,
+            o => {
+                return Err(CanonSpecError::Parse(format!("unknown memory_mode '{o}'")));
+            }
+        };
+        self.expect_pun(b';')?;
+        let mut extra_constraints = Vec::new();
+        while self.eat_kw("constraint") {
+            let k = self.expect_ident()?;
+            self.expect_pun(b'=')?;
+            let v = self.expect_str()?;
+            self.expect_pun(b';')?;
+            extra_constraints.push((k, v));
+            if extra_constraints.len() > CANON_MAX_LIST_LEN {
+                return Err(CanonSpecError::Parse(
+                    "extra_constraints count exceeds cap".into(),
                 ));
             }
         }
+        if extra_constraints.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return Err(CanonSpecError::Parse(
+                "deploy extra_constraints keys must be strictly ascending".into(),
+            ));
+        }
+        self.expect_pun(b'}')?;
+        Ok(CanonDeploy {
+            checker_version,
+            target,
+            step_budget: CanonStepBudget {
+                lin_num,
+                lin_den,
+                log_mul,
+                quad_mul,
+                const_val,
+            },
+            max_effects,
+            max_mem_bytes,
+            memory_mode,
+            extra_constraints,
+        })
     }
 
-    for line in &proved_lines {
-        let _ = writeln!(out, "{line}");
-    }
-    if !assumed_lines.is_empty() {
-        out.push_str("External Trust Boundary:\n");
-        for line in &assumed_lines {
-            let _ = writeln!(out, "  {line}");
-        }
-    }
-    if !critic_lines.is_empty() {
-        out.push_str("Empirical Objectives:\n");
-        for line in &critic_lines {
-            let _ = writeln!(out, "  {line}");
-        }
-    }
-    for line in &deploy_sla_lines {
-        let _ = writeln!(out, "{line}");
-    }
-    render_budget_english(
-        &mut out,
-        lowered.budget_expr(),
-        if lowered.is_pure() {
+    fn parse_file(&mut self) -> Result<CanonBundle, CanonSpecError> {
+        self.expect_kw("canonical")?;
+        let beh = match self.expect_ident()?.as_str() {
+            "pure" => CanonBehavior::Pure(self.parse_pure()?),
+            "transition" => CanonBehavior::Transition(self.parse_transition()?),
+            "birel" => CanonBehavior::BiRel(self.parse_birel()?),
+            "compose" => CanonBehavior::Compose(self.parse_compose()?),
+            o => {
+                return Err(CanonSpecError::Parse(format!(
+                    "expected pure|transition|birel|compose after canonical, found '{o}'"
+                )));
+            }
+        };
+        let deploy = if self.eat_kw("deploy") {
+            Some(self.parse_deploy()?)
+        } else {
             None
-        } else {
-            Some(lowered.max_effects())
-        },
-        explicit_step_budget,
-    );
-    out
-}
-
-fn render_full_english(
-    file: &SpecFile,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) -> String {
-    let mut out = String::new();
-    let is_v3_behavior = file.has_v3_plus_behavior();
-
-    // Render top-level metadata, defaults, parameters, principals, ADTs, defs, inductives,
-    // and external ports so Zoom Level 1 is strictly a superset of Zoom Level 0.
-    let mut imported_vocabs: Vec<String> = Vec::new();
-    for item in &file.items {
-        match item {
-            TopItem::Import(imp) => push_unique_str(&mut imported_vocabs, &imp.name.node),
-            TopItem::UseVocab(uv) => push_unique_str(&mut imported_vocabs, &uv.name.node),
-            TopItem::Stratified(s) => {
-                let _ = writeln!(out, "Stratification level: {}.", s.level);
-            }
-            TopItem::Defaults(d) => {
-                render_defaults_english(&mut out, d);
-            }
-            TopItem::Param(p) if is_v3_behavior => {
-                let _ = writeln!(
-                    out,
-                    "Top-level parameter \"{}\": {} = {}.",
-                    p.name.node,
-                    describe_type(&p.ty.node),
-                    describe_expr(&p.expr.node)
-                );
-            }
-            TopItem::Principal(pr) => {
-                if let Some(ref c) = pr.count {
-                    let _ = writeln!(
-                        out,
-                        "Principal role \"{}\"[{}].",
-                        pr.name.node,
-                        describe_dim(&c.node)
-                    );
-                } else {
-                    let _ = writeln!(out, "Principal role \"{}\".", pr.name.node);
-                }
-            }
-            TopItem::Struct(st) => {
-                let lin = if st.is_linear {
-                    "Linear struct"
-                } else {
-                    "Struct"
-                };
-                let fields_s = st
-                    .fields
-                    .iter()
-                    .map(|f| format!("{}: {}", f.name.node, describe_type_short(&f.ty.node)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = writeln!(out, "{lin} \"{}\" {{ {fields_s} }}.", st.name.node);
-            }
-            TopItem::Enum(en) => {
-                let vars_s = en
-                    .variants
-                    .iter()
-                    .map(|v| v.name.node.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = writeln!(out, "Enum \"{}\" {{ {vars_s} }}.", en.name.node);
-            }
-            TopItem::Def(d) => {
-                let params_s = d
-                    .params
-                    .iter()
-                    .map(|p| format!("{}: {}", p.name.node, describe_type_short(&p.ty.node)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = writeln!(
-                    out,
-                    "Definition \"{}\"({params_s}) -> {} = {}.",
-                    d.name.node,
-                    describe_type_short(&d.ret_ty.node),
-                    describe_expr(&d.body.node)
-                );
-            }
-            TopItem::Inductive(ind) => {
-                let _ = writeln!(
-                    out,
-                    "Inductive predicate \"{}\" ({} rule(s)).",
-                    ind.name.node,
-                    ind.rules.len()
-                );
-            }
-            TopItem::ExternPort(ep) => render_extern_port_english(&mut out, ep),
-            TopItem::Vocab(vb) => {
-                for vi in &vb.items {
-                    if let VocabItem::UseVocab(uv) = vi {
-                        push_unique_str(&mut imported_vocabs, &uv.name.node);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Track which behavioral blocks have already been rendered as primary (or as compose children)
-    // so secondary specs in multi-spec files are never hidden in Zoom Level 1!
-    let mut rendered_primary = false;
-    let mut rendered_primary_name: Option<String> = None;
-    let mut rendered_vocab_primary: Option<&str> = None;
-    let mut rendered_compose_children: HashSet<&str> = HashSet::new();
-
-    if is_v3_behavior {
-        for item in &file.items {
-            match item {
-                TopItem::Stream(s) if s.name.node == lowered.name() => {
-                    render_stream_english(&mut out, s, lowered, explicit_step_budget);
-                    rendered_primary = true;
-                    rendered_primary_name = Some(s.name.node.clone());
-                    break;
-                }
-                TopItem::Relate(r) if r.name.node == lowered.name() => {
-                    render_relate_english(&mut out, r, lowered, explicit_step_budget);
-                    rendered_primary = true;
-                    rendered_primary_name = Some(r.name.node.clone());
-                    break;
-                }
-                TopItem::Protocol(pr) if pr.name.node == lowered.name() => {
-                    render_protocol_english(&mut out, pr, lowered, explicit_step_budget);
-                    rendered_primary = true;
-                    rendered_primary_name = Some(pr.name.node.clone());
-                    break;
-                }
-                TopItem::Crn(crn) if crn.name.node == lowered.name() => {
-                    render_crn_english(&mut out, crn, lowered, explicit_step_budget);
-                    rendered_primary = true;
-                    rendered_primary_name = Some(crn.name.node.clone());
-                    break;
-                }
-                TopItem::Vocab(vb) if vb.name.node == lowered.name() => {
-                    render_vocab_english(&mut out, vb);
-                    rendered_primary = true;
-                    rendered_primary_name = Some(vb.name.node.clone());
-                    rendered_vocab_primary = Some(vb.name.node.as_str());
-                    break;
-                }
-                TopItem::Defaults(d) if d.name.node == lowered.name() => {
-                    rendered_primary = true;
-                    rendered_primary_name = Some(d.name.node.clone());
-                    break;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if !rendered_primary {
-        match lowered {
-            LoweredSpec::Pure(_) => {
-                if let Some(p) = file.items.iter().find_map(|item| match item {
-                    TopItem::Pure(p) if p.name.node == lowered.name() => Some(p),
-                    _ => None,
-                }) {
-                    render_pure_english(&mut out, p, lowered, explicit_step_budget, is_v3_behavior);
-                    rendered_primary_name = Some(p.name.node.clone());
-                }
-            }
-            LoweredSpec::Machine(_) => {
-                if let Some(m) = file.items.iter().find_map(|item| match item {
-                    TopItem::Machine(m) if m.name.node == lowered.name() => Some(m),
-                    _ => None,
-                }) {
-                    render_machine_english(
-                        &mut out,
-                        m,
-                        lowered,
-                        explicit_step_budget,
-                        is_v3_behavior,
-                    );
-                    rendered_primary_name = Some(m.name.node.clone());
-                }
-            }
-            LoweredSpec::Compose(_) => {
-                if let Some(c) = file.items.iter().find_map(|item| match item {
-                    TopItem::Compose(c) if c.name.node == lowered.name() => Some(c),
-                    _ => None,
-                }) {
-                    for u in &c.uses {
-                        rendered_compose_children.insert(u.machine.node.as_str());
-                    }
-                    for sp in &c.spawns {
-                        rendered_compose_children.insert(sp.machine.node.as_str());
-                    }
-                    render_compose_english(
-                        &mut out,
-                        file,
-                        c,
-                        lowered,
-                        explicit_step_budget,
-                        is_v3_behavior,
-                    );
-                    rendered_primary_name = Some(c.name.node.clone());
-                }
-            }
-        }
-    }
-
-    // Render all secondary behavioral specs in multi-spec files so Zoom Level 1 stays consistent
-    // with Zoom Level 0!
-    if is_v3_behavior {
-        for item in &file.items {
-            match item {
-                TopItem::Pure(p)
-                    if rendered_primary_name.as_deref() != Some(p.name.node.as_str()) =>
-                {
-                    render_pure_english(&mut out, p, lowered, explicit_step_budget, true);
-                }
-                TopItem::Machine(m)
-                    if rendered_primary_name.as_deref() != Some(m.name.node.as_str())
-                        && !rendered_compose_children.contains(m.name.node.as_str()) =>
-                {
-                    render_machine_english(&mut out, m, lowered, explicit_step_budget, true);
-                }
-                TopItem::Stream(s)
-                    if rendered_primary_name.as_deref() != Some(s.name.node.as_str()) =>
-                {
-                    render_stream_english(&mut out, s, lowered, explicit_step_budget);
-                }
-                TopItem::Relate(r)
-                    if rendered_primary_name.as_deref() != Some(r.name.node.as_str()) =>
-                {
-                    render_relate_english(&mut out, r, lowered, explicit_step_budget);
-                }
-                TopItem::Protocol(pr)
-                    if rendered_primary_name.as_deref() != Some(pr.name.node.as_str()) =>
-                {
-                    render_protocol_english(&mut out, pr, lowered, explicit_step_budget);
-                }
-                TopItem::Crn(crn)
-                    if rendered_primary_name.as_deref() != Some(crn.name.node.as_str()) =>
-                {
-                    render_crn_english(&mut out, crn, lowered, explicit_step_budget);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Always render ALL TopItem::Vocab blocks even when another block is primary.
-    for item in &file.items {
-        if let TopItem::Vocab(vb) = item
-            && rendered_vocab_primary != Some(vb.name.node.as_str())
-        {
-            render_vocab_english(&mut out, vb);
-        }
-    }
-
-    // Collect vocab imports declared inside primary/secondary blocks too.
-    for item in &file.items {
-        let uvs: &[crate::ast::UseVocabDecl] = match item {
-            TopItem::Pure(p) => &p.vocab_uses,
-            TopItem::Machine(m) => &m.vocab_uses,
-            TopItem::Stream(s) => &s.vocab_uses,
-            TopItem::Relate(r) => &r.vocab_uses,
-            TopItem::Protocol(p) => &p.vocab_uses,
-            TopItem::Compose(c) => &c.vocab_uses,
-            TopItem::Crn(c) => &c.vocab_uses,
-            _ => &[],
         };
-        for uv in uvs {
-            if !imported_vocabs.contains(&uv.name.node) {
-                imported_vocabs.push(uv.name.node.clone());
-            }
+        if let Some(extra) = self.peek() {
+            return Err(CanonSpecError::Parse(format!(
+                "unexpected trailing token {extra:?}"
+            )));
         }
-    }
-
-    let local_vocabs: Vec<&str> = file
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            TopItem::Vocab(v) => Some(v.name.node.as_str()),
-            _ => None,
+        let _ = self.peek2();
+        Ok(CanonBundle {
+            behavior: beh,
+            deploy,
         })
-        .collect();
-    let resolved_ext_vocabs: HashMap<String, VocabBlock> = resolve_vocabs_for_file(file, None)
-        .map(|rv| {
-            rv.external_vocabs
-                .into_iter()
-                .map(|vb| (vb.name.node.clone(), vb))
-                .collect()
-        })
-        .unwrap_or_default();
-    for v in &imported_vocabs {
-        if !local_vocabs.contains(&v.as_str()) {
-            let _ = writeln!(
-                out,
-                "[ASSUMED] External vocabulary trust boundary \"{v}\" imported."
-            );
-            if let Some(ext_vb) = resolved_ext_vocabs.get(v.as_str()) {
-                render_vocab_english(&mut out, ext_vb);
+    }
+}
+
+/// Strictly parse normalized `canonical` source bytes into a `CanonBundle`.
+pub fn parse_canonical(src: &[u8]) -> Result<CanonBundle, CanonSpecError> {
+    let toks = lex_canon(src)?;
+    let mut parser = Parser::new(toks);
+    parser.parse_file()
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i64(&mut self, v: i64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn s(&mut self, s: &str) {
+        self.u32(s.len() as u32);
+        self.0.extend_from_slice(s.as_bytes());
+    }
+    fn list<T>(&mut self, xs: &[T], mut f: impl FnMut(&mut Self, &T)) {
+        self.u32(xs.len() as u32);
+        for x in xs {
+            f(self, x);
+        }
+    }
+    fn ty(&mut self, ty: &CanonType) {
+        match ty {
+            CanonType::Unit => self.u8(0),
+            CanonType::Bool => self.u8(1),
+            CanonType::U8 => self.u8(2),
+            CanonType::U64 => self.u8(3),
+            CanonType::I64 => self.u8(4),
+            CanonType::Int => self.u8(5),
+            CanonType::Rat => self.u8(6),
+            CanonType::BitVec(w) => {
+                self.u8(7);
+                self.u64(*w);
+            }
+            CanonType::Seq {
+                elem,
+                min_len,
+                max_len,
+            } => {
+                self.u8(8);
+                self.ty(elem);
+                self.u64(*min_len);
+                self.u64(*max_len);
+            }
+            CanonType::Map { key, val, max_cap } => {
+                self.u8(9);
+                self.ty(key);
+                self.ty(val);
+                self.u64(*max_cap);
+            }
+            CanonType::Result { ok, err } => {
+                self.u8(10);
+                self.ty(ok);
+                self.ty(err);
+            }
+            CanonType::Option(inner) => {
+                self.u8(11);
+                self.ty(inner);
+            }
+            CanonType::Named(nm) => {
+                self.u8(12);
+                self.s(nm);
+            }
+            CanonType::Linear(inner) => {
+                self.u8(13);
+                self.ty(inner);
+            }
+            CanonType::Secret(inner) => {
+                self.u8(14);
+                self.ty(inner);
             }
         }
     }
-
-    // Render top-level hyperproperty blocks ([PROVED]).
-    for item in &file.items {
-        if let TopItem::Hyperproperty(hp) = item {
-            let _ = writeln!(
-                out,
-                "[PROVED] Hyperproperty \"{}\" on \"{}\": {}.",
-                hp.name.node,
-                hp.target.node,
-                describe_hyper_body(&hp.body)
-            );
-        }
-    }
-
-    // Render v3/v4/v5 deploy clauses (`[CRITIC]`, telemetry, topology, targets, deadlines).
-    for item in &file.items {
-        if let TopItem::Deploy(d) = item
-            && d.is_v3_plus()
-        {
-            render_deploy_v3_english(&mut out, d);
-        }
-    }
-
-    out
-}
-
-fn render_defaults_english(out: &mut String, d: &DefaultsBlock) {
-    let _ = writeln!(
-        out,
-        "Constitutional defaults \"{}\" (configuration only; not an executable proof target):",
-        d.name.node
-    );
-    for e in &d.entries {
-        let kind = match e.kind {
-            DefaultKind::Core => "core",
-            DefaultKind::Default => "default",
-        };
-        let _ = writeln!(
-            out,
-            "  - {kind} {} = {}.",
-            e.name.node,
-            if e.value { "true" } else { "false" }
-        );
-    }
-}
-
-fn render_extern_port_english(out: &mut String, ep: &ExternPortDecl) {
-    let _ = writeln!(out, "[ASSUMED] External port \"{}\":", ep.name.node);
-    for a in &ep.assumes {
-        let _ = writeln!(out, "  - [ASSUMED] {}.", describe_expr(&a.expr.node));
-    }
-}
-
-fn render_vocab_english(out: &mut String, vb: &VocabBlock) {
-    let _ = writeln!(out, "Domain vocabulary \"{}\".", vb.name.node);
-    for vi in &vb.items {
-        match vi {
-            VocabItem::ExternPort(ep) => render_extern_port_english(out, ep),
-            VocabItem::Assume(a) => {
-                let _ = writeln!(out, "[ASSUMED] {}.", describe_expr(&a.expr.node));
+    fn expr(&mut self, e: &CanonExpr) {
+        match e {
+            CanonExpr::UnitLit => self.u8(0),
+            CanonExpr::BoolLit(b) => {
+                self.u8(1);
+                self.u8(u8::from(*b));
             }
-            VocabItem::Invariant(inv) => {
-                let _ = writeln!(
-                    out,
-                    "Vocabulary invariant obligation (checked when imported by an executable spec): {}.",
-                    describe_expr(&inv.node)
-                );
+            CanonExpr::U64Lit(v) => {
+                self.u8(2);
+                self.u64(*v);
             }
-            VocabItem::Struct(st) => {
-                let lin = if st.is_linear {
-                    "Linear struct"
-                } else {
-                    "Struct"
-                };
-                let _ = writeln!(
-                    out,
-                    "{lin} \"{}\" ({} field(s)).",
-                    st.name.node,
-                    st.fields.len()
-                );
+            CanonExpr::I64Lit(v) => {
+                self.u8(3);
+                self.i64(*v);
             }
-            VocabItem::Enum(en) => {
-                let _ = writeln!(
-                    out,
-                    "Enum \"{}\" ({} variant(s)).",
-                    en.name.node,
-                    en.variants.len()
-                );
+            CanonExpr::RatLit { num, den } => {
+                self.u8(4);
+                self.i64(*num);
+                self.u64(*den);
             }
-            VocabItem::Def(d) => {
-                let _ = writeln!(
-                    out,
-                    "Definition \"{}\" returning {} = {}.",
-                    d.name.node,
-                    describe_type_short(&d.ret_ty.node),
-                    describe_expr(&d.body.node)
-                );
+            CanonExpr::StrLit(s) => {
+                self.u8(5);
+                self.s(s);
             }
-            _ => {}
-        }
-    }
-}
-
-fn render_deploy_v3_english(out: &mut String, d: &DeployBlock) {
-    for t in &d.targets {
-        let _ = writeln!(out, "Target hardware: {}.", t.name.node);
-    }
-    for dl in &d.deadlines {
-        match dl {
-            DeadlineClause::Within { duration, .. } => {
-                let _ = writeln!(
-                    out,
-                    "Real-time deadline: within {} {}.",
-                    duration.value,
-                    duration.unit.as_str()
-                );
+            CanonExpr::Var(nm) => {
+                self.u8(6);
+                self.s(nm);
             }
-            DeadlineClause::Jitter { duration, .. } => {
-                let _ = writeln!(
-                    out,
-                    "Jitter bound: <= {} {}.",
-                    duration.value,
-                    duration.unit.as_str()
-                );
+            CanonExpr::Old(nm) => {
+                self.u8(7);
+                self.s(nm);
             }
-        }
-    }
-    if let Some(ref tel) = d.telemetry {
-        let sink_desc = match (&tel.sink, &tel.sink_endpoint) {
-            (Some(s), Some(ep)) => format!("{}({})", s.node, escape_audit_str(&ep.node)),
-            (Some(s), None) => s.node.clone(),
-            (None, Some(ep)) => format!("local_ring({})", escape_audit_str(&ep.node)),
-            (None, None) => "local_ring".to_string(),
-        };
-        let _ = writeln!(
-            out,
-            "Telemetry bounds: retention={}s, max_size={}B, replays={}, sink={sink_desc}.",
-            tel.retention.map_or(0, |r| r.to_secs().unwrap_or(u64::MAX)),
-            tel.max_size.map_or(0, |s| s.to_bytes().unwrap_or(u64::MAX)),
-            tel.replays.as_ref().map_or("none", |r| r.node.as_str()),
-        );
-    }
-    if let Some(ref topo) = d.topology {
-        let nodes_str = topo
-            .nodes
-            .map_or_else(|| "unspecified".to_string(), |n| n.to_string());
-        let _ = writeln!(
-            out,
-            "Deployment topology: nodes={nodes_str}, placements={}, transports={}.",
-            topo.placements.len(),
-            topo.transports.len()
-        );
-    }
-    for c in &d.critics {
-        let ds = c
-            .dataset
-            .as_ref()
-            .map_or_else(|| "unspecified".to_string(), |s| escape_audit_str(&s.node));
-        let _ = writeln!(
-            out,
-            "[CRITIC] Critic \"{}\" on dataset \"{ds}\" (min_samples={}).",
-            c.name.node,
-            c.min_samples.unwrap_or(0)
-        );
-    }
-    for o in &d.optimizes {
-        let goals = o
-            .goals
-            .iter()
-            .map(|g| format!("{} {}", g.dir.as_str(), g.metric.node))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if o.is_pareto {
-            let _ = writeln!(out, "[CRITIC] Optimize pareto({goals}).");
-        } else {
-            let _ = writeln!(out, "[CRITIC] Optimize {goals}.");
-        }
-    }
-    for req in &d.requires {
-        let val_s = describe_deploy_metric_value(&req.value);
-        let under_s = req
-            .under
-            .as_ref()
-            .map_or_else(String::new, |u| format!(" under {}", u.node));
-        if let Some(ref conf) = req.confidence {
-            let (cn, cd) = conf.normalized_parts();
-            let _ = writeln!(
-                out,
-                "[CRITIC] Empirical SLA requirement on metric \"{}\" {} {val_s} with confidence >= {cn}/{cd}{under_s}.",
-                req.metric.node,
-                binop_sym(req.op)
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "Deployment SLA requirement: {} {} {val_s}{under_s}.",
-                req.metric.node,
-                binop_sym(req.op)
-            );
-        }
-    }
-}
-
-fn render_pure_english(
-    out: &mut String,
-    spec: &PureSpec,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-    is_v3_behavior: bool,
-) {
-    let _ = writeln!(out, "Pure specification \"{}\".", spec.name.node);
-    for inp in &spec.inputs {
-        let _ = writeln!(
-            out,
-            "Input \"{}\": {}.",
-            inp.name.node,
-            describe_type(&inp.ty.node)
-        );
-    }
-    for o in &spec.outputs {
-        let _ = writeln!(
-            out,
-            "Output \"{}\": {}.",
-            o.name.node,
-            describe_type(&o.ty.node)
-        );
-    }
-    for req in &spec.requires {
-        let _ = writeln!(out, "Precondition: {}.", describe_expr(&req.node));
-    }
-    for e in &spec.ensures {
-        let _ = writeln!(out, "[PROVED] Postcondition: {}.", describe_expr(&e.node));
-    }
-    for h in &spec.hypers {
-        let _ = writeln!(
-            out,
-            "[PROVED] Hyperproperty: {}.",
-            describe_hyper_body(&h.body)
-        );
-    }
-    let tie_desc = match spec.ties.first().map(|t| t.node) {
-        Some(PureTiePolicy::Any) | None => "any valid output satisfying all postconditions",
-        Some(PureTiePolicy::SmallestIndex) => "smallest matching index",
-        Some(PureTiePolicy::LargestIndex) => "largest matching index",
-    };
-    let _ = writeln!(out, "Tie-breaking: {tie_desc}.");
-    render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
-    if is_v3_behavior {
-        let _ = writeln!(
-            out,
-            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic postconditions and pointwise non-vacuity are lowered to ExtendedSpec and discharged by SMT/Lean."
-        );
-    } else {
-        let _ = writeln!(
-            out,
-            "[PROVED] Constitutional guarantees (wrela): deterministic total execution, pointwise non-vacuity verified, flat-memory RV64 ABI."
-        );
-    }
-}
-
-fn render_relate_english(
-    out: &mut String,
-    spec: &RelateSpec,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) {
-    let _ = writeln!(
-        out,
-        "Bidirectional relation specification \"{}\" ({}: {}, {}: {}).",
-        spec.name.node,
-        spec.lhs.name.node,
-        describe_type(&spec.lhs.ty.node),
-        spec.rhs.name.node,
-        describe_type(&spec.rhs.ty.node)
-    );
-    for req in &spec.requires {
-        let _ = writeln!(out, "Precondition: {}.", describe_expr(&req.node));
-    }
-    for e in &spec.ensures {
-        let _ = writeln!(out, "[PROVED] Relation law: {}.", describe_expr(&e.node));
-    }
-    for rt in &spec.roundtrips {
-        let _ = writeln!(
-            out,
-            "[PROVED] Round-trip \"{}\": {}.",
-            rt.name.node,
-            describe_expr(&rt.expr.node)
-        );
-    }
-    render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
-}
-
-fn render_stream_english(
-    out: &mut String,
-    spec: &StreamSpec,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) {
-    let _ = writeln!(
-        out,
-        "Productive coinductive stream specification \"{}\".",
-        spec.name.node
-    );
-    for s in &spec.states {
-        let dur = match s.durability {
-            Durability::Durable => "Durable",
-            Durability::Ephemeral => "Ephemeral",
-        };
-        let _ = writeln!(
-            out,
-            "{dur} state \"{}\": {}.",
-            s.name.node,
-            describe_type(&s.ty.node)
-        );
-    }
-    for inp in &spec.inputs {
-        let _ = writeln!(
-            out,
-            "Chunk input \"{}\": {}.",
-            inp.name.node,
-            describe_type(&inp.ty.node)
-        );
-    }
-    for o in &spec.outputs {
-        let _ = writeln!(
-            out,
-            "Chunk output \"{}\": {}.",
-            o.name.node,
-            describe_type(&o.ty.node)
-        );
-    }
-    for inv in &spec.invariants {
-        let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
-    }
-    for req in &spec.requires {
-        let _ = writeln!(out, "Precondition: {}.", describe_expr(&req.node));
-    }
-    for e in &spec.ensures {
-        let _ = writeln!(out, "[PROVED] Postcondition: {}.", describe_expr(&e.node));
-    }
-    if let Some(ref chunk) = spec.chunk {
-        for stmt in &chunk.body {
-            match stmt {
-                ChunkStmt::Require(e) => {
-                    let _ = writeln!(out, "  - Chunk precondition: {}.", describe_expr(&e.node));
-                }
-                ChunkStmt::Let { name, value, .. } => {
-                    let _ = writeln!(
-                        out,
-                        "  - Chunk binds {} = {}.",
-                        name.node,
-                        describe_expr(&value.node)
-                    );
-                }
-                ChunkStmt::Next { target, value, .. } => {
-                    let mut lhs = String::new();
-                    write_canonical_lvalue(&mut lhs, target);
-                    let _ = writeln!(
-                        out,
-                        "  - Chunk updates {lhs} to {}.",
-                        describe_expr(&value.node)
-                    );
-                }
-                ChunkStmt::Ensure(e) => {
-                    let _ = writeln!(
-                        out,
-                        "  - [PROVED] Chunk postcondition: {}.",
-                        describe_expr(&e.node)
-                    );
-                }
-                ChunkStmt::Emit { port, args, .. } => {
-                    let args_str = args
-                        .iter()
-                        .map(|a| describe_expr(&a.node))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let _ = writeln!(out, "  - Chunk emits {}({args_str}).", port.node);
-                }
-                ChunkStmt::Reply { value, .. } => {
-                    let _ = writeln!(out, "  - Chunk replies {}.", describe_expr(&value.node));
-                }
-                ChunkStmt::Label(_) => {}
+            CanonExpr::Next(nm) => {
+                self.u8(8);
+                self.s(nm);
             }
-        }
-    }
-    for h in &spec.hypers {
-        let _ = writeln!(
-            out,
-            "[PROVED] Hyperproperty: {}.",
-            describe_hyper_body(&h.body)
-        );
-    }
-    let _ = writeln!(
-        out,
-        "[PROVED] Stream productivity: every valid chunk produces output within a finite positive step bound forever."
-    );
-    render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
-}
-
-fn render_machine_english(
-    out: &mut String,
-    spec: &MachineSpec,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-    is_v3_behavior: bool,
-) {
-    let _ = writeln!(out, "State machine specification \"{}\".", spec.name.node);
-    for p in &spec.params {
-        let _ = writeln!(
-            out,
-            "Parameter \"{}\": {} fixed to {}.",
-            p.name.node,
-            describe_type(&p.ty.node),
-            describe_expr(&p.expr.node)
-        );
-    }
-    for s in &spec.states {
-        let dur = match s.durability {
-            Durability::Durable => "Durable",
-            Durability::Ephemeral => "Ephemeral",
-        };
-        let init_desc = match &s.init {
-            Some(e) => format!(" (initial value: {})", describe_expr(&e.node)),
-            None => String::new(),
-        };
-        let _ = writeln!(
-            out,
-            "{dur} state \"{}\": {}{}.",
-            s.name.node,
-            describe_type(&s.ty.node),
-            init_desc
-        );
-    }
-    for eff in &spec.effects {
-        let params_str = if eff.params.is_empty() {
-            "no arguments".to_string()
-        } else {
-            eff.params
-                .iter()
-                .map(|p| format!("{} ({})", p.name.node, describe_type(&p.ty.node)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let _ = writeln!(
-            out,
-            "Effect port \"{}\" taking {}.",
-            eff.name.node, params_str
-        );
-    }
-    for ep in &spec.extern_ports {
-        render_extern_port_english(out, ep);
-    }
-    for a in &spec.assumes {
-        let _ = writeln!(out, "[ASSUMED] {}.", describe_expr(&a.expr.node));
-    }
-    for rec in &spec.recovers {
-        let _ = writeln!(
-            out,
-            "[PROVED] Recovery: self-stabilizes from any corrupted state within {} step(s).",
-            rec.steps
-        );
-    }
-    for ode in &spec.odes {
-        let _ = writeln!(
-            out,
-            "[PROVED] Continuous dynamics: d({})/dt == {}.",
-            ode.var.node,
-            describe_expr(&ode.rhs.node)
-        );
-    }
-    for inv in &spec.invariants {
-        let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
-    }
-    for h in &spec.hypers {
-        let _ = writeln!(
-            out,
-            "[PROVED] Hyperproperty: {}.",
-            describe_hyper_body(&h.body)
-        );
-    }
-    for h in &spec.handlers {
-        let params_str = if h.params.is_empty() {
-            "no arguments".to_string()
-        } else {
-            h.params
-                .iter()
-                .map(|p| format!("{} ({})", p.name.node, describe_type(&p.ty.node)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let _ = writeln!(
-            out,
-            "Handler \"{}\" taking {} returning Result<{}, Reject>:",
-            h.name.node,
-            params_str,
-            describe_type_short(&h.ok_type.node)
-        );
-        render_handler_stmts_english(out, &h.body, "  ");
-        out.push_str(
-            "  - If any requirement or pick fails, rejects, atomically rolls back all state, and emits zero effects.\n",
-        );
-    }
-
-    render_budget_english(
-        out,
-        lowered.budget_expr(),
-        Some(lowered.max_effects()),
-        explicit_step_budget,
-    );
-    if is_v3_behavior {
-        let _ = writeln!(
-            out,
-            "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic invariants, per-handler non-vacuity, and rollback are lowered to ExtendedSpec and discharged by SMT/Lean."
-        );
-    } else {
-        let mut guarantees = vec![
-            "deterministic total execution",
-            "per-handler non-vacuity verified",
-            "atomic rollback on rejection",
-            "exact effect order",
-        ];
-        if spec
-            .states
-            .iter()
-            .any(|s| s.durability == Durability::Durable)
-        {
-            guarantees.push("durable state committed before effects");
-        }
-        let _ = writeln!(
-            out,
-            "[PROVED] Constitutional guarantees (wrela): {}.",
-            guarantees.join(", ")
-        );
-    }
-}
-
-fn render_protocol_english(
-    out: &mut String,
-    pr: &ProtocolBlock,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) {
-    let roles = pr
-        .roles
-        .iter()
-        .map(|r| r.node.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let _ = writeln!(
-        out,
-        "Multiparty session protocol \"{}\" (roles: {roles}).",
-        pr.name.node
-    );
-    for s in &pr.states {
-        let dur = match s.durability {
-            Durability::Durable => "Durable",
-            Durability::Ephemeral => "Ephemeral",
-        };
-        let _ = writeln!(
-            out,
-            "{dur} state \"{}\": {}.",
-            s.name.node,
-            describe_type(&s.ty.node)
-        );
-    }
-    for eff in &pr.effects {
-        let _ = writeln!(out, "Effect port \"{}\".", eff.name.node);
-    }
-    for inv in &pr.invariants {
-        let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
-    }
-    for h in &pr.hypers {
-        let _ = writeln!(
-            out,
-            "[PROVED] Hyperproperty: {}.",
-            describe_hyper_body(&h.body)
-        );
-    }
-    for step in &pr.steps {
-        let tos = step
-            .to_roles
-            .iter()
-            .map(|r| r.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(
-            out,
-            "Step \"{}\" from {} to {tos} returning Result<{}, Reject>:",
-            step.name.node,
-            step.from_role.node,
-            describe_type_short(&step.ok_type.node)
-        );
-        for w in &step.whens {
-            let _ = writeln!(out, "  - Guard (when): {}.", describe_expr(&w.node));
-        }
-        render_handler_stmts_english(out, &step.body, "  ");
-    }
-    render_budget_english(
-        out,
-        lowered.budget_expr(),
-        Some(lowered.max_effects()),
-        explicit_step_budget,
-    );
-}
-
-fn render_crn_english(
-    out: &mut String,
-    crn: &CrnSpec,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) {
-    let _ = writeln!(
-        out,
-        "Anonymous multiset / CRN specification \"{}\".",
-        crn.name.node
-    );
-    for pop in &crn.populations {
-        let _ = writeln!(
-            out,
-            "Population \"{}\": Bag<{}>.",
-            pop.name.node, pop.species.node
-        );
-    }
-    for s in &crn.states {
-        let dur = match s.durability {
-            Durability::Durable => "Durable",
-            Durability::Ephemeral => "Ephemeral",
-        };
-        let _ = writeln!(
-            out,
-            "{dur} state \"{}\": {}.",
-            s.name.node,
-            describe_type(&s.ty.node)
-        );
-    }
-    for rule in &crn.rules {
-        let lhs = rule
-            .reactants
-            .iter()
-            .map(|r| r.node.as_str())
-            .collect::<Vec<_>>()
-            .join(" + ");
-        let rhs = rule
-            .products
-            .iter()
-            .map(|p| p.node.as_str())
-            .collect::<Vec<_>>()
-            .join(" + ");
-        let (rn, rd) = rule.rate.normalized_parts();
-        let _ = writeln!(
-            out,
-            "Reaction rule \"{}\": {lhs} -> {rhs} (rate {rn}/{rd}).",
-            rule.name.node
-        );
-    }
-    for inv in &crn.invariants {
-        let _ = writeln!(out, "[PROVED] Invariant: {}.", describe_expr(&inv.node));
-    }
-    for e in &crn.ensures {
-        let _ = writeln!(out, "[PROVED] Postcondition: {}.", describe_expr(&e.node));
-    }
-    for h in &crn.handlers {
-        let _ = writeln!(
-            out,
-            "Handler \"{}\" returning Result<{}, Reject>:",
-            h.name.node,
-            describe_type_short(&h.ok_type.node)
-        );
-        render_handler_stmts_english(out, &h.body, "  ");
-    }
-    render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
-}
-
-fn render_handler_stmts_english(out: &mut String, stmts: &[HandlerStmt], indent: &str) {
-    for stmt in stmts {
-        match stmt {
-            HandlerStmt::Require(e) => {
-                let _ = writeln!(out, "{indent}- Requires {}.", describe_expr(&e.node));
+            CanonExpr::Field { base, field } => {
+                self.u8(9);
+                self.expr(base);
+                self.s(field);
             }
-            HandlerStmt::Ensure(e) => {
-                let _ = writeln!(
-                    out,
-                    "{indent}- [PROVED] Ensures {}.",
-                    describe_expr(&e.node)
-                );
+            CanonExpr::Index { base, idx } => {
+                self.u8(10);
+                self.expr(base);
+                self.expr(idx);
             }
-            HandlerStmt::Let { name, value, .. } => {
-                let _ = writeln!(
-                    out,
-                    "{indent}- Binds {} = {}.",
-                    name.node,
-                    describe_expr(&value.node)
-                );
+            CanonExpr::Call { func, args } => {
+                self.u8(11);
+                self.s(func);
+                self.list(args, Writer::expr);
             }
-            HandlerStmt::Pick {
+            CanonExpr::UnOp { op, arg } => {
+                self.u8(12);
+                self.u8(*op as u8);
+                self.expr(arg);
+            }
+            CanonExpr::BinOp { op, lhs, rhs } => {
+                self.u8(13);
+                self.u8(*op as u8);
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            CanonExpr::Let { name, val, body } => {
+                self.u8(14);
+                self.s(name);
+                self.expr(val);
+                self.expr(body);
+            }
+            CanonExpr::If {
+                cond,
+                then_e,
+                else_e,
+            } => {
+                self.u8(15);
+                self.expr(cond);
+                self.expr(then_e);
+                self.expr(else_e);
+            }
+            CanonExpr::Match { scrut, arms } => {
+                self.u8(16);
+                self.expr(scrut);
+                self.list(arms, |w, (c, bs, b)| {
+                    w.s(c);
+                    w.list(bs, |w2, x| w2.s(x));
+                    w.expr(b);
+                });
+            }
+            CanonExpr::Quant {
+                kind,
                 var,
                 lo,
                 hi,
-                pred,
-                tie,
-                ..
+                body,
             } => {
-                let tie_str = match tie {
-                    None | Some(PickTiePolicy::Any) => " (tie-breaking: any)",
-                    Some(PickTiePolicy::Smallest) => " (tie-breaking: smallest)",
-                    Some(PickTiePolicy::Largest) => " (tie-breaking: largest)",
-                };
-                let _ = writeln!(
-                    out,
-                    "{indent}- Picks {} from {} up to (excluding) {} where {}{}.",
-                    var.node,
-                    describe_expr(&lo.node),
-                    describe_expr(&hi.node),
-                    describe_expr(&pred.node),
-                    tie_str
-                );
+                self.u8(17);
+                self.u8(*kind as u8);
+                self.s(var);
+                self.expr(lo);
+                self.expr(hi);
+                self.expr(body);
             }
-            HandlerStmt::Declassify {
-                expr,
-                to_principal,
-                when_cond,
-                ..
-            } => {
-                let to_s = to_principal
-                    .as_ref()
-                    .map_or_else(String::new, |p| format!(" to {}", p.node));
-                let when_s = when_cond
-                    .as_ref()
-                    .map_or_else(String::new, |w| format!(" when {}", describe_expr(&w.node)));
-                let _ = writeln!(
-                    out,
-                    "{indent}- [PROVED] Explicitly declassifies {}{to_s}{when_s}.",
-                    describe_expr(&expr.node)
-                );
-            }
-            HandlerStmt::PersistBarrier { .. } => {
-                let _ = writeln!(
-                    out,
-                    "{indent}- [PROVED] Executes hardware persist_barrier fence."
-                );
-            }
-            HandlerStmt::Next { target, value, .. } => {
-                let mut lhs = String::new();
-                write_canonical_lvalue(&mut lhs, target);
-                let _ = writeln!(
-                    out,
-                    "{indent}- Updates {lhs} to {}.",
-                    describe_expr(&value.node)
-                );
-            }
-            HandlerStmt::Emit { port, args, .. } => {
-                let args_str = args
-                    .iter()
-                    .map(|a| describe_expr(&a.node))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let _ = writeln!(out, "{indent}- Emits {}({args_str}).", port.node);
-            }
-            HandlerStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                let _ = writeln!(out, "{indent}- If {}:", describe_expr(&cond.node));
-                let sub = format!("{indent}  ");
-                render_handler_stmts_english(out, then_body, &sub);
-                if let Some(eb) = else_body {
-                    let _ = writeln!(out, "{indent}- Else:");
-                    render_handler_stmts_english(out, eb, &sub);
-                }
-            }
-            HandlerStmt::Reply { kind, .. } => match kind {
-                ReplyKind::Ok(Spanned {
-                    node: Expr::Unit, ..
-                }) => {
-                    let _ = writeln!(out, "{indent}- Replies ok(()).");
-                }
-                ReplyKind::Ok(e) => {
-                    let _ = writeln!(out, "{indent}- Replies ok({}).", describe_expr(&e.node));
-                }
-                ReplyKind::Reject => {
-                    let _ = writeln!(out, "{indent}- Replies reject.");
-                }
-            },
-            HandlerStmt::Label(_) => {}
         }
+    }
+    fn params(&mut self, ps: &[CanonParam]) {
+        self.list(ps, |w, p| {
+            w.s(&p.name);
+            w.ty(&p.ty);
+        });
     }
 }
 
-fn render_compose_english(
-    out: &mut String,
-    file: &SpecFile,
-    spec: &ComposeSpec,
-    lowered: &LoweredSpec,
-    explicit_step_budget: Option<&BudgetExprAst>,
-    is_v3_behavior: bool,
-) {
-    let LoweredSpec::Compose(c) = lowered else {
-        return;
-    };
-    let machines_by_name: HashMap<&str, &MachineSpec> = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TopItem::Machine(m) => Some((m.name.node.as_str(), m)),
-            _ => None,
-        })
-        .collect();
-    let prefix = if spec.is_async {
-        "Async composed"
+/// Encode `CanonBehavior` into canonical `WRLBEH\0\0` TLV bytes (byte-for-byte mirror of Tier 0A).
+pub fn encode_beh_tlv(beh: &CanonBehavior) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.0.extend_from_slice(CANON_MAGIC_BEH);
+    w.u64(CANON_TLV_VERSION);
+    w.u64(CANON_CHECKER_VERSION);
+    match beh {
+        CanonBehavior::Pure(p) => {
+            w.u8(0);
+            w.s(&p.name);
+            w.params(&p.params);
+            w.ty(&p.ret_ty);
+            w.expr(&p.dom);
+            w.expr(&p.accept);
+            w.expr(&p.ensure);
+            w.u8(p.tie as u8);
+        }
+        CanonBehavior::Transition(t) => {
+            w.u8(1);
+            w.s(&t.name);
+            w.list(&t.states, |w, sf| {
+                w.u8(sf.durability as u8);
+                w.s(&sf.name);
+                w.ty(&sf.ty);
+                w.expr(&sf.init);
+            });
+            w.list(&t.handlers, |w, h| {
+                w.s(&h.name);
+                w.params(&h.params);
+                w.ty(&h.ok_ty);
+                w.ty(&h.err_ty);
+                w.expr(&h.dom);
+                w.expr(&h.accept);
+                w.list(&h.changes, |w2, c| w2.s(c));
+                w.list(&h.emits, |w2, ec| {
+                    w2.s(&ec.name);
+                    w2.list(&ec.args, Writer::expr);
+                });
+                w.expr(&h.ensure);
+            });
+            w.list(&t.invariants, Writer::expr);
+            w.list(&t.conserves, Writer::expr);
+            w.list(&t.releases, |w, r| {
+                w.s(&r.name);
+                w.s(&r.handler);
+                w.expr(&r.when_e);
+                w.expr(&r.reveal_e);
+            });
+        }
+        CanonBehavior::BiRel(b) => {
+            w.u8(2);
+            w.s(&b.name);
+            w.s(&b.a_name);
+            w.ty(&b.a_ty);
+            w.s(&b.b_name);
+            w.ty(&b.b_ty);
+            w.expr(&b.dom_fwd);
+            w.expr(&b.dom_inv);
+            w.expr(&b.canon_a);
+            w.expr(&b.canon_b);
+            w.expr(&b.rel);
+        }
+        CanonBehavior::Compose(c) => {
+            w.u8(3);
+            w.s(&c.name);
+            w.list(&c.children, |w, ch| {
+                w.s(&ch.alias);
+                w.s(&ch.behavior_id_hex);
+            });
+            w.list(&c.routes, |w, rt| {
+                w.s(&rt.src_alias);
+                w.s(&rt.src_eff);
+                w.s(&rt.dst_alias);
+                w.s(&rt.dst_cmd);
+            });
+            w.list(&c.invariants, Writer::expr);
+        }
+    }
+    w.0
+}
+
+/// Encode `CanonDeploy` into canonical `WRLDEP\0\0` TLV bytes (byte-for-byte mirror of Tier 0A).
+pub fn encode_dep_tlv(dep: &CanonDeploy) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.0.extend_from_slice(CANON_MAGIC_DEP);
+    w.u64(CANON_TLV_VERSION);
+    w.u64(dep.checker_version);
+    w.s(&dep.target);
+    let b = dep.step_budget;
+    for v in [
+        b.lin_num,
+        b.lin_den,
+        b.log_mul,
+        b.quad_mul,
+        b.const_val,
+        dep.max_effects,
+        dep.max_mem_bytes,
+    ] {
+        w.u64(v);
+    }
+    w.u8(dep.memory_mode as u8);
+    w.list(&dep.extra_constraints, |w, (k, v)| {
+        w.s(k);
+        w.s(v);
+    });
+    w.0
+}
+
+/// Compute canonical `BehaviorId` (`wrela.behavior`).
+pub fn compute_behavior_id(
+    defaults: &[u8],
+    beh_tlv: &[u8],
+    imported_semantic_digests: &[Digest],
+) -> BehaviorId {
+    let mut sorted = imported_semantic_digests.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut h = Hasher::new();
+    h.update_domain(BEHAVIOR_DOMAIN);
+    h.update_len_prefixed(defaults);
+    h.update_len_prefixed(beh_tlv);
+    for d in &sorted {
+        h.update_len_prefixed(d.as_bytes());
+    }
+    BehaviorId::new(h.finalize())
+}
+
+/// Compute canonical `DeployId` (`wrela.deploy`).
+pub fn compute_deploy_id(behavior_id: BehaviorId, dep_tlv: &[u8]) -> DeployId {
+    let mut h = Hasher::new();
+    h.update_domain(DEPLOY_DOMAIN);
+    h.update_len_prefixed(behavior_id.as_bytes());
+    h.update_len_prefixed(dep_tlv);
+    DeployId::new(h.finalize())
+}
+
+/// Parse, validate, encode TLVs, and compute versioned `BehaviorId`/`DeployId` for a Canonical spec.
+pub fn check_canonical_bytes(
+    src: &[u8],
+    defaults: &[u8],
+    imported_semantic_digests: &[Digest],
+) -> Result<CheckedCanonical, CanonSpecError> {
+    let bundle = parse_canonical(src)?;
+    let behavior_tlv = encode_beh_tlv(&bundle.behavior);
+    let deploy_tlv = bundle
+        .deploy
+        .as_ref()
+        .map(encode_dep_tlv)
+        .unwrap_or_default();
+    let behavior_id = compute_behavior_id(defaults, &behavior_tlv, imported_semantic_digests);
+    let deploy_id = compute_deploy_id(behavior_id, &deploy_tlv);
+    let (min_n, max_n) = bundle.behavior.size_range();
+    Ok(CheckedCanonical {
+        bundle,
+        spec_sha256: sha256(src),
+        behavior_tlv,
+        deploy_tlv,
+        behavior_id,
+        deploy_id,
+        source_authority: CANONICAL_ONLY_AUTHORITY,
+        spec_version: SPEC_VERSION_CANONICAL,
+        checker_version: CANON_CHECKER_VERSION,
+        tlv_version: CANON_TLV_VERSION,
+        min_n,
+        max_n,
+    })
+}
+
+fn lean_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for b in s.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            other => out.push(other as char),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn lean_int(v: i64) -> String {
+    if v < 0 {
+        format!("(Int.negSucc {})", v.unsigned_abs() - 1)
     } else {
-        "Composed"
-    };
-    let _ = writeln!(
-        out,
-        "{prefix} machine specification \"{}\".",
-        spec.name.node
-    );
-    for (i, u) in spec.uses.iter().enumerate() {
-        if let Some((_, bid)) = c.child_behavior_ids.get(i) {
-            let _ = writeln!(
-                out,
-                "Child \"{}\" instantiating machine \"{}\" (BehaviorId {}).",
-                u.alias.node,
-                u.machine.node,
-                bid.to_hex()
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "Child \"{}\" instantiating machine \"{}\" (BehaviorId uncomputed).",
-                u.alias.node, u.machine.node
-            );
-        }
-        if let Some(&m) = machines_by_name.get(u.machine.node.as_str()) {
-            for ep in &m.extern_ports {
-                render_extern_port_english(out, ep);
-            }
-            for a in &m.assumes {
-                let _ = writeln!(
-                    out,
-                    "[ASSUMED] Child \"{}\" ({}): {}.",
-                    u.alias.node,
-                    u.machine.node,
-                    describe_expr(&a.expr.node)
-                );
-            }
-        }
-    }
-    let spawn_bids: HashMap<&str, BehaviorId> = c
-        .child_behavior_ids
-        .get(spec.uses.len()..)
-        .unwrap_or(&[])
-        .iter()
-        .map(|(a, b)| (a.as_str(), *b))
-        .collect();
-    for sp in &spec.spawns {
-        if let Some(bid) = spawn_bids.get(sp.alias.node.as_str()) {
-            let _ = writeln!(
-                out,
-                "Spawned child \"{}\" instantiating machine \"{}\" (BehaviorId {}).",
-                sp.alias.node,
-                sp.machine.node,
-                bid.to_hex()
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "Spawned child \"{}\" instantiating machine \"{}\".",
-                sp.alias.node, sp.machine.node
-            );
-        }
-        if let Some(&m) = machines_by_name.get(sp.machine.node.as_str()) {
-            for ep in &m.extern_ports {
-                render_extern_port_english(out, ep);
-            }
-            for a in &m.assumes {
-                let _ = writeln!(
-                    out,
-                    "[ASSUMED] Spawned child \"{}\" ({}): {}.",
-                    sp.alias.node,
-                    sp.machine.node,
-                    describe_expr(&a.expr.node)
-                );
-            }
-        }
-    }
-    if let Some(ref fm) = spec.fault_model {
-        let s = match fm.node {
-            FaultModel::CrashStop => "crash_stop",
-            FaultModel::CrashRecovery => "crash_recovery",
-            FaultModel::Byzantine => "byzantine",
-        };
-        let _ = writeln!(out, "Fault model: {s}.");
-    }
-    if let Some(ref nm) = spec.network_model {
-        let s = match nm.node {
-            NetworkModel::Synchronous => "synchronous",
-            NetworkModel::PartialSynchrony => "partial_synchrony",
-            NetworkModel::Asynchronous => "asynchronous",
-        };
-        let _ = writeln!(out, "Network model: {s}.");
-    }
-    for am in &spec.at_most {
-        let among_s = am
-            .among
-            .as_ref()
-            .map_or_else(String::new, |p| format!(" among {}", p.node));
-        let _ = writeln!(
-            out,
-            "[ASSUMED] Fault bound: at most {} of {} faulty{among_s}.",
-            am.faulty, am.total
-        );
-    }
-    for r in &spec.routes {
-        let src_p = r
-            .src_params
-            .iter()
-            .map(|p| p.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let dst_a = r
-            .dst_args
-            .iter()
-            .map(|a| a.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(
-            out,
-            "Route {}.{}({src_p}) -> {}.{}({dst_a}).",
-            r.src_alias.node, r.src_effect.node, r.dst_alias.node, r.dst_handler.node
-        );
-    }
-    for eh in &spec.exposed_handlers {
-        let params_str = if eh.params.is_empty() {
-            "no arguments".to_string()
-        } else {
-            eh.params
-                .iter()
-                .map(|p| format!("{} ({})", p.name.node, describe_type(&p.ty.node)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let dst_a = eh
-            .dst_args
-            .iter()
-            .map(|a| a.node.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(
-            out,
-            "Exposed handler \"{}\" taking {} -> {}.{}({dst_a}).",
-            eh.name.node, params_str, eh.dst_alias.node, eh.dst_handler.node
-        );
-    }
-    for ee in &spec.exposed_effects {
-        let ext = ee
-            .external_name
-            .as_ref()
-            .map_or(ee.src_effect.node.as_str(), |s| s.node.as_str());
-        let _ = writeln!(
-            out,
-            "Exposed effect {}.{} as \"{}\".",
-            ee.src_alias.node, ee.src_effect.node, ext
-        );
-    }
-    for ens in &spec.ensures {
-        match ens {
-            ComposeEnsureClause::IncentiveCompatible { principal, .. } => {
-                let _ = writeln!(
-                    out,
-                    "[PROVED] Incentive compatibility for principal \"{}\".",
-                    principal.node
-                );
-            }
-            ComposeEnsureClause::NashEquilibrium { .. } => {
-                let _ = writeln!(out, "[PROVED] Nash equilibrium.");
-            }
-            ComposeEnsureClause::Accountable {
-                principal, pred, ..
-            } => {
-                let _ = writeln!(
-                    out,
-                    "[PROVED] Accountability for \"{}\": {}.",
-                    principal.node,
-                    describe_expr(&pred.node)
-                );
-            }
-            ComposeEnsureClause::Expr(e) => {
-                let _ = writeln!(
-                    out,
-                    "[PROVED] Composite ensure: {}.",
-                    describe_expr(&e.node)
-                );
-            }
-        }
-    }
-    for rf in &spec.refines {
-        let _ = writeln!(out, "[PROVED] Refines specification \"{}\".", rf.node);
-    }
-    for inv in &spec.invariants {
-        let _ = writeln!(
-            out,
-            "[PROVED] Composite invariant: {}.",
-            describe_expr(&inv.node)
-        );
-    }
-    for h in &spec.hypers {
-        let _ = writeln!(
-            out,
-            "[PROVED] Hyperproperty: {}.",
-            describe_hyper_body(&h.body)
-        );
-    }
-    let _ = writeln!(out, "Routing hop limit: at most {} hops.", c.max_hops);
-    render_budget_english(
-        out,
-        lowered.budget_expr(),
-        Some(lowered.max_effects()),
-        explicit_step_budget,
-    );
-    if is_v3_behavior {
-        let _ = writeln!(
-            out,
-            "[PROVED] Static frontend checks (wrela): composition routes, exposes, acyclicity, secrecy, and boundaries verified; semantic invariants, per-handler non-vacuity, and product-state rollback are lowered to ExtendedSpec and discharged by SMT/Lean."
-        );
-    } else {
-        let _ = writeln!(
-            out,
-            "[PROVED] Constitutional guarantees (wrela): deterministic routed execution, per-handler non-vacuity verified, atomic product-state rollback on rejection or hop overflow, exact external effect order."
-        );
+        format!("(Int.ofNat {v})")
     }
 }
 
-fn render_budget_english(
-    out: &mut String,
-    budget: BudgetExpr,
-    max_effects: Option<u64>,
-    explicit_step_budget: Option<&BudgetExprAst>,
-) {
-    let norm = budget.normalize();
-    if explicit_step_budget.is_some() {
-        let _ = writeln!(
-            out,
-            "Step budget: at most {}/{}*n + {}*log2(n) + {}*n^2 + {} steps.",
-            norm.lin_num, norm.lin_den, norm.log_mul, norm.quad_mul, norm.const_val
-        );
-    } else {
-        let _ = writeln!(
-            out,
-            "Step budget: default ({}/{}*n + {}*log2(n) + {}*n^2 + {} steps).",
-            norm.lin_num, norm.lin_den, norm.log_mul, norm.quad_mul, norm.const_val
-        );
-    }
-    if let Some(eff) = max_effects {
-        let _ = writeln!(
-            out,
-            "Effect budget: at most {eff} effect record(s) per call."
-        );
-    }
+fn lean_list<T>(xs: &[T], f: impl FnMut(&T) -> String) -> String {
+    let inner = xs.iter().map(f).collect::<Vec<_>>().join(", ");
+    format!("[{inner}]")
 }
 
-fn describe_hyper_body(body: &HyperBody) -> String {
-    match body {
-        HyperBody::ForallRuns { run1, run2, body } => format!(
-            "for all runs ({}, {}): {}",
-            run1.node,
-            run2.node,
-            describe_expr(&body.node)
-        ),
-        HyperBody::ConstantTime => "constant-time execution independent of secrets".to_string(),
-        HyperBody::DiffPrivate(r) => {
-            let (n, d) = r.normalized_parts();
-            format!("differential privacy (epsilon = {n}/{d})")
-        }
-    }
-}
-
-fn describe_dim(dim: &DimExpr) -> String {
-    match dim {
-        DimExpr::Lit(v) => v.to_string(),
-        DimExpr::Param(name) => name.clone(),
-    }
-}
-
-fn describe_type(ty: &TypeExpr) -> String {
+pub fn emit_canon_type_lean(ty: &CanonType) -> String {
+    const PFX: &str = "WrelaCore.Core.Canonical.CanonType";
     match ty {
-        TypeExpr::U64 => "unsigned 64-bit integer".to_string(),
-        TypeExpr::Bool => "boolean".to_string(),
-        TypeExpr::Unit => "unit".to_string(),
-        TypeExpr::U8 => "unsigned 8-bit byte".to_string(),
-        TypeExpr::I64 => "signed 64-bit integer".to_string(),
-        TypeExpr::Rat => "exact rational".to_string(),
-        TypeExpr::Real { eps: None } => "exact real".to_string(),
-        TypeExpr::Real { eps: Some(r) } => {
-            let (n, d) = r.normalized_parts();
-            format!("exact real +- {n}/{d}")
+        CanonType::Unit => format!("{PFX}.unit"),
+        CanonType::Bool => format!("{PFX}.bool"),
+        CanonType::U8 => format!("{PFX}.u8"),
+        CanonType::U64 => format!("{PFX}.u64"),
+        CanonType::I64 => format!("{PFX}.i64"),
+        CanonType::Int => format!("{PFX}.int"),
+        CanonType::Rat => format!("{PFX}.rat"),
+        CanonType::BitVec(w) => format!("({PFX}.bitVec {w})"),
+        CanonType::Seq {
+            elem,
+            min_len,
+            max_len,
+        } => format!(
+            "({PFX}.seq {} {min_len} {max_len})",
+            emit_canon_type_lean(elem)
+        ),
+        CanonType::Map { key, val, max_cap } => format!(
+            "({PFX}.map {} {} {max_cap})",
+            emit_canon_type_lean(key),
+            emit_canon_type_lean(val)
+        ),
+        CanonType::Result { ok, err } => format!(
+            "({PFX}.result {} {})",
+            emit_canon_type_lean(ok),
+            emit_canon_type_lean(err)
+        ),
+        CanonType::Option(i) => format!("({PFX}.option {})", emit_canon_type_lean(i)),
+        CanonType::Named(nm) => format!("({PFX}.named {})", lean_str(nm)),
+        CanonType::Linear(i) => format!("({PFX}.linear {})", emit_canon_type_lean(i)),
+        CanonType::Secret(i) => format!("({PFX}.secret {})", emit_canon_type_lean(i)),
+    }
+}
+
+pub fn emit_canon_expr_lean(e: &CanonExpr) -> String {
+    const PFX: &str = "WrelaCore.Core.Canonical.CanonExpr";
+    match e {
+        CanonExpr::UnitLit => format!("{PFX}.unitLit"),
+        CanonExpr::BoolLit(b) => {
+            format!("({PFX}.boolLit {})", if *b { "true" } else { "false" })
         }
-        TypeExpr::Fixed { scale } => format!("fixed-point scaled by 1/{scale}"),
-        TypeExpr::Entropy => "independent entropy tape".to_string(),
-        TypeExpr::ArrayU64 { min_len, max_len } if min_len.node == max_len.node => {
+        CanonExpr::U64Lit(v) => format!("({PFX}.u64Lit {v})"),
+        CanonExpr::I64Lit(v) => format!("({PFX}.i64Lit {})", lean_int(*v)),
+        CanonExpr::RatLit { num, den } => {
+            format!("({PFX}.ratLit {} {den})", lean_int(*num))
+        }
+        CanonExpr::StrLit(s) => format!("({PFX}.strLit {})", lean_str(s)),
+        CanonExpr::Var(nm) => format!("({PFX}.var {})", lean_str(nm)),
+        CanonExpr::Old(nm) => format!("({PFX}.old {})", lean_str(nm)),
+        CanonExpr::Next(nm) => format!("({PFX}.next {})", lean_str(nm)),
+        CanonExpr::Field { base, field } => format!(
+            "({PFX}.field {} {})",
+            emit_canon_expr_lean(base),
+            lean_str(field)
+        ),
+        CanonExpr::Index { base, idx } => format!(
+            "({PFX}.index {} {})",
+            emit_canon_expr_lean(base),
+            emit_canon_expr_lean(idx)
+        ),
+        CanonExpr::Call { func, args } => format!(
+            "({PFX}.call {} {})",
+            lean_str(func),
+            lean_list(args, emit_canon_expr_lean)
+        ),
+        CanonExpr::UnOp { op, arg } => format!(
+            "({PFX}.unOp WrelaCore.Core.Canonical.CanonUnOp.{} {})",
+            op.lean_ctor(),
+            emit_canon_expr_lean(arg)
+        ),
+        CanonExpr::BinOp { op, lhs, rhs } => format!(
+            "({PFX}.binOp WrelaCore.Core.Canonical.CanonBinOp.{} {} {})",
+            op.lean_ctor(),
+            emit_canon_expr_lean(lhs),
+            emit_canon_expr_lean(rhs)
+        ),
+        CanonExpr::Let { name, val, body } => format!(
+            "({PFX}.letE {} {} {})",
+            lean_str(name),
+            emit_canon_expr_lean(val),
+            emit_canon_expr_lean(body)
+        ),
+        CanonExpr::If {
+            cond,
+            then_e,
+            else_e,
+        } => format!(
+            "({PFX}.ifE {} {} {})",
+            emit_canon_expr_lean(cond),
+            emit_canon_expr_lean(then_e),
+            emit_canon_expr_lean(else_e)
+        ),
+        CanonExpr::Match { scrut, arms } => {
+            let arms_s = lean_list(arms, |(ctor, binds, body)| {
+                format!(
+                    "({}, {}, {})",
+                    lean_str(ctor),
+                    lean_list(binds, |b| lean_str(b)),
+                    emit_canon_expr_lean(body)
+                )
+            });
+            format!("({PFX}.matchE {} {arms_s})", emit_canon_expr_lean(scrut))
+        }
+        CanonExpr::Quant {
+            kind,
+            var,
+            lo,
+            hi,
+            body,
+        } => format!(
+            "({PFX}.quant WrelaCore.Core.Canonical.CanonQuantKind.{} {} {} {} {})",
+            kind.lean_ctor(),
+            lean_str(var),
+            emit_canon_expr_lean(lo),
+            emit_canon_expr_lean(hi),
+            emit_canon_expr_lean(body)
+        ),
+    }
+}
+
+fn emit_canon_param_lean(p: &CanonParam) -> String {
+    format!(
+        "{{ name := {}, ty := {} }}",
+        lean_str(&p.name),
+        emit_canon_type_lean(&p.ty)
+    )
+}
+
+pub fn emit_canon_behavior_lean(beh: &CanonBehavior) -> String {
+    const PFX: &str = "WrelaCore.Core.Canonical.CanonBehavior";
+    match beh {
+        CanonBehavior::Pure(p) => format!(
+            "{PFX}.pure {{ name := {}, params := {}, retTy := {}, dom := {}, accept := {}, ensure := {}, tie := WrelaCore.Core.Canonical.CanonTiePolicy.{} }}",
+            lean_str(&p.name),
+            lean_list(&p.params, emit_canon_param_lean),
+            emit_canon_type_lean(&p.ret_ty),
+            emit_canon_expr_lean(&p.dom),
+            emit_canon_expr_lean(&p.accept),
+            emit_canon_expr_lean(&p.ensure),
+            p.tie.lean_ctor()
+        ),
+        CanonBehavior::Transition(t) => {
+            let states = lean_list(&t.states, |sf| {
+                format!(
+                    "{{ durability := WrelaCore.Core.Canonical.CanonDurability.{}, name := {}, ty := {}, initExpr := {} }}",
+                    sf.durability.lean_ctor(),
+                    lean_str(&sf.name),
+                    emit_canon_type_lean(&sf.ty),
+                    emit_canon_expr_lean(&sf.init)
+                )
+            });
+            let handlers = lean_list(&t.handlers, |h| {
+                let emits = lean_list(&h.emits, |ec| {
+                    format!(
+                        "{{ name := {}, args := {} }}",
+                        lean_str(&ec.name),
+                        lean_list(&ec.args, emit_canon_expr_lean)
+                    )
+                });
+                format!(
+                    "{{ name := {}, params := {}, okTy := {}, errTy := {}, dom := {}, accept := {}, changes := {}, emits := {}, ensure := {} }}",
+                    lean_str(&h.name),
+                    lean_list(&h.params, emit_canon_param_lean),
+                    emit_canon_type_lean(&h.ok_ty),
+                    emit_canon_type_lean(&h.err_ty),
+                    emit_canon_expr_lean(&h.dom),
+                    emit_canon_expr_lean(&h.accept),
+                    lean_list(&h.changes, |c| lean_str(c)),
+                    emits,
+                    emit_canon_expr_lean(&h.ensure)
+                )
+            });
+            let releases = lean_list(&t.releases, |r| {
+                format!(
+                    "{{ name := {}, handler := {}, whenE := {}, revealE := {} }}",
+                    lean_str(&r.name),
+                    lean_str(&r.handler),
+                    emit_canon_expr_lean(&r.when_e),
+                    emit_canon_expr_lean(&r.reveal_e)
+                )
+            });
             format!(
-                "fixed-length array of {} unsigned 64-bit integers",
-                describe_dim(&min_len.node)
+                "{PFX}.transition {{ name := {}, states := {states}, handlers := {handlers}, invariants := {}, conserves := {}, releases := {releases} }}",
+                lean_str(&t.name),
+                lean_list(&t.invariants, emit_canon_expr_lean),
+                lean_list(&t.conserves, emit_canon_expr_lean)
             )
         }
-        TypeExpr::ArrayU64 { min_len, max_len } => format!(
-            "array of unsigned 64-bit integers with length from {} to {} (inclusive)",
-            describe_dim(&min_len.node),
-            describe_dim(&max_len.node)
+        CanonBehavior::BiRel(b) => format!(
+            "{PFX}.birel {{ name := {}, aName := {}, aTy := {}, bName := {}, bTy := {}, domFwd := {}, domInv := {}, canonA := {}, canonB := {}, rel := {} }}",
+            lean_str(&b.name),
+            lean_str(&b.a_name),
+            emit_canon_type_lean(&b.a_ty),
+            lean_str(&b.b_name),
+            emit_canon_type_lean(&b.b_ty),
+            emit_canon_expr_lean(&b.dom_fwd),
+            emit_canon_expr_lean(&b.dom_inv),
+            emit_canon_expr_lean(&b.canon_a),
+            emit_canon_expr_lean(&b.canon_b),
+            emit_canon_expr_lean(&b.rel)
         ),
-        TypeExpr::Bitset { width } => format!("{}-bit bitset", describe_dim(&width.node)),
-        TypeExpr::Graded {
-            linear,
-            inner,
-            secrecy,
-        } => {
-            let mut s = String::new();
-            if *linear {
-                s.push_str("linear (single-use) ");
-            }
-            s.push_str(&describe_type(&inner.node));
-            if let Some(Secrecy::Secret) = secrecy {
-                s.push_str(" [SECRET]");
-            }
-            s
+        CanonBehavior::Compose(c) => {
+            let children = lean_list(&c.children, |ch| {
+                format!(
+                    "{{ aliasName := {}, behaviorIdHex := {} }}",
+                    lean_str(&ch.alias),
+                    lean_str(&ch.behavior_id_hex)
+                )
+            });
+            let routes = lean_list(&c.routes, |rt| {
+                format!(
+                    "{{ srcAlias := {}, srcEff := {}, dstAlias := {}, dstCmd := {} }}",
+                    lean_str(&rt.src_alias),
+                    lean_str(&rt.src_eff),
+                    lean_str(&rt.dst_alias),
+                    lean_str(&rt.dst_cmd)
+                )
+            });
+            format!(
+                "{PFX}.compose {{ name := {}, children := {children}, routes := {routes}, invariants := {} }}",
+                lean_str(&c.name),
+                lean_list(&c.invariants, emit_canon_expr_lean)
+            )
         }
-        other => describe_type_short(other),
     }
 }
 
-fn describe_type_short(ty: &TypeExpr) -> String {
-    let mut s = String::new();
-    write_canonical_type(&mut s, ty);
-    s
+pub fn emit_canon_deploy_lean(dep: &CanonDeploy) -> String {
+    let b = dep.step_budget;
+    let extras = lean_list(&dep.extra_constraints, |(k, v)| {
+        format!("({}, {})", lean_str(k), lean_str(v))
+    });
+    format!(
+        "{{ checkerVersion := {}, target := {}, stepBudget := {{ linNum := {}, linDen := {}, logMul := {}, quadMul := {}, constVal := {} }}, maxEffects := {}, maxMemBytes := {}, memoryMode := WrelaCore.Core.Canonical.CanonMemoryMode.{}, extraConstraints := {extras} }}",
+        dep.checker_version,
+        lean_str(&dep.target),
+        b.lin_num,
+        b.lin_den,
+        b.log_mul,
+        b.quad_mul,
+        b.const_val,
+        dep.max_effects,
+        dep.max_mem_bytes,
+        dep.memory_mode.lean_ctor()
+    )
 }
 
-fn describe_expr(expr: &Expr) -> String {
-    match expr {
-        Expr::Int(v) => v.to_string(),
-        Expr::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        Expr::Unit => "()".to_string(),
-        Expr::Var(v) => v.clone(),
-        Expr::FieldAccess { alias, field } => format!("{}.{}", alias.node, field.node),
-        Expr::Index { array, index } => format!("{}[{}]", array.node, describe_expr(&index.node)),
-        Expr::FieldIndex {
-            alias,
-            field,
-            index,
-        } => format!(
-            "{}.{}[{}]",
-            alias.node,
-            field.node,
-            describe_expr(&index.node)
-        ),
-        Expr::Len(a) => format!("length({})", a.node),
-        Expr::LenExpr(e) => format!("length({})", describe_expr(&e.node)),
-        Expr::OldVar(v) => format!("previous {}", v.node),
-        Expr::OldField { alias, field } => format!("previous {}.{}", alias.node, field.node),
-        Expr::OldIndex { array, index } => {
-            format!("previous {}[{}]", array.node, describe_expr(&index.node))
-        }
-        Expr::OldFieldIndex {
-            alias,
-            field,
-            index,
-        } => format!(
-            "previous {}.{}[{}]",
-            alias.node,
-            field.node,
-            describe_expr(&index.node)
-        ),
-        Expr::OldExpr(e) => format!("previous ({})", describe_expr(&e.node)),
-        Expr::Sum(a) => format!("wrapping 64-bit sum of {}", a.node),
-        Expr::SumField { alias, field } => {
-            format!("wrapping 64-bit sum of {}.{}", alias.node, field.node)
-        }
-        Expr::SumExpr(e) => format!("sum of {}", describe_expr(&e.node)),
-        Expr::SumRange { var, lo, hi, body } => format!(
-            "sum for {} in {}..{} of {}",
-            var.node,
-            describe_expr(&lo.node),
-            describe_expr(&hi.node),
-            describe_expr(&body.node)
-        ),
-        Expr::Bit { target, index } => format!(
-            "bit {} of {}",
-            describe_expr(&index.node),
-            describe_expr(&target.node)
-        ),
-        Expr::SetBit { target, index } => format!(
-            "{} with bit {} set",
-            describe_expr(&target.node),
-            describe_expr(&index.node)
-        ),
-        Expr::ClearBit { target, index } => format!(
-            "{} with bit {} cleared",
-            describe_expr(&target.node),
-            describe_expr(&index.node)
-        ),
-        Expr::Popcount(target) => format!("popcount({})", describe_expr(&target.node)),
-        Expr::Min { lhs, rhs } => format!(
-            "min({}, {})",
-            describe_expr(&lhs.node),
-            describe_expr(&rhs.node)
-        ),
-        Expr::Max { lhs, rhs } => format!(
-            "max({}, {})",
-            describe_expr(&lhs.node),
-            describe_expr(&rhs.node)
-        ),
-        Expr::Log2(inner) => format!("log2({})", describe_expr(&inner.node)),
-        Expr::Count { var, lo, hi, body } => format!(
-            "count of {} in {}..{} where {}",
-            var.node,
-            describe_expr(&lo.node),
-            describe_expr(&hi.node),
-            describe_expr(&body.node)
-        ),
-        Expr::Not(inner) => format!("not ({})", describe_expr(&inner.node)),
-        Expr::Neg(inner) => format!("-({})", describe_expr(&inner.node)),
-        Expr::BitNot(inner) => format!("~({})", describe_expr(&inner.node)),
-        Expr::Ite {
-            cond,
-            then_branch,
-            else_branch,
-        } => format!(
-            "(if {} then {} else {})",
-            describe_expr(&cond.node),
-            describe_expr(&then_branch.node),
-            describe_expr(&else_branch.node)
-        ),
-        Expr::Let { var, value, body } => format!(
-            "(let {} = {} in {})",
-            var.node,
-            describe_expr(&value.node),
-            describe_expr(&body.node)
-        ),
-        Expr::Forall { var, lo, hi, body } => format!(
-            "for all {} in {}..{}, {}",
-            var.node,
-            describe_expr(&lo.node),
-            describe_expr(&hi.node),
-            describe_expr(&body.node)
-        ),
-        Expr::Exists { var, lo, hi, body } => format!(
-            "there exists {} in {}..{} such that {}",
-            var.node,
-            describe_expr(&lo.node),
-            describe_expr(&hi.node),
-            describe_expr(&body.node)
-        ),
-        Expr::Binary { op, lhs, rhs } => {
-            let l = describe_expr(&lhs.node);
-            let r = describe_expr(&rhs.node);
-            match op {
-                BinOp::Iff => format!("({l}) if and only if ({r})"),
-                BinOp::Implies => format!("if ({l}) then ({r})"),
-                BinOp::Or => format!("({l}) or ({r})"),
-                BinOp::And => format!("({l}) and ({r})"),
-                BinOp::Eq => format!("{l} == {r}"),
-                BinOp::Ne => format!("{l} != {r}"),
-                BinOp::Lt => format!("{l} < {r}"),
-                BinOp::Le => format!("{l} <= {r}"),
-                BinOp::Gt => format!("{l} > {r}"),
-                BinOp::Ge => format!("{l} >= {r}"),
-                BinOp::BitOr => format!("({l} | {r})"),
-                BinOp::BitXor => format!("({l} ^ {r})"),
-                BinOp::BitAnd => format!("({l} & {r})"),
-                BinOp::Shl => format!("({l} << {r})"),
-                BinOp::Shr => format!("({l} >> {r})"),
-                BinOp::Add => format!("({l} + {r})"),
-                BinOp::Sub => format!("({l} - {r})"),
-                BinOp::Mul => format!("({l} * {r})"),
-                BinOp::Div => format!("({l} / {r})"),
-                BinOp::Mod => format!("({l} % {r})"),
-            }
-        }
-        other => {
-            let mut s = String::new();
-            write_canonical_expr(&mut s, other);
-            s
-        }
+/// Emit deterministic Canonical `Challenge.lean` targeting `WrelaCore.Core.Canonical`.
+pub fn emit_canonical_challenge_lean(
+    bundle: &CanonBundle,
+    words: &[u32],
+    cost: &CostBound,
+    min_n: u64,
+    max_n: u64,
+) -> Result<String, CanonSpecError> {
+    if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
+        return Err(CanonSpecError::InvalidProgram(format!(
+            "candidate program word count ({}) outside 1..={MAX_PROGRAM_WORDS}",
+            words.len()
+        )));
+    }
+    if !cost.is_valid() {
+        return Err(CanonSpecError::InvalidCostBound(
+            "every axis of CostBound must have linear denominator >= 1".into(),
+        ));
+    }
+    if min_n > max_n {
+        return Err(CanonSpecError::InvalidCostBound(format!(
+            "invalid size range: min_n ({min_n}) > max_n ({max_n})"
+        )));
+    }
+    let Some(ref dep) = bundle.deploy else {
+        return Err(CanonSpecError::MissingDeploy(format!(
+            "canonical spec '{}' requires a `deploy {{ ... }}` block to emit RV64 Challenge.lean",
+            bundle.behavior.name()
+        )));
+    };
+    let beh_lean = emit_canon_behavior_lean(&bundle.behavior);
+    let dep_lean = emit_canon_deploy_lean(dep);
+    let words_list = words
+        .iter()
+        .map(|w| format!("0x{w:08x}#32"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cost_literal = cost.to_lean_literal();
+
+    Ok(format!(
+        "import WrelaCore.Core.Canonical\n\n\
+def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n  {beh_lean}\n\n\
+def canonicalDeploy : WrelaCore.Core.Canonical.CanonDeploy :=\n  {dep_lean}\n\n\
+def candidateWords : List (BitVec 32) := sorry\n\n\
+def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
+theorem candidate_words_exact :\n  candidateWords = [{words_list}] := sorry\n\n\
+theorem candidate_cost_exact :\n  candidateCostBound = {cost_literal} := sorry\n\n\
+theorem candidate_total_correct :\n  WrelaCore.Core.Canonical.TotalCorrectRv64 WrelaCore.Constitution.standardFrame canonicalBehavior candidateWords candidateCostBound := sorry\n\n\
+theorem candidate_budget_ok :\n  WrelaCore.Core.Canonical.WithinBudgetRv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound {min_n} {max_n} := sorry\n\n\
+theorem spec_non_vacuous :\n  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := sorry\n"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
+
+    #[test]
+    fn parse_and_emit_pure_transition_birel_compose() {
+        let pure_src = concat!(
+            "# leading comment\n",
+            "canonical\n",
+            "pure min_u64(a : U64, b : U64) -> U64 {\n",
+            "  dom true;\n",
+            "  accept iff true;\n",
+            "  ensure ((result <= a) && ((result <= b) && ((result == a) || (result == b))));\n",
+            "  tie smallest;\n",
+            "}\n",
+            "deploy {\n",
+            "  checker_version 1;\n",
+            "  target rv64im;\n",
+            "  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n",
+            "  max_effects <= 0;\n",
+            "  max_mem_bytes <= 4096;\n",
+            "  memory_mode private;\n",
+            "}\n",
+        );
+        assert!(is_canonical_source(pure_src.as_bytes()));
+        assert!(!is_canonical_source(b"pure foo(x: U64) -> U64 {}"));
+
+        let checked = check_canonical_bytes(pure_src.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(checked.name(), "min_u64");
+        assert_eq!(checked.kind_str(), "pure");
+        assert_eq!(checked.source_authority, CANONICAL_ONLY_AUTHORITY);
+        assert_eq!(checked.checker_version, 1);
+        assert_eq!(checked.tlv_version, 1);
+        assert_eq!(checked.min_n, 1);
+        assert_eq!(checked.max_n, 1);
+        assert!(checked.behavior_tlv.starts_with(CANON_MAGIC_BEH));
+        assert!(checked.deploy_tlv.starts_with(CANON_MAGIC_DEP));
+
+        let cost = CostBound::parse("0,3,0,0,0,2,0,0").unwrap();
+        let ch = checked
+            .emit_challenge_lean(&[0x0000_8067], &cost, checked.min_n, checked.max_n)
+            .unwrap();
+        assert!(ch.contains("import WrelaCore.Core.Canonical"));
+        assert!(ch.contains("def canonicalBehavior"));
+        assert!(ch.contains("def canonicalDeploy"));
+        assert!(ch.contains("TotalCorrectRv64 WrelaCore.Constitution.standardFrame canonicalBehavior candidateWords candidateCostBound"));
+        assert!(ch.contains("WithinBudgetRv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound 1 1"));
+        assert!(ch.contains("NonVacuous canonicalBehavior"));
+
+        // Comment + whitespace invariance
+        let commented = format!("// header\n{pure_src}  # footer\n");
+        let checked2 = check_canonical_bytes(commented.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(checked.behavior_id, checked2.behavior_id);
+        assert_eq!(checked.deploy_id, checked2.deploy_id);
+        assert_eq!(checked.behavior_tlv, checked2.behavior_tlv);
+        assert_eq!(checked.deploy_tlv, checked2.deploy_tlv);
+
+        // Deploy-only change preserves BehaviorId, changes DeployId
+        let dep_changed = pure_src.replace("max_mem_bytes <= 4096;", "max_mem_bytes <= 8192;");
+        let checked3 = check_canonical_bytes(dep_changed.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(checked.behavior_id, checked3.behavior_id);
+        assert_ne!(checked.deploy_id, checked3.deploy_id);
+
+        // Logical change alters BOTH
+        let beh_changed = pure_src.replace("result <= a", "result < a");
+        let checked4 = check_canonical_bytes(beh_changed.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_ne!(checked.behavior_id, checked4.behavior_id);
+        assert_ne!(checked.deploy_id, checked4.deploy_id);
+    }
+
+    #[test]
+    fn rejects_bad_checker_version_and_unsorted_constraints() {
+        let bad_ver = concat!(
+            "canonical\n",
+            "pure f(x : U64) -> U64 {\n",
+            "  dom true;\n",
+            "  accept iff true;\n",
+            "  ensure (result == x);\n",
+            "  tie any;\n",
+            "}\n",
+            "deploy {\n",
+            "  checker_version 2;\n",
+            "  target rv64im;\n",
+            "  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 16;\n",
+            "  max_effects <= 0;\n",
+            "  max_mem_bytes <= 4096;\n",
+            "  memory_mode private;\n",
+            "}\n",
+        );
+        assert!(parse_canonical(bad_ver.as_bytes()).is_err());
+
+        let bad_constraints = concat!(
+            "canonical\n",
+            "pure f(x : U64) -> U64 {\n",
+            "  dom true;\n",
+            "  accept iff true;\n",
+            "  ensure (result == x);\n",
+            "  tie any;\n",
+            "}\n",
+            "deploy {\n",
+            "  checker_version 1;\n",
+            "  target rv64im;\n",
+            "  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 16;\n",
+            "  max_effects <= 0;\n",
+            "  max_mem_bytes <= 4096;\n",
+            "  memory_mode private;\n",
+            "  constraint z = \"1\";\n",
+            "  constraint a = \"2\";\n",
+            "}\n",
+        );
+        assert!(parse_canonical(bad_constraints.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn pure_seq_size_range_uses_max_not_sum() {
+        let two_seq_src = concat!(
+            "canonical\n",
+            "pure f(a : Seq<U64>[10..20], b : Seq<U64>[10..20]) -> U64 {\n",
+            "  dom true;\n",
+            "  accept iff true;\n",
+            "  ensure (result == 0);\n",
+            "  tie any;\n",
+            "}\n",
+            "deploy {\n",
+            "  checker_version 1;\n",
+            "  target rv64im;\n",
+            "  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n",
+            "  max_effects <= 0;\n",
+            "  max_mem_bytes <= 4096;\n",
+            "  memory_mode private;\n",
+            "}\n",
+        );
+        let checked = check_canonical_bytes(two_seq_src.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(checked.bundle.behavior.size_range(), (10, 20));
+        assert_eq!((checked.min_n, checked.max_n), (10, 20));
+
+        let asym_seq_src = two_seq_src.replace(
+            "Seq<U64>[10..20], b : Seq<U64>[10..20]",
+            "Seq<U64>[2..12], b : Seq<U64>[5..30]",
+        );
+        let asym = check_canonical_bytes(asym_seq_src.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(asym.bundle.behavior.size_range(), (5, 30));
+        assert_eq!((asym.min_n, asym.max_n), (5, 30));
+
+        let scalar_src = concat!(
+            "canonical\n",
+            "pure g(x : U64) -> U64 {\n",
+            "  dom true;\n",
+            "  accept iff true;\n",
+            "  ensure (result == x);\n",
+            "  tie any;\n",
+            "}\n",
+        );
+        let scalar = check_canonical_bytes(scalar_src.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(scalar.bundle.behavior.size_range(), (1, 1));
+        assert_eq!((scalar.min_n, scalar.max_n), (1, 1));
     }
 }

@@ -625,9 +625,9 @@ class LeanCertifier:
             return False, "lake not found in PATH or ELAN_HOME"
         if not (self.repo_root / "lean" / "core" / "WrelaCore.lean").is_file():
             return False, f"lean/core/WrelaCore.lean not found in {self.repo_root}"
-        lift_olean = self.repo_root / ".lake" / "build" / "lib" / "lean" / "WrelaCore" / "Constitution" / "Lift.olean"
-        if not lift_olean.is_file():
-            return False, f"WrelaCore .olean cache missing ({lift_olean})"
+        canon_olean = self.repo_root / ".lake" / "build" / "lib" / "lean" / "WrelaCore" / "Core" / "Canonical.olean"
+        if not canon_olean.is_file():
+            return False, f"WrelaCore .olean cache missing ({canon_olean})"
         return True, None
 
     @staticmethod
@@ -1299,9 +1299,9 @@ class SpecFileAST:
     deploys: List[DeployDecl] = field(default_factory=list)
     hyperproperties: List[Clause] = field(default_factory=list)
     parse_warnings: List[str] = field(default_factory=list)
-    is_canonical_v4: bool = False
-    is_authoring_v4: bool = False
-    v4_declarations: List[str] = field(default_factory=list)
+    is_canonical: bool = False
+    is_authoring: bool = False
+    canonical_declarations: List[str] = field(default_factory=list)
 
     def enum_value(self, name: str) -> Optional[int]:
         if "::" in name:
@@ -1315,7 +1315,7 @@ class SpecFileAST:
 
 
 TOP_LEVEL_KEYWORDS = {
-    "canonical_v4", "import", "use", "stratified", "param", "principal", "enum", "linear",
+    "canonical", "import", "use", "stratified", "param", "principal", "enum", "linear",
     "struct", "def", "vocab", "extern", "spec", "pure", "relate", "birel", "machine",
     "transition", "stream", "protocol", "compose", "hyperproperty", "deploy", "defaults",
     "template", "instantiate", "type", "view",
@@ -1328,7 +1328,7 @@ STMT_STARTERS = {
 
 
 class WrelaParser:
-    """Recursive-descent parser covering Wrela v2, v3, v4, and v5 surface syntax."""
+    """Recursive-descent parser covering canonical and authoring Wrela surface syntax."""
 
     def __init__(self, src: str, path: str = "<memory>") -> None:
         self.src = src
@@ -1397,8 +1397,8 @@ class WrelaParser:
                 depth -= 1
         return start, self.tokens[max(0, self.pos - 1)].end_pos
 
-    def _skip_v4_decl_line_or_block(self) -> None:
-        """Consume a v4/authoring declaration (balanced braces or up to next top-level keyword/semicolon)."""
+    def _skip_decl_line_or_block(self) -> None:
+        """Consume a canonical/authoring declaration (balanced braces or up to next top-level keyword/semicolon)."""
         while not self.at_eof():
             t = self.peek()
             if t.val == "{":
@@ -1416,9 +1416,9 @@ class WrelaParser:
         while not self.at_eof():
             tok = self.peek()
             kw = tok.val
-            if kw == "canonical_v4":
+            if kw == "canonical":
                 self.advance()
-                self.ast.is_canonical_v4 = True
+                self.ast.is_canonical = True
             elif kw == "import":
                 self.advance()
                 if self.peek().kind == "IDENT":
@@ -1430,16 +1430,16 @@ class WrelaParser:
                     self.ast.imports.append(pkg)
             elif kw in ("template", "instantiate", "type", "view"):
                 self.advance()
-                self.ast.is_authoring_v4 = True
+                self.ast.is_authoring = True
                 decl_name = self.peek().val if self.peek().kind == "IDENT" else kw
-                self.ast.v4_declarations.append(f"{kw}:{decl_name}")
-                self._skip_v4_decl_line_or_block()
+                self.ast.canonical_declarations.append(f"{kw}:{decl_name}")
+                self._skip_decl_line_or_block()
             elif kw in ("pure", "transition", "birel"):
                 self.advance()
-                self.ast.is_authoring_v4 = True
+                self.ast.is_authoring = True
                 decl_name = self.peek().val if self.peek().kind == "IDENT" else kw
-                self.ast.v4_declarations.append(f"{kw}:{decl_name}")
-                self._skip_v4_decl_line_or_block()
+                self.ast.canonical_declarations.append(f"{kw}:{decl_name}")
+                self._skip_decl_line_or_block()
             elif kw == "use":
                 self.advance()
                 self.match("vocab")
@@ -1486,10 +1486,10 @@ class WrelaParser:
                 self.ast.extern_ports.append(ep)
             elif kw == "spec" and self.peek(2).val == "(":
                 self.advance()
-                self.ast.is_authoring_v4 = True
+                self.ast.is_authoring = True
                 decl_name = self.peek().val if self.peek().kind == "IDENT" else "spec"
-                self.ast.v4_declarations.append(f"spec:{decl_name}")
-                self._skip_v4_decl_line_or_block()
+                self.ast.canonical_declarations.append(f"spec:{decl_name}")
+                self._skip_decl_line_or_block()
             elif kw == "spec":
                 self.ast.pure_specs.append(self.parse_pure_spec("spec"))
             elif kw == "relate":
@@ -1856,14 +1856,14 @@ class WrelaParser:
             elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
                 kw == "changes" and self.peek(1).val == "only"
             ):
-                self.ast.is_authoring_v4 = True
+                self.ast.is_authoring = True
                 line_no = tok.line
                 while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
                     if self.peek().val == "{":
                         self.skip_balanced_braces()
                         break
                     self.advance()
-            elif kw == "ensure" and self.ast.is_authoring_v4:
+            elif kw == "ensure" and self.ast.is_authoring:
                 line_no = tok.line
                 while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
                     if self.peek().val == "{":
@@ -1937,14 +1937,14 @@ class WrelaParser:
             elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
                 kw == "changes" and self.peek(1).val == "only"
             ):
-                self.ast.is_authoring_v4 = True
+                self.ast.is_authoring = True
                 line_no = tok.line
                 while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
                     if self.peek().val == "{":
                         self.skip_balanced_braces()
                         break
                     self.advance()
-            elif kw == "ensure" and self.ast.is_authoring_v4:
+            elif kw == "ensure" and self.ast.is_authoring:
                 line_no = tok.line
                 while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
                     if self.peek().val == "{":
@@ -1979,7 +1979,7 @@ class WrelaParser:
             dur = self.advance().val
         elif self.peek().val == "secret" and self.peek(2).val == ":":
             dur = self.advance().val
-            self.ast.is_authoring_v4 = True
+            self.ast.is_authoring = True
         name = self.advance().val
         self.expect(":")
         ty = self.parse_type()
@@ -2083,10 +2083,10 @@ class WrelaParser:
                 "release",
                 "instantiate",
             ):
-                self.ast.is_authoring_v4 = True
+                self.ast.is_authoring = True
                 decl_tag = f"machine:{m.name}"
-                if decl_tag not in self.ast.v4_declarations:
-                    self.ast.v4_declarations.append(decl_tag)
+                if decl_tag not in self.ast.canonical_declarations:
+                    self.ast.canonical_declarations.append(decl_tag)
                 line_no = tok.line
                 self.advance()
                 while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
@@ -2162,14 +2162,14 @@ class WrelaParser:
             elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
                 kw == "changes" and self.peek(1).val == "only"
             ):
-                self.ast.is_authoring_v4 = True
+                self.ast.is_authoring = True
                 line_no = tok.line
                 while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
                     if self.peek().val == "{":
                         self.skip_balanced_braces()
                         break
                     self.advance()
-            elif kw == "ensure" and self.ast.is_authoring_v4:
+            elif kw == "ensure" and self.ast.is_authoring:
                 line_no = tok.line
                 while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
                     if self.peek().val == "{":
@@ -2927,19 +2927,21 @@ def load_wrela_file(spec_path: Union[str, Path]) -> SpecFileAST:
     ast = parser.parse_file()
 
     # Auto-load vocab files referenced by `import` or `use vocab` in precedence order:
-    # 1. same dir (`p.parent`), 2. `p.parent / "vocabs"`, 3. `p.parent.parent / "vocabs"`.
+    # Resolve imported curated stdlib packages from `stdlib/` (no loose sibling `vocab_*.wrela` scan).
     needed_vocabs: Set[str] = set(ast.imports) | set(ast.used_vocabs)
     for m in ast.machines:
         needed_vocabs.update(m.used_vocabs)
     if needed_vocabs:
-        search_dirs: List[Path] = []
-        for cand_dir in (p.parent, p.parent / "vocabs", p.parent.parent / "vocabs"):
-            if cand_dir.is_dir() and cand_dir not in search_dirs:
-                search_dirs.append(cand_dir)
+        stdlib_dirs: List[Path] = []
+        for anc in [p.parent, *p.parents]:
+            cand = anc / "stdlib"
+            if (cand / "manifest.json").is_file():
+                stdlib_dirs.append(cand)
+                break
         loaded_vocabs: Set[str] = set()
         seen_files: Set[Path] = {p.resolve()}
-        for cand_dir in search_dirs:
-            for vfile in sorted(cand_dir.glob("vocab_*.wrela")):
+        for cand_dir in stdlib_dirs:
+            for vfile in sorted(cand_dir.glob("*.wrela")):
                 vresolved = vfile.resolve()
                 if vresolved in seen_files:
                     continue
@@ -5740,9 +5742,8 @@ def generate_lean_pure_witness_stub(
     lines = [
         f"-- Compilable Lean 4 witness for `{spec_name}` ({note})",
         "import WrelaCore.Semantics",
-        "import WrelaCore.Constitution.Lift",
         "",
-        "open WrelaCore.Semantics WrelaCore.Constitution.Lift",
+        "open WrelaCore.Semantics",
         "",
         f"def probeWitnessInp_{safe} : PureInput := {inp_lean}",
         f"def probeWitnessOut1_{safe} : List U64 := {out1_lean}",
@@ -5829,9 +5830,68 @@ def generate_lean_trace_witness_stub(
     lines = [
         f"-- Compilable Lean 4 init-reachability certificate for `{machine_name}.{handler_name}`",
         "import WrelaCore.Semantics",
-        "import WrelaCore.Constitution.Lift",
         "",
-        "open WrelaCore.Semantics WrelaCore.Constitution.Lift",
+        "open WrelaCore.Semantics",
+        "",
+        "private structure HandlerCall where",
+        "  cmd : U64",
+        "  a0  : U64 := 0#64",
+        "  a1  : U64 := 0#64",
+        "  a2  : U64 := 0#64",
+        "  deriving DecidableEq, BEq",
+        "",
+        "private def machineDomainBool (d : MachineSpecDef) (st : List U64) : Bool :=",
+        "  decide (st.length = machineStateLen d) &&",
+        "  decide (machineStateLen d ≤ MAX_ARRAY_LEN) &&",
+        "  decide (d.maxEffects ≤ MAX_EFFECTS) &&",
+        "  evalPredsBool (EvalEnv.ofMachine d.fields st st [] []) d.invariants",
+        "",
+        "private theorem machineDomainBool_eq_true_iff (d : MachineSpecDef) (st : List U64) :",
+        "    machineDomainBool d st = true ↔ machineDomain d st := by",
+        "  unfold machineDomainBool machineDomain",
+        "  simp only [Bool.and_eq_true, decide_eq_true_eq, evalPredsBool_eq_true_iff, and_assoc]",
+        "",
+        "private theorem reachableFromInit_detStep {d : MachineSpecDef} {st : List U64}",
+        "    (cmd a0 a1 a2 : U64) (hreach : ReachableFromInit d st)",
+        "    (hok : (denoteMachineDetStep d st cmd a0 a1 a2).status = 0#64)",
+        "    (hdom' : machineDomain d (denoteMachineDetStep d st cmd a0 a1 a2).postState)",
+        "    (heff' : (denoteMachineDetStep d st cmd a0 a1 a2).effects.length ≤ d.maxEffects) :",
+        "    ReachableFromInit d (denoteMachineDetStep d st cmd a0 a1 a2).postState := by",
+        "  have hval := denoteMachineDetStep_valid d st cmd a0 a1 a2",
+        "  cases hout : denoteMachineDetStep d st cmd a0 a1 a2 with",
+        "  | mk status reply postState effects =>",
+        "    rw [hout] at hval hok hdom' heff'; dsimp only at hok hdom' heff'; subst hok",
+        "    exact ReachableFromInit.step (args := (a0, a1, a2)) hreach ⟨hdom', heff', hval⟩",
+        "",
+        "private def execTraceFrom (d : MachineSpecDef) : List U64 → List HandlerCall → Option (List U64)",
+        "  | curSt, [] => some curSt",
+        "  | curSt, call :: rest =>",
+        "    let out := denoteMachineDetStep d curSt call.cmd call.a0 call.a1 call.a2",
+        "    if out.status == 0#64 && machineDomainBool d out.postState &&",
+        "       decide (out.effects.length ≤ d.maxEffects) then",
+        "      execTraceFrom d out.postState rest",
+        "    else none",
+        "",
+        "private def validTraceFromInit (d : MachineSpecDef) (trace : List HandlerCall) (targetSt : List U64) : Bool :=",
+        "  if machineDomainBool d (machineInitState d) then",
+        "    execTraceFrom d (machineInitState d) trace == some targetSt",
+        "  else false",
+        "",
+        "private theorem validTraceFromInit_implies_reachable (d : MachineSpecDef)",
+        "    (trace : List HandlerCall) (targetSt : List U64)",
+        "    (h : validTraceFromInit d trace targetSt = true) : ReachableFromInit d targetSt := by",
+        "  have hgo : ∀ tr cur tgt, ReachableFromInit d cur → execTraceFrom d cur tr = some tgt → ReachableFromInit d tgt := by",
+        "    intro tr; induction tr with",
+        "    | nil => intro cur tgt hr he; simp only [execTraceFrom, Option.some.injEq] at he; subst he; exact hr",
+        "    | cons call rest ih =>",
+        "      intro cur tgt hr he; unfold execTraceFrom at he; dsimp only at he; split at he",
+        "      · next hcond =>",
+        "        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond",
+        "        exact ih _ tgt (reachableFromInit_detStep call.cmd call.a0 call.a1 call.a2 hr hcond.1.1 ((machineDomainBool_eq_true_iff d _).mp hcond.1.2) hcond.2) he",
+        "      · cases he",
+        "  unfold validTraceFromInit at h; split at h",
+        "  · next hinit => rw [beq_iff_eq] at h; exact hgo trace _ targetSt (ReachableFromInit.init ((machineDomainBool_eq_true_iff d _).mp hinit)) h",
+        "  · exact Bool.noConfusion h",
         "",
         f"def trace_{safe_m}_{safe_h} : List HandlerCall := {trace_lean}",
         f"def targetCall_{safe_m}_{safe_h} : HandlerCall :=",
@@ -6107,10 +6167,29 @@ def generate_lean_refutation_scaffold(
         lines = header + [
             "import WrelaCore.Semantics",
             "import WrelaCore.Constitution.Bridge",
-            "import WrelaCore.Constitution.Lift",
             "",
-            "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift",
+            "open WrelaCore.Semantics WrelaCore.Constitution",
             "set_option linter.unusedSimpArgs false",
+            "",
+            "private def SpecImpossible : WrelaCore.Semantics.WrelaSpec → Prop",
+            "  | .pure d => ∃ inp : PureInput, pureDomain d inp ∧ ∀ out : List U64, ¬ denotePureValid d inp out",
+            "  | .machine d =>",
+            "    (∃ (st : List U64) (cmd a0 a1 a2 : U64),",
+            "      machineDomain d st ∧ ∀ out : MachineOutput, ¬ denoteMachineValid d st cmd a0 a1 a2 out) ∨",
+            "    ¬ machineSpecNonVacuousInit d",
+            "  | .compose d =>",
+            "    (∃ (st : List U64) (cmd a0 a1 a2 : U64),",
+            "      composeDomain d st ∧ ∀ out : MachineOutput, ¬ denoteComposeValid d st cmd a0 a1 a2 out) ∨",
+            "    ¬ composeSpecNonVacuousInit d",
+            "",
+            "private theorem specImpossible_blocks_totalCorrect (d : PureSpecDef)",
+            "    (himp : SpecImpossible (.pure d)) :",
+            "    ∀ (words : List (BitVec 32)) (cb : CostBound), ¬ TotalCorrect (.pure d) words cb := by",
+            "  intro words cb htc",
+            "  obtain ⟨inp, hdom, hno⟩ := himp",
+            "  obtain ⟨_, _, hrun⟩ := htc",
+            "  obtain ⟨_, s', _, _, _, hvalid⟩ := hrun inp hdom",
+            "  exact hno _ hvalid",
             "",
             f"def refuteSpecDef_{safe} : PureSpecDef := {spec_def_lean}",
             f"def refuteWitnessInp_{safe} : PureInput := {inp_lean}",
@@ -6213,10 +6292,20 @@ def generate_lean_refutation_scaffold(
         lines = header + [
             "import WrelaCore.Semantics",
             "import WrelaCore.Constitution.Bridge",
-            "import WrelaCore.Constitution.Lift",
             "",
-            "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift",
+            "open WrelaCore.Semantics WrelaCore.Constitution",
             "set_option linter.unusedSimpArgs false",
+            "",
+            "private def SpecImpossible : WrelaCore.Semantics.WrelaSpec → Prop",
+            "  | .pure d => ∃ inp : PureInput, pureDomain d inp ∧ ∀ out : List U64, ¬ denotePureValid d inp out",
+            "  | .machine d =>",
+            "    (∃ (st : List U64) (cmd a0 a1 a2 : U64),",
+            "      machineDomain d st ∧ ∀ out : MachineOutput, ¬ denoteMachineValid d st cmd a0 a1 a2 out) ∨",
+            "    ¬ machineSpecNonVacuousInit d",
+            "  | .compose d =>",
+            "    (∃ (st : List U64) (cmd a0 a1 a2 : U64),",
+            "      composeDomain d st ∧ ∀ out : MachineOutput, ¬ denoteComposeValid d st cmd a0 a1 a2 out) ∨",
+            "    ¬ composeSpecNonVacuousInit d",
             "",
             f"def refuteSpecDef_{safe} : MachineSpecDef := {spec_def_lean}",
             "",
@@ -6378,34 +6467,26 @@ def generate_lean_refutation_scaffold(
                 ])
                 return "\n".join(lines) + "\n", [thm_name], True
 
-    # Fallback: 100% compilable soundness bridge targeting real Lift + V3Semantics theorems (ZERO `?_`, ZERO `sorry`!)
+    # Fallback: 100% compilable soundness bridge targeting WrelaCore.Semantics + Bridge (ZERO `?_`, ZERO `sorry`!)
     bridge_thm = f"{safe}_specImpossible_soundness_bridge"
     lines = header + [
         "import WrelaCore.Semantics",
         "import WrelaCore.Constitution.Bridge",
-        "import WrelaCore.Constitution.Lift",
-        "import WrelaCore.Constitution.ExtendedSpec",
         "",
-        "open WrelaCore.Semantics WrelaCore.Constitution WrelaCore.Constitution.Lift WrelaCore.Constitution.ExtendedSpec",
+        "open WrelaCore.Semantics WrelaCore.Constitution",
         "",
+        "private def SpecImpossiblePure (d : PureSpecDef) : Prop :=",
+        "  ∃ inp : PureInput, pureDomain d inp ∧ ∀ out : List U64, ¬ denotePureValid d inp out",
+        "",
+        f"theorem {bridge_thm} (d : PureSpecDef)",
+        "    (himp : SpecImpossiblePure d) (words : List (BitVec 32)) (cb : CostBound) :",
+        "    ¬ TotalCorrect (.pure d) words cb := by",
+        "  intro htc",
+        "  obtain ⟨inp, hdom, hno⟩ := himp",
+        "  obtain ⟨_, _, hrun⟩ := htc",
+        "  obtain ⟨_, s', _, _, _, hvalid⟩ := hrun inp hdom",
+        "  exact hno _ hvalid",
     ]
-    if spec_kind == "machine":
-        lines.extend([
-            f"theorem {bridge_thm} (d : MachineSpecDef) (spec : LiftedSpec)",
-            "    (hbase : spec.base = .machine d)",
-            "    (hnoEnt : spec.entropyDomain = none) (hnoStr : spec.streamMeta = none)",
-            "    (hreq : spec.initReachableRequired = true)",
-            "    (himp : SpecImpossible (.machine d)) (words : List (BitVec 32)) (cb : CostBound) :",
-            "    ¬ TotalCorrectLifted spec words cb :=",
-            "  specImpossible_machine_blocks_totalCorrectLifted d spec hbase hnoEnt hnoStr hreq himp words cb",
-        ])
-    else:
-        lines.extend([
-            f"theorem {bridge_thm} (d : PureSpecDef)",
-            "    (himp : SpecImpossible (.pure d)) (words : List (BitVec 32)) (cb : CostBound) :",
-            "    ¬ TotalCorrect (.pure d) words cb :=",
-            "  specImpossible_blocks_totalCorrect d himp words cb",
-        ])
     return "\n".join(lines) + "\n", [bridge_thm], False
 
 
@@ -6420,7 +6501,7 @@ def generate_lean_topology_theorem(
     thm_name = f"topo_{safe}"
     lines = [
         f"-- Compilable Lean 4 topology law theorem for `{name}` ({check_kind})",
-        "import WrelaCore.Constitution.Lift",
+        "import WrelaCore.Core.Canonical",
         "",
     ]
     if check_kind == "bft_quorum":
@@ -6483,17 +6564,17 @@ def generate_lean_secret_leak_theorem(
     out1: int,
     out2: int,
 ) -> Tuple[str, List[str], bool]:
-    """Emit a genuinely compilable, zero-sorry Lean 4 secret-leak refutation targeting `Wrela.Constitution.V3Semantics`."""
+    """Emit a genuinely compilable, zero-sorry Lean 4 secret-leak refutation targeting `WrelaCore.Core.Canonical`."""
     safe = _safe_lean_ident(f"{machine_name}_{handler_name}_leak")
     thm_name = f"secret_leak_{safe}_diverges"
     lines = [
         f"-- Compilable Lean 4 2-run secrecy counterexample for `{machine_name}.{handler_name}`",
-        "import WrelaCore.Constitution.ExtendedSpec",
+        "import WrelaCore.Core.Canonical",
         "",
-        "open WrelaCore.Constitution.ExtendedSpec",
+        "open WrelaCore.Core.Canonical",
         "",
-        f"def {safe}_pubOut1 : ExtVal := .u64 {u64(out1)}#64",
-        f"def {safe}_pubOut2 : ExtVal := .u64 {u64(out2)}#64",
+        f"def {safe}_pubOut1 : CanonVal := .u64 {u64(out1)}",
+        f"def {safe}_pubOut2 : CanonVal := .u64 {u64(out2)}",
         "",
         f"theorem {thm_name} : {safe}_pubOut1 ≠ {safe}_pubOut2 := by",
         "  intro h",
@@ -10573,10 +10654,10 @@ def execute_mode(
         mode = "lint"
     t0_ns = time.perf_counter_ns()
     ast = load_wrela_file(spec_path)
-    if ast.is_canonical_v4 or ast.is_authoring_v4:
+    if ast.is_canonical or ast.is_authoring:
         elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
-        spec_ver = "canonical_v4" if ast.is_canonical_v4 else "authoring_v4"
-        decls = list(ast.v4_declarations)
+        spec_ver = "canonical" if ast.is_canonical else "authoring"
+        decls = list(ast.canonical_declarations)
         for m in ast.machines:
             tag = f"machine:{m.name}"
             if tag not in decls:
@@ -10587,7 +10668,7 @@ def execute_mode(
                 decls.append(tag)
         msg = (
             f"Recognized {spec_ver} specification ({len(decls)} declaration(s)); "
-            "use `wrela expand` for hygienic v4 lowering and `wrela-admit verify-canonical-v4` for Tier 0A certification "
+            "use `wrela expand` for hygienic lowering and `wrela-admit verify-canonical` for Tier 0A certification "
             "(source_authority=canonical_only, authored_certified=false)."
         )
         return sanitize_json_value({
@@ -10597,8 +10678,8 @@ def execute_mode(
             "spec_version": spec_ver,
             "source_authority": "canonical_only",
             "authored_certified": False,
-            "v4_declarations": decls,
-            "z3_version": "not-invoked (v4 declarative passthrough)",
+            "canonical_declarations": decls,
+            "z3_version": "not-invoked (canonical declarative passthrough)",
             "z3_queries": 0,
             "elapsed_ms": elapsed_ms,
             "scratch_cleaned": True,
@@ -10735,7 +10816,7 @@ def run_self_test(
         if not passed:
             failures.append(f"{name}: {detail}")
 
-    # Test 1: Parse ALL .wrela files across v2, v3, v4, v5, and cheats!
+    # Test 1: Parse ALL .wrela files across specs/ and cheats!
     all_wrela = sorted(
         list((repo_root / "specs").rglob("*.wrela"))
         + list((repo_root / "cas_seed" / "cheats").rglob("*.wrela"))
@@ -10753,7 +10834,7 @@ def run_self_test(
     record(
         "parse_all_repo_wrela_specs",
         len(all_wrela) >= 50 and len(parse_errors) == 0,
-        f"Parsed {len(all_wrela)}/{len(all_wrela)} v2–v5 .wrela files cleanly (errors={len(parse_errors)})",
+        f"Parsed {len(all_wrela)}/{len(all_wrela)} .wrela files cleanly (errors={len(parse_errors)})",
         {"errors": parse_errors[:5]},
     )
 

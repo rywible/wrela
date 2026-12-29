@@ -238,7 +238,7 @@ fn admit_binary(
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(to_admit_behavior_id(checked.behavior_id)),
             deploy_id: Some(to_admit_deploy_id(checked.deploy_id)),
@@ -296,7 +296,7 @@ fn admit_binary(
                       prev: Option<wrela_admit::sha256::Digest>,
                       reason: &str| {
         let rec = wrela_admit::cas::InstallRecord {
-            schema_version: 2,
+            schema_version: 1,
             kind: slot.kind(),
             slot: slot.canonical_slot_key(),
             target_digest: target,

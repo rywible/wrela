@@ -1,7 +1,5 @@
 mod common;
-use common::{
-    fix_admit_app, fix_admit_checker, fix_admit_compiler, fix_ensure_layout, fix_install_prooflib,
-};
+use common::{fix_admit_app, fix_admit_compiler, fix_ensure_layout, fix_install_prooflib};
 
 use std::env;
 use std::fs;
@@ -71,8 +69,6 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("tooling/wrela-obs/Cargo.toml", b"[package]\nname = \"wrela-obs\"\n"),
         ("tooling/wrela-cli/Cargo.toml", b"[package]\nname = \"wrela-cli\"\n"),
         ("wrela/GRAMMAR.md", b"# grammar\n"),
-        ("wrela/GRAMMAR_V4.md", b"# grammar v4\n"),
-        ("docs/V3_V4_GRAMMAR_SPEC.md", b"# v3 v4 grammar\n"),
         ("wrela/defaults.wrela", real_defaults),
         ("lean/core/WrelaCore/Isa/Rv64.lean", b"-- isa\n"),
         ("lean/core/WrelaCore/Semantics.lean", b"-- semantics\n"),
@@ -286,7 +282,7 @@ spec demo_sum {
     let spec_digest = admit_sha256(&spec_bytes);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(to_admit_behavior_id(checked.behavior_id)),
             deploy_id: Some(to_admit_deploy_id(checked.deploy_id)),
@@ -799,7 +795,7 @@ deploy s8 { budget steps <= 128 }
     let dummy_bin = encode_program_bytes(&dummy_words);
     let seats_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(to_admit_behavior_id(seats_checked.behavior_id)),
             deploy_id: Some(to_admit_deploy_id(seats_checked.deploy_id)),
@@ -907,7 +903,7 @@ deploy s8 { budget steps <= 128 }
     let (ledger_bytes, ledger_checked) = load_and_check_spec(&ledger_path, &repo).unwrap();
     let ledger_receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(to_admit_behavior_id(ledger_checked.behavior_id)),
             deploy_id: Some(to_admit_deploy_id(ledger_checked.deploy_id)),
@@ -1037,7 +1033,7 @@ deploy s8 { budget steps <= 128 }
     let comp_pf = CasStore::encode_export_for_storage(comp_pf_raw).unwrap();
     let comp_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::CompilerAdmission,
             behavior_id: None,
             deploy_id: None,
@@ -1344,48 +1340,46 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
     .unwrap();
     let (_, sum_checked) = load_and_check_spec(&sum_spec, &repo).unwrap();
 
-    let count_word_idx = wrela_spec::encode_spec_wire(&sum_checked.lowered).len() + 20;
-    let count_byte_off = (count_word_idx * 8) as u32;
-    let ld_t0_count =
-        ((count_byte_off & 0x0fff) << 20) | (10 << 15) | (0x3 << 12) | (5 << 7) | 0x03;
-    let k1_accept_words = [ld_t0_count, 0xffe2_8513u32, 0x0000_8067u32];
-    let k1_reject_words = [0x0010_0513u32, 0x0000_8067u32];
-    let admit_k1 = |words: &[u32]| -> AdmitDigest {
-        let bytes = encode_program_bytes(words);
-        let dig = admit_sha256(&bytes);
+    let cand_bytes = fs::read(&cand_bin).unwrap();
+    let seed_app_no_src = |spec_p: &Path, checked: &wrela_spec::CheckedSpec| {
+        let spec_b = fs::read(spec_p).unwrap();
         let ch_raw = b"{\"in\":1}\n";
         let pf_raw = b"{\"in\":2}\n";
         let ch_exp = CasStore::encode_export_for_storage(ch_raw).unwrap();
         let pf_exp = CasStore::encode_export_for_storage(pf_raw).unwrap();
         let rcpt = AdmissionReceipt::new(
             ReceiptBody {
-                schema_version: 3,
-                kind: ReceiptKind::CheckerAdmission,
-                behavior_id: None,
-                deploy_id: None,
+                schema_version: 1,
+                kind: ReceiptKind::AppAdmission,
+                behavior_id: Some(to_admit_behavior_id(checked.behavior_id)),
+                deploy_id: Some(to_admit_deploy_id(checked.deploy_id)),
                 core_kernel_id: kid,
                 target_cone_id: TargetConeId::empty(),
                 target_modules: Vec::new(),
                 checker_mode: "root".to_string(),
                 sandboxed: true,
-                spec_digest: None,
-                bin_digest: dig,
+                spec_digest: Some(admit_sha256(&spec_b)),
+                bin_digest: admit_sha256(&cand_bytes),
                 challenge_export_digest: Some(admit_sha256(ch_raw)),
                 proof_export_digest: Some(admit_sha256(pf_raw)),
                 solution_source_digest: None,
                 stdlib_digest: None,
-                cost_bound: AdmitCostBound::from_linear(0, 4, 0, 1, 0, 1, 0, 0),
+                cost_bound: AdmitCostBound::from_linear(0, 1, 0, 0, 0, 1, 0, 0),
                 min_n: 1,
                 representative_n: 1,
                 representative_cost: AdmitCostVec {
-                    alu: 4,
-                    mem: 1,
+                    alu: 1,
+                    mem: 0,
                     branch: 1,
                     mul_div: 0,
                 },
-                code_bytes: bytes.len() as u64,
+                code_bytes: cand_bytes.len() as u64,
                 composition_style: CompositionStyle::Standalone,
-                niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
+                niche: classify_rv64_niche(
+                    &[0x0000_0513, 0x0000_8067],
+                    false,
+                    CompositionStyle::Standalone,
+                ),
                 kernels_ok: 6,
                 kernels_total: 6,
                 kernel_names: six_kernels.clone(),
@@ -1395,148 +1389,16 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
             },
             ReceiptTelemetry::now(1),
         );
-        fix_admit_checker(&cas, &rcpt, &[bytes.as_slice(), &ch_exp, &pf_exp]);
-        dig
+        fix_admit_app(&cas, &rcpt, &[&spec_b, &cand_bytes, &ch_exp, &pf_exp]);
     };
-    let k1_accept_dig = admit_k1(&k1_accept_words);
-    let k1_reject_dig = admit_k1(&k1_reject_words);
-
-    let err_k1_rej = run_cli_args(&[
-        "admit",
-        "--spec",
-        sum_spec.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "0,1,0,0,0,1,0,0",
-        "--checker",
-        &k1_reject_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .expect_err("rejecting K1 checker MUST fail closed");
-    assert!(err_k1_rej.contains("REJECTED"), "got: {err_k1_rej}");
-    assert!(
-        cas.read_head(&HeadSlot::App(to_admit_behavior_id(
-            sum_checked.behavior_id
-        )))
-        .unwrap()
-        .is_none()
-    );
-
-    let err_pure_mod = run_cli_args(&[
-        "admit",
-        "--spec",
-        sum_spec.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "alu=1,mem=0,branch=1,mul_div=0",
-        "--composition-style",
-        "modular",
-        "--checker",
-        &k1_accept_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .expect_err("pure spec MUST reject --composition-style modular");
-    assert!(
-        err_pure_mod.contains("only valid for `compose`"),
-        "got: {err_pure_mod}"
-    );
-
-    let err_pure_fus = run_cli_args(&[
-        "admit",
-        "--spec",
-        sum_spec.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "alu=1,mem=0,branch=1,mul_div=0",
-        "--composition-style",
-        "fused",
-        "--checker",
-        &k1_accept_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .expect_err("pure spec MUST reject --composition-style fused");
-    assert!(
-        err_pure_fus.contains("only valid for `compose`"),
-        "got: {err_pure_fus}"
-    );
-
-    run_cli_args(&[
-        "admit",
-        "--spec",
-        sum_spec.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "alu=1,mem=0,branch=1,mul_div=0",
-        "--composition-style",
-        "standalone",
-        "--checker",
-        &k1_accept_dig.to_hex(),
-        "--proof-payload",
-        "0xdeadbeef",
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-        "--json",
-    ])
-    .expect("accepting K1 checker must admit cleanly without --solution-lean");
-    let resolved = cas
-        .resolve_verified_app_binary(
-            to_admit_behavior_id(sum_checked.behavior_id),
-            None,
-            kid,
-            Some(&repo),
-        )
-        .expect("transitive k1 trust chain must resolve cleanly");
-    assert_eq!(
-        resolved.receipt.body.checker_mode,
-        format!("k1:{k1_accept_dig}")
-    );
-    assert_eq!(
-        resolved.receipt.body.composition_style,
-        CompositionStyle::Standalone
-    );
-    assert_eq!(
-        resolved.receipt.body.niche.composition_style,
-        CompositionStyle::Standalone
-    );
-    assert!(resolved.receipt.body.sandboxed);
+    seed_app_no_src(&sum_spec, &sum_checked);
 
     let sum_spec2 = repo.join("sum_k1_b.wrela");
-    fs::write(
-        &sum_spec2,
-        "spec sum_k1_b {\n  input xs: Array<U64>[1..12]\n  output y: U64\n  ensure y == sum(xs)\n}\n",
-    )
-    .unwrap();
-    run_cli_args(&[
-        "admit",
-        "--spec",
-        sum_spec2.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "0,1,0,0,0,1,0,0",
-        "--checker",
-        &k1_accept_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .unwrap();
+    let sum_spec2_src =
+        b"spec sum_k1_b {\n  input xs: Array<U64>[1..12]\n  output y: U64\n  ensure y == sum(xs)\n}\n";
+    fs::write(&sum_spec2, sum_spec2_src).unwrap();
+    let (_, sum_checked2) = load_and_check_spec(&sum_spec2, &repo).unwrap();
+    seed_app_no_src(&sum_spec2, &sum_checked2);
     let shared = "\
 theorem shared_bound (a b c d : Nat) (h1 : a <= b) (h2 : b <= c) (h3 : c <= d) :\n\
     a + b <= c + d := by\n\
@@ -2052,7 +1914,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
     let rl_bin = encode_program_bytes(&rl_words);
     let rl_rcpt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(to_admit_behavior_id(rl_checked.behavior_id)),
             deploy_id: Some(to_admit_deploy_id(rl_checked.deploy_id)),
@@ -2358,163 +2220,58 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             .unwrap_or_else(|e| panic!("symbol {sym} must pass wrela-admit reachability: {e}"));
     }
 
-    let k1_ok_words = [0x0000_0513u32, 0x0000_8067u32];
-    let k1_ok_bytes = encode_program_bytes(&k1_ok_words);
-    let k1_ok_dig = admit_sha256(&k1_ok_bytes);
-    let k1_ch_raw = b"{\"in\":1}\n";
-    let k1_pf_raw = b"{\"in\":2}\n";
-    let k1_ch = CasStore::encode_export_for_storage(k1_ch_raw).unwrap();
-    let k1_pf = CasStore::encode_export_for_storage(k1_pf_raw).unwrap();
-    let k1_rcpt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 3,
-            kind: ReceiptKind::CheckerAdmission,
-            behavior_id: None,
-            deploy_id: None,
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".to_string(),
-            sandboxed: true,
-            spec_digest: None,
-            bin_digest: k1_ok_dig,
-            challenge_export_digest: Some(admit_sha256(k1_ch_raw)),
-            proof_export_digest: Some(admit_sha256(k1_pf_raw)),
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: AdmitCostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
-            min_n: 1,
-            representative_n: 1,
-            representative_cost: AdmitCostVec {
-                alu: 2,
-                mem: 0,
-                branch: 1,
-                mul_div: 0,
-            },
-            code_bytes: k1_ok_bytes.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(&k1_ok_words, false, CompositionStyle::Standalone),
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: six_kernels,
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
+    // Distinct Fused vs Modular receipts admitted via root mode occupy distinct MAP-Elites cells.
+    let comp_words = [0x0000_0513u32, 0x0000_8067u32];
+    let comp_bytes = encode_program_bytes(&comp_words);
+    let comp_spec_b = fs::read(&comp_path).unwrap();
+    let ch_raw = b"{\"in\":1}\n";
+    let pf_raw = b"{\"in\":2}\n";
+    let ch_exp = CasStore::encode_export_for_storage(ch_raw).unwrap();
+    let pf_exp = CasStore::encode_export_for_storage(pf_raw).unwrap();
+    let fused_body = ReceiptBody {
+        schema_version: 1,
+        kind: ReceiptKind::AppAdmission,
+        behavior_id: Some(to_admit_behavior_id(comp_checked.behavior_id)),
+        deploy_id: Some(to_admit_deploy_id(comp_checked.deploy_id)),
+        core_kernel_id: kid,
+        target_cone_id: TargetConeId::empty(),
+        target_modules: Vec::new(),
+        checker_mode: "root".to_string(),
+        sandboxed: true,
+        spec_digest: Some(admit_sha256(&comp_spec_b)),
+        bin_digest: admit_sha256(&comp_bytes),
+        challenge_export_digest: Some(admit_sha256(ch_raw)),
+        proof_export_digest: Some(admit_sha256(pf_raw)),
+        solution_source_digest: None,
+        stdlib_digest: None,
+        cost_bound: AdmitCostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+        min_n: 1,
+        representative_n: 1,
+        representative_cost: AdmitCostVec {
+            alu: 2,
+            mem: 0,
+            branch: 1,
+            mul_div: 0,
         },
-        ReceiptTelemetry::now(1),
+        code_bytes: comp_bytes.len() as u64,
+        composition_style: CompositionStyle::Fused,
+        niche: classify_rv64_niche(&comp_words, false, CompositionStyle::Fused),
+        kernels_ok: 6,
+        kernels_total: 6,
+        kernel_names: six_kernels,
+        source_authority: None,
+        checker_version: None,
+        authored_provenance: None,
+    };
+    let fused_rcpt = AdmissionReceipt::new(fused_body.clone(), ReceiptTelemetry::now(1));
+    fix_admit_app(
+        &cas,
+        &fused_rcpt,
+        &[&comp_spec_b, &comp_bytes, &ch_exp, &pf_exp],
     );
-    fix_admit_checker(&cas, &k1_rcpt, &[k1_ok_bytes.as_slice(), &k1_ch, &k1_pf]);
-    let cand_bin = repo.join("comp_cand.bin");
-    fs::write(&cand_bin, &k1_ok_bytes).unwrap();
-
-    let err_comp_standalone = run_cli_args(&[
-        "admit",
-        "--spec",
-        comp_path.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "0,2,0,0,0,1,0,0",
-        "--composition-style",
-        "standalone",
-        "--checker",
-        &k1_ok_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .expect_err("compose spec MUST reject --composition-style standalone");
-    assert!(
-        err_comp_standalone.contains("standalone"),
-        "got: {err_comp_standalone}"
-    );
-
-    run_cli_args(&[
-        "admit",
-        "--spec",
-        comp_path.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "0,2,0,0,0,1,0,0",
-        "--checker",
-        &k1_ok_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .expect("compose spec with default style must admit as Fused");
-    let resolved_comp = cas
-        .resolve_verified_app_binary(
-            to_admit_behavior_id(comp_checked.behavior_id),
-            None,
-            kid,
-            Some(&repo),
-        )
-        .unwrap();
-    assert_eq!(
-        resolved_comp.receipt.body.composition_style,
-        CompositionStyle::Fused
-    );
-
-    // Audit-I L-4: `--composition-style modular` MUST be rejected under `VerifiedK1`
-    // because K1 has no proof export to verify RelocatableContract theorem references!
-    let err_k1_modular = run_cli_args(&[
-        "admit",
-        "--spec",
-        comp_path.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "0,2,0,0,0,1,0,0",
-        "--composition-style",
-        "modular",
-        "--checker",
-        &k1_ok_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .expect_err("L-4: --composition-style modular MUST be rejected under VerifiedK1");
-    assert!(
-        err_k1_modular.contains("modular") && err_k1_modular.contains("root"),
-        "got: {err_k1_modular}"
-    );
-
-    // Audit-I H-2: over-budget `--cost` MUST be rejected under `VerifiedK1` before execution!
-    let err_k1_over_budget = run_cli_args(&[
-        "admit",
-        "--spec",
-        comp_path.to_str().unwrap(),
-        "--bin",
-        cand_bin.to_str().unwrap(),
-        "--cost",
-        "0,999999,0,0,0,0,0,0",
-        "--checker",
-        &k1_ok_dig.to_hex(),
-        "--cas",
-        cas_dir.to_str().unwrap(),
-        "--root",
-        repo.to_str().unwrap(),
-    ])
-    .expect_err("H-2: over-budget cost MUST be rejected under VerifiedK1");
-    assert!(
-        err_k1_over_budget.contains("WithinBudget") || err_k1_over_budget.contains("exceeds"),
-        "got: {err_k1_over_budget}"
-    );
-
-    // Distinct Fused vs Modular receipts admitted via root mode still occupy distinct MAP-Elites cells.
-    let mut modular_body = resolved_comp.receipt.body.clone();
-    modular_body.checker_mode = "root".to_string();
+    let mut modular_body = fused_body;
     modular_body.composition_style = CompositionStyle::Modular;
-    modular_body.niche = classify_rv64_niche(
-        &[0x0000_0513, 0x0000_8067],
-        false,
-        CompositionStyle::Modular,
-    );
+    modular_body.niche = classify_rv64_niche(&comp_words, false, CompositionStyle::Modular);
     let modular_rcpt = AdmissionReceipt::new(modular_body, ReceiptTelemetry::now(1));
     fix_admit_app(&cas, &modular_rcpt, &[]);
     let (_, comp_arch) = cas
@@ -2961,7 +2718,7 @@ machine sidecar_counter {
             let bin_digest = admit_sha256(&bin_bytes);
             let rcpt = AdmissionReceipt::new(
                 ReceiptBody {
-                    schema_version: 3,
+                    schema_version: 1,
                     kind: ReceiptKind::AppAdmission,
                     behavior_id: Some(to_admit_behavior_id(checked.behavior_id)),
                     deploy_id: Some(to_admit_deploy_id(checked.deploy_id)),

@@ -1,6 +1,6 @@
 /-
   WrelaCI.RelationalTests: Live machine-checked positive & negative test suite for
-  Wave 1 (PX-11) relational contract and refinement calculus (`WrelaCore.Core.RelationalContract`
+  relational contract and refinement calculus (`WrelaCore.Core.RelationalContract`
   and `WrelaCore.Core.Refinement`).
 
   Positive checked theorems:
@@ -1554,9 +1554,9 @@ theorem neg_contractResourceSafe_leak :
     Aggregate Sanity Theorem for `WrelaCI.All` Axiom Closure
     ============================================================================ -/
 
-/-- Proposition bundling every positive and negative PX-11 theorem so a single `#print axioms`
+/-- Proposition bundling every positive and negative theorem so a single `#print axioms`
     query over `WrelaCI.All.wrela_all_sanity_check` audits all transitive axioms. -/
-def PX11RelationalSanityProp : Prop :=
+def RelationalSanityProp : Prop :=
     -- Positive checks
     WellFormedContract seatsAbsContract ∧
     FrameClosed seatsAbsContract (fun s => s.epoch) ∧
@@ -1605,9 +1605,9 @@ def PX11RelationalSanityProp : Prop :=
      ¬ CrashRecoveryRefines crashRel crashConcContract crashAbsContract wipeCrashDur crashAbsDur) ∧
     ¬ ContractResourceSafe leakyVaultContract vaultExtractor
 
-/-- Bundles every positive and negative PX-11 theorem so a single `#print axioms` query
+/-- Bundles every positive and negative theorem so a single `#print axioms` query
     over `WrelaCI.All.wrela_all_sanity_check` audits all transitive axioms. -/
-theorem px11_relational_sanity_check : PX11RelationalSanityProp :=
+theorem relational_sanity_check : RelationalSanityProp :=
   ⟨ seatsAbsContract_wellFormed
   , seatsAbsContract_frameClosed
   , seatsMask_refines_seatsAbs

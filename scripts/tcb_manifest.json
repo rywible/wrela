@@ -1,6 +1,6 @@
 {
-  "schema_version": "wrela.tcb_manifest.v1",
-  "description": "Canonical four-tier trust classification and high-scrutiny TCB audit triggers for Wrela (covering transitional and post-migration repository layouts).",
+  "schema_version": "wrela.tcb_manifest",
+  "description": "Four-tier trust classification and high-scrutiny TCB audit triggers for Wrela.",
   "tier_0a": {
     "name": "Admission core",
     "audience": "public_toolchain",
@@ -17,28 +17,8 @@
       "lake-manifest.json",
       "lean-toolchain"
     ],
-    "transitional_paths": [
-      "Wrela.lean",
-      "Wrela/Isa/Rv64.lean",
-      "Wrela/Semantics.lean",
-      "Wrela/Constitution/Defaults.lean",
-      "Wrela/Constitution/Bridge.lean",
-      "Wrela/Constitution/Lift.lean",
-      "Wrela/Constitution/SpecBridge.lean",
-      "Wrela/Constitution/V3Semantics.lean",
-      "Wrela/Core/**",
-      "crates/wrela-gate/**",
-      "crates/wrela-spec/**",
-      "crates/wrela-cli/**",
-      "docs/V3_V4_GRAMMAR_SPEC.md"
-    ],
     "excluded_non_tcb_paths": [
-      "crates/wrela-gate/src/policy.rs",
-      "crates/wrela-gate/src/procgen.rs",
-      "crates/wrela-gate/src/intent.rs",
-      "crates/wrela-cli/src/cmd_intent.rs",
-      "crates/*/tests/**",
-      "Wrela/Isa/DiffRunner.lean"
+      "tcb/wrela-admit/tests/**"
     ]
   },
   "tier_0b": {
@@ -48,25 +28,6 @@
     "scrutiny_bar": "high",
     "paths": [
       "lean/targets/**"
-    ],
-    "transitional_paths": [
-      "Wrela/Isa/Rv64Priv.lean",
-      "Wrela/Isa/CheriRv64.lean",
-      "Wrela/Isa/Simt.lean",
-      "Wrela/Isa/Dataflow.lean",
-      "Wrela/Isa/IsingPbit.lean",
-      "Wrela/Isa/HybridOde.lean",
-      "Wrela/Isa/Spiking.lean",
-      "Wrela/Isa/Quantum.lean",
-      "Wrela/Isa/Rv64A.lean",
-      "Wrela/Isa/Rv64Zbb.lean",
-      "Wrela/Isa/Rv64V.lean",
-      "Wrela/Devices/**",
-      "Wrela/Constitution/UC.lean",
-      "Wrela/Constitution/SecHw.lean",
-      "Wrela/Vocab/Physics.lean",
-      "Wrela/Semantics/Reversible.lean",
-      "Wrela/Semantics/PopulationCrn.lean"
     ]
   },
   "tier_1": {
@@ -76,9 +37,6 @@
     "scrutiny_bar": "high",
     "paths": [
       "runtime/wrela-serve-core/**"
-    ],
-    "transitional_paths": [
-      "crates/wrela-serve/**"
     ]
   },
   "tier_2a": {
@@ -97,14 +55,6 @@
       "stdlib/**",
       "specs/**",
       "docs/**"
-    ],
-    "transitional_paths": [
-      "crates/wrela-dst/**",
-      "crates/wrela-obs/**",
-      "crates/wrela-gate/src/policy.rs",
-      "crates/wrela-gate/src/procgen.rs",
-      "crates/wrela-gate/src/intent.rs",
-      "crates/wrela-cli/src/cmd_intent.rs"
     ]
   },
   "tier_2b": {
@@ -117,10 +67,6 @@
       "scripts/**",
       "lean/ci/**",
       ".audit/**"
-    ],
-    "transitional_paths": [
-      "Wrela/Isa/DiffRunner.lean",
-      "Wrela/All.lean"
     ]
   },
   "tier_3": {
@@ -129,10 +75,6 @@
     "hash_boundary": null,
     "scrutiny_bar": "zero_trust_sandboxed",
     "paths": [
-      "cas_seed/**",
-      ".scratch/**"
-    ],
-    "transitional_paths": [
       "cas_seed/**",
       ".scratch/**"
     ]
@@ -144,9 +86,7 @@
       "reason": "Modifies core_kernel_id, kernel_id.rs, .olean HMAC manifests, or .cas/ receipt schema.",
       "paths": [
         "tcb/wrela-admit/src/kernel_id.rs",
-        "tcb/wrela-admit/src/cas/**",
-        "crates/wrela-gate/src/kernel_id.rs",
-        "crates/wrela-gate/src/cas/**"
+        "tcb/wrela-admit/src/cas/**"
       ]
     },
     {
@@ -156,26 +96,19 @@
       "paths": [
         "lean/core/**",
         "lean/targets/**",
-        "Wrela.lean",
-        "Wrela/**",
         "wrela/**"
-      ],
-      "exclude_paths": [
-        "Wrela/Isa/DiffRunner.lean",
-        "Wrela/All.lean"
       ]
     },
     {
       "id": "rv64_abi_and_sandbox",
       "lane": "lane_d",
-      "reason": "Changes RV64 memory layout, ELF trampoline, bwrap sandbox policy, seccomp filter, or source-to-TLV roundtrip verification.",
+      "reason": "Changes RV64 memory layout, ELF trampoline, bwrap sandbox policy, seccomp filter, or canonical source-to-TLV roundtrip verification.",
       "paths": [
         "tcb/wrela-admit/src/elf.rs",
         "tcb/wrela-admit/src/comparator/**",
-        "tcb/wrela-admit/src/lex_roundtrip.rs",
-        "tcb/wrela-admit/src/main.rs",
-        "crates/wrela-gate/src/elf.rs",
-        "crates/wrela-gate/src/comparator/**"
+        "tcb/wrela-admit/src/canon_roundtrip.rs",
+        "tcb/wrela-admit/src/spec_bind.rs",
+        "tcb/wrela-admit/src/main.rs"
       ]
     },
     {
@@ -183,9 +116,7 @@
       "lane": "lane_d",
       "reason": "Modifies durable outbox.wal commit ordering, capability allowlists, or SECRET_STATE_BASE isolation in Tier 1.",
       "paths": [
-        "runtime/wrela-serve-core/**",
-        "crates/wrela-serve/src/lib.rs",
-        "crates/wrela-serve/src/scrub.rs"
+        "runtime/wrela-serve-core/**"
       ]
     },
     {

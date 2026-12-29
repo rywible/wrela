@@ -12,7 +12,7 @@ use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{CoreKernelId, TargetConeId, validate_target_module_name};
 use crate::sha256::{BehaviorId, DeployId, Digest, Hasher, sha256};
 
-const HEAD_CHECKSUM_DOMAIN: &str = "wrela.cas.head.v1";
+const HEAD_CHECKSUM_DOMAIN: &str = "wrela.cas.head";
 pub const RESERVED_STDLIB_MODULES: &[&str] = &[
     "Init",
     "Std",
@@ -651,7 +651,7 @@ impl MapElitesArchive {
     }
     pub fn to_json(&self) -> JsonValue {
         JsonValue::object(vec![
-            ("schema_version", JsonValue::Uint(2)),
+            ("schema_version", JsonValue::Uint(1)),
             ("kind", JsonValue::from("archive_snapshot")),
             (
                 "cells",
@@ -1142,7 +1142,7 @@ impl fmt::Display for CasError {
                 }
                 write!(
                     f,
-                    "): {reason}. Run `wrela migrate-stdlib-heads` (see docs/MIGRATING_STDLIB_TO_PROOFLIB.md)."
+                    "): {reason}. Recreate the .cas/ store from scratch with canonical admission."
                 )
             }
             Self::MixedHeadKind {
@@ -1173,20 +1173,18 @@ pub enum HeadSlot {
     App(BehaviorId),
     Archive(BehaviorId),
     Refutation(BehaviorId),
-    Lift(BehaviorId),
     Checker(Digest),
     Compiler,
     Stdlib,
     Prooflib,
 }
-impl_str_enum!(InstallKind, "InstallKind", App => "app_head", Archive => "archive_head", Refutation => "refutation_head", Lift => "lift_head", Checker => "checker_head", Compiler => "compiler_head", Stdlib => "stdlib_head", SpecStdlib => "spec_stdlib_head", Prooflib => "prooflib_head");
+impl_str_enum!(InstallKind, "InstallKind", App => "app_head", Archive => "archive_head", Refutation => "refutation_head", Checker => "checker_head", Compiler => "compiler_head", SpecStdlib => "spec_stdlib_head", Prooflib => "prooflib_head");
 impl HeadSlot {
     pub fn kind(&self) -> InstallKind {
         match self {
             Self::App(_) => InstallKind::App,
             Self::Archive(_) => InstallKind::Archive,
             Self::Refutation(_) => InstallKind::Refutation,
-            Self::Lift(_) => InstallKind::Lift,
             Self::Checker(_) => InstallKind::Checker,
             Self::Compiler => InstallKind::Compiler,
             Self::Stdlib => InstallKind::SpecStdlib,
@@ -1198,7 +1196,6 @@ impl HeadSlot {
             Self::App(b) => format!("app/{b}"),
             Self::Archive(b) => format!("archive/{b}"),
             Self::Refutation(b) => format!("refutation/{b}"),
-            Self::Lift(b) => format!("lift/{b}"),
             Self::Checker(d) => format!("checker/{d}"),
             Self::Compiler => "compiler".into(),
             Self::Stdlib => "stdlib".into(),
@@ -1210,7 +1207,6 @@ impl HeadSlot {
             Self::App(b) => PathBuf::from("app").join(b.to_hex()),
             Self::Archive(b) => PathBuf::from("archive").join(b.to_hex()),
             Self::Refutation(b) => PathBuf::from("refutation").join(b.to_hex()),
-            Self::Lift(b) => PathBuf::from("lift").join(b.to_hex()),
             Self::Checker(d) => PathBuf::from("checker").join(d.to_hex()),
             Self::Compiler => PathBuf::from("compiler"),
             Self::Stdlib => PathBuf::from("stdlib"),
@@ -1232,8 +1228,6 @@ impl HeadSlot {
             BehaviorId::from_hex(h).map(Self::Archive).map_err(e)
         } else if let Some(h) = s.strip_prefix("refutation/") {
             BehaviorId::from_hex(h).map(Self::Refutation).map_err(e)
-        } else if let Some(h) = s.strip_prefix("lift/") {
-            BehaviorId::from_hex(h).map(Self::Lift).map_err(e)
         } else if let Some(h) = s.strip_prefix("checker/") {
             Digest::from_hex(h).map(Self::Checker).map_err(e)
         } else {
@@ -1396,7 +1390,7 @@ impl AuthoredProvenance {
     }
 }
 
-impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", RefutationAdmission => "refutation_admission", LiftAdmission => "lift_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", StdlibAdmission => "stdlib_admission", SpecStdlibAdmission => "spec_stdlib_admission", ProoflibAdmission => "prooflib_admission");
+impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", RefutationAdmission => "refutation_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", SpecStdlibAdmission => "spec_stdlib_admission", ProoflibAdmission => "prooflib_admission");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptBody {
     pub schema_version: u64,
@@ -1547,27 +1541,27 @@ impl ReceiptBody {
         match (&source_authority, checker_version, &authored_provenance) {
             (None, None, None) => {}
             (Some(sa), Some(cv), None)
-                if sa == crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY =>
+                if sa == crate::canon_roundtrip::CANONICAL_ONLY_AUTHORITY =>
             {
-                if cv != crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION {
+                if cv != crate::canon_roundtrip::CANON_CHECKER_VERSION {
                     return Err(format!(
                         "unsupported receipt checker_version {cv} (expected {})",
-                        crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION
+                        crate::canon_roundtrip::CANON_CHECKER_VERSION
                     ));
                 }
             }
             (Some(sa), Some(cv), Some(_))
-                if sa == crate::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY =>
+                if sa == crate::canon_roundtrip::AUTHORED_CERTIFIED_AUTHORITY =>
             {
-                if cv != crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION {
+                if cv != crate::canon_roundtrip::CANON_CHECKER_VERSION {
                     return Err(format!(
                         "unsupported receipt checker_version {cv} (expected {})",
-                        crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION
+                        crate::canon_roundtrip::CANON_CHECKER_VERSION
                     ));
                 }
             }
             (Some(sa), Some(_), None)
-                if sa == crate::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY =>
+                if sa == crate::canon_roundtrip::AUTHORED_CERTIFIED_AUTHORITY =>
             {
                 return Err(
                     "receipt_body with source_authority='authored_certified' requires provenance"
@@ -1575,7 +1569,7 @@ impl ReceiptBody {
                 );
             }
             (Some(sa), Some(_), Some(_))
-                if sa == crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY =>
+                if sa == crate::canon_roundtrip::CANONICAL_ONLY_AUTHORITY =>
             {
                 return Err(
                     "receipt_body with source_authority='canonical_only' forbids provenance".into(),
@@ -1584,8 +1578,8 @@ impl ReceiptBody {
             (Some(sa), Some(_), _) => {
                 return Err(format!(
                     "unsupported receipt source_authority '{sa}' (expected '{}' or '{}')",
-                    crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY,
-                    crate::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY
+                    crate::canon_roundtrip::CANONICAL_ONLY_AUTHORITY,
+                    crate::canon_roundtrip::AUTHORED_CERTIFIED_AUTHORITY
                 ));
             }
             _ => {
@@ -1773,263 +1767,10 @@ impl AdmissionReceipt {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StdlibModuleEntry {
-    pub module_name: String,
-    pub source_digest: Digest,
-    pub olean_digest: Digest,
-    pub export_digest: Digest,
-    pub const_names: Vec<String>,
-    pub deps: Vec<String>,
-    pub library_size: u64,
-}
-impl StdlibModuleEntry {
-    pub fn to_json(&self) -> JsonValue {
-        let (mut cs, mut ds) = (self.const_names.clone(), self.deps.clone());
-        cs.sort();
-        cs.dedup();
-        ds.sort();
-        ds.dedup();
-        JsonValue::object(vec![
-            ("module_name", JsonValue::from(self.module_name.as_str())),
-            ("source_digest", JsonValue::Str(self.source_digest.to_hex())),
-            ("olean_digest", JsonValue::Str(self.olean_digest.to_hex())),
-            ("export_digest", JsonValue::Str(self.export_digest.to_hex())),
-            (
-                "const_names",
-                JsonValue::Array(cs.into_iter().map(JsonValue::Str).collect()),
-            ),
-            (
-                "deps",
-                JsonValue::Array(ds.into_iter().map(JsonValue::Str).collect()),
-            ),
-            ("library_size", JsonValue::Uint(self.library_size)),
-        ])
-    }
-    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
-        Ok(Self {
-            module_name: v.req_str("module_name")?.into(),
-            source_digest: req_dig(v, "source_digest")?,
-            olean_digest: req_dig(v, "olean_digest")?,
-            export_digest: req_dig(v, "export_digest")?,
-            const_names: parse_str_vec(v, "const_names")?,
-            deps: parse_str_vec(v, "deps")?,
-            library_size: v.req_u64("library_size")?,
-        })
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StdlibManifest {
-    pub schema_version: u64,
-    pub modules: Vec<StdlibModuleEntry>,
-    pub spec_behavior_ids: Vec<BehaviorId>,
-    pub mdl_before_total: u64,
-    pub mdl_after_total: u64,
-    pub mdl_saved_units: u64,
-}
-impl StdlibManifest {
-    pub fn validate_dag(&self) -> Result<(), String> {
-        if self.modules.is_empty() {
-            return Err("StdlibManifest must contain at least one module".into());
-        }
-        let mut seen = BTreeSet::new();
-        for m in &self.modules {
-            validate_stdlib_module_name(&m.module_name)?;
-            for dep in &m.deps {
-                if !seen.contains(dep.as_str()) {
-                    return Err(format!(
-                        "StdlibManifest DAG violation: '{}' depends on '{dep}'",
-                        m.module_name
-                    ));
-                }
-            }
-            if !seen.insert(m.module_name.as_str()) {
-                return Err(format!("duplicate stdlib module '{}'", m.module_name));
-            }
-        }
-        Ok(())
-    }
-    pub fn all_const_names(&self) -> Vec<String> {
-        self.modules
-            .iter()
-            .flat_map(|m| m.const_names.iter().cloned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-    pub fn non_export_blob_digests(&self) -> Vec<Digest> {
-        self.modules
-            .iter()
-            .flat_map(|m| [m.source_digest, m.olean_digest])
-            .collect()
-    }
-    pub fn export_blob_digests(&self) -> Vec<Digest> {
-        self.modules.iter().map(|m| m.export_digest).collect()
-    }
-    pub fn to_json(&self) -> JsonValue {
-        let mut ids = self.spec_behavior_ids.clone();
-        ids.sort();
-        ids.dedup();
-        JsonValue::object(vec![
-            ("record_type", JsonValue::from("stdlib_manifest")),
-            ("schema_version", JsonValue::Uint(self.schema_version)),
-            (
-                "modules",
-                JsonValue::Array(
-                    self.modules
-                        .iter()
-                        .map(StdlibModuleEntry::to_json)
-                        .collect(),
-                ),
-            ),
-            (
-                "spec_behavior_ids",
-                JsonValue::Array(
-                    ids.into_iter()
-                        .map(|b| JsonValue::Str(b.to_hex()))
-                        .collect(),
-                ),
-            ),
-            ("mdl_before_total", JsonValue::Uint(self.mdl_before_total)),
-            ("mdl_after_total", JsonValue::Uint(self.mdl_after_total)),
-            ("mdl_saved_units", JsonValue::Uint(self.mdl_saved_units)),
-        ])
-    }
-    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
-        if v.req_str("record_type")? != "stdlib_manifest" {
-            return Err("not a stdlib_manifest".into());
-        }
-        let modules = v
-            .req_array("modules")?
-            .iter()
-            .map(StdlibModuleEntry::from_json)
-            .collect::<Result<_, _>>()?;
-        let spec_behavior_ids = parse_str_vec(v, "spec_behavior_ids")?
-            .into_iter()
-            .map(|s| BehaviorId::from_hex(&s).map_err(|e| e.to_string()))
-            .collect::<Result<_, _>>()?;
-        let m = Self {
-            schema_version: v.req_u64("schema_version")?,
-            modules,
-            spec_behavior_ids,
-            mdl_before_total: v.req_u64("mdl_before_total")?,
-            mdl_after_total: v.req_u64("mdl_after_total")?,
-            mdl_saved_units: v.req_u64("mdl_saved_units")?,
-        };
-        m.validate_dag()?;
-        Ok(m)
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiftReceipt {
-    pub schema_version: u64,
-    pub behavior_id: BehaviorId,
-    pub source_receipt_id: Digest,
-    pub source_core_kernel_id: CoreKernelId,
-    pub source_target_cone_id: TargetConeId,
-    pub target_core_kernel_id: CoreKernelId,
-    pub target_cone_id: TargetConeId,
-    pub bin_digest: Digest,
-    pub cost_bound: CostBound,
-    pub lift_challenge_export_digest: Digest,
-    pub lift_proof_export_digest: Digest,
-    pub lift_solution_source_digest: Digest,
-}
-impl LiftReceipt {
-    pub fn canonical_json_bytes(&self) -> Vec<u8> {
-        self.to_json().to_canonical_string().into_bytes()
-    }
-    pub fn digest(&self) -> Digest {
-        sha256(&self.canonical_json_bytes())
-    }
-    pub fn export_object_digests(&self) -> [Digest; 2] {
-        [
-            self.lift_challenge_export_digest,
-            self.lift_proof_export_digest,
-        ]
-    }
-    pub fn non_export_object_digests(&self) -> [Digest; 3] {
-        [
-            self.source_receipt_id,
-            self.bin_digest,
-            self.lift_solution_source_digest,
-        ]
-    }
-    pub fn to_json(&self) -> JsonValue {
-        JsonValue::object(vec![
-            ("record_type", JsonValue::from("lift_receipt")),
-            ("schema_version", JsonValue::Uint(self.schema_version)),
-            ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
-            (
-                "source_receipt_id",
-                JsonValue::Str(self.source_receipt_id.to_hex()),
-            ),
-            (
-                "source_core_kernel_id",
-                JsonValue::Str(self.source_core_kernel_id.to_hex()),
-            ),
-            (
-                "source_target_cone_id",
-                JsonValue::Str(self.source_target_cone_id.to_hex()),
-            ),
-            (
-                "target_core_kernel_id",
-                JsonValue::Str(self.target_core_kernel_id.to_hex()),
-            ),
-            (
-                "target_cone_id",
-                JsonValue::Str(self.target_cone_id.to_hex()),
-            ),
-            ("bin_digest", JsonValue::Str(self.bin_digest.to_hex())),
-            ("cost_bound_csv", JsonValue::Str(self.cost_bound.to_csv())),
-            (
-                "lift_challenge_export_digest",
-                JsonValue::Str(self.lift_challenge_export_digest.to_hex()),
-            ),
-            (
-                "lift_proof_export_digest",
-                JsonValue::Str(self.lift_proof_export_digest.to_hex()),
-            ),
-            (
-                "lift_solution_source_digest",
-                JsonValue::Str(self.lift_solution_source_digest.to_hex()),
-            ),
-        ])
-    }
-    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
-        if v.req_str("record_type")? != "lift_receipt" {
-            return Err("not a lift_receipt".into());
-        }
-        Ok(Self {
-            schema_version: v.req_u64("schema_version")?,
-            behavior_id: BehaviorId::new(req_dig(v, "behavior_id")?),
-            source_receipt_id: req_dig(v, "source_receipt_id")?,
-            source_core_kernel_id: CoreKernelId::new(req_dig(v, "source_core_kernel_id")?),
-            source_target_cone_id: TargetConeId::new(req_dig(v, "source_target_cone_id")?),
-            target_core_kernel_id: CoreKernelId::new(req_dig(v, "target_core_kernel_id")?),
-            target_cone_id: TargetConeId::new(req_dig(v, "target_cone_id")?),
-            bin_digest: req_dig(v, "bin_digest")?,
-            cost_bound: CostBound::parse(v.req_str("cost_bound_csv")?)?,
-            lift_challenge_export_digest: req_dig(v, "lift_challenge_export_digest")?,
-            lift_proof_export_digest: req_dig(v, "lift_proof_export_digest")?,
-            lift_solution_source_digest: req_dig(v, "lift_solution_source_digest")?,
-        })
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedExecutable {
     pub receipt: AdmissionReceipt,
     pub record_digest: Digest,
     pub lineage_len: usize,
-    pub bin_bytes: Vec<u8>,
-    pub words: Vec<u32>,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedLiftRecord {
-    pub record_digest: Digest,
-    pub lineage_len: usize,
-    pub receipt: AdmissionReceipt,
-    pub lift_manifest: LiftReceipt,
-    pub source_receipt: AdmissionReceipt,
     pub bin_bytes: Vec<u8>,
     pub words: Vec<u32>,
 }

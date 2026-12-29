@@ -1,5 +1,5 @@
 {
-  "schema_kind": "wrela.stdlib_source_manifest.v1",
+  "schema_kind": "wrela.stdlib_source_manifest",
   "schema_version": 1,
   "author": "wrela-official",
   "origin": "stdlib/",

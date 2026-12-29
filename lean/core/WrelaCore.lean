@@ -8,5 +8,5 @@ import WrelaCore.Core.Refinement
 import WrelaCore.Core.BoundedValues
 import WrelaCore.Core.LeastFixedPoint
 import WrelaCore.Core.TracesAndDist
-import WrelaCore.Core.CanonicalV4
+import WrelaCore.Core.Canonical
 import WrelaCore.Core.ElaborationWitness

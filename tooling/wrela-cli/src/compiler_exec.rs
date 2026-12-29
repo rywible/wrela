@@ -16,8 +16,7 @@ use wrela_admit::elf::{
     run_compiler_qemu, run_machine_qemu, run_pure_qemu, run_pure_qemu_v2,
 };
 use wrela_admit::json::JsonValue;
-use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
-use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id, to_admit_digest};
+use wrela_admit::kernel_id::core_kernel_identity_digest;
 use wrela_policy::cas_admin::{ActiveCompiler, CasAdminExt, VerifiedCompilerRecord};
 use wrela_policy::challenge::{BWRAP_TMPFS_SIZE_BYTES, wait_with_timeout};
 use wrela_policy::procgen::{
@@ -30,11 +29,10 @@ use wrela_policy::scratch::{
 };
 use wrela_spec::{AxisBound, CheckedSpec, CostBound, MAX_PROGRAM_WORDS, encode_spec_wire, sha256};
 
-use crate::admit_exec::admit_stage2_app_via_admit;
 use crate::cli::{
-    ParsedFlags, find_on_path, load_and_check_spec, min_n_for_spec, next_tmp_seq, parse_u64_token,
-    reject_path_overlapping_any_cas, reject_v3_behavior_for_v2_only_path,
-    representative_n_for_spec, resolve_cas_store, resolve_repo_root, verify_kernel_id_unchanged,
+    ParsedFlags, find_on_path, load_and_check_spec, next_tmp_seq, parse_u64_token,
+    reject_path_overlapping_any_cas, resolve_cas_store, resolve_repo_root,
+    verify_kernel_id_unchanged,
 };
 use crate::{admit_internal, resolve_composition_style};
 
@@ -508,12 +506,16 @@ fn compile_spec_via_verified_stage2_qemu(
 
 fn compile_with_verified_stage2(
     f: &ParsedFlags,
-    spec_bytes: &[u8],
     checked: &CheckedSpec,
     cas: &CasStore,
     root: &Path,
 ) -> Result<(), String> {
-    reject_v3_behavior_for_v2_only_path(checked, "compile")?;
+    if f.flag_bool("--admit") || f.flag_bool("--promote") {
+        return Err(
+            "legacy wire Stage-2 --admit/--promote was retired; use `wrela admit` for 6-kernel canonical admission"
+                .to_string(),
+        );
+    }
 
     let kernel_id = core_kernel_identity_digest(root).map_err(|e| e.to_string())?;
     let comp = cas
@@ -524,7 +526,7 @@ fn compile_with_verified_stage2(
     let out_bin_bytes = encode_program_bytes(&out_words);
     let bin_digest = sha256(&out_bin_bytes);
 
-    // Check TOCTOU TCB kernel_id drift STRICTLY BEFORE writing to `--out` OR mutating `.cas/`!
+    // Check TOCTOU TCB kernel_id drift STRICTLY BEFORE writing to `--out`!
     verify_kernel_id_unchanged(root, kernel_id)?;
 
     let mut written_out_dir: Option<PathBuf> = None;
@@ -572,37 +574,9 @@ fn compile_with_verified_stage2(
         written_bin_path = Some(bin_path);
     }
 
-    let should_admit = f.flag_bool("--admit") || f.flag_bool("--promote");
     let composition_style = resolve_composition_style(&checked.lowered, None)?;
     let niche = classify_rv64_niche(&out_words, false, composition_style);
     let checker_mode = format!("compiler:{}", comp.receipt.body.bin_digest);
-
-    let outcome = if should_admit {
-        let spec_wire = encode_spec_wire(&checked.lowered);
-        let out = admit_stage2_app_via_admit(
-            root,
-            cas.root(),
-            spec_bytes,
-            checked,
-            &spec_wire,
-            to_admit_behavior_id(checked.behavior_id),
-            to_admit_deploy_id(checked.deploy_id),
-            min_n_for_spec(checked),
-            representative_n_for_spec(checked),
-            composition_style,
-            f.flag_bool("--promote"),
-            f.flag_bool("--strict-5d"),
-        )?;
-        if out.bin_digest != to_admit_digest(bin_digest) {
-            return Err(format!(
-                "Stage-2 compiler determinism mismatch: local bin {} != admitted bin {}",
-                bin_digest, out.bin_digest
-            ));
-        }
-        Some(out)
-    } else {
-        None
-    };
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
@@ -629,38 +603,17 @@ fn compile_with_verified_stage2(
             ),
             ("checker_mode", JsonValue::Str(checker_mode)),
             ("per_program_lean_invoked", JsonValue::Bool(false)),
-            ("admitted", JsonValue::Bool(outcome.is_some())),
-            (
-                "receipt_id",
-                match &outcome {
-                    Some(o) => JsonValue::Str(o.receipt_id.to_hex()),
-                    None => JsonValue::Null,
-                },
-            ),
+            ("admitted", JsonValue::Bool(false)),
+            ("receipt_id", JsonValue::Null),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
             ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
             ("bin_digest", JsonValue::Str(bin_digest.to_hex())),
             ("word_count", JsonValue::from(out_words.len())),
             ("cost_bound", JsonValue::Str(out_bound.to_csv())),
             ("wall_time_ms", JsonValue::Uint(wall_ms)),
-            (
-                "was_genesis",
-                JsonValue::Bool(outcome.as_ref().is_some_and(|o| o.was_genesis)),
-            ),
-            (
-                "promoted_head_record",
-                match outcome.as_ref().and_then(|o| o.promoted_head_record) {
-                    Some(d) => JsonValue::Str(d.to_hex()),
-                    None => JsonValue::Null,
-                },
-            ),
-            (
-                "archive_outcome",
-                match &outcome {
-                    Some(o) => JsonValue::from(o.archive_outcome.as_str()),
-                    None => JsonValue::Null,
-                },
-            ),
+            ("was_genesis", JsonValue::Bool(false)),
+            ("promoted_head_record", JsonValue::Null),
+            ("archive_outcome", JsonValue::Null),
             ("niche", niche.to_json()),
             (
                 "out_dir",
@@ -678,23 +631,9 @@ fn compile_with_verified_stage2(
             ),
         ]);
         println!("{}", out.to_pretty_string());
-    } else if let Some(ref o) = outcome {
-        println!(
-            "Stage-2 compiled & admitted '{}' ({}) via verified compiler '{}' -> receipt {} ({} words, cost={}, {}ms, zero per-program Lean)",
-            checked.name(),
-            checked.behavior_id,
-            comp.name,
-            o.receipt_id,
-            out_words.len(),
-            out_bound.to_csv(),
-            wall_ms
-        );
-        if let Some(rec) = o.promoted_head_record {
-            println!("Active verified head updated: {rec}");
-        }
     } else {
         println!(
-            "Stage-2 compiled '{}' ({}) via verified compiler '{}' ({} words, cost={}, {}ms, not admitted; pass --admit or --promote to write to .cas/)",
+            "Stage-2 compiled '{}' ({}) via verified compiler '{}' ({} words, cost={}, {}ms)",
             checked.name(),
             checked.behavior_id,
             comp.name,
@@ -739,13 +678,13 @@ pub fn cmd_compile(args: &[String]) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let spec_path = Path::new(spec_arg);
-    let (spec_bytes, checked) = load_and_check_spec(spec_path, &root)?;
+    let (_, checked) = load_and_check_spec(spec_path, &root)?;
 
     // When no external Stage-1 `--compiler` is passed, execute the formally verified Stage-2
     // RV64IM compiler (`C.bin`) from `.cas/heads/compiler` directly on `encode_spec_wire` via
-    // sandboxed QEMU (admitting into `.cas/` iff `--admit` or `--promote` is requested).
+    // sandboxed QEMU.
     if f.flag_str("--compiler").is_none() {
-        return compile_with_verified_stage2(&f, &spec_bytes, &checked, &cas, &root);
+        return compile_with_verified_stage2(&f, &checked, &cas, &root);
     }
 
     if f.flag_bool("--admit") || f.flag_bool("--promote") || f.flag_bool("--strict-5d") {
@@ -949,10 +888,7 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
 
     enum EvalCompilerTarget {
         ExternalStage1(MaterializedCompiler),
-        VerifiedStage2 {
-            comp: Box<VerifiedCompilerRecord>,
-            kernel_id: CoreKernelId,
-        },
+        VerifiedStage2 { comp: Box<VerifiedCompilerRecord> },
     }
 
     let target = match f.flag_str("--compiler") {
@@ -966,7 +902,6 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             EvalCompilerTarget::VerifiedStage2 {
                 comp: Box::new(comp),
-                kernel_id,
             }
         }
     };
@@ -1144,28 +1079,15 @@ pub fn cmd_eval_compiler(args: &[String]) -> Result<(), String> {
                         let test_inputs = generate_pure_test_inputs(min_len, max_len, test_seed);
 
                         let cases_checked = match target_ref {
-                            EvalCompilerTarget::VerifiedStage2 { comp, kernel_id } => {
+                            EvalCompilerTarget::VerifiedStage2 { comp } => {
                                 let (words, _out_bound, _comp_wall_ms) =
                                     compile_spec_via_verified_stage2_qemu(comp, &checked)?;
                                 let n_cases = eval_fn_ref(generated, &words, &test_inputs)?;
                                 if do_admit {
-                                    verify_kernel_id_unchanged(root_ref, *kernel_id)?;
-                                    let spec_wire = encode_spec_wire(&checked.lowered);
-                                    let style = resolve_composition_style(&checked.lowered, None)?;
-                                    let _ = admit_stage2_app_via_admit(
-                                        root_ref,
-                                        cas_ref.root(),
-                                        generated.source.as_bytes(),
-                                        &checked,
-                                        &spec_wire,
-                                        to_admit_behavior_id(checked.behavior_id),
-                                        to_admit_deploy_id(checked.deploy_id),
-                                        min_n_for_spec(&checked),
-                                        representative_n_for_spec(&checked),
-                                        style,
-                                        false,
-                                        false,
-                                    )?;
+                                    return Err(
+                                        "legacy wire Stage-2 --admit was retired; use `wrela admit` for canonical 6-kernel admission"
+                                            .to_string(),
+                                    );
                                 }
                                 n_cases
                             }

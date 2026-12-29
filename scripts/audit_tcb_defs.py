@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic Lean 4 TCB definition and signature auditor for Wrela.
 
-Auto-detects pre-split (`Wrela/` excluding `Wrela/Isa/DiffRunner.lean`) vs
-post-split (`lean/core/` and `lean/targets/`), accurately strips nested Lean
-block comments (`/- ... -/`) and line comments (`-- ...`), and extracts every
-top-level `def`, `structure`, `inductive`, `abbrev`, `opaque`, `axiom`, and
-`theorem` declaration into deterministic sorted JSON.
+Audits the split `lean/core/` and `lean/targets/` trust tiers, accurately strips
+nested Lean block comments (`/- ... -/`) and line comments (`-- ...`), and
+extracts every top-level `def`, `structure`, `inductive`, `abbrev`, `opaque`,
+`axiom`, and `theorem` declaration into deterministic sorted JSON.
 """
 
 from __future__ import annotations
@@ -19,23 +18,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 sys.dont_write_bytecode = True
-
-PRE_SPLIT_CORE_FILES = frozenset(
-    {
-        "Wrela/Isa/Rv64.lean",
-        "Wrela/Semantics.lean",
-        "Wrela/Constitution/Defaults.lean",
-        "Wrela/Constitution/Bridge.lean",
-        "Wrela/Core/DataAndStreams.lean",
-        "Wrela/Core/RelationsAndOwnership.lean",
-        "Wrela/Core/HyperProbReflect.lean",
-        "Wrela/Constitution/Lift.lean",
-        "Wrela/Constitution/SpecBridge.lean",
-        "Wrela/Constitution/V3Semantics.lean",
-    }
-)
-
-PRE_SPLIT_EXCLUDED = frozenset({"Wrela/Isa/DiffRunner.lean"})
 
 NON_THEOREM_KINDS = frozenset(
     {"def", "structure", "inductive", "abbrev", "opaque", "axiom"}
@@ -321,10 +303,9 @@ def audit_lean_file(lean_path: Path, rel_path: str) -> List[Dict[str, Any]]:
 
 
 def discover_lean_files(repo_root: Path, tier: str = "all") -> Tuple[str, List[Tuple[Path, str]]]:
-    """Auto-detect pre-split vs post-split layout and return sorted `(abs_path, rel_path)` pairs."""
+    """Discover Lean files under `lean/core/` and `lean/targets/` and return sorted `(abs_path, rel_path)` pairs."""
     core_dir = repo_root / "lean" / "core"
     targets_dir = repo_root / "lean" / "targets"
-    mono_dir = repo_root / "Wrela"
 
     if core_dir.is_dir():
         layout = "split"
@@ -335,21 +316,6 @@ def discover_lean_files(repo_root: Path, tier: str = "all") -> Tuple[str, List[T
         if tier in ("all", "targets") and targets_dir.is_dir():
             for p in sorted(targets_dir.rglob("*.lean")):
                 found.append((p, p.relative_to(repo_root).as_posix()))
-        found.sort(key=lambda pair: pair[1])
-        return layout, found
-
-    if mono_dir.is_dir():
-        layout = "monolithic"
-        found = []
-        for p in sorted(mono_dir.rglob("*.lean")):
-            rel = p.relative_to(repo_root).as_posix()
-            if rel in PRE_SPLIT_EXCLUDED:
-                continue
-            if tier == "core" and rel not in PRE_SPLIT_CORE_FILES:
-                continue
-            if tier == "targets" and (rel in PRE_SPLIT_CORE_FILES or rel == "Wrela/All.lean"):
-                continue
-            found.append((p, rel))
         found.sort(key=lambda pair: pair[1])
         return layout, found
 

@@ -49,7 +49,7 @@ MAX_KERNEL_CAPTURE_BYTES = 32 * 1024 * 1024
 
 
 def should_skip_lake_build() -> bool:
-    """Return True when the caller (e.g., verify.sh Phase 0) already built Lean targets."""
+    """Return True when the caller (e.g., verify.sh upfront build) already built Lean targets."""
     return os.environ.get("WRELA_SKIP_LAKE_BUILD", "0") == "1"
 
 

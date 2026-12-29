@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Tier 2A Wrela CLI crate delegating mathematical admission, refutation, lifting,
-//! stdlib verification, and `try-proof` strictly to the adjacent Tier 0A `wrela-admit` binary.
+//! Tier 2A Wrela CLI crate delegating mathematical admission, stdlib verification,
+//! and `try-proof` strictly to the adjacent Tier 0A `wrela-admit` binary.
 //!
-//! Strictly EXCLUDED from `core_kernel_id` (`wrela.kernel_id.v4`).
+//! Strictly EXCLUDED from `core_kernel_id` (`wrela.kernel_id`).
 
 pub mod admit_exec;
 pub mod cli;
@@ -21,9 +21,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wrela_admit::cas::{
-    CasError, CasStore, CompositionStyle, HeadSlot, InstallKind, InstallRecord, IsaProfile,
-    LiftReceipt, ProoflibManifest, ReceiptKind, SpecStdlibManifest, StdlibHeadStatus,
-    StdlibManifest, find_zstd_bin, is_zstd_bytes, zstd_decompress,
+    CasError, CasStore, CompositionStyle, HeadSlot, InstallRecord, IsaProfile, ProoflibManifest,
+    SpecStdlibManifest, find_zstd_bin, is_zstd_bytes, zstd_decompress,
 };
 use wrela_admit::elf::{
     EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
@@ -44,8 +43,7 @@ use wrela_policy::bridge::{
 };
 use wrela_policy::cas_admin::{CasAdminExt, VerifiedCompilerManifest};
 use wrela_policy::challenge::{
-    BWRAP_TMPFS_SIZE_BYTES, CheckerMode, StdlibMount, collect_stdlib_sources,
-    encode_checker_payload, verify_checker_mode, wait_with_timeout,
+    BWRAP_TMPFS_SIZE_BYTES, StdlibMount, collect_stdlib_sources, wait_with_timeout,
 };
 use wrela_policy::policy::evaluate_critic_eval_json;
 use wrela_policy::scratch::TempDirGuard;
@@ -68,18 +66,15 @@ use crate::admit_exec::{
     run_wrela_admit_json, sync_oleans_via_admit, try_proof_via_admit, verify_stdlib_via_admit,
 };
 use crate::cli::{
-    ParsedFlags, enforce_target_isa_on_v2, find_on_path, load_and_check_spec,
-    materialize_verified_prooflib_mounts, min_n_for_spec, parse_pure_arrays_from_flags,
-    parse_pure_scalars_from_flags, parse_three_args, parse_u64_csv, parse_u64_token, print_help,
-    read_defaults_bytes, reject_path_overlapping_any_cas, reject_unlowered_v3_behavior,
-    reject_unverified_v3_deploy_clauses_on_v2, reject_v3_behavior_for_v2_only_path,
-    representative_n_for_spec, resolve_cas_store, resolve_repo_root, spec_allows_zkr,
+    ParsedFlags, find_on_path, load_and_check_spec, materialize_verified_prooflib_mounts,
+    parse_pure_arrays_from_flags, parse_pure_scalars_from_flags, parse_three_args, parse_u64_csv,
+    parse_u64_token, print_help, read_defaults_bytes, reject_path_overlapping_any_cas,
+    resolve_cas_store, resolve_repo_root, resolve_spec_ids, spec_allows_zkr,
 };
-use crate::cmd_distill::{cmd_distill, cmd_migrate_stdlib_heads, cmd_prooflib, cmd_stdlib};
+use crate::cmd_distill::{cmd_distill, cmd_prooflib, cmd_stdlib};
 use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
 use crate::cmd_lifecycle::{
-    cmd_admit_compiler, cmd_lift_receipt, cmd_refute, extended_spec_kind_str, spec_v3_meta_to_json,
-    validate_stage2_cost_ceiling,
+    cmd_admit_compiler, extended_spec_kind_str, spec_ext_meta_to_json, validate_stage2_cost_ceiling,
 };
 use crate::compiler_exec::{canonicalize_or_abs, cmd_compile, cmd_eval_compiler};
 
@@ -111,8 +106,6 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "admit" => cmd_admit(rest),
         "admit-checker" => cmd_admit_checker(rest),
         "admit-compiler" => cmd_admit_compiler(rest),
-        "refute" => cmd_refute(rest),
-        "lift-receipt" => cmd_lift_receipt(rest),
         "promote" => cmd_promote(rest),
         "run" => cmd_run(rest),
         "serve" => cmd_serve(rest),
@@ -125,7 +118,6 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "distill" => cmd_distill(rest),
         "prooflib" => cmd_prooflib(rest),
         "stdlib" => cmd_stdlib(rest),
-        "migrate-stdlib-heads" => cmd_migrate_stdlib_heads(rest),
         "eval-compiler" => cmd_eval_compiler(rest),
         "gc" => cmd_gc(rest),
         "recover" => cmd_recover(rest),
@@ -175,13 +167,10 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
     let spec_path = Path::new(spec_arg);
     let raw_spec = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
-    if wrela_spec::canonical_v4::is_canonical_v4_source(&raw_spec) {
+    if wrela_spec::canonical::is_canonical_source(&raw_spec) {
         let defaults_bytes = read_defaults_bytes(&root)?;
-        let checked =
-            wrela_spec::canonical_v4::check_canonical_v4_bytes(&raw_spec, &defaults_bytes, &[])
-                .map_err(|e| {
-                    format!("canonical_v4 check failed for {}: {e}", spec_path.display())
-                })?;
+        let checked = wrela_spec::canonical::check_canonical_bytes(&raw_spec, &defaults_bytes, &[])
+            .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
         let has_deploy = checked.bundle.deploy.is_some();
         let target = checked
             .bundle
@@ -261,7 +250,7 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
         }
         Some(AuditZoom::Full) | None => checked.english_audit.clone(),
     };
-    let v3_meta_json = spec_v3_meta_to_json(&checked.v3_meta);
+    let ext_meta_json = spec_ext_meta_to_json(&checked.v3_meta);
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
@@ -281,7 +270,7 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
             ("zoom", JsonValue::from(zoom_label)),
             ("lowered_lean", JsonValue::Str(lowered_lean)),
             ("english_audit", JsonValue::Str(audit_text)),
-            ("v3_metadata", v3_meta_json),
+            ("ext_metadata", ext_meta_json),
         ]);
         println!("{}", out.to_pretty_string());
     } else {
@@ -290,7 +279,7 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
         println!("DeployId:    {}", checked.deploy_id);
         if checked.v3_meta.is_v3_plus {
             println!(
-                "V3Metadata:  kind={} target={} secrets={} vocabs={} critic={} hyper={}",
+                "ExtMetadata: kind={} target={} secrets={} vocabs={} critic={} hyper={}",
                 extended_spec_kind_str(checked.v3_meta.spec_kind),
                 checked.v3_meta.target_isa.as_deref().unwrap_or("default"),
                 checked.v3_meta.secret_fields.len(),
@@ -353,12 +342,12 @@ fn read_defaults_or_embedded(root_flag: Option<&str>) -> Result<Vec<u8>, String>
             cur = dir.parent();
         }
     }
-    Ok(wrela_spec::authoring_v4::EMBEDDED_DEFAULTS_WRELA.to_vec())
+    Ok(wrela_spec::authoring::EMBEDDED_DEFAULTS_WRELA.to_vec())
 }
 
 fn write_expanded_bundle_dir(
     out_dir: &Path,
-    exp: &wrela_spec::authoring_v4::ExpandedSpec,
+    exp: &wrela_spec::authoring::ExpandedSpec,
 ) -> Result<(), String> {
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed to create --out-dir {}: {e}", out_dir.display()))?;
@@ -408,12 +397,12 @@ fn cmd_expand(args: &[String]) -> Result<(), String> {
     let stdlib_dir = resolve_optional_stdlib_dir(f.flag_str("--stdlib-dir"), f.flag_str("--root"))?;
     let defaults_bytes = read_defaults_or_embedded(f.flag_str("--root"))?;
 
-    let opts = wrela_spec::authoring_v4::ExpandOptions {
+    let opts = wrela_spec::authoring::ExpandOptions {
         stdlib_dir: stdlib_dir.as_deref(),
         defaults_bytes: Some(&defaults_bytes),
         explicit_packages: std::collections::BTreeMap::new(),
     };
-    let expanded_all = wrela_spec::authoring_v4::expand_authoring_v4_all(&raw_spec, &opts)
+    let expanded_all = wrela_spec::authoring::expand_authoring_all(&raw_spec, &opts)
         .map_err(|e| format!("expand failed for {}: {e}", spec_path.display()))?;
 
     if let Some(out_s) = f.flag_str("--out-dir") {
@@ -546,20 +535,15 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
             .flag_str("--stdlib-dir")
             .map(PathBuf::from)
             .or_else(|| default_stdlib.is_dir().then_some(default_stdlib));
-        let opts = wrela_spec::authoring_v4::ExpandOptions {
+        let opts = wrela_spec::authoring::ExpandOptions {
             stdlib_dir: stdlib_dir_buf.as_deref(),
             defaults_bytes: Some(&defaults_bytes),
             explicit_packages: std::collections::BTreeMap::new(),
         };
-        let exp =
-            wrela_spec::authoring_v4::expand_authoring_v4(&authored_bytes, &opts).map_err(|e| {
-                format!(
-                    "authored v4 expansion failed for {}: {e}",
-                    auth_path.display()
-                )
-            })?;
-        let bundle = wrela_spec::canonical_v4::parse_canonical_v4(exp.canonical_source.as_bytes())
-            .map_err(|e| format!("expanded canonical_v4 parse failed: {e}"))?;
+        let exp = wrela_spec::authoring::expand_authoring(&authored_bytes, &opts)
+            .map_err(|e| format!("authored expansion failed for {}: {e}", auth_path.display()))?;
+        let bundle = wrela_spec::canonical::parse_canonical(exp.canonical_source.as_bytes())
+            .map_err(|e| format!("expanded canonical parse failed: {e}"))?;
         let allow_zkr = bundle
             .deploy
             .as_ref()
@@ -577,7 +561,7 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
         };
         let challenge_lean = exp
             .emit_authored_challenge_lean(&authored_bytes, &words, &cost_bound, min_n, max_n)
-            .map_err(|e| format!("failed to emit authored v4 Challenge.lean: {e}"))?;
+            .map_err(|e| format!("failed to emit authored Challenge.lean: {e}"))?;
         let ch_sha = sha256(challenge_lean.as_bytes());
         if let Some(out_p) = f.flag_str("--out") {
             fs::write(out_p, &challenge_lean)
@@ -620,7 +604,7 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
                 ("spec_version", JsonValue::from(exp.spec_version)),
                 (
                     "source_authority",
-                    JsonValue::from(wrela_admit::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY),
+                    JsonValue::from(wrela_admit::canon_roundtrip::AUTHORED_CERTIFIED_AUTHORITY),
                 ),
                 ("authored_certified", JsonValue::Bool(true)),
                 ("checker_version", JsonValue::Uint(exp.checker_version)),
@@ -639,7 +623,7 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
             println!("{}", JsonValue::object(fields).to_pretty_string());
         } else if let Some(out_p) = f.flag_str("--out") {
             println!(
-                "Emitted authored v4 Challenge.lean to {out_p} (spec={}, source_authority=authored_certified, BehaviorId={}, DeployId={}, witness_digest={})",
+                "Emitted authored Challenge.lean to {out_p} (spec={}, source_authority=authored_certified, BehaviorId={}, DeployId={}, witness_digest={})",
                 exp.name, exp.behavior_id, exp.deploy_id, exp.derivation.witness_digest
             );
         } else {
@@ -668,120 +652,75 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
     let raw_spec = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
 
-    if wrela_spec::canonical_v4::is_canonical_v4_source(&raw_spec) {
-        let defaults_bytes = read_defaults_bytes(&root)?;
-        let checked =
-            wrela_spec::canonical_v4::check_canonical_v4_bytes(&raw_spec, &defaults_bytes, &[])
-                .map_err(|e| {
-                    format!("canonical_v4 check failed for {}: {e}", spec_path.display())
-                })?;
-        let allow_zkr = checked
-            .bundle
-            .deploy
-            .as_ref()
-            .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
-        let (_, words) =
-            read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
-        let min_n = match f.flag_str("--min-n") {
-            Some(s) => parse_u64_token(s)?,
-            None => checked.min_n,
-        };
-        let max_n = match f.flag_str("--max-n") {
-            Some(s) => parse_u64_token(s)?,
-            None => checked.max_n,
-        };
-        if min_n > max_n {
-            return Err(format!(
-                "invalid size range for canonical_v4 spec '{}': --min-n ({min_n}) > --max-n ({max_n})",
-                checked.name()
-            ));
-        }
-        if min_n > checked.min_n || max_n < checked.max_n {
-            return Err(format!(
-                "canonical_v4 size range ({min_n}..={max_n}) does not cover required behavior size range ({}..={}) for '{}'",
-                checked.min_n,
-                checked.max_n,
-                checked.name()
-            ));
-        }
-        let challenge_lean = checked
-            .emit_challenge_lean(&words, &cost_bound, min_n, max_n)
-            .map_err(|e| format!("failed to emit canonical_v4 Challenge.lean: {e}"))?;
-        let ch_sha = sha256(challenge_lean.as_bytes());
-        if let Some(out_p) = f.flag_str("--out") {
-            fs::write(out_p, &challenge_lean)
-                .map_err(|e| format!("failed to write --out '{out_p}': {e}"))?;
-        }
-        if let Some(beh_p) = f.flag_str("--behavior-tlv-out") {
-            fs::write(beh_p, &checked.behavior_tlv)
-                .map_err(|e| format!("failed to write --behavior-tlv-out '{beh_p}': {e}"))?;
-        }
-        if let Some(dep_p) = f.flag_str("--deploy-tlv-out") {
-            fs::write(dep_p, &checked.deploy_tlv)
-                .map_err(|e| format!("failed to write --deploy-tlv-out '{dep_p}': {e}"))?;
-        }
-        if f.flag_bool("--json") {
-            let mut fields = vec![
-                ("name", JsonValue::from(checked.name())),
-                ("kind", JsonValue::from(checked.kind_str())),
-                ("spec_version", JsonValue::from(checked.spec_version)),
-                (
-                    "source_authority",
-                    JsonValue::from(checked.source_authority),
-                ),
-                ("checker_version", JsonValue::Uint(checked.checker_version)),
-                ("tlv_version", JsonValue::Uint(checked.tlv_version)),
-                ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
-                ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
-                ("min_n", JsonValue::Uint(min_n)),
-                ("max_n", JsonValue::Uint(max_n)),
-                ("challenge_sha256", JsonValue::Str(ch_sha.to_hex())),
-                ("challenge_lean", JsonValue::Str(challenge_lean)),
-            ];
-            if let Some(out_p) = f.flag_str("--out") {
-                fields.push(("out_path", JsonValue::from(out_p)));
-            }
-            println!("{}", JsonValue::object(fields).to_pretty_string());
-        } else if let Some(out_p) = f.flag_str("--out") {
-            println!(
-                "Emitted canonical_v4 Challenge.lean to {out_p} (spec={}, source_authority={}, checker_version={}, BehaviorId={}, DeployId={})",
-                checked.name(),
-                checked.source_authority,
-                checked.checker_version,
-                checked.behavior_id,
-                checked.deploy_id
-            );
-        } else {
-            print!("{challenge_lean}");
-        }
-        return Ok(());
+    if !wrela_spec::canonical::is_canonical_source(&raw_spec) {
+        return Err(format!(
+            "spec {} is not a canonical specification (use `--authored` for authored syntax or `wrela expand` first)",
+            spec_path.display()
+        ));
     }
-
-    let (_, checked) = load_and_check_spec(spec_path, &root)?;
-    reject_unlowered_v3_behavior(&checked, "emit-challenge")?;
-    reject_unverified_v3_deploy_clauses_on_v2(&checked, "emit-challenge")?;
-    let allow_zkr = spec_allows_zkr(&checked);
+    let defaults_bytes = read_defaults_bytes(&root)?;
+    let checked = wrela_spec::canonical::check_canonical_bytes(&raw_spec, &defaults_bytes, &[])
+        .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
+    let allow_zkr = checked
+        .bundle
+        .deploy
+        .as_ref()
+        .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
     let (_, words) =
         read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
-    let challenge_lean = if checked.lowered_v3.is_some() {
-        checked
-            .emit_v3_challenge_lean(&words, &cost_bound)
-            .map_err(|e| format!("failed to emit v3 Challenge.lean: {e}"))?
-    } else {
-        checked
-            .emit_challenge_lean(&words, &cost_bound)
-            .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?
+    let min_n = match f.flag_str("--min-n") {
+        Some(s) => parse_u64_token(s)?,
+        None => checked.min_n,
     };
+    let max_n = match f.flag_str("--max-n") {
+        Some(s) => parse_u64_token(s)?,
+        None => checked.max_n,
+    };
+    if min_n > max_n {
+        return Err(format!(
+            "invalid size range for canonical spec '{}': --min-n ({min_n}) > --max-n ({max_n})",
+            checked.name()
+        ));
+    }
+    if min_n > checked.min_n || max_n < checked.max_n {
+        return Err(format!(
+            "canonical size range ({min_n}..={max_n}) does not cover required behavior size range ({}..={}) for '{}'",
+            checked.min_n,
+            checked.max_n,
+            checked.name()
+        ));
+    }
+    let challenge_lean = checked
+        .emit_challenge_lean(&words, &cost_bound, min_n, max_n)
+        .map_err(|e| format!("failed to emit canonical Challenge.lean: {e}"))?;
     let ch_sha = sha256(challenge_lean.as_bytes());
     if let Some(out_p) = f.flag_str("--out") {
         fs::write(out_p, &challenge_lean)
             .map_err(|e| format!("failed to write --out '{out_p}': {e}"))?;
     }
+    if let Some(beh_p) = f.flag_str("--behavior-tlv-out") {
+        fs::write(beh_p, &checked.behavior_tlv)
+            .map_err(|e| format!("failed to write --behavior-tlv-out '{beh_p}': {e}"))?;
+    }
+    if let Some(dep_p) = f.flag_str("--deploy-tlv-out") {
+        fs::write(dep_p, &checked.deploy_tlv)
+            .map_err(|e| format!("failed to write --deploy-tlv-out '{dep_p}': {e}"))?;
+    }
     if f.flag_bool("--json") {
         let mut fields = vec![
             ("name", JsonValue::from(checked.name())),
+            ("kind", JsonValue::from(checked.kind_str())),
+            ("spec_version", JsonValue::from(checked.spec_version)),
+            (
+                "source_authority",
+                JsonValue::from(checked.source_authority),
+            ),
+            ("checker_version", JsonValue::Uint(checked.checker_version)),
+            ("tlv_version", JsonValue::Uint(checked.tlv_version)),
             ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
             ("deploy_id", JsonValue::Str(checked.deploy_id.to_hex())),
+            ("min_n", JsonValue::Uint(min_n)),
+            ("max_n", JsonValue::Uint(max_n)),
             ("challenge_sha256", JsonValue::Str(ch_sha.to_hex())),
             ("challenge_lean", JsonValue::Str(challenge_lean)),
         ];
@@ -791,8 +730,10 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
         println!("{}", JsonValue::object(fields).to_pretty_string());
     } else if let Some(out_p) = f.flag_str("--out") {
         println!(
-            "Emitted Challenge.lean to {out_p} (spec={}, BehaviorId={}, DeployId={})",
+            "Emitted canonical Challenge.lean to {out_p} (spec={}, source_authority={}, checker_version={}, BehaviorId={}, DeployId={})",
             checked.name(),
+            checked.source_authority,
+            checked.checker_version,
             checked.behavior_id,
             checked.deploy_id
         );
@@ -944,16 +885,12 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
         let _ = kid_res
             .as_ref()
             .map_err(|e| format!("cannot warm .olean cache without valid core_kernel_id: {e}"))?;
-        sync_oleans_via_admit(&root, "wrela")?;
+        sync_oleans_via_admit(&root, "core")?;
     }
 
     let stage2_compiler = cas.read_head(&HeadSlot::Compiler).ok().flatten();
     let prooflib_head = cas.read_verified_prooflib().ok().flatten();
     let spec_stdlib_head = cas.read_verified_spec_stdlib().ok().flatten();
-    let stdlib_migration_required = matches!(
-        cas.inspect_stdlib_head_status(),
-        Ok(StdlibHeadStatus::LegacyProofHead { .. } | StdlibHeadStatus::MigrationInProgress { .. })
-    );
     let verified_heads = cas.list_verified_heads().unwrap_or_default();
     let checkers: Vec<String> = verified_heads
         .iter()
@@ -1013,10 +950,6 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
                 },
             ),
             (
-                "stdlib_migration_required",
-                JsonValue::Bool(stdlib_migration_required),
-            ),
-            (
                 "verified_checkers",
                 JsonValue::Array(checkers.into_iter().map(JsonValue::Str).collect()),
             ),
@@ -1066,11 +999,7 @@ fn cmd_capabilities(args: &[String]) -> Result<(), String> {
                     .map(|p| p.package_name.as_str())
                     .collect::<Vec<_>>()
                     .join(", "))
-                .unwrap_or_else(|| if stdlib_migration_required {
-                    "MIGRATION REQUIRED (run `wrela migrate-stdlib-heads`)".to_string()
-                } else {
-                    "none".to_string()
-                })
+                .unwrap_or_else(|| "none".to_string())
         );
         println!("Verified K1 checkers:        {}", checkers.len());
     }
@@ -1270,8 +1199,6 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             "--cost",
             "--solution-lean",
             "--solution-export",
-            "--checker",
-            "--proof-payload",
             "--composition-style",
             "--prooflib",
             "--stdlib",
@@ -1284,12 +1211,6 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-
-    let checker_mode = match f.flag_str("--checker") {
-        Some(raw) => CheckerMode::parse(raw).map_err(|e| e.to_string())?,
-        None => CheckerMode::Root,
-    };
-    verify_checker_mode(&checker_mode, &cas, kernel_id).map_err(|e| e.to_string())?;
 
     let requested_style = match f.flag_str("--composition-style") {
         Some(raw) => Some(CompositionStyle::parse(raw)?),
@@ -1317,32 +1238,21 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         _ => {}
     }
 
+    if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some() {
+        return Err(
+            "specify exactly one of --solution-lean or --solution-export, not both".to_string(),
+        );
+    }
+    if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none() {
+        return Err(
+            "must specify either --solution-lean <file> or --solution-export <file>".to_string(),
+        );
+    }
+
     if let (Some(auth_arg), Some(deriv_arg)) = (authored_arg, derivation_arg) {
         if f.flag_bool("--canonical-only") {
             return Err(
                 "cannot combine --canonical-only with --authored / --derivation".to_string(),
-            );
-        }
-        if !matches!(checker_mode, CheckerMode::Root) {
-            return Err(
-                "authored v4 certification requires 6-kernel root verification (`--checker root`)"
-                    .to_string(),
-            );
-        }
-        if f.flag_str("--proof-payload").is_some() {
-            return Err(
-                "--proof-payload is not supported for authored v4 specifications".to_string(),
-            );
-        }
-        if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some() {
-            return Err(
-                "specify exactly one of --solution-lean or --solution-export, not both".to_string(),
-            );
-        }
-        if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none() {
-            return Err(
-                "must specify either --solution-lean <file> or --solution-export <file>"
-                    .to_string(),
             );
         }
         let auth_path = Path::new(auth_arg);
@@ -1363,7 +1273,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                 .map_err(|e| format!("failed to read --import-src '{pkg}={p_str}': {e}"))?;
             explicit_packages.insert(
                 pkg.to_string(),
-                wrela_spec::authoring_v4::InMemoryPackage {
+                wrela_spec::authoring::InMemoryPackage {
                     package_name: pkg.to_string(),
                     version: "1.0.0".into(),
                     source_bytes: raw,
@@ -1371,31 +1281,24 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                 },
             );
         }
-        let opts = wrela_spec::authoring_v4::ExpandOptions {
+        let opts = wrela_spec::authoring::ExpandOptions {
             stdlib_dir: stdlib_dir_buf.as_deref(),
             defaults_bytes: Some(&defaults_bytes),
             explicit_packages,
         };
-        let exp =
-            wrela_spec::authoring_v4::expand_authoring_v4(&authored_bytes, &opts).map_err(|e| {
-                format!(
-                    "authored v4 expansion failed for {}: {e}",
-                    auth_path.display()
-                )
-            })?;
-        let bundle = wrela_spec::canonical_v4::parse_canonical_v4(exp.canonical_source.as_bytes())
-            .map_err(|e| format!("expanded canonical_v4 parse failed: {e}"))?;
+        let exp = wrela_spec::authoring::expand_authoring(&authored_bytes, &opts)
+            .map_err(|e| format!("authored expansion failed for {}: {e}", auth_path.display()))?;
+        let bundle = wrela_spec::canonical::parse_canonical(exp.canonical_source.as_bytes())
+            .map_err(|e| format!("expanded canonical parse failed: {e}"))?;
         if bundle.deploy.is_none() {
             return Err(format!(
-                "authored v4 spec '{}' requires a `deploy {{ ... }}` block for RV64 admission",
+                "authored spec '{}' requires a `deploy {{ ... }}` block for RV64 admission",
                 exp.name
             ));
         }
         let composition_style = match (&bundle.behavior, requested_style) {
-            (wrela_spec::canonical_v4::CanonV4Behavior::Compose(_), None) => {
-                CompositionStyle::Fused
-            }
-            (wrela_spec::canonical_v4::CanonV4Behavior::Compose(_), Some(s))
+            (wrela_spec::canonical::CanonBehavior::Compose(_), None) => CompositionStyle::Fused,
+            (wrela_spec::canonical::CanonBehavior::Compose(_), Some(s))
                 if s != CompositionStyle::Standalone =>
             {
                 s
@@ -1403,7 +1306,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             (_, None | Some(CompositionStyle::Standalone)) => CompositionStyle::Standalone,
             (_, Some(other)) => {
                 return Err(format!(
-                    "--composition-style '{}' is invalid for authored v4 {} spec '{}'",
+                    "--composition-style '{}' is invalid for authored {} spec '{}'",
                     other.as_str(),
                     exp.kind,
                     exp.name
@@ -1422,9 +1325,9 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         let (min_n, rep_n) = bundle.behavior.size_range();
         let challenge_lean = exp
             .emit_authored_challenge_lean(&authored_bytes, &words, &cost_bound, min_n, rep_n)
-            .map_err(|e| format!("failed to emit authored v4 Challenge.lean: {e}"))?;
+            .map_err(|e| format!("failed to emit authored Challenge.lean: {e}"))?;
 
-        let tmp = TempDirGuard::create("cli_admit_v4_authored")?;
+        let tmp = TempDirGuard::create("cli_admit_authored")?;
         let ch_path = tmp.path().join("Challenge.lean");
         fs::write(&ch_path, &challenge_lean)
             .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
@@ -1450,7 +1353,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         let loaded_stdlib = load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
 
         let mut admit_args = vec![
-            "admit-v4".to_string(),
+            "admit".to_string(),
             "--spec".to_string(),
             canon_path.display().to_string(),
             "--authored-spec".to_string(),
@@ -1546,7 +1449,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
                     .and_then(JsonValue::as_str)
                     .unwrap_or("authored_certified");
                 println!(
-                    "Admitted authored v4 receipt {} for {} ({}/{} kernels, source_authority={}, checker_version={})",
+                    "Admitted authored receipt {} for {} ({}/{} kernels, source_authority={}, checker_version={})",
                     receipt_id,
                     exp.name,
                     v.req_u64("kernels_ok")?,
@@ -1584,209 +1487,70 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
     let spec_path = Path::new(spec_arg);
     let raw_spec = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
-    if wrela_spec::authoring_v4::is_authoring_v4_source(&raw_spec) {
+    if wrela_spec::authoring::is_authoring_source(&raw_spec) {
         return Err(format!(
-            "authored v4 spec '{}' cannot be admitted without a certified derivation witness: pass `--authored {} --derivation <derivation.json>` (or expand via `wrela expand` and explicitly submit the normalized canonical file)",
+            "authored spec '{}' cannot be admitted without a certified derivation witness: pass `--authored {} --derivation <derivation.json>` (or expand via `wrela expand` and explicitly submit the normalized canonical file)",
             spec_path.display(),
             spec_path.display()
         ));
     }
-    if wrela_spec::canonical_v4::is_canonical_v4_source(&raw_spec) {
-        if !matches!(checker_mode, CheckerMode::Root) {
-            return Err(
-                "canonical_v4 specifications require 6-kernel root verification (`--checker root`)"
-                    .to_string(),
-            );
+    if !wrela_spec::canonical::is_canonical_source(&raw_spec) {
+        return Err(format!(
+            "spec '{}' is not a canonical Wrela specification (must begin with `canonical`; use `--authored <file> --derivation <derivation.json>` for authored syntax)",
+            spec_path.display()
+        ));
+    }
+    let defaults_bytes = read_defaults_bytes(&root)?;
+    let checked = wrela_spec::canonical::check_canonical_bytes(&raw_spec, &defaults_bytes, &[])
+        .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
+    if checked.bundle.deploy.is_none() {
+        return Err(format!(
+            "canonical spec '{}' requires a `deploy {{ ... }}` block for RV64 admission",
+            checked.name()
+        ));
+    }
+    let composition_style = match (&checked.bundle.behavior, requested_style) {
+        (wrela_spec::canonical::CanonBehavior::Compose(_), None) => CompositionStyle::Fused,
+        (wrela_spec::canonical::CanonBehavior::Compose(_), Some(s))
+            if s != CompositionStyle::Standalone =>
+        {
+            s
         }
-        if f.flag_str("--proof-payload").is_some() {
-            return Err(
-                "--proof-payload is not supported for canonical_v4 specifications".to_string(),
-            );
-        }
-        if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some() {
-            return Err(
-                "specify exactly one of --solution-lean or --solution-export, not both".to_string(),
-            );
-        }
-        if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none() {
-            return Err(
-                "must specify either --solution-lean <file> or --solution-export <file>"
-                    .to_string(),
-            );
-        }
-        let defaults_bytes = read_defaults_bytes(&root)?;
-        let checked =
-            wrela_spec::canonical_v4::check_canonical_v4_bytes(&raw_spec, &defaults_bytes, &[])
-                .map_err(|e| {
-                    format!("canonical_v4 check failed for {}: {e}", spec_path.display())
-                })?;
-        if checked.bundle.deploy.is_none() {
+        (_, None | Some(CompositionStyle::Standalone)) => CompositionStyle::Standalone,
+        (_, Some(other)) => {
             return Err(format!(
-                "canonical_v4 spec '{}' requires a `deploy {{ ... }}` block for RV64 admission",
+                "--composition-style '{}' is invalid for canonical {} spec '{}'",
+                other.as_str(),
+                checked.kind_str(),
                 checked.name()
             ));
         }
-        let composition_style = match (&checked.bundle.behavior, requested_style) {
-            (wrela_spec::canonical_v4::CanonV4Behavior::Compose(_), None) => {
-                CompositionStyle::Fused
-            }
-            (wrela_spec::canonical_v4::CanonV4Behavior::Compose(_), Some(s))
-                if s != CompositionStyle::Standalone =>
-            {
-                s
-            }
-            (_, None | Some(CompositionStyle::Standalone)) => CompositionStyle::Standalone,
-            (_, Some(other)) => {
-                return Err(format!(
-                    "--composition-style '{}' is invalid for canonical_v4 {} spec '{}'",
-                    other.as_str(),
-                    checked.kind_str(),
-                    checked.name()
-                ));
-            }
-        };
-        let allow_zkr = checked
-            .bundle
-            .deploy
-            .as_ref()
-            .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
-        let bin_arg = f.req_str("--bin")?;
-        let (_, words) =
-            read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
-        let cost_bound =
-            CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
-        let (min_n, rep_n) = (checked.min_n, checked.max_n);
-        let challenge_lean = checked
-            .emit_challenge_lean(&words, &cost_bound, min_n, rep_n)
-            .map_err(|e| format!("failed to emit canonical_v4 Challenge.lean: {e}"))?;
-        let tmp = TempDirGuard::create("cli_admit_v4")?;
-        let ch_path = tmp.path().join("Challenge.lean");
-        fs::write(&ch_path, &challenge_lean)
-            .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
-
-        if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
-            return Err("specify at most one of --prooflib or --stdlib, not both".to_string());
-        }
-        let prooflib_arg = f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib"));
-        let loaded_stdlib = load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
-
-        let mut admit_args = vec![
-            "admit-v4".to_string(),
-            "--spec".to_string(),
-            spec_arg.to_string(),
-            "--bin".to_string(),
-            bin_arg.to_string(),
-            "--cost".to_string(),
-            cost_bound.to_csv(),
-            "--behavior-id".to_string(),
-            checked.behavior_id.to_hex(),
-            "--deploy-id".to_string(),
-            checked.deploy_id.to_hex(),
-            "--min-n".to_string(),
-            min_n.to_string(),
-            "--rep-n".to_string(),
-            rep_n.to_string(),
-            "--composition-style".to_string(),
-            composition_style.as_str().to_string(),
-            "--challenge-lean".to_string(),
-            ch_path.display().to_string(),
-            "--cas".to_string(),
-            cas.root().display().to_string(),
-            "--root".to_string(),
-            root.display().to_string(),
-            "--json".to_string(),
-        ];
-        admit_exec::push_canonical_v4_tlv_args(&mut admit_args, tmp.path(), &checked)?;
-        if allow_zkr {
-            admit_args.push("--allow-zkr".to_string());
-        }
-        if f.flag_bool("--promote") {
-            admit_args.push("--promote".to_string());
-        }
-        if f.flag_bool("--strict-5d") {
-            admit_args.push("--strict-5d".to_string());
-        }
-        if let Some(p) = f.flag_str("--solution-lean") {
-            admit_args.push("--solution-lean".to_string());
-            admit_args.push(p.to_string());
-        }
-        if let Some(p) = f.flag_str("--solution-export") {
-            admit_args.push("--solution-export".to_string());
-            admit_args.push(p.to_string());
-        }
-        push_stdlib_mount_args(
-            &mut admit_args,
-            tmp.path(),
-            "prooflib",
-            &loaded_stdlib.mounts,
-        )?;
-        if let Some(d) = loaded_stdlib.digest {
-            admit_args.push("--prooflib-digest".to_string());
-            admit_args.push(d.to_hex());
-        }
-        if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
-            let oob_path = tmp.path().join("prooflib_oob.bin");
-            fs::write(&oob_path, oob)
-                .map_err(|e| format!("failed to write prooflib OOB blob: {e}"))?;
-            admit_args.push("--prooflib-oob-blob".to_string());
-            admit_args.push(oob_path.display().to_string());
-        }
-        for cn in &loaded_stdlib.const_names {
-            admit_args.push("--prooflib-const-name".to_string());
-            admit_args.push(cn.clone());
-        }
-        for tm in &loaded_stdlib.target_modules {
-            admit_args.push("--prooflib-target-module".to_string());
-            admit_args.push(tm.clone());
-        }
-
-        let out = run_wrela_admit_json(&admit_args)?;
-        let receipt_id = Digest::from_hex(out.req_str("receipt_id")?)
-            .map_err(|e| format!("invalid receipt_id from wrela-admit: {e}"))?;
-
-        if !quiet {
-            if f.flag_bool("--json") {
-                println!("{}", out.to_pretty_string());
-            } else {
-                let v = out.req_object("verdict")?;
-                println!(
-                    "Admitted canonical_v4 receipt {} for {} ({}/{} kernels, source_authority={}, checker_version={})",
-                    receipt_id,
-                    checked.name(),
-                    v.req_u64("kernels_ok")?,
-                    v.req_u64("kernels_total")?,
-                    checked.source_authority,
-                    checked.checker_version,
-                );
-                if let Some(rec) = out.get("promoted_head_record").and_then(JsonValue::as_str) {
-                    println!("Active verified head updated: {rec}");
-                }
-            }
-        }
-        return Ok(AdmitResult {
-            receipt_id,
-            behavior_id: checked.behavior_id,
-            deploy_id: checked.deploy_id,
-        });
-    }
-    let (_, checked) = load_and_check_spec(spec_path, &root)?;
-    reject_unlowered_v3_behavior(&checked, "admit")?;
-    reject_unverified_v3_deploy_clauses_on_v2(&checked, "admit")?;
-    let composition_style = resolve_composition_style_for_checked(&checked, requested_style)?;
-
-    let allow_zkr = spec_allows_zkr(&checked);
+    };
+    let allow_zkr = checked
+        .bundle
+        .deploy
+        .as_ref()
+        .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
     let bin_arg = f.req_str("--bin")?;
     let (_, words) =
         read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
-    enforce_target_isa_on_v2(&checked, &words, composition_style, "admit")?;
-
     let cost_bound =
         CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
-
-    let min_n = min_n_for_spec(&checked);
-    let rep_n = representative_n_for_spec(&checked);
-
+    let (min_n, rep_n) = (checked.min_n, checked.max_n);
+    let challenge_lean = checked
+        .emit_challenge_lean(&words, &cost_bound, min_n, rep_n)
+        .map_err(|e| format!("failed to emit canonical Challenge.lean: {e}"))?;
     let tmp = TempDirGuard::create("cli_admit")?;
+    let ch_path = tmp.path().join("Challenge.lean");
+    fs::write(&ch_path, &challenge_lean)
+        .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
+
+    if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
+        return Err("specify at most one of --prooflib or --stdlib, not both".to_string());
+    }
+    let prooflib_arg = f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib"));
+    let loaded_stdlib = load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
+
     let mut admit_args = vec![
         "admit".to_string(),
         "--spec".to_string(),
@@ -1805,13 +1569,15 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         rep_n.to_string(),
         "--composition-style".to_string(),
         composition_style.as_str().to_string(),
+        "--challenge-lean".to_string(),
+        ch_path.display().to_string(),
         "--cas".to_string(),
         cas.root().display().to_string(),
         "--root".to_string(),
         root.display().to_string(),
         "--json".to_string(),
     ];
-    admit_exec::push_spec_tlv_args(&mut admit_args, tmp.path(), &checked)?;
+    admit_exec::push_canonical_tlv_args(&mut admit_args, tmp.path(), &checked)?;
     if allow_zkr {
         admit_args.push("--allow-zkr".to_string());
     }
@@ -1821,184 +1587,67 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
     if f.flag_bool("--strict-5d") {
         admit_args.push("--strict-5d".to_string());
     }
+    if let Some(p) = f.flag_str("--solution-lean") {
+        admit_args.push("--solution-lean".to_string());
+        admit_args.push(p.to_string());
+    }
+    if let Some(p) = f.flag_str("--solution-export") {
+        admit_args.push("--solution-export".to_string());
+        admit_args.push(p.to_string());
+    }
+    push_stdlib_mount_args(
+        &mut admit_args,
+        tmp.path(),
+        "prooflib",
+        &loaded_stdlib.mounts,
+    )?;
+    if let Some(d) = loaded_stdlib.digest {
+        admit_args.push("--prooflib-digest".to_string());
+        admit_args.push(d.to_hex());
+    }
+    if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
+        let oob_path = tmp.path().join("prooflib_oob.bin");
+        fs::write(&oob_path, oob).map_err(|e| format!("failed to write prooflib OOB blob: {e}"))?;
+        admit_args.push("--prooflib-oob-blob".to_string());
+        admit_args.push(oob_path.display().to_string());
+    }
+    for cn in &loaded_stdlib.const_names {
+        admit_args.push("--prooflib-const-name".to_string());
+        admit_args.push(cn.clone());
+    }
+    for tm in &loaded_stdlib.target_modules {
+        admit_args.push("--prooflib-target-module".to_string());
+        admit_args.push(tm.clone());
+    }
 
-    match checker_mode {
-        CheckerMode::VerifiedK1(k1_digest) => {
-            reject_v3_behavior_for_v2_only_path(&checked, "admit --checker <k1_hash>")?;
-            if f.flag_str("--solution-lean").is_some()
-                || f.flag_str("--solution-export").is_some()
-                || f.flag_str("--prooflib").is_some()
-                || f.flag_str("--stdlib").is_some()
-            {
-                return Err(
-                    "conflicting flags: --checker <k1_hash> cannot be combined with --solution-lean, --solution-export, --prooflib, or --stdlib (use --proof-payload for K1 certificates or --checker root for Lean proofs)"
-                        .to_string(),
-                );
-            }
-            if composition_style == CompositionStyle::Modular {
-                return Err(
-                    "--composition-style 'modular' requires 6-kernel root verification (`--checker root`) to inspect exported RelocatableContract proof terms; it cannot be used with --checker <k1_hash>"
-                        .to_string(),
-                );
-            }
-            if !cost_bound.within_budget(&checked.lowered) {
-                return Err(format!(
-                    "candidate --cost '{}' exceeds spec '{}' budget (WithinBudget check failed before K1 admission)",
-                    cost_bound.to_csv(),
-                    checked.name()
-                ));
-            }
-            let proof_payload = match f.flag_str("--proof-payload") {
-                Some(raw) => parse_u64_csv(raw)?,
-                None => Vec::new(),
-            };
-            let wire =
-                encode_checker_payload(&checked.lowered, &words, &cost_bound, &proof_payload)?;
-            let mut wire_bytes = Vec::with_capacity(wire.len() * 8);
-            for w in wire {
-                wire_bytes.extend_from_slice(&w.to_le_bytes());
-            }
-            let wire_path = tmp.path().join("checker_wire.bin");
-            fs::write(&wire_path, &wire_bytes)
-                .map_err(|e| format!("failed to stage checker wire payload: {e}"))?;
+    let out = run_wrela_admit_json(&admit_args)?;
+    let receipt_id = Digest::from_hex(out.req_str("receipt_id")?)
+        .map_err(|e| format!("invalid receipt_id from wrela-admit: {e}"))?;
 
-            admit_args.push("--checker".to_string());
-            admit_args.push(k1_digest.to_hex());
-            admit_args.push("--checker-wire-file".to_string());
-            admit_args.push(wire_path.display().to_string());
-
-            let out = run_wrela_admit_json(&admit_args)?;
-            let receipt_id = Digest::from_hex(out.req_str("receipt_id")?)
-                .map_err(|e| format!("invalid receipt_id from wrela-admit: {e}"))?;
-
-            if !quiet {
-                if f.flag_bool("--json") {
-                    println!("{}", out.to_pretty_string());
-                } else {
-                    println!(
-                        "Admitted receipt {} for {} via verified K1 checker {} (x10=0)",
-                        receipt_id,
-                        checked.name(),
-                        k1_digest,
-                    );
-                    if let Some(rec) = out.get("promoted_head_record").and_then(JsonValue::as_str) {
-                        println!("Active verified head updated: {rec}");
-                    }
-                }
-            }
-
-            Ok(AdmitResult {
+    if !quiet {
+        if f.flag_bool("--json") {
+            println!("{}", out.to_pretty_string());
+        } else {
+            let v = out.req_object("verdict")?;
+            println!(
+                "Admitted canonical receipt {} for {} ({}/{} kernels, source_authority={}, checker_version={})",
                 receipt_id,
-                behavior_id: checked.behavior_id,
-                deploy_id: checked.deploy_id,
-            })
-        }
-        CheckerMode::Root => {
-            if f.flag_str("--proof-payload").is_some() {
-                return Err(
-                    "--proof-payload is only valid when using --checker <k1_hash>".to_string(),
-                );
+                checked.name(),
+                v.req_u64("kernels_ok")?,
+                v.req_u64("kernels_total")?,
+                checked.source_authority,
+                checked.checker_version,
+            );
+            if let Some(rec) = out.get("promoted_head_record").and_then(JsonValue::as_str) {
+                println!("Active verified head updated: {rec}");
             }
-            if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some()
-            {
-                return Err(
-                    "specify exactly one of --solution-lean or --solution-export, not both"
-                        .to_string(),
-                );
-            }
-            if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none()
-            {
-                return Err(
-                    "must specify either --solution-lean <file> or --solution-export <file>"
-                        .to_string(),
-                );
-            }
-
-            let challenge_lean = if checked.lowered_v3.is_some() {
-                checked
-                    .emit_v3_challenge_lean(&words, &cost_bound)
-                    .map_err(|e| format!("failed to emit v3 Challenge.lean: {e}"))?
-            } else {
-                checked
-                    .emit_challenge_lean(&words, &cost_bound)
-                    .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?
-            };
-            let ch_path = tmp.path().join("Challenge.lean");
-            fs::write(&ch_path, &challenge_lean)
-                .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
-
-            if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
-                return Err("specify at most one of --prooflib or --stdlib, not both".to_string());
-            }
-            let prooflib_arg = f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib"));
-            let loaded_stdlib =
-                load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
-
-            admit_args.push("--challenge-lean".to_string());
-            admit_args.push(ch_path.display().to_string());
-            if let Some(p) = f.flag_str("--solution-lean") {
-                admit_args.push("--solution-lean".to_string());
-                admit_args.push(p.to_string());
-            }
-            if let Some(p) = f.flag_str("--solution-export") {
-                admit_args.push("--solution-export".to_string());
-                admit_args.push(p.to_string());
-            }
-            push_stdlib_mount_args(
-                &mut admit_args,
-                tmp.path(),
-                "prooflib",
-                &loaded_stdlib.mounts,
-            )?;
-            if let Some(d) = loaded_stdlib.digest {
-                admit_args.push("--prooflib-digest".to_string());
-                admit_args.push(d.to_hex());
-            }
-            if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
-                let oob_path = tmp.path().join("prooflib_oob.bin");
-                fs::write(&oob_path, oob)
-                    .map_err(|e| format!("failed to write prooflib OOB blob: {e}"))?;
-                admit_args.push("--prooflib-oob-blob".to_string());
-                admit_args.push(oob_path.display().to_string());
-            }
-            for cn in &loaded_stdlib.const_names {
-                admit_args.push("--prooflib-const-name".to_string());
-                admit_args.push(cn.clone());
-            }
-            for tm in &loaded_stdlib.target_modules {
-                admit_args.push("--prooflib-target-module".to_string());
-                admit_args.push(tm.clone());
-            }
-
-            let out = run_wrela_admit_json(&admit_args)?;
-            let receipt_id = Digest::from_hex(out.req_str("receipt_id")?)
-                .map_err(|e| format!("invalid receipt_id from wrela-admit: {e}"))?;
-
-            if !quiet {
-                if f.flag_bool("--json") {
-                    println!("{}", out.to_pretty_string());
-                } else {
-                    let v = out.req_object("verdict")?;
-                    println!(
-                        "Admitted receipt {} for {} ({}/{} kernels)",
-                        receipt_id,
-                        checked.name(),
-                        v.req_u64("kernels_ok")?,
-                        v.req_u64("kernels_total")?,
-                    );
-                    if let Some(rec) = out.get("promoted_head_record").and_then(JsonValue::as_str) {
-                        println!("Active verified head updated: {rec}");
-                    }
-                }
-            }
-
-            Ok(AdmitResult {
-                receipt_id,
-                behavior_id: checked.behavior_id,
-                deploy_id: checked.deploy_id,
-            })
         }
     }
+    Ok(AdmitResult {
+        receipt_id,
+        behavior_id: checked.behavior_id,
+        deploy_id: checked.deploy_id,
+    })
 }
 
 fn validate_checker_cost_ceiling(cost_bound: &CostBound) -> Result<(), String> {
@@ -2060,7 +1709,7 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
     f.ensure_no_positionals("promote")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let (_, behavior_id, _) = resolve_spec_ids(Path::new(f.req_str("--spec")?), &root)?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
 
@@ -2089,14 +1738,14 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
     let rec_digest = promote_via_admit(
         &root,
         cas.root(),
-        to_admit_behavior_id(checked.behavior_id),
+        to_admit_behavior_id(behavior_id),
         to_admit_digest(receipt_id),
         f.flag_bool("--strict-5d"),
     )?;
 
     if f.flag_bool("--json") {
         let mut fields = vec![
-            ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+            ("behavior_id", JsonValue::Str(behavior_id.to_hex())),
             ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
             ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
         ];
@@ -2109,7 +1758,7 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
         println!(
             "Promoted receipt {} to active verified head app/{} (record {}){}",
             receipt_id,
-            checked.behavior_id,
+            behavior_id,
             rec_digest,
             match &critic_gate {
                 Some(r) => format!(" [statistical gate '{}': accepted]", r.kind),
@@ -2147,7 +1796,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             "--cas",
             "--root",
         ],
-        &["--allow-budget-mismatch", "--allow-lifted", "--json"],
+        &["--allow-budget-mismatch", "--json"],
     )?;
     f.ensure_no_positionals("run")?;
     let root = resolve_repo_root(f.flag_str("--root"));
@@ -2162,23 +1811,14 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         None => None,
     };
 
-    let verified = match cas.resolve_verified_app_binary(
-        to_admit_behavior_id(checked.behavior_id),
-        specific_receipt.map(to_admit_digest),
-        kernel_id,
-        Some(&root),
-    ) {
-        Ok(v) => v,
-        Err(app_err) if f.flag_bool("--allow-lifted") && specific_receipt.is_none() => cas
-            .resolve_verified_lifted_binary(
-                to_admit_behavior_id(checked.behavior_id),
-                kernel_id,
-                Some(&root),
-            )
-            .map_err(|_| app_err.to_string())?,
-        Err(e) => return Err(e.to_string()),
-    };
-    let is_lifted = verified.receipt.body.kind == ReceiptKind::LiftAdmission;
+    let verified = cas
+        .resolve_verified_app_binary(
+            to_admit_behavior_id(checked.behavior_id),
+            specific_receipt.map(to_admit_digest),
+            kernel_id,
+            Some(&root),
+        )
+        .map_err(|e| e.to_string())?;
     let allow_zkr = spec_allows_zkr(&checked)
         && verified.receipt.body.niche.isa_profile == IsaProfile::Rv64ImaZkr;
 
@@ -2275,7 +1915,6 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 let val = JsonValue::object(vec![
                     ("mode", JsonValue::from("pure")),
                     ("verified", JsonValue::Bool(true)),
-                    ("lifted", JsonValue::Bool(is_lifted)),
                     (
                         "receipt_id",
                         JsonValue::Str(verified.receipt.receipt_id.to_hex()),
@@ -2410,7 +2049,6 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 let val = JsonValue::object(vec![
                     ("mode", JsonValue::from(mode_str)),
                     ("verified", JsonValue::Bool(true)),
-                    ("lifted", JsonValue::Bool(is_lifted)),
                     (
                         "receipt_id",
                         JsonValue::Str(verified.receipt.receipt_id.to_hex()),
@@ -3519,45 +3157,27 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
     let spec_path = Path::new(f.req_str("--spec")?);
     let raw_spec = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
-    let challenge = if wrela_spec::canonical_v4::is_canonical_v4_source(&raw_spec) {
-        let defaults_bytes = read_defaults_bytes(&root)?;
-        let checked =
-            wrela_spec::canonical_v4::check_canonical_v4_bytes(&raw_spec, &defaults_bytes, &[])
-                .map_err(|e| {
-                    format!("canonical_v4 check failed for {}: {e}", spec_path.display())
-                })?;
-        let allow_zkr = checked
-            .bundle
-            .deploy
-            .as_ref()
-            .is_some_and(|d| d.target.to_ascii_lowercase().contains("zkr"));
-        let (_, words) = read_program_file_with_zkr(Path::new(f.req_str("--bin")?), allow_zkr)
-            .map_err(|e| e.to_string())?;
-        let cost =
-            CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
-        checked
-            .emit_challenge_lean(&words, &cost, checked.min_n, checked.max_n)
-            .map_err(|e| format!("failed to emit canonical_v4 Challenge.lean: {e}"))?
-    } else {
-        let (_, checked) = load_and_check_spec(spec_path, &root)?;
-        reject_unlowered_v3_behavior(&checked, "try-proof")?;
-        reject_unverified_v3_deploy_clauses_on_v2(&checked, "try-proof")?;
-        let allow_zkr = spec_allows_zkr(&checked);
-        let (_, words) = read_program_file_with_zkr(Path::new(f.req_str("--bin")?), allow_zkr)
-            .map_err(|e| e.to_string())?;
-        enforce_target_isa_on_v2(&checked, &words, CompositionStyle::Standalone, "try-proof")?;
-        let cost =
-            CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
-        if checked.lowered_v3.is_some() {
-            checked
-                .emit_v3_challenge_lean(&words, &cost)
-                .map_err(|e| format!("failed to emit v3 Challenge.lean: {e}"))?
-        } else {
-            checked
-                .emit_challenge_lean(&words, &cost)
-                .map_err(|e| format!("failed to emit Challenge.lean: {e}"))?
-        }
-    };
+    if !wrela_spec::canonical::is_canonical_source(&raw_spec) {
+        return Err(format!(
+            "spec {} is not a canonical specification (use `wrela expand` first)",
+            spec_path.display()
+        ));
+    }
+    let defaults_bytes = read_defaults_bytes(&root)?;
+    let checked = wrela_spec::canonical::check_canonical_bytes(&raw_spec, &defaults_bytes, &[])
+        .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
+    let allow_zkr = checked
+        .bundle
+        .deploy
+        .as_ref()
+        .is_some_and(|d| d.target.to_ascii_lowercase().contains("zkr"));
+    let (_, words) = read_program_file_with_zkr(Path::new(f.req_str("--bin")?), allow_zkr)
+        .map_err(|e| e.to_string())?;
+    let cost =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+    let challenge = checked
+        .emit_challenge_lean(&words, &cost, checked.min_n, checked.max_n)
+        .map_err(|e| format!("failed to emit canonical Challenge.lean: {e}"))?;
     let solution = fs::read_to_string(f.req_str("--solution-lean")?)
         .map_err(|e| format!("failed to read --solution-lean: {e}"))?;
     // Match `wrela admit`: when `--prooflib` is omitted, automatically load the active verified
@@ -3624,58 +3244,9 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
 
-    // Fail closed on pending/corrupt migration journal, unmigrated legacy proof head,
-    // or mixed dual-head stores for both `wrela ls` and `wrela ls --spec <app.wrela>`.
-    cas.ensure_no_pending_migration_journal()
-        .map_err(|e| e.to_string())?;
-    match cas
-        .inspect_stdlib_head_status()
-        .map_err(|e| e.to_string())?
-    {
-        StdlibHeadStatus::LegacyProofHead {
-            record_digest,
-            receipt_id,
-        } => {
-            if cas.head_path(&HeadSlot::Prooflib).is_file() {
-                return Err(CasError::MixedHeadKind {
-                    path: cas.head_path(&HeadSlot::Stdlib),
-                    expected_kind: InstallKind::SpecStdlib.as_str().into(),
-                    actual_kind: InstallKind::Stdlib.as_str().into(),
-                    reason:
-                        "both legacy heads/stdlib (stdlib_head) and active heads/prooflib exist"
-                            .into(),
-                }
-                .to_string());
-            }
-            return Err(CasError::MigrationRequired {
-                head_path: cas.head_path(&HeadSlot::Stdlib),
-                legacy_record_digest: record_digest,
-                legacy_receipt_id: Some(receipt_id),
-                reason: "legacy proof library head at `.cas/heads/stdlib` must be migrated before listing CAS heads".into(),
-            }
-            .to_string());
-        }
-        StdlibHeadStatus::MigrationInProgress {
-            phase,
-            legacy_record_digest,
-        } => {
-            return Err(CasError::MigrationRequired {
-                head_path: cas.migration_journal_path(),
-                legacy_record_digest,
-                legacy_receipt_id: None,
-                reason: format!(
-                    "interrupted migration journal in phase '{}'",
-                    phase.as_str()
-                ),
-            }
-            .to_string());
-        }
-        StdlibHeadStatus::Absent | StdlibHeadStatus::CuratedSpecStdlib { .. } => {}
-    }
-
     let filter_bid: Option<wrela_admit::sha256::BehaviorId> = match f.flag_str("--spec") {
         Some(sp) => Some(to_admit_behavior_id(
-            load_and_check_spec(Path::new(sp), &root)?.1.behavior_id,
+            resolve_spec_ids(Path::new(sp), &root)?.1,
         )),
         None => None,
     };
@@ -3686,10 +3257,7 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     for (slot, head) in &heads {
         if let Some(bid) = filter_bid {
             let matches = match slot {
-                HeadSlot::App(b)
-                | HeadSlot::Archive(b)
-                | HeadSlot::Refutation(b)
-                | HeadSlot::Lift(b) => *b == bid,
+                HeadSlot::App(b) | HeadSlot::Archive(b) => *b == bid,
                 _ => false,
             };
             if !matches {
@@ -3865,12 +3433,8 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
                             "spec_stdlib_manifest"
                         } else if ProoflibManifest::from_json(&parsed).is_ok() {
                             "prooflib_manifest"
-                        } else if StdlibManifest::from_json(&parsed).is_ok() {
-                            "legacy_stdlib_manifest"
                         } else if VerifiedCompilerManifest::from_json(&parsed).is_ok() {
                             "verified_compiler_manifest"
-                        } else if LiftReceipt::from_json(&parsed).is_ok() {
-                            "lift_receipt"
                         } else {
                             "verified_json_object"
                         };
@@ -4081,7 +3645,7 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     }
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let (_, behavior_id, _) = resolve_spec_ids(Path::new(f.req_str("--spec")?), &root)?;
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
     let reason = f
@@ -4091,7 +3655,7 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     let rec_digest = recover_app_via_admit(
         &root,
         cas.root(),
-        to_admit_behavior_id(checked.behavior_id),
+        to_admit_behavior_id(behavior_id),
         to_admit_digest(receipt_id),
         reason,
         f.flag_bool("--force-rollback"),
@@ -4099,7 +3663,7 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
 
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
-            ("behavior_id", JsonValue::Str(checked.behavior_id.to_hex())),
+            ("behavior_id", JsonValue::Str(behavior_id.to_hex())),
             ("receipt_id", JsonValue::Str(receipt_id.to_hex())),
             ("install_record_digest", JsonValue::Str(rec_digest.to_hex())),
         ]);
@@ -4107,7 +3671,7 @@ fn cmd_recover(args: &[String]) -> Result<(), String> {
     } else {
         println!(
             "Recovered verified app head app/{} from receipt {} (record {})",
-            checked.behavior_id, receipt_id, rec_digest
+            behavior_id, receipt_id, rec_digest
         );
     }
     Ok(())

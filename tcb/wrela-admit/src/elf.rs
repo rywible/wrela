@@ -523,7 +523,7 @@ fn build_static_elf64_framed_with_v3_ram(
     }
     if v3_entropy.is_some_and(|e| e.len() > MAX_V3_ENTROPY_WORDS) {
         return Err(ElfError::InvalidInput {
-            message: "v3 entropy overflow".into(),
+            message: "extended entropy overflow".into(),
         });
     }
 

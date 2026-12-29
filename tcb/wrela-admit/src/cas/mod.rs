@@ -352,9 +352,6 @@ impl CasStore {
     pub fn heads_dir(&self) -> PathBuf {
         self.root.join("heads")
     }
-    pub fn migration_journal_path(&self) -> PathBuf {
-        self.heads_dir().join(MIGRATION_JOURNAL_FILENAME)
-    }
     pub fn head_path(&self, slot: &HeadSlot) -> PathBuf {
         self.heads_dir().join(slot.rel_path())
     }
@@ -813,58 +810,6 @@ impl CasStore {
             &p,
         )?))
     }
-    pub fn read_migration_journal(&self) -> Result<Option<StdlibMigrationJournal>, CasError> {
-        let p = self.migration_journal_path();
-        if !p.is_file() {
-            return Ok(None);
-        }
-        let bytes = fs::read(&p).map_err(|e| CasError::Io {
-            path: p.clone(),
-            message: e.to_string(),
-        })?;
-        StdlibMigrationJournal::parse_and_verify(&bytes, &p).map(Some)
-    }
-    pub fn ensure_no_pending_migration_journal(&self) -> Result<(), CasError> {
-        if let Some(j) = self.read_migration_journal()? {
-            return Err(CasError::MigrationRequired {
-                head_path: self.migration_journal_path(),
-                legacy_record_digest: j.legacy_head_record_digest,
-                legacy_receipt_id: Some(j.legacy_receipt_id),
-                reason: format!(
-                    "interrupted stdlib->prooflib migration journal in phase '{}'",
-                    j.phase.as_str()
-                ),
-            });
-        }
-        Ok(())
-    }
-    pub fn verify_legacy_stdlib_install_chain(
-        &self,
-        head_rd: Digest,
-    ) -> Result<Vec<(Digest, InstallRecord)>, CasError> {
-        let (mut chain, mut vis, mut cur) = (Vec::new(), BTreeSet::new(), Some(head_rd));
-        while let Some(d) = cur {
-            if !vis.insert(d) {
-                return Err(CasError::CorruptRecord {
-                    digest: d,
-                    reason: "cycle in legacy InstallRecord chain".into(),
-                });
-            }
-            let rec = InstallRecord::from_json(&self.get_verified_json_object(d)?)
-                .map_err(|reason| CasError::CorruptRecord { digest: d, reason })?;
-            if rec.slot != "stdlib" || rec.kind != InstallKind::Stdlib {
-                return Err(CasError::MixedHeadKind {
-                    path: self.head_path(&HeadSlot::Stdlib),
-                    expected_kind: InstallKind::Stdlib.as_str().into(),
-                    actual_kind: format!("{}/{}", rec.slot, rec.kind.as_str()),
-                    reason: format!("mixed record {d} inside legacy stdlib_head lineage"),
-                });
-            }
-            cur = rec.prev_record_digest;
-            chain.push((d, rec));
-        }
-        Ok(chain)
-    }
     pub fn verify_install_chain(
         &self,
         slot: &HeadSlot,
@@ -876,7 +821,6 @@ impl CasStore {
             BTreeSet::new(),
             Some(head_rd),
         );
-        let mut in_migrated_legacy_prooflib = false;
         while let Some(d) = cur {
             if !vis.insert(d) {
                 return Err(CasError::CorruptRecord {
@@ -886,47 +830,7 @@ impl CasStore {
             }
             let rec = InstallRecord::from_json(&self.get_verified_json_object(d)?)
                 .map_err(|reason| CasError::CorruptRecord { digest: d, reason })?;
-            if *slot == HeadSlot::Stdlib
-                && chain.is_empty()
-                && rec.slot == "stdlib"
-                && rec.kind == InstallKind::Stdlib
-            {
-                return Err(CasError::MigrationRequired {
-                    head_path: self.head_path(slot),
-                    legacy_record_digest: d,
-                    legacy_receipt_id: Some(rec.target_digest),
-                    reason: "legacy proof library head (`stdlib_head`) occupies `.cas/heads/stdlib` and cannot be read as curated `SpecStdlibManifest`".into(),
-                });
-            }
-            if *slot == HeadSlot::Prooflib {
-                if !in_migrated_legacy_prooflib {
-                    if rec.slot == "prooflib" && rec.kind == InstallKind::Prooflib {
-                        // Healthy prooflib record.
-                    } else if !chain.is_empty()
-                        && rec.slot == "stdlib"
-                        && rec.kind == InstallKind::Stdlib
-                    {
-                        // One-way boundary into preserved legacy `stdlib_head` history.
-                        in_migrated_legacy_prooflib = true;
-                    } else {
-                        return Err(CasError::MixedHeadKind {
-                            path: self.head_path(slot),
-                            expected_kind: InstallKind::Prooflib.as_str().into(),
-                            actual_kind: format!("{}/{}", rec.slot, rec.kind.as_str()),
-                            reason: format!("record {d} does not match prooflib lineage"),
-                        });
-                    }
-                } else if rec.slot != "stdlib" || rec.kind != InstallKind::Stdlib {
-                    return Err(CasError::MixedHeadKind {
-                        path: self.head_path(slot),
-                        expected_kind: InstallKind::Stdlib.as_str().into(),
-                        actual_kind: format!("{}/{}", rec.slot, rec.kind.as_str()),
-                        reason: format!(
-                            "record {d} breaks one-way migrated legacy lineage under prooflib"
-                        ),
-                    });
-                }
-            } else if rec.slot != es || rec.kind != ek {
+            if rec.slot != es || rec.kind != ek {
                 if rec.kind != ek {
                     return Err(CasError::MixedHeadKind {
                         path: self.head_path(slot),
@@ -970,7 +874,7 @@ impl CasStore {
         if !hd.is_dir() {
             return Ok(out);
         }
-        for sub in ["app", "archive", "refutation", "lift", "checker"] {
+        for sub in ["app", "archive", "refutation", "checker"] {
             let p = hd.join(sub);
             if !p.is_dir() {
                 continue;
@@ -1017,12 +921,6 @@ impl CasStore {
         self.inspect_stdlib_head_status_unlocked()
     }
     fn inspect_stdlib_head_status_unlocked(&self) -> Result<StdlibHeadStatus, CasError> {
-        if let Some(j) = self.read_migration_journal()? {
-            return Ok(StdlibHeadStatus::MigrationInProgress {
-                phase: j.phase,
-                legacy_record_digest: j.legacy_head_record_digest,
-            });
-        }
         let Some(head) = self.read_head(&HeadSlot::Stdlib)? else {
             return Ok(StdlibHeadStatus::Absent);
         };
@@ -1046,13 +944,6 @@ impl CasStore {
                     record_digest: head.record_digest,
                 })
             }
-            InstallKind::Stdlib => {
-                let _ = self.verify_legacy_stdlib_install_chain(head.record_digest)?;
-                Ok(StdlibHeadStatus::LegacyProofHead {
-                    record_digest: head.record_digest,
-                    receipt_id: top.target_digest,
-                })
-            }
             other => Err(CasError::MixedHeadKind {
                 path: self.head_path(&HeadSlot::Stdlib),
                 expected_kind: InstallKind::SpecStdlib.as_str().into(),
@@ -1060,109 +951,6 @@ impl CasStore {
                 reason: "heads/stdlib carries unexpected InstallKind".into(),
             }),
         }
-    }
-
-    pub fn verify_legacy_stdlib_head(
-        &self,
-        expected_kid: Option<CoreKernelId>,
-        repo_root: Option<&Path>,
-    ) -> Result<Option<VerifiedLegacyStdlibRecord>, CasError> {
-        let _l = self.lock_shared()?;
-        self.verify_legacy_stdlib_head_unlocked(expected_kid, repo_root)
-    }
-    pub fn verify_legacy_stdlib_head_with_lock(
-        &self,
-        _l: &CasLockGuard,
-        expected_kid: Option<CoreKernelId>,
-        repo_root: Option<&Path>,
-    ) -> Result<Option<VerifiedLegacyStdlibRecord>, CasError> {
-        self.verify_legacy_stdlib_head_unlocked(expected_kid, repo_root)
-    }
-    fn verify_legacy_stdlib_head_unlocked(
-        &self,
-        expected_kid: Option<CoreKernelId>,
-        repo_root: Option<&Path>,
-    ) -> Result<Option<VerifiedLegacyStdlibRecord>, CasError> {
-        let Some(head) = self.read_head(&HeadSlot::Stdlib)? else {
-            return Ok(None);
-        };
-        let chain = self.verify_legacy_stdlib_install_chain(head.record_digest)?;
-        let hr = &chain[0].1;
-        if let Some(exp) = expected_kid
-            && hr.core_kernel_id != exp
-        {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: exp,
-                actual: hr.core_kernel_id,
-                context: "legacy stdlib head".into(),
-            });
-        }
-        let receipt = self.get_verified_receipt(hr.target_digest)?;
-        self.verify_receipt_canonical_copy(&receipt)?;
-        if receipt.body.kind != ReceiptKind::StdlibAdmission || receipt.body.checker_mode != "root"
-        {
-            return Err(CasError::MixedHeadKind {
-                path: self.receipt_path(receipt.receipt_id),
-                expected_kind: ReceiptKind::StdlibAdmission.as_str().into(),
-                actual_kind: receipt.body.kind.as_str().into(),
-                reason: "legacy stdlib head target is not a root StdlibAdmission receipt".into(),
-            });
-        }
-        if receipt.body.core_kernel_id != hr.core_kernel_id {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: hr.core_kernel_id,
-                actual: receipt.body.core_kernel_id,
-                context: "legacy stdlib receipt".into(),
-            });
-        }
-        if receipt.body.target_cone_id != hr.target_cone_id {
-            return Err(CasError::TargetConeIdMismatch {
-                expected: hr.target_cone_id,
-                actual: receipt.body.target_cone_id,
-                target_modules: receipt.body.target_modules.clone(),
-                context: "legacy stdlib receipt".into(),
-            });
-        }
-        if repo_root.is_some() || receipt.body.target_cone_id.is_empty() {
-            self.verify_receipt_target_cone(&receipt, repo_root, "legacy stdlib receipt")?;
-        }
-        self.verify_receipt_checker_trust(&receipt, Some(hr.core_kernel_id))?;
-        let manifest_digest =
-            receipt
-                .body
-                .stdlib_digest
-                .ok_or_else(|| CasError::CorruptReceipt {
-                    path: self.receipt_path(receipt.receipt_id),
-                    reason: "legacy StdlibAdmission receipt missing stdlib_digest".into(),
-                })?;
-        let manifest = StdlibManifest::from_json(&self.get_verified_json_object(manifest_digest)?)
-            .map_err(|reason| CasError::CorruptRecord {
-                digest: manifest_digest,
-                reason,
-            })?;
-        let mut modules = Vec::with_capacity(manifest.modules.len());
-        for entry in &manifest.modules {
-            let source_bytes = self.get_verified_object(entry.source_digest)?;
-            let olean_bytes = self.get_verified_object(entry.olean_digest)?;
-            let export_bytes = self.get_verified_export_object(entry.export_digest)?;
-            modules.push(VerifiedLegacyStdlibModule {
-                entry: entry.clone(),
-                source_bytes,
-                olean_bytes,
-                export_bytes,
-            });
-        }
-        Ok(Some(VerifiedLegacyStdlibRecord {
-            record_digest: head.record_digest,
-            receipt_id: receipt.receipt_id,
-            manifest_digest,
-            lineage_len: chain.len(),
-            core_kernel_id: hr.core_kernel_id,
-            target_cone_id: hr.target_cone_id,
-            target_modules: receipt.body.target_modules,
-            manifest,
-            modules,
-        }))
     }
 
     pub fn verify_spec_stdlib_head(
@@ -1192,7 +980,6 @@ impl CasStore {
         expected_kid: Option<CoreKernelId>,
         official_policy: Option<&OfficialPublisherPolicy>,
     ) -> Result<Option<VerifiedSpecStdlibRecord>, CasError> {
-        self.ensure_no_pending_migration_journal()?;
         let slot = HeadSlot::Stdlib;
         self.check_slot_not_orphaned(&slot, ReceiptKind::SpecStdlibAdmission, |_| true, None)?;
         let Some(head) = self.read_head(&slot)? else {
@@ -1350,188 +1137,13 @@ impl CasStore {
     ) -> Result<Option<VerifiedProoflibRecord>, CasError> {
         self.verify_prooflib_head_unlocked(expected_kid, repo_root)
     }
-    pub fn verify_prooflib_legacy_lineage(
-        &self,
-        chain: &[(Digest, InstallRecord)],
-        manifest: &ProoflibManifest,
-        manifest_digest: Digest,
-        repo_root: Option<&Path>,
-    ) -> Result<(), CasError> {
-        manifest
-            .provenance
-            .validate()
-            .map_err(|reason| CasError::CorruptRecord {
-                digest: manifest_digest,
-                reason,
-            })?;
-        let legacy_boundary = chain
-            .iter()
-            .find(|(_, rec)| rec.kind == InstallKind::Stdlib);
-        let prov = (
-            manifest.provenance.migrated_from_legacy_record,
-            manifest.provenance.migrated_from_legacy_receipt,
-            manifest.provenance.migrated_from_legacy_manifest,
-        );
-        match (legacy_boundary, prov) {
-            (None, (None, None, None)) => Ok(()),
-            (Some((leg_rd, leg_rec)), (Some(prov_rec), Some(prov_rcpt), Some(prov_man))) => {
-                if *leg_rd != prov_rec {
-                    return Err(CasError::CorruptRecord {
-                        digest: manifest_digest,
-                        reason: format!(
-                            "prooflib legacy lineage record mismatch (chain boundary {leg_rd} != provenance {prov_rec})"
-                        ),
-                    });
-                }
-                if leg_rec.slot != "stdlib" || leg_rec.kind != InstallKind::Stdlib {
-                    return Err(CasError::MixedHeadKind {
-                        path: self.head_path(&HeadSlot::Prooflib),
-                        expected_kind: InstallKind::Stdlib.as_str().into(),
-                        actual_kind: format!("{}/{}", leg_rec.slot, leg_rec.kind.as_str()),
-                        reason: "invalid legacy boundary record in prooflib lineage".into(),
-                    });
-                }
-                if leg_rec.target_digest != prov_rcpt {
-                    return Err(CasError::CorruptRecord {
-                        digest: manifest_digest,
-                        reason: format!(
-                            "prooflib legacy lineage receipt mismatch (chain target {} != provenance {prov_rcpt})",
-                            leg_rec.target_digest
-                        ),
-                    });
-                }
-                let leg_receipt = self.get_verified_receipt(prov_rcpt)?;
-                self.verify_receipt_canonical_copy(&leg_receipt)?;
-                if leg_receipt.body.kind != ReceiptKind::StdlibAdmission
-                    || leg_receipt.body.checker_mode != "root"
-                {
-                    return Err(CasError::MixedHeadKind {
-                        path: self.receipt_path(leg_receipt.receipt_id),
-                        expected_kind: ReceiptKind::StdlibAdmission.as_str().into(),
-                        actual_kind: leg_receipt.body.kind.as_str().into(),
-                        reason:
-                            "migrated legacy boundary target is not a root StdlibAdmission receipt"
-                                .into(),
-                    });
-                }
-                if leg_receipt.body.core_kernel_id != leg_rec.core_kernel_id {
-                    return Err(CasError::CoreKernelIdMismatch {
-                        expected: leg_rec.core_kernel_id,
-                        actual: leg_receipt.body.core_kernel_id,
-                        context: "migrated legacy stdlib receipt".into(),
-                    });
-                }
-                if leg_receipt.body.target_cone_id != leg_rec.target_cone_id {
-                    return Err(CasError::TargetConeIdMismatch {
-                        expected: leg_rec.target_cone_id,
-                        actual: leg_receipt.body.target_cone_id,
-                        target_modules: leg_receipt.body.target_modules.clone(),
-                        context: "migrated legacy stdlib receipt".into(),
-                    });
-                }
-                if repo_root.is_some() || leg_receipt.body.target_cone_id.is_empty() {
-                    self.verify_receipt_target_cone(
-                        &leg_receipt,
-                        repo_root,
-                        "migrated legacy stdlib receipt",
-                    )?;
-                }
-                self.verify_receipt_checker_trust(&leg_receipt, Some(leg_rec.core_kernel_id))?;
-                if leg_receipt.body.stdlib_digest != Some(prov_man) {
-                    return Err(CasError::CorruptRecord {
-                        digest: manifest_digest,
-                        reason: format!(
-                            "prooflib legacy lineage manifest mismatch (legacy receipt stdlib_digest {:?} != provenance {prov_man})",
-                            leg_receipt.body.stdlib_digest
-                        ),
-                    });
-                }
-                let _ = StdlibManifest::from_json(&self.get_verified_json_object(prov_man)?)
-                    .map_err(|reason| CasError::CorruptRecord {
-                        digest: prov_man,
-                        reason,
-                    })?;
-                Ok(())
-            }
-            (Some((leg_rd, _)), (None, None, None)) => Err(CasError::CorruptRecord {
-                digest: manifest_digest,
-                reason: format!(
-                    "prooflib install chain transitions to legacy stdlib record {leg_rd} but ProoflibManifest provenance omits migrated_from_legacy_*"
-                ),
-            }),
-            (None, (Some(prov_rec), _, _)) => Err(CasError::CorruptRecord {
-                digest: manifest_digest,
-                reason: format!(
-                    "ProoflibManifest claims migrated_from_legacy_record {prov_rec} but heads/prooflib install chain has no legacy stdlib boundary record"
-                ),
-            }),
-            _ => Err(CasError::CorruptRecord {
-                digest: manifest_digest,
-                reason: "inconsistent ProoflibProvenance legacy migration fields".into(),
-            }),
-        }
-    }
-
-    pub fn check_no_orphaned_legacy_stdlib_with_lock(
-        &self,
-        _l: Option<&CasLockGuard>,
-    ) -> Result<(), CasError> {
-        self.check_no_orphaned_legacy_stdlib_unlocked()
-    }
-    fn check_no_orphaned_legacy_stdlib_unlocked(&self) -> Result<(), CasError> {
-        if self.head_path(&HeadSlot::Prooflib).is_file() {
-            return Ok(());
-        }
-        let orphans: Vec<Digest> = self
-            .list_verified_receipts_unlocked()?
-            .into_iter()
-            .filter(|r| r.body.kind == ReceiptKind::StdlibAdmission)
-            .map(|r| r.receipt_id)
-            .collect();
-        if !orphans.is_empty() {
-            return Err(CasError::RecoveryRequired {
-                reason:
-                    "orphaned legacy StdlibAdmission receipt(s) exist without .cas/heads/prooflib"
-                        .into(),
-                behavior_id: None,
-                orphan_receipts: orphans,
-            });
-        }
-        Ok(())
-    }
-
     fn verify_prooflib_head_unlocked(
         &self,
         expected_kid: Option<CoreKernelId>,
         repo_root: Option<&Path>,
     ) -> Result<Option<VerifiedProoflibRecord>, CasError> {
-        self.ensure_no_pending_migration_journal()?;
-        // Refuse silent aliasing or mixed dual-head state if legacy `stdlib_head` is still present.
-        if let StdlibHeadStatus::LegacyProofHead {
-            record_digest,
-            receipt_id,
-        } = self.inspect_stdlib_head_status_unlocked()?
-        {
-            if self.head_path(&HeadSlot::Prooflib).is_file() {
-                return Err(CasError::MixedHeadKind {
-                    path: self.head_path(&HeadSlot::Stdlib),
-                    expected_kind: InstallKind::SpecStdlib.as_str().into(),
-                    actual_kind: InstallKind::Stdlib.as_str().into(),
-                    reason:
-                        "both legacy proof head at heads/stdlib and active heads/prooflib exist"
-                            .into(),
-                });
-            }
-            return Err(CasError::MigrationRequired {
-                head_path: self.head_path(&HeadSlot::Stdlib),
-                legacy_record_digest: record_digest,
-                legacy_receipt_id: Some(receipt_id),
-                reason: "legacy proof library is still at `.cas/heads/stdlib`; migrate to `.cas/heads/prooflib` first".into(),
-            });
-        }
         let slot = HeadSlot::Prooflib;
         self.check_slot_not_orphaned(&slot, ReceiptKind::ProoflibAdmission, |_| true, None)?;
-        self.check_no_orphaned_legacy_stdlib_unlocked()?;
         let Some(head) = self.read_head(&slot)? else {
             return Ok(None);
         };
@@ -1608,7 +1220,6 @@ impl CasStore {
                 context: "prooflib manifest".into(),
             });
         }
-        self.verify_prooflib_legacy_lineage(&chain, &manifest, manifest_digest, repo_root)?;
         let mut modules = Vec::with_capacity(manifest.modules.len());
         for entry in &manifest.modules {
             let source_bytes = self.get_verified_object(entry.source_digest)?;
@@ -1642,48 +1253,13 @@ impl CasStore {
         self.check_recovery_invariant_unlocked()
     }
     fn check_recovery_invariant_unlocked(&self) -> Result<(), CasError> {
-        self.ensure_no_pending_migration_journal()?;
         let has_prooflib = self.head_path(&HeadSlot::Prooflib).is_file();
-        match self.inspect_stdlib_head_status_unlocked()? {
-            StdlibHeadStatus::LegacyProofHead {
-                record_digest,
-                receipt_id,
-            } => {
-                if has_prooflib {
-                    return Err(CasError::MixedHeadKind {
-                        path: self.head_path(&HeadSlot::Stdlib),
-                        expected_kind: InstallKind::SpecStdlib.as_str().into(),
-                        actual_kind: InstallKind::Stdlib.as_str().into(),
-                        reason: "both legacy heads/stdlib (stdlib_head) and heads/prooflib exist"
-                            .into(),
-                    });
-                }
-                return Err(CasError::MigrationRequired {
-                    head_path: self.head_path(&HeadSlot::Stdlib),
-                    legacy_record_digest: record_digest,
-                    legacy_receipt_id: Some(receipt_id),
-                    reason: "legacy proof library head at `.cas/heads/stdlib` must be migrated before CAS maintenance".into(),
-                });
-            }
-            StdlibHeadStatus::MigrationInProgress {
-                phase,
-                legacy_record_digest,
-            } => {
-                return Err(CasError::MigrationRequired {
-                    head_path: self.migration_journal_path(),
-                    legacy_record_digest,
-                    legacy_receipt_id: None,
-                    reason: format!("interrupted migration in phase '{}'", phase.as_str()),
-                });
-            }
-            StdlibHeadStatus::Absent | StdlibHeadStatus::CuratedSpecStdlib { .. } => {}
-        }
+        let _ = self.inspect_stdlib_head_status_unlocked()?;
 
         type MMap = BTreeMap<BehaviorId, Vec<Digest>>;
-        let (mut m_app, mut m_arch, mut m_ref, mut m_lift) =
-            (MMap::new(), MMap::new(), MMap::new(), MMap::new());
-        let (mut m_chk, mut m_cmp, mut m_spec_std, mut m_proof, mut m_leg_std) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut m_app, mut m_arch, mut m_ref) = (MMap::new(), MMap::new(), MMap::new());
+        let (mut m_chk, mut m_cmp, mut m_spec_std, mut m_proof) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for r in &self.list_verified_receipts_unlocked()? {
             let berr = || CasError::CorruptReceipt {
                 path: self.receipt_path(r.receipt_id),
@@ -1705,12 +1281,6 @@ impl CasStore {
                         m_ref.entry(b).or_default().push(r.receipt_id);
                     }
                 }
-                ReceiptKind::LiftAdmission => {
-                    let b = r.body.behavior_id.ok_or_else(berr)?;
-                    if !self.head_path(&HeadSlot::Lift(b)).is_file() {
-                        m_lift.entry(b).or_default().push(r.receipt_id);
-                    }
-                }
                 ReceiptKind::CheckerAdmission => {
                     if !self
                         .head_path(&HeadSlot::Checker(r.body.bin_digest))
@@ -1722,11 +1292,6 @@ impl CasStore {
                 ReceiptKind::CompilerAdmission => {
                     if !self.head_path(&HeadSlot::Compiler).is_file() {
                         m_cmp.push(r.receipt_id);
-                    }
-                }
-                ReceiptKind::StdlibAdmission => {
-                    if !has_prooflib {
-                        m_leg_std.push(r.receipt_id);
                     }
                 }
                 ReceiptKind::SpecStdlibAdmission => {
@@ -1752,7 +1317,6 @@ impl CasStore {
             (m_app, "missing app head"),
             (m_arch, "missing archive head"),
             (m_ref, "missing refutation head"),
-            (m_lift, "missing lift head"),
         ] {
             if let Some((b, o)) = map.into_iter().next() {
                 return Err(CasError::RecoveryRequired {
@@ -1767,7 +1331,6 @@ impl CasStore {
             (m_cmp, "missing compiler head"),
             (m_spec_std, "missing spec stdlib head"),
             (m_proof, "missing prooflib head"),
-            (m_leg_std, "missing legacy stdlib / prooflib head"),
         ] {
             if !v.is_empty() {
                 return Err(CasError::RecoveryRequired {
@@ -2019,223 +1582,6 @@ impl CasStore {
                 .map_err(|reason| CasError::CorruptRecord { digest: t, reason })?,
         )))
     }
-    pub fn verify_source_app_receipt_for_lift(
-        &self,
-        bid: BehaviorId,
-        src_id: Digest,
-    ) -> Result<AdmissionReceipt, CasError> {
-        let _l = self.lock_shared()?;
-        self.verify_source_app_for_lift_unlocked(bid, src_id)
-    }
-    pub fn verify_source_app_for_lift_with_lock(
-        &self,
-        _l: &CasLockGuard,
-        bid: BehaviorId,
-        src_id: Digest,
-    ) -> Result<AdmissionReceipt, CasError> {
-        self.verify_source_app_for_lift_unlocked(bid, src_id)
-    }
-    fn verify_source_app_for_lift_unlocked(
-        &self,
-        bid: BehaviorId,
-        src_id: Digest,
-    ) -> Result<AdmissionReceipt, CasError> {
-        self.check_app_head_not_orphaned(bid)?;
-        let src = self.get_verified_receipt(src_id)?;
-        self.verify_receipt_canonical_copy(&src)?;
-        if src.body.kind != ReceiptKind::AppAdmission
-            || src.body.behavior_id != Some(bid)
-            || src.body.spec_digest.is_none()
-            || src.body.challenge_export_digest.is_none()
-            || src.body.proof_export_digest.is_none()
-        {
-            return Err(CasError::InvalidInput(format!(
-                "source receipt {src_id} invalid for lift"
-            )));
-        }
-        self.verify_receipt_checker_trust(&src, Some(src.body.core_kernel_id))?;
-        let app_c = self.verify_install_chain(
-            &HeadSlot::App(bid),
-            self.read_head(&HeadSlot::App(bid))?
-                .ok_or_else(|| CasError::NotFound {
-                    what: "app head".into(),
-                })?
-                .record_digest,
-        )?;
-        let arch_c = self.verify_install_chain(
-            &HeadSlot::Archive(bid),
-            self.read_head(&HeadSlot::Archive(bid))?
-                .ok_or_else(|| CasError::NotFound {
-                    what: "archive head".into(),
-                })?
-                .record_digest,
-        )?;
-        let mut anchored = app_c
-            .iter()
-            .any(|(_, r)| r.target_digest == src_id && r.core_kernel_id == src.body.core_kernel_id);
-        if !anchored {
-            for (_, rec) in &arch_c {
-                if MapElitesArchive::from_json(&self.get_verified_json_object(rec.target_digest)?)
-                    .map_err(|reason| CasError::CorruptRecord {
-                        digest: rec.target_digest,
-                        reason,
-                    })?
-                    .referenced_receipts()
-                    .contains(&src_id)
-                {
-                    anchored = true;
-                    break;
-                }
-            }
-        }
-        if !anchored {
-            return Err(CasError::NotFound {
-                what: format!("source receipt {src_id} anchored in App/Archive"),
-            });
-        }
-        self.verify_receipt_objects(&src.body)?;
-        Ok(src)
-    }
-    pub fn check_lift_manifest(
-        &self,
-        r: &AdmissionReceipt,
-        m: &LiftReceipt,
-        md: Digest,
-        src: &AdmissionReceipt,
-    ) -> Result<(), CasError> {
-        if r.body.kind != ReceiptKind::LiftAdmission || r.body.behavior_id != Some(m.behavior_id) {
-            return Err(CasError::InvalidInput("not LiftAdmission".into()));
-        }
-        if r.body.core_kernel_id != m.target_core_kernel_id {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: m.target_core_kernel_id,
-                actual: r.body.core_kernel_id,
-                context: "lift target".into(),
-            });
-        }
-        if r.body.target_cone_id != m.target_cone_id {
-            return Err(CasError::TargetConeIdMismatch {
-                expected: m.target_cone_id,
-                actual: r.body.target_cone_id,
-                target_modules: r.body.target_modules.clone(),
-                context: "lift target".into(),
-            });
-        }
-        if src.body.core_kernel_id != m.source_core_kernel_id {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: m.source_core_kernel_id,
-                actual: src.body.core_kernel_id,
-                context: "lift source".into(),
-            });
-        }
-        if src.body.target_cone_id != m.source_target_cone_id {
-            return Err(CasError::TargetConeIdMismatch {
-                expected: m.source_target_cone_id,
-                actual: src.body.target_cone_id,
-                target_modules: src.body.target_modules.clone(),
-                context: "lift source".into(),
-            });
-        }
-        if m.digest() != md
-            || r.body.solution_source_digest != Some(md)
-            || r.body.bin_digest != m.bin_digest
-            || src.body.bin_digest != m.bin_digest
-            || r.body.cost_bound != m.cost_bound
-            || src.body.cost_bound != m.cost_bound
-            || r.body.challenge_export_digest != Some(m.lift_challenge_export_digest)
-            || r.body.proof_export_digest != Some(m.lift_proof_export_digest)
-            || r.body.spec_digest != src.body.spec_digest
-            || r.body.deploy_id != src.body.deploy_id
-            || r.body.checker_mode != src.body.checker_mode
-        {
-            return Err(CasError::InvalidInput(
-                "LiftAdmission diverges from LiftReceipt/source".into(),
-            ));
-        }
-        self.verify_quorum(r)
-    }
-    pub fn verify_lift_head(
-        &self,
-        bid: BehaviorId,
-        expected_kid: Option<CoreKernelId>,
-        repo_root: Option<&Path>,
-    ) -> Result<VerifiedLiftRecord, CasError> {
-        let _l = self.lock_shared()?;
-        self.verify_lift_head_unlocked(bid, expected_kid, repo_root)
-    }
-    fn verify_lift_head_unlocked(
-        &self,
-        bid: BehaviorId,
-        expected_kid: Option<CoreKernelId>,
-        repo_root: Option<&Path>,
-    ) -> Result<VerifiedLiftRecord, CasError> {
-        let slot = HeadSlot::Lift(bid);
-        self.check_slot_not_orphaned(
-            &slot,
-            ReceiptKind::LiftAdmission,
-            |x| x.body.behavior_id == Some(bid),
-            Some(bid),
-        )?;
-        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
-            what: format!("lift head {bid}"),
-        })?;
-        let chain = self.verify_install_chain(&slot, head.record_digest)?;
-        let hr = &chain[0].1;
-        if let Some(exp) = expected_kid
-            && hr.core_kernel_id != exp
-        {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: exp,
-                actual: hr.core_kernel_id,
-                context: "lift head".into(),
-            });
-        }
-        let r = self.get_verified_receipt(hr.target_digest)?;
-        self.verify_receipt_canonical_copy(&r)?;
-        if r.body.core_kernel_id != hr.core_kernel_id {
-            return Err(CasError::CoreKernelIdMismatch {
-                expected: hr.core_kernel_id,
-                actual: r.body.core_kernel_id,
-                context: "lift receipt".into(),
-            });
-        }
-        if r.body.target_cone_id != hr.target_cone_id {
-            return Err(CasError::TargetConeIdMismatch {
-                expected: hr.target_cone_id,
-                actual: r.body.target_cone_id,
-                target_modules: r.body.target_modules.clone(),
-                context: "lift receipt".into(),
-            });
-        }
-        self.verify_receipt_target_cone(&r, repo_root, "lift receipt")?;
-        let md = r
-            .body
-            .solution_source_digest
-            .ok_or_else(|| CasError::CorruptReceipt {
-                path: self.receipt_path(r.receipt_id),
-                reason: "missing lift manifest".into(),
-            })?;
-        let m = LiftReceipt::from_json(&self.get_verified_json_object(md)?)
-            .map_err(|reason| CasError::CorruptRecord { digest: md, reason })?;
-        let src = self.verify_source_app_for_lift_unlocked(bid, m.source_receipt_id)?;
-        self.check_lift_manifest(&r, &m, md, &src)?;
-        self.verify_receipt_objects(&r.body)?;
-        for o in m.non_export_object_digests() {
-            let _ = self.get_verified_object(o)?;
-        }
-        let bin_bytes = self.get_verified_object(m.bin_digest)?;
-        let words =
-            decode_program_bytes(&bin_bytes).map_err(|e| CasError::InvalidInput(e.to_string()))?;
-        Ok(VerifiedLiftRecord {
-            record_digest: head.record_digest,
-            lineage_len: chain.len(),
-            receipt: r,
-            lift_manifest: m,
-            source_receipt: src,
-            bin_bytes,
-            words,
-        })
-    }
     pub fn verify_checker_head(
         &self,
         bin_digest: Digest,
@@ -2365,22 +1711,6 @@ impl CasStore {
             what: format!("compiler {bin_digest} in lineage"),
         })
     }
-    pub fn resolve_verified_lifted_binary(
-        &self,
-        bid: BehaviorId,
-        kid: CoreKernelId,
-        root: Option<&Path>,
-    ) -> Result<VerifiedExecutable, CasError> {
-        let _l = self.lock_shared()?;
-        let rec = self.verify_lift_head_unlocked(bid, Some(kid), root)?;
-        Ok(VerifiedExecutable {
-            receipt: rec.receipt,
-            record_digest: rec.record_digest,
-            lineage_len: rec.lineage_len,
-            bin_bytes: rec.bin_bytes,
-            words: rec.words,
-        })
-    }
     pub fn resolve_verified_app_binary(
         &self,
         bid: BehaviorId,
@@ -2390,44 +1720,17 @@ impl CasStore {
     ) -> Result<VerifiedExecutable, CasError> {
         let _l = self.lock_shared()?;
         self.check_app_head_not_orphaned(bid)?;
-        let try_lift = || {
-            self.verify_lift_head_unlocked(bid, Some(kid), root)
-                .map(|r| VerifiedExecutable {
-                    receipt: r.receipt,
-                    record_digest: r.record_digest,
-                    lineage_len: r.lineage_len,
-                    bin_bytes: r.bin_bytes,
-                    words: r.words,
-                })
-        };
-        if let Some(req) = specific
-            && self.head_path(&HeadSlot::Lift(bid)).is_file()
-            && let Ok(l) = try_lift()
-            && l.receipt.receipt_id == req
-        {
-            return Ok(l);
-        }
         let app_slot = HeadSlot::App(bid);
-        let app_head = match self.read_head(&app_slot)? {
-            Some(h) => h,
-            None => {
-                return if specific.is_none() && self.head_path(&HeadSlot::Lift(bid)).is_file() {
-                    try_lift()
-                } else {
-                    Err(CasError::NotFound {
-                        what: format!("verified app head {bid}"),
-                    })
-                };
-            }
-        };
+        let app_head = self
+            .read_head(&app_slot)?
+            .ok_or_else(|| CasError::NotFound {
+                what: format!("verified app head {bid}"),
+            })?;
         let app_c = self.verify_install_chain(&app_slot, app_head.record_digest)?;
         let (rd, llen, rid, hcone) = match specific {
             None => {
                 let hr = &app_c[0].1;
                 if hr.core_kernel_id != kid {
-                    if self.head_path(&HeadSlot::Lift(bid)).is_file() {
-                        return try_lift();
-                    }
                     return Err(CasError::CoreKernelIdMismatch {
                         expected: kid,
                         actual: hr.core_kernel_id,

@@ -71,7 +71,7 @@ fn admit_core_fixture(
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
-            schema_version: 3,
+            schema_version: 1,
             kind: ReceiptKind::AppAdmission,
             behavior_id: Some(bid),
             deploy_id: Some(did),
@@ -121,7 +121,7 @@ fn admit_core_fixture(
     };
     let write_head = |slot: &HeadSlot, target: Digest| {
         let rec = InstallRecord {
-            schema_version: 2,
+            schema_version: 1,
             kind: slot.kind(),
             slot: slot.canonical_slot_key(),
             target_digest: target,

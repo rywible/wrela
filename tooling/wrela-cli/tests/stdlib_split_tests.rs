@@ -1,0 +1,371 @@
+//! Tier 2A CLI end-to-end tests for split curated `stdlib` (`.cas/heads/stdlib`) vs
+//! open `prooflib` (`.cas/heads/prooflib`), curated `stdlib/*.wrela` syntax & typechecking,
+//! official namespace policy, `wrela gc`, head recovery, and prooflib updates preserving
+//! prior admitted app receipts.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use common::{fix_admit_app, fix_install_prooflib};
+use wrela_admit::cas::{
+    AdmissionReceipt, CasError, CasStore, CompositionStyle, ControlStyle, CostBound, CostVec,
+    HeadSlot, IsaProfile, NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND,
+    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND,
+    SizeBucket,
+};
+use wrela_admit::elf::encode_program_bytes;
+use wrela_admit::json::parse_json;
+use wrela_admit::kernel_id::{TargetConeId, core_kernel_identity_digest};
+use wrela_admit::sha256::{BehaviorId, sha256};
+use wrela_policy::cas_admin::CasAdminExt;
+use wrela_spec::check_file_on_disk;
+
+static CLI_STDLIB_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn wrela_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_wrela"))
+}
+
+fn fresh_dir(tag: &str) -> PathBuf {
+    let seq = CLI_STDLIB_SEQ.fetch_add(1, Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!(
+        "wrela_stdlib_cli_test_{tag}_{}_{}",
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn six_kernels() -> Vec<String> {
+    vec![
+        "Lean default".into(),
+        "Lean paranoid".into(),
+        "lean4lean".into(),
+        "nanoda".into(),
+        "con-leche".into(),
+        "con-ron".into(),
+    ]
+}
+
+#[test]
+fn curated_stdlib_files_all_parse_and_typecheck_cleanly() {
+    let root = repo_root();
+    let defaults = fs::read(root.join("wrela/defaults.wrela")).unwrap();
+    let stdlib_dir = root.join("stdlib");
+    let manifest_raw = fs::read_to_string(stdlib_dir.join("manifest.json")).unwrap();
+    let manifest = parse_json(&manifest_raw).expect("stdlib/manifest.json must be valid JSON");
+    let pkgs = manifest.req_array("packages").unwrap();
+    assert_eq!(pkgs.len(), 6, "expected 6 curated official stdlib packages");
+
+    for pkg in pkgs {
+        let pkg_name = pkg.req_str("package_name").unwrap();
+        let rel = pkg.req_str("source_path").unwrap();
+        let path = stdlib_dir.join(rel);
+        assert!(
+            path.is_file(),
+            "missing curated stdlib file {}",
+            path.display()
+        );
+        let checked = check_file_on_disk(&path, &defaults).unwrap_or_else(|e| {
+            panic!(
+                "curated official package '{pkg_name}' ({}) failed wrela-spec check: {e}",
+                path.display()
+            )
+        });
+        assert!(
+            !checked.name().is_empty(),
+            "checked stdlib package '{pkg_name}' must have a non-empty name"
+        );
+    }
+}
+
+#[test]
+fn cli_curated_stdlib_install_resolve_prooflib_isolation_gc_and_recovery() {
+    let root = repo_root();
+    let tmp = fresh_dir("cli_e2e");
+    let cas_dir = tmp.join(".cas");
+    let cas = CasStore::new(&cas_dir);
+    let kid = core_kernel_identity_digest(&root).unwrap();
+
+    // 1. Seed a verified prooflib head at `.cas/heads/prooflib` and verify `wrela stdlib`
+    //    remains completely separate (ZERO aliasing!).
+    let (_, pf_rid) = fix_install_prooflib(
+        &cas,
+        "SeedHelper",
+        b"namespace SeedHelper\ntheorem helper : True := trivial\nend SeedHelper\n",
+        b"SEED_HELPER_OLEAN",
+        b"{\"mod\":\"SeedHelper\"}\n",
+        vec!["SeedHelper.helper".into()],
+        Vec::new(),
+        15,
+        vec![BehaviorId::new(sha256(b"bid_seed"))],
+        100,
+        50,
+        50,
+        six_kernels(),
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+    );
+
+    let pf_out = Command::new(wrela_bin())
+        .args([
+            "prooflib",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(pf_out.status.success());
+    let pf_j = parse_json(&String::from_utf8_lossy(&pf_out.stdout)).unwrap();
+    assert!(pf_j.req_bool("installed").unwrap());
+    assert_eq!(pf_j.req_str("head_slot").unwrap(), "prooflib");
+    assert_eq!(
+        pf_j.req_str("schema_kind").unwrap(),
+        PROOFLIB_MANIFEST_SCHEMA_KIND
+    );
+    assert_eq!(pf_j.req_u64("module_count").unwrap(), 1);
+
+    let std_empty = Command::new(wrela_bin())
+        .args([
+            "stdlib",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(std_empty.status.success());
+    let std_empty_j = parse_json(&String::from_utf8_lossy(&std_empty.stdout)).unwrap();
+    assert!(!std_empty_j.req_bool("installed").unwrap());
+    assert_eq!(std_empty_j.req_str("head_slot").unwrap(), "stdlib");
+
+    // 2. Install official `stdlib/` via `wrela stdlib install --from-dir stdlib/` with authorized key+policy!
+    let key_bytes = b"cli-e2e-official-publisher-key";
+    let key_path = tmp.join("pub.key");
+    fs::write(&key_path, key_bytes).unwrap();
+    let policy = OfficialPublisherPolicy {
+        schema_version: 1,
+        publisher_id: "wrela-official-e2e".into(),
+        authorized_key_sha256s: vec![sha256(key_bytes)],
+    };
+    let policy_path = tmp.join("pub_policy.json");
+    fs::write(&policy_path, policy.to_json().to_pretty_string()).unwrap();
+
+    let inst = Command::new(wrela_bin())
+        .args([
+            "stdlib",
+            "install",
+            "--from-dir",
+            root.join("stdlib").to_str().unwrap(),
+            "--official-policy",
+            policy_path.to_str().unwrap(),
+            "--official-publisher-key",
+            key_path.to_str().unwrap(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        inst.status.success(),
+        "wrela stdlib install failed: {}",
+        String::from_utf8_lossy(&inst.stderr)
+    );
+    let inst_j = parse_json(&String::from_utf8_lossy(&inst.stdout)).unwrap();
+    assert_eq!(inst_j.req_u64("package_count").unwrap(), 6);
+    assert_eq!(
+        inst_j.req_str("schema_kind").unwrap(),
+        SPEC_STDLIB_MANIFEST_SCHEMA_KIND
+    );
+    let spec_std_rcpt_hex = inst_j.req_str("receipt_id").unwrap().to_string();
+
+    // 3. `wrela stdlib resolve --package std.physics --json` resolves `[std, std.physics]`.
+    let res = Command::new(wrela_bin())
+        .args([
+            "stdlib",
+            "resolve",
+            "--package",
+            "std.physics",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+    let res_j = parse_json(&String::from_utf8_lossy(&res.stdout)).unwrap();
+    assert_eq!(res_j.req_u64("package_count").unwrap(), 2);
+    let resolved_names: Vec<&str> = res_j
+        .req_array("packages")
+        .unwrap()
+        .iter()
+        .map(|p| p.req_str("package_name").unwrap())
+        .collect();
+    assert_eq!(resolved_names, vec!["std", "std.physics"]);
+
+    // 4. Admit an app referencing initial prooflib receipt, then update `.cas/heads/prooflib`,
+    //    run `wrela gc`, and verify prior app receipt remains 100% valid!
+    let bid = BehaviorId::new(sha256(b"cli_app_bid"));
+    let bin = encode_program_bytes(&[0x0000_0513, 0x0000_8067]);
+    let spec_b = b"canonical\npure dummy(a : U64) -> U64 { dom true; accept iff true; ensure (result == a); tie any; }\n".to_vec();
+    let ch_b = b"{\"ch\":1}\n".to_vec();
+    let pf_b = b"{\"pf\":1}\n".to_vec();
+    let app_rcpt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 1,
+            kind: ReceiptKind::AppAdmission,
+            behavior_id: Some(bid),
+            deploy_id: None,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            target_modules: Vec::new(),
+            checker_mode: "root".into(),
+            sandboxed: true,
+            spec_digest: Some(sha256(&spec_b)),
+            bin_digest: sha256(&bin),
+            challenge_export_digest: Some(sha256(&ch_b)),
+            proof_export_digest: Some(sha256(&pf_b)),
+            solution_source_digest: None,
+            stdlib_digest: Some(pf_rid),
+            cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 0, 0, 0),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostVec {
+                alu: 2,
+                mem: 0,
+                branch: 0,
+                mul_div: 0,
+            },
+            code_bytes: bin.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche: NicheKey {
+                control_style: ControlStyle::Branchless,
+                isa_profile: IsaProfile::Rv64I,
+                size_bucket: SizeBucket::Tiny,
+                reuse_bucket: ReuseBucket::StdlibBacked,
+                composition_style: CompositionStyle::Standalone,
+            },
+            kernels_ok: 6,
+            kernels_total: 6,
+            kernel_names: six_kernels(),
+            source_authority: None,
+            checker_version: None,
+            authored_provenance: None,
+        },
+        ReceiptTelemetry::now(0),
+    );
+    fix_admit_app(&cas, &app_rcpt, &[&spec_b, &bin, &ch_b, &pf_b]);
+
+    // Replace `.cas/heads/prooflib` with a newer prooflib module.
+    let (_, new_pf_rid) = fix_install_prooflib(
+        &cas,
+        "NewerProofLib",
+        b"namespace NewerProofLib\ntheorem z : True := trivial\nend NewerProofLib\n",
+        b"NEWER_OLEAN",
+        b"{\"mod\":\"NewerProofLib\"}\n",
+        vec!["NewerProofLib.z".into()],
+        Vec::new(),
+        10,
+        Vec::new(),
+        100,
+        50,
+        50,
+        six_kernels(),
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+    );
+
+    // Run real `wrela gc --cas` -> MUST succeed and keep prior app + both heads valid!
+    let gc_out = Command::new(wrela_bin())
+        .args([
+            "gc",
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        gc_out.status.success(),
+        "wrela gc failed after prooflib update: {}",
+        String::from_utf8_lossy(&gc_out.stderr)
+    );
+    let resolved_app = cas
+        .resolve_verified_app_binary(bid, Some(app_rcpt.receipt_id), kid, Some(&root))
+        .expect("prior app receipt MUST stay 100% valid after prooflib update + gc");
+    assert_eq!(resolved_app.receipt.receipt_id, app_rcpt.receipt_id);
+
+    // 5. Test missing head recovery for BOTH `recover-prooflib` AND `recover-stdlib`!
+    fs::remove_file(cas.head_path(&HeadSlot::Prooflib)).unwrap();
+    assert!(matches!(
+        cas.check_recovery_invariant(),
+        Err(CasError::RecoveryRequired { .. })
+    ));
+    let rec_pf = Command::new(wrela_bin())
+        .args([
+            "recover-prooflib",
+            "--receipt",
+            &new_pf_rid.to_hex(),
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(rec_pf.status.success());
+
+    fs::remove_file(cas.head_path(&HeadSlot::Stdlib)).unwrap();
+    assert!(matches!(
+        cas.check_recovery_invariant(),
+        Err(CasError::RecoveryRequired { .. })
+    ));
+    let rec_std = Command::new(wrela_bin())
+        .args([
+            "recover-stdlib",
+            "--receipt",
+            &spec_std_rcpt_hex,
+            "--cas",
+            cas_dir.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(rec_std.status.success());
+    assert!(cas.read_verified_spec_stdlib().unwrap().is_some());
+    assert!(cas.read_verified_prooflib().unwrap().is_some());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

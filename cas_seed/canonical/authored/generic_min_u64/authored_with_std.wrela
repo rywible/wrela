@@ -1,0 +1,21 @@
+import std.std
+
+template MinPair<T> {
+  pure min_pair(a : T, b : T) -> T {
+    dom true
+    accept iff true
+    ensure (result <= a) && ((result <= b) && ((result == a) || (result == b)))
+    tie smallest
+  }
+}
+
+instantiate MinPair<U64> as min_u64 {
+  deploy {
+    checker_version 1;
+    target rv64im;
+    budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;
+    max_effects <= 0;
+    max_mem_bytes <= 4096;
+    memory_mode private;
+  }
+}

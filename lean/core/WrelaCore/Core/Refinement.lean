@@ -1,5 +1,5 @@
 /-
-  WrelaCore.Core.Refinement: Wave 1 (PX-11) relational refinement calculus.
+  WrelaCore.Core.Refinement: relational refinement calculus.
 
   Provides the five refinement layers of the Wrela architectural spine:
   1. Standard functional simulation (`Refines`) with proved reflexivity, relational
