@@ -39,7 +39,23 @@ fn repeated_seeded_1000_tick_multicore_dst_determinism_and_fault_recovery() {
     print!("{}", rep_a1.format_summary());
 
     assert_eq!(rep_a1.ticks_executed, 1_000);
-    assert_eq!(rep_a1.requests_processed, 1_000);
+    assert!(
+        rep_a1.requests_processed >= 2_000,
+        "multi-key partitioned batches must process >= 2 requests/tick, got {}",
+        rep_a1.requests_processed
+    );
+    assert_eq!(
+        rep_a1.requests_processed,
+        rep_a1.requests_accepted + rep_a1.requests_rejected_business
+    );
+    assert!(
+        rep_a1.concurrent_partitioned_batches > 0,
+        "must execute genuine concurrent multi-worker partitioned batches"
+    );
+    assert!(
+        rep_a1.concurrent_pure_batches > 0,
+        "must execute genuine concurrent multi-worker pure batches"
+    );
     assert_eq!(rep_a1.safety_violations, 0);
     assert_eq!(rep_a1.lost_deltas, 0);
     assert_eq!(rep_a1.clock_safety_violations, 0);
@@ -116,6 +132,8 @@ fn repeated_seeded_1000_tick_multicore_dst_determinism_and_fault_recovery() {
     let rep_b = run_multicore_dst(&cfg_b, &root).expect("seed 3602 must succeed");
     print!("{}", rep_b.format_summary());
     assert_eq!(rep_b.ticks_executed, 1_000);
+    assert!(rep_b.concurrent_partitioned_batches > 0);
+    assert!(rep_b.concurrent_pure_batches > 0);
     assert_eq!(rep_b.safety_violations, 0);
     assert_eq!(rep_b.lost_deltas, 0);
     assert_eq!(rep_b.clock_safety_violations, 0);
@@ -157,6 +175,25 @@ fn multicore_dst_w1_vs_wn_deterministic_replay_equivalence_and_cli_dispatch() {
     assert_eq!(rep_wn.safety_violations, 0);
     assert_eq!(rep_w1.lost_deltas, 0);
     assert_eq!(rep_wn.lost_deltas, 0);
+    assert_eq!(
+        rep_w1.worker_turnovers, 0,
+        "W=1 serial schedule must perform 0 worker turnovers"
+    );
+    assert!(
+        rep_wn.worker_turnovers > 0,
+        "W=1->2->4->2 schedule must perform real worker turnovers"
+    );
+    assert_eq!(rep_w1.concurrent_partitioned_batches, 0);
+    assert_eq!(rep_w1.concurrent_pure_batches, 0);
+    assert!(
+        rep_wn.concurrent_partitioned_batches > 0,
+        "W=1->2->4->2 schedule must execute concurrent partitioned batches"
+    );
+    assert!(
+        rep_wn.concurrent_pure_batches > 0,
+        "W=1->2->4->2 schedule must execute concurrent pure batches"
+    );
+    assert_eq!(rep_w1.requests_processed, rep_wn.requests_processed);
     assert_eq!(
         rep_w1.projection_digest, rep_wn.projection_digest,
         "W=1 vs W=1->2->4->2 must produce identical G2 projection_digest"

@@ -1483,7 +1483,9 @@ PY
 # ===========================================================================
 _POOL_COUNT=0
 for _p in "${ALL_PILLAR_ORDER[@]}"; do
-  if should_run_pillar "$_p"; then _POOL_COUNT=$((_POOL_COUNT + 1)); fi
+  if [[ "$_p" != "multicore-gate" ]] && should_run_pillar "$_p"; then
+    _POOL_COUNT=$((_POOL_COUNT + 1))
+  fi
 done
 
 if (( _POOL_COUNT > 0 )); then
@@ -1579,9 +1581,6 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "time-monitors"; then
     launch_job_slots "$MED_SLOTS" "time_monitors" run_time_monitors_job
   fi
-  if should_run_pillar "multicore-gate"; then
-    launch_job_slots "$MED_SLOTS" "multicore_gate" run_multicore_gate_job
-  fi
   if should_run_pillar "baremetal-qemu"; then
     launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
   fi
@@ -1598,6 +1597,12 @@ if should_run_pillar "workspace-ci"; then
   fi
   WS_SECS=$(cat "$STAGE/workspace_ci_secs" 2>/dev/null || echo 0)
   record_pillar "workspace-ci" "core-distilled" "Cargo clippy + workspace tests + Intent Z3" "PASS" "$WS_SECS"
+fi
+
+# Run multicore-gate strictly on a quiet host after the worker pool completes so
+# cross-pillar CPU contention never distorts live CPU overlap measurements.
+if should_run_pillar "multicore-gate"; then
+  run_multicore_gate_job
 fi
 
 # ===========================================================================
@@ -1631,7 +1636,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm wasm-simd ir time; do
+for _sname in roundtrip core-distilled runtime targets wasm wasm-simd ir time multicore; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi

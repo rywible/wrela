@@ -164,6 +164,14 @@ def validate_parallelism_gate_report(report: dict[str, Any], host_topo: dict[str
                 raise RuntimeError(f"measurement row missing required field '{field}': {row}")
         if row["failures"] != 0:
             raise RuntimeError(f"non-zero failures in row: {row}")
+        if row["tail_latency_us"].get("estimation_method") != "per_worker_mean_estimate":
+            raise RuntimeError(
+                f"tail_latency_us must declare estimation_method=per_worker_mean_estimate: {row['tail_latency_us']}"
+            )
+        if row["queueing_delay_us"].get("estimation_method") != "analytical_wave_estimate":
+            raise RuntimeError(
+                f"queueing_delay_us must declare estimation_method=analytical_wave_estimate: {row['queueing_delay_us']}"
+            )
         key = (row["mode"], row["workload"], row["profile_id"])
         by_group.setdefault(key, {})[int(row["workers"])] = row
 

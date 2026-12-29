@@ -1005,10 +1005,10 @@ fn detect_host_topology() -> HostTopology {
     }
 }
 
-/// Pins harness helper threads (`writer_thread` / `reader_thread` / dispatcher) to a
-/// dedicated set of physical cores disjoint from the `W` guest `wasmtime` worker cores
-/// (`distinct_physical_cpu_ids[4..4+W]` when >= 8 physical cores exist), eliminating both
-/// C-state wakeup bounce and core contention with guest execution!
+/// Pins the harness process (`writer_thread` / `reader_thread` / dispatcher) to the first
+/// `W` distinct physical cores (`distinct_physical_cpu_ids[0..W]`), matching the `[0..W]`
+/// core set used by `pin_wasm_workers_to_distinct_cores` so worker pipe I/O stays local to
+/// those active physical cores and avoids cross-core wakeup bounce.
 fn pin_self_to_harness_cores(w: u32, topo: &HostTopology) {
     let slice: Vec<u32> = topo
         .distinct_physical_cpu_ids
@@ -1677,9 +1677,16 @@ impl GateMeasurementRow {
                     (self.throughput_ops_per_sec_x100 as f64) / 100.0
                 )),
             ),
+            // `ParallelRunMetrics` reports per-worker totals without per-task timestamps, so
+            // `tail_latency_us` is explicitly tagged as a `per_worker_mean_estimate` and
+            // `queueing_delay_us` as an `analytical_wave_estimate`.
             (
                 "tail_latency_us",
                 JsonValue::object(vec![
+                    (
+                        "estimation_method",
+                        JsonValue::from("per_worker_mean_estimate"),
+                    ),
                     ("p50", JsonValue::Uint(self.latency_p50_us)),
                     ("p95", JsonValue::Uint(self.latency_p95_us)),
                     ("p99", JsonValue::Uint(self.latency_p99_us)),
@@ -1688,6 +1695,10 @@ impl GateMeasurementRow {
             (
                 "queueing_delay_us",
                 JsonValue::object(vec![
+                    (
+                        "estimation_method",
+                        JsonValue::from("analytical_wave_estimate"),
+                    ),
                     ("p50", JsonValue::Uint(self.queueing_p50_us)),
                     ("p95", JsonValue::Uint(self.queueing_p95_us)),
                     ("max", JsonValue::Uint(self.queueing_max_us)),
@@ -1715,6 +1726,8 @@ impl GateMeasurementRow {
     }
 }
 
+/// Analytical wave queueing-delay estimate (`floor(i / W) * mean_task_wall_us`) derived
+/// because `ParallelRunMetrics` does not expose per-task enqueue/dequeue timestamps.
 fn compute_queueing_delays(
     workers: u32,
     num_tasks: usize,
@@ -2685,7 +2698,9 @@ fn live_parallelism_gate_full_matrix_report() {
                 let throughput_x100 =
                     (batch_len as u64).saturating_mul(100_000_000) / wall_us.max(1);
 
-                // Compute per-task latency distribution from per-worker mean + queueing model.
+                // Per-worker mean task latency estimate (`per_worker_mean_estimate`) and
+                // analytical wave queueing estimate (`analytical_wave_estimate`), since
+                // `ParallelRunMetrics` does not expose per-task timestamps.
                 let mean_task_us = metrics.per_worker_wall_us.iter().copied().sum::<u64>()
                     / (batch_len as u64).max(1);
                 let mut lat_samples: Vec<u64> = metrics
@@ -2922,41 +2937,164 @@ fn live_parallelism_gate_full_matrix_report() {
                 budget,
             );
 
-            let chunk_input_template = match (kind, is_rv64) {
-                (PureWorkloadKind::SustainedDot, true) => PureWorkerInput::Rv64Pure {
-                    input_words: sdot_rv64_words.clone(),
-                    meta_args: [
-                        sdot_rv64_words.len() as u64,
-                        SDOT_RV64_PASSES as u64,
-                        0,
-                        0,
-                        0,
-                    ],
-                    out_words: 0,
-                    out_is_array: false,
-                },
-                (PureWorkloadKind::SustainedDot, false) => {
-                    PureWorkerInput::WasmFrame(sdot_wasm_frame.clone())
+            // Construct ONE heterogeneous `total_items`-element request BEFORE `wall_t0`
+            // (outside the timed window!), pre-slicing and pre-encoding distinct per-chunk
+            // inputs so EVERY chunk `0..num_chunks` has a unique input AND unique expected
+            // partial sum or unique SHA-256 output digest!
+            let mut chunk_inputs: Vec<PureWorkerInput> = Vec::with_capacity(num_chunks);
+            let mut expected_chunk_sums: Vec<u64> = Vec::new();
+            let mut expected_chunk_digests: Vec<Digest> = Vec::new();
+            let mut expected_mask_joined_digest = String::new();
+
+            match kind {
+                PureWorkloadKind::SustainedDot => {
+                    let full_a: Vec<u16> = (0..total_items)
+                        .map(|g| {
+                            let c = g / frame_elems;
+                            let i = g % frame_elems;
+                            (((i * 257 + c * 17 + 19) % 2048) + c * 24 + 1) as u16
+                        })
+                        .collect();
+                    let full_b: Vec<u16> = (0..total_items)
+                        .map(|g| {
+                            let c = g / frame_elems;
+                            let i = g % frame_elems;
+                            (((i * 131 + c * 13 + 37) % 2048) + c * 16 + 1) as u16
+                        })
+                        .collect();
+                    let passes = if is_rv64 {
+                        SDOT_RV64_PASSES
+                    } else {
+                        SDOT_WASM_PASSES
+                    };
+                    for rg in &ranges {
+                        let a_slice = &full_a[rg.start..rg.end];
+                        let b_slice = &full_b[rg.start..rg.end];
+                        let chunk_sum = ref_dot_u16(a_slice, b_slice)
+                            .checked_mul(passes as u64)
+                            .unwrap();
+                        expected_chunk_sums.push(chunk_sum);
+                        if is_rv64 {
+                            let mut words = Vec::with_capacity(a_slice.len() * 2);
+                            for (&x, &y) in a_slice.iter().zip(b_slice.iter()) {
+                                words.push(x as u64);
+                                words.push(y as u64);
+                            }
+                            chunk_inputs.push(PureWorkerInput::Rv64Pure {
+                                meta_args: [words.len() as u64, passes as u64, 0, 0, 0],
+                                input_words: words,
+                                out_words: 0,
+                                out_is_array: false,
+                            });
+                        } else {
+                            chunk_inputs.push(PureWorkerInput::WasmFrame(
+                                encode_sustained_dot_wasm_frame(a_slice, b_slice, passes),
+                            ));
+                        }
+                    }
+                    let uniq_sums: BTreeSet<u64> = expected_chunk_sums.iter().copied().collect();
+                    assert!(
+                        uniq_sums.len() >= 2 && uniq_sums.len() == num_chunks,
+                        "every split_join sustained_dot chunk must have a unique partial sum"
+                    );
                 }
-                (PureWorkloadKind::AdmittedDot, true) => PureWorkerInput::Rv64Pure {
-                    input_words: dot_rv64_words.clone(),
-                    meta_args: [dot_rv64_words.len() as u64, 0, 0, 0, 0],
-                    out_words: 0,
-                    out_is_array: false,
-                },
-                (PureWorkloadKind::AdmittedDot, false) => {
-                    PureWorkerInput::WasmFrame(dot_wasm_frame.clone())
+                PureWorkloadKind::AdmittedDot => {
+                    let full_a: Vec<u16> = (0..total_items)
+                        .map(|g| {
+                            let c = g / frame_elems;
+                            let i = g % frame_elems;
+                            (((i * 257 + c * 19 + 19) % 40_000) + c * 100 + 1) as u16
+                        })
+                        .collect();
+                    let full_b: Vec<u16> = (0..total_items)
+                        .map(|g| {
+                            let c = g / frame_elems;
+                            let i = g % frame_elems;
+                            (((i * 131 + c * 29 + 37) % 40_000) + c * 50 + 1) as u16
+                        })
+                        .collect();
+                    for rg in &ranges {
+                        let a_slice = &full_a[rg.start..rg.end];
+                        let b_slice = &full_b[rg.start..rg.end];
+                        expected_chunk_sums.push(ref_dot_u16(a_slice, b_slice));
+                        if is_rv64 {
+                            let mut words = Vec::with_capacity(a_slice.len() * 2);
+                            for (&x, &y) in a_slice.iter().zip(b_slice.iter()) {
+                                words.push(x as u64);
+                                words.push(y as u64);
+                            }
+                            chunk_inputs.push(PureWorkerInput::Rv64Pure {
+                                meta_args: [words.len() as u64, 0, 0, 0, 0],
+                                input_words: words,
+                                out_words: 0,
+                                out_is_array: false,
+                            });
+                        } else {
+                            chunk_inputs.push(PureWorkerInput::WasmFrame(
+                                encode_dot_u16_wasm_frame(a_slice, b_slice).unwrap(),
+                            ));
+                        }
+                    }
+                    let uniq_sums: BTreeSet<u64> = expected_chunk_sums.iter().copied().collect();
+                    assert!(
+                        uniq_sums.len() >= 2 && uniq_sums.len() == num_chunks,
+                        "every split_join dot_product chunk must have a unique partial sum"
+                    );
                 }
-                (PureWorkloadKind::AdmittedMask, true) => PureWorkerInput::Rv64Pure {
-                    input_words: mask_rv64_words.clone(),
-                    meta_args: [mask_rv64_words.len() as u64, mask_avail as u64, 0, 0, 0],
-                    out_words: mask_rv64_words.len().div_ceil(64),
-                    out_is_array: true,
-                },
-                (PureWorkloadKind::AdmittedMask, false) => {
-                    PureWorkerInput::WasmFrame(mask_wasm_frame.clone())
+                PureWorkloadKind::AdmittedMask => {
+                    let full_reqs: Vec<u32> = (0..total_items)
+                        .map(|g| {
+                            let c = g / frame_elems;
+                            let i = g % frame_elems;
+                            if i < 16 {
+                                if ((c >> i) & 1) == 1 {
+                                    0x0000_0001
+                                } else {
+                                    0x8000_0000
+                                }
+                            } else {
+                                match (i + c * 3) % 5 {
+                                    0 => 0x0000_0001,
+                                    1 => 0x8000_0000,
+                                    2 => 0x0500_0505,
+                                    3 => 0x0000_00F0,
+                                    _ => 0x50AA_000F,
+                                }
+                            }
+                        })
+                        .collect();
+                    let mut exp_joined_hasher = Hasher::new();
+                    exp_joined_hasher.update_domain("wrela.multicore.gate.split_join.mask");
+                    for rg in &ranges {
+                        let req_slice = &full_reqs[rg.start..rg.end];
+                        let exp_bits = ref_feature_mask(req_slice, mask_avail);
+                        expected_chunk_digests.push(sha256(&exp_bits));
+                        exp_joined_hasher.update(&exp_bits);
+                        if is_rv64 {
+                            let words: Vec<u64> = req_slice.iter().map(|&r| r as u64).collect();
+                            chunk_inputs.push(PureWorkerInput::Rv64Pure {
+                                meta_args: [words.len() as u64, mask_avail as u64, 0, 0, 0],
+                                out_words: words.len().div_ceil(64),
+                                input_words: words,
+                                out_is_array: true,
+                            });
+                        } else {
+                            chunk_inputs.push(PureWorkerInput::WasmFrame(
+                                encode_feature_mask_wasm_frame(req_slice, mask_avail).unwrap(),
+                            ));
+                        }
+                    }
+                    expected_mask_joined_digest = exp_joined_hasher.finalize().to_hex();
+                    let uniq_digests: BTreeSet<Digest> =
+                        expected_chunk_digests.iter().copied().collect();
+                    assert!(
+                        uniq_digests.len() >= 2 && uniq_digests.len() == num_chunks,
+                        "every split_join feature_mask chunk must have a unique output digest (got {} unique of {})",
+                        uniq_digests.len(),
+                        num_chunks
+                    );
                 }
-            };
+            }
 
             let mut profile_baseline_digest: Option<String> = None;
 
@@ -2993,7 +3131,9 @@ fn live_parallelism_gate_full_matrix_report() {
                     .execute_split_join(
                         warm_chunks * frame_elems,
                         Some(&warm_ranges),
-                        |_| chunk_input_template.clone(),
+                        |range| {
+                            chunk_inputs[(range.start / frame_elems) % chunk_inputs.len()].clone()
+                        },
                         |_r, _c| Ok(()),
                         None,
                         None,
@@ -3028,16 +3168,18 @@ fn live_parallelism_gate_full_matrix_report() {
                     .execute_split_join(
                         total_items,
                         Some(&ranges),
-                        |_range| chunk_input_template.clone(),
+                        |range| chunk_inputs[range.start / frame_elems].clone(),
                         |rgs, chunks| {
                             if kind != PureWorkloadKind::AdmittedMask {
                                 let mut total = 0u64;
+                                let mut partials = Vec::with_capacity(chunks.len());
                                 for c in chunks {
+                                    partials.push(c.scalar);
                                     total = total.checked_add(c.scalar).ok_or_else(|| {
                                         ParallelError::ExecutionFailed("u64 sum overflow".into())
                                     })?;
                                 }
-                                Ok((total, Vec::<Vec<u8>>::new()))
+                                Ok((total, partials, Vec::<Vec<u8>>::new()))
                             } else {
                                 let mut gathered_chunks = Vec::with_capacity(chunks.len());
                                 for (rg, c) in rgs.iter().zip(chunks.iter()) {
@@ -3050,7 +3192,7 @@ fn live_parallelism_gate_full_matrix_report() {
                                         gathered_chunks.push(bits);
                                     }
                                 }
-                                Ok((0u64, gathered_chunks))
+                                Ok((0u64, Vec::<u64>::new(), gathered_chunks))
                             }
                         },
                         None,
@@ -3062,15 +3204,19 @@ fn live_parallelism_gate_full_matrix_report() {
                 stop_sampler.store(true, Ordering::Release);
                 let sampled = sampler_handle.join().unwrap();
 
-                // Verify exact reduction / ordered gather outputs AFTER stopping the timed window!
+                // Verify exact heterogeneous reduction / order-sensitive gather outputs AFTER
+                // stopping the timed window!
                 let joined_digest = match kind {
                     PureWorkloadKind::SustainedDot => {
-                        let per_chunk = if is_rv64 {
-                            expected_sdot_rv64
-                        } else {
-                            expected_sdot_wasm
-                        };
-                        let expected_total = per_chunk.checked_mul(num_chunks as u64).unwrap();
+                        let expected_total: u64 = expected_chunk_sums
+                            .iter()
+                            .copied()
+                            .try_fold(0u64, u64::checked_add)
+                            .unwrap();
+                        assert_eq!(
+                            joined_out.1, expected_chunk_sums,
+                            "split_join sustained_dot per-chunk sums mismatch on {profile_label} W={w}"
+                        );
                         assert_eq!(
                             joined_out.0, expected_total,
                             "split_join sustained_dot reduction mismatch on {profile_label} W={w}"
@@ -3078,11 +3224,21 @@ fn live_parallelism_gate_full_matrix_report() {
                         let mut h = Hasher::new();
                         h.update_domain("wrela.multicore.gate.split_join.sdot");
                         h.update(&joined_out.0.to_le_bytes());
+                        for &p in &joined_out.1 {
+                            h.update(&p.to_le_bytes());
+                        }
                         h.finalize().to_hex()
                     }
                     PureWorkloadKind::AdmittedDot => {
-                        let expected_total =
-                            expected_dot_single.checked_mul(num_chunks as u64).unwrap();
+                        let expected_total: u64 = expected_chunk_sums
+                            .iter()
+                            .copied()
+                            .try_fold(0u64, u64::checked_add)
+                            .unwrap();
+                        assert_eq!(
+                            joined_out.1, expected_chunk_sums,
+                            "split_join dot per-chunk sums mismatch on {profile_label} W={w}"
+                        );
                         assert_eq!(
                             joined_out.0, expected_total,
                             "split_join dot reduction mismatch on {profile_label} W={w}"
@@ -3090,18 +3246,30 @@ fn live_parallelism_gate_full_matrix_report() {
                         let mut h = Hasher::new();
                         h.update_domain("wrela.multicore.gate.split_join.dot");
                         h.update(&joined_out.0.to_le_bytes());
+                        for &p in &joined_out.1 {
+                            h.update(&p.to_le_bytes());
+                        }
                         h.finalize().to_hex()
                     }
                     PureWorkloadKind::AdmittedMask => {
-                        assert_eq!(joined_out.1.len(), num_chunks);
+                        assert_eq!(joined_out.2.len(), num_chunks);
                         let mut h = Hasher::new();
                         h.update_domain("wrela.multicore.gate.split_join.mask");
-                        for bits in &joined_out.1 {
+                        for (idx, bits) in joined_out.2.iter().enumerate() {
                             assert_eq!(bits.len(), frame_elems);
-                            assert_eq!(sha256(bits), expected_mask_single_digest);
+                            assert_eq!(
+                                sha256(bits),
+                                expected_chunk_digests[idx],
+                                "split_join feature_mask chunk {idx} digest mismatch on {profile_label} W={w}"
+                            );
                             h.update(bits);
                         }
-                        h.finalize().to_hex()
+                        let hex = h.finalize().to_hex();
+                        assert_eq!(
+                            hex, expected_mask_joined_digest,
+                            "split_join feature_mask ordered joined digest mismatch on {profile_label} W={w}"
+                        );
+                        hex
                     }
                 };
 

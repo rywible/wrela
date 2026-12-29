@@ -97,6 +97,8 @@ pub struct MulticoreDstReport {
     pub requests_processed: u64,
     pub requests_accepted: u64,
     pub requests_rejected_business: u64,
+    pub concurrent_partitioned_batches: u64,
+    pub concurrent_pure_batches: u64,
     pub rv64_steps: u64,
     pub wasm_int_steps: u64,
     pub wasm_simd_steps: u64,
@@ -131,8 +133,6 @@ pub struct MulticoreDstReport {
 
 impl MulticoreDstReport {
     pub fn to_json(&self) -> JsonValue {
-        let key_states_json: Vec<(&str, JsonValue)> = Vec::new();
-        let _ = key_states_json;
         let state_entries: Vec<JsonValue> = self
             .final_key_states
             .iter()
@@ -169,6 +169,14 @@ impl MulticoreDstReport {
             (
                 "requests_rejected_business",
                 JsonValue::Uint(self.requests_rejected_business),
+            ),
+            (
+                "concurrent_partitioned_batches",
+                JsonValue::Uint(self.concurrent_partitioned_batches),
+            ),
+            (
+                "concurrent_pure_batches",
+                JsonValue::Uint(self.concurrent_pure_batches),
             ),
             ("rv64_steps", JsonValue::Uint(self.rv64_steps)),
             ("wasm_int_steps", JsonValue::Uint(self.wasm_int_steps)),
@@ -268,10 +276,13 @@ impl MulticoreDstReport {
 
     pub fn format_summary(&self) -> String {
         format!(
-            "MULTICORE-DST PASSED (seed={}, ticks={}, schedule={:?}, rv64={}, wasm_int={}, wasm_simd={}, turnovers={}, crashes={}, storage_faults={}, swaps={}, backpressure={}, clock={}, lost_deltas={}, safety_violations={}, projection={}, trace={}, elapsed_us={})\n",
+            "MULTICORE-DST PASSED (seed={}, ticks={}, schedule={:?}, reqs={}, conc_part={}, conc_pure={}, rv64={}, wasm_int={}, wasm_simd={}, turnovers={}, crashes={}, storage_faults={}, swaps={}, backpressure={}, clock={}, lost_deltas={}, safety_violations={}, projection={}, trace={}, elapsed_us={})\n",
             self.seed,
             self.ticks_executed,
             self.worker_schedule,
+            self.requests_processed,
+            self.concurrent_partitioned_batches,
+            self.concurrent_pure_batches,
             self.rv64_steps,
             self.wasm_int_steps,
             self.wasm_simd_steps,
@@ -1138,6 +1149,8 @@ fn run_multicore_dst_inner(
     let mut requests_processed = 0u64;
     let mut requests_accepted = 0u64;
     let mut requests_rejected_business = 0u64;
+    let mut concurrent_partitioned_batches = 0u64;
+    let mut concurrent_pure_batches = 0u64;
     let mut rv64_steps = 0u64;
     let mut wasm_int_steps = 0u64;
     let mut wasm_simd_steps = 0u64;
@@ -1214,17 +1227,33 @@ fn run_multicore_dst_inner(
         });
 
         // 2. Deterministic logical workload generation (IDENTICAL regardless of W or faults!)
-        let partition_key = rng.gen_range(0, 7);
-        let is_business_reject = rng.chance_percent(12);
-        let delta = rng.gen_range(1, 50);
-        let vec_len = rng.gen_range(4, 15) as usize;
-        let vec_a: Vec<u16> = (0..vec_len)
-            .map(|i| ((rng.next_u64() + i as u64) % 1024) as u16)
-            .collect();
-        let vec_b: Vec<u16> = (0..vec_len)
-            .map(|i| ((rng.next_u64() + i as u64 * 3) % 1024) as u16)
-            .collect();
-        let expected_dot = ref_dot_u16(&vec_a, &vec_b);
+        //    Generate multi-key partitioned batch (2-4 DISTINCT keys, coprime step so keys map
+        //    to distinct owner slots for W=2 and W=4) AND multi-item pure batch (2-4 distinct
+        //    dot-product inputs) so W=2 and W=4 genuinely run multiple workers concurrently!
+        let part_batch_len = rng.gen_range(2, 4) as usize;
+        let base_key = rng.gen_range(0, 7);
+        let key_step = if rng.chance_percent(50) { 1u64 } else { 3u64 };
+        let mut part_items: Vec<(u64, bool, u64)> = Vec::with_capacity(part_batch_len);
+        for i in 0..part_batch_len {
+            let k = (base_key + (i as u64) * key_step) % 8;
+            let is_rej = rng.chance_percent(12);
+            let d = rng.gen_range(1, 50);
+            part_items.push((k, is_rej, d));
+        }
+
+        let pure_batch_len = rng.gen_range(2, 4) as usize;
+        let mut pure_items: Vec<(Vec<u16>, Vec<u16>, u64)> = Vec::with_capacity(pure_batch_len);
+        for _ in 0..pure_batch_len {
+            let vec_len = rng.gen_range(4, 15) as usize;
+            let vec_a: Vec<u16> = (0..vec_len)
+                .map(|i| ((rng.next_u64() + i as u64) % 1024) as u16)
+                .collect();
+            let vec_b: Vec<u16> = (0..vec_len)
+                .map(|i| ((rng.next_u64() + i as u64 * 3) % 1024) as u16)
+                .collect();
+            let exp = ref_dot_u16(&vec_a, &vec_b);
+            pure_items.push((vec_a, vec_b, exp));
+        }
 
         // Draw fault rolls upfront so PRNG progression stays 100% identical between W=1 and W=N!
         let roll_turnover = rng.chance_percent(cfg.turnover_rate);
@@ -1243,7 +1272,7 @@ fn run_multicore_dst_inner(
             let _new_epoch = part_pool.epoch_fence().advance();
             let stale_probe = PartitionedRequest {
                 request_id: 9_000_000 + tick,
-                partition_key,
+                partition_key: part_items[0].0,
                 cmd: 1,
                 args: [0, 0, 0],
                 expected_epoch: old_epoch,
@@ -1382,24 +1411,30 @@ fn run_multicore_dst_inner(
             }
         }
 
-        // 6. Real verified stateful partitioned execution (with optional worker crash injection
-        //    followed by automatic isolated worker replacement + clean retry!).
-        let req = PartitionedRequest {
-            request_id: tick,
-            partition_key,
-            cmd: if is_business_reject { 1 } else { 0 },
-            args: if is_business_reject {
-                [0, 0, 0]
-            } else {
-                [delta, secret_canary, 0]
-            },
-            expected_epoch: part_pool.epoch_fence().current(),
-            effect_target_partition: None,
-        };
+        // 6. Real verified stateful multi-key partitioned batch execution (2-4 distinct keys
+        //    concurrently across isolated owners, with optional worker crash injection on the
+        //    first item followed by clean replacement + full batch retry!).
+        let cur_epoch = part_pool.epoch_fence().current();
+        let part_reqs: Vec<PartitionedRequest> = part_items
+            .iter()
+            .enumerate()
+            .map(|(idx, &(k, is_rej, d))| PartitionedRequest {
+                request_id: tick * 10 + (idx as u64),
+                partition_key: k,
+                cmd: if is_rej { 1 } else { 0 },
+                args: if is_rej {
+                    [0, 0, 0]
+                } else {
+                    [d, secret_canary, 0]
+                },
+                expected_epoch: cur_epoch,
+                effect_target_partition: None,
+            })
+            .collect();
 
         if roll_crash {
             worker_crashes_injected += 1;
-            let crash_res = part_pool.process_request(&req, None, true);
+            let crash_res = part_pool.process_request(&part_reqs[0], None, true);
             if matches!(crash_res, Err(ParallelError::WorkerCrashed { .. })) {
                 worker_replacements += 1;
             } else {
@@ -1407,117 +1442,182 @@ fn run_multicore_dst_inner(
             }
         }
 
-        let reply = part_pool
-            .process_request(&req, None, false)
-            .map_err(|e| format!("partitioned step failed at tick {tick}: {e}"))?;
-        if part_use_rv64 {
-            rv64_steps += 1;
+        let part_faults = if active_w > 1 && tick % 23 == 0 {
+            let mut per_task_delay_ms = BTreeMap::new();
+            for idx in 0..part_reqs.len() {
+                let d = (part_reqs.len() - 1 - idx) as u64;
+                if d > 0 {
+                    per_task_delay_ms.insert(idx, d);
+                }
+            }
+            Some(ParallelFaultSpec {
+                reverse_completion_delay_ms: 1,
+                per_task_delay_ms,
+                ..ParallelFaultSpec::default()
+            })
         } else {
-            wasm_int_steps += 1;
-        }
+            None
+        };
 
-        // Verify secret word 0 NEVER leaks into public reply!
-        if reply.post_public_state.first().copied().unwrap_or(1) != 0 {
+        let (replies, part_metrics) = part_pool
+            .execute_partitioned_batch(&part_reqs, None, part_faults.as_ref())
+            .map_err(|e| format!("partitioned batch failed at tick {tick}: {e}"))?;
+        if replies.len() != part_reqs.len() {
             safety_violations += 1;
         }
-
-        let expected_old = logical_key_values.get(&partition_key).copied();
-        let next_logical_seq = if !is_business_reject {
-            let new_val = expected_old.unwrap_or(0).wrapping_add(delta);
-            if reply.status != 0
-                || reply.reply != new_val
-                || reply.post_public_state.get(1).copied() != Some(new_val)
-                || reply.effects.len() != 1
-            {
-                safety_violations += 1;
-            }
-            logical_key_values.insert(partition_key, new_val);
-            let s = logical_key_seqs.get(&partition_key).copied().unwrap_or(0) + 1;
-            logical_key_seqs.insert(partition_key, s);
-            requests_accepted += 1;
-            total_committed_effects += reply.effects.len() as u64;
-
-            // Persist validated delta into real Tier 1 ResidentDeltaStore (`delta.wal`)!
-            let next_wal_seq = delta_store.active_seq() + 1;
-            let delta_bytes = encode_canonical_map_delta(
-                RESIDENT_DEFAULT_SCHEMA_VERSION,
-                store_binding.epoch as u32,
-                next_wal_seq as u32,
-                partition_key,
-                new_val,
-            );
-            let eff = DispatchedEffect {
-                seq: next_wal_seq,
-                index: 0,
-                tag: 0,
-                port: "vault_audit".into(),
-                args: vec![partition_key, new_val],
-                secret_arg_mask: 0,
-            };
-            delta_store
-                .append_delta(
-                    partition_key,
-                    Some(new_val),
-                    expected_old,
-                    delta_bytes.to_vec(),
-                    vec![eff],
-                )
-                .map_err(|e| format!("append_delta at tick {tick}: {e}"))?;
-            s
+        if part_metrics
+            .per_worker_tasks
+            .iter()
+            .filter(|&&t| t > 0)
+            .count()
+            >= 2
+        {
+            concurrent_partitioned_batches += 1;
+        }
+        if part_use_rv64 {
+            rv64_steps += replies.len() as u64;
         } else {
-            if reply.status == 0 || !reply.effects.is_empty() {
+            wasm_int_steps += replies.len() as u64;
+        }
+
+        let mut observed_part_records: Vec<(u64, u64, u64, u64, u64, u64)> =
+            Vec::with_capacity(replies.len());
+        for (reply, &(partition_key, is_business_reject, delta)) in
+            replies.iter().zip(part_items.iter())
+        {
+            // Verify secret word 0 NEVER leaks into public reply!
+            if reply.post_public_state.first().copied().unwrap_or(1) != 0 {
                 safety_violations += 1;
             }
-            requests_rejected_business += 1;
-            logical_key_seqs.get(&partition_key).copied().unwrap_or(0)
-        };
-        requests_processed += 1;
 
-        // 7. Real verified pure compute execution (`wasm_int` / `wasm_simd128` / `rv64im`)!
+            let expected_old = logical_key_values.get(&partition_key).copied();
+            let next_logical_seq = if !is_business_reject {
+                let new_val = expected_old.unwrap_or(0).wrapping_add(delta);
+                if reply.status != 0
+                    || reply.reply != new_val
+                    || reply.post_public_state.get(1).copied() != Some(new_val)
+                    || reply.effects.len() != 1
+                {
+                    safety_violations += 1;
+                }
+                logical_key_values.insert(partition_key, new_val);
+                let s = logical_key_seqs.get(&partition_key).copied().unwrap_or(0) + 1;
+                logical_key_seqs.insert(partition_key, s);
+                requests_accepted += 1;
+                total_committed_effects += reply.effects.len() as u64;
+
+                // Persist validated delta into real Tier 1 ResidentDeltaStore (`delta.wal`)!
+                let next_wal_seq = delta_store.active_seq() + 1;
+                let delta_bytes = encode_canonical_map_delta(
+                    RESIDENT_DEFAULT_SCHEMA_VERSION,
+                    store_binding.epoch as u32,
+                    next_wal_seq as u32,
+                    partition_key,
+                    new_val,
+                );
+                let eff = DispatchedEffect {
+                    seq: next_wal_seq,
+                    index: 0,
+                    tag: 0,
+                    port: "vault_audit".into(),
+                    args: vec![partition_key, new_val],
+                    secret_arg_mask: 0,
+                };
+                delta_store
+                    .append_delta(
+                        partition_key,
+                        Some(new_val),
+                        expected_old,
+                        delta_bytes.to_vec(),
+                        vec![eff],
+                    )
+                    .map_err(|e| format!("append_delta at tick {tick}: {e}"))?;
+                s
+            } else {
+                if reply.status == 0 || !reply.effects.is_empty() {
+                    safety_violations += 1;
+                }
+                requests_rejected_business += 1;
+                logical_key_seqs.get(&partition_key).copied().unwrap_or(0)
+            };
+            requests_processed += 1;
+
+            // Capture ACTUAL observed guest reply fields (normalized across ISAs) for digesting.
+            observed_part_records.push((
+                reply.partition_key,
+                next_logical_seq,
+                u64::from(reply.status != 0),
+                reply.reply,
+                reply.post_public_state.get(1).copied().unwrap_or(0),
+                reply.effects.len() as u64,
+            ));
+        }
+
+        // 7. Real verified multi-item pure compute batch execution (`wasm_int` / `wasm_simd128` /
+        //    `rv64im`) with non-zero out-of-order completion delay (`reverse_completion_delay_ms: 1`)
+        //    on multi-worker ticks (`active_w > 1 && tick % 23 == 0`)!
         //    (Run every tick on Wasm/SIMD; on RV64 windows run every 4th tick so 1,000 ticks stay
-        //     fast while exercising dozens of live RV64 pure invocations too!)
-        let mut observed_dot = expected_dot;
+        //     fast while exercising dozens of live concurrent RV64 pure batches too!)
+        let mut observed_dots: Vec<u64> = Vec::new();
         let run_pure_now = pure_profile != ActiveComputeProfile::Rv64Im || tick % 4 == 0;
         if run_pure_now {
-            let pure_in = match pure_profile {
-                ActiveComputeProfile::Rv64Im => {
-                    let mut interleaved = Vec::with_capacity(vec_a.len() * 2);
-                    for (&x, &y) in vec_a.iter().zip(vec_b.iter()) {
-                        interleaved.push(x as u64);
-                        interleaved.push(y as u64);
+            let mut pure_batch: Vec<PureWorkerInput> = Vec::with_capacity(pure_items.len());
+            for (vec_a, vec_b, _) in &pure_items {
+                let pure_in = match pure_profile {
+                    ActiveComputeProfile::Rv64Im => {
+                        let mut interleaved = Vec::with_capacity(vec_a.len() * 2);
+                        for (&x, &y) in vec_a.iter().zip(vec_b.iter()) {
+                            interleaved.push(x as u64);
+                            interleaved.push(y as u64);
+                        }
+                        PureWorkerInput::Rv64Pure {
+                            meta_args: [interleaved.len() as u64, 0, 0, 0, 0],
+                            input_words: interleaved,
+                            out_words: 0,
+                            out_is_array: false,
+                        }
                     }
-                    PureWorkerInput::Rv64Pure {
-                        meta_args: [interleaved.len() as u64, 0, 0, 0, 0],
-                        input_words: interleaved,
-                        out_words: 0,
-                        out_is_array: false,
+                    ActiveComputeProfile::WasmInt | ActiveComputeProfile::WasmSimd => {
+                        PureWorkerInput::WasmFrame(
+                            encode_dot_u16_wasm_frame(vec_a, vec_b).map_err(|e| e.to_string())?,
+                        )
                     }
-                }
-                ActiveComputeProfile::WasmInt | ActiveComputeProfile::WasmSimd => {
-                    PureWorkerInput::WasmFrame(
-                        encode_dot_u16_wasm_frame(&vec_a, &vec_b).map_err(|e| e.to_string())?,
-                    )
-                }
-            };
+                };
+                pure_batch.push(pure_in);
+            }
             let faults = if active_w > 1 && tick % 23 == 0 {
                 Some(ParallelFaultSpec {
-                    reverse_completion_delay_ms: 0,
+                    reverse_completion_delay_ms: 1,
                     ..ParallelFaultSpec::default()
                 })
             } else {
                 None
             };
-            let (outs, _m) = pure_pool
-                .execute_independent_batch(&[pure_in], None, faults.as_ref())
-                .map_err(|e| format!("pure compute failed at tick {tick}: {e}"))?;
-            observed_dot = outs[0].scalar;
-            if observed_dot != expected_dot {
+            let (outs, pure_metrics) = pure_pool
+                .execute_independent_batch(&pure_batch, None, faults.as_ref())
+                .map_err(|e| format!("pure compute batch failed at tick {tick}: {e}"))?;
+            if outs.len() != pure_items.len() {
                 safety_violations += 1;
             }
+            if pure_metrics
+                .per_worker_tasks
+                .iter()
+                .filter(|&&t| t > 0)
+                .count()
+                >= 2
+            {
+                concurrent_pure_batches += 1;
+            }
+            for (out, &(_, _, expected_dot)) in outs.iter().zip(pure_items.iter()) {
+                observed_dots.push(out.scalar);
+                if out.scalar != expected_dot {
+                    safety_violations += 1;
+                }
+            }
             match pure_profile {
-                ActiveComputeProfile::WasmInt => wasm_int_steps += 1,
-                ActiveComputeProfile::WasmSimd => wasm_simd_steps += 1,
-                ActiveComputeProfile::Rv64Im => rv64_steps += 1,
+                ActiveComputeProfile::WasmInt => wasm_int_steps += outs.len() as u64,
+                ActiveComputeProfile::WasmSimd => wasm_simd_steps += outs.len() as u64,
+                ActiveComputeProfile::Rv64Im => rv64_steps += outs.len() as u64,
             }
         }
 
@@ -1638,35 +1738,63 @@ fn run_multicore_dst_inner(
             });
         }
 
-        // 10. Update ISA- and worker-count-independent G2 projection digest AND trace digest!
-        let logical_post_pub = logical_key_values.get(&partition_key).copied().unwrap_or(0);
-        let logical_status: u64 = if is_business_reject { 1 } else { 0 };
-        let logical_reply: u64 = if is_business_reject {
-            0
-        } else {
-            logical_post_pub
-        };
-        let logical_eff_cnt: u64 = if is_business_reject { 0 } else { 1 };
-
+        // 10. Hash ACTUAL observed guest outputs (normalized across ISAs; NEVER shadow-model
+        //     variables!) into both G2 `projection_digest` and `trace_digest`!
         for h in [&mut proj_hasher, &mut trace_hasher] {
             h.update(&tick.to_le_bytes());
-            h.update(&partition_key.to_le_bytes());
-            h.update(&next_logical_seq.to_le_bytes());
-            h.update(&logical_status.to_le_bytes());
-            h.update(&logical_reply.to_le_bytes());
-            h.update(&logical_post_pub.to_le_bytes());
-            h.update(&logical_eff_cnt.to_le_bytes());
-            h.update(&observed_dot.to_le_bytes());
+            h.update(&(observed_part_records.len() as u64).to_le_bytes());
+            for &(obs_key, obs_seq, obs_status, obs_reply, obs_post_pub, obs_eff_cnt) in
+                &observed_part_records
+            {
+                h.update(&obs_key.to_le_bytes());
+                h.update(&obs_seq.to_le_bytes());
+                h.update(&obs_status.to_le_bytes());
+                h.update(&obs_reply.to_le_bytes());
+                h.update(&obs_post_pub.to_le_bytes());
+                h.update(&obs_eff_cnt.to_le_bytes());
+            }
+            h.update(&(observed_dots.len() as u64).to_le_bytes());
+            for &obs_dot in &observed_dots {
+                h.update(&obs_dot.to_le_bytes());
+            }
         }
     }
 
-    // Final full durability & temporal-monitor checks!
+    // Final full durability, pool-snapshot cross-check, and temporal-monitor checks!
     let _ = delta_store
         .compact()
         .map_err(|e| format!("final ResidentDeltaStore compaction failed: {e}"))?;
     if delta_store.entries() != &logical_key_values {
         lost_deltas += 1;
         safety_violations += 1;
+    }
+
+    let observed_pool_states = part_pool.snapshot_public_key_states();
+    if observed_pool_states.len() != logical_key_values.len() {
+        safety_violations += 1;
+    }
+    let mut final_key_states: BTreeMap<u64, (u64, Vec<u64>)> = BTreeMap::new();
+    for (&k, &expected_val) in &logical_key_values {
+        match observed_pool_states.get(&k) {
+            Some((_pool_seq, obs_words)) => {
+                if obs_words.first().copied() != Some(0)
+                    || obs_words.get(1).copied() != Some(expected_val)
+                {
+                    safety_violations += 1;
+                }
+                let logical_seq = logical_key_seqs.get(&k).copied().unwrap_or(0);
+                final_key_states.insert(k, (logical_seq, obs_words.clone()));
+            }
+            None => {
+                safety_violations += 1;
+            }
+        }
+    }
+    for (&k, (pool_seq, obs_words)) in &observed_pool_states {
+        if !logical_key_values.contains_key(&k) {
+            safety_violations += 1;
+            final_key_states.insert(k, (*pool_seq, obs_words.clone()));
+        }
     }
 
     let diag = monitor.diagnostics();
@@ -1682,12 +1810,6 @@ fn run_multicore_dst_inner(
         safety_violations += 1;
     }
 
-    let mut final_key_states: BTreeMap<u64, (u64, Vec<u64>)> = BTreeMap::new();
-    for (&k, &v) in &logical_key_values {
-        let s = logical_key_seqs.get(&k).copied().unwrap_or(0);
-        final_key_states.insert(k, (s, vec![0u64, v]));
-    }
-
     Ok(MulticoreDstReport {
         seed: cfg.seed,
         ticks_executed: cfg.ticks,
@@ -1696,6 +1818,8 @@ fn run_multicore_dst_inner(
         requests_processed,
         requests_accepted,
         requests_rejected_business,
+        concurrent_partitioned_batches,
+        concurrent_pure_batches,
         rv64_steps,
         wasm_int_steps,
         wasm_simd_steps,
