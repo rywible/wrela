@@ -188,6 +188,7 @@ fn vault_meta(bid: BehaviorId, did: DeployId) -> MachineRuntimeMeta {
         }],
         max_effects: 4,
         allow_zkr: false,
+        canonical_handler_abi: false,
         schema_fields: None,
     }
 }
@@ -1470,6 +1471,7 @@ fn stale_secret_cleanup_and_fail_closed_secret_permissions_and_symlinks() {
         effects: Vec::new(),
         max_effects: 4,
         allow_zkr: false,
+        canonical_handler_abi: false,
         schema_fields: None,
     };
     let public_schema = CheckpointFieldSchema::default_from_meta(&public_meta);
@@ -1652,6 +1654,7 @@ fn pending_outbox_strictly_ascending_nonzero_seq_and_bitset_aux_and_integrity_ch
         effects: Vec::new(),
         max_effects: 4,
         allow_zkr: false,
+        canonical_handler_abi: false,
         schema_fields: None,
     };
     let schema = CheckpointFieldSchema::default_from_meta(&meta);

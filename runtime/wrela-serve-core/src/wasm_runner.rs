@@ -1123,6 +1123,68 @@ impl WasmRunner {
         drop(state_bytes);
         drop(input_bytes);
 
+        self.decode_machine_step_reply(reply, expected_state_bytes, state_words.len(), max_effects)
+    }
+
+    /// Executes one canonical `transition` step matching `WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon`:
+    /// passes 1-indexed handler mode (`mode = cmd + 1`) and exact handler-arity argument words
+    /// (`args.len() * 8` bytes, e.g. `0`, `8`, `16`, or `24` bytes) while zeroizing all
+    /// transient state/input/reply buffers.
+    pub fn call_canonical_machine_step(
+        &mut self,
+        state_words: &[u64],
+        cmd: u64,
+        args: &[u64],
+        max_effects: usize,
+    ) -> Result<WasmMachineStepOutput, WasmRunnerError> {
+        let expected_state_bytes = state_words.len().checked_mul(8).ok_or_else(|| {
+            WasmRunnerError::FrameBoundsExceeded("machine state byte length overflow".into())
+        })?;
+        if expected_state_bytes > WASM_MAX_STATE_BYTES {
+            return Err(WasmRunnerError::FrameBoundsExceeded(format!(
+                "machine state length {expected_state_bytes} bytes exceeds limit ({WASM_MAX_STATE_BYTES})"
+            )));
+        }
+        let mode = cmd
+            .checked_add(1)
+            .and_then(|m| u32::try_from(m).ok())
+            .ok_or_else(|| {
+                WasmRunnerError::FrameBoundsExceeded(format!(
+                    "canonical handler cmd {cmd} overflows u32 frame mode"
+                ))
+            })?;
+        let input_len = args.len().checked_mul(8).ok_or_else(|| {
+            WasmRunnerError::FrameBoundsExceeded("canonical machine input length overflow".into())
+        })?;
+        if input_len > WASM_MAX_INPUT_BYTES {
+            return Err(WasmRunnerError::FrameBoundsExceeded(format!(
+                "canonical machine input length {input_len} bytes exceeds limit ({WASM_MAX_INPUT_BYTES})"
+            )));
+        }
+
+        let mut state_bytes = ZeroizingBytes::with_capacity(expected_state_bytes);
+        for &w in state_words {
+            state_bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        let mut input_bytes = ZeroizingBytes::with_capacity(input_len);
+        for &arg in args {
+            input_bytes.extend_from_slice(&arg.to_le_bytes());
+        }
+
+        let reply = self.call_frame(mode, state_bytes.as_slice(), input_bytes.as_slice())?;
+        drop(state_bytes);
+        drop(input_bytes);
+
+        self.decode_machine_step_reply(reply, expected_state_bytes, state_words.len(), max_effects)
+    }
+
+    fn decode_machine_step_reply(
+        &mut self,
+        reply: WasmFrameReply,
+        expected_state_bytes: usize,
+        state_word_count: usize,
+        max_effects: usize,
+    ) -> Result<WasmMachineStepOutput, WasmRunnerError> {
         if reply.status != 0 {
             if !reply.state_bytes.is_empty()
                 || !reply.output_bytes.is_empty()
@@ -1179,7 +1241,7 @@ impl WasmRunner {
             });
         }
 
-        let mut post_state_words = Vec::with_capacity(state_words.len());
+        let mut post_state_words = Vec::with_capacity(state_word_count);
         let (state_chunks, _) = reply.state_bytes.as_chunks::<8>();
         for &chunk in state_chunks {
             post_state_words.push(u64::from_le_bytes(chunk));

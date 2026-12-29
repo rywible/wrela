@@ -557,6 +557,7 @@ pub fn machine_meta_from_checked(
             .collect(),
         max_effects: checked.max_effects() as usize,
         allow_zkr,
+        canonical_handler_abi: false,
         schema_fields: Some(schema_fields),
     }
 }
@@ -632,6 +633,10 @@ pub fn machine_meta_to_json(m: &MachineRuntimeMeta) -> JsonValue {
         ),
         ("max_effects", JsonValue::from(m.max_effects)),
         ("allow_zkr", JsonValue::Bool(m.allow_zkr)),
+        (
+            "canonical_handler_abi",
+            JsonValue::Bool(m.canonical_handler_abi),
+        ),
     ];
     if let Some(ref sf) = m.schema_fields {
         entries.push((

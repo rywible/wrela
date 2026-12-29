@@ -152,6 +152,7 @@ fn load_spec_for_checkpoint(
         effects,
         max_effects: checked.max_effects() as usize,
         allow_zkr: false,
+        canonical_handler_abi: false,
         schema_fields: Some(schema.clone()),
     };
     Ok(LoadedCheckpointSpec {
