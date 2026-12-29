@@ -600,11 +600,12 @@ impl ServeCoreRuntime {
             pinned_receipt_id: config.receipt_id,
             ..SelectionConstraints::default()
         };
+        let rv64_caps = wrela_admit::cas::HostCapabilities::rv64_default();
         let verified = cas
             .select_and_load_verified_executable(
                 meta.behavior_id,
                 &constraints,
-                None,
+                Some(&rv64_caps),
                 kernel_id,
                 config.repo_root.as_deref(),
             )
@@ -614,6 +615,12 @@ impl ServeCoreRuntime {
                     meta.spec_name
                 )
             })?;
+        if verified.is_wasm() {
+            return Err(format!(
+                "verified receipt {} targets '{}' (wasm32), which is not supported by the RV64 ServeCoreRuntime",
+                verified.receipt.receipt_id, verified.target.isa_profile
+            ));
+        }
         if verified.receipt.body.memory_mode != MemoryMode::Private
             || !verified.execution_plan.is_supported_serial()
         {
@@ -839,19 +846,29 @@ impl ServeCoreRuntime {
         let target_id = verified.target.target_id();
         let execution_plan_id = verified.execution_plan.execution_plan_id();
         let memory_mode = verified.receipt.body.memory_mode;
+        let receipt_id = verified.receipt.receipt_id;
+        let bin_digest = verified.receipt.body.artifact_sha256;
+        let representative_cost = verified.receipt.body.representative_cost;
+        let cost_bound = verified.receipt.body.cost_bound;
+        let (elf_profile, words) = verified.into_rv64_parts().map_err(|e| {
+            format!(
+                "failed to extract RV64 payload for '{}': {e}",
+                meta.spec_name
+            )
+        })?;
         Ok(Self {
             meta,
             manifest,
-            words: verified.words,
-            elf_profile: verified.elf_profile,
+            words,
+            elf_profile,
             target_id,
             execution_plan_id,
             memory_mode,
             target_allows_zkr,
-            receipt_id: verified.receipt.receipt_id,
-            bin_digest: verified.receipt.body.artifact_sha256,
-            representative_cost: verified.receipt.body.representative_cost,
-            cost_bound: verified.receipt.body.cost_bound,
+            receipt_id,
+            bin_digest,
+            representative_cost,
+            cost_bound,
             kernel_id,
             cas_root: cas_root.to_path_buf(),
             state_file: config.state_file,

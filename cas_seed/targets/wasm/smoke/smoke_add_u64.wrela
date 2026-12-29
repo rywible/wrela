@@ -1,0 +1,14 @@
+canonical pure add_u64(a: U64, b: U64) -> U64 {
+  dom (a <= (18446744073709551615 - b));
+  accept iff true;
+  ensure (result == (a + b));
+  tie any;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0 / 1 * n + 0 * log2(n) + 0 * n ^ 2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

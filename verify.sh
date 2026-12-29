@@ -22,10 +22,13 @@
 #       Live bare-metal qemu-system-riscv64 -machine virt OS boot + Sv39/DMA
 #       proof; SecHw/UC/NVMe 18-kernel suite + Ising p-bit sampler; exotic
 #       substrates 42-kernel proof + cheat suite.
-#   - wasm           (wasm-diff-oracle):
+#   - wasm           (wasm-diff-oracle, wasm-target-smoke):
 #       Tier 0B WrelaTargets.Isa.Wasm (`wasm_int`) build + dynamic
 #       Lean.collectAxioms audit across all constants + 4-engine differential
-#       oracle (Lean wasm_diff_runner, W3C wasm, wasmtime, node).
+#       oracle (Lean wasm_diff_runner, W3C wasm, wasmtime, node);
+#       Tier 0B WrelaTargets.Isa.WasmTarget + live 6/6 sandboxed smoke &
+#       frame-adapter admission, isolated CAS execution, negative gates &
+#       authenticated `.olean` tamper isolation.
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
@@ -104,12 +107,13 @@ Options:
                          core           Alias for core-distilled
                          runtime        runtime-core (wrela-serve-core, sidecars, dst, obs)
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
-                         wasm           wasm-diff-oracle (WrelaTargets.Isa.Wasm + 4-engine diff oracle)
+                         wasm           wasm-diff-oracle, wasm-target-smoke
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
                          corpus-distilled, runtime-core, baremetal-qemu,
-                         sechw-uc-nvme, exotic-targets, wasm-diff-oracle
+                         sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
+                         wasm-target-smoke
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -205,6 +209,7 @@ ALL_PILLAR_ORDER=(
   sechw-uc-nvme
   exotic-targets
   wasm-diff-oracle
+  wasm-target-smoke
 )
 
 is_valid_pillar_id() {
@@ -247,7 +252,7 @@ else
       for p in baremetal-qemu sechw-uc-nvme exotic-targets; do RUN_PILLAR["$p"]=1; done
       ;;
     wasm)
-      RUN_PILLAR["wasm-diff-oracle"]=1
+      for p in wasm-diff-oracle wasm-target-smoke; do RUN_PILLAR["$p"]=1; done
       ;;
   esac
 fi
@@ -576,11 +581,13 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
   BUILD_LAKE_TARGETS+=("WrelaTargets")
+elif any_pillar_selected wasm-target-smoke; then
+  BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
 elif any_pillar_selected wasm-diff-oracle; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm")
 fi
@@ -595,7 +602,7 @@ if any_pillar_selected wasm-diff-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -656,12 +663,17 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke; then
   T_WARM=$(date +%s)
-  warm_tcb_olean_manifests \
-    "WrelaCore.Constitution.Bridge" \
-    "WrelaCore.Core.Canonical" \
+  _WARM_MODS=(
+    "WrelaCore.Constitution.Bridge"
+    "WrelaCore.Core.Canonical"
     "WrelaCore.Core.ElaborationWitness"
+  )
+  if any_pillar_selected wasm-target-smoke; then
+    _WARM_MODS+=("WrelaTargets.Isa.WasmTarget")
+  fi
+  warm_tcb_olean_manifests "${_WARM_MODS[@]}"
   if (( ${#BUILD_LAKE_TARGETS[@]} > 0 )); then
     bash "$GUARD" lake build "${BUILD_LAKE_TARGETS[@]}" >/dev/null
   fi
@@ -1209,6 +1221,35 @@ PY
   echo "  Pillar wasm-diff-oracle complete (${secs}s)"
 }
 
+run_wasm_target_smoke_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR wasm-target-smoke: Live 6/6 Wasm Target & Adapter Admission + Isolated CAS Execution + Tamper Isolation"
+
+  local smoke_out
+  smoke_out=$(bash "$GUARD" python3 cas_seed/targets/wasm/verify_wasm_target_smoke.py)
+  printf '%s\n' "$smoke_out"
+  python3 - "$smoke_out" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert data.get("status") == "PASS", f"unexpected status: {data.get('status')}"
+adm = data.get("live_six_kernel_admission", {})
+assert adm.get("kernels_ok") == "6/6", f"expected 6/6 kernels: {adm}"
+assert adm.get("sandboxed") is True, f"expected sandboxed=true: {adm}"
+assert adm.get("olean_tamper_wasm_rejected_rv64_unaffected") is True
+assert adm.get("target_cone_tamper_wasm_rejected_rv64_unaffected") is True
+print(
+    f"  OK  live 6/6 wasm_int smoke ({adm['smoke_receipt_id'][:12]}...) + "
+    f"adapter ({adm['adapter_receipt_id'][:12]}...) + RV64 coexistence ({adm['rv64_coexistence_receipt_id'][:12]}...) "
+    f"verified (target_cone_id={adm['target_cone_id'][:12]}...)"
+)
+PY
+
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "wasm-target-smoke" "wasm" "Live 6/6 Wasm target/adapter admission & tamper" "PASS" "$secs"
+  echo "  Pillar wasm-target-smoke complete (${secs}s)"
+}
+
 # ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
@@ -1297,6 +1338,9 @@ if (( _POOL_COUNT > 0 )); then
   fi
   if should_run_pillar "wasm-diff-oracle"; then
     launch_job_slots "$MED_SLOTS" "wasm_diff_oracle" run_wasm_diff_oracle_job
+  fi
+  if should_run_pillar "wasm-target-smoke"; then
+    launch_job_slots "$MED_SLOTS" "wasm_target_smoke" run_wasm_target_smoke_job
   fi
   if should_run_pillar "baremetal-qemu"; then
     launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job

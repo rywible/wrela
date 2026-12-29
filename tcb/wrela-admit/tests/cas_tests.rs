@@ -316,7 +316,7 @@ fn install_chain_tamper_detection_and_recovery_guard_via_wrela_admit() {
     let exec = store
         .resolve_verified_app_binary(bid, None, kid, Some(&root))
         .unwrap();
-    assert_eq!(exec.words, vec![0x0020_0513, 0x0000_8067]);
+    assert_eq!(exec.rv64_words().unwrap(), &[0x0020_0513, 0x0000_8067]);
     assert_eq!(exec.lineage_len, 3);
 
     let stale_kid = CoreKernelId::new(sha256(b"kernel_other"));

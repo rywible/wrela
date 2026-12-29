@@ -450,6 +450,7 @@ impl CasAdminExt for CasStore {
         let mut healthy_app: BTreeMap<BehaviorId, (CoreKernelId, TargetConeId)> = BTreeMap::new();
         let mut healthy_ref: BTreeMap<BehaviorId, (CoreKernelId, TargetConeId)> = BTreeMap::new();
         let mut healthy_chk: BTreeMap<Digest, CoreKernelId> = BTreeMap::new();
+        let mut healthy_adp: BTreeMap<Digest, (CoreKernelId, TargetConeId)> = BTreeMap::new();
         let mut healthy_cmp: Option<CoreKernelId> = None;
         let mut healthy_spec_std: Option<(CoreKernelId, TargetConeId)> = None;
         let mut healthy_prooflib: Option<(CoreKernelId, TargetConeId)> = None;
@@ -469,6 +470,9 @@ impl CasAdminExt for CasStore {
                 }
                 HeadSlot::Checker(bin) => {
                     healthy_chk.insert(*bin, hk);
+                }
+                HeadSlot::Adapter(bin) => {
+                    healthy_adp.insert(*bin, (hk, hc));
                 }
                 HeadSlot::Compiler => {
                     healthy_cmp = Some(hk);
@@ -510,6 +514,10 @@ impl CasAdminExt for CasStore {
                     .get(&r.body.artifact_sha256)
                     .copied()
                     .is_some_and(|h| r.body.core_kernel_id != h),
+                ReceiptKind::AdapterAdmission => healthy_adp
+                    .get(&r.body.artifact_sha256)
+                    .copied()
+                    .is_some_and(|h| rid_pair != h),
                 ReceiptKind::CompilerAdmission => {
                     healthy_cmp.is_some_and(|h| r.body.core_kernel_id != h)
                 }
@@ -654,6 +662,7 @@ impl CasAdminExt for CasStore {
                     .behavior_id
                     .is_some_and(|b| healthy_ref.contains_key(&b)),
                 ReceiptKind::CheckerAdmission => healthy_chk.contains_key(&r.body.artifact_sha256),
+                ReceiptKind::AdapterAdmission => healthy_adp.contains_key(&r.body.artifact_sha256),
                 ReceiptKind::CompilerAdmission => healthy_cmp.is_some(),
                 ReceiptKind::SpecStdlibAdmission => healthy_spec_std.is_some(),
                 ReceiptKind::ProoflibAdmission => healthy_prooflib.is_some(),

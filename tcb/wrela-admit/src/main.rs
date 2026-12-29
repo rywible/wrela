@@ -8,16 +8,18 @@ mod comparator;
 mod spec_bind;
 use crate::cas_write::{ProoflibModulePayload, SpecStdlibPackagePayload};
 use crate::challenge::{
-    AUTHORED_DEF_NAMES, AUTHORED_THEOREM_NAMES, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES,
-    CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES,
-    REFUTE_DEF_NAMES, REFUTE_THEOREM_NAMES, emit_checker_challenge_lean,
-    emit_compiler_challenge_lean, validate_stage2_cost_ceiling,
+    ADAPTER_DEF_NAMES, ADAPTER_THEOREM_NAMES, AUTHORED_DEF_NAMES, AUTHORED_THEOREM_NAMES,
+    CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES,
+    COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, REFUTE_DEF_NAMES, REFUTE_THEOREM_NAMES,
+    WASM_CHALLENGE_DEF_NAMES, WASM_CHALLENGE_THEOREM_NAMES, emit_adapter_challenge_lean,
+    emit_checker_challenge_lean, emit_compiler_challenge_lean, validate_stage2_cost_ceiling,
 };
 use crate::comparator::{
     AuthoredBinding, ChallengeCheck, ComparatorVerdict, OleanTarget, StdlibMount, TempWorkspace,
     export_references_any_const_from_roots, resolve_trusted_lean_env, run_try_proof,
     sync_trusted_oleans, validate_admit_challenge_source, validate_authored_admit_challenge_source,
-    validate_refute_challenge_source, verify_challenge_and_solution_impl, verify_stdlib_module,
+    validate_refute_challenge_source, validate_wasm_admit_challenge_source,
+    verify_challenge_and_solution_impl, verify_stdlib_module,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,9 +31,9 @@ use wrela_admit::cas::{
     ExecutionPlanId, IsaProfile, MemoryMode, NicheKey, OfficialPublisherPolicy,
     PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket,
     SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SelectionConstraints, SizeBucket, SpecStdlibDepPin,
-    TargetDescriptor, TargetId, classify_rv64_niche, compute_spec_package_semantic_digest,
-    reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
-    validate_stdlib_module_name,
+    TargetDescriptor, TargetId, classify_rv64_niche, classify_wasm_adapter_niche,
+    classify_wasm_niche, compute_spec_package_semantic_digest, reject_path_overlapping_cas,
+    validate_spec_package_name, validate_spec_version, validate_stdlib_module_name,
 };
 use wrela_admit::elf::{
     max_program_words_for_target, read_program_file, read_program_file_for_limit,
@@ -454,7 +456,7 @@ enum RecoverTarget {
 
 fn run(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("usage: wrela-admit <admit|refute|admit-checker|admit-compiler|install-prooflib|install-spec-stdlib|promote|select|rollback|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-canonical|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
+        return Err("usage: wrela-admit <admit|admit-adapter|refute|admit-checker|admit-compiler|install-prooflib|install-spec-stdlib|promote|select|rollback|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-canonical|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
     };
     if first.starts_with("--") {
         return cmd_admit(args);
@@ -462,6 +464,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let r = &args[1..];
     match first {
         "admit" => cmd_admit(r),
+        "admit-adapter" => cmd_admit_adapter(r),
         "refute" => cmd_refute(r),
         "admit-checker" => cmd_admit_checker(r),
         "admit-compiler" => cmd_admit_compiler(r),
@@ -967,6 +970,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             "--deploy-tlv",
             "--import-digest",
             "--bin",
+            "--target",
             "--cost",
             "--challenge-lean",
             "--solution-lean",
@@ -1317,6 +1321,16 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
         ));
     }
     let style = CompositionStyle::parse(f.get("--composition-style").unwrap_or("standalone"))?;
+    if let Some(req_target) = f.get("--target") {
+        let req = req_target.trim();
+        let _ = TargetDescriptor::for_registered_target(req)?;
+        if req != dep.target {
+            return Err(format!(
+                "--target '{req}' does not match canonical deploy target '{}' (fail-closed)",
+                dep.target
+            ));
+        }
+    }
     let (target_desc, _memory_mode) = resolve_target_for_admission(&dep.target, dep.memory_mode)?;
     let target_allows_zkr = target_desc.allows_zkr();
     if f.has("--allow-zkr") && !target_allows_zkr {
@@ -1325,18 +1339,6 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             dep.target
         ));
     }
-    let max_words = max_program_words_for_target(&dep.target).map_err(|e| e.to_string())?;
-    let (bin_bytes, words) =
-        read_program_file_for_limit(Path::new(f.req("--bin")?), target_allows_zkr, max_words)
-            .map_err(|e| e.to_string())?;
-    let (bin_d, ch) = (sha256(&bin_bytes), f.read_str("--challenge-lean")?);
-    let (def_names, thm_names) = if authored_inputs.is_some() {
-        validate_authored_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
-        (AUTHORED_DEF_NAMES, AUTHORED_THEOREM_NAMES)
-    } else {
-        validate_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
-        (CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES)
-    };
     let (sol, exp, mounts) = (
         f.opt_str("--solution-lean")?,
         f.opt_bytes("--solution-export")?,
@@ -1345,44 +1347,120 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     let (std_d, std_oob) = resolve_prooflib_digest_and_oob(&f)?;
     let lib_const_names = merged_flags(&f, "--prooflib-const-name", "--stdlib-const-name");
     let lib_target_mods = merged_flags(&f, "--prooflib-target-module", "--stdlib-target-module");
-    let auth_binding = authored_inputs.as_ref().map(|ai| AuthoredBinding {
-        authored_bytes: &ai.authored_bytes,
-        import_pins: &ai.import_pins,
-        canon_bytes: &spec_bytes,
-        beh_tlv: &beh_tlv,
-        dep_tlv: &dep_tlv,
-    });
-    let t0 = Instant::now();
-    let art = verify_challenge_and_solution_impl(
-        &root,
-        &ch,
-        sol.as_deref(),
-        exp.as_deref(),
-        &mounts,
-        def_names,
-        thm_names,
-        true,
-        None,
-        ChallengeCheck::App {
-            beh: &verified.behavior,
-            dep,
-            words: &words,
-            cost: &cost,
-            min_n,
-            max_n: rep_n,
-            authored: auth_binding.as_ref(),
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    let wall_ms = t0.elapsed().as_millis() as u64;
-    check_kid_unchanged(&root, kid)?;
-    let uses_std = !lib_const_names.is_empty()
-        && export_references_any_const_from_roots(
-            &art.solution_export,
+    let ch = f.read_str("--challenge-lean")?;
+
+    let (bin_bytes, bin_d, thm_names, art, wall_ms, niche) = if target_desc.is_wasm() {
+        if authored_inputs.is_some() {
+            return Err(
+                "authored elaboration witness admission for wasm_int is not yet enabled; submit normalized canonical source"
+                    .into(),
+            );
+        }
+        let bin_bytes = f.read_bytes("--bin")?;
+        let _ = target_desc.validate_raw_artifact(&bin_bytes)?;
+        let bin_d = sha256(&bin_bytes);
+        validate_wasm_admit_challenge_source(&ch, &cost).map_err(|e| e.to_string())?;
+        let t0 = Instant::now();
+        let art = verify_challenge_and_solution_impl(
+            &root,
+            &ch,
+            sol.as_deref(),
+            exp.as_deref(),
+            &mounts,
+            WASM_CHALLENGE_DEF_NAMES,
+            WASM_CHALLENGE_THEOREM_NAMES,
+            true,
+            Some(&["WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon"]),
+            ChallengeCheck::WasmApp {
+                beh: &verified.behavior,
+                dep,
+                raw_bytes: &bin_bytes,
+                artifact_sha256: bin_d.as_bytes(),
+                cost: &cost,
+                min_n,
+                max_n: rep_n,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let wall_ms = t0.elapsed().as_millis() as u64;
+        if art.target_cone_id.is_empty()
+            || !wrela_admit::cas::has_required_wasm_target_modules(&art.target_modules)
+        {
+            return Err(
+                "wasm_int admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget"
+                    .into(),
+            );
+        }
+        let uses_std = !lib_const_names.is_empty()
+            && export_references_any_const_from_roots(
+                &art.solution_export,
+                WASM_CHALLENGE_THEOREM_NAMES,
+                &lib_const_names,
+            );
+        let niche = classify_wasm_niche(&bin_bytes, uses_std, style);
+        (
+            bin_bytes,
+            bin_d,
+            WASM_CHALLENGE_THEOREM_NAMES,
+            art,
+            wall_ms,
+            niche,
+        )
+    } else {
+        let max_words = max_program_words_for_target(&dep.target).map_err(|e| e.to_string())?;
+        let (bin_bytes, words) =
+            read_program_file_for_limit(Path::new(f.req("--bin")?), target_allows_zkr, max_words)
+                .map_err(|e| e.to_string())?;
+        let bin_d = sha256(&bin_bytes);
+        let (def_names, thm_names) = if authored_inputs.is_some() {
+            validate_authored_admit_challenge_source(&ch, &words, &cost)
+                .map_err(|e| e.to_string())?;
+            (AUTHORED_DEF_NAMES, AUTHORED_THEOREM_NAMES)
+        } else {
+            validate_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
+            (CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES)
+        };
+        let auth_binding = authored_inputs.as_ref().map(|ai| AuthoredBinding {
+            authored_bytes: &ai.authored_bytes,
+            import_pins: &ai.import_pins,
+            canon_bytes: &spec_bytes,
+            beh_tlv: &beh_tlv,
+            dep_tlv: &dep_tlv,
+        });
+        let t0 = Instant::now();
+        let art = verify_challenge_and_solution_impl(
+            &root,
+            &ch,
+            sol.as_deref(),
+            exp.as_deref(),
+            &mounts,
+            def_names,
             thm_names,
-            &lib_const_names,
-        );
-    let niche = classify_rv64_niche(&words, uses_std, style);
+            true,
+            None,
+            ChallengeCheck::App {
+                beh: &verified.behavior,
+                dep,
+                words: &words,
+                cost: &cost,
+                min_n,
+                max_n: rep_n,
+                authored: auth_binding.as_ref(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let wall_ms = t0.elapsed().as_millis() as u64;
+        let uses_std = !lib_const_names.is_empty()
+            && export_references_any_const_from_roots(
+                &art.solution_export,
+                thm_names,
+                &lib_const_names,
+            );
+        let niche = classify_rv64_niche(&words, uses_std, style);
+        (bin_bytes, bin_d, thm_names, art, wall_ms, niche)
+    };
+    let _ = thm_names;
+    check_kid_unchanged(&root, kid)?;
     let (cone_id, tmods) = if !lib_target_mods.is_empty() {
         let mut merged: BTreeSet<String> = art.target_modules.iter().cloned().collect();
         merged.extend(lib_target_mods.iter().cloned());
@@ -1402,7 +1480,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     };
     let prooflib_deps: Vec<Digest> = std_d.into_iter().collect();
     let receipt = AdmissionReceipt::new(
-        ReceiptBody::executable_rv64(
+        ReceiptBody::executable(
             ReceiptKind::AppAdmission,
             Some(bid),
             Some(did),
@@ -1667,6 +1745,137 @@ fn cmd_refute(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_admit_adapter(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(
+        args,
+        &[
+            "--bin",
+            "--solution-lean",
+            "--solution-export",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    let (root, cas, kid) = f.cas_env()?;
+    let bin_bytes = f.read_bytes("--bin")?;
+    let adapter_target = TargetDescriptor::wasm_frame_adapter();
+    adapter_target.validate_adapter_artifact(&bin_bytes)?;
+    let bin_d = sha256(&bin_bytes);
+    let (sol, exp) = (
+        f.opt_str("--solution-lean")?,
+        f.opt_bytes("--solution-export")?,
+    );
+    let ch = emit_adapter_challenge_lean(&bin_bytes, bin_d.as_bytes())?;
+    let t0 = Instant::now();
+    let art = verify_challenge_and_solution_impl(
+        &root,
+        &ch,
+        sol.as_deref(),
+        exp.as_deref(),
+        &[],
+        ADAPTER_DEF_NAMES,
+        ADAPTER_THEOREM_NAMES,
+        true,
+        Some(&["WrelaTargets.Isa.WasmTarget.validateFixedAdapter"]),
+        ChallengeCheck::WasmAdapter {
+            raw_bytes: &bin_bytes,
+            artifact_sha256: bin_d.as_bytes(),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let wall_ms = t0.elapsed().as_millis() as u64;
+    check_kid_unchanged(&root, kid)?;
+    if art.target_cone_id.is_empty()
+        || !wrela_admit::cas::has_required_wasm_target_modules(&art.target_modules)
+    {
+        return Err(
+            "adapter admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget"
+                .into(),
+        );
+    }
+    let ch_d = sha256(&art.challenge_export);
+    let sol_d = sha256(&art.solution_export);
+    let niche = classify_wasm_adapter_niche(&bin_bytes);
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody::executable(
+            ReceiptKind::AdapterAdmission,
+            None,
+            None,
+            adapter_target.clone(),
+            bin_d,
+            bin_bytes.len() as u64,
+            0,
+            kid,
+            art.target_cone_id,
+            art.target_modules.clone(),
+            "root".into(),
+            art.verdict.sandboxed,
+            None,
+            Some(ch_d),
+            Some(sol_d),
+            sol.as_ref().map(|s| sha256(s.as_bytes())),
+            Vec::new(),
+            CostBound::zero(),
+            1,
+            1,
+            CompositionStyle::Standalone,
+            niche,
+            art.verdict.kernels_ok as u64,
+            art.verdict.kernels_total as u64,
+            art.verdict
+                .kernel_details
+                .iter()
+                .map(|k| k.name.clone())
+                .collect(),
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(wall_ms),
+    );
+    let mut blobs: Vec<&[u8]> = vec![&bin_bytes, &art.challenge_export, &art.solution_export];
+    if let Some(ref s) = sol {
+        blobs.push(s.as_bytes());
+    }
+    let reason = format!(
+        "verified fixed wasm_frame_adapter admission ({}/{} kernels, wall_ms={wall_ms}, receipt={}, adapter={bin_d})",
+        art.verdict.kernels_ok, art.verdict.kernels_total, receipt.receipt_id
+    );
+    let rec = cas_write::admit_verified_adapter(&cas, &receipt, &blobs, reason)
+        .map_err(|e| e.to_string())?;
+    print_json(vec![
+        ("receipt_id", JsonValue::Str(receipt.receipt_id.to_hex())),
+        ("adapter_sha256", JsonValue::Str(bin_d.to_hex())),
+        ("artifact_sha256", JsonValue::Str(bin_d.to_hex())),
+        ("artifact_len", JsonValue::Uint(bin_bytes.len() as u64)),
+        (
+            "target_id",
+            JsonValue::Str(adapter_target.target_id().to_hex()),
+        ),
+        (
+            "execution_plan_id",
+            receipt
+                .body
+                .execution_plan_id
+                .map_or(JsonValue::Null, |e| JsonValue::Str(e.to_hex())),
+        ),
+        ("isa_profile", JsonValue::from("wasm_frame_adapter")),
+        ("install_record_digest", JsonValue::Str(rec.to_hex())),
+        ("slot", JsonValue::Str(format!("adapter/{bin_d}"))),
+        ("core_kernel_id", JsonValue::Str(kid.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        (
+            "target_cone_id",
+            JsonValue::Str(art.target_cone_id.to_hex()),
+        ),
+        ("target_modules", jstrs(art.target_modules)),
+        ("wall_time_ms", JsonValue::Uint(wall_ms)),
+        ("verdict", art.verdict.to_json()),
+    ]);
+    Ok(())
+}
+
 fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(
         args,
@@ -1751,6 +1960,7 @@ fn cmd_admit_compiler(args: &[String]) -> Result<(), String> {
         args,
         &[
             "--bin",
+            "--target",
             "--cost",
             "--solution-lean",
             "--name",
@@ -2355,6 +2565,7 @@ fn cmd_recover(args: &[String], target: RecoverTarget) -> Result<(), String> {
             "--receipt",
             "--behavior-id",
             "--refutation-behavior-id",
+            "--adapter",
             "--reason",
             "--cas",
             "--root",
@@ -2409,6 +2620,22 @@ fn cmd_recover(args: &[String], target: RecoverTarget) -> Result<(), String> {
                 kid,
                 f.get("--reason")
                     .unwrap_or("explicit operator Stage-2 compiler recovery"),
+                force,
+            )
+            .map_err(|e| e.to_string())?,
+        )
+    } else if let Some(a) = f.get("--adapter") {
+        let ad = Digest::from_hex(a).map_err(|e| format!("invalid --adapter digest: {e}"))?;
+        (
+            format!("adapter/{ad}"),
+            cas_write::recover_adapter_head(
+                &cas,
+                ad,
+                rid,
+                kid,
+                Some(&root),
+                f.get("--reason")
+                    .unwrap_or("explicit operator adapter recovery"),
                 force,
             )
             .map_err(|e| e.to_string())?,
@@ -2487,21 +2714,28 @@ mod tests {
             "rv64ima_zkr",
             "rv64im_standard_16m",
             "rv64im_bulk_64m",
+            "wasm_int",
         ] {
             let (td, mode) = resolve_target_for_admission(ok_target, CanonMemoryMode::Private)
                 .unwrap_or_else(|e| panic!("target '{ok_target}' must be registered: {e}"));
             assert_eq!(mode, MemoryMode::Private);
-            assert!(td.validate_registered().is_ok());
+            assert!(td.validate_registered_target().is_ok());
             assert!(
                 resolve_target_for_admission(ok_target, CanonMemoryMode::SharedRegions).is_err(),
                 "shared_regions memory_mode must fail closed for '{ok_target}'"
             );
         }
-        for bad_target in ["wasm_int", "wasm_simd128", "x86_64", "unknown_isa"] {
+        for bad_target in [
+            "wasm_frame_adapter",
+            "wasm_simd128",
+            "x86_64",
+            "unknown_isa",
+        ] {
             let err = resolve_target_for_admission(bad_target, CanonMemoryMode::Private)
-                .expect_err("unrecognized target must fail closed");
+                .expect_err("unrecognized or restricted target must fail closed");
             assert!(
-                err.contains("unrecognized") && err.contains(bad_target),
+                (err.contains("unrecognized") || err.contains("restricted"))
+                    && err.contains(bad_target),
                 "unexpected diagnostic for '{bad_target}': {err}"
             );
         }
@@ -2537,8 +2771,14 @@ mod tests {
 
         for (tag, target, mode_kw, mode_enum) in [
             (
-                "unreg_wasm",
-                "wasm_int",
+                "restricted_adapter_profile",
+                "wasm_frame_adapter",
+                "private",
+                CanonMemoryMode::Private,
+            ),
+            (
+                "unreg_simd",
+                "wasm_simd128",
                 "private",
                 CanonMemoryMode::Private,
             ),
@@ -2551,6 +2791,12 @@ mod tests {
             (
                 "shared_mem",
                 "rv64im",
+                "shared_regions",
+                CanonMemoryMode::SharedRegions,
+            ),
+            (
+                "shared_mem_wasm",
+                "wasm_int",
                 "shared_regions",
                 CanonMemoryMode::SharedRegions,
             ),

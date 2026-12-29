@@ -556,7 +556,7 @@ macro_rules! impl_str_enum {
     };
 }
 impl_str_enum!(ControlStyle, "control_style", Branchless => "branchless", Branching => "branching");
-impl_str_enum!(IsaProfile, "isa_profile", Rv64I => "rv64i", Rv64IM => "rv64im", Rv64IZbb => "rv64i_zbb", Rv64IMZbb => "rv64im_zbb", Rv64IMV => "rv64imv", Rv64Ima => "rv64ima", Rv64ImaZkr => "rv64ima_zkr");
+impl_str_enum!(IsaProfile, "isa_profile", Rv64I => "rv64i", Rv64IM => "rv64im", Rv64IZbb => "rv64i_zbb", Rv64IMZbb => "rv64im_zbb", Rv64IMV => "rv64imv", Rv64Ima => "rv64ima", Rv64ImaZkr => "rv64ima_zkr", WasmInt => "wasm_int", WasmFrameAdapter => "wasm_frame_adapter");
 impl_str_enum!(SizeBucket, "size_bucket", Tiny => "tiny", Small => "small", Medium => "medium", Large => "large");
 impl_str_enum!(ReuseBucket, "reuse_bucket", Standalone => "standalone", StdlibBacked => "stdlib_backed");
 impl_str_enum!(CompositionStyle, "composition_style", Standalone => "standalone", Modular => "modular", Fused => "fused");
@@ -1096,6 +1096,50 @@ pub fn classify_rv64_niche(
     }
 }
 
+pub fn classify_wasm_niche(
+    raw_bytes: &[u8],
+    uses_stdlib: bool,
+    composition_style: CompositionStyle,
+) -> NicheKey {
+    let cb = raw_bytes.len();
+    NicheKey {
+        control_style: ControlStyle::Branching,
+        isa_profile: IsaProfile::WasmInt,
+        size_bucket: if cb <= 128 {
+            SizeBucket::Tiny
+        } else if cb <= 512 {
+            SizeBucket::Small
+        } else if cb <= 4096 {
+            SizeBucket::Medium
+        } else {
+            SizeBucket::Large
+        },
+        reuse_bucket: if uses_stdlib {
+            ReuseBucket::StdlibBacked
+        } else {
+            ReuseBucket::Standalone
+        },
+        composition_style,
+    }
+}
+
+pub fn classify_wasm_adapter_niche(raw_bytes: &[u8]) -> NicheKey {
+    let cb = raw_bytes.len();
+    NicheKey {
+        control_style: ControlStyle::Branching,
+        isa_profile: IsaProfile::WasmFrameAdapter,
+        size_bucket: if cb <= 512 {
+            SizeBucket::Small
+        } else if cb <= 4096 {
+            SizeBucket::Medium
+        } else {
+            SizeBucket::Large
+        },
+        reuse_bucket: ReuseBucket::Standalone,
+        composition_style: CompositionStyle::Standalone,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CasError {
     Io {
@@ -1279,11 +1323,12 @@ pub enum HeadSlot {
     Archive(BehaviorId),
     Refutation(BehaviorId),
     Checker(Digest),
+    Adapter(Digest),
     Compiler,
     Stdlib,
     Prooflib,
 }
-impl_str_enum!(InstallKind, "InstallKind", Candidates => "candidate_index_head", Archive => "archive_head", Refutation => "refutation_head", Checker => "checker_head", Compiler => "compiler_head", SpecStdlib => "spec_stdlib_head", Prooflib => "prooflib_head");
+impl_str_enum!(InstallKind, "InstallKind", Candidates => "candidate_index_head", Archive => "archive_head", Refutation => "refutation_head", Checker => "checker_head", Adapter => "adapter_head", Compiler => "compiler_head", SpecStdlib => "spec_stdlib_head", Prooflib => "prooflib_head");
 impl HeadSlot {
     pub fn kind(&self) -> InstallKind {
         match self {
@@ -1291,6 +1336,7 @@ impl HeadSlot {
             Self::Archive(_) => InstallKind::Archive,
             Self::Refutation(_) => InstallKind::Refutation,
             Self::Checker(_) => InstallKind::Checker,
+            Self::Adapter(_) => InstallKind::Adapter,
             Self::Compiler => InstallKind::Compiler,
             Self::Stdlib => InstallKind::SpecStdlib,
             Self::Prooflib => InstallKind::Prooflib,
@@ -1302,6 +1348,7 @@ impl HeadSlot {
             Self::Archive(b) => format!("archive/{b}"),
             Self::Refutation(b) => format!("refutation/{b}"),
             Self::Checker(d) => format!("checker/{d}"),
+            Self::Adapter(d) => format!("adapter/{d}"),
             Self::Compiler => "compiler".into(),
             Self::Stdlib => "stdlib".into(),
             Self::Prooflib => "prooflib".into(),
@@ -1313,6 +1360,7 @@ impl HeadSlot {
             Self::Archive(b) => PathBuf::from("archive").join(b.to_hex()),
             Self::Refutation(b) => PathBuf::from("refutation").join(b.to_hex()),
             Self::Checker(d) => PathBuf::from("checker").join(d.to_hex()),
+            Self::Adapter(d) => PathBuf::from("adapter").join(d.to_hex()),
             Self::Compiler => PathBuf::from("compiler"),
             Self::Stdlib => PathBuf::from("stdlib"),
             Self::Prooflib => PathBuf::from("prooflib"),
@@ -1335,6 +1383,8 @@ impl HeadSlot {
             BehaviorId::from_hex(h).map(Self::Refutation).map_err(e)
         } else if let Some(h) = s.strip_prefix("checker/") {
             Digest::from_hex(h).map(Self::Checker).map_err(e)
+        } else if let Some(h) = s.strip_prefix("adapter/") {
+            Digest::from_hex(h).map(Self::Adapter).map_err(e)
         } else {
             Err(CasError::InvalidInput(format!(
                 "unrecognized head slot '{s}'"
@@ -1495,7 +1545,7 @@ impl AuthoredProvenance {
     }
 }
 
-impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", RefutationAdmission => "refutation_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", SpecStdlibAdmission => "spec_stdlib_admission", ProoflibAdmission => "prooflib_admission");
+impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", AdapterAdmission => "adapter_admission", RefutationAdmission => "refutation_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", SpecStdlibAdmission => "spec_stdlib_admission", ProoflibAdmission => "prooflib_admission");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptBody {
@@ -1538,6 +1588,13 @@ pub struct ReceiptBody {
     pub checker_version: Option<u64>,
     pub authored_provenance: Option<AuthoredProvenance>,
 }
+/// Checks that a Wasm (`wasm_int` or `wasm_frame_adapter`) receipt's `target_modules`
+/// explicitly binds BOTH `WrelaTargets.Isa.Wasm` AND `WrelaTargets.Isa.WasmTarget`.
+pub fn has_required_wasm_target_modules(mods: &[String]) -> bool {
+    mods.iter().any(|m| m == "WrelaTargets.Isa.Wasm")
+        && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmTarget")
+}
+
 impl ReceiptBody {
     pub fn canonical_json_bytes(&self) -> Vec<u8> {
         self.to_json().to_canonical_string().into_bytes()
@@ -1549,6 +1606,7 @@ impl ReceiptBody {
         matches!(
             self.kind,
             ReceiptKind::AppAdmission
+                | ReceiptKind::AdapterAdmission
                 | ReceiptKind::CheckerAdmission
                 | ReceiptKind::CompilerAdmission
         )
@@ -1645,15 +1703,43 @@ impl ReceiptBody {
         }
         Ok(())
     }
-    /// Strict admission-time validation: enforces registered target, private memory mode,
-    /// and valid serial execution plan with zero substituted fields or component receipts.
+    /// Strict admission-time validation: enforces registered target (or restricted
+    /// `wasm_frame_adapter` strictly for `AdapterAdmission`), private memory mode,
+    /// mandatory Wasm target cone when targeting Wasm, and valid serial execution plan
+    /// with zero substituted fields or component receipts.
     pub fn validate_for_admission(&self) -> Result<(), String> {
         self.validate_bindings()?;
         if self.requires_executable_binding() {
             let tid = self.target_id.unwrap();
             let td = self.target_descriptor.as_ref().unwrap();
             let ep = self.execution_plan.as_ref().unwrap();
-            let _ = td.validate_registered()?;
+            match self.kind {
+                ReceiptKind::AdapterAdmission => {
+                    td.validate_registered_adapter()?;
+                    if self.target_cone_id.is_empty()
+                        || !has_required_wasm_target_modules(&self.target_modules)
+                    {
+                        return Err(
+                            "AdapterAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget".into(),
+                        );
+                    }
+                }
+                ReceiptKind::AppAdmission => {
+                    let kind = td.validate_registered_target()?;
+                    if matches!(kind, crate::cas::RegisteredTargetKind::WasmPrivate)
+                        && (self.target_cone_id.is_empty()
+                            || !has_required_wasm_target_modules(&self.target_modules))
+                    {
+                        return Err(
+                            "Wasm AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget".into(),
+                        );
+                    }
+                }
+                ReceiptKind::CheckerAdmission | ReceiptKind::CompilerAdmission => {
+                    let _ = td.validate_registered()?;
+                }
+                _ => {}
+            }
             ep.validate_serial(tid, self.artifact_sha256, td)?;
         }
         Ok(())
@@ -2004,9 +2090,10 @@ impl ReceiptBody {
         }
     }
 
-    /// Helper constructor for executable receipts with registered RV64 target and serial execution plan.
+    /// Generic helper constructor for executable receipts (RV64, `wasm_int`, or `wasm_frame_adapter`)
+    /// with a canonical `TargetDescriptor` and serial execution plan.
     #[allow(clippy::too_many_arguments)]
-    pub fn executable_rv64(
+    pub fn executable(
         kind: ReceiptKind,
         behavior_id: Option<BehaviorId>,
         deploy_id: Option<DeployId>,
@@ -2086,6 +2173,70 @@ impl ReceiptBody {
             checker_version,
             authored_provenance,
         }
+    }
+
+    /// Helper constructor for executable receipts with registered RV64 target and serial execution plan.
+    #[allow(clippy::too_many_arguments)]
+    pub fn executable_rv64(
+        kind: ReceiptKind,
+        behavior_id: Option<BehaviorId>,
+        deploy_id: Option<DeployId>,
+        target: TargetDescriptor,
+        artifact_sha256: Digest,
+        artifact_len: u64,
+        max_effects: u64,
+        core_kernel_id: CoreKernelId,
+        target_cone_id: TargetConeId,
+        target_modules: Vec<String>,
+        checker_mode: String,
+        sandboxed: bool,
+        spec_digest: Option<Digest>,
+        challenge_export_digest: Option<Digest>,
+        proof_export_digest: Option<Digest>,
+        solution_source_digest: Option<Digest>,
+        prooflib_deps: Vec<Digest>,
+        cost_bound: CostBound,
+        min_n: u64,
+        representative_n: u64,
+        composition_style: CompositionStyle,
+        niche: NicheKey,
+        kernels_ok: u64,
+        kernels_total: u64,
+        kernel_names: Vec<String>,
+        source_authority: Option<String>,
+        checker_version: Option<u64>,
+        authored_provenance: Option<AuthoredProvenance>,
+    ) -> Self {
+        Self::executable(
+            kind,
+            behavior_id,
+            deploy_id,
+            target,
+            artifact_sha256,
+            artifact_len,
+            max_effects,
+            core_kernel_id,
+            target_cone_id,
+            target_modules,
+            checker_mode,
+            sandboxed,
+            spec_digest,
+            challenge_export_digest,
+            proof_export_digest,
+            solution_source_digest,
+            prooflib_deps,
+            cost_bound,
+            min_n,
+            representative_n,
+            composition_style,
+            niche,
+            kernels_ok,
+            kernels_total,
+            kernel_names,
+            source_authority,
+            checker_version,
+            authored_provenance,
+        )
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2192,6 +2343,17 @@ impl AdmissionReceipt {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifiedPayload {
+    Rv64 {
+        profile: Rv64ElfProfile,
+        words: Vec<u32>,
+    },
+    Wasm {
+        raw_bytes: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedExecutable {
     pub receipt: AdmissionReceipt,
     pub target: TargetDescriptor,
@@ -2199,6 +2361,71 @@ pub struct VerifiedExecutable {
     pub record_digest: Digest,
     pub lineage_len: usize,
     pub artifact_bytes: Vec<u8>,
-    pub words: Vec<u32>,
-    pub elf_profile: Rv64ElfProfile,
+    pub payload: VerifiedPayload,
+}
+
+impl VerifiedExecutable {
+    pub fn is_wasm(&self) -> bool {
+        matches!(self.payload, VerifiedPayload::Wasm { .. })
+    }
+
+    pub fn rv64_words(&self) -> Result<&[u32], CasError> {
+        match &self.payload {
+            VerifiedPayload::Rv64 { words, .. } => Ok(words.as_slice()),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn rv64_profile(&self) -> Result<Rv64ElfProfile, CasError> {
+        match &self.payload {
+            VerifiedPayload::Rv64 { profile, .. } => Ok(*profile),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn rv64_parts(&self) -> Result<(Rv64ElfProfile, &[u32]), CasError> {
+        match &self.payload {
+            VerifiedPayload::Rv64 { profile, words } => Ok((*profile, words.as_slice())),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn into_rv64_parts(self) -> Result<(Rv64ElfProfile, Vec<u32>), CasError> {
+        match self.payload {
+            VerifiedPayload::Rv64 { profile, words } => Ok((profile, words)),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn wasm_bytes(&self) -> Result<&[u8], CasError> {
+        match &self.payload {
+            VerifiedPayload::Wasm { raw_bytes } => Ok(raw_bytes.as_slice()),
+            VerifiedPayload::Rv64 { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (rv64), not wasm32",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedAdapter {
+    pub receipt: AdmissionReceipt,
+    pub target: TargetDescriptor,
+    pub execution_plan: ExecutionPlanDescriptor,
+    pub record_digest: Digest,
+    pub lineage_len: usize,
+    pub artifact_bytes: Vec<u8>,
 }

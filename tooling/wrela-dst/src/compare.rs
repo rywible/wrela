@@ -562,16 +562,22 @@ fn run_compare_specs_with_repo_root(
         }
     }
 
+    let left_words = left_ver
+        .rv64_words()
+        .map_err(|e| format!("left binary is not RV64: {e}"))?;
+    let right_words = right_ver
+        .rv64_words()
+        .map_err(|e| format!("right binary is not RV64: {e}"))?;
     let left_meta = TargetMeta {
         label: left.name().to_string(),
         behavior_id: Some(left.behavior_id),
-        words: &left_ver.words,
+        words: left_words,
         receipt_cost: Some(to_spec_cost_vec(left_ver.receipt.body.representative_cost)),
     };
     let right_meta = TargetMeta {
         label: right.name().to_string(),
         behavior_id: Some(right.behavior_id),
-        words: &right_ver.words,
+        words: right_words,
         receipt_cost: Some(to_spec_cost_vec(right_ver.receipt.body.representative_cost)),
     };
 

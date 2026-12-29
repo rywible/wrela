@@ -540,6 +540,26 @@ impl CheckedCanonical {
     ) -> Result<String, CanonSpecError> {
         emit_canonical_challenge_lean(&self.bundle, words, cost, min_n, max_n)
     }
+
+    pub fn emit_wasm_challenge_lean(
+        &self,
+        raw_bytes: &[u8],
+        sha256_bytes: &[u8; 32],
+        cost: &CostBound,
+        min_n: u64,
+        max_n: u64,
+        fuel_limit: u64,
+    ) -> Result<String, CanonSpecError> {
+        emit_canonical_wasm_challenge_lean(
+            &self.bundle,
+            raw_bytes,
+            sha256_bytes,
+            cost,
+            min_n,
+            max_n,
+            fuel_limit,
+        )
+    }
 }
 
 fn is_ident_start(b: u8) -> bool {
@@ -2433,6 +2453,74 @@ theorem candidate_cost_exact :\n  candidateCostBound = {cost_literal} := sorry\n
 theorem candidate_total_correct :\n  WrelaCore.Core.Canonical.TotalCorrectRv64 {frame_const} canonicalBehavior candidateWords candidateCostBound := sorry\n\n\
 theorem candidate_budget_ok :\n  WrelaCore.Core.Canonical.WithinBudgetRv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound {min_n} {max_n} := sorry\n\n\
 theorem spec_non_vacuous :\n  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := sorry\n"
+    ))
+}
+
+pub fn emit_canonical_wasm_challenge_lean(
+    bundle: &CanonBundle,
+    raw_bytes: &[u8],
+    sha256_bytes: &[u8; 32],
+    cost: &CostBound,
+    min_n: u64,
+    max_n: u64,
+    fuel_limit: u64,
+) -> Result<String, CanonSpecError> {
+    if !cost.is_valid() {
+        return Err(CanonSpecError::InvalidCostBound(
+            "every axis of CostBound must have linear denominator >= 1".into(),
+        ));
+    }
+    if min_n > max_n {
+        return Err(CanonSpecError::InvalidCostBound(format!(
+            "invalid size range: min_n ({min_n}) > max_n ({max_n})"
+        )));
+    }
+    let Some(ref dep) = bundle.deploy else {
+        return Err(CanonSpecError::MissingDeploy(format!(
+            "canonical spec '{}' requires a `deploy {{ ... }}` block to emit Wasm Challenge.lean",
+            bundle.behavior.name()
+        )));
+    };
+    if dep.target != "wasm_int" {
+        return Err(CanonSpecError::InvalidProgram(format!(
+            "emit_canonical_wasm_challenge_lean requires deploy target 'wasm_int', got '{}'",
+            dep.target
+        )));
+    }
+    if raw_bytes.is_empty() || raw_bytes.len() > 262_144 {
+        return Err(CanonSpecError::InvalidProgram(format!(
+            "candidate Wasm module byte length ({}) outside 1..=262144",
+            raw_bytes.len()
+        )));
+    }
+    let beh_lean = emit_canon_behavior_lean(&bundle.behavior);
+    let dep_lean = emit_canon_deploy_lean(dep);
+    let bytes_list = raw_bytes
+        .iter()
+        .map(|b| format!("0x{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let digest_list = sha256_bytes
+        .iter()
+        .map(|b| format!("0x{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cost_literal = cost.to_lean_literal();
+    let eval_cost = cost.eval(max_n);
+    Ok(format!(
+        "import WrelaCore.Core.Canonical\nimport WrelaTargets.Isa.WasmTarget\n\n\
+def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n  {beh_lean}\n\n\
+def canonicalDeploy : WrelaCore.Core.Canonical.CanonDeploy :=\n  {dep_lean}\n\n\
+def candidateContract : WrelaTargets.Isa.WasmTarget.WasmAppContract :=\n\
+  {{ profile := .wasm_int_private, layout := WrelaTargets.Isa.WasmTarget.standardPrivateLayout, entryName := \"handle_frame\", entrySig := .i32PairToI32, expectedDigest := some [{digest_list}], fuelLimit := {fuel_limit}, costBound := {{ alu := {}, mem := {}, branch := {}, mulDiv := {}, call := 0 }} }}\n\n\
+def candidateBytes : List UInt8 := sorry\n\n\
+def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
+theorem candidate_bytes_exact :\n  candidateBytes = [{bytes_list}] := sorry\n\n\
+theorem candidate_cost_exact :\n  candidateCostBound = {cost_literal} := sorry\n\n\
+theorem candidate_total_correct :\n  WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon canonicalBehavior canonicalDeploy candidateContract candidateBytes candidateCostBound {min_n} {max_n} (some [{digest_list}]) := sorry\n\n\
+theorem candidate_budget_ok :\n  WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon canonicalBehavior canonicalDeploy candidateContract candidateCostBound {min_n} {max_n} := sorry\n\n\
+theorem spec_non_vacuous :\n  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := sorry\n",
+        eval_cost.alu, eval_cost.mem, eval_cost.branch, eval_cost.mul_div
     ))
 }
 

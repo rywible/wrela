@@ -11,6 +11,21 @@ pub const CHALLENGE_THEOREM_NAMES: &[&str] = &[
     "candidate_budget_ok",
     "spec_non_vacuous",
 ];
+pub const WASM_CHALLENGE_DEF_NAMES: &[&str] = &["candidateBytes", "candidateCostBound"];
+pub const WASM_CHALLENGE_THEOREM_NAMES: &[&str] = &[
+    "candidate_bytes_exact",
+    "candidate_cost_exact",
+    "candidate_total_correct",
+    "candidate_budget_ok",
+    "spec_non_vacuous",
+];
+pub const ADAPTER_DEF_NAMES: &[&str] = &["adapterBytes", "adapterDigest"];
+pub const ADAPTER_THEOREM_NAMES: &[&str] = &[
+    "adapter_bytes_exact",
+    "adapter_digest_exact",
+    "adapter_validate_ok",
+    "adapter_launch_policy_valid",
+];
 pub const AUTHORED_DEF_NAMES: &[&str] = &["candidateWords", "candidateCostBound"];
 pub const AUTHORED_THEOREM_NAMES: &[&str] = &[
     "candidate_words_exact",
@@ -103,6 +118,48 @@ pub fn format_words_lean_list(words: &[u32]) -> String {
         .map(|w| format!("0x{w:08x}#32"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+pub fn format_bytes_lean_list(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("0x{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn emit_adapter_challenge_lean(
+    raw_bytes: &[u8],
+    sha256_bytes: &[u8; 32],
+) -> Result<String, String> {
+    if raw_bytes.is_empty()
+        || (raw_bytes.len() as u64) > wrela_admit::cas::WASM_ADAPTER_MAX_CODE_BYTES
+    {
+        return Err(format!(
+            "adapter module length ({} bytes) outside 1..={}",
+            raw_bytes.len(),
+            wrela_admit::cas::WASM_ADAPTER_MAX_CODE_BYTES
+        ));
+    }
+    let bl = format_bytes_lean_list(raw_bytes);
+    let dl = format_bytes_lean_list(sha256_bytes);
+    Ok(format!(
+        "import WrelaTargets.Isa.WasmTarget\n\n\
+def adapterBytes : List UInt8 := sorry\n\n\
+def adapterDigest : List UInt8 := sorry\n\n\
+def adapterProfile : WrelaTargets.Isa.WasmTarget.WasmFrameAdapterProfile :=\n\
+  {{ profile := .wasm_frame_adapter, layout := WrelaTargets.Isa.WasmTarget.standardPrivateLayout, pinnedAdapterDigest := [{dl}] }}\n\n\
+def adapterLaunchPolicy : WrelaTargets.Isa.WasmTarget.WasmHostLaunchPolicy :=\n\
+  WrelaTargets.Isa.WasmTarget.defaultWasmtimeLaunchPolicy [{dl}]\n\n\
+theorem adapter_bytes_exact :\n\
+    adapterBytes = [{bl}] := sorry\n\n\
+theorem adapter_digest_exact :\n\
+    adapterDigest = [{dl}] := sorry\n\n\
+theorem adapter_validate_ok :\n\
+    (WrelaTargets.Isa.WasmTarget.validateFixedAdapter adapterProfile adapterBytes (some adapterDigest)).isOk = true := sorry\n\n\
+theorem adapter_launch_policy_valid :\n\
+    adapterLaunchPolicy.Valid := sorry\n"
+    ))
 }
 
 fn emit_stage2_challenge_lean(

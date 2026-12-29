@@ -1182,3 +1182,290 @@ fn serve_core_meta_allow_zkr_never_widens_rv64im_target_privilege() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn serve_core_selects_rv64_over_coexisting_wasm_and_rejects_wasm_only() {
+    use wrela_admit::cas::classify_wasm_niche;
+    use wrela_admit::kernel_id::target_cone_identity_digest;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let dir = temp_dir("serve_rv64_wasm_coexist");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = CoreKernelId::new(sha256(b"serve_coexist_kid"));
+    let bid_both = BehaviorId::new(sha256(b"serve_coexist_bid_both"));
+    let bid_wasm_only = BehaviorId::new(sha256(b"serve_coexist_bid_wasm_only"));
+    let did = DeployId::new(sha256(b"serve_coexist_did"));
+
+    let rv_words = secret_vault_words();
+    let rv_bytes = encode_program_bytes(&rv_words);
+    let wasm_bytes =
+        fs::read(repo_root.join("cas_seed/targets/wasm/smoke/smoke_add_u64.wasm")).unwrap();
+    let wasm_mods = vec![
+        "WrelaTargets.Isa.Wasm".to_string(),
+        "WrelaTargets.Isa.WasmTarget".to_string(),
+    ];
+    let wasm_cone = target_cone_identity_digest(&repo_root, &wasm_mods).unwrap();
+
+    let write_obj = |b: &[u8]| {
+        let d = sha256(b);
+        atomic_write(&cas.object_path(d), b).unwrap();
+        d
+    };
+    let six = vec![
+        "Lean default".into(),
+        "Lean paranoid".into(),
+        "lean4lean".into(),
+        "nanoda".into(),
+        "con-leche".into(),
+        "con-ron".into(),
+    ];
+
+    let rv_rcpt = AdmissionReceipt::new(
+        ReceiptBody::executable(
+            ReceiptKind::AppAdmission,
+            Some(bid_both),
+            Some(did),
+            TargetDescriptor::rv64im_default(),
+            write_obj(&rv_bytes),
+            rv_bytes.len() as u64,
+            4,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            Some(write_obj(b"spec_coexist")),
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
+            1,
+            1,
+            CompositionStyle::Standalone,
+            classify_rv64_niche(&rv_words, false, CompositionStyle::Standalone),
+            6,
+            6,
+            six.clone(),
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(1),
+    );
+
+    let mk_wasm_rcpt = |bid: BehaviorId| {
+        AdmissionReceipt::new(
+            ReceiptBody::executable(
+                ReceiptKind::AppAdmission,
+                Some(bid),
+                Some(did),
+                TargetDescriptor::wasm_int_default(),
+                write_obj(&wasm_bytes),
+                wasm_bytes.len() as u64,
+                0,
+                kid,
+                wasm_cone,
+                wasm_mods.clone(),
+                "root".into(),
+                true,
+                Some(write_obj(b"spec_coexist")),
+                None,
+                None,
+                None,
+                Vec::new(),
+                CostBound::from_linear(0, 11, 0, 3, 0, 2, 0, 0),
+                1,
+                1,
+                CompositionStyle::Standalone,
+                classify_wasm_niche(&wasm_bytes, false, CompositionStyle::Standalone),
+                6,
+                6,
+                six.clone(),
+                None,
+                None,
+                None,
+            ),
+            ReceiptTelemetry::now(1),
+        )
+    };
+    let wasm_both = mk_wasm_rcpt(bid_both);
+    let wasm_only = mk_wasm_rcpt(bid_wasm_only);
+
+    for r in [&rv_rcpt, &wasm_both, &wasm_only] {
+        write_obj(&r.body.canonical_json_bytes());
+        atomic_write(
+            &cas.receipt_path(r.receipt_id),
+            r.to_json().to_pretty_string().as_bytes(),
+        )
+        .unwrap();
+    }
+
+    // Index BOTH rv64im AND wasm_int under bid_both, promoting wasm_int LAST!
+    let mut idx_both = CandidateIndex::new(bid_both);
+    let rv_e = rv_rcpt
+        .body
+        .to_candidate_index_entry(rv_rcpt.receipt_id)
+        .unwrap();
+    let wa_e = wasm_both
+        .body
+        .to_candidate_index_entry(wasm_both.receipt_id)
+        .unwrap();
+    idx_both.insert_candidate(rv_e.clone());
+    idx_both.set_active(&rv_e);
+    idx_both.insert_candidate(wa_e.clone());
+    idx_both.set_active(&wa_e);
+    let idx_both_d = write_obj(&idx_both.to_json().to_canonical_string().into_bytes());
+    let slot_both = HeadSlot::Candidates(bid_both);
+    let rec_both = InstallRecord {
+        schema_version: 1,
+        kind: slot_both.kind(),
+        slot: slot_both.canonical_slot_key(),
+        target_digest: idx_both_d,
+        prev_record_digest: None,
+        core_kernel_id: kid,
+        target_cone_id: wasm_cone,
+        reason: "rv64 + wasm coexistence".into(),
+    };
+    let rd_both = write_obj(&rec_both.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&slot_both),
+        ChecksummedHead::new(&slot_both.canonical_slot_key(), rd_both)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut arch_both = MapElitesArchive::new();
+    arch_both.record(
+        rv_rcpt.body.niche,
+        rv_rcpt.body.to_candidate_metrics(rv_rcpt.receipt_id),
+    );
+    arch_both.record(
+        wasm_both.body.niche,
+        wasm_both.body.to_candidate_metrics(wasm_both.receipt_id),
+    );
+    let arch_both_d = write_obj(&arch_both.to_json().to_canonical_string().into_bytes());
+    let arch_slot_both = HeadSlot::Archive(bid_both);
+    let arch_rec_both = InstallRecord {
+        schema_version: 1,
+        kind: arch_slot_both.kind(),
+        slot: arch_slot_both.canonical_slot_key(),
+        target_digest: arch_both_d,
+        prev_record_digest: None,
+        core_kernel_id: kid,
+        target_cone_id: TargetConeId::empty(),
+        reason: "rv64 + wasm archive".into(),
+    };
+    let ard_both = write_obj(&arch_rec_both.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&arch_slot_both),
+        ChecksummedHead::new(&arch_slot_both.canonical_slot_key(), ard_both)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    // Index ONLY wasm_int under bid_wasm_only.
+    let mut idx_only = CandidateIndex::new(bid_wasm_only);
+    let only_e = wasm_only
+        .body
+        .to_candidate_index_entry(wasm_only.receipt_id)
+        .unwrap();
+    idx_only.insert_candidate(only_e.clone());
+    idx_only.set_active(&only_e);
+    let idx_only_d = write_obj(&idx_only.to_json().to_canonical_string().into_bytes());
+    let slot_only = HeadSlot::Candidates(bid_wasm_only);
+    let rec_only = InstallRecord {
+        schema_version: 1,
+        kind: slot_only.kind(),
+        slot: slot_only.canonical_slot_key(),
+        target_digest: idx_only_d,
+        prev_record_digest: None,
+        core_kernel_id: kid,
+        target_cone_id: wasm_cone,
+        reason: "wasm only".into(),
+    };
+    let rd_only = write_obj(&rec_only.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&slot_only),
+        ChecksummedHead::new(&slot_only.canonical_slot_key(), rd_only)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut arch_only = MapElitesArchive::new();
+    arch_only.record(
+        wasm_only.body.niche,
+        wasm_only.body.to_candidate_metrics(wasm_only.receipt_id),
+    );
+    let arch_only_d = write_obj(&arch_only.to_json().to_canonical_string().into_bytes());
+    let arch_slot_only = HeadSlot::Archive(bid_wasm_only);
+    let arch_rec_only = InstallRecord {
+        schema_version: 1,
+        kind: arch_slot_only.kind(),
+        slot: arch_slot_only.canonical_slot_key(),
+        target_digest: arch_only_d,
+        prev_record_digest: None,
+        core_kernel_id: kid,
+        target_cone_id: TargetConeId::empty(),
+        reason: "wasm only archive".into(),
+    };
+    let ard_only = write_obj(&arch_rec_only.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&arch_slot_only),
+        ChecksummedHead::new(&arch_slot_only.canonical_slot_key(), ard_only)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
+
+    // 1. Coexistence: ServeCoreRuntime::load MUST filter to rv64im and execute cleanly!
+    let mut rt = ServeCoreRuntime::load(
+        secret_vault_meta(bid_both, did),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig {
+            repo_root: Some(repo_root.clone()),
+            ..Default::default()
+        },
+    )
+    .expect("ServeCoreRuntime must select compatible rv64im receipt when coexisting with wasm_int");
+    assert_eq!(rt.receipt_id(), rv_rcpt.receipt_id);
+    let ev = parse_json(r#"{"handler":"update","args":[5,99]}"#).unwrap();
+    let resp = rt.process_event(&ev).unwrap();
+    assert_eq!(resp.to_json().req_str("status").unwrap(), "ok");
+
+    // 2. Wasm-only: ServeCoreRuntime::load MUST fail closed with a clean compatibility error!
+    let err = ServeCoreRuntime::load(
+        secret_vault_meta(bid_wasm_only, did),
+        manifest,
+        &cas,
+        kid,
+        ServeCoreConfig {
+            repo_root: Some(repo_root),
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("ServeCoreRuntime MUST fail closed when only a wasm_int receipt exists");
+    assert!(
+        err.contains("wasm32") || err.contains("host does not support"),
+        "expected clean compatibility error for wasm-only BehaviorId, got: {err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

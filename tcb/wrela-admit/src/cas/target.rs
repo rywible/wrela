@@ -23,8 +23,17 @@ pub const INSTALL_RECORD_SCHEMA_KIND: &str = "wrela.install_record";
 pub const CANDIDATE_INDEX_SCHEMA_KIND: &str = "wrela.candidate_index";
 
 pub const ARTIFACT_FORMAT_RV64_RAW_WORDS: &str = "rv64_raw_words";
+pub const ARTIFACT_FORMAT_WASM_MODULE_BYTES: &str = "wasm_module_bytes";
 pub const RV64_OBS_MODEL: &str = "rv64_step_obs";
 pub const RV64_COST_MODEL: &str = "rv64_4axis_cost";
+pub const WASM_OBS_MODEL: &str = "wasm_step_obs";
+pub const WASM_COST_MODEL: &str = "wasm_5axis_cost";
+pub const WASM_ADAPTER_OBS_MODEL: &str = "wasm_adapter_transport";
+pub const WASM_ADAPTER_COST_MODEL: &str = "wasm_adapter_fixed";
+pub const WASM_STANDARD_MAX_CODE_BYTES: u64 = 1_048_576;
+pub const WASM_STANDARD_MEM_BYTES: u64 = 36 * 65_536;
+pub const WASM_ADAPTER_MAX_CODE_BYTES: u64 = 65_536;
+pub const WASM_BINARY_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 pub const EXEC_PLAN_KIND_SERIAL: &str = "serial";
 
 pub const REGISTERED_TARGET_NAMES: &[&str] = &[
@@ -34,7 +43,14 @@ pub const REGISTERED_TARGET_NAMES: &[&str] = &[
     "rv64ima_zkr",
     "rv64im_standard_16m",
     "rv64im_bulk_64m",
+    "wasm_int",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisteredTargetKind {
+    Rv64(Rv64ElfProfile),
+    WasmPrivate,
+}
 
 macro_rules! impl_cas_id {
     ($name:ident) => {
@@ -226,6 +242,24 @@ impl TargetDescriptor {
                 obs_model: RV64_OBS_MODEL.into(),
                 cost_model: RV64_COST_MODEL.into(),
             },
+            "wasm_int" => Self {
+                target_arch: "wasm32".into(),
+                isa_profile: "wasm_int".into(),
+                mem_profile: "wasm_standard".into(),
+                artifact_format: ARTIFACT_FORMAT_WASM_MODULE_BYTES.into(),
+                guest_abi: "wasm_private_frame".into(),
+                memory_mode: MemoryMode::Private,
+                max_code_bytes: WASM_STANDARD_MAX_CODE_BYTES,
+                max_mem_bytes: WASM_STANDARD_MEM_BYTES,
+                required_engine_features: Vec::new(),
+                obs_model: WASM_OBS_MODEL.into(),
+                cost_model: WASM_COST_MODEL.into(),
+            },
+            "wasm_frame_adapter" => {
+                return Err(
+                    "target 'wasm_frame_adapter' is a restricted host adapter profile and cannot be requested by applications (fail-closed)".into(),
+                );
+            }
             other => {
                 return Err(format!(
                     "unrecognized or unsupported target '{other}' (fail-closed; registered targets: {})",
@@ -240,6 +274,37 @@ impl TargetDescriptor {
 
     pub fn rv64im_default() -> Self {
         Self::for_registered_target("rv64im").unwrap()
+    }
+
+    pub fn wasm_int_default() -> Self {
+        Self::for_registered_target("wasm_int").unwrap()
+    }
+
+    /// Restricted fixed host frame-adapter profile (`wasm_frame_adapter`).
+    /// Strictly separated from application targets: NEVER accepted by
+    /// `for_registered_target`, `validate_registered_target`, or `AppAdmission`.
+    pub fn wasm_frame_adapter() -> Self {
+        Self {
+            target_arch: "wasm32".into(),
+            isa_profile: "wasm_frame_adapter".into(),
+            mem_profile: "wasm_standard".into(),
+            artifact_format: ARTIFACT_FORMAT_WASM_MODULE_BYTES.into(),
+            guest_abi: "wasm_frame_adapter_transport".into(),
+            memory_mode: MemoryMode::Private,
+            max_code_bytes: WASM_ADAPTER_MAX_CODE_BYTES,
+            max_mem_bytes: WASM_STANDARD_MEM_BYTES,
+            required_engine_features: vec!["wasmtime_preload".into()],
+            obs_model: WASM_ADAPTER_OBS_MODEL.into(),
+            cost_model: WASM_ADAPTER_COST_MODEL.into(),
+        }
+    }
+
+    pub fn is_wasm(&self) -> bool {
+        self.target_arch == "wasm32" && self.artifact_format == ARTIFACT_FORMAT_WASM_MODULE_BYTES
+    }
+
+    pub fn is_wasm_adapter(&self) -> bool {
+        self.target_id() == Self::wasm_frame_adapter().target_id()
     }
 
     /// Canonical domain-separated `TargetId = sha256("wrela.target", canonical_fields)`.
@@ -266,14 +331,25 @@ impl TargetDescriptor {
         TargetId::new(h.finalize())
     }
 
-    /// Verifies that this descriptor matches a registered supported target exactly,
-    /// returning its canonical `Rv64ElfProfile` for binary decoding and runner dispatch.
-    pub fn validate_registered(&self) -> Result<Rv64ElfProfile, String> {
+    /// Verifies that this descriptor matches a registered supported application target
+    /// (RV64 or `wasm_int`), strictly rejecting the restricted `wasm_frame_adapter` profile
+    /// and any unrecognized target fail-closed.
+    pub fn validate_registered_target(&self) -> Result<RegisteredTargetKind, String> {
         let tid = self.target_id();
+        if tid == Self::wasm_frame_adapter().target_id() {
+            return Err(
+                "restricted host profile 'wasm_frame_adapter' cannot be admitted or selected as an application target (fail-closed)".into(),
+            );
+        }
         for &name in REGISTERED_TARGET_NAMES {
             let reg = Self::for_registered_target(name)?;
             if reg.target_id() == tid {
-                return Rv64ElfProfile::from_target(name).map_err(|e| e.to_string());
+                if name == "wasm_int" {
+                    return Ok(RegisteredTargetKind::WasmPrivate);
+                }
+                return Rv64ElfProfile::from_target(name)
+                    .map(RegisteredTargetKind::Rv64)
+                    .map_err(|e| e.to_string());
             }
         }
         Err(format!(
@@ -284,6 +360,34 @@ impl TargetDescriptor {
             self.artifact_format,
             self.guest_abi
         ))
+    }
+
+    /// Verifies that this descriptor matches a registered supported RV64 target exactly,
+    /// returning its canonical `Rv64ElfProfile` for binary decoding and runner dispatch.
+    pub fn validate_registered(&self) -> Result<Rv64ElfProfile, String> {
+        match self.validate_registered_target()? {
+            RegisteredTargetKind::Rv64(profile) => Ok(profile),
+            RegisteredTargetKind::WasmPrivate => Err(format!(
+                "target descriptor '{}' is wasm32, not an RV64 ELF profile",
+                self.isa_profile
+            )),
+        }
+    }
+
+    /// Verifies that this descriptor matches the restricted fixed `wasm_frame_adapter` profile.
+    pub fn validate_registered_adapter(&self) -> Result<(), String> {
+        let expected = Self::wasm_frame_adapter();
+        if self.target_id() != expected.target_id() {
+            return Err(format!(
+                "adapter receipt must use restricted profile 'wasm_frame_adapter' (expected target_id={}, found {} [{}/{}/{}])",
+                expected.target_id(),
+                self.target_id(),
+                self.target_arch,
+                self.isa_profile,
+                self.guest_abi
+            ));
+        }
+        Ok(())
     }
 
     pub fn registered_name(&self) -> Option<&'static str> {
@@ -330,6 +434,67 @@ impl TargetDescriptor {
         )
         .map_err(|e| format!("invalid RV64 artifact for '{}': {e}", self.mem_profile))?;
         Ok((profile, words))
+    }
+
+    /// Generic raw executable artifact validation for any registered application target.
+    /// RV64 targets decode instruction words; Wasm targets validate raw module framing
+    /// (non-empty, within `max_code_bytes`, canonical `\0asm\x01\0\0\0` header) while full
+    /// profile/import/export/memory validation is proved by Tier 0B `WrelaTargets.Isa.WasmTarget`.
+    pub fn validate_raw_artifact(
+        &self,
+        raw_bytes: &[u8],
+    ) -> Result<(Option<Rv64ElfProfile>, Vec<u32>), String> {
+        match self.validate_registered_target()? {
+            RegisteredTargetKind::Rv64(_) => {
+                let (profile, words) = self.decode_rv64_artifact(raw_bytes)?;
+                Ok((Some(profile), words))
+            }
+            RegisteredTargetKind::WasmPrivate => {
+                if self.artifact_format != ARTIFACT_FORMAT_WASM_MODULE_BYTES {
+                    return Err(format!(
+                        "unsupported artifact_format '{}' for Wasm target",
+                        self.artifact_format
+                    ));
+                }
+                if raw_bytes.is_empty() || (raw_bytes.len() as u64) > self.max_code_bytes {
+                    return Err(format!(
+                        "Wasm artifact length ({} bytes) outside 1..={}",
+                        raw_bytes.len(),
+                        self.max_code_bytes
+                    ));
+                }
+                if raw_bytes.len() < WASM_BINARY_HEADER.len()
+                    || raw_bytes[..WASM_BINARY_HEADER.len()] != WASM_BINARY_HEADER
+                {
+                    return Err(
+                        "invalid Wasm artifact: missing canonical \\0asm version-1 binary header"
+                            .into(),
+                    );
+                }
+                Ok((None, Vec::new()))
+            }
+        }
+    }
+
+    /// Validates raw module bytes for the restricted fixed frame adapter (`wasm_frame_adapter`).
+    pub fn validate_adapter_artifact(&self, raw_bytes: &[u8]) -> Result<(), String> {
+        self.validate_registered_adapter()?;
+        if raw_bytes.is_empty() || (raw_bytes.len() as u64) > self.max_code_bytes {
+            return Err(format!(
+                "Wasm adapter length ({} bytes) outside 1..={}",
+                raw_bytes.len(),
+                self.max_code_bytes
+            ));
+        }
+        if raw_bytes.len() < WASM_BINARY_HEADER.len()
+            || raw_bytes[..WASM_BINARY_HEADER.len()] != WASM_BINARY_HEADER
+        {
+            return Err(
+                "invalid Wasm adapter artifact: missing canonical \\0asm version-1 binary header"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     pub fn to_json(&self) -> JsonValue {

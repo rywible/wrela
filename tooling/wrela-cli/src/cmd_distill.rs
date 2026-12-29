@@ -479,7 +479,10 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                     (words, cost)
                 }
                 _ => (
-                    verified_baseline.words.clone(),
+                    verified_baseline
+                        .rv64_words()
+                        .map_err(|e| e.to_string())?
+                        .to_vec(),
                     to_spec_cost_bound(verified_baseline.receipt.body.cost_bound),
                 ),
             };
