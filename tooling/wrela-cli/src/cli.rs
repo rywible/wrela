@@ -92,6 +92,9 @@ SUBCOMMANDS:
       Inspect and verify persisted Tier 1 clock/epoch state and bounded temporal monitor verdicts.
   dst (--spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
        [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
+       | --multicore [--seed <u64>] [--ticks <T>] [--workers <1|N|1,2,4,2|auto>] [--max-queue <n>]
+         [--turnover-rate <0..100>] [--storage-fault-rate <0..100>] [--backpressure-rate <0..100>]
+         [--swap-interval <n>] [--reboot-interval <n>]
        | --clock-replay --spec <spec.wrela> [--target <rv64im|wasm_int|dual>] [--clock-faults <profile>]
          [--clock-policy <logical_tick|authoritative_epoch_clock>] [--ticks <T>] [--seed <u64>] [--measure-overhead]
        | --cluster --nodes <N> --faulty <f> --ticks <T> [--seed <u64>] [--consistency <model>] [--spec <file> | --bin <file>]
