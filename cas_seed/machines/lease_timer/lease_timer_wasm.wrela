@@ -1,0 +1,72 @@
+# Authoritative Bounded Lease Service Temporal Specification (wasm_int target)
+#
+# Shares the EXACT identical canonical behavior block (and therefore exact identical
+# `BehaviorId`) with `specs/machines/lease_timer.wrela`, targeting `wasm_int`
+# private linear memory (36 pages = 2,359,296 bytes).
+
+canonical
+transition lease_timer {
+  state durable holder : U64 = 0;
+  state durable lease_epoch : U64 = 0;
+  state durable lease_expiry : U64 = 0;
+  state durable last_epoch : U64 = 1;
+  state durable last_authorized_epoch : U64 = 1;
+  state durable max_observed_epoch : U64 = 1;
+  state durable last_tick : U64 = 0;
+  state durable authority_valid : U64 = 1;
+  state durable expiry_notified : U64 = 0;
+
+  on acquire(holder_id : U64, ttl : U64, clock_epoch : U64) -> Result<U64, U64> {
+    dom ((holder_id > 0) && ((ttl > 0) && ((ttl <= 1000000) && (clock_epoch > 0))));
+    accept iff (((authority_valid == 1) && ((clock_epoch == last_epoch) && ((last_epoch == last_authorized_epoch) && (last_epoch == max_observed_epoch)))) && (((holder == 0) || (last_tick >= lease_expiry)) || (lease_epoch != clock_epoch)));
+    changes only holder, lease_epoch, lease_expiry, expiry_notified;
+    emit acquired(holder_id, clock_epoch, ttl);
+    ensure ((result == clock_epoch) && ((next(holder) == holder_id) && ((next(lease_epoch) == clock_epoch) && ((next(lease_expiry) == (old(last_tick) + ttl)) && (next(expiry_notified) == 0)))));
+  }
+
+  on authorize(holder_id : U64, req_epoch : U64, clock_tick : U64) -> Result<U64, U64> {
+    dom ((holder_id > 0) && ((req_epoch > 0) && (clock_tick <= 1000000000)));
+    accept iff (((authority_valid == 1) && ((req_epoch == last_epoch) && ((last_epoch == last_authorized_epoch) && (last_epoch == max_observed_epoch)))) && ((clock_tick >= last_tick) && (((holder == holder_id) && (lease_epoch == req_epoch)) && (clock_tick < lease_expiry))));
+    changes only last_tick;
+    emit ;
+    ensure ((result == req_epoch) && (next(last_tick) == clock_tick));
+  }
+
+  on release(holder_id : U64, req_epoch : U64) -> Result<U64, U64> {
+    dom ((holder_id > 0) && (req_epoch > 0));
+    accept iff (((authority_valid == 1) && ((holder == holder_id) && (last_epoch == last_authorized_epoch))) && ((lease_epoch == req_epoch) && (req_epoch == last_epoch)));
+    changes only holder, lease_epoch, lease_expiry, expiry_notified;
+    emit released(holder_id, req_epoch);
+    ensure ((result == req_epoch) && (((next(holder) == 0) && (next(lease_epoch) == 0)) && ((next(lease_expiry) == 0) && (next(expiry_notified) == 0))));
+  }
+
+  on tick_clock(clock_epoch : U64, clock_tick : U64) -> Result<U64, U64> {
+    dom ((clock_epoch > 0) && (clock_tick <= 1000000000));
+    accept iff (((clock_epoch >= max_observed_epoch) && (clock_epoch >= last_epoch)) && ((clock_epoch > last_epoch) || (clock_tick >= last_tick)));
+    changes only last_epoch, max_observed_epoch, last_tick, authority_valid, expiry_notified;
+    emit lease_expired_scan(clock_epoch, clock_tick);
+    ensure ((result == clock_tick) && ((next(last_epoch) == clock_epoch) && ((next(max_observed_epoch) == clock_epoch) && ((next(last_tick) == clock_tick) && ((next(authority_valid) == if ((clock_epoch > old(last_epoch))) then (0) else (old(authority_valid))) && (next(expiry_notified) == if (((clock_epoch == old(last_epoch)) && ((old(holder) > 0) && ((old(lease_epoch) == clock_epoch) && (clock_tick >= old(lease_expiry)))))) then (1) else (old(expiry_notified))))))));
+  }
+
+  on revalidate_epoch(new_epoch : U64, new_tick : U64, proof_flags : U64) -> Result<U64, U64> {
+    dom ((new_epoch > 0) && (new_tick <= 1000000000));
+    accept iff ((((authority_valid == 0) && ((new_epoch == last_epoch) && ((new_epoch > last_authorized_epoch) && (new_epoch == max_observed_epoch)))) && (new_tick >= last_tick)) && (proof_flags == 7));
+    changes only holder, lease_epoch, lease_expiry, last_authorized_epoch, last_tick, authority_valid, expiry_notified;
+    emit epoch_revalidated(new_epoch, new_tick);
+    ensure ((result == new_epoch) && (((next(authority_valid) == 1) && ((next(last_authorized_epoch) == new_epoch) && (next(last_tick) == new_tick))) && (((next(holder) == 0) && (next(lease_epoch) == 0)) && ((next(lease_expiry) == 0) && (next(expiry_notified) == 0)))));
+  }
+
+  invariant ((last_epoch > 0) && ((last_epoch == max_observed_epoch) && ((last_authorized_epoch <= max_observed_epoch) && (((authority_valid == 0) || (authority_valid == 1)) && (((authority_valid == 1) -> (last_authorized_epoch == last_epoch)) && (last_tick <= 1000000000))))));
+  invariant ((holder == 0) -> ((lease_epoch == 0) && (lease_expiry == 0)));
+  invariant ((holder > 0) -> ((lease_epoch > 0) && (lease_expiry <= 1001000000)));
+  invariant ((expiry_notified == 0) || (expiry_notified == 1));
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 512;
+  max_effects <= 1;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+  constraint audit_tier = "canonical";
+}

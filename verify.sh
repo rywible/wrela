@@ -44,11 +44,21 @@
 #       zero secret-leakage tests; live dual-target (`rv64im` + `wasm_int`)
 #       15-scenario clock-fault matrix, paired 1,000-tick replays, memory vs
 #       trace length bound check, and clock persistence overhead measurement.
+#   - lease          (lease-service):
+#       Dual-target (`rv64im` + `wasm_int`) authoritative lease service witness:
+#       dynamic Lean.collectAxioms audit across logical model + RV64 + Wasm
+#       proof bundles, live 6/6 sandboxed dual-target admissions under identical
+#       BehaviorId, live negative admission rejections with 0 CAS leaks, live
+#       Tier 1 wrela-serve-core + ClockMonitor (exact expiry boundary, stalled
+#       tick assumption separation, pending_response guard, SIGKILL recovery,
+#       bidirectional rv64im <-> wasm_int checkpoint migration), and 1,000-tick
+#       deterministic dual-target clock-fault replays with monitor memory and
+#       service transaction latency metrics.
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|time|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|time|lease|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -116,7 +126,7 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir, time)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir, time, lease)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
@@ -125,12 +135,14 @@ Options:
                          wasm           wasm-diff-oracle, wasm-target-smoke
                          ir             ir-rv64-pipeline (shared IR + RV64 lowering + live 6-kernel admissions)
                          time           time-monitors (ClockMonitor axioms + Tier 1 + dual-target 1,000-tick replays)
+                         lease          lease-service (dual-target 6-kernel RV64+Wasm lease service + live clock monitor)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
                          corpus-distilled, runtime-core, baremetal-qemu,
                          sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
-                         wasm-target-smoke, ir-rv64-pipeline, time-monitors
+                         wasm-target-smoke, ir-rv64-pipeline, time-monitors,
+                         lease-service
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -192,9 +204,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir|time) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir|time|lease) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, time, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, time, lease, or all)" >&2
     exit 2
     ;;
 esac
@@ -229,6 +241,7 @@ ALL_PILLAR_ORDER=(
   wasm-target-smoke
   ir-rv64-pipeline
   time-monitors
+  lease-service
 )
 
 is_valid_pillar_id() {
@@ -278,6 +291,9 @@ else
       ;;
     time)
       RUN_PILLAR["time-monitors"]=1
+      ;;
+    lease)
+      RUN_PILLAR["lease-service"]=1
       ;;
   esac
 fi
@@ -606,18 +622,22 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke ir-rv64-pipeline time-monitors; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke ir-rv64-pipeline time-monitors lease-service; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
   BUILD_LAKE_TARGETS+=("WrelaTargets")
 elif any_pillar_selected wasm-target-smoke; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
+elif any_pillar_selected lease-service; then
+  BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget")
 elif any_pillar_selected wasm-diff-oracle; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm")
 fi
 if any_pillar_selected time-monitors; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Domains.ClockMonitor" "WrelaCI.ClockMonitorTests")
+elif any_pillar_selected lease-service; then
+  BUILD_LAKE_TARGETS+=("WrelaTargets.Domains.ClockMonitor")
 fi
 if any_pillar_selected roundtrip-parity lean-core-oracle; then
   BUILD_LAKE_TARGETS+=("WrelaCI")
@@ -630,7 +650,7 @@ if any_pillar_selected wasm-diff-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke ir-rv64-pipeline time-monitors; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke ir-rv64-pipeline time-monitors lease-service; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -695,14 +715,14 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke ir-rv64-pipeline; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke ir-rv64-pipeline lease-service; then
   T_WARM=$(date +%s)
   _WARM_MODS=(
     "WrelaCore.Constitution.Bridge"
     "WrelaCore.Core.Canonical"
     "WrelaCore.Core.ElaborationWitness"
   )
-  if any_pillar_selected wasm-target-smoke; then
+  if any_pillar_selected wasm-target-smoke lease-service; then
     _WARM_MODS+=("WrelaTargets.Isa.WasmTarget")
   fi
   warm_tcb_olean_manifests "${_WARM_MODS[@]}"
@@ -1356,6 +1376,22 @@ PY
 }
 
 # ===========================================================================
+# Pillar: lease-service (suite: lease)
+# Dual-target RV64IM + Wasm 6-kernel lease service witness + live Tier 1 clock monitor
+# ===========================================================================
+run_lease_service_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR [lease-service]: Dual-target RV64+Wasm 6-kernel lease service + live clock monitor"
+
+  bash "$GUARD" python3 "$REPO_ROOT/cas_seed/machines/lease_timer/verify_lease_witness.py" --json
+
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "lease-service" "lease" "Dual-target 6-kernel lease service + clock monitor" "PASS" "$secs"
+  echo "  Pillar lease-service complete (${secs}s)"
+}
+
+# ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
 _POOL_COUNT=0
@@ -1453,6 +1489,9 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "time-monitors"; then
     launch_job_slots "$MED_SLOTS" "time_monitors" run_time_monitors_job
   fi
+  if should_run_pillar "lease-service"; then
+    launch_job_slots "$MED_SLOTS" "lease_service" run_lease_service_job
+  fi
   if should_run_pillar "baremetal-qemu"; then
     launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
   fi
@@ -1502,7 +1541,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm ir time; do
+for _sname in roundtrip core-distilled runtime targets wasm ir time lease; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi
