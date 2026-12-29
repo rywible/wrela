@@ -1607,6 +1607,7 @@ pub fn runtime_meta_from_checked_spec(
         effects,
         max_effects: checked.max_effects() as usize,
         allow_zkr: false,
+        canonical_handler_abi: false,
         schema_fields: None,
     };
     let manifest = CapabilityManifest {

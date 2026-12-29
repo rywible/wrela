@@ -220,6 +220,7 @@ fn counter_meta(bid: BehaviorId, did: DeployId, with_secret_word1: bool) -> Mach
         effects: Vec::<EffectDesc>::new(),
         max_effects: 0,
         allow_zkr: false,
+        canonical_handler_abi: false,
         schema_fields: None,
     }
 }
