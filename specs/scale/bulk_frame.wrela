@@ -1,0 +1,26 @@
+canonical
+transition bulk_frame {
+  state durable max_payload_bytes : U64 = 1048576;
+  state durable last_checksum : U64 = 0;
+  state durable processed_frames : U64 = 0;
+  state secret canary : secret U64 = 0;
+  on frame_transform(payload : Seq<U8>[0..1048576], payload_len : U64) -> Result<U64, U64> {
+    dom (payload_len <= 1048577);
+    accept iff ((payload_len <= max_payload_bytes) && (payload_len == len(payload)));
+    changes only last_checksum, processed_frames;
+    emit frame_checksum(next(last_checksum), payload_len);
+    ensure ((result == next(last_checksum)) && ((next(processed_frames) == (old(processed_frames) + 1)) && (next(canary) == old(canary))));
+  }
+  invariant ((max_payload_bytes == 1048576) && (processed_frames <= 1000000000));
+  conserve max_payload_bytes;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 16/1*n + 0*log2(n) + 0*n^2 + 256;
+  max_effects <= 1;
+  max_mem_bytes <= 67108864;
+  memory_mode private;
+  constraint max_payload_bytes = "1048576";
+  constraint mem_profile = "rv64im_bulk_64m";
+}

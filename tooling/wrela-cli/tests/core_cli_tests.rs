@@ -126,6 +126,7 @@ fn make_fake_tcb_repo(tag: &str) -> PathBuf {
         ("wrela/GRAMMAR.md", b"# g\n"),
         ("wrela/defaults.wrela", &defaults),
         ("lean/core/WrelaCore/Constitution/Bridge.lean", b"-- b\n"),
+        ("lean/core/WrelaCore/Core/ResidentDelta.lean", b"-- rd\n"),
         ("lean/core/WrelaCore/TargetMachine.lean", b"-- tm\n"),
         ("lean/targets/WrelaTargets/Isa/Quantum.lean", b"-- target\n"),
         ("tcb/wrela-admit/src/lib.rs", b"pub mod cas;\n"),

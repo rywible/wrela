@@ -74,6 +74,10 @@ fn make_fake_tcb_repo() -> PathBuf {
             "-- bridge\n",
         ),
         (
+            "lean/core/WrelaCore/Core/ResidentDelta.lean",
+            "-- resident delta\n",
+        ),
+        (
             "lean/core/WrelaCore/TargetMachine.lean",
             "-- target machine\n",
         ),
@@ -543,6 +547,7 @@ fn real_repo_computes_core_target_and_runtime_identities_cleanly() {
         "lean/core/WrelaCore/Constitution/Defaults.lean",
         "lean/core/WrelaCore/Core/Canonical.lean",
         "lean/core/WrelaCore/Core/ElaborationWitness.lean",
+        "lean/core/WrelaCore/Core/ResidentDelta.lean",
         "lean/core/WrelaCore/Isa/Rv64.lean",
         "lean/core/WrelaCore/Semantics.lean",
         "lean/core/WrelaCore/TargetMachine.lean",
