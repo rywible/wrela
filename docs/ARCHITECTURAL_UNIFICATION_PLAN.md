@@ -4,7 +4,7 @@
 
 **Status:** Proposed follow-on work, not verified results. All checkboxes are open. This implements the **foundation** of [Wrela's target architecture](TARGET_ARCHITECTURE.md), not every product or physical platform it enables. It supersedes no G4 gate. RV64 stays the reference machine and bootstrap route. Separate mathematical independence from physical extraction and a second bootstrap, which are not release prerequisites.
 
-**How to use this document:** Read the [release gates](#release-gates) and contracts A–H first. For mining and recursive self-improvement (RSI), start with [contract G](#design-contract-g--production-mining) and [contract H](#design-contract-h--a-toolchain-that-searches-itself). The [delivery graph](#delivery-plan-and-dependency-graph) assigns **64 work packages** to ten implementation tracks, a parallel [research program](#track-p--permanent-research-experiments), baseline and integration owners. Gate names (`R1`) and package IDs (`AU-R1`) are distinct. Dispatch by dependency, not section order. Each package names its write surface, deliverable, and live acceptance test. Names of new types, files, suites, and commands are proposed interfaces. Resolve actual paths against the pinned G4 checkout at F0.
+**How to use this document:** Read the [release gates](#release-gates) and contracts A–H first. For mining and recursive self-improvement (RSI), start with [contract G](#design-contract-g--production-mining) and [contract H](#design-contract-h--a-toolchain-that-searches-itself). The [delivery graph](#delivery-plan-and-dependency-graph) assigns **61 work packages** across **11 topological levels** (9 levels / 29 packages to F5 / Hub) to ten implementation tracks, a parallel [research program](#track-p--permanent-research-experiments), one lean baseline gate (`AU-00`), and integration owners. Gate names (`R1`) and package IDs (`AU-R1`) are distinct. Dispatch by dependency, not section order. Each package names its write surface, deliverable, and live acceptance test. Names of new types, files, suites, and commands are proposed interfaces. Resolve actual paths against the pinned G4 checkout (`762bef7`) at F0.
 
 **Three programs, two releases here.** The foundation establishes what can safely change. Autonomous improvement discovers better ways to implement it. [Wrela Hub](WRELA_HUB_PLAN.md) distributes verified discoveries under separate authorization. Start research on G4 as soon as the experiment rules are in place. **F5 hands the foundation to Hub, backends and adopters without waiting for a single research result.** R4 qualifies autonomous improvement against that foundation without requiring Hub. Neither release may silently change the other's trusted inputs.
 
@@ -31,7 +31,7 @@ Start three comparisons on G4 as soon as their harnesses work. Use the [simplifi
 | Live replacement is too costly | H1–H5: prove supported cuts; P5: measure pause and recovery | Limit deployment to covered cuts within budget. Missing mandatory witnesses still block F4. |
 | Production interference or negative return | P6: cost ledger, then M6/Y2: real load and recovery | Stop live mining; retain approved offline work. |
 | Evidence growth or machine coupling | E/T and P7: independent invalidation oracle and non-register witness | Bound closures, split indexes and report actual shared trust. Never hide a dependency. |
-| Trusted cores grow unchecked | AU-00/02: ledger; every integration: enforce allocations | Move construction out of trusted code or require a separate budget decision. |
+| Trusted cores grow unchecked | AU-00: ledger & ceilings; every integration: enforce allocations | Move construction out of trusted code or require a separate budget decision. |
 | Scoring rewards the wrong behavior | S1: independent adversarial scoring; L6/X5: sealed transfer | Disqualify the affected result, retire leaked panels and repeat independently. |
 
 ## What should be possible at the end?
@@ -82,7 +82,7 @@ Follow the active [AGENTS.md](../AGENTS.md) and inherit G4's quality, sandbox, c
 
 **Builders propose; small checkers decide.** Tier 2A builds closures, reverse indexes, explanations, migration schedules and activation plans. Tier 0A forward-checks a bounded supplied closure against the mandatory judgment and owns verified root publication. Tier 1 verifies the install chain, validates a bounded activation record against the actual cut and enforces durable single ownership. Neither trusted Rust core acquires a general planner, reverse index, policy engine or migration scheduler. An untrusted index may miss an opportunity; it must never establish validity.
 
-- AU-00 measures the actual G4 baseline. AU-02 publishes numeric per-tier ceilings and per-package allocations **before** additions. Use the guide's approximate 2–3k admission and 1–1.4k runner Rust LOC as design targets, not assertions about G4. Default to no growth over baseline until an allocation is approved. If already over target, publish the gap and a reduction plan.
+- AU-00 measures the actual G4 baseline and publishes numeric per-tier ceilings and per-package allocations **before** additions. Use the guide's approximate 2–3k admission and 1–1.4k runner Rust LOC as design targets, not assertions about G4. Default to no growth over baseline until an allocation is approved. If already over target, publish the gap and a reduction plan.
 - At every F and R gate report absolute, parent and G4 deltas for formatted Rust LOC, Lean definitions and theorem statements, trusted imports and public interfaces by 0A, each touched 0B cone and 1. Count parsers, durable formats, decision branches, runner states, normal/recovery edges and peak stack/memory. Publish the state transition table and the tests covering each edge. Include generated and transitively trusted code; moving a helper does not erase its cost.
 - Block a new unbudgeted trusted surface, unexplained growth or cap breach. First move construction to tooling or an admitted procedure. A necessary increase requires a separate explicit budget decision, rationale, removed alternatives, identity impact and independent review **before** integration. No metric buys a trust exception. Exercise the ledger with a deliberately over-budget change and a new unregistered recovery transition.
 
@@ -400,43 +400,44 @@ Every accepted tool generation emits a typed impact record: which operations and
 
 ## Delivery plan and dependency graph
 
-The `Depends on` line of each package is authoritative. `G4` is the sole external root. Keep existing package IDs stable even when gate numbers change. **F0–F5** close at AU-02, X1, X2, X3, X4 and X6. **R1–R4** close at Y1, Y2, X5 and Y4. AU-L2 is an optional research endpoint, never a transitive prerequisite of either release. Short package IDs omit `AU-`. In the dispatch and ownership tables `R` denotes the refinement track, not a release gate.
+The `Depends on` line of each package is authoritative. `G4` is the sole external root. Keep existing package IDs stable even when gate numbers change. **F0–F5** close at AU-00, X1, X2, X3, X4 and X6. **R1–R4** close at Y1, Y2, X5 and Y4. AU-L2 is an optional research endpoint, never a transitive prerequisite of either release. Short package IDs omit `AU-`. In the dispatch and ownership tables `R` denotes the refinement track, not a release gate.
 
 ```text
-G4 → 00 + 01 → 02 (F0) → X1 → X2 → X3 → X4 → X6 (F5) → Hub / backends
-                │
-                └─ Early labs: O1, S1, L1, P0 → experiments on G4
-                                  │
-                 synthesis + F2  → Y1 (R1) ─┐
-               live mining + F4  → Y2 (R2) ─┼─ with F5, L4, P0 and P9 → Y4 (R4)
-               offline RSI + F2  → X5 (R3) ─┘
+G4 → 00 (F0) → X1 (F1) → X2 (F2) → X3 (F3) → X4 (F4) → X6 (F5) → Hub / backends
+        │          ▲                     ▲         ▲
+        │          └─ R/T tracks         └─ A/I    └─ H5 (built in parallel with X2–X3)
+        └─ Early labs & mining infra: O1, S1, L1, P0 → M1–M4 + P1–P9 on G4
+                          │
+         synthesis + F2  → Y1 (R1) ─┐
+       live mining + F4  → Y2 (R2) ─┼─ with F5, L4, P0 and P9 → Y4 (R4)
+       offline RSI + F2  → X5 (R3) ─┘
 ```
 
 The sketch shows inputs, not barriers. Y1 and X5 share baseline tools and F2, not a required research result. Y2 can use conventional search on F4. Only Y4 needs F5. Upgrade the relevant adapters when F2 changes evidence formats; never delay foundation work for an experimental schema. Hub can design independent policy and UX earlier but pins its installation and distribution contract at F5.
 
 ### Dispatch sheet
 
-Earliest topological levels, not mandatory batches or duration estimates. Start on delivery of the actual parents if the write surface and resources are free. The 64 packages include optional L2.
+Earliest topological levels, not mandatory batches or duration estimates. Start on delivery of the actual parents if the write surface and resources are free. The 61 packages include optional L2.
 
 | Level | Earliest independent starts | Count |
 |---:|---|---:|
-| 1 | `00` `01` | 2 |
-| 2 | `02` | 1 |
-| 3 | `R1` `T1` `E1` `A1` `I1` `H1` `L1` `S1` `O1` `P0` | 10 |
-| 4 | `R2` `R3` `T2` `T3` `E2` `E3` `I2` `I3` `I4` `L2` `S2` `P1` `P2` `P4` `P5` `P6` `P7` `L3` `P3` `P8` `P9` | 21 |
-| 5 | `R4` `T4` `E4` `A2` `H2` `H3` `O3` `O2` | 8 |
-| 6 | `X1` `A3` `H4` `L4` | 4 |
-| 7 | `X2` | 1 |
-| 8 | `X3` `S3` `M1` `L5` | 4 |
-| 9 | `H5` `Y1` `M4` `M2` `M3` `L6` | 6 |
-| 10 | `X4` `M5` `X5` | 3 |
-| 11 | `X6` `M6` | 2 |
-| 12 | `Y2` | 1 |
-| 13 | `Y4` | 1 |
+| 1 | `00` | 1 |
+| 2 | `R1` `T1` `E1` `A1` `I1` `H1` `L1` `S1` `O1` `P0` | 10 |
+| 3 | `R2` `R3` `T2` `T3` `E2` `E3` `I2` `I3` `I4` `L2` `L3` `S2` `M1` `M2` `M3` `M4` `P1` `P2` `P3` `P4` `P5` `P6` `P7` `P8` `P9` | 25 |
+| 4 | `R4` `E4` `A2` `H2` `H3` `O2` `O3` | 7 |
+| 5 | `X1` `A3` `H4` `L4` | 4 |
+| 6 | `X2` `H5` | 2 |
+| 7 | `X3` `S3` `M5` `L5` | 4 |
+| 8 | `X4` `Y1` `L6` | 3 |
+| 9 | `X6` `M6` `X5` | 3 |
+| 10 | `Y2` | 1 |
+| 11 | `Y4` | 1 |
 
-**If author slots are scarce:** prioritize the R/T joins and keep E moving. Start O1, S1, L1 and P0 in parallel. All nine experiments can start before production integration. Prioritize P2, P3, P8 and the P9 self-hosting loop. Keep M1 behind the real F2 evidence reader and M6 behind F4. One longest foundation chain is `00 → 02 → R1 → T2 → T4 → X1 → X2 → X3 → H5 → X4 → X6`. One longest improvement chain is `00 → 02 → R1 → T2 → T4 → X1 → X2 → X3 → H5 → X4 → M6 → Y2 → Y4`. Recompute priorities from measured duration, not PR count.
+**Fast execution & PR batching:** Packages are dependency and verification units, not mandatory bureaucratic PR splits. A single owner (or agent) taking sequential packages on one uncontested track (for example `E1+E2`, `I1+I2`, or `M1+M3`) may stack or combine them into a single PR provided every acceptance criterion, negative fixture, and TCB complexity check is satisfied and attributed. During track work, run targeted affected suites and pillars; reserve full `--suite all` for integration gates (`F1`–`F5`, `R1`–`R4`).
 
-**Keep cutovers small:** parallelize H5 journal, fencing and crash tests behind H4. X4 fans out mixed histories. X6 fans out cold bootstrap, migration, extension and CLI qualification. Reserve a quiet Y2 host and independent evaluation slots separately. Run X5's offline comparisons independently of the soak. Y4 must still establish one causal chain across all three capabilities. Each integration owner joins results on the actual candidate and checks dependencies.
+**Critical paths & priority order:** If author slots are scarce, staff the **9-level Foundation critical path to F5 (Hub unlock)** first: `00 → R1 → R2/R3 → R4 → X1 → X2 → X3 → X4 → X6` (29 packages total, zero research dependencies), while keeping `T1–T3`, `E1–E4`, `A1–A3`, `I1–I4`, and `H1–H5` ahead of their respective joins (`X1`, `X2`, `X3`, `X4`). Notice that `H5` runs in parallel with `X2` and `X3`, and `M1–M4` plus all nine research experiments (`P1–P9`) can start at Level 3 on G4 without waiting for `X2`. The **11-level improvement chain** is `00 → R1 → R2/R3 → R4 → X1 → X2 → X3 → X4 → M6 → Y2 → Y4`. Recompute priorities from measured duration, not PR count.
+
+**Keep cutovers small:** parallelize H5 journal, fencing and crash tests in parallel with X2–X3 behind H4+I2. X4 wires F3+H5 and fans out mixed histories. X6 fans out cold bootstrap, migration, extension, producer independence and CLI qualification. Reserve a quiet Y2 host and independent evaluation slots separately. Run X5's offline comparisons independently of the soak. Y4 must still establish one causal chain across all three capabilities. Each integration owner joins results on the actual candidate and checks dependencies.
 
 ### Parallel ownership and integration protocol
 
@@ -474,35 +475,21 @@ Every package delivers a pinned commit or integration-ready patch against its pa
 
 Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assumptions`, `au-interactions`, `au-handoff`, `au-search`, `au-synthesis`, `au-mining`, `au-recursion`, `au-experiments` and `au-integration`. Each track supplies tests as it lands; X owns their registration. Before a shared cutover, exercise the candidate path in an isolated checkout and fresh test store using the actual gate and runner, not a production bypass or a simulated success. After cutover, repeat through the installed CLI. The release ledger distinguishes package evidence from integrated evidence.
 
-## Wave 0 — baseline and contracts
+## Wave 0 — lean baseline and track unlock
 
-### AU-00 · Reproduce the starting point
+### AU-00 · Pin the G4 baseline, complexity ledger, carryovers, and locks
 
-**Depends on:** G4. **Owners:** baseline inventory, `scripts/` measurement tooling, audit data.
+**Depends on:** G4. **Owners:** integration steward, `scripts/` measurement & DAG tooling, `.audit/` baseline data, minimal cross-track vectors.
 
-- [ ] Reproduce the clean G4 store, installed CLI, target matrix, direct admission, round-trip bootstrap, cross-target checkpoint swaps, SIMD/shared-region evidence, worker and lease. Record actual proof bounds and artifact digests, the trusted complexity ledger and measured throughput for campaign sizing. Inventory trusted imports, cached cone inputs, receipt kinds, activation and WAL schemas, public flags, legacy store versions and unsupported rows.
-- [ ] **Live:** run all G4 gates, capture cold/warm figures and resource availability. Establish an unchanged reference target for each performance comparison. Trace one Wasm receipt to every RV64 dependency, including checker tools and build inputs. Demonstrate a failed or unavailable prerequisite is recorded as blocked. Keep one populated G4 store and a reproducible builder for migration tests.
-
-### AU-01 · Specify the conformance kit and adversarial histories
-
-**Depends on:** G4. **Owners:** `docs/` interface drafts and isolated versioned test vectors, disjoint from AU-00.
-
-- [ ] Draft typed examples of A–H, not final schemas. Provide tiny deterministic vectors for shared judgments, the four interaction profiles, valid and invalid projections, interruption cuts and the mixed-history witnesses. Define public/private projections, failure categories, and expected rejection stage. Freeze behavior-changing versus deployment-only edits.
-- [ ] **Live:** run the G4-covered subsets through actual G4 tools. Mark unsupported new cases as future obligations, not passes. Reconcile all six proposed PX carryovers below. Produce a first-party reference oracle independent of the new producer for each deterministic fixture.
-
-### AU-02 · Pin the shared interfaces and unlock the tracks
-
-**Depends on:** AU-00, AU-01. **Owners:** integration steward, shared schema and test registration surfaces.
-
-- [ ] Pin owner locks, mathematical and trust invariants, G4 identities and bootstrap inventory, migration constraints, minimal cross-track vectors (including direct submission without a miner), the initial structured proof representation in O3, TCB ceilings and accounting units. Register dataset separation, independent evaluators, protected research staffing and compute slots, dashboard input units and a numeric wall-clock and spend envelope per campaign. Do not freeze final miner, graph, activation or rollout formats. Each producer stabilizes its interface against a working consumer before integration; version revisions and rerun affected evidence.
-- [ ] Provide a repository-only DAG check for unique IDs, known parents, no cycles, gate ancestry and reachability from the two release roots or the explicitly optional AU-L2 experiment. Reject any research dependency of F5, any release dependency on L2, a prerequisite path between R1, R2 and R3, or an R4 release missing any of those gates or F5. Check transitive ancestors, not just integration edges. Register suite ownership and per-package evidence format. Do not pre-register empty passing suites.
-- [ ] **Live:** exercise malformed vectors, interrupted G4 restore and plan checker failures (missing owner, cycle, orphan). Demonstrate clean checkout and isolated workspaces. Verify independent starts share no contested writes and the foundation can qualify with research disabled. **F0.**
+- [ ] **Baseline & complexity ledger:** Ingest the closed G4 checkpoint (`762bef7`, `docs/expansion/RELEASE_REPORT.md`, `docs/expansion/hub_handoff.json`) without redundant G4 archaeology. Record actual proof bounds, artifact digests, the Tier 0A/0B/1 trusted complexity ledger, numeric per-tier ceilings and per-package allocations, and measured throughput for campaign sizing. Inventory trusted imports, cached cone inputs, receipt kinds, activation and WAL schemas, public flags, legacy store versions and unsupported rows. Trace one Wasm receipt to every RV64 dependency, including checker tools and build inputs. Build and keep one populated G4 `.cas/` store plus a reproducible builder for migration tests (`AU-E4`, `AU-X6`).
+- [ ] **Carryovers, minimal vectors & ownership locks:** Reconcile all six PX carryovers below against actual `762bef7` code paths. Publish minimal cross-track deterministic vectors (including direct submission without a miner), public/private projections, failure categories, expected rejection stages, behavior-changing versus deployment-only edit rules, and independent reference oracles for G4-covered subsets; mark unsupported new cases as future obligations and let owning tracks (`R1`, `A1`, `I1`, `H1`) expand deep domain-specific histories alongside their contracts. Pin file-ownership locks, suite registration ownership, per-package evidence format, the initial structured proof representation for `O3`, and research dataset/evaluator separation, protected capacity and initial campaign envelopes (refinable in `AU-P0`/`AU-S1` without blocking Foundation). Do not freeze final miner, graph, activation or rollout schemas.
+- [ ] **DAG check & live F0 verification:** Provide a repository-only DAG check enforcing unique IDs, known parents, acyclicity, transitive gate ancestry and reachability from `X6`, `Y4` or optional `L2`; reject any research dependency of `F5`, any release dependency on `L2`, any prerequisite path between `R1`, `R2` and `R3`, or an `R4` missing `F5` or any of `R1`–`R3`. Run G4-covered vector subsets through real G4 tools, establish unchanged reference targets, exercise malformed vectors, interrupted G4 restore and DAG checker failures (missing owner, cycle, orphan, illegal edge), verify clean isolated workspaces and confirm Foundation can qualify with research disabled. Demonstrate an unavailable prerequisite is recorded as blocked. **F0.**
 
 ## Track R — refinement and language distillation
 
 ### AU-R1 · Factor the common judgment
 
-**Depends on:** AU-02. **Owners:** `WrelaCore/Refinement/Basic`, `Composition`, and core proof tests.
+**Depends on:** AU-00. **Owners:** `WrelaCore/Refinement/Basic`, `Composition`, and core proof tests.
 
 - [ ] Factor G4's initialization, domain, step, acceptance, framing, observation, cost and recovery obligations. Prove identity, transitivity, composition of observation maps, and preservation under compatible framing. Derive the required law set from the contract, not an optional producer flag.
 - [ ] **Live:** compose a three-step representation/algorithm/contract proof for seats and a keyed running sum. Reject a narrowed domain, invented rejection, lost visible event and hidden nontermination. Measure elaboration and exported proof size against direct G4 proofs.
@@ -532,7 +519,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-T1 · Find and cut concrete dependencies at the interface
 
-**Depends on:** AU-02. **Owners:** target inventory, generic machine-law adapters and dependency checks; no decoder move.
+**Depends on:** AU-00. **Owners:** target inventory, generic machine-law adapters and dependency checks; no decoder move.
 
 - [ ] Audit the complete Lean and Rust path from grammar, semantics, reflection, cost, bridge, default and checker judgments to concrete machine facts. Give every dependency a named destination and a proof obligation. Define a target-independent program/entry/observation interface capable of describing the G4 instances and a small non-register dataflow witness.
 - [ ] **Live:** instantiate a bounded combinational stream transform without fictional registers, PCs, or instruction memory. Check deterministic framing, costs and observations. Reject incompatible output ordering and an inconsistent loader view. Record remaining concrete dependencies rather than suppressing them.
@@ -551,18 +538,11 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 - [ ] Enumerate the initial trusted basis and acyclic checker build sequence, including tool soundness, source encoding, helper libraries, VM, executable words, costs and their actual target closures. Rebuild the current checker from an empty store without an unverified fallback. Bind the checker receipt to consuming source evidence.
 - [ ] **Live:** demonstrate clean bootstrap twice. Reject a missing intermediate, altered deploy tokens, checker self-dependency, wrong grammar epoch and unauthenticated target cache. Record cold time, peak memory and the full trusted cone of a Wasm application certified through RV64.
 
-### AU-T4 · Enforce the reference boundary and measure coupling
-
-**Depends on:** AU-T2, AU-T3. **Owners:** dependency auditor, application-only proof fixtures and bootstrap report.
-
-- [ ] Check transitive imports and actual theorem dependencies for generic behavior, refinement, and Wasm execution separately from the end-to-end admission chain. Report reference-specific facts, bootstrap tools and shared identity inputs in separate columns. Keep one real RV64 checker path. Track re-admission time and affected roots for a reference-only edit.
-- [ ] **Live:** build the neutral definitions and the Wasm application theorem without reference-machine imports. Run full source admission through the existing RV64 bootstrap and show the dependency returns. Reject a generic proof importing an RV64 cost law and a receipt dropping the checker edge. Demonstrate a second use of one extracted machine law; leave an RV64-only law local.
-
 ## Track E — graph, admission, and store evolution
 
 ### AU-E1 · Freeze canonical graph records and structural identities
 
-**Depends on:** AU-02. **Owners:** evidence record types, canonical codecs and independent vectors.
+**Depends on:** AU-00. **Owners:** evidence record types, canonical codecs and independent vectors.
 
 - [ ] Implement versioned contract, realization, claim, evidence and root references. Separate proof identity from the structural execution plan without weakening any G4 binding. Define maximum record size, node count, fanout, depth and decoded bytes. Enforce canonical ordering, lengths and edge kinds.
 - [ ] **Live:** round-trip the G4 serial, private-parallel and shared-region fixtures. Verify identical realization IDs under changed proof authors and different IDs under changed bytes, entry, region contract or worker limits. Reject duplicate fields, unknown versions, malformed lengths and noncanonical references. Measure size per node.
@@ -592,7 +572,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-A1 · Name port obligations and their projections
 
-**Depends on:** AU-02. **Owners:** port declarations, typed obligation descriptors, controlled-English and wire examples.
+**Depends on:** AU-00. **Owners:** port declarations, typed obligation descriptors, controlled-English and wire examples.
 
 - [ ] Bind direction, predicate, scope, quantification, trigger, failure model, temporal basis and observation projection. Derive requirement IDs from meaning, not human labels or deployed provider names. Keep a source map and explicit external versus required-supplier distinction.
 - [ ] **Live:** represent buyer authentication, storage flush, receiver deduplication and tick advancement. Mutate scope, correlation key and deadline inclusivity independently; verify different obligations. Reject a claim that assumes its own success, unreachable input domain or non-vacuity. Preserve unrelated identities.
@@ -615,7 +595,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-I1 · Define profile laws and the mixed-decision rule
 
-**Depends on:** AU-02. **Owners:** interaction semantics, profile descriptors, mixed-decision examples and fixture ABI.
+**Depends on:** AU-00. **Owners:** interaction semantics, profile descriptors, mixed-decision examples and fixture ABI.
 
 - [ ] Define authority, status, publish point, payload bounds, order, acknowledgement, time, failure, loss and visibility. Prove projection to the G4 durable contract and atomic rejection. Freeze a closed profile registry with no executable user hook in the runtime. Separate observable laws from deployment settings.
 - [ ] **Live:** check a single transition emitting a business receipt and an optional sample. Reject contradictory deadlines and recovery rules, a lossy substitute for a required receipt and a capability-free adapter write. Check label and endpoint edits separately from semantic changes.
@@ -645,7 +625,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-H1 · Define the handoff judgment and cut descriptor
 
-**Depends on:** AU-02. **Owners:** handoff boundary types, transition semantics, summary specification and cut generators.
+**Depends on:** AU-00. **Owners:** handoff boundary types, transition semantics, summary specification and cut generators.
 
 - [ ] Define covered histories, eligible cut, transfer relation, candidate and owner bindings, outstanding obligations and permitted visible transition. Separate theorem identity from private instance state. Specify a bounded validator and a replayable decision record with no secret payload. State the cut-class factorization and separate reusable, pair-specific and live premises. Classify stateless, quiescent, checkpoint, representation-changing, outstanding-effect, lease/concurrent, probabilistic/secret and distributed cuts; mark unsupported combinations explicitly.
 - [ ] **Live:** enumerate cuts for a small funded booking service, worker and lease. Show two equal public snapshots with different pending effects or elapsed ticks require different handoff decisions. Reject a descriptor that omits a required obligation or treats an unknown schema as empty.
@@ -674,9 +654,9 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-H5 · Execute the fenced activation protocol
 
-**Depends on:** AU-H4, AU-X3. **Owners:** runner handoff state machine, recovery and fault-injection harness. X4 owns activation dispatch cutover.
+**Depends on:** AU-H4, AU-I2. **Owners:** runner handoff state machine, recovery and fault-injection harness. Built in parallel with X2–X3; X4 owns the F3+H5 activation dispatch cutover and integrated booking/lease swap.
 
-- [ ] Implement the single-owner protocol in contract E over actual F3 commits. Deliver the integrated booking/lease contract and admissions for both targets for X4; reuse component proofs, but require a proof of the composition itself. Pin or revalidate all revisions at the ownership decision. Recover each intermediate phase without mixed generations or a second dispatcher. Prove the protocol model and name assumptions on real storage and scheduling. Support cancellation, backpressure and bounded resumption of the old realization when safe.
+- [ ] Implement the single-owner protocol in contract E over AU-I2's durable commit layer. Pin or revalidate all revisions at the ownership decision. Recover each intermediate phase without mixed generations or a second dispatcher. Prove the protocol model and name assumptions on real storage and scheduling. Support cancellation, backpressure and bounded resumption of the old realization when safe.
 - [ ] Demonstrate a code-only swap at three state sizes spanning at least 100×. Instrument state reads, writes, copies and pause p99. Require zero business-state migration bytes and no state-size-dependent cutover traversal, including hidden validation and recovery work. Count metadata and fencing separately. Exercise bounded incremental catch-up under mutations; interrupt during preparation and at the fence, reject missing deltas or excessive lag and recover one owner.
 - [ ] **Live:** kill and restart at each transition, race two upgrades, cancel a multicore request, deliver late completions and interrupt rollback. Test unavailable replacement resources and a switch storm under sustained work. Require no stale authority, no partial join, no lost obligation and progress under the published assumptions. Measure interruption and recovery separately.
 
@@ -684,7 +664,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-O1 · Define the search and evaluation protocol
 
-**Depends on:** AU-02. **Owners:** `tooling/wrela-policy/` search interfaces, worker accounting and isolation tests.
+**Depends on:** AU-00. **Owners:** `tooling/wrela-policy/` search interfaces, worker accounting and isolation tests.
 
 - [ ] Define opt-in behavior queues, bounded producer jobs, deduplication, cancellation, retry and resume. Pin the contract and requested profile before dispatch. Separate raw proposals from admitted candidate references. Store scheduling state outside CAS with no activation capability. Adapt the offline proposal format to the S producer API and give O2 a ranking API. Queue metadata and search transcripts must not become prerequisites for direct submission. Tag unverified screening records separately from admitted candidates and enforce the experimental/verified storage split.
 - [ ] **Live:** run two bounded producers on a G4 behavior, cancel and restart the coordinator, replay a duplicate result and saturate the queue. Verify quotas and no effect on serving, admission quorum or active selection. Report queueing and total worker resources.
@@ -707,28 +687,28 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-M1 · Reserve and enforce production compute
 
-**Depends on:** AU-O1, AU-X2. **Owners:** Tier 2A mining supervisor, deployment policy parser and host qualification suite.
+**Depends on:** AU-O1. **Owners:** Tier 2A mining supervisor, deployment policy parser and host qualification suite.
 
 - [ ] Implement disabled, reserved and idle-only policies with actual host controls outside candidate jobs. Enforce contract G across all descendants, including meta-search and admission workers. Persist owner and job charges across restarts. Expose requested versus effective limits and unavailable reasons.
 - [ ] **Live:** qualify a self-hosted Linux runner. Run a service and simultaneous nested searches, saturate the budget, restart mid-window, exhaust memory and remove access to required controls. Check aggregate CPU against host counters, bounded queues and no launch on an unsupported host. Measure burst and intervention latency.
 
 ### AU-M2 · Derive privacy-scoped production profiles
 
-**Depends on:** AU-M1, AU-O1. **Owners:** observation adapter and profile schema, distinct from the policy engine and sealed evaluator.
+**Depends on:** AU-O1. **Owners:** observation adapter and profile schema, distinct from the policy engine and sealed evaluator.
 
 - [ ] Implement opt-in sampling, feature authorization, independent revisions, retention, sample-loss and drift reports. Attribute summaries to realization and host class. Keep raw replays and unapproved features out of jobs, network traffic, and portable artifacts.
 - [ ] **Live:** drive an admitted service through three workload regimes. Compare allowed buckets to a reference, test profiling off, saturation, stale samples and paired inputs differing only in protected data. Reject an unauthorized derived feature. Check stored, worker, fleet and public outputs for secret canaries. Confirm unchanged behavior identity.
 
 ### AU-M3 · Schedule search by payback and protect the primary
 
-**Depends on:** AU-M1, AU-O1. **Owners:** resource allocator, independent health controller and accounting fixtures.
+**Depends on:** AU-O1. **Owners:** resource allocator, independent health controller and accounting fixtures.
 
 - [ ] Implement marginal-return estimates, exploration reserve, signed spending limits and diminishing-return backoff. Conserve allocations across nested jobs. Pause, shed, resume and stop independently of the miner. Keep the safety controller outside the self-replacement authority it constrains.
 - [ ] **Live:** show a hot operation receives work over a cold one, then shift demand and observe reallocation. Exercise diminishing returns, an unaffordable job, stale health, memory pressure and repeated threshold crossings. Publish predicted versus realized payback and foreground tail latency.
 
 ### AU-M4 · Partition mining across a private fleet
 
-**Depends on:** AU-M1, AU-O1. **Owners:** private coordinator, worker lease client and isolated network harness.
+**Depends on:** AU-O1. **Owners:** private coordinator, worker lease client and isolated network harness.
 
 - [ ] Issue disjoint expiring search ranges with explicit scope, seed, generation, quota and content identity. Fence stale results, reconcile after partitions and verify discoveries locally. No shared writable store, unapproved profile export, shared host credentials or coordinator deployment rights.
 - [ ] Before expensive work enforce per-owner and per-worker rates, outstanding bytes, decoded and expanded size, depth, fan-out, elaboration steps, CPU, memory, wall time and bounded retry limits. Reserve verification credit before enqueue. Quarantine inputs outside CAS. Reject oversized, excessively expensive and repeated proposals at the intended boundary, charge attempts and demonstrate fair progress for an unrelated worker.
@@ -736,7 +716,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-M5 · Mine a workload shift from scratch
 
-**Depends on:** AU-M2, AU-M3, AU-O2. **Owners:** application producer portfolio, workload generator and candidate evaluation.
+**Depends on:** AU-M1, AU-M2, AU-M3, AU-O2, AU-X2. **Owners:** application producer portfolio, workload generator and candidate evaluation.
 
 - [ ] Implement the two-stage funnel in G, including measured exploration quotas and a separately budgeted admission pool. Use conventional nonrecursive producers behind O1; neither S2 nor learned lemmas are required. Use profile evidence to allocate work across at least two search families, including a structural alternative to instruction tuning. Generate candidates against the pinned domain, including cold paths. Stage admission and capture-only comparisons through real tools. Keep deployment independent.
 - [ ] **Live:** start with only a baseline realization and general tools. Generate a new proof and binary after demand changes; verify rare inputs and worst-case limits. Reject a tempting specialization that excludes unobserved legal cases. Compare against the same budget with profiles disabled. Record time to first eligible improvement and a no-gain decision after drift. Force the local allocation below one proof job; test permitted offload and fail-closed deferral. A preliminary pass that fails full admission must never reach the verified archive.
@@ -752,7 +732,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-S1 · Establish a blinded benchmark and baseline
 
-**Depends on:** AU-02. **Owners:** independent evaluation owner, private fixture seeds and repository-only harness. Not the author of S2.
+**Depends on:** AU-00. **Owners:** independent evaluation owner, private fixture seeds and repository-only harness. Not the author of S2.
 
 - [ ] Commit to task generators, public calibration, private qualification, promotion and final splits, budgets and metrics before exposing tasks. Reserve independent seeds for future releases. Use an independent scoring implementation and rotate held-out families. Pin the G4 baseline, reference implementations for scoring only, negative cases and task IDs. Keep evaluation material out of producer inputs, training, telemetry feeds, and CAS except legitimate admissions after evaluation.
 - [ ] **Live:** run the actual G4 pipeline on a public calibration set and a separately sealed baseline. Verify lookup-only, easy-task-only, cost-hiding and coverage-reducing producers fail qualification. Reject a scorer that drops timeouts. Keep the original reference scorer outside the experiment. Reproduce task manifests from authorized seeds; report unsupported, refuted, timed out and solved rows separately.
@@ -775,7 +755,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-L1 · Map the toolchain into replaceable contracts
 
-**Depends on:** AU-02. **Owners:** tool contract inventory, generation schema and dependency explorer.
+**Depends on:** AU-00. **Owners:** tool contract inventory, generation schema and dependency explorer.
 
 - [ ] Inventory the complete installed toolchain, including its own mining, learning and evaluation paths. For every component name the contract, observable effects, invariants, state transfer, current realization, verification mode, replacement authority and trusted inputs. Classify each as admitted replaceable implementation, isolated proposer or protected basis. No implicit privileged plugin class.
 - [ ] Define versioned proposal, generation, switch-evidence and impact records. Expose an editable search program or learning pipeline as data to successor search. The host budget bounds execution, not the choice of algorithm. Include parameter, structural, algorithmic, learned-weight and proof-library edits. Preserve a reproducible seed generation and independent recovery path.
@@ -825,7 +805,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ### AU-P0 · Maintain a longitudinal computational economics dashboard
 
-**Depends on:** AU-02. **Owners:** independent measurement team, Tier 2B report generator and schema; each track supplies immutable input records.
+**Depends on:** AU-00. **Owners:** independent measurement team, Tier 2B report generator and schema; each track supplies immutable input records.
 
 - [ ] Seed the [generation dashboard](#generation-dashboard) from AU-00. Generate the report from evidence fragments, not editable totals. Publish a snapshot at each major tool generation and release candidate. Missing experimental metrics are explicitly unavailable, never zero and never a blocker for F5. Retain old reports and append corrections with provenance.
 - [ ] **Live:** recompute two snapshots from raw permitted records, run a historical producer on a fresh panel, and reconcile totals with an independent calculation. Detect a duplicated solve, omitted timeout, changed denominator and incomparable hardware. Show one regression alongside a gain without collapsing them into a score.
@@ -896,12 +876,12 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 ## Integration gates — the only shared cutovers
 
-### AU-X1 · Reference-machine compatibility barrier
+### AU-X1 · Reference-machine compatibility barrier and coupling audit
 
-**Depends on:** AU-R4, AU-T4. **Owners:** integration steward with R/T; Lean roots, dependency guard, challenge dispatch and compatibility tests.
+**Depends on:** AU-R4, AU-T2, AU-T3. **Owners:** integration steward with R/T; Lean roots, dependency guard, challenge dispatch and compatibility tests.
 
-- [ ] Enforce the boundary in contract A. Keep RV64, its decoder, and all fixed trusted inputs covered. Audit the Rust, manifest and cache inputs as well as Lean imports. Wire the actual target-specific application theorems to the common challenge and publish the three independence claims separately. Re-admit affected tools and reference artifacts.
-- [ ] **Live:** reproduce the G4 bootstrap from empty stores. Show unchanged behavior and shared algorithm proof across RV64 and Wasm, and Wasm-only application semantics. A scoped Wasm edit leaves unrelated RV64 evidence intact. A hashed 0A RV64 edit still changes common identity; verify required re-admission and report its cost. Run R/T and G4 replacement and differential suites. **F1.**
+- [ ] Enforce the boundary in contract A. Keep RV64, its decoder, and all fixed trusted inputs covered. Check transitive imports and actual theorem dependencies for generic behavior, refinement, and Wasm execution separately from the end-to-end admission chain; audit Rust, manifest and cache inputs as well as Lean imports. Wire the actual target-specific application theorems to the common challenge and report reference-specific facts, bootstrap tools and shared identity inputs in separate columns. Keep one real RV64 checker path, re-admit affected tools and reference artifacts, and track re-admission time and affected roots for a reference-only edit.
+- [ ] **Live:** build the neutral definitions and the Wasm application theorem without reference-machine imports, then run full source admission through the existing RV64 bootstrap from empty stores and show the dependency returns. Show unchanged behavior and shared algorithm proof across RV64 and Wasm, and demonstrate a second use of one extracted machine law while leaving an RV64-only law local. Reject a generic proof importing an RV64 cost law and a receipt dropping the checker edge. A scoped Wasm edit leaves unrelated RV64 evidence intact; a hashed 0A RV64 edit still changes common identity — verify required re-admission and report its cost. Run R/T and G4 replacement and differential suites. **F1.**
 
 ### AU-X2 · Switch the evidence writer, reader, and consumers
 
@@ -921,7 +901,7 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-X3, AU-H5. **Owners:** integration steward with H; activation, rollback, parallel coordinator and DST integration.
 
-- [ ] Require `Replaceable` evidence at all upgrade, automatic selection, resume-with-different-bytes and rollback boundaries. No direct head flip over live state. Publish eligibility and refusal explanations. Run all contract E witnesses on the integrated path and repeat across controlled schedules.
+- [ ] Wire AU-H5's fenced activation protocol into full F3 multi-profile and supplier dispatch. Require `Replaceable` evidence at all upgrade, automatic selection, resume-with-different-bytes and rollback boundaries. No direct head flip over live state. Deliver the integrated booking/lease contract and admissions for both targets, reusing component proofs while proving the composition itself. Publish eligibility and refusal explanations. Run all contract E witnesses on the integrated path and repeat across controlled schedules.
 - [ ] **Live:** use an admitted composition of the booking and lease witnesses, with explicit principal binding, a five-tick obligation and an idempotent receipt sink. From a real seat purchase, switch target with a pending receipt and a lease nearly due, reject cancellation by another buyer, accept the owner's cancellation, then roll back code against updated state. Verify the original effect ID and no duplicate logical write under its sink contract. Run the mixed-history suites and progress stress test. **F4.**
 
 ### AU-X6 · Clean release, independent extension, and operator handoff
