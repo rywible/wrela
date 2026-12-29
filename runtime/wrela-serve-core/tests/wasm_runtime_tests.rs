@@ -947,7 +947,10 @@ fn fail_closed_wrong_target_incompatible_host_missing_engine_and_bad_adapter() {
         "unexpected error: {err}"
     );
 
-    // Case D: Missing wasmtime engine path -> fail closed, ZERO fallback to PATH
+    // Case D: Missing wasmtime engine path -> fail closed, ZERO fallback to PATH,
+    // and ZERO newly created state/secret/out_log files on disk.
+    let missing_engine_state = dir.join("missing_engine_state.json");
+    let missing_engine_out = dir.join("missing_engine_out.ndjson");
     let missing_engine_policy = WasmLaunchConfig {
         wasmtime_bin: Some(dir.join("nonexistent_wasmtime_binary")),
         ..WasmLaunchConfig::default()
@@ -958,6 +961,8 @@ fn fail_closed_wrong_target_incompatible_host_missing_engine_and_bad_adapter() {
         &cas_wasm_only,
         kid,
         ServeCoreConfig {
+            state_file: Some(missing_engine_state.clone()),
+            out_log: Some(missing_engine_out.clone()),
             target_name: Some("wasm_int".into()),
             wasm_policy: missing_engine_policy,
             repo_root: Some(root.clone()),
@@ -970,8 +975,14 @@ fn fail_closed_wrong_target_incompatible_host_missing_engine_and_bad_adapter() {
         err.contains("wasmtime") && err.contains("not found"),
         "unexpected error: {err}"
     );
+    assert!(
+        !missing_engine_state.exists()
+            && !secret_state_path(&missing_engine_state).exists()
+            && !missing_engine_out.exists(),
+        "fail-closed startup must leave zero newly created state/secret/out_log files"
+    );
 
-    // Case E: Missing verified adapter receipt in CAS -> fail closed
+    // Case E: Missing verified adapter receipt in CAS -> fail closed with zero state files written
     let cas_no_adapter = CasStore::new(dir.join("cas_no_adapter"));
     install_wasm_candidate(
         &cas_no_adapter,
@@ -981,12 +992,14 @@ fn fail_closed_wrong_target_incompatible_host_missing_engine_and_bad_adapter() {
         kid,
         WASM_VAULT_MACHINE_BYTES,
     );
+    let no_adapter_state = dir.join("no_adapter_state.json");
     let err = ServeCoreRuntime::load(
         meta.clone(),
         manifest.clone(),
         &cas_no_adapter,
         kid,
         ServeCoreConfig {
+            state_file: Some(no_adapter_state.clone()),
             target_name: Some("wasm_int".into()),
             repo_root: Some(root.clone()),
             ..ServeCoreConfig::default()
@@ -997,6 +1010,10 @@ fn fail_closed_wrong_target_incompatible_host_missing_engine_and_bad_adapter() {
     assert!(
         err.contains("adapter"),
         "expected adapter failure error, got: {err}"
+    );
+    assert!(
+        !no_adapter_state.exists() && !secret_state_path(&no_adapter_state).exists(),
+        "fail-closed adapter check must leave zero newly created state/secret files"
     );
 
     // Case F: Wrong-digest adapter pin -> fail closed
@@ -1369,6 +1386,115 @@ fn separated_cold_start_and_100_event_steady_state_measurements_rv64_and_wasm() 
             "MEASURE target={target_name} engine=\"{engine_version}\" load_ms={load_ms:.2} cold_start_ms={cold_start_total_ms:.2} warm_100_total_ms={warm_total_ms:.2} warm_p50_ms={p50:.2} warm_p95_ms={p95:.2} warm_p99_ms={p99:.2} exec_p50_ms={exec_p50:.3} exec_p95_ms={exec_p95:.3} exec_p99_ms={exec_p99:.3} errors=0"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Valid 36-page Wasm module whose `(start 1)` function spins forever before `frame_adapter.wasm`
+/// can ever read a single byte from stdin — triggers a >64 KiB kernel pipe write block unless
+/// `stdin.write_all` runs asynchronously off the caller thread under `call_timeout`.
+const WASM_STALLED_START_BYTES: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+    0x01, 0x0a, 0x02, // type section (10 bytes): 2 types
+    0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, // type 0: (i32, i32) -> i32
+    0x60, 0x00, 0x00, // type 1: () -> ()
+    0x03, 0x03, 0x02, 0x00, 0x01, // func section: func 0 -> type 0, func 1 -> type 1
+    0x05, 0x04, 0x01, 0x01, 0x24, 0x24, // memory: min=36, max=36
+    0x07, 0x19, 0x02, // export section
+    0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, // "memory"
+    0x0c, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x5f, 0x66, 0x72, 0x61, 0x6d, 0x65, 0x00,
+    0x00, // "handle_frame"
+    0x08, 0x01, 0x01, // start section: func 1
+    0x0a, 0x0e, 0x02, // code section (14 bytes): 2 bodies
+    0x04, 0x00, 0x41, 0x00, 0x0b, // func 0 (4 bytes): i32.const 0; end
+    0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, // func 1 (7 bytes): loop; br 0; end; end
+];
+
+#[test]
+fn wasm_stalled_guest_over_64kib_write_times_out_reaps_and_respawns() {
+    let root = repo_root();
+    let dir = temp_dir("stalled_over_64kib");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    install_verified_adapter(&cas, &root, kid, &real_adapter_bytes());
+
+    let large_payload = vec![0xA5u8; 131_072]; // 128 KiB (> 64 KiB Linux pipe capacity)
+
+    // 1. Stalled guest never drains stdin -> 128 KiB frame MUST NOT deadlock!
+    let mut stalled = WasmRunner::load_verified(
+        WASM_STALLED_START_BYTES,
+        &cas,
+        kid,
+        Some(&root),
+        WasmLaunchConfig {
+            call_timeout: Duration::from_millis(350),
+            ..WasmLaunchConfig::default()
+        },
+    )
+    .expect("load stalled-start Wasm module");
+    assert_eq!(stalled.spawn_count(), 1);
+
+    let t0 = Instant::now();
+    let err1 = stalled
+        .call_pure_frame(&large_payload)
+        .expect_err("stalled guest with 128 KiB request MUST time out");
+    let dt1 = t0.elapsed();
+    assert!(
+        matches!(err1, WasmRunnerError::Timeout { timeout_ms: 350 }),
+        "expected Timeout(350), got: {err1:?}"
+    );
+    assert!(
+        dt1 < Duration::from_secs(2),
+        "stalled >64 KiB write took too long ({dt1:?})"
+    );
+
+    // 2. Subsequent call cleanly respawns a fresh isolated child and enforces timeout again!
+    let t1 = Instant::now();
+    let err2 = stalled
+        .call_pure_frame(&large_payload)
+        .expect_err("respawned stalled guest MUST time out again");
+    let dt2 = t1.elapsed();
+    assert!(
+        matches!(err2, WasmRunnerError::Timeout { timeout_ms: 350 }),
+        "expected Timeout(350) after respawn, got: {err2:?}"
+    );
+    assert!(
+        dt2 < Duration::from_secs(2),
+        "respawned stalled >64 KiB write took too long ({dt2:?})"
+    );
+    assert_eq!(
+        stalled.spawn_count(),
+        2,
+        "child must have been reaped and cleanly respawned"
+    );
+
+    // 3. Healthy guest cleanly handles a 128 KiB frame via writer_thread and stays warm!
+    let mut healthy = WasmRunner::load_verified(
+        &real_smoke_wasm_bytes(),
+        &cas,
+        kid,
+        Some(&root),
+        WasmLaunchConfig {
+            call_timeout: Duration::from_secs(5),
+            ..WasmLaunchConfig::default()
+        },
+    )
+    .expect("load healthy smoke_add_u64.wasm");
+    let large_reply = healthy
+        .call_pure_frame(&large_payload)
+        .expect("healthy guest should cleanly drain 128 KiB frame");
+    assert_eq!(large_reply.status, -2);
+    assert_eq!(healthy.spawn_count(), 1);
+    let mut ok_in = [0u8; 16];
+    ok_in[0..8].copy_from_slice(&19u64.to_le_bytes());
+    ok_in[8..16].copy_from_slice(&23u64.to_le_bytes());
+    let ok_reply = healthy.call_pure_frame(&ok_in).unwrap();
+    assert_eq!(ok_reply.status, 0);
+    assert_eq!(
+        u64::from_le_bytes(ok_reply.output_bytes[0..8].try_into().unwrap()),
+        42
+    );
+    assert_eq!(healthy.spawn_count(), 1);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -3205,6 +3205,96 @@ pub fn map_deploy_telemetry_policy(
     Ok(policy)
 }
 
+fn canon_type_is_secret(ty: &wrela_spec::canonical::CanonType) -> bool {
+    use wrela_spec::canonical::CanonType;
+    match ty {
+        CanonType::Secret(_) => true,
+        CanonType::Linear(inner) | CanonType::Option(inner) => canon_type_is_secret(inner),
+        CanonType::Seq { elem, .. } => canon_type_is_secret(elem),
+        CanonType::Map { key, val, .. } => canon_type_is_secret(key) || canon_type_is_secret(val),
+        CanonType::Result { ok, err } => canon_type_is_secret(ok) || canon_type_is_secret(err),
+        _ => false,
+    }
+}
+
+fn canon_expr_references_secret(
+    expr: &wrela_spec::canonical::CanonExpr,
+    secret_states: &BTreeSet<&str>,
+    secret_vars: &BTreeSet<String>,
+) -> bool {
+    use wrela_spec::canonical::CanonExpr;
+    match expr {
+        CanonExpr::UnitLit
+        | CanonExpr::BoolLit(_)
+        | CanonExpr::U64Lit(_)
+        | CanonExpr::I64Lit(_)
+        | CanonExpr::RatLit { .. }
+        | CanonExpr::StrLit(_) => false,
+        CanonExpr::Var(name) => secret_vars.contains(name.as_str()),
+        CanonExpr::Old(name) | CanonExpr::Next(name) => {
+            secret_states.contains(name.as_str()) || secret_vars.contains(name.as_str())
+        }
+        CanonExpr::Field { base, .. } => {
+            canon_expr_references_secret(base, secret_states, secret_vars)
+        }
+        CanonExpr::Index { base, idx } => {
+            canon_expr_references_secret(base, secret_states, secret_vars)
+                || canon_expr_references_secret(idx, secret_states, secret_vars)
+        }
+        CanonExpr::Call { args, .. } => args
+            .iter()
+            .any(|a| canon_expr_references_secret(a, secret_states, secret_vars)),
+        CanonExpr::UnOp { arg, .. } => {
+            canon_expr_references_secret(arg, secret_states, secret_vars)
+        }
+        CanonExpr::BinOp { lhs, rhs, .. } => {
+            canon_expr_references_secret(lhs, secret_states, secret_vars)
+                || canon_expr_references_secret(rhs, secret_states, secret_vars)
+        }
+        CanonExpr::Let { name, val, body } => {
+            if canon_expr_references_secret(val, secret_states, secret_vars) {
+                return true;
+            }
+            let mut inner = secret_vars.clone();
+            inner.remove(name.as_str());
+            canon_expr_references_secret(body, secret_states, &inner)
+        }
+        CanonExpr::If {
+            cond,
+            then_e,
+            else_e,
+        } => {
+            canon_expr_references_secret(cond, secret_states, secret_vars)
+                || canon_expr_references_secret(then_e, secret_states, secret_vars)
+                || canon_expr_references_secret(else_e, secret_states, secret_vars)
+        }
+        CanonExpr::Match { scrut, arms } => {
+            if canon_expr_references_secret(scrut, secret_states, secret_vars) {
+                return true;
+            }
+            arms.iter().any(|(_ctor, bindings, body)| {
+                let mut inner = secret_vars.clone();
+                for b in bindings {
+                    inner.remove(b.as_str());
+                }
+                canon_expr_references_secret(body, secret_states, &inner)
+            })
+        }
+        CanonExpr::Quant {
+            var, lo, hi, body, ..
+        } => {
+            if canon_expr_references_secret(lo, secret_states, secret_vars)
+                || canon_expr_references_secret(hi, secret_states, secret_vars)
+            {
+                return true;
+            }
+            let mut inner = secret_vars.clone();
+            inner.remove(var.as_str());
+            canon_expr_references_secret(body, secret_states, &inner)
+        }
+    }
+}
+
 fn canonical_transition_to_machine_meta(
     tr: &wrela_spec::canonical::CanonTransition,
     behavior_id: wrela_admit::sha256::BehaviorId,
@@ -3215,6 +3305,7 @@ fn canonical_transition_to_machine_meta(
     let mut default_init_words = Vec::with_capacity(tr.states.len());
     let mut abi_secret_indices = Vec::new();
     let mut secret_mask = SecretMask::new();
+    let mut secret_state_names: BTreeSet<&str> = BTreeSet::new();
     for (idx, field) in tr.states.iter().enumerate() {
         let init_val = match &field.init {
             wrela_spec::canonical::CanonExpr::U64Lit(v) => *v,
@@ -3222,16 +3313,19 @@ fn canonical_transition_to_machine_meta(
             _ => 0,
         };
         default_init_words.push(init_val);
+        let is_secret = field.durability == wrela_spec::canonical::CanonDurability::Secret
+            || canon_type_is_secret(&field.ty);
         match field.durability {
-            wrela_spec::canonical::CanonDurability::Durable => {
+            wrela_spec::canonical::CanonDurability::Durable
+            | wrela_spec::canonical::CanonDurability::Secret => {
                 durable_word_indices.push(idx);
-            }
-            wrela_spec::canonical::CanonDurability::Secret => {
-                durable_word_indices.push(idx);
-                abi_secret_indices.push(idx);
-                secret_mask.word_indices.insert(idx);
             }
             wrela_spec::canonical::CanonDurability::Ephemeral => {}
+        }
+        if is_secret {
+            abi_secret_indices.push(idx);
+            secret_mask.word_indices.insert(idx);
+            secret_state_names.insert(field.name.as_str());
         }
     }
     let mut handlers = Vec::with_capacity(tr.handlers.len());
@@ -3243,15 +3337,23 @@ fn canonical_transition_to_machine_meta(
             name: h.name.clone(),
             arg_count: h.params.len(),
         });
+        let mut handler_secret_vars: BTreeSet<String> = secret_state_names
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
         for (p_idx, p) in h.params.iter().enumerate() {
-            if matches!(p.ty, wrela_spec::canonical::CanonType::Secret(_)) {
+            if canon_type_is_secret(&p.ty) {
                 secret_mask.handler_args.insert((cmd_id, p_idx));
                 secret_mask
                     .handler_name_args
                     .insert((h.name.clone(), p_idx));
+                handler_secret_vars.insert(p.name.clone());
+            } else {
+                // Public parameter shadows a same-named state field for plain `Var(p.name)`.
+                handler_secret_vars.remove(p.name.as_str());
             }
         }
-        if matches!(h.ok_ty, wrela_spec::canonical::CanonType::Secret(_)) {
+        if canon_type_is_secret(&h.ok_ty) {
             secret_mask.secret_reply_cmds.insert(cmd_id);
             secret_mask.secret_reply_handlers.insert(h.name.clone());
         }
@@ -3263,6 +3365,14 @@ fn canonical_transition_to_machine_meta(
                     name: eff.name.clone(),
                     arity: eff.args.len(),
                 });
+            }
+            for (arg_idx, arg_expr) in eff.args.iter().enumerate() {
+                if canon_expr_references_secret(arg_expr, &secret_state_names, &handler_secret_vars)
+                {
+                    secret_mask
+                        .secret_effect_args
+                        .insert((eff.name.clone(), arg_idx));
+                }
             }
         }
     }
@@ -5058,4 +5168,125 @@ fn recover_stdlib_with_flags(f: &ParsedFlags) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wrela_serve_core::{DispatchedEffect, REDACTED_SECRET_MARKER};
+    use wrela_spec::canonical::{
+        CanonBinOp, CanonDurability, CanonEffectCall, CanonExpr, CanonHandler, CanonParam,
+        CanonStateField, CanonTransition, CanonType,
+    };
+
+    #[test]
+    fn canonical_transition_meta_scrubs_secret_type_fields_and_effect_args() {
+        let tr = CanonTransition {
+            name: "secret_vault".into(),
+            states: vec![
+                CanonStateField {
+                    durability: CanonDurability::Secret,
+                    name: "vault_key".into(),
+                    ty: CanonType::U64,
+                    init: CanonExpr::U64Lit(0),
+                },
+                CanonStateField {
+                    durability: CanonDurability::Durable,
+                    name: "typed_secret".into(),
+                    ty: CanonType::Secret(Box::new(CanonType::U64)),
+                    init: CanonExpr::U64Lit(0),
+                },
+                CanonStateField {
+                    durability: CanonDurability::Ephemeral,
+                    name: "ephem_secret".into(),
+                    ty: CanonType::Secret(Box::new(CanonType::U64)),
+                    init: CanonExpr::U64Lit(0),
+                },
+                CanonStateField {
+                    durability: CanonDurability::Durable,
+                    name: "pub_count".into(),
+                    ty: CanonType::U64,
+                    init: CanonExpr::U64Lit(10),
+                },
+            ],
+            invariants: Vec::new(),
+            conserves: Vec::new(),
+            releases: Vec::new(),
+            handlers: vec![CanonHandler {
+                name: "rotate".into(),
+                params: vec![
+                    CanonParam {
+                        name: "delta".into(),
+                        ty: CanonType::U64,
+                    },
+                    CanonParam {
+                        name: "new_pin".into(),
+                        ty: CanonType::Secret(Box::new(CanonType::U64)),
+                    },
+                ],
+                ok_ty: CanonType::Secret(Box::new(CanonType::U64)),
+                err_ty: CanonType::U64,
+                dom: CanonExpr::BoolLit(true),
+                accept: CanonExpr::BoolLit(true),
+                changes: vec!["vault_key".into(), "pub_count".into()],
+                emits: vec![
+                    CanonEffectCall {
+                        name: "audit_param".into(),
+                        args: vec![
+                            CanonExpr::BinOp {
+                                op: CanonBinOp::Add,
+                                lhs: Box::new(CanonExpr::Var("new_pin".into())),
+                                rhs: Box::new(CanonExpr::U64Lit(1)),
+                            },
+                            CanonExpr::Next("pub_count".into()),
+                        ],
+                    },
+                    CanonEffectCall {
+                        name: "audit_state".into(),
+                        args: vec![
+                            CanonExpr::Old("vault_key".into()),
+                            CanonExpr::Next("typed_secret".into()),
+                            CanonExpr::Var("ephem_secret".into()),
+                        ],
+                    },
+                ],
+                ensure: CanonExpr::BoolLit(true),
+            }],
+        };
+
+        let bid = wrela_admit::sha256::BehaviorId::new(wrela_admit::sha256::sha256(b"test_bid"));
+        let did = wrela_admit::sha256::DeployId::new(wrela_admit::sha256::sha256(b"test_did"));
+        let meta = canonical_transition_to_machine_meta(&tr, bid, did, 4).unwrap();
+
+        // All 3 secret state fields (durability=Secret OR CanonType::Secret) are marked secret.
+        assert_eq!(meta.abi_secret_indices, vec![0, 1, 2]);
+        assert_eq!(meta.durable_word_indices, vec![0, 1, 3]);
+        assert!(meta.secret_mask.is_secret_word(0));
+        assert!(meta.secret_mask.is_secret_word(1));
+        assert!(meta.secret_mask.is_secret_word(2));
+        assert!(!meta.secret_mask.is_secret_word(3));
+
+        // Secret effect args are populated for both secret param expressions and secret state refs.
+        assert!(meta.secret_mask.is_secret_effect_arg("audit_param", 0));
+        assert!(!meta.secret_mask.is_secret_effect_arg("audit_param", 1));
+        assert!(meta.secret_mask.is_secret_effect_arg("audit_state", 0));
+        assert!(meta.secret_mask.is_secret_effect_arg("audit_state", 1));
+        assert!(meta.secret_mask.is_secret_effect_arg("audit_state", 2));
+
+        // Verify live JSON redaction of the emitted effect word!
+        let canary = 0xDEAD_BEEF_CAFE_BABEu64;
+        let eff = DispatchedEffect {
+            seq: 1,
+            index: 0,
+            tag: 0,
+            port: "audit_param".into(),
+            args: vec![canary, 42],
+            secret_arg_mask: meta.secret_mask.effect_secret_arg_mask("audit_param", 2),
+        };
+        let rendered = eff.to_json_with_mask(&meta.secret_mask);
+        let args = rendered.req_array("args").unwrap();
+        assert_eq!(args[0].as_str(), Some(REDACTED_SECRET_MARKER));
+        assert_eq!(args[1].as_u64(), Some(42));
+        assert!(!rendered.to_canonical_string().contains(&canary.to_string()));
+    }
 }

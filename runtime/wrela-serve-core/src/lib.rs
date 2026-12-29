@@ -784,18 +784,6 @@ impl ServeCoreRuntime {
                 Ok::<_, String>(p)
             })
             .transpose()?;
-        if let Some(ref lp) = config.out_log {
-            let _ = open_effect_log_for_append(lp)?;
-            let (col_post, _) = validate_serve_file_path(lp, "--out-log", cas_root)?;
-            if let Some((ref csf, _)) = val_sf
-                && &col_post == csf
-            {
-                return Err(format!(
-                    "refusing overlapping --state-file and --out-log paths (both resolve to {})",
-                    csf.display()
-                ));
-            }
-        }
         let state_lock = config
             .state_file
             .as_ref()
@@ -892,6 +880,100 @@ impl ServeCoreRuntime {
             }
         };
 
+        let target_allows_zkr = verified.target.allows_zkr();
+        let target_id = verified.target.target_id();
+        let target_arch = verified.target.target_arch.clone();
+        let isa_profile = verified.target.isa_profile.clone();
+        let mem_profile = verified.target.mem_profile.clone();
+        let execution_plan_id = verified.execution_plan.execution_plan_id();
+        let memory_mode = verified.receipt.body.memory_mode;
+        let receipt_id = verified.receipt.receipt_id;
+        let bin_digest = verified.receipt.body.artifact_sha256;
+        let representative_cost = verified.receipt.body.representative_cost;
+        let cost_bound = verified.receipt.body.cost_bound;
+        let runtime_id = config
+            .repo_root
+            .as_deref()
+            .and_then(|root| runtime_identity_digest(root).ok());
+
+        // Validate and initialize the target runner BEFORE writing initial state,
+        // secret state, outbox WAL, or out_log files so fail-closed startup leaves
+        // no newly created files behind.
+        let (runner, evidence) = match verified.payload {
+            VerifiedPayload::Rv64 { profile, words } => {
+                let engine_version = probe_qemu_version().map_err(|e| {
+                    format!("RV64 engine unavailable for '{}': {e}", meta.spec_name)
+                })?;
+                let ev = RuntimeEvidence {
+                    receipt_id,
+                    target_id,
+                    target_arch,
+                    isa_profile,
+                    mem_profile,
+                    adapter_receipt_id: None,
+                    adapter_sha256: None,
+                    execution_plan_id,
+                    memory_mode,
+                    engine_name: "qemu-riscv64".into(),
+                    engine_version,
+                    sandbox_policy: RV64_SANDBOX_POLICY_LABEL.into(),
+                    runtime_id,
+                };
+                (
+                    VerifiedRunner::Rv64 {
+                        profile,
+                        words,
+                        target_allows_zkr,
+                    },
+                    ev,
+                )
+            }
+            VerifiedPayload::Wasm { raw_bytes } => {
+                let wasm_runner = WasmRunner::load_verified(
+                    &raw_bytes,
+                    cas,
+                    kernel_id,
+                    config.repo_root.as_deref(),
+                    config.wasm_policy,
+                )
+                .map_err(|e| {
+                    format!(
+                        "failed to initialize isolated Wasm runner for '{}': {e}",
+                        meta.spec_name
+                    )
+                })?;
+                let ev = RuntimeEvidence {
+                    receipt_id,
+                    target_id,
+                    target_arch,
+                    isa_profile,
+                    mem_profile,
+                    adapter_receipt_id: Some(wasm_runner.adapter_receipt_id()),
+                    adapter_sha256: Some(wasm_runner.adapter_sha256()),
+                    execution_plan_id,
+                    memory_mode,
+                    engine_name: "wasmtime".into(),
+                    engine_version: wasm_runner.engine_version().to_string(),
+                    sandbox_policy: WASM_SANDBOX_POLICY_LABEL.into(),
+                    runtime_id,
+                };
+                (VerifiedRunner::Wasm(Box::new(wasm_runner)), ev)
+            }
+        };
+
+        if let Some(ref lp) = config.out_log {
+            let _ = open_effect_log_for_append(lp)?;
+            let (col_post, _) = validate_serve_file_path(lp, "--out-log", cas_root)?;
+            if let Some((ref csf, _)) = val_sf
+                && &col_post == csf
+            {
+                return Err(format!(
+                    "refusing overlapping --state-file and --out-log paths (both resolve to {})",
+                    csf.display()
+                ));
+            }
+        }
+
         let mut outbox_wal = match outbox_path.as_ref() {
             Some(wp) => {
                 let mut w = OutboxWal::load_or_empty(wp, meta.behavior_id)?;
@@ -958,84 +1040,6 @@ impl ServeCoreRuntime {
                     .collect()
             })
             .unwrap_or_default();
-
-        let target_allows_zkr = verified.target.allows_zkr();
-        let target_id = verified.target.target_id();
-        let target_arch = verified.target.target_arch.clone();
-        let isa_profile = verified.target.isa_profile.clone();
-        let mem_profile = verified.target.mem_profile.clone();
-        let execution_plan_id = verified.execution_plan.execution_plan_id();
-        let memory_mode = verified.receipt.body.memory_mode;
-        let receipt_id = verified.receipt.receipt_id;
-        let bin_digest = verified.receipt.body.artifact_sha256;
-        let representative_cost = verified.receipt.body.representative_cost;
-        let cost_bound = verified.receipt.body.cost_bound;
-        let runtime_id = config
-            .repo_root
-            .as_deref()
-            .and_then(|root| runtime_identity_digest(root).ok());
-
-        let (runner, evidence) = match verified.payload {
-            VerifiedPayload::Rv64 { profile, words } => {
-                let engine_version = probe_qemu_version().map_err(|e| {
-                    format!("RV64 engine unavailable for '{}': {e}", meta.spec_name)
-                })?;
-                let ev = RuntimeEvidence {
-                    receipt_id,
-                    target_id,
-                    target_arch,
-                    isa_profile,
-                    mem_profile,
-                    adapter_receipt_id: None,
-                    adapter_sha256: None,
-                    execution_plan_id,
-                    memory_mode,
-                    engine_name: "qemu-riscv64".into(),
-                    engine_version,
-                    sandbox_policy: RV64_SANDBOX_POLICY_LABEL.into(),
-                    runtime_id,
-                };
-                (
-                    VerifiedRunner::Rv64 {
-                        profile,
-                        words,
-                        target_allows_zkr,
-                    },
-                    ev,
-                )
-            }
-            VerifiedPayload::Wasm { raw_bytes } => {
-                let wasm_runner = WasmRunner::load_verified(
-                    &raw_bytes,
-                    cas,
-                    kernel_id,
-                    config.repo_root.as_deref(),
-                    config.wasm_policy,
-                )
-                .map_err(|e| {
-                    format!(
-                        "failed to initialize isolated Wasm runner for '{}': {e}",
-                        meta.spec_name
-                    )
-                })?;
-                let ev = RuntimeEvidence {
-                    receipt_id,
-                    target_id,
-                    target_arch,
-                    isa_profile,
-                    mem_profile,
-                    adapter_receipt_id: Some(wasm_runner.adapter_receipt_id()),
-                    adapter_sha256: Some(wasm_runner.adapter_sha256()),
-                    execution_plan_id,
-                    memory_mode,
-                    engine_name: "wasmtime".into(),
-                    engine_version: wasm_runner.engine_version().to_string(),
-                    sandbox_policy: WASM_SANDBOX_POLICY_LABEL.into(),
-                    runtime_id,
-                };
-                (VerifiedRunner::Wasm(Box::new(wasm_runner)), ev)
-            }
-        };
 
         Ok(Self {
             meta,

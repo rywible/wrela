@@ -12,9 +12,9 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering, compiler_fence};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{env, fmt};
@@ -60,11 +60,12 @@ const WASMTIME_AUDIT_ARCH: u32 = 0xc000_003e;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const WASMTIME_OPENAT_NR: u32 = 257;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+// Note: `53` (`socketpair`, AF_UNIX) is required by wasmtime 52.0.1's internal async runtime
+// startup; `56` (`clone`) is pruned because glibc uses `435` (`clone3`).
 const WASMTIME_SYSCALL_ALLOWLIST: &[u32] = &[
-    0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 24, 28, 35, 39, 53, 56,
-    59, 60, 61, 63, 72, 79, 89, 99, 102, 104, 107, 108, 131, 157, 158, 186, 202, 204, 218, 228,
-    230, 231, 232, 233, 234, 262, 267, 270, 271, 273, 281, 290, 291, 292, 293, 302, 318, 332, 334,
-    435,
+    0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 24, 28, 35, 39, 53, 59,
+    60, 61, 63, 72, 79, 89, 99, 102, 104, 107, 108, 131, 157, 158, 186, 202, 204, 218, 228, 230,
+    231, 232, 233, 234, 262, 267, 270, 271, 273, 281, 290, 291, 292, 293, 302, 318, 332, 334, 435,
 ];
 
 fn push_bpf(buf: &mut Vec<u8>, code: u16, jt: u8, jf: u8, k: u32) {
@@ -254,12 +255,55 @@ pub(crate) fn zeroize_u64s(buf: &mut [u64]) {
     compiler_fence(Ordering::SeqCst);
 }
 
-/// Encodes a canonical 16-byte request header plus state and input payloads.
-pub fn encode_request_frame(
+/// RAII wrapper for secret-bearing byte buffers that unconditionally wipes every byte on drop
+/// across all normal, error, and panic unwinding paths.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct ZeroizingBytes(Vec<u8>);
+
+impl ZeroizingBytes {
+    fn with_capacity(cap: usize) -> Self {
+        Self(Vec::with_capacity(cap))
+    }
+
+    fn zeroed(len: usize) -> Self {
+        Self(vec![0u8; len])
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+
+    fn extend_from_slice(&mut self, slice: &[u8]) {
+        self.0.extend_from_slice(slice);
+    }
+
+    fn take_vec(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl fmt::Debug for ZeroizingBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ZeroizingBytes(<{} bytes redacted>)", self.0.len())
+    }
+}
+
+impl Drop for ZeroizingBytes {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.0);
+        self.0.clear();
+    }
+}
+
+fn encode_request_frame_zeroizing(
     mode: u32,
     state_bytes: &[u8],
     input_bytes: &[u8],
-) -> Result<Vec<u8>, WasmRunnerError> {
+) -> Result<ZeroizingBytes, WasmRunnerError> {
     if state_bytes.len() > WASM_MAX_STATE_BYTES {
         return Err(WasmRunnerError::FrameBoundsExceeded(format!(
             "state payload {} bytes exceeds limit ({WASM_MAX_STATE_BYTES})",
@@ -278,7 +322,7 @@ pub fn encode_request_frame(
         .ok_or_else(|| {
             WasmRunnerError::FrameBoundsExceeded("request frame size overflow".into())
         })?;
-    let mut frame = Vec::with_capacity(total);
+    let mut frame = ZeroizingBytes::with_capacity(total);
     frame.extend_from_slice(&WASM_FRAME_MAGIC.to_le_bytes());
     frame.extend_from_slice(&mode.to_le_bytes());
     frame.extend_from_slice(&(input_bytes.len() as u32).to_le_bytes());
@@ -286,6 +330,15 @@ pub fn encode_request_frame(
     frame.extend_from_slice(state_bytes);
     frame.extend_from_slice(input_bytes);
     Ok(frame)
+}
+
+/// Encodes a canonical 16-byte request header plus state and input payloads.
+pub fn encode_request_frame(
+    mode: u32,
+    state_bytes: &[u8],
+    input_bytes: &[u8],
+) -> Result<Vec<u8>, WasmRunnerError> {
+    encode_request_frame_zeroizing(mode, state_bytes, input_bytes).map(|mut z| z.take_vec())
 }
 
 fn read_exact_checked<R: Read>(
@@ -361,23 +414,23 @@ pub fn read_response_frame<R: Read>(reader: &mut R) -> Result<WasmFrameReply, Wa
         )));
     }
 
-    let mut state_bytes = vec![0u8; state_len];
+    let mut state_bytes = ZeroizingBytes::zeroed(state_len);
     if state_len > 0 {
-        read_exact_checked(reader, &mut state_bytes, "response state body")?;
+        read_exact_checked(reader, state_bytes.as_mut_slice(), "response state body")?;
     }
-    let mut output_bytes = vec![0u8; out_len];
+    let mut output_bytes = ZeroizingBytes::zeroed(out_len);
     if out_len > 0 {
-        read_exact_checked(reader, &mut output_bytes, "response output body")?;
+        read_exact_checked(reader, output_bytes.as_mut_slice(), "response output body")?;
     }
-    let mut effect_bytes = vec![0u8; eff_len];
+    let mut effect_bytes = ZeroizingBytes::zeroed(eff_len);
     if eff_len > 0 {
-        read_exact_checked(reader, &mut effect_bytes, "response effect body")?;
+        read_exact_checked(reader, effect_bytes.as_mut_slice(), "response effect body")?;
     }
     Ok(WasmFrameReply {
         status,
-        state_bytes,
-        output_bytes,
-        effect_bytes,
+        state_bytes: state_bytes.take_vec(),
+        output_bytes: output_bytes.take_vec(),
+        effect_bytes: effect_bytes.take_vec(),
     })
 }
 
@@ -554,10 +607,96 @@ impl Drop for TempVerifiedFile {
     }
 }
 
+const SANDBOX_WASMTIME_PATH: &str = "/tmp/wasmtime";
+const SANDBOX_APP_WASM_PATH: &str = "/tmp/app.wasm";
+const SANDBOX_ADAPTER_WASM_PATH: &str = "/tmp/adapter.wasm";
+
+fn build_bwrap_args(
+    wasmtime_bin: &Path,
+    app_wasm_path: &Path,
+    adapter_wasm_path: &Path,
+) -> Vec<OsString> {
+    let mut bargs: Vec<OsString> = Vec::new();
+    for sys_dir in ["/usr", "/lib", "/lib64", "/bin"] {
+        if Path::new(sys_dir).exists() {
+            bargs.extend(["--ro-bind".into(), sys_dir.into(), sys_dir.into()]);
+        }
+    }
+    bargs.extend([
+        "--size".into(),
+        "67108864".into(),
+        "--tmpfs".into(),
+        "/tmp".into(),
+        "--dev".into(),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+        "--clearenv".into(),
+        // Bind ONLY the single verified wasmtime binary file into the sandbox tmpfs,
+        // never its host parent directory (e.g. `/tmp` or `~/.local/bin`).
+        "--ro-bind".into(),
+        wasmtime_bin.as_os_str().to_os_string(),
+        SANDBOX_WASMTIME_PATH.into(),
+        "--ro-bind".into(),
+        app_wasm_path.as_os_str().to_os_string(),
+        SANDBOX_APP_WASM_PATH.into(),
+        "--ro-bind".into(),
+        adapter_wasm_path.as_os_str().to_os_string(),
+        SANDBOX_ADAPTER_WASM_PATH.into(),
+        "--setenv".into(),
+        "PATH".into(),
+        "/usr/bin:/bin".into(),
+        "--unshare-all".into(),
+        "--cap-drop".into(),
+        "ALL".into(),
+        "--hostname".into(),
+        "wrela-wasm-sandbox".into(),
+        "--new-session".into(),
+        "--die-with-parent".into(),
+        "--seccomp".into(),
+        "3".into(),
+        "--".into(),
+        SANDBOX_WASMTIME_PATH.into(),
+        "run".into(),
+        "-C".into(),
+        "cache=n".into(),
+        "-C".into(),
+        "parallel-compilation=n".into(),
+        "-W".into(),
+        "simd=n".into(),
+        "-W".into(),
+        "relaxed-simd=n".into(),
+        "-W".into(),
+        "threads=n".into(),
+        "-W".into(),
+        "shared-memory=n".into(),
+        "-W".into(),
+        "multi-memory=n".into(),
+        "-W".into(),
+        "memory64=n".into(),
+        "-S".into(),
+        "inherit-network=n".into(),
+        "-S".into(),
+        "inherit-env=n".into(),
+        "-S".into(),
+        "tcp=n".into(),
+        "-S".into(),
+        "udp=n".into(),
+        "-S".into(),
+        "allow-ip-name-lookup=n".into(),
+        "--preload".into(),
+        format!("app={SANDBOX_APP_WASM_PATH}").into(),
+        SANDBOX_ADAPTER_WASM_PATH.into(),
+    ]);
+    bargs
+}
+
 struct ResidentWasmChild {
     child: Child,
-    stdin: Option<ChildStdin>,
-    rx: Receiver<Result<WasmFrameReply, WasmRunnerError>>,
+    write_tx: Option<SyncSender<ZeroizingBytes>>,
+    write_done_rx: Option<Receiver<Result<(), String>>>,
+    writer_thread: Option<JoinHandle<()>>,
+    rx: Option<Receiver<Result<WasmFrameReply, WasmRunnerError>>>,
     reader_thread: Option<JoinHandle<()>>,
 }
 
@@ -566,9 +705,45 @@ impl ResidentWasmChild {
         matches!(self.child.try_wait(), Ok(Some(_)) | Err(_))
     }
 
+    fn is_healthy(&mut self) -> bool {
+        if self.is_exited() {
+            return false;
+        }
+        // Any pre-call reply (`Ok(_)`) indicates protocol desync; `Disconnected` means
+        // the reader thread exited. Only `Empty` is healthy.
+        let reader_ok = match self.rx.as_ref() {
+            Some(rx) => matches!(rx.try_recv(), Err(TryRecvError::Empty)),
+            None => false,
+        };
+        if !reader_ok {
+            return false;
+        }
+        // Likewise, writer_thread must be alive with no stray unread write completion.
+        let writer_ok = match self.write_done_rx.as_ref() {
+            Some(wd_rx) => matches!(wd_rx.try_recv(), Err(TryRecvError::Empty)),
+            None => false,
+        };
+        if !writer_ok {
+            return false;
+        }
+        self.write_tx.is_some()
+            && self
+                .writer_thread
+                .as_ref()
+                .is_some_and(|h| !h.is_finished())
+            && self
+                .reader_thread
+                .as_ref()
+                .is_some_and(|h| !h.is_finished())
+    }
+
     fn shutdown(mut self, graceful: bool) {
-        // Close stdin first so a healthy frame_adapter exits cleanly on EOF.
-        drop(self.stdin.take());
+        // Close write_tx so writer_thread closes stdin on a healthy child, and drop both
+        // bounded receivers BEFORE waiting/joining so neither helper thread can ever block
+        // on `sync_channel(1)::send`.
+        drop(self.write_tx.take());
+        drop(self.rx.take());
+        drop(self.write_done_rx.take());
         if graceful {
             let deadline = Instant::now() + Duration::from_millis(150);
             loop {
@@ -587,6 +762,9 @@ impl ResidentWasmChild {
         } else {
             let _ = self.child.kill();
             let _ = self.child.wait();
+        }
+        if let Some(handle) = self.writer_thread.take() {
+            let _ = handle.join();
         }
         if let Some(handle) = self.reader_thread.take() {
             let _ = handle.join();
@@ -695,89 +873,11 @@ impl WasmRunner {
             WasmRunnerError::SandboxIo(format!("failed preparing seccomp-bpf fd: {e}"))
         })?;
 
-        let mut bargs: Vec<OsString> = Vec::new();
-        for sys_dir in ["/usr", "/lib", "/lib64", "/bin"] {
-            if Path::new(sys_dir).exists() {
-                bargs.extend(["--ro-bind".into(), sys_dir.into(), sys_dir.into()]);
-            }
-        }
-        bargs.extend([
-            "--size".into(),
-            "67108864".into(),
-            "--tmpfs".into(),
-            "/tmp".into(),
-            "--dev".into(),
-            "/dev".into(),
-            "--proc".into(),
-            "/proc".into(),
-            "--clearenv".into(),
-        ]);
-
-        // Bind wasmtime's directory read-only if it lives outside standard system roots.
-        if !["/usr", "/lib", "/lib64", "/bin"]
-            .iter()
-            .any(|d| self.wasmtime_bin.starts_with(d))
-            && let Some(parent) = self.wasmtime_bin.parent()
-        {
-            bargs.extend([
-                "--ro-bind".into(),
-                parent.as_os_str().to_os_string(),
-                parent.as_os_str().to_os_string(),
-            ]);
-        }
-
-        bargs.extend([
-            "--ro-bind".into(),
-            self.app_file.path().as_os_str().to_os_string(),
-            "/tmp/app.wasm".into(),
-            "--ro-bind".into(),
-            self.adapter_file.path().as_os_str().to_os_string(),
-            "/tmp/adapter.wasm".into(),
-            "--setenv".into(),
-            "PATH".into(),
-            "/usr/bin:/bin".into(),
-            "--unshare-all".into(),
-            "--cap-drop".into(),
-            "ALL".into(),
-            "--hostname".into(),
-            "wrela-wasm-sandbox".into(),
-            "--new-session".into(),
-            "--die-with-parent".into(),
-            "--seccomp".into(),
-            "3".into(),
-            "--".into(),
-            self.wasmtime_bin.as_os_str().to_os_string(),
-            "run".into(),
-            "-C".into(),
-            "cache=n".into(),
-            "-C".into(),
-            "parallel-compilation=n".into(),
-            "-W".into(),
-            "simd=n".into(),
-            "-W".into(),
-            "relaxed-simd=n".into(),
-            "-W".into(),
-            "threads=n".into(),
-            "-W".into(),
-            "shared-memory=n".into(),
-            "-W".into(),
-            "multi-memory=n".into(),
-            "-W".into(),
-            "memory64=n".into(),
-            "-S".into(),
-            "inherit-network=n".into(),
-            "-S".into(),
-            "inherit-env=n".into(),
-            "-S".into(),
-            "tcp=n".into(),
-            "-S".into(),
-            "udp=n".into(),
-            "-S".into(),
-            "allow-ip-name-lookup=n".into(),
-            "--preload".into(),
-            "app=/tmp/app.wasm".into(),
-            "/tmp/adapter.wasm".into(),
-        ]);
+        let bargs = build_bwrap_args(
+            &self.wasmtime_bin,
+            self.app_file.path(),
+            self.adapter_file.path(),
+        );
 
         // Pure safe Rust fd-3 handoff for `bwrap --seccomp 3`:
         // `/bin/sh` executes a constant literal script with zero string interpolation,
@@ -802,7 +902,7 @@ impl WasmRunner {
                 WasmRunnerError::SandboxIo(format!("failed to spawn isolated Wasm sandbox: {e}"))
             })?;
 
-        let stdin = child.stdin.take().ok_or_else(|| {
+        let mut stdin = child.stdin.take().ok_or_else(|| {
             let _ = child.kill();
             let _ = child.wait();
             WasmRunnerError::SandboxIo("missing stdin pipe on isolated Wasm child".into())
@@ -813,7 +913,26 @@ impl WasmRunner {
             WasmRunnerError::SandboxIo("missing stdout pipe on isolated Wasm child".into())
         })?;
 
-        let (tx, rx) = mpsc::channel();
+        let (write_tx, write_rx) = mpsc::sync_channel::<ZeroizingBytes>(1);
+        let (write_done_tx, write_done_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let writer_thread = thread::spawn(move || {
+            while let Ok(req) = write_rx.recv() {
+                let res = stdin
+                    .write_all(req.as_slice())
+                    .and_then(|()| stdin.flush())
+                    .map_err(|e| {
+                        format!("failed writing request frame to isolated Wasm child: {e}")
+                    });
+                let is_err = res.is_err();
+                // Drop immediately so ZeroizingBytes wipes secret frame bytes right away.
+                drop(req);
+                if write_done_tx.send(res).is_err() || is_err {
+                    break;
+                }
+            }
+        });
+
+        let (tx, rx) = mpsc::sync_channel(1);
         let reader_thread = thread::spawn(move || {
             loop {
                 match read_response_frame(&mut stdout) {
@@ -833,8 +952,10 @@ impl WasmRunner {
         self.spawn_count = self.spawn_count.saturating_add(1);
         self.resident = Some(ResidentWasmChild {
             child,
-            stdin: Some(stdin),
-            rx,
+            write_tx: Some(write_tx),
+            write_done_rx: Some(write_done_rx),
+            writer_thread: Some(writer_thread),
+            rx: Some(rx),
             reader_thread: Some(reader_thread),
         });
         Ok(())
@@ -843,7 +964,7 @@ impl WasmRunner {
     fn ensure_running(&mut self) -> Result<(), WasmRunnerError> {
         let needs_spawn = match self.resident.as_mut() {
             None => true,
-            Some(res) => res.is_exited() || res.rx.try_recv().is_ok(),
+            Some(res) => !res.is_healthy(),
         };
         if needs_spawn {
             self.spawn_resident()?;
@@ -853,35 +974,79 @@ impl WasmRunner {
 
     /// Sends one variable-length binary frame to the warm isolated Wasm child and validates
     /// its framed reply within `call_timeout`. Kills and reaps the child immediately on any
-    /// trap, timeout, crash, or malformed/oversize reply.
+    /// trap, timeout, crash, stalled write, or malformed/oversize reply.
     pub fn call_frame(
         &mut self,
         mode: u32,
         state_bytes: &[u8],
         input_bytes: &[u8],
     ) -> Result<WasmFrameReply, WasmRunnerError> {
-        let mut req = encode_request_frame(mode, state_bytes, input_bytes)?;
+        let req = encode_request_frame_zeroizing(mode, state_bytes, input_bytes)?;
         self.ensure_running()?;
 
-        let write_res = {
-            let res = self.resident.as_mut().expect("resident child just ensured");
-            let stdin = res.stdin.as_mut().ok_or_else(|| {
-                WasmRunnerError::SandboxIo("isolated Wasm child stdin closed".into())
+        let timeout = self.call_timeout;
+        let deadline = Instant::now() + timeout;
+
+        let enqueue_res = {
+            let res = self.resident.as_ref().expect("resident child just ensured");
+            let write_tx = res.write_tx.as_ref().ok_or_else(|| {
+                WasmRunnerError::SandboxIo("isolated Wasm child writer channel closed".into())
             })?;
-            stdin.write_all(&req).and_then(|()| stdin.flush())
+            write_tx.try_send(req)
         };
-        zeroize_bytes(&mut req);
-        if let Err(e) = write_res {
-            self.kill_and_reap();
-            return Err(WasmRunnerError::GuestCrashed(format!(
-                "failed writing request frame to isolated Wasm child: {e}"
-            )));
+        match enqueue_res {
+            Ok(()) => {}
+            Err(TrySendError::Full(req_back)) => {
+                drop(req_back);
+                self.kill_and_reap();
+                return Err(WasmRunnerError::SandboxIo(
+                    "isolated Wasm child writer queue unexpectedly full".into(),
+                ));
+            }
+            Err(TrySendError::Disconnected(req_back)) => {
+                drop(req_back);
+                self.kill_and_reap();
+                return Err(WasmRunnerError::GuestCrashed(
+                    "isolated Wasm child writer thread disconnected".into(),
+                ));
+            }
         }
 
-        let timeout = self.call_timeout;
+        let write_wait = deadline.saturating_duration_since(Instant::now());
+        let write_done_res = {
+            let res = self.resident.as_ref().expect("resident child active");
+            let wd_rx = res.write_done_rx.as_ref().ok_or_else(|| {
+                WasmRunnerError::SandboxIo("isolated Wasm child write_done channel closed".into())
+            })?;
+            wd_rx.recv_timeout(write_wait)
+        };
+        match write_done_res {
+            Ok(Ok(())) => {}
+            Ok(Err(msg)) => {
+                self.kill_and_reap();
+                return Err(WasmRunnerError::GuestCrashed(msg));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                self.kill_and_reap();
+                return Err(WasmRunnerError::Timeout {
+                    timeout_ms: timeout.as_millis() as u64,
+                });
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.kill_and_reap();
+                return Err(WasmRunnerError::GuestCrashed(
+                    "isolated Wasm child writer disconnected before finishing write".into(),
+                ));
+            }
+        }
+
+        let reply_wait = deadline.saturating_duration_since(Instant::now());
         let recv_res = {
             let res = self.resident.as_ref().expect("resident child active");
-            res.rx.recv_timeout(timeout)
+            let rx = res.rx.as_ref().ok_or_else(|| {
+                WasmRunnerError::SandboxIo("isolated Wasm child reply channel closed".into())
+            })?;
+            rx.recv_timeout(reply_wait)
         };
         match recv_res {
             Ok(Ok(reply)) => Ok(reply),
@@ -939,20 +1104,24 @@ impl WasmRunner {
             )));
         }
 
-        let mut state_bytes = Vec::with_capacity(expected_state_bytes);
+        let mut state_bytes = ZeroizingBytes::with_capacity(expected_state_bytes);
         for &w in state_words {
             state_bytes.extend_from_slice(&w.to_le_bytes());
         }
-        let mut input_bytes = [0u8; 32];
-        input_bytes[0..8].copy_from_slice(&cmd.to_le_bytes());
-        input_bytes[8..16].copy_from_slice(&args[0].to_le_bytes());
-        input_bytes[16..24].copy_from_slice(&args[1].to_le_bytes());
-        input_bytes[24..32].copy_from_slice(&args[2].to_le_bytes());
+        let mut input_bytes = ZeroizingBytes::zeroed(32);
+        let in_slice = input_bytes.as_mut_slice();
+        in_slice[0..8].copy_from_slice(&cmd.to_le_bytes());
+        in_slice[8..16].copy_from_slice(&args[0].to_le_bytes());
+        in_slice[16..24].copy_from_slice(&args[1].to_le_bytes());
+        in_slice[24..32].copy_from_slice(&args[2].to_le_bytes());
 
-        let call_res = self.call_frame(WASM_MODE_MACHINE, &state_bytes, &input_bytes);
-        zeroize_bytes(&mut state_bytes);
-        zeroize_bytes(&mut input_bytes);
-        let reply = call_res?;
+        let reply = self.call_frame(
+            WASM_MODE_MACHINE,
+            state_bytes.as_slice(),
+            input_bytes.as_slice(),
+        )?;
+        drop(state_bytes);
+        drop(input_bytes);
 
         if reply.status != 0 {
             if !reply.state_bytes.is_empty()
@@ -1164,5 +1333,185 @@ mod tests {
         let err = encode_request_frame(WASM_MODE_PURE, &[], &vec![0u8; WASM_MAX_INPUT_BYTES + 1])
             .unwrap_err();
         assert!(matches!(err, WasmRunnerError::FrameBoundsExceeded(_)));
+    }
+
+    #[test]
+    fn bwrap_args_bind_only_single_wasmtime_binary_never_parent_dir() {
+        let app = Path::new("/tmp/wrela_app_test.wasm");
+        let adapter = Path::new("/tmp/wrela_adapter_test.wasm");
+
+        for (wasmtime_path, forbidden_parent) in [
+            (Path::new("/tmp/wasmtime"), "/tmp"),
+            (
+                Path::new("/home/user/.local/bin/wasmtime"),
+                "/home/user/.local/bin",
+            ),
+        ] {
+            let bargs = build_bwrap_args(wasmtime_path, app, adapter);
+            let strs: Vec<String> = bargs
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+
+            // Never expose host parent directory via `--ro-bind <parent> ...`.
+            for win in strs.windows(3) {
+                if win[0] == "--ro-bind" {
+                    assert_ne!(
+                        win[1], forbidden_parent,
+                        "host parent directory '{forbidden_parent}' must NEVER be bind-mounted: {strs:?}"
+                    );
+                }
+            }
+
+            // Locate `--tmpfs /tmp`, `--ro-bind <wasmtime> /tmp/wasmtime`, and `--ro-bind <app> /tmp/app.wasm`.
+            let tmpfs_pos = strs
+                .windows(2)
+                .position(|w| w == ["--tmpfs", "/tmp"])
+                .expect("--tmpfs /tmp must be present");
+            let wasmtime_bind_pos = strs
+                .windows(3)
+                .position(|w| {
+                    w[0] == "--ro-bind"
+                        && w[1] == wasmtime_path.to_string_lossy()
+                        && w[2] == SANDBOX_WASMTIME_PATH
+                })
+                .expect("exact single wasmtime binary must be bound to /tmp/wasmtime");
+            let app_bind_pos = strs
+                .windows(3)
+                .position(|w| {
+                    w[0] == "--ro-bind"
+                        && w[1] == app.to_string_lossy()
+                        && w[2] == SANDBOX_APP_WASM_PATH
+                })
+                .expect("app.wasm must be bound to /tmp/app.wasm");
+            assert!(
+                tmpfs_pos < wasmtime_bind_pos && wasmtime_bind_pos < app_bind_pos,
+                "wasmtime bind must occur after --tmpfs /tmp and before app.wasm bind: {strs:?}"
+            );
+
+            // Command target after `--` must be the fixed neutral `/tmp/wasmtime`.
+            let sep_pos = strs
+                .iter()
+                .position(|s| s == "--")
+                .expect("-- separator must be present");
+            assert_eq!(
+                strs.get(sep_pos + 1).map(String::as_str),
+                Some(SANDBOX_WASMTIME_PATH)
+            );
+        }
+    }
+
+    #[test]
+    fn zeroizing_bytes_redacts_debug_and_wipes_buffer() {
+        let mut buf = ZeroizingBytes::with_capacity(16);
+        buf.extend_from_slice(&0xDEAD_BEEF_CAFE_BABEu64.to_le_bytes());
+        let dbg = format!("{buf:?}");
+        assert!(dbg.contains("redacted"));
+        assert!(!dbg.contains("dead") && !dbg.contains("beef"));
+        zeroize_bytes(buf.as_mut_slice());
+        assert!(buf.as_slice().iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn resident_health_rejects_unsolicited_frame_and_disconnected_channels() {
+        // Spawn a harmless long-lived process to test channel health logic deterministically.
+        let make_child = || {
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg("sleep 30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+
+        // Case 1: Unexpected unsolicited frame in bounded sync_channel(1) -> unhealthy.
+        {
+            let (write_tx, write_rx) = mpsc::sync_channel::<ZeroizingBytes>(1);
+            let (_write_done_tx, write_done_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+            let (tx, rx) = mpsc::sync_channel::<Result<WasmFrameReply, WasmRunnerError>>(1);
+            tx.send(Ok(WasmFrameReply {
+                status: 0,
+                state_bytes: Vec::new(),
+                output_bytes: Vec::new(),
+                effect_bytes: Vec::new(),
+            }))
+            .unwrap();
+            let writer_thread = thread::spawn(move || {
+                let _ = write_rx.recv();
+            });
+            let (r_stop_tx, r_stop_rx) = mpsc::sync_channel::<()>(1);
+            let reader_thread = thread::spawn(move || {
+                let _ = r_stop_rx.recv();
+                drop(tx);
+            });
+            let mut res = ResidentWasmChild {
+                child: make_child(),
+                write_tx: Some(write_tx),
+                write_done_rx: Some(write_done_rx),
+                writer_thread: Some(writer_thread),
+                rx: Some(rx),
+                reader_thread: Some(reader_thread),
+            };
+            assert!(
+                !res.is_healthy(),
+                "unsolicited buffered reply frame must mark child unhealthy"
+            );
+            let _ = r_stop_tx.send(());
+            res.shutdown(false);
+        }
+
+        // Case 2: Disconnected reader thread -> unhealthy.
+        {
+            let (write_tx, write_rx) = mpsc::sync_channel::<ZeroizingBytes>(1);
+            let (_write_done_tx, write_done_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+            let (tx, rx) = mpsc::sync_channel::<Result<WasmFrameReply, WasmRunnerError>>(1);
+            drop(tx);
+            let writer_thread = thread::spawn(move || {
+                let _ = write_rx.recv();
+            });
+            let reader_thread = thread::spawn(|| {});
+            let mut res = ResidentWasmChild {
+                child: make_child(),
+                write_tx: Some(write_tx),
+                write_done_rx: Some(write_done_rx),
+                writer_thread: Some(writer_thread),
+                rx: Some(rx),
+                reader_thread: Some(reader_thread),
+            };
+            assert!(
+                !res.is_healthy(),
+                "disconnected reader channel must mark child unhealthy"
+            );
+            res.shutdown(false);
+        }
+
+        // Case 3: Disconnected writer thread -> unhealthy.
+        {
+            let (write_tx, _write_rx) = mpsc::sync_channel::<ZeroizingBytes>(1);
+            let (write_done_tx, write_done_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+            drop(write_done_tx);
+            let (_tx, rx) = mpsc::sync_channel::<Result<WasmFrameReply, WasmRunnerError>>(1);
+            let writer_thread = thread::spawn(|| {});
+            let (r_stop_tx, r_stop_rx) = mpsc::sync_channel::<()>(1);
+            let reader_thread = thread::spawn(move || {
+                let _ = r_stop_rx.recv();
+            });
+            let mut res = ResidentWasmChild {
+                child: make_child(),
+                write_tx: Some(write_tx),
+                write_done_rx: Some(write_done_rx),
+                writer_thread: Some(writer_thread),
+                rx: Some(rx),
+                reader_thread: Some(reader_thread),
+            };
+            assert!(
+                !res.is_healthy(),
+                "disconnected writer channel must mark child unhealthy"
+            );
+            let _ = r_stop_tx.send(());
+            res.shutdown(false);
+        }
     }
 }
