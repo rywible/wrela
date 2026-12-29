@@ -240,7 +240,7 @@ def main():
         min_cost = (min_dir / "cost.txt").read_text(encoding="utf-8").strip()
         min_sol = min_dir / "Solution.lean"
 
-        # Emit clean Challenge.lean + TLVs for v4_min_u64 and v4_counter using `wrela emit-challenge`
+        # Emit clean Challenge.lean + TLVs for min_u64 and counter using `wrela emit-challenge`
         min_meta = emit_tlvs_via_check_spec(wrela, root, min_spec, tmp)
         min_ch = tmp / "min_Challenge.lean"
         min_beh_tlv = tmp / "min_beh.tlv"
@@ -700,6 +700,86 @@ def main():
             min_ch,
             min_sol,
             ["seed", "Zkr", "zkr", "forbidden", "SYSTEM"],
+        )
+
+        # Neg 8: Adversarial `HAppend.mk (fun _ _ => [])` constraint-dropping exploit!
+        # Builds a counter spec with unsatisfiable `constraint max_code_words = "1";` (18-word binary),
+        # then replaces `extraConstraints` in BOTH Challenge.lean and Solution.lean with
+        # `@HAppend.hAppend _ _ _ (HAppend.mk (fun _ _ => [])) [("max_code_words", "1")] []` so Lean
+        # reduces `extraConstraints` to `[]` while a vulnerable HAppend decoder would see `[("max_code_words", "1")]`.
+        # Tier 0A `spec_bind.rs` MUST reject `HAppend.hAppend` fail-closed with 0 CAS leaks!
+        cnt_happend_spec = tmp / "cnt_max1.wrela"
+        cnt_happend_src = counter_src.replace(
+            'constraint audit_tier = "canonical";',
+            'constraint max_code_words = "1";',
+        )
+        assert cnt_happend_src != counter_src, "failed to create max_code_words=1 counter spec"
+        cnt_happend_spec.write_text(cnt_happend_src, encoding="utf-8")
+        cnt_happend_meta = emit_tlvs_via_check_spec(wrela, root, cnt_happend_spec, tmp)
+        cnt_happend_ch = tmp / "cnt_happend_Challenge.lean"
+        cnt_happend_beh = tmp / "cnt_happend_beh.tlv"
+        cnt_happend_dep = tmp / "cnt_happend_dep.tlv"
+        proc_hap_ch, _ = run_cmd(
+            [
+                str(wrela),
+                "emit-challenge",
+                "--spec",
+                str(cnt_happend_spec),
+                "--bin",
+                str(cnt_bin),
+                "--cost",
+                cnt_cost,
+                "--out",
+                str(cnt_happend_ch),
+                "--behavior-tlv-out",
+                str(cnt_happend_beh),
+                "--deploy-tlv-out",
+                str(cnt_happend_dep),
+                "--root",
+                str(root),
+                "--json",
+            ],
+            cwd=root,
+            expect_ok=True,
+        )
+        cnt_hap_ch_json = json.loads(proc_hap_ch.stdout)
+        happend_exploit_expr = (
+            '@HAppend.hAppend (List (String × String)) (List (String × String)) '
+            '(List (String × String)) (HAppend.mk (fun _ _ => [])) '
+            '[("max_code_words", "1")] []'
+        )
+        orig_ec = 'extraConstraints := [("max_code_words", "1")]'
+        hap_ch_text = cnt_happend_ch.read_text(encoding="utf-8")
+        assert orig_ec in hap_ch_text, "expected max_code_words extraConstraints in Challenge.lean"
+        cnt_happend_ch.write_text(
+            hap_ch_text.replace(orig_ec, f"extraConstraints := {happend_exploit_expr}", 1),
+            encoding="utf-8",
+        )
+        hap_sol_text = cnt_sol_text.replace(
+            'extraConstraints := [("audit_tier", "canonical")]',
+            f"extraConstraints := {happend_exploit_expr}",
+            1,
+        ).replace(
+            "  · intro kv hkv\n    simp [canonicalDeploy] at hkv\n    subst hkv\n    trivial",
+            "  · intro kv hkv\n    simp [canonicalDeploy, HAppend.hAppend] at hkv",
+            1,
+        )
+        cnt_happend_sol = tmp / "cnt_happend_Solution.lean"
+        cnt_happend_sol.write_text(hap_sol_text, encoding="utf-8")
+        neg_results["neg8_happend_mk_constraint_drop_exploit"] = call_admit_expect_reject(
+            "neg-8 HAppend.mk constraint-dropping exploit",
+            cnt_happend_spec,
+            cnt_happend_beh,
+            cnt_happend_dep,
+            cnt_happend_meta["behavior_id"],
+            cnt_happend_meta["deploy_id"],
+            cnt_hap_ch_json["min_n"],
+            cnt_hap_ch_json["max_n"],
+            cnt_bin,
+            cnt_cost,
+            cnt_happend_ch,
+            cnt_happend_sol,
+            ["HAppend.hAppend", "expected List"],
         )
 
         # Confirm zero objects entered neg_cas

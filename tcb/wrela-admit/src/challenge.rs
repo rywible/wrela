@@ -29,6 +29,8 @@ pub const COMPILER_THEOREM_NAMES: &[&str] = &[
     "compiler_cost_exact",
     "compiler_sound",
 ];
+pub const REFUTE_DEF_NAMES: &[&str] = &[];
+pub const REFUTE_THEOREM_NAMES: &[&str] = &["spec_impossible"];
 pub const PERMITTED_AXIOMS: &[&str] = &["propext", "Quot.sound", "Classical.choice"];
 pub const LEAN_SPECIAL_CONSTS: &[&str] = &[
     "Nat.add",

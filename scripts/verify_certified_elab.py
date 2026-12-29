@@ -518,13 +518,14 @@ def main():
         # 1B. Generic authored MinPair<U64> (0 imports) -> authored_certified, EXACT SAME BehaviorId!
         auth_min_p = root / "cas_seed/canonical/authored/generic_min_u64/authored.wrela"
         exp_min_dir = tmp / "exp_min"
-        run_cmd(
+        proc_exp_min, _ = run_cmd(
             [str(wrela), "expand", str(auth_min_p), "--out-dir", str(exp_min_dir), "--root", str(root), "--json"],
             cwd=root,
             expect_ok=True,
         )
+        exp_min_json = json.loads(proc_exp_min.stdout)
         auth_min_ch_p = exp_min_dir / "Challenge.lean"
-        run_cmd(
+        proc_emit_min, _ = run_cmd(
             [
                 str(wrela), "emit-challenge",
                 "--authored", str(auth_min_p),
@@ -537,6 +538,7 @@ def main():
             cwd=root,
             expect_ok=True,
         )
+        emit_min_json = json.loads(proc_emit_min.stdout)
         auth_min_ch = auth_min_ch_p.read_text(encoding="utf-8")
         auth_min_sol_text = build_authored_min_solution(root, auth_min_ch)
         auth_min_sol_p = exp_min_dir / "Solution.lean"
@@ -572,6 +574,10 @@ def main():
         rec_amin = json.loads((cas_dir / "receipts" / f"{amin['receipt_id']}.json").read_text(encoding="utf-8"))
         assert rec_amin["canonical_body"]["source_authority"] == "authored_certified"
         assert rec_amin["canonical_body"]["provenance"] == amin["provenance"]
+        assert exp_min_json["import_lock_digest"] == rec_amin["canonical_body"]["provenance"]["import_lock_digest"], (
+            "wrela expand --json import_lock_digest != Tier 0A receipt.provenance.import_lock_digest"
+        )
+        assert emit_min_json["provenance"]["import_lock_digest"] == rec_amin["canonical_body"]["provenance"]["import_lock_digest"]
         print(
             f"  ADMIT [generic MinPair<U64>]:   6/6 sandboxed, source_authority=authored_certified, "
             f"BehaviorId={amin['behavior_id'][:16]}... (IDENTICAL!), receipt={amin['receipt_id'][:16]}..., "
@@ -581,7 +587,7 @@ def main():
         # 1C. Generic authored MinPair<U64> WITH pinned `import std.std` -> authored_certified
         auth_min_std_p = root / "cas_seed/canonical/authored/generic_min_u64/authored_with_std.wrela"
         exp_min_std_dir = tmp / "exp_min_std"
-        run_cmd(
+        proc_exp_min_std, _ = run_cmd(
             [
                 str(wrela), "expand", str(auth_min_std_p),
                 "--stdlib-dir", str(root / "stdlib"),
@@ -592,8 +598,9 @@ def main():
             cwd=root,
             expect_ok=True,
         )
+        exp_min_std_json = json.loads(proc_exp_min_std.stdout)
         auth_min_std_ch_p = exp_min_std_dir / "Challenge.lean"
-        run_cmd(
+        proc_emit_min_std, _ = run_cmd(
             [
                 str(wrela), "emit-challenge",
                 "--authored", str(auth_min_std_p),
@@ -607,6 +614,7 @@ def main():
             cwd=root,
             expect_ok=True,
         )
+        emit_min_std_json = json.loads(proc_emit_min_std.stdout)
         auth_min_std_ch = auth_min_std_ch_p.read_text(encoding="utf-8")
         auth_min_std_sol_text = build_authored_min_solution(root, auth_min_std_ch)
         auth_min_std_sol_p = exp_min_std_dir / "Solution.lean"
@@ -633,6 +641,11 @@ def main():
         assert amin_std["verdict"]["kernels_ok"] == 6 and amin_std["verdict"]["kernels_total"] == 6
         assert amin_std["source_authority"] == "authored_certified"
         assert amin_std["authored_certified"] is True
+        rec_amin_std = json.loads((cas_dir / "receipts" / f"{amin_std['receipt_id']}.json").read_text(encoding="utf-8"))
+        assert exp_min_std_json["import_lock_digest"] == rec_amin_std["canonical_body"]["provenance"]["import_lock_digest"], (
+            "wrela expand --json import_lock_digest != Tier 0A receipt.provenance.import_lock_digest (with std)"
+        )
+        assert emit_min_std_json["provenance"]["import_lock_digest"] == rec_amin_std["canonical_body"]["provenance"]["import_lock_digest"]
         print(
             f"  ADMIT [generic MinPair<U64>+std]: 6/6 sandboxed, source_authority=authored_certified, "
             f"BehaviorId={amin_std['behavior_id'][:16]}..., receipt={amin_std['receipt_id'][:16]}..., "
@@ -663,7 +676,7 @@ def main():
 
         auth_ctr_p = root / "cas_seed/canonical/authored/authored_counter/authored.wrela"
         exp_ctr_dir = tmp / "exp_ctr"
-        run_cmd(
+        proc_exp_ctr, _ = run_cmd(
             [
                 str(wrela), "expand", str(auth_ctr_p),
                 "--stdlib-dir", str(root / "stdlib"),
@@ -674,8 +687,9 @@ def main():
             cwd=root,
             expect_ok=True,
         )
+        exp_ctr_json = json.loads(proc_exp_ctr.stdout)
         auth_ctr_ch_p = exp_ctr_dir / "Challenge.lean"
-        run_cmd(
+        proc_emit_ctr, _ = run_cmd(
             [
                 str(wrela), "emit-challenge",
                 "--authored", str(auth_ctr_p),
@@ -689,6 +703,7 @@ def main():
             cwd=root,
             expect_ok=True,
         )
+        emit_ctr_json = json.loads(proc_emit_ctr.stdout)
         auth_ctr_ch = auth_ctr_ch_p.read_text(encoding="utf-8")
         auth_ctr_sol_text = build_authored_counter_solution(root, auth_ctr_ch)
         auth_ctr_sol_p = exp_ctr_dir / "Solution.lean"
@@ -719,6 +734,10 @@ def main():
         rec_actr = json.loads((cas_dir / "receipts" / f"{actr['receipt_id']}.json").read_text(encoding="utf-8"))
         assert rec_actr["canonical_body"]["source_authority"] == "authored_certified"
         assert rec_actr["canonical_body"]["provenance"] == actr["provenance"]
+        assert exp_ctr_json["import_lock_digest"] == rec_actr["canonical_body"]["provenance"]["import_lock_digest"], (
+            "wrela expand --json import_lock_digest != Tier 0A receipt.provenance.import_lock_digest (counter)"
+        )
+        assert emit_ctr_json["provenance"]["import_lock_digest"] == rec_actr["canonical_body"]["provenance"]["import_lock_digest"]
         print(
             f"  ADMIT [authored_counter]:       6/6 sandboxed, source_authority=authored_certified, "
             f"BehaviorId={actr['behavior_id'][:16]}..., receipt={actr['receipt_id'][:16]}..., "

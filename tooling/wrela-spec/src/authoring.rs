@@ -7,7 +7,7 @@
 //! projections, and pinned imports), hygienically expands and lowers them into normalized
 //! Canonical (`wrela/GRAMMAR.md`), and emits:
 //!   - `canonical_source` (verified by `canonical::parse_canonical`),
-//!   - canonical `WRLBEH\0\0` and `WRLDEP\0\0` TLVs + `BehaviorId` (`wrela.behavior.v4`) & `DeployId` (`wrela.deploy.v4`),
+//!   - canonical `WRLBEH\0\0` and `WRLDEP\0\0` TLVs + `BehaviorId` (`wrela.behavior`) & `DeployId` (`wrela.deploy`),
 //!   - deterministic `source_map`,
 //!   - immutable `import_lock` (raw source SHA-256 + Tier-0A-matching semantic digest),
 //!   - linearly checkable `ElaborationWitness` (`schema_version: "wrela.elab_witness"`),
@@ -447,7 +447,7 @@ impl ExpandedSpec {
         obligations_to_json(&self.obligations)
     }
 
-    /// Computes the deterministic `wrela.import_lock.v1` digest (matching Tier 0A `cmd_admit_v4`)
+    /// Computes the deterministic `wrela.import_lock` digest (matching Tier 0A `cmd_admit`)
     /// over sorted `(package_name, raw_source_sha256, semantic_digest)`.
     pub fn import_lock_digest(&self) -> Digest {
         let mut entries: Vec<(&str, Digest, Digest)> = self
@@ -463,7 +463,7 @@ impl ExpandedSpec {
             .collect();
         entries.sort_by(|a, b| a.0.cmp(b.0));
         let mut h = Hasher::new();
-        h.update_domain("wrela.import_lock.v1");
+        h.update_domain("wrela.import_lock");
         h.update(&(entries.len() as u64).to_le_bytes());
         for (pkg, raw_d, sem_d) in entries {
             h.update_len_prefixed(pkg.as_bytes());
@@ -785,6 +785,10 @@ impl ExpandedSpec {
         buf.push_str(&format!(
             "  \"import_lock_count\": {},\n",
             self.import_lock.len()
+        ));
+        buf.push_str(&format!(
+            "  \"import_lock_digest\": {},\n",
+            json_escape(&self.import_lock_digest().to_hex())
         ));
         buf.push_str(&format!(
             "  \"source_map_entries\": {},\n",
@@ -1160,7 +1164,7 @@ fn tokenize_spec_package_semantic(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, S
     Ok(out)
 }
 
-/// Computes the exact Tier-0A-matching semantic digest (`wrela.spec_stdlib_semantic.v1`)
+/// Computes the exact Tier-0A-matching semantic digest (`wrela.spec_stdlib_semantic`)
 /// for a `.wrela` spec package and its direct dependencies.
 pub fn compute_package_semantic_digest(
     source_bytes: &[u8],

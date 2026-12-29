@@ -188,15 +188,58 @@ fn emit_challenge_authored_emits_witness_and_constitutional_theorem() {
             .and_then(|v| v.as_str())
             .is_some()
     );
-    assert!(
-        prov.get("import_lock_digest")
-            .and_then(|v| v.as_str())
-            .is_some()
-    );
+    let emit_lock_digest = prov
+        .get("import_lock_digest")
+        .and_then(|v| v.as_str())
+        .expect("emit-challenge provenance.import_lock_digest");
     assert!(
         prov.get("witness_digest")
             .and_then(|v| v.as_str())
             .is_some()
+    );
+
+    // Assert EXACT equality between `wrela expand --json`'s `import_lock_digest`,
+    // `wrela emit-challenge --authored --json`'s `provenance.import_lock_digest`,
+    // and Tier 0A's `wrela.import_lock` digest formula (`tcb/wrela-admit/src/main.rs`).
+    let out_expand = Command::new(wrela_bin())
+        .args([
+            "expand",
+            auth_p.to_str().unwrap(),
+            "--stdlib-dir",
+            root.join("stdlib").to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run wrela expand --json");
+    assert!(
+        out_expand.status.success(),
+        "wrela expand --json failed: {}",
+        String::from_utf8_lossy(&out_expand.stderr)
+    );
+    let exp_json = parse_json(std::str::from_utf8(&out_expand.stdout).unwrap()).unwrap();
+    let expand_lock_digest = exp_json
+        .get("import_lock_digest")
+        .and_then(|v| v.as_str())
+        .expect("expand --json import_lock_digest");
+    let std_raw = fs::read(root.join("stdlib/std.wrela")).unwrap();
+    let std_raw_sha = sha256(&std_raw);
+    let std_sem = compute_spec_package_semantic_digest(&std_raw, &[]).unwrap();
+    let mut lh = wrela_admit::sha256::Hasher::new();
+    lh.update_domain("wrela.import_lock");
+    lh.update(&1u64.to_le_bytes());
+    lh.update_len_prefixed(b"std");
+    lh.update_len_prefixed(std_raw_sha.as_bytes());
+    lh.update_len_prefixed(std_sem.as_bytes());
+    let tier0a_lock_digest = lh.finalize().to_hex();
+    assert_eq!(
+        expand_lock_digest, tier0a_lock_digest,
+        "wrela expand --json import_lock_digest must EXACTLY equal Tier 0A receipt.provenance.import_lock_digest"
+    );
+    assert_eq!(
+        emit_lock_digest, tier0a_lock_digest,
+        "wrela emit-challenge --authored provenance.import_lock_digest must EXACTLY equal Tier 0A receipt.provenance.import_lock_digest"
     );
     let ch = json
         .get("challenge_lean")

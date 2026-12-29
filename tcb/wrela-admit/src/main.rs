@@ -10,13 +10,14 @@ use crate::cas_write::{ProoflibModulePayload, SpecStdlibPackagePayload};
 use crate::challenge::{
     AUTHORED_DEF_NAMES, AUTHORED_THEOREM_NAMES, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES,
     CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES,
-    emit_checker_challenge_lean, emit_compiler_challenge_lean, validate_stage2_cost_ceiling,
+    REFUTE_DEF_NAMES, REFUTE_THEOREM_NAMES, emit_checker_challenge_lean,
+    emit_compiler_challenge_lean, validate_stage2_cost_ceiling,
 };
 use crate::comparator::{
     AuthoredBinding, ChallengeCheck, ComparatorVerdict, OleanTarget, StdlibMount, TempWorkspace,
     export_references_any_const_from_roots, resolve_trusted_lean_env, run_try_proof,
     sync_trusted_oleans, validate_admit_challenge_source, validate_authored_admit_challenge_source,
-    verify_challenge_and_solution_impl, verify_stdlib_module,
+    validate_refute_challenge_source, verify_challenge_and_solution_impl, verify_stdlib_module,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,11 +25,12 @@ use std::process::ExitCode;
 use std::time::Instant;
 use std::{env, fs};
 use wrela_admit::cas::{
-    AdmissionReceipt, AuthoredProvenance, CasStore, CompositionStyle, CostBound, NicheKey,
-    OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind,
-    ReceiptTelemetry, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SpecStdlibDepPin, classify_rv64_niche,
-    compute_spec_package_semantic_digest, reject_path_overlapping_cas, validate_spec_package_name,
-    validate_spec_version, validate_stdlib_module_name,
+    AdmissionReceipt, AuthoredProvenance, CasStore, CompositionStyle, ControlStyle, CostBound,
+    IsaProfile, NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody,
+    ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SizeBucket,
+    SpecStdlibDepPin, classify_rv64_niche, compute_spec_package_semantic_digest,
+    reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
+    validate_stdlib_module_name,
 };
 use wrela_admit::elf::{read_program_file, read_program_file_with_zkr};
 use wrela_admit::json::{JsonValue, parse_json};
@@ -449,7 +451,7 @@ enum RecoverTarget {
 
 fn run(args: &[String]) -> Result<(), String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("usage: wrela-admit <admit|admit-checker|admit-compiler|install-prooflib|install-spec-stdlib|promote|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-canonical|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
+        return Err("usage: wrela-admit <admit|refute|admit-checker|admit-compiler|install-prooflib|install-spec-stdlib|promote|recover|recover-stdlib|recover-prooflib|verify-prooflib|verify-stdlib|verify-challenge|verify-canonical|sync-oleans|try-proof|resolve-env|kernel-id> [OPTIONS]".into());
     };
     if first.starts_with("--") {
         return cmd_admit(args);
@@ -457,6 +459,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let r = &args[1..];
     match first {
         "admit" => cmd_admit(r),
+        "refute" => cmd_refute(r),
         "admit-checker" => cmd_admit_checker(r),
         "admit-compiler" => cmd_admit_compiler(r),
         "install-prooflib" => cmd_install_prooflib(r),
@@ -1417,6 +1420,178 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     emit_app_json(&out, bid, bin_d, kid, style, niche, extra_fields);
     Ok(())
 }
+fn cmd_refute(args: &[String]) -> Result<(), String> {
+    let f = Flags::parse(
+        args,
+        &[
+            "--spec",
+            "--behavior-tlv",
+            "--deploy-tlv",
+            "--import-digest",
+            "--behavior-id",
+            "--challenge-lean",
+            "--solution-lean",
+            "--solution-export",
+            "--prooflib-olean",
+            "--prooflib-source",
+            "--prooflib-digest",
+            "--prooflib-oob-blob",
+            "--stdlib-olean",
+            "--stdlib-source",
+            "--stdlib-digest",
+            "--stdlib-oob-blob",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    let (root, cas, kid) = f.cas_env()?;
+    let spec_bytes = f.read_bytes("--spec")?;
+    let beh_tlv = f.read_bytes("--behavior-tlv")?;
+    let dep_tlv = match f.get("--deploy-tlv") {
+        Some(p) => fs::read(p).map_err(|e| format!("read --deploy-tlv: {e}"))?,
+        None => Vec::new(),
+    };
+    let defaults = fs::read(root.join("wrela").join("defaults.wrela"))
+        .map_err(|e| format!("read wrela/defaults.wrela: {e}"))?;
+    let imports: Vec<Digest> = f
+        .all("--import-digest")
+        .iter()
+        .map(|s| Digest::from_hex(s).map_err(|e| format!("invalid --import-digest '{s}': {e}")))
+        .collect::<Result<_, _>>()?;
+    let bid = f.req_bid("--behavior-id")?;
+    let verified = wrela_admit::canon_roundtrip::verify_canonical_bundle(
+        &spec_bytes,
+        &beh_tlv,
+        &dep_tlv,
+        &defaults,
+        &imports,
+    )
+    .map_err(|e| e.to_string())?;
+    if verified.behavior_id != bid {
+        return Err(format!(
+            "canonical BehaviorId ({}) != --behavior-id ({bid})",
+            verified.behavior_id
+        ));
+    }
+    let ch = f.read_str("--challenge-lean")?;
+    validate_refute_challenge_source(&ch).map_err(|e| e.to_string())?;
+    let (sol, exp, mounts) = (
+        f.opt_str("--solution-lean")?,
+        f.opt_bytes("--solution-export")?,
+        parse_prooflib_mounts(&f)?,
+    );
+    let (std_d, std_oob) = resolve_prooflib_digest_and_oob(&f)?;
+    let t0 = Instant::now();
+    let art = verify_challenge_and_solution_impl(
+        &root,
+        &ch,
+        sol.as_deref(),
+        exp.as_deref(),
+        &mounts,
+        REFUTE_DEF_NAMES,
+        REFUTE_THEOREM_NAMES,
+        true,
+        Some(&["WrelaCore.Core.Canonical.SpecImpossibleRv64"]),
+        ChallengeCheck::Refute {
+            beh: &verified.behavior,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let wall_ms = t0.elapsed().as_millis() as u64;
+    check_kid_unchanged(&root, kid)?;
+    let niche = NicheKey {
+        control_style: ControlStyle::Branchless,
+        isa_profile: IsaProfile::Rv64I,
+        size_bucket: SizeBucket::Tiny,
+        reuse_bucket: ReuseBucket::Standalone,
+        composition_style: CompositionStyle::Standalone,
+    };
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody {
+            schema_version: 1,
+            kind: ReceiptKind::RefutationAdmission,
+            behavior_id: Some(bid),
+            deploy_id: None,
+            core_kernel_id: kid,
+            target_cone_id: art.target_cone_id,
+            target_modules: art.target_modules.clone(),
+            checker_mode: "root".into(),
+            sandboxed: art.verdict.sandboxed,
+            spec_digest: Some(verified.spec_sha256),
+            bin_digest: verified.spec_sha256,
+            challenge_export_digest: Some(sha256(&art.challenge_export)),
+            proof_export_digest: Some(sha256(&art.solution_export)),
+            solution_source_digest: sol.as_ref().map(|s| sha256(s.as_bytes())),
+            stdlib_digest: std_d,
+            cost_bound: CostBound::zero(),
+            min_n: 1,
+            representative_n: 1,
+            representative_cost: CostBound::zero().eval(1),
+            code_bytes: spec_bytes.len() as u64,
+            composition_style: CompositionStyle::Standalone,
+            niche,
+            kernels_ok: art.verdict.kernels_ok as u64,
+            kernels_total: art.verdict.kernels_total as u64,
+            kernel_names: art
+                .verdict
+                .kernel_details
+                .iter()
+                .map(|k| k.name.clone())
+                .collect(),
+            source_authority: Some(verified.source_authority.into()),
+            checker_version: Some(wrela_admit::canon_roundtrip::CANON_CHECKER_VERSION),
+            authored_provenance: None,
+        },
+        ReceiptTelemetry::now(wall_ms),
+    );
+    let mut blobs: Vec<&[u8]> = vec![&spec_bytes, &art.challenge_export, &art.solution_export];
+    if let Some(ref s) = sol {
+        blobs.push(s.as_bytes());
+    }
+    if let Some(ref b) = std_oob {
+        blobs.push(b.as_slice());
+    }
+    let out = cas_write::admit_verified_refutation(
+        &cas,
+        &receipt,
+        &blobs,
+        format!(
+            "verified WrelaCore.Core.Canonical.SpecImpossibleRv64 refutation for {bid} (receipt {})",
+            receipt.receipt_id
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    print_json(vec![
+        ("receipt_id", JsonValue::Str(out.receipt_id.to_hex())),
+        ("record_digest", JsonValue::Str(out.record_digest.to_hex())),
+        ("behavior_id", JsonValue::Str(bid.to_hex())),
+        ("core_kernel_id", JsonValue::Str(kid.to_hex())),
+        ("kernel_id", JsonValue::Str(kid.to_hex())),
+        (
+            "target_cone_id",
+            JsonValue::Str(art.target_cone_id.to_hex()),
+        ),
+        ("target_modules", jstrs(art.target_modules)),
+        (
+            "source_authority",
+            JsonValue::Str(verified.source_authority.into()),
+        ),
+        (
+            "checker_version",
+            JsonValue::Uint(wrela_admit::canon_roundtrip::CANON_CHECKER_VERSION),
+        ),
+        (
+            "stdlib_digest",
+            std_d.map_or(JsonValue::Null, |d| JsonValue::Str(d.to_hex())),
+        ),
+        ("slot", JsonValue::Str(format!("refutation/{bid}"))),
+        ("wall_time_ms", JsonValue::Uint(wall_ms)),
+        ("verdict", art.verdict.to_json()),
+    ]);
+    Ok(())
+}
+
 fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(
         args,

@@ -3,7 +3,7 @@
 //! `canon_roundtrip.rs` canonical ASTs and authored elaboration inputs to `Challenge.ndjson`.
 //!
 //! Supports Lean 4's `expandListLit` `ExprKind::Let` + `ExprKind::Bvar` splitting and
-//! `List.append` / `HAppend.hAppend` in strict O(N) time with an explicit work stack.
+//! `List.append` in strict bounded time with an explicit work stack.
 
 use crate::comparator::inspect::{
     ExprKind, ParsedExportGraph, expr_is_const, expr_spine, unwrap_mdata,
@@ -11,23 +11,62 @@ use crate::comparator::inspect::{
 const CANON_PFX: &str = "WrelaCore.Core.Canonical.";
 const MAX_LIST_DECODE: usize = 65_536;
 const MAX_LET_STEPS: usize = 4_096;
+const MAX_LET_ARENA_ENTRIES: usize = 65_536;
+const MAX_NAT_STEPS: usize = 4_096;
 
 /// Persistent parent-pointer environment for O(1) `ExprKind::Let` / `ExprKind::Bvar`
 /// resolution across Lean 4's `expandListLit` (>= 32-element list literal splitting).
-#[derive(Default)]
 struct LetArena {
     /// Each entry `(val_eid, val_ctx, parent_ctx)`; `ctx == 0` is the empty environment.
     entries: Vec<(u64, usize, usize)>,
+    steps: usize,
+    max_steps: usize,
+}
+
+impl Default for LetArena {
+    fn default() -> Self {
+        Self::with_budget(MAX_LET_ARENA_ENTRIES.saturating_mul(64))
+    }
 }
 
 impl LetArena {
-    fn push(&mut self, val_eid: u64, ctx: usize) -> usize {
-        self.entries.push((val_eid, ctx, ctx));
-        self.entries.len()
+    fn with_budget(max_steps: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            steps: 0,
+            max_steps,
+        }
     }
 
-    fn lookup_bvar(&self, mut ctx: usize, mut idx: u64) -> Result<(u64, usize), String> {
+    fn bump_step(&mut self) -> Result<(), String> {
+        self.steps = self.steps.saturating_add(1);
+        if self.steps > self.max_steps {
+            return Err(format!(
+                "Challenge export term decode step budget exceeded ({})",
+                self.max_steps
+            ));
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, val_eid: u64, ctx: usize) -> Result<usize, String> {
+        if self.entries.len() >= MAX_LET_ARENA_ENTRIES {
+            return Err(format!(
+                "LetArena entry limit exceeded ({MAX_LET_ARENA_ENTRIES})"
+            ));
+        }
+        self.entries.push((val_eid, ctx, ctx));
+        Ok(self.entries.len())
+    }
+
+    fn lookup_bvar(&mut self, mut ctx: usize, mut idx: u64) -> Result<(u64, usize), String> {
+        let mut hops = 0usize;
         while ctx > 0 {
+            self.bump_step()?;
+            hops += 1;
+            if hops > MAX_LET_STEPS {
+                return Err("Bvar lookup depth limit exceeded".into());
+            }
             let (val_eid, val_ctx, parent) = self.entries[ctx - 1];
             if idx == 0 {
                 return Ok((val_eid, val_ctx));
@@ -45,10 +84,11 @@ impl LetArena {
         mut ctx: usize,
     ) -> Result<(u64, usize), String> {
         for _ in 0..MAX_LET_STEPS {
+            self.bump_step()?;
             eid = unwrap_mdata(g, eid).ok_or("bad mdata")?;
             match g.exprs.get(&eid).ok_or("missing expr")?.kind {
                 ExprKind::Let(val, body) => {
-                    ctx = self.push(val, ctx);
+                    ctx = self.push(val, ctx)?;
                     eid = body;
                 }
                 ExprKind::Bvar(idx) => {
@@ -91,9 +131,9 @@ impl LetArena {
     }
 }
 
-/// Decodes a Lean `List` expression in O(N), transparently unwrapping `ExprKind::Let` /
-/// `ExprKind::Bvar` chunks emitted by Lean 4's `expandListLit` (>= 32 elements) as well as
-/// `List.append` and `HAppend.hAppend`.
+/// Decodes a Lean `List` expression with strict visit/step budgets, transparently unwrapping
+/// `ExprKind::Let` / `ExprKind::Bvar` chunks emitted by Lean 4's `expandListLit` (>= 32 elements)
+/// and `List.append`. Strictly rejects `HAppend.hAppend` (untrusted typeclass instance).
 fn lean_list_with_env(
     arena: &mut LetArena,
     g: &ParsedExportGraph,
@@ -101,10 +141,16 @@ fn lean_list_with_env(
     root_ctx: usize,
     max_len: usize,
 ) -> Result<Vec<(u64, usize)>, String> {
+    let max_steps = max_len.saturating_mul(4).saturating_add(4_096);
+    let mut steps = 0usize;
     let mut out = Vec::new();
     let mut stack = vec![(root_eid, root_ctx)];
     while let Some((mut eid, mut ctx)) = stack.pop() {
         loop {
+            steps = steps.saturating_add(1);
+            if steps > max_steps {
+                return Err(format!("list decode step limit exceeded ({max_steps})"));
+            }
             let (s, a) = arena.spine(g, eid, ctx)?;
             if seg_eq(&s, "List.nil") && a.len() == 1 {
                 break;
@@ -119,10 +165,6 @@ fn lean_list_with_env(
                 stack.push(a[2]);
                 eid = a[1].0;
                 ctx = a[1].1;
-            } else if seg_eq(&s, "HAppend.hAppend") && a.len() == 6 {
-                stack.push(a[5]);
-                eid = a[4].0;
-                ctx = a[4].1;
             } else {
                 return Err(format!("expected List, got '{}'", s.join(".")));
             }
@@ -150,28 +192,116 @@ fn sp_eq(g: &ParsedExportGraph, eid: u64, head: &str, ar: usize) -> Result<Vec<u
     }
     Ok(a)
 }
-fn lean_nat(g: &ParsedExportGraph, eid: u64) -> Result<u64, String> {
-    let u = unwrap_mdata(g, eid).ok_or("bad mdata")?;
-    if let ExprKind::NatLit(s) = &g.exprs.get(&u).ok_or("missing expr")?.kind {
-        return s.parse::<u64>().map_err(|_| "nat overflow".into());
-    }
-    let (s, a) = sp_any(g, u)?;
-    if seg_eq(&s, "Nat.zero") && a.is_empty() {
-        Ok(0)
-    } else if seg_eq(&s, "Nat.succ") && a.len() == 1 {
-        lean_nat(g, a[0])?
-            .checked_add(1)
-            .ok_or_else(|| "nat ovf".into())
-    } else if seg_eq(&s, "OfNat.ofNat") && a.len() == 3 && expr_is_const(g, a[0], "Nat") {
-        let n = lean_nat(g, a[1])?;
-        let ia = sp_eq(g, a[2], "instOfNatNat", 1)?;
-        if lean_nat(g, ia[0])? != n {
-            return Err("instOfNatNat mismatch".into());
+enum NatFrame {
+    Eval(u64, usize),
+    Add(u64),
+    CheckInstEq,
+}
+
+/// Iterative, step-bounded `Nat` decoder (zero recursion; cannot stack-overflow on deep
+/// `Nat.succ` or nested `OfNat.ofNat` chains). Strictly verifies canonical `instOfNatNat`.
+fn lean_nat_core(
+    mut arena: Option<&mut LetArena>,
+    g: &ParsedExportGraph,
+    root_eid: u64,
+    root_ctx: usize,
+) -> Result<u64, String> {
+    let mut work = vec![NatFrame::Eval(root_eid, root_ctx)];
+    let mut vals: Vec<u64> = Vec::new();
+    let mut steps = 0usize;
+    while let Some(frame) = work.pop() {
+        steps = steps.saturating_add(1);
+        if steps > MAX_NAT_STEPS {
+            return Err(format!(
+                "Nat decoding step limit exceeded ({MAX_NAT_STEPS})"
+            ));
         }
-        Ok(n)
-    } else {
-        Err(format!("invalid Nat term '{}'", s.join(".")))
+        match frame {
+            NatFrame::Add(k) => {
+                let v = vals.pop().ok_or("internal Nat eval underflow")?;
+                vals.push(v.checked_add(k).ok_or("nat ovf")?);
+            }
+            NatFrame::CheckInstEq => {
+                let inst_n = vals.pop().ok_or("internal Nat eval underflow")?;
+                let n = vals.pop().ok_or("internal Nat eval underflow")?;
+                if inst_n != n {
+                    return Err("instOfNatNat mismatch".into());
+                }
+                vals.push(n);
+            }
+            NatFrame::Eval(mut eid, mut ctx) => {
+                let mut succ_count = 0u64;
+                loop {
+                    let (u, cur_c) = match arena.as_deref_mut() {
+                        Some(a) => a.resolve(g, eid, ctx)?,
+                        None => (unwrap_mdata(g, eid).ok_or("bad mdata")?, 0),
+                    };
+                    if let ExprKind::NatLit(s) = &g.exprs.get(&u).ok_or("missing expr")?.kind {
+                        let v = s.parse::<u64>().map_err(|_| "nat overflow")?;
+                        vals.push(v.checked_add(succ_count).ok_or("nat ovf")?);
+                        break;
+                    }
+                    let (s, a): (Vec<String>, Vec<(u64, usize)>) = match arena.as_deref_mut() {
+                        Some(ar) => ar.spine(g, u, cur_c)?,
+                        None => {
+                            let (segs, raw_args) = sp_any(g, u)?;
+                            (segs, raw_args.into_iter().map(|x| (x, 0)).collect())
+                        }
+                    };
+                    if seg_eq(&s, "Nat.zero") && a.is_empty() {
+                        vals.push(succ_count);
+                        break;
+                    } else if seg_eq(&s, "Nat.succ") && a.len() == 1 {
+                        steps = steps.saturating_add(1);
+                        if steps > MAX_NAT_STEPS {
+                            return Err(format!(
+                                "Nat decoding step limit exceeded ({MAX_NAT_STEPS})"
+                            ));
+                        }
+                        succ_count = succ_count.checked_add(1).ok_or("nat ovf")?;
+                        eid = a[0].0;
+                        ctx = a[0].1;
+                    } else if seg_eq(&s, "OfNat.ofNat") && a.len() == 3 {
+                        let t0 = match arena.as_deref_mut() {
+                            Some(ar) => ar.resolve(g, a[0].0, a[0].1)?.0,
+                            None => a[0].0,
+                        };
+                        if !expr_is_const(g, t0, "Nat") {
+                            return Err(format!("invalid Nat term '{}'", s.join(".")));
+                        }
+                        let (is, ia): (Vec<String>, Vec<(u64, usize)>) = match arena.as_deref_mut()
+                        {
+                            Some(ar) => ar.spine(g, a[2].0, a[2].1)?,
+                            None => {
+                                let (segs, raw_args) = sp_any(g, a[2].0)?;
+                                (segs, raw_args.into_iter().map(|x| (x, 0)).collect())
+                            }
+                        };
+                        if !seg_eq(&is, "instOfNatNat") || ia.len() != 1 {
+                            return Err("instOfNatNat mismatch".into());
+                        }
+                        if succ_count > 0 {
+                            work.push(NatFrame::Add(succ_count));
+                        }
+                        work.push(NatFrame::CheckInstEq);
+                        work.push(NatFrame::Eval(ia[0].0, ia[0].1));
+                        work.push(NatFrame::Eval(a[1].0, a[1].1));
+                        break;
+                    } else {
+                        return Err(format!("invalid Nat term '{}'", s.join(".")));
+                    }
+                }
+            }
+        }
     }
+    if vals.len() != 1 {
+        return Err("internal Nat eval stack imbalance".into());
+    }
+    Ok(vals[0])
+}
+
+fn lean_nat(g: &ParsedExportGraph, eid: u64) -> Result<u64, String> {
+    lean_nat_core(None, g, eid, 0)
 }
 fn lean_i64(g: &ParsedExportGraph, eid: u64) -> Result<i64, String> {
     let (s, a) = sp_any(g, eid)?;
@@ -200,7 +330,12 @@ fn lean_i64(g: &ParsedExportGraph, eid: u64) -> Result<i64, String> {
     {
         let (is, ia) = sp_any(g, a[2])?;
         let n = if seg_eq(&is, "OfNat.ofNat") && ia.len() == 3 && expr_is_const(g, ia[0], "Int") {
-            lean_nat(g, ia[1])?
+            let n = lean_nat(g, ia[1])?;
+            let inst_a = sp_eq(g, ia[2], "instOfNat", 1)?;
+            if lean_nat(g, inst_a[0])? != n {
+                return Err("Int instOfNat mismatch".into());
+            }
+            n
         } else if seg_eq(&is, "Int.ofNat") && ia.len() == 1 {
             lean_nat(g, ia[0])?
         } else {
@@ -236,7 +371,7 @@ fn lean_str(g: &ParsedExportGraph, eid: u64) -> Result<&str, String> {
     }
 }
 fn lean_list(g: &ParsedExportGraph, eid: u64) -> Result<Vec<u64>, String> {
-    let mut arena = LetArena::default();
+    let mut arena = LetArena::with_budget(4_096usize.saturating_mul(64).saturating_add(32_768));
     let items = lean_list_with_env(&mut arena, g, eid, 0, 4096)?;
     items
         .into_iter()
@@ -270,34 +405,7 @@ fn lean_nat_env(
     eid: u64,
     ctx: usize,
 ) -> Result<u64, String> {
-    let (u, c) = arena.resolve(g, eid, ctx)?;
-    if let ExprKind::NatLit(s) = &g.exprs.get(&u).ok_or("missing expr")?.kind {
-        return s.parse::<u64>().map_err(|_| "nat overflow".into());
-    }
-    let (s, a) = arena.spine(g, u, c)?;
-    if seg_eq(&s, "Nat.zero") && a.is_empty() {
-        Ok(0)
-    } else if seg_eq(&s, "Nat.succ") && a.len() == 1 {
-        lean_nat_env(arena, g, a[0].0, a[0].1)?
-            .checked_add(1)
-            .ok_or_else(|| "nat ovf".into())
-    } else if seg_eq(&s, "OfNat.ofNat") && a.len() == 3 {
-        let (t0, _) = arena.resolve(g, a[0].0, a[0].1)?;
-        if !expr_is_const(g, t0, "Nat") {
-            return Err(format!("invalid Nat term '{}'", s.join(".")));
-        }
-        let n = lean_nat_env(arena, g, a[1].0, a[1].1)?;
-        let (is, ia) = arena.spine(g, a[2].0, a[2].1)?;
-        if !seg_eq(&is, "instOfNatNat") || ia.len() != 1 {
-            return Err("instOfNatNat mismatch".into());
-        }
-        if lean_nat_env(arena, g, ia[0].0, ia[0].1)? != n {
-            return Err("instOfNatNat mismatch".into());
-        }
-        Ok(n)
-    } else {
-        Err(format!("invalid Nat term '{}'", s.join(".")))
-    }
+    lean_nat_core(Some(arena), g, eid, ctx)
 }
 
 fn lean_u32_bitvec_env(
@@ -337,7 +445,8 @@ fn lean_u32_bitvec_env(
 }
 
 pub fn lean_words_list(g: &ParsedExportGraph, eid: u64) -> Result<Vec<u32>, String> {
-    let mut arena = LetArena::default();
+    let mut arena =
+        LetArena::with_budget(MAX_LIST_DECODE.saturating_mul(64).saturating_add(32_768));
     let items = lean_list_with_env(&mut arena, g, eid, 0, MAX_LIST_DECODE)?;
     items
         .into_iter()
@@ -853,7 +962,11 @@ fn lean_u8(g: &ParsedExportGraph, eid: u64) -> Result<u8, String> {
 /// `WrelaCore.Grammar.asciiBytes <StrLit>` (compact single-node ASCII literal) or an explicit
 /// `List UInt8` cons-chain up to `CANON_MAX_BYTES`.
 pub fn lean_canon_bytes(g: &ParsedExportGraph, eid: u64) -> Result<Vec<u8>, String> {
-    let mut arena = LetArena::default();
+    let mut arena = LetArena::with_budget(
+        wrela_admit::canon_roundtrip::CANON_MAX_BYTES
+            .saturating_mul(64)
+            .saturating_add(32_768),
+    );
     let (s, a) = arena.spine(g, eid, 0)?;
     if seg_eq(&s, "WrelaCore.Grammar.asciiBytes") && a.len() == 1 {
         let (u, _) = arena.resolve(g, a[0].0, a[0].1)?;
@@ -991,5 +1104,178 @@ mod tests {
 
         let decoded = lean_words_list(&g, acc).expect("150-word Let-split list must decode");
         assert_eq!(decoded, words);
+    }
+
+    #[test]
+    fn lean_list_rejects_happend_mk_constraint_drop_exploit() {
+        let mut g = ParsedExportGraph::default();
+        add_name(&mut g, 1, &["HAppend", "hAppend"]);
+        add_name(&mut g, 2, &["HAppend", "mk"]);
+        add_name(&mut g, 3, &["List", "nil"]);
+        add_name(&mut g, 4, &["List", "cons"]);
+        add_name(&mut g, 5, &["Prod", "mk"]);
+        add_name(&mut g, 6, &["List"]);
+        add_name(&mut g, 7, &["String"]);
+        let mut next = 10u64;
+        let c_happend = add_expr(&mut g, &mut next, ExprKind::Const(1));
+        let c_happend_mk = add_expr(&mut g, &mut next, ExprKind::Const(2));
+        let c_nil = add_expr(&mut g, &mut next, ExprKind::Const(3));
+        let c_cons = add_expr(&mut g, &mut next, ExprKind::Const(4));
+        let c_prod = add_expr(&mut g, &mut next, ExprKind::Const(5));
+        let c_ty = add_expr(&mut g, &mut next, ExprKind::Const(6));
+        let c_str = add_expr(&mut g, &mut next, ExprKind::Const(7));
+
+        let nil_e = mk_app(&mut g, &mut next, c_nil, c_ty);
+        let k_s = add_expr(&mut g, &mut next, ExprKind::StrLit("max_code_words".into()));
+        let v_s = add_expr(&mut g, &mut next, ExprKind::StrLit("1".into()));
+        let p1 = mk_app(&mut g, &mut next, c_prod, c_str);
+        let p2 = mk_app(&mut g, &mut next, p1, c_str);
+        let p3 = mk_app(&mut g, &mut next, p2, k_s);
+        let kv = mk_app(&mut g, &mut next, p3, v_s);
+        let l1 = mk_app(&mut g, &mut next, c_cons, c_ty);
+        let l2 = mk_app(&mut g, &mut next, l1, kv);
+        let single = mk_app(&mut g, &mut next, l2, nil_e);
+
+        // Forged typeclass instance: HAppend.mk (fun _ _ => [])
+        let fake_fn = add_expr(&mut g, &mut next, ExprKind::Other);
+        let fake_inst = mk_app(&mut g, &mut next, c_happend_mk, fake_fn);
+
+        // @HAppend.hAppend T T T (HAppend.mk (fun _ _ => [])) [("max_code_words", "1")] []
+        let mut h = mk_app(&mut g, &mut next, c_happend, c_ty);
+        h = mk_app(&mut g, &mut next, h, c_ty);
+        h = mk_app(&mut g, &mut next, h, c_ty);
+        h = mk_app(&mut g, &mut next, h, fake_inst);
+        h = mk_app(&mut g, &mut next, h, single);
+        h = mk_app(&mut g, &mut next, h, nil_e);
+
+        let err = lean_list(&g, h).expect_err("HAppend.hAppend MUST be rejected fail-closed");
+        assert!(
+            err.contains("HAppend.hAppend"),
+            "expected HAppend.hAppend rejection, got: {err}"
+        );
+    }
+
+    #[test]
+    fn lean_i64_rejects_forged_ofnat_mk_under_neg_and_accepts_canonical() {
+        let mut g = ParsedExportGraph::default();
+        add_name(&mut g, 1, &["Neg", "neg"]);
+        add_name(&mut g, 2, &["Int"]);
+        add_name(&mut g, 3, &["Int", "instNegInt"]);
+        add_name(&mut g, 4, &["OfNat", "ofNat"]);
+        add_name(&mut g, 5, &["OfNat", "mk"]);
+        add_name(&mut g, 6, &["instOfNat"]);
+        let mut next = 10u64;
+        let c_neg = add_expr(&mut g, &mut next, ExprKind::Const(1));
+        let c_int = add_expr(&mut g, &mut next, ExprKind::Const(2));
+        let c_inst_neg = add_expr(&mut g, &mut next, ExprKind::Const(3));
+        let c_ofnat = add_expr(&mut g, &mut next, ExprKind::Const(4));
+        let c_ofnat_mk = add_expr(&mut g, &mut next, ExprKind::Const(5));
+        let c_inst_ofnat = add_expr(&mut g, &mut next, ExprKind::Const(6));
+
+        let n5 = add_expr(&mut g, &mut next, ExprKind::NatLit("5".into()));
+        let n0 = add_expr(&mut g, &mut next, ExprKind::NatLit("0".into()));
+
+        // Forged: Neg.neg Int Int.instNegInt (@OfNat.ofNat Int 5 (OfNat.mk 0))
+        let forged_inst = mk_app(&mut g, &mut next, c_ofnat_mk, n0);
+        let f1 = mk_app(&mut g, &mut next, c_ofnat, c_int);
+        let f2 = mk_app(&mut g, &mut next, f1, n5);
+        let forged_inner = mk_app(&mut g, &mut next, f2, forged_inst);
+        let n1 = mk_app(&mut g, &mut next, c_neg, c_int);
+        let n2 = mk_app(&mut g, &mut next, n1, c_inst_neg);
+        let forged_neg = mk_app(&mut g, &mut next, n2, forged_inner);
+
+        let err = lean_i64(&g, forged_neg)
+            .expect_err("Neg.neg (@OfNat.ofNat Int 5 (OfNat.mk 0)) MUST be rejected");
+        assert!(
+            err.contains("instOfNat"),
+            "expected instOfNat rejection, got: {err}"
+        );
+
+        // Mismatched canonical instance: Neg.neg (@OfNat.ofNat Int 5 (instOfNat 0))
+        let bad_canon_inst = mk_app(&mut g, &mut next, c_inst_ofnat, n0);
+        let m1 = mk_app(&mut g, &mut next, c_ofnat, c_int);
+        let m2 = mk_app(&mut g, &mut next, m1, n5);
+        let m_inner = mk_app(&mut g, &mut next, m2, bad_canon_inst);
+        let m_neg = mk_app(&mut g, &mut next, n2, m_inner);
+        assert!(lean_i64(&g, m_neg).is_err());
+
+        // Canonical valid: Neg.neg Int Int.instNegInt (@OfNat.ofNat Int 5 (instOfNat 5)) -> -5
+        let good_inst = mk_app(&mut g, &mut next, c_inst_ofnat, n5);
+        let g1 = mk_app(&mut g, &mut next, c_ofnat, c_int);
+        let g2 = mk_app(&mut g, &mut next, g1, n5);
+        let g_inner = mk_app(&mut g, &mut next, g2, good_inst);
+        let good_neg = mk_app(&mut g, &mut next, n2, g_inner);
+        assert_eq!(lean_i64(&g, good_neg).unwrap(), -5);
+
+        // Canonical valid i64::MIN: Neg.neg (@OfNat.ofNat Int 9223372036854775808 (instOfNat 9223372036854775808))
+        let nmin = add_expr(
+            &mut g,
+            &mut next,
+            ExprKind::NatLit(((i64::MAX as u64) + 1).to_string()),
+        );
+        let min_inst = mk_app(&mut g, &mut next, c_inst_ofnat, nmin);
+        let mn1 = mk_app(&mut g, &mut next, c_ofnat, c_int);
+        let mn2 = mk_app(&mut g, &mut next, mn1, nmin);
+        let mn_inner = mk_app(&mut g, &mut next, mn2, min_inst);
+        let min_neg = mk_app(&mut g, &mut next, n2, mn_inner);
+        assert_eq!(lean_i64(&g, min_neg).unwrap(), i64::MIN);
+    }
+
+    #[test]
+    fn lean_list_rejects_32_level_let_list_append_dag_bomb_fast() {
+        let mut g = ParsedExportGraph::default();
+        add_name(&mut g, 1, &["List", "nil"]);
+        add_name(&mut g, 2, &["List", "append"]);
+        add_name(&mut g, 3, &["Nat"]);
+        let mut next = 10u64;
+        let c_nil = add_expr(&mut g, &mut next, ExprKind::Const(1));
+        let c_append = add_expr(&mut g, &mut next, ExprKind::Const(2));
+        let c_ty = add_expr(&mut g, &mut next, ExprKind::Const(3));
+
+        // Build: let x0 := []; let x1 := List.append x0 x0; ...; let x32 := List.append x31 x31; x32
+        // (2^32 visits if unbounded, with 0 list elements!)
+        let bvar0 = add_expr(&mut g, &mut next, ExprKind::Bvar(0));
+        let mut body = bvar0;
+        for _ in 0..32 {
+            let b0 = add_expr(&mut g, &mut next, ExprKind::Bvar(0));
+            let a1 = mk_app(&mut g, &mut next, c_append, c_ty);
+            let a2 = mk_app(&mut g, &mut next, a1, b0);
+            let val = mk_app(&mut g, &mut next, a2, b0);
+            body = add_expr(&mut g, &mut next, ExprKind::Let(val, body));
+        }
+        let nil_e = mk_app(&mut g, &mut next, c_nil, c_ty);
+        let bomb = add_expr(&mut g, &mut next, ExprKind::Let(nil_e, body));
+
+        let t0 = std::time::Instant::now();
+        let err = lean_list(&g, bomb)
+            .expect_err("32-level Let + List.append DAG bomb MUST fail closed on budget");
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "DAG bomb took too long ({elapsed:?})"
+        );
+        assert!(
+            err.contains("step limit") || err.contains("budget") || err.contains("LetArena"),
+            "expected budget exhaustion error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn lean_nat_rejects_deep_succ_chain_iteratively_without_stack_overflow() {
+        let mut g = ParsedExportGraph::default();
+        add_name(&mut g, 1, &["Nat", "zero"]);
+        add_name(&mut g, 2, &["Nat", "succ"]);
+        let mut next = 10u64;
+        let mut cur = add_expr(&mut g, &mut next, ExprKind::Const(1));
+        let c_succ = add_expr(&mut g, &mut next, ExprKind::Const(2));
+        for _ in 0..20_000 {
+            cur = mk_app(&mut g, &mut next, c_succ, cur);
+        }
+        let err1 = lean_nat(&g, cur).expect_err("20k Nat.succ chain MUST fail closed");
+        assert!(err1.contains("Nat decoding step limit"), "got: {err1}");
+        let mut arena = LetArena::default();
+        let err2 =
+            lean_nat_env(&mut arena, &g, cur, 0).expect_err("20k Nat.succ chain MUST fail closed");
+        assert!(err2.contains("Nat decoding step limit"), "got: {err2}");
     }
 }

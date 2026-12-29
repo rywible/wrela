@@ -431,7 +431,7 @@ pub enum CanonBehavior {
 
 impl CanonBehavior {
     /// Authoritative `(min_n, max_n)` size envelope matching
-    /// `WrelaCore.Core.CanonicalV4.TotalCorrectRv64` and `WrelaCore.Semantics.pureInputSize`.
+    /// `WrelaCore.Core.Canonical.TotalCorrectRv64` and `WrelaCore.Semantics.pureInputSize`.
     pub fn required_size_range(&self) -> (u64, u64) {
         match self {
             Self::Pure(p) => {
@@ -528,7 +528,7 @@ fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
-/// Strict printable-ASCII Canonical lexer mirroring `WrelaCore.Core.CanonicalV4.lexCanon`.
+/// Strict printable-ASCII Canonical lexer mirroring `WrelaCore.Core.Canonical.lexCanon`.
 pub fn lex_canon(src: &[u8]) -> Result<Vec<CanonTok>, CanonError> {
     if src.len() > CANON_MAX_BYTES {
         return Err(CanonError::Oversize {

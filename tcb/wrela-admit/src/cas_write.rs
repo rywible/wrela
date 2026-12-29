@@ -49,6 +49,11 @@ pub struct AppAdmissionOutcome {
     pub promoted_head_record: Option<Digest>,
     pub was_genesis: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefutationAdmissionOutcome {
+    pub receipt_id: Digest,
+    pub record_digest: Digest,
+}
 fn ensure_layout(cas: &CasStore) -> Result<(), CasError> {
     for d in [
         cas.objects_dir(),
@@ -432,6 +437,40 @@ fn admit_simple(
             reason,
         )?,
     ))
+}
+pub fn admit_verified_refutation(
+    cas: &CasStore,
+    r: &AdmissionReceipt,
+    blobs: &[&[u8]],
+    reason: impl Into<String>,
+) -> Result<RefutationAdmissionOutcome, CasError> {
+    let l = cas.lock_exclusive()?;
+    let bid = r
+        .body
+        .behavior_id
+        .ok_or_else(|| CasError::InvalidInput("RefutationAdmission missing behavior_id".into()))?;
+    if r.body.kind != ReceiptKind::RefutationAdmission
+        || r.body.spec_digest.is_none()
+        || r.body.challenge_export_digest.is_none()
+        || r.body.proof_export_digest.is_none()
+    {
+        return Err(CasError::InvalidInput("invalid RefutationAdmission".into()));
+    }
+    let (receipt_id, record_digest) = admit_simple(
+        cas,
+        &l,
+        &HeadSlot::Refutation(bid),
+        r,
+        blobs,
+        false,
+        |x| x.body.behavior_id == Some(bid),
+        Some(bid),
+        reason,
+    )?;
+    Ok(RefutationAdmissionOutcome {
+        receipt_id,
+        record_digest,
+    })
 }
 pub fn admit_verified_checker(
     cas: &CasStore,

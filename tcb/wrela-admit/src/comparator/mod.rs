@@ -25,14 +25,14 @@ use wrela_admit::kernel_id::{
 use wrela_admit::sha256::{Digest, Hasher, ct_eq_digest, hmac_sha256, sha256};
 pub mod inspect;
 pub(crate) use self::inspect::AuthoredBinding;
-use self::inspect::verify_challenge_export;
 pub use self::inspect::{
     check_challenge_source_forbidden_constructs, check_solution_source_forbidden_constructs,
     check_stdlib_source_forbidden_constructs, export_references_any_const_from_roots,
     inspect_stdlib_module_sandboxed, validate_admit_challenge_source,
-    validate_authored_admit_challenge_source, validate_stdlib_module_name,
-    verify_export_axioms_permitted,
+    validate_authored_admit_challenge_source, validate_refute_challenge_source,
+    validate_stdlib_module_name, verify_export_axioms_permitted,
 };
+use self::inspect::{verify_challenge_export, verify_refute_challenge_export};
 #[derive(Clone, Copy)]
 pub(crate) enum ChallengeCheck<'a> {
     None,
@@ -44,6 +44,9 @@ pub(crate) enum ChallengeCheck<'a> {
         min_n: u64,
         max_n: u64,
         authored: Option<&'a AuthoredBinding<'a>>,
+    },
+    Refute {
+        beh: &'a CanonBehavior,
     },
 }
 pub const DEFAULT_SANDBOX_TIMEOUT: Duration = Duration::from_secs(120);
@@ -2431,6 +2434,7 @@ pub(crate) fn verify_challenge_and_solution_impl(
                     max_n,
                     authored,
                 } => verify_challenge_export(&exp, beh, dep, words, cost, min_n, max_n, authored)?,
+                ChallengeCheck::Refute { beh } => verify_refute_challenge_export(&exp, beh)?,
             }
             Ok(exp)
         });

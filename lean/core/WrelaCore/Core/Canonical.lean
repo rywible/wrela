@@ -1986,6 +1986,22 @@ def NonVacuous (beh : CanonBehavior) (childMap : CanonChildMap := []) : Prop :=
   | other =>
     NonVacuousContract (toTransitionContract other childMap)
 
+/-- Canonical RV64 refutation obligation (`SpecImpossibleRv64`):
+    no RV64 program and cost bound can satisfy `TotalCorrectRv64` for `beh` on `frame`. -/
+def SpecImpossibleRv64 (frame : RelocatableFrame) (beh : CanonBehavior)
+    (childMap : CanonChildMap := []) : Prop :=
+  ∀ (words : List InstWord) (bound : CostBound),
+    ¬ TotalCorrectRv64 frame beh words bound childMap
+
+/-- Mutual exclusion: a canonical behavior cannot simultaneously admit an RV64 binary and a refutation. -/
+theorem totalCorrect_and_specImpossible_exclusive
+    (frame : RelocatableFrame) (beh : CanonBehavior)
+    (words : List InstWord) (bound : CostBound)
+    (childMap : CanonChildMap := []) :
+    TotalCorrectRv64 frame beh words bound childMap →
+    SpecImpossibleRv64 frame beh childMap →
+    False := fun hOk hImp => hImp words bound hOk
+
 /-! ============================================================================
     9. Proved Separation, Invariance & Soundness Theorems (Zero `sorry`)
     ============================================================================ -/

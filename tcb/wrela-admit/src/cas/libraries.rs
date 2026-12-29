@@ -576,7 +576,7 @@ impl SpecStdlibPackageEntry {
     }
 }
 
-/// Curated spec package manifest (`wrela.spec_stdlib_manifest.v1`, `.cas/heads/stdlib`).
+/// Curated spec package manifest (`wrela.spec_stdlib_manifest`, `.cas/heads/stdlib`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecStdlibManifest {
     pub schema_version: u64,

@@ -1014,6 +1014,39 @@ pub fn validate_authored_admit_challenge_source(
     }
     Ok(())
 }
+pub fn validate_refute_challenge_source(ch_lean: &str) -> Result<(), ComparatorError> {
+    let d = parse_strict_challenge_decls(
+        ch_lean,
+        &[("def", "canonicalBehavior"), ("theorem", "spec_impossible")],
+    )?;
+    if norm_ws(&d["canonicalBehavior"].0) != "WrelaCore.Core.Canonical.CanonBehavior" {
+        return Err(ComparatorError::InvalidInput(
+            "refute Challenge.lean 'canonicalBehavior' must have type WrelaCore.Core.Canonical.CanonBehavior".into(),
+        ));
+    }
+    if has_id(
+        &strip_lean_comments_ex(&d["canonicalBehavior"].1, true, true)?,
+        "sorry",
+    ) {
+        return Err(ComparatorError::InvalidInput(
+            "refute Challenge.lean 'canonicalBehavior' forbids 'sorry' in body".into(),
+        ));
+    }
+    let (imp_t, imp_b) = &d["spec_impossible"];
+    if !is_sorry_body(imp_b) {
+        return Err(ComparatorError::InvalidInput(
+            "refute Challenge.lean 'spec_impossible' must have body ':= sorry'".into(),
+        ));
+    }
+    if !starts_pred(imp_t, "WrelaCore.Core.Canonical.SpecImpossibleRv64")
+        || !has_id(imp_t, "canonicalBehavior")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "refute Challenge.lean 'spec_impossible' must apply WrelaCore.Core.Canonical.SpecImpossibleRv64 to canonicalBehavior".into(),
+        ));
+    }
+    Ok(())
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectedStdlibModule {
     pub const_names: Vec<String>,
@@ -1725,6 +1758,47 @@ pub(crate) fn verify_challenge_export(
                 "exported Challenge 'depTlv' does not match exact --deploy-tlv bytes".into(),
             ));
         }
+    }
+    Ok(())
+}
+pub(crate) fn verify_refute_challenge_export(
+    ch_export: &[u8],
+    beh: &CanonBehavior,
+) -> Result<(), ComparatorError> {
+    let g = parse_export_ndjson_graph(ch_export, false)?;
+    expect_arg_const(
+        &g,
+        decl_ty(&g, "canonicalBehavior")?,
+        "canonicalBehavior(type)",
+        "WrelaCore.Core.Canonical.CanonBehavior",
+    )?;
+    let decoded_beh = lean_canon_behavior(&g, decl_val(&g, "canonicalBehavior")?)
+        .map_err(ComparatorError::InvalidInput)?;
+    if &decoded_beh != beh {
+        return Err(ComparatorError::InvalidInput(
+            "exported refute Challenge 'canonicalBehavior' does not match verified behavior TLV"
+                .into(),
+        ));
+    }
+    let sp = expect_spine(
+        &g,
+        decl_ty(&g, "spec_impossible")?,
+        "spec_impossible",
+        "WrelaCore.Core.Canonical.SpecImpossibleRv64",
+        3,
+    )?;
+    expect_arg_const(
+        &g,
+        sp[0],
+        "spec_impossible(frame)",
+        "WrelaCore.Constitution.standardFrame",
+    )?;
+    expect_arg_const(&g, sp[1], "spec_impossible(beh)", "canonicalBehavior")?;
+    if !lean_canon_is_empty_list(&g, sp[2]).map_err(ComparatorError::InvalidInput)? {
+        return Err(ComparatorError::InvalidInput(
+            "exported refute Challenge 'spec_impossible' must use empty childMap for standalone canonical refutation"
+                .into(),
+        ));
     }
     Ok(())
 }
