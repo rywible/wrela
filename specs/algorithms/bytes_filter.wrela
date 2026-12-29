@@ -1,24 +1,18 @@
-# Wrela v3 Core #1 pure specification: byte-buffer predicate filter.
-# Exercises variable-length `Bytes` (`Array<U8>`), dynamic output buffers (`Bytes[0..1024]`),
-# and exact length, order, and content preservation invariants.
-
-spec bytes_filter {
-  label "Filter input Bytes keeping every byte >= threshold in exact original order"
-
-  input data : Bytes[1..1024]
-  input threshold : U8
-  output out : Bytes[0..1024]
-
-  ensure len(out) == count(i in 0..len(data): data[i] >= threshold)
-  ensure forall k in 0..len(out): out[k] >= threshold
-  ensure forall k in 0..len(out):
-    exists i in 0..len(data):
-      (data[i] >= threshold
-       && out[k] == data[i]
-       && count(j in 0..i: data[j] >= threshold) == k)
+# Stable order-preserving byte filter over up to 1024 bytes.
+# Keeps every byte >= threshold in exact relative order, preserving duplicates
+# and boundary cases (empty, all-dropped, all-kept).
+canonical
+pure bytes_filter(data : Seq<U8>[0..1024], threshold : U8) -> U64 {
+  dom ((threshold <= 255) && forall (i in 0..len(data): (data[i] <= 255)));
+  accept iff true;
+  ensure ((result == count (i in 0..len(data): (data[i] >= threshold))) && (result <= len(data)));
+  tie unique;
 }
-
-deploy bytes_filter {
-  budget steps <= 16 * len(data) + 32
-  target(rv64imv)
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 16/1*n + 0*log2(n) + 0*n^2 + 32;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
 }

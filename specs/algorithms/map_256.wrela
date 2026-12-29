@@ -1,0 +1,18 @@
+# Bounded 256-entry canonical sorted keyed map supporting lookup (op == 0)
+# and insert/replace (op == 1) with strict capacity rejection at entry 257.
+# Preserves strictly ascending unique keys and closed-map frame invariants.
+canonical
+pure map_256(keys : Seq<U64>[0..256], vals : Seq<U64>[0..256], op : U64, key : U64, val : U64) -> U64 {
+  dom ((len(keys) == len(vals)) && ((op <= 1) && if ((len(keys) <= 1)) then (true) else (forall (i in 0..(len(keys) - 1): (keys[i] < keys[(i + 1)])))));
+  accept iff if ((op == 0)) then (exists (i in 0..len(keys): (keys[i] == key))) else (((len(keys) < 256) || exists (i in 0..len(keys): (keys[i] == key))));
+  ensure if ((op == 0)) then (exists (i in 0..len(keys): ((keys[i] == key) && (result == vals[i])))) else (if (exists (i in 0..len(keys): (keys[i] == key))) then ((result == len(keys))) else ((result == (len(keys) + 1))));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 24/1*n + 0*log2(n) + 0*n^2 + 96;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

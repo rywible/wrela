@@ -1,0 +1,19 @@
+# Bounded rose-tree preorder validator and deterministic structural sum fold.
+# Encodes a canonical preorder tree of 1..64 nodes as parallel (arities, vals)
+# sequences, accepting iff the preorder stream is structurally balanced (no
+# truncation or trailing tokens) and returning the exact structural fold sum.
+canonical
+pure bounded_tree_fold(arities : Seq<U64>[1..64], vals : Seq<U64>[1..64]) -> U64 {
+  dom ((len(arities) == len(vals)) && (forall (i in 0..len(arities): (arities[i] <= 64)) && forall (i in 0..len(vals): (vals[i] <= 1000000))));
+  accept iff (((sum (i in 0..len(arities): arities[i]) + 1) == len(arities)) && forall (k in 0..len(arities): (sum (j in 0..k: arities[j]) >= k)));
+  ensure (result == sum (i in 0..len(vals): vals[i]));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 24/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

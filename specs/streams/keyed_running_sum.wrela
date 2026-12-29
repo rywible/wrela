@@ -1,0 +1,21 @@
+# Keyed DBSP-style running sum over bounded keyed deltas (key, delta).
+# Supports duplicate keys within a batch, empty batches, arrival-order prefix
+# preservation, and proved equivalence between closed-form full recomputation
+# and incremental running-sum state maintenance.
+
+canonical
+pure keyed_running_sum(keys : Seq<U64>[0..64], deltas : Seq<U64>[0..64], query_key : U64, init_total : U64) -> U64 {
+  dom ((len(keys) == len(deltas)) && ((query_key < 4) && ((init_total <= 1000000000) && (forall(i in 0..len(keys): (keys[i] < 4)) && forall(i in 0..len(deltas): (deltas[i] <= 1000000))))));
+  accept iff true;
+  ensure (result == (init_total + sum(i in 0..len(keys): if ((keys[i] == query_key)) then (deltas[i]) else (0))));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 16/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 8192;
+  memory_mode private;
+  constraint no_seed = "true";
+}

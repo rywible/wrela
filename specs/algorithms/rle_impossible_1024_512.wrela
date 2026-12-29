@@ -1,0 +1,18 @@
+# Bounded run-length codec requiring at most 512 runs for all inputs up to 1024 bytes.
+# Mandatory negative regression: mathematically impossible because the 513-byte
+# alternating sequence [0, 1, 0, 1, ..., 0] requires strictly 513 > 512 runs.
+canonical
+pure rle_impossible_1024_512(raw : Seq<U8>[0..1024]) -> U64 {
+  dom forall (i in 0..len(raw): (raw[i] <= 255));
+  accept iff true;
+  ensure ((result <= 512) && if ((len(raw) == 0)) then ((result == 0)) else ((result >= (1 + count (i in 0..(len(raw) - 1): (raw[i] != raw[(i + 1)]))))));
+  tie smallest;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 24/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

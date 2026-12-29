@@ -6,13 +6,14 @@
 #       WrelaCI.Roundtrip differential parity against Tier 0A canon_roundtrip;
 #       live 6-kernel canonical RV64 admission + 14 adversarial rejections;
 #       live 6-kernel certified elaboration + 9 adversarial rejections.
-#   - core-distilled (lean-core-oracle, workspace-ci, canonical-stdlib):
+#   - core-distilled (lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled):
 #       WrelaCore/WrelaTargets/WrelaCI/rv64_diff_runner build + WrelaCI.All
 #       axiom audit + 89-op RV64IM+Zbb+RVV+A+Zkr QEMU differential oracle;
 #       Rust workspace clippy (-D warnings) + full workspace tests + Z3 Intent
 #       Engine self-test; kernel-id/capabilities/check-spec/expand, curated
 #       6-package stdlib install & resolve, live canonical admission into fresh
-#       .cas/, pure-verified layout, and tamper/recovery defense.
+#       .cas/, pure-verified layout, and tamper/recovery defense; full 14-target
+#       canonical RV64IM corpus (13 live 6-kernel admissions + 1 refutation).
 #   - runtime        (runtime-core):
 #       Tier 1 wrela-serve-core, OS-isolated sidecars (wrela-telemetryd,
 #       wrela-shadowd, wrela-adapterd), wrela-dst, and wrela-obs verification
@@ -95,14 +96,15 @@ Options:
   --suite <SUITE>      Select verification suite (default: all):
                          all            Run all suites (roundtrip, core-distilled, runtime, targets)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
-                         core-distilled lean-core-oracle, workspace-ci, canonical-stdlib
+                         core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
                          runtime        runtime-core (wrela-serve-core, sidecars, dst, obs)
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
-                         runtime-core, baremetal-qemu, sechw-uc-nvme, exotic-targets
+                         corpus-distilled, runtime-core, baremetal-qemu,
+                         sechw-uc-nvme, exotic-targets
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -192,6 +194,7 @@ ALL_PILLAR_ORDER=(
   lean-core-oracle
   workspace-ci
   canonical-stdlib
+  corpus-distilled
   runtime-core
   baremetal-qemu
   sechw-uc-nvme
@@ -229,7 +232,7 @@ else
       for p in roundtrip-parity canonical-admit certified-elab; do RUN_PILLAR["$p"]=1; done
       ;;
     core-distilled)
-      for p in lean-core-oracle workspace-ci canonical-stdlib; do RUN_PILLAR["$p"]=1; done
+      for p in lean-core-oracle workspace-ci canonical-stdlib corpus-distilled; do RUN_PILLAR["$p"]=1; done
       ;;
     runtime)
       RUN_PILLAR["runtime-core"]=1
@@ -564,7 +567,7 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib baremetal-qemu sechw-uc-nvme exotic-targets; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
@@ -578,7 +581,7 @@ if any_pillar_selected lean-core-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib runtime-core; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -639,7 +642,7 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled; then
   T_WARM=$(date +%s)
   warm_tcb_olean_manifests \
     "WrelaCore.Constitution.Bridge" \
@@ -1078,6 +1081,19 @@ PY
   echo "  Pillar canonical-stdlib complete (${secs}s)"
 }
 
+run_corpus_distilled_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR corpus-distilled: 14-Target Canonical RV64IM Corpus (13 Live 6-Kernel Admits + 1 Refutation)"
+  python3 "$REPO_ROOT/scripts/verify_corpus_distilled.py" \
+    --wrela "$WRELA" \
+    --wrela-admit "$WRELA_ADMIT" \
+    --jobs "${CORPUS_INNER_JOBS:-$WRELA_INNER_JOBS}"
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "corpus-distilled" "core-distilled" "14-target RV64 corpus (13 admits + 1 refute)" "PASS" "$secs"
+  echo "  Pillar corpus-distilled complete (${secs}s)"
+}
+
 run_runtime_core_job() {
   local t0
   t0=$(date +%s)
@@ -1167,39 +1183,71 @@ if (( _POOL_COUNT > 0 )); then
     _HOST_CPUS="$(nproc 2>/dev/null || echo 4)"
   fi
   _HEAVY_COUNT=0
-  for _hp in sechw-uc-nvme exotic-targets; do
+  for _hp in corpus-distilled sechw-uc-nvme exotic-targets; do
     if should_run_pillar "$_hp"; then _HEAVY_COUNT=$((_HEAVY_COUNT + 1)); fi
   done
   if (( _POOL_COUNT >= 6 )); then
     WRELA_INNER_JOBS=$(( JOBS >= 12 ? 3 : 2 ))
+    CORPUS_INNER_JOBS=2
   elif (( _HEAVY_COUNT >= 2 )); then
     WRELA_INNER_JOBS=$(( JOBS >= 12 ? 4 : (JOBS >= 6 ? 3 : 2) ))
+    CORPUS_INNER_JOBS=$(( JOBS >= 4 ? 3 : JOBS ))
+  elif (( _POOL_COUNT > 1 )); then
+    _MAX_SINGLE=$(( _HOST_CPUS / 2 ))
+    (( _MAX_SINGLE < 2 )) && _MAX_SINGLE=2
+    (( _MAX_SINGLE > 16 )) && _MAX_SINGLE=16
+    WRELA_INNER_JOBS=$(( JOBS < _MAX_SINGLE ? JOBS : _MAX_SINGLE ))
+    CORPUS_INNER_JOBS=$(( JOBS >= 4 ? 3 : JOBS ))
   else
     _MAX_SINGLE=$(( _HOST_CPUS / 2 ))
     (( _MAX_SINGLE < 2 )) && _MAX_SINGLE=2
     (( _MAX_SINGLE > 16 )) && _MAX_SINGLE=16
     WRELA_INNER_JOBS=$(( JOBS < _MAX_SINGLE ? JOBS : _MAX_SINGLE ))
+    CORPUS_INNER_JOBS=$(( JOBS >= 4 ? 4 : JOBS ))
   fi
   export WRELA_INNER_JOBS
+  export CORPUS_INNER_JOBS
 
   BAREMETAL_SLOTS=$(( JOBS >= 4 ? (JOBS * 3 / 4) : JOBS ))
-  HEAVY_SLOTS=$(( JOBS >= 12 ? 6 : (JOBS >= 6 ? 3 : 1) ))
+  CORPUS_SLOTS=$(( JOBS >= 12 ? 10 : (JOBS >= 6 ? 4 : 1) ))
+  HEAVY_SLOTS=$(( JOBS >= 12 ? 9 : (JOBS >= 6 ? 4 : 1) ))
   MED_SLOTS=$(( JOBS >= 12 ? 4 : (JOBS >= 6 ? 2 : 1) ))
   CI_SLOTS=$(( JOBS >= 12 ? 6 : (JOBS >= 6 ? 3 : 1) ))
 
   T_POOL=$(date +%s)
-  banner "BOUNDED WORKER POOL (jobs=$JOBS, inner_jobs=$WRELA_INNER_JOBS, pillars=$_POOL_COUNT)"
+  banner "BOUNDED WORKER POOL (jobs=$JOBS, inner_jobs=$WRELA_INNER_JOBS, corpus_jobs=$CORPUS_INNER_JOBS, pillars=$_POOL_COUNT)"
   reset_jobs
 
-  # Longest-Processing-Time (LPT) first; baremetal-qemu's 533k-record 6-kernel check
-  # reserves 3/4 of pool slots so combined RSS stays well inside run_guarded.sh's cgroup cap.
-  if should_run_pillar "baremetal-qemu"; then
-    launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
+  # Longest-Processing-Time (LPT) scheduling with memory isolation:
+  # - corpus-distilled (10 slots) runs alongside light/medium pillars (<=6 slots)
+  #   but never stacks on top of exotic-targets, sechw-uc-nvme, or baremetal-qemu.
+  # - baremetal-qemu's 533k-record 6-kernel check reserves 3/4 of pool slots so
+  #   combined host RAM stays well under 10 GiB.
+  if should_run_pillar "corpus-distilled"; then
+    launch_job_slots "$CORPUS_SLOTS" "corpus_distilled" run_corpus_distilled_job
   fi
   if should_run_pillar "workspace-ci"; then
     _DEFER_P99=0
     if (( _POOL_COUNT > 1 )); then _DEFER_P99=1; fi
     launch_job_slots "$CI_SLOTS" "workspace_ci" run_workspace_ci_job "$_DEFER_P99"
+  fi
+  if should_run_pillar "certified-elab"; then
+    launch_job_slots "$MED_SLOTS" "certified_elab" run_certified_elab_job
+  fi
+  if should_run_pillar "canonical-admit"; then
+    launch_job_slots "$MED_SLOTS" "canonical_admit" run_canonical_admit_job
+  fi
+  if should_run_pillar "lean-core-oracle"; then
+    launch_job_slots "$MED_SLOTS" "lean_core_oracle" run_lean_core_oracle_job
+  fi
+  if should_run_pillar "canonical-stdlib"; then
+    launch_job_slots "$MED_SLOTS" "canonical_stdlib" run_canonical_stdlib_job
+  fi
+  if should_run_pillar "roundtrip-parity"; then
+    launch_job_slots "$MED_SLOTS" "roundtrip_parity" run_roundtrip_parity_job
+  fi
+  if should_run_pillar "runtime-core"; then
+    launch_job_slots 1 "runtime_core" run_runtime_core_job
   fi
   if should_run_pillar "exotic-targets"; then
     launch_job_slots "$HEAVY_SLOTS" "exotic_targets" run_exotic_targets_job
@@ -1207,23 +1255,8 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "sechw-uc-nvme"; then
     launch_job_slots "$HEAVY_SLOTS" "sechw_uc_nvme" run_sechw_uc_nvme_job
   fi
-  if should_run_pillar "canonical-admit"; then
-    launch_job_slots "$MED_SLOTS" "canonical_admit" run_canonical_admit_job
-  fi
-  if should_run_pillar "certified-elab"; then
-    launch_job_slots "$MED_SLOTS" "certified_elab" run_certified_elab_job
-  fi
-  if should_run_pillar "roundtrip-parity"; then
-    launch_job_slots "$MED_SLOTS" "roundtrip_parity" run_roundtrip_parity_job
-  fi
-  if should_run_pillar "canonical-stdlib"; then
-    launch_job_slots "$MED_SLOTS" "canonical_stdlib" run_canonical_stdlib_job
-  fi
-  if should_run_pillar "lean-core-oracle"; then
-    launch_job_slots "$MED_SLOTS" "lean_core_oracle" run_lean_core_oracle_job
-  fi
-  if should_run_pillar "runtime-core"; then
-    launch_job_slots 1 "runtime_core" run_runtime_core_job
+  if should_run_pillar "baremetal-qemu"; then
+    launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
   fi
 
   wait_jobs

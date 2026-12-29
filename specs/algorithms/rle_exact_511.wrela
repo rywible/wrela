@@ -1,0 +1,17 @@
+# Exact bounded run-length codec over up to 511 bytes and at most 511 runs.
+# Fits strictly within the compact 1024-word output frame (1 + 2 * 511 = 1023 <= 1024).
+canonical
+pure rle_exact_511(raw : Seq<U8>[0..511]) -> U64 {
+  dom forall (i in 0..len(raw): (raw[i] <= 255));
+  accept iff true;
+  ensure ((result <= 511) && if ((len(raw) == 0)) then ((result == 0)) else (((result >= (1 + count (i in 0..(len(raw) - 1): (raw[i] != raw[(i + 1)])))) && (result <= len(raw)))));
+  tie any;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 24/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

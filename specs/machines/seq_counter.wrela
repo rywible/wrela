@@ -1,0 +1,35 @@
+# Explicitly sequential bounded counter state machine with explicit domain bounds,
+# monotonic progression, and closed frame preservation.
+# Scope: single-threaded sequential transition model only (NOT a concurrency proof).
+
+canonical
+transition seq_counter {
+  state durable value : U64 = 0;
+  state durable max_value : U64 = 10000;
+  state durable step_count : U64 = 0;
+  on increment(delta : U64) -> Result<U64, U64> {
+    dom ((delta >= 1) && (delta <= 1000));
+    accept iff (((value + delta) <= max_value) && (step_count < 1000000));
+    changes only value, step_count;
+    emit incremented(next(value), next(step_count));
+    ensure ((result == next(value)) && ((next(value) == (old(value) + delta)) && ((next(step_count) == (old(step_count) + 1)) && (next(value) >= old(value)))));
+  }
+  on read() -> Result<U64, U64> {
+    dom true;
+    accept iff true;
+    changes only ;
+    emit ;
+    ensure (result == old(value));
+  }
+  invariant ((value <= max_value) && ((max_value <= 1000000) && (step_count <= 1000000)));
+  conserve max_value;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 1;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+  constraint no_seed = "true";
+}

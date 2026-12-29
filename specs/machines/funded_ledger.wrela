@@ -1,0 +1,34 @@
+# Canonical conservative 4-account funded transfer ledger with closed frame
+# and exact total-supply conservation (bal0 + bal1 + bal2 + bal3 == 4000).
+
+canonical
+transition funded_ledger {
+  state durable bal0 : U64 = 1000;
+  state durable bal1 : U64 = 1000;
+  state durable bal2 : U64 = 1000;
+  state durable bal3 : U64 = 1000;
+  on transfer(src : U64, dst : U64, amt : U64) -> Result<U64, U64> {
+    dom ((src < 4) && ((dst < 4) && (amt <= 4000)));
+    accept iff ((src != dst) && ((amt >= 1) && if ((src == 0)) then ((amt <= bal0)) else (if ((src == 1)) then ((amt <= bal1)) else (if ((src == 2)) then ((amt <= bal2)) else ((amt <= bal3))))));
+    changes only bal0, bal1, bal2, bal3;
+    emit transferred(src, dst, amt);
+    ensure ((result == amt) && ((next(bal0) == ((old(bal0) - if ((src == 0)) then (amt) else (0)) + if ((dst == 0)) then (amt) else (0))) && ((next(bal1) == ((old(bal1) - if ((src == 1)) then (amt) else (0)) + if ((dst == 1)) then (amt) else (0))) && ((next(bal2) == ((old(bal2) - if ((src == 2)) then (amt) else (0)) + if ((dst == 2)) then (amt) else (0))) && (next(bal3) == ((old(bal3) - if ((src == 3)) then (amt) else (0)) + if ((dst == 3)) then (amt) else (0)))))));
+  }
+  on balance(acct : U64) -> Result<U64, U64> {
+    dom (acct < 4);
+    accept iff true;
+    changes only ;
+    emit ;
+    ensure (result == if ((acct == 0)) then (old(bal0)) else (if ((acct == 1)) then (old(bal1)) else (if ((acct == 2)) then (old(bal2)) else (old(bal3)))));
+  }
+  invariant ((((bal0 + bal1) + bal2) + bal3) == 4000);
+  conserve (((bal0 + bal1) + bal2) + bal3);
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 1;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}

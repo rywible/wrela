@@ -120,23 +120,54 @@ fn is_pure_v2_spec(path: &Path) -> bool {
 #[test]
 fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
     let root = repo_root();
-    let mut valid_files = Vec::new();
-    collect_wrela_files(&root.join("specs"), &mut valid_files);
+    let mut all_files = Vec::new();
+    collect_wrela_files(&root.join("specs"), &mut all_files);
+
+    let mut legacy_files = Vec::new();
+    let mut canonical_files = Vec::new();
+    for path in all_files {
+        let src = fs::read_to_string(&path).unwrap();
+        if canonical::is_canonical_source(src.as_bytes()) {
+            canonical_files.push((path, src));
+        } else {
+            legacy_files.push((path, src));
+        }
+    }
 
     assert_eq!(
-        valid_files.len(),
-        41,
-        "expected 11 v1/v2 + 30 v3/v4/v5 = 41 valid specs under specs/, found {}",
-        valid_files.len()
+        legacy_files.len(),
+        40,
+        "expected 11 v1/v2 + 29 legacy v3/v4/v5 = 40 legacy specs under specs/, found {}",
+        legacy_files.len()
     );
+    assert!(
+        canonical_files.len() >= 14,
+        "expected at least 14 canonical specs under specs/, found {}",
+        canonical_files.len()
+    );
+
+    for (path, src) in &canonical_files {
+        let rel = path.strip_prefix(&root).unwrap_or(path);
+        let bundle = canonical::parse_canonical(src.as_bytes()).unwrap_or_else(|e| {
+            panic!(
+                "canonical::parse_canonical failed on {}: {e}",
+                rel.display()
+            )
+        });
+        assert!(!bundle.behavior.name().is_empty());
+        assert!(
+            bundle.deploy.is_some(),
+            "canonical spec {} must include deploy",
+            rel.display()
+        );
+    }
 
     let mut v2_count = 0usize;
     let mut v3_plus_count = 0usize;
 
-    for path in &valid_files {
+    for (path, src) in &legacy_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
-        let src = fs::read_to_string(path).unwrap();
-        let checked = check_source(&src, DEFAULTS)
+        let checked = check_source(src, DEFAULTS)
             .unwrap_or_else(|e| panic!("check_source failed on {}: {e}", rel.display()));
 
         assert!(
@@ -183,7 +214,7 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
     }
 
     assert_eq!(v2_count, 11, "expected 11 v1/v2 specs");
-    assert_eq!(v3_plus_count, 30, "expected 30 v3/v4/v5 specs");
+    assert_eq!(v3_plus_count, 29, "expected 29 legacy v3/v4/v5 specs");
 }
 
 // ---------------------------------------------------------------------------
@@ -776,13 +807,35 @@ fn audit_h_c1_m5_span_free_deploy_id_and_declassify_expr() {
     let root = repo_root();
     let mut valid_files = Vec::new();
     collect_wrela_files(&root.join("specs"), &mut valid_files);
-    assert_eq!(valid_files.len(), 41);
+    assert!(valid_files.len() >= 54);
 
     for path in &valid_files {
         let rel = path.strip_prefix(&root).unwrap_or(path);
         let src = fs::read_to_string(path).unwrap();
         let commented =
             format!("# harmless prepended comment shifting every line and byte offset\n{src}");
+
+        if canonical::is_canonical_source(src.as_bytes()) {
+            let base = canonical::parse_canonical(src.as_bytes()).unwrap_or_else(|e| {
+                panic!("base canonical parse failed on {}: {e}", rel.display())
+            });
+            let shifted = canonical::parse_canonical(commented.as_bytes()).unwrap_or_else(|e| {
+                panic!("commented canonical parse failed on {}: {e}", rel.display())
+            });
+            assert_eq!(
+                canonical::encode_beh_tlv(&base.behavior),
+                canonical::encode_beh_tlv(&shifted.behavior),
+                "canonical behavior TLV shifted on comment prepend for {}",
+                rel.display()
+            );
+            assert_eq!(
+                base.deploy.as_ref().map(canonical::encode_dep_tlv),
+                shifted.deploy.as_ref().map(canonical::encode_dep_tlv),
+                "canonical deploy TLV shifted on comment prepend for {}",
+                rel.display()
+            );
+            continue;
+        }
 
         let base = check_source(&src, DEFAULTS)
             .unwrap_or_else(|e| panic!("base check failed on {}: {e}", rel.display()));
@@ -1570,6 +1623,9 @@ fn audit_h_c7_m3_m4_zoomable_audit_hardening() {
     collect_wrela_files(&root.join("specs"), &mut valid_files);
     for path in &valid_files {
         let src = fs::read_to_string(path).unwrap();
+        if canonical::is_canonical_source(src.as_bytes()) {
+            continue;
+        }
         let checked = check_source(&src, DEFAULTS).unwrap();
         assert_eq!(
             checked.english_audit,
@@ -1912,7 +1968,7 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
     let root = repo_root();
     let mut valid_files = Vec::new();
     collect_wrela_files(&root.join("specs"), &mut valid_files);
-    assert_eq!(valid_files.len(), 41);
+    assert!(valid_files.len() >= 54);
 
     let dummy_words = [0x0000_8067u32];
     let dummy_cost = CostBound::from_linear(4, 16, 2, 8, 1, 4, 0, 0);
@@ -1927,6 +1983,9 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
         let rel = path.strip_prefix(&root).unwrap_or(path);
         let rel_str = rel.to_string_lossy();
         let src = fs::read_to_string(path).unwrap();
+        if canonical::is_canonical_source(src.as_bytes()) {
+            continue;
+        }
         let checked = check_source(&src, DEFAULTS)
             .unwrap_or_else(|e| panic!("check_source failed on {rel_str}: {e}"));
 
@@ -2147,10 +2206,13 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
 
     assert_eq!(v2_count, 11, "expected 11 pure v2 specs");
     assert_eq!(vocab_count, 3, "expected 3 vocab-only libraries");
-    assert_eq!(exec_v3_count, 27, "expected 27 executable v3/v4/v5 specs");
+    assert_eq!(
+        exec_v3_count, 26,
+        "expected 26 legacy executable v3/v4/v5 specs"
+    );
     assert!(
         seen_kinds.iter().all(|&b| b),
-        "all 7 V3Spec kinds must be exercised across the 27 executable specs: {seen_kinds:?}"
+        "all 7 V3Spec kinds must be exercised across the 26 legacy executable specs: {seen_kinds:?}"
     );
 }
 
@@ -2199,13 +2261,13 @@ fn v3_challenge_lean_wires_live_domain_hooks_for_physics_and_crn_only() {
     assert!(crn_refute.contains("import WrelaTargets.Domains.PopulationCrn\n"));
     assert!(crn_refute.contains("WrelaTargets.Domains.PopulationCrn.crnDomainHooks := sorry"));
 
-    // 3. Core spec (`bytes_filter.wrela`) MUST import ONLY `WrelaCore.Constitution.ExtendedSpec`
+    // 3. Core spec (`fixed_sqrt.wrela`) MUST import ONLY `WrelaCore.Constitution.ExtendedSpec`
     //    with ZERO `WrelaTargets` imports.
     let core = check_source(
-        include_str!("../../../specs/algorithms/bytes_filter.wrela"),
+        include_str!("../../../specs/algorithms/fixed_sqrt.wrela"),
         DEFAULTS,
     )
-    .expect("check bytes_filter.wrela");
+    .expect("check fixed_sqrt.wrela");
     let core_chal = core
         .emit_v3_challenge_lean(&dummy_words, &dummy_cost)
         .expect("emit core challenge");
@@ -2626,7 +2688,7 @@ fn v3_fail_closed_rejects_hollow_specs_invalid_programs_and_preserves_v2_bit_exa
     ));
 
     let real_v3 = check_source(
-        include_str!("../../../specs/algorithms/bytes_filter.wrela"),
+        include_str!("../../../specs/algorithms/fixed_sqrt.wrela"),
         DEFAULTS,
     )
     .unwrap();
