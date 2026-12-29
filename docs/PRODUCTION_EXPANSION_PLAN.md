@@ -456,8 +456,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** PX-23. **Owners:** `lean/targets/WrelaTargets/Isa/WasmTarget.lean`, `cas_seed/targets/wasm/{smoke,adapter}/`, approved descriptor/CLI integration, admission and isolation tests.
 
-- [ ] Prove the designated Wasm instance, memory bounds, loader, exported entry signature and ABI; use the generic receipt path. Admit the fixed adapter separately with its restricted transport contract and bind its exact identity to the runner policy. Ensure the application theorem and runtime refer to the same raw module. Keep trusted target semantics in the cone, not in a selectable untrusted option.
-- [ ] **Live:** six-kernel smoke admission and isolated framing via the actual preflight path. Reject unauthorized imports, wrong export type, extra memory, shared memory under the private ABI, floats, wrong profile, wrong adapter or artifact digest. Test authenticated Wasm `.olean` tamper handling and unaffected RV64 receipts. Record smoke admission and startup overhead.
+- [x] Prove the designated Wasm instance, memory bounds, loader, exported entry signature and ABI; use the generic receipt path. Admit the fixed adapter separately with its restricted transport contract and bind its exact identity to the runner policy. Ensure the application theorem and runtime refer to the same raw module. Keep trusted target semantics in the cone, not in a selectable untrusted option.
+- [x] **Live:** six-kernel smoke admission and isolated framing via the actual preflight path. Reject unauthorized imports, wrong export type, extra memory, shared memory under the private ABI, floats, wrong profile, wrong adapter or artifact digest. Test authenticated Wasm `.olean` tamper handling and unaffected RV64 receipts. Record smoke admission and startup overhead.
 
 ### PX-25 · Lower the same IR to Wasm
 
