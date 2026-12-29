@@ -13,7 +13,7 @@ use wrela_admit::json::JsonValue;
 
 pub const REDACTED_SECRET_MARKER: &str = "[REDACTED_SECRET]";
 #[cfg(unix)]
-const O_NOFOLLOW: i32 = if cfg!(not(target_os = "linux")) {
+pub(crate) const O_NOFOLLOW: i32 = if cfg!(not(target_os = "linux")) {
     0x0100
 } else if cfg!(any(
     target_arch = "aarch64",

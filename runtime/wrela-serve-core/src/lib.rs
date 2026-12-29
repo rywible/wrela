@@ -5,9 +5,37 @@
 
 pub mod checkpoint;
 pub mod outbox;
+pub mod resident;
+pub mod resident_runner;
 pub mod secret;
 pub mod sidecar;
 pub mod wasm_runner;
+
+pub use resident::{
+    CANONICAL_MAP_DELTA_BYTES, CompactionCrashPoint, CompactionRecoveryAction, CompactionReport,
+    DEFAULT_MAX_DELTA_PAYLOAD_BYTES, DecodedMapDelta, DeltaAppendReport, DeltaValidationError,
+    MAP_DELTA_OP_DEL, MAP_DELTA_OP_PUT, MAX_CANONICAL_KV_BYTES, MAX_RESIDENT_KV_KEYS,
+    MAX_WAL_FRAME_BYTES, RESIDENT_BINDING_DIGEST_DOMAIN, RESIDENT_CANONICAL_STATE_FIELD_NAME,
+    RESIDENT_COMPACTION_JOURNAL_FORMAT, RESIDENT_DEFAULT_SCHEMA_VERSION,
+    RESIDENT_DELTA_RECORD_DIGEST_DOMAIN, RESIDENT_DELTA_WAL_MAGIC, RESIDENT_SNAPSHOT_DIGEST_DOMAIN,
+    RESIDENT_SNAPSHOT_MAGIC, RESIDENT_WAL_HDR_TAG_DOMAIN, ResidentDeltaRecord, ResidentDeltaStore,
+    ResidentRecoveryReport, ResidentSnapshot, ResumeBinding, WAL_FIXED_BODY_MIN,
+    WAL_FRAME_HDR_BYTES, WalScanResult, compaction_journal_path, decode_canonical_kv_bytes,
+    decode_canonical_map_delta, delta_wal_path, encode_canonical_kv_bytes,
+    encode_canonical_map_delta, inspect_resident_snapshot, read_file_bytes_if_exists,
+    read_process_cpu_time_us, recover_resident_store, scan_delta_wal_bytes, wal_frame_header_tag,
+};
+pub use resident_runner::{
+    CallByteAccounting, RESIDENT_OP_EXPORT_CHECKPOINT, RESIDENT_OP_GET_KEY,
+    RESIDENT_OP_IMPORT_CHECKPOINT, RESIDENT_OP_REPLACE_KEY, RESIDENT_OP_SET_SECRET_CANARY,
+    RESIDENT_WIRE_HDR_BYTES, RESIDENT_WIRE_MAGIC, RESIDENT_WIRE_MAX_DELTA_BYTES,
+    RESIDENT_WIRE_MAX_IN_BYTES, RESIDENT_WIRE_MAX_OUT_BYTES, ResidentExecutionMode,
+    ResidentMetrics, ResidentPutOutcome, ResidentRunnerConfig, ResidentRunnerError,
+    ResidentServiceSession, ResidentStepResult, ResidentTarget, ResidentWireReply,
+    WarmResidentRunner, build_qemu_seccomp_bpf, build_warm_wsc1_rv64_elf,
+    default_max_resident_keys, local_rv64_resident_engine_available,
+    local_wasm_resident_engine_available,
+};
 
 pub use checkpoint::{
     AdmissibilityComparison, BuiltinReprCodec, CANONICAL_CHECKPOINT_DIGEST_DOMAIN,

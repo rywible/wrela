@@ -86,6 +86,8 @@ SUBCOMMANDS:
   checkpoint <export|import|verify|recover> --spec <spec.wrela> --state-file <state.json> [--checkpoint <file.json> | --out <file.json>]
       [--target <name_or_id>] [--receipt <digest>] [--repr <direct|bitset|sorted_set>] [--secret-handoff <path>] [--cas <dir>] [--root <dir>] [--json]
       Export, crash-safely import across targets/representations, verify, or recover interrupted canonical checkpoints.
+  resident <inspect|compact|recover> --state-file <path> [--max-keys <n>] [--cas <dir>] [--root <dir>] [--json]
+      Inspect, crash-safely compact, or recover a Tier 1 private resident delta store.
   dst (--spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
        [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
        | --cluster --nodes <N> --faulty <f> --ticks <T> [--seed <u64>] [--consistency <model>] [--spec <file> | --bin <file>]
