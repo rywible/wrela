@@ -9,7 +9,7 @@ use crate::comparator::inspect::{
     ExprKind, ParsedExportGraph, expr_is_const, expr_spine, unwrap_mdata,
 };
 const CANON_PFX: &str = "WrelaCore.Core.Canonical.";
-const MAX_LIST_DECODE: usize = 65_536;
+const MAX_LIST_DECODE: usize = 262_144;
 const MAX_LET_STEPS: usize = 4_096;
 const MAX_LET_ARENA_ENTRIES: usize = 65_536;
 const MAX_NAT_STEPS: usize = 4_096;

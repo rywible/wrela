@@ -12,6 +12,19 @@ use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
 pub const MAX_PROGRAM_WORDS: usize = 1020;
+pub const STANDARD_16M_MAX_PROGRAM_WORDS: usize = 65_536;
+pub const BULK_64M_MAX_PROGRAM_WORDS: usize = 262_144;
+
+pub fn max_program_words_for_target(target: &str) -> Result<usize, ElfError> {
+    match target {
+        "rv64im" | "rv64im_zbb" | "rv64imv" | "rv64ima_zkr" => Ok(MAX_PROGRAM_WORDS),
+        "rv64im_standard_16m" => Ok(STANDARD_16M_MAX_PROGRAM_WORDS),
+        "rv64im_bulk_64m" => Ok(BULK_64M_MAX_PROGRAM_WORDS),
+        other => Err(ElfError::InvalidBinary {
+            message: format!("unsupported RV64 target profile '{other}'"),
+        }),
+    }
+}
 pub const ELF_HDR_VADDR: u64 = 0x3fff_f000;
 pub const ELF_HDR_SIZE: u64 = 0x0000_1000;
 pub const RAM_BASE: u64 = 0x4000_0000;
@@ -342,10 +355,18 @@ fn validate_static_branch_targets(words: &[u32]) -> Result<(), ElfError> {
     Ok(())
 }
 
-pub fn decode_program_bytes_with_zkr(bytes: &[u8], allow_zkr: bool) -> Result<Vec<u32>, ElfError> {
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) || bytes.len() / 4 > MAX_PROGRAM_WORDS {
+pub fn decode_program_bytes_for_limit(
+    bytes: &[u8],
+    allow_zkr: bool,
+    max_words: usize,
+) -> Result<Vec<u32>, ElfError> {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) || bytes.len() / 4 > max_words {
         return Err(ElfError::InvalidBinary {
-            message: format!("invalid program binary length ({} bytes)", bytes.len()),
+            message: format!(
+                "invalid program binary length ({} bytes; max {} words)",
+                bytes.len(),
+                max_words
+            ),
         });
     }
     let (chunks, _) = bytes.as_chunks::<4>();
@@ -357,19 +378,29 @@ pub fn decode_program_bytes_with_zkr(bytes: &[u8], allow_zkr: bool) -> Result<Ve
     }
     Ok(words)
 }
+pub fn decode_program_bytes_with_zkr(bytes: &[u8], allow_zkr: bool) -> Result<Vec<u32>, ElfError> {
+    decode_program_bytes_for_limit(bytes, allow_zkr, MAX_PROGRAM_WORDS)
+}
 pub fn decode_program_bytes(bytes: &[u8]) -> Result<Vec<u32>, ElfError> {
     decode_program_bytes_with_zkr(bytes, false)
 }
-pub fn read_program_file_with_zkr(
+pub fn read_program_file_for_limit(
     path: &Path,
     allow_zkr: bool,
+    max_words: usize,
 ) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
     let bytes = fs::read(path).map_err(|e| ElfError::Io {
         path: Some(path.to_path_buf()),
         message: e.to_string(),
     })?;
-    let words = decode_program_bytes_with_zkr(&bytes, allow_zkr)?;
+    let words = decode_program_bytes_for_limit(&bytes, allow_zkr, max_words)?;
     Ok((bytes, words))
+}
+pub fn read_program_file_with_zkr(
+    path: &Path,
+    allow_zkr: bool,
+) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
+    read_program_file_for_limit(path, allow_zkr, MAX_PROGRAM_WORDS)
 }
 pub fn read_program_file(path: &Path) -> Result<(Vec<u8>, Vec<u32>), ElfError> {
     read_program_file_with_zkr(path, false)

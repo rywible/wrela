@@ -32,7 +32,9 @@ use wrela_admit::cas::{
     reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
     validate_stdlib_module_name,
 };
-use wrela_admit::elf::{read_program_file, read_program_file_with_zkr};
+use wrela_admit::elf::{
+    max_program_words_for_target, read_program_file, read_program_file_for_limit,
+};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{
     CoreKernelId, TargetConeId, compute_core_kernel_identity, compute_target_cone_identity,
@@ -1261,8 +1263,9 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             dep.target
         ));
     }
+    let max_words = max_program_words_for_target(&dep.target).map_err(|e| e.to_string())?;
     let (bin_bytes, words) =
-        read_program_file_with_zkr(Path::new(f.req("--bin")?), target_allows_zkr)
+        read_program_file_for_limit(Path::new(f.req("--bin")?), target_allows_zkr, max_words)
             .map_err(|e| e.to_string())?;
     let (bin_d, ch) = (sha256(&bin_bytes), f.read_str("--challenge-lean")?);
     let (def_names, thm_names) = if authored_inputs.is_some() {

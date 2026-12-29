@@ -10,7 +10,9 @@
 
 use std::fmt;
 
-use crate::lean_emit::{CostBound, MAX_PROGRAM_WORDS};
+use crate::lean_emit::{
+    BULK_64M_MAX_PROGRAM_WORDS, CostBound, MAX_PROGRAM_WORDS, STANDARD_16M_MAX_PROGRAM_WORDS,
+};
 use crate::sha256::{BehaviorId, DeployId, Digest, Hasher, sha256};
 
 pub const CANON_MAGIC_BEH: &[u8; 8] = b"WRLBEH\0\0";
@@ -2346,7 +2348,36 @@ pub fn emit_canon_deploy_lean(dep: &CanonDeploy) -> String {
     )
 }
 
-/// Emit deterministic Canonical `Challenge.lean` targeting `WrelaCore.Core.Canonical`.
+/// Resolve the Lean frame constant, optional `TargetMachine` import, and maximum
+/// code-word ceiling for an accepted RV64 canonical deployment target profile.
+pub fn rv64_target_frame_binding(
+    target: &str,
+) -> Result<(&'static str, Option<&'static str>, usize), CanonSpecError> {
+    match target {
+        "rv64im" | "rv64im_zbb" | "rv64imv" | "rv64ima_zkr" => Ok((
+            "WrelaCore.Constitution.standardFrame",
+            None,
+            MAX_PROGRAM_WORDS,
+        )),
+        "rv64im_standard_16m" => Ok((
+            "WrelaCore.TargetMachine.rv64Standard16mFrame",
+            Some("WrelaCore.TargetMachine"),
+            STANDARD_16M_MAX_PROGRAM_WORDS,
+        )),
+        "rv64im_bulk_64m" => Ok((
+            "WrelaCore.TargetMachine.rv64Bulk64mFrame",
+            Some("WrelaCore.TargetMachine"),
+            BULK_64M_MAX_PROGRAM_WORDS,
+        )),
+        other => Err(CanonSpecError::InvalidProgram(format!(
+            "unsupported canonical RV64 target profile '{other}'; expected rv64im, rv64im_standard_16m, rv64im_bulk_64m, rv64im_zbb, rv64imv, or rv64ima_zkr"
+        ))),
+    }
+}
+
+/// Emit deterministic target-parametric Canonical `Challenge.lean` targeting
+/// `WrelaCore.Core.Canonical` (and `WrelaCore.TargetMachine` for `rv64im_standard_16m` /
+/// `rv64im_bulk_64m` profiles).
 pub fn emit_canonical_challenge_lean(
     bundle: &CanonBundle,
     words: &[u32],
@@ -2354,12 +2385,6 @@ pub fn emit_canonical_challenge_lean(
     min_n: u64,
     max_n: u64,
 ) -> Result<String, CanonSpecError> {
-    if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
-        return Err(CanonSpecError::InvalidProgram(format!(
-            "candidate program word count ({}) outside 1..={MAX_PROGRAM_WORDS}",
-            words.len()
-        )));
-    }
     if !cost.is_valid() {
         return Err(CanonSpecError::InvalidCostBound(
             "every axis of CostBound must have linear denominator >= 1".into(),
@@ -2376,6 +2401,14 @@ pub fn emit_canonical_challenge_lean(
             bundle.behavior.name()
         )));
     };
+    let (frame_const, extra_import, max_words) = rv64_target_frame_binding(&dep.target)?;
+    if words.is_empty() || words.len() > max_words {
+        return Err(CanonSpecError::InvalidProgram(format!(
+            "candidate program word count ({}) outside 1..={max_words} for target '{}'",
+            words.len(),
+            dep.target
+        )));
+    }
     let beh_lean = emit_canon_behavior_lean(&bundle.behavior);
     let dep_lean = emit_canon_deploy_lean(dep);
     let words_list = words
@@ -2384,16 +2417,20 @@ pub fn emit_canonical_challenge_lean(
         .collect::<Vec<_>>()
         .join(", ");
     let cost_literal = cost.to_lean_literal();
+    let target_import = match extra_import {
+        Some(imp) => format!("import {imp}\n"),
+        None => String::new(),
+    };
 
     Ok(format!(
-        "import WrelaCore.Core.Canonical\n\n\
+        "import WrelaCore.Core.Canonical\n{target_import}\n\
 def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n  {beh_lean}\n\n\
 def canonicalDeploy : WrelaCore.Core.Canonical.CanonDeploy :=\n  {dep_lean}\n\n\
 def candidateWords : List (BitVec 32) := sorry\n\n\
 def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
 theorem candidate_words_exact :\n  candidateWords = [{words_list}] := sorry\n\n\
 theorem candidate_cost_exact :\n  candidateCostBound = {cost_literal} := sorry\n\n\
-theorem candidate_total_correct :\n  WrelaCore.Core.Canonical.TotalCorrectRv64 WrelaCore.Constitution.standardFrame canonicalBehavior candidateWords candidateCostBound := sorry\n\n\
+theorem candidate_total_correct :\n  WrelaCore.Core.Canonical.TotalCorrectRv64 {frame_const} canonicalBehavior candidateWords candidateCostBound := sorry\n\n\
 theorem candidate_budget_ok :\n  WrelaCore.Core.Canonical.WithinBudgetRv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound {min_n} {max_n} := sorry\n\n\
 theorem spec_non_vacuous :\n  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := sorry\n"
     ))
@@ -2557,5 +2594,71 @@ mod tests {
         let scalar = check_canonical_bytes(scalar_src.as_bytes(), DEFAULTS, &[]).unwrap();
         assert_eq!(scalar.bundle.behavior.size_range(), (1, 1));
         assert_eq!((scalar.min_n, scalar.max_n), (1, 1));
+    }
+
+    #[test]
+    fn target_parametric_challenge_emission_supports_standard_16m_and_bulk_64m() {
+        let mk_spec = |target: &str| {
+            format!(
+                concat!(
+                    "canonical\n",
+                    "pure id_u64(x : U64) -> U64 {{\n",
+                    "  dom true;\n",
+                    "  accept iff true;\n",
+                    "  ensure (result == x);\n",
+                    "  tie any;\n",
+                    "}}\n",
+                    "deploy {{\n",
+                    "  checker_version 1;\n",
+                    "  target {target};\n",
+                    "  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n",
+                    "  max_effects <= 0;\n",
+                    "  max_mem_bytes <= 4096;\n",
+                    "  memory_mode private;\n",
+                    "}}\n",
+                ),
+                target = target
+            )
+        };
+        let cost = CostBound::parse("0,3,0,0,0,2,0,0").unwrap();
+
+        let std_checked =
+            check_canonical_bytes(mk_spec("rv64im_standard_16m").as_bytes(), DEFAULTS, &[])
+                .unwrap();
+        let std_words = vec![0x0000_0013u32; MAX_PROGRAM_WORDS + 1];
+        let std_ch = std_checked
+            .emit_challenge_lean(&std_words, &cost, 1, 1)
+            .expect("rv64im_standard_16m must accept 1021 words (<= 65536)");
+        assert!(std_ch.contains("import WrelaCore.TargetMachine"));
+        assert!(std_ch.contains(
+            "TotalCorrectRv64 WrelaCore.TargetMachine.rv64Standard16mFrame canonicalBehavior"
+        ));
+
+        let std_over = vec![0x0000_0013u32; STANDARD_16M_MAX_PROGRAM_WORDS + 1];
+        assert!(
+            std_checked
+                .emit_challenge_lean(&std_over, &cost, 1, 1)
+                .is_err(),
+            "rv64im_standard_16m must reject 65537 words"
+        );
+
+        let bulk_checked =
+            check_canonical_bytes(mk_spec("rv64im_bulk_64m").as_bytes(), DEFAULTS, &[]).unwrap();
+        let bulk_ch = bulk_checked
+            .emit_challenge_lean(&std_over, &cost, 1, 1)
+            .expect("rv64im_bulk_64m must accept 65537 words (<= 262144)");
+        assert!(bulk_ch.contains("import WrelaCore.TargetMachine"));
+        assert!(bulk_ch.contains(
+            "TotalCorrectRv64 WrelaCore.TargetMachine.rv64Bulk64mFrame canonicalBehavior"
+        ));
+
+        let bad_checked =
+            check_canonical_bytes(mk_spec("quantum_bogus").as_bytes(), DEFAULTS, &[]).unwrap();
+        assert!(
+            bad_checked
+                .emit_challenge_lean(&[0x0000_8067], &cost, 1, 1)
+                .is_err(),
+            "unknown target profile must fail closed"
+        );
     }
 }

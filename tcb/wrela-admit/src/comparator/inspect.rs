@@ -1606,12 +1606,9 @@ pub(crate) fn verify_challenge_export(
         "WrelaCore.Core.Canonical.TotalCorrectRv64",
         5,
     )?;
-    expect_arg_const(
-        &g,
-        tc[0],
-        "candidate_total_correct(frame)",
-        "WrelaCore.Constitution.standardFrame",
-    )?;
+    let expected_frame = crate::challenge::rv64_target_frame_const(&dep.target)
+        .map_err(ComparatorError::InvalidInput)?;
+    expect_arg_const(&g, tc[0], "candidate_total_correct(frame)", expected_frame)?;
     expect_arg_const(
         &g,
         tc[1],

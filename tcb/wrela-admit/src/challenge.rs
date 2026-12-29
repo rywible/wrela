@@ -84,6 +84,19 @@ pub fn validate_stage2_cost_ceiling(cost: &CostBound, label: &str) -> Result<(),
     Ok(())
 }
 
+pub fn rv64_target_frame_const(target: &str) -> Result<&'static str, String> {
+    match target {
+        "rv64im" | "rv64im_zbb" | "rv64imv" | "rv64ima_zkr" => {
+            Ok("WrelaCore.Constitution.standardFrame")
+        }
+        "rv64im_standard_16m" => Ok("WrelaCore.TargetMachine.rv64Standard16mFrame"),
+        "rv64im_bulk_64m" => Ok("WrelaCore.TargetMachine.rv64Bulk64mFrame"),
+        other => Err(format!(
+            "unsupported canonical RV64 target profile '{other}'; expected rv64im, rv64im_standard_16m, rv64im_bulk_64m, rv64im_zbb, rv64imv, or rv64ima_zkr"
+        )),
+    }
+}
+
 pub fn format_words_lean_list(words: &[u32]) -> String {
     words
         .iter()

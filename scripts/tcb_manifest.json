@@ -8,6 +8,7 @@
     "scrutiny_bar": "highest",
     "paths": [
       "lean/core/**",
+      "lean/core/WrelaCore/TargetMachine.lean",
       "tcb/wrela-admit/**",
       "wrela/**",
       ".cargo/config.toml",
@@ -95,6 +96,7 @@
       "reason": "Changes Lean definitions, structures, inductives, or top-level constitutional theorem statements in WrelaCore or WrelaTargets.",
       "paths": [
         "lean/core/**",
+        "lean/core/WrelaCore/TargetMachine.lean",
         "lean/targets/**",
         "wrela/**"
       ]

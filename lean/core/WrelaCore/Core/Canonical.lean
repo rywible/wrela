@@ -1805,8 +1805,7 @@ def rv64BiRelExecutes (frame : RelocatableFrame) (words : List InstWord) (bound 
            else .reject (wordToCanonVal (s'.getReg .x10)))
 
 /-- Concrete RV64 constitutional total-correctness obligation for a Canonical behavior,
-    parameterized cleanly over `RelocatableFrame` (ready for `PX-20` `TargetMachine`) and
-    explicit `childMap` for `.compose`.
+    parameterized cleanly over `RelocatableFrame` and explicit `childMap` for `.compose`.
     Universally quantified over ALL valid inputs AND ALL Zkr hardware entropy tapes
     (`entropyTape`, `seedOpstTape`). Strictly independent of `CanonDeploy`! -/
 def TotalCorrectRv64 (frame : RelocatableFrame) (beh : CanonBehavior)
@@ -1926,10 +1925,26 @@ def TotalCorrectRv64 (frame : RelocatableFrame) (beh : CanonBehavior)
 
 /-- Accepted RV64 deployment target profiles. -/
 def RV64_ACCEPTED_TARGETS : List String :=
-  ["rv64im", "rv64im_compact", "rv64im_standard", "rv64im_zbb", "rv64imv", "rv64ima_zkr"]
+  ["rv64im", "rv64im_standard_16m", "rv64im_bulk_64m", "rv64im_zbb", "rv64imv", "rv64ima_zkr"]
 
 def isAcceptedRv64Target (target : String) : Bool :=
   RV64_ACCEPTED_TARGETS.contains target
+
+/-- Maximum code word count permitted by an RV64 deployment target profile:
+    - `rv64im_bulk_64m`: 262,144 words (1 MiB code)
+    - `rv64im_standard_16m`: 65,536 words (256 KiB code)
+    - default RV64 profiles (`rv64im`, `rv64im_zbb`, `rv64imv`, `rv64ima_zkr`): `MAX_CODE_WORDS` (1,020 words) -/
+def rv64TargetMaxCodeWords (target : String) : Nat :=
+  if target == "rv64im_bulk_64m" then 262144
+  else if target == "rv64im_standard_16m" then 65536
+  else MAX_CODE_WORDS
+
+/-- Maximum RAM byte budget permitted by an RV64 deployment target profile:
+    - `rv64im_bulk_64m`: 64 MiB (`67,108,864` bytes)
+    - `rv64im_standard_16m` and default RV64 profiles: 16 MiB (`16,777,216` bytes) -/
+def rv64TargetMaxMemBytes (target : String) : Nat :=
+  if target == "rv64im_bulk_64m" then 64 * 1024 * 1024
+  else 16 * 1024 * 1024
 
 /-- Fail-closed checker for deployment `extraConstraints` on RV64.
     Unknown constraint keys or unsatisfied values evaluate to `False`. -/
@@ -1962,9 +1977,9 @@ def WithinBudgetRv64 (beh : CanonBehavior) (dep : CanonDeploy) (words : List Ins
   dep.memoryMode = .privateMem ∧
   1 ≤ dep.stepBudget.linDen ∧
   bound.valid ∧
-  words.length ≤ MAX_CODE_WORDS ∧
+  words.length ≤ rv64TargetMaxCodeWords dep.target ∧
   4096 ≤ dep.maxMemBytes ∧
-  dep.maxMemBytes ≤ 64 * 1024 * 1024 ∧
+  dep.maxMemBytes ≤ rv64TargetMaxMemBytes dep.target ∧
   words.length * 4 ≤ dep.maxMemBytes ∧
   dep.maxEffects ≤ CANON_MAX_EFFECTS_PER_STEP ∧
   behaviorFitsMaxEffects beh dep.maxEffects childMap ∧

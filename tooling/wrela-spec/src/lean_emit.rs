@@ -19,6 +19,12 @@ use crate::checker::{
 /// Maximum RV64IM instruction count between `CODE_BASE` (`0x80000000`) and `START_ADDR` (`0x80000ff0`).
 pub const MAX_PROGRAM_WORDS: usize = 1020;
 
+/// Maximum RV64IM instruction count for the `rv64im_standard_16m` profile (256 KiB code).
+pub const STANDARD_16M_MAX_PROGRAM_WORDS: usize = 65_536;
+
+/// Maximum RV64IM instruction count for the `rv64im_bulk_64m` profile (1 MiB code).
+pub const BULK_64M_MAX_PROGRAM_WORDS: usize = 262_144;
+
 /// Maximum RV64IM instruction count for v3/v4/v5 challenges, matching `MAX_PROGRAM_WORDS = 1020`
 /// (`WrelaCore.Constitution.ExtendedSpec.MAX_CODE_WORDS = 1020`, fitting between `CODE_BASE` `0x80000000`
 /// and `START_ADDR` `0x80000ff0`).
