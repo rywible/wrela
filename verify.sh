@@ -37,11 +37,18 @@
 #       `seats_bitset` & `seats_sorted_set` under identical BehaviorId), 2 live
 #       negative rejections with 0 CAS leaks, post-IR-edit prooflib immutability,
 #       and measured direct-vs-IR 6-kernel admission timing comparison.
+#   - scale          (scale-profiles):
+#       Large-value profile proofs (`cas_seed/scale/ScaleProfileProof.lean`,
+#       dynamic Lean.collectAxioms with 0 warnings), canonical spec verification
+#       & live 6-kernel `rv64im_standard_16m` / `rv64im_bulk_64m` admissions,
+#       1,280-word RV64 & 1 MiB 3-engine parity, hostile trampoline OOB defense,
+#       and real Tier 1 `wrela-serve-core` 256 / 4,096 / 65,536 asymptotic
+#       scaling gate (`<= 4.0x`) on both `rv64im` and `wasm_int`.
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|scale|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -109,7 +116,7 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir, scale)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
@@ -117,12 +124,13 @@ Options:
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
                          wasm           wasm-diff-oracle, wasm-target-smoke
                          ir             ir-rv64-pipeline (shared IR + RV64 lowering + live 6-kernel admissions)
+                         scale          scale-profiles (large-value profiles, 1 MiB framing & 65K scaling gate)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
                          corpus-distilled, runtime-core, baremetal-qemu,
                          sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
-                         wasm-target-smoke, ir-rv64-pipeline
+                         wasm-target-smoke, ir-rv64-pipeline, scale-profiles
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -184,9 +192,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir|scale) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, scale, or all)" >&2
     exit 2
     ;;
 esac
@@ -220,6 +228,7 @@ ALL_PILLAR_ORDER=(
   wasm-diff-oracle
   wasm-target-smoke
   ir-rv64-pipeline
+  scale-profiles
 )
 
 is_valid_pillar_id() {
@@ -266,6 +275,9 @@ else
       ;;
     ir)
       RUN_PILLAR["ir-rv64-pipeline"]=1
+      ;;
+    scale)
+      RUN_PILLAR["scale-profiles"]=1
       ;;
   esac
 fi
@@ -594,14 +606,14 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke ir-rv64-pipeline; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke ir-rv64-pipeline scale-profiles; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
   BUILD_LAKE_TARGETS+=("WrelaTargets")
 elif any_pillar_selected wasm-target-smoke; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
-elif any_pillar_selected wasm-diff-oracle; then
+elif any_pillar_selected wasm-diff-oracle scale-profiles; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm")
 fi
 if any_pillar_selected roundtrip-parity lean-core-oracle; then
@@ -615,7 +627,7 @@ if any_pillar_selected wasm-diff-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke ir-rv64-pipeline; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke ir-rv64-pipeline scale-profiles; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -676,13 +688,16 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke ir-rv64-pipeline; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke ir-rv64-pipeline scale-profiles; then
   T_WARM=$(date +%s)
   _WARM_MODS=(
     "WrelaCore.Constitution.Bridge"
     "WrelaCore.Core.Canonical"
     "WrelaCore.Core.ElaborationWitness"
   )
+  if any_pillar_selected scale-profiles; then
+    _WARM_MODS+=("WrelaCore.TargetMachine")
+  fi
   if any_pillar_selected wasm-target-smoke; then
     _WARM_MODS+=("WrelaTargets.Isa.WasmTarget")
   fi
@@ -1276,6 +1291,51 @@ run_ir_rv64_pipeline_job() {
   echo "  Pillar ir-rv64-pipeline complete (${secs}s)"
 }
 
+run_scale_profiles_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR scale-profiles: Large-Value Profiles, 1 MiB Framing & 65K Tier 1 Scaling Gate"
+
+  local tier1_json="$STAGE/tier1_scale_bench.json"
+  local scale_report="$STAGE/scale_witness_report.json"
+
+  WRELA_SCALE_BENCH_JSON_OUT="$tier1_json" \
+    bash "$GUARD" cargo test --release -p wrela-serve-core --test scale_benchmark_tests -- --nocapture
+
+  bash "$GUARD" python3 "$REPO_ROOT/cas_seed/scale/verify_scale_witness.py" \
+    --tier1-bench-json "$tier1_json" \
+    --json-out "$scale_report"
+
+  python3 - "$scale_report" <<'PY'
+import json, sys
+rep = json.load(open(sys.argv[1], encoding="utf-8"))
+assert rep.get("all_passed") is True, f"scale witness did not pass: {rep.get('all_passed')}"
+s1 = rep["stage1_lean_and_parity"]
+assert s1["theorem_count"] >= 180 and s1["axiom_violations"] == 0 and s1["lean_warnings"] == 0
+s2 = rep["stage2_canonical_specs_and_six_kernel_profiles"]["live_six_kernel_rv64_profiles"]
+for prof in ("rv64im_standard_16m", "rv64im_bulk_64m"):
+    assert s2[prof]["kernels_ok"] == "6/6" and s2[prof]["sandboxed"] is True
+s5 = rep["stage5_tier1_rust_scaling_gate"]
+for tgt in ("rv64im", "wasm_int"):
+    g = s5["scaling_gate"][tgt]
+    assert g["passed"] is True
+    assert float(g["boundary_ratio_65k_vs_256"]) <= 4.0
+    assert float(g["wal_delta_ratio_65k_vs_256"]) <= 4.0
+print(
+    f"  OK  scale-profiles verified: Lean={s1['theorem_count']} thms (0 warnings/violations), "
+    f"6/6 admits=rv64im_standard_16m+rv64im_bulk_64m, "
+    f"Tier1 65K gate rv64im={s5['scaling_gate']['rv64im']['boundary_ratio_65k_vs_256']}x/"
+    f"{s5['scaling_gate']['rv64im']['wal_delta_ratio_65k_vs_256']}x, "
+    f"wasm_int={s5['scaling_gate']['wasm_int']['boundary_ratio_65k_vs_256']}x/"
+    f"{s5['scaling_gate']['wasm_int']['wal_delta_ratio_65k_vs_256']}x"
+)
+PY
+
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "scale-profiles" "scale" "Large-value profiles, 1 MiB & 65K scaling gate" "PASS" "$secs"
+  echo "  Pillar scale-profiles complete (${secs}s)"
+}
+
 # ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
@@ -1371,6 +1431,9 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "ir-rv64-pipeline"; then
     launch_job_slots "$HEAVY_SLOTS" "ir_rv64_pipeline" run_ir_rv64_pipeline_job
   fi
+  if should_run_pillar "scale-profiles"; then
+    launch_job_slots "$MED_SLOTS" "scale_profiles" run_scale_profiles_job
+  fi
   if should_run_pillar "baremetal-qemu"; then
     launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
   fi
@@ -1420,7 +1483,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm ir; do
+for _sname in roundtrip core-distilled runtime targets wasm ir scale; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi
