@@ -553,8 +553,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** G3. **Owners:** `specs/machines/lease_timer.wrela`, matching proof and DST fixtures, `lease` suite.
 
-- [ ] Specify exclusivity, epoch validity, acceptance versus expiry and a triggered, bounded logical response. Prove safety without assuming prompt tick delivery; identify progress assumptions separately. A single authoritative clock/lease service is in scope, not distributed lease consensus.
-- [ ] **Live:** admit both targets, test expiration at the boundary, stalled delivery, request reuse, recovery and migration, then run 1,000-tick deterministic replays with clock faults. Verify no stale holder is authorized after expiry or epoch invalidation and that pending progress is not reported as proved by simulation. Report deadline-monitor memory and service latency.
+- [x] Specify exclusivity, epoch validity, acceptance versus expiry and a triggered, bounded logical response. Prove safety without assuming prompt tick delivery; identify progress assumptions separately. A single authoritative clock/lease service is in scope, not distributed lease consensus.
+- [x] **Live:** admit both targets, test expiration at the boundary, stalled delivery, request reuse, recovery and migration, then run 1,000-tick deterministic replays with clock faults. Verify no stale holder is authorized after expiry or epoch invalidation and that pending progress is not reported as proved by simulation. Report deadline-monitor memory and service latency.
 
 ### PX-42 · Clean release and Hub compatibility checkpoint
 
