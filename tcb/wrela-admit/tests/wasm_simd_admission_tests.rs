@@ -258,8 +258,18 @@ fn select_candidate_simd_enabled_vs_disabled_fallback_and_mandatory_refusal() {
     let scalar_td = TargetDescriptor::wasm_int_default();
     let simd_td = TargetDescriptor::wasm_simd128_default();
 
-    let scalar_wasm = [WASM_BINARY_HEADER.as_slice(), b"scalar_payload"].concat();
-    let simd_wasm = [WASM_BINARY_HEADER.as_slice(), b"simd128_payload"].concat();
+    let scalar_wasm = [
+        WASM_BINARY_HEADER.as_slice(),
+        &[0x01, 0x04, 0x01, 0x60, 0x00, 0x00],
+        &[0x05, 0x04, 0x01, 0x01, 0x01, 0x01],
+    ]
+    .concat();
+    let simd_wasm = [
+        WASM_BINARY_HEADER.as_slice(),
+        &[0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f],
+        &[0x05, 0x04, 0x01, 0x01, 0x01, 0x01],
+    ]
+    .concat();
     let scalar_art = put_obj(&store, &scalar_wasm);
     let simd_art = put_obj(&store, &simd_wasm);
     let ch_d = put_export(&store, b"{\"in\":1}\n");

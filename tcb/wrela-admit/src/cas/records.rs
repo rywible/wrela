@@ -556,7 +556,7 @@ macro_rules! impl_str_enum {
     };
 }
 impl_str_enum!(ControlStyle, "control_style", Branchless => "branchless", Branching => "branching");
-impl_str_enum!(IsaProfile, "isa_profile", Rv64I => "rv64i", Rv64IM => "rv64im", Rv64IZbb => "rv64i_zbb", Rv64IMZbb => "rv64im_zbb", Rv64IMV => "rv64imv", Rv64Ima => "rv64ima", Rv64ImaZkr => "rv64ima_zkr", WasmInt => "wasm_int", WasmSimd128 => "wasm_simd128", WasmFrameAdapter => "wasm_frame_adapter");
+impl_str_enum!(IsaProfile, "isa_profile", Rv64I => "rv64i", Rv64IM => "rv64im", Rv64IZbb => "rv64i_zbb", Rv64IMZbb => "rv64im_zbb", Rv64IMV => "rv64imv", Rv64Ima => "rv64ima", Rv64ImaZkr => "rv64ima_zkr", WasmInt => "wasm_int", WasmSimd128 => "wasm_simd128", WasmSharedRegions => "wasm_shared_regions", WasmSharedRegionsSimd128 => "wasm_shared_regions_simd128", WasmFrameAdapter => "wasm_frame_adapter");
 impl_str_enum!(SizeBucket, "size_bucket", Tiny => "tiny", Small => "small", Medium => "medium", Large => "large");
 impl_str_enum!(ReuseBucket, "reuse_bucket", Standalone => "standalone", StdlibBacked => "stdlib_backed");
 impl_str_enum!(CompositionStyle, "composition_style", Standalone => "standalone", Modular => "modular", Fused => "fused");
@@ -1150,6 +1150,38 @@ pub fn classify_wasm_simd_niche(
     }
 }
 
+pub fn classify_wasm_shared_regions_niche(
+    raw_bytes: &[u8],
+    is_simd: bool,
+    uses_stdlib: bool,
+    composition_style: CompositionStyle,
+) -> NicheKey {
+    let cb = raw_bytes.len();
+    NicheKey {
+        control_style: ControlStyle::Branching,
+        isa_profile: if is_simd {
+            IsaProfile::WasmSharedRegionsSimd128
+        } else {
+            IsaProfile::WasmSharedRegions
+        },
+        size_bucket: if cb <= 128 {
+            SizeBucket::Tiny
+        } else if cb <= 512 {
+            SizeBucket::Small
+        } else if cb <= 4096 {
+            SizeBucket::Medium
+        } else {
+            SizeBucket::Large
+        },
+        reuse_bucket: if uses_stdlib {
+            ReuseBucket::StdlibBacked
+        } else {
+            ReuseBucket::Standalone
+        },
+        composition_style,
+    }
+}
+
 pub fn classify_wasm_adapter_niche(raw_bytes: &[u8]) -> NicheKey {
     let cb = raw_bytes.len();
     NicheKey {
@@ -1633,6 +1665,20 @@ pub fn has_required_wasm_simd_target_modules(mods: &[String]) -> bool {
         && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmSimdTarget")
 }
 
+/// Checks that a Level 3 `shared_regions` (`wasm_shared_regions` or
+/// `wasm_shared_regions_simd128`) receipt's `target_modules` explicitly binds the full
+/// Level 3 target cone (`WrelaTargets.Isa.Wasm`, `WasmTarget`, `WasmSeqTarget`, `WasmSimd`,
+/// `WasmSimdTarget`, `WasmSharedRegions`, and `WasmSharedRegionsTarget`).
+pub fn has_required_wasm_shared_regions_target_modules(mods: &[String]) -> bool {
+    has_required_wasm_simd_target_modules(mods)
+        && mods
+            .iter()
+            .any(|m| m == "WrelaTargets.Isa.WasmSharedRegions")
+        && mods
+            .iter()
+            .any(|m| m == "WrelaTargets.Isa.WasmSharedRegionsTarget")
+}
+
 impl ReceiptBody {
     pub fn canonical_json_bytes(&self) -> Vec<u8> {
         self.to_json().to_canonical_string().into_bytes()
@@ -1779,6 +1825,17 @@ impl ReceiptBody {
                     {
                         return Err(
                             "wasm_simd128 AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSeqTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget".into(),
+                        );
+                    }
+                    if matches!(
+                        kind,
+                        crate::cas::RegisteredTargetKind::WasmSharedRegionsScalar
+                            | crate::cas::RegisteredTargetKind::WasmSharedRegionsSimd
+                    ) && (self.target_cone_id.is_empty()
+                        || !has_required_wasm_shared_regions_target_modules(&self.target_modules))
+                    {
+                        return Err(
+                            "wasm_shared_regions AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WasmTarget, WasmSeqTarget, WasmSimd, WasmSimdTarget, WasmSharedRegions, and WasmSharedRegionsTarget".into(),
                         );
                     }
                     let _ = ep.validate_checked(tid, self.artifact_sha256, td)?;

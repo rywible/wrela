@@ -31,12 +31,13 @@ pub use self::inspect::{
     extract_referenced_target_modules, inspect_stdlib_module_sandboxed,
     validate_admit_challenge_source, validate_authored_admit_challenge_source,
     validate_refute_challenge_source, validate_stdlib_module_name,
-    validate_wasm_admit_challenge_source, validate_wasm_simd_admit_challenge_source,
-    verify_export_axioms_permitted,
+    validate_wasm_admit_challenge_source, validate_wasm_shared_regions_admit_challenge_source,
+    validate_wasm_simd_admit_challenge_source, verify_export_axioms_permitted,
 };
 use self::inspect::{
     verify_adapter_challenge_export, verify_challenge_export, verify_refute_challenge_export,
-    verify_wasm_challenge_export, verify_wasm_simd_challenge_export,
+    verify_wasm_challenge_export, verify_wasm_shared_regions_challenge_export,
+    verify_wasm_simd_challenge_export,
 };
 #[derive(Clone, Copy)]
 pub(crate) enum ChallengeCheck<'a> {
@@ -67,6 +68,18 @@ pub(crate) enum ChallengeCheck<'a> {
         cost: &'a CostBound,
         min_n: u64,
         max_n: u64,
+    },
+    WasmSharedRegionsApp {
+        beh: &'a CanonBehavior,
+        dep: &'a CanonDeploy,
+        raw_bytes: &'a [u8],
+        artifact_sha256: &'a [u8; 32],
+        cost: &'a CostBound,
+        min_n: u64,
+        max_n: u64,
+        expected_pages: u32,
+        expected_min_workers: u32,
+        expected_max_workers: u32,
     },
     WasmAdapter {
         raw_bytes: &'a [u8],
@@ -2473,7 +2486,9 @@ pub(crate) fn verify_challenge_and_solution_impl(
             roots.extend_from_slice(thm_names);
             if matches!(
                 ch_check,
-                ChallengeCheck::WasmApp { .. } | ChallengeCheck::WasmSimdApp { .. }
+                ChallengeCheck::WasmApp { .. }
+                    | ChallengeCheck::WasmSimdApp { .. }
+                    | ChallengeCheck::WasmSharedRegionsApp { .. }
             ) {
                 roots.push("canonicalBehavior");
                 roots.push("canonicalDeploy");
@@ -2526,6 +2541,32 @@ pub(crate) fn verify_challenge_and_solution_impl(
                     min_n,
                     max_n,
                 )?,
+                ChallengeCheck::WasmSharedRegionsApp {
+                    beh,
+                    dep,
+                    raw_bytes,
+                    artifact_sha256,
+                    cost,
+                    min_n,
+                    max_n,
+                    expected_pages,
+                    expected_min_workers,
+                    expected_max_workers,
+                } => {
+                    let _ = verify_wasm_shared_regions_challenge_export(
+                        &exp,
+                        beh,
+                        dep,
+                        raw_bytes,
+                        artifact_sha256,
+                        cost,
+                        min_n,
+                        max_n,
+                        expected_pages,
+                        expected_min_workers,
+                        expected_max_workers,
+                    )?;
+                }
                 ChallengeCheck::WasmAdapter {
                     raw_bytes,
                     artifact_sha256,

@@ -1269,6 +1269,75 @@ pub fn lean_wasm_simd_app_contract(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedWasmSharedRegionsAppContract {
+    pub target_name: String,
+    pub is_simd: bool,
+    pub pages: u64,
+    pub entry_name: String,
+    pub min_workers: u64,
+    pub max_workers: u64,
+    pub expected_digest: Option<Vec<u8>>,
+    pub fuel_limit: u64,
+    pub cost_bound: DecodedWasmSimdCostVec,
+}
+
+impl DecodedWasmSharedRegionsAppContract {
+    pub fn mem_bytes(&self) -> u64 {
+        self.pages.saturating_mul(65_536)
+    }
+}
+
+pub fn lean_wasm_shared_regions_app_contract(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<DecodedWasmSharedRegionsAppContract, String> {
+    let a = sp_eq(
+        g,
+        eid,
+        "WrelaTargets.Isa.WasmSharedRegionsTarget.WasmSharedRegionsAppContract.mk",
+        8,
+    )?;
+    let (ps, pa) = sp_any(g, a[0])?;
+    if !pa.is_empty() {
+        return Err("WasmSharedRegionsExecProfile takes 0 args".into());
+    }
+    let (target_name, is_simd) = if seg_eq(
+        &ps,
+        "WrelaTargets.Isa.WasmSharedRegionsTarget.WasmSharedRegionsExecProfile.wasm_shared_regions_scalar",
+    ) {
+        ("wasm_shared_regions".to_string(), false)
+    } else if seg_eq(
+        &ps,
+        "WrelaTargets.Isa.WasmSharedRegionsTarget.WasmSharedRegionsExecProfile.wasm_shared_regions_simd128",
+    ) {
+        ("wasm_shared_regions_simd128".to_string(), true)
+    } else {
+        return Err(format!(
+            "unknown WasmSharedRegionsExecProfile '{}'",
+            ps.join(".")
+        ));
+    };
+    let pages = lean_nat(g, a[1])?;
+    let entry_name = lean_str(g, a[2])?.to_string();
+    let min_workers = lean_nat(g, a[3])?;
+    let max_workers = lean_nat(g, a[4])?;
+    let expected_digest = lean_option_bytes(g, a[5])?;
+    let fuel_limit = lean_nat(g, a[6])?;
+    let cost_bound = lean_wasm_simd_cost_vec(g, a[7])?;
+    Ok(DecodedWasmSharedRegionsAppContract {
+        target_name,
+        is_simd,
+        pages,
+        entry_name,
+        min_workers,
+        max_workers,
+        expected_digest,
+        fuel_limit,
+        cost_bound,
+    })
+}
+
 pub fn lean_wasm_adapter_profile(
     g: &ParsedExportGraph,
     eid: u64,

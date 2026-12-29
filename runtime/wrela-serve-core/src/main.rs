@@ -13,10 +13,10 @@ use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_admit::sha256::Digest;
 use wrela_serve_core::{
     BuiltinReprCodec, CanonicalCheckpoint, CapabilityManifest, CheckpointImportRequest,
-    ClockPolicy, ClockPolicyMode, DurableClockState, MachineRuntimeMeta, NonBlockingTcpSink,
-    ReplacementMeta, ServeCoreConfig, ServeCoreRuntime, SwapCrashPoint, WasmLaunchConfig,
-    WorkerCountPolicy, import_checkpoint_atomic, parse_secret_fields_csv, secret_handoff_path,
-    swap_meta_path,
+    ClockPolicy, ClockPolicyMode, DurableClockState, MachineRuntimeMeta, MemoryModePolicy,
+    NonBlockingTcpSink, ReplacementMeta, ServeCoreConfig, ServeCoreRuntime, SwapCrashPoint,
+    WasmLaunchConfig, WorkerCountPolicy, import_checkpoint_atomic, parse_secret_fields_csv,
+    secret_handoff_path, swap_meta_path,
 };
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
@@ -90,7 +90,11 @@ fn run(args: &[String]) -> Result<(), String> {
             "--receipt" => receipt_hex = Some(val(&mut i)?),
             "--target" => target_name = Some(val(&mut i)?),
             "--target-id" => target_id_hex = Some(val(&mut i)?),
-            "--memory-mode" => memory_mode = Some(val(&mut i)?),
+            "--memory-mode" => {
+                let raw = val(&mut i)?;
+                let parsed = MemoryModePolicy::parse(&raw)?;
+                memory_mode = Some(parsed.as_str().to_string());
+            }
             "--execution-plan-id" => execution_plan_id_hex = Some(val(&mut i)?),
             "--workers" => workers = WorkerCountPolicy::parse(&val(&mut i)?)?,
             "--no-simd128" => {

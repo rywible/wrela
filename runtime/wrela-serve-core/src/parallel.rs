@@ -1213,6 +1213,13 @@ impl IsolatedWorkerPool {
                         raw_bytes: artifact_bytes.clone(),
                     }
                 }
+                RegisteredTargetKind::WasmSharedRegionsScalar
+                | RegisteredTargetKind::WasmSharedRegionsSimd => {
+                    return Err(ParallelError::PlanVerificationFailed(format!(
+                        "private parallel pool cannot execute shared_regions target '{}'; use SharedRegionsRunner",
+                        target.isa_profile
+                    )));
+                }
             };
             VerifiedComponentReceipt {
                 role: ComponentRole::Worker,

@@ -305,10 +305,15 @@ fn target_id_execution_plan_id_and_memory_mode_contracts() {
         );
     }
 
-    // 3. MemoryMode permits only "private" right now; "shared_regions" and unknowns fail closed.
+    // 3. MemoryMode permits "private" and checked Level 3 "shared_regions"; unknowns fail closed.
     assert_eq!(MemoryMode::parse("private").unwrap(), MemoryMode::Private);
     assert_eq!(MemoryMode::Private.as_str(), "private");
-    for bad in ["shared_regions", "shared", "private_legacy", ""] {
+    assert_eq!(
+        MemoryMode::parse("shared_regions").unwrap(),
+        MemoryMode::SharedRegions
+    );
+    assert_eq!(MemoryMode::SharedRegions.as_str(), "shared_regions");
+    for bad in ["shared", "private_legacy", ""] {
         assert!(
             MemoryMode::parse(bad).is_err(),
             "memory mode '{bad}' must fail closed"
