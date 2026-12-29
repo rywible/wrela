@@ -31,6 +31,8 @@ USAGE:
 SUBCOMMANDS:
   check-spec <spec.wrela> [--zoom summary|full] [--json] [--root <dir>]
       Parse, typecheck, and render Zoomable Controlled-English audit ([PROVED]/[ASSUMED]/[CRITIC]) or Canonical v4 metadata.
+  expand <spec.wrela> [--out-dir <dir>] [--stdlib-dir <dir>] [--root <dir>] [--json]
+      Deterministically expand Wrela v4 authoring syntax into Canonical v4 source, TLVs, source map, import lock, elaboration witness, and obligations (canonical_only; authored_certified=false until PX-15).
   emit-challenge --spec <spec.wrela> --bin <prog.bin> --cost <bound> [--out <Challenge.lean>] [--min-n <u64>] [--max-n <u64>] [--root <dir>] [--json]
       Emit deterministic Challenge.lean for a Canonical v4 or legacy v2/v3 specification.
   probe <spec.wrela> [--emit-lean] [--max-steps <k>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]

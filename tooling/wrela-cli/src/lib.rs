@@ -98,6 +98,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     let rest = &args[1..];
     match first {
         "check-spec" => cmd_check_spec(rest),
+        "expand" => cmd_expand(rest),
         "emit-challenge" => cmd_emit_challenge(rest),
         "probe" => cmd_probe(rest),
         "imply" => cmd_imply(rest),
@@ -300,6 +301,206 @@ fn cmd_check_spec(args: &[String]) -> Result<(), String> {
         }
         println!("WrelaSpec:   {lowered_lean}");
         println!("Audit ({zoom_label}):\n{audit_text}");
+    }
+    Ok(())
+}
+
+fn resolve_optional_stdlib_dir(
+    stdlib_flag: Option<&str>,
+    root_flag: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(s) = stdlib_flag {
+        let p = PathBuf::from(s);
+        if !p.is_dir() {
+            return Err(format!(
+                "--stdlib-dir '{}' does not exist or is not a directory",
+                p.display()
+            ));
+        }
+        return Ok(Some(p));
+    }
+    if let Some(r) = root_flag {
+        let cand = PathBuf::from(r).join("stdlib");
+        if cand.is_dir() {
+            return Ok(Some(cand));
+        }
+        return Ok(None);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cur = Some(cwd.as_path());
+        while let Some(dir) = cur {
+            if dir.join("stdlib").join("manifest.json").is_file() {
+                return Ok(Some(dir.join("stdlib")));
+            }
+            cur = dir.parent();
+        }
+    }
+    Ok(None)
+}
+
+fn read_defaults_or_embedded(root_flag: Option<&str>) -> Result<Vec<u8>, String> {
+    if let Some(r) = root_flag {
+        return read_defaults_bytes(Path::new(r));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cur = Some(cwd.as_path());
+        while let Some(dir) = cur {
+            let p = dir.join("wrela").join("defaults.wrela");
+            if p.is_file() {
+                return fs::read(&p)
+                    .map_err(|e| format!("failed to read defaults at {}: {e}", p.display()));
+            }
+            cur = dir.parent();
+        }
+    }
+    Ok(wrela_spec::authoring_v4::EMBEDDED_DEFAULTS_WRELA.to_vec())
+}
+
+fn write_expanded_bundle_dir(
+    out_dir: &Path,
+    exp: &wrela_spec::authoring_v4::ExpandedSpec,
+) -> Result<(), String> {
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed to create --out-dir {}: {e}", out_dir.display()))?;
+    let files: [(&str, Vec<u8>); 7] = [
+        ("canonical.wrela", exp.canonical_source.as_bytes().to_vec()),
+        ("behavior.tlv", exp.behavior_tlv.clone()),
+        ("deploy.tlv", exp.deploy_tlv.clone()),
+        ("source_map.json", exp.source_map_json().into_bytes()),
+        ("import_lock.json", exp.import_lock_json().into_bytes()),
+        ("derivation.json", exp.derivation_json().into_bytes()),
+        ("obligations.json", exp.obligations_json().into_bytes()),
+    ];
+    for (fname, bytes) in files {
+        let p = out_dir.join(fname);
+        fs::write(&p, bytes).map_err(|e| format!("failed to write {}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+fn cmd_expand(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &["--out-dir", "--stdlib-dir", "--root", "--spec"],
+        &["--json"],
+    )?;
+    f.ensure_max_positionals(1, "expand")?;
+    let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "specify either positional <spec.wrela> or --spec <spec.wrela>, not both"
+                    .to_string(),
+            );
+        }
+        (Some(s), None) => s,
+        (None, Some(s)) => s.as_str(),
+        (None, None) => {
+            return Err(
+                "usage: wrela expand <spec.wrela> [--out-dir <dir>] [--stdlib-dir <dir>] [--root <dir>] [--json]"
+                    .to_string(),
+            );
+        }
+    };
+
+    let spec_path = Path::new(spec_arg);
+    let raw_spec = fs::read(spec_path)
+        .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
+    let stdlib_dir = resolve_optional_stdlib_dir(f.flag_str("--stdlib-dir"), f.flag_str("--root"))?;
+    let defaults_bytes = read_defaults_or_embedded(f.flag_str("--root"))?;
+
+    let opts = wrela_spec::authoring_v4::ExpandOptions {
+        stdlib_dir: stdlib_dir.as_deref(),
+        defaults_bytes: Some(&defaults_bytes),
+        explicit_packages: std::collections::BTreeMap::new(),
+    };
+    let expanded_all = wrela_spec::authoring_v4::expand_authoring_v4_all(&raw_spec, &opts)
+        .map_err(|e| format!("expand failed for {}: {e}", spec_path.display()))?;
+
+    if let Some(out_s) = f.flag_str("--out-dir") {
+        let out_dir = Path::new(out_s);
+        let root = resolve_repo_root(f.flag_str("--root"));
+        let cas = resolve_cas_store(None, f.flag_str("--root"));
+        let _ = reject_path_overlapping_any_cas(out_dir, "--out-dir", cas.root(), &root, true)?;
+        if expanded_all.len() == 1 {
+            write_expanded_bundle_dir(out_dir, &expanded_all[0])?;
+        } else {
+            for exp in &expanded_all {
+                write_expanded_bundle_dir(&out_dir.join(&exp.name), exp)?;
+            }
+        }
+    }
+
+    if f.flag_bool("--json") {
+        if expanded_all.len() == 1 {
+            let exp = &expanded_all[0];
+            let mut val = parse_json(&exp.summary_json())
+                .map_err(|e| format!("internal expand json error: {e}"))?;
+            if let JsonValue::Object(ref mut kvs) = val
+                && let Some(out_s) = f.flag_str("--out-dir")
+            {
+                kvs.push(("out_dir".to_string(), JsonValue::from(out_s)));
+            }
+            println!("{}", val.to_pretty_string());
+        } else {
+            let mut items = Vec::with_capacity(expanded_all.len());
+            for exp in &expanded_all {
+                items.push(
+                    parse_json(&exp.summary_json())
+                        .map_err(|e| format!("internal expand json error: {e}"))?,
+                );
+            }
+            let mut fields = vec![
+                ("source_authority", JsonValue::from("canonical_only")),
+                ("authored_certified", JsonValue::Bool(false)),
+                ("count", JsonValue::from(expanded_all.len())),
+                ("expansions", JsonValue::Array(items)),
+            ];
+            if let Some(out_s) = f.flag_str("--out-dir") {
+                fields.push(("out_dir", JsonValue::from(out_s)));
+            }
+            println!("{}", JsonValue::object(fields).to_pretty_string());
+        }
+    } else {
+        for exp in &expanded_all {
+            println!(
+                "Spec:               {} ({}, {})",
+                exp.name, exp.kind, exp.spec_version
+            );
+            println!(
+                "SourceAuthority:    {} (authored_certified={})",
+                exp.source_authority, exp.authored_certified
+            );
+            println!("BehaviorId:         {}", exp.behavior_id);
+            println!("DeployId:           {}", exp.deploy_id);
+            println!("WitnessSchema:      {}", exp.derivation.schema_version);
+            println!("WitnessDigest:      {}", exp.derivation.witness_digest);
+            println!(
+                "ExpansionStats:     imports={} instantiations={} steps={} source_map_lines={}",
+                exp.import_lock.len(),
+                exp.derivation.instantiations.len(),
+                exp.derivation.steps.len(),
+                exp.source_map.len()
+            );
+            if !exp.obligations.env_assumptions.is_empty() {
+                println!("Assumptions:");
+                for a in &exp.obligations.env_assumptions {
+                    println!("  - {a}");
+                }
+            }
+            if !exp.obligations.exposed_choices.is_empty() {
+                println!("ExposedChoices:");
+                for c in &exp.obligations.exposed_choices {
+                    println!("  - {c}");
+                }
+            }
+            if let Some(out_s) = f.flag_str("--out-dir") {
+                if expanded_all.len() == 1 {
+                    println!("WrittenBundle:      {out_s}");
+                } else {
+                    println!("WrittenBundle:      {out_s}/{}", exp.name);
+                }
+            }
+        }
     }
     Ok(())
 }
