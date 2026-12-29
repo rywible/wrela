@@ -222,7 +222,7 @@ theorem candidate_total_correct :
                 exact ⟨rfl, eval_min_ensure wa.toNat wb.toNat wb.toNat hleNat (Nat.le_refl _) (Or.inr rfl)⟩
 
 theorem candidate_budget_ok :
-  WrelaCore.Core.CanonicalV4.WithinBudgetV4Rv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound 0 1 := by
+  WrelaCore.Core.CanonicalV4.WithinBudgetV4Rv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound 1 1 := by
   refine ⟨rfl, by decide, rfl, by decide, ⟨by decide, by decide, by decide, by decide⟩,
           by decide, by decide, by decide, by decide, by decide, trivial, ?_, ?_⟩
   · intro n _ _

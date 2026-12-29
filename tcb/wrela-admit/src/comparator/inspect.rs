@@ -1915,6 +1915,12 @@ pub(crate) fn verify_v4_challenge_export(
     expect_arg_const(&g, bg[1], "candidate_budget_ok(dep)", "canonicalDeploy")?;
     expect_arg_const(&g, bg[2], "candidate_budget_ok(words)", "candidateWords")?;
     expect_arg_const(&g, bg[3], "candidate_budget_ok(cost)", "candidateCostBound")?;
+    let (req_min, req_max) = beh.required_size_range();
+    if min_n > max_n || min_n > req_min || max_n < req_max {
+        return Err(ComparatorError::InvalidInput(format!(
+            "canonical v4 size range ({min_n}..={max_n}) does not cover required behavior size range ({req_min}..={req_max})"
+        )));
+    }
     let bg_min = lean_v4_nat(&g, bg[4]).map_err(ComparatorError::InvalidInput)?;
     let bg_max = lean_v4_nat(&g, bg[5]).map_err(ComparatorError::InvalidInput)?;
     if bg_min != min_n || bg_max != max_n {

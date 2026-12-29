@@ -427,6 +427,41 @@ pub enum CanonV4Behavior {
     BiRel(CanonV4BiRel),
     Compose(CanonV4Compose),
 }
+
+impl CanonV4Behavior {
+    /// Authoritative `(min_n, max_n)` size envelope matching
+    /// `WrelaCore.Core.CanonicalV4.TotalCorrectV4Rv64` and `WrelaCore.Semantics.pureInputSize`.
+    pub fn required_size_range(&self) -> (u64, u64) {
+        match self {
+            Self::Pure(p) => {
+                let mut has_seq = false;
+                let (mut lo, mut hi) = (0u64, 0u64);
+                for pm in &p.params {
+                    if let CanonV4Type::Seq {
+                        min_len, max_len, ..
+                    } = pm.ty
+                    {
+                        if has_seq {
+                            lo = lo.max(min_len);
+                            hi = hi.max(max_len);
+                        } else {
+                            has_seq = true;
+                            lo = min_len;
+                            hi = max_len;
+                        }
+                    }
+                }
+                if has_seq { (lo, hi) } else { (1, 1) }
+            }
+            Self::Transition(t) => {
+                let n = t.states.len() as u64;
+                (n, n)
+            }
+            Self::BiRel(_) => (1, 1),
+            Self::Compose(_) => (1, 1),
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanonV4StepBudget {
     pub lin_num: u64,

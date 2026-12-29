@@ -356,7 +356,7 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
             .bundle
             .deploy
             .as_ref()
-            .is_some_and(|d| d.target.to_ascii_lowercase().contains("zkr"));
+            .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
         let (_, words) =
             read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
         let min_n = match f.flag_str("--min-n") {
@@ -367,6 +367,20 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
             Some(s) => parse_u64_token(s)?,
             None => checked.max_n,
         };
+        if min_n > max_n {
+            return Err(format!(
+                "invalid size range for canonical_v4 spec '{}': --min-n ({min_n}) > --max-n ({max_n})",
+                checked.name()
+            ));
+        }
+        if min_n > checked.min_n || max_n < checked.max_n {
+            return Err(format!(
+                "canonical_v4 size range ({min_n}..={max_n}) does not cover required behavior size range ({}..={}) for '{}'",
+                checked.min_n,
+                checked.max_n,
+                checked.name()
+            ));
+        }
         let challenge_lean = checked
             .emit_challenge_lean(&words, &cost_bound, min_n, max_n)
             .map_err(|e| format!("failed to emit canonical_v4 Challenge.lean: {e}"))?;
@@ -1016,7 +1030,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             .bundle
             .deploy
             .as_ref()
-            .is_some_and(|d| d.target.to_ascii_lowercase().contains("zkr"));
+            .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
         let bin_arg = f.req_str("--bin")?;
         let (_, words) =
             read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;

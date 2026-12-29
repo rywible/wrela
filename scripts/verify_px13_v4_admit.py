@@ -70,18 +70,6 @@ def patch_u64(raw: bytes, offset: int, val: int) -> bytes:
     return bytes(buf)
 
 
-def dump_v4_tlvs_via_admit_roundtrip_helper(wrela_admit, root, spec_path, bin_path, cost, out_dir):
-    """Build exact canonical v4 TLVs by running `wrela emit-challenge` + Rust-emitted TLVs."""
-    # `wrela emit-challenge` writes Challenge.lean; for raw TLVs in negative tests we also
-    # invoke a tiny helper or parse from `wrela admit`? Even cleaner: `wrela emit-challenge`
-    # emits Challenge.lean, and `wrela-admit` verifies TLVs. Let's encode via `wrela emit-challenge`
-    # --out + we can extract TLVs directly using `wrela check-spec --emit-tlv-dir`?
-    # Wait: let's check if we need raw TLV bytes in Python: we can use `wrela-admit` directly
-    # with TLVs produced by a tiny sub-invocation OR have `verify_px13_v4_admit.py` generate
-    # exact TLVs from the `v4_min_u64` / `v4_counter` fixtures via `wrela`!
-    raise NotImplementedError
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
@@ -330,39 +318,43 @@ def main():
             ch_lean,
             sol_lean,
             expected_substrings,
+            extra_args=None,
         ):
+            cmd = [
+                str(wrela_admit),
+                "admit-v4",
+                "--root",
+                str(root),
+                "--spec",
+                str(spec),
+                "--behavior-tlv",
+                str(beh_tlv),
+                "--deploy-tlv",
+                str(dep_tlv),
+                "--behavior-id",
+                behavior_id,
+                "--deploy-id",
+                deploy_id,
+                "--min-n",
+                str(min_n),
+                "--rep-n",
+                str(rep_n),
+                "--bin",
+                str(bin_path),
+                "--cost",
+                cost_str,
+                "--challenge-lean",
+                str(ch_lean),
+                "--solution-lean",
+                str(sol_lean),
+                "--cas",
+                str(neg_cas),
+                "--json",
+            ]
+            if extra_args:
+                cmd.extend(extra_args)
             proc, ms = run_cmd(
-                [
-                    str(wrela_admit),
-                    "admit-v4",
-                    "--root",
-                    str(root),
-                    "--spec",
-                    str(spec),
-                    "--behavior-tlv",
-                    str(beh_tlv),
-                    "--deploy-tlv",
-                    str(dep_tlv),
-                    "--behavior-id",
-                    behavior_id,
-                    "--deploy-id",
-                    deploy_id,
-                    "--min-n",
-                    str(min_n),
-                    "--rep-n",
-                    str(rep_n),
-                    "--bin",
-                    str(bin_path),
-                    "--cost",
-                    cost_str,
-                    "--challenge-lean",
-                    str(ch_lean),
-                    "--solution-lean",
-                    str(sol_lean),
-                    "--cas",
-                    str(neg_cas),
-                    "--json",
-                ],
+                cmd,
                 cwd=root,
                 expect_ok=False,
             )
@@ -604,6 +596,110 @@ def main():
             triv_bud_ch,
             min_sol,
             ["WithinBudgetV4Rv64", "candidate_budget_ok"],
+        )
+
+        # Neg 6: Live over-budget `--min-n 0 --rep-n 0` exploit (`1000,4,0,6,0,2,0,0`) on `v4_counter`
+        # Previously bypassed `WithinBudgetV4Rv64` and passed 6/6; MUST now fail closed in Tier 0A!
+        overbudget_cost = "1000,4,0,6,0,2,0,0"
+        cnt_ch_text = cnt_ch.read_text(encoding="utf-8")
+        cnt_sol_text = cnt_sol.read_text(encoding="utf-8")
+        exploit_ch = tmp / "cnt_exploit_0_0_Challenge.lean"
+        exploit_sol = tmp / "cnt_exploit_0_0_Solution.lean"
+        exploit_ch.write_text(
+            cnt_ch_text.replace(
+                "alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }",
+                "alu := { linNum := 1000, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }",
+            ).replace(
+                "candidateCostBound 2 2",
+                "candidateCostBound 0 0",
+            ),
+            encoding="utf-8",
+        )
+        exploit_sol.write_text(
+            cnt_sol_text.replace(
+                "alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }",
+                "alu := { linNum := 1000, linDen := 1, logMul := 0, quadMul := 0, constVal := 4 }",
+            ).replace(
+                "candidateCostBound 2 2",
+                "candidateCostBound 0 0",
+            ),
+            encoding="utf-8",
+        )
+        neg_results["neg6a_overbudget_min_n_0_rep_n_0_exploit"] = call_admit_v4_expect_reject(
+            "neg-6a over-budget --min-n 0 --rep-n 0 exploit on v4_counter",
+            cnt_spec,
+            cnt_beh_tlv,
+            cnt_dep_tlv,
+            cnt_meta["behavior_id"],
+            cnt_meta["deploy_id"],
+            0,
+            0,
+            cnt_bin,
+            overbudget_cost,
+            exploit_ch,
+            exploit_sol,
+            ["does not cover required behavior size range (2..=2)"],
+        )
+
+        # Neg 6b: Narrowed `--min-n 0 --rep-n 0` on `v4_min_u64` (req=1..=1)
+        min_ch_0_0 = tmp / "min_0_0_Challenge.lean"
+        min_ch_0_0.write_text(
+            min_ch_text.replace("candidateCostBound 1 1", "candidateCostBound 0 0"),
+            encoding="utf-8",
+        )
+        neg_results["neg6b_narrowed_min_n_0_pure"] = call_admit_v4_expect_reject(
+            "neg-6b narrowed --min-n 0 --rep-n 0 on v4_min_u64",
+            min_spec,
+            min_beh_tlv,
+            min_dep_tlv,
+            min_meta["behavior_id"],
+            min_meta["deploy_id"],
+            0,
+            0,
+            min_bin,
+            min_cost,
+            min_ch_0_0,
+            min_sol,
+            ["does not cover required behavior size range (1..=1)"],
+        )
+
+        # Neg 7a/7b: Binary containing Zkr `seed` instruction (`0x01501073` = `csrrw x0, seed, x0`)
+        # against `v4_min_u64` (`target rv64im`) MUST fail closed both with and without `--allow-zkr`!
+        zkr_bin = tmp / "zkr_seed.bin"
+        zkr_bin.write_bytes(struct.pack("<II", 0x01501073, 0x00008067))
+        neg_results["neg7a_allow_zkr_on_rv64im"] = call_admit_v4_expect_reject(
+            "neg-7a --allow-zkr with 0x01501073 on rv64im target",
+            min_spec,
+            min_beh_tlv,
+            min_dep_tlv,
+            min_meta["behavior_id"],
+            min_meta["deploy_id"],
+            min_ch_json["min_n"],
+            min_ch_json["max_n"],
+            zkr_bin,
+            min_cost,
+            min_ch,
+            min_sol,
+            [
+                "--allow-zkr is forbidden because deploy target 'rv64im' does not authorize Zkr",
+                "rv64ima_zkr",
+            ],
+            extra_args=["--allow-zkr"],
+        )
+        neg_results["neg7b_zkr_seed_without_flag_on_rv64im"] = call_admit_v4_expect_reject(
+            "neg-7b 0x01501073 without --allow-zkr on rv64im target",
+            min_spec,
+            min_beh_tlv,
+            min_dep_tlv,
+            min_meta["behavior_id"],
+            min_meta["deploy_id"],
+            min_ch_json["min_n"],
+            min_ch_json["max_n"],
+            zkr_bin,
+            min_cost,
+            min_ch,
+            min_sol,
+            ["seed", "Zkr", "zkr", "forbidden", "SYSTEM"],
         )
 
         # Confirm zero objects entered neg_cas

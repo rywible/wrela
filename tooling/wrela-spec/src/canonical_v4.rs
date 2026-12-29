@@ -441,6 +441,7 @@ impl CanonV4Behavior {
     }
 
     /// Canonical `(min_n, max_n)` size bounds used for `WithinBudgetV4Rv64` and receipts.
+    /// Matches `WrelaCore.Semantics.pureInputSize` / `pureSizeRange` and Tier 0A `required_size_range`.
     pub fn size_range(&self) -> (u64, u64) {
         match self {
             Self::Pure(p) => {
@@ -451,12 +452,17 @@ impl CanonV4Behavior {
                         min_len, max_len, ..
                     } = pm.ty
                     {
-                        has_seq = true;
-                        lo = lo.saturating_add(min_len);
-                        hi = hi.saturating_add(max_len);
+                        if has_seq {
+                            lo = lo.max(min_len);
+                            hi = hi.max(max_len);
+                        } else {
+                            has_seq = true;
+                            lo = min_len;
+                            hi = max_len;
+                        }
                     }
                 }
-                if has_seq { (lo, hi) } else { (0, 1) }
+                if has_seq { (lo, hi) } else { (1, 1) }
             }
             Self::Transition(t) => {
                 let n = t.states.len() as u64;
@@ -2434,18 +2440,20 @@ mod tests {
         assert_eq!(checked.source_authority, CANONICAL_ONLY_AUTHORITY);
         assert_eq!(checked.checker_version, 1);
         assert_eq!(checked.tlv_version, 4);
+        assert_eq!(checked.min_n, 1);
+        assert_eq!(checked.max_n, 1);
         assert!(checked.behavior_tlv.starts_with(CANON_V4_MAGIC_BEH));
         assert!(checked.deploy_tlv.starts_with(CANON_V4_MAGIC_DEP));
 
         let cost = CostBound::parse("0,3,0,0,0,2,0,0").unwrap();
         let ch = checked
-            .emit_challenge_lean(&[0x0000_8067], &cost, 0, 1)
+            .emit_challenge_lean(&[0x0000_8067], &cost, checked.min_n, checked.max_n)
             .unwrap();
         assert!(ch.contains("import WrelaCore.Core.CanonicalV4"));
         assert!(ch.contains("def canonicalBehavior"));
         assert!(ch.contains("def canonicalDeploy"));
         assert!(ch.contains("TotalCorrectV4Rv64 WrelaCore.Constitution.standardFrame canonicalBehavior candidateWords candidateCostBound"));
-        assert!(ch.contains("WithinBudgetV4Rv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound 0 1"));
+        assert!(ch.contains("WithinBudgetV4Rv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound 1 1"));
         assert!(ch.contains("NonVacuousV4 canonicalBehavior"));
 
         // Comment + whitespace invariance
@@ -2510,5 +2518,50 @@ mod tests {
             "}\n",
         );
         assert!(parse_canonical_v4(bad_constraints.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn pure_seq_size_range_uses_max_not_sum() {
+        let two_seq_src = concat!(
+            "canonical_v4\n",
+            "pure f(a : Seq<U64>[10..20], b : Seq<U64>[10..20]) -> U64 {\n",
+            "  dom true;\n",
+            "  accept iff true;\n",
+            "  ensure (result == 0);\n",
+            "  tie any;\n",
+            "}\n",
+            "deploy {\n",
+            "  checker_version 1;\n",
+            "  target rv64im;\n",
+            "  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n",
+            "  max_effects <= 0;\n",
+            "  max_mem_bytes <= 4096;\n",
+            "  memory_mode private_v1;\n",
+            "}\n",
+        );
+        let checked = check_canonical_v4_bytes(two_seq_src.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(checked.bundle.behavior.size_range(), (10, 20));
+        assert_eq!((checked.min_n, checked.max_n), (10, 20));
+
+        let asym_seq_src = two_seq_src.replace(
+            "Seq<U64>[10..20], b : Seq<U64>[10..20]",
+            "Seq<U64>[2..12], b : Seq<U64>[5..30]",
+        );
+        let asym = check_canonical_v4_bytes(asym_seq_src.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(asym.bundle.behavior.size_range(), (5, 30));
+        assert_eq!((asym.min_n, asym.max_n), (5, 30));
+
+        let scalar_src = concat!(
+            "canonical_v4\n",
+            "pure g(x : U64) -> U64 {\n",
+            "  dom true;\n",
+            "  accept iff true;\n",
+            "  ensure (result == x);\n",
+            "  tie any;\n",
+            "}\n",
+        );
+        let scalar = check_canonical_v4_bytes(scalar_src.as_bytes(), DEFAULTS, &[]).unwrap();
+        assert_eq!(scalar.bundle.behavior.size_range(), (1, 1));
+        assert_eq!((scalar.min_n, scalar.max_n), (1, 1));
     }
 }

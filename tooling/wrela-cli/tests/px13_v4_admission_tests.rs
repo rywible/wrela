@@ -184,10 +184,45 @@ fn tlv_and_id_byte_parity_between_spec_and_admit() {
             "DeployId mismatch for {name}"
         );
         assert_eq!(verified.source_authority, "canonical_only");
+        assert_eq!(
+            (checked.min_n, checked.max_n),
+            verified.behavior.required_size_range(),
+            "size_range mismatch between Tier 2A and Tier 0A for {name}"
+        );
 
         let _beh = decode_beh_v4_tlv(&checked.behavior_tlv).unwrap();
         let _dep = decode_dep_v4_tlv(&checked.deploy_tlv).unwrap();
     }
+
+    // Verify multi-Seq pure size range uses max (NOT sum) and matches Tier 0A required_size_range.
+    let seq_src = br#"canonical_v4
+pure v4_two_seq(a : Seq<U64>[10..20], b : Seq<U64>[10..20]) -> U64 {
+  dom true;
+  accept iff true;
+  ensure (result == 0);
+  tie any;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 4096;
+  memory_mode private_v1;
+}
+"#;
+    let seq_checked = check_canonical_v4_bytes(seq_src, &defs, &[]).unwrap();
+    let seq_verified = verify_canonical_v4_bundle(
+        seq_src,
+        &seq_checked.behavior_tlv,
+        &seq_checked.deploy_tlv,
+        &defs,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(seq_checked.bundle.behavior.size_range(), (10, 20));
+    assert_eq!((seq_checked.min_n, seq_checked.max_n), (10, 20));
+    assert_eq!(seq_verified.behavior.required_size_range(), (10, 20));
 
     // Also verify `compose` canonical_v4 spec TLV & ID parity between Tier 2A and Tier 0A.
     let compose_src = br#"canonical_v4
@@ -670,6 +705,202 @@ fn admit_v4_rejects_mismatched_tlvs_versions_defaults_and_tampered_challenge() {
             "candidate_budget_ok",
             "declaration count",
         ],
+    );
+
+    // Negative 6: Narrowed `--min-n 0 --rep-n 0` over-budget exploit (`1000,4,0,6,0,2,0,0`) on v4_counter -> REJECTED!
+    let overbudget_cost_str = "1000,4,0,6,0,2,0,0";
+    let overbudget_cost = CostBound::parse(overbudget_cost_str).unwrap();
+    let overbudget_ch = tmp.join("Challenge_overbudget_0_0.lean");
+    let overbudget_ch_src = checked
+        .emit_challenge_lean(&words, &overbudget_cost, 0, 0)
+        .unwrap();
+    fs::write(&overbudget_ch, &overbudget_ch_src).unwrap();
+    let out_narrow_cnt = run_admit_v4(
+        &root,
+        &spec_path,
+        &beh_ok,
+        &dep_ok,
+        &bid_hex,
+        &did_hex,
+        0,
+        0,
+        &bin_path,
+        overbudget_cost_str,
+        &overbudget_ch,
+        &sol_path,
+        &cas,
+        &[],
+    );
+    assert_rejected_with(
+        &out_narrow_cnt,
+        "neg-6a over-budget --min-n 0 --rep-n 0 exploit on v4_counter",
+        &["does not cover required behavior size range (2..=2)"],
+    );
+
+    // Negative 6b: Narrowed `--min-n 0 --rep-n 0` on pure `v4_min_u64` (req=1..=1) and birel `v4_add1_codec` (req=1..=1).
+    let min_dir = fixture_dir(&root, "v4_min_u64");
+    let min_bin = min_dir.join("prog.bin");
+    let min_cost_str = fs::read_to_string(min_dir.join("cost.txt")).unwrap();
+    let min_cost = CostBound::parse(min_cost_str.trim()).unwrap();
+    let min_beh_p = tmp.join("min_beh.tlv");
+    let min_dep_p = tmp.join("min_dep.tlv");
+    let min_ch_p = tmp.join("min_ch_0_0.lean");
+    fs::write(&min_beh_p, &min_checked.behavior_tlv).unwrap();
+    fs::write(&min_dep_p, &min_checked.deploy_tlv).unwrap();
+    fs::write(
+        &min_ch_p,
+        min_checked
+            .emit_challenge_lean(&read_words_u32(&min_bin), &min_cost, 0, 0)
+            .unwrap(),
+    )
+    .unwrap();
+    let out_narrow_min = run_admit_v4(
+        &root,
+        &min_dir.join("spec.wrela"),
+        &min_beh_p,
+        &min_dep_p,
+        &min_checked.behavior_id.to_hex(),
+        &min_checked.deploy_id.to_hex(),
+        0,
+        0,
+        &min_bin,
+        min_cost_str.trim(),
+        &min_ch_p,
+        &min_dir.join("Solution.lean"),
+        &cas,
+        &[],
+    );
+    assert_rejected_with(
+        &out_narrow_min,
+        "neg-6b narrowed --min-n 0 --rep-n 0 on v4_min_u64",
+        &["does not cover required behavior size range (1..=1)"],
+    );
+
+    let birel_dir = fixture_dir(&root, "v4_add1_codec");
+    let birel_src = fs::read(birel_dir.join("spec.wrela")).unwrap();
+    let birel_checked = check_canonical_v4_bytes(&birel_src, &defs, &[]).unwrap();
+    let birel_bin = birel_dir.join("prog.bin");
+    let birel_cost_str = fs::read_to_string(birel_dir.join("cost.txt")).unwrap();
+    let birel_cost = CostBound::parse(birel_cost_str.trim()).unwrap();
+    let birel_beh_p = tmp.join("birel_beh.tlv");
+    let birel_dep_p = tmp.join("birel_dep.tlv");
+    let birel_ch_p = tmp.join("birel_ch_0_0.lean");
+    fs::write(&birel_beh_p, &birel_checked.behavior_tlv).unwrap();
+    fs::write(&birel_dep_p, &birel_checked.deploy_tlv).unwrap();
+    fs::write(
+        &birel_ch_p,
+        birel_checked
+            .emit_challenge_lean(&read_words_u32(&birel_bin), &birel_cost, 0, 0)
+            .unwrap(),
+    )
+    .unwrap();
+    let out_narrow_birel = run_admit_v4(
+        &root,
+        &birel_dir.join("spec.wrela"),
+        &birel_beh_p,
+        &birel_dep_p,
+        &birel_checked.behavior_id.to_hex(),
+        &birel_checked.deploy_id.to_hex(),
+        0,
+        0,
+        &birel_bin,
+        birel_cost_str.trim(),
+        &birel_ch_p,
+        &birel_dir.join("Solution.lean"),
+        &cas,
+        &[],
+    );
+    assert_rejected_with(
+        &out_narrow_birel,
+        "neg-6c narrowed --min-n 0 --rep-n 0 on v4_add1_codec",
+        &["does not cover required behavior size range (1..=1)"],
+    );
+
+    // Negative 6d: `wrela emit-challenge --min-n 0 --max-n 0` rejects narrowed size range cleanly.
+    let out_emit_narrow = Command::new(wrela_bin())
+        .args([
+            "emit-challenge",
+            "--spec",
+            spec_path.to_str().unwrap(),
+            "--bin",
+            bin_path.to_str().unwrap(),
+            "--cost",
+            cost_trimmed,
+            "--min-n",
+            "0",
+            "--max-n",
+            "0",
+            "--root",
+            root.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_rejected_with(
+        &out_emit_narrow,
+        "neg-6d emit-challenge --min-n 0 --max-n 0 on v4_counter",
+        &["does not cover required behavior size range (2..=2)"],
+    );
+
+    // Negative 7: Zkr `seed` instruction (`0x01501073` = `csrrw x0, seed, x0`) on `rv64im` target
+    // MUST fail closed both WITH `--allow-zkr` and WITHOUT `--allow-zkr`.
+    let zkr_bin = tmp.join("zkr_seed.bin");
+    let mut zkr_bytes = Vec::new();
+    zkr_bytes.extend_from_slice(&0x0150_1073u32.to_le_bytes()); // csrrw x0, seed, x0
+    zkr_bytes.extend_from_slice(&0x0000_8067u32.to_le_bytes()); // ret
+    fs::write(&zkr_bin, &zkr_bytes).unwrap();
+    let min_ch_1_1 = tmp.join("min_ch_1_1.lean");
+    fs::write(
+        &min_ch_1_1,
+        min_checked
+            .emit_challenge_lean(&[0x0150_1073, 0x0000_8067], &min_cost, 1, 1)
+            .unwrap(),
+    )
+    .unwrap();
+    let out_zkr_flag = run_admit_v4(
+        &root,
+        &min_dir.join("spec.wrela"),
+        &min_beh_p,
+        &min_dep_p,
+        &min_checked.behavior_id.to_hex(),
+        &min_checked.deploy_id.to_hex(),
+        1,
+        1,
+        &zkr_bin,
+        min_cost_str.trim(),
+        &min_ch_1_1,
+        &min_dir.join("Solution.lean"),
+        &cas,
+        &["--allow-zkr"],
+    );
+    assert_rejected_with(
+        &out_zkr_flag,
+        "neg-7a --allow-zkr forbidden on rv64im target",
+        &[
+            "--allow-zkr is forbidden because deploy target 'rv64im' does not authorize Zkr",
+            "rv64ima_zkr",
+        ],
+    );
+
+    let out_zkr_noflag = run_admit_v4(
+        &root,
+        &min_dir.join("spec.wrela"),
+        &min_beh_p,
+        &min_dep_p,
+        &min_checked.behavior_id.to_hex(),
+        &min_checked.deploy_id.to_hex(),
+        1,
+        1,
+        &zkr_bin,
+        min_cost_str.trim(),
+        &min_ch_1_1,
+        &min_dir.join("Solution.lean"),
+        &cas,
+        &[],
+    );
+    assert_rejected_with(
+        &out_zkr_noflag,
+        "neg-7b Zkr seed instruction without --allow-zkr on rv64im target",
+        &["seed", "Zkr", "zkr", "forbidden", "SYSTEM"],
     );
 
     // Confirm ZERO objects were admitted into CAS across all rejections.

@@ -1199,14 +1199,33 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
     let Some(ref dep) = verified.deploy else {
         return Err("canonical v4 RV64 admission requires a verified CanonV4Deploy".into());
     };
+    let (req_min, req_max) = verified.behavior.required_size_range();
     let (min_n, rep_n) = (
-        parse_u64(f.get("--min-n").unwrap_or("0"), "--min-n")?,
-        parse_u64(f.get("--rep-n").unwrap_or("1"), "--rep-n")?,
+        match f.get("--min-n") {
+            Some(s) => parse_u64(s, "--min-n")?,
+            None => req_min,
+        },
+        match f.get("--rep-n") {
+            Some(s) => parse_u64(s, "--rep-n")?,
+            None => req_max,
+        },
     );
     check_size_range(min_n, rep_n)?;
+    if min_n > req_min || rep_n < req_max {
+        return Err(format!(
+            "canonical v4 size range ({min_n}..={rep_n}) does not cover required behavior size range ({req_min}..={req_max})"
+        ));
+    }
     let style = CompositionStyle::parse(f.get("--composition-style").unwrap_or("standalone"))?;
+    let target_allows_zkr = dep.target.eq_ignore_ascii_case("rv64ima_zkr");
+    if f.has("--allow-zkr") && !target_allows_zkr {
+        return Err(format!(
+            "--allow-zkr is forbidden because deploy target '{}' does not authorize Zkr; use target rv64ima_zkr",
+            dep.target
+        ));
+    }
     let (bin_bytes, words) =
-        read_program_file_with_zkr(Path::new(f.req("--bin")?), f.has("--allow-zkr"))
+        read_program_file_with_zkr(Path::new(f.req("--bin")?), target_allows_zkr)
             .map_err(|e| e.to_string())?;
     let (bin_d, ch) = (sha256(&bin_bytes), f.read_str("--challenge-lean")?);
     validate_v4_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
