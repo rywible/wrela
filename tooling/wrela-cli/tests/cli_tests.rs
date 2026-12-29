@@ -74,6 +74,7 @@ fn make_fake_tcb_workspace(tag: &str) -> PathBuf {
         ("lean/core/WrelaCore/Semantics.lean", b"-- semantics\n"),
         ("lean/core/WrelaCore/Constitution/Defaults.lean", b"-- defaults\n"),
         ("lean/core/WrelaCore/Constitution/Bridge.lean", b"-- bridge\n"),
+        ("lean/core/WrelaCore/Core/ResidentDelta.lean", b"-- resident delta\n"),
         ("lean/core/WrelaCore/TargetMachine.lean", b"-- target machine\n"),
         ("lean/targets/WrelaTargets/Isa/Quantum.lean", b"-- target\n"),
         ("tcb/wrela-admit/src/lib.rs", b"pub mod cas;\n"),

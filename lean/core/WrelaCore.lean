@@ -10,4 +10,5 @@ import WrelaCore.Core.LeastFixedPoint
 import WrelaCore.Core.TracesAndDist
 import WrelaCore.Core.Canonical
 import WrelaCore.Core.ElaborationWitness
+import WrelaCore.Core.ResidentDelta
 import WrelaCore.TargetMachine

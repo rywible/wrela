@@ -18,6 +18,7 @@ import WrelaCI.RelationalTests
 import WrelaCI.BoundedValuesTests
 import WrelaCI.TargetMachineTests
 import WrelaCI.WasmTargetTests
+import WrelaCI.ResidentDeltaTests
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -279,7 +280,9 @@ theorem wrela_all_sanity_check :
      (∀ m fuel (st : WrelaTargets.Isa.Wasm.ExecState) obs,
         st.cost.le (WrelaTargets.Isa.Wasm.runWasmObsAux m fuel st obs).finalCost)) ∧
     -- 18. `wasm_int` Private-ABI Target, Fixed Frame Adapter & TargetMachine Suite
-    WrelaCI.WasmTargetTests.WasmTargetSanityProp :=
+    WrelaCI.WasmTargetTests.WasmTargetSanityProp ∧
+    -- 19. Resident State, Validated Delta Log, Compaction & Secret Isolation Suite
+    WrelaCI.ResidentDeltaTests.ResidentDeltaSanityProp :=
   ⟨ WrelaCore.Isa.Rv64.decode_encode
   , WrelaCore.Semantics.evalPredBool_eq_true_iff
   , WrelaCore.Constitution.wrelaDefaults_core_enforced
@@ -325,6 +328,7 @@ theorem wrela_all_sanity_check :
     , WrelaTargets.Isa.Wasm.eraseObs_execModuleObs_eq_execModule
     , WrelaTargets.Isa.Wasm.cost_monotone ⟩
   , WrelaCI.WasmTargetTests.wasm_target_sanity_check
+  , WrelaCI.ResidentDeltaTests.resident_delta_sanity_check
   ⟩
 
 /-- Dedicated `wasm_int` sanity theorem bundling Tier 0B Wasm laws for `#print axioms`. -/

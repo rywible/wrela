@@ -136,6 +136,7 @@ STRICT_POLICY = BoundaryPolicy(
         "lean/core/WrelaCore/Grammar.lean",
         "lean/core/WrelaCore/Core/Canonical.lean",
         "lean/core/WrelaCore/Core/ElaborationWitness.lean",
+        "lean/core/WrelaCore/Core/ResidentDelta.lean",
         "lean/core/WrelaCore/TargetMachine.lean",
         "tcb/wrela-admit/Cargo.toml",
         "tcb/wrela-admit/src/canon_roundtrip.rs",
@@ -1170,6 +1171,11 @@ def _build_synthetic_workspace(root: Path) -> None:
         root,
         "lean/core/WrelaCore/Core/ElaborationWitness.lean",
         "def elabOk : Nat := 1\n",
+    )
+    _write_file(
+        root,
+        "lean/core/WrelaCore/Core/ResidentDelta.lean",
+        "def residentDeltaOk : Nat := 1\n",
     )
     _write_file(
         root,
