@@ -35,6 +35,7 @@ import WrelaTargets.Isa.CheriRv64
 import WrelaTargets.Isa.HybridOde
 import WrelaTargets.Isa.Spiking
 import WrelaTargets.Isa.Quantum
+import WrelaTargets.Isa.Wasm
 import WrelaTargets.Devices.Uart16550
 import WrelaTargets.Devices.VirtioBlk
 import WrelaTargets.Devices.Nvme
@@ -261,7 +262,21 @@ theorem wrela_all_sanity_check :
     -- 15. Bounded Values, LFP, Traces & Distributions Positive + Negative Suite
     WrelaCI.BoundedValuesTests.BoundedValuesSanityProp ∧
     -- 16. Law-Carrying TargetMachine Interfaces & Extensible RV64 Suite
-    WrelaCI.TargetMachineTests.TargetMachineSanityProp :=
+    WrelaCI.TargetMachineTests.TargetMachineSanityProp ∧
+    -- 17. `wasm_int` Formal Subset Model (Encoding, Traps, Fuel, Observations, Cost)
+    ((∀ n, n < 2 ^ 32 → ∀ rest,
+        WrelaTargets.Isa.Wasm.decodeU32Leb (WrelaTargets.Isa.Wasm.encodeU32Leb n ++ rest) = .ok (n, rest)) ∧
+     (∀ v rest,
+        WrelaTargets.Isa.Wasm.decodeI32Leb (WrelaTargets.Isa.Wasm.encodeI32Leb v ++ rest) = .ok (v, rest)) ∧
+     (∀ v rest,
+        WrelaTargets.Isa.Wasm.decodeI64Leb (WrelaTargets.Isa.Wasm.encodeI64Leb v ++ rest) = .ok (v, rest)) ∧
+     (∀ m, m.Encodable →
+        WrelaTargets.Isa.Wasm.decodeModule (WrelaTargets.Isa.Wasm.encodeModule m) = .ok m) ∧
+     (∀ m name args mem fuel,
+        WrelaTargets.Isa.Wasm.eraseObs (WrelaTargets.Isa.Wasm.execModuleObs m name args mem fuel) =
+          WrelaTargets.Isa.Wasm.execModule m name args mem fuel) ∧
+     (∀ m fuel (st : WrelaTargets.Isa.Wasm.ExecState) obs,
+        st.cost.le (WrelaTargets.Isa.Wasm.runWasmObsAux m fuel st obs).finalCost)) :=
   ⟨ WrelaCore.Isa.Rv64.decode_encode
   , WrelaCore.Semantics.evalPredBool_eq_true_iff
   , WrelaCore.Constitution.wrelaDefaults_core_enforced
@@ -300,6 +315,98 @@ theorem wrela_all_sanity_check :
   , WrelaCI.RelationalTests.relational_sanity_check
   , WrelaCI.BoundedValuesTests.bounded_values_sanity_check
   , WrelaCI.TargetMachineTests.target_machine_sanity_check
+  , ⟨ WrelaTargets.Isa.Wasm.decodeU32Leb_encodeU32Leb
+    , WrelaTargets.Isa.Wasm.decodeI32Leb_encodeI32Leb
+    , WrelaTargets.Isa.Wasm.decodeI64Leb_encodeI64Leb
+    , WrelaTargets.Isa.Wasm.decodeModule_encodeModule
+    , WrelaTargets.Isa.Wasm.eraseObs_execModuleObs_eq_execModule
+    , WrelaTargets.Isa.Wasm.cost_monotone ⟩
+  ⟩
+
+/-- Dedicated `wasm_int` sanity theorem bundling Tier 0B Wasm laws for `#print axioms`. -/
+theorem wasm_sanity_check :
+    (∀ n, n < 2 ^ 32 → ∀ rest,
+      WrelaTargets.Isa.Wasm.decodeU32Leb (WrelaTargets.Isa.Wasm.encodeU32Leb n ++ rest) = .ok (n, rest)) ∧
+    (∀ v rest,
+      WrelaTargets.Isa.Wasm.decodeI32Leb (WrelaTargets.Isa.Wasm.encodeI32Leb v ++ rest) = .ok (v, rest)) ∧
+    (∀ v rest,
+      WrelaTargets.Isa.Wasm.decodeI64Leb (WrelaTargets.Isa.Wasm.encodeI64Leb v ++ rest) = .ok (v, rest)) ∧
+    (∀ m, m.Encodable →
+      WrelaTargets.Isa.Wasm.decodeModule (WrelaTargets.Isa.Wasm.encodeModule m) = .ok m) ∧
+    (∀ fuel acc b rest,
+      (WrelaTargets.Isa.Wasm.decodeSections fuel 10 acc (b :: rest)).isOk = false) ∧
+    (∀ flags rest, (flags &&& 0x02) != 0 →
+      WrelaTargets.Isa.Wasm.decodeMemLimits (flags :: rest) = .error .sharedMemoryForbidden) ∧
+    (∀ payload,
+      WrelaTargets.Isa.Wasm.decodeModule
+        (WrelaTargets.Isa.Wasm.WASM_MAGIC ++ WrelaTargets.Isa.Wasm.WASM_VERSION ++ (0x02 :: payload)) =
+        .error .forbiddenImportSection) ∧
+    (∀ rest,
+      WrelaTargets.Isa.Wasm.decodeSimpleInstr 0x43 rest = .error (.floatForbidden 0x43) ∧
+      WrelaTargets.Isa.Wasm.decodeSimpleInstr 0x44 rest = .error (.floatForbidden 0x44) ∧
+      WrelaTargets.Isa.Wasm.decodeSimpleInstr 0x92 rest = .error (.floatForbidden 0x92) ∧
+      WrelaTargets.Isa.Wasm.decodeValType (0x7D :: rest) = .error (.floatForbidden 0x7D) ∧
+      WrelaTargets.Isa.Wasm.decodeValType (0x7C :: rest) = .error (.floatForbidden 0x7C)) ∧
+    (∀ rest,
+      WrelaTargets.Isa.Wasm.decodeSimpleInstr 0xFD rest = .error .simdForbidden ∧
+      WrelaTargets.Isa.Wasm.decodeValType (0x7B :: rest) = .error .simdForbidden ∧
+      WrelaTargets.Isa.Wasm.decodeBlockType (0x7B :: rest) = .error .simdForbidden) ∧
+    (∀ rest, WrelaTargets.Isa.Wasm.decodeSimpleInstr 0x40 rest = .error .memoryGrowForbidden) ∧
+    (∀ m name args mem k k', k ≤ k' →
+      (∀ vals mem' cost,
+        WrelaTargets.Isa.Wasm.execModule m name args mem k = .ok vals mem' cost →
+        WrelaTargets.Isa.Wasm.execModule m name args mem k' = .ok vals mem' cost) ∧
+      (∀ kind mem' cost,
+        WrelaTargets.Isa.Wasm.execModule m name args mem k = .trap kind mem' cost →
+        WrelaTargets.Isa.Wasm.execModule m name args mem k' = .trap kind mem' cost)) ∧
+    (∀ a32 a64,
+      WrelaTargets.Isa.Wasm.wasmDivS32 a32 0#32 = .error .intDivByZero ∧
+      WrelaTargets.Isa.Wasm.wasmDivU32 a32 0#32 = .error .intDivByZero ∧
+      WrelaTargets.Isa.Wasm.wasmRemS32 a32 0#32 = .error .intDivByZero ∧
+      WrelaTargets.Isa.Wasm.wasmRemU32 a32 0#32 = .error .intDivByZero ∧
+      WrelaTargets.Isa.Wasm.wasmDivS64 a64 0#64 = .error .intDivByZero ∧
+      WrelaTargets.Isa.Wasm.wasmDivU64 a64 0#64 = .error .intDivByZero ∧
+      WrelaTargets.Isa.Wasm.wasmRemS64 a64 0#64 = .error .intDivByZero ∧
+      WrelaTargets.Isa.Wasm.wasmRemU64 a64 0#64 = .error .intDivByZero) ∧
+    WrelaTargets.Isa.Wasm.wasmDivS32 WrelaTargets.Isa.Wasm.INT32_MIN_BV WrelaTargets.Isa.Wasm.NEG1_32_BV =
+      .error .intOverflow ∧
+    WrelaTargets.Isa.Wasm.wasmRemS32 WrelaTargets.Isa.Wasm.INT32_MIN_BV WrelaTargets.Isa.Wasm.NEG1_32_BV =
+      .ok 0#32 ∧
+    WrelaTargets.Isa.Wasm.wasmDivS64 WrelaTargets.Isa.Wasm.INT64_MIN_BV WrelaTargets.Isa.Wasm.NEG1_64_BV =
+      .error .intOverflow ∧
+    WrelaTargets.Isa.Wasm.wasmRemS64 WrelaTargets.Isa.Wasm.INT64_MIN_BV WrelaTargets.Isa.Wasm.NEG1_64_BV =
+      .ok 0#64 ∧
+    (∀ m name args mem fuel,
+      WrelaTargets.Isa.Wasm.eraseObs (WrelaTargets.Isa.Wasm.execModuleObs m name args mem fuel) =
+        WrelaTargets.Isa.Wasm.execModule m name args mem fuel) ∧
+    (∀ m fuel st obs1 obs2,
+      WrelaTargets.Isa.Wasm.eraseObs (WrelaTargets.Isa.Wasm.runWasmObsAux m fuel st obs1) =
+        WrelaTargets.Isa.Wasm.eraseObs (WrelaTargets.Isa.Wasm.runWasmObsAux m fuel st obs2)) ∧
+    (∀ m fuel (st : WrelaTargets.Isa.Wasm.ExecState) obs,
+      st.cost.le (WrelaTargets.Isa.Wasm.runWasmObsAux m fuel st obs).finalCost) ∧
+    (∀ a b c : WrelaTargets.Isa.Wasm.WasmCostVec, (a.add b).add c = a.add (b.add c)) ∧
+    (∀ c : WrelaTargets.Isa.Wasm.WasmCostVec, WrelaTargets.Isa.Wasm.WasmCostVec.zero.add c = c) :=
+  ⟨ WrelaTargets.Isa.Wasm.decodeU32Leb_encodeU32Leb
+  , WrelaTargets.Isa.Wasm.decodeI32Leb_encodeI32Leb
+  , WrelaTargets.Isa.Wasm.decodeI64Leb_encodeI64Leb
+  , WrelaTargets.Isa.Wasm.decodeModule_encodeModule
+  , WrelaTargets.Isa.Wasm.decode_rejects_trailing_bytes
+  , fun flags rest h => WrelaTargets.Isa.Wasm.decode_rejects_shared_memory flags rest h
+  , WrelaTargets.Isa.Wasm.decode_rejects_imports
+  , WrelaTargets.Isa.Wasm.decode_rejects_floats
+  , WrelaTargets.Isa.Wasm.decode_rejects_simd
+  , WrelaTargets.Isa.Wasm.decode_rejects_memory_grow
+  , fun m name args mem _ _ hle => WrelaTargets.Isa.Wasm.execModule_fuel_mono m name args mem hle
+  , WrelaTargets.Isa.Wasm.exec_div_zero_traps
+  , WrelaTargets.Isa.Wasm.exec_i32_div_s_min_neg1_traps
+  , WrelaTargets.Isa.Wasm.exec_i32_rem_s_min_neg1_zero
+  , WrelaTargets.Isa.Wasm.exec_i64_div_s_min_neg1_traps
+  , WrelaTargets.Isa.Wasm.exec_i64_rem_s_min_neg1_zero
+  , WrelaTargets.Isa.Wasm.eraseObs_execModuleObs_eq_execModule
+  , WrelaTargets.Isa.Wasm.runWasmObsAux_obs_independent
+  , WrelaTargets.Isa.Wasm.cost_monotone
+  , WrelaTargets.Isa.Wasm.cost_add_assoc
+  , WrelaTargets.Isa.Wasm.cost_zero_left
   ⟩
 
 end WrelaCI.All

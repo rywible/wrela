@@ -21,3 +21,8 @@ globs = ["WrelaCI.+"]
 name = "rv64_diff_runner"
 srcDir = "lean/ci"
 root = "WrelaCI.DiffRunner"
+
+[[lean_exe]]
+name = "wasm_diff_runner"
+srcDir = "lean/ci"
+root = "WrelaCI.WasmDiffRunner"
