@@ -169,6 +169,7 @@ pub struct WasmTargetCandidate {
     pub repo_root: Option<PathBuf>,
     pub wasm_policy: WasmLaunchConfig,
     pub state_words: usize,
+    pub canonical_handler_abi: bool,
 }
 
 /// Lightweight handler and effect descriptor for canonical transition specs in Cluster DST.
@@ -473,6 +474,7 @@ pub fn build_verified_cluster_backend_with_options(
         durable_mask,
         Some(Box::new(checked)),
         None,
+        false,
         cas,
         kernel_id,
         opts,
@@ -570,6 +572,7 @@ pub fn build_verified_canonical_cluster_backend(
         durable_mask,
         None,
         tx_profile,
+        true,
         cas,
         kernel_id,
         opts,
@@ -586,6 +589,7 @@ fn build_backend_from_cas_resolution(
     durable_mask: Vec<bool>,
     checked: Option<Box<CheckedSpec>>,
     tx_profile: Option<ClusterTxProfile>,
+    canonical_handler_abi: bool,
     cas: &CasStore,
     kernel_id: CoreKernelId,
     opts: &VerifiedClusterBackendOptions,
@@ -652,6 +656,7 @@ fn build_backend_from_cas_resolution(
                     repo_root: opts.repo_root.clone(),
                     wasm_policy: opts.wasm_policy.clone(),
                     state_words,
+                    canonical_handler_abi,
                 },
                 swap_interval_commits: opts.swap_interval_commits.max(1),
                 inject_interrupted_swap_rate: opts.inject_interrupted_swap_rate,
@@ -694,6 +699,7 @@ fn build_backend_from_cas_resolution(
                     repo_root: opts.repo_root.clone(),
                     wasm_policy: opts.wasm_policy.clone(),
                     state_words,
+                    canonical_handler_abi,
                 },
                 init_state,
                 max_effects,
@@ -715,16 +721,28 @@ fn build_backend_from_cas_resolution(
                 opts.pinned_receipt,
                 opts.allow_budget_mismatch,
             )?;
-            let (_, words) = verified
+            let receipt_id = verified.receipt.receipt_id;
+            let target_id = verified.target.target_id();
+            let allow_zkr = verified.target.allows_zkr();
+            let (profile, words) = verified
                 .into_rv64_parts()
                 .map_err(|e| format!("cluster node '{label}' is not RV64: {e}"))?;
-            Ok(ClusterNodeBackend::VerifiedRv64Binary {
+            Ok(ClusterNodeBackend::VerifiedRv64Candidate {
                 label,
-                words,
+                rv64: Rv64TargetCandidate {
+                    receipt_id,
+                    target_id,
+                    repr_codec: opts.primary_repr,
+                    profile,
+                    words,
+                    allow_zkr,
+                    state_words,
+                },
                 init_state,
                 max_effects,
                 durable_mask,
                 checked,
+                tx_profile,
                 conserved_slice: None,
             })
         }
@@ -742,16 +760,28 @@ fn build_backend_from_cas_resolution(
             )?;
             let receipt_id = verified.receipt.receipt_id;
             let target_id = verified.target.target_id();
+            let allow_zkr = verified.target.allows_zkr();
             match verified.payload {
-                VerifiedPayload::Rv64 { words, .. } => Ok(ClusterNodeBackend::VerifiedRv64Binary {
-                    label,
-                    words,
-                    init_state,
-                    max_effects,
-                    durable_mask,
-                    checked,
-                    conserved_slice: None,
-                }),
+                VerifiedPayload::Rv64 { profile, words } => {
+                    Ok(ClusterNodeBackend::VerifiedRv64Candidate {
+                        label,
+                        rv64: Rv64TargetCandidate {
+                            receipt_id,
+                            target_id,
+                            repr_codec: opts.primary_repr,
+                            profile,
+                            words,
+                            allow_zkr,
+                            state_words,
+                        },
+                        init_state,
+                        max_effects,
+                        durable_mask,
+                        checked,
+                        tx_profile,
+                        conserved_slice: None,
+                    })
+                }
                 VerifiedPayload::Wasm { raw_bytes } => Ok(ClusterNodeBackend::VerifiedWasmBinary {
                     label,
                     wasm: WasmTargetCandidate {
@@ -764,6 +794,7 @@ fn build_backend_from_cas_resolution(
                         repo_root: opts.repo_root.clone(),
                         wasm_policy: opts.wasm_policy.clone(),
                         state_words,
+                        canonical_handler_abi,
                     },
                     init_state,
                     max_effects,
@@ -823,6 +854,18 @@ pub enum ClusterNodeBackend {
         /// Optional conservation check over durable balance word slice `[offset..offset+len]`.
         conserved_slice: Option<(usize, usize)>,
     },
+    /// Real verified RV64IM binary with full target candidate metadata (`repr_codec`,
+    /// `profile`, `allow_zkr`, and canonical `tx_profile`), mirroring `VerifiedWasmBinary`.
+    VerifiedRv64Candidate {
+        label: String,
+        rv64: Rv64TargetCandidate,
+        init_state: Vec<u64>,
+        max_effects: usize,
+        durable_mask: Vec<bool>,
+        checked: Option<Box<CheckedSpec>>,
+        tx_profile: Option<ClusterTxProfile>,
+        conserved_slice: Option<(usize, usize)>,
+    },
     /// Real verified Wasm binary executed via a warm resident isolated `WasmRunner`
     /// (`bwrap` + `seccomp-bpf` + `wasmtime` + `.cas/`-verified `frame_adapter.wasm`).
     VerifiedWasmBinary {
@@ -859,6 +902,7 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => "bft_payment_ledger",
             Self::VerifiedRv64Binary { label, .. }
+            | Self::VerifiedRv64Candidate { label, .. }
             | Self::VerifiedWasmBinary { label, .. }
             | Self::MixedVerifiedBackends { label, .. } => label.as_str(),
         }
@@ -873,6 +917,7 @@ impl ClusterNodeBackend {
                 bal
             }
             Self::VerifiedRv64Binary { init_state, .. }
+            | Self::VerifiedRv64Candidate { init_state, .. }
             | Self::VerifiedWasmBinary { init_state, .. }
             | Self::MixedVerifiedBackends { init_state, .. } => init_state.clone(),
         }
@@ -880,7 +925,9 @@ impl ClusterNodeBackend {
 
     fn initial_active_target(&self, node_id: usize) -> ActiveClusterTarget {
         match self {
-            Self::BftPaymentLedger | Self::VerifiedRv64Binary { .. } => ActiveClusterTarget::Rv64,
+            Self::BftPaymentLedger
+            | Self::VerifiedRv64Binary { .. }
+            | Self::VerifiedRv64Candidate { .. } => ActiveClusterTarget::Rv64,
             Self::VerifiedWasmBinary { .. } => ActiveClusterTarget::Wasm,
             Self::MixedVerifiedBackends { .. } => {
                 if node_id.is_multiple_of(2) {
@@ -895,6 +942,7 @@ impl ClusterNodeBackend {
     fn repr_codec_for_target(&self, target: ActiveClusterTarget) -> BuiltinReprCodec {
         match self {
             Self::BftPaymentLedger | Self::VerifiedRv64Binary { .. } => BuiltinReprCodec::Direct,
+            Self::VerifiedRv64Candidate { rv64, .. } => rv64.repr_codec,
             Self::VerifiedWasmBinary { wasm, .. } => wasm.repr_codec,
             Self::MixedVerifiedBackends { rv64, wasm, .. } => match target {
                 ActiveClusterTarget::Rv64 => rv64.repr_codec,
@@ -907,6 +955,7 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => None,
             Self::VerifiedRv64Binary { durable_mask, .. }
+            | Self::VerifiedRv64Candidate { durable_mask, .. }
             | Self::VerifiedWasmBinary { durable_mask, .. }
             | Self::MixedVerifiedBackends { durable_mask, .. } => Some(durable_mask.as_slice()),
         }
@@ -916,6 +965,7 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => None,
             Self::VerifiedRv64Binary { checked, .. }
+            | Self::VerifiedRv64Candidate { checked, .. }
             | Self::VerifiedWasmBinary { checked, .. }
             | Self::MixedVerifiedBackends { checked, .. } => checked.as_deref(),
         }
@@ -924,7 +974,8 @@ impl ClusterNodeBackend {
     fn tx_profile(&self) -> Option<&ClusterTxProfile> {
         match self {
             Self::BftPaymentLedger | Self::VerifiedRv64Binary { .. } => None,
-            Self::VerifiedWasmBinary { tx_profile, .. }
+            Self::VerifiedRv64Candidate { tx_profile, .. }
+            | Self::VerifiedWasmBinary { tx_profile, .. }
             | Self::MixedVerifiedBackends { tx_profile, .. } => tx_profile.as_ref(),
         }
     }
@@ -933,6 +984,7 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => 0,
             Self::VerifiedRv64Binary { max_effects, .. }
+            | Self::VerifiedRv64Candidate { max_effects, .. }
             | Self::VerifiedWasmBinary { max_effects, .. }
             | Self::MixedVerifiedBackends { max_effects, .. } => *max_effects,
         }
@@ -942,6 +994,11 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => BFT_ACCOUNTS as u64,
             Self::VerifiedRv64Binary {
+                init_state,
+                conserved_slice,
+                ..
+            }
+            | Self::VerifiedRv64Candidate {
                 init_state,
                 conserved_slice,
                 ..
@@ -966,6 +1023,9 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => None,
             Self::VerifiedRv64Binary { words, .. } => Some(sha256(&encode_program_bytes(words))),
+            Self::VerifiedRv64Candidate { rv64, .. } => {
+                Some(sha256(&encode_program_bytes(&rv64.words)))
+            }
             Self::VerifiedWasmBinary { wasm, .. } => Some(sha256(&wasm.wasm_bytes)),
             Self::MixedVerifiedBackends { rv64, wasm, .. } => {
                 let mut h = Hasher::new();
@@ -985,6 +1045,7 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => false,
             Self::VerifiedRv64Binary { durable_mask, .. }
+            | Self::VerifiedRv64Candidate { durable_mask, .. }
             | Self::VerifiedWasmBinary { durable_mask, .. }
             | Self::MixedVerifiedBackends { durable_mask, .. } => durable_mask.iter().any(|&d| !d),
         }
@@ -994,6 +1055,11 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => durable.to_vec(),
             Self::VerifiedRv64Binary {
+                init_state,
+                durable_mask,
+                ..
+            }
+            | Self::VerifiedRv64Candidate {
                 init_state,
                 durable_mask,
                 ..
@@ -2190,7 +2256,8 @@ impl ClusterExecContext {
                 Some(runner)
             }
             ClusterNodeBackend::BftPaymentLedger
-            | ClusterNodeBackend::VerifiedRv64Binary { .. } => None,
+            | ClusterNodeBackend::VerifiedRv64Binary { .. }
+            | ClusterNodeBackend::VerifiedRv64Candidate { .. } => None,
         };
         Ok(Self {
             wasm_runner,
@@ -3508,7 +3575,8 @@ pub fn run_cluster_dst_with_probe(
     }
     match &config.backend {
         ClusterNodeBackend::BftPaymentLedger => {}
-        ClusterNodeBackend::VerifiedRv64Binary { .. } => {
+        ClusterNodeBackend::VerifiedRv64Binary { .. }
+        | ClusterNodeBackend::VerifiedRv64Candidate { .. } => {
             if binary_executions == 0 || rv64_executions == 0 || bin_sha.is_none() {
                 return Err(
                     "CLUSTER SAFETY VIOLATION: VerifiedRv64Binary backend completed with binary_executions == 0 (no commits executed on real RV64 binary) [safety_violations=1]"
@@ -3749,6 +3817,23 @@ fn validate_cluster_config(config: &ClusterDstConfig) -> Result<(), String> {
                 ));
             }
         }
+        ClusterNodeBackend::VerifiedRv64Candidate {
+            rv64,
+            init_state,
+            durable_mask,
+            ..
+        } => {
+            if rv64.words.is_empty() {
+                return Err("VerifiedRv64Candidate rv64 words must be non-empty".to_string());
+            }
+            if init_state.len() != durable_mask.len() {
+                return Err(format!(
+                    "VerifiedRv64Candidate init_state length ({}) != durable_mask length ({})",
+                    init_state.len(),
+                    durable_mask.len()
+                ));
+            }
+        }
         ClusterNodeBackend::VerifiedWasmBinary {
             wasm,
             init_state,
@@ -3898,11 +3983,7 @@ fn generate_backend_cluster_tx(
             for (idx, pname) in param_names.iter().take(3).enumerate() {
                 let lower = pname.to_ascii_lowercase();
                 args[idx] = if matches!(lower.as_str(), "seat" | "s" | "slot" | "bit" | "idx") {
-                    if rng.chance_percent(10) {
-                        64 + (rng.next_u64() % 4)
-                    } else {
-                        rng.next_u64() % 64
-                    }
+                    rng.next_u64() % 64
                 } else if matches!(
                     lower.as_str(),
                     "src" | "dst" | "from" | "to" | "acct" | "account"
@@ -4745,7 +4826,8 @@ fn exec_step_on_target(
             };
             Ok((m.status, m.reply, m.post_state, m.effects))
         }
-        (ClusterNodeBackend::MixedVerifiedBackends { rv64, .. }, ActiveClusterTarget::Rv64) => {
+        (ClusterNodeBackend::VerifiedRv64Candidate { rv64, .. }, _)
+        | (ClusterNodeBackend::MixedVerifiedBackends { rv64, .. }, ActiveClusterTarget::Rv64) => {
             let out = run_verified_binary_for_profile(
                 rv64.profile,
                 &rv64.words,
@@ -4764,15 +4846,30 @@ fn exec_step_on_target(
             };
             Ok((m.status, m.reply, m.post_state, m.effects))
         }
-        (ClusterNodeBackend::VerifiedWasmBinary { .. }, _)
-        | (ClusterNodeBackend::MixedVerifiedBackends { .. }, ActiveClusterTarget::Wasm) => {
+        (ClusterNodeBackend::VerifiedWasmBinary { wasm, .. }, _)
+        | (ClusterNodeBackend::MixedVerifiedBackends { wasm, .. }, ActiveClusterTarget::Wasm) => {
             let runner = exec_ctx
                 .wasm_runner
                 .as_mut()
                 .ok_or_else(|| format!("{ctx}: isolated Wasm runner missing for Wasm execution"))?;
-            let step = runner
-                .call_machine_step(pre_state, tx.cmd, tx.args, max_effects)
-                .map_err(|e| format!("{ctx} isolated Wasm execution failed: {e}"))?;
+            let step = if wasm.canonical_handler_abi {
+                let arg_count = backend
+                    .tx_profile()
+                    .and_then(|p| p.handlers.iter().find(|(cid, _)| *cid == tx.cmd))
+                    .map_or(0, |(_, params)| params.len().min(3));
+                runner
+                    .call_canonical_machine_step(
+                        pre_state,
+                        tx.cmd,
+                        &tx.args[..arg_count],
+                        max_effects,
+                    )
+                    .map_err(|e| format!("{ctx} isolated Wasm execution failed: {e}"))?
+            } else {
+                runner
+                    .call_machine_step(pre_state, tx.cmd, tx.args, max_effects)
+                    .map_err(|e| format!("{ctx} isolated Wasm execution failed: {e}"))?
+            };
             let post = if step.status == 0 {
                 step.post_state_words.clone()
             } else {
@@ -4789,9 +4886,9 @@ fn exec_step_on_target(
 /// Selects the concrete target actually executed by `replay_tx_canonical`.
 fn canonical_replay_target(backend: &ClusterNodeBackend) -> ActiveClusterTarget {
     match backend {
-        ClusterNodeBackend::VerifiedRv64Binary { .. } | ClusterNodeBackend::BftPaymentLedger => {
-            ActiveClusterTarget::Rv64
-        }
+        ClusterNodeBackend::VerifiedRv64Binary { .. }
+        | ClusterNodeBackend::VerifiedRv64Candidate { .. }
+        | ClusterNodeBackend::BftPaymentLedger => ActiveClusterTarget::Rv64,
         ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
             if rv64.repr_codec != wasm.repr_codec =>
         {
@@ -4829,7 +4926,8 @@ fn replay_tx_canonical(
             }
             Ok(next)
         }
-        ClusterNodeBackend::VerifiedRv64Binary { .. } => {
+        ClusterNodeBackend::VerifiedRv64Binary { .. }
+        | ClusterNodeBackend::VerifiedRv64Candidate { .. } => {
             let ctx = format!("canonical replay at tick {tick}");
             let (status, _reply, post, effects) = exec_step_on_target(
                 ActiveClusterTarget::Rv64,
@@ -4957,7 +5055,8 @@ fn rematerialize_causal_durable_state(
         cur_live = replay_tx_canonical(&cur_live, tx, backend, tick, exec_ctx)?;
         match backend {
             ClusterNodeBackend::BftPaymentLedger => {}
-            ClusterNodeBackend::VerifiedRv64Binary { .. } => {
+            ClusterNodeBackend::VerifiedRv64Binary { .. }
+            | ClusterNodeBackend::VerifiedRv64Candidate { .. } => {
                 node.binary_executions += 1;
                 node.rv64_executions += 1;
             }
@@ -5070,12 +5169,14 @@ fn apply_tx_to_state(
             Ok(())
         }
         ClusterNodeBackend::VerifiedRv64Binary { .. }
+        | ClusterNodeBackend::VerifiedRv64Candidate { .. }
         | ClusterNodeBackend::VerifiedWasmBinary { .. }
         | ClusterNodeBackend::MixedVerifiedBackends { .. } => {
             let pre = node.live_state.clone();
             let ctx = format!("cluster node {} tick {tick}", node.id);
             let target = match backend {
-                ClusterNodeBackend::VerifiedRv64Binary { .. } => ActiveClusterTarget::Rv64,
+                ClusterNodeBackend::VerifiedRv64Binary { .. }
+                | ClusterNodeBackend::VerifiedRv64Candidate { .. } => ActiveClusterTarget::Rv64,
                 ClusterNodeBackend::VerifiedWasmBinary { .. } => ActiveClusterTarget::Wasm,
                 ClusterNodeBackend::MixedVerifiedBackends { .. } => node.active_target,
                 ClusterNodeBackend::BftPaymentLedger => unreachable!(),
@@ -5436,6 +5537,10 @@ fn conserved_sum(backend: &ClusterNodeBackend, state: &[u64]) -> Option<u64> {
             conserved_slice: Some((off, len)),
             ..
         }
+        | ClusterNodeBackend::VerifiedRv64Candidate {
+            conserved_slice: Some((off, len)),
+            ..
+        }
         | ClusterNodeBackend::VerifiedWasmBinary {
             conserved_slice: Some((off, len)),
             ..
@@ -5456,6 +5561,10 @@ fn conserved_sum(backend: &ClusterNodeBackend, state: &[u64]) -> Option<u64> {
             }
         }
         ClusterNodeBackend::VerifiedRv64Binary {
+            conserved_slice: None,
+            ..
+        }
+        | ClusterNodeBackend::VerifiedRv64Candidate {
             conserved_slice: None,
             ..
         }
@@ -6200,6 +6309,7 @@ mod tests {
                 repo_root: None,
                 wasm_policy: WasmLaunchConfig::default(),
                 state_words: 65,
+                canonical_handler_abi: false,
             },
             swap_interval_commits: 2,
             inject_interrupted_swap_rate: 100,
@@ -6286,6 +6396,81 @@ mod tests {
                 name: "taken".into(),
                 value: wrela_serve_core::checkpoint::CanonicalValue::SetU64(vec![3, 11]),
             }]
+        );
+    }
+
+    #[test]
+    fn verified_rv64_candidate_preserves_repr_tx_profile_and_seat_domain() {
+        let backend = ClusterNodeBackend::VerifiedRv64Candidate {
+            label: "seats".into(),
+            rv64: Rv64TargetCandidate {
+                receipt_id: wrela_admit::sha256::Digest::from_bytes([7u8; 32]),
+                target_id: TargetId::new(wrela_admit::sha256::Digest::from_bytes([8u8; 32])),
+                repr_codec: BuiltinReprCodec::Bitset64,
+                profile: Rv64ElfProfile::Standard64k,
+                words: vec![0x0000_8067],
+                allow_zkr: false,
+                state_words: 1,
+            },
+            init_state: vec![0],
+            max_effects: 0,
+            durable_mask: vec![true],
+            checked: None,
+            tx_profile: Some(ClusterTxProfile {
+                handlers: vec![(0, Vec::new()), (1, vec!["seat".into()])],
+                valid_effect_tags: BTreeSet::new(),
+                effect_names: Vec::new(),
+            }),
+            conserved_slice: None,
+        };
+
+        assert_eq!(
+            backend.repr_codec_for_target(ActiveClusterTarget::Rv64),
+            BuiltinReprCodec::Bitset64
+        );
+        assert!(backend.tx_profile().is_some());
+        let proj = backend
+            .project_canonical_state(&[0b1010], ActiveClusterTarget::Rv64)
+            .unwrap();
+        assert_eq!(
+            proj,
+            vec![CanonicalStateField {
+                name: "taken".into(),
+                value: wrela_serve_core::checkpoint::CanonicalValue::SetU64(vec![1, 3]),
+            }]
+        );
+
+        let mut rng = SplitMix64::new(2026);
+        let mut sim_clock = 0u64;
+        let mut timer_skews = 0u64;
+        let mut saw_reserve = false;
+        let mut saw_release = false;
+        for tx_id in 1..=500 {
+            let tx = generate_backend_cluster_tx(
+                tx_id,
+                2,
+                &backend,
+                &[],
+                &mut sim_clock,
+                &mut timer_skews,
+                &mut rng,
+            );
+            if tx.cmd == 0 {
+                saw_reserve = true;
+            } else if tx.cmd == 1 {
+                saw_release = true;
+                assert!(
+                    tx.args[0] < 64,
+                    "generated seat {} must respect canonical dom (seat < 64)",
+                    tx.args[0]
+                );
+            } else {
+                panic!("unexpected cmd {} for seats tx_profile", tx.cmd);
+            }
+        }
+        assert!(
+            saw_reserve && saw_release,
+            "seats tx_profile must generate both reserve and release"
         );
     }
 }

@@ -233,6 +233,7 @@ pub struct MachineRuntimeMeta {
     pub effects: Vec<EffectDesc>,
     pub max_effects: usize,
     pub allow_zkr: bool,
+    pub canonical_handler_abi: bool,
     pub schema_fields: Option<Vec<CheckpointFieldSchema>>,
 }
 impl MachineRuntimeMeta {
@@ -367,6 +368,10 @@ impl MachineRuntimeMeta {
             max_effects: usize::try_from(v.req_u64("max_effects")?).map_err(|_| "overflow")?,
             allow_zkr: v
                 .get("allow_zkr")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            canonical_handler_abi: v
+                .get("canonical_handler_abi")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false),
             schema_fields,
@@ -1580,7 +1585,17 @@ impl ServeCoreRuntime {
                 Ok((out.status, out.reply, regs, out.effects))
             }
             VerifiedRunner::Wasm(wasm_runner) => {
-                let res = wasm_runner.call_machine_step(&in_w, cmd, args, max_e);
+                let res = if self.meta.canonical_handler_abi {
+                    let arg_count = self
+                        .meta
+                        .handlers
+                        .iter()
+                        .find(|h| h.cmd_id == cmd)
+                        .map_or(0, |h| h.arg_count.min(3));
+                    wasm_runner.call_canonical_machine_step(&in_w, cmd, &args[..arg_count], max_e)
+                } else {
+                    wasm_runner.call_machine_step(&in_w, cmd, args, max_e)
+                };
                 wasm_runner::zeroize_u64s(&mut in_w);
                 let step = res.map_err(|e| format!("isolated Wasm execution failed: {e}"))?;
                 if step.status != 0 {
@@ -2498,6 +2513,7 @@ mod tests {
                 effects: Vec::new(),
                 max_effects: 0,
                 allow_zkr: true, // Untrusted meta attempts to widen Zkr!
+                canonical_handler_abi: false,
                 schema_fields: None,
             };
             let mut rt = ServeCoreRuntime::load(

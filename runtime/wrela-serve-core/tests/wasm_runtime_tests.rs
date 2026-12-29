@@ -215,6 +215,7 @@ fn vault_meta(bid: BehaviorId, did: DeployId) -> MachineRuntimeMeta {
         }],
         max_effects: 4,
         allow_zkr: false,
+        canonical_handler_abi: false,
         schema_fields: None,
     }
 }
@@ -1496,6 +1497,70 @@ fn wasm_stalled_guest_over_64kib_write_times_out_reaps_and_respawns() {
         42
     );
     assert_eq!(healthy.spawn_count(), 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 36-page Wasm module implementing the canonical transition handler ABI:
+/// - `mode == 1`, `in_len == 0` (`cmd=0`, 0 args): `state[0] += 1`, reply = `state[0]`
+/// - `mode == 2`, `in_len == 8` (`cmd=1`, 1 arg):  `state[0] += input[0]`, reply = `state[0]`
+/// - `in_len > 24` -> `-2`; unknown mode/arity -> `-1`
+const WASM_CANONICAL_HANDLER_BYTES: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+    0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x04, 0x01, 0x01, 0x24, 0x24, 0x07, 0x19, 0x02, 0x06, 0x6d,
+    0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0c, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x5f, 0x66,
+    0x72, 0x61, 0x6d, 0x65, 0x00, 0x00, 0x0a, 0x74, 0x01, 0x72, 0x01, 0x01, 0x7e, 0x20, 0x01, 0x41,
+    0x18, 0x4b, 0x04, 0x40, 0x41, 0x7e, 0x0f, 0x0b, 0x20, 0x00, 0x41, 0x01, 0x46, 0x20, 0x01, 0x41,
+    0x00, 0x46, 0x71, 0x04, 0x40, 0x41, 0x80, 0x20, 0x29, 0x03, 0x00, 0x42, 0x01, 0x7c, 0x21, 0x02,
+    0x41, 0x80, 0x20, 0x20, 0x02, 0x37, 0x03, 0x00, 0x41, 0x80, 0x80, 0xc1, 0x00, 0x20, 0x02, 0x37,
+    0x03, 0x00, 0x41, 0x08, 0x0f, 0x0b, 0x20, 0x00, 0x41, 0x02, 0x46, 0x20, 0x01, 0x41, 0x08, 0x46,
+    0x71, 0x04, 0x40, 0x41, 0x80, 0x20, 0x29, 0x03, 0x00, 0x41, 0x80, 0xc0, 0x00, 0x29, 0x03, 0x00,
+    0x7c, 0x21, 0x02, 0x41, 0x80, 0x20, 0x20, 0x02, 0x37, 0x03, 0x00, 0x41, 0x80, 0x80, 0xc1, 0x00,
+    0x20, 0x02, 0x37, 0x03, 0x00, 0x41, 0x08, 0x0f, 0x0b, 0x41, 0x7f, 0x0b,
+];
+
+#[test]
+fn wasm_canonical_handler_abi_dispatches_exact_arity_and_mode() {
+    let root = repo_root();
+    let dir = temp_dir("canonical_handler_abi");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    install_verified_adapter(&cas, &root, kid, &real_adapter_bytes());
+
+    let mut runner = WasmRunner::load_verified(
+        WASM_CANONICAL_HANDLER_BYTES,
+        &cas,
+        kid,
+        Some(&root),
+        WasmLaunchConfig::default(),
+    )
+    .expect("load canonical handler wasm");
+
+    // Legacy 32-byte call_machine_step must be rejected (-2) by canonical handler ABI (`in_len > 24`).
+    let legacy = runner.call_machine_step(&[10], 0, [0, 0, 0], 0).unwrap();
+    assert_eq!(legacy.status, (-2i64) as u64);
+
+    // cmd=0 (0-arg) -> mode=1, in_len=0 -> state[0]=11, reply=11.
+    let step0 = runner
+        .call_canonical_machine_step(&[10], 0, &[], 0)
+        .unwrap();
+    assert_eq!(step0.status, 0);
+    assert_eq!(step0.reply, 11);
+    assert_eq!(step0.post_state_words, vec![11]);
+
+    // cmd=1 (1-arg) -> mode=2, in_len=8 -> state[0]=11+31=42, reply=42.
+    let step1 = runner
+        .call_canonical_machine_step(&step0.post_state_words, 1, &[31], 0)
+        .unwrap();
+    assert_eq!(step1.status, 0);
+    assert_eq!(step1.reply, 42);
+    assert_eq!(step1.post_state_words, vec![42]);
+
+    // Unknown handler cmd=2 -> mode=3 -> clean business rejection (-1).
+    let rej = runner
+        .call_canonical_machine_step(&step1.post_state_words, 2, &[], 0)
+        .unwrap();
+    assert_eq!(rej.status, (-1i64) as u64);
 
     let _ = fs::remove_dir_all(&dir);
 }

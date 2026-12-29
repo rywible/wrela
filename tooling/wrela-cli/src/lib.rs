@@ -2451,8 +2451,18 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                                 WasmLaunchConfig::default(),
                             )
                             .map_err(|e| e.to_string())?;
+                            let arg_count = meta
+                                .handlers
+                                .iter()
+                                .find(|h| h.cmd_id == cmd)
+                                .map_or(0, |h| h.arg_count.min(3));
                             let step = runner
-                                .call_machine_step(&state_words, cmd, cmd_args, meta.max_effects)
+                                .call_canonical_machine_step(
+                                    &state_words,
+                                    cmd,
+                                    &cmd_args[..arg_count],
+                                    meta.max_effects,
+                                )
                                 .map_err(|e| e.to_string())?;
                             let post = if step.status == 0 {
                                 step.post_state_words.clone()
@@ -3414,6 +3424,7 @@ pub(crate) fn canonical_transition_to_machine_meta(
         effects,
         max_effects: max_eff,
         allow_zkr: false,
+        canonical_handler_abi: true,
         schema_fields: Some(schema_fields),
     })
 }
