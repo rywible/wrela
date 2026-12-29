@@ -14,16 +14,155 @@ use std::{fmt, thread};
 pub const MAX_PROGRAM_WORDS: usize = 1020;
 pub const STANDARD_16M_MAX_PROGRAM_WORDS: usize = 65_536;
 pub const BULK_64M_MAX_PROGRAM_WORDS: usize = 262_144;
+pub const STANDARD_16M_RAM_SIZE: u64 = 0x0100_0000;
+pub const STANDARD_16M_CODE_PAGE_SIZE: u64 = 0x0004_0000;
+pub const STANDARD_16M_CODE_SEG_SIZE: u64 = STANDARD_16M_CODE_PAGE_SIZE + HALT_PAGE_SIZE;
+pub const STANDARD_16M_HALT_ADDR: u64 = CODE_BASE + STANDARD_16M_CODE_PAGE_SIZE;
+pub const STANDARD_16M_OUT_BASE: u64 = 0x4040_0000;
+pub const STANDARD_16M_EFFECT_BASE: u64 = 0x4080_0000;
+pub const STANDARD_16M_INIT_SP: u64 = 0x40ff_fff0;
+pub const STANDARD_16M_MAX_ARRAY_WORDS: usize = 524_288;
+pub const BULK_64M_RAM_SIZE: u64 = 0x0400_0000;
+pub const BULK_64M_CODE_PAGE_SIZE: u64 = 0x0010_0000;
+pub const BULK_64M_CODE_SEG_SIZE: u64 = BULK_64M_CODE_PAGE_SIZE + HALT_PAGE_SIZE;
+pub const BULK_64M_HALT_ADDR: u64 = CODE_BASE + BULK_64M_CODE_PAGE_SIZE;
+pub const BULK_64M_OUT_BASE: u64 = 0x4100_0000;
+pub const BULK_64M_EFFECT_BASE: u64 = 0x4200_0000;
+pub const BULK_64M_INIT_SP: u64 = 0x43ff_fff0;
+pub const BULK_64M_MAX_ARRAY_WORDS: usize = 2_097_152;
+const BULK_64M_LAUNCH_PAGE_VADDR: u64 = CODE_BASE - HALT_PAGE_SIZE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rv64ElfProfile {
+    Standard64k,
+    Standard16m,
+    Bulk64m,
+}
+
+impl Rv64ElfProfile {
+    pub fn from_target(target: &str) -> Result<Self, ElfError> {
+        match target {
+            "rv64im" | "rv64im_zbb" | "rv64imv" | "rv64ima_zkr" => Ok(Self::Standard64k),
+            "rv64im_standard_16m" => Ok(Self::Standard16m),
+            "rv64im_bulk_64m" => Ok(Self::Bulk64m),
+            other => Err(ElfError::InvalidBinary {
+                message: format!("unsupported RV64 target profile '{other}'"),
+            }),
+        }
+    }
+
+    pub const fn ram_size(self) -> u64 {
+        match self {
+            Self::Standard64k => RAM_SIZE,
+            Self::Standard16m => STANDARD_16M_RAM_SIZE,
+            Self::Bulk64m => BULK_64M_RAM_SIZE,
+        }
+    }
+
+    pub const fn code_page_size(self) -> u64 {
+        match self {
+            Self::Standard64k => CODE_PAGE_SIZE,
+            Self::Standard16m => STANDARD_16M_CODE_PAGE_SIZE,
+            Self::Bulk64m => BULK_64M_CODE_PAGE_SIZE,
+        }
+    }
+
+    pub const fn code_seg_size(self) -> u64 {
+        match self {
+            Self::Standard64k => CODE_SEG_SIZE,
+            Self::Standard16m => STANDARD_16M_CODE_SEG_SIZE,
+            Self::Bulk64m => BULK_64M_CODE_SEG_SIZE,
+        }
+    }
+
+    pub const fn halt_addr(self) -> u64 {
+        match self {
+            Self::Standard64k => HALT_ADDR,
+            Self::Standard16m => STANDARD_16M_HALT_ADDR,
+            Self::Bulk64m => BULK_64M_HALT_ADDR,
+        }
+    }
+
+    pub const fn out_base(self) -> u64 {
+        match self {
+            Self::Standard64k => OUT_BASE,
+            Self::Standard16m => STANDARD_16M_OUT_BASE,
+            Self::Bulk64m => BULK_64M_OUT_BASE,
+        }
+    }
+
+    pub const fn effect_base(self) -> u64 {
+        match self {
+            Self::Standard64k => EFFECT_BASE,
+            Self::Standard16m => STANDARD_16M_EFFECT_BASE,
+            Self::Bulk64m => BULK_64M_EFFECT_BASE,
+        }
+    }
+
+    pub const fn init_sp(self) -> u64 {
+        match self {
+            Self::Standard64k => INIT_SP,
+            Self::Standard16m => STANDARD_16M_INIT_SP,
+            Self::Bulk64m => BULK_64M_INIT_SP,
+        }
+    }
+
+    pub const fn max_program_words(self) -> usize {
+        match self {
+            Self::Standard64k => MAX_PROGRAM_WORDS,
+            Self::Standard16m => STANDARD_16M_MAX_PROGRAM_WORDS,
+            Self::Bulk64m => BULK_64M_MAX_PROGRAM_WORDS,
+        }
+    }
+
+    pub const fn max_input_words(self) -> usize {
+        match self {
+            Self::Standard64k => MAX_INPUT_WORDS,
+            Self::Standard16m => STANDARD_16M_MAX_ARRAY_WORDS,
+            Self::Bulk64m => BULK_64M_MAX_ARRAY_WORDS,
+        }
+    }
+
+    pub const fn max_output_words(self) -> usize {
+        self.max_input_words()
+    }
+
+    const fn extra_launch_page_vaddr(self) -> Option<u64> {
+        match self {
+            Self::Bulk64m => Some(BULK_64M_LAUNCH_PAGE_VADDR),
+            Self::Standard64k | Self::Standard16m => None,
+        }
+    }
+}
+
+const _: () = {
+    let profiles = [
+        Rv64ElfProfile::Standard64k,
+        Rv64ElfProfile::Standard16m,
+        Rv64ElfProfile::Bulk64m,
+    ];
+    let mut i = 0;
+    while i < profiles.len() {
+        let p = profiles[i];
+        assert!(p.ram_size().is_multiple_of(0x1000));
+        assert!(p.code_page_size().is_multiple_of(0x1000));
+        assert!(p.code_seg_size() == p.code_page_size() + HALT_PAGE_SIZE);
+        assert!(p.halt_addr() == CODE_BASE + p.code_page_size());
+        assert!((p.max_program_words() as u64) * 4 <= p.code_page_size());
+        assert!(RAM_BASE + p.ram_size() <= STUB_VADDR_MIN);
+        assert!(p.out_base() >= RAM_BASE && p.out_base() < RAM_BASE + p.ram_size());
+        assert!(p.effect_base() >= p.out_base() && p.effect_base() < RAM_BASE + p.ram_size());
+        assert!(p.init_sp() > p.effect_base() && p.init_sp() < RAM_BASE + p.ram_size());
+        assert!((p.max_input_words() as u64) * 8 <= p.out_base() - RAM_BASE);
+        assert!((p.max_output_words() as u64) * 8 <= p.effect_base() - p.out_base());
+        i += 1;
+    }
+    assert!(STUB_VADDR_MAX_EXCL <= BULK_64M_LAUNCH_PAGE_VADDR);
+    assert!(BULK_64M_LAUNCH_PAGE_VADDR + HALT_PAGE_SIZE == CODE_BASE);
+};
 
 pub fn max_program_words_for_target(target: &str) -> Result<usize, ElfError> {
-    match target {
-        "rv64im" | "rv64im_zbb" | "rv64imv" | "rv64ima_zkr" => Ok(MAX_PROGRAM_WORDS),
-        "rv64im_standard_16m" => Ok(STANDARD_16M_MAX_PROGRAM_WORDS),
-        "rv64im_bulk_64m" => Ok(BULK_64M_MAX_PROGRAM_WORDS),
-        other => Err(ElfError::InvalidBinary {
-            message: format!("unsupported RV64 target profile '{other}'"),
-        }),
-    }
+    Rv64ElfProfile::from_target(target).map(Rv64ElfProfile::max_program_words)
 }
 pub const ELF_HDR_VADDR: u64 = 0x3fff_f000;
 pub const ELF_HDR_SIZE: u64 = 0x0000_1000;
@@ -324,7 +463,12 @@ fn validate_candidate_word(idx: usize, w: u32, allow_zkr: bool) -> Result<(), El
     Ok(())
 }
 
-fn validate_static_branch_targets(words: &[u32]) -> Result<(), ElfError> {
+fn validate_static_branch_targets(words: &[u32], profile: Rv64ElfProfile) -> Result<(), ElfError> {
+    let halt_guard_start = profile.halt_addr() + 4;
+    let halt_guard_end = CODE_BASE + profile.code_seg_size();
+    let launch_guard = profile
+        .extra_launch_page_vaddr()
+        .map(|v| v..v + HALT_PAGE_SIZE);
     for (idx, &w) in words.iter().enumerate() {
         let (op, pc) = (w & 0x7f, CODE_BASE + (idx as u64) * 4);
         let target = if op == 0x6f {
@@ -343,7 +487,8 @@ fn validate_static_branch_targets(words: &[u32]) -> Result<(), ElfError> {
             None
         };
         if let Some(t) = target
-            && (HALT_ADDR + 4..CODE_BASE + CODE_SEG_SIZE).contains(&t)
+            && ((halt_guard_start..halt_guard_end).contains(&t)
+                || launch_guard.as_ref().is_some_and(|r| r.contains(&t)))
         {
             return Err(ElfError::InvalidBinary {
                 message: format!(
@@ -483,47 +628,62 @@ fn put_u32(b: &mut [u8], o: usize, v: u32) {
 fn put_u64(b: &mut [u8], o: usize, v: u64) {
     b[o..o + 8].copy_from_slice(&v.to_le_bytes());
 }
-fn write_phdr(b: &mut [u8], o: usize, flags: u32, foff: u64, vaddr: u64, sz: u64) {
+fn write_phdr_sized(
+    b: &mut [u8],
+    o: usize,
+    flags: u32,
+    foff: u64,
+    vaddr: u64,
+    filesz: u64,
+    memsz: u64,
+) {
     put_u32(b, o, 1);
     put_u32(b, o + 4, flags);
     put_u64(b, o + 8, foff);
     put_u64(b, o + 16, vaddr);
     put_u64(b, o + 24, vaddr);
-    put_u64(b, o + 32, sz);
-    put_u64(b, o + 40, sz);
+    put_u64(b, o + 32, filesz);
+    put_u64(b, o + 40, memsz);
     put_u64(b, o + 48, 0x1000);
+}
+fn write_phdr(b: &mut [u8], o: usize, flags: u32, foff: u64, vaddr: u64, sz: u64) {
+    write_phdr_sized(b, o, flags, foff, vaddr, sz, sz);
 }
 
 type FramedElfOutput = (Vec<u8>, [u8; FRAME_NONCE_BYTES], [u8; FRAME_NONCE_BYTES]);
 
-fn build_static_elf64_framed_with_v3_ram(
+fn build_static_elf64_framed_for_profile(
+    profile: Rv64ElfProfile,
     words: &[u32],
     input_words: &[u64],
     mode: BuildMode,
     allow_zkr: bool,
     v3_entropy: Option<&[u64]>,
 ) -> Result<FramedElfOutput, ElfError> {
-    if words.is_empty() || words.len() > MAX_PROGRAM_WORDS {
+    let max_words = profile.max_program_words();
+    if words.is_empty() || words.len() > max_words {
         return Err(ElfError::InvalidBinary {
-            message: format!("word count {} outside 1..={MAX_PROGRAM_WORDS}", words.len()),
+            message: format!("word count {} outside 1..={max_words}", words.len()),
         });
     }
     for (i, &w) in words.iter().enumerate() {
         validate_candidate_word(i, w, allow_zkr)?;
     }
-    validate_static_branch_targets(words)?;
-    if input_words.len() > MAX_INPUT_WORDS {
+    validate_static_branch_targets(words, profile)?;
+    let max_in = profile.max_input_words();
+    if input_words.len() > max_in {
         return Err(ElfError::InvalidInput {
-            message: format!("input words {} > {MAX_INPUT_WORDS}", input_words.len()),
+            message: format!("input words {} > {max_in}", input_words.len()),
         });
     }
+    let max_out = profile.max_output_words();
     match mode {
         BuildMode::Pure {
             out_words,
             out_is_array,
             bytes_out_cap,
             ..
-        } if (out_is_array && out_words > MAX_OUTPUT_WORDS) || bytes_out_cap > MAX_V3_BYTES_LEN => {
+        } if (out_is_array && out_words > max_out) || bytes_out_cap > MAX_V3_BYTES_LEN => {
             return Err(ElfError::InvalidInput {
                 message: "pure out_words/bytes_out_cap overflow".into(),
             });
@@ -532,7 +692,7 @@ fn build_static_elf64_framed_with_v3_ram(
             out_words,
             max_effects,
             ..
-        } if out_words > MAX_OUTPUT_WORDS || max_effects > MAX_EFFECTS => {
+        } if out_words > max_out || max_effects > MAX_EFFECTS => {
             return Err(ElfError::InvalidInput {
                 message: "machine out_words/max_effects overflow".into(),
             });
@@ -558,7 +718,6 @@ fn build_static_elf64_framed_with_v3_ram(
         });
     }
 
-    let (stub_vaddr, prefix, suffix) = sample_per_run_elf_secrets()?;
     let ent_len = v3_entropy.map_or(0, <[u64]>::len);
     let use_v3 = v3_entropy.is_some()
         || matches!(
@@ -569,21 +728,50 @@ fn build_static_elf64_framed_with_v3_ram(
                     ..
                 }
         );
-    let ram_sz = if use_v3 { V3_RAM_SIZE } else { RAM_SIZE };
+    if use_v3 && profile != Rv64ElfProfile::Standard64k {
+        return Err(ElfError::InvalidInput {
+            message: "v3 extended RAM mode is only supported for Standard64k profile".into(),
+        });
+    }
+
+    let (stub_vaddr, prefix, suffix) = sample_per_run_elf_secrets()?;
+    let ram_sz = if use_v3 {
+        V3_RAM_SIZE
+    } else {
+        profile.ram_size()
+    };
+    let ram_filesz = if profile == Rv64ElfProfile::Standard64k {
+        ram_sz
+    } else {
+        let needed = (input_words.len() as u64).saturating_mul(8).max(1);
+        needed.div_ceil(0x1000) * 0x1000
+    };
+    let code_page_size = profile.code_page_size();
+    let halt_addr = profile.halt_addr();
+    let out_base = profile.out_base();
+    let effect_base = profile.effect_base();
     let init_sp = if use_v3 && matches!(mode, BuildMode::Pure { .. }) {
         V3_INIT_SP
     } else {
-        INIT_SP
+        profile.init_sp()
     };
+    let extra_launch_vaddr = profile.extra_launch_page_vaddr();
+    let phnum: u16 = if extra_launch_vaddr.is_some() { 6 } else { 5 };
     let (hdr, code_off) = (
         ELF_HDR_SIZE as usize,
-        ELF_HDR_SIZE as usize + ram_sz as usize,
+        ELF_HDR_SIZE as usize + ram_filesz as usize,
     );
     let (halt_off, stub_off) = (
-        code_off + CODE_PAGE_SIZE as usize,
-        code_off + CODE_PAGE_SIZE as usize + HALT_PAGE_SIZE as usize,
+        code_off + code_page_size as usize,
+        code_off + code_page_size as usize + HALT_PAGE_SIZE as usize,
     );
-    let mut img = vec![0u8; stub_off + STUB_PAGE_SIZE as usize];
+    let launch_page_off = stub_off + STUB_PAGE_SIZE as usize;
+    let total_size = if extra_launch_vaddr.is_some() {
+        launch_page_off + HALT_PAGE_SIZE as usize
+    } else {
+        launch_page_off
+    };
+    let mut img = vec![0u8; total_size];
     img[0..8].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0]);
     put_u16(&mut img, 16, 2);
     put_u16(&mut img, 18, 243);
@@ -592,11 +780,11 @@ fn build_static_elf64_framed_with_v3_ram(
     put_u64(&mut img, 32, 64);
     put_u16(&mut img, 52, 64);
     put_u16(&mut img, 54, 56);
-    put_u16(&mut img, 56, 5);
+    put_u16(&mut img, 56, phnum);
     write_phdr(&mut img, 64, 4, 0, ELF_HDR_VADDR, ELF_HDR_SIZE);
-    write_phdr(&mut img, 120, 6, ELF_HDR_SIZE, RAM_BASE, ram_sz);
-    write_phdr(&mut img, 176, 5, code_off as u64, CODE_BASE, CODE_PAGE_SIZE);
-    write_phdr(&mut img, 232, 1, halt_off as u64, HALT_ADDR, HALT_PAGE_SIZE);
+    write_phdr_sized(&mut img, 120, 6, ELF_HDR_SIZE, RAM_BASE, ram_filesz, ram_sz);
+    write_phdr(&mut img, 176, 5, code_off as u64, CODE_BASE, code_page_size);
+    write_phdr(&mut img, 232, 1, halt_off as u64, halt_addr, HALT_PAGE_SIZE);
     write_phdr(
         &mut img,
         288,
@@ -605,6 +793,16 @@ fn build_static_elf64_framed_with_v3_ram(
         stub_vaddr,
         STUB_PAGE_SIZE,
     );
+    if let Some(lp_vaddr) = extra_launch_vaddr {
+        write_phdr(
+            &mut img,
+            344,
+            1,
+            launch_page_off as u64,
+            lp_vaddr,
+            HALT_PAGE_SIZE,
+        );
+    }
 
     let has_ent = ent_len > 0;
     let (a1, a2, a3, a4, a5, a6, a7, ob, eb, s2, s3, sb, bb) = match mode {
@@ -619,7 +817,7 @@ fn build_static_elf64_framed_with_v3_ram(
             m[2],
             m[3],
             m[4],
-            OUT_BASE,
+            out_base,
             if has_ent { V3_ENTROPY_BASE } else { 0 },
             if out_is_array {
                 out_words as u64 * 8
@@ -647,8 +845,8 @@ fn build_static_elf64_framed_with_v3_ram(
             args[0],
             args[1],
             args[2],
-            OUT_BASE,
-            EFFECT_BASE,
+            out_base,
+            effect_base,
             out_words as u64 * 8,
             max_effects as u64 * 32,
             if has_ent { V3_ENTROPY_BASE } else { 0 },
@@ -668,8 +866,8 @@ fn build_static_elf64_framed_with_v3_ram(
             args[0],
             args[1],
             args[2],
-            OUT_BASE,
-            EFFECT_BASE,
+            out_base,
+            effect_base,
             public_out_words as u64 * 8,
             max_effects as u64 * 32,
             if has_ent { V3_ENTROPY_BASE } else { 0 },
@@ -679,7 +877,7 @@ fn build_static_elf64_framed_with_v3_ram(
         ),
     };
     for (i, &v) in [
-        HALT_ADDR, init_sp, IN_BASE, a1, a2, a3, a4, a5, a6, a7, ob, eb, s2, s3, sb, bb,
+        halt_addr, init_sp, IN_BASE, a1, a2, a3, a4, a5, a6, a7, ob, eb, s2, s3, sb, bb,
     ]
     .iter()
     .enumerate()
@@ -698,7 +896,7 @@ fn build_static_elf64_framed_with_v3_ram(
     for (i, &w) in words.iter().enumerate() {
         put_u32(&mut img, code_off + i * 4, w);
     }
-    for i in words.len()..(CODE_PAGE_SIZE / 4) as usize {
+    for i in words.len()..(code_page_size / 4) as usize {
         put_u32(&mut img, code_off + i * 4, UNIMP_GUARD_WORD);
     }
 
@@ -719,12 +917,23 @@ fn build_static_elf64_framed_with_v3_ram(
     {
         put_u32(&mut img, halt_off + i * 4, w);
     }
-    let loff = (LAUNCH_PAD_ADDR - HALT_ADDR) as usize;
-    put_u32(&mut img, halt_off + loff, stub_addi(5, 0, 0));
+    let (launch_pad_addr, launch_pad_file_off) = match extra_launch_vaddr {
+        Some(lp_vaddr) => (
+            lp_vaddr + HALT_PAGE_SIZE - 8,
+            launch_page_off + (HALT_PAGE_SIZE - 8) as usize,
+        ),
+        None => {
+            let loff = (LAUNCH_PAD_ADDR - HALT_ADDR) as usize;
+            (halt_addr + loff as u64, halt_off + loff)
+        }
+    };
+    let launch_disp = CODE_BASE as i64 - (launch_pad_addr + 4) as i64;
+    debug_assert!((-0x10_0000..=0x0f_fffe).contains(&launch_disp) && launch_disp % 2 == 0);
+    put_u32(&mut img, launch_pad_file_off, stub_addi(5, 0, 0));
     put_u32(
         &mut img,
-        halt_off + loff + 4,
-        stub_jal(0, (CODE_BASE as i64 - (LAUNCH_PAD_ADDR + 4) as i64) as i32),
+        launch_pad_file_off + 4,
+        stub_jal(0, launch_disp as i32),
     );
     let rb_hi = (RAM_BASE >> 12) as u32;
     let mut ep = vec![
@@ -770,7 +979,7 @@ fn build_static_elf64_framed_with_v3_ram(
                 STUB_ECALL,
             ]);
             if out_is_array && out_words > 0 {
-                emit_region(&mut ep, OUT_BASE, INIT_OUT_BYTES_OFF);
+                emit_region(&mut ep, out_base, INIT_OUT_BYTES_OFF);
             }
             if bytes_out_cap > 0 {
                 emit_region(&mut ep, V3_BYTES_OUT_BASE, INIT_BYTES_OUT_OFF);
@@ -790,10 +999,10 @@ fn build_static_elf64_framed_with_v3_ram(
                 STUB_ECALL,
             ]);
             if out_words > 0 {
-                emit_region(&mut ep, OUT_BASE, INIT_OUT_BYTES_OFF);
+                emit_region(&mut ep, out_base, INIT_OUT_BYTES_OFF);
             }
             if max_effects > 0 {
-                emit_region(&mut ep, EFFECT_BASE, INIT_EFF_BYTES_OFF);
+                emit_region(&mut ep, effect_base, INIT_EFF_BYTES_OFF);
             }
         }
         BuildMode::ExtMachine {
@@ -817,7 +1026,7 @@ fn build_static_elf64_framed_with_v3_ram(
                 emit_region(&mut ep, SECRET_STATE_BASE, INIT_SEC_BYTES_OFF);
             }
             if max_effects > 0 {
-                emit_region(&mut ep, EFFECT_BASE, INIT_EFF_BYTES_OFF);
+                emit_region(&mut ep, effect_base, INIT_EFF_BYTES_OFF);
             }
         }
     }
@@ -856,18 +1065,38 @@ fn build_static_elf64_framed_with_v3_ram(
     ] {
         boot.push(stub_ld(r, 5, off));
     }
-    boot.extend_from_slice(&[
-        stub_addi(5, 0, 1),
-        stub_slli(5, 5, 19),
-        stub_addi(5, 5, 2),
-        stub_slli(5, 5, 12),
-        stub_addi(5, 5, -8),
-        stub_jalr(0, 5, 0),
-    ]);
+    push_load_imm64(&mut boot, 5, launch_pad_addr);
+    boot.push(stub_jalr(0, 5, 0));
     for (i, &w) in boot.iter().enumerate() {
         put_u32(&mut img, stub_off + STUB_START_OFF as usize + i * 4, w);
     }
     Ok((img, prefix.to_le_bytes(), suffix.to_le_bytes()))
+}
+fn build_static_elf64_framed_with_v3_ram(
+    words: &[u32],
+    input_words: &[u64],
+    mode: BuildMode,
+    allow_zkr: bool,
+    v3_entropy: Option<&[u64]>,
+) -> Result<FramedElfOutput, ElfError> {
+    build_static_elf64_framed_for_profile(
+        Rv64ElfProfile::Standard64k,
+        words,
+        input_words,
+        mode,
+        allow_zkr,
+        v3_entropy,
+    )
+}
+pub fn build_static_elf64_for_profile(
+    profile: Rv64ElfProfile,
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+    allow_zkr: bool,
+) -> Result<Vec<u8>, ElfError> {
+    build_static_elf64_framed_for_profile(profile, words, input_words, mode.into(), allow_zkr, None)
+        .map(|(img, _, _)| img)
 }
 pub fn build_static_elf64_with_zkr(
     words: &[u32],
@@ -875,8 +1104,13 @@ pub fn build_static_elf64_with_zkr(
     mode: ElfMode,
     allow_zkr: bool,
 ) -> Result<Vec<u8>, ElfError> {
-    build_static_elf64_framed_with_v3_ram(words, input_words, mode.into(), allow_zkr, None)
-        .map(|(img, _, _)| img)
+    build_static_elf64_for_profile(
+        Rv64ElfProfile::Standard64k,
+        words,
+        input_words,
+        mode,
+        allow_zkr,
+    )
 }
 pub fn build_static_elf64(
     words: &[u32],
@@ -1205,14 +1439,21 @@ fn read_u64_le(buf: &[u8], off: usize) -> u64 {
     u64::from_le_bytes(buf[off..off + 8].try_into().unwrap())
 }
 
-pub fn run_verified_binary_with_zkr(
+pub fn run_verified_binary_for_profile(
+    profile: Rv64ElfProfile,
     words: &[u32],
     input_words: &[u64],
     mode: ElfMode,
     allow_zkr: bool,
 ) -> Result<VerifiedRunOutput, ElfError> {
-    let (elf, pfx, sfx) =
-        build_static_elf64_framed_with_v3_ram(words, input_words, mode.into(), allow_zkr, None)?;
+    let (elf, pfx, sfx) = build_static_elf64_framed_for_profile(
+        profile,
+        words,
+        input_words,
+        mode.into(),
+        allow_zkr,
+        None,
+    )?;
     let raw = exec_raw_elf_in_seccomp_bwrap(
         &elf,
         select_qemu_cpu_flags(words, allow_zkr),
@@ -1265,6 +1506,21 @@ pub fn run_verified_binary_with_zkr(
             }))
         }
     }
+}
+
+pub fn run_verified_binary_with_zkr(
+    words: &[u32],
+    input_words: &[u64],
+    mode: ElfMode,
+    allow_zkr: bool,
+) -> Result<VerifiedRunOutput, ElfError> {
+    run_verified_binary_for_profile(
+        Rv64ElfProfile::Standard64k,
+        words,
+        input_words,
+        mode,
+        allow_zkr,
+    )
 }
 
 pub fn run_verified_binary(

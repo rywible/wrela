@@ -18,9 +18,7 @@ use wrela_admit::cas::{
     compute_spec_package_semantic_digest, is_zstd_bytes, validate_spec_package_name,
     validate_spec_version, validate_stdlib_module_name, zstd_decompress,
 };
-use wrela_admit::elf::{
-    BULK_64M_MAX_PROGRAM_WORDS, decode_program_bytes, decode_program_bytes_for_limit,
-};
+use wrela_admit::elf::{decode_program_bytes, decode_program_bytes_with_zkr};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId, target_cone_identity_digest};
 use wrela_admit::sha256::{BehaviorId, Digest, sha256};
 
@@ -315,10 +313,9 @@ pub fn admit_verified_app_with_repo_root(
     }
     put_blobs(cas, &r.body.export_object_digests(), blobs)?;
     cas.verify_receipt_objects(&r.body)?;
-    let _ = decode_program_bytes_for_limit(
+    let _ = decode_program_bytes_with_zkr(
         &cas.get_verified_object(r.body.bin_digest)?,
         r.body.niche.isa_profile == IsaProfile::Rv64ImaZkr,
-        BULK_64M_MAX_PROGRAM_WORDS,
     )
     .map_err(|e| CasError::InvalidInput(format!("invalid RV64 binary: {e}")))?;
     let rid = put_receipt(cas, r)?;

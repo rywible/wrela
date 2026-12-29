@@ -740,3 +740,245 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
     expected_sec.extend_from_slice(&0x1234_5678u64.to_le_bytes());
     assert_eq!(em.secret_state_bytes, expected_sec);
 }
+
+fn encode_jal(rd: u32, imm21: i32) -> u32 {
+    let u = (imm21 as u32) & 0x1f_ffff;
+    (((u >> 20) & 1) << 31)
+        | (((u >> 1) & 0x3ff) << 21)
+        | (((u >> 11) & 1) << 20)
+        | (((u >> 12) & 0xff) << 12)
+        | ((rd & 0x1f) << 7)
+        | 0x6f
+}
+
+fn encode_beq_x0_x0(imm13: i32) -> u32 {
+    let u = (imm13 as u32) & 0x1fff;
+    (((u >> 12) & 1) << 31)
+        | (((u >> 5) & 0x3f) << 25)
+        | (((u >> 1) & 0xf) << 8)
+        | (((u >> 11) & 1) << 7)
+        | 0x63
+}
+
+#[test]
+fn profile_aware_elf_layout_branch_guard_and_live_execution_for_16m_and_64m() {
+    let nop: u32 = 0x0000_0013;
+
+    // 1. Exact layout constant parity with WrelaCore.TargetMachine.
+    assert_eq!(
+        Rv64ElfProfile::from_target("rv64im").unwrap(),
+        Rv64ElfProfile::Standard64k
+    );
+    assert_eq!(
+        Rv64ElfProfile::from_target("rv64im_standard_16m").unwrap(),
+        Rv64ElfProfile::Standard16m
+    );
+    assert_eq!(
+        Rv64ElfProfile::from_target("rv64im_bulk_64m").unwrap(),
+        Rv64ElfProfile::Bulk64m
+    );
+    assert!(Rv64ElfProfile::from_target("rv64im_unknown").is_err());
+
+    assert_eq!(Rv64ElfProfile::Standard16m.ram_size(), 0x0100_0000);
+    assert_eq!(Rv64ElfProfile::Standard16m.code_page_size(), 0x0004_0000);
+    assert_eq!(Rv64ElfProfile::Standard16m.code_seg_size(), 0x0004_1000);
+    assert_eq!(Rv64ElfProfile::Standard16m.halt_addr(), 0x8004_0000);
+    assert_eq!(Rv64ElfProfile::Standard16m.out_base(), 0x4040_0000);
+    assert_eq!(Rv64ElfProfile::Standard16m.effect_base(), 0x4080_0000);
+    assert_eq!(Rv64ElfProfile::Standard16m.init_sp(), 0x40ff_fff0);
+    assert_eq!(Rv64ElfProfile::Standard16m.max_program_words(), 65_536);
+
+    assert_eq!(Rv64ElfProfile::Bulk64m.ram_size(), 0x0400_0000);
+    assert_eq!(Rv64ElfProfile::Bulk64m.code_page_size(), 0x0010_0000);
+    assert_eq!(Rv64ElfProfile::Bulk64m.code_seg_size(), 0x0010_1000);
+    assert_eq!(Rv64ElfProfile::Bulk64m.halt_addr(), 0x8010_0000);
+    assert_eq!(Rv64ElfProfile::Bulk64m.out_base(), 0x4100_0000);
+    assert_eq!(Rv64ElfProfile::Bulk64m.effect_base(), 0x4200_0000);
+    assert_eq!(Rv64ElfProfile::Bulk64m.init_sp(), 0x43ff_fff0);
+    assert_eq!(Rv64ElfProfile::Bulk64m.max_program_words(), 262_144);
+
+    let pure_mode = ElfMode::Pure {
+        meta_args: [1, 0, 0, 0, 0],
+        out_words: 3,
+        out_is_array: true,
+    };
+
+    // 2. Standard16m: 1,280-word binary (> 1,020 MAX_PROGRAM_WORDS) jumping from PC=0x8000_0000
+    //    directly into 0x8000_1008 (word 1,026, inside old Standard64k halt page!), probing
+    //    x1 (halt_addr), x2 (init_sp), x16 (out_base), and returning via RET at word 1,279!
+    let mut prog_16m = vec![nop; 1_280];
+    prog_16m[0] = encode_jal(0, 1_026 * 4); // target = 0x8000_1008!
+    prog_16m[1_026] = stub_sd(16, 1, 0); // OUT[0] = x1 (0x8004_0000)
+    prog_16m[1_027] = stub_sd(16, 2, 8); // OUT[1] = x2 (0x40ff_fff0)
+    prog_16m[1_028] = stub_sd(16, 16, 16); // OUT[2] = x16 (0x4040_0000)
+    prog_16m[1_029] = stub_ld(10, 10, 0); // x10 = IN_BASE[0]
+    prog_16m[1_030] = stub_addi(10, 10, 16); // x10 += 16
+    prog_16m[1_279] = RET;
+
+    // Standard64k MUST reject 1,280 words.
+    assert!(
+        build_static_elf64_for_profile(
+            Rv64ElfProfile::Standard64k,
+            &prog_16m,
+            &[42],
+            pure_mode,
+            false,
+        )
+        .is_err()
+    );
+
+    // Standard16m builds cleanly with exact PHDRs and executes live on QEMU!
+    let elf_16m = build_static_elf64_for_profile(
+        Rv64ElfProfile::Standard16m,
+        &prog_16m,
+        &[42],
+        pure_mode,
+        false,
+    )
+    .expect("Standard16m 1,280-word ELF build must succeed");
+    assert_eq!(u16::from_le_bytes(elf_16m[56..58].try_into().unwrap()), 5);
+    let read_phdr = |elf: &[u8], idx: usize| -> (u32, u64, u64) {
+        let off = 64 + idx * 56;
+        (
+            u32::from_le_bytes(elf[off + 4..off + 8].try_into().unwrap()),
+            u64::from_le_bytes(elf[off + 16..off + 24].try_into().unwrap()),
+            u64::from_le_bytes(elf[off + 40..off + 48].try_into().unwrap()),
+        )
+    };
+    assert_eq!(read_phdr(&elf_16m, 1), (6, RAM_BASE, 0x0100_0000));
+    assert_eq!(read_phdr(&elf_16m, 2), (5, CODE_BASE, 0x0004_0000));
+    assert_eq!(read_phdr(&elf_16m, 3), (1, 0x8004_0000, 0x0000_1000));
+
+    match run_verified_binary_for_profile(
+        Rv64ElfProfile::Standard16m,
+        &prog_16m,
+        &[42],
+        pure_mode,
+        false,
+    )
+    .expect("Standard16m 1,280-word binary must execute live on QEMU")
+    {
+        VerifiedRunOutput::Pure(out) => {
+            assert_eq!(out.scalar, 58);
+            assert_eq!(out.out_words, vec![0x8004_0000, 0x40ff_fff0, 0x4040_0000]);
+        }
+        VerifiedRunOutput::Machine(_) => unreachable!(),
+    }
+
+    // 3. Bulk64m: 65,537-word binary (1 word over Standard16m ceiling!), jumping into
+    //    0x8004_0008 (word 65,538? no, word 65,536 is 0x8004_0000; let's use 65,545 words
+    //    and jump to word 65,538 = 0x8004_0008 inside old Standard16m halt page!).
+    let mut prog_64m = vec![nop; 65_545];
+    prog_64m[0] = encode_jal(0, 65_538 * 4); // target = 0x8004_0008!
+    prog_64m[65_538] = stub_sd(16, 1, 0); // OUT[0] = x1 (0x8010_0000)
+    prog_64m[65_539] = stub_sd(16, 2, 8); // OUT[1] = x2 (0x43ff_fff0)
+    prog_64m[65_540] = stub_sd(16, 16, 16); // OUT[2] = x16 (0x4100_0000)
+    prog_64m[65_541] = stub_ld(10, 10, 0); // x10 = IN_BASE[0]
+    prog_64m[65_542] = stub_addi(10, 10, 64); // x10 += 64
+    prog_64m[65_544] = RET;
+
+    // Standard16m MUST reject 65,537 words (1-word OOB).
+    let oob_16m = vec![nop; STANDARD_16M_MAX_PROGRAM_WORDS + 1];
+    assert!(
+        build_static_elf64_for_profile(
+            Rv64ElfProfile::Standard16m,
+            &oob_16m,
+            &[1],
+            pure_mode,
+            false,
+        )
+        .is_err()
+    );
+
+    // Bulk64m builds cleanly (6 PHDRs including PF_X launch page at 0x7fff_f000) and executes live!
+    let elf_64m = build_static_elf64_for_profile(
+        Rv64ElfProfile::Bulk64m,
+        &prog_64m,
+        &[100],
+        pure_mode,
+        false,
+    )
+    .expect("Bulk64m 65,545-word ELF build must succeed");
+    assert_eq!(u16::from_le_bytes(elf_64m[56..58].try_into().unwrap()), 6);
+    assert_eq!(read_phdr(&elf_64m, 1), (6, RAM_BASE, 0x0400_0000));
+    assert_eq!(read_phdr(&elf_64m, 2), (5, CODE_BASE, 0x0010_0000));
+    assert_eq!(read_phdr(&elf_64m, 3), (1, 0x8010_0000, 0x0000_1000));
+    assert_eq!(read_phdr(&elf_64m, 5), (1, 0x7fff_f000, 0x0000_1000));
+
+    match run_verified_binary_for_profile(
+        Rv64ElfProfile::Bulk64m,
+        &prog_64m,
+        &[100],
+        pure_mode,
+        false,
+    )
+    .expect("Bulk64m 65,545-word binary must execute live on QEMU")
+    {
+        VerifiedRunOutput::Pure(out) => {
+            assert_eq!(out.scalar, 164);
+            assert_eq!(out.out_words, vec![0x8010_0000, 0x43ff_fff0, 0x4100_0000]);
+        }
+        VerifiedRunOutput::Machine(_) => unreachable!(),
+    }
+
+    // Bulk64m MUST reject 262,145 words (1-word OOB).
+    let oob_64m = vec![nop; BULK_64M_MAX_PROGRAM_WORDS + 1];
+    assert!(
+        build_static_elf64_for_profile(Rv64ElfProfile::Bulk64m, &oob_64m, &[1], pure_mode, false)
+            .is_err()
+    );
+
+    // 4. Profile-aware halt-page branch guard: [halt_addr + 4, code_base + code_seg_size)
+    //    rejected on EVERY profile, while exact halt_addr is allowed!
+    for profile in [
+        Rv64ElfProfile::Standard64k,
+        Rv64ElfProfile::Standard16m,
+        Rv64ElfProfile::Bulk64m,
+    ] {
+        let last_idx = profile.max_program_words() - 1;
+        let last_pc = CODE_BASE + (last_idx as u64) * 4;
+        let disp_to_halt = (profile.halt_addr() as i64 - last_pc as i64) as i32;
+        let disp_to_halt_plus_4 = (profile.halt_addr() as i64 + 4 - last_pc as i64) as i32;
+        let disp_to_seg_end_m4 =
+            ((CODE_BASE + profile.code_seg_size() - 4) as i64 - last_pc as i64) as i32;
+
+        // Exact halt_addr branch is allowed.
+        let mut ok_halt = vec![nop; profile.max_program_words()];
+        ok_halt[last_idx] = encode_jal(0, disp_to_halt);
+        build_static_elf64_for_profile(profile, &ok_halt, &[0], pure_mode, false)
+            .unwrap_or_else(|e| panic!("{profile:?} JAL to exact halt_addr must be allowed: {e}"));
+
+        // JAL to halt_addr + 4 MUST be rejected.
+        let mut bad_jal_start = vec![nop; profile.max_program_words()];
+        bad_jal_start[last_idx] = encode_jal(0, disp_to_halt_plus_4);
+        let err1 = build_static_elf64_for_profile(profile, &bad_jal_start, &[0], pure_mode, false)
+            .expect_err("JAL to halt_addr + 4 MUST be rejected");
+        assert!(err1.to_string().contains("protected trampoline address"));
+
+        // JAL to code_base + code_seg_size - 4 MUST be rejected.
+        let mut bad_jal_end = vec![nop; profile.max_program_words()];
+        bad_jal_end[last_idx] = encode_jal(0, disp_to_seg_end_m4);
+        let err2 = build_static_elf64_for_profile(profile, &bad_jal_end, &[0], pure_mode, false)
+            .expect_err("JAL to end of halt page MUST be rejected");
+        assert!(err2.to_string().contains("protected trampoline address"));
+
+        // B-type branch (`beq x0, x0, disp_to_halt_plus_4`) to halt_addr + 4 MUST be rejected.
+        let mut bad_b = vec![nop; profile.max_program_words()];
+        bad_b[last_idx] = encode_beq_x0_x0(disp_to_halt_plus_4);
+        let err3 = build_static_elf64_for_profile(profile, &bad_b, &[0], pure_mode, false)
+            .expect_err("B-type branch to halt_addr + 4 MUST be rejected");
+        assert!(err3.to_string().contains("protected trampoline address"));
+    }
+
+    // 5. Bulk64m extra launch page [0x7fff_f000, 0x8000_0000) is also guarded against static jumps.
+    let bad_bulk_launch = [encode_jal(0, -8), RET]; // PC=0x8000_0000 -> 0x7fff_fff8
+    let err_lp = build_static_elf64_for_profile(
+        Rv64ElfProfile::Bulk64m,
+        &bad_bulk_launch,
+        &[0],
+        pure_mode,
+        false,
+    )
+    .expect_err("Bulk64m JAL into 0x7fff_fff8 launch pad MUST be rejected");
+    assert!(err_lp.to_string().contains("protected trampoline address"));
+}

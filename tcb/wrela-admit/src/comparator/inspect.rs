@@ -1888,3 +1888,370 @@ pub fn verify_export_axioms_permitted(export_ndjson: &[u8]) -> Result<(), Compar
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wrela_admit::canon_roundtrip::{
+        CANON_CHECKER_VERSION, CanonBehavior, CanonBinOp, CanonDeploy, CanonExpr, CanonMemoryMode,
+        CanonParam, CanonPure, CanonStepBudget, CanonTiePolicy, CanonType,
+    };
+    use wrela_admit::cas::{AxisBound, CostBound};
+
+    struct NdjsonBuilder {
+        lines: Vec<String>,
+        names: BTreeMap<Vec<String>, u64>,
+        next_name: u64,
+        next_expr: u64,
+    }
+
+    impl NdjsonBuilder {
+        fn new() -> Self {
+            Self {
+                lines: Vec::new(),
+                names: BTreeMap::new(),
+                next_name: 1,
+                next_expr: 1,
+            }
+        }
+
+        fn name(&mut self, full: &str) -> u64 {
+            let segs: Vec<String> = full.split('.').map(str::to_string).collect();
+            let mut cur = Vec::new();
+            let mut pre = 0u64;
+            for seg in segs {
+                cur.push(seg.clone());
+                if let Some(&id) = self.names.get(&cur) {
+                    pre = id;
+                } else {
+                    let id = self.next_name;
+                    self.next_name += 1;
+                    let esc = seg.replace('\\', "\\\\").replace('"', "\\\"");
+                    self.lines.push(format!(
+                        "{{\"in\":{id},\"str\":{{\"pre\":{pre},\"str\":\"{esc}\"}}}}"
+                    ));
+                    self.names.insert(cur.clone(), id);
+                    pre = id;
+                }
+            }
+            pre
+        }
+
+        fn c(&mut self, full: &str) -> u64 {
+            let nid = self.name(full);
+            let eid = self.next_expr;
+            self.next_expr += 1;
+            self.lines
+                .push(format!("{{\"ie\":{eid},\"const\":{{\"name\":{nid}}}}}"));
+            eid
+        }
+
+        fn app(&mut self, f: u64, a: u64) -> u64 {
+            let eid = self.next_expr;
+            self.next_expr += 1;
+            self.lines.push(format!(
+                "{{\"ie\":{eid},\"app\":{{\"fn\":{f},\"arg\":{a}}}}}"
+            ));
+            eid
+        }
+
+        fn apps(&mut self, head: &str, args: &[u64]) -> u64 {
+            let mut cur = self.c(head);
+            for &a in args {
+                cur = self.app(cur, a);
+            }
+            cur
+        }
+
+        fn nat(&mut self, n: u64) -> u64 {
+            let eid = self.next_expr;
+            self.next_expr += 1;
+            self.lines
+                .push(format!("{{\"ie\":{eid},\"natVal\":\"{n}\"}}"));
+            eid
+        }
+
+        fn str_lit(&mut self, s: &str) -> u64 {
+            let eid = self.next_expr;
+            self.next_expr += 1;
+            let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
+            self.lines
+                .push(format!("{{\"ie\":{eid},\"strVal\":\"{esc}\"}}"));
+            eid
+        }
+
+        fn list(&mut self, elem_ty: u64, items: &[u64]) -> u64 {
+            let mut cur = self.apps("List.nil", &[elem_ty]);
+            for &it in items.iter().rev() {
+                cur = self.apps("List.cons", &[elem_ty, it, cur]);
+            }
+            cur
+        }
+
+        fn def_decl(&mut self, name: &str, ty: u64, val: u64) {
+            let nid = self.name(name);
+            self.lines.push(format!(
+                "{{\"def\":{{\"name\":{nid},\"type\":{ty},\"value\":{val}}}}}"
+            ));
+        }
+
+        fn thm_decl(&mut self, name: &str, ty: u64, val: u64) {
+            let nid = self.name(name);
+            self.lines.push(format!(
+                "{{\"thm\":{{\"name\":{nid},\"type\":{ty},\"value\":{val}}}}}"
+            ));
+        }
+
+        fn build_bytes(self) -> Vec<u8> {
+            self.lines.join("\n").into_bytes()
+        }
+    }
+
+    fn build_synthetic_challenge_ndjson(
+        target: &str,
+        frame_const: &str,
+        max_mem_bytes: u64,
+        words: &[u32],
+        cost: &CostBound,
+    ) -> (Vec<u8>, CanonBehavior, CanonDeploy) {
+        let beh = CanonBehavior::Pure(CanonPure {
+            name: "id_u64".into(),
+            params: vec![CanonParam {
+                name: "x".into(),
+                ty: CanonType::U64,
+            }],
+            ret_ty: CanonType::U64,
+            dom: CanonExpr::BoolLit(true),
+            accept: CanonExpr::BoolLit(true),
+            ensure: CanonExpr::BinOp {
+                op: CanonBinOp::Eq,
+                lhs: Box::new(CanonExpr::Var("result".into())),
+                rhs: Box::new(CanonExpr::Var("x".into())),
+            },
+            tie: CanonTiePolicy::Any,
+        });
+        let dep = CanonDeploy {
+            checker_version: CANON_CHECKER_VERSION,
+            target: target.into(),
+            step_budget: CanonStepBudget {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 100,
+            },
+            max_effects: 0,
+            max_mem_bytes,
+            memory_mode: CanonMemoryMode::Private,
+            extra_constraints: Vec::new(),
+        };
+
+        let mut b = NdjsonBuilder::new();
+        let dummy = b.c("Unit.unit");
+
+        // canonicalBehavior
+        let beh_ty = b.c("WrelaCore.Core.Canonical.CanonBehavior");
+        let p_ty = b.c("WrelaCore.Core.Canonical.CanonParam");
+        let x_s = b.str_lit("x");
+        let u64_t = b.c("WrelaCore.Core.Canonical.CanonType.u64");
+        let param_x = b.apps("WrelaCore.Core.Canonical.CanonParam.mk", &[x_s, u64_t]);
+        let params = b.list(p_ty, &[param_x]);
+        let b_true = b.c("Bool.true");
+        let lit_true = b.apps("WrelaCore.Core.Canonical.CanonExpr.boolLit", &[b_true]);
+        let res_s = b.str_lit("result");
+        let var_res = b.apps("WrelaCore.Core.Canonical.CanonExpr.var", &[res_s]);
+        let var_x = b.apps("WrelaCore.Core.Canonical.CanonExpr.var", &[x_s]);
+        let op_eq = b.c("WrelaCore.Core.Canonical.CanonBinOp.eq");
+        let ensure_e = b.apps(
+            "WrelaCore.Core.Canonical.CanonExpr.binOp",
+            &[op_eq, var_res, var_x],
+        );
+        let tie_any = b.c("WrelaCore.Core.Canonical.CanonTiePolicy.any");
+        let id_s = b.str_lit("id_u64");
+        let pure_mk = b.apps(
+            "WrelaCore.Core.Canonical.CanonPure.mk",
+            &[id_s, params, u64_t, lit_true, lit_true, ensure_e, tie_any],
+        );
+        let beh_val = b.apps("WrelaCore.Core.Canonical.CanonBehavior.pure", &[pure_mk]);
+        b.def_decl("canonicalBehavior", beh_ty, beh_val);
+
+        // canonicalDeploy
+        let dep_ty = b.c("WrelaCore.Core.Canonical.CanonDeploy");
+        let n0 = b.nat(0);
+        let n1 = b.nat(1);
+        let n100 = b.nat(100);
+        let sb_val = b.apps(
+            "WrelaCore.Core.Canonical.CanonStepBudget.mk",
+            &[n0, n1, n0, n0, n100],
+        );
+        let tgt_s = b.str_lit(target);
+        let mem_n = b.nat(max_mem_bytes);
+        let mem_mode = b.c("WrelaCore.Core.Canonical.CanonMemoryMode.privateMem");
+        let kv_ty = b.c("Prod");
+        let empty_extra = b.list(kv_ty, &[]);
+        let dep_val = b.apps(
+            "WrelaCore.Core.Canonical.CanonDeploy.mk",
+            &[n1, tgt_s, sb_val, n0, mem_n, mem_mode, empty_extra],
+        );
+        b.def_decl("canonicalDeploy", dep_ty, dep_val);
+
+        // candidate_words_exact
+        let n32 = b.nat(32);
+        let bv32_ty = b.apps("BitVec", &[n32]);
+        let word_exprs: Vec<u64> = words
+            .iter()
+            .map(|&w| {
+                let wn = b.nat(w as u64);
+                b.apps("BitVec.ofNat", &[n32, wn])
+            })
+            .collect();
+        let words_list = b.list(bv32_ty, &word_exprs);
+        let words_ty = b.apps("List", &[bv32_ty]);
+        let cand_words_c = b.c("candidateWords");
+        b.def_decl("candidateWords", words_ty, words_list);
+        let words_eq_ty = b.apps("Eq", &[words_ty, cand_words_c, words_list]);
+        b.thm_decl("candidate_words_exact", words_eq_ty, dummy);
+
+        // candidate_cost_exact
+        let mk_axis = |b: &mut NdjsonBuilder, a: AxisBound| -> u64 {
+            let ln = b.nat(a.lin_num);
+            let ld = b.nat(a.lin_den);
+            let lm = b.nat(a.log_mul);
+            let qm = b.nat(a.quad_mul);
+            let cv = b.nat(a.const_val);
+            b.apps("WrelaCore.Constitution.AxisBound.mk", &[ln, ld, lm, qm, cv])
+        };
+        let a_alu = mk_axis(&mut b, cost.alu);
+        let a_mem = mk_axis(&mut b, cost.mem);
+        let a_br = mk_axis(&mut b, cost.branch);
+        let a_md = mk_axis(&mut b, cost.mul_div);
+        let cost_val = b.apps(
+            "WrelaCore.Constitution.CostBound.mk",
+            &[a_alu, a_mem, a_br, a_md],
+        );
+        let cost_ty = b.c("WrelaCore.Constitution.CostBound");
+        let cand_cost_c = b.c("candidateCostBound");
+        b.def_decl("candidateCostBound", cost_ty, cost_val);
+        let cost_eq_ty = b.apps("Eq", &[cost_ty, cand_cost_c, cost_val]);
+        b.thm_decl("candidate_cost_exact", cost_eq_ty, dummy);
+
+        // candidate_total_correct
+        let frame_c = b.c(frame_const);
+        let beh_c = b.c("canonicalBehavior");
+        let dep_c = b.c("canonicalDeploy");
+        let empty_child = b.list(kv_ty, &[]);
+        let tc_ty = b.apps(
+            "WrelaCore.Core.Canonical.TotalCorrectRv64",
+            &[frame_c, beh_c, cand_words_c, cand_cost_c, empty_child],
+        );
+        b.thm_decl("candidate_total_correct", tc_ty, dummy);
+
+        // candidate_budget_ok
+        let bg_ty = b.apps(
+            "WrelaCore.Core.Canonical.WithinBudgetRv64",
+            &[beh_c, dep_c, cand_words_c, cand_cost_c, n1, n1, empty_child],
+        );
+        b.thm_decl("candidate_budget_ok", bg_ty, dummy);
+
+        // spec_non_vacuous
+        let nv_ty = b.apps("WrelaCore.Core.Canonical.NonVacuous", &[beh_c, empty_child]);
+        b.thm_decl("spec_non_vacuous", nv_ty, dummy);
+
+        (b.build_bytes(), beh, dep)
+    }
+
+    #[test]
+    fn verify_challenge_export_accepts_matching_frames_and_rejects_cross_frame_spoofing() {
+        let words = [0x0000_8067u32];
+        let cost = CostBound {
+            alu: AxisBound {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 10,
+            },
+            mem: AxisBound {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 0,
+            },
+            branch: AxisBound {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 1,
+            },
+            mul_div: AxisBound {
+                lin_num: 0,
+                lin_den: 1,
+                log_mul: 0,
+                quad_mul: 0,
+                const_val: 0,
+            },
+        };
+
+        // Positive controls: exact target <-> frame matches pass every check.
+        for (target, frame, mem) in [
+            ("rv64im", "WrelaCore.Constitution.standardFrame", 65_536u64),
+            (
+                "rv64im_standard_16m",
+                "WrelaCore.TargetMachine.rv64Standard16mFrame",
+                16_777_216u64,
+            ),
+            (
+                "rv64im_bulk_64m",
+                "WrelaCore.TargetMachine.rv64Bulk64mFrame",
+                67_108_864u64,
+            ),
+        ] {
+            let (ndjson, beh, dep) =
+                build_synthetic_challenge_ndjson(target, frame, mem, &words, &cost);
+            verify_challenge_export(&ndjson, &beh, &dep, &words, &cost, 1, 1, None)
+                .unwrap_or_else(|e| panic!("expected matching ({target}, {frame}) to pass: {e}"));
+        }
+
+        // Cross-frame spoofing: MUST fail closed!
+        for (target, spoofed_frame, expected_frame, mem) in [
+            (
+                "rv64im_standard_16m",
+                "WrelaCore.TargetMachine.rv64Bulk64mFrame",
+                "WrelaCore.TargetMachine.rv64Standard16mFrame",
+                16_777_216u64,
+            ),
+            (
+                "rv64im_bulk_64m",
+                "WrelaCore.TargetMachine.rv64Standard16mFrame",
+                "WrelaCore.TargetMachine.rv64Bulk64mFrame",
+                67_108_864u64,
+            ),
+            (
+                "rv64im_standard_16m",
+                "WrelaCore.Constitution.standardFrame",
+                "WrelaCore.TargetMachine.rv64Standard16mFrame",
+                16_777_216u64,
+            ),
+            (
+                "rv64im",
+                "WrelaCore.TargetMachine.rv64Standard16mFrame",
+                "WrelaCore.Constitution.standardFrame",
+                65_536u64,
+            ),
+        ] {
+            let (ndjson, beh, dep) =
+                build_synthetic_challenge_ndjson(target, spoofed_frame, mem, &words, &cost);
+            let err = verify_challenge_export(&ndjson, &beh, &dep, &words, &cost, 1, 1, None)
+                .expect_err(&format!(
+                    "cross-frame spoof ({target} with {spoofed_frame}) MUST be rejected"
+                ));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("candidate_total_correct(frame)") && msg.contains(expected_frame),
+                "unexpected cross-frame error for ({target}, {spoofed_frame}): {msg}"
+            );
+        }
+    }
+}
