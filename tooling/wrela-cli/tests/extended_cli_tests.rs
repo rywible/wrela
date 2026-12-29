@@ -302,14 +302,37 @@ fn cli_help_and_check_spec_zoom_badges_and_behavior_id_invariance() {
         "`wrela --help` must not reintroduce unverified install-compiler"
     );
 
-    // 1a. `specs/machines/rmq_pg_worker.wrela` — [PROVED] + [ASSUMED] external vocabs
-    let rmq_summary = run_wrela_ok_json(&[
-        "check-spec",
-        "specs/machines/rmq_pg_worker.wrela",
-        "--zoom",
-        "summary",
-        "--json",
-    ]);
+    // 1a. Authored vocab-import machine — [PROVED] + [ASSUMED] external vocabs
+    let tmp_rmq = fresh_temp_dir("authored_rmq_zoom");
+    let rmq_fixture = tmp_rmq.join("rmq_pg_worker_authored.wrela");
+    fs::write(
+        &rmq_fixture,
+        r#"
+import Postgres
+import RabbitMQ
+
+machine rmq_pg_worker {
+  label "Idempotent worker persisting RabbitMQ deliveries to Postgres with commit-before-ACK"
+  use vocab Postgres
+  use vocab RabbitMQ
+  param max_msg_id : U64 = 64
+  state durable processed_ids : Bitset<64> = 0
+  state durable write_count : Array<U64>[64]
+  invariant forall m in 0..max_msg_id: write_count[m] <= 1
+  on ack_duplicate(delivery_tag : U64, msg_id : U64) -> Result<Unit, Reject> {
+    require delivery_tag > 0
+    require msg_id < max_msg_id
+    require bit(processed_ids, msg_id)
+    emit rmq_ack(delivery_tag)
+    reply ok(())
+  }
+}
+"#,
+    )
+    .unwrap();
+    let rmq_fixture_str = rmq_fixture.to_str().unwrap();
+    let rmq_summary =
+        run_wrela_ok_json(&["check-spec", rmq_fixture_str, "--zoom", "summary", "--json"]);
     assert_eq!(rmq_summary.req_str("zoom").unwrap(), "summary");
     let rmq_sum_audit = rmq_summary.req_str("english_audit").unwrap();
     assert!(
@@ -329,13 +352,7 @@ fn cli_help_and_check_spec_zoom_badges_and_behavior_id_invariance() {
             .unwrap()
     );
 
-    let rmq_full = run_wrela_ok_json(&[
-        "check-spec",
-        "specs/machines/rmq_pg_worker.wrela",
-        "--zoom",
-        "full",
-        "--json",
-    ]);
+    let rmq_full = run_wrela_ok_json(&["check-spec", rmq_fixture_str, "--zoom", "full", "--json"]);
     assert_eq!(rmq_full.req_str("zoom").unwrap(), "full");
     assert_eq!(
         rmq_summary.req_str("behavior_id").unwrap(),
@@ -345,6 +362,13 @@ fn cli_help_and_check_spec_zoom_badges_and_behavior_id_invariance() {
     assert!(rmq_full_audit.contains("[PROVED]"));
     assert!(rmq_full_audit.contains("[ASSUMED]"));
     assert!(rmq_full_audit.len() > rmq_sum_audit.len());
+    let _ = fs::remove_dir_all(&tmp_rmq);
+
+    // Canonical `specs/machines/rmq_pg_worker.wrela` checks cleanly via `wrela check-spec`
+    let rmq_canon =
+        run_wrela_ok_json(&["check-spec", "specs/machines/rmq_pg_worker.wrela", "--json"]);
+    assert_eq!(rmq_canon.req_str("spec_version").unwrap(), "canonical");
+    assert_eq!(rmq_canon.req_str("name").unwrap(), "rmq_pg_worker");
 
     // 1b. `specs/machines/sealed_auction.wrela` — [PROVED], secrets, hyperproperty, deploy telemetry
     let auc_summary = run_wrela_ok_json(&[

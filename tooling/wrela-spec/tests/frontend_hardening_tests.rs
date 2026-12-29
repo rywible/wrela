@@ -1287,11 +1287,24 @@ fn section_3_5_productivity_tlv_wire_dos_and_truthful_audit() {
     );
 
     // 7d. Zoom Level 1 expands imported standard vocabularies (`Postgres`, `RabbitMQ`)!
-    let rmq = check_source(
-        include_str!("../../../specs/machines/rmq_pg_worker.wrela"),
-        DEFAULTS,
-    )
-    .unwrap();
+    let rmq_authored = r#"
+import Postgres
+import RabbitMQ
+
+machine rmq_pg_worker {
+  use vocab Postgres
+  use vocab RabbitMQ
+  state durable processed_ids : Bitset<64> = 0
+  on ack_duplicate(delivery_tag : U64, msg_id : U64) -> Result<Unit, Reject> {
+    require delivery_tag > 0
+    require msg_id < 64
+    require bit(processed_ids, msg_id)
+    emit rmq_ack(delivery_tag)
+    reply ok(())
+  }
+}
+"#;
+    let rmq = check_source(rmq_authored, DEFAULTS).unwrap();
     let rmq_z0 = rmq.render_english_audit_zoomed(AuditZoom::Summary);
     let rmq_z1 = rmq.render_english_audit_zoomed(AuditZoom::Full);
     assert!(rmq_z1.len() > rmq_z0.len());
@@ -1602,9 +1615,9 @@ fn audit_j2_h4_secrecy_def_pedersen_bypass_unguarded_declassify_and_compose_ok_t
             legacy_checked += 1;
         }
     }
-    assert_eq!(legacy_checked, 40, "expected 40 legacy repo specs");
+    assert_eq!(legacy_checked, 39, "expected 39 legacy repo specs");
     assert!(
-        canonical_checked >= 14,
-        "expected >= 14 canonical repo specs"
+        canonical_checked >= 15,
+        "expected >= 15 canonical repo specs"
     );
 }

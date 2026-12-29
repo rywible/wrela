@@ -1,9 +1,16 @@
 # Official Wrela Standard Specification Library: RabbitMQ boundary (`std.rabbitmq`).
 # Models at-least-once delivery with arbitrary duplicate redeliveries and reordering
 # under explicit [ASSUMED] broker contracts.
+#
+# Stable message identity vs ephemeral delivery tag:
+# - `msg_id` is the stable logical message identity used for deduplication.
+# - `delivery_tag` is an ephemeral per-delivery channel tag (`tag > 0`); a redelivery
+#   of the same logical `msg_id` carries a NEW `delivery_tag` (`tag2 != tag1`).
+# - Consumers MUST NEVER deduplicate on `delivery_tag` and MUST NEVER emit `rmq_ack(tag)`
+#   before durable commit evidence for `msg_id`.
 
 vocab RabbitMQ {
-  label "RabbitMQ consume/ack port vocabulary with explicit [ASSUMED] at-least-once delivery"
+  label "RabbitMQ consume/ack port vocabulary with explicit [ASSUMED] at-least-once redelivery"
 
   struct RmqDelivery {
     delivery_tag : U64,
@@ -11,21 +18,33 @@ vocab RabbitMQ {
     payload : U64
   }
 
+  # Stable logical identity comparison (strictly by `msg_id`, NEVER by `delivery_tag`).
+  def same_logical_message(a : RmqDelivery, b : RmqDelivery) -> Bool =
+    a.msg_id == b.msg_id
+
+  # Identifies redelivery of the same logical message under a distinct ephemeral channel tag.
+  def is_redelivery_with_new_tag(a : RmqDelivery, b : RmqDelivery) -> Bool =
+    a.msg_id == b.msg_id && a.delivery_tag != b.delivery_tag
+
+  # Broker delivery tags are strictly positive channel identifiers.
+  def valid_delivery_tag(tag : U64) -> Bool =
+    tag > 0
+
   extern port rmq_broker {
-    label "RabbitMQ consumer channel with manual ACK and NACK-requeue"
+    label "RabbitMQ consumer channel with manual ACK, NACK-requeue, and ephemeral delivery tags"
 
     effect rmq_ack(delivery_tag : U64)
     effect rmq_nack_requeue(delivery_tag : U64)
 
     event rmq_deliver(delivery_tag : U64, msg_id : U64, payload : U64)
 
-    assume "every delivered message carries a positive delivery_tag":
+    assume "every delivered message carries a positive ephemeral delivery_tag":
       forall tag in 0..1000000:
         forall msg in 0..64:
           forall payload in 0..1000000:
             always(rmq_deliver(tag, msg, payload) -> (tag > 0))
 
-    assume "at-least-once delivery guarantees un-ACKed messages are eventually ACKed or redelivered under some tag":
+    assume "at-least-once delivery guarantees un-ACKed messages are eventually ACKed or redelivered with the same msg_id under a fresh delivery_tag":
       forall tag1 in 1..1000000:
         forall msg in 0..64:
           forall payload in 0..1000000:
@@ -37,10 +56,32 @@ vocab RabbitMQ {
               )
             )
 
-    assume "nack_requeue returns the message to the broker for future redelivery":
+    assume "nack_requeue is mutually exclusive with ack on the same delivery_tag":
       forall tag in 1..1000000:
         always(
           rmq_nack_requeue(tag) -> !rmq_ack(tag)
         )
+
+    assume "nack_requeue causes at-least-once redelivery of the same msg_id under a distinct delivery_tag":
+      forall tag1 in 1..1000000:
+        forall msg in 0..64:
+          forall payload in 0..1000000:
+            always(
+              (rmq_deliver(tag1, msg, payload) && rmq_nack_requeue(tag1))
+              -> eventually(
+                exists tag2 in 1..1000000: (tag2 != tag1 && rmq_deliver(tag2, msg, payload))
+              )
+            )
+
+    assume "deliveries of the same logical msg_id carry a consistent payload across redeliveries":
+      forall tag1 in 1..1000000:
+        forall tag2 in 1..1000000:
+          forall msg in 0..64:
+            forall p1 in 0..1000000:
+              forall p2 in 0..1000000:
+                always(
+                  (rmq_deliver(tag1, msg, p1) && rmq_deliver(tag2, msg, p2))
+                  -> (p1 == p2)
+                )
   }
 }

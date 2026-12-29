@@ -5,6 +5,94 @@ use wrela_spec::*;
 
 const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
+const AUTHORED_RMQ_PG_WORKER_FIXTURE: &str = r#"
+import Postgres
+import RabbitMQ
+
+machine rmq_pg_worker {
+  label "Idempotent worker persisting RabbitMQ deliveries to Postgres with commit-before-ACK"
+
+  use vocab Postgres
+  use vocab RabbitMQ
+
+  param max_msg_id : U64 = 64
+
+  state durable processed_ids : Bitset<64> = 0
+  state durable committed_val : Array<U64>[64]
+  state durable write_count : Array<U64>[64]
+
+  state ephemeral has_inflight : Bool = false
+  state ephemeral inflight_tag : U64 = 0
+  state ephemeral inflight_msg : U64 = 0
+  state ephemeral inflight_payload : U64 = 0
+
+  invariant forall m in 0..max_msg_id: write_count[m] <= 1
+  invariant forall m in 0..max_msg_id: (write_count[m] == 1) <-> bit(processed_ids, m)
+  invariant !has_inflight -> (inflight_tag == 0)
+  invariant has_inflight -> (inflight_tag > 0 && inflight_msg < max_msg_id && !bit(processed_ids, inflight_msg))
+  invariant forall tx in 1..1000000:
+    always((has_inflight && inflight_tag == tx) -> happens_before(pg_commit(tx), rmq_ack(tx)))
+
+  on begin_delivery(delivery_tag : U64, msg_id : U64, payload : U64) -> Result<Unit, Reject> {
+    label "Start a parameterized Postgres transaction for an unseen RabbitMQ message without ACKing yet"
+    require !has_inflight
+    require delivery_tag > 0
+    require msg_id < max_msg_id
+    require !bit(processed_ids, msg_id)
+    next has_inflight = true
+    next inflight_tag = delivery_tag
+    next inflight_msg = msg_id
+    next inflight_payload = payload
+    emit pg_begin(delivery_tag)
+    emit pg_upsert_if_absent(delivery_tag, msg_id, payload)
+    emit pg_commit(delivery_tag)
+    reply ok(())
+  }
+
+  on ack_duplicate(delivery_tag : U64, msg_id : U64) -> Result<Unit, Reject> {
+    label "Idempotently ACK already-processed duplicate deliveries with zero Postgres writes"
+    require delivery_tag > 0
+    require msg_id < max_msg_id
+    require bit(processed_ids, msg_id)
+    emit rmq_ack(delivery_tag)
+    reply ok(())
+  }
+
+  on on_pg_commit_result(tx_id : U64, outcome : PgCommitOutcome) -> Result<Unit, Reject> {
+    label "ACK RabbitMQ strictly after Postgres Committed; rollback and requeue on deadlock or timeout"
+    require has_inflight
+    require tx_id == inflight_tag
+    if outcome == PgCommitOutcome::Committed {
+      next processed_ids = set_bit(processed_ids, inflight_msg)
+      next committed_val[inflight_msg] = inflight_payload
+      next write_count[inflight_msg] = write_count[inflight_msg] + 1
+      next has_inflight = false
+      next inflight_tag = 0
+      emit rmq_ack(tx_id)
+      reply ok(())
+    } else {
+      next has_inflight = false
+      next inflight_tag = 0
+      emit pg_rollback(tx_id)
+      emit rmq_nack_requeue(tx_id)
+      reply ok(())
+    }
+  }
+}
+
+deploy rmq_pg_worker {
+  budget steps <= 512
+  budget effects <= 4
+  target(rv64im_zbb)
+  telemetry {
+    retention = 7 days
+    max_size = 1 GiB
+    replays = on_divergence_or_reject
+    sink = local_ring
+  }
+}
+"#;
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -136,13 +224,13 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
 
     assert_eq!(
         legacy_files.len(),
-        40,
-        "expected 11 v1/v2 + 29 legacy v3/v4/v5 = 40 legacy specs under specs/, found {}",
+        39,
+        "expected 11 v1/v2 + 28 legacy v3/v4/v5 = 39 legacy specs under specs/, found {}",
         legacy_files.len()
     );
     assert!(
-        canonical_files.len() >= 14,
-        "expected at least 14 canonical specs under specs/, found {}",
+        canonical_files.len() >= 15,
+        "expected at least 15 canonical specs under specs/, found {}",
         canonical_files.len()
     );
 
@@ -214,7 +302,7 @@ fn all_41_valid_v1_v2_v3_v4_v5_specs_check_cleanly() {
     }
 
     assert_eq!(v2_count, 11, "expected 11 v1/v2 specs");
-    assert_eq!(v3_plus_count, 29, "expected 29 legacy v3/v4/v5 specs");
+    assert_eq!(v3_plus_count, 28, "expected 28 legacy v3/v4/v5 specs");
 }
 
 // ---------------------------------------------------------------------------
@@ -584,18 +672,23 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
     );
     assert_eq!(cheri.v3_meta.target_isa.as_deref(), Some("cheri_rv64"));
 
-    // rmq_pg_worker: vocab imports + telemetry
-    let worker = check_source(
-        include_str!("../../../specs/machines/rmq_pg_worker.wrela"),
-        DEFAULTS,
-    )
-    .unwrap();
+    // rmq_pg_worker (authored vocab-import fixture): vocab imports + telemetry
+    let worker = check_source(AUTHORED_RMQ_PG_WORKER_FIXTURE, DEFAULTS).unwrap();
     assert_eq!(worker.v3_meta.vocab_imports, vec!["Postgres", "RabbitMQ"]);
     let w_tel = worker.deploy_telemetry().expect("rmq_pg_worker telemetry");
     assert_eq!(w_tel.retention_secs, 7 * 86_400);
     assert_eq!(w_tel.max_size_bytes, 1024 * 1024 * 1024);
     assert_eq!(w_tel.replays, "on_divergence_or_reject");
     assert_eq!(w_tel.sink, "local_ring");
+
+    // Canonical specs/machines/rmq_pg_worker.wrela checks cleanly via canonical frontend
+    let rmq_canon = canonical::check_canonical_bytes(
+        include_bytes!("../../../specs/machines/rmq_pg_worker.wrela"),
+        DEFAULTS,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(rmq_canon.name(), "rmq_pg_worker");
 
     // bft_payment_cluster: full topology + Pareto optimize + telemetry
     let bft = check_source(
@@ -685,12 +778,8 @@ fn secret_field_tracking_and_deploy_telemetry_topology_extraction() {
 
 #[test]
 fn zoomable_controlled_english_audit_badges() {
-    // 6a. rmq_pg_worker: [PROVED] invariants + [ASSUMED] Postgres/RabbitMQ trust boundaries
-    let worker = check_source(
-        include_str!("../../../specs/machines/rmq_pg_worker.wrela"),
-        DEFAULTS,
-    )
-    .unwrap();
+    // 6a. rmq_pg_worker (authored fixture): [PROVED] invariants + [ASSUMED] Postgres/RabbitMQ trust boundaries
+    let worker = check_source(AUTHORED_RMQ_PG_WORKER_FIXTURE, DEFAULTS).unwrap();
     let w_full = worker.render_english_audit_zoomed(AuditZoom::Full);
     let w_summary = worker.render_english_audit_zoomed(AuditZoom::Summary);
     assert!(w_full.contains("[PROVED]"));
@@ -2207,12 +2296,12 @@ fn all_27_executable_v3_v4_v5_specs_lower_losslessly_and_emit_v3_lean_challenges
     assert_eq!(v2_count, 11, "expected 11 pure v2 specs");
     assert_eq!(vocab_count, 3, "expected 3 vocab-only libraries");
     assert_eq!(
-        exec_v3_count, 26,
-        "expected 26 legacy executable v3/v4/v5 specs"
+        exec_v3_count, 25,
+        "expected 25 legacy executable v3/v4/v5 specs"
     );
     assert!(
         seen_kinds.iter().all(|&b| b),
-        "all 7 V3Spec kinds must be exercised across the 26 legacy executable specs: {seen_kinds:?}"
+        "all 7 V3Spec kinds must be exercised across the 25 legacy executable specs: {seen_kinds:?}"
     );
 }
 
@@ -2950,13 +3039,9 @@ fn audit_j1_c3_compose_valid_params_child_decls_and_route_arg_map() {
 
 #[test]
 fn audit_j1_h5_h4_imported_vocab_effects_extern_ports_and_vocab_invariants() {
-    // 1. `rmq_pg_worker.wrela`: imported Postgres & RabbitMQ vocab effects populate `m.effects`
+    // 1. Authored `rmq_pg_worker` fixture: imported Postgres & RabbitMQ vocab effects populate `m.effects`
     //    with canonical tags `0..=5` and real typed parameters (matching `decodeV3EffectRecord?`).
-    let worker = check_source(
-        include_str!("../../../specs/machines/rmq_pg_worker.wrela"),
-        DEFAULTS,
-    )
-    .unwrap();
+    let worker = check_source(AUTHORED_RMQ_PG_WORKER_FIXTURE, DEFAULTS).unwrap();
     let LoweredExtendedSpec::Machine(ref wm) = *worker.lowered_v3.as_ref().unwrap() else {
         panic!("expected Machine");
     };

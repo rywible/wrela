@@ -1,0 +1,86 @@
+# Canonical Specification: Idempotent RabbitMQ-to-Postgres Worker (wasm_int target)
+#
+# Shares the EXACT identical canonical behavior block (and therefore exact identical
+# `BehaviorId`) with `specs/machines/rmq_pg_worker.wrela`, targeting `wasm_int`
+# private linear memory (36 pages = 2,359,296 bytes).
+
+canonical
+transition rmq_pg_worker {
+  state durable processed_mask : U64 = 0;
+  state durable committed_count : U64 = 0;
+  state durable has_pending_ack : U64 = 0;
+  state durable pending_ack_tag : U64 = 0;
+  state durable pending_ack_msg : U64 = 0;
+  state ephemeral has_inflight : U64 = 0;
+  state ephemeral inflight_tag : U64 = 0;
+  state ephemeral inflight_msg : U64 = 0;
+  state ephemeral inflight_payload : U64 = 0;
+
+  on rmq_deliver(delivery_tag : U64, msg_id : U64, payload : U64) -> Result<U64, U64> {
+    dom ((delivery_tag > 0) && (msg_id < 64));
+    accept iff (((has_inflight == 0) && (has_pending_ack == 0)) && (((processed_mask >> msg_id) & 1) == 0));
+    changes only has_inflight, inflight_tag, inflight_msg, inflight_payload;
+    emit pg_begin(delivery_tag), pg_upsert_if_absent(delivery_tag, msg_id, payload), pg_commit(delivery_tag);
+    ensure (((((next(has_inflight) == 1) && (next(inflight_tag) == delivery_tag)) && (next(inflight_msg) == msg_id)) && (next(inflight_payload) == payload)) && (result == delivery_tag));
+  }
+
+  on ack_duplicate(delivery_tag : U64, msg_id : U64) -> Result<U64, U64> {
+    dom ((delivery_tag > 0) && (msg_id < 64));
+    accept iff (((processed_mask >> msg_id) & 1) == 1);
+    changes only ;
+    emit rmq_ack(delivery_tag);
+    ensure (result == delivery_tag);
+  }
+
+  on pg_commit_committed(tx_id : U64) -> Result<U64, U64> {
+    dom (tx_id > 0);
+    accept iff (((has_inflight == 1) && (tx_id == inflight_tag)) && (has_pending_ack == 0));
+    changes only processed_mask, committed_count, has_pending_ack, pending_ack_tag, pending_ack_msg, has_inflight, inflight_tag, inflight_msg, inflight_payload;
+    emit ;
+    ensure ((((((((((next(processed_mask) == (old(processed_mask) | (1 << old(inflight_msg)))) && (next(committed_count) == (old(committed_count) + 1))) && (next(has_pending_ack) == 1)) && (next(pending_ack_tag) == tx_id)) && (next(pending_ack_msg) == old(inflight_msg))) && (next(has_inflight) == 0)) && (next(inflight_tag) == 0)) && (next(inflight_msg) == 0)) && (next(inflight_payload) == 0)) && (result == tx_id));
+  }
+
+  on drain_outbox_ack(tag : U64) -> Result<U64, U64> {
+    dom (tag > 0);
+    accept iff (((has_pending_ack == 1) && (tag == pending_ack_tag)) && (((processed_mask >> pending_ack_msg) & 1) == 1));
+    changes only has_pending_ack, pending_ack_tag, pending_ack_msg;
+    emit rmq_ack(tag);
+    ensure ((((next(has_pending_ack) == 0) && (next(pending_ack_tag) == 0)) && (next(pending_ack_msg) == 0)) && (result == tag));
+  }
+
+  on pg_commit_deadlocked(tx_id : U64) -> Result<U64, U64> {
+    dom (tx_id > 0);
+    accept iff ((has_inflight == 1) && (tx_id == inflight_tag));
+    changes only has_inflight, inflight_tag, inflight_msg, inflight_payload;
+    emit pg_rollback(tx_id), rmq_nack_requeue(tx_id);
+    ensure (((((next(has_inflight) == 0) && (next(inflight_tag) == 0)) && (next(inflight_msg) == 0)) && (next(inflight_payload) == 0)) && (result == tx_id));
+  }
+
+  on pg_commit_timeout_ambiguous(tx_id : U64) -> Result<U64, U64> {
+    dom (tx_id > 0);
+    accept iff ((has_inflight == 1) && (tx_id == inflight_tag));
+    changes only has_inflight, inflight_tag, inflight_msg, inflight_payload;
+    emit pg_rollback(tx_id), rmq_nack_requeue(tx_id);
+    ensure (((((next(has_inflight) == 0) && (next(inflight_tag) == 0)) && (next(inflight_msg) == 0)) && (next(inflight_payload) == 0)) && (result == tx_id));
+  }
+
+  invariant (committed_count <= 64);
+  invariant (committed_count == count (m in 0 .. 64 : (((processed_mask >> m) & 1) == 1)));
+  invariant (inflight_msg < 64);
+  invariant (pending_ack_msg < 64);
+  invariant ((has_pending_ack == 0) || (has_pending_ack == 1));
+  invariant ((has_inflight == 0) || (has_inflight == 1));
+  invariant ((has_inflight == 0) -> (inflight_tag == 0));
+  invariant ((has_inflight == 1) -> ((inflight_tag > 0) && (((processed_mask >> inflight_msg) & 1) == 0)));
+  invariant ((has_pending_ack == 0) -> (pending_ack_tag == 0));
+  invariant ((has_pending_ack == 1) -> ((pending_ack_tag > 0) && (((processed_mask >> pending_ack_msg) & 1) == 1)));
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 512;
+  max_effects <= 4;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+  constraint audit_tier = "canonical";
+}
