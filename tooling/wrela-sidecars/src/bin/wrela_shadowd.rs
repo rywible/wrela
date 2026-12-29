@@ -229,7 +229,7 @@ fn run(args: &[String]) -> Result<(), String> {
                                 &rcpt.body.representative_cost,
                                 &rcpt.body.cost_bound,
                             );
-                            Digest::from_bytes(*rcpt.body.bin_digest.as_bytes())
+                            Digest::from_bytes(*rcpt.body.artifact_sha256.as_bytes())
                         }
                         Err(_) => receipt_id,
                     };

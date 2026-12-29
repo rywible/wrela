@@ -23,7 +23,7 @@ use wrela_admit::canon_roundtrip::{
     verify_canonical_bundle,
 };
 use wrela_admit::cas::{
-    AuthoredProvenance, CompositionStyle, ControlStyle, CostBound, CostVec, IsaProfile, NicheKey,
+    AuthoredProvenance, CompositionStyle, ControlStyle, CostBound, IsaProfile, NicheKey,
     ReceiptBody, ReceiptKind, ReuseBucket, SizeBucket, compute_spec_package_semantic_digest,
 };
 use wrela_admit::json::parse_json;
@@ -324,48 +324,44 @@ fn cli_admit_fails_closed_on_omitted_derivation_and_raw_authored_spec() {
 
 #[test]
 fn receipt_body_provenance_roundtrip_and_fail_closed_validation() {
-    let base_body =
-        |sa: Option<&str>, cv: Option<u64>, prov: Option<AuthoredProvenance>| ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(BehaviorId::new(Digest::from_bytes([1u8; 32]))),
-            deploy_id: Some(DeployId::new(Digest::from_bytes([2u8; 32]))),
-            core_kernel_id: CoreKernelId::new(Digest::from_bytes([3u8; 32])),
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".into(),
-            sandboxed: true,
-            spec_digest: Some(Digest::from_bytes([4u8; 32])),
-            bin_digest: Digest::from_bytes([5u8; 32]),
-            challenge_export_digest: Some(Digest::from_bytes([6u8; 32])),
-            proof_export_digest: Some(Digest::from_bytes([7u8; 32])),
-            solution_source_digest: Some(Digest::from_bytes([8u8; 32])),
-            stdlib_digest: None,
-            cost_bound: CostBound::from_linear(0, 3, 0, 0, 0, 2, 0, 0),
-            min_n: 1,
-            representative_n: 1,
-            representative_cost: CostVec {
-                alu: 3,
-                mem: 0,
-                branch: 2,
-                mul_div: 0,
-            },
-            code_bytes: 20,
-            composition_style: CompositionStyle::Standalone,
-            niche: NicheKey {
+    let base_body = |sa: Option<&str>, cv: Option<u64>, prov: Option<AuthoredProvenance>| {
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(BehaviorId::new(Digest::from_bytes([1u8; 32]))),
+            Some(DeployId::new(Digest::from_bytes([2u8; 32]))),
+            wrela_admit::cas::TargetDescriptor::rv64im_default(),
+            Digest::from_bytes([5u8; 32]),
+            20,
+            0,
+            CoreKernelId::new(Digest::from_bytes([3u8; 32])),
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            Some(Digest::from_bytes([4u8; 32])),
+            Some(Digest::from_bytes([6u8; 32])),
+            Some(Digest::from_bytes([7u8; 32])),
+            Some(Digest::from_bytes([8u8; 32])),
+            Vec::new(),
+            CostBound::from_linear(0, 3, 0, 0, 0, 2, 0, 0),
+            1,
+            1,
+            CompositionStyle::Standalone,
+            NicheKey {
                 control_style: ControlStyle::Branching,
                 isa_profile: IsaProfile::Rv64I,
                 size_bucket: SizeBucket::Tiny,
                 reuse_bucket: ReuseBucket::Standalone,
                 composition_style: CompositionStyle::Standalone,
             },
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: vec!["Lean".into()],
-            source_authority: sa.map(ToOwned::to_owned),
-            checker_version: cv,
-            authored_provenance: prov,
-        };
+            6,
+            6,
+            vec!["Lean".into()],
+            sa.map(ToOwned::to_owned),
+            cv,
+            prov,
+        )
+    };
 
     let prov = AuthoredProvenance {
         authored_sha256: Digest::from_bytes([0xaa; 32]),

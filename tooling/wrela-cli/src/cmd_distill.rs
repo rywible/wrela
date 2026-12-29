@@ -399,22 +399,26 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                 )
                 .map_err(|e| {
                     format!(
-                        "distill requires an admitted verified baseline receipt in .cas/heads/app/{} for '{}': {e}",
+                        "distill requires an admitted verified baseline receipt in .cas/heads/candidates/{} for '{}': {e}",
                         checked.behavior_id,
                         checked.name()
                     )
                 })?;
 
             if let Some(ref existing) = existing_prooflib {
+                let baseline_prooflib = verified_baseline
+                    .receipt
+                    .body
+                    .prooflib_deps
+                    .first()
+                    .copied()
+                    .or(verified_baseline.receipt.body.stdlib_digest)
+                    .map(to_spec_digest);
                 validate_append_baseline_reuse(
                     existing,
                     checked.name(),
                     checked.behavior_id,
-                    verified_baseline
-                        .receipt
-                        .body
-                        .stdlib_digest
-                        .map(to_spec_digest),
+                    baseline_prooflib,
                 )?;
             }
 
@@ -583,7 +587,15 @@ pub fn cmd_distill(args: &[String]) -> Result<(), String> {
                     "internal error: missing verified solution_export for refactored proof"
                         .to_string()
                 })?;
-                verified_exports.push((vb.receipt.body.stdlib_digest.map(to_spec_digest), exp));
+                let baseline_prooflib = vb
+                    .receipt
+                    .body
+                    .prooflib_deps
+                    .first()
+                    .copied()
+                    .or(vb.receipt.body.stdlib_digest)
+                    .map(to_spec_digest);
+                verified_exports.push((baseline_prooflib, exp));
             }
             let _ = charge_unpaid_parent_stdlib_modules(
                 &cas,

@@ -5,9 +5,9 @@
 use std::fs;
 
 use wrela_admit::cas::{
-    AdmissionReceipt, CasStore, ChecksummedHead, CompositionStyle, ControlStyle, CostBound,
-    CostVec, HeadSlot, InstallRecord, IsaProfile, MapElitesArchive, NicheKey,
-    PROOFLIB_MANIFEST_SCHEMA_KIND, PROOFLIB_MANIFEST_SCHEMA_VERSION, ProoflibManifest,
+    AdmissionReceipt, CandidateIndex, CasStore, ChecksummedHead, CompositionStyle, ControlStyle,
+    CostBound, CostVec, HeadSlot, InstallRecord, IsaProfile, MapElitesArchive, MemoryMode,
+    NicheKey, PROOFLIB_MANIFEST_SCHEMA_KIND, PROOFLIB_MANIFEST_SCHEMA_VERSION, ProoflibManifest,
     ProoflibModuleEntry, ProoflibProvenance, ReceiptBody, ReceiptKind, ReceiptTelemetry,
     ReuseBucket, SizeBucket, atomic_write, is_zstd_bytes,
 };
@@ -18,7 +18,7 @@ pub fn fix_ensure_layout(cas: &CasStore) {
     for d in [
         cas.objects_dir(),
         cas.receipts_dir(),
-        cas.heads_dir().join("app"),
+        cas.heads_dir().join("candidates"),
         cas.heads_dir().join("archive"),
         cas.heads_dir().join("checker"),
     ] {
@@ -118,18 +118,26 @@ pub fn fix_admit_app(cas: &CasStore, r: &AdmissionReceipt, blobs: &[&[u8]]) -> D
         TargetConeId::empty(),
         "fixture archive",
     );
-    let app_slot = HeadSlot::App(bid);
-    if cas.read_head(&app_slot).unwrap().is_none() {
-        fix_write_head(
-            cas,
-            &app_slot,
-            rid,
-            None,
-            r.body.core_kernel_id,
-            r.body.target_cone_id,
-            "fixture app",
-        );
+    let cand_slot = HeadSlot::Candidates(bid);
+    let (prev_idx, mut idx) = match cas.read_candidate_index(bid).unwrap() {
+        Some((rd, _, idx)) => (Some(rd), idx),
+        None => (None, CandidateIndex::new(bid)),
+    };
+    let entry = r.body.to_candidate_index_entry(rid).unwrap();
+    idx.insert_candidate(entry.clone());
+    if idx.active_for_scope(&entry.scope_key()).is_none() {
+        idx.set_active(&entry);
     }
+    let ib = fix_put_obj(cas, &idx.to_json().to_canonical_string().into_bytes());
+    fix_write_head(
+        cas,
+        &cand_slot,
+        ib,
+        prev_idx,
+        r.body.core_kernel_id,
+        r.body.target_cone_id,
+        "fixture candidates",
+    );
     rid
 }
 
@@ -143,7 +151,7 @@ pub fn fix_admit_checker(cas: &CasStore, r: &AdmissionReceipt, blobs: &[&[u8]]) 
         }
     }
     let rid = fix_put_receipt(cas, r);
-    let slot = HeadSlot::Checker(r.body.bin_digest);
+    let slot = HeadSlot::Checker(r.body.artifact_sha256);
     let prev = cas.read_head(&slot).unwrap().map(|h| h.record_digest);
     fix_write_head(
         cas,
@@ -245,22 +253,32 @@ pub fn fix_install_prooflib(
         kind: ReceiptKind::ProoflibAdmission,
         behavior_id: None,
         deploy_id: None,
+        target_id: None,
+        target_descriptor: None,
+        execution_plan_id: None,
+        execution_plan: None,
+        memory_mode: MemoryMode::Private,
+        target_arch: String::new(),
+        isa_profile: String::new(),
+        mem_profile: String::new(),
+        artifact_format: "lean_prooflib".into(),
+        artifact_sha256: sd,
+        artifact_len: source_bytes.len() as u64,
         core_kernel_id: kid,
         target_cone_id: cone_id,
         target_modules,
         checker_mode: "root".into(),
         sandboxed: true,
         spec_digest: None,
-        bin_digest: sd,
         challenge_export_digest: None,
         proof_export_digest: Some(ed),
         solution_source_digest: Some(sd),
         stdlib_digest: Some(md),
+        prooflib_deps: Vec::new(),
         cost_bound: CostBound::zero(),
         min_n: 1,
         representative_n: 1,
         representative_cost: CostVec::default(),
-        code_bytes: source_bytes.len() as u64,
         composition_style: CompositionStyle::Standalone,
         niche: NicheKey {
             control_style: ControlStyle::Branchless,

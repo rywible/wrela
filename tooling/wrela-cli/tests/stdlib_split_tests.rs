@@ -12,10 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{fix_admit_app, fix_install_prooflib};
 use wrela_admit::cas::{
-    AdmissionReceipt, CasError, CasStore, CompositionStyle, ControlStyle, CostBound, CostVec,
-    HeadSlot, IsaProfile, NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND,
-    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND,
-    SizeBucket,
+    AdmissionReceipt, CasError, CasStore, CompositionStyle, ControlStyle, CostBound, HeadSlot,
+    IsaProfile, NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody,
+    ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SizeBucket,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::parse_json;
@@ -237,47 +236,42 @@ fn cli_curated_stdlib_install_resolve_prooflib_isolation_gc_and_recovery() {
     let ch_b = b"{\"ch\":1}\n".to_vec();
     let pf_b = b"{\"pf\":1}\n".to_vec();
     let app_rcpt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(bid),
-            deploy_id: None,
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".into(),
-            sandboxed: true,
-            spec_digest: Some(sha256(&spec_b)),
-            bin_digest: sha256(&bin),
-            challenge_export_digest: Some(sha256(&ch_b)),
-            proof_export_digest: Some(sha256(&pf_b)),
-            solution_source_digest: None,
-            stdlib_digest: Some(pf_rid),
-            cost_bound: CostBound::from_linear(0, 2, 0, 0, 0, 0, 0, 0),
-            min_n: 1,
-            representative_n: 1,
-            representative_cost: CostVec {
-                alu: 2,
-                mem: 0,
-                branch: 0,
-                mul_div: 0,
-            },
-            code_bytes: bin.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: NicheKey {
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            None,
+            wrela_admit::cas::TargetDescriptor::rv64im_default(),
+            sha256(&bin),
+            bin.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            Some(sha256(&spec_b)),
+            Some(sha256(&ch_b)),
+            Some(sha256(&pf_b)),
+            None,
+            vec![pf_rid],
+            CostBound::from_linear(0, 2, 0, 0, 0, 0, 0, 0),
+            1,
+            1,
+            CompositionStyle::Standalone,
+            NicheKey {
                 control_style: ControlStyle::Branchless,
                 isa_profile: IsaProfile::Rv64I,
                 size_bucket: SizeBucket::Tiny,
                 reuse_bucket: ReuseBucket::StdlibBacked,
                 composition_style: CompositionStyle::Standalone,
             },
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: six_kernels(),
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
+            6,
+            6,
+            six_kernels(),
+            None,
+            None,
+            None,
+        ),
         ReceiptTelemetry::now(0),
     );
     fix_admit_app(&cas, &app_rcpt, &[&spec_b, &bin, &ch_b, &pf_b]);

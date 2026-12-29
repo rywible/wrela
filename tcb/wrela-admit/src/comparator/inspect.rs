@@ -1889,6 +1889,31 @@ pub fn verify_export_axioms_permitted(export_ndjson: &[u8]) -> Result<(), Compar
     Ok(())
 }
 
+/// Extracts all `WrelaTargets.*` module names referenced anywhere in an exported Lean kernel
+/// NDJSON graph by matching name prefixes against `lean/targets/WrelaTargets/**/*.lean`.
+pub fn extract_referenced_target_modules(
+    repo_root: &Path,
+    export_ndjson: &[u8],
+) -> Result<Vec<String>, ComparatorError> {
+    let parsed = parse_export_ndjson_graph(export_ndjson, false)?;
+    let mut found = BTreeSet::new();
+    for segs in parsed.names.values() {
+        if segs.first().map(String::as_str) != Some("WrelaTargets") || segs.len() < 2 {
+            continue;
+        }
+        for len in (2..=segs.len()).rev() {
+            let candidate = segs[..len].join(".");
+            if let Ok(rel) = wrela_admit::kernel_id::validate_target_module_name(&candidate)
+                && repo_root.join(&rel).is_file()
+            {
+                found.insert(candidate);
+                break;
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

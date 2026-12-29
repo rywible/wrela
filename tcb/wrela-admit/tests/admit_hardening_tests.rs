@@ -646,36 +646,36 @@ fn inverted_size_range_and_unverified_oob_blob_and_missing_tlv_rejected() {
     let cost = CostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0);
 
     // 1. ReceiptBody::from_json rejects inverted min_n > representative_n!
-    let bad_body = ReceiptBody {
-        schema_version: 1,
-        kind: ReceiptKind::AppAdmission,
-        behavior_id: Some(bid),
-        deploy_id: Some(did),
-        core_kernel_id: kid,
-        target_cone_id: TargetConeId::empty(),
-        target_modules: Vec::new(),
-        checker_mode: "root".into(),
-        sandboxed: true,
-        spec_digest: Some(sha256(b"spec")),
-        bin_digest: sha256(&bin_bytes),
-        challenge_export_digest: None,
-        proof_export_digest: None,
-        solution_source_digest: None,
-        stdlib_digest: None,
-        cost_bound: cost,
-        min_n: 100,
-        representative_n: 1,
-        representative_cost: cost.eval(1),
-        code_bytes: bin_bytes.len() as u64,
-        composition_style: wrela_admit::cas::CompositionStyle::Standalone,
-        niche: classify_rv64_niche(
+    let bad_body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(bid),
+        Some(did),
+        wrela_admit::cas::TargetDescriptor::rv64im_default(),
+        sha256(&bin_bytes),
+        bin_bytes.len() as u64,
+        0,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        "root".into(),
+        true,
+        Some(sha256(b"spec")),
+        None,
+        None,
+        None,
+        Vec::new(),
+        cost,
+        100,
+        1,
+        wrela_admit::cas::CompositionStyle::Standalone,
+        classify_rv64_niche(
             &words,
             false,
             wrela_admit::cas::CompositionStyle::Standalone,
         ),
-        kernels_ok: 6,
-        kernels_total: 6,
-        kernel_names: vec![
+        6,
+        6,
+        vec![
             "Lean default".into(),
             "Lean paranoid".into(),
             "lean4lean".into(),
@@ -683,10 +683,10 @@ fn inverted_size_range_and_unverified_oob_blob_and_missing_tlv_rejected() {
             "con-leche".into(),
             "con-ron".into(),
         ],
-        source_authority: None,
-        checker_version: None,
-        authored_provenance: None,
-    };
+        None,
+        None,
+        None,
+    );
     assert!(
         ReceiptBody::from_json(&bad_body.to_json()).is_err(),
         "ReceiptBody::from_json MUST reject min_n > representative_n"

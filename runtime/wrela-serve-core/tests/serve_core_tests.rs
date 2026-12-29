@@ -9,9 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wrela_admit::cas::{
-    AdmissionReceipt, CasStore, ChecksummedHead, CompositionStyle, CostBound, CostVec, HeadSlot,
-    InstallRecord, MapElitesArchive, ReceiptBody, ReceiptKind, ReceiptTelemetry, atomic_write,
-    classify_rv64_niche,
+    AdmissionReceipt, CandidateIndex, CasStore, ChecksummedHead, CompositionStyle, CostBound,
+    HeadSlot, InstallRecord, MapElitesArchive, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+    TargetDescriptor, atomic_write, classify_rv64_niche,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::{JsonValue, parse_json};
@@ -70,37 +70,32 @@ fn admit_core_fixture(
 ) -> Digest {
     let bin_bytes = encode_program_bytes(words);
     let receipt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(bid),
-            deploy_id: Some(did),
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".into(),
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            Some(did),
+            TargetDescriptor::rv64im_default(),
+            sha256(&bin_bytes),
+            bin_bytes.len() as u64,
+            4,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
             sandboxed,
-            spec_digest: Some(sha256(b"core_spec_fixture")),
-            bin_digest: sha256(&bin_bytes),
-            challenge_export_digest: None,
-            proof_export_digest: None,
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: CostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
-            min_n: 1,
-            representative_n: 1,
-            representative_cost: CostVec {
-                alu: 16,
-                mem: 8,
-                branch: 2,
-                mul_div: 0,
-            },
-            code_bytes: bin_bytes.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
+            Some(sha256(b"core_spec_fixture")),
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 32, 0, 16, 0, 4, 0, 0),
+            1,
+            1,
+            CompositionStyle::Standalone,
+            classify_rv64_niche(words, false, CompositionStyle::Standalone),
             kernels_ok,
-            kernels_total: 6,
-            kernel_names: vec![
+            6,
+            vec![
                 "Lean default".into(),
                 "Lean paranoid".into(),
                 "lean4lean".into(),
@@ -108,10 +103,10 @@ fn admit_core_fixture(
                 "con-leche".into(),
                 "con-ron".into(),
             ],
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
+            None,
+            None,
+            None,
+        ),
         ReceiptTelemetry::now(1),
     );
     let write_obj = |b: &[u8]| {
@@ -155,7 +150,41 @@ fn admit_core_fixture(
     );
     let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
     write_head(&HeadSlot::Archive(bid), ab);
-    write_head(&HeadSlot::App(bid), receipt.receipt_id);
+    let mut arch = MapElitesArchive::new();
+    arch.record(
+        receipt.body.niche,
+        receipt.body.to_candidate_metrics(receipt.receipt_id),
+    );
+    let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
+    let arch_slot = HeadSlot::Archive(bid);
+    let arch_rec = InstallRecord {
+        schema_version: 1,
+        kind: arch_slot.kind(),
+        slot: arch_slot.canonical_slot_key(),
+        target_digest: ab,
+        prev_record_digest: None,
+        core_kernel_id: kid,
+        target_cone_id: TargetConeId::empty(),
+        reason: "install 16m archive".into(),
+    };
+    let ard = write_obj(&arch_rec.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&arch_slot),
+        ChecksummedHead::new(&arch_slot.canonical_slot_key(), ard)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut idx = CandidateIndex::new(bid);
+    let entry = receipt
+        .body
+        .to_candidate_index_entry(receipt.receipt_id)
+        .unwrap();
+    idx.insert_candidate(entry.clone());
+    idx.set_active(&entry);
+    let ib = write_obj(&idx.to_json().to_canonical_string().into_bytes());
+    write_head(&HeadSlot::Candidates(bid), ib);
     receipt.receipt_id
 }
 
@@ -899,6 +928,257 @@ fn serve_core_sidecar_pipe_and_unix_reject_regular_files_symlinks_and_cas_withou
         "expected CAS overlap error for --sidecar-unix, got: {stderr_unix}"
     );
     assert!(!cas_sock.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serve_core_selects_and_runs_16m_profile_and_rejects_unsupported_target_or_memory_mode() {
+    let dir = temp_dir("serve_16m_profile");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = CoreKernelId::new(sha256(b"serve_16m_kernel_id"));
+    let bid = BehaviorId::new(sha256(b"serve_16m_behavior"));
+    let did = DeployId::new(sha256(b"serve_16m_deploy"));
+
+    // Build a >1020-word machine handler for `rv64im_standard_16m` that increments state[0]
+    // by a3 using relative output pointer x11 (Standard16m OUT_BASE) and returns it as reply.
+    let mut words_16m = vec![0x0000_0013u32; 1200]; // 1200 NOPs (> 1020 words!)
+    words_16m.extend_from_slice(&[
+        enc_ld(6, 10, 0),   // t1 = state[0]
+        enc_add(6, 6, 13),  // t1 += a3 (arg0)
+        enc_sd(16, 6, 0),   // out[0] = t1 (a6 = profile.out_base())
+        enc_addi(10, 0, 0), // status = 0
+        enc_addi(11, 6, 0), // reply = t1
+        enc_addi(12, 0, 0), // effect_count = 0
+        RET,
+    ]);
+    let bin_bytes = encode_program_bytes(&words_16m);
+    let target_16m = TargetDescriptor::for_registered_target("rv64im_standard_16m").unwrap();
+    let receipt = AdmissionReceipt::new(
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            Some(did),
+            target_16m,
+            sha256(&bin_bytes),
+            bin_bytes.len() as u64,
+            (words_16m.len() * 4) as u64,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            Some(sha256(b"serve_16m_spec")),
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 1300, 0, 16, 0, 4, 0, 0),
+            1,
+            1,
+            CompositionStyle::Standalone,
+            classify_rv64_niche(&words_16m, false, CompositionStyle::Standalone),
+            6,
+            6,
+            vec![
+                "Lean default".into(),
+                "Lean paranoid".into(),
+                "lean4lean".into(),
+                "nanoda".into(),
+                "con-leche".into(),
+                "con-ron".into(),
+            ],
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(1),
+    );
+    let write_obj = |b: &[u8]| {
+        let d = sha256(b);
+        atomic_write(&cas.object_path(d), b).unwrap();
+        d
+    };
+    write_obj(&bin_bytes);
+    write_obj(b"serve_16m_spec");
+    write_obj(&receipt.body.canonical_json_bytes());
+    atomic_write(
+        &cas.receipt_path(receipt.receipt_id),
+        receipt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
+    let mut arch = MapElitesArchive::new();
+    arch.record(
+        receipt.body.niche,
+        receipt.body.to_candidate_metrics(receipt.receipt_id),
+    );
+    let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
+    let arch_slot = HeadSlot::Archive(bid);
+    let arch_rec = InstallRecord {
+        schema_version: 1,
+        kind: arch_slot.kind(),
+        slot: arch_slot.canonical_slot_key(),
+        target_digest: ab,
+        prev_record_digest: None,
+        core_kernel_id: kid,
+        target_cone_id: TargetConeId::empty(),
+        reason: "install 16m archive".into(),
+    };
+    let ard = write_obj(&arch_rec.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&arch_slot),
+        ChecksummedHead::new(&arch_slot.canonical_slot_key(), ard)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut idx = CandidateIndex::new(bid);
+    let entry = receipt
+        .body
+        .to_candidate_index_entry(receipt.receipt_id)
+        .unwrap();
+    idx.insert_candidate(entry.clone());
+    idx.set_active(&entry);
+    let ib = write_obj(&idx.to_json().to_canonical_string().into_bytes());
+    let slot = HeadSlot::Candidates(bid);
+    let rec = InstallRecord {
+        schema_version: 1,
+        kind: slot.kind(),
+        slot: slot.canonical_slot_key(),
+        target_digest: ib,
+        prev_record_digest: None,
+        core_kernel_id: kid,
+        target_cone_id: TargetConeId::empty(),
+        reason: "install 16m machine candidate".into(),
+    };
+    let rd = write_obj(&rec.to_json().to_canonical_string().into_bytes());
+    atomic_write(
+        &cas.head_path(&slot),
+        ChecksummedHead::new(&slot.canonical_slot_key(), rd)
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    let meta = MachineRuntimeMeta {
+        spec_name: "counter_16m".into(),
+        behavior_id: bid,
+        deploy_id: did,
+        state_word_count: 1,
+        durable_word_indices: vec![0],
+        default_init_words: vec![10],
+        abi_secret_indices: Vec::new(),
+        secret_mask: SecretMask::new(),
+        handlers: vec![HandlerDesc {
+            cmd_id: 0,
+            name: "add".into(),
+            arg_count: 1,
+        }],
+        effects: Vec::new(),
+        max_effects: 0,
+        allow_zkr: false,
+    };
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":[]}"#).unwrap()).unwrap();
+
+    // 1. Unsupported memory mode ("shared_regions") MUST fail closed.
+    assert!(
+        ServeCoreRuntime::load(
+            meta.clone(),
+            manifest.clone(),
+            &cas,
+            kid,
+            ServeCoreConfig {
+                memory_mode: Some("shared_regions".into()),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+
+    // 2. Unrecognized target ("wasm_int") MUST fail closed.
+    assert!(
+        ServeCoreRuntime::load(
+            meta.clone(),
+            manifest.clone(),
+            &cas,
+            kid,
+            ServeCoreConfig {
+                target_name: Some("wasm_int".into()),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+
+    // 3. Selecting `rv64im_standard_16m` loads >1020 words and executes cleanly!
+    let mut rt = ServeCoreRuntime::load(
+        meta,
+        manifest,
+        &cas,
+        kid,
+        ServeCoreConfig {
+            target_name: Some("rv64im_standard_16m".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ev = parse_json(r#"{"handler":"add","args":[7]}"#).unwrap();
+    let resp = rt.process_event(&ev).unwrap();
+    let resp_json = resp.to_json();
+    assert_eq!(resp_json.req_str("status").unwrap(), "ok");
+    assert_eq!(resp_json.req_u64("reply").unwrap(), 17);
+    assert_eq!(rt.state(), &[17]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn serve_core_meta_allow_zkr_never_widens_rv64im_target_privilege() {
+    let dir = temp_dir("serve_no_zkr_widen");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = CoreKernelId::new(sha256(b"serve_no_zkr_widen_kid"));
+    let bid_ok = BehaviorId::new(sha256(b"serve_no_zkr_widen_bid_ok"));
+    let bid_zkr = BehaviorId::new(sha256(b"serve_no_zkr_widen_bid_zkr"));
+    let did = DeployId::new(sha256(b"serve_no_zkr_widen_did"));
+
+    // 1. Valid rv64im receipt loaded with untrusted meta.allow_zkr = true MUST keep target_allows_zkr == false!
+    admit_core_fixture(&cas, bid_ok, did, kid, &secret_vault_words(), true, 6);
+    let mut meta_ok = secret_vault_meta(bid_ok, did);
+    meta_ok.allow_zkr = true;
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
+    let rt = ServeCoreRuntime::load(
+        meta_ok,
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig::default(),
+    )
+    .unwrap();
+    assert!(
+        !rt.target_allows_zkr(),
+        "ServeCoreRuntime must NOT enable Zkr when meta.allow_zkr=true on an rv64im receipt"
+    );
+
+    // 2. An rv64im receipt containing a Zkr `seed` word MUST fail closed even when meta.allow_zkr = true!
+    let zkr_words = vec![0x0150_1573u32, RET];
+    admit_core_fixture(&cas, bid_zkr, did, kid, &zkr_words, true, 6);
+    let mut meta_zkr = secret_vault_meta(bid_zkr, did);
+    meta_zkr.allow_zkr = true;
+    let err = ServeCoreRuntime::load(meta_zkr, manifest, &cas, kid, ServeCoreConfig::default())
+        .err()
+        .expect("rv64im receipt with Zkr seed word must fail closed even when meta.allow_zkr=true");
+    assert!(
+        err.contains("seed")
+            || err.contains("Zkr")
+            || err.contains("zkr")
+            || err.contains("invalid RV64"),
+        "expected Zkr/decode rejection, got: {err}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -7,7 +7,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use wrela_admit::cas::{CasStore, HeadSlot, atomic_write};
+use wrela_admit::cas::{CasStore, atomic_write};
 use wrela_admit::json::JsonValue;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_digest};
 use wrela_policy::procgen::SplitMix64;
@@ -603,10 +603,14 @@ impl SecretWordIndexRegistry {
             .and_then(|d| cas.get_verified_receipt(to_admit_digest(d)).ok())
             .or_else(|| {
                 let bid = BehaviorId::from_hex(bid_hex).ok()?;
-                let head = cas
-                    .read_head(&HeadSlot::App(to_admit_behavior_id(bid)))
-                    .ok()??;
-                cas.get_verified_receipt(head.record_digest).ok()
+                let (_, _, idx) = cas.read_candidate_index(to_admit_behavior_id(bid)).ok()??;
+                let rid = idx
+                    .active_scopes
+                    .values()
+                    .next()
+                    .map(|s| s.active_receipt_id)
+                    .or_else(|| idx.candidates.keys().next().copied())?;
+                cas.get_verified_receipt(rid).ok()
             });
         let Some(receipt) = receipt_opt else {
             return;

@@ -1007,10 +1007,11 @@ PY
   assert_eq "min_u64 sandboxed" "$(printf '%s' "$min_adm" | json_get verdict.sandboxed)" "true"
   min_rcpt=$(printf '%s' "$min_adm" | json_get receipt_id)
   min_bid=$(printf '%s' "$min_adm" | json_get behavior_id)
-  min_bin_dig=$(printf '%s' "$min_adm" | json_get bin_digest)
+  min_bin_dig=$(printf '%s' "$min_adm" | json_get artifact_sha256)
 
   "$WRELA" ls --cas "$CAS" --json >/dev/null
-  "$WRELA" inspect "app/$min_bid" --cas "$CAS" --json >/dev/null
+  "$WRELA" inspect "candidates/$min_bid" --cas "$CAS" --json >/dev/null
+  "$WRELA" select --behavior "$min_bid" --target rv64im --cas "$CAS" --root "$REPO_ROOT" --json >/dev/null
   "$WRELA" gc --cas "$CAS" --json >/dev/null
 
   # Pure-verified .cas/ layout assertion: ONLY {lock, objects, receipts, heads}, sandboxed=true, zstd exports
@@ -1055,13 +1056,13 @@ PY
     "$WRELA" inspect "$min_bin_dig" --cas "$CAS"
   cp "$STAGE/orig_min_bin" "$obj_path"
 
-  # Missing app head -> RecoveryRequired on gc -> recover restores cleanly
-  rm -f "$CAS/heads/app/$min_bid"
-  assert_fails_matching "missing app head -> RecoveryRequired on gc" "RecoveryRequired|recovery|missing.*head|orphan" \
+  # Missing candidate index head -> RecoveryRequired on gc -> recover restores cleanly
+  rm -f "$CAS/heads/candidates/$min_bid"
+  assert_fails_matching "missing candidate index head -> RecoveryRequired on gc" "RecoveryRequired|recovery|missing.*head|orphan" \
     "$WRELA" gc --cas "$CAS"
-  "$WRELA" recover --spec cas_seed/canonical/min_u64/spec.wrela --receipt "$min_rcpt" --reason "verify.sh app recovery" --cas "$CAS" --json >/dev/null
+  "$WRELA" recover --spec cas_seed/canonical/min_u64/spec.wrela --receipt "$min_rcpt" --reason "verify.sh candidate index recovery" --cas "$CAS" --json >/dev/null
   "$WRELA" gc --cas "$CAS" --json >/dev/null
-  echo "  OK  app head RecoveryRequired + wrela recover verified"
+  echo "  OK  candidate index head RecoveryRequired + wrela recover verified"
 
   # Live Intent Engine CLI smoke (isolated scratch + empty CAS -> zero CAS pollution)
   local intent_cas="$WORK_TMP/cas_intent"

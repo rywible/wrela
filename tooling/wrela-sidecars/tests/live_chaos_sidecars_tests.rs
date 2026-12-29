@@ -175,51 +175,50 @@ fn admit_spec(
     let bin_bytes = encode_program_bytes(words);
     let bid = AdmitBehaviorId::new(wrela_admit::sha256::Digest(checked.behavior_id.0.0));
     let did = AdmitDeployId::new(wrela_admit::sha256::Digest(checked.deploy_id.0.0));
-    let receipt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(bid),
-            deploy_id: Some(did),
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".into(),
-            sandboxed: true,
-            spec_digest: Some(sha256(spec_bytes)),
-            bin_digest: sha256(&bin_bytes),
-            challenge_export_digest: None,
-            proof_export_digest: None,
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
-            min_n: 1,
-            representative_n: 1,
-            representative_cost: CostVec {
-                alu: rep_alu,
-                mem: 12,
-                branch: 2,
-                mul_div: 0,
-            },
-            code_bytes: bin_bytes.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: vec![
-                "Lean default".into(),
-                "Lean paranoid".into(),
-                "lean4lean".into(),
-                "nanoda".into(),
-                "con-leche".into(),
-                "con-ron".into(),
-            ],
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
-        ReceiptTelemetry::now(1),
+    let mut body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(bid),
+        Some(did),
+        wrela_admit::cas::TargetDescriptor::rv64im_default(),
+        sha256(&bin_bytes),
+        bin_bytes.len() as u64,
+        checked.max_effects(),
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        "root".into(),
+        true,
+        Some(sha256(spec_bytes)),
+        None,
+        None,
+        None,
+        Vec::new(),
+        CostBound::from_linear(0, 64, 0, 24, 0, 8, 0, 0),
+        1,
+        1,
+        CompositionStyle::Standalone,
+        classify_rv64_niche(words, false, CompositionStyle::Standalone),
+        6,
+        6,
+        vec![
+            "Lean default".into(),
+            "Lean paranoid".into(),
+            "lean4lean".into(),
+            "nanoda".into(),
+            "con-leche".into(),
+            "con-ron".into(),
+        ],
+        None,
+        None,
+        None,
     );
+    body.representative_cost = CostVec {
+        alu: rep_alu,
+        mem: 12,
+        branch: 2,
+        mul_div: 0,
+    };
+    let receipt = AdmissionReceipt::new(body, ReceiptTelemetry::now(1));
     let write_obj = |b: &[u8]| {
         let d = sha256(b);
         atomic_write(&cas.object_path(d), b).unwrap();
@@ -277,9 +276,19 @@ fn admit_spec(
     );
     let ab = write_obj(&arch.to_json().to_canonical_string().into_bytes());
     write_head(&arch_slot, ab, prev_a);
-    let app_slot = HeadSlot::App(bid);
-    let prev_app = cas.read_head(&app_slot).unwrap().map(|h| h.record_digest);
-    write_head(&app_slot, receipt.receipt_id, prev_app);
+    let cand_slot = HeadSlot::Candidates(bid);
+    let (prev_idx, mut idx) = match cas.read_candidate_index(bid).unwrap() {
+        Some((rd, _, idx)) => (Some(rd), idx),
+        None => (None, wrela_admit::cas::CandidateIndex::new(bid)),
+    };
+    let entry = receipt
+        .body
+        .to_candidate_index_entry(receipt.receipt_id)
+        .unwrap();
+    idx.insert_candidate(entry.clone());
+    idx.set_active(&entry);
+    let ib = write_obj(&idx.to_json().to_canonical_string().into_bytes());
+    write_head(&cand_slot, ib, prev_idx);
     receipt.receipt_id
 }
 

@@ -8,9 +8,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wrela_admit::cas::{
-    AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound,
-    CostVec as AdmitCostVec, HeadSlot, ReceiptBody, ReceiptKind, ReceiptTelemetry,
-    classify_rv64_niche,
+    AdmissionReceipt, CasStore, CompositionStyle, CostBound as AdmitCostBound, HeadSlot,
+    ReceiptBody, ReceiptKind, ReceiptTelemetry, classify_rv64_niche,
 };
 use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::{JsonValue, parse_json};
@@ -371,41 +370,36 @@ fn cli_critic_promote_inspect_and_gc_cache() {
     let b2 = encode_program_bytes(&[0x0020_0513, 0x0000_8067]);
     let mk_app = |k: CoreKernelId, words: &[u32], bin: &[u8], alu: u64| {
         AdmissionReceipt::new(
-            ReceiptBody {
-                schema_version: 1,
-                kind: ReceiptKind::AppAdmission,
-                behavior_id: Some(to_admit_behavior_id(clean_checked.behavior_id)),
-                deploy_id: Some(to_admit_deploy_id(clean_checked.deploy_id)),
-                core_kernel_id: k,
-                target_cone_id: TargetConeId::empty(),
-                target_modules: Vec::new(),
-                checker_mode: "root".into(),
-                sandboxed: true,
-                spec_digest: Some(admit_sha256(clean_spec_bytes)),
-                bin_digest: admit_sha256(bin),
-                challenge_export_digest: Some(admit_sha256(k1_ch)),
-                proof_export_digest: Some(admit_sha256(k1_pf)),
-                solution_source_digest: None,
-                stdlib_digest: None,
-                cost_bound: AdmitCostBound::from_linear(0, alu, 0, 1, 0, 1, 0, 0),
-                min_n: 1,
-                representative_n: 8,
-                representative_cost: AdmitCostVec {
-                    alu,
-                    mem: 1,
-                    branch: 1,
-                    mul_div: 0,
-                },
-                code_bytes: bin.len() as u64,
-                composition_style: CompositionStyle::Standalone,
-                niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-                kernels_ok: 6,
-                kernels_total: 6,
-                kernel_names: six_kernels(),
-                source_authority: None,
-                checker_version: None,
-                authored_provenance: None,
-            },
+            ReceiptBody::executable_rv64(
+                ReceiptKind::AppAdmission,
+                Some(to_admit_behavior_id(clean_checked.behavior_id)),
+                Some(to_admit_deploy_id(clean_checked.deploy_id)),
+                wrela_admit::cas::TargetDescriptor::rv64im_default(),
+                admit_sha256(bin),
+                bin.len() as u64,
+                0,
+                k,
+                TargetConeId::empty(),
+                Vec::new(),
+                "root".into(),
+                true,
+                Some(admit_sha256(clean_spec_bytes)),
+                Some(admit_sha256(k1_ch)),
+                Some(admit_sha256(k1_pf)),
+                None,
+                Vec::new(),
+                AdmitCostBound::from_linear(0, alu, 0, 1, 0, 1, 0, 0),
+                1,
+                8,
+                CompositionStyle::Standalone,
+                classify_rv64_niche(words, false, CompositionStyle::Standalone),
+                6,
+                6,
+                six_kernels(),
+                None,
+                None,
+                None,
+            ),
             ReceiptTelemetry::now(1),
         )
     };
@@ -479,41 +473,36 @@ fn cli_critic_promote_inspect_and_gc_cache() {
     let ret42_words = [0x02a0_0513u32, 0x0000_8067u32];
     let ret42_bytes = encode_program_bytes(&ret42_words);
     let stale_rcpt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(to_admit_behavior_id(stale_checked.behavior_id)),
-            deploy_id: Some(to_admit_deploy_id(stale_checked.deploy_id)),
-            core_kernel_id: prior_kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".into(),
-            sandboxed: true,
-            spec_digest: Some(admit_sha256(stale_spec_bytes)),
-            bin_digest: admit_sha256(&ret42_bytes),
-            challenge_export_digest: Some(admit_sha256(k1_ch)),
-            proof_export_digest: Some(admit_sha256(k1_pf)),
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: AdmitCostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
-            min_n: 1,
-            representative_n: 8,
-            representative_cost: AdmitCostVec {
-                alu: 2,
-                mem: 0,
-                branch: 1,
-                mul_div: 0,
-            },
-            code_bytes: ret42_bytes.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(&ret42_words, false, CompositionStyle::Standalone),
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: six_kernels(),
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
+        ReceiptBody::executable_rv64(
+            ReceiptKind::AppAdmission,
+            Some(to_admit_behavior_id(stale_checked.behavior_id)),
+            Some(to_admit_deploy_id(stale_checked.deploy_id)),
+            wrela_admit::cas::TargetDescriptor::rv64im_default(),
+            admit_sha256(&ret42_bytes),
+            ret42_bytes.len() as u64,
+            0,
+            prior_kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            Some(admit_sha256(stale_spec_bytes)),
+            Some(admit_sha256(k1_ch)),
+            Some(admit_sha256(k1_pf)),
+            None,
+            Vec::new(),
+            AdmitCostBound::from_linear(0, 2, 0, 0, 0, 1, 0, 0),
+            1,
+            8,
+            CompositionStyle::Standalone,
+            classify_rv64_niche(&ret42_words, false, CompositionStyle::Standalone),
+            6,
+            6,
+            six_kernels(),
+            None,
+            None,
+            None,
+        ),
         ReceiptTelemetry::now(1),
     );
     fix_admit_app(
@@ -523,7 +512,7 @@ fn cli_critic_promote_inspect_and_gc_cache() {
     );
 
     let app_slot =
-        HeadSlot::App(to_admit_behavior_id(clean_checked.behavior_id)).canonical_slot_key();
+        HeadSlot::Candidates(to_admit_behavior_id(clean_checked.behavior_id)).canonical_slot_key();
     let insp_ok = run_wrela_json(&[
         "inspect",
         &app_slot,
@@ -536,7 +525,7 @@ fn cli_critic_promote_inspect_and_gc_cache() {
     assert!(insp_ok.req_bool("kernel_id_matches").unwrap());
 
     let stale_app_slot =
-        HeadSlot::App(to_admit_behavior_id(stale_checked.behavior_id)).canonical_slot_key();
+        HeadSlot::Candidates(to_admit_behavior_id(stale_checked.behavior_id)).canonical_slot_key();
     let insp_stale = run_wrela(&[
         "inspect",
         &stale_app_slot,

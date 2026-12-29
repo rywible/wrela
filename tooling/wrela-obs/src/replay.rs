@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use wrela_admit::cas::CasStore;
 use wrela_admit::elf::{
-    EffectRecord, ElfMode, VerifiedRunOutput, is_zkr_seed_word, run_verified_binary,
+    EffectRecord, ElfMode, VerifiedRunOutput, is_zkr_seed_word, run_verified_binary_for_profile,
 };
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
@@ -1179,7 +1179,7 @@ pub fn execute_verified_replay_with_overrides(
     hasher.update_domain(REPLAY_TRACE_DOMAIN);
     hasher.update_len_prefixed(slice_digest.as_bytes());
     hasher.update_len_prefixed(behavior_id.as_bytes());
-    hasher.update_len_prefixed(verified.receipt.body.bin_digest.as_bytes());
+    hasher.update_len_prefixed(verified.receipt.body.artifact_sha256.as_bytes());
     hasher.update(&slice.entropy_seed.to_le_bytes());
     hasher.update(&(pre_state.len() as u64).to_le_bytes());
     for &w in &pre_state {
@@ -1191,7 +1191,8 @@ pub fn execute_verified_replay_with_overrides(
         let args = resolved_event_args[idx];
         let step_pre = state.clone();
 
-        let VerifiedRunOutput::Machine(out) = run_verified_binary(
+        let VerifiedRunOutput::Machine(out) = run_verified_binary_for_profile(
+            verified.elf_profile,
             &verified.words,
             &step_pre,
             ElfMode::Machine {
@@ -1200,6 +1201,7 @@ pub fn execute_verified_replay_with_overrides(
                 out_words,
                 max_effects,
             },
+            verified.target.allows_zkr(),
         )
         .map_err(|e| format!("replay step #{idx} ({label}) QEMU/ABI failure: {e}"))?
         else {
@@ -1301,7 +1303,7 @@ pub fn execute_verified_replay_with_overrides(
             .or_else(|| slice.spec_name.clone()),
         behavior_id,
         receipt_id: to_spec_digest(verified.receipt.receipt_id),
-        bin_digest: to_spec_digest(verified.receipt.body.bin_digest),
+        bin_digest: to_spec_digest(verified.receipt.body.artifact_sha256),
         entropy_seed: slice.entropy_seed,
         pre_state,
         final_state: state,

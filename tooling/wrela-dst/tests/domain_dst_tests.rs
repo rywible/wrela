@@ -93,46 +93,45 @@ fn admit_test_binary(
 ) {
     let bin_bytes = encode_program_bytes(words);
     let rep_cost = static_rv64_cost(words);
-    let receipt = AdmissionReceipt::new(
-        ReceiptBody {
-            schema_version: 1,
-            kind: ReceiptKind::AppAdmission,
-            behavior_id: Some(to_admit_behavior_id(checked.behavior_id)),
-            deploy_id: Some(to_admit_deploy_id(checked.deploy_id)),
-            core_kernel_id: kid,
-            target_cone_id: TargetConeId::empty(),
-            target_modules: Vec::new(),
-            checker_mode: "root".to_string(),
-            sandboxed: true,
-            spec_digest: Some(admit_sha256(spec_bytes)),
-            bin_digest: admit_sha256(&bin_bytes),
-            challenge_export_digest: None,
-            proof_export_digest: None,
-            solution_source_digest: None,
-            stdlib_digest: None,
-            cost_bound: AdmitCostBound::from_linear(16, 64, 8, 16, 8, 16, 0, 0),
-            min_n: checked.size_range().0,
-            representative_n: checked.representative_n(),
-            representative_cost: to_admit_cost_vec(rep_cost),
-            code_bytes: bin_bytes.len() as u64,
-            composition_style: CompositionStyle::Standalone,
-            niche: classify_rv64_niche(words, false, CompositionStyle::Standalone),
-            kernels_ok: 6,
-            kernels_total: 6,
-            kernel_names: vec![
-                "Lean default".into(),
-                "Lean paranoid".into(),
-                "lean4lean".into(),
-                "nanoda".into(),
-                "con-leche".into(),
-                "con-ron".into(),
-            ],
-            source_authority: None,
-            checker_version: None,
-            authored_provenance: None,
-        },
-        ReceiptTelemetry::now(1),
+    let mut body = ReceiptBody::executable_rv64(
+        ReceiptKind::AppAdmission,
+        Some(to_admit_behavior_id(checked.behavior_id)),
+        Some(to_admit_deploy_id(checked.deploy_id)),
+        wrela_admit::cas::TargetDescriptor::rv64im_default(),
+        admit_sha256(&bin_bytes),
+        bin_bytes.len() as u64,
+        checked.max_effects(),
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        "root".to_string(),
+        true,
+        Some(admit_sha256(spec_bytes)),
+        None,
+        None,
+        None,
+        Vec::new(),
+        AdmitCostBound::from_linear(16, 64, 8, 16, 8, 16, 0, 0),
+        checked.size_range().0,
+        checked.representative_n(),
+        CompositionStyle::Standalone,
+        classify_rv64_niche(words, false, CompositionStyle::Standalone),
+        6,
+        6,
+        vec![
+            "Lean default".into(),
+            "Lean paranoid".into(),
+            "lean4lean".into(),
+            "nanoda".into(),
+            "con-leche".into(),
+            "con-ron".into(),
+        ],
+        None,
+        None,
+        None,
     );
+    body.representative_cost = to_admit_cost_vec(rep_cost);
+    let receipt = AdmissionReceipt::new(body, ReceiptTelemetry::now(1));
     let write_obj = |b: &[u8]| {
         let d = admit_sha256(b);
         wrela_admit::cas::atomic_write(&cas.object_path(d), b).unwrap();
@@ -180,10 +179,18 @@ fn admit_test_binary(
         ab,
         "fixture archive",
     );
+    let mut idx = wrela_admit::cas::CandidateIndex::new(bid);
+    let entry = receipt
+        .body
+        .to_candidate_index_entry(receipt.receipt_id)
+        .unwrap();
+    idx.insert_candidate(entry.clone());
+    idx.set_active(&entry);
+    let ib = write_obj(&idx.to_json().to_canonical_string().into_bytes());
     write_head(
-        &wrela_admit::cas::HeadSlot::App(bid),
-        receipt.receipt_id,
-        "fixture app",
+        &wrela_admit::cas::HeadSlot::Candidates(bid),
+        ib,
+        "fixture candidates",
     );
 }
 

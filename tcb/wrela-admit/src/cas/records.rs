@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::elf::{is_rvv_word, is_zkr_seed_word};
+use crate::cas::selector::{CandidateIndexEntry, RejectedCandidate};
+use crate::cas::target::{
+    EXEC_PLAN_KIND_SERIAL, ExecutionPlanDescriptor, ExecutionPlanId, INSTALL_RECORD_SCHEMA_KIND,
+    MemoryMode, RECEIPT_SCHEMA_KIND, RV64_COST_MODEL, TargetDescriptor, TargetId,
+};
+use crate::elf::{Rv64ElfProfile, is_rvv_word, is_zkr_seed_word};
 use crate::json::{JsonValue, parse_json};
 use crate::kernel_id::{CoreKernelId, TargetConeId, validate_target_module_name};
 use crate::sha256::{BehaviorId, DeployId, Digest, Hasher, sha256};
@@ -408,6 +413,8 @@ pub enum DominanceVerdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CandidateMetrics {
     pub receipt_id: Digest,
+    pub target_id: TargetId,
+    pub cost_model: String,
     pub cost: CostVec,
     pub cost_bound: CostBound,
     pub min_n: u64,
@@ -416,8 +423,10 @@ pub struct CandidateMetrics {
 }
 pub type ArchiveReceiptRef = CandidateMetrics;
 impl CandidateMetrics {
-    pub fn from_cost_bound(
+    pub fn from_target_cost_bound(
         receipt_id: Digest,
+        target_id: TargetId,
+        cost_model: impl Into<String>,
         cost_bound: CostBound,
         min_n: u64,
         max_n: u64,
@@ -425,6 +434,8 @@ impl CandidateMetrics {
     ) -> Self {
         Self {
             receipt_id,
+            target_id,
+            cost_model: cost_model.into(),
             cost: cost_bound.eval(max_n),
             cost_bound,
             min_n,
@@ -432,9 +443,28 @@ impl CandidateMetrics {
             code_bytes,
         }
     }
+    pub fn from_cost_bound(
+        receipt_id: Digest,
+        cost_bound: CostBound,
+        min_n: u64,
+        max_n: u64,
+        code_bytes: usize,
+    ) -> Self {
+        Self::from_target_cost_bound(
+            receipt_id,
+            TargetDescriptor::rv64im_default().target_id(),
+            RV64_COST_MODEL,
+            cost_bound,
+            min_n,
+            max_n,
+            code_bytes,
+        )
+    }
     pub fn from_constant_cost(receipt_id: Digest, cost: CostVec, code_bytes: usize) -> Self {
         Self {
             receipt_id,
+            target_id: TargetDescriptor::rv64im_default().target_id(),
+            cost_model: RV64_COST_MODEL.into(),
             cost,
             cost_bound: CostBound::from_linear(
                 0,
@@ -451,9 +481,16 @@ impl CandidateMetrics {
             code_bytes,
         }
     }
+    pub fn with_target(mut self, target_id: TargetId, cost_model: impl Into<String>) -> Self {
+        self.target_id = target_id;
+        self.cost_model = cost_model.into();
+        self
+    }
     pub fn to_json(&self) -> JsonValue {
         JsonValue::object(vec![
             ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
+            ("target_id", JsonValue::Str(self.target_id.to_hex())),
+            ("cost_model", JsonValue::from(self.cost_model.as_str())),
             ("alu", JsonValue::Uint(self.cost.alu)),
             ("mem", JsonValue::Uint(self.cost.mem)),
             ("branch", JsonValue::Uint(self.cost.branch)),
@@ -465,8 +502,10 @@ impl CandidateMetrics {
         ])
     }
     pub fn from_json(v: &JsonValue) -> Result<Self, String> {
-        let (receipt_id, cost) = (
+        let (receipt_id, target_id, cost_model, cost) = (
             req_dig(v, "receipt_id")?,
+            TargetId::new(req_dig(v, "target_id")?),
+            v.req_str("cost_model")?.to_string(),
             CostVec {
                 alu: v.req_u64("alu")?,
                 mem: v.req_u64("mem")?,
@@ -493,6 +532,8 @@ impl CandidateMetrics {
         }
         Ok(Self {
             receipt_id,
+            target_id,
+            cost_model,
             cost,
             cost_bound,
             min_n,
@@ -585,6 +626,33 @@ impl fmt::Display for NicheKey {
     }
 }
 
+/// Partition key ensuring MAP-Elites and Pareto dominance only compare candidates
+/// within the same `(TargetId, cost_model, NicheKey)` cell.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ArchiveCellKey {
+    pub target_id: TargetId,
+    pub cost_model: String,
+    pub niche: NicheKey,
+}
+
+impl ArchiveCellKey {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("target_id", JsonValue::Str(self.target_id.to_hex())),
+            ("cost_model", JsonValue::from(self.cost_model.as_str())),
+            ("niche", self.niche.to_json()),
+        ])
+    }
+
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            target_id: TargetId::new(req_dig(v, "target_id")?),
+            cost_model: v.req_str("cost_model")?.to_string(),
+            niche: NicheKey::from_json(v.req_object("niche")?)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveInsertOutcome {
     InsertedNewNiche,
@@ -594,7 +662,7 @@ pub enum ArchiveInsertOutcome {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MapElitesArchive {
-    pub cells: BTreeMap<NicheKey, ArchiveReceiptRef>,
+    pub cells: BTreeMap<ArchiveCellKey, ArchiveReceiptRef>,
     pub pareto: Vec<ArchiveReceiptRef>,
 }
 impl MapElitesArchive {
@@ -602,9 +670,14 @@ impl MapElitesArchive {
         Self::default()
     }
     pub fn record(&mut self, niche: NicheKey, cand: CandidateMetrics) -> ArchiveInsertOutcome {
-        let out = match self.cells.get(&niche) {
+        let key = ArchiveCellKey {
+            target_id: cand.target_id,
+            cost_model: cand.cost_model.clone(),
+            niche,
+        };
+        let out = match self.cells.get(&key) {
             None => {
-                self.cells.insert(niche, cand.clone());
+                self.cells.insert(key, cand.clone());
                 ArchiveInsertOutcome::InsertedNewNiche
             }
             Some(ex) => {
@@ -617,11 +690,11 @@ impl MapElitesArchive {
                     hi,
                 ) {
                     DominanceVerdict::Dominates => {
-                        self.cells.insert(niche, cand.clone());
+                        self.cells.insert(key, cand.clone());
                         ArchiveInsertOutcome::ReplacedDominated
                     }
                     DominanceVerdict::Equal if cand.code_bytes < ex.code_bytes => {
-                        self.cells.insert(niche, cand.clone());
+                        self.cells.insert(key, cand.clone());
                         ArchiveInsertOutcome::ReplacedSmallerCode
                     }
                     _ => ArchiveInsertOutcome::KeptExisting,
@@ -639,6 +712,16 @@ impl MapElitesArchive {
         }
         self.pareto = dedup.into_values().collect();
         out
+    }
+    pub fn pareto_for_cell(
+        &self,
+        target_id: TargetId,
+        cost_model: &str,
+    ) -> Vec<&ArchiveReceiptRef> {
+        self.pareto
+            .iter()
+            .filter(|c| c.target_id == target_id && c.cost_model == cost_model)
+            .collect()
     }
     pub fn referenced_receipts(&self) -> Vec<Digest> {
         self.cells
@@ -658,9 +741,9 @@ impl MapElitesArchive {
                 JsonValue::Array(
                     self.cells
                         .iter()
-                        .map(|(n, e)| {
+                        .map(|(k, e)| {
                             JsonValue::object(vec![
-                                ("niche", n.to_json()),
+                                ("cell", k.to_json()),
                                 ("candidate", e.to_json()),
                             ])
                         })
@@ -680,7 +763,7 @@ impl MapElitesArchive {
         let mut cells = BTreeMap::new();
         for item in v.req_array("cells")? {
             cells.insert(
-                NicheKey::from_json(item.req_object("niche")?)?,
+                ArchiveCellKey::from_json(item.req_object("cell")?)?,
                 ArchiveReceiptRef::from_json(item.req_object("candidate")?)?,
             );
         }
@@ -853,44 +936,52 @@ pub fn compare_5d_cost_bound_range(
         _ => DominanceVerdict::Incomparable,
     }
 }
+/// Computes the 5D Pareto frontier strictly partitioned by `(TargetId, cost_model)`.
+/// Candidates from distinct targets or cost models never dominate each other.
 pub fn pareto_frontier(candidates: &[CandidateMetrics]) -> Vec<Digest> {
-    let list: Vec<&CandidateMetrics> = candidates
-        .iter()
-        .map(|c| (c.receipt_id, c))
-        .collect::<BTreeMap<_, _>>()
-        .into_values()
-        .collect();
-    let mut kept: Vec<&CandidateMetrics> = Vec::new();
-    for (i, c) in list.iter().enumerate() {
-        let dom = list.iter().enumerate().any(|(j, o)| {
-            i != j
-                && compare_5d_cost_bound_range(
-                    &o.cost_bound,
-                    o.code_bytes,
-                    &c.cost_bound,
-                    c.code_bytes,
-                    o.min_n.min(c.min_n),
-                    o.max_n.max(c.max_n),
-                    o.max_n.max(c.max_n),
-                ) == DominanceVerdict::Dominates
-        });
-        if !dom
-            && !kept.iter().any(|k| {
-                compare_5d_cost_bound_range(
-                    &k.cost_bound,
-                    k.code_bytes,
-                    &c.cost_bound,
-                    c.code_bytes,
-                    k.min_n.min(c.min_n),
-                    k.max_n.max(c.max_n),
-                    k.max_n.max(c.max_n),
-                ) == DominanceVerdict::Equal
-            })
-        {
-            kept.push(c);
-        }
+    let mut by_cell: BTreeMap<(TargetId, &str), BTreeMap<Digest, &CandidateMetrics>> =
+        BTreeMap::new();
+    for c in candidates {
+        by_cell
+            .entry((c.target_id, c.cost_model.as_str()))
+            .or_default()
+            .insert(c.receipt_id, c);
     }
-    let mut out: Vec<Digest> = kept.into_iter().map(|c| c.receipt_id).collect();
+    let mut out = Vec::new();
+    for cell_map in by_cell.into_values() {
+        let list: Vec<&CandidateMetrics> = cell_map.into_values().collect();
+        let mut kept: Vec<&CandidateMetrics> = Vec::new();
+        for (i, c) in list.iter().enumerate() {
+            let dom = list.iter().enumerate().any(|(j, o)| {
+                i != j
+                    && compare_5d_cost_bound_range(
+                        &o.cost_bound,
+                        o.code_bytes,
+                        &c.cost_bound,
+                        c.code_bytes,
+                        o.min_n.min(c.min_n),
+                        o.max_n.max(c.max_n),
+                        o.max_n.max(c.max_n),
+                    ) == DominanceVerdict::Dominates
+            });
+            if !dom
+                && !kept.iter().any(|k| {
+                    compare_5d_cost_bound_range(
+                        &k.cost_bound,
+                        k.code_bytes,
+                        &c.cost_bound,
+                        c.code_bytes,
+                        k.min_n.min(c.min_n),
+                        k.max_n.max(c.max_n),
+                        k.max_n.max(c.max_n),
+                    ) == DominanceVerdict::Equal
+                })
+            {
+                kept.push(c);
+            }
+        }
+        out.extend(kept.into_iter().map(|c| c.receipt_id));
+    }
     out.sort();
     out
 }
@@ -1067,6 +1158,11 @@ pub enum CasError {
         package_name: String,
         reason: String,
     },
+    SelectionFailed {
+        behavior_id: BehaviorId,
+        reason: String,
+        rejected: Vec<RejectedCandidate>,
+    },
     MissingCompiler,
     InvalidInput(String),
 }
@@ -1159,6 +1255,15 @@ impl fmt::Display for CasError {
                 package_name,
                 reason,
             } => write!(f, "UnauthorizedNamespace for '{package_name}': {reason}"),
+            Self::SelectionFailed {
+                behavior_id,
+                reason,
+                rejected,
+            } => write!(
+                f,
+                "SelectionFailed for behavior {behavior_id}: {reason} ({} candidate(s) rejected)",
+                rejected.len()
+            ),
             Self::MissingCompiler => {
                 f.write_str("no verified Stage-2 compiler installed in .cas/heads/compiler")
             }
@@ -1170,7 +1275,7 @@ impl std::error::Error for CasError {}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HeadSlot {
-    App(BehaviorId),
+    Candidates(BehaviorId),
     Archive(BehaviorId),
     Refutation(BehaviorId),
     Checker(Digest),
@@ -1178,11 +1283,11 @@ pub enum HeadSlot {
     Stdlib,
     Prooflib,
 }
-impl_str_enum!(InstallKind, "InstallKind", App => "app_head", Archive => "archive_head", Refutation => "refutation_head", Checker => "checker_head", Compiler => "compiler_head", SpecStdlib => "spec_stdlib_head", Prooflib => "prooflib_head");
+impl_str_enum!(InstallKind, "InstallKind", Candidates => "candidate_index_head", Archive => "archive_head", Refutation => "refutation_head", Checker => "checker_head", Compiler => "compiler_head", SpecStdlib => "spec_stdlib_head", Prooflib => "prooflib_head");
 impl HeadSlot {
     pub fn kind(&self) -> InstallKind {
         match self {
-            Self::App(_) => InstallKind::App,
+            Self::Candidates(_) => InstallKind::Candidates,
             Self::Archive(_) => InstallKind::Archive,
             Self::Refutation(_) => InstallKind::Refutation,
             Self::Checker(_) => InstallKind::Checker,
@@ -1193,7 +1298,7 @@ impl HeadSlot {
     }
     pub fn canonical_slot_key(&self) -> String {
         match self {
-            Self::App(b) => format!("app/{b}"),
+            Self::Candidates(b) => format!("candidates/{b}"),
             Self::Archive(b) => format!("archive/{b}"),
             Self::Refutation(b) => format!("refutation/{b}"),
             Self::Checker(d) => format!("checker/{d}"),
@@ -1204,7 +1309,7 @@ impl HeadSlot {
     }
     pub fn rel_path(&self) -> PathBuf {
         match self {
-            Self::App(b) => PathBuf::from("app").join(b.to_hex()),
+            Self::Candidates(b) => PathBuf::from("candidates").join(b.to_hex()),
             Self::Archive(b) => PathBuf::from("archive").join(b.to_hex()),
             Self::Refutation(b) => PathBuf::from("refutation").join(b.to_hex()),
             Self::Checker(d) => PathBuf::from("checker").join(d.to_hex()),
@@ -1222,8 +1327,8 @@ impl HeadSlot {
             Ok(Self::Stdlib)
         } else if s == "prooflib" {
             Ok(Self::Prooflib)
-        } else if let Some(h) = s.strip_prefix("app/") {
-            BehaviorId::from_hex(h).map(Self::App).map_err(e)
+        } else if let Some(h) = s.strip_prefix("candidates/") {
+            BehaviorId::from_hex(h).map(Self::Candidates).map_err(e)
         } else if let Some(h) = s.strip_prefix("archive/") {
             BehaviorId::from_hex(h).map(Self::Archive).map_err(e)
         } else if let Some(h) = s.strip_prefix("refutation/") {
@@ -1278,7 +1383,7 @@ pub struct InstallRecord {
 impl InstallRecord {
     pub fn to_json(&self) -> JsonValue {
         JsonValue::object(vec![
-            ("record_type", JsonValue::from("install_record")),
+            ("record_type", JsonValue::from(INSTALL_RECORD_SCHEMA_KIND)),
             ("schema_version", JsonValue::Uint(self.schema_version)),
             ("kind", JsonValue::from(self.kind.as_str())),
             ("slot", JsonValue::from(self.slot.as_str())),
@@ -1296,8 +1401,8 @@ impl InstallRecord {
         ])
     }
     pub fn from_json(v: &JsonValue) -> Result<Self, String> {
-        if v.req_str("record_type")? != "install_record" {
-            return Err("not an install_record".into());
+        if v.req_str("record_type")? != INSTALL_RECORD_SCHEMA_KIND {
+            return Err(format!("not a {INSTALL_RECORD_SCHEMA_KIND}"));
         }
         Ok(Self {
             schema_version: v.req_u64("schema_version")?,
@@ -1391,28 +1496,39 @@ impl AuthoredProvenance {
 }
 
 impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", RefutationAdmission => "refutation_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", SpecStdlibAdmission => "spec_stdlib_admission", ProoflibAdmission => "prooflib_admission");
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptBody {
     pub schema_version: u64,
     pub kind: ReceiptKind,
     pub behavior_id: Option<BehaviorId>,
     pub deploy_id: Option<DeployId>,
+    pub target_id: Option<TargetId>,
+    pub target_descriptor: Option<TargetDescriptor>,
+    pub execution_plan_id: Option<ExecutionPlanId>,
+    pub execution_plan: Option<ExecutionPlanDescriptor>,
+    pub memory_mode: MemoryMode,
+    pub target_arch: String,
+    pub isa_profile: String,
+    pub mem_profile: String,
+    pub artifact_format: String,
+    pub artifact_sha256: Digest,
+    pub artifact_len: u64,
     pub core_kernel_id: CoreKernelId,
     pub target_cone_id: TargetConeId,
     pub target_modules: Vec<String>,
     pub checker_mode: String,
     pub sandboxed: bool,
     pub spec_digest: Option<Digest>,
-    pub bin_digest: Digest,
     pub challenge_export_digest: Option<Digest>,
     pub proof_export_digest: Option<Digest>,
     pub solution_source_digest: Option<Digest>,
     pub stdlib_digest: Option<Digest>,
+    pub prooflib_deps: Vec<Digest>,
     pub cost_bound: CostBound,
     pub min_n: u64,
     pub representative_n: u64,
     pub representative_cost: CostVec,
-    pub code_bytes: u64,
     pub composition_style: CompositionStyle,
     pub niche: NicheKey,
     pub kernels_ok: u64,
@@ -1429,6 +1545,14 @@ impl ReceiptBody {
     pub fn receipt_id(&self) -> Digest {
         sha256(&self.canonical_json_bytes())
     }
+    pub fn requires_executable_binding(&self) -> bool {
+        matches!(
+            self.kind,
+            ReceiptKind::AppAdmission
+                | ReceiptKind::CheckerAdmission
+                | ReceiptKind::CompilerAdmission
+        )
+    }
     pub fn validate_target_cone_fields(&self) -> Result<(), String> {
         for m in &self.target_modules {
             validate_target_module_name(m).map_err(|e| e.to_string())?;
@@ -1441,17 +1565,195 @@ impl ReceiptBody {
         }
         Ok(())
     }
+    /// Verifies structural consistency of `target_id`, `target_descriptor`, `execution_plan_id`,
+    /// `execution_plan`, `memory_mode`, verified target projections, and `artifact_sha256`/`artifact_len`.
+    pub fn validate_bindings(&self) -> Result<(), String> {
+        self.validate_target_cone_fields()?;
+        if self.min_n > self.representative_n {
+            return Err(format!(
+                "invalid receipt: min_n ({}) > representative_n ({})",
+                self.min_n, self.representative_n
+            ));
+        }
+        if self.requires_executable_binding() {
+            let tid = self
+                .target_id
+                .ok_or_else(|| format!("{} receipt missing target_id", self.kind.as_str()))?;
+            let td = self.target_descriptor.as_ref().ok_or_else(|| {
+                format!("{} receipt missing target_descriptor", self.kind.as_str())
+            })?;
+            if td.target_id() != tid {
+                return Err(format!(
+                    "receipt target_id ({tid}) != target_descriptor.target_id() ({})",
+                    td.target_id()
+                ));
+            }
+            if td.memory_mode != self.memory_mode {
+                return Err(format!(
+                    "receipt memory_mode '{}' != target_descriptor memory_mode '{}'",
+                    self.memory_mode, td.memory_mode
+                ));
+            }
+            if self.target_arch != td.target_arch
+                || self.isa_profile != td.isa_profile
+                || self.mem_profile != td.mem_profile
+                || self.artifact_format != td.artifact_format
+            {
+                return Err(format!(
+                    "receipt verified projections ({}/{}/{}/{}) diverge from target_descriptor ({}/{}/{}/{})",
+                    self.target_arch,
+                    self.isa_profile,
+                    self.mem_profile,
+                    self.artifact_format,
+                    td.target_arch,
+                    td.isa_profile,
+                    td.mem_profile,
+                    td.artifact_format
+                ));
+            }
+            if self.artifact_len == 0 || self.artifact_len > td.max_code_bytes {
+                return Err(format!(
+                    "receipt artifact_len ({}) outside 1..={}",
+                    self.artifact_len, td.max_code_bytes
+                ));
+            }
+            let epid = self.execution_plan_id.ok_or_else(|| {
+                format!("{} receipt missing execution_plan_id", self.kind.as_str())
+            })?;
+            let ep = self
+                .execution_plan
+                .as_ref()
+                .ok_or_else(|| format!("{} receipt missing execution_plan", self.kind.as_str()))?;
+            if ep.execution_plan_id() != epid {
+                return Err(format!(
+                    "receipt execution_plan_id ({epid}) != execution_plan.execution_plan_id() ({})",
+                    ep.execution_plan_id()
+                ));
+            }
+            if ep.target_id != tid {
+                return Err(format!(
+                    "substituted execution plan: plan target_id ({}) != receipt target_id ({tid})",
+                    ep.target_id
+                ));
+            }
+            if ep.artifact_digest != self.artifact_sha256 {
+                return Err(format!(
+                    "substituted execution plan: plan artifact_digest ({}) != receipt artifact_sha256 ({})",
+                    ep.artifact_digest, self.artifact_sha256
+                ));
+            }
+        }
+        Ok(())
+    }
+    /// Strict admission-time validation: enforces registered target, private memory mode,
+    /// and valid serial execution plan with zero substituted fields or component receipts.
+    pub fn validate_for_admission(&self) -> Result<(), String> {
+        self.validate_bindings()?;
+        if self.requires_executable_binding() {
+            let tid = self.target_id.unwrap();
+            let td = self.target_descriptor.as_ref().unwrap();
+            let ep = self.execution_plan.as_ref().unwrap();
+            let _ = td.validate_registered()?;
+            ep.validate_serial(tid, self.artifact_sha256, td)?;
+        }
+        Ok(())
+    }
+    pub fn to_candidate_index_entry(
+        &self,
+        receipt_id: Digest,
+    ) -> Result<CandidateIndexEntry, String> {
+        self.validate_bindings()?;
+        let tid = self
+            .target_id
+            .ok_or_else(|| "cannot index receipt without target_id".to_string())?;
+        let td = self
+            .target_descriptor
+            .as_ref()
+            .ok_or_else(|| "cannot index receipt without target_descriptor".to_string())?;
+        let epid = self
+            .execution_plan_id
+            .ok_or_else(|| "cannot index receipt without execution_plan_id".to_string())?;
+        let ep = self
+            .execution_plan
+            .as_ref()
+            .ok_or_else(|| "cannot index receipt without execution_plan".to_string())?;
+        let mut required_engine_features = td.required_engine_features.clone();
+        required_engine_features.sort();
+        required_engine_features.dedup();
+        Ok(CandidateIndexEntry {
+            receipt_id,
+            deploy_id: self.deploy_id,
+            target_id: tid,
+            execution_plan_id: epid,
+            plan_kind: ep.kind.clone(),
+            memory_mode: self.memory_mode,
+            target_arch: self.target_arch.clone(),
+            isa_profile: self.isa_profile.clone(),
+            mem_profile: self.mem_profile.clone(),
+            artifact_format: self.artifact_format.clone(),
+            guest_abi: td.guest_abi.clone(),
+            obs_model: td.obs_model.clone(),
+            cost_model: td.cost_model.clone(),
+            required_engine_features,
+            max_code_bytes: td.max_code_bytes,
+            max_mem_bytes: td.max_mem_bytes,
+            artifact_sha256: self.artifact_sha256,
+            artifact_len: self.artifact_len,
+            cost_bound: self.cost_bound,
+            min_n: self.min_n,
+            representative_n: self.representative_n,
+            representative_cost: self.representative_cost,
+            core_kernel_id: self.core_kernel_id,
+            target_cone_id: self.target_cone_id,
+        })
+    }
     pub fn to_json(&self) -> JsonValue {
-        let (mut names, mut tmods) = (self.kernel_names.clone(), self.target_modules.clone());
+        let (mut names, mut tmods, mut pdeps) = (
+            self.kernel_names.clone(),
+            self.target_modules.clone(),
+            self.prooflib_deps.clone(),
+        );
         names.sort();
         tmods.sort();
         tmods.dedup();
+        pdeps.sort();
+        pdeps.dedup();
         let mut fields = vec![
-            ("record_type", JsonValue::from("receipt_body")),
+            ("record_type", JsonValue::from(RECEIPT_SCHEMA_KIND)),
             ("schema_version", JsonValue::Uint(self.schema_version)),
             ("kind", JsonValue::from(self.kind.as_str())),
             ("behavior_id", jopt(self.behavior_id.map(|b| b.digest()))),
             ("deploy_id", jopt(self.deploy_id.map(|d| d.digest()))),
+            ("target_id", jopt(self.target_id.map(|t| t.digest()))),
+            (
+                "target_descriptor",
+                self.target_descriptor
+                    .as_ref()
+                    .map_or(JsonValue::Null, TargetDescriptor::to_json),
+            ),
+            (
+                "execution_plan_id",
+                jopt(self.execution_plan_id.map(|e| e.digest())),
+            ),
+            (
+                "execution_plan",
+                self.execution_plan
+                    .as_ref()
+                    .map_or(JsonValue::Null, ExecutionPlanDescriptor::to_json),
+            ),
+            ("memory_mode", JsonValue::from(self.memory_mode.as_str())),
+            ("target_arch", JsonValue::from(self.target_arch.as_str())),
+            ("isa_profile", JsonValue::from(self.isa_profile.as_str())),
+            ("mem_profile", JsonValue::from(self.mem_profile.as_str())),
+            (
+                "artifact_format",
+                JsonValue::from(self.artifact_format.as_str()),
+            ),
+            (
+                "artifact_sha256",
+                JsonValue::Str(self.artifact_sha256.to_hex()),
+            ),
+            ("artifact_len", JsonValue::Uint(self.artifact_len)),
             (
                 "core_kernel_id",
                 JsonValue::Str(self.core_kernel_id.to_hex()),
@@ -1467,7 +1769,6 @@ impl ReceiptBody {
             ("checker_mode", JsonValue::from(self.checker_mode.as_str())),
             ("sandboxed", JsonValue::Bool(self.sandboxed)),
             ("spec_digest", jopt(self.spec_digest)),
-            ("bin_digest", JsonValue::Str(self.bin_digest.to_hex())),
             (
                 "challenge_export_digest",
                 jopt(self.challenge_export_digest),
@@ -1475,6 +1776,15 @@ impl ReceiptBody {
             ("proof_export_digest", jopt(self.proof_export_digest)),
             ("solution_source_digest", jopt(self.solution_source_digest)),
             ("stdlib_digest", jopt(self.stdlib_digest)),
+            (
+                "prooflib_deps",
+                JsonValue::Array(
+                    pdeps
+                        .into_iter()
+                        .map(|d| JsonValue::Str(d.to_hex()))
+                        .collect(),
+                ),
+            ),
             ("cost_bound_csv", JsonValue::Str(self.cost_bound.to_csv())),
             ("min_n", JsonValue::Uint(self.min_n)),
             ("representative_n", JsonValue::Uint(self.representative_n)),
@@ -1487,7 +1797,6 @@ impl ReceiptBody {
                     ("mul_div", JsonValue::Uint(self.representative_cost.mul_div)),
                 ]),
             ),
-            ("code_bytes", JsonValue::Uint(self.code_bytes)),
             (
                 "composition_style",
                 JsonValue::from(self.composition_style.as_str()),
@@ -1512,8 +1821,8 @@ impl ReceiptBody {
         JsonValue::object(fields)
     }
     pub fn from_json(v: &JsonValue) -> Result<Self, String> {
-        if v.req_str("record_type")? != "receipt_body" {
-            return Err("not a receipt_body".into());
+        if v.req_str("record_type")? != RECEIPT_SCHEMA_KIND {
+            return Err(format!("not a {RECEIPT_SCHEMA_KIND}"));
         }
         let (mut target_modules, rc) = (
             parse_str_vec(v, "target_modules")?,
@@ -1521,6 +1830,22 @@ impl ReceiptBody {
         );
         target_modules.sort();
         target_modules.dedup();
+        let mut prooflib_deps = parse_str_vec(v, "prooflib_deps")?
+            .into_iter()
+            .map(|s| Digest::from_hex(&s).map_err(|e| format!("invalid prooflib_dep: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        prooflib_deps.sort();
+        prooflib_deps.dedup();
+        let target_descriptor = match v.get("target_descriptor") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj @ JsonValue::Object(_)) => Some(TargetDescriptor::from_json(obj)?),
+            Some(_) => return Err("field 'target_descriptor' must be object or null".into()),
+        };
+        let execution_plan = match v.get("execution_plan") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj @ JsonValue::Object(_)) => Some(ExecutionPlanDescriptor::from_json(obj)?),
+            Some(_) => return Err("field 'execution_plan' must be object or null".into()),
+        };
         let source_authority = match v.get("source_authority") {
             None | Some(JsonValue::Null) => None,
             Some(JsonValue::Str(s)) => Some(s.clone()),
@@ -1564,15 +1889,14 @@ impl ReceiptBody {
                 if sa == crate::canon_roundtrip::AUTHORED_CERTIFIED_AUTHORITY =>
             {
                 return Err(
-                    "receipt_body with source_authority='authored_certified' requires provenance"
-                        .into(),
+                    "receipt with source_authority='authored_certified' requires provenance".into(),
                 );
             }
             (Some(sa), Some(_), Some(_))
                 if sa == crate::canon_roundtrip::CANONICAL_ONLY_AUTHORITY =>
             {
                 return Err(
-                    "receipt_body with source_authority='canonical_only' forbids provenance".into(),
+                    "receipt with source_authority='canonical_only' forbids provenance".into(),
                 );
             }
             (Some(sa), Some(_), _) => {
@@ -1584,7 +1908,7 @@ impl ReceiptBody {
             }
             _ => {
                 return Err(
-                    "receipt_body must set source_authority, checker_version, and provenance consistently"
+                    "receipt must set source_authority, checker_version, and provenance consistently"
                         .into(),
                 );
             }
@@ -1594,17 +1918,28 @@ impl ReceiptBody {
             kind: ReceiptKind::parse(v.req_str("kind")?)?,
             behavior_id: opt_digest(v, "behavior_id")?.map(BehaviorId::new),
             deploy_id: opt_digest(v, "deploy_id")?.map(DeployId::new),
+            target_id: opt_digest(v, "target_id")?.map(TargetId::new),
+            target_descriptor,
+            execution_plan_id: opt_digest(v, "execution_plan_id")?.map(ExecutionPlanId::new),
+            execution_plan,
+            memory_mode: MemoryMode::parse(v.req_str("memory_mode")?)?,
+            target_arch: v.req_str("target_arch")?.into(),
+            isa_profile: v.req_str("isa_profile")?.into(),
+            mem_profile: v.req_str("mem_profile")?.into(),
+            artifact_format: v.req_str("artifact_format")?.into(),
+            artifact_sha256: req_dig(v, "artifact_sha256")?,
+            artifact_len: v.req_u64("artifact_len")?,
             core_kernel_id: CoreKernelId::new(req_dig(v, "core_kernel_id")?),
             target_cone_id: TargetConeId::new(req_dig(v, "target_cone_id")?),
             target_modules,
             checker_mode: v.req_str("checker_mode")?.into(),
             sandboxed: v.req_bool("sandboxed")?,
             spec_digest: opt_digest(v, "spec_digest")?,
-            bin_digest: req_dig(v, "bin_digest")?,
             challenge_export_digest: opt_digest(v, "challenge_export_digest")?,
             proof_export_digest: opt_digest(v, "proof_export_digest")?,
             solution_source_digest: opt_digest(v, "solution_source_digest")?,
             stdlib_digest: opt_digest(v, "stdlib_digest")?,
+            prooflib_deps,
             cost_bound: CostBound::parse(v.req_str("cost_bound_csv")?)?,
             min_n: v.req_u64("min_n")?,
             representative_n: v.req_u64("representative_n")?,
@@ -1614,7 +1949,6 @@ impl ReceiptBody {
                 branch: rc.req_u64("branch")?,
                 mul_div: rc.req_u64("mul_div")?,
             },
-            code_bytes: v.req_u64("code_bytes")?,
             composition_style: CompositionStyle::parse(v.req_str("composition_style")?)?,
             niche: NicheKey::from_json(v.req_object("niche")?)?,
             kernels_ok: v.req_u64("kernels_ok")?,
@@ -1624,13 +1958,7 @@ impl ReceiptBody {
             checker_version,
             authored_provenance,
         };
-        if b.min_n > b.representative_n {
-            return Err(format!(
-                "invalid receipt_body: min_n ({}) > representative_n ({})",
-                b.min_n, b.representative_n
-            ));
-        }
-        b.validate_target_cone_fields()?;
+        b.validate_bindings()?;
         Ok(b)
     }
     pub fn export_object_digests(&self) -> Vec<Digest> {
@@ -1640,7 +1968,7 @@ impl ReceiptBody {
             .collect()
     }
     pub fn non_export_object_digests(&self) -> Vec<Digest> {
-        std::iter::once(self.bin_digest)
+        let mut out: Vec<Digest> = std::iter::once(self.artifact_sha256)
             .chain(
                 [
                     self.spec_digest,
@@ -1650,16 +1978,113 @@ impl ReceiptBody {
                 .into_iter()
                 .flatten(),
             )
-            .collect()
+            .collect();
+        if let Some(ref ep) = self.execution_plan {
+            out.extend(ep.component_receipts.iter().copied());
+        }
+        out
     }
     pub fn to_candidate_metrics(&self, receipt_id: Digest) -> ArchiveReceiptRef {
+        let (tid, cm) = match (&self.target_id, &self.target_descriptor) {
+            (Some(t), Some(td)) => (*t, td.cost_model.clone()),
+            _ => (
+                TargetDescriptor::rv64im_default().target_id(),
+                RV64_COST_MODEL.into(),
+            ),
+        };
         CandidateMetrics {
             receipt_id,
+            target_id: tid,
+            cost_model: cm,
             cost: self.representative_cost,
             cost_bound: self.cost_bound,
             min_n: self.min_n,
             max_n: self.representative_n,
-            code_bytes: self.code_bytes as usize,
+            code_bytes: self.artifact_len as usize,
+        }
+    }
+
+    /// Helper constructor for executable receipts with registered RV64 target and serial execution plan.
+    #[allow(clippy::too_many_arguments)]
+    pub fn executable_rv64(
+        kind: ReceiptKind,
+        behavior_id: Option<BehaviorId>,
+        deploy_id: Option<DeployId>,
+        target: TargetDescriptor,
+        artifact_sha256: Digest,
+        artifact_len: u64,
+        max_effects: u64,
+        core_kernel_id: CoreKernelId,
+        target_cone_id: TargetConeId,
+        target_modules: Vec<String>,
+        checker_mode: String,
+        sandboxed: bool,
+        spec_digest: Option<Digest>,
+        challenge_export_digest: Option<Digest>,
+        proof_export_digest: Option<Digest>,
+        solution_source_digest: Option<Digest>,
+        prooflib_deps: Vec<Digest>,
+        cost_bound: CostBound,
+        min_n: u64,
+        representative_n: u64,
+        composition_style: CompositionStyle,
+        niche: NicheKey,
+        kernels_ok: u64,
+        kernels_total: u64,
+        kernel_names: Vec<String>,
+        source_authority: Option<String>,
+        checker_version: Option<u64>,
+        authored_provenance: Option<AuthoredProvenance>,
+    ) -> Self {
+        let plan =
+            ExecutionPlanDescriptor::serial_for_target(&target, artifact_sha256, max_effects);
+        let target_id = target.target_id();
+        let execution_plan_id = plan.execution_plan_id();
+        let memory_mode = target.memory_mode;
+        let target_arch = target.target_arch.clone();
+        let isa_profile = target.isa_profile.clone();
+        let mem_profile = target.mem_profile.clone();
+        let artifact_format = target.artifact_format.clone();
+        let _ = EXEC_PLAN_KIND_SERIAL;
+        Self {
+            schema_version: 1,
+            kind,
+            behavior_id,
+            deploy_id,
+            target_id: Some(target_id),
+            target_descriptor: Some(target),
+            execution_plan_id: Some(execution_plan_id),
+            execution_plan: Some(plan),
+            memory_mode,
+            target_arch,
+            isa_profile,
+            mem_profile,
+            artifact_format,
+            artifact_sha256,
+            artifact_len,
+            core_kernel_id,
+            target_cone_id,
+            target_modules,
+            checker_mode,
+            sandboxed,
+            spec_digest,
+            challenge_export_digest,
+            proof_export_digest,
+            solution_source_digest,
+            stdlib_digest: None,
+            prooflib_deps,
+            cost_bound,
+            min_n,
+            representative_n,
+            representative_cost: cost_bound.eval(representative_n),
+            composition_style,
+            niche,
+            kernels_ok,
+            kernels_total,
+            kernel_names,
+            source_authority,
+            checker_version,
+            authored_provenance,
         }
     }
 }
@@ -1769,8 +2194,11 @@ impl AdmissionReceipt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedExecutable {
     pub receipt: AdmissionReceipt,
+    pub target: TargetDescriptor,
+    pub execution_plan: ExecutionPlanDescriptor,
     pub record_digest: Digest,
     pub lineage_len: usize,
-    pub bin_bytes: Vec<u8>,
+    pub artifact_bytes: Vec<u8>,
     pub words: Vec<u32>,
+    pub elf_profile: Rv64ElfProfile,
 }

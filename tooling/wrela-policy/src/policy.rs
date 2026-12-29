@@ -16,10 +16,10 @@ use wrela_admit::json::JsonValue;
 use wrela_spec::{BehaviorId, CostVec, Digest};
 
 pub use wrela_admit::cas::{
-    ArchiveInsertOutcome, ArchiveReceiptRef, CandidateMetrics, CompositionStyle, ControlStyle,
-    DominanceVerdict, IsaProfile, MapElitesArchive, NicheKey, ReuseBucket, SizeBucket,
-    classify_rv64_niche, compare_5d_cost_bound_range, compare_cost_bound_range_with_rep,
-    isqrt_floor_u128, pareto_frontier,
+    ArchiveCellKey, ArchiveInsertOutcome, ArchiveReceiptRef, CandidateMetrics, CompositionStyle,
+    ControlStyle, DominanceVerdict, IsaProfile, MapElitesArchive, NicheKey, ReuseBucket,
+    SizeBucket, TargetDescriptor, TargetId, classify_rv64_niche, compare_5d_cost_bound_range,
+    compare_cost_bound_range_with_rep, isqrt_floor_u128, pareto_frontier,
 };
 
 /// Minimum Description Length (MDL) compression summary emitted by Wake-Sleep `distill`.

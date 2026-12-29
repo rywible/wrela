@@ -6,9 +6,9 @@ use std::fs;
 use std::path::Path;
 
 use wrela_admit::cas::{
-    AdmissionReceipt, CasError, CasStore, CostBound, HeadSlot, InstallRecord, MapElitesArchive,
-    ProoflibManifest, ReceiptBody, ReceiptKind, SpecStdlibManifest, VerifiedProoflibRecord,
-    VerifiedSpecStdlibRecord, sync_dir,
+    AdmissionReceipt, CandidateIndex, CasError, CasStore, CostBound, HeadSlot, InstallRecord,
+    MapElitesArchive, ProoflibManifest, ReceiptBody, ReceiptKind, SpecStdlibManifest,
+    VerifiedProoflibRecord, VerifiedSpecStdlibRecord, sync_dir,
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
@@ -142,6 +142,9 @@ pub fn extract_canonical_blob_references(bytes: &[u8]) -> (Vec<Digest>, Vec<Dige
             body.non_export_object_digests(),
             body.export_object_digests(),
         );
+    }
+    if let Ok(index) = CandidateIndex::from_json(&val) {
+        return (index.referenced_receipts(), Vec::new());
     }
     if let Ok(archive) = MapElitesArchive::from_json(&val) {
         return (archive.referenced_receipts(), Vec::new());
@@ -378,7 +381,7 @@ impl CasAdminExt for CasStore {
             Some(expected_core_kernel_id),
             "compiler",
         )?;
-        let name = extract_compiler_name(&head_rec.reason, receipt.body.bin_digest);
+        let name = extract_compiler_name(&head_rec.reason, receipt.body.artifact_sha256);
         Ok(VerifiedCompilerRecord {
             record_digest: head.record_digest,
             lineage_len: chain.len(),
@@ -423,8 +426,8 @@ impl CasAdminExt for CasStore {
         )?;
         let manifest = VerifiedCompilerManifest {
             schema_version: 1,
-            name: extract_compiler_name(&head_rec.reason, receipt.body.bin_digest),
-            bin_digest: receipt.body.bin_digest,
+            name: extract_compiler_name(&head_rec.reason, receipt.body.artifact_sha256),
+            bin_digest: receipt.body.artifact_sha256,
             proof_export_digest: receipt.body.proof_export_digest,
             cost_bound: receipt.body.cost_bound,
         };
@@ -458,7 +461,7 @@ impl CasAdminExt for CasStore {
             let hk = chain[0].1.core_kernel_id;
             let hc = chain[0].1.target_cone_id;
             match slot {
-                HeadSlot::App(bid) => {
+                HeadSlot::Candidates(bid) => {
                     healthy_app.insert(*bid, (hk, hc));
                 }
                 HeadSlot::Refutation(bid) => {
@@ -504,7 +507,7 @@ impl CasAdminExt for CasStore {
                     .and_then(|b| healthy_ref.get(&b).copied())
                     .is_some_and(|h| rid_pair != h),
                 ReceiptKind::CheckerAdmission => healthy_chk
-                    .get(&r.body.bin_digest)
+                    .get(&r.body.artifact_sha256)
                     .copied()
                     .is_some_and(|h| r.body.core_kernel_id != h),
                 ReceiptKind::CompilerAdmission => {
@@ -562,7 +565,7 @@ impl CasAdminExt for CasStore {
                 {
                     for cr in &all_receipts {
                         if cr.body.kind == ReceiptKind::CompilerAdmission
-                            && cr.body.bin_digest == comp_bin
+                            && cr.body.artifact_sha256 == comp_bin
                             && cr.body.core_kernel_id == r.body.core_kernel_id
                             && live.insert(cr.receipt_id)
                         {
@@ -575,7 +578,7 @@ impl CasAdminExt for CasStore {
                 {
                     for kr in &all_receipts {
                         if kr.body.kind == ReceiptKind::CheckerAdmission
-                            && kr.body.bin_digest == k1_bin
+                            && kr.body.artifact_sha256 == k1_bin
                             && kr.body.core_kernel_id == r.body.core_kernel_id
                             && live.insert(kr.receipt_id)
                         {
@@ -650,7 +653,7 @@ impl CasAdminExt for CasStore {
                     .body
                     .behavior_id
                     .is_some_and(|b| healthy_ref.contains_key(&b)),
-                ReceiptKind::CheckerAdmission => healthy_chk.contains_key(&r.body.bin_digest),
+                ReceiptKind::CheckerAdmission => healthy_chk.contains_key(&r.body.artifact_sha256),
                 ReceiptKind::CompilerAdmission => healthy_cmp.is_some(),
                 ReceiptKind::SpecStdlibAdmission => healthy_spec_std.is_some(),
                 ReceiptKind::ProoflibAdmission => healthy_prooflib.is_some(),

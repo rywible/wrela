@@ -21,14 +21,15 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wrela_admit::cas::{
-    CasError, CasStore, CompositionStyle, HeadSlot, InstallRecord, IsaProfile, ProoflibManifest,
-    SpecStdlibManifest, find_zstd_bin, is_zstd_bytes, zstd_decompress,
+    CandidateIndex, CasError, CasStore, CompositionStyle, ExecutionPlanId, HeadSlot, InstallRecord,
+    ProoflibManifest, SelectionConstraints, SpecStdlibManifest, TargetId, find_zstd_bin,
+    is_zstd_bytes, zstd_decompress,
 };
 use wrela_admit::elf::{
     EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
     MAX_OUTPUT_WORDS, OUT_BASE, VerifiedRunOutput, decode_program_bytes,
     max_program_words_for_target, read_program_file, read_program_file_for_limit,
-    read_program_file_with_zkr, run_machine_qemu_with_zkr, run_pure_qemu_v2_with_zkr,
+    read_program_file_with_zkr, run_machine_qemu_with_zkr, run_verified_binary_for_profile,
     run_verified_binary_with_zkr,
 };
 use wrela_admit::json::{JsonValue, parse_json};
@@ -64,7 +65,8 @@ use wrela_spec::{
 use crate::admit_exec::{
     promote_via_admit, push_stdlib_mount_args, recover_app_via_admit, recover_compiler_via_admit,
     recover_prooflib_via_admit, recover_stdlib_via_admit, resolve_lean_tools_via_admit,
-    run_wrela_admit_json, sync_oleans_via_admit, try_proof_via_admit, verify_stdlib_via_admit,
+    rollback_via_admit, run_wrela_admit_json, sync_oleans_via_admit, try_proof_via_admit,
+    verify_stdlib_via_admit,
 };
 use crate::cli::{
     ParsedFlags, find_on_path, load_and_check_spec, materialize_verified_prooflib_mounts,
@@ -108,6 +110,8 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "admit-checker" => cmd_admit_checker(rest),
         "admit-compiler" => cmd_admit_compiler(rest),
         "promote" => cmd_promote(rest),
+        "select" => cmd_select(rest),
+        "rollback" => cmd_rollback(rest),
         "run" => cmd_run(rest),
         "serve" => cmd_serve(rest),
         "dst" => dst_cmd_entry(rest),
@@ -1720,13 +1724,28 @@ fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
 fn cmd_promote(args: &[String]) -> Result<(), String> {
     let f = ParsedFlags::parse(
         args,
-        &["--spec", "--receipt", "--critic-eval", "--cas", "--root"],
+        &[
+            "--spec",
+            "--behavior",
+            "--behavior-id",
+            "--receipt",
+            "--critic-eval",
+            "--cas",
+            "--root",
+        ],
         &["--strict-5d", "--json"],
     )?;
     f.ensure_no_positionals("promote")?;
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
-    let (_, behavior_id, _) = resolve_spec_ids(Path::new(f.req_str("--spec")?), &root)?;
+    let behavior_id = if let Some(b) = f
+        .flag_str("--behavior")
+        .or_else(|| f.flag_str("--behavior-id"))
+    {
+        BehaviorId::from_hex(b).map_err(|e| format!("invalid --behavior digest: {e}"))?
+    } else {
+        resolve_spec_ids(Path::new(f.req_str("--spec")?), &root)?.1
+    };
     let receipt_id = Digest::from_hex(f.req_str("--receipt")?)
         .map_err(|e| format!("invalid --receipt digest: {e}"))?;
 
@@ -1773,7 +1792,7 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
         println!("{}", out.to_pretty_string());
     } else {
         println!(
-            "Promoted receipt {} to active verified head app/{} (record {}){}",
+            "Promoted receipt {} to active verified head candidates/{} (record {}){}",
             receipt_id,
             behavior_id,
             rec_digest,
@@ -1781,6 +1800,172 @@ fn cmd_promote(args: &[String]) -> Result<(), String> {
                 Some(r) => format!(" [statistical gate '{}': accepted]", r.kind),
                 None => String::new(),
             }
+        );
+    }
+    Ok(())
+}
+
+fn cmd_select(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--behavior",
+            "--behavior-id",
+            "--spec",
+            "--target",
+            "--target-id",
+            "--target-arch",
+            "--isa-profile",
+            "--mem-profile",
+            "--guest-abi",
+            "--obs-model",
+            "--memory-mode",
+            "--execution-plan-id",
+            "--execution-plan-kind",
+            "--max-budget",
+            "--max-total-steps",
+            "--max-mem-bytes",
+            "--max-code-bytes",
+            "--receipt",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    f.ensure_no_positionals("select")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+    let behavior_id = if let Some(b) = f
+        .flag_str("--behavior")
+        .or_else(|| f.flag_str("--behavior-id"))
+    {
+        wrela_admit::sha256::BehaviorId::from_hex(b)
+            .map_err(|e| format!("invalid --behavior digest: {e}"))?
+    } else {
+        to_admit_behavior_id(resolve_spec_ids(Path::new(f.req_str("--spec")?), &root)?.1)
+    };
+
+    let mut constraints = SelectionConstraints::default();
+    if let Some(t) = f.flag_str("--target") {
+        if let Ok(tid) = TargetId::from_hex(t) {
+            constraints.target_id = Some(tid);
+        } else {
+            constraints.target_name = Some(t.to_string());
+        }
+    }
+    if let Some(tid) = f.flag_str("--target-id") {
+        constraints.target_id =
+            Some(TargetId::from_hex(tid).map_err(|e| format!("invalid --target-id: {e}"))?);
+    }
+    constraints.target_arch = f.flag_str("--target-arch").map(ToOwned::to_owned);
+    constraints.isa_profile = f.flag_str("--isa-profile").map(ToOwned::to_owned);
+    constraints.mem_profile = f.flag_str("--mem-profile").map(ToOwned::to_owned);
+    constraints.guest_abi = f.flag_str("--guest-abi").map(ToOwned::to_owned);
+    constraints.obs_model = f.flag_str("--obs-model").map(ToOwned::to_owned);
+    constraints.memory_mode = f.flag_str("--memory-mode").map(ToOwned::to_owned);
+    if let Some(ep) = f.flag_str("--execution-plan-id") {
+        constraints.execution_plan_id = Some(
+            ExecutionPlanId::from_hex(ep)
+                .map_err(|e| format!("invalid --execution-plan-id: {e}"))?,
+        );
+    }
+    constraints.execution_plan_kind = f.flag_str("--execution-plan-kind").map(ToOwned::to_owned);
+    if let Some(cb) = f.flag_str("--max-budget") {
+        constraints.max_budget = Some(
+            wrela_admit::cas::CostBound::parse(cb)
+                .map_err(|e| format!("invalid --max-budget: {e}"))?,
+        );
+    }
+    if let Some(ms) = f.flag_str("--max-total-steps") {
+        constraints.max_total_steps = Some(parse_u64_token(ms)?);
+    }
+    if let Some(mm) = f.flag_str("--max-mem-bytes") {
+        constraints.max_mem_bytes = Some(parse_u64_token(mm)?);
+    }
+    if let Some(mc) = f.flag_str("--max-code-bytes") {
+        constraints.max_code_bytes = Some(parse_u64_token(mc)?);
+    }
+    if let Some(r) = f.flag_str("--receipt") {
+        constraints.pinned_receipt_id = Some(
+            wrela_admit::sha256::Digest::from_hex(r)
+                .map_err(|e| format!("invalid --receipt digest: {e}"))?,
+        );
+    }
+
+    let sel = cas
+        .select_candidate(behavior_id, &constraints, None, kernel_id, Some(&root))
+        .map_err(|e| e.to_string())?;
+    if f.flag_bool("--json") {
+        println!("{}", sel.to_json().to_pretty_string());
+    } else {
+        println!(
+            "Selected receipt {} for behavior {} (target={}/{}, mode={}, plan={}, evaluated={}, compatible={}, rejected={}, {}us)",
+            sel.selected.receipt_id,
+            sel.behavior_id,
+            sel.selected.isa_profile,
+            sel.selected.mem_profile,
+            sel.selected.memory_mode,
+            sel.selected.execution_plan_id,
+            sel.evaluated_count,
+            sel.compatible_count,
+            sel.rejected.len(),
+            sel.elapsed_us
+        );
+    }
+    Ok(())
+}
+
+fn cmd_rollback(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--behavior",
+            "--behavior-id",
+            "--spec",
+            "--target",
+            "--target-id",
+            "--receipt",
+            "--reason",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    f.ensure_no_positionals("rollback")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let behavior_id = if let Some(b) = f
+        .flag_str("--behavior")
+        .or_else(|| f.flag_str("--behavior-id"))
+    {
+        wrela_admit::sha256::BehaviorId::from_hex(b)
+            .map_err(|e| format!("invalid --behavior digest: {e}"))?
+    } else {
+        to_admit_behavior_id(resolve_spec_ids(Path::new(f.req_str("--spec")?), &root)?.1)
+    };
+    let target = f.flag_str("--target").or_else(|| f.flag_str("--target-id"));
+    let receipt_id = match f.flag_str("--receipt") {
+        Some(r) => Some(
+            wrela_admit::sha256::Digest::from_hex(r)
+                .map_err(|e| format!("invalid --receipt digest: {e}"))?,
+        ),
+        None => None,
+    };
+    let reason = f
+        .flag_str("--reason")
+        .unwrap_or("explicit operator rollback");
+    let out = rollback_via_admit(&root, cas.root(), behavior_id, target, receipt_id, reason)?;
+    if f.flag_bool("--json") {
+        println!("{}", out.to_pretty_string());
+    } else {
+        println!(
+            "Rolled back behavior {} target {} to receipt {} (record {}, lineage={})",
+            out.req_str("behavior_id")?,
+            out.req_str("target_id")?,
+            out.req_str("active_receipt_id")?,
+            out.req_str("install_record_digest")?,
+            out.req_u64("lineage_len")?,
         );
     }
     Ok(())
@@ -1799,6 +1984,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         &[
             "--spec",
             "--receipt",
+            "--target",
+            "--memory-mode",
             "--input",
             "--input2",
             "--inputs",
@@ -1819,7 +2006,9 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-    let (_, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
+    let spec_path = Path::new(f.req_str("--spec")?);
+    let raw_spec_bytes = fs::read(spec_path)
+        .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
 
     let specific_receipt = match f.flag_str("--receipt") {
         Some(hex) => {
@@ -1828,16 +2017,186 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         None => None,
     };
 
+    let mut constraints = SelectionConstraints {
+        pinned_receipt_id: specific_receipt.map(to_admit_digest),
+        memory_mode: f.flag_str("--memory-mode").map(ToOwned::to_owned),
+        ..SelectionConstraints::default()
+    };
+    if let Some(t) = f.flag_str("--target") {
+        if let Ok(tid) = TargetId::from_hex(t) {
+            constraints.target_id = Some(tid);
+        } else {
+            constraints.target_name = Some(t.to_string());
+        }
+    }
+
+    if wrela_spec::canonical::is_canonical_source(&raw_spec_bytes) {
+        let defaults_bytes = read_defaults_bytes(&root)?;
+        let checked =
+            wrela_spec::canonical::check_canonical_bytes(&raw_spec_bytes, &defaults_bytes, &[])
+                .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
+        let verified = cas
+            .select_and_load_verified_executable(
+                to_admit_behavior_id(checked.behavior_id),
+                &constraints,
+                None,
+                kernel_id,
+                Some(&root),
+            )
+            .map_err(|e| e.to_string())?;
+        if !f.flag_bool("--allow-budget-mismatch")
+            && checked.bundle.deploy.is_some()
+            && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
+        {
+            return Err(format!(
+                "verified receipt {} deploy_id ({:?}) does not match spec deploy_id ({}); re-admit for this budget or pass --allow-budget-mismatch",
+                verified.receipt.receipt_id,
+                verified.receipt.body.deploy_id.map(|d| d.to_hex()),
+                checked.deploy_id
+            ));
+        }
+        match &checked.bundle.behavior {
+            wrela_spec::canonical::CanonBehavior::Pure(p) => {
+                let mut array_bounds = Vec::new();
+                let mut scalar_count = 0usize;
+                for param in &p.params {
+                    match &param.ty {
+                        wrela_spec::canonical::CanonType::Seq {
+                            min_len, max_len, ..
+                        } => array_bounds.push((*min_len, *max_len)),
+                        _ => scalar_count += 1,
+                    }
+                }
+                let arrays = parse_pure_arrays_from_flags(&f)?;
+                if arrays.len() != array_bounds.len() {
+                    return Err(format!(
+                        "canonical spec '{}' expects {} input array(s), got {}",
+                        p.name,
+                        array_bounds.len(),
+                        arrays.len()
+                    ));
+                }
+                let mut flat_inputs = Vec::new();
+                let mut meta_vec = Vec::with_capacity(MAX_PURE_ABI_ARGS);
+                for (idx, (arr, &(min_len, max_len))) in
+                    arrays.iter().zip(array_bounds.iter()).enumerate()
+                {
+                    let n = arr.len() as u64;
+                    if n < min_len || n > max_len {
+                        return Err(format!(
+                            "input array {idx} length ({n}) outside [{min_len}..{max_len}]"
+                        ));
+                    }
+                    meta_vec.push(n);
+                    flat_inputs.extend_from_slice(arr);
+                }
+                let scalars = parse_pure_scalars_from_flags(&f)?;
+                if scalars.len() > scalar_count {
+                    return Err(format!(
+                        "canonical spec '{}' expects at most {} scalar arg(s), got {}",
+                        p.name,
+                        scalar_count,
+                        scalars.len()
+                    ));
+                }
+                for idx in 0..scalar_count {
+                    meta_vec.push(scalars.get(idx).copied().unwrap_or(0));
+                }
+                let mut meta_args = [0u64; 5];
+                for (idx, &v) in meta_vec.iter().take(5).enumerate() {
+                    meta_args[idx] = v;
+                }
+                let (out_words, out_is_array) = match &p.ret_ty {
+                    wrela_spec::canonical::CanonType::Seq { max_len, .. } => {
+                        (*max_len as usize, true)
+                    }
+                    _ => (0usize, false),
+                };
+                let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
+                    verified.elf_profile,
+                    &verified.words,
+                    &flat_inputs,
+                    ElfMode::Pure {
+                        meta_args,
+                        out_words,
+                        out_is_array,
+                    },
+                    verified.target.allows_zkr(),
+                )
+                .map_err(|e| e.to_string())?
+                else {
+                    unreachable!()
+                };
+                if f.flag_bool("--json") {
+                    let result_val = if out_is_array {
+                        JsonValue::Array(out.out_words.into_iter().map(JsonValue::Uint).collect())
+                    } else {
+                        JsonValue::Uint(out.scalar)
+                    };
+                    let val = JsonValue::object(vec![
+                        ("mode", JsonValue::from("pure")),
+                        ("verified", JsonValue::Bool(true)),
+                        (
+                            "receipt_id",
+                            JsonValue::Str(verified.receipt.receipt_id.to_hex()),
+                        ),
+                        (
+                            "target_id",
+                            JsonValue::Str(verified.target.target_id().to_hex()),
+                        ),
+                        (
+                            "execution_plan_id",
+                            JsonValue::Str(verified.execution_plan.execution_plan_id().to_hex()),
+                        ),
+                        (
+                            "memory_mode",
+                            JsonValue::from(verified.receipt.body.memory_mode.as_str()),
+                        ),
+                        (
+                            "target_arch",
+                            JsonValue::from(verified.receipt.body.target_arch.as_str()),
+                        ),
+                        (
+                            "isa_profile",
+                            JsonValue::from(verified.receipt.body.isa_profile.as_str()),
+                        ),
+                        (
+                            "mem_profile",
+                            JsonValue::from(verified.receipt.body.mem_profile.as_str()),
+                        ),
+                        (
+                            "artifact_sha256",
+                            JsonValue::Str(verified.receipt.body.artifact_sha256.to_hex()),
+                        ),
+                        ("result", result_val),
+                    ]);
+                    println!("{}", val.to_pretty_string());
+                } else {
+                    println!("result = {}", out.scalar);
+                }
+                return Ok(());
+            }
+            other => {
+                return Err(format!(
+                    "canonical '{}' execution via `wrela run` is only supported for pure specs",
+                    other.kind_str()
+                ));
+            }
+        }
+    }
+
+    let (_, checked) = load_and_check_spec(spec_path, &root)?;
+
     let verified = cas
-        .resolve_verified_app_binary(
+        .select_and_load_verified_executable(
             to_admit_behavior_id(checked.behavior_id),
-            specific_receipt.map(to_admit_digest),
+            &constraints,
+            None,
             kernel_id,
             Some(&root),
         )
         .map_err(|e| e.to_string())?;
-    let allow_zkr = spec_allows_zkr(&checked)
-        && verified.receipt.body.niche.isa_profile == IsaProfile::Rv64ImaZkr;
+    let allow_zkr = spec_allows_zkr(&checked) && verified.target.allows_zkr();
 
     if !f.flag_bool("--allow-budget-mismatch")
         && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
@@ -1913,15 +2272,21 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 meta_args[idx] = v;
             }
 
-            let out = run_pure_qemu_v2_with_zkr(
+            let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
+                verified.elf_profile,
                 &verified.words,
                 &flat_inputs,
-                meta_args,
-                p.out_words,
-                p.out_is_array,
+                ElfMode::Pure {
+                    meta_args,
+                    out_words: p.out_words,
+                    out_is_array: p.out_is_array,
+                },
                 allow_zkr,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            else {
+                unreachable!()
+            };
 
             if f.flag_bool("--json") {
                 let result_val = if p.out_is_array {
@@ -1937,8 +2302,36 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                         JsonValue::Str(verified.receipt.receipt_id.to_hex()),
                     ),
                     (
-                        "bin_digest",
-                        JsonValue::Str(verified.receipt.body.bin_digest.to_hex()),
+                        "target_id",
+                        JsonValue::Str(verified.target.target_id().to_hex()),
+                    ),
+                    (
+                        "execution_plan_id",
+                        JsonValue::Str(verified.execution_plan.execution_plan_id().to_hex()),
+                    ),
+                    (
+                        "memory_mode",
+                        JsonValue::from(verified.receipt.body.memory_mode.as_str()),
+                    ),
+                    (
+                        "target_arch",
+                        JsonValue::from(verified.receipt.body.target_arch.as_str()),
+                    ),
+                    (
+                        "isa_profile",
+                        JsonValue::from(verified.receipt.body.isa_profile.as_str()),
+                    ),
+                    (
+                        "mem_profile",
+                        JsonValue::from(verified.receipt.body.mem_profile.as_str()),
+                    ),
+                    (
+                        "artifact_sha256",
+                        JsonValue::Str(verified.receipt.body.artifact_sha256.to_hex()),
+                    ),
+                    (
+                        "artifact_len",
+                        JsonValue::Uint(verified.receipt.body.artifact_len),
                     ),
                     (
                         "record_digest",
@@ -2024,16 +2417,22 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 )
             })?;
 
-            let out = run_machine_qemu_with_zkr(
+            let VerifiedRunOutput::Machine(out) = run_verified_binary_for_profile(
+                verified.elf_profile,
                 &verified.words,
                 &state_words,
-                cmd,
-                cmd_args,
-                out_words,
-                max_effects,
+                ElfMode::Machine {
+                    cmd,
+                    args: cmd_args,
+                    out_words,
+                    max_effects,
+                },
                 allow_zkr,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            else {
+                unreachable!()
+            };
 
             let effect_decls = checked.effect_decls();
             let effects_json: Vec<JsonValue> = out
@@ -2071,8 +2470,24 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                         JsonValue::Str(verified.receipt.receipt_id.to_hex()),
                     ),
                     (
-                        "bin_digest",
-                        JsonValue::Str(verified.receipt.body.bin_digest.to_hex()),
+                        "target_id",
+                        JsonValue::Str(verified.target.target_id().to_hex()),
+                    ),
+                    (
+                        "execution_plan_id",
+                        JsonValue::Str(verified.execution_plan.execution_plan_id().to_hex()),
+                    ),
+                    (
+                        "memory_mode",
+                        JsonValue::from(verified.receipt.body.memory_mode.as_str()),
+                    ),
+                    (
+                        "artifact_sha256",
+                        JsonValue::Str(verified.receipt.body.artifact_sha256.to_hex()),
+                    ),
+                    (
+                        "artifact_len",
+                        JsonValue::Uint(verified.receipt.body.artifact_len),
                     ),
                     (
                         "record_digest",
@@ -3271,10 +3686,11 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     let heads = cas.list_verified_heads().map_err(|e| e.to_string())?;
 
     let mut head_items = Vec::new();
+    let mut indexed_candidates = Vec::new();
     for (slot, head) in &heads {
         if let Some(bid) = filter_bid {
             let matches = match slot {
-                HeadSlot::App(b) | HeadSlot::Archive(b) => *b == bid,
+                HeadSlot::Candidates(b) | HeadSlot::Archive(b) => *b == bid,
                 _ => false,
             };
             if !matches {
@@ -3301,6 +3717,46 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
             ("lineage_len", JsonValue::from(chain.len())),
             ("reason", JsonValue::Str(top.reason.clone())),
         ]));
+        if let HeadSlot::Candidates(bid) = slot
+            && let Ok(Some((_, _, idx))) = cas.read_candidate_index(*bid)
+        {
+            let active_ids = idx.active_receipt_ids();
+            let cands: Vec<JsonValue> = idx
+                .candidates
+                .values()
+                .map(|e| {
+                    JsonValue::object(vec![
+                        ("receipt_id", JsonValue::Str(e.receipt_id.to_hex())),
+                        ("target_id", JsonValue::Str(e.target_id.to_hex())),
+                        (
+                            "execution_plan_id",
+                            JsonValue::Str(e.execution_plan_id.to_hex()),
+                        ),
+                        ("memory_mode", JsonValue::from(e.memory_mode.as_str())),
+                        ("target_arch", JsonValue::from(e.target_arch.as_str())),
+                        ("isa_profile", JsonValue::from(e.isa_profile.as_str())),
+                        ("mem_profile", JsonValue::from(e.mem_profile.as_str())),
+                        (
+                            "artifact_format",
+                            JsonValue::from(e.artifact_format.as_str()),
+                        ),
+                        (
+                            "artifact_sha256",
+                            JsonValue::Str(e.artifact_sha256.to_hex()),
+                        ),
+                        ("artifact_len", JsonValue::Uint(e.artifact_len)),
+                        (
+                            "is_active",
+                            JsonValue::Bool(active_ids.contains(&e.receipt_id)),
+                        ),
+                    ])
+                })
+                .collect();
+            indexed_candidates.push(JsonValue::object(vec![
+                ("behavior_id", JsonValue::Str(bid.to_hex())),
+                ("candidates", JsonValue::Array(cands)),
+            ]));
+        }
     }
 
     let archive_json = match filter_bid {
@@ -3314,6 +3770,7 @@ fn cmd_ls(args: &[String]) -> Result<(), String> {
     if f.flag_bool("--json") {
         let out = JsonValue::object(vec![
             ("verified_heads", JsonValue::Array(head_items)),
+            ("indexed_candidates", JsonValue::Array(indexed_candidates)),
             ("archive", archive_json.unwrap_or(JsonValue::Null)),
         ]);
         println!("{}", out.to_pretty_string());
@@ -3446,6 +3903,8 @@ fn cmd_inspect(args: &[String]) -> Result<(), String> {
                                 ));
                             }
                             "install_record"
+                        } else if CandidateIndex::from_json(&parsed).is_ok() {
+                            "candidate_index"
                         } else if SpecStdlibManifest::from_json(&parsed).is_ok() {
                             "spec_stdlib_manifest"
                         } else if ProoflibManifest::from_json(&parsed).is_ok() {

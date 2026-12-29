@@ -36,10 +36,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wrela_admit::cas::{CasStore, CostBound, CostVec, reject_path_overlapping_cas};
+use wrela_admit::cas::{
+    CasStore, CostBound, CostVec, ExecutionPlanId, MemoryMode, SelectionConstraints, TargetId,
+    reject_path_overlapping_cas,
+};
 use wrela_admit::elf::{
-    EffectRecord, ElfMode, VerifiedRunOutput, run_ext_machine_qemu, run_machine_qemu_with_zkr,
-    run_verified_binary,
+    EffectRecord, ElfMode, Rv64ElfProfile, VerifiedRunOutput, run_ext_machine_qemu,
+    run_verified_binary_for_profile,
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
@@ -335,6 +338,10 @@ pub struct ServeCoreConfig {
     pub secret_base_fallback: Option<PathBuf>,
     pub allow_budget_mismatch: bool,
     pub receipt_id: Option<Digest>,
+    pub target_name: Option<String>,
+    pub target_id: Option<TargetId>,
+    pub memory_mode: Option<String>,
+    pub execution_plan_id: Option<ExecutionPlanId>,
     pub repo_root: Option<PathBuf>,
 }
 
@@ -533,6 +540,11 @@ pub struct ServeCoreRuntime {
     meta: MachineRuntimeMeta,
     manifest: CapabilityManifest,
     words: Vec<u32>,
+    elf_profile: Rv64ElfProfile,
+    target_id: TargetId,
+    execution_plan_id: ExecutionPlanId,
+    memory_mode: MemoryMode,
+    target_allows_zkr: bool,
     receipt_id: Digest,
     bin_digest: Digest,
     representative_cost: CostVec,
@@ -580,10 +592,19 @@ impl ServeCoreRuntime {
         validate_state: V,
     ) -> Result<Self, String> {
         let cas_root = cas.root();
+        let constraints = SelectionConstraints {
+            target_id: config.target_id,
+            target_name: config.target_name.clone(),
+            memory_mode: config.memory_mode.clone(),
+            execution_plan_id: config.execution_plan_id,
+            pinned_receipt_id: config.receipt_id,
+            ..SelectionConstraints::default()
+        };
         let verified = cas
-            .resolve_verified_app_binary(
+            .select_and_load_verified_executable(
                 meta.behavior_id,
-                config.receipt_id,
+                &constraints,
+                None,
                 kernel_id,
                 config.repo_root.as_deref(),
             )
@@ -593,6 +614,16 @@ impl ServeCoreRuntime {
                     meta.spec_name
                 )
             })?;
+        if verified.receipt.body.memory_mode != MemoryMode::Private
+            || !verified.execution_plan.is_supported_serial()
+        {
+            return Err(format!(
+                "verified receipt {} uses unsupported runtime contract (memory_mode='{}', plan_kind='{}')",
+                verified.receipt.receipt_id,
+                verified.receipt.body.memory_mode,
+                verified.execution_plan.kind
+            ));
+        }
         if !config.allow_budget_mismatch && verified.receipt.body.deploy_id != Some(meta.deploy_id)
         {
             return Err(format!(
@@ -804,12 +835,21 @@ impl ServeCoreRuntime {
             })
             .unwrap_or_default();
 
+        let target_allows_zkr = verified.target.allows_zkr();
+        let target_id = verified.target.target_id();
+        let execution_plan_id = verified.execution_plan.execution_plan_id();
+        let memory_mode = verified.receipt.body.memory_mode;
         Ok(Self {
             meta,
             manifest,
             words: verified.words,
+            elf_profile: verified.elf_profile,
+            target_id,
+            execution_plan_id,
+            memory_mode,
+            target_allows_zkr,
             receipt_id: verified.receipt.receipt_id,
-            bin_digest: verified.receipt.body.bin_digest,
+            bin_digest: verified.receipt.body.artifact_sha256,
             representative_cost: verified.receipt.body.representative_cost,
             cost_bound: verified.receipt.body.cost_bound,
             kernel_id,
@@ -853,6 +893,21 @@ impl ServeCoreRuntime {
     }
     pub fn receipt_id(&self) -> Digest {
         self.receipt_id
+    }
+    pub fn target_id(&self) -> TargetId {
+        self.target_id
+    }
+    pub fn execution_plan_id(&self) -> ExecutionPlanId {
+        self.execution_plan_id
+    }
+    pub fn memory_mode(&self) -> MemoryMode {
+        self.memory_mode
+    }
+    pub fn elf_profile(&self) -> Rv64ElfProfile {
+        self.elf_profile
+    }
+    pub fn target_allows_zkr(&self) -> bool {
+        self.target_allows_zkr
     }
     pub fn bin_digest(&self) -> Digest {
         self.bin_digest
@@ -1195,6 +1250,13 @@ impl ServeCoreRuntime {
         let (out_w, max_e) = (self.meta.state_word_count, self.meta.max_effects);
         let mut in_w = self.regions.assemble_in_base(out_w, all_sec)?;
         if !self.meta.abi_secret_indices.is_empty() {
+            if self.elf_profile != Rv64ElfProfile::Standard64k {
+                in_w.fill(0);
+                return Err(format!(
+                    "extended secret-state ABI is only supported for Standard64k profile (got {:?})",
+                    self.elf_profile
+                ));
+            }
             let res = run_ext_machine_qemu(
                 &self.words,
                 &in_w,
@@ -1204,7 +1266,7 @@ impl ServeCoreRuntime {
                 self.meta.abi_secret_indices.len(),
                 max_e,
                 None,
-                self.meta.allow_zkr,
+                self.target_allows_zkr,
             );
             in_w.fill(0);
             let ext = res.map_err(|e| format!("verified binary execution failed: {e}"))?;
@@ -1217,28 +1279,24 @@ impl ServeCoreRuntime {
             )?;
             return Ok((ext.status, ext.reply, regs, ext.effects));
         }
-        let mut out = if self.meta.allow_zkr {
-            let r = run_machine_qemu_with_zkr(&self.words, &in_w, cmd, args, out_w, max_e, true);
-            in_w.fill(0);
+        let allow_zkr = self.target_allows_zkr;
+        let r = run_verified_binary_for_profile(
+            self.elf_profile,
+            &self.words,
+            &in_w,
+            ElfMode::Machine {
+                cmd,
+                args,
+                out_words: out_w,
+                max_effects: max_e,
+            },
+            allow_zkr,
+        );
+        in_w.fill(0);
+        let VerifiedRunOutput::Machine(mut out) =
             r.map_err(|e| format!("verified binary execution failed: {e}"))?
-        } else {
-            let r = run_verified_binary(
-                &self.words,
-                &in_w,
-                ElfMode::Machine {
-                    cmd,
-                    args,
-                    out_words: out_w,
-                    max_effects: max_e,
-                },
-            );
-            in_w.fill(0);
-            let VerifiedRunOutput::Machine(o) =
-                r.map_err(|e| format!("verified binary execution failed: {e}"))?
-            else {
-                unreachable!()
-            };
-            o
+        else {
+            unreachable!()
         };
         let regs = ServeRunRegions::split_state(&out.post_state, all_sec);
         if !all_sec.is_empty() {
@@ -1987,4 +2045,193 @@ fn append_effect_log_scrubbed(
     }
     file.sync_all()
         .map_err(|e| format!("failed to fsync --out-log {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wrela_admit::cas::{
+        AdmissionReceipt, CandidateIndex, ChecksummedHead, CompositionStyle, CostBound, HeadSlot,
+        InstallRecord, MapElitesArchive, ReceiptBody, ReceiptKind, ReceiptTelemetry,
+        TargetDescriptor, atomic_write, classify_rv64_niche,
+    };
+    use wrela_admit::elf::encode_program_bytes;
+    use wrela_admit::kernel_id::TargetConeId;
+    use wrela_admit::sha256::sha256;
+
+    #[test]
+    fn exec_verified_rv64_never_widens_zkr_from_untrusted_meta() {
+        let dir =
+            std::env::temp_dir().join(format!("wrela_serve_core_zkr_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cas = CasStore::new(dir.join(".cas"));
+        let bid = BehaviorId::new(sha256(b"zkr_unit_bid"));
+        let did = DeployId::new(sha256(b"zkr_unit_did"));
+        let kid = CoreKernelId::new(sha256(b"zkr_unit_kid"));
+
+        // Valid minimal RV64IM machine program (status=0, reply=0, effects=0, ret).
+        let words = vec![0x0000_0513u32, 0x0000_0593, 0x0000_0613, 0x0000_8067];
+        let bin = encode_program_bytes(&words);
+        let target = TargetDescriptor::for_registered_target("rv64im").unwrap();
+        assert!(!target.allows_zkr());
+        let rcpt = AdmissionReceipt::new(
+            ReceiptBody::executable_rv64(
+                ReceiptKind::AppAdmission,
+                Some(bid),
+                Some(did),
+                target,
+                sha256(&bin),
+                bin.len() as u64,
+                0,
+                kid,
+                TargetConeId::empty(),
+                Vec::new(),
+                "root".into(),
+                true,
+                Some(sha256(b"zkr_unit_spec")),
+                None,
+                None,
+                None,
+                Vec::new(),
+                CostBound::from_linear(0, 10, 0, 0, 0, 1, 0, 0),
+                1,
+                1,
+                CompositionStyle::Standalone,
+                classify_rv64_niche(&words, false, CompositionStyle::Standalone),
+                6,
+                6,
+                vec![
+                    "Lean default".into(),
+                    "Lean paranoid".into(),
+                    "lean4lean".into(),
+                    "nanoda".into(),
+                    "con-leche".into(),
+                    "con-ron".into(),
+                ],
+                None,
+                None,
+                None,
+            ),
+            ReceiptTelemetry::now(1),
+        );
+        let put = |b: &[u8]| {
+            let d = sha256(b);
+            atomic_write(&cas.object_path(d), b).unwrap();
+            d
+        };
+        put(&bin);
+        put(b"zkr_unit_spec");
+        put(&rcpt.body.canonical_json_bytes());
+        atomic_write(
+            &cas.receipt_path(rcpt.receipt_id),
+            rcpt.to_json().to_pretty_string().as_bytes(),
+        )
+        .unwrap();
+
+        let mut arch = MapElitesArchive::new();
+        arch.record(
+            rcpt.body.niche,
+            rcpt.body.to_candidate_metrics(rcpt.receipt_id),
+        );
+        let ab = put(&arch.to_json().to_canonical_string().into_bytes());
+        let arch_slot = HeadSlot::Archive(bid);
+        let ard = put(&InstallRecord {
+            schema_version: 1,
+            kind: arch_slot.kind(),
+            slot: arch_slot.canonical_slot_key(),
+            target_digest: ab,
+            prev_record_digest: None,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            reason: "install archive".into(),
+        }
+        .to_json()
+        .to_canonical_string()
+        .into_bytes());
+        atomic_write(
+            &cas.head_path(&arch_slot),
+            ChecksummedHead::new(&arch_slot.canonical_slot_key(), ard)
+                .to_json()
+                .to_pretty_string()
+                .as_bytes(),
+        )
+        .unwrap();
+
+        let mut idx = CandidateIndex::new(bid);
+        let entry = rcpt.body.to_candidate_index_entry(rcpt.receipt_id).unwrap();
+        idx.insert_candidate(entry.clone());
+        idx.set_active(&entry);
+        let ib = put(&idx.to_json().to_canonical_string().into_bytes());
+        let cand_slot = HeadSlot::Candidates(bid);
+        let crd = put(&InstallRecord {
+            schema_version: 1,
+            kind: cand_slot.kind(),
+            slot: cand_slot.canonical_slot_key(),
+            target_digest: ib,
+            prev_record_digest: None,
+            core_kernel_id: kid,
+            target_cone_id: TargetConeId::empty(),
+            reason: "install candidates".into(),
+        }
+        .to_json()
+        .to_canonical_string()
+        .into_bytes());
+        atomic_write(
+            &cas.head_path(&cand_slot),
+            ChecksummedHead::new(&cand_slot.canonical_slot_key(), crd)
+                .to_json()
+                .to_pretty_string()
+                .as_bytes(),
+        )
+        .unwrap();
+
+        let manifest =
+            CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":[]}"#).unwrap())
+                .unwrap();
+        let seed_word = 0x0150_1573u32; // csrrw a0, seed, x0 (Zkr)
+
+        // Test BOTH standard execution path and extended secret-state ABI path!
+        for abi_secret_indices in [Vec::new(), vec![0usize]] {
+            let meta = MachineRuntimeMeta {
+                spec_name: "zkr_unit".into(),
+                behavior_id: bid,
+                deploy_id: did,
+                state_word_count: 1,
+                durable_word_indices: vec![0],
+                default_init_words: vec![0],
+                abi_secret_indices,
+                secret_mask: SecretMask::new(),
+                handlers: vec![HandlerDesc {
+                    cmd_id: 0,
+                    name: "noop".into(),
+                    arg_count: 0,
+                }],
+                effects: Vec::new(),
+                max_effects: 0,
+                allow_zkr: true, // Untrusted meta attempts to widen Zkr!
+            };
+            let mut rt = ServeCoreRuntime::load(
+                meta,
+                manifest.clone(),
+                &cas,
+                kid,
+                ServeCoreConfig::default(),
+            )
+            .unwrap();
+            assert!(
+                !rt.target_allows_zkr(),
+                "rv64im verified receipt must keep target_allows_zkr == false even when meta.allow_zkr == true"
+            );
+            // Inject Zkr seed word to verify exec_verified_rv64 passes allow_zkr == false to the runner!
+            rt.words = vec![seed_word, 0x0000_8067];
+            let err = rt.process_command(0, [0, 0, 0]).unwrap_err();
+            assert!(
+                err.contains("seed") || err.contains("Zkr") || err.contains("zkr"),
+                "expected Zkr rejection when meta.allow_zkr=true on rv64im target, got: {err}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
