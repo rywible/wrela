@@ -73,6 +73,7 @@ fn ensure_layout(cas: &CasStore) -> Result<(), CasError> {
         cas.heads_dir().join("archive"),
         cas.heads_dir().join("refutation"),
         cas.heads_dir().join("checker"),
+        cas.heads_dir().join("adapter"),
     ] {
         fs::create_dir_all(&d).map_err(|e| CasError::Io {
             path: d,
@@ -342,7 +343,7 @@ pub fn admit_verified_app_with_repo_root(
             CasError::InvalidInput("AppAdmission missing target_descriptor".into())
         })?;
     let _ = td
-        .decode_rv64_artifact(&artifact_bytes)
+        .validate_raw_artifact(&artifact_bytes)
         .map_err(CasError::InvalidInput)?;
 
     let rid = put_receipt(cas, r)?;
@@ -700,6 +701,74 @@ pub fn admit_verified_refutation(
         receipt_id,
         record_digest,
     })
+}
+pub fn admit_verified_adapter(
+    cas: &CasStore,
+    r: &AdmissionReceipt,
+    blobs: &[&[u8]],
+    reason: impl Into<String>,
+) -> Result<Digest, CasError> {
+    let l = cas.lock_exclusive()?;
+    ensure_layout(cas)?;
+    if r.body.kind != ReceiptKind::AdapterAdmission
+        || r.body.checker_mode != "root"
+        || r.body.target_cone_id.is_empty()
+        || !r
+            .body
+            .target_modules
+            .iter()
+            .any(|m| m == "WrelaTargets.Isa.WasmTarget")
+        || r.body.challenge_export_digest.is_none()
+        || r.body.proof_export_digest.is_none()
+    {
+        return Err(CasError::InvalidInput(
+            "invalid AdapterAdmission receipt".into(),
+        ));
+    }
+    r.body
+        .validate_for_admission()
+        .map_err(CasError::InvalidInput)?;
+    cas.verify_receipt_checker_trust(r, None)?;
+    let slot = HeadSlot::Adapter(r.body.artifact_sha256);
+    cas.check_slot_not_orphaned_with_lock(
+        Some(&l),
+        &slot,
+        ReceiptKind::AdapterAdmission,
+        |x| x.body.artifact_sha256 == r.body.artifact_sha256,
+        None,
+    )?;
+    let prev = match cas.read_head(&slot)? {
+        Some(h) => {
+            let _ = cas.verify_install_chain(&slot, h.record_digest)?;
+            Some(h.record_digest)
+        }
+        None => None,
+    };
+    put_blobs(cas, &r.body.export_object_digests(), blobs)?;
+    cas.verify_receipt_objects(&r.body)?;
+    let artifact_bytes = cas.get_verified_object(r.body.artifact_sha256)?;
+    if artifact_bytes.len() as u64 != r.body.artifact_len {
+        return Err(CasError::InvalidInput(format!(
+            "adapter byte length ({}) != receipt artifact_len ({})",
+            artifact_bytes.len(),
+            r.body.artifact_len
+        )));
+    }
+    let td = r.body.target_descriptor.as_ref().ok_or_else(|| {
+        CasError::InvalidInput("AdapterAdmission missing target_descriptor".into())
+    })?;
+    td.validate_adapter_artifact(&artifact_bytes)
+        .map_err(CasError::InvalidInput)?;
+    let rid = put_receipt(cas, r)?;
+    write_head(
+        cas,
+        &slot,
+        rid,
+        prev,
+        r.body.core_kernel_id,
+        r.body.target_cone_id,
+        reason,
+    )
 }
 pub fn admit_verified_checker(
     cas: &CasStore,
@@ -1550,6 +1619,49 @@ pub fn recover_stdlib_head(
         &HeadSlot::Stdlib,
         rid,
         check_healthy_recover(cas, &HeadSlot::Stdlib, force)?,
+        kid,
+        r.body.target_cone_id,
+        reason,
+    )
+}
+pub fn recover_adapter_head(
+    cas: &CasStore,
+    adapter_digest: Digest,
+    rid: Digest,
+    kid: CoreKernelId,
+    root: Option<&Path>,
+    reason: impl Into<String>,
+    force: bool,
+) -> Result<Digest, CasError> {
+    let _l = cas.lock_exclusive()?;
+    let r = load_recover_receipt(
+        cas,
+        rid,
+        ReceiptKind::AdapterAdmission,
+        None,
+        kid,
+        root,
+        "recover_adapter_head",
+    )?;
+    if r.body.artifact_sha256 != adapter_digest {
+        return Err(CasError::InvalidInput(format!(
+            "adapter receipt artifact_sha256 ({}) != requested digest ({adapter_digest})",
+            r.body.artifact_sha256
+        )));
+    }
+    r.body
+        .validate_for_admission()
+        .map_err(CasError::InvalidInput)?;
+    cas.verify_receipt_checker_trust(&r, Some(kid))?;
+    cas.verify_receipt_objects(&r.body)?;
+    let _ = put_receipt(cas, &r)?;
+    cas.verify_receipt_canonical_copy(&r)?;
+    let slot = HeadSlot::Adapter(adapter_digest);
+    write_head(
+        cas,
+        &slot,
+        rid,
+        check_healthy_recover(cas, &slot, force)?,
         kid,
         r.body.target_cone_id,
         reason,

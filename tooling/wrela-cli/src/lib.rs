@@ -107,6 +107,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "capabilities" => cmd_capabilities(rest),
         "compile" => cmd_compile(rest),
         "admit" => cmd_admit(rest),
+        "admit-adapter" => cmd_admit_adapter(rest),
         "admit-checker" => cmd_admit_checker(rest),
         "admit-compiler" => cmd_admit_compiler(rest),
         "promote" => cmd_promote(rest),
@@ -1209,7 +1210,9 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             "--stdlib-dir",
             "--import-src",
             "--bin",
+            "--target",
             "--cost",
+            "--challenge-lean",
             "--solution-lean",
             "--solution-export",
             "--composition-style",
@@ -1409,6 +1412,10 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             admit_args.push("--import-src".to_string());
             admit_args.push(format!("{pkg}={}", pp.display()));
         }
+        if let Some(t) = f.flag_str("--target") {
+            admit_args.push("--target".to_string());
+            admit_args.push(t.to_string());
+        }
         if allow_zkr {
             admit_args.push("--allow-zkr".to_string());
         }
@@ -1543,28 +1550,53 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             ));
         }
     };
-    let allow_zkr = checked
+    let dep_target = checked
         .bundle
         .deploy
         .as_ref()
-        .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
-    let max_words = match checked.bundle.deploy.as_ref() {
-        Some(d) => max_program_words_for_target(&d.target).map_err(|e| e.to_string())?,
-        None => wrela_admit::elf::MAX_PROGRAM_WORDS,
-    };
+        .map(|d| d.target.as_str())
+        .unwrap_or("rv64im");
+    if let Some(req_target) = f.flag_str("--target")
+        && req_target.trim() != dep_target
+    {
+        return Err(format!(
+            "--target '{}' does not match canonical deploy target '{dep_target}' (fail-closed)",
+            req_target.trim()
+        ));
+    }
+    let target_desc = wrela_admit::cas::TargetDescriptor::for_registered_target(dep_target)?;
+    let allow_zkr = target_desc.allows_zkr();
     let bin_arg = f.req_str("--bin")?;
-    let (_, words) = read_program_file_for_limit(Path::new(bin_arg), allow_zkr, max_words)
-        .map_err(|e| e.to_string())?;
     let cost_bound =
         CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
     let (min_n, rep_n) = (checked.min_n, checked.max_n);
-    let challenge_lean = checked
-        .emit_challenge_lean(&words, &cost_bound, min_n, rep_n)
-        .map_err(|e| format!("failed to emit canonical Challenge.lean: {e}"))?;
     let tmp = TempDirGuard::create("cli_admit")?;
-    let ch_path = tmp.path().join("Challenge.lean");
-    fs::write(&ch_path, &challenge_lean)
-        .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
+    let ch_path = if target_desc.is_wasm() {
+        let bin_bytes = fs::read(bin_arg)
+            .map_err(|e| format!("failed to read Wasm module '{bin_arg}': {e}"))?;
+        let _ = target_desc.validate_raw_artifact(&bin_bytes)?;
+        let ch_arg = f.flag_str("--challenge-lean").ok_or_else(|| {
+            "wasm_int admission via `wrela admit` requires --challenge-lean <file> binding candidateContract/candidateSpec"
+                .to_string()
+        })?;
+        PathBuf::from(ch_arg)
+    } else {
+        let max_words = max_program_words_for_target(dep_target).map_err(|e| e.to_string())?;
+        let (_, words) = read_program_file_for_limit(Path::new(bin_arg), allow_zkr, max_words)
+            .map_err(|e| e.to_string())?;
+        let challenge_lean = if let Some(ch_arg) = f.flag_str("--challenge-lean") {
+            fs::read_to_string(ch_arg)
+                .map_err(|e| format!("failed to read --challenge-lean '{ch_arg}': {e}"))?
+        } else {
+            checked
+                .emit_challenge_lean(&words, &cost_bound, min_n, rep_n)
+                .map_err(|e| format!("failed to emit canonical Challenge.lean: {e}"))?
+        };
+        let p = tmp.path().join("Challenge.lean");
+        fs::write(&p, &challenge_lean)
+            .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
+        p
+    };
 
     if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
         return Err("specify at most one of --prooflib or --stdlib, not both".to_string());
@@ -1599,6 +1631,10 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         "--json".to_string(),
     ];
     admit_exec::push_canonical_tlv_args(&mut admit_args, tmp.path(), &checked)?;
+    if let Some(t) = f.flag_str("--target") {
+        admit_args.push("--target".to_string());
+        admit_args.push(t.to_string());
+    }
     if allow_zkr {
         admit_args.push("--allow-zkr".to_string());
     }
@@ -1673,6 +1709,56 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
 
 fn validate_checker_cost_ceiling(cost_bound: &CostBound) -> Result<(), String> {
     validate_stage2_cost_ceiling(cost_bound, "checker")
+}
+
+fn cmd_admit_adapter(args: &[String]) -> Result<(), String> {
+    let f = ParsedFlags::parse(
+        args,
+        &[
+            "--bin",
+            "--solution-lean",
+            "--solution-export",
+            "--cas",
+            "--root",
+        ],
+        &["--json"],
+    )?;
+    f.ensure_no_positionals("admit-adapter")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
+    let mut admit_args = vec![
+        "admit-adapter".to_string(),
+        "--bin".to_string(),
+        f.req_str("--bin")?.to_string(),
+        "--cas".to_string(),
+        cas.root().display().to_string(),
+        "--root".to_string(),
+        root.display().to_string(),
+        "--json".to_string(),
+    ];
+    if let Some(p) = f.flag_str("--solution-lean") {
+        admit_args.push("--solution-lean".to_string());
+        admit_args.push(p.to_string());
+    }
+    if let Some(p) = f.flag_str("--solution-export") {
+        admit_args.push("--solution-export".to_string());
+        admit_args.push(p.to_string());
+    }
+    let out = run_wrela_admit_json(&admit_args)?;
+    if f.flag_bool("--json") {
+        println!("{}", out.to_pretty_string());
+    } else {
+        let v = out.req_object("verdict")?;
+        println!(
+            "Admitted fixed Wasm frame adapter {} (receipt {}, {}/{} kernels, target_cone_id={})",
+            out.req_str("adapter_sha256")?,
+            out.req_str("receipt_id")?,
+            v.req_u64("kernels_ok")?,
+            v.req_u64("kernels_total")?,
+            out.req_str("target_cone_id")?,
+        );
+    }
+    Ok(())
 }
 
 fn cmd_admit_checker(args: &[String]) -> Result<(), String> {
@@ -2044,6 +2130,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 Some(&root),
             )
             .map_err(|e| e.to_string())?;
+        if verified.is_wasm() {
+            return Err(format!(
+                "verified receipt {} targets '{}' (wasm32); isolated Wasm execution is dispatched via the verified frame adapter runner",
+                verified.receipt.receipt_id, verified.target.isa_profile
+            ));
+        }
         if !f.flag_bool("--allow-budget-mismatch")
             && checked.bundle.deploy.is_some()
             && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
@@ -3574,7 +3666,9 @@ fn cmd_try_proof(args: &[String]) -> Result<(), String> {
         &[
             "--spec",
             "--bin",
+            "--target",
             "--cost",
+            "--challenge-lean",
             "--solution-lean",
             "--prooflib",
             "--stdlib",

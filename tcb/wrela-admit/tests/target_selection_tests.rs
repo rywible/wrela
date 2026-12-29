@@ -291,9 +291,9 @@ fn target_id_execution_plan_id_and_memory_mode_contracts() {
         Rv64ElfProfile::Bulk64m
     );
 
-    // 2. Unrecognized targets fail closed.
+    // 2. Unrecognized or restricted targets fail closed.
     for bad in [
-        "wasm_int",
+        "wasm_frame_adapter",
         "wasm_simd128",
         "x86_64",
         "unknown_target",
@@ -301,7 +301,7 @@ fn target_id_execution_plan_id_and_memory_mode_contracts() {
     ] {
         assert!(
             TargetDescriptor::for_registered_target(bad).is_err(),
-            "unrecognized target '{bad}' must fail closed"
+            "unrecognized or restricted target '{bad}' must fail closed"
         );
     }
 
@@ -730,7 +730,7 @@ fn fail_closed_selection_refusals_and_pinned_receipt_compatibility() {
         .select_candidate(
             bid,
             &SelectionConstraints {
-                target_name: Some("wasm_int".into()),
+                target_name: Some("wasm_simd128".into()),
                 ..Default::default()
             },
             None,

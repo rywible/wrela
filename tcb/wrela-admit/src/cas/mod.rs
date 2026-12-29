@@ -878,7 +878,7 @@ impl CasStore {
         if !hd.is_dir() {
             return Ok(out);
         }
-        for sub in ["candidates", "archive", "refutation", "checker"] {
+        for sub in ["candidates", "archive", "refutation", "checker", "adapter"] {
             let p = hd.join(sub);
             if !p.is_dir() {
                 continue;
@@ -1262,8 +1262,8 @@ impl CasStore {
 
         type MMap = BTreeMap<BehaviorId, Vec<Digest>>;
         let (mut m_app, mut m_arch, mut m_ref) = (MMap::new(), MMap::new(), MMap::new());
-        let (mut m_chk, mut m_cmp, mut m_spec_std, mut m_proof) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut m_chk, mut m_adp, mut m_cmp, mut m_spec_std, mut m_proof) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for r in &self.list_verified_receipts_unlocked()? {
             let berr = || CasError::CorruptReceipt {
                 path: self.receipt_path(r.receipt_id),
@@ -1277,6 +1277,14 @@ impl CasStore {
                     }
                     if !self.head_path(&HeadSlot::Archive(b)).is_file() {
                         m_arch.entry(b).or_default().push(r.receipt_id);
+                    }
+                }
+                ReceiptKind::AdapterAdmission => {
+                    if !self
+                        .head_path(&HeadSlot::Adapter(r.body.artifact_sha256))
+                        .is_file()
+                    {
+                        m_adp.push(r.receipt_id);
                     }
                 }
                 ReceiptKind::RefutationAdmission => {
@@ -1332,6 +1340,7 @@ impl CasStore {
         }
         for (v, msg) in [
             (m_chk, "missing checker head"),
+            (m_adp, "missing adapter head"),
             (m_cmp, "missing compiler head"),
             (m_spec_std, "missing spec stdlib head"),
             (m_proof, "missing prooflib head"),
@@ -1631,6 +1640,128 @@ impl CasStore {
                 .map_err(|reason| CasError::CorruptRecord { digest: t, reason })?,
         )))
     }
+    pub fn verify_adapter_head(
+        &self,
+        adapter_digest: Digest,
+        kid: CoreKernelId,
+        repo_root: Option<&Path>,
+    ) -> Result<VerifiedAdapter, CasError> {
+        let _l = self.lock_shared()?;
+        self.verify_adapter_head_unlocked(adapter_digest, kid, repo_root)
+    }
+
+    fn verify_adapter_head_unlocked(
+        &self,
+        adapter_digest: Digest,
+        kid: CoreKernelId,
+        repo_root: Option<&Path>,
+    ) -> Result<VerifiedAdapter, CasError> {
+        let slot = HeadSlot::Adapter(adapter_digest);
+        self.check_slot_not_orphaned(
+            &slot,
+            ReceiptKind::AdapterAdmission,
+            |r| r.body.artifact_sha256 == adapter_digest,
+            None,
+        )?;
+        let head = self.read_head(&slot)?.ok_or_else(|| CasError::NotFound {
+            what: format!("verified adapter {adapter_digest}"),
+        })?;
+        let chain = self.verify_install_chain(&slot, head.record_digest)?;
+        let hr = &chain[0].1;
+        if hr.core_kernel_id != kid {
+            return Err(CasError::CoreKernelIdMismatch {
+                expected: kid,
+                actual: hr.core_kernel_id,
+                context: format!("adapter head {adapter_digest}"),
+            });
+        }
+        let r = self.get_verified_receipt(hr.target_digest)?;
+        self.verify_receipt_canonical_copy(&r)?;
+        if r.body.kind != ReceiptKind::AdapterAdmission
+            || r.body.checker_mode != "root"
+            || r.body.challenge_export_digest.is_none()
+            || r.body.proof_export_digest.is_none()
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(r.receipt_id),
+                reason: "invalid AdapterAdmission receipt".into(),
+            });
+        }
+        if r.body.artifact_sha256 != adapter_digest {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(r.receipt_id),
+                reason: format!(
+                    "adapter receipt artifact_sha256 ({}) != slot digest ({adapter_digest})",
+                    r.body.artifact_sha256
+                ),
+            });
+        }
+        if r.body.core_kernel_id != kid {
+            return Err(CasError::CoreKernelIdMismatch {
+                expected: kid,
+                actual: r.body.core_kernel_id,
+                context: format!("adapter receipt {adapter_digest}"),
+            });
+        }
+        if r.body.target_cone_id != hr.target_cone_id {
+            return Err(CasError::TargetConeIdMismatch {
+                expected: hr.target_cone_id,
+                actual: r.body.target_cone_id,
+                target_modules: r.body.target_modules.clone(),
+                context: format!("adapter receipt {adapter_digest}"),
+            });
+        }
+        r.body
+            .validate_for_admission()
+            .map_err(|reason| CasError::CorruptReceipt {
+                path: self.receipt_path(r.receipt_id),
+                reason,
+            })?;
+        self.verify_receipt_target_cone(&r, repo_root, "adapter")?;
+        self.verify_quorum(&r)?;
+        self.verify_receipt_objects(&r.body)?;
+        let td = r
+            .body
+            .target_descriptor
+            .clone()
+            .ok_or_else(|| CasError::CorruptReceipt {
+                path: self.receipt_path(r.receipt_id),
+                reason: "adapter receipt missing target_descriptor".into(),
+            })?;
+        let ep = r
+            .body
+            .execution_plan
+            .clone()
+            .ok_or_else(|| CasError::CorruptReceipt {
+                path: self.receipt_path(r.receipt_id),
+                reason: "adapter receipt missing execution_plan".into(),
+            })?;
+        let artifact_bytes = self.get_verified_object(adapter_digest)?;
+        if artifact_bytes.len() as u64 != r.body.artifact_len {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(r.receipt_id),
+                reason: format!(
+                    "adapter byte length ({}) != receipt artifact_len ({})",
+                    artifact_bytes.len(),
+                    r.body.artifact_len
+                ),
+            });
+        }
+        td.validate_adapter_artifact(&artifact_bytes)
+            .map_err(|reason| CasError::CorruptReceipt {
+                path: self.receipt_path(r.receipt_id),
+                reason,
+            })?;
+        Ok(VerifiedAdapter {
+            receipt: r,
+            target: td,
+            execution_plan: ep,
+            record_digest: head.record_digest,
+            lineage_len: chain.len(),
+            artifact_bytes,
+        })
+    }
+
     pub fn verify_checker_head(
         &self,
         bin_digest: Digest,
@@ -1893,10 +2024,24 @@ impl CasStore {
             return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg)));
         }
 
-        let elf_profile = match td.validate_registered() {
-            Ok(p) => p,
+        let target_kind = match td.validate_registered_target() {
+            Ok(k) => k,
             Err(m) => return Ok(Err(RejectionReason::UnrecognizedTarget(m))),
         };
+        if matches!(target_kind, RegisteredTargetKind::WasmPrivate)
+            && (r.body.target_cone_id.is_empty()
+                || !r
+                    .body
+                    .target_modules
+                    .iter()
+                    .any(|m| m == "WrelaTargets.Isa.WasmTarget"))
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "Wasm receipt missing required WrelaTargets.Isa.WasmTarget target_cone_id"
+                    .into(),
+            });
+        }
 
         if let Err(reason) = filter_index_entry(&actual_entry, constraints, kid) {
             return Ok(Err(reason));
@@ -1919,12 +2064,25 @@ impl CasStore {
                 ),
             });
         }
-        let (_, words) = td.decode_rv64_artifact(&artifact_bytes).map_err(|reason| {
-            CasError::CorruptReceipt {
-                path: self.receipt_path(rid),
-                reason,
+        let (elf_profile, words) = match target_kind {
+            RegisteredTargetKind::Rv64(_) => {
+                td.decode_rv64_artifact(&artifact_bytes).map_err(|reason| {
+                    CasError::CorruptReceipt {
+                        path: self.receipt_path(rid),
+                        reason,
+                    }
+                })?
             }
-        })?;
+            RegisteredTargetKind::WasmPrivate => {
+                let _ = td
+                    .validate_raw_artifact(&artifact_bytes)
+                    .map_err(|reason| CasError::CorruptReceipt {
+                        path: self.receipt_path(rid),
+                        reason,
+                    })?;
+                (crate::elf::Rv64ElfProfile::Standard64k, Vec::new())
+            }
+        };
 
         Ok(Ok(VerifiedCandidateLoad {
             receipt: r,

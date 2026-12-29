@@ -30,9 +30,13 @@ pub use self::inspect::{
     check_stdlib_source_forbidden_constructs, export_references_any_const_from_roots,
     extract_referenced_target_modules, inspect_stdlib_module_sandboxed,
     validate_admit_challenge_source, validate_authored_admit_challenge_source,
-    validate_refute_challenge_source, validate_stdlib_module_name, verify_export_axioms_permitted,
+    validate_refute_challenge_source, validate_stdlib_module_name,
+    validate_wasm_admit_challenge_source, verify_export_axioms_permitted,
 };
-use self::inspect::{verify_challenge_export, verify_refute_challenge_export};
+use self::inspect::{
+    verify_adapter_challenge_export, verify_challenge_export, verify_refute_challenge_export,
+    verify_wasm_challenge_export,
+};
 #[derive(Clone, Copy)]
 pub(crate) enum ChallengeCheck<'a> {
     None,
@@ -44,6 +48,19 @@ pub(crate) enum ChallengeCheck<'a> {
         min_n: u64,
         max_n: u64,
         authored: Option<&'a AuthoredBinding<'a>>,
+    },
+    WasmApp {
+        beh: &'a CanonBehavior,
+        dep: &'a CanonDeploy,
+        raw_bytes: &'a [u8],
+        artifact_sha256: &'a [u8; 32],
+        cost: &'a CostBound,
+        min_n: u64,
+        max_n: u64,
+    },
+    WasmAdapter {
+        raw_bytes: &'a [u8],
+        artifact_sha256: &'a [u8; 32],
     },
     Refute {
         beh: &'a CanonBehavior,
@@ -1143,10 +1160,21 @@ fn verify_olean_manifest_closure(
     });
     ok.then_some(expected)
 }
-pub fn purge_unverified_oleans_before_build(repo_root: &Path, target: &OleanTarget) {
-    let Ok((live_lean, expected)) = collect_target_olean_closure(repo_root, target) else {
-        return;
-    };
+fn remove_unverified_file_if_exists(path: &Path) -> Result<(), ComparatorError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(
+            Some(path.to_path_buf()),
+            format!("cannot purge unverified olean artifact before rebuild: {e}"),
+        )),
+    }
+}
+pub fn purge_unverified_oleans_before_build(
+    repo_root: &Path,
+    target: &OleanTarget,
+) -> Result<(), ComparatorError> {
+    let (live_lean, expected) = collect_target_olean_closure(repo_root, target)?;
     let mut trusted_core = BTreeSet::new();
     let preserve: &[OleanTarget] = match target {
         OleanTarget::Core => &[],
@@ -1170,25 +1198,26 @@ pub fn purge_unverified_oleans_before_build(repo_root: &Path, target: &OleanTarg
         }
         let stem = rel.strip_suffix(".olean").unwrap_or(rel);
         for sfx in PURGE_SIDECARS {
-            let _ = fs::remove_file(oroot.join(format!("{stem}{sfx}")));
+            remove_unverified_file_if_exists(&oroot.join(format!("{stem}{sfx}")))?;
         }
     }
-    let _ = fs::remove_file(
-        repo_root
+    remove_unverified_file_if_exists(
+        &repo_root
             .join(".lake")
             .join("build")
             .join(format!("wrela_olean_manifest_{}.json", target.slug())),
-    );
+    )?;
     if let Ok((ck, tc)) = compute_manifest_identity_hexes(repo_root, target, &live_lean)
         && let Ok(Some(cd)) = ensure_private_tcb_cache_dir(repo_root, false)
     {
-        let _ = fs::remove_file(cd.join("manifests").join(manifest_filename_for(
+        remove_unverified_file_if_exists(&cd.join("manifests").join(manifest_filename_for(
             repo_root,
             &ck,
             &tc,
             &target.slug(),
-        )));
+        )))?;
     }
+    Ok(())
 }
 fn trusted_lake_command(lake_bin: &Path, env: Option<&TrustedLeanEnv>) -> Command {
     let mut cmd = Command::new(lake_bin);
@@ -1276,7 +1305,7 @@ pub fn sync_trusted_oleans(repo_root: &Path, target: &OleanTarget) -> Result<(),
     if verify_olean_manifest_closure(repo_root, target).is_some() {
         return Ok(());
     }
-    purge_unverified_oleans_before_build(repo_root, target);
+    purge_unverified_oleans_before_build(repo_root, target)?;
     let roots = target.root_modules();
     let out = trusted_lake_command(Path::new("lake"), None)
         .arg("build")
@@ -2432,6 +2461,10 @@ pub(crate) fn verify_challenge_and_solution_impl(
             compile_lean_sandboxed(&env, ws.path(), None, "Challenge", &lp)?;
             let mut roots: Vec<&str> = def_names.to_vec();
             roots.extend_from_slice(thm_names);
+            if matches!(ch_check, ChallengeCheck::WasmApp { .. }) {
+                roots.push("canonicalBehavior");
+                roots.push("canonicalDeploy");
+            }
             let exp = export_lean_sandboxed(&env, ws.path(), None, "Challenge", &roots)?;
             match ch_check {
                 ChallengeCheck::None => {}
@@ -2444,6 +2477,28 @@ pub(crate) fn verify_challenge_and_solution_impl(
                     max_n,
                     authored,
                 } => verify_challenge_export(&exp, beh, dep, words, cost, min_n, max_n, authored)?,
+                ChallengeCheck::WasmApp {
+                    beh,
+                    dep,
+                    raw_bytes,
+                    artifact_sha256,
+                    cost,
+                    min_n,
+                    max_n,
+                } => verify_wasm_challenge_export(
+                    &exp,
+                    beh,
+                    dep,
+                    raw_bytes,
+                    artifact_sha256,
+                    cost,
+                    min_n,
+                    max_n,
+                )?,
+                ChallengeCheck::WasmAdapter {
+                    raw_bytes,
+                    artifact_sha256,
+                } => verify_adapter_challenge_export(&exp, raw_bytes, artifact_sha256)?,
                 ChallengeCheck::Refute { beh } => verify_refute_challenge_export(&exp, beh)?,
             }
             Ok(exp)

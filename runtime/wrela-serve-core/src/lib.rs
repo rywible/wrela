@@ -614,6 +614,12 @@ impl ServeCoreRuntime {
                     meta.spec_name
                 )
             })?;
+        if verified.is_wasm() {
+            return Err(format!(
+                "verified receipt {} targets '{}' (wasm32), which is not supported by the RV64 ServeCoreRuntime",
+                verified.receipt.receipt_id, verified.target.isa_profile
+            ));
+        }
         if verified.receipt.body.memory_mode != MemoryMode::Private
             || !verified.execution_plan.is_supported_serial()
         {

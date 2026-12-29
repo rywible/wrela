@@ -1033,6 +1033,163 @@ pub fn lean_canon_import_pins(
         .collect()
 }
 
+pub fn lean_option_bytes(g: &ParsedExportGraph, eid: u64) -> Result<Option<Vec<u8>>, String> {
+    let (s, a) = sp_any(g, eid)?;
+    if seg_eq(&s, "Option.none") && a.len() == 1 {
+        Ok(None)
+    } else if seg_eq(&s, "Option.some") && a.len() == 2 {
+        Ok(Some(lean_canon_bytes(g, a[1])?))
+    } else {
+        Err(format!(
+            "expected Option (List UInt8), got '{}'",
+            s.join(".")
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedWasmCostVec {
+    pub alu: u64,
+    pub mem: u64,
+    pub branch: u64,
+    pub mul_div: u64,
+    pub call: u64,
+}
+
+impl DecodedWasmCostVec {
+    pub fn total(&self) -> u64 {
+        self.alu
+            .saturating_add(self.mem)
+            .saturating_add(self.branch)
+            .saturating_add(self.mul_div)
+            .saturating_add(self.call)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedWasmAppContract {
+    pub is_private_profile: bool,
+    pub layout_name: String,
+    pub layout_mem_bytes: u64,
+    pub entry_name: String,
+    pub expected_digest: Option<Vec<u8>>,
+    pub fuel_limit: u64,
+    pub cost_bound: DecodedWasmCostVec,
+}
+
+fn lean_wasm_private_layout(g: &ParsedExportGraph, eid: u64) -> Result<(String, u64), String> {
+    let (s, a) = sp_any(g, eid)?;
+    if a.is_empty() && seg_eq(&s, "WrelaTargets.Isa.WasmTarget.standardPrivateLayout") {
+        Ok(("standardPrivateLayout".into(), 36 * 65_536))
+    } else if a.is_empty() && seg_eq(&s, "WrelaTargets.Isa.WasmTarget.compactPrivateLayout") {
+        Ok(("compactPrivateLayout".into(), 2 * 65_536))
+    } else {
+        Err(format!(
+            "Wasm layout must be WrelaTargets.Isa.WasmTarget.standardPrivateLayout or compactPrivateLayout, got '{}'",
+            s.join(".")
+        ))
+    }
+}
+
+fn lean_wasm_cost_vec(g: &ParsedExportGraph, eid: u64) -> Result<DecodedWasmCostVec, String> {
+    let (s, a) = sp_any(g, eid)?;
+    if a.is_empty() && seg_eq(&s, "WrelaTargets.Isa.Wasm.WasmCostVec.zero") {
+        return Ok(DecodedWasmCostVec {
+            alu: 0,
+            mem: 0,
+            branch: 0,
+            mul_div: 0,
+            call: 0,
+        });
+    }
+    let a = sp_eq(g, eid, "WrelaTargets.Isa.Wasm.WasmCostVec.mk", 5)?;
+    Ok(DecodedWasmCostVec {
+        alu: lean_nat(g, a[0])?,
+        mem: lean_nat(g, a[1])?,
+        branch: lean_nat(g, a[2])?,
+        mul_div: lean_nat(g, a[3])?,
+        call: lean_nat(g, a[4])?,
+    })
+}
+
+pub fn lean_wasm_app_contract(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<DecodedWasmAppContract, String> {
+    let a = sp_eq(g, eid, "WrelaTargets.Isa.WasmTarget.WasmAppContract.mk", 7)?;
+    let (ps, pa) = sp_any(g, a[0])?;
+    if !pa.is_empty() {
+        return Err("WasmExecProfile takes 0 args".into());
+    }
+    let is_private_profile = if seg_eq(
+        &ps,
+        "WrelaTargets.Isa.WasmTarget.WasmExecProfile.wasm_int_private",
+    ) {
+        true
+    } else if seg_eq(
+        &ps,
+        "WrelaTargets.Isa.WasmTarget.WasmExecProfile.wasm_frame_adapter",
+    ) {
+        false
+    } else {
+        return Err(format!("unknown WasmExecProfile '{}'", ps.join(".")));
+    };
+    let (layout_name, layout_mem_bytes) = lean_wasm_private_layout(g, a[1])?;
+    let entry_name = lean_str(g, a[2])?.to_string();
+    let (es, ea) = sp_any(g, a[3])?;
+    if !ea.is_empty()
+        || !(seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i32PairToI32")
+            || seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i64PairToI64"))
+    {
+        return Err(format!("unsupported WasmEntrySig '{}'", es.join(".")));
+    }
+    let expected_digest = lean_option_bytes(g, a[4])?;
+    let fuel_limit = lean_nat(g, a[5])?;
+    let cost_bound = lean_wasm_cost_vec(g, a[6])?;
+    Ok(DecodedWasmAppContract {
+        is_private_profile,
+        layout_name,
+        layout_mem_bytes,
+        entry_name,
+        expected_digest,
+        fuel_limit,
+        cost_bound,
+    })
+}
+
+pub fn lean_wasm_adapter_profile(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<(bool, String, Vec<u8>), String> {
+    let a = sp_eq(
+        g,
+        eid,
+        "WrelaTargets.Isa.WasmTarget.WasmFrameAdapterProfile.mk",
+        3,
+    )?;
+    let (ps, pa) = sp_any(g, a[0])?;
+    if !pa.is_empty() {
+        return Err("WasmExecProfile takes 0 args".into());
+    }
+    let is_adapter_profile = seg_eq(
+        &ps,
+        "WrelaTargets.Isa.WasmTarget.WasmExecProfile.wasm_frame_adapter",
+    );
+    let (layout_name, _) = lean_wasm_private_layout(g, a[1])?;
+    let pinned_digest = lean_canon_bytes(g, a[2])?;
+    Ok((is_adapter_profile, layout_name, pinned_digest))
+}
+
+pub fn lean_wasm_launch_policy_digest(g: &ParsedExportGraph, eid: u64) -> Result<Vec<u8>, String> {
+    let a = sp_eq(
+        g,
+        eid,
+        "WrelaTargets.Isa.WasmTarget.defaultWasmtimeLaunchPolicy",
+        1,
+    )?;
+    lean_canon_bytes(g, a[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

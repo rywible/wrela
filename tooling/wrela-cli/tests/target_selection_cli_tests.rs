@@ -268,9 +268,10 @@ fn live_six_kernel_two_rv64_profiles_one_behavior_select_run_and_gc() {
         );
     }
 
-    // 5. `wrela select` fails closed for unrecognized target and unsupported memory mode.
+    // 5. `wrela select` fails closed for restricted/unrecognized target and unsupported memory mode.
     for bad_args in [
-        vec!["--target", "wasm_int"],
+        vec!["--target", "wasm_frame_adapter"],
+        vec!["--target", "wasm_simd128"],
         vec!["--memory-mode", "shared_regions"],
     ] {
         let mut args = vec![

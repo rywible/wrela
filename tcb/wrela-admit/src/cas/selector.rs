@@ -446,6 +446,32 @@ impl HostCapabilities {
             max_mem_bytes: None,
         }
     }
+
+    pub fn wasm_private_default() -> Self {
+        Self {
+            supported_arches: ["wasm32"].into_iter().map(String::from).collect(),
+            supported_abis: ["wasm_private_frame"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            supported_features: BTreeSet::new(),
+            supported_memory_modes: ["private"].into_iter().map(String::from).collect(),
+            supported_obs_models: ["wasm_step_obs"].into_iter().map(String::from).collect(),
+            max_mem_bytes: None,
+        }
+    }
+
+    pub fn rv64_and_wasm_default() -> Self {
+        let mut caps = Self::rv64_default();
+        let wasm = Self::wasm_private_default();
+        caps.supported_arches.extend(wasm.supported_arches);
+        caps.supported_abis.extend(wasm.supported_abis);
+        caps.supported_features.extend(wasm.supported_features);
+        caps.supported_memory_modes
+            .extend(wasm.supported_memory_modes);
+        caps.supported_obs_models.extend(wasm.supported_obs_models);
+        caps
+    }
 }
 
 impl HostCapabilityProbe for HostCapabilities {
