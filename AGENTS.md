@@ -109,23 +109,36 @@ Never drop a new hardware backend, device model, or domain library into the core
 - Stage temporary work in `.scratch/` and remove `.scratch/` on exit.
 - Every new security or semantic rule ships with a concrete adversarial cheat that fails live against the real gate.
 
-## Commands to run before finishing work
+## Fast inner devloop vs. pre-merge gates
 
-Run heavy builds through the memory guard (`scripts/run_guarded.sh`) so the host does not OOM:
+Use the **1–5 second inner devloop** while iterating (only touches changed crates/Lean files, uses `cargo-nextest --profile fast` + `sccache` + `mold` + `opt-level=1` + automatic hang timeouts):
+
+```sh
+	# Auto-detects changed crates/Lean files (~1-5s):
+	./verify.sh --fast
+	# Rapid single-file Lean typecheck without full lake cascade (~1-3s):
+	./verify.sh --fast --lean-check
+	# Rapid Rust test-only iteration (skip clippy):
+	./verify.sh --fast --test-only
+	# Fast profile across the whole workspace (~5-15s):
+	./verify.sh --suite fast
+```
+
+Before finishing a PR or claiming a Tier 0 / Tier 1 fix is done, run the full verification gates through the memory guard (`scripts/run_guarded.sh` — use `cargo nextest run --profile ci` with `CARGO_PROFILE_DEV_OPT_LEVEL=1` instead of serial debug `cargo test --workspace`):
 
 ```sh
 	cargo fmt --all -- --check
 	bash scripts/run_guarded.sh cargo clippy --workspace --all-targets -- -D warnings
-	bash scripts/run_guarded.sh cargo test --workspace
+	CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci --workspace
 	bash scripts/run_guarded.sh lake build WrelaCore WrelaTargets WrelaCI rv64_diff_runner wasm_diff_runner wasm_simd_diff_runner
 	python3 scripts/check_tcb_boundaries.py --strict
 	python3 scripts/check_tcb_boundaries.py --self-test
 ```
 
-Before claiming a Tier 0 or Tier 1 fix is done, run the real affected suite or pillar in `./verify.sh`:
+And run the real affected suite or pillar in `./verify.sh` (with built-in per-pillar hang watchdogs):
 
 ```sh
-	bash scripts/run_guarded.sh ./verify.sh --suite <roundtrip|core-distilled|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore|shared-regions|worker|lease|all> --jobs auto
+	bash scripts/run_guarded.sh ./verify.sh --suite <fast|roundtrip|core-distilled|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore|shared-regions|worker|lease|all> --jobs auto
 	bash scripts/run_guarded.sh ./verify.sh --pillar <ID> --jobs auto
 ```
 

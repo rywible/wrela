@@ -1058,9 +1058,26 @@ def run_live_dual_target_cas_stage(
             "seconds": dt,
         }
 
+    def _ram_aware_admit_workers(requested_jobs: int) -> int:
+        """Keep <=2 concurrent 6-kernel admits on <32 GiB hosts to stay <10 GiB peak RSS,
+        while scaling up on large build hosts (e.g. 123 GiB m7i.8xlarge)."""
+        avail_gib = 16
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as mf:
+                for line in mf:
+                    if line.startswith("MemAvailable:"):
+                        avail_gib = int(line.split()[1]) // (1024 * 1024)
+                        break
+        except OSError:
+            pass
+        cap = 6 if avail_gib >= 64 else (4 if avail_gib >= 32 else 2)
+        return max(1, min(requested_jobs, cap))
+
+    admit_workers = _ram_aware_admit_workers(jobs)
+
     t_rv0 = time.monotonic()
     rv64_admissions: Dict[str, Dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=max(1, min(jobs, 2))) as pool:
+    with ThreadPoolExecutor(max_workers=admit_workers) as pool:
         for item in pool.map(_admit_rv64, FAMILY_ORDER):
             rv64_admissions[item["family"]] = item
     rv64_admit_wall_s = round(time.monotonic() - t_rv0, 3)
@@ -1171,7 +1188,7 @@ def run_live_dual_target_cas_stage(
 
     t_wm0 = time.monotonic()
     wasm_admissions: Dict[str, Dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=max(1, min(jobs, 2))) as pool:
+    with ThreadPoolExecutor(max_workers=admit_workers) as pool:
         for item in pool.map(_admit_wasm, FAMILY_ORDER):
             wasm_admissions[item["family"]] = item
     wasm_admit_wall_s = round(time.monotonic() - t_wm0, 3)

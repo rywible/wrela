@@ -8,7 +8,7 @@
 #   - optional auto-detection of local sccache and mold when installed on the host
 #
 # Usage:
-#   bash scripts/run_guarded.sh [--mem 3500M] [--slots 3] -- <command> [args...]
+#   bash scripts/run_guarded.sh [--mem 3500M] [--slots 3] [--timeout 600] -- <command> [args...]
 #   bash scripts/run_guarded.sh <command> [args...]
 set -euo pipefail
 
@@ -64,6 +64,7 @@ _auto_host_defaults() {
 _auto_host_defaults
 MEM_CAP="${WRELA_GUARD_MEM:-$_DEF_MEM}"
 MAX_SLOTS="${WRELA_GUARD_SLOTS:-$_DEF_SLOTS}"
+TIMEOUT_SECS="${WRELA_GUARD_TIMEOUT:-0}"
 USER_UID="$(id -u)"
 SLOT_DIR="${WRELA_GUARD_SLOT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/wrela_builder_slots_${USER_UID}}"
 
@@ -85,6 +86,14 @@ while [[ $# -gt 0 ]]; do
       MAX_SLOTS="$2"
       shift 2
       ;;
+    --timeout)
+      if [[ $# -lt 2 ]]; then
+        echo "run_guarded.sh: --timeout requires an argument" >&2
+        exit 2
+      fi
+      TIMEOUT_SECS="$2"
+      shift 2
+      ;;
     --)
       shift
       break
@@ -96,7 +105,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ $# -eq 0 ]]; then
-  echo "Usage: $0 [--mem 3500M] [--slots 3] [--] <command> [args...]" >&2
+  echo "Usage: $0 [--mem 3500M] [--slots 3] [--timeout 600] [--] <command> [args...]" >&2
+  exit 2
+fi
+
+if ! [[ "$TIMEOUT_SECS" =~ ^[0-9]+$ ]]; then
+  echo "run_guarded.sh: --timeout must be a non-negative integer (seconds), got '${TIMEOUT_SECS}'" >&2
   exit 2
 fi
 
@@ -171,9 +185,11 @@ export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-$_DEF_LEAN_THREADS}"
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-$_DEF_RAYON_THREADS}"
 
 # Optional host-local Rust build acceleration (only enabled when installed).
+# Disable Cargo incremental compilation when sccache is active so sccache hits across worktrees!
 if [[ "${WRELA_NO_SCCACHE:-0}" != "1" ]] && [[ -z "${RUSTC_WRAPPER:-}" ]]; then
   if SCCACHE_BIN="$(command -v sccache 2>/dev/null)"; then
     export RUSTC_WRAPPER="$SCCACHE_BIN"
+    export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
   fi
 fi
 
@@ -205,6 +221,9 @@ if [[ "${WRELA_NO_MOLD:-0}" != "1" ]] && [[ -z "${CARGO_TARGET_X86_64_UNKNOWN_LI
 fi
 
 CMD=("$@")
+if (( TIMEOUT_SECS > 0 )) && command -v timeout >/dev/null 2>&1; then
+  CMD=(timeout --kill-after=15 "${TIMEOUT_SECS}s" "${CMD[@]}")
+fi
 if command -v ionice >/dev/null 2>&1; then
   CMD=(ionice -c 2 -n 6 "${CMD[@]}")
 fi

@@ -120,10 +120,13 @@ export PYTHONDONTWRITEBYTECODE=1
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$SCRIPT_DIR"
 
-# Fast inner devloop delegation (`./verify.sh --fast` / `./verify.sh --changed`)
+# Fast inner devloop delegation (`./verify.sh --fast` / `./verify.sh --changed` / `--suite fast`)
 if [[ "${1:-}" == "--fast" || "${1:-}" == "--changed" ]]; then
   shift
   exec bash "$REPO_ROOT/scripts/devloop.sh" "$@"
+fi
+if [[ "${1:-}" == "--suite" && "${2:-}" == "fast" ]] || [[ "${1:-}" == "--suite=fast" ]]; then
+  exec bash "$REPO_ROOT/scripts/devloop.sh" --all-fast
 fi
 
 KEEP_CAS=0
@@ -133,6 +136,7 @@ JOBS="auto"
 JOBS_MODE="auto"
 AUTO_CPUS=4
 AUTO_AVAIL_GIB=16
+PILLAR_TIMEOUT="${WRELA_PILLAR_TIMEOUT:-1500}"
 
 compute_auto_jobs() {
   local cpus=4 avail_gib=16
@@ -202,9 +206,10 @@ Options:
                          ir-wasm-pipeline, program-family, portability-gate,
                          scale-profiles, time-monitors, multicore-gate,
                          shared-regions, idempotent-worker, lease-service
-  --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
-  --keep-cas           Preserve temporary workspace and CAS after exit
-  -h, --help           Show this help
+  --jobs <auto|N>            Bounded parallel concurrency for independent jobs (default: auto)
+  --pillar-timeout <secs>    Per-pillar hard timeout in seconds (default: 1500; 0=none)
+  --keep-cas                 Preserve temporary workspace and CAS after exit
+  -h, --help                 Show this help
 EOF
 }
 
@@ -248,6 +253,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     --jobs=*)
       JOBS="${1#--jobs=}"
+      shift
+      ;;
+    --pillar-timeout)
+      [[ $# -ge 2 ]] || { echo "Missing value for --pillar-timeout" >&2; exit 2; }
+      PILLAR_TIMEOUT="$2"
+      shift 2
+      ;;
+    --pillar-timeout=*)
+      PILLAR_TIMEOUT="${1#--pillar-timeout=}"
       shift
       ;;
     -h|--help)
@@ -429,7 +443,7 @@ if [[ -r /proc/meminfo ]]; then
       fi
       sleep 1
     done
-  ) &
+  ) </dev/null >/dev/null 2>&1 &
   RAM_SAMPLER_PID=$!
 fi
 
@@ -439,11 +453,22 @@ declare -a Q_LABELS=()
 declare -a Q_ACTIVE_PIDS=()
 declare -a Q_ACTIVE_SLOTS=()
 
+kill_job_tree() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  # Kill the entire process group if launched via setsid, plus direct child fallback.
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+}
+
 cleanup() {
   local rc=$?
   local pid
   for pid in "${Q_ACTIVE_PIDS[@]:-}"; do
-    [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+    kill_job_tree "$pid"
+  done
+  sleep 0.2
+  for pid in "${Q_ACTIVE_PIDS[@]:-}"; do
+    [[ -n "$pid" ]] && { kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; }
   done
   for pid in "${Q_ACTIVE_PIDS[@]:-}"; do
     [[ -n "$pid" ]] && wait "$pid" 2>/dev/null || true
@@ -460,7 +485,7 @@ cleanup() {
   fi
   exit "$rc"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 WRELA="$REPO_ROOT/target/release/wrela"
 WRELA_ADMIT="$REPO_ROOT/target/release/wrela-admit"
@@ -532,9 +557,35 @@ launch_job_slots() {
   done
   JOB_SEQ=$((JOB_SEQ + 1))
   local log="$JOB_LOGS/job_${JOB_SEQ}_${label}.log"
-  (
-    "$@"
-  ) >"$log" 2>&1 &
+  if [[ "$PILLAR_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+    (
+      set -m
+      ( "$@" ) </dev/null &
+      local child=$!
+      local wd_pid=""
+      (
+        sleep "$PILLAR_TIMEOUT" &
+        local spid=$!
+        trap 'kill "$spid" 2>/dev/null || true; exit 0' TERM INT EXIT
+        wait "$spid" || exit 0
+        echo "FAIL [watchdog] pillar '${label}' exceeded timeout (${PILLAR_TIMEOUT}s); terminating process group -${child}" >&2
+        kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+        sleep 10
+        kill -KILL -- "-$child" 2>/dev/null || kill -KILL "$child" 2>/dev/null || true
+      ) </dev/null &
+      wd_pid=$!
+      trap 'kill -TERM "$wd_pid" 2>/dev/null || true; kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true' INT TERM
+      local rc=0
+      wait "$child" || rc=$?
+      kill -TERM "$wd_pid" 2>/dev/null || true
+      wait "$wd_pid" 2>/dev/null || true
+      exit "$rc"
+    ) </dev/null >"$log" 2>&1 &
+  else
+    (
+      "$@"
+    ) </dev/null >"$log" 2>&1 &
+  fi
   local pid=$!
   Q_PIDS+=("$pid")
   Q_LOGS+=("$log")
@@ -820,30 +871,25 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
+# Note: all WrelaCore.* modules share one OleanTarget::Core manifest (1 tiny Defaults warmup
+# suffices), and WrelaTargets cones are deduplicated so each distinct cone is warmed at most once!
 if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors shared-regions idempotent-worker lease-service; then
   T_WARM=$(date +%s)
-  _WARM_MODS=(
-    "WrelaCore.Constitution.Bridge"
-    "WrelaCore.Core.Canonical"
-    "WrelaCore.Core.ElaborationWitness"
-  )
-  if any_pillar_selected scale-profiles; then
-    _WARM_MODS+=("WrelaCore.TargetMachine")
-  fi
+  _WARM_MODS=("WrelaCore.Constitution.Defaults")
   if any_pillar_selected wasm-target-smoke ir-wasm-pipeline program-family portability-gate idempotent-worker lease-service; then
     _WARM_MODS+=("WrelaTargets.Isa.WasmTarget")
   fi
   if any_pillar_selected wasm-simd-oracle; then
-    _WARM_MODS+=("WrelaTargets.Isa.WasmSeqTarget" "WrelaTargets.Isa.WasmSimdTarget")
+    _WARM_MODS+=("WrelaTargets.Isa.WasmSimdTarget")
   fi
   if any_pillar_selected shared-regions; then
-    _WARM_MODS+=("WrelaTargets.Isa.WasmSeqTarget" "WrelaTargets.Isa.WasmSimdTarget" "WrelaTargets.Isa.WasmSharedRegionsTarget")
+    _WARM_MODS+=("WrelaTargets.Isa.WasmSharedRegionsTarget")
   fi
   warm_tcb_olean_manifests "${_WARM_MODS[@]}"
   if (( ${#BUILD_LAKE_TARGETS[@]} > 0 )); then
     bash "$GUARD" lake build "${BUILD_LAKE_TARGETS[@]}" >/dev/null
   fi
-  echo "  OK  TCB HMAC .olean manifests authenticated upfront ($(( $(date +%s) - T_WARM ))s)"
+  echo "  OK  TCB HMAC .olean manifests authenticated upfront (${#_WARM_MODS[@]} unique cones, $(( $(date +%s) - T_WARM ))s)"
 fi
 
 if (( ${#BUILD_LAKE_TARGETS[@]} > 0 )); then
