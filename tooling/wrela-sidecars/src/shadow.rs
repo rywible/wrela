@@ -733,15 +733,23 @@ impl ShadowInstance {
             .id
             .unwrap_or_else(|| format!("shadow_{default_idx}_{}", target.checked.name()));
 
+        let allows_zkr = verified.target.allows_zkr();
+        let receipt_id = admit_to_spec_digest(verified.receipt.receipt_id);
+        let bin_digest = admit_to_spec_digest(verified.receipt.body.artifact_sha256);
+        let cost_bound = admit_to_spec_cost_bound(verified.receipt.body.cost_bound);
+        let (elf_profile, words) = verified
+            .into_rv64_parts()
+            .map_err(|e| format!("shadow target '{id}' is not RV64: {e}"))?;
+
         Ok(Self {
             id,
             checked: target.checked,
-            words: verified.words,
-            elf_profile: verified.elf_profile,
-            allows_zkr: verified.target.allows_zkr(),
-            receipt_id: admit_to_spec_digest(verified.receipt.receipt_id),
-            bin_digest: admit_to_spec_digest(verified.receipt.body.artifact_sha256),
-            cost_bound: admit_to_spec_cost_bound(verified.receipt.body.cost_bound),
+            words,
+            elf_profile,
+            allows_zkr,
+            receipt_id,
+            bin_digest,
+            cost_bound,
             headroom,
             state,
             scrubber,

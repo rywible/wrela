@@ -1588,6 +1588,13 @@ pub struct ReceiptBody {
     pub checker_version: Option<u64>,
     pub authored_provenance: Option<AuthoredProvenance>,
 }
+/// Checks that a Wasm (`wasm_int` or `wasm_frame_adapter`) receipt's `target_modules`
+/// explicitly binds BOTH `WrelaTargets.Isa.Wasm` AND `WrelaTargets.Isa.WasmTarget`.
+pub fn has_required_wasm_target_modules(mods: &[String]) -> bool {
+    mods.iter().any(|m| m == "WrelaTargets.Isa.Wasm")
+        && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmTarget")
+}
+
 impl ReceiptBody {
     pub fn canonical_json_bytes(&self) -> Vec<u8> {
         self.to_json().to_canonical_string().into_bytes()
@@ -1710,13 +1717,10 @@ impl ReceiptBody {
                 ReceiptKind::AdapterAdmission => {
                     td.validate_registered_adapter()?;
                     if self.target_cone_id.is_empty()
-                        || !self
-                            .target_modules
-                            .iter()
-                            .any(|m| m == "WrelaTargets.Isa.WasmTarget")
+                        || !has_required_wasm_target_modules(&self.target_modules)
                     {
                         return Err(
-                            "AdapterAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.WasmTarget".into(),
+                            "AdapterAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget".into(),
                         );
                     }
                 }
@@ -1724,13 +1728,10 @@ impl ReceiptBody {
                     let kind = td.validate_registered_target()?;
                     if matches!(kind, crate::cas::RegisteredTargetKind::WasmPrivate)
                         && (self.target_cone_id.is_empty()
-                            || !self
-                                .target_modules
-                                .iter()
-                                .any(|m| m == "WrelaTargets.Isa.WasmTarget"))
+                            || !has_required_wasm_target_modules(&self.target_modules))
                     {
                         return Err(
-                            "Wasm AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.WasmTarget".into(),
+                            "Wasm AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget".into(),
                         );
                     }
                 }
@@ -2342,6 +2343,17 @@ impl AdmissionReceipt {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifiedPayload {
+    Rv64 {
+        profile: Rv64ElfProfile,
+        words: Vec<u32>,
+    },
+    Wasm {
+        raw_bytes: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedExecutable {
     pub receipt: AdmissionReceipt,
     pub target: TargetDescriptor,
@@ -2349,13 +2361,62 @@ pub struct VerifiedExecutable {
     pub record_digest: Digest,
     pub lineage_len: usize,
     pub artifact_bytes: Vec<u8>,
-    pub words: Vec<u32>,
-    pub elf_profile: Rv64ElfProfile,
+    pub payload: VerifiedPayload,
 }
 
 impl VerifiedExecutable {
     pub fn is_wasm(&self) -> bool {
-        self.target.is_wasm()
+        matches!(self.payload, VerifiedPayload::Wasm { .. })
+    }
+
+    pub fn rv64_words(&self) -> Result<&[u32], CasError> {
+        match &self.payload {
+            VerifiedPayload::Rv64 { words, .. } => Ok(words.as_slice()),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn rv64_profile(&self) -> Result<Rv64ElfProfile, CasError> {
+        match &self.payload {
+            VerifiedPayload::Rv64 { profile, .. } => Ok(*profile),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn rv64_parts(&self) -> Result<(Rv64ElfProfile, &[u32]), CasError> {
+        match &self.payload {
+            VerifiedPayload::Rv64 { profile, words } => Ok((*profile, words.as_slice())),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn into_rv64_parts(self) -> Result<(Rv64ElfProfile, Vec<u32>), CasError> {
+        match self.payload {
+            VerifiedPayload::Rv64 { profile, words } => Ok((profile, words)),
+            VerifiedPayload::Wasm { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (wasm32), not RV64",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
+    }
+
+    pub fn wasm_bytes(&self) -> Result<&[u8], CasError> {
+        match &self.payload {
+            VerifiedPayload::Wasm { raw_bytes } => Ok(raw_bytes.as_slice()),
+            VerifiedPayload::Rv64 { .. } => Err(CasError::InvalidInput(format!(
+                "verified receipt {} targets '{}' (rv64), not wasm32",
+                self.receipt.receipt_id, self.target.isa_profile
+            ))),
+        }
     }
 }
 

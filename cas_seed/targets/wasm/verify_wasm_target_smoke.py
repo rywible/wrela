@@ -975,6 +975,82 @@ def verify_live_six_kernel_admission_and_tamper(
         assert r.returncode != 0 and not neg_cas.exists()
         admit_neg_results["admit_adapter_rejects_tampered_digest"] = "REJECTED_0_CAS_LEAKS"
 
+        # (e) LIVE EXPLOIT REGRESSION #1: Mismatched canonical spec (`sub_u64` instead of `add_u64`)
+        sub_spec = td_p / "mismatch_sub_u64.wrela"
+        sub_spec.write_text(
+            "canonical pure sub_u64(a: U64, b: U64) -> U64 {\n"
+            "  dom (a >= b);\n"
+            "  accept iff true;\n"
+            "  ensure (result == (a - b));\n"
+            "  tie any;\n"
+            "}\n"
+            "deploy {\n"
+            "  checker_version 1;\n"
+            "  target wasm_int;\n"
+            "  budget steps <= 0 / 1 * n + 0 * log2(n) + 0 * n ^ 2 + 64;\n"
+            "  max_effects <= 0;\n"
+            "  max_mem_bytes <= 2359296;\n"
+            "  memory_mode private;\n"
+            "}\n"
+        )
+        r = run_cmd([
+            str(WRELA_BIN), "admit",
+            "--spec", str(sub_spec), "--bin", str(SMOKE_WASM), "--target", "wasm_int",
+            "--cost", "0,11,0,3,0,2,0,0",
+            "--challenge-lean", str(SMOKE_CHALLENGE), "--solution-lean", str(SMOKE_SOLUTION),
+            "--cas", str(neg_cas), "--root", str(REPO_ROOT),
+        ])
+        assert r.returncode != 0 and not neg_cas.exists(), "mismatched sub_u64 spec MUST fail closed!"
+        admit_neg_results["admit_rejects_mismatched_sub_u64_spec"] = (
+            "REJECTED_0_CAS_LEAKS: " + (r.stderr.decode(errors="replace").strip().splitlines()[-1] if r.stderr else "")
+        )
+
+        # (f) LIVE EXPLOIT REGRESSION #2: Forged disconnected Challenge.lean defining dummy
+        #     `candidateSpec { ExpectedResult := True, SecretIsolationRequired := false }`
+        forged_ch = td_p / "forged_disconnected_challenge.lean"
+        forged_sol = td_p / "forged_disconnected_solution.lean"
+        forged_src = (
+            SMOKE_CHALLENGE.read_text()
+            .replace("TotalCorrectWasmCanon", "TotalCorrectWasmPrivate")
+            .replace("WithinBudgetWasmCanon", "WithinBudgetWasmPrivate")
+            + "\ndef candidateSpec : WrelaTargets.Isa.WasmTarget.WasmPrivateBehavior :=\n"
+            + "  { InputDomain := fun _ _ _ => True, modeArg := fun _ _ => 0#32, inLenArg := fun _ _ => 0#32,\n"
+            + "    ExpectedResult := fun _ _ _ _ _ _ _ => True, SecretIsolationRequired := false }\n"
+        )
+        forged_ch.write_text(forged_src)
+        forged_sol.write_text(forged_src)
+        r = run_cmd([
+            str(WRELA_BIN), "admit",
+            "--spec", str(SMOKE_SPEC), "--bin", str(SMOKE_WASM), "--target", "wasm_int",
+            "--cost", "0,11,0,3,0,2,0,0",
+            "--challenge-lean", str(forged_ch), "--solution-lean", str(forged_sol),
+            "--cas", str(neg_cas), "--root", str(REPO_ROOT),
+        ])
+        assert r.returncode != 0 and not neg_cas.exists(), "forged disconnected candidateSpec MUST fail closed!"
+        admit_neg_results["admit_rejects_forged_disconnected_candidateSpec"] = (
+            "REJECTED_0_CAS_LEAKS: " + (r.stderr.decode(errors="replace").strip().splitlines()[-1] if r.stderr else "")
+        )
+
+        # (g) LIVE EXPLOIT REGRESSION #3: Cheated `--cost 0,0,0,0,0,0,0,0`
+        zero_ch = td_p / "zero_cost_challenge.lean"
+        zero_ch.write_text(
+            SMOKE_CHALLENGE.read_text()
+            .replace("constVal := 11", "constVal := 0")
+            .replace("constVal := 3", "constVal := 0")
+            .replace("constVal := 2", "constVal := 0")
+        )
+        r = run_cmd([
+            str(WRELA_BIN), "admit",
+            "--spec", str(SMOKE_SPEC), "--bin", str(SMOKE_WASM), "--target", "wasm_int",
+            "--cost", "0,0,0,0,0,0,0,0",
+            "--challenge-lean", str(zero_ch), "--solution-lean", str(SMOKE_SOLUTION),
+            "--cas", str(neg_cas), "--root", str(REPO_ROOT),
+        ])
+        assert r.returncode != 0 and not neg_cas.exists(), "cheated zero --cost MUST fail closed!"
+        admit_neg_results["admit_rejects_cheated_zero_cost"] = (
+            "REJECTED_0_CAS_LEAKS: " + (r.stderr.decode(errors="replace").strip().splitlines()[-1] if r.stderr else "")
+        )
+
         # 7. Live authenticated Wasm `.olean` & `target_cone_id` tamper test:
         def clone_tcb_repo(dst_root: Path, include_olean_dir: bool = False) -> None:
             dst_root.mkdir(parents=True, exist_ok=True)

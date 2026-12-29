@@ -154,10 +154,13 @@ pub fn build_verified_cluster_backend(
             }
         }
     }
+    let (_, words) = verified
+        .into_rv64_parts()
+        .map_err(|e| format!("cluster node '{}' is not RV64: {e}", checked.name()))?;
     let max_effects = checked.max_effects() as usize;
     Ok(ClusterNodeBackend::VerifiedRv64Binary {
         label: checked.name().to_string(),
-        words: verified.words,
+        words,
         init_state,
         max_effects,
         durable_mask,

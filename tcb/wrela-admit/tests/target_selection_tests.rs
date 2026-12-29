@@ -510,12 +510,13 @@ fn two_rv64_profiles_one_behavior_live_execution_and_large_16m_64m_decode() {
             .select_and_load_verified_executable(bid, &constraints, None, kid, Some(&repo_root()))
             .unwrap();
         assert_eq!(exec.receipt.receipt_id, expected_rid);
-        assert_eq!(exec.elf_profile, expected_profile);
-        assert_eq!(exec.words.len(), expected_words);
+        let (exec_profile, exec_words) = exec.rv64_parts().unwrap();
+        assert_eq!(exec_profile, expected_profile);
+        assert_eq!(exec_words.len(), expected_words);
 
         let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
-            exec.elf_profile,
-            &exec.words,
+            exec_profile,
+            exec_words,
             &[],
             ElfMode::Pure {
                 meta_args: [a, b, 0, 0, 0],

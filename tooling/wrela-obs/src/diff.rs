@@ -1573,10 +1573,13 @@ fn compare_live_specs_on_events_impl(
             });
         let handler_str = handler_name.as_deref().unwrap_or("");
 
+        let (p_profile, p_words) = p_ver
+            .rv64_parts()
+            .map_err(|e| format!("primary binary is not RV64 on event #{idx}: {e}"))?;
         let p_t0 = Instant::now();
         let VerifiedRunOutput::Machine(p_out) = run_verified_binary_for_profile(
-            p_ver.elf_profile,
-            &p_ver.words,
+            p_profile,
+            p_words,
             &p_state,
             ElfMode::Machine {
                 cmd: p_cmd,
@@ -1595,10 +1598,13 @@ fn compare_live_specs_on_events_impl(
             p_state = p_out.post_state.clone();
         }
 
+        let (s_profile, s_words) = s_ver
+            .rv64_parts()
+            .map_err(|e| format!("shadow binary is not RV64 on event #{idx}: {e}"))?;
         let s_t0 = Instant::now();
         let VerifiedRunOutput::Machine(s_out) = run_verified_binary_for_profile(
-            s_ver.elf_profile,
-            &s_ver.words,
+            s_profile,
+            s_words,
             &s_state,
             ElfMode::Machine {
                 cmd: s_cmd,

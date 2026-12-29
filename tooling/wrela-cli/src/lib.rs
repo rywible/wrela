@@ -1575,11 +1575,26 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         let bin_bytes = fs::read(bin_arg)
             .map_err(|e| format!("failed to read Wasm module '{bin_arg}': {e}"))?;
         let _ = target_desc.validate_raw_artifact(&bin_bytes)?;
-        let ch_arg = f.flag_str("--challenge-lean").ok_or_else(|| {
-            "wasm_int admission via `wrela admit` requires --challenge-lean <file> binding candidateContract/candidateSpec"
-                .to_string()
-        })?;
-        PathBuf::from(ch_arg)
+        if let Some(ch_arg) = f.flag_str("--challenge-lean") {
+            PathBuf::from(ch_arg)
+        } else {
+            let bin_sha = wrela_admit::sha256::sha256(&bin_bytes);
+            let default_fuel = cost_bound.eval(rep_n).total().saturating_mul(2).max(32);
+            let challenge_lean = checked
+                .emit_wasm_challenge_lean(
+                    &bin_bytes,
+                    bin_sha.as_bytes(),
+                    &cost_bound,
+                    min_n,
+                    rep_n,
+                    default_fuel,
+                )
+                .map_err(|e| format!("failed to emit canonical Wasm Challenge.lean: {e}"))?;
+            let p = tmp.path().join("Challenge.lean");
+            fs::write(&p, &challenge_lean)
+                .map_err(|e| format!("failed to write staged Wasm Challenge.lean: {e}"))?;
+            p
+        }
     } else {
         let max_words = max_program_words_for_target(dep_target).map_err(|e| e.to_string())?;
         let (_, words) = read_program_file_for_limit(Path::new(bin_arg), allow_zkr, max_words)
@@ -2121,11 +2136,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         let checked =
             wrela_spec::canonical::check_canonical_bytes(&raw_spec_bytes, &defaults_bytes, &[])
                 .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
+        let rv64_caps = wrela_admit::cas::HostCapabilities::rv64_default();
         let verified = cas
             .select_and_load_verified_executable(
                 to_admit_behavior_id(checked.behavior_id),
                 &constraints,
-                None,
+                Some(&rv64_caps),
                 kernel_id,
                 Some(&root),
             )
@@ -2204,9 +2220,10 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     }
                     _ => (0usize, false),
                 };
+                let (elf_profile, words) = verified.rv64_parts().map_err(|e| e.to_string())?;
                 let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
-                    verified.elf_profile,
-                    &verified.words,
+                    elf_profile,
+                    words,
                     &flat_inputs,
                     ElfMode::Pure {
                         meta_args,
@@ -2279,15 +2296,23 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 
     let (_, checked) = load_and_check_spec(spec_path, &root)?;
 
+    let rv64_caps = wrela_admit::cas::HostCapabilities::rv64_default();
     let verified = cas
         .select_and_load_verified_executable(
             to_admit_behavior_id(checked.behavior_id),
             &constraints,
-            None,
+            Some(&rv64_caps),
             kernel_id,
             Some(&root),
         )
         .map_err(|e| e.to_string())?;
+    if verified.is_wasm() {
+        return Err(format!(
+            "verified receipt {} targets '{}' (wasm32); isolated Wasm execution is dispatched via the verified frame adapter runner",
+            verified.receipt.receipt_id, verified.target.isa_profile
+        ));
+    }
+    let (rv64_profile, rv64_words) = verified.rv64_parts().map_err(|e| e.to_string())?;
     let allow_zkr = spec_allows_zkr(&checked) && verified.target.allows_zkr();
 
     if !f.flag_bool("--allow-budget-mismatch")
@@ -2365,8 +2390,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             }
 
             let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
-                verified.elf_profile,
-                &verified.words,
+                rv64_profile,
+                rv64_words,
                 &flat_inputs,
                 ElfMode::Pure {
                     meta_args,
@@ -2510,8 +2535,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             })?;
 
             let VerifiedRunOutput::Machine(out) = run_verified_binary_for_profile(
-                verified.elf_profile,
-                &verified.words,
+                rv64_profile,
+                rv64_words,
                 &state_words,
                 ElfMode::Machine {
                     cmd,

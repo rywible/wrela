@@ -2030,15 +2030,11 @@ impl CasStore {
         };
         if matches!(target_kind, RegisteredTargetKind::WasmPrivate)
             && (r.body.target_cone_id.is_empty()
-                || !r
-                    .body
-                    .target_modules
-                    .iter()
-                    .any(|m| m == "WrelaTargets.Isa.WasmTarget"))
+                || !has_required_wasm_target_modules(&r.body.target_modules))
         {
             return Err(CasError::CorruptReceipt {
                 path: self.receipt_path(rid),
-                reason: "Wasm receipt missing required WrelaTargets.Isa.WasmTarget target_cone_id"
+                reason: "Wasm receipt missing required WrelaTargets.Isa.Wasm / WrelaTargets.Isa.WasmTarget target_cone_id"
                     .into(),
             });
         }
@@ -2064,14 +2060,16 @@ impl CasStore {
                 ),
             });
         }
-        let (elf_profile, words) = match target_kind {
+        let payload = match target_kind {
             RegisteredTargetKind::Rv64(_) => {
-                td.decode_rv64_artifact(&artifact_bytes).map_err(|reason| {
-                    CasError::CorruptReceipt {
-                        path: self.receipt_path(rid),
-                        reason,
-                    }
-                })?
+                let (profile, words) =
+                    td.decode_rv64_artifact(&artifact_bytes).map_err(|reason| {
+                        CasError::CorruptReceipt {
+                            path: self.receipt_path(rid),
+                            reason,
+                        }
+                    })?;
+                VerifiedPayload::Rv64 { profile, words }
             }
             RegisteredTargetKind::WasmPrivate => {
                 let _ = td
@@ -2080,7 +2078,9 @@ impl CasStore {
                         path: self.receipt_path(rid),
                         reason,
                     })?;
-                (crate::elf::Rv64ElfProfile::Standard64k, Vec::new())
+                VerifiedPayload::Wasm {
+                    raw_bytes: artifact_bytes.clone(),
+                }
             }
         };
 
@@ -2089,8 +2089,7 @@ impl CasStore {
             target: td,
             execution_plan: ep,
             artifact_bytes,
-            words,
-            elf_profile,
+            payload,
         }))
     }
 
@@ -2252,8 +2251,7 @@ impl CasStore {
                     target,
                     execution_plan,
                     artifact_bytes,
-                    words,
-                    elf_profile,
+                    payload,
                 }) => {
                     let selected = SelectedCandidate {
                         receipt_id: receipt.receipt_id,
@@ -2286,8 +2284,7 @@ impl CasStore {
                         record_digest,
                         lineage_len,
                         artifact_bytes,
-                        words,
-                        elf_profile,
+                        payload,
                     };
                     return Ok((sel_res, exec));
                 }
@@ -2328,7 +2325,14 @@ impl CasStore {
             pinned_receipt_id: specific,
             ..SelectionConstraints::default()
         };
-        match self.select_and_load_verified_executable(bid, &constraints, None, kid, root) {
+        let rv64_caps = HostCapabilities::rv64_default();
+        match self.select_and_load_verified_executable(
+            bid,
+            &constraints,
+            Some(&rv64_caps),
+            kid,
+            root,
+        ) {
             Ok(exec) => Ok(exec),
             Err(CasError::SelectionFailed {
                 rejected,
@@ -2373,6 +2377,5 @@ struct VerifiedCandidateLoad {
     target: TargetDescriptor,
     execution_plan: ExecutionPlanDescriptor,
     artifact_bytes: Vec<u8>,
-    words: Vec<u32>,
-    elf_profile: crate::elf::Rv64ElfProfile,
+    payload: VerifiedPayload,
 }

@@ -1072,6 +1072,7 @@ pub struct DecodedWasmAppContract {
     pub layout_name: String,
     pub layout_mem_bytes: u64,
     pub entry_name: String,
+    pub is_i32_pair_to_i32: bool,
     pub expected_digest: Option<Vec<u8>>,
     pub fuel_limit: u64,
     pub cost_bound: DecodedWasmCostVec,
@@ -1137,12 +1138,15 @@ pub fn lean_wasm_app_contract(
     let (layout_name, layout_mem_bytes) = lean_wasm_private_layout(g, a[1])?;
     let entry_name = lean_str(g, a[2])?.to_string();
     let (es, ea) = sp_any(g, a[3])?;
-    if !ea.is_empty()
-        || !(seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i32PairToI32")
-            || seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i64PairToI64"))
-    {
+    let is_i32_pair_to_i32 = if !ea.is_empty() {
         return Err(format!("unsupported WasmEntrySig '{}'", es.join(".")));
-    }
+    } else if seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i32PairToI32") {
+        true
+    } else if seg_eq(&es, "WrelaTargets.Isa.WasmTarget.WasmEntrySig.i64PairToI64") {
+        false
+    } else {
+        return Err(format!("unsupported WasmEntrySig '{}'", es.join(".")));
+    };
     let expected_digest = lean_option_bytes(g, a[4])?;
     let fuel_limit = lean_nat(g, a[5])?;
     let cost_bound = lean_wasm_cost_vec(g, a[6])?;
@@ -1151,6 +1155,7 @@ pub fn lean_wasm_app_contract(
         layout_name,
         layout_mem_bytes,
         entry_name,
+        is_i32_pair_to_i32,
         expected_digest,
         fuel_limit,
         cost_bound,

@@ -100,8 +100,7 @@ def smokeAddU64Spec : WasmPrivateBehavior :=
     inLenArg := fun _ inputBytes => BitVec.ofNat 32 inputBytes.length
     ExpectedResult := fun _ inputBytes _ retVal postState outBytes effBytes =>
       ∀ a b : BitVec 64, inputBytes = encodeU64LE a ++ encodeU64LE b →
-        retVal = 8#32 ∧ postState = [] ∧ outBytes = encodeU64LE (a + b) ∧ effBytes = []
-    SecretIsolationRequired := true }
+        retVal = 8#32 ∧ postState = [] ∧ outBytes = encodeU64LE (a + b) ∧ effBytes = [] }
 
 theorem smoke_bytes_len : smokeAddU64Bytes.length = 107 := rfl
 
@@ -394,9 +393,8 @@ theorem smoke_total_correct :
     · intro a' b' heq
       rcases encodeU64LE_pair_inj heq with ⟨rfl, rfl⟩
       exact ⟨rfl, rfl, hOut, rfl⟩
-    · intro _
-      exact hSec
-  · intro _ stateBytes inputBytes entropyBytes mem1 mem2 _ hsz1 _ hsz2 _ _ _ hent ⟨hst, a, b, hin⟩
+    · exact hSec
+  · intro stateBytes inputBytes entropyBytes mem1 mem2 _ hsz1 _ hsz2 _ _ _ hent ⟨hst, a, b, hin⟩
     subst hst; subst hin
     intro m1 m2 ret1 f1 c1 ret2 f2 c2 hrun1 hrun2
     have hlen16 : (encodeU64LE a ++ encodeU64LE b).length = 16 := rfl

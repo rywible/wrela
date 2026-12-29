@@ -680,9 +680,12 @@ fn run_dst_with_repo_root(
         };
 
         let pre_state = state.clone();
+        let (rv64_profile, rv64_words) = verified
+            .rv64_parts()
+            .map_err(|e| format!("DST tick {tick} binary is not RV64: {e}"))?;
         let run_out = run_verified_binary_for_profile(
-            verified.elf_profile,
-            &verified.words,
+            rv64_profile,
+            rv64_words,
             &pre_state,
             ElfMode::Machine {
                 cmd: deliver.cmd,

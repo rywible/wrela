@@ -1123,8 +1123,12 @@ pub fn execute_verified_replay_with_overrides(
         }
     }
 
+    let (rv64_profile, rv64_words) = verified
+        .rv64_parts()
+        .map_err(|e| format!("cannot replay non-RV64 binary {behavior_id}: {e}"))?;
+
     // Refuse non-deterministic live hardware Zkr `seed` instructions during deterministic replay.
-    if verified.words.iter().any(|&w| is_zkr_seed_word(w)) {
+    if rv64_words.iter().any(|&w| is_zkr_seed_word(w)) {
         return Err(format!(
             "cannot replay binary {behavior_id} deterministically: binary executes unseeded hardware Zkr `seed` instruction (non-deterministic under qemu-riscv64)"
         ));
@@ -1192,8 +1196,8 @@ pub fn execute_verified_replay_with_overrides(
         let step_pre = state.clone();
 
         let VerifiedRunOutput::Machine(out) = run_verified_binary_for_profile(
-            verified.elf_profile,
-            &verified.words,
+            rv64_profile,
+            rv64_words,
             &step_pre,
             ElfMode::Machine {
                 cmd,

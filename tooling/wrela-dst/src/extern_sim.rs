@@ -1046,8 +1046,11 @@ impl ExternFaultSim {
         }
 
         let (protocol, tags) = detect_protocol_from_spec(checked)?;
+        let rv64_words = verified
+            .rv64_words()
+            .map_err(|e| format!("verified binary for '{}' is not RV64: {e}", checked.name()))?;
         let mut sim = Self::new(config)?;
-        sim.run_binary_with_protocol(&verified.words, protocol, tags)
+        sim.run_binary_with_protocol(rv64_words, protocol, tags)
     }
 
     /// Convenience entrypoint reading a raw RV64IM `.bin` file and executing `ExternFaultSim`

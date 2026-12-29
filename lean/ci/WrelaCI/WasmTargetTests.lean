@@ -504,6 +504,74 @@ theorem neg_target_machine_trailing_and_oversize :
     testWasmTargetMachine.abi.checkpoint_rejects_trailing (encodeU32LE 0#32) [] 0xFF [] (by decide)
   exact ⟨hTrail, hChk⟩
 
+/-- NEG 13: Canonical Wasm admission predicates (`TotalCorrectWasmCanon`, `WithinBudgetWasmCanon`)
+    fail closed on missing digest, unsupported `.compose`, wrong target, shared memory,
+    bad checker version, oversized layout, unknown extra constraints, and zero-cost cheat
+    (including non-zero `call` cost!). -/
+def testCanonAddBeh : WrelaCore.Core.Canonical.CanonBehavior :=
+  .pure
+    { name := "add_u64"
+      params := [{ name := "a", ty := .u64 }, { name := "b", ty := .u64 }]
+      retTy := .u64
+      dom := .binOp .le (.var "a") (.binOp .sub (.u64Lit 18446744073709551615) (.var "b"))
+      accept := .boolLit true
+      ensure := .binOp .eq (.var "result") (.binOp .add (.var "a") (.var "b"))
+      tie := .any }
+
+def testCanonWasmDeploy : WrelaCore.Core.Canonical.CanonDeploy :=
+  { checkerVersion := 1
+    target := "wasm_int"
+    stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 64 }
+    maxEffects := 0
+    maxMemBytes := 2359296
+    memoryMode := .privateMem
+    extraConstraints := [] }
+
+def testZeroCostBound : WrelaCore.Constitution.CostBound :=
+  let z : WrelaCore.Constitution.AxisBound := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }
+  { alu := z, mem := z, branch := z, mulDiv := z }
+
+def testSmokeCostBound : WrelaCore.Constitution.CostBound :=
+  { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 11 }
+    mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 3 }
+    branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 2 }
+    mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } }
+
+theorem neg_wasm_canon_fail_closed :
+    ¬ TotalCorrectWasmCanon testCanonAddBeh testCanonWasmDeploy testPinnedAppContract
+        smokeAddU64Bytes testSmokeCostBound 1 1 none ∧
+    ¬ WithinBudgetWasmCanon testCanonAddBeh { testCanonWasmDeploy with target := "rv64im" }
+        testPinnedAppContract testSmokeCostBound 1 1 ∧
+    ¬ WithinBudgetWasmCanon testCanonAddBeh { testCanonWasmDeploy with memoryMode := .sharedRegions }
+        testPinnedAppContract testSmokeCostBound 1 1 ∧
+    ¬ WithinBudgetWasmCanon testCanonAddBeh { testCanonWasmDeploy with checkerVersion := 99 }
+        testPinnedAppContract testSmokeCostBound 1 1 ∧
+    ¬ WithinBudgetWasmCanon testCanonAddBeh { testCanonWasmDeploy with maxMemBytes := 4096 }
+        testPinnedAppContract testSmokeCostBound 1 1 ∧
+    ¬ WithinBudgetWasmCanon testCanonAddBeh { testCanonWasmDeploy with extraConstraints := [("unknown_gate", "strict")] }
+        testPinnedAppContract testSmokeCostBound 1 1 ∧
+    ¬ WithinBudgetWasmCanon testCanonAddBeh testCanonWasmDeploy
+        testPinnedAppContract testZeroCostBound 1 1 ∧
+    ¬ WithinBudgetWasmCanon testCanonAddBeh testCanonWasmDeploy
+        { testPinnedAppContract with costBound := { alu := 0, mem := 0, branch := 0, mulDiv := 0, call := 1 } }
+        testZeroCostBound 1 1 :=
+  ⟨ totalCorrectWasmCanon_rejects_none_digest testCanonAddBeh testCanonWasmDeploy
+      testPinnedAppContract smokeAddU64Bytes testSmokeCostBound 1 1
+  , withinBudgetWasmCanon_rejects_wrong_target testCanonAddBeh _ testPinnedAppContract
+      testSmokeCostBound 1 1 (by decide)
+  , withinBudgetWasmCanon_rejects_shared_memory testCanonAddBeh _ testPinnedAppContract
+      testSmokeCostBound 1 1 rfl
+  , withinBudgetWasmCanon_rejects_bad_checker_version testCanonAddBeh _ testPinnedAppContract
+      testSmokeCostBound 1 1 (by decide)
+  , withinBudgetWasmCanon_rejects_oversize_layout testCanonAddBeh _ testPinnedAppContract
+      testSmokeCostBound 1 1 (by decide)
+  , withinBudgetWasmCanon_rejects_unknown_extra_constraint testCanonAddBeh _ testPinnedAppContract
+      testSmokeCostBound 1 1 (by simp)
+  , withinBudgetWasmCanon_rejects_zero_cost_when_nonzero_contract testCanonAddBeh
+      testCanonWasmDeploy testPinnedAppContract 1 1 (Or.inl (by decide))
+  , withinBudgetWasmCanon_rejects_zero_cost_when_nonzero_contract testCanonAddBeh
+      testCanonWasmDeploy _ 1 1 (Or.inr (Or.inr (Or.inr (Or.inr (by decide))))) ⟩
+
 /-! ============================================================================
     4. Unified WasmTarget Sanity Property & Theorem (Wired into `WrelaCI.All`)
     ============================================================================ -/
@@ -557,6 +625,10 @@ def WasmTargetSanityProp : Prop :=
     smokeAddU64Bytes frameAdapterBytes (some smokeAddU64Sha256) (some frameAdapterSha256)
     (WasmMem.empty 0) [] = .error .entryLinkMismatch ∧
   ¬ overlappingLayout.Valid ∧
+  ¬ TotalCorrectWasmCanon testCanonAddBeh testCanonWasmDeploy testPinnedAppContract
+      smokeAddU64Bytes testSmokeCostBound 1 1 none ∧
+  ¬ WithinBudgetWasmCanon testCanonAddBeh testCanonWasmDeploy
+      testPinnedAppContract testZeroCostBound 1 1 ∧
   (∀ (layout : WasmPrivateLayout), layout.Valid → ∀ (m1 m2 : WasmMem),
     MemAgreeOutside layout.secretRegion m1 m2 →
     ∀ status stLen outLen effLen,
@@ -591,6 +663,8 @@ theorem wasm_target_sanity_check : WasmTargetSanityProp :=
   , neg_transport_bad_host_policy.1
   , neg_transport_entry_link_mismatch.1
   , neg_overlapping_wasm_layout.1
+  , neg_wasm_canon_fail_closed.1
+  , neg_wasm_canon_fail_closed.2.2.2.2.2.2.1
   , fun _ hv _ _ hagree status stLen outLen effLen hst hout heff =>
       (public_reply_independent_of_secret_region hv hagree status stLen outLen effLen hst hout heff).1 ⟩
 

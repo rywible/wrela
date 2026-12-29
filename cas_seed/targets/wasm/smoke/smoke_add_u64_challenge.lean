@@ -20,24 +20,6 @@ def candidateContract : WrelaTargets.Isa.WasmTarget.WasmAppContract :=
     fuelLimit      := 32
     costBound      := { alu := 11, mem := 3, branch := 2, mulDiv := 0, call := 0 } }
 
-def candidateSpec : WrelaTargets.Isa.WasmTarget.WasmPrivateBehavior :=
-  { InputDomain := fun stateBytes inputBytes _ =>
-      stateBytes = [] ∧
-      ∃ a b : BitVec 64,
-        inputBytes =
-          WrelaTargets.Isa.WasmTarget.encodeU64LE a ++
-          WrelaTargets.Isa.WasmTarget.encodeU64LE b
-    modeArg := fun _ _ => 0#32
-    inLenArg := fun _ inputBytes => BitVec.ofNat 32 inputBytes.length
-    ExpectedResult := fun _ inputBytes _ retVal postState outBytes effBytes =>
-      ∀ a b : BitVec 64,
-        inputBytes =
-          WrelaTargets.Isa.WasmTarget.encodeU64LE a ++
-          WrelaTargets.Isa.WasmTarget.encodeU64LE b →
-        retVal = 8#32 ∧ postState = [] ∧
-        outBytes = WrelaTargets.Isa.WasmTarget.encodeU64LE (a + b) ∧ effBytes = []
-    SecretIsolationRequired := true }
-
 def candidateBytes : List UInt8 := sorry
 
 def candidateCostBound : WrelaCore.Constitution.CostBound := sorry
@@ -65,10 +47,10 @@ theorem candidate_cost_exact :
   candidateCostBound = { alu := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 11 }, mem := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 3 }, branch := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 2 }, mulDiv := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 } } := sorry
 
 theorem candidate_total_correct :
-  WrelaTargets.Isa.WasmTarget.TotalCorrectWasmPrivate candidateContract candidateSpec candidateBytes (some [0xfe, 0x77, 0x6c, 0x12, 0x72, 0x5e, 0xac, 0x8e, 0x9b, 0x32, 0x8d, 0x09, 0xf5, 0xbb, 0x90, 0x36, 0x31, 0x9e, 0x84, 0x76, 0x6e, 0x74, 0x3c, 0x8c, 0xf0, 0xbe, 0x25, 0xd3, 0x57, 0xa8, 0x1e, 0x18]) := sorry
+  WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon canonicalBehavior canonicalDeploy candidateContract candidateBytes candidateCostBound 1 1 (some [0xfe, 0x77, 0x6c, 0x12, 0x72, 0x5e, 0xac, 0x8e, 0x9b, 0x32, 0x8d, 0x09, 0xf5, 0xbb, 0x90, 0x36, 0x31, 0x9e, 0x84, 0x76, 0x6e, 0x74, 0x3c, 0x8c, 0xf0, 0xbe, 0x25, 0xd3, 0x57, 0xa8, 0x1e, 0x18]) := sorry
 
 theorem candidate_budget_ok :
-  WrelaTargets.Isa.WasmTarget.WithinBudgetWasmPrivate candidateContract candidateSpec candidateBytes (some [0xfe, 0x77, 0x6c, 0x12, 0x72, 0x5e, 0xac, 0x8e, 0x9b, 0x32, 0x8d, 0x09, 0xf5, 0xbb, 0x90, 0x36, 0x31, 0x9e, 0x84, 0x76, 0x6e, 0x74, 0x3c, 0x8c, 0xf0, 0xbe, 0x25, 0xd3, 0x57, 0xa8, 0x1e, 0x18]) := sorry
+  WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon canonicalBehavior canonicalDeploy candidateContract candidateCostBound 1 1 := sorry
 
 theorem spec_non_vacuous :
-  WrelaTargets.Isa.WasmTarget.NonVacuousWasmPrivate candidateContract candidateSpec := sorry
+  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := sorry

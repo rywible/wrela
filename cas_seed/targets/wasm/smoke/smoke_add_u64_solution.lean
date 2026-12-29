@@ -1,6 +1,7 @@
 /-
   Zero-sorry 6-kernel `Solution.lean` for `cas_seed/targets/wasm/smoke/smoke_add_u64.wasm`
-  matching `smoke_add_u64_challenge.lean` against Tier 0B `WrelaTargets.Isa.WasmTarget`.
+  directly proving `TotalCorrectWasmCanon`, `WithinBudgetWasmCanon`, and
+  `WrelaCore.Core.Canonical.NonVacuous` against `canonicalBehavior` and `canonicalDeploy`.
 
   Soundness discipline:
     - ZERO `sorry`, ZERO custom `axiom`, ZERO `native_decide`, ZERO `bv_decide`.
@@ -8,6 +9,8 @@
 import WrelaCore.Core.Canonical
 import WrelaTargets.Isa.WasmTarget
 
+open WrelaCore.Core.RelationalContract
+open WrelaCore.Core.Canonical
 open WrelaTargets.Isa.Wasm
 open WrelaTargets.Isa.WasmTarget
 
@@ -29,24 +32,6 @@ def candidateContract : WrelaTargets.Isa.WasmTarget.WasmAppContract :=
       , 0xf0, 0xbe, 0x25, 0xd3, 0x57, 0xa8, 0x1e, 0x18 ]
     fuelLimit      := 32
     costBound      := { alu := 11, mem := 3, branch := 2, mulDiv := 0, call := 0 } }
-
-def candidateSpec : WrelaTargets.Isa.WasmTarget.WasmPrivateBehavior :=
-  { InputDomain := fun stateBytes inputBytes _ =>
-      stateBytes = [] ∧
-      ∃ a b : BitVec 64,
-        inputBytes =
-          WrelaTargets.Isa.WasmTarget.encodeU64LE a ++
-          WrelaTargets.Isa.WasmTarget.encodeU64LE b
-    modeArg := fun _ _ => 0#32
-    inLenArg := fun _ inputBytes => BitVec.ofNat 32 inputBytes.length
-    ExpectedResult := fun _ inputBytes _ retVal postState outBytes effBytes =>
-      ∀ a b : BitVec 64,
-        inputBytes =
-          WrelaTargets.Isa.WasmTarget.encodeU64LE a ++
-          WrelaTargets.Isa.WasmTarget.encodeU64LE b →
-        retVal = 8#32 ∧ postState = [] ∧
-        outBytes = WrelaTargets.Isa.WasmTarget.encodeU64LE (a + b) ∧ effBytes = []
-    SecretIsolationRequired := true }
 
 def candidateBytes : List UInt8 :=
   [ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00
@@ -167,6 +152,26 @@ private theorem smoke_validate_private_ok :
   unfold validatePrivateApp validatePrivateAppBody
   rw [smoke_decode_ok]
   rfl
+
+private theorem dom_implies_no_overflow (wa wb : BitVec 64)
+    (hdom : evalProp [] [("a", .u64 wa.toNat), ("b", .u64 wb.toNat)] []
+      (.binOp .le (.var "a") (.binOp .sub (.u64Lit 18446744073709551615) (.var "b")))) :
+    wa.toNat + wb.toNat < 2 ^ 64 := by
+  have hb : 18446744073709551615 ≥ wb.toNat := by have := wb.isLt; omega
+  have hmax : u64InRange 18446744073709551615 = true := by decide
+  unfold evalProp at hdom
+  simp [CANON_EVAL_FUEL, WrelaCore.Core.Canonical.evalExpr, envLookup, evalBinOp, hb, hmax, decide_eq_true_eq] at hdom
+  omega
+
+private theorem eval_add_ensure (wa wb : BitVec 64) (hno : wa.toNat + wb.toNat < 2 ^ 64) :
+    evalProp [] [("result", .u64 (wa + wb).toNat), ("a", .u64 wa.toNat), ("b", .u64 wb.toNat)] []
+      (.binOp .eq (.var "result") (.binOp .add (.var "a") (.var "b"))) := by
+  have hsum : (wa + wb).toNat = wa.toNat + wb.toNat := by
+    rw [BitVec.toNat_add, Nat.mod_eq_of_lt hno]
+  have hrange : u64InRange (wa.toNat + wb.toNat) = true := by
+    unfold u64InRange; exact decide_eq_true hno
+  unfold evalProp
+  simp [CANON_EVAL_FUEL, WrelaCore.Core.Canonical.evalExpr, envLookup, evalBinOp, evalValEq, hrange, hsum]
 
 private theorem prepared_loads (initMem : WasmMem) (a b : BitVec 64)
     (entropyBytes : List UInt8)
@@ -375,96 +380,119 @@ private theorem smoke_exec_exact (initMem : WasmMem) (a b : BitVec 64) (entropyB
     exact preparePrivateMem_preserves_secret standardPrivateLayout_valid initMem []
       (encodeU64LE a ++ encodeU64LE b) entropyBytes (by decide) hinLen hent
 
-private theorem encodeU64LE_pair_inj {a1 b1 a2 b2 : BitVec 64}
-    (h : encodeU64LE a1 ++ encodeU64LE b1 = encodeU64LE a2 ++ encodeU64LE b2) :
-    a1 = a2 ∧ b1 = b2 := by
-  have hd1 := congrArg decodeU64LE h
-  rw [decodeU64LE_encodeU64LE a1 (encodeU64LE b1), decodeU64LE_encodeU64LE a2 (encodeU64LE b2)] at hd1
-  injection hd1 with hPair
-  injection hPair with ha hbBytes
-  have hd2 := congrArg (fun bs => decodeU64LE (bs ++ [])) hbBytes
-  rw [decodeU64LE_encodeU64LE b1 [], decodeU64LE_encodeU64LE b2 []] at hd2
-  injection hd2 with hPair2
-  injection hPair2 with hb _
-  exact ⟨ha, hb⟩
+private theorem encodeWordsLE_two (a b : BitVec 64) :
+    encodeWordsLE [a, b] = encodeU64LE a ++ encodeU64LE b := by
+  simp [encodeWordsLE]
 
 theorem candidate_total_correct :
-  WrelaTargets.Isa.WasmTarget.TotalCorrectWasmPrivate candidateContract candidateSpec candidateBytes (some [0xfe, 0x77, 0x6c, 0x12, 0x72, 0x5e, 0xac, 0x8e, 0x9b, 0x32, 0x8d, 0x09, 0xf5, 0xbb, 0x90, 0x36, 0x31, 0x9e, 0x84, 0x76, 0x6e, 0x74, 0x3c, 0x8c, 0xf0, 0xbe, 0x25, 0xd3, 0x57, 0xa8, 0x1e, 0x18]) := by
-  refine ⟨{ mod := smokeMod }, smoke_validate_private_ok, ?_, ?_⟩
-  · intro stateBytes inputBytes entropyBytes initMem _ hsz _ _ hent ⟨hst, a, b, hin⟩
-    subst hst; subst hin
-    have hlen16 : (encodeU64LE a ++ encodeU64LE b).length = 16 := rfl
-    have hexec := smoke_exec_exact initMem a b entropyBytes hsz hent
-    rcases hexec with ⟨finalMem, hRun, hFinalSz, _, hOut, hSec⟩
-    refine ⟨8#32, finalMem, smokeExactCost, ?_, hFinalSz, ?_, ?_, ?_, ?_⟩
-    · simpa [candidateContract, candidateSpec, hlen16] using hRun
-    · decide
-    · decide
-    · intro a' b' heq
-      rcases encodeU64LE_pair_inj heq with ⟨rfl, rfl⟩
-      exact ⟨rfl, rfl, hOut, rfl⟩
-    · intro _
-      exact hSec
-  · intro _ stateBytes inputBytes entropyBytes mem1 mem2 _ hsz1 _ hsz2 _ _ _ hent ⟨hst, a, b, hin⟩
-    subst hst; subst hin
-    intro m1 m2 ret1 f1 c1 ret2 f2 c2 hrun1 hrun2
-    have hlen16 : (encodeU64LE a ++ encodeU64LE b).length = 16 := rfl
-    have hex1 := smoke_exec_exact mem1 a b entropyBytes hsz1 hent
-    rcases hex1 with ⟨f1', hRun1', _, _, hOut1, _⟩
-    have hex2 := smoke_exec_exact mem2 a b entropyBytes hsz2 hent
-    rcases hex2 with ⟨f2', hRun2', _, _, hOut2, _⟩
-    change execModule smokeMod "handle_frame"
-      [.i32 0#32, .i32 (BitVec.ofNat 32 (encodeU64LE a ++ encodeU64LE b).length)]
-      (preparePrivateMem standardPrivateLayout mem1 [] (encodeU64LE a ++ encodeU64LE b) entropyBytes) 32 =
-      .ok [.i32 ret1] f1 c1 at hrun1
-    change execModule smokeMod "handle_frame"
-      [.i32 0#32, .i32 (BitVec.ofNat 32 (encodeU64LE a ++ encodeU64LE b).length)]
-      (preparePrivateMem standardPrivateLayout mem2 [] (encodeU64LE a ++ encodeU64LE b) entropyBytes) 32 =
-      .ok [.i32 ret2] f2 c2 at hrun2
-    rw [hlen16] at hrun1 hrun2
-    rw [hRun1'] at hrun1
-    rw [hRun2'] at hrun2
-    injection hrun1 with hr1 hf1 _
-    injection hrun2 with hr2 hf2 _
-    injection hr1 with hret1
-    injection hr2 with hret2
-    injection hret1 with hret1'
-    injection hret2 with hret2'
-    subst hret1'; subst hret2'; subst hf1; subst hf2
-    refine ⟨rfl, ?_⟩
-    unfold extractPublicReplyMem unpackFrameRet
-    simp only [show ¬ ((8#32 : BitVec 32).toInt < 0) by decide, ↓reduceIte,
-               show ((8#32 : BitVec 32) &&& 0x00FFFFFF#32).toNat = 8 by decide,
-               show (BitVec.ushiftRight (8#32 : BitVec 32) 24).toNat = 0 by decide,
-               List.length_nil, candidateContract]
-    rw [hOut1, hOut2]
-    rfl
+  WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon canonicalBehavior canonicalDeploy candidateContract candidateBytes candidateCostBound 1 1 (some [0xfe, 0x77, 0x6c, 0x12, 0x72, 0x5e, 0xac, 0x8e, 0x9b, 0x32, 0x8d, 0x09, 0xf5, 0xbb, 0x90, 0x36, 0x31, 0x9e, 0x84, 0x76, 0x6e, 0x74, 0x3c, 0x8c, 0xf0, 0xbe, 0x25, 0xd3, 0x57, 0xa8, 0x1e, 0x18]) := by
+  refine ⟨smokeSha256, rfl, rfl, rfl, { mod := smokeMod }, smoke_validate_private_ok,
+          rfl, rfl, ⟨by decide, by decide, by decide, by decide⟩, by decide, ?_, ?_, rfl, by decide, by decide, ?_, ?_⟩
+  · intro kv hkv; cases hkv
+  · intro param hp
+    simp at hp
+    rcases hp with rfl | rfl <;> rfl
+  · intro argWords entropyBytes initMem hArgLen _ hSz hEnt argVals hDom
+    cases argWords with
+    | nil => simp at hArgLen
+    | cons a rest1 =>
+      cases rest1 with
+      | nil => simp at hArgLen
+      | cons b rest2 =>
+        cases rest2 with
+        | cons _ _ => simp at hArgLen
+        | nil =>
+          rcases hDom with ⟨_, pEnv, hpEnv, hdomProp⟩
+          have hpEnvEq : pEnv = [("a", wordToCanonVal a), ("b", wordToCanonVal b)] := by
+            simp [argVals, bindParams] at hpEnv
+            exact hpEnv.symm
+          subst hpEnvEq
+          have hno : a.toNat + b.toNat < 2 ^ 64 := by
+            apply dom_implies_no_overflow
+            simpa [wordToCanonVal] using hdomProp
+          have hlen16 : (encodeU64LE a ++ encodeU64LE b).length = 16 := rfl
+          have hexec := smoke_exec_exact initMem a b entropyBytes hSz hEnt
+          rcases hexec with ⟨finalMem, hRun, hFinalSz, _, hOut, hSec⟩
+          refine ⟨8#32, finalMem, smokeExactCost, .ok (wordToCanonVal (a + b)), ?_, hFinalSz,
+                  WasmCostVec.le_refl _, ⟨by decide, by decide, by decide, by decide⟩,
+                  ⟨by decide, by decide, by decide, by decide⟩, by decide, by decide, ?_, ?_, hSec⟩
+          · simpa [candidateContract, encodeWordsLE_two, hlen16] using hRun
+          · change decodeWasmScalarOutcome 8#32
+              (readBytes finalMem standardPrivateLayout.outputRegion.base 8) =
+              some (.ok (wordToCanonVal (a + b)))
+            unfold decodeWasmScalarOutcome
+            simp only [show ¬ ((8#32 : BitVec 32).toInt < 0) by decide, ↓reduceIte]
+            rw [hOut]
+            have hd := decodeU64LE_encodeU64LE (a + b) []
+            simp only [List.append_nil] at hd
+            rw [hd]
+          · refine ⟨rfl, rfl, rfl, [("a", wordToCanonVal a), ("b", wordToCanonVal b)], rfl, rfl, ?_⟩
+            simpa [wordToCanonVal, envBind] using eval_add_ensure a b hno
+  · intro argWords entropyBytes mem1 mem2 hArgLen _ hSz1 _ hSz2 _ hEnt _ _ _ _ _
+    cases argWords with
+    | nil => simp at hArgLen
+    | cons a rest1 =>
+      cases rest1 with
+      | nil => simp at hArgLen
+      | cons b rest2 =>
+        cases rest2 with
+        | cons _ _ => simp at hArgLen
+        | nil =>
+          intro ret1 f1 c1 ret2 f2 c2 hrun1 hrun2
+          have hlen16 : (encodeU64LE a ++ encodeU64LE b).length = 16 := rfl
+          have hex1 := smoke_exec_exact mem1 a b entropyBytes hSz1 hEnt
+          rcases hex1 with ⟨f1', hRun1', _, _, hOut1, _⟩
+          have hex2 := smoke_exec_exact mem2 a b entropyBytes hSz2 hEnt
+          rcases hex2 with ⟨f2', hRun2', _, _, hOut2, _⟩
+          change execModule smokeMod "handle_frame"
+            [.i32 0#32, .i32 (BitVec.ofNat 32 (encodeWordsLE [a, b]).length)]
+            (preparePrivateMem standardPrivateLayout mem1 [] (encodeWordsLE [a, b]) entropyBytes) 32 =
+            .ok [.i32 ret1] f1 c1 at hrun1
+          change execModule smokeMod "handle_frame"
+            [.i32 0#32, .i32 (BitVec.ofNat 32 (encodeWordsLE [a, b]).length)]
+            (preparePrivateMem standardPrivateLayout mem2 [] (encodeWordsLE [a, b]) entropyBytes) 32 =
+            .ok [.i32 ret2] f2 c2 at hrun2
+          rw [encodeWordsLE_two, hlen16] at hrun1 hrun2
+          rw [hRun1'] at hrun1
+          rw [hRun2'] at hrun2
+          injection hrun1 with hr1 hf1 _
+          injection hrun2 with hr2 hf2 _
+          injection hr1 with hret1
+          injection hr2 with hret2
+          injection hret1 with hret1'
+          injection hret2 with hret2'
+          subst hret1'; subst hret2'; subst hf1; subst hf2
+          refine ⟨rfl, ?_⟩
+          unfold extractPublicReplyMem unpackFrameRet
+          simp only [show ¬ ((8#32 : BitVec 32).toInt < 0) by decide, ↓reduceIte,
+                     show ((8#32 : BitVec 32) &&& 0x00FFFFFF#32).toNat = 8 by decide,
+                     show (BitVec.ushiftRight (8#32 : BitVec 32) 24).toNat = 0 by decide,
+                     candidateContract]
+          rw [hOut1, hOut2]
+          rfl
 
 theorem candidate_budget_ok :
-  WrelaTargets.Isa.WasmTarget.WithinBudgetWasmPrivate candidateContract candidateSpec candidateBytes (some [0xfe, 0x77, 0x6c, 0x12, 0x72, 0x5e, 0xac, 0x8e, 0x9b, 0x32, 0x8d, 0x09, 0xf5, 0xbb, 0x90, 0x36, 0x31, 0x9e, 0x84, 0x76, 0x6e, 0x74, 0x3c, 0x8c, 0xf0, 0xbe, 0x25, 0xd3, 0x57, 0xa8, 0x1e, 0x18]) := by
-  refine ⟨{ mod := smokeMod }, smoke_validate_private_ok, ?_⟩
-  intro stateBytes inputBytes entropyBytes initMem _ hsz _ _ hent ⟨hst, a, b, hin⟩
-  subst hst; subst hin
-  have hlen16 : (encodeU64LE a ++ encodeU64LE b).length = 16 := rfl
-  have hexec := smoke_exec_exact initMem a b entropyBytes hsz hent
-  rcases hexec with ⟨finalMem, hRun, _, _, _, _⟩
-  refine ⟨8#32, finalMem, smokeExactCost, ?_, WasmCostVec.le_refl _⟩
-  simpa [candidateContract, candidateSpec, hlen16] using hRun
+  WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon canonicalBehavior canonicalDeploy candidateContract candidateCostBound 1 1 := by
+  refine ⟨rfl, rfl, rfl, rfl, standardPrivateLayout_valid, by decide,
+          ⟨by decide, by decide, by decide, by decide⟩, by decide, by decide, by decide,
+          trivial, ?_, ?_⟩
+  · intro n hmin hmax
+    have hn : n = 1 := by omega
+    subst hn
+    exact ⟨⟨by decide, by decide, by decide, by decide⟩, by decide⟩
+  · intro kv hkv; cases hkv
 
 theorem spec_non_vacuous :
-  WrelaTargets.Isa.WasmTarget.NonVacuousWasmPrivate candidateContract candidateSpec := by
-  refine ⟨standardPrivateLayout_valid,
-          [], encodeU64LE 7#64 ++ encodeU64LE 35#64, [], 8#32, [], encodeU64LE 42#64, [],
-          by decide, by decide, by decide,
-          ⟨rfl, 7#64, 35#64, rfl⟩, ?_,
-          [], encodeU64LE 0xFFFFFFFFFFFFFFFF#64 ++ encodeU64LE 1#64, [], 8#32, [], encodeU64LE 0#64, [],
-          by decide, by decide, by decide, by decide,
-          ⟨rfl, 0xFFFFFFFFFFFFFFFF#64, 1#64, rfl⟩, ?_⟩
-  · intro a b heq
-    rcases encodeU64LE_pair_inj heq with ⟨rfl, rfl⟩
-    exact ⟨rfl, rfl, rfl, rfl⟩
-  · intro a b heq
-    rcases encodeU64LE_pair_inj heq with ⟨rfl, rfl⟩
-    exact ⟨rfl, rfl, rfl, rfl⟩
+  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := by
+  refine ⟨⟨[], rfl⟩,
+          ⟨[], ("add_u64", [.u64 7, .u64 35]), [], .u64 42, [],
+            ⟨[], rfl, ReachableFrom.refl []⟩,
+            ⟨rfl, [("a", .u64 7), ("b", .u64 35)], rfl, rfl⟩,
+            ⟨rfl, [("a", .u64 7), ("b", .u64 35)], rfl, rfl⟩,
+            ⟨rfl, rfl, rfl, [("a", .u64 7), ("b", .u64 35)], rfl, rfl, rfl⟩⟩,
+          ?_⟩
+  rintro ⟨s, i, _, hdom, hna⟩
+  rcases hdom with ⟨hnm, pEnv, hp, _⟩
+  exact False.elim (hna ⟨hnm, pEnv, hp, rfl⟩)
 
 end SmokeAddProof

@@ -33,6 +33,7 @@
       ZERO `native_decide`, ZERO `bv_decide`, ZERO `unsafe`, ZERO `partial`,
       ZERO `implemented_by`, ZERO `Float`.
 -/
+import WrelaCore.Core.Canonical
 import WrelaCore.TargetMachine
 import WrelaTargets.Isa.Wasm
 
@@ -1598,15 +1599,13 @@ structure WasmPrivateBehavior where
   /-- Required post-execution relation `(state, input, entropy, retVal, postState, output, effects)`. -/
   ExpectedResult          : List UInt8 → List UInt8 → List UInt8 →
                             BitVec 32 → List UInt8 → List UInt8 → List UInt8 → Prop
-  /-- When `true`, requires `secretRegion` to remain unmodified and public outputs to be
-      independent of `secretRegion` contents. -/
-  SecretIsolationRequired : Bool := true
 
 /-- **Total Functional & Secret-Isolation Correctness (`TotalCorrectWasmPrivate`)**:
     Binds exact raw `.wasm` bytes via `validatePrivateApp`, quantifies universally over
     all valid `(state, input, entropy)` frames and arbitrary initial linear memories of
     size `layout.memBytes`, and proves termination, exact reply/state/effects, region
-    bounds, secret-region preservation, and two-run secret noninterference. -/
+    bounds, unconditional secret-region preservation, and unconditional two-run secret
+    noninterference. -/
 def TotalCorrectWasmPrivate (c : WasmAppContract) (spec : WasmPrivateBehavior)
     (rawBytes : List UInt8) (actualDigest : Option (List UInt8) := none) : Prop :=
   ∃ vm,
@@ -1631,32 +1630,30 @@ def TotalCorrectWasmPrivate (c : WasmAppContract) (spec : WasmPrivateBehavior)
           (readBytes finalMem c.layout.stateRegion.base stateBytes.length)
           (readBytes finalMem c.layout.outputRegion.base outLen)
           (readBytes finalMem c.layout.effectRegion.base effLen) ∧
-        (spec.SecretIsolationRequired = true →
-          readBytes finalMem c.layout.secretRegion.base c.layout.secretRegion.len =
-            readBytes initMem c.layout.secretRegion.base c.layout.secretRegion.len)) ∧
-    (spec.SecretIsolationRequired = true →
-      ∀ (stateBytes inputBytes entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
-        mem1.pages = c.layout.pages → mem1.bytes.size = c.layout.memBytes →
-        mem2.pages = c.layout.pages → mem2.bytes.size = c.layout.memBytes →
-        MemAgreeOutside c.layout.secretRegion mem1 mem2 →
-        stateBytes.length ≤ c.layout.stateRegion.len →
-        inputBytes.length ≤ c.layout.inputRegion.len →
-        entropyBytes.length ≤ c.layout.entropyRegion.len →
-        spec.InputDomain stateBytes inputBytes entropyBytes →
-        let m1 := preparePrivateMem c.layout mem1 stateBytes inputBytes entropyBytes
-        let m2 := preparePrivateMem c.layout mem2 stateBytes inputBytes entropyBytes
-        ∀ ret1 f1 c1 ret2 f2 c2,
-          Wasm.execModule vm.mod c.entryName
-            [.i32 (spec.modeArg stateBytes inputBytes), .i32 (spec.inLenArg stateBytes inputBytes)]
-            m1 c.fuelLimit = .ok [.i32 ret1] f1 c1 →
-          Wasm.execModule vm.mod c.entryName
-            [.i32 (spec.modeArg stateBytes inputBytes), .i32 (spec.inLenArg stateBytes inputBytes)]
-            m2 c.fuelLimit = .ok [.i32 ret2] f2 c2 →
-          ret1 = ret2 ∧
-          let (st1, oLen1, eLen1) := unpackFrameRet ret1
-          let (st2, oLen2, eLen2) := unpackFrameRet ret2
-          extractPublicReplyMem c.layout f1 st1 stateBytes.length oLen1 eLen1 =
-            extractPublicReplyMem c.layout f2 st2 stateBytes.length oLen2 eLen2)
+        readBytes finalMem c.layout.secretRegion.base c.layout.secretRegion.len =
+          readBytes initMem c.layout.secretRegion.base c.layout.secretRegion.len) ∧
+    (∀ (stateBytes inputBytes entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
+      mem1.pages = c.layout.pages → mem1.bytes.size = c.layout.memBytes →
+      mem2.pages = c.layout.pages → mem2.bytes.size = c.layout.memBytes →
+      MemAgreeOutside c.layout.secretRegion mem1 mem2 →
+      stateBytes.length ≤ c.layout.stateRegion.len →
+      inputBytes.length ≤ c.layout.inputRegion.len →
+      entropyBytes.length ≤ c.layout.entropyRegion.len →
+      spec.InputDomain stateBytes inputBytes entropyBytes →
+      let m1 := preparePrivateMem c.layout mem1 stateBytes inputBytes entropyBytes
+      let m2 := preparePrivateMem c.layout mem2 stateBytes inputBytes entropyBytes
+      ∀ ret1 f1 c1 ret2 f2 c2,
+        Wasm.execModule vm.mod c.entryName
+          [.i32 (spec.modeArg stateBytes inputBytes), .i32 (spec.inLenArg stateBytes inputBytes)]
+          m1 c.fuelLimit = .ok [.i32 ret1] f1 c1 →
+        Wasm.execModule vm.mod c.entryName
+          [.i32 (spec.modeArg stateBytes inputBytes), .i32 (spec.inLenArg stateBytes inputBytes)]
+          m2 c.fuelLimit = .ok [.i32 ret2] f2 c2 →
+        ret1 = ret2 ∧
+        let (st1, oLen1, eLen1) := unpackFrameRet ret1
+        let (st2, oLen2, eLen2) := unpackFrameRet ret2
+        extractPublicReplyMem c.layout f1 st1 stateBytes.length oLen1 eLen1 =
+          extractPublicReplyMem c.layout f2 st2 stateBytes.length oLen2 eLen2)
 
 /-- **Resource Budget Compliance (`WithinBudgetWasmPrivate`)**:
     Every valid input terminates within `c.fuelLimit` and stays component-wise within
@@ -1697,6 +1694,525 @@ def NonVacuousWasmPrivate (c : WasmAppContract) (spec : WasmPrivateBehavior) : P
     e2.length ≤ c.layout.entropyRegion.len ∧
     spec.InputDomain s2 i2 e2 ∧
     spec.ExpectedResult s2 i2 e2 r2 ps2 o2 ef2
+
+/-! ## 4.1 Canonical Wasm Admission Predicates (`TotalCorrectWasmCanon`, `WithinBudgetWasmCanon`) -/
+
+/-- Project a 5-axis `WasmCostVec` into the 4-axis `WrelaCore.Isa.Rv64.CostVec` by folding
+    `call` overhead into `branch`, preserving exact total step count:
+    `(wasmCostToCoreCostVec c).total = c.alu + c.mem + c.branch + c.mulDiv + c.call`. -/
+def wasmCostToCoreCostVec (c : WasmCostVec) : WrelaCore.Isa.Rv64.CostVec :=
+  { alu    := c.alu
+    mem    := c.mem
+    branch := c.branch + c.call
+    mulDiv := c.mulDiv }
+
+theorem wasmCostToCoreCostVec_total (c : WasmCostVec) :
+    (wasmCostToCoreCostVec c).total = c.alu + c.mem + c.branch + c.mulDiv + c.call := by
+  simp only [wasmCostToCoreCostVec, WrelaCore.Isa.Rv64.CostVec.total]
+  omega
+
+/-- Check that a 5-axis `WasmCostVec` fits component-wise within a 4-axis
+    `WrelaCore.Constitution.CostBound` evaluated at size `n` (with `call` accounted into `branch`). -/
+def wasmCostWithinBound (c : WasmCostVec)
+    (bound : WrelaCore.Constitution.CostBound) (n : Nat) : Prop :=
+  (wasmCostToCoreCostVec c).le (bound.eval n)
+
+/-- Canonical scalar types representable as a single 64-bit little-endian word in private Wasm memory. -/
+def isWasmScalarType : WrelaCore.Core.Canonical.CanonType → Bool
+  | .unit | .bool | .u8 | .u64 | .i64 => true
+  | .bitVec w => w ≤ 64
+  | _ => false
+
+/-- Encode a list of 64-bit words in canonical little-endian byte order (8 bytes per word). -/
+def encodeWordsLE (ws : List (BitVec 64)) : List UInt8 :=
+  ws.flatMap encodeU64LE
+
+theorem encodeWordsLE_length (ws : List (BitVec 64)) :
+    (encodeWordsLE ws).length = ws.length * 8 := by
+  induction ws with
+  | nil => rfl
+  | cons w rest ih =>
+    simp only [encodeWordsLE, List.flatMap_cons, List.length_append, encodeU64LE_length,
+               List.length_cons] at ih ⊢
+    omega
+
+/-- Decode an exact sequence of `k` 64-bit little-endian words from `bs`, failing closed on
+    truncation or trailing bytes. -/
+def decodeWordsLE : Nat → List UInt8 → Option (List (BitVec 64))
+  | 0, [] => some []
+  | k + 1, bs =>
+    match decodeU64LE bs with
+    | .ok (w, rest) => (decodeWordsLE k rest).map (w :: ·)
+    | .error _ => none
+  | _, _ => none
+
+theorem decodeWordsLE_encodeWordsLE (ws : List (BitVec 64)) :
+    decodeWordsLE ws.length (encodeWordsLE ws) = some ws := by
+  induction ws with
+  | nil => rfl
+  | cons w rest ih =>
+    simp only [List.length_cons, encodeWordsLE, List.flatMap_cons, decodeWordsLE]
+    rw [decodeU64LE_encodeU64LE w (List.flatMap encodeU64LE rest)]
+    dsimp only
+    change (decodeWordsLE rest.length (encodeWordsLE rest)).map (w :: ·) = some (w :: rest)
+    rw [ih]
+    rfl
+
+/-- Decode a canonical 64-bit scalar `Outcome` from `handle_frame`'s return value and `outputRegion`
+    bytes: negative `retVal` maps to `.reject`, while non-negative `retVal` requires an exact
+    8-byte little-endian `u64` in `outBytes`. -/
+def decodeWasmScalarOutcome (retVal : BitVec 32) (outBytes : List UInt8) :
+    Option (WrelaCore.Core.RelationalContract.Outcome
+      WrelaCore.Core.Canonical.CanonVal WrelaCore.Core.Canonical.CanonVal) :=
+  if retVal.toInt < 0 then
+    some (.reject (WrelaCore.Core.Canonical.wordToCanonVal (BitVec.ofNat 64 retVal.toNat)))
+  else
+    match decodeU64LE outBytes with
+    | .ok (w, []) => some (.ok (WrelaCore.Core.Canonical.wordToCanonVal w))
+    | _ => none
+
+/-- Decode canonical 32-byte Wasm effect records (`[tag, arg0, arg1, arg2]` each `u64_le`)
+    against a handler's declared `emits` list (fail-closed on undeclared tag, excess arity,
+    or malformed/trailing bytes). -/
+def decodeWasmEffects? (emits : List WrelaCore.Core.Canonical.CanonEffectCall)
+    (effBytes : List UInt8) :
+    Option (List (String × List WrelaCore.Core.Canonical.CanonVal)) :=
+  if effBytes.length % 32 != 0 then
+    none
+  else
+    let rec go : Nat → List UInt8 → Option (List (String × List WrelaCore.Core.Canonical.CanonVal))
+      | 0, [] => some []
+      | n + 1, bs =>
+        match decodeU64LE bs with
+        | .error _ => none
+        | .ok (tag, r1) =>
+          match decodeU64LE r1 with
+          | .error _ => none
+          | .ok (a0, r2) =>
+            match decodeU64LE r2 with
+            | .error _ => none
+            | .ok (a1, r3) =>
+              match decodeU64LE r3 with
+              | .error _ => none
+              | .ok (a2, r4) =>
+                match emits[tag.toNat]? with
+                | none => none
+                | some ec =>
+                  if ec.args.length ≤ 3 then
+                    (go n r4).map (fun rest =>
+                      (ec.name,
+                        ([a0, a1, a2].take ec.args.length).map
+                          WrelaCore.Core.Canonical.wordToCanonVal) :: rest)
+                  else
+                    none
+      | _, _ => none
+    go (effBytes.length / 32) effBytes
+
+/-- Fail-closed checker for deployment `extraConstraints` on `wasm_int`.
+    Unknown constraint keys or unsatisfied values evaluate strictly to `False`. -/
+def SatisfiesWasmExtraConstraint (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract) (rawBytesOpt : Option (List UInt8))
+    (kv : String × String) : Prop :=
+  match kv.1, kv.2 with
+  | "audit_tier", "canonical" => True
+  | "isa_profile", v => v = dep.target ∧ v = "wasm_int"
+  | "max_mem_bytes", v => ∃ k : Nat, v = toString k ∧ contract.layout.memBytes ≤ k
+  | "max_code_bytes", v =>
+    ∃ k : Nat, v = toString k ∧
+      match rawBytesOpt with
+      | some raw => raw.length ≤ k
+      | none     => 0 < k
+  | _, _ => False
+
+/-- Single-call canonical `birel` Wasm execution predicate (`dirMode = 0#32` for fwd, `1#32` for inv)
+    enforcing dynamic `contract.costBound`, `bound`, unconditional secret preservation, and exact
+    scalar outcome decoding. -/
+def wasmBiRelExecutes (contract : WasmAppContract) (vm : ValidatedModule)
+    (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (dirMode : BitVec 32) (argWord : BitVec 64)
+    (entropyBytes : List UInt8) (initMem : WasmMem)
+    (out : WrelaCore.Core.RelationalContract.Outcome
+      WrelaCore.Core.Canonical.CanonVal WrelaCore.Core.Canonical.CanonVal) : Prop :=
+  let inputBytes := encodeU64LE argWord
+  let m0 := preparePrivateMem contract.layout initMem [] inputBytes entropyBytes
+  ∃ retVal finalMem cost,
+    Wasm.execModule vm.mod contract.entryName
+      [.i32 dirMode, .i32 8#32] m0 contract.fuelLimit = .ok [.i32 retVal] finalMem cost ∧
+    finalMem.bytes.size = contract.layout.memBytes ∧
+    cost.le contract.costBound ∧
+    wasmCostWithinBound cost bound 1 ∧
+    wasmCostWithinBound cost bound minN ∧
+    wasmCostWithinBound cost bound maxN ∧
+    let (_, outLen, effLen) := unpackFrameRet retVal
+    outLen ≤ contract.layout.outputRegion.len ∧
+    effLen = 0 ∧
+    decodeWasmScalarOutcome retVal
+      (readBytes finalMem contract.layout.outputRegion.base outLen) = some out ∧
+    readBytes finalMem contract.layout.secretRegion.base contract.layout.secretRegion.len =
+      readBytes initMem contract.layout.secretRegion.base contract.layout.secretRegion.len
+
+/-- **Canonical Wasm Total Correctness & Unconditional Secret-Isolation Obligation
+    (`TotalCorrectWasmCanon`)**:
+    Directly binds `beh : CanonBehavior`, `dep : CanonDeploy`, `contract : WasmAppContract`,
+    exact raw `.wasm` bytes, exact 32-byte `expectedDigest` (failing closed on `none`!), and
+    `bound : CostBound` across `minN..=maxN`.
+    - Validates `rawBytes` via `validatePrivateApp` (import-free, single non-shared bounded
+      memory matching `contract.layout`, exact `handle_frame : (i32, i32) -> i32` signature).
+    - Deterministically derives the behavioral input/output/state/effect/rejection obligation
+      DIRECTLY from `WrelaCore.Core.Canonical.toTransitionContract beh` (handling `.pure`,
+      `.transition`, and `.birel`, and failing closed `False` on unsupported forms such as
+      `.compose` or non-scalar parameters).
+    - Enforces dynamic execution cost against BOTH `contract.costBound` AND `bound`
+      (accounting `call` into `branch`).
+    - Enforces UNCONDITIONAL secret-region preservation AND two-run secret noninterference
+      (zero boolean opt-out). -/
+def TotalCorrectWasmCanon
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (rawBytes : List UInt8)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) : Prop :=
+  ∃ expD,
+    expectedDigest = some expD ∧
+    expD.length = 32 ∧
+    contract.expectedDigest = some expD ∧
+    ∃ vm,
+      validatePrivateApp contract rawBytes (some expD) = .ok vm ∧
+      contract.entryName = "handle_frame" ∧
+      contract.entrySig = .i32PairToI32 ∧
+      bound.valid ∧
+      minN ≤ maxN ∧
+      (∀ kv ∈ dep.extraConstraints, SatisfiesWasmExtraConstraint dep contract (some rawBytes) kv) ∧
+      match beh with
+      | .pure p =>
+        (∀ param ∈ p.params, isWasmScalarType param.ty = true) ∧
+        isWasmScalarType p.retTy = true ∧
+        p.params.length * 8 ≤ contract.layout.inputRegion.len ∧
+        8 ≤ contract.layout.outputRegion.len ∧
+        (∀ (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (initMem : WasmMem),
+          argWords.length = p.params.length →
+          initMem.pages = contract.layout.pages →
+          initMem.bytes.size = contract.layout.memBytes →
+          entropyBytes.length ≤ contract.layout.entropyRegion.len →
+          let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
+          (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
+          let inputBytes := encodeWordsLE argWords
+          let m0 := preparePrivateMem contract.layout initMem [] inputBytes entropyBytes
+          ∃ retVal finalMem cost out,
+            Wasm.execModule vm.mod contract.entryName
+              [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+              m0 contract.fuelLimit = .ok [.i32 retVal] finalMem cost ∧
+            finalMem.bytes.size = contract.layout.memBytes ∧
+            cost.le contract.costBound ∧
+            wasmCostWithinBound cost bound minN ∧
+            wasmCostWithinBound cost bound maxN ∧
+            let (_, outLen, effLen) := unpackFrameRet retVal
+            outLen ≤ contract.layout.outputRegion.len ∧
+            effLen = 0 ∧
+            decodeWasmScalarOutcome retVal
+              (readBytes finalMem contract.layout.outputRegion.base outLen) = some out ∧
+            (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).step
+              [] (p.name, argVals) [] out [] ∧
+            readBytes finalMem contract.layout.secretRegion.base contract.layout.secretRegion.len =
+              readBytes initMem contract.layout.secretRegion.base contract.layout.secretRegion.len) ∧
+        (∀ (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
+          argWords.length = p.params.length →
+          mem1.pages = contract.layout.pages → mem1.bytes.size = contract.layout.memBytes →
+          mem2.pages = contract.layout.pages → mem2.bytes.size = contract.layout.memBytes →
+          MemAgreeOutside contract.layout.secretRegion mem1 mem2 →
+          entropyBytes.length ≤ contract.layout.entropyRegion.len →
+          let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
+          (WrelaCore.Core.Canonical.toTransitionContract (.pure p)).dom [] (p.name, argVals) →
+          let inputBytes := encodeWordsLE argWords
+          let m1 := preparePrivateMem contract.layout mem1 [] inputBytes entropyBytes
+          let m2 := preparePrivateMem contract.layout mem2 [] inputBytes entropyBytes
+          ∀ ret1 f1 c1 ret2 f2 c2,
+            Wasm.execModule vm.mod contract.entryName
+              [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+              m1 contract.fuelLimit = .ok [.i32 ret1] f1 c1 →
+            Wasm.execModule vm.mod contract.entryName
+              [.i32 0#32, .i32 (BitVec.ofNat 32 inputBytes.length)]
+              m2 contract.fuelLimit = .ok [.i32 ret2] f2 c2 →
+            ret1 = ret2 ∧
+            let (st1, oLen1, eLen1) := unpackFrameRet ret1
+            let (st2, oLen2, eLen2) := unpackFrameRet ret2
+            extractPublicReplyMem contract.layout f1 st1 0 oLen1 eLen1 =
+              extractPublicReplyMem contract.layout f2 st2 0 oLen2 eLen2)
+      | .transition t =>
+        t.handlers.length > 0 ∧
+        t.states.length * 8 ≤ contract.layout.stateRegion.len ∧
+        8 ≤ contract.layout.outputRegion.len ∧
+        (∀ sf ∈ t.states, isWasmScalarType sf.ty = true) ∧
+        (∀ h ∈ t.handlers,
+          h.params.length * 8 ≤ contract.layout.inputRegion.len ∧
+          (∀ param ∈ h.params, isWasmScalarType param.ty = true) ∧
+          isWasmScalarType h.okTy = true ∧
+          (∀ ec ∈ h.emits, ec.args.length ≤ 3)) ∧
+        (∀ (stWords : List (BitVec 64)) (hIdx : Nat) (hh : hIdx < t.handlers.length)
+           (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (initMem : WasmMem),
+          let h := t.handlers[hIdx]'hh
+          stWords.length = t.states.length →
+          argWords.length = h.params.length →
+          initMem.pages = contract.layout.pages →
+          initMem.bytes.size = contract.layout.memBytes →
+          entropyBytes.length ≤ contract.layout.entropyRegion.len →
+          let sEnv := WrelaCore.Core.Canonical.wordsToStateEnv t.states stWords
+          let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
+          (WrelaCore.Core.Canonical.toTransitionContract (.transition t)).inv sEnv →
+          (WrelaCore.Core.Canonical.toTransitionContract (.transition t)).dom sEnv (h.name, argVals) →
+          let stateBytes := encodeWordsLE stWords
+          let inputBytes := encodeWordsLE argWords
+          let m0 := preparePrivateMem contract.layout initMem stateBytes inputBytes entropyBytes
+          ∃ retVal finalMem cost out postWords effs,
+            Wasm.execModule vm.mod contract.entryName
+              [.i32 (BitVec.ofNat 32 (hIdx + 1)), .i32 (BitVec.ofNat 32 inputBytes.length)]
+              m0 contract.fuelLimit = .ok [.i32 retVal] finalMem cost ∧
+            finalMem.bytes.size = contract.layout.memBytes ∧
+            cost.le contract.costBound ∧
+            wasmCostWithinBound cost bound t.states.length ∧
+            let (_, outLen, effLen) := unpackFrameRet retVal
+            outLen ≤ contract.layout.outputRegion.len ∧
+            effLen ≤ contract.layout.effectRegion.len ∧
+            effLen / 32 ≤ dep.maxEffects ∧
+            effLen / 32 ≤ WrelaCore.Core.Canonical.CANON_MAX_EFFECTS_PER_STEP ∧
+            decodeWordsLE t.states.length
+              (readBytes finalMem contract.layout.stateRegion.base stateBytes.length) = some postWords ∧
+            decodeWasmScalarOutcome retVal
+              (readBytes finalMem contract.layout.outputRegion.base outLen) = some out ∧
+            decodeWasmEffects? h.emits
+              (readBytes finalMem contract.layout.effectRegion.base effLen) = some effs ∧
+            let sEnv' := WrelaCore.Core.Canonical.wordsToStateEnv t.states postWords
+            (WrelaCore.Core.Canonical.toTransitionContract (.transition t)).inv sEnv' ∧
+            (WrelaCore.Core.Canonical.toTransitionContract (.transition t)).step
+              sEnv (h.name, argVals) sEnv' out effs ∧
+            readBytes finalMem contract.layout.secretRegion.base contract.layout.secretRegion.len =
+              readBytes initMem contract.layout.secretRegion.base contract.layout.secretRegion.len) ∧
+        (∀ (stWords : List (BitVec 64)) (hIdx : Nat) (hh : hIdx < t.handlers.length)
+           (argWords : List (BitVec 64)) (entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
+          let h := t.handlers[hIdx]'hh
+          stWords.length = t.states.length →
+          argWords.length = h.params.length →
+          mem1.pages = contract.layout.pages → mem1.bytes.size = contract.layout.memBytes →
+          mem2.pages = contract.layout.pages → mem2.bytes.size = contract.layout.memBytes →
+          MemAgreeOutside contract.layout.secretRegion mem1 mem2 →
+          entropyBytes.length ≤ contract.layout.entropyRegion.len →
+          let sEnv := WrelaCore.Core.Canonical.wordsToStateEnv t.states stWords
+          let argVals := argWords.map WrelaCore.Core.Canonical.wordToCanonVal
+          (WrelaCore.Core.Canonical.toTransitionContract (.transition t)).inv sEnv →
+          (WrelaCore.Core.Canonical.toTransitionContract (.transition t)).dom sEnv (h.name, argVals) →
+          let stateBytes := encodeWordsLE stWords
+          let inputBytes := encodeWordsLE argWords
+          let m1 := preparePrivateMem contract.layout mem1 stateBytes inputBytes entropyBytes
+          let m2 := preparePrivateMem contract.layout mem2 stateBytes inputBytes entropyBytes
+          ∀ ret1 f1 c1 ret2 f2 c2,
+            Wasm.execModule vm.mod contract.entryName
+              [.i32 (BitVec.ofNat 32 (hIdx + 1)), .i32 (BitVec.ofNat 32 inputBytes.length)]
+              m1 contract.fuelLimit = .ok [.i32 ret1] f1 c1 →
+            Wasm.execModule vm.mod contract.entryName
+              [.i32 (BitVec.ofNat 32 (hIdx + 1)), .i32 (BitVec.ofNat 32 inputBytes.length)]
+              m2 contract.fuelLimit = .ok [.i32 ret2] f2 c2 →
+            ret1 = ret2 ∧
+            let (st1, oLen1, eLen1) := unpackFrameRet ret1
+            let (st2, oLen2, eLen2) := unpackFrameRet ret2
+            extractPublicReplyMem contract.layout f1 st1 stateBytes.length oLen1 eLen1 =
+              extractPublicReplyMem contract.layout f2 st2 stateBytes.length oLen2 eLen2)
+      | .birel b =>
+        isWasmScalarType b.aTy = true ∧
+        isWasmScalarType b.bTy = true ∧
+        8 ≤ contract.layout.inputRegion.len ∧
+        8 ≤ contract.layout.outputRegion.len ∧
+        (∀ (dirMode : BitVec 32) (argWord : BitVec 64)
+           (entropyBytes : List UInt8) (initMem : WasmMem),
+          (dirMode = 0#32 ∨ dirMode = 1#32) →
+          initMem.pages = contract.layout.pages →
+          initMem.bytes.size = contract.layout.memBytes →
+          entropyBytes.length ≤ contract.layout.entropyRegion.len →
+          let dirName := if dirMode == 0#32 then "fwd" else "inv"
+          ∃ out,
+            wasmBiRelExecutes contract vm bound minN maxN dirMode argWord entropyBytes initMem out ∧
+            (WrelaCore.Core.Canonical.toTransitionContract (.birel b)).step
+              [] (dirName, [WrelaCore.Core.Canonical.wordToCanonVal argWord]) [] out []) ∧
+        (∀ (aWord bWord : BitVec 64) (e1 e2 : List UInt8) (m1 m2 : WasmMem),
+          m1.pages = contract.layout.pages → m1.bytes.size = contract.layout.memBytes →
+          m2.pages = contract.layout.pages → m2.bytes.size = contract.layout.memBytes →
+          e1.length ≤ contract.layout.entropyRegion.len →
+          e2.length ≤ contract.layout.entropyRegion.len →
+          WrelaCore.Core.Canonical.evalProp [] [(b.aName, WrelaCore.Core.Canonical.wordToCanonVal aWord)] [] b.domFwd →
+          WrelaCore.Core.Canonical.evalProp [] [(b.aName, WrelaCore.Core.Canonical.wordToCanonVal aWord)] [] b.canonA →
+          wasmBiRelExecutes contract vm bound minN maxN 0#32 aWord e1 m1
+            (.ok (WrelaCore.Core.Canonical.wordToCanonVal bWord)) →
+          wasmBiRelExecutes contract vm bound minN maxN 1#32 bWord e2 m2
+            (.ok (WrelaCore.Core.Canonical.wordToCanonVal aWord))) ∧
+        (∀ (bWord aWord : BitVec 64) (e1 e2 : List UInt8) (m1 m2 : WasmMem),
+          m1.pages = contract.layout.pages → m1.bytes.size = contract.layout.memBytes →
+          m2.pages = contract.layout.pages → m2.bytes.size = contract.layout.memBytes →
+          e1.length ≤ contract.layout.entropyRegion.len →
+          e2.length ≤ contract.layout.entropyRegion.len →
+          WrelaCore.Core.Canonical.evalProp [] [(b.bName, WrelaCore.Core.Canonical.wordToCanonVal bWord)] [] b.domInv →
+          WrelaCore.Core.Canonical.evalProp [] [(b.bName, WrelaCore.Core.Canonical.wordToCanonVal bWord)] [] b.canonB →
+          wasmBiRelExecutes contract vm bound minN maxN 1#32 bWord e1 m1
+            (.ok (WrelaCore.Core.Canonical.wordToCanonVal aWord)) →
+          wasmBiRelExecutes contract vm bound minN maxN 0#32 aWord e2 m2
+            (.ok (WrelaCore.Core.Canonical.wordToCanonVal bWord))) ∧
+        (∀ (dirMode : BitVec 32) (argWord : BitVec 64)
+           (entropyBytes : List UInt8) (mem1 mem2 : WasmMem),
+          (dirMode = 0#32 ∨ dirMode = 1#32) →
+          mem1.pages = contract.layout.pages → mem1.bytes.size = contract.layout.memBytes →
+          mem2.pages = contract.layout.pages → mem2.bytes.size = contract.layout.memBytes →
+          MemAgreeOutside contract.layout.secretRegion mem1 mem2 →
+          entropyBytes.length ≤ contract.layout.entropyRegion.len →
+          let inputBytes := encodeU64LE argWord
+          let m1 := preparePrivateMem contract.layout mem1 [] inputBytes entropyBytes
+          let m2 := preparePrivateMem contract.layout mem2 [] inputBytes entropyBytes
+          ∀ ret1 f1 c1 ret2 f2 c2,
+            Wasm.execModule vm.mod contract.entryName [.i32 dirMode, .i32 8#32] m1 contract.fuelLimit =
+              .ok [.i32 ret1] f1 c1 →
+            Wasm.execModule vm.mod contract.entryName [.i32 dirMode, .i32 8#32] m2 contract.fuelLimit =
+              .ok [.i32 ret2] f2 c2 →
+            ret1 = ret2 ∧
+            let (st1, oLen1, eLen1) := unpackFrameRet ret1
+            let (st2, oLen2, eLen2) := unpackFrameRet ret2
+            extractPublicReplyMem contract.layout f1 st1 0 oLen1 eLen1 =
+              extractPublicReplyMem contract.layout f2 st2 0 oLen2 eLen2)
+      | .compose _ => False
+
+/-- **Canonical Wasm Deployment & Budget Compliance Obligation (`WithinBudgetWasmCanon`)**:
+    Strictly binds EVERY field of `dep : CanonDeploy`, `contract : WasmAppContract`, and
+    `bound : CostBound` across ALL `minN ≤ n ≤ maxN` (accounting `call` into `branch` via
+    `WasmCostVec.withinCostBound` and failing closed on unknown/violated `extraConstraints`). -/
+def WithinBudgetWasmCanon
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) : Prop :=
+  dep.checkerVersion = WrelaCore.Core.Canonical.CANON_CHECKER_VERSION ∧
+  dep.target = "wasm_int" ∧
+  dep.memoryMode = .privateMem ∧
+  contract.profile = .wasm_int_private ∧
+  contract.layout.Valid ∧
+  1 ≤ dep.stepBudget.linDen ∧
+  bound.valid ∧
+  minN ≤ maxN ∧
+  contract.layout.memBytes ≤ dep.maxMemBytes ∧
+  dep.maxEffects ≤ WrelaCore.Core.Canonical.CANON_MAX_EFFECTS_PER_STEP ∧
+  WrelaCore.Core.Canonical.behaviorFitsMaxEffects beh dep.maxEffects ∧
+  (∀ n, minN ≤ n → n ≤ maxN →
+    wasmCostWithinBound contract.costBound bound n ∧
+    bound.totalSteps n ≤ dep.stepBudget.toAxisBound.eval n) ∧
+  (∀ kv ∈ dep.extraConstraints, SatisfiesWasmExtraConstraint dep contract none kv)
+
+/-- Fail-closed: `TotalCorrectWasmCanon` strictly rejects `expectedDigest = none`. -/
+theorem totalCorrectWasmCanon_rejects_none_digest
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (rawBytes : List UInt8)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) :
+    ¬ TotalCorrectWasmCanon beh dep contract rawBytes bound minN maxN none := by
+  rintro ⟨_, hEq, _⟩
+  cases hEq
+
+/-- Fail-closed: `TotalCorrectWasmCanon` strictly rejects unsupported `.compose` behaviors. -/
+theorem totalCorrectWasmCanon_rejects_compose
+    (c : WrelaCore.Core.Canonical.CanonCompose)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (rawBytes : List UInt8)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) :
+    ¬ TotalCorrectWasmCanon (.compose c) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, hFalse⟩
+  exact hFalse
+
+/-- Fail-closed: `WithinBudgetWasmCanon` strictly rejects non-`wasm_int` targets. -/
+theorem withinBudgetWasmCanon_rejects_wrong_target
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat)
+    (hNe : dep.target ≠ "wasm_int") :
+    ¬ WithinBudgetWasmCanon beh dep contract bound minN maxN :=
+  fun h => hNe h.2.1
+
+/-- Fail-closed: `WithinBudgetWasmCanon` strictly rejects `.sharedRegions` memory mode. -/
+theorem withinBudgetWasmCanon_rejects_shared_memory
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat)
+    (hShared : dep.memoryMode = .sharedRegions) :
+    ¬ WithinBudgetWasmCanon beh dep contract bound minN maxN := by
+  intro h
+  have hMm := h.2.2.1
+  rw [hShared] at hMm
+  cases hMm
+
+/-- Fail-closed: `WithinBudgetWasmCanon` strictly rejects `checkerVersion ≠ CANON_CHECKER_VERSION`. -/
+theorem withinBudgetWasmCanon_rejects_bad_checker_version
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat)
+    (hBad : dep.checkerVersion ≠ WrelaCore.Core.Canonical.CANON_CHECKER_VERSION) :
+    ¬ WithinBudgetWasmCanon beh dep contract bound minN maxN :=
+  fun h => hBad h.1
+
+/-- Fail-closed: `WithinBudgetWasmCanon` strictly rejects layouts exceeding `dep.maxMemBytes`. -/
+theorem withinBudgetWasmCanon_rejects_oversize_layout
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat)
+    (hOver : dep.maxMemBytes < contract.layout.memBytes) :
+    ¬ WithinBudgetWasmCanon beh dep contract bound minN maxN := by
+  intro h
+  have hLe := h.2.2.2.2.2.2.2.2.1
+  omega
+
+/-- Fail-closed: `WithinBudgetWasmCanon` strictly rejects unknown `extraConstraints`. -/
+theorem withinBudgetWasmCanon_rejects_unknown_extra_constraint
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat)
+    (hExtra : ("unknown_gate", "strict") ∈ dep.extraConstraints) :
+    ¬ WithinBudgetWasmCanon beh dep contract bound minN maxN :=
+  fun h => h.2.2.2.2.2.2.2.2.2.2.2.2 ("unknown_gate", "strict") hExtra
+
+/-- Fail-closed: `WithinBudgetWasmCanon` rejects a zero `CostBound` (`0,0,0,0,0,0,0,0`)
+    whenever ANY axis of `contract.costBound` (including `call`!) is non-zero. -/
+theorem withinBudgetWasmCanon_rejects_zero_cost_when_nonzero_contract
+    (beh : WrelaCore.Core.Canonical.CanonBehavior)
+    (dep : WrelaCore.Core.Canonical.CanonDeploy)
+    (contract : WasmAppContract)
+    (minN maxN : Nat)
+    (hNz : 0 < contract.costBound.alu ∨ 0 < contract.costBound.mem ∨
+           0 < contract.costBound.branch ∨ 0 < contract.costBound.mulDiv ∨
+           0 < contract.costBound.call) :
+    let zeroAxis : WrelaCore.Constitution.AxisBound :=
+      { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 0 }
+    let zeroBound : WrelaCore.Constitution.CostBound :=
+      { alu := zeroAxis, mem := zeroAxis, branch := zeroAxis, mulDiv := zeroAxis }
+    ¬ WithinBudgetWasmCanon beh dep contract zeroBound minN maxN := by
+  intro zeroAxis zeroBound h
+  have hMinLeMax := h.2.2.2.2.2.2.2.1
+  have hAtMin := (h.2.2.2.2.2.2.2.2.2.2.2.1 minN (Nat.le_refl minN) hMinLeMax).1
+  unfold wasmCostWithinBound wasmCostToCoreCostVec WrelaCore.Isa.Rv64.CostVec.le at hAtMin
+  have hCeil0 : WrelaCore.Semantics.ceilDiv 0 1 = 0 := rfl
+  simp only [WrelaCore.Constitution.CostBound.eval, WrelaCore.Constitution.AxisBound.eval,
+             zeroBound, zeroAxis, Nat.zero_mul, Nat.add_zero, hCeil0] at hAtMin
+  rcases hAtMin with ⟨hA, hM, hB, hD⟩
+  rcases hNz with h1 | h2 | h3 | h4 | h5 <;> omega
 
 /-! ## 5. Separate Restricted Fixed Frame-Adapter Profile (`WasmFrameAdapterProfile`) -/
 

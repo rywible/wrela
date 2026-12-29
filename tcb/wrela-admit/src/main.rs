@@ -1370,7 +1370,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             WASM_CHALLENGE_DEF_NAMES,
             WASM_CHALLENGE_THEOREM_NAMES,
             true,
-            Some(&["WrelaTargets.Isa.WasmTarget.TotalCorrectWasmPrivate"]),
+            Some(&["WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon"]),
             ChallengeCheck::WasmApp {
                 beh: &verified.behavior,
                 dep,
@@ -1384,13 +1384,10 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         let wall_ms = t0.elapsed().as_millis() as u64;
         if art.target_cone_id.is_empty()
-            || !art
-                .target_modules
-                .iter()
-                .any(|m| m == "WrelaTargets.Isa.WasmTarget")
+            || !wrela_admit::cas::has_required_wasm_target_modules(&art.target_modules)
         {
             return Err(
-                "wasm_int admission must bind non-empty target_cone_id covering WrelaTargets.Isa.WasmTarget"
+                "wasm_int admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget"
                     .into(),
             );
         }
@@ -1790,13 +1787,10 @@ fn cmd_admit_adapter(args: &[String]) -> Result<(), String> {
     let wall_ms = t0.elapsed().as_millis() as u64;
     check_kid_unchanged(&root, kid)?;
     if art.target_cone_id.is_empty()
-        || !art
-            .target_modules
-            .iter()
-            .any(|m| m == "WrelaTargets.Isa.WasmTarget")
+        || !wrela_admit::cas::has_required_wasm_target_modules(&art.target_modules)
     {
         return Err(
-            "adapter admission must bind non-empty target_cone_id covering WrelaTargets.Isa.WasmTarget"
+            "adapter admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget"
                 .into(),
         );
     }

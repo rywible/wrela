@@ -399,6 +399,116 @@ fn cas_coexistence_raw_wasm_load_adapter_verify_and_target_cone_tamper_isolation
         .unwrap();
     assert_eq!(sel_r.selected.receipt_id, rv_rid);
 
+    // 2b. Compile-time-safe VerifiedPayload accessors & resolve_verified_app_binary coexistence:
+    //     wasm_int was inserted & promoted active LAST on the SAME BehaviorId, yet
+    //     resolve_verified_app_binary MUST select the compatible RV64 receipt (never Wasm!).
+    let resolved_rv = cas
+        .resolve_verified_app_binary(bid, None, kid, Some(&root))
+        .expect("resolve_verified_app_binary must filter to compatible rv64im receipt");
+    assert_eq!(resolved_rv.receipt.receipt_id, rv_rid);
+    assert!(!resolved_rv.is_wasm());
+    assert_eq!(resolved_rv.rv64_words().unwrap(), &rv64_words);
+    assert_eq!(
+        resolved_rv.rv64_profile().unwrap(),
+        wrela_admit::elf::Rv64ElfProfile::Standard64k
+    );
+    assert!(
+        resolved_rv.wasm_bytes().is_err(),
+        "RV64 executable must fail closed on wasm_bytes()"
+    );
+
+    let loaded_wasm_exec = cas
+        .select_and_load_verified_executable(
+            bid,
+            &SelectionConstraints {
+                target_name: Some("wasm_int".into()),
+                ..Default::default()
+            },
+            None,
+            kid,
+            Some(&root),
+        )
+        .unwrap();
+    assert!(loaded_wasm_exec.is_wasm());
+    assert_eq!(
+        loaded_wasm_exec.wasm_bytes().unwrap(),
+        smoke_bytes.as_slice()
+    );
+    assert!(
+        loaded_wasm_exec.rv64_words().is_err(),
+        "Wasm executable must fail closed on rv64_words()"
+    );
+    assert!(
+        loaded_wasm_exec.rv64_profile().is_err(),
+        "Wasm executable must fail closed on rv64_profile()"
+    );
+
+    // 2c. When ONLY a wasm_int receipt exists under a BehaviorId, resolve_verified_app_binary
+    //     MUST fail closed with a clean compatibility error (never returning empty RV64 words!).
+    let wasm_only_bid = BehaviorId::new(sha256(b"wasm_only_behavior"));
+    let mut wasm_only_body = wasm_receipt.body.clone();
+    wasm_only_body.behavior_id = Some(wasm_only_bid);
+    let wasm_only_rcpt = AdmissionReceipt::new(wasm_only_body, ReceiptTelemetry::now(1));
+    let wasm_only_rid = put_receipt(&cas, &wasm_only_rcpt);
+    let mut wasm_only_idx = CandidateIndex::new(wasm_only_bid);
+    let wasm_only_e = wasm_only_rcpt
+        .body
+        .to_candidate_index_entry(wasm_only_rid)
+        .unwrap();
+    wasm_only_idx.insert_candidate(wasm_only_e.clone());
+    wasm_only_idx.set_active(&wasm_only_e);
+    let wasm_only_idx_d = put_obj(
+        &cas,
+        &wasm_only_idx.to_json().to_canonical_string().into_bytes(),
+    );
+    write_head(
+        &cas,
+        &HeadSlot::Candidates(wasm_only_bid),
+        wasm_only_idx_d,
+        None,
+        kid,
+        wasm_cone,
+        "wasm only index",
+    );
+    let mut wasm_only_arch = MapElitesArchive::new();
+    wasm_only_arch.record(
+        wasm_only_rcpt.body.niche,
+        wasm_only_rcpt.body.to_candidate_metrics(wasm_only_rid),
+    );
+    let wasm_only_arch_d = put_obj(
+        &cas,
+        &wasm_only_arch.to_json().to_canonical_string().into_bytes(),
+    );
+    write_head(
+        &cas,
+        &HeadSlot::Archive(wasm_only_bid),
+        wasm_only_arch_d,
+        None,
+        kid,
+        TargetConeId::empty(),
+        "wasm only archive",
+    );
+    let wasm_only_err = cas
+        .resolve_verified_app_binary(wasm_only_bid, None, kid, Some(&root))
+        .expect_err("resolve_verified_app_binary MUST fail closed when only wasm_int exists");
+    assert!(
+        matches!(wasm_only_err, CasError::SelectionFailed { .. }),
+        "expected SelectionFailed compatibility error, got: {wasm_only_err}"
+    );
+    assert!(
+        wasm_only_err.to_string().contains("wasm32")
+            || wasm_only_err.to_string().contains("host does not support"),
+        "unexpected compatibility error message: {wasm_only_err}"
+    );
+
+    // 2d. target_modules missing WrelaTargets.Isa.Wasm MUST be rejected fail-closed!
+    let mut missing_wasm_mod = wasm_receipt.body.clone();
+    missing_wasm_mod.target_modules = vec!["WrelaTargets.Isa.WasmTarget".to_string()];
+    assert!(
+        missing_wasm_mod.validate_for_admission().is_err(),
+        "Wasm receipt missing WrelaTargets.Isa.Wasm in target_modules must fail validation"
+    );
+
     // 3. Separate adapter verification succeeds for exact digest and fails closed for wrong digest.
     let verified_adp = cas
         .verify_adapter_head(adapter_digest, kid, Some(&root))
@@ -714,6 +824,180 @@ fn live_six_kernel_wasm_smoke_adapter_coexistence_and_negative_gates() {
         .output()
         .unwrap();
     assert!(!bad_adp_res.status.success());
+    assert!(!neg_cas.exists());
+
+    //    (d) LIVE ADVERSARIAL REGRESSION #1: Mismatched canonical spec (`sub_u64` instead of `add_u64`)
+    //        MUST fail closed with 0 CAS leaks!
+    let sub_beh = CanonBehavior::Pure(CanonPure {
+        name: "sub_u64".into(),
+        params: vec![
+            CanonParam {
+                name: "a".into(),
+                ty: CanonType::U64,
+            },
+            CanonParam {
+                name: "b".into(),
+                ty: CanonType::U64,
+            },
+        ],
+        ret_ty: CanonType::U64,
+        dom: CanonExpr::BinOp {
+            op: CanonBinOp::Ge,
+            lhs: Box::new(CanonExpr::Var("a".into())),
+            rhs: Box::new(CanonExpr::Var("b".into())),
+        },
+        accept: CanonExpr::BoolLit(true),
+        ensure: CanonExpr::BinOp {
+            op: CanonBinOp::Eq,
+            lhs: Box::new(CanonExpr::Var("result".into())),
+            rhs: Box::new(CanonExpr::BinOp {
+                op: CanonBinOp::Sub,
+                lhs: Box::new(CanonExpr::Var("a".into())),
+                rhs: Box::new(CanonExpr::Var("b".into())),
+            }),
+        },
+        tie: CanonTiePolicy::Any,
+    });
+    let sub_spec_src = "canonical pure sub_u64(a: U64, b: U64) -> U64 {\n  dom (a >= b);\n  accept iff true;\n  ensure (result == (a - b));\n  tie any;\n}\ndeploy {\n  checker_version 1;\n  target wasm_int;\n  budget steps <= 0 / 1 * n + 0 * log2(n) + 0 * n ^ 2 + 64;\n  max_effects <= 0;\n  max_mem_bytes <= 2359296;\n  memory_mode private;\n}\n";
+    let sub_beh_tlv = encode_beh_tlv(&sub_beh);
+    let sub_bid = compute_behavior_id(&defaults, &sub_beh_tlv, &[]);
+    let sub_did = compute_deploy_id(sub_bid, &dep_tlv);
+    let sub_spec_p = dir.join("sub_u64.wrela");
+    let sub_beh_p = dir.join("sub_beh.tlv");
+    fs::write(&sub_spec_p, sub_spec_src).unwrap();
+    fs::write(&sub_beh_p, &sub_beh_tlv).unwrap();
+    let mismatch_res = Command::new(admit_bin)
+        .args([
+            "admit",
+            "--spec",
+            sub_spec_p.to_str().unwrap(),
+            "--behavior-tlv",
+            sub_beh_p.to_str().unwrap(),
+            "--deploy-tlv",
+            dep_p.to_str().unwrap(),
+            "--bin",
+            smoke_wasm.to_str().unwrap(),
+            "--target",
+            "wasm_int",
+            "--cost",
+            &cost_csv,
+            "--challenge-lean",
+            smoke_ch.to_str().unwrap(),
+            "--solution-lean",
+            smoke_sol.to_str().unwrap(),
+            "--behavior-id",
+            &sub_bid.to_hex(),
+            "--deploy-id",
+            &sub_did.to_hex(),
+            "--cas",
+            neg_cas.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !mismatch_res.status.success(),
+        "mismatched sub_u64 spec MUST fail closed!"
+    );
+    assert!(!neg_cas.exists());
+
+    //    (e) LIVE ADVERSARIAL REGRESSION #2: Forged disconnected Challenge.lean defining dummy
+    //        `candidateSpec { ExpectedResult := True, SecretIsolationRequired := false }`
+    //        MUST fail closed with 0 CAS leaks!
+    let forged_ch = dir.join("forged_disconnected_challenge.lean");
+    let forged_sol = dir.join("forged_disconnected_solution.lean");
+    let forged_ch_src = format!(
+        "{}\n\
+def candidateSpec : WrelaTargets.Isa.WasmTarget.WasmPrivateBehavior :=\n\
+  {{ InputDomain := fun _ _ _ => True, modeArg := fun _ _ => 0#32, inLenArg := fun _ _ => 0#32,\n\
+    ExpectedResult := fun _ _ _ _ _ _ _ => True, SecretIsolationRequired := false }}\n",
+        fs::read_to_string(&smoke_ch)
+            .unwrap()
+            .replace("TotalCorrectWasmCanon", "TotalCorrectWasmPrivate")
+            .replace("WithinBudgetWasmCanon", "WithinBudgetWasmPrivate")
+    );
+    fs::write(&forged_ch, &forged_ch_src).unwrap();
+    fs::write(&forged_sol, &forged_ch_src).unwrap();
+    let forged_res = Command::new(admit_bin)
+        .args([
+            "admit",
+            "--spec",
+            smoke_spec.to_str().unwrap(),
+            "--behavior-tlv",
+            beh_p.to_str().unwrap(),
+            "--deploy-tlv",
+            dep_p.to_str().unwrap(),
+            "--bin",
+            smoke_wasm.to_str().unwrap(),
+            "--target",
+            "wasm_int",
+            "--cost",
+            &cost_csv,
+            "--challenge-lean",
+            forged_ch.to_str().unwrap(),
+            "--solution-lean",
+            forged_sol.to_str().unwrap(),
+            "--behavior-id",
+            &bid.to_hex(),
+            "--deploy-id",
+            &did.to_hex(),
+            "--cas",
+            neg_cas.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !forged_res.status.success(),
+        "forged disconnected candidateSpec Challenge.lean MUST fail closed!"
+    );
+    assert!(!neg_cas.exists());
+
+    //    (f) LIVE ADVERSARIAL REGRESSION #3: Cheated `--cost 0,0,0,0,0,0,0,0` MUST fail closed with 0 CAS leaks!
+    let zero_cost_csv = CostBound::from_linear(0, 0, 0, 0, 0, 0, 0, 0).to_csv();
+    let zero_cost_ch = dir.join("zero_cost_challenge.lean");
+    let zero_cost_ch_src = fs::read_to_string(&smoke_ch)
+        .unwrap()
+        .replace("constVal := 11", "constVal := 0")
+        .replace("constVal := 3", "constVal := 0")
+        .replace("constVal := 2", "constVal := 0");
+    fs::write(&zero_cost_ch, &zero_cost_ch_src).unwrap();
+    let zero_cost_res = Command::new(admit_bin)
+        .args([
+            "admit",
+            "--spec",
+            smoke_spec.to_str().unwrap(),
+            "--behavior-tlv",
+            beh_p.to_str().unwrap(),
+            "--deploy-tlv",
+            dep_p.to_str().unwrap(),
+            "--bin",
+            smoke_wasm.to_str().unwrap(),
+            "--target",
+            "wasm_int",
+            "--cost",
+            &zero_cost_csv,
+            "--challenge-lean",
+            zero_cost_ch.to_str().unwrap(),
+            "--solution-lean",
+            smoke_sol.to_str().unwrap(),
+            "--behavior-id",
+            &bid.to_hex(),
+            "--deploy-id",
+            &did.to_hex(),
+            "--cas",
+            neg_cas.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !zero_cost_res.status.success(),
+        "cheated zero --cost 0,0,0,0,0,0,0,0 MUST fail closed!"
+    );
     assert!(!neg_cas.exists());
 
     // 4. Verify live CAS loads the exact admitted raw bytes cleanly.

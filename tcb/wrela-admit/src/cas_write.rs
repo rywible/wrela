@@ -713,11 +713,7 @@ pub fn admit_verified_adapter(
     if r.body.kind != ReceiptKind::AdapterAdmission
         || r.body.checker_mode != "root"
         || r.body.target_cone_id.is_empty()
-        || !r
-            .body
-            .target_modules
-            .iter()
-            .any(|m| m == "WrelaTargets.Isa.WasmTarget")
+        || !wrela_admit::cas::has_required_wasm_target_modules(&r.body.target_modules)
         || r.body.challenge_export_digest.is_none()
         || r.body.proof_export_digest.is_none()
     {
