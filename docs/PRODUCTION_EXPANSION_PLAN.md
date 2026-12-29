@@ -470,8 +470,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** PX-24. **Owners:** `runtime/wrela-serve-core/`, `tooling/wrela-cli/`, runtime and ABI tests. Use actual smoke receipts while PX-25 builds.
 
-- [ ] Dispatch through checked RV64/QEMU or Wasm/Wasmtime runtime policies, never by extension. Replace fixed-argument assumptions where variable-length frames are required. Pin launch dependencies, enforce sandbox and frame bounds, protect secrets, handle traps/timeouts without partial commits and preserve outbox/capability rules. Keep public errors and logs secret-free.
-- [ ] **Live:** execute real TCP transactions and a bounded effect through each runner. Exercise malformed responses, wrong target, incompatible host, missing engine and abrupt process restart. Confirm fail-closed execution, no unverified fallback, no skipped effects or secret canary bytes, and no primary-path dependency on sidecars. Measure cold start and 100-event steady state separately.
+- [x] Dispatch through checked RV64/QEMU or Wasm/Wasmtime runtime policies, never by extension. Replace fixed-argument assumptions where variable-length frames are required. Pin launch dependencies, enforce sandbox and frame bounds, protect secrets, handle traps/timeouts without partial commits and preserve outbox/capability rules. Keep public errors and logs secret-free.
+- [x] **Live:** execute real TCP transactions and a bounded effect through each runner. Exercise malformed responses, wrong target, incompatible host, missing engine and abrupt process restart. Confirm fail-closed execution, no unverified fallback, no skipped effects or secret canary bytes, and no primary-path dependency on sidecars. Measure cold start and 100-event steady state separately.
 
 ### PX-27 · Demonstrate interchange, recovery and deterministic DST
 
