@@ -11,6 +11,7 @@ pub mod cmd_checkpoint;
 pub mod cmd_distill;
 pub mod cmd_intent;
 pub mod cmd_lifecycle;
+pub mod cmd_resident;
 pub mod compiler_exec;
 
 use std::collections::BTreeSet;
@@ -85,6 +86,7 @@ use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
 use crate::cmd_lifecycle::{
     cmd_admit_compiler, extended_spec_kind_str, spec_ext_meta_to_json, validate_stage2_cost_ceiling,
 };
+use crate::cmd_resident::cmd_resident;
 use crate::compiler_exec::{canonicalize_or_abs, cmd_compile, cmd_eval_compiler};
 
 pub const DIFF_RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -122,6 +124,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "run" => cmd_run(rest),
         "serve" => cmd_serve(rest),
         "checkpoint" => cmd_checkpoint(rest),
+        "resident" => cmd_resident(rest),
         "dst" => dst_cmd_entry(rest),
         "obs" => cmd_obs(rest),
         "eval-bin" => cmd_eval_bin(rest),
