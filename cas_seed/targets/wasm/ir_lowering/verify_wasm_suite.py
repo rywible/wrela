@@ -194,9 +194,10 @@ CANON_STATE_BASE = 0x001000
 CANON_INPUT_BASE = 0x002000
 CANON_OUTPUT_BASE = 0x104000
 CANON_EFFECT_BASE = 0x206000
-CANON_SECRET_BASE = 0x207000
-CANON_SECRET_LEN = 4096
+CANON_SECRET_BASE = 0x20E000
+CANON_SECRET_LEN = 0x004000
 SECRET_SENTINEL = bytes([(0xA5 ^ ((i * 37 + 13) & 0xFF)) for i in range(64)])
+assert len(SECRET_SENTINEL) <= CANON_SECRET_LEN
 
 MASK64 = (1 << 64) - 1
 MASK32 = (1 << 32) - 1
@@ -1198,10 +1199,14 @@ const CANON_STATE_BASE = 0x001000;
 const CANON_INPUT_BASE = 0x002000;
 const CANON_OUTPUT_BASE = 0x104000;
 const CANON_EFFECT_BASE = 0x206000;
-const CANON_SECRET_BASE = 0x207000;
+const CANON_SECRET_BASE = 0x20E000;
+const CANON_SECRET_LEN = 0x004000;
 
 const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
 const secretBytes = Buffer.from(payload.secret_hex, 'hex');
+if (secretBytes.length > CANON_SECRET_LEN) {
+  throw new Error(`secret sentinel length ${secretBytes.length} exceeds CANON_SECRET_LEN ${CANON_SECRET_LEN}`);
+}
 const modCache = new Map();
 function getMod(p) {
   let m = modCache.get(p);
@@ -2044,6 +2049,20 @@ def run_live_cas_admission_and_execution(
         ("omitted_div_guard", omitted_div_path, fx_by_name["search_argmin"]),
         ("unauthorized_release", unauth_path, fx_by_name["seats_bitset"]),
     ]
+    cli_error_markers = (
+        "usage:",
+        "unknown flag",
+        "no such file",
+        "unexpected argument",
+        "unexpected token",
+    )
+    proof_rejection_markers = (
+        "expecteddigest",
+        "candidate_bytes_exact",
+        "does not match exact --bin",
+        "comparator",
+        "proof",
+    )
     for neg_name, neg_bin, fx in neg_specs:
         snap_before = _snapshot_cas(cas_dir)
         t_n0 = time.monotonic()
@@ -2068,15 +2087,36 @@ def run_live_cas_admission_and_execution(
             check=False,
         )
         dt_neg = round(time.monotonic() - t_n0, 3)
+        combined = f"{p_neg.stderr}\n{p_neg.stdout}"
+        combined_lower = combined.lower()
         assert p_neg.returncode != 0, f"NEGATIVE GATE FAILED: {neg_name} was unexpectedly admitted!"
+        assert p_neg.returncode != 2, (
+            f"NEGATIVE GATE FAILED: {neg_name} failed with CLI/usage exit code 2!\n{combined[:600]}"
+        )
+        matched_cli = [m for m in cli_error_markers if m in combined_lower]
+        assert not matched_cli, (
+            f"NEGATIVE GATE FAILED: {neg_name} hit generic CLI/usage/IO failure ({matched_cli})!\n"
+            f"{combined[:600]}"
+        )
+        matched_marker = next((m for m in proof_rejection_markers if m in combined_lower), None)
+        assert matched_marker is not None, (
+            f"NEGATIVE GATE FAILED: {neg_name} rejected without genuine comparator/digest/proof "
+            f"diagnostic (rc={p_neg.returncode})!\n{combined[:600]}"
+        )
+        idx = combined_lower.find(matched_marker)
+        matched_diagnostic = combined[idx : idx + len(matched_marker)]
         snap_after = _snapshot_cas(cas_dir)
         assert snap_after == snap_before, f"CAS LEAK after {neg_name} rejection!"
-        reason = (p_neg.stderr.strip() or p_neg.stdout.strip()).splitlines()[0][:240]
+        reason = next(
+            (ln.strip() for ln in combined.splitlines() if matched_marker in ln.lower()),
+            (p_neg.stderr.strip() or p_neg.stdout.strip()).splitlines()[0],
+        )[:240]
         negative_results.append(
             {
                 "case": neg_name,
                 "rejected": True,
                 "exit_code": p_neg.returncode,
+                "matched_diagnostic": matched_diagnostic,
                 "reason": reason,
                 "cas_leaks": 0,
                 "seconds": dt_neg,
