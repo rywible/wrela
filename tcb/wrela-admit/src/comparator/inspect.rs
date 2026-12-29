@@ -8,9 +8,9 @@ use super::{
 use crate::challenge::{PERMITTED_AXIOMS, format_words_lean_list};
 use crate::lex_roundtrip::VerifiedSpec;
 use crate::spec_bind::{
-    lean_cost_bound, lean_v4_behavior, lean_v4_deploy, lean_v4_is_empty_list, lean_v4_nat,
-    lean_words_list, verify_lift_deploy_budget_empty, verify_v2_challenge_spec,
-    verify_v3_challenge_spec,
+    lean_cost_bound, lean_v4_behavior, lean_v4_bytes, lean_v4_deploy, lean_v4_import_pins,
+    lean_v4_is_empty_list, lean_v4_nat, lean_words_list, verify_lift_deploy_budget_empty,
+    verify_v2_challenge_spec, verify_v3_challenge_spec,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
@@ -966,6 +966,136 @@ pub fn validate_v4_admit_challenge_source(
     }
     Ok(())
 }
+#[derive(Clone, Copy)]
+pub(crate) struct AuthoredV4Binding<'a> {
+    pub authored_bytes: &'a [u8],
+    pub import_pins: &'a [(String, Vec<u8>)],
+    pub canon_bytes: &'a [u8],
+    pub beh_tlv: &'a [u8],
+    pub dep_tlv: &'a [u8],
+}
+pub fn validate_v4_authored_admit_challenge_source(
+    ch_lean: &str,
+    words: &[u32],
+    cost: &CostBound,
+) -> Result<(), ComparatorError> {
+    let d = parse_strict_challenge_decls(
+        ch_lean,
+        &[
+            ("def", "canonicalBehavior"),
+            ("def", "canonicalDeploy"),
+            ("def", "authoredBytes"),
+            ("def", "importPins"),
+            ("def", "canonBytes"),
+            ("def", "behTlv"),
+            ("def", "depTlv"),
+            ("def", "elabWitness"),
+            ("def", "candidateWords"),
+            ("def", "candidateCostBound"),
+            ("theorem", "candidate_words_exact"),
+            ("theorem", "candidate_cost_exact"),
+            ("theorem", "candidate_total_correct"),
+            ("theorem", "candidate_budget_ok"),
+            ("theorem", "spec_non_vacuous"),
+            ("theorem", "authored_elaboration_sound"),
+        ],
+    )?;
+    for &(nm, expected_ty) in &[
+        (
+            "canonicalBehavior",
+            "WrelaCore.Core.CanonicalV4.CanonV4Behavior",
+        ),
+        (
+            "canonicalDeploy",
+            "WrelaCore.Core.CanonicalV4.CanonV4Deploy",
+        ),
+        ("authoredBytes", "List UInt8"),
+        ("importPins", "List (String × List UInt8)"),
+        ("canonBytes", "List UInt8"),
+        ("behTlv", "List UInt8"),
+        ("depTlv", "List UInt8"),
+        (
+            "elabWitness",
+            "WrelaCore.Core.ElaborationWitness.ElabWitness",
+        ),
+    ] {
+        let got_ty = norm_ws(&d[nm].0);
+        let ok_ty = got_ty == expected_ty
+            || (nm == "importPins" && got_ty == "List (Prod String (List UInt8))");
+        if !ok_ty {
+            return Err(ComparatorError::InvalidInput(format!(
+                "authored v4 Challenge.lean '{nm}' must have type {expected_ty}, got '{got_ty}'"
+            )));
+        }
+        if has_id(&strip_lean_comments_ex(&d[nm].1, true, true)?, "sorry") {
+            return Err(ComparatorError::InvalidInput(format!(
+                "authored v4 Challenge.lean '{nm}' forbids 'sorry' in body"
+            )));
+        }
+    }
+    check_words_cost(
+        &d,
+        "candidateWords",
+        "candidateCostBound",
+        "candidate_words_exact",
+        "candidate_cost_exact",
+        words,
+        cost,
+    )?;
+    let ((tc_t, tc_b), (bg_t, bg_b), (nv_t, nv_b), (el_t, el_b)) = (
+        &d["candidate_total_correct"],
+        &d["candidate_budget_ok"],
+        &d["spec_non_vacuous"],
+        &d["authored_elaboration_sound"],
+    );
+    if !is_sorry_body(tc_b) || !is_sorry_body(bg_b) || !is_sorry_body(nv_b) || !is_sorry_body(el_b)
+    {
+        return Err(ComparatorError::InvalidInput(
+            "authored v4 Challenge.lean theorems must have body ':= sorry'".into(),
+        ));
+    }
+    if !starts_pred(tc_t, "WrelaCore.Core.CanonicalV4.TotalCorrectV4Rv64")
+        || !has_id(tc_t, "canonicalBehavior")
+        || !has_id(tc_t, "candidateWords")
+        || !has_id(tc_t, "candidateCostBound")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "authored v4 Challenge.lean candidate_total_correct malformed".into(),
+        ));
+    }
+    if !starts_pred(bg_t, "WrelaCore.Core.CanonicalV4.WithinBudgetV4Rv64")
+        || !has_id(bg_t, "canonicalBehavior")
+        || !has_id(bg_t, "canonicalDeploy")
+        || !has_id(bg_t, "candidateWords")
+        || !has_id(bg_t, "candidateCostBound")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "authored v4 Challenge.lean candidate_budget_ok malformed".into(),
+        ));
+    }
+    if !starts_pred(nv_t, "WrelaCore.Core.CanonicalV4.NonVacuousV4")
+        || !has_id(nv_t, "canonicalBehavior")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "authored v4 Challenge.lean spec_non_vacuous malformed".into(),
+        ));
+    }
+    if !starts_pred(
+        el_t,
+        "WrelaCore.Core.ElaborationWitness.AuthoredElaborationSound",
+    ) || !has_id(el_t, "authoredBytes")
+        || !has_id(el_t, "importPins")
+        || !has_id(el_t, "canonBytes")
+        || !has_id(el_t, "behTlv")
+        || !has_id(el_t, "depTlv")
+        || !has_id(el_t, "elabWitness")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "authored v4 Challenge.lean authored_elaboration_sound must apply WrelaCore.Core.ElaborationWitness.AuthoredElaborationSound to (authoredBytes, importPins, canonBytes, behTlv, depTlv, elabWitness)".into(),
+        ));
+    }
+    Ok(())
+}
 pub fn validate_lift_challenge_source(
     ch_lean: &str,
     words: &[u32],
@@ -1803,6 +1933,7 @@ pub(crate) fn verify_app_challenge_export(
     }
     Ok(())
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_v4_challenge_export(
     ch_export: &[u8],
     beh: &CanonV4Behavior,
@@ -1811,6 +1942,7 @@ pub(crate) fn verify_v4_challenge_export(
     cost: &CostBound,
     min_n: u64,
     max_n: u64,
+    authored: Option<&AuthoredV4Binding<'_>>,
 ) -> Result<(), ComparatorError> {
     let g = parse_export_ndjson_graph(ch_export, false)?;
     expect_arg_const(
@@ -1947,6 +2079,85 @@ pub(crate) fn verify_v4_challenge_export(
             "exported Challenge 'spec_non_vacuous' must use empty childMap for standalone v4"
                 .into(),
         ));
+    }
+    if let Some(auth) = authored {
+        let el = expect_spine(
+            &g,
+            decl_ty(&g, "authored_elaboration_sound")?,
+            "authored_elaboration_sound",
+            "WrelaCore.Core.ElaborationWitness.AuthoredElaborationSound",
+            6,
+        )?;
+        expect_arg_const(
+            &g,
+            el[0],
+            "authored_elaboration_sound(authoredSrc)",
+            "authoredBytes",
+        )?;
+        expect_arg_const(
+            &g,
+            el[1],
+            "authored_elaboration_sound(importPins)",
+            "importPins",
+        )?;
+        expect_arg_const(
+            &g,
+            el[2],
+            "authored_elaboration_sound(canonSrc)",
+            "canonBytes",
+        )?;
+        expect_arg_const(&g, el[3], "authored_elaboration_sound(behTlv)", "behTlv")?;
+        expect_arg_const(&g, el[4], "authored_elaboration_sound(depTlv)", "depTlv")?;
+        expect_arg_const(
+            &g,
+            el[5],
+            "authored_elaboration_sound(witness)",
+            "elabWitness",
+        )?;
+        expect_arg_const(
+            &g,
+            decl_ty(&g, "elabWitness")?,
+            "elabWitness(type)",
+            "WrelaCore.Core.ElaborationWitness.ElabWitness",
+        )?;
+        let got_authored = lean_v4_bytes(&g, decl_val(&g, "authoredBytes")?)
+            .map_err(ComparatorError::InvalidInput)?;
+        if got_authored.as_slice() != auth.authored_bytes {
+            return Err(ComparatorError::InvalidInput(
+                "exported Challenge 'authoredBytes' does not match exact --authored-spec bytes"
+                    .into(),
+            ));
+        }
+        let got_pins = lean_v4_import_pins(&g, decl_val(&g, "importPins")?)
+            .map_err(ComparatorError::InvalidInput)?;
+        if got_pins.as_slice() != auth.import_pins {
+            return Err(ComparatorError::InvalidInput(
+                "exported Challenge 'importPins' does not match exact verified --import-src pins"
+                    .into(),
+            ));
+        }
+        let got_canon = lean_v4_bytes(&g, decl_val(&g, "canonBytes")?)
+            .map_err(ComparatorError::InvalidInput)?;
+        if got_canon.as_slice() != auth.canon_bytes {
+            return Err(ComparatorError::InvalidInput(
+                "exported Challenge 'canonBytes' does not match exact --spec canonical bytes"
+                    .into(),
+            ));
+        }
+        let got_beh =
+            lean_v4_bytes(&g, decl_val(&g, "behTlv")?).map_err(ComparatorError::InvalidInput)?;
+        if got_beh.as_slice() != auth.beh_tlv {
+            return Err(ComparatorError::InvalidInput(
+                "exported Challenge 'behTlv' does not match exact --behavior-tlv bytes".into(),
+            ));
+        }
+        let got_dep =
+            lean_v4_bytes(&g, decl_val(&g, "depTlv")?).map_err(ComparatorError::InvalidInput)?;
+        if got_dep.as_slice() != auth.dep_tlv {
+            return Err(ComparatorError::InvalidInput(
+                "exported Challenge 'depTlv' does not match exact --deploy-tlv bytes".into(),
+            ));
+        }
     }
     Ok(())
 }

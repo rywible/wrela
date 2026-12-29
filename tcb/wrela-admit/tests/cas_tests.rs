@@ -243,6 +243,7 @@ fn make_app_receipt_with_cone(
         kernel_names: six_kernels(),
         source_authority: None,
         checker_version: None,
+        authored_provenance: None,
     };
     (
         AdmissionReceipt::new(body, ReceiptTelemetry::now(12)),
@@ -583,6 +584,7 @@ fn bare_rel_atomic_write_stdlib_validation_and_compiler_transitive_trust() {
                 kernel_names: six_kernels(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(1),
         );
@@ -635,6 +637,7 @@ fn bare_rel_atomic_write_stdlib_validation_and_compiler_transitive_trust() {
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );

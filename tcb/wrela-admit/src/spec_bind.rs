@@ -5214,3 +5214,98 @@ pub fn lean_v4_nat(g: &ParsedExportGraph, eid: u64) -> Result<u64, String> {
 pub fn lean_v4_is_empty_list(g: &ParsedExportGraph, eid: u64) -> Result<bool, String> {
     Ok(lean_list(g, eid)?.is_empty())
 }
+
+fn lean_u8(g: &ParsedExportGraph, eid: u64) -> Result<u8, String> {
+    let (s, a) = sp_any(g, eid)?;
+    if seg_eq(&s, "UInt8.ofNat") && a.len() == 1 {
+        let n = lean_nat(g, a[0])?;
+        u8::try_from(n).map_err(|_| format!("UInt8.ofNat overflow: {n}"))
+    } else if seg_eq(&s, "OfNat.ofNat") && a.len() == 3 && expr_is_const(g, a[0], "UInt8") {
+        let n = lean_nat(g, a[1])?;
+        let ia = sp_eq(g, a[2], "UInt8.instOfNat", 1)?;
+        if lean_nat(g, ia[0])? != n {
+            return Err("UInt8.instOfNat mismatch".into());
+        }
+        u8::try_from(n).map_err(|_| format!("UInt8 OfNat overflow: {n}"))
+    } else if seg_eq(&s, "UInt8.mk") && a.len() == 1 {
+        let (bs, ba) = sp_any(g, a[0])?;
+        if seg_eq(&bs, "BitVec.ofNat") && ba.len() == 2 && lean_nat(g, ba[0])? == 8 {
+            let n = lean_nat(g, ba[1])?;
+            u8::try_from(n).map_err(|_| format!("UInt8.mk overflow: {n}"))
+        } else {
+            Err(format!("invalid UInt8.mk inner '{}'", bs.join(".")))
+        }
+    } else {
+        Err(format!("invalid UInt8 term '{}'", s.join(".")))
+    }
+}
+
+/// Decodes a Lean `List UInt8` term from `Challenge.ndjson`: accepts either
+/// `WrelaCore.Grammar.asciiBytes <StrLit>` (compact single-node ASCII literal) or an explicit
+/// `List UInt8` cons-chain up to `CANON_V4_MAX_BYTES`.
+pub fn lean_v4_bytes(g: &ParsedExportGraph, mut eid: u64) -> Result<Vec<u8>, String> {
+    let (s, a) = sp_any(g, eid)?;
+    if seg_eq(&s, "WrelaCore.Grammar.asciiBytes") && a.len() == 1 {
+        let raw = lean_str(g, a[0])?;
+        if !raw.is_ascii() {
+            return Err("WrelaCore.Grammar.asciiBytes argument must be valid ASCII".into());
+        }
+        if raw.len() > wrela_admit::canon_v4_roundtrip::CANON_V4_MAX_BYTES {
+            return Err("WrelaCore.Grammar.asciiBytes exceeds CANON_V4_MAX_BYTES".into());
+        }
+        return Ok(raw.as_bytes().to_vec());
+    }
+    if seg_eq(&s, "WrelaCore.Core.ElaborationWitness.hexBytes") && a.len() == 1 {
+        let raw = lean_str(g, a[0])?;
+        let bs = raw.as_bytes();
+        if !bs.len().is_multiple_of(2)
+            || bs.len() / 2 > wrela_admit::canon_v4_roundtrip::CANON_V4_MAX_BYTES
+        {
+            return Err("hexBytes argument has invalid length".into());
+        }
+        let nib = |b: u8| -> Result<u8, String> {
+            match b {
+                b'0'..=b'9' => Ok(b - b'0'),
+                b'a'..=b'f' => Ok(b - b'a' + 10),
+                _ => Err(format!("invalid lowercase hex byte 0x{b:02x} in hexBytes")),
+            }
+        };
+        let mut out = Vec::with_capacity(bs.len() / 2);
+        for chunk in bs.as_chunks::<2>().0 {
+            out.push((nib(chunk[0])? << 4) | nib(chunk[1])?);
+        }
+        return Ok(out);
+    }
+    let mut out = Vec::new();
+    let max_b = wrela_admit::canon_v4_roundtrip::CANON_V4_MAX_BYTES;
+    loop {
+        let (ls, la) = sp_any(g, eid)?;
+        if seg_eq(&ls, "List.nil") && la.len() == 1 {
+            return Ok(out);
+        } else if seg_eq(&ls, "List.cons") && la.len() == 3 {
+            if out.len() >= max_b {
+                return Err(format!("List UInt8 exceeds max {max_b} bytes"));
+            }
+            out.push(lean_u8(g, la[1])?);
+            eid = la[2];
+        } else {
+            return Err(format!("expected List UInt8, got '{}'", ls.join(".")));
+        }
+    }
+}
+
+/// Decodes `List (String × List UInt8)` import pins directly from `Challenge.ndjson`.
+pub fn lean_v4_import_pins(
+    g: &ParsedExportGraph,
+    eid: u64,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    lean_list(g, eid)?
+        .into_iter()
+        .map(|entry| {
+            let (pkg_e, bytes_e) = lean_prod(g, entry)?;
+            let pkg = lean_str(g, pkg_e)?.to_string();
+            let raw = lean_v4_bytes(g, bytes_e)?;
+            Ok((pkg, raw))
+        })
+        .collect()
+}

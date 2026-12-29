@@ -61,6 +61,22 @@ fn all_58_repo_wrela_files_parse_cleanly() {
             });
             continue;
         }
+        if authoring_v4::is_authoring_v4_source(src.as_bytes()) {
+            let stdlib_dir = root.join("stdlib");
+            let opts = authoring_v4::ExpandOptions {
+                stdlib_dir: Some(&stdlib_dir),
+                defaults_bytes: Some(DEFAULTS),
+                explicit_packages: std::collections::BTreeMap::new(),
+            };
+            let _expanded = authoring_v4::expand_authoring_v4(src.as_bytes(), &opts)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "authoring_v4 expander failed on {}: {e}",
+                        path.strip_prefix(&root).unwrap_or(path).display()
+                    )
+                });
+            continue;
+        }
         let ast = parse_source(&src).unwrap_or_else(|e| {
             panic!(
                 "unified LL(2) parser failed on {}: {e}",

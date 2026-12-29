@@ -835,6 +835,7 @@ pub fn install_verified_prooflib(
         kernel_names,
         source_authority: None,
         checker_version: None,
+        authored_provenance: None,
     };
     let rid = put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)))?;
     let rd = write_head(
@@ -1137,6 +1138,7 @@ pub fn install_verified_spec_stdlib(
         kernel_names: Vec::new(),
         source_authority: None,
         checker_version: None,
+        authored_provenance: None,
     };
     let rid = put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)))?;
     let rd = write_head(
@@ -2130,6 +2132,7 @@ mod px10_crash_migration_tests {
                 kernel_names: six_kernels(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(0),
         );
@@ -2212,6 +2215,7 @@ mod px10_crash_migration_tests {
                 kernel_names: six_kernels(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(0),
         );
@@ -2433,6 +2437,7 @@ mod px10_crash_migration_tests {
                 kernel_names: six_kernels(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(0),
         );
@@ -2717,6 +2722,7 @@ mod px10_crash_migration_tests {
                 kernel_names: Vec::new(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(0),
         );
@@ -2792,6 +2798,7 @@ mod px10_crash_migration_tests {
                     kernel_names: six_kernels(),
                     source_authority: None,
                     checker_version: None,
+                    authored_provenance: None,
                 },
                 ReceiptTelemetry::now(0),
             )
@@ -2972,6 +2979,7 @@ mod px10_crash_migration_tests {
                 kernel_names: six_kernels(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(0),
         );
@@ -3206,6 +3214,7 @@ mod px10_crash_migration_tests {
                 kernel_names: six_kernels(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(0),
         );

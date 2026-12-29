@@ -9,18 +9,20 @@ mod lex_roundtrip;
 mod spec_bind;
 use crate::cas_write::{ProoflibModulePayload, SpecStdlibPackagePayload};
 use crate::challenge::{
-    ALLOWED_REFUTE_CONSTS, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CHECKER_DEF_NAMES,
-    CHECKER_THEOREM_NAMES, COMPILER_DEF_NAMES, COMPILER_THEOREM_NAMES, LIFT_DEF_NAMES,
-    LIFT_THEOREM_NAMES, REFUTE_DEF_NAMES, REFUTE_THEOREM_NAMES, decode_compiler_out_wire,
-    emit_checker_challenge_lean, emit_compiler_challenge_lean, skip_spec_wire_prefix,
-    validate_k1_checker_wire, validate_stage2_cost_ceiling,
+    ALLOWED_REFUTE_CONSTS, AUTHORED_V4_DEF_NAMES, AUTHORED_V4_THEOREM_NAMES, CHALLENGE_DEF_NAMES,
+    CHALLENGE_THEOREM_NAMES, CHECKER_DEF_NAMES, CHECKER_THEOREM_NAMES, COMPILER_DEF_NAMES,
+    COMPILER_THEOREM_NAMES, LIFT_DEF_NAMES, LIFT_THEOREM_NAMES, REFUTE_DEF_NAMES,
+    REFUTE_THEOREM_NAMES, decode_compiler_out_wire, emit_checker_challenge_lean,
+    emit_compiler_challenge_lean, skip_spec_wire_prefix, validate_k1_checker_wire,
+    validate_stage2_cost_ceiling,
 };
 use crate::comparator::{
-    ChallengeCheck, ComparatorVerdict, OleanTarget, StdlibMount, TempWorkspace,
+    AuthoredV4Binding, ChallengeCheck, ComparatorVerdict, OleanTarget, StdlibMount, TempWorkspace,
     export_references_any_const_from_roots, resolve_trusted_lean_env, run_try_proof,
     sync_trusted_oleans, validate_admit_challenge_source, validate_lift_challenge_source,
     validate_refute_challenge_source, validate_v4_admit_challenge_source,
-    verify_challenge_and_solution_impl, verify_stdlib_module,
+    validate_v4_authored_admit_challenge_source, verify_challenge_and_solution_impl,
+    verify_stdlib_module,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,11 +30,12 @@ use std::process::ExitCode;
 use std::time::Instant;
 use std::{env, fs};
 use wrela_admit::cas::{
-    AdmissionReceipt, CasStore, CompositionStyle, ControlStyle, CostBound, IsaProfile, LiftReceipt,
-    NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind,
-    ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SizeBucket,
-    classify_rv64_niche, reject_path_overlapping_cas, validate_spec_package_name,
-    validate_spec_version, validate_stdlib_module_name,
+    AdmissionReceipt, AuthoredProvenance, CasStore, CompositionStyle, ControlStyle, CostBound,
+    IsaProfile, LiftReceipt, NicheKey, OfficialPublisherPolicy, PROOFLIB_MANIFEST_SCHEMA_KIND,
+    ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND,
+    SizeBucket, SpecStdlibDepPin, classify_rv64_niche, compute_spec_package_semantic_digest,
+    reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
+    validate_stdlib_module_name,
 };
 use wrela_admit::elf::{
     MAX_INPUT_WORDS, decode_program_bytes, encode_program_bytes, read_program_file,
@@ -310,6 +313,7 @@ fn verdict_receipt(
             kernel_names: v.kernel_details.iter().map(|k| k.name.clone()).collect(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(wall_ms),
     )
@@ -979,6 +983,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
                 kernel_names: crcpt.body.kernel_names,
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(t0.elapsed().as_millis() as u64),
         );
@@ -1120,6 +1125,9 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
         args,
         &[
             "--spec",
+            "--authored-spec",
+            "--derivation",
+            "--import-src",
             "--behavior-tlv",
             "--deploy-tlv",
             "--import-digest",
@@ -1157,6 +1165,28 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
         ],
     )?;
     let (root, cas, kid) = f.cas_env()?;
+    let authored_spec_arg = f.get("--authored-spec");
+    let derivation_arg = f.get("--derivation");
+    let import_src_args = f.all("--import-src");
+    match (authored_spec_arg, derivation_arg) {
+        (Some(_), None) => {
+            return Err(
+                "omitted derivation: --authored-spec requires --derivation <derivation.json> (fail-closed; no silent fallback to canonical_only)".into(),
+            );
+        }
+        (None, Some(_)) => {
+            return Err(
+                "--derivation requires --authored-spec <authored.wrela> (fail-closed)".into(),
+            );
+        }
+        (None, None) if !import_src_args.is_empty() => {
+            return Err(
+                "--import-src requires both --authored-spec and --derivation (fail-closed)".into(),
+            );
+        }
+        _ => {}
+    }
+
     let spec_bytes = f.read_bytes("--spec")?;
     let beh_tlv = f.read_bytes("--behavior-tlv")?;
     let dep_tlv = f.read_bytes("--deploy-tlv")?;
@@ -1166,11 +1196,199 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
     // Always read canonical wrela/defaults.wrela from repo root (never caller --defaults override!).
     let defaults = fs::read(root.join("wrela").join("defaults.wrela"))
         .map_err(|e| format!("read wrela/defaults.wrela: {e}"))?;
-    let imports: Vec<Digest> = f
+    let cli_imports: Vec<Digest> = f
         .all("--import-digest")
         .iter()
         .map(|s| Digest::from_hex(s).map_err(|e| format!("invalid --import-digest '{s}': {e}")))
         .collect::<Result<_, _>>()?;
+
+    struct ParsedAuthoredInputs {
+        authored_bytes: Vec<u8>,
+        import_pins: Vec<(String, Vec<u8>)>,
+        import_semantic_digests: Vec<Digest>,
+        provenance: AuthoredProvenance,
+    }
+    let authored_inputs: Option<ParsedAuthoredInputs> = if let (Some(auth_p), Some(deriv_p)) =
+        (authored_spec_arg, derivation_arg)
+    {
+        let auth_path = Path::new(auth_p);
+        let deriv_path = Path::new(deriv_p);
+        reject_path_overlapping_cas(auth_path, "--authored-spec", cas.root(), false)?;
+        reject_path_overlapping_cas(deriv_path, "--derivation", cas.root(), false)?;
+        let authored_bytes =
+            fs::read(auth_path).map_err(|e| format!("read --authored-spec '{auth_p}': {e}"))?;
+        let deriv_raw = fs::read_to_string(deriv_path)
+            .map_err(|e| format!("read --derivation '{deriv_p}': {e}"))?;
+        let deriv_json =
+            parse_json(&deriv_raw).map_err(|e| format!("parse --derivation '{deriv_p}': {e}"))?;
+        let schema_ver = deriv_json.req_str("schema_version")?;
+        if schema_ver != "wrela.elab_witness.v1" {
+            return Err(format!(
+                "unsupported --derivation schema_version '{schema_ver}' (expected 'wrela.elab_witness.v1')"
+            ));
+        }
+        let authored_sha256 = sha256(&authored_bytes);
+        let claimed_auth_sha = Digest::from_hex(deriv_json.req_str("authored_source_sha256")?)
+            .map_err(|e| format!("invalid derivation authored_source_sha256: {e}"))?;
+        if claimed_auth_sha != authored_sha256 {
+            return Err(format!(
+                "derivation authored_source_sha256 ({claimed_auth_sha}) != --authored-spec SHA-256 ({authored_sha256})"
+            ));
+        }
+        let claimed_len = deriv_json.req_u64("authored_source_bytes_len")?;
+        if claimed_len != authored_bytes.len() as u64 {
+            return Err(format!(
+                "derivation authored_source_bytes_len ({claimed_len}) != --authored-spec length ({})",
+                authored_bytes.len()
+            ));
+        }
+        let claimed_canon_sha = Digest::from_hex(deriv_json.req_str("canonical_source_sha256")?)
+            .map_err(|e| format!("invalid derivation canonical_source_sha256: {e}"))?;
+        if claimed_canon_sha != sha256(&spec_bytes) {
+            return Err(
+                "derivation canonical_source_sha256 does not match --spec canonical bytes".into(),
+            );
+        }
+        let claimed_beh_sha = Digest::from_hex(deriv_json.req_str("behavior_tlv_sha256")?)
+            .map_err(|e| format!("invalid derivation behavior_tlv_sha256: {e}"))?;
+        if claimed_beh_sha != sha256(&beh_tlv) {
+            return Err(
+                "derivation behavior_tlv_sha256 does not match --behavior-tlv bytes".into(),
+            );
+        }
+        let claimed_dep_sha = Digest::from_hex(deriv_json.req_str("deploy_tlv_sha256")?)
+            .map_err(|e| format!("invalid derivation deploy_tlv_sha256: {e}"))?;
+        if claimed_dep_sha != sha256(&dep_tlv) {
+            return Err("derivation deploy_tlv_sha256 does not match --deploy-tlv bytes".into());
+        }
+        let witness_digest = Digest::from_hex(deriv_json.req_str("witness_digest")?)
+            .map_err(|e| format!("invalid derivation witness_digest: {e}"))?;
+
+        let mut cli_pin_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for spec in import_src_args {
+            let (pkg, path_s) = spec.split_once('=').ok_or_else(|| {
+                format!("invalid --import-src '{spec}' (expected '<pkg>=<file>')")
+            })?;
+            let _ = validate_spec_package_name(pkg)?;
+            let p = Path::new(path_s);
+            reject_path_overlapping_cas(p, "--import-src", cas.root(), false)?;
+            let raw =
+                fs::read(p).map_err(|e| format!("read --import-src '{pkg}={path_s}': {e}"))?;
+            if cli_pin_map.insert(pkg.to_string(), raw).is_some() {
+                return Err(format!("duplicate --import-src for package '{pkg}'"));
+            }
+        }
+
+        let lock_arr = deriv_json.req_array("import_lock")?;
+        let mut import_pins: Vec<(String, Vec<u8>)> = Vec::with_capacity(lock_arr.len());
+        let mut import_semantic_digests: Vec<Digest> = Vec::with_capacity(lock_arr.len());
+        let mut sem_by_pkg: BTreeMap<String, (String, Digest)> = BTreeMap::new();
+        let mut lock_hash_entries: Vec<(String, Digest, Digest)> =
+            Vec::with_capacity(lock_arr.len());
+
+        for item in lock_arr {
+            let pkg = item.req_str("package_name")?;
+            let _ = validate_spec_package_name(pkg)?;
+            let ver = item
+                .get("version")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("1.0.0")
+                .to_string();
+            let raw = cli_pin_map.remove(pkg).ok_or_else(|| {
+                    format!(
+                        "derivation import_lock requires pinned package '{pkg}', but no --import-src {pkg}=<file> was provided"
+                    )
+                })?;
+            let raw_sha = sha256(&raw);
+            let claimed_raw_sha = Digest::from_hex(item.req_str("raw_source_sha256")?)
+                .map_err(|e| format!("invalid import_lock raw_source_sha256 for '{pkg}': {e}"))?;
+            if raw_sha != claimed_raw_sha {
+                return Err(format!(
+                    "pinned import '{pkg}' raw SHA-256 ({raw_sha}) != derivation import_lock raw_source_sha256 ({claimed_raw_sha})"
+                ));
+            }
+            let dep_pins: Vec<SpecStdlibDepPin> = match item.get("deps") {
+                None | Some(JsonValue::Null) => Vec::new(),
+                Some(arr) => arr
+                    .as_array()
+                    .ok_or_else(|| format!("import_lock '{pkg}' deps must be array"))?
+                    .iter()
+                    .map(|d| {
+                        let dn = d
+                            .as_str()
+                            .ok_or_else(|| format!("non-string dep in import_lock '{pkg}'"))?;
+                        let (dv, dd) = sem_by_pkg.get(dn).cloned().ok_or_else(|| {
+                            format!("import_lock '{pkg}' references unresolved/cyclic dep '{dn}'")
+                        })?;
+                        Ok(SpecStdlibDepPin {
+                            package_name: dn.to_string(),
+                            version: dv,
+                            semantic_digest: dd,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+            };
+            let computed_sem = compute_spec_package_semantic_digest(&raw, &dep_pins)?;
+            let claimed_sem = Digest::from_hex(item.req_str("semantic_digest")?)
+                .map_err(|e| format!("invalid import_lock semantic_digest for '{pkg}': {e}"))?;
+            if computed_sem != claimed_sem {
+                return Err(format!(
+                    "pinned import '{pkg}' semantic digest ({computed_sem}) != derivation import_lock semantic_digest ({claimed_sem})"
+                ));
+            }
+            sem_by_pkg.insert(pkg.to_string(), (ver, computed_sem));
+            import_semantic_digests.push(computed_sem);
+            lock_hash_entries.push((pkg.to_string(), raw_sha, computed_sem));
+            import_pins.push((pkg.to_string(), raw));
+        }
+        if !cli_pin_map.is_empty() {
+            let extra: Vec<String> = cli_pin_map.keys().cloned().collect();
+            return Err(format!(
+                "unexpected --import-src package(s) not present in derivation import_lock: {}",
+                extra.join(", ")
+            ));
+        }
+        lock_hash_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut lh = wrela_admit::sha256::Hasher::new();
+        lh.update_domain("wrela.import_lock.v1");
+        lh.update(&(lock_hash_entries.len() as u64).to_le_bytes());
+        for (pkg, raw_d, sem_d) in &lock_hash_entries {
+            lh.update_len_prefixed(pkg.as_bytes());
+            lh.update_len_prefixed(raw_d.as_bytes());
+            lh.update_len_prefixed(sem_d.as_bytes());
+        }
+        let import_lock_digest = lh.finalize();
+
+        if !cli_imports.is_empty() {
+            let mut a = cli_imports.clone();
+            let mut b = import_semantic_digests.clone();
+            a.sort();
+            b.sort();
+            if a != b {
+                return Err(
+                        "--import-digest values do not match Tier-0A computed semantic digests of --import-src pins".into(),
+                    );
+            }
+        }
+
+        Some(ParsedAuthoredInputs {
+            authored_bytes,
+            import_pins,
+            import_semantic_digests,
+            provenance: AuthoredProvenance {
+                authored_sha256,
+                import_lock_digest,
+                witness_digest,
+            },
+        })
+    } else {
+        None
+    };
+
+    let imports: Vec<Digest> = match &authored_inputs {
+        Some(ai) => ai.import_semantic_digests.clone(),
+        None => cli_imports,
+    };
     let (cost, bid, did) = (
         CostBound::parse(f.req("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?,
         f.req_bid("--behavior-id")?,
@@ -1228,7 +1446,14 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
         read_program_file_with_zkr(Path::new(f.req("--bin")?), target_allows_zkr)
             .map_err(|e| e.to_string())?;
     let (bin_d, ch) = (sha256(&bin_bytes), f.read_str("--challenge-lean")?);
-    validate_v4_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
+    let (def_names, thm_names) = if authored_inputs.is_some() {
+        validate_v4_authored_admit_challenge_source(&ch, &words, &cost)
+            .map_err(|e| e.to_string())?;
+        (AUTHORED_V4_DEF_NAMES, AUTHORED_V4_THEOREM_NAMES)
+    } else {
+        validate_v4_admit_challenge_source(&ch, &words, &cost).map_err(|e| e.to_string())?;
+        (CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES)
+    };
     let (sol, exp, mounts) = (
         f.opt_str("--solution-lean")?,
         f.opt_bytes("--solution-export")?,
@@ -1237,6 +1462,13 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
     let (std_d, std_oob) = resolve_prooflib_digest_and_oob(&f)?;
     let lib_const_names = merged_flags(&f, "--prooflib-const-name", "--stdlib-const-name");
     let lib_target_mods = merged_flags(&f, "--prooflib-target-module", "--stdlib-target-module");
+    let auth_binding = authored_inputs.as_ref().map(|ai| AuthoredV4Binding {
+        authored_bytes: &ai.authored_bytes,
+        import_pins: &ai.import_pins,
+        canon_bytes: &spec_bytes,
+        beh_tlv: &beh_tlv,
+        dep_tlv: &dep_tlv,
+    });
     let t0 = Instant::now();
     let art = verify_challenge_and_solution_impl(
         &root,
@@ -1244,8 +1476,8 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
         sol.as_deref(),
         exp.as_deref(),
         &mounts,
-        CHALLENGE_DEF_NAMES,
-        CHALLENGE_THEOREM_NAMES,
+        def_names,
+        thm_names,
         true,
         None,
         ChallengeCheck::AppV4 {
@@ -1255,6 +1487,7 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
             cost: &cost,
             min_n,
             max_n: rep_n,
+            authored: auth_binding.as_ref(),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -1263,7 +1496,7 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
     let uses_std = !lib_const_names.is_empty()
         && export_references_any_const_from_roots(
             &art.solution_export,
-            CHALLENGE_THEOREM_NAMES,
+            thm_names,
             &lib_const_names,
         );
     let niche = classify_rv64_niche(&words, uses_std, style);
@@ -1275,6 +1508,14 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
         (cone.target_cone_id, cone.modules)
     } else {
         (art.target_cone_id, art.target_modules.clone())
+    };
+    let (source_authority, authored_certified, authored_provenance) = match &authored_inputs {
+        Some(ai) => (
+            wrela_admit::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY,
+            true,
+            Some(ai.provenance.clone()),
+        ),
+        None => (verified.source_authority, false, None),
     };
     let receipt = AdmissionReceipt::new(
         ReceiptBody {
@@ -1308,8 +1549,9 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
                 .iter()
                 .map(|k| k.name.clone())
                 .collect(),
-            source_authority: Some(verified.source_authority.into()),
+            source_authority: Some(source_authority.into()),
             checker_version: Some(wrela_admit::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION),
+            authored_provenance: authored_provenance.clone(),
         },
         ReceiptTelemetry::now(wall_ms),
     );
@@ -1334,34 +1576,30 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
         Some(&root),
     )
     .map_err(|e| e.to_string())?;
-    emit_app_json(
-        &out,
-        bid,
-        bin_d,
-        kid,
-        style,
-        niche,
-        vec![
-            ("deploy_id", JsonValue::Str(did.to_hex())),
-            ("spec_version", JsonValue::from("canonical_v4")),
-            (
-                "source_authority",
-                JsonValue::Str(verified.source_authority.into()),
-            ),
-            (
-                "checker_version",
-                JsonValue::Uint(wrela_admit::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION),
-            ),
-            (
-                "tlv_version",
-                JsonValue::Uint(wrela_admit::canon_v4_roundtrip::CANON_V4_TLV_VERSION),
-            ),
-            ("wall_time_ms", JsonValue::Uint(wall_ms)),
-            ("target_cone_id", JsonValue::Str(cone_id.to_hex())),
-            ("target_modules", jstrs(tmods)),
-            ("verdict", art.verdict.to_json()),
-        ],
-    );
+    let mut extra_fields = vec![
+        ("deploy_id", JsonValue::Str(did.to_hex())),
+        ("spec_version", JsonValue::from("canonical_v4")),
+        ("source_authority", JsonValue::Str(source_authority.into())),
+        (
+            "checker_version",
+            JsonValue::Uint(wrela_admit::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION),
+        ),
+        (
+            "tlv_version",
+            JsonValue::Uint(wrela_admit::canon_v4_roundtrip::CANON_V4_TLV_VERSION),
+        ),
+        ("wall_time_ms", JsonValue::Uint(wall_ms)),
+        ("target_cone_id", JsonValue::Str(cone_id.to_hex())),
+        ("target_modules", jstrs(tmods)),
+        ("verdict", art.verdict.to_json()),
+    ];
+    if authored_certified {
+        extra_fields.push(("authored_certified", JsonValue::Bool(true)));
+    }
+    if let Some(ref prov) = authored_provenance {
+        extra_fields.push(("provenance", prov.to_json()));
+    }
+    emit_app_json(&out, bid, bin_d, kid, style, niche, extra_fields);
     Ok(())
 }
 fn cmd_admit_stage2_app(args: &[String]) -> Result<(), String> {
@@ -1476,6 +1714,7 @@ fn cmd_admit_stage2_app(args: &[String]) -> Result<(), String> {
             kernel_names: comp_rcpt.body.kernel_names,
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(wall_ms),
     );

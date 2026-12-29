@@ -169,6 +169,7 @@ fn admit_machine_with_cost(
             ],
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );

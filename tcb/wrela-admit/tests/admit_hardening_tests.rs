@@ -479,6 +479,7 @@ fn blocking2_comment_smuggled_true_challenge_rejected_by_admit_and_lift() {
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -594,6 +595,7 @@ fn blocking3_k1_checker_mode_rejects_mismatched_wire_allow_zkr_and_modular() {
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -1312,6 +1314,7 @@ fn r2_2_split_spec_vacuous_lift_rejected() {
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -1623,6 +1626,7 @@ fn r2_4_inverted_min_n_rep_n_and_monotone_promotion_range_bypass_rejected() {
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );

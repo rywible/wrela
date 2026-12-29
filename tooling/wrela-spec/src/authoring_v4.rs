@@ -284,10 +284,17 @@ pub struct ImportLockEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElabTemplateArg {
+    Ty(CanonV4Type),
+    Const(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstantiationRecord {
     pub template_name: String,
     pub alias_name: String,
     pub args: Vec<String>,
+    pub typed_args: Vec<ElabTemplateArg>,
     pub authored_span: AuthoringSpan,
     pub depth: usize,
 }
@@ -343,6 +350,7 @@ pub struct ExpandedSpec {
     pub deploy_id: DeployId,
     pub source_map: Vec<SourceMapEntry>,
     pub import_lock: Vec<ImportLockEntry>,
+    pub import_pins: Vec<(String, Vec<u8>)>,
     pub derivation: ElaborationWitness,
     pub obligations: ObligationSummary,
 }
@@ -438,6 +446,281 @@ impl ExpandedSpec {
 
     pub fn obligations_json(&self) -> String {
         obligations_to_json(&self.obligations)
+    }
+
+    /// Computes the deterministic `wrela.import_lock.v1` digest (matching Tier 0A `cmd_admit_v4`)
+    /// over sorted `(package_name, raw_source_sha256, semantic_digest)`.
+    pub fn import_lock_digest(&self) -> Digest {
+        let mut entries: Vec<(&str, Digest, Digest)> = self
+            .import_lock
+            .iter()
+            .map(|e| {
+                (
+                    e.package_name.as_str(),
+                    e.raw_source_sha256,
+                    e.semantic_digest,
+                )
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        let mut h = Hasher::new();
+        h.update_domain("wrela.import_lock.v1");
+        h.update(&(entries.len() as u64).to_le_bytes());
+        for (pkg, raw_d, sem_d) in entries {
+            h.update_len_prefixed(pkg.as_bytes());
+            h.update_len_prefixed(raw_d.as_bytes());
+            h.update_len_prefixed(sem_d.as_bytes());
+        }
+        h.finalize()
+    }
+
+    /// Emits a deterministic authored-certification `Challenge.lean` binding raw `authoredBytes`,
+    /// raw `importPins`, `canonBytes`, `behTlv`, `depTlv`, `elabWitness`, and the constitutional
+    /// theorem `authored_elaboration_sound : WrelaCore.Core.ElaborationWitness.AuthoredElaborationSound ...`.
+    pub fn emit_authored_challenge_lean(
+        &self,
+        authored_bytes: &[u8],
+        words: &[u32],
+        cost: &crate::CostBound,
+        min_n: u64,
+        max_n: u64,
+    ) -> Result<String, AuthoringError> {
+        use crate::canonical_v4::{emit_v4_behavior_lean, emit_v4_deploy_lean, emit_v4_type_lean};
+        if words.is_empty() || words.len() > crate::MAX_PROGRAM_WORDS {
+            return Err(AuthoringError::Semantic {
+                span: AuthoringSpan::default(),
+                message: format!(
+                    "candidate binary length ({} words) outside 1..={}",
+                    words.len(),
+                    crate::MAX_PROGRAM_WORDS
+                ),
+            });
+        }
+        if !cost.is_valid() {
+            return Err(AuthoringError::Semantic {
+                span: AuthoringSpan::default(),
+                message: "candidate CostBound has zero linear denominator".into(),
+            });
+        }
+        let bundle = parse_canonical_v4(self.canonical_source.as_bytes())
+            .map_err(AuthoringError::CanonicalCheck)?;
+        let Some(ref dep) = bundle.deploy else {
+            return Err(AuthoringError::Semantic {
+                span: AuthoringSpan::default(),
+                message: "authored RV64 Challenge.lean requires a `deploy { ... }` block".into(),
+            });
+        };
+        let (req_min, req_max) = bundle.behavior.size_range();
+        if min_n > max_n || min_n > req_min || max_n < req_max {
+            return Err(AuthoringError::Semantic {
+                span: AuthoringSpan::default(),
+                message: format!(
+                    "size range ({min_n}..={max_n}) does not cover required behavior size range ({req_min}..={req_max})"
+                ),
+            });
+        }
+        fn lean_str_lit(s: &str) -> String {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('"');
+            for b in s.bytes() {
+                match b {
+                    b'\\' => out.push_str("\\\\"),
+                    b'"' => out.push_str("\\\""),
+                    b'\n' => out.push_str("\\n"),
+                    b'\r' => out.push_str("\\r"),
+                    b'\t' => out.push_str("\\t"),
+                    c => out.push(c as char),
+                }
+            }
+            out.push('"');
+            out
+        }
+        fn emit_lean_bytes(bs: &[u8], prefer_ascii: bool) -> String {
+            if prefer_ascii
+                && bs
+                    .iter()
+                    .all(|&b| matches!(b, b'\n' | b'\r' | b'\t' | 0x20..=0x7E))
+            {
+                let s = std::str::from_utf8(bs).unwrap_or("");
+                format!("WrelaCore.Grammar.asciiBytes {}", lean_str_lit(s))
+            } else {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut hex = String::with_capacity(bs.len() * 2);
+                for &b in bs {
+                    hex.push(HEX[(b >> 4) as usize] as char);
+                    hex.push(HEX[(b & 0x0f) as usize] as char);
+                }
+                format!("WrelaCore.Core.ElaborationWitness.hexBytes \"{hex}\"")
+            }
+        }
+
+        let beh_lean = emit_v4_behavior_lean(&bundle.behavior);
+        let dep_lean = emit_v4_deploy_lean(dep);
+        let authored_lean = emit_lean_bytes(authored_bytes, true);
+        let canon_lean = emit_lean_bytes(self.canonical_source.as_bytes(), true);
+        let beh_tlv_lean = emit_lean_bytes(&self.behavior_tlv, false);
+        let dep_tlv_lean = emit_lean_bytes(&self.deploy_tlv, false);
+        let pins_lean = {
+            let items: Vec<String> = self
+                .import_pins
+                .iter()
+                .map(|(pkg, raw)| {
+                    format!("({}, {})", lean_str_lit(pkg), emit_lean_bytes(raw, true))
+                })
+                .collect();
+            format!("[{}]", items.join(", "))
+        };
+        let mut pin_by_pkg: BTreeMap<&str, &[u8]> = BTreeMap::new();
+        for (pkg, raw) in &self.import_pins {
+            pin_by_pkg.insert(pkg.as_str(), raw.as_slice());
+        }
+        let witness_imports_lean = {
+            let mut items = Vec::with_capacity(self.import_lock.len());
+            for entry in &self.import_lock {
+                let raw = pin_by_pkg
+                    .get(entry.package_name.as_str())
+                    .copied()
+                    .ok_or_else(|| AuthoringError::Semantic {
+                        span: AuthoringSpan::default(),
+                        message: format!(
+                            "missing raw import pin bytes for '{}'",
+                            entry.package_name
+                        ),
+                    })?;
+                let deps_s = entry
+                    .deps
+                    .iter()
+                    .map(|d| lean_str_lit(d))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                items.push(format!(
+                    "{{ pkgName := {}, rawBytes := {}, deps := [{deps_s}] }}",
+                    lean_str_lit(&entry.package_name),
+                    emit_lean_bytes(raw, true)
+                ));
+            }
+            format!("[{}]", items.join(", "))
+        };
+
+        let mut witness_steps: Vec<String> = Vec::new();
+        let decl_kind = if self.derivation.instantiations.is_empty() {
+            self.kind
+        } else {
+            "template_inst"
+        };
+        witness_steps.push(format!(
+            "WrelaCore.Core.ElaborationWitness.ElabStep.parseAuthored {} {}",
+            lean_str_lit(&self.name),
+            lean_str_lit(decl_kind)
+        ));
+        for entry in &self.import_lock {
+            let raw = pin_by_pkg
+                .get(entry.package_name.as_str())
+                .copied()
+                .ok_or_else(|| AuthoringError::Semantic {
+                    span: AuthoringSpan::default(),
+                    message: format!("missing raw import pin bytes for '{}'", entry.package_name),
+                })?;
+            let toks =
+                tokenize_spec_package_semantic(raw).map_err(|e| AuthoringError::ImportError {
+                    package: entry.package_name.clone(),
+                    span: AuthoringSpan::default(),
+                    message: e,
+                })?;
+            let toks_s = toks
+                .iter()
+                .map(|t| emit_lean_bytes(t, true))
+                .collect::<Vec<_>>()
+                .join(", ");
+            witness_steps.push(format!(
+                "WrelaCore.Core.ElaborationWitness.ElabStep.resolveImport {} {} [{toks_s}]",
+                lean_str_lit(&entry.requested_name),
+                lean_str_lit(&entry.package_name)
+            ));
+        }
+        for inst in &self.derivation.instantiations {
+            let args_s = inst
+                .typed_args
+                .iter()
+                .map(|a| match a {
+                    ElabTemplateArg::Ty(cty) => format!(
+                        "WrelaCore.Core.ElaborationWitness.ElabTemplateArg.tyArg {}",
+                        emit_v4_type_lean(cty)
+                    ),
+                    ElabTemplateArg::Const(v) => {
+                        format!("WrelaCore.Core.ElaborationWitness.ElabTemplateArg.constArg {v}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            witness_steps.push(format!(
+                "WrelaCore.Core.ElaborationWitness.ElabStep.instantiateTemplate {} {} [{args_s}] {} []",
+                lean_str_lit(&inst.template_name),
+                lean_str_lit(&inst.alias_name),
+                inst.depth
+            ));
+        }
+        witness_steps.push(
+            "WrelaCore.Core.ElaborationWitness.ElabStep.emitCanonical canonicalBehavior (some canonicalDeploy)".to_string(),
+        );
+
+        let words_list = words
+            .iter()
+            .map(|w| format!("0x{w:08x}#32"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cost_lit = cost.to_lean_literal();
+
+        Ok(format!(
+            concat!(
+                "import WrelaCore.Core.CanonicalV4\n",
+                "import WrelaCore.Core.ElaborationWitness\n\n",
+                "def canonicalBehavior : WrelaCore.Core.CanonicalV4.CanonV4Behavior :=\n",
+                "  {beh_lean}\n\n",
+                "def canonicalDeploy : WrelaCore.Core.CanonicalV4.CanonV4Deploy :=\n",
+                "  {dep_lean}\n\n",
+                "def authoredBytes : List UInt8 :=\n",
+                "  {authored_lean}\n\n",
+                "def importPins : List (String × List UInt8) :=\n",
+                "  {pins_lean}\n\n",
+                "def canonBytes : List UInt8 :=\n",
+                "  {canon_lean}\n\n",
+                "def behTlv : List UInt8 :=\n",
+                "  {beh_tlv_lean}\n\n",
+                "def depTlv : List UInt8 :=\n",
+                "  {dep_tlv_lean}\n\n",
+                "def elabWitness : WrelaCore.Core.ElaborationWitness.ElabWitness :=\n",
+                "  {{ schemaVersion := {schema_ver}, imports := {witness_imports_lean}, steps := [{steps_s}] }}\n\n",
+                "def candidateWords : List (BitVec 32) := sorry\n\n",
+                "def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\n",
+                "theorem candidate_words_exact :\n",
+                "    candidateWords = [{words_list}] := sorry\n\n",
+                "theorem candidate_cost_exact :\n",
+                "    candidateCostBound = {cost_lit} := sorry\n\n",
+                "theorem candidate_total_correct :\n",
+                "    WrelaCore.Core.CanonicalV4.TotalCorrectV4Rv64 WrelaCore.Constitution.standardFrame canonicalBehavior candidateWords candidateCostBound [] := sorry\n\n",
+                "theorem candidate_budget_ok :\n",
+                "    WrelaCore.Core.CanonicalV4.WithinBudgetV4Rv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound {min_n} {max_n} [] := sorry\n\n",
+                "theorem spec_non_vacuous :\n",
+                "    WrelaCore.Core.CanonicalV4.NonVacuousV4 canonicalBehavior [] := sorry\n\n",
+                "theorem authored_elaboration_sound :\n",
+                "    WrelaCore.Core.ElaborationWitness.AuthoredElaborationSound authoredBytes importPins canonBytes behTlv depTlv elabWitness := sorry\n",
+            ),
+            beh_lean = beh_lean,
+            dep_lean = dep_lean,
+            authored_lean = authored_lean,
+            pins_lean = pins_lean,
+            canon_lean = canon_lean,
+            beh_tlv_lean = beh_tlv_lean,
+            dep_tlv_lean = dep_tlv_lean,
+            witness_imports_lean = witness_imports_lean,
+            words_list = words_list,
+            cost_lit = cost_lit,
+            min_n = min_n,
+            max_n = max_n,
+            schema_ver = lean_str_lit(ELAB_WITNESS_SCHEMA_VERSION),
+            steps_s = witness_steps.join(", ")
+        ))
     }
 
     pub fn summary_json(&self) -> String {
@@ -1187,15 +1470,50 @@ fn load_package_catalog(
     Ok(catalog)
 }
 
+/// Detects whether `src` is a Wrela v4 authoring specification (distinct from both
+/// normalized `canonical_v4` and legacy v2/v3 `.wrela` files).
+pub fn is_authoring_v4_source(src: &[u8]) -> bool {
+    if is_canonical_v4_source(src) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(src) else {
+        return false;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+            continue;
+        }
+        let first_word = trimmed
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("");
+        return match first_word {
+            "template" | "instantiate" | "view" | "pure" | "birel" => true,
+            "import" => {
+                let rest = trimmed.strip_prefix("import").unwrap_or("").trim();
+                rest.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && !rest.starts_with("vocab_")
+            }
+            "type" => trimmed.contains(" where "),
+            _ => false,
+        };
+    }
+    false
+}
+
+type ResolvedImports = (Vec<ImportLockEntry>, Vec<(String, Vec<u8>)>);
+
 fn resolve_imports(
     imports: &[(String, AuthoringSpan)],
     opts: &ExpandOptions<'_>,
-) -> Result<Vec<ImportLockEntry>, AuthoringError> {
+) -> Result<ResolvedImports, AuthoringError> {
     if imports.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let catalog = load_package_catalog(opts)?;
-    let mut resolved: BTreeMap<String, ImportLockEntry> = BTreeMap::new();
+    let mut resolved: BTreeMap<String, (ImportLockEntry, Vec<u8>)> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
     let mut visiting: Vec<String> = Vec::new();
 
     #[allow(clippy::too_many_arguments)]
@@ -1205,7 +1523,8 @@ fn resolve_imports(
         catalog: &BTreeMap<String, InMemoryPackage>,
         stdlib_dir: Option<&Path>,
         visiting: &mut Vec<String>,
-        resolved: &mut BTreeMap<String, ImportLockEntry>,
+        resolved: &mut BTreeMap<String, (ImportLockEntry, Vec<u8>)>,
+        order: &mut Vec<String>,
     ) -> Result<Digest, AuthoringError> {
         let canonical_name = if catalog.contains_key(requested) {
             requested.to_string()
@@ -1215,7 +1534,7 @@ fn resolve_imports(
             let file_stem = requested.rsplit('.').next().unwrap_or(requested);
             let direct_path = dir.join(format!("{file_stem}.wrela"));
             if direct_path.is_file() {
-                if let Some(existing) = resolved.get(requested) {
+                if let Some((existing, _)) = resolved.get(requested) {
                     return Ok(existing.semantic_digest);
                 }
                 let bytes = fs::read(&direct_path).map_err(|e| AuthoringError::ImportError {
@@ -1233,15 +1552,19 @@ fn resolve_imports(
                 })?;
                 resolved.insert(
                     requested.to_string(),
-                    ImportLockEntry {
-                        requested_name: requested.to_string(),
-                        package_name: requested.to_string(),
-                        version: "1.0.0".into(),
-                        raw_source_sha256: raw_sha,
-                        semantic_digest: sem,
-                        deps: Vec::new(),
-                    },
+                    (
+                        ImportLockEntry {
+                            requested_name: requested.to_string(),
+                            package_name: requested.to_string(),
+                            version: "1.0.0".into(),
+                            raw_source_sha256: raw_sha,
+                            semantic_digest: sem,
+                            deps: Vec::new(),
+                        },
+                        bytes,
+                    ),
                 );
+                order.push(requested.to_string());
                 return Ok(sem);
             }
             return Err(AuthoringError::ImportError {
@@ -1261,7 +1584,7 @@ fn resolve_imports(
             });
         };
 
-        if let Some(entry) = resolved.get(&canonical_name) {
+        if let Some((entry, _)) = resolved.get(&canonical_name) {
             return Ok(entry.semantic_digest);
         }
         if visiting.contains(&canonical_name) {
@@ -1278,7 +1601,7 @@ fn resolve_imports(
         let pkg = &catalog[&canonical_name];
         let mut dep_digests = Vec::with_capacity(pkg.deps.len());
         for dep in &pkg.deps {
-            let d = visit(dep, span, catalog, stdlib_dir, visiting, resolved)?;
+            let d = visit(dep, span, catalog, stdlib_dir, visiting, resolved, order)?;
             dep_digests.push((dep.clone(), d));
         }
         visiting.pop();
@@ -1294,15 +1617,19 @@ fn resolve_imports(
             })?;
         resolved.insert(
             canonical_name.clone(),
-            ImportLockEntry {
-                requested_name: requested.to_string(),
-                package_name: pkg.package_name.clone(),
-                version: pkg.version.clone(),
-                raw_source_sha256: raw_sha,
-                semantic_digest: sem,
-                deps: pkg.deps.clone(),
-            },
+            (
+                ImportLockEntry {
+                    requested_name: requested.to_string(),
+                    package_name: pkg.package_name.clone(),
+                    version: pkg.version.clone(),
+                    raw_source_sha256: raw_sha,
+                    semantic_digest: sem,
+                    deps: pkg.deps.clone(),
+                },
+                pkg.source_bytes.clone(),
+            ),
         );
+        order.push(canonical_name);
         Ok(sem)
     }
 
@@ -1314,9 +1641,18 @@ fn resolve_imports(
             opts.stdlib_dir,
             &mut visiting,
             &mut resolved,
+            &mut order,
         )?;
     }
-    Ok(resolved.into_values().collect())
+    let mut locks = Vec::with_capacity(order.len());
+    let mut pins = Vec::with_capacity(order.len());
+    for k in order {
+        if let Some((entry, raw)) = resolved.remove(&k) {
+            pins.push((entry.package_name.clone(), raw));
+            locks.push(entry);
+        }
+    }
+    Ok((locks, pins))
 }
 
 // ============================================================================
@@ -6686,6 +7022,7 @@ impl<'a> Expander<'a> {
         let mut type_env = BTreeMap::new();
         let mut const_env = BTreeMap::new();
         let mut arg_strs = Vec::with_capacity(inst.args.len());
+        let mut typed_args = Vec::with_capacity(inst.args.len());
 
         for (param, arg) in tmpl.params.iter().zip(inst.args.iter()) {
             match (param, arg) {
@@ -6693,11 +7030,21 @@ impl<'a> Expander<'a> {
                     // Resolve through outer_type_env if nested instantiation passes an outer type param
                     let resolved_at = resolve_atype_env(at, outer_type_env);
                     arg_strs.push(format_atype_brief(&resolved_at));
+                    let (cty, _) = self.lower_type(
+                        &resolved_at,
+                        &BTreeMap::new(),
+                        outer_const_env,
+                        caller_outer_scope,
+                        inst.span,
+                        MAX_AUTHORING_PARSE_DEPTH,
+                    )?;
+                    typed_args.push(ElabTemplateArg::Ty(cty));
                     type_env.insert(pn.clone(), resolved_at);
                 }
                 (TemplateParam::Const { name: pn, .. }, TemplateArg::Const(ce)) => {
                     let v = self.eval_const(ce, outer_const_env, inst.span)?;
                     arg_strs.push(v.to_string());
+                    typed_args.push(ElabTemplateArg::Const(v));
                     const_env.insert(pn.clone(), v);
                 }
                 (
@@ -6706,6 +7053,7 @@ impl<'a> Expander<'a> {
                 ) if args.is_empty() => {
                     if let Some(&v) = outer_const_env.get(vn) {
                         arg_strs.push(v.to_string());
+                        typed_args.push(ElabTemplateArg::Const(v));
                         const_env.insert(pn.clone(), v);
                     } else {
                         return Err(AuthoringError::NonConstTemplateArg {
@@ -6817,6 +7165,7 @@ impl<'a> Expander<'a> {
             template_name: inst.template_name.clone(),
             alias_name: inst.alias_name.clone(),
             args: arg_strs.clone(),
+            typed_args,
             authored_span: inst.span,
             depth,
         });
@@ -10299,6 +10648,7 @@ fn build_expanded_spec(
     bundle: CanonV4Bundle,
     defaults: &[u8],
     import_lock: Vec<ImportLockEntry>,
+    import_pins: Vec<(String, Vec<u8>)>,
     instantiations: Vec<InstantiationRecord>,
     steps: Vec<ElaborationStep>,
     obligations: ObligationSummary,
@@ -10378,6 +10728,7 @@ fn build_expanded_spec(
         deploy_id,
         source_map,
         import_lock,
+        import_pins,
         derivation,
         obligations,
     };
@@ -10505,6 +10856,7 @@ pub fn expand_authoring_v4_all(
             defaults,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             vec![step],
             obligations,
             AuthoringSpan::new(1, 1, 0, src.len()),
@@ -10515,7 +10867,7 @@ pub fn expand_authoring_v4_all(
     let toks = lex_authoring(src)?;
     let mut parser = AParser::new(toks);
     let file = parser.parse_file()?;
-    let import_lock = resolve_imports(&file.imports, opts)?;
+    let (import_lock, import_pins) = resolve_imports(&file.imports, opts)?;
 
     // Reject files that declare templates or generic type aliases with ZERO concrete
     // instantiations or behaviors (uninstantiated template/bound)!
@@ -10585,6 +10937,7 @@ pub fn expand_authoring_v4_all(
             },
             defaults,
             import_lock.clone(),
+            import_pins.clone(),
             exp.instantiations,
             exp.steps,
             exp.obligations,
@@ -10621,6 +10974,7 @@ pub fn expand_authoring_v4_all(
             },
             defaults,
             import_lock.clone(),
+            import_pins.clone(),
             exp.instantiations,
             exp.steps,
             exp.obligations,

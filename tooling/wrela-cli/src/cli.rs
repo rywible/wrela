@@ -32,9 +32,9 @@ SUBCOMMANDS:
   check-spec <spec.wrela> [--zoom summary|full] [--json] [--root <dir>]
       Parse, typecheck, and render Zoomable Controlled-English audit ([PROVED]/[ASSUMED]/[CRITIC]) or Canonical v4 metadata.
   expand <spec.wrela> [--out-dir <dir>] [--stdlib-dir <dir>] [--root <dir>] [--json]
-      Deterministically expand Wrela v4 authoring syntax into Canonical v4 source, TLVs, source map, import lock, elaboration witness, and obligations (canonical_only; authored_certified=false until PX-15).
-  emit-challenge --spec <spec.wrela> --bin <prog.bin> --cost <bound> [--out <Challenge.lean>] [--min-n <u64>] [--max-n <u64>] [--root <dir>] [--json]
-      Emit deterministic Challenge.lean for a Canonical v4 or legacy v2/v3 specification.
+      Deterministically expand Wrela v4 authoring syntax into Canonical v4 source, TLVs, source map, import lock, elaboration witness, and obligations.
+  emit-challenge (--spec <spec.wrela> | --authored <spec.wrela>) --bin <prog.bin> --cost <bound> [--stdlib-dir <dir>] [--out <Challenge.lean>] [--canonical-out <file>] [--derivation-out <file>] [--min-n <u64>] [--max-n <u64>] [--root <dir>] [--json]
+      Emit deterministic Challenge.lean for an authored v4 (with ElabWitness), Canonical v4, or legacy v2/v3 specification.
   probe <spec.wrela> [--emit-lean] [--max-steps <k>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Run Z3 adversarial edge-case prober in ephemeral .scratch/ (zero leftover files).
   imply <spec.wrela> [--emit-lean] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
@@ -53,12 +53,13 @@ SUBCOMMANDS:
         [--out <dir>] [--scratch-dir <dir>] [--cas <dir>] [--root <dir>] [--json]
       Compile via verified Stage-2 C.bin in .cas/heads/compiler (admitting directly without per-program Lean)
       or invoke an external Stage-1 compiler via --compiler into --out or ephemeral .scratch/.
-  admit --spec <spec.wrela> --bin <prog.bin> --cost <bound>
+  admit (--spec <spec.wrela> [--canonical-only] | --authored <spec.wrela> --derivation <derivation.json> [--spec <canonical.wrela>] [--stdlib-dir <dir>] [--import-src <pkg=file>]...)
+        --bin <prog.bin> --cost <bound>
         [--solution-lean <file> | --solution-export <file>]
         [--checker root|<k1_hash>] [--proof-payload <csv>]
         [--composition-style <standalone|modular|fused>] [--promote] [--strict-5d]
         [--prooflib <file_or_dir>] [--cas <dir>] [--root <dir>] [--json]
-      Verify candidate via parallel 6-kernel comparator (or verified K1 checker) and admit into .cas/.
+      Verify candidate via parallel 6-kernel comparator (or verified K1 checker) and admit into .cas/ (authored_certified when --authored + --derivation pass 6-kernel witness verification).
   admit-checker --bin <k1.bin> --cost <bound> --solution-lean <file>
         [--cas <dir>] [--root <dir>] [--json]
       Verify a Stage-2 fast checker (CheckerSound) across 6/6 kernels and admit into .cas/heads/checker/.

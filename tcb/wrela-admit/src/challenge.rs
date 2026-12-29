@@ -13,6 +13,15 @@ pub const CHALLENGE_THEOREM_NAMES: &[&str] = &[
     "candidate_budget_ok",
     "spec_non_vacuous",
 ];
+pub const AUTHORED_V4_DEF_NAMES: &[&str] = &["candidateWords", "candidateCostBound"];
+pub const AUTHORED_V4_THEOREM_NAMES: &[&str] = &[
+    "candidate_words_exact",
+    "candidate_cost_exact",
+    "candidate_total_correct",
+    "candidate_budget_ok",
+    "spec_non_vacuous",
+    "authored_elaboration_sound",
+];
 pub const CHECKER_DEF_NAMES: &[&str] = &["checkerWords", "checkerCostBound"];
 pub const CHECKER_THEOREM_NAMES: &[&str] =
     &["checker_words_exact", "checker_cost_exact", "checker_sound"];

@@ -159,6 +159,7 @@ fn seed_legacy_proof_head(cas: &CasStore, kid: CoreKernelId) -> (Digest, Digest,
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(0),
     );

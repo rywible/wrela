@@ -22,6 +22,7 @@ pub const CANON_V4_MAX_EFFECTS_PER_STEP: usize = 64;
 pub const BEHAVIOR_V4_DOMAIN: &str = "wrela.behavior.v4";
 pub const DEPLOY_V4_DOMAIN: &str = "wrela.deploy.v4";
 pub const CANONICAL_ONLY_AUTHORITY: &str = "canonical_only";
+pub const AUTHORED_CERTIFIED_AUTHORITY: &str = "authored_certified";
 
 const PUN_DOTDOT: u8 = 1;
 const PUN_COLONCOLON: u8 = 2;

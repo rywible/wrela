@@ -98,7 +98,7 @@ pub fn validate_spec_version(version: &str) -> Result<(), String> {
 /// - Strips purely cosmetic `label "..."` metadata clauses (identifier `label` followed by string literal)
 ///   so comment, whitespace, and label edits preserve `semantic_digest` while changing `raw_source_digest`.
 /// - Preserves every semantic token (keywords, identifiers, types, numbers, operators, strings) verbatim.
-fn tokenize_canonical_spec_source(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+pub fn tokenize_canonical_spec_source(source_bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let text = std::str::from_utf8(source_bytes)
         .map_err(|e| format!("spec package source is not valid UTF-8: {e}"))?;
     let bytes = text.as_bytes();
