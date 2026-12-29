@@ -589,6 +589,13 @@ pub fn rollback_verified_app(
         .to_candidate_index_entry(chosen_rid)
         .map_err(CasError::InvalidInput)?;
     let chosen_tid = entry.target_id;
+    if let Some(tid) = target_id
+        && chosen_tid != tid
+    {
+        return Err(CasError::InvalidInput(format!(
+            "verified rollback receipt {chosen_rid} target_id ({chosen_tid}) != requested --target ({tid})"
+        )));
+    }
     index.insert_candidate(entry.clone());
     index.set_active(&entry);
 

@@ -364,13 +364,33 @@ impl CandidateIndex {
         let mut active_scopes = BTreeMap::new();
         for item in v.req_array("active_scopes")? {
             let scope = ActiveCandidateScope::from_json(item)?;
-            if !candidates.contains_key(&scope.active_receipt_id) {
+            let Some(active_entry) = candidates.get(&scope.active_receipt_id) else {
                 return Err(format!(
                     "active scope references unindexed receipt {}",
                     scope.active_receipt_id
                 ));
-            }
+            };
             let key = scope.scope_key();
+            if active_entry.scope_key() != key {
+                return Err(format!(
+                    "active scope ({}/{}/{}) does not match indexed entry scope ({}/{}/{}) for receipt {}",
+                    key.target_id,
+                    key.plan_kind,
+                    key.memory_mode,
+                    active_entry.target_id,
+                    active_entry.plan_kind,
+                    active_entry.memory_mode,
+                    scope.active_receipt_id
+                ));
+            }
+            if active_entry.execution_plan_id != scope.execution_plan_id {
+                return Err(format!(
+                    "active scope execution_plan_id ({}) != indexed entry execution_plan_id ({}) for receipt {}",
+                    scope.execution_plan_id,
+                    active_entry.execution_plan_id,
+                    scope.active_receipt_id
+                ));
+            }
             if active_scopes.insert(key, scope).is_some() {
                 return Err("duplicate compatibility scope in candidate index".into());
             }
@@ -728,57 +748,122 @@ pub fn cost_bound_within_budget(
     )
 }
 
-/// Deterministic preference order among compatible candidates AFTER all support filtering.
+/// Provably transitive total preference order between two compatible entries when ranked
+/// standalone (without cell-wide Pareto frontier context).
 ///
-/// 1. Prefer active scoped winners (respecting scoped promotion and operator rollback!).
-/// 2. Within the same `(TargetId, cost_model)` cell, strictly rank by monotone cost dominance,
-///    then lower representative total cost, then smaller `artifact_len`.
-/// 3. Across different compatible targets (when the caller did not pin one), deterministically
-///    prefer smaller `max_mem_bytes`, then lexicographic `target_id`, then lexicographic `receipt_id`.
+/// 1. Active scoped winners always precede non-active candidates.
+/// 2. Distinct `(TargetId, cost_model)` cells are ordered strictly by
+///    `(max_mem_bytes, target_id, cost_model)` so raw costs are never compared across models.
+/// 3. Within the same cell, order by `(representative_cost.total(), artifact_len, receipt_id)`.
 pub fn cmp_compatible_entries(
     a: (&CandidateIndexEntry, bool),
     b: (&CandidateIndexEntry, bool),
 ) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
     let (ea, active_a) = a;
     let (eb, active_b) = b;
+    (
+        !active_a,
+        ea.max_mem_bytes,
+        ea.target_id,
+        ea.cost_model.as_str(),
+        ea.representative_cost.total(),
+        ea.artifact_len,
+        ea.receipt_id,
+    )
+        .cmp(&(
+            !active_b,
+            eb.max_mem_bytes,
+            eb.target_id,
+            eb.cost_model.as_str(),
+            eb.representative_cost.total(),
+            eb.artifact_len,
+            eb.receipt_id,
+        ))
+}
 
-    // 1. Active scoped winner takes precedence over non-active candidates.
-    match active_b.cmp(&active_a) {
-        Ordering::Equal => {}
-        ord => return ord,
+/// Deterministic, permutation-invariant, provably transitive ranking among compatible
+/// candidates AFTER all support filtering.
+///
+/// Partitions candidates by `(TargetId, cost_model)` cell, computes a single common
+/// `[cell_min_n, cell_rep_n]` range per cell (`min(min_n)` and `max(representative_n)`),
+/// computes 5D Pareto-undominated membership strictly within that cell over the common
+/// range, and ranks every candidate by the pure total order key:
+/// `(!is_active, max_mem_bytes, target_id, cost_model, !is_pareto_undominated, cost_bound.total_steps_u128(cell_rep_n), artifact_len, receipt_id)`.
+pub fn rank_compatible_entries<'a>(entries: &mut [(&'a CandidateIndexEntry, bool)]) {
+    if entries.len() <= 1 {
+        return;
+    }
+    let mut cells: BTreeMap<(TargetId, &str), Vec<usize>> = BTreeMap::new();
+    for (idx, (entry, _)) in entries.iter().enumerate() {
+        cells
+            .entry((entry.target_id, entry.cost_model.as_str()))
+            .or_default()
+            .push(idx);
     }
 
-    // 2. Comparable cell `(TargetId, cost_model)`: rank by monotone dominance & cost.
-    if ea.target_id == eb.target_id && ea.cost_model == eb.cost_model {
-        let lo = ea.min_n.min(eb.min_n);
-        let hi = ea.representative_n.max(eb.representative_n);
-        match compare_5d_cost_bound_range(
-            &ea.cost_bound,
-            ea.artifact_len as usize,
-            &eb.cost_bound,
-            eb.artifact_len as usize,
-            lo,
-            hi,
-            hi,
-        ) {
-            DominanceVerdict::Dominates => return Ordering::Less,
-            DominanceVerdict::Dominated => return Ordering::Greater,
-            DominanceVerdict::Equal | DominanceVerdict::Incomparable => {}
+    let mut cell_rep_n_for = vec![0u64; entries.len()];
+    let mut is_pareto_undominated = vec![true; entries.len()];
+    for indices in cells.values() {
+        let mut cell_min_n = u64::MAX;
+        let mut cell_rep_n = 0u64;
+        for &idx in indices {
+            let e = entries[idx].0;
+            cell_min_n = cell_min_n.min(e.min_n);
+            cell_rep_n = cell_rep_n.max(e.representative_n);
         }
-        return ea
-            .representative_cost
-            .total()
-            .cmp(&eb.representative_cost.total())
-            .then_with(|| ea.artifact_len.cmp(&eb.artifact_len))
-            .then_with(|| ea.receipt_id.cmp(&eb.receipt_id));
+        if cell_min_n > cell_rep_n {
+            cell_min_n = cell_rep_n;
+        }
+        for &i in indices {
+            cell_rep_n_for[i] = cell_rep_n;
+            let ei = entries[i].0;
+            let dominated = indices.iter().any(|&j| {
+                if i == j {
+                    return false;
+                }
+                let ej = entries[j].0;
+                compare_5d_cost_bound_range(
+                    &ej.cost_bound,
+                    ej.artifact_len as usize,
+                    &ei.cost_bound,
+                    ei.artifact_len as usize,
+                    cell_min_n,
+                    cell_rep_n,
+                    cell_rep_n,
+                ) == DominanceVerdict::Dominates
+            });
+            is_pareto_undominated[i] = !dominated;
+        }
     }
 
-    // 3. Cross-target deterministic tie-break (never comparing raw cost units across distinct models).
-    ea.max_mem_bytes
-        .cmp(&eb.max_mem_bytes)
-        .then_with(|| ea.target_id.cmp(&eb.target_id))
-        .then_with(|| ea.receipt_id.cmp(&eb.receipt_id))
+    let mut ranked: Vec<(usize, (&'a CandidateIndexEntry, bool))> =
+        entries.iter().copied().enumerate().collect();
+    ranked.sort_by(|&(ia, (ea, active_a)), &(ib, (eb, active_b))| {
+        let ka = (
+            !active_a,
+            ea.max_mem_bytes,
+            ea.target_id,
+            ea.cost_model.as_str(),
+            !is_pareto_undominated[ia],
+            ea.cost_bound.total_steps_u128(cell_rep_n_for[ia]),
+            ea.artifact_len,
+            ea.receipt_id,
+        );
+        let kb = (
+            !active_b,
+            eb.max_mem_bytes,
+            eb.target_id,
+            eb.cost_model.as_str(),
+            !is_pareto_undominated[ib],
+            eb.cost_bound.total_steps_u128(cell_rep_n_for[ib]),
+            eb.artifact_len,
+            eb.receipt_id,
+        );
+        ka.cmp(&kb)
+    });
+    for (slot, (_, item)) in entries.iter_mut().zip(ranked) {
+        *slot = item;
+    }
 }
 
 /// Evaluates static compatibility filters on a `CandidateIndexEntry` BEFORE ranking.
@@ -951,4 +1036,168 @@ pub fn filter_index_entry(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sha256::sha256;
+
+    fn mk_entry(tag: &str, cost_bound: CostBound, min_n: u64, rep_n: u64) -> CandidateIndexEntry {
+        let td = TargetDescriptor::for_registered_target("rv64im").unwrap();
+        let art = sha256(format!("art:{tag}").as_bytes());
+        let ep = ExecutionPlanDescriptor::serial_for_target(&td, art, 0);
+        CandidateIndexEntry {
+            receipt_id: sha256(format!("rcpt:{tag}").as_bytes()),
+            deploy_id: Some(DeployId::new(sha256(b"deploy"))),
+            target_id: td.target_id(),
+            execution_plan_id: ep.execution_plan_id(),
+            plan_kind: ep.kind,
+            memory_mode: td.memory_mode,
+            target_arch: td.target_arch,
+            isa_profile: td.isa_profile,
+            mem_profile: td.mem_profile,
+            artifact_format: td.artifact_format,
+            guest_abi: td.guest_abi,
+            obs_model: td.obs_model,
+            cost_model: td.cost_model,
+            required_engine_features: td.required_engine_features,
+            max_code_bytes: td.max_code_bytes,
+            max_mem_bytes: td.max_mem_bytes,
+            artifact_sha256: art,
+            artifact_len: 16,
+            cost_bound,
+            min_n,
+            representative_n: rep_n,
+            representative_cost: cost_bound.eval(rep_n),
+            core_kernel_id: CoreKernelId::new(sha256(b"kid")),
+            target_cone_id: TargetConeId::empty(),
+        }
+    }
+
+    #[test]
+    fn ranking_and_comparator_are_transitive_on_counterexample_all_permutations() {
+        use std::cmp::Ordering;
+        // Exact 3-candidate counterexample:
+        // A: 1*n, rep_n=10 (rep_cost=10)
+        // B: 2*n, rep_n=2  (rep_cost=4)
+        // C: 7,   rep_n=1  (rep_cost=7)
+        let a = mk_entry("A", CostBound::from_linear(1, 0, 0, 0, 0, 0, 0, 0), 1, 10);
+        let b = mk_entry("B", CostBound::from_linear(2, 0, 0, 0, 0, 0, 0, 0), 1, 2);
+        let c = mk_entry("C", CostBound::from_linear(0, 7, 0, 0, 0, 0, 0, 0), 1, 1);
+
+        let all = [(&a, false), (&b, false), (&c, false)];
+        // 1. Verify cmp_compatible_entries is a strict weak order (irreflexive, antisymmetric, transitive).
+        for &x in &all {
+            assert_eq!(cmp_compatible_entries(x, x), Ordering::Equal);
+            for &y in &all {
+                assert_eq!(
+                    cmp_compatible_entries(x, y),
+                    cmp_compatible_entries(y, x).reverse()
+                );
+                for &z in &all {
+                    if cmp_compatible_entries(x, y) == Ordering::Less
+                        && cmp_compatible_entries(y, z) == Ordering::Less
+                    {
+                        assert_eq!(
+                            cmp_compatible_entries(x, z),
+                            Ordering::Less,
+                            "cmp_compatible_entries violated transitivity!"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Verify all 6 permutations yield identical sorted order & identical winner
+        //    under BOTH cmp_compatible_entries and rank_compatible_entries!
+        let perms = [
+            [0usize, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let mut expected_cmp_order: Option<Vec<Digest>> = None;
+        let mut expected_rank_order: Option<Vec<Digest>> = None;
+        for perm in perms {
+            let mut v_cmp = [all[perm[0]], all[perm[1]], all[perm[2]]];
+            v_cmp.sort_by(|x, y| cmp_compatible_entries(*x, *y));
+            let ids_cmp: Vec<Digest> = v_cmp.iter().map(|(e, _)| e.receipt_id).collect();
+            match &expected_cmp_order {
+                None => expected_cmp_order = Some(ids_cmp),
+                Some(exp) => assert_eq!(
+                    &ids_cmp, exp,
+                    "cmp_compatible_entries order depended on permutation {perm:?}"
+                ),
+            }
+
+            let mut v_rank = [all[perm[0]], all[perm[1]], all[perm[2]]];
+            rank_compatible_entries(&mut v_rank);
+            let ids_rank: Vec<Digest> = v_rank.iter().map(|(e, _)| e.receipt_id).collect();
+            // On common cell range [1, 10], A dominates B (so A & C are Pareto-undominated,
+            // B is dominated), and at cell_rep_n=10: C(10)=7 < A(10)=10 < B(10)=20 -> [C, A, B].
+            assert_eq!(
+                ids_rank,
+                vec![c.receipt_id, a.receipt_id, b.receipt_id],
+                "rank_compatible_entries must produce deterministic [C, A, B] for permutation {perm:?}"
+            );
+            match &expected_rank_order {
+                None => expected_rank_order = Some(ids_rank),
+                Some(exp) => assert_eq!(
+                    &ids_rank, exp,
+                    "rank_compatible_entries order depended on permutation {perm:?}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn candidate_index_from_json_rejects_mismatched_active_scope() {
+        let bid = BehaviorId::new(sha256(b"scope_mismatch_bid"));
+        let entry = mk_entry(
+            "scope_ok",
+            CostBound::from_linear(0, 10, 0, 0, 0, 0, 0, 0),
+            1,
+            1,
+        );
+        let mut idx = CandidateIndex::new(bid);
+        idx.insert_candidate(entry.clone());
+        idx.set_active(&entry);
+
+        // Baseline valid round-trip succeeds.
+        assert_eq!(CandidateIndex::from_json(&idx.to_json()).unwrap(), idx);
+
+        // 1. Mismatched active scope target_id fails closed.
+        let other_tid = TargetDescriptor::for_registered_target("rv64im_standard_16m")
+            .unwrap()
+            .target_id();
+        let mut bad_target_idx = idx.clone();
+        bad_target_idx
+            .active_scopes
+            .values_mut()
+            .next()
+            .unwrap()
+            .target_id = other_tid;
+        let err = CandidateIndex::from_json(&bad_target_idx.to_json()).unwrap_err();
+        assert!(
+            err.contains("does not match indexed entry scope"),
+            "expected scope mismatch error, got: {err}"
+        );
+
+        // 2. Mismatched active scope execution_plan_id fails closed.
+        let mut bad_plan_idx = idx;
+        bad_plan_idx
+            .active_scopes
+            .values_mut()
+            .next()
+            .unwrap()
+            .execution_plan_id = ExecutionPlanId::new(sha256(b"wrong_execution_plan_id"));
+        let err = CandidateIndex::from_json(&bad_plan_idx.to_json()).unwrap_err();
+        assert!(
+            err.contains("execution_plan_id"),
+            "expected execution_plan_id mismatch error, got: {err}"
+        );
+    }
 }

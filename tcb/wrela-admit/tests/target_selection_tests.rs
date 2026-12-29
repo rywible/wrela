@@ -1574,3 +1574,270 @@ fn populated_archive_selection_latency_benchmark() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn missing_winner_artifact_or_receipt_fails_closed_without_downgrade() {
+    let dir = temp_dir("no_silent_downgrade");
+    let cas = CasStore::new(dir.join(".cas"));
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"behavior_no_silent_downgrade"));
+    let did = DeployId::new(sha256(b"deploy_no_silent_downgrade"));
+
+    let w_old = pure_add_words(2);
+    let w_new = pure_add_words(0);
+    let (r_old, b_old) = build_app_receipt(
+        bid,
+        did,
+        "rv64im",
+        &w_old,
+        b"spec_old",
+        b"chal_old",
+        b"sol_old",
+        100,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let (r_new, b_new) = build_app_receipt(
+        bid,
+        did,
+        "rv64im",
+        &w_new,
+        b"spec_new",
+        b"chal_new",
+        b"sol_new",
+        50,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        Vec::new(),
+    );
+
+    // Promote R_old then R_new for the same behavior + rv64im target.
+    let _rid_old = fix_index_candidate(
+        &cas,
+        &r_old,
+        &b_old,
+        b"spec_old",
+        b"chal_old",
+        b"sol_old",
+        true,
+    );
+    let rid_new = fix_index_candidate(
+        &cas,
+        &r_new,
+        &b_new,
+        b"spec_new",
+        b"chal_new",
+        b"sol_new",
+        true,
+    );
+
+    // Baseline unpinned selection selects R_new.
+    let baseline = cas
+        .select_candidate(
+            bid,
+            &SelectionConstraints::default(),
+            None,
+            kid,
+            Some(&root),
+        )
+        .unwrap();
+    assert_eq!(baseline.selected.receipt_id, rid_new);
+
+    // 1. Delete `.cas/objects/<R_new.artifact_sha256>` -> unpinned select_candidate MUST return Err (NEVER downgrade to R_old!).
+    let art_path = cas.object_path(r_new.body.artifact_sha256);
+    let saved_art = fs::read(&art_path).unwrap();
+    fs::remove_file(&art_path).unwrap();
+    let missing_art_err = cas
+        .select_candidate(
+            bid,
+            &SelectionConstraints::default(),
+            None,
+            kid,
+            Some(&root),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(missing_art_err, CasError::NotFound { .. }),
+        "deleted winner artifact must fail closed with NotFound, got {missing_art_err:?}"
+    );
+
+    // Restore artifact, then delete `.cas/receipts/<R_new>.json` -> MUST return Err (NEVER downgrade to R_old!).
+    atomic_write(&art_path, &saved_art).unwrap();
+    let rcpt_path = cas.receipt_path(rid_new);
+    fs::remove_file(&rcpt_path).unwrap();
+    let missing_rcpt_err = cas
+        .select_candidate(
+            bid,
+            &SelectionConstraints::default(),
+            None,
+            kid,
+            Some(&root),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(missing_rcpt_err, CasError::NotFound { .. }),
+        "deleted winner receipt must fail closed with NotFound, got {missing_rcpt_err:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn spoofed_candidate_index_entry_and_mismatched_active_scope_fail_closed() {
+    let dir = temp_dir("spoofed_index_entry");
+    let cas = CasStore::new(dir.join(".cas"));
+    let root = repo_root();
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"behavior_spoofed_index"));
+    let did = DeployId::new(sha256(b"deploy_spoofed_index"));
+
+    let w_a = pure_add_words(0);
+    let w_b = pure_add_words(1);
+    let (r_a, b_a) = build_app_receipt(
+        bid,
+        did,
+        "rv64im",
+        &w_a,
+        b"spec_a",
+        b"chal_a",
+        b"sol_a",
+        50,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let (r_b, b_b) = build_app_receipt(
+        bid,
+        did,
+        "rv64im",
+        &w_b,
+        b"spec_b",
+        b"chal_b",
+        b"sol_b",
+        100,
+        kid,
+        TargetConeId::empty(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let rid_a = fix_index_candidate(&cas, &r_a, &b_a, b"spec_a", b"chal_a", b"sol_a", true);
+    let _rid_b = fix_index_candidate(&cas, &r_b, &b_b, b"spec_b", b"chal_b", b"sol_b", false);
+
+    // 1. Spoof CandidateIndexEntry (mutate representative_cost & cost_bound) and install cleanly hashed head ->
+    //    select_candidate MUST fail closed with CorruptRecord!
+    let (prev_rd, _, mut spoofed_idx) = cas.read_candidate_index(bid).unwrap().unwrap();
+    {
+        let entry = spoofed_idx.candidates.get_mut(&rid_a).unwrap();
+        entry.cost_bound = CostBound::from_linear(0, 1, 0, 0, 0, 0, 0, 0);
+        entry.representative_cost = entry.cost_bound.eval(entry.representative_n);
+    }
+    let spoofed_blob = fix_put_obj(
+        &cas,
+        &spoofed_idx.to_json().to_canonical_string().into_bytes(),
+    );
+    let spoofed_rd = fix_write_head(
+        &cas,
+        &HeadSlot::Candidates(bid),
+        spoofed_blob,
+        Some(prev_rd),
+        kid,
+        TargetConeId::empty(),
+        "spoofed candidate index entry",
+    );
+    let spoof_err = cas
+        .select_candidate(
+            bid,
+            &SelectionConstraints::default(),
+            None,
+            kid,
+            Some(&root),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(spoof_err, CasError::CorruptRecord { digest, .. } if digest == spoofed_blob),
+        "spoofed CandidateIndexEntry must fail closed with CorruptRecord(index_digest), got {spoof_err:?}"
+    );
+
+    // 2. Mismatched ActiveCandidateScope in CandidateIndex JSON -> rejected both by from_json and select_candidate!
+    let mut bad_scope_idx = spoofed_idx.clone();
+    bad_scope_idx
+        .candidates
+        .insert(rid_a, r_a.body.to_candidate_index_entry(rid_a).unwrap());
+    bad_scope_idx
+        .active_scopes
+        .values_mut()
+        .next()
+        .unwrap()
+        .target_id = TargetDescriptor::for_registered_target("rv64im_standard_16m")
+        .unwrap()
+        .target_id();
+    let bad_scope_json = bad_scope_idx.to_json();
+    assert!(
+        CandidateIndex::from_json(&bad_scope_json).is_err(),
+        "CandidateIndex::from_json must reject mismatched ActiveCandidateScope"
+    );
+    let bad_scope_blob = fix_put_obj(&cas, &bad_scope_json.to_canonical_string().into_bytes());
+    fix_write_head(
+        &cas,
+        &HeadSlot::Candidates(bid),
+        bad_scope_blob,
+        Some(spoofed_rd),
+        kid,
+        TargetConeId::empty(),
+        "mismatched active scope",
+    );
+    let bad_scope_err = cas
+        .select_candidate(
+            bid,
+            &SelectionConstraints::default(),
+            None,
+            kid,
+            Some(&root),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(bad_scope_err, CasError::CorruptRecord { digest, .. } if digest == bad_scope_blob),
+        "mismatched ActiveCandidateScope must fail closed with CorruptRecord, got {bad_scope_err:?}"
+    );
+
+    // 3. CLI hygiene: conflicting --target and --target-id must fail closed on both select and rollback!
+    let admit_bin = env!("CARGO_BIN_EXE_wrela-admit");
+    let m16_tid = TargetDescriptor::for_registered_target("rv64im_standard_16m")
+        .unwrap()
+        .target_id()
+        .to_hex();
+    for subcmd in ["select", "rollback"] {
+        let out = Command::new(admit_bin)
+            .args([
+                subcmd,
+                "--behavior-id",
+                &bid.to_hex(),
+                "--target",
+                "rv64im",
+                "--target-id",
+                &m16_tid,
+                "--cas",
+                cas.root().to_str().unwrap(),
+                "--root",
+                root.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "wrela-admit {subcmd} must fail closed on conflicting --target and --target-id"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("conflicting --target"),
+            "expected conflicting --target error for {subcmd}, got: {stderr}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

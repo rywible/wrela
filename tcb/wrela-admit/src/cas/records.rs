@@ -1677,6 +1677,9 @@ impl ReceiptBody {
             .execution_plan
             .as_ref()
             .ok_or_else(|| "cannot index receipt without execution_plan".to_string())?;
+        let mut required_engine_features = td.required_engine_features.clone();
+        required_engine_features.sort();
+        required_engine_features.dedup();
         Ok(CandidateIndexEntry {
             receipt_id,
             deploy_id: self.deploy_id,
@@ -1691,7 +1694,7 @@ impl ReceiptBody {
             guest_abi: td.guest_abi.clone(),
             obs_model: td.obs_model.clone(),
             cost_model: td.cost_model.clone(),
-            required_engine_features: td.required_engine_features.clone(),
+            required_engine_features,
             max_code_bytes: td.max_code_bytes,
             max_mem_bytes: td.max_mem_bytes,
             artifact_sha256: self.artifact_sha256,

@@ -2208,16 +2208,36 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
     let (root, cas, kid) = f.cas_env()?;
     let bid = f.req_bid("--behavior-id")?;
     let mut constraints = SelectionConstraints::default();
+    let mut resolved_from_target: Option<TargetId> = None;
     if let Some(t) = f.get("--target") {
         if let Ok(tid) = TargetId::from_hex(t) {
+            resolved_from_target = Some(tid);
             constraints.target_id = Some(tid);
         } else {
+            resolved_from_target = TargetDescriptor::for_registered_target(t)
+                .ok()
+                .map(|td| td.target_id());
             constraints.target_name = Some(t.to_string());
         }
     }
-    if let Some(tid) = f.get("--target-id") {
-        constraints.target_id =
-            Some(TargetId::from_hex(tid).map_err(|e| format!("invalid --target-id: {e}"))?);
+    if let Some(tid_s) = f.get("--target-id") {
+        let tid = TargetId::from_hex(tid_s).map_err(|e| format!("invalid --target-id: {e}"))?;
+        if let Some(t_arg) = f.get("--target") {
+            match resolved_from_target {
+                Some(other_tid) if other_tid != tid => {
+                    return Err(format!(
+                        "conflicting --target '{t_arg}' ({other_tid}) and --target-id ({tid})"
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "conflicting --target '{t_arg}' (unrecognized target) and --target-id ({tid})"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        constraints.target_id = Some(tid);
     }
     constraints.target_arch = f.get("--target-arch").map(ToOwned::to_owned);
     constraints.isa_profile = f.get("--isa-profile").map(ToOwned::to_owned);
@@ -2274,16 +2294,28 @@ fn cmd_rollback(args: &[String]) -> Result<(), String> {
     )?;
     let (root, cas, kid) = f.cas_env()?;
     let bid = f.req_bid("--behavior-id")?;
-    let target_id = if let Some(tid_s) = f.get("--target-id") {
-        Some(TargetId::from_hex(tid_s).map_err(|e| format!("invalid --target-id: {e}"))?)
-    } else if let Some(t) = f.get("--target") {
-        if let Ok(tid) = TargetId::from_hex(t) {
-            Some(tid)
-        } else {
-            Some(TargetDescriptor::for_registered_target(t)?.target_id())
+    let from_target = match f.get("--target") {
+        Some(t) => {
+            if let Ok(tid) = TargetId::from_hex(t) {
+                Some((t, tid))
+            } else {
+                Some((t, TargetDescriptor::for_registered_target(t)?.target_id()))
+            }
         }
-    } else {
-        None
+        None => None,
+    };
+    let from_target_id = f
+        .get("--target-id")
+        .map(|tid_s| TargetId::from_hex(tid_s).map_err(|e| format!("invalid --target-id: {e}")))
+        .transpose()?;
+    let target_id = match (from_target, from_target_id) {
+        (Some((t_arg, t_tid)), Some(tid)) if t_tid != tid => {
+            return Err(format!(
+                "conflicting --target '{t_arg}' ({t_tid}) and --target-id ({tid})"
+            ));
+        }
+        (Some((_, tid)), _) | (None, Some(tid)) => Some(tid),
+        (None, None) => None,
     };
     let receipt_id = f.opt_digest("--receipt")?;
     let reason = f.get("--reason").unwrap_or("explicit operator rollback");

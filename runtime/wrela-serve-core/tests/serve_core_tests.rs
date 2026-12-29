@@ -1134,3 +1134,51 @@ fn serve_core_selects_and_runs_16m_profile_and_rejects_unsupported_target_or_mem
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn serve_core_meta_allow_zkr_never_widens_rv64im_target_privilege() {
+    let dir = temp_dir("serve_no_zkr_widen");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = CoreKernelId::new(sha256(b"serve_no_zkr_widen_kid"));
+    let bid_ok = BehaviorId::new(sha256(b"serve_no_zkr_widen_bid_ok"));
+    let bid_zkr = BehaviorId::new(sha256(b"serve_no_zkr_widen_bid_zkr"));
+    let did = DeployId::new(sha256(b"serve_no_zkr_widen_did"));
+
+    // 1. Valid rv64im receipt loaded with untrusted meta.allow_zkr = true MUST keep target_allows_zkr == false!
+    admit_core_fixture(&cas, bid_ok, did, kid, &secret_vault_words(), true, 6);
+    let mut meta_ok = secret_vault_meta(bid_ok, did);
+    meta_ok.allow_zkr = true;
+    let manifest =
+        CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":["audit"]}"#).unwrap())
+            .unwrap();
+    let rt = ServeCoreRuntime::load(
+        meta_ok,
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig::default(),
+    )
+    .unwrap();
+    assert!(
+        !rt.target_allows_zkr(),
+        "ServeCoreRuntime must NOT enable Zkr when meta.allow_zkr=true on an rv64im receipt"
+    );
+
+    // 2. An rv64im receipt containing a Zkr `seed` word MUST fail closed even when meta.allow_zkr = true!
+    let zkr_words = vec![0x0150_1573u32, RET];
+    admit_core_fixture(&cas, bid_zkr, did, kid, &zkr_words, true, 6);
+    let mut meta_zkr = secret_vault_meta(bid_zkr, did);
+    meta_zkr.allow_zkr = true;
+    let err = ServeCoreRuntime::load(meta_zkr, manifest, &cas, kid, ServeCoreConfig::default())
+        .err()
+        .expect("rv64im receipt with Zkr seed word must fail closed even when meta.allow_zkr=true");
+    assert!(
+        err.contains("seed")
+            || err.contains("Zkr")
+            || err.contains("zkr")
+            || err.contains("invalid RV64"),
+        "expected Zkr/decode rejection, got: {err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

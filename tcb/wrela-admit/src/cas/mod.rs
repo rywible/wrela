@@ -1586,6 +1586,14 @@ impl CasStore {
         &self,
         bid: BehaviorId,
     ) -> Result<Option<(Digest, usize, CandidateIndex)>, CasError> {
+        Ok(self
+            .read_candidate_index_with_digest_unlocked(bid)?
+            .map(|(rd, _, len, idx)| (rd, len, idx)))
+    }
+    fn read_candidate_index_with_digest_unlocked(
+        &self,
+        bid: BehaviorId,
+    ) -> Result<Option<(Digest, Digest, usize, CandidateIndex)>, CasError> {
         let slot = HeadSlot::Candidates(bid);
         let Some(h) = self.read_head(&slot)? else {
             return Ok(None);
@@ -1603,7 +1611,7 @@ impl CasStore {
                 ),
             });
         }
-        Ok(Some((h.record_digest, chain.len(), idx)))
+        Ok(Some((h.record_digest, t, chain.len(), idx)))
     }
     pub fn read_archive_with_lock(
         &self,
@@ -1752,41 +1760,40 @@ impl CasStore {
             what: format!("compiler {bin_digest} in lineage"),
         })
     }
+    #[allow(clippy::too_many_arguments)]
     fn verify_candidate_for_selection(
         &self,
         bid: BehaviorId,
-        rid: Digest,
+        indexed_entry: &CandidateIndexEntry,
+        index_digest: Digest,
         constraints: &SelectionConstraints,
         host_probe: Option<&dyn HostCapabilityProbe>,
         kid: CoreKernelId,
         root: Option<&Path>,
     ) -> Result<Result<VerifiedCandidateLoad, RejectionReason>, CasError> {
-        let r = match self.get_verified_receipt(rid) {
-            Ok(r) => r,
-            Err(err @ (CasError::CorruptReceipt { .. } | CasError::CorruptObject { .. })) => {
-                return Err(err);
-            }
-            Err(e) => {
-                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                    e.to_string(),
-                )));
-            }
-        };
-        match self.verify_receipt_canonical_copy(&r) {
-            Ok(()) => {}
-            Err(err @ (CasError::CorruptReceipt { .. } | CasError::CorruptObject { .. })) => {
-                return Err(err);
-            }
-            Err(e) => {
-                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                    e.to_string(),
-                )));
-            }
-        }
+        let rid = indexed_entry.receipt_id;
+        let r = self.get_verified_receipt(rid)?;
+        self.verify_receipt_canonical_copy(&r)?;
         if r.body.kind != ReceiptKind::AppAdmission || r.body.behavior_id != Some(bid) {
-            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                "receipt kind or behavior_id mismatch".into(),
-            )));
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "indexed candidate receipt kind or behavior_id mismatch".into(),
+            });
+        }
+        let actual_entry =
+            r.body
+                .to_candidate_index_entry(rid)
+                .map_err(|reason| CasError::CorruptReceipt {
+                    path: self.receipt_path(rid),
+                    reason,
+                })?;
+        if indexed_entry != &actual_entry {
+            return Err(CasError::CorruptRecord {
+                digest: index_digest,
+                reason: format!(
+                    "candidate index entry for receipt {rid} diverges from verified receipt body"
+                ),
+            });
         }
         if r.body.core_kernel_id != kid {
             return Ok(Err(RejectionReason::CoreKernelIdMismatch {
@@ -1794,48 +1801,62 @@ impl CasStore {
                 actual: r.body.core_kernel_id,
             }));
         }
-        if let Err(err) = self.verify_receipt_target_cone(&r, root, "select_candidate") {
-            return Ok(Err(match err {
-                CasError::TargetConeIdMismatch {
-                    expected, actual, ..
-                } => RejectionReason::TargetConeIdMismatch { expected, actual },
-                other => RejectionReason::ReceiptVerificationFailed(other.to_string()),
-            }));
+        match self.verify_receipt_target_cone(&r, root, "select_candidate") {
+            Ok(()) => {}
+            Err(CasError::TargetConeIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::TargetConeIdMismatch {
+                    expected,
+                    actual,
+                }));
+            }
+            Err(err) => return Err(err),
         }
         match self.verify_receipt_checker_trust(&r, Some(kid)) {
             Ok(()) => {}
-            Err(
-                err @ (CasError::CorruptObject { .. }
-                | CasError::CorruptReceipt { .. }
-                | CasError::CorruptRecord { .. }
-                | CasError::CorruptHead { .. }),
-            ) => return Err(err),
-            Err(e) => {
-                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                    e.to_string(),
-                )));
+            Err(CasError::CoreKernelIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::CoreKernelIdMismatch {
+                    expected,
+                    actual,
+                }));
             }
+            Err(CasError::TargetConeIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::TargetConeIdMismatch {
+                    expected,
+                    actual,
+                }));
+            }
+            Err(err) => return Err(err),
         }
 
         let Some(tid) = r.body.target_id else {
-            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                "receipt missing target_id".into(),
-            )));
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "receipt missing target_id".into(),
+            });
         };
         let Some(td) = r.body.target_descriptor.clone() else {
-            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                "receipt missing target_descriptor".into(),
-            )));
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "receipt missing target_descriptor".into(),
+            });
         };
         let Some(epid) = r.body.execution_plan_id else {
-            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                "receipt missing execution_plan_id".into(),
-            )));
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "receipt missing execution_plan_id".into(),
+            });
         };
         let Some(ep) = r.body.execution_plan.clone() else {
-            return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                "receipt missing execution_plan".into(),
-            )));
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "receipt missing execution_plan".into(),
+            });
         };
 
         if ep.execution_plan_id() != epid {
@@ -1851,8 +1872,12 @@ impl CasStore {
             ))));
         }
         for &comp_rid in &ep.component_receipts {
-            if self.get_verified_receipt(comp_rid).is_err() {
-                return Ok(Err(RejectionReason::MissingComponentReceipt(comp_rid)));
+            match self.get_verified_receipt(comp_rid) {
+                Ok(_) => {}
+                Err(CasError::NotFound { .. }) => {
+                    return Ok(Err(RejectionReason::MissingComponentReceipt(comp_rid)));
+                }
+                Err(err) => return Err(err),
             }
         }
         if !ep.is_supported_serial() {
@@ -1873,11 +1898,7 @@ impl CasStore {
             Err(m) => return Ok(Err(RejectionReason::UnrecognizedTarget(m))),
         };
 
-        let entry = match r.body.to_candidate_index_entry(rid) {
-            Ok(e) => e,
-            Err(m) => return Ok(Err(RejectionReason::ReceiptVerificationFailed(m))),
-        };
-        if let Err(reason) = filter_index_entry(&entry, constraints, kid) {
+        if let Err(reason) = filter_index_entry(&actual_entry, constraints, kid) {
             return Ok(Err(reason));
         }
 
@@ -1887,26 +1908,23 @@ impl CasStore {
             return Ok(Err(RejectionReason::HostCapabilityRejected(m)));
         }
 
-        let artifact_bytes = match self.get_verified_object(r.body.artifact_sha256) {
-            Ok(b) => b,
-            Err(err @ CasError::CorruptObject { .. }) => return Err(err),
-            Err(e) => {
-                return Ok(Err(RejectionReason::ReceiptVerificationFailed(
-                    e.to_string(),
-                )));
-            }
-        };
+        let artifact_bytes = self.get_verified_object(r.body.artifact_sha256)?;
         if artifact_bytes.len() as u64 != r.body.artifact_len {
-            return Ok(Err(RejectionReason::ReceiptVerificationFailed(format!(
-                "artifact byte length ({}) != receipt artifact_len ({})",
-                artifact_bytes.len(),
-                r.body.artifact_len
-            ))));
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: format!(
+                    "artifact byte length ({}) != receipt artifact_len ({})",
+                    artifact_bytes.len(),
+                    r.body.artifact_len
+                ),
+            });
         }
-        let (_, words) = match td.decode_rv64_artifact(&artifact_bytes) {
-            Ok(x) => x,
-            Err(m) => return Ok(Err(RejectionReason::ReceiptVerificationFailed(m))),
-        };
+        let (_, words) = td.decode_rv64_artifact(&artifact_bytes).map_err(|reason| {
+            CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason,
+            }
+        })?;
 
         Ok(Ok(VerifiedCandidateLoad {
             receipt: r,
@@ -1970,7 +1988,8 @@ impl CasStore {
         let t0 = Instant::now();
         let _l = self.lock_shared()?;
         self.check_app_head_not_orphaned(bid)?;
-        let Some((record_digest, lineage_len, index)) = self.read_candidate_index_unlocked(bid)?
+        let Some((record_digest, index_digest, lineage_len, index)) =
+            self.read_candidate_index_with_digest_unlocked(bid)?
         else {
             return Err(CasError::NotFound {
                 what: format!("verified candidate index for behavior {bid}"),
@@ -2051,19 +2070,20 @@ impl CasStore {
             }
         }
 
-        // Step 2: deterministic ranking strictly within comparable `(TargetId, cost_model)` cells
-        // (with scoped active winners preferred over inactive candidates).
-        passed_filter.sort_by(|a, b| cmp_compatible_entries(*a, *b));
+        // Step 2: deterministic, provably transitive ranking strictly within comparable
+        // `(TargetId, cost_model)` cells (with scoped active winners preferred over inactive candidates).
+        rank_compatible_entries(&mut passed_filter);
 
         // Step 3: cryptographically verify the top-ranked candidate(s) and check host probe.
-        // Corruption / tampering of a verified object or receipt in .cas/ ALWAYS fails closed
-        // immediately (never silently downgrading to an older candidate).
+        // Corruption / tampering / missing objects in .cas/ ALWAYS fail closed immediately
+        // (never silently downgrading to an older candidate).
         let total_filter_passed = passed_filter.len();
         let mut extra_rejected = 0usize;
         for (entry, is_active) in passed_filter {
             match self.verify_candidate_for_selection(
                 bid,
-                entry.receipt_id,
+                entry,
+                index_digest,
                 constraints,
                 host_probe,
                 kid,
