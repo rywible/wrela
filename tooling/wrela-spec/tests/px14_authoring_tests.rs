@@ -830,3 +830,437 @@ birel add1(a : U64 <-> b : U64) {
         Err(AuthoringError::ImportError { .. })
     ));
 }
+
+#[test]
+fn regression_blocking_1_distinct_emits_all_three_conjuncts() {
+    let opts = ExpandOptions::default();
+    let src = r#"
+spec dedup(xs : Seq<U64>[0..64]) -> Seq<U64>[0..64] {
+  dom true
+  accept iff true
+  ensure result == distinct(xs)
+  tie any
+}
+"#;
+    let exp = expand_authoring_v4(src.as_bytes(), &opts).unwrap();
+    let cs = &exp.canonical_source;
+    parse_canonical_v4(cs.as_bytes()).unwrap();
+    // 1. Pairwise distinctness on `result`
+    assert!(
+        cs.contains("result[i__dist_") && cs.contains("!= result[j__dist_"),
+        "expected pairwise distinctness conjunct:\n{cs}"
+    );
+    // 2. Forward inclusion: xs ⊆ result
+    assert!(
+        cs.contains("forall (k__dist_3 in 0 .. len(xs) : exists (m__dist_4 in 0 .. len(result) : (result[m__dist_4] == xs[k__dist_3])))"),
+        "expected forward inclusion (xs ⊆ result):\n{cs}"
+    );
+    // 3. Reverse inclusion: result ⊆ xs (forbids fabricated elements!)
+    assert!(
+        cs.contains("forall (m__dist_5 in 0 .. len(result) : exists (k__dist_6 in 0 .. len(xs) : (result[m__dist_5] == xs[k__dist_6])))"),
+        "expected reverse inclusion (result ⊆ xs):\n{cs}"
+    );
+}
+
+#[test]
+fn regression_blocking_2_conserve_and_monotonicity_views_if_and_no_vacuous_tautology() {
+    let opts = ExpandOptions::default();
+
+    // 1. `view total()` inside `conserve` and `nondecreasing`, plus `conserve if flag then a else b`
+    let src = r#"
+machine vault {
+  state durable bal : Seq<U64>[4..4] = zero_seq(4)
+  state durable flag : Bool = true
+  state durable a : U64 = 10
+  state durable b : U64 = 10
+
+  view total() = sum(bal[i] for i in 0..4)
+
+  conserve total()
+  conserve if flag then a else b
+  nondecreasing(total())
+
+  on noop() -> Result<U64, Err> {
+    dom true
+    accept iff true
+    changes only bal
+    ensure result == 0
+  }
+}
+"#;
+    let exp = expand_authoring_v4(src.as_bytes(), &opts).unwrap();
+    let cs = &exp.canonical_source;
+    parse_canonical_v4(cs.as_bytes()).unwrap();
+    // View expanded AND state refs shifted into next(bal) vs old(bal)
+    assert!(
+        cs.contains(
+            "conserve (sum (i in 0 .. 4 : next(bal)[i]) == sum (i in 0 .. 4 : old(bal)[i]));"
+        ),
+        "expected expanded view conservation law:\n{cs}"
+    );
+    // `if` state refs shifted into next(...) vs old(...)
+    assert!(
+        cs.contains("conserve (if (next(flag)) then (next(a)) else (next(b)) == if (old(flag)) then (old(a)) else (old(b)));"),
+        "expected shifted `if` conservation law:\n{cs}"
+    );
+    // `nondecreasing(total())` expanded & shifted
+    assert!(
+        cs.contains("(sum (i in 0 .. 4 : next(bal)[i]) >= sum (i in 0 .. 4 : old(bal)[i]))"),
+        "expected shifted `nondecreasing(total())`:\n{cs}"
+    );
+
+    // 2. State-free tautology `conserve 1 + 1` MUST fail closed!
+    let bad_conserve = r#"
+machine bad_cons {
+  state durable x : U64 = 0
+  conserve 1 + 1
+  on step() -> Result<U64, Err> {
+    dom true
+    accept iff true
+    changes only x
+    ensure x' == old(x)
+    ensure result == x'
+  }
+}
+"#;
+    assert!(
+        matches!(
+            expand_authoring_v4(bad_conserve.as_bytes(), &opts),
+            Err(AuthoringError::Semantic { ref message, .. }) if message.contains("zero state variables")
+        ),
+        "expected state-free `conserve 1 + 1` to fail closed"
+    );
+
+    // 3. State-free `nondecreasing(1 + 1)` and `nonincreasing(42)` MUST fail closed!
+    let bad_nd = r#"
+machine bad_nd {
+  state durable x : U64 = 0
+  nondecreasing(1 + 1)
+  on step() -> Result<U64, Err> {
+    dom true
+    accept iff true
+    changes only x
+    ensure x' == old(x)
+    ensure result == x'
+  }
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(bad_nd.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("zero state variables")
+    ));
+
+    let bad_ni = r#"
+machine bad_ni {
+  state durable x : U64 = 0
+  nonincreasing(42)
+  on step() -> Result<U64, Err> {
+    dom true
+    accept iff true
+    changes only x
+    ensure x' == old(x)
+    ensure result == x'
+  }
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(bad_ni.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("zero state variables")
+    ));
+}
+
+#[test]
+fn regression_blocking_3_template_level_let_binder_alpha_renamed_and_scoped() {
+    let opts = ExpandOptions::default();
+
+    // Exact auditor repro: template-level `let x = 999` MUST be alpha-renamed and MUST NOT
+    // capture caller's `ensure result == x` (which references parameter `x`)!
+    let repro = r#"
+template T<Elem> {
+  pure f(x : Elem) -> U64 {
+    let x = 999
+    dom true
+    accept iff true
+    ensure result == x
+  }
+}
+instantiate T<U64> as F {
+  ensure result == x
+}
+"#;
+    let exp = expand_authoring_v4(repro.as_bytes(), &opts).unwrap();
+    let cs = &exp.canonical_source;
+    parse_canonical_v4(cs.as_bytes()).unwrap();
+    assert!(
+        cs.contains("let (x__hyg_1 = 999) in ((result == x__hyg_1))"),
+        "expected template `let x = 999` to be alpha-renamed and scoped strictly around template ensure:\n{cs}"
+    );
+    assert!(
+        cs.contains("(let (x__hyg_1 = 999) in ((result == x__hyg_1)) && (result == x))"),
+        "caller `ensure result == x` MUST sit outside template `let` and preserve param `x`:\n{cs}"
+    );
+    assert!(
+        exp.derivation
+            .steps
+            .iter()
+            .any(|s| s.rule == "hygienic_alpha_rename"),
+        "alpha-renaming must be recorded in witness"
+    );
+
+    // Match binder inside template must also be detected by `collect_expr_binders` and reject capture!
+    let match_capture = r#"
+template M<Elem> {
+  pure g(opt : Option<Elem>) -> U64 {
+    dom true
+    accept iff true
+    ensure match opt { Some(secret_v) -> result == secret_v; None() -> result == 0; }
+  }
+}
+instantiate M<U64> as G {
+  ensure result == secret_v
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(match_capture.as_bytes(), &opts),
+        Err(AuthoringError::CaptureViolation { ref name, .. }) if name == "secret_v"
+    ));
+}
+
+#[test]
+fn regression_blocking_4_unsupported_instantiate_extras_and_nested_refinements() {
+    let opts = ExpandOptions::default();
+
+    // 4a: Unsupported `instantiate` extra clauses fail closed!
+    let bad_pure_inv = r#"
+template Id<T> {
+  pure id(x : T) -> T {
+    dom true
+    accept iff true
+    ensure result == x
+  }
+}
+instantiate Id<U64> as IdU64 {
+  invariant x >= 0
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(bad_pure_inv.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("does not support")
+    ));
+
+    let bad_tr_ens = r#"
+template Box<T> {
+  state durable v : T = 0
+}
+instantiate Box<U64> as BoxU64 {
+  ensure v >= 0
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(bad_tr_ens.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("does not support")
+    ));
+
+    let bad_birel_extra = r#"
+template Pair<T> {
+  birel p(a : T <-> b : T) {
+    dom_fwd true
+    dom_inv true
+    canon_a true
+    canon_b true
+    rel a == b
+  }
+}
+instantiate Pair<U64> as PairU64 {
+  invariant true
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(bad_birel_extra.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("does not support")
+    ));
+
+    // 4b: Nested refinements on `Seq<Seat>[0..16]`, `Option<Seat>`, `Result<Seat, ErrCode>`, and `BiRel`!
+    let nested_src = r#"
+type Seat = U64 where self < 16
+
+spec pick(seats : Seq<Seat>[0..16]) -> Option<Seat> {
+  dom true
+  accept iff true
+  ensure true
+}
+"#;
+    let exp = expand_authoring_v4(nested_src.as_bytes(), &opts).unwrap();
+    let cs = &exp.canonical_source;
+    parse_canonical_v4(cs.as_bytes()).unwrap();
+    assert!(
+        cs.contains("dom forall (i__ref_")
+            && cs.contains(".. len(seats) : (seats[i__ref_")
+            && cs.contains("< 16))"),
+        "expected lifted Seq<Seat> refinement in dom:\n{cs}"
+    );
+    assert!(
+        cs.contains("ensure match (result) { Some(v__ref_")
+            && cs.contains("< 16); None() -> true; };"),
+        "expected lifted Option<Seat> refinement in ensure:\n{cs}"
+    );
+
+    let res_src = r#"
+type Seat = U64 where self < 16
+type ErrCode = U64 where self > 0
+
+spec check_seat(s : Seat) -> Result<Seat, ErrCode> {
+  dom true
+  accept iff true
+  ensure true
+}
+"#;
+    let exp_res = expand_authoring_v4(res_src.as_bytes(), &opts).unwrap();
+    let cs_res = &exp_res.canonical_source;
+    parse_canonical_v4(cs_res.as_bytes()).unwrap();
+    assert!(
+        cs_res.contains("match (result) { Ok(v__ref_")
+            && cs_res.contains("< 16); Err(e__ref_")
+            && cs_res.contains("> 0); }"),
+        "expected lifted Result<Seat, ErrCode> refinement:\n{cs_res}"
+    );
+
+    let birel_ref_src = r#"
+type Small = U64 where self < 100
+type Pos = U64 where self > 0
+
+birel shift1(a : Small <-> b : Pos) {
+  dom_fwd true
+  dom_inv true
+  canon_a true
+  canon_b true
+  rel b == a + 1
+}
+"#;
+    let exp_br = expand_authoring_v4(birel_ref_src.as_bytes(), &opts).unwrap();
+    let cs_br = &exp_br.canonical_source;
+    parse_canonical_v4(cs_br.as_bytes()).unwrap();
+    assert!(
+        cs_br.contains("dom_fwd (a < 100);"),
+        "expected lifted a_ty refinement in dom_fwd:\n{cs_br}"
+    );
+    assert!(
+        cs_br.contains("dom_inv (b > 0);"),
+        "expected lifted b_ty refinement in dom_inv:\n{cs_br}"
+    );
+
+    // Map / Set with nested refinements MUST fail closed!
+    let bad_map = r#"
+type Seat = U64 where self < 16
+spec bad(m : Map<Seat, U64>[16]) -> U64 {
+  dom true
+  accept iff true
+  ensure result == 0
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(bad_map.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("Map<K, V>")
+    ));
+
+    let bad_set = r#"
+type Seat = U64 where self < 16
+spec bad(s : Set<Seat>[16]) -> U64 {
+  dom true
+  accept iff true
+  ensure result == 0
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(bad_set.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("Set<T>")
+    ));
+}
+
+#[test]
+fn regression_blocking_5_order_by_tie_unique_emits_false_on_key_equality() {
+    let opts = ExpandOptions::default();
+    let src = r#"
+spec sort_strict(orders : Seq<Order>[0..32]) -> Seq<Order>[0..32] {
+  dom true
+  accept iff true
+  ensure result == (orders order by (price, arrival) tie unique)
+  tie unique
+}
+"#;
+    let exp = expand_authoring_v4(src.as_bytes(), &opts).unwrap();
+    let cs = &exp.canonical_source;
+    parse_canonical_v4(cs.as_bytes()).unwrap();
+    assert!(
+        cs.contains(".arrival) && false)))"),
+        "expected `order by (price, arrival) tie unique` to emit `false` on key equality:\n{cs}"
+    );
+    assert!(
+        !cs.contains("!= result[j__ord_"),
+        "`order by ... tie unique` must NOT emit `result[i] != result[j]` on key equality:\n{cs}"
+    );
+}
+
+#[test]
+fn regression_nonblocking_6_and_7_const_subst_in_if_and_chained_views() {
+    let opts = ExpandOptions::default();
+
+    // Note #6: `subst_consts_in_expr` covering `If` (and other compound AExprs)
+    let const_if = r#"
+type Bounded<const N : U64> = U64 where if N > 0 then self < N else self == 0
+
+spec use_bounded(a : Bounded<8>, b : Bounded<0>) -> U64 {
+  dom true
+  accept iff true
+  ensure result == a + b
+}
+"#;
+    let exp_ci = expand_authoring_v4(const_if.as_bytes(), &opts).unwrap();
+    let cs_ci = &exp_ci.canonical_source;
+    parse_canonical_v4(cs_ci.as_bytes()).unwrap();
+    assert!(
+        cs_ci.contains("if ((8 > 0)) then ((a < 8)) else ((a == 0))"),
+        "expected const N=8 substituted inside `if`:\n{cs_ci}"
+    );
+    assert!(
+        cs_ci.contains("if ((0 > 0)) then ((b < 0)) else ((b == 0))"),
+        "expected const N=0 substituted inside `if`:\n{cs_ci}"
+    );
+
+    // Note #7: Chained views `alias_book() -> base_book() -> order by`
+    let chained_views = r#"
+machine book_chain {
+  state durable orders : Seq<Order>[0..32] = empty_seq()
+  view base_book() = [o for o in orders where o.active] order by (price, arrival) tie order_id_asc
+  view alias_book() = base_book()
+  on snap() -> Result<Seq<Order>[0..32], Err> {
+    dom true
+    accept iff true
+    changes only
+    ensure result == alias_book()
+  }
+}
+"#;
+    let exp_cv = expand_authoring_v4(chained_views.as_bytes(), &opts).unwrap();
+    let cs_cv = &exp_cv.canonical_source;
+    parse_canonical_v4(cs_cv.as_bytes()).unwrap();
+    assert!(
+        cs_cv.contains(".price") && cs_cv.contains(".arrival") && cs_cv.contains(".order_id"),
+        "expected chained view `alias_book()` to expand to `order by`:\n{cs_cv}"
+    );
+
+    // Note #7: Cyclic views MUST fail closed!
+    let cyclic_views = r#"
+view a() = b()
+view b() = a()
+spec loop_v(x : U64) -> U64 {
+  dom true
+  accept iff true
+  ensure result == a()
+}
+"#;
+    assert!(matches!(
+        expand_authoring_v4(cyclic_views.as_bytes(), &opts),
+        Err(AuthoringError::Semantic { ref message, .. }) if message.contains("cyclic view")
+    ));
+}

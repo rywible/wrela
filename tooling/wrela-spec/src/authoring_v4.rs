@@ -4081,6 +4081,7 @@ struct Expander<'a> {
     type_aliases: BTreeMap<String, TypeEnvEntry>,
     views: BTreeMap<String, AViewDecl>,
     active_stack: Vec<String>,
+    active_views: Vec<String>,
     instantiations: Vec<InstantiationRecord>,
     steps: Vec<ElaborationStep>,
     obligations: ObligationSummary,
@@ -4123,6 +4124,7 @@ impl<'a> Expander<'a> {
             type_aliases,
             views,
             active_stack: Vec::new(),
+            active_views: Vec::new(),
             instantiations: Vec::new(),
             steps: Vec::new(),
             obligations: ObligationSummary::default(),
@@ -4274,8 +4276,39 @@ impl<'a> Expander<'a> {
                 min_len,
                 max_len,
             } => {
-                let (celem, _) =
+                let (celem, elem_refs) =
                     self.lower_type(elem, type_env, const_env, visible_scope, span, d)?;
+                let mut seq_refs = Vec::new();
+                if !elem_refs.is_empty() {
+                    let idx_var = self.fresh_name("i", "ref");
+                    let elem_pred = conjoin_aexprs(elem_refs);
+                    let mut smap = BTreeMap::new();
+                    smap.insert(
+                        "self".into(),
+                        AExpr::Index {
+                            base: Box::new(AExpr::Var("self".into())),
+                            idx: Box::new(AExpr::Var(idx_var.clone())),
+                        },
+                    );
+                    let body = self.hygienic_subst(&elem_pred, &smap, span);
+                    seq_refs.push(AExpr::Quant {
+                        kind: CanonV4QuantKind::Forall,
+                        var: idx_var,
+                        lo: Box::new(AExpr::U64Lit(0)),
+                        hi: Box::new(AExpr::Call {
+                            func: "len".into(),
+                            args: vec![AExpr::Var("self".into())],
+                        }),
+                        body: Box::new(body),
+                    });
+                    self.record_step(
+                        "refinement_desugar",
+                        "lifted nested Seq element refinement to bounded forall quantifier",
+                        span,
+                        "Seq<Refined>[..]",
+                        "forall (i in 0..len(self) : P[self[i]/self])",
+                    );
+                }
                 // Dependent bound: if min_len/max_len is a visible runtime variable (earlier param/state)
                 // rather than a const, emit a bounded Seq + length refinement `len(self) == var`!
                 if let (ConstExpr::Var(lo_v), ConstExpr::Var(hi_v)) = (min_len, max_len)
@@ -4290,20 +4323,22 @@ impl<'a> Expander<'a> {
                             format!("Seq<...>[{lo_v}]"),
                             format!("Seq<...>[0..1024] with len(self) == {lo_v}"),
                         );
+                        let mut refs = vec![AExpr::BinOp {
+                            op: CanonV4BinOp::Eq,
+                            lhs: Box::new(AExpr::Call {
+                                func: "len".into(),
+                                args: vec![AExpr::Var("self".into())],
+                            }),
+                            rhs: Box::new(AExpr::Var(lo_v.clone())),
+                        }];
+                        refs.extend(seq_refs);
                         return Ok((
                             CanonV4Type::Seq {
                                 elem: Box::new(celem),
                                 min_len: 0,
                                 max_len: 1024,
                             },
-                            vec![AExpr::BinOp {
-                                op: CanonV4BinOp::Eq,
-                                lhs: Box::new(AExpr::Call {
-                                    func: "len".into(),
-                                    args: vec![AExpr::Var("self".into())],
-                                }),
-                                rhs: Box::new(AExpr::Var(lo_v.clone())),
-                            }],
+                            refs,
                         ));
                     }
                     return Err(AuthoringError::UninstantiatedBound {
@@ -4328,12 +4363,20 @@ impl<'a> Expander<'a> {
                         min_len: lo,
                         max_len: hi,
                     },
-                    Vec::new(),
+                    seq_refs,
                 ))
             }
             AType::Map { key, val, max_cap } => {
-                let (ck, _) = self.lower_type(key, type_env, const_env, visible_scope, span, d)?;
-                let (cv, _) = self.lower_type(val, type_env, const_env, visible_scope, span, d)?;
+                let (ck, k_refs) =
+                    self.lower_type(key, type_env, const_env, visible_scope, span, d)?;
+                let (cv, v_refs) =
+                    self.lower_type(val, type_env, const_env, visible_scope, span, d)?;
+                if !k_refs.is_empty() || !v_refs.is_empty() {
+                    return Err(AuthoringError::Semantic {
+                        span,
+                        message: "nested type refinement inside `Map<K, V>` cannot be lifted to Canonical v4 without erasure; declare an explicit domain/invariant constraint instead".into(),
+                    });
+                }
                 let cap = self.eval_const(max_cap, const_env, span)?;
                 if cap == 0 {
                     return Err(AuthoringError::Semantic {
@@ -4351,7 +4394,14 @@ impl<'a> Expander<'a> {
                 ))
             }
             AType::Set { elem, max_cap } => {
-                let (ce, _) = self.lower_type(elem, type_env, const_env, visible_scope, span, d)?;
+                let (ce, e_refs) =
+                    self.lower_type(elem, type_env, const_env, visible_scope, span, d)?;
+                if !e_refs.is_empty() {
+                    return Err(AuthoringError::Semantic {
+                        span,
+                        message: "nested type refinement inside `Set<T>` cannot be lifted to Canonical v4 without erasure; declare an explicit domain/invariant constraint instead".into(),
+                    });
+                }
                 let cap = self.eval_const(max_cap, const_env, span)?;
                 if cap == 0 {
                     return Err(AuthoringError::Semantic {
@@ -4369,20 +4419,79 @@ impl<'a> Expander<'a> {
                 ))
             }
             AType::Result { ok, err } => {
-                let (co, _) = self.lower_type(ok, type_env, const_env, visible_scope, span, d)?;
-                let (ce, _) = self.lower_type(err, type_env, const_env, visible_scope, span, d)?;
+                let (co, ok_refs) =
+                    self.lower_type(ok, type_env, const_env, visible_scope, span, d)?;
+                let (ce, err_refs) =
+                    self.lower_type(err, type_env, const_env, visible_scope, span, d)?;
+                let mut res_refs = Vec::new();
+                if !ok_refs.is_empty() || !err_refs.is_empty() {
+                    let ok_var = self.fresh_name("v", "ref");
+                    let err_var = self.fresh_name("e", "ref");
+                    let ok_body = if ok_refs.is_empty() {
+                        AExpr::BoolLit(true)
+                    } else {
+                        let p = conjoin_aexprs(ok_refs);
+                        let mut smap = BTreeMap::new();
+                        smap.insert("self".into(), AExpr::Var(ok_var.clone()));
+                        self.hygienic_subst(&p, &smap, span)
+                    };
+                    let err_body = if err_refs.is_empty() {
+                        AExpr::BoolLit(true)
+                    } else {
+                        let p = conjoin_aexprs(err_refs);
+                        let mut smap = BTreeMap::new();
+                        smap.insert("self".into(), AExpr::Var(err_var.clone()));
+                        self.hygienic_subst(&p, &smap, span)
+                    };
+                    res_refs.push(AExpr::Match {
+                        scrut: Box::new(AExpr::Var("self".into())),
+                        arms: vec![
+                            ("Ok".into(), vec![ok_var], ok_body),
+                            ("Err".into(), vec![err_var], err_body),
+                        ],
+                    });
+                    self.record_step(
+                        "refinement_desugar",
+                        "lifted nested Result refinement to match predicate",
+                        span,
+                        "Result<Ok, Err>",
+                        "match (self) { Ok(v) -> P_ok[v/self]; Err(e) -> P_err[e/self]; }",
+                    );
+                }
                 Ok((
                     CanonV4Type::Result {
                         ok: Box::new(co),
                         err: Box::new(ce),
                     },
-                    Vec::new(),
+                    res_refs,
                 ))
             }
             AType::Option(inner) => {
-                let (ci, _) =
+                let (ci, inner_refs) =
                     self.lower_type(inner, type_env, const_env, visible_scope, span, d)?;
-                Ok((CanonV4Type::Option(Box::new(ci)), Vec::new()))
+                let mut opt_refs = Vec::new();
+                if !inner_refs.is_empty() {
+                    let v_var = self.fresh_name("v", "ref");
+                    let inner_pred = conjoin_aexprs(inner_refs);
+                    let mut smap = BTreeMap::new();
+                    smap.insert("self".into(), AExpr::Var(v_var.clone()));
+                    let some_body = self.hygienic_subst(&inner_pred, &smap, span);
+                    opt_refs.push(AExpr::Match {
+                        scrut: Box::new(AExpr::Var("self".into())),
+                        arms: vec![
+                            ("Some".into(), vec![v_var], some_body),
+                            ("None".into(), Vec::new(), AExpr::BoolLit(true)),
+                        ],
+                    });
+                    self.record_step(
+                        "refinement_desugar",
+                        "lifted nested Option refinement to match predicate",
+                        span,
+                        "Option<Refined>",
+                        "match (self) { Some(v) -> P[v/self]; None() -> true; }",
+                    );
+                }
+                Ok((CanonV4Type::Option(Box::new(ci)), opt_refs))
             }
             AType::Linear(inner) => {
                 let (ci, r) =
@@ -4967,46 +5076,49 @@ impl<'a> Expander<'a> {
             rhs,
         } = expr
         {
-            // Expand view call on RHS first if it's a known view!
-            let expanded_rhs = self.try_expand_view_expr(rhs, span)?;
-            let rhs_ref = expanded_rhs.as_ref().unwrap_or(rhs);
-            match rhs_ref {
+            // Depth-bounded view chain expansion on RHS (with cycle detection) so chained views
+            // like `view alias_book() = base_book(); ensure result == alias_book()` lower cleanly!
+            let expanded_chain = self.expand_view_chain(rhs, span)?;
+            let pushed_len = if let Some((ref chain, _)) = expanded_chain {
+                self.active_views.extend(chain.iter().cloned());
+                chain.len()
+            } else {
+                0
+            };
+            let rhs_ref = expanded_chain.as_ref().map(|(_, e)| e).unwrap_or(rhs);
+            let special_res: Option<Result<CanonV4Expr, AuthoringError>> = match rhs_ref {
                 AExpr::Comprehension {
                     elem_expr,
                     var,
                     source,
                     filter,
                     span: cspan,
-                } => {
-                    return self.lower_eq_comprehension(
-                        lhs,
-                        elem_expr,
-                        var,
-                        source,
-                        filter.as_deref(),
-                        const_env,
-                        state_names,
-                        *cspan,
-                        d,
-                    );
-                }
+                } => Some(self.lower_eq_comprehension(
+                    lhs,
+                    elem_expr,
+                    var,
+                    source,
+                    filter.as_deref(),
+                    const_env,
+                    state_names,
+                    *cspan,
+                    d,
+                )),
                 AExpr::OrderBy {
                     source,
                     keys,
                     tie,
                     span: ospan,
-                } => {
-                    return self.lower_eq_order_by(
-                        lhs,
-                        source,
-                        keys,
-                        tie.as_ref(),
-                        const_env,
-                        state_names,
-                        *ospan,
-                        d,
-                    );
-                }
+                } => Some(self.lower_eq_order_by(
+                    lhs,
+                    source,
+                    keys,
+                    tie.as_ref(),
+                    const_env,
+                    state_names,
+                    *ospan,
+                    d,
+                )),
                 AExpr::Best {
                     var,
                     domain_ty,
@@ -5017,29 +5129,25 @@ impl<'a> Expander<'a> {
                     tie,
                     empty,
                     span: bspan,
-                } => {
-                    return self.lower_eq_best(
-                        lhs,
-                        var,
-                        domain_ty,
-                        explicit_range.as_ref(),
-                        where_pred,
-                        *dir,
-                        objectives,
-                        *tie,
-                        empty.as_ref(),
-                        const_env,
-                        state_names,
-                        *bspan,
-                        d,
-                    );
-                }
+                } => Some(self.lower_eq_best(
+                    lhs,
+                    var,
+                    domain_ty,
+                    explicit_range.as_ref(),
+                    where_pred,
+                    *dir,
+                    objectives,
+                    *tie,
+                    empty.as_ref(),
+                    const_env,
+                    state_names,
+                    *bspan,
+                    d,
+                )),
                 AExpr::Distinct {
                     source,
                     span: dspan,
-                } => {
-                    return self.lower_eq_distinct(lhs, source, const_env, state_names, *dspan, d);
-                }
+                } => Some(self.lower_eq_distinct(lhs, source, const_env, state_names, *dspan, d)),
                 AExpr::AggComp {
                     kind,
                     elem_expr,
@@ -5049,32 +5157,42 @@ impl<'a> Expander<'a> {
                     filter,
                     group_by: Some(key_expr),
                     span: gspan,
-                } => {
-                    return self.lower_eq_grouped_agg(
-                        lhs,
-                        *kind,
-                        elem_expr,
-                        var,
-                        source,
-                        filter.as_deref(),
-                        key_expr,
-                        const_env,
-                        state_names,
-                        *gspan,
-                        d,
-                    );
-                }
+                } => Some(self.lower_eq_grouped_agg(
+                    lhs,
+                    *kind,
+                    elem_expr,
+                    var,
+                    source,
+                    filter.as_deref(),
+                    key_expr,
+                    const_env,
+                    state_names,
+                    *gspan,
+                    d,
+                )),
                 _ => {
-                    if let Some(erhs) = expanded_rhs {
-                        let cl = self.lower_expr(lhs, const_env, state_names, span, d)?;
-                        let cr = self.lower_expr(&erhs, const_env, state_names, span, d)?;
-                        return Ok(CanonV4Expr::BinOp {
-                            op: CanonV4BinOp::Eq,
-                            lhs: Box::new(cl),
-                            rhs: Box::new(cr),
+                    if let Some((_, ref erhs)) = expanded_chain {
+                        let cl = self.lower_expr(lhs, const_env, state_names, span, d);
+                        let cr = cl.and_then(|cl_ok| {
+                            self.lower_expr(erhs, const_env, state_names, span, d)
+                                .map(|cr_ok| CanonV4Expr::BinOp {
+                                    op: CanonV4BinOp::Eq,
+                                    lhs: Box::new(cl_ok),
+                                    rhs: Box::new(cr_ok),
+                                })
                         });
+                        Some(cr)
+                    } else {
+                        None
                     }
                 }
+            };
+            if pushed_len > 0 {
+                let new_len = self.active_views.len().saturating_sub(pushed_len);
+                self.active_views.truncate(new_len);
+            }
+            if let Some(res) = special_res {
+                return res;
             }
         }
 
@@ -5121,17 +5239,11 @@ impl<'a> Expander<'a> {
                 if let Some(&v) = const_env.get(nm) {
                     return Ok(CanonV4Expr::U64Lit(v));
                 }
-                if let Some(view) = self.views.get(nm).cloned()
-                    && view.params.is_empty()
-                {
-                    self.record_step(
-                        "view_expand",
-                        format!("expanded zero-arg view '{nm}'"),
-                        span,
-                        nm.clone(),
-                        format!("view({nm})"),
-                    );
-                    return self.lower_expr(&view.body, const_env, state_names, span, d);
+                if let Some((vname, expanded)) = self.try_expand_view_expr(expr, span)? {
+                    self.active_views.push(vname);
+                    let res = self.lower_expr(&expanded, const_env, state_names, span, d);
+                    self.active_views.pop();
+                    return res;
                 }
                 Ok(CanonV4Expr::Var(nm.clone()))
             }
@@ -5230,8 +5342,11 @@ impl<'a> Expander<'a> {
                 })
             }
             AExpr::Call { func, args } => {
-                if let Some(expanded) = self.try_expand_view_expr(expr, span)? {
-                    return self.lower_expr(&expanded, const_env, state_names, span, d);
+                if let Some((vname, expanded)) = self.try_expand_view_expr(expr, span)? {
+                    self.active_views.push(vname);
+                    let res = self.lower_expr(&expanded, const_env, state_names, span, d);
+                    self.active_views.pop();
+                    return res;
                 }
                 let mut cargs = Vec::with_capacity(args.len());
                 for a in args {
@@ -5451,7 +5566,7 @@ impl<'a> Expander<'a> {
         &mut self,
         expr: &AExpr,
         span: AuthoringSpan,
-    ) -> Result<Option<AExpr>, AuthoringError> {
+    ) -> Result<Option<(String, AExpr)>, AuthoringError> {
         let (vname, call_args) = match expr {
             AExpr::Call { func, args } => (func.as_str(), args.as_slice()),
             AExpr::Var(nm) => (nm.as_str(), &[][..]),
@@ -5462,6 +5577,14 @@ impl<'a> Expander<'a> {
         };
         if matches!(expr, AExpr::Var(_)) && !view.params.is_empty() {
             return Ok(None);
+        }
+        if let Some(pos) = self.active_views.iter().position(|n| n == vname) {
+            let mut cycle = self.active_views[pos..].to_vec();
+            cycle.push(vname.to_string());
+            return Err(AuthoringError::Semantic {
+                span,
+                message: format!("cyclic view expansion detected: {}", cycle.join(" -> ")),
+            });
         }
         if view.params.len() != call_args.len() {
             return Err(AuthoringError::Semantic {
@@ -5486,7 +5609,53 @@ impl<'a> Expander<'a> {
             format!("{}(...)", view.name),
             "inlined view body".to_string(),
         );
-        Ok(Some(expanded))
+        Ok(Some((view.name, expanded)))
+    }
+
+    fn expand_view_chain(
+        &mut self,
+        expr: &AExpr,
+        span: AuthoringSpan,
+    ) -> Result<Option<(Vec<String>, AExpr)>, AuthoringError> {
+        let mut current = expr.clone();
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..MAX_TEMPLATE_DEPTH {
+            let Some((vname, next)) = self.try_expand_view_expr(&current, span)? else {
+                return Ok(if seen.is_empty() {
+                    None
+                } else {
+                    Some((seen, current))
+                });
+            };
+            if let Some(pos) = seen.iter().position(|n| n == &vname) {
+                let mut cycle = seen[pos..].to_vec();
+                cycle.push(vname);
+                return Err(AuthoringError::Semantic {
+                    span,
+                    message: format!("cyclic view expansion detected: {}", cycle.join(" -> ")),
+                });
+            }
+            seen.push(vname);
+            current = next;
+        }
+        // If another view expansion step still remains after MAX_TEMPLATE_DEPTH steps, fail closed!
+        if let Some((vname, _)) = self.try_expand_view_expr(&current, span)? {
+            if let Some(pos) = seen.iter().position(|n| n == &vname) {
+                let mut cycle = seen[pos..].to_vec();
+                cycle.push(vname);
+                return Err(AuthoringError::Semantic {
+                    span,
+                    message: format!("cyclic view expansion detected: {}", cycle.join(" -> ")),
+                });
+            }
+            return Err(AuthoringError::RunawayExpansion {
+                kind: "view_expansion_depth",
+                actual: MAX_TEMPLATE_DEPTH + 1,
+                limit: MAX_TEMPLATE_DEPTH,
+                span,
+            });
+        }
+        Ok(Some((seen, current)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5927,11 +6096,7 @@ impl<'a> Expander<'a> {
                 self.obligations
                     .exposed_choices
                     .push("order_by tie policy: unique (strict)".into());
-                CanonV4Expr::BinOp {
-                    op: CanonV4BinOp::Ne,
-                    lhs: Box::new(ei.clone()),
-                    rhs: Box::new(ej.clone()),
-                }
+                CanonV4Expr::BoolLit(false)
             }
             OrderTie::Any => {
                 self.obligations.exposed_choices.push(
@@ -6277,6 +6442,8 @@ impl<'a> Expander<'a> {
         let j1 = self.fresh_name("j", "dist");
         let k1 = self.fresh_name("k", "dist");
         let m1 = self.fresh_name("m", "dist");
+        let m2 = self.fresh_name("m", "dist");
+        let k2 = self.fresh_name("k", "dist");
 
         let no_dups = CanonV4Expr::Quant {
             kind: CanonV4QuantKind::Forall,
@@ -6305,7 +6472,7 @@ impl<'a> Expander<'a> {
                 }),
             }),
         };
-        let all_from_src = CanonV4Expr::Quant {
+        let fwd_inclusion = CanonV4Expr::Quant {
             kind: CanonV4QuantKind::Forall,
             var: k1.clone(),
             lo: Box::new(CanonV4Expr::U64Lit(0)),
@@ -6314,32 +6481,51 @@ impl<'a> Expander<'a> {
                 kind: CanonV4QuantKind::Exists,
                 var: m1.clone(),
                 lo: Box::new(CanonV4Expr::U64Lit(0)),
-                hi: Box::new(len_res),
+                hi: Box::new(len_res.clone()),
+                body: Box::new(CanonV4Expr::BinOp {
+                    op: CanonV4BinOp::Eq,
+                    lhs: Box::new(CanonV4Expr::Index {
+                        base: Box::new(res_c.clone()),
+                        idx: Box::new(CanonV4Expr::Var(m1)),
+                    }),
+                    rhs: Box::new(CanonV4Expr::Index {
+                        base: Box::new(src_c.clone()),
+                        idx: Box::new(CanonV4Expr::Var(k1)),
+                    }),
+                }),
+            }),
+        };
+        let rev_inclusion = CanonV4Expr::Quant {
+            kind: CanonV4QuantKind::Forall,
+            var: m2.clone(),
+            lo: Box::new(CanonV4Expr::U64Lit(0)),
+            hi: Box::new(len_res),
+            body: Box::new(CanonV4Expr::Quant {
+                kind: CanonV4QuantKind::Exists,
+                var: k2.clone(),
+                lo: Box::new(CanonV4Expr::U64Lit(0)),
+                hi: Box::new(len_src),
                 body: Box::new(CanonV4Expr::BinOp {
                     op: CanonV4BinOp::Eq,
                     lhs: Box::new(CanonV4Expr::Index {
                         base: Box::new(res_c),
-                        idx: Box::new(CanonV4Expr::Var(m1)),
+                        idx: Box::new(CanonV4Expr::Var(m2)),
                     }),
                     rhs: Box::new(CanonV4Expr::Index {
                         base: Box::new(src_c),
-                        idx: Box::new(CanonV4Expr::Var(k1)),
+                        idx: Box::new(CanonV4Expr::Var(k2)),
                     }),
                 }),
             }),
         };
         self.record_step(
             "grouping_expand",
-            "lowered `distinct(...)` to pairwise uniqueness + membership equivalence",
+            "lowered `distinct(...)` to pairwise uniqueness + bidirectional membership equivalence",
             span,
             "distinct(...)",
-            "pairwise unique + element coverage".to_string(),
+            "pairwise unique + forward inclusion + reverse inclusion".to_string(),
         );
-        Ok(CanonV4Expr::BinOp {
-            op: CanonV4BinOp::And,
-            lhs: Box::new(no_dups),
-            rhs: Box::new(all_from_src),
-        })
+        Ok(conjoin_exprs(vec![no_dups, fwd_inclusion, rev_inclusion]))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6648,13 +6834,104 @@ impl<'a> Expander<'a> {
         );
 
         let mut body_clone = tmpl.body.clone();
-        if !caller_fvs.is_empty() {
-            self.alpha_rename_colliding_binders_in_behavior(
-                &mut body_clone,
-                &caller_fvs,
-                inst.span,
-            );
+        // Fail closed BEFORE lowering if the instantiate block supplies any extra clause not
+        // supported by the template's behavior kind (NEVER silently drop user obligations!).
+        match &body_clone {
+            ABehavior::Pure(_) => {
+                if let Some((_, sp)) = inst.extra_invariants.first() {
+                    self.active_stack.pop();
+                    return Err(AuthoringError::Semantic {
+                        span: *sp,
+                        message: format!(
+                            "instantiate block for pure template '{}' does not support extra `invariant` clauses",
+                            inst.template_name
+                        ),
+                    });
+                }
+                if let Some(v) = inst.extra_views.first() {
+                    self.active_stack.pop();
+                    return Err(AuthoringError::Semantic {
+                        span: v.span,
+                        message: format!(
+                            "instantiate block for pure template '{}' does not support extra `view` declarations",
+                            inst.template_name
+                        ),
+                    });
+                }
+            }
+            ABehavior::Transition(_) => {
+                if let Some((_, sp)) = inst.extra_ensures.first() {
+                    self.active_stack.pop();
+                    return Err(AuthoringError::Semantic {
+                        span: *sp,
+                        message: format!(
+                            "instantiate block for transition/machine template '{}' does not support top-level `ensure` clauses (use `invariant` or `assume`)",
+                            inst.template_name
+                        ),
+                    });
+                }
+            }
+            ABehavior::BiRel(_) => {
+                if let Some((_, sp)) = inst
+                    .extra_invariants
+                    .first()
+                    .or_else(|| inst.extra_ensures.first())
+                    .or_else(|| inst.extra_assumes.first())
+                {
+                    self.active_stack.pop();
+                    return Err(AuthoringError::Semantic {
+                        span: *sp,
+                        message: format!(
+                            "instantiate block for birel template '{}' does not support extra `invariant`/`ensure`/`assume` clauses",
+                            inst.template_name
+                        ),
+                    });
+                }
+                if let Some(v) = inst.extra_views.first() {
+                    self.active_stack.pop();
+                    return Err(AuthoringError::Semantic {
+                        span: v.span,
+                        message: format!(
+                            "instantiate block for birel template '{}' does not support extra `view` declarations",
+                            inst.template_name
+                        ),
+                    });
+                }
+            }
+            ABehavior::Compose(_) => {
+                if let Some((_, sp)) = inst
+                    .extra_ensures
+                    .first()
+                    .or_else(|| inst.extra_assumes.first())
+                {
+                    self.active_stack.pop();
+                    return Err(AuthoringError::Semantic {
+                        span: *sp,
+                        message: format!(
+                            "instantiate block for compose template '{}' does not support extra `ensure`/`assume` clauses (only `invariant` is supported)",
+                            inst.template_name
+                        ),
+                    });
+                }
+                if let Some(v) = inst.extra_views.first() {
+                    self.active_stack.pop();
+                    return Err(AuthoringError::Semantic {
+                        span: v.span,
+                        message: format!(
+                            "instantiate block for compose template '{}' does not support extra `view` declarations",
+                            inst.template_name
+                        ),
+                    });
+                }
+            }
         }
+
+        // Alpha-rename any template-internal binder (including template-level `p.lets`/`h.lets`
+        // binders!) colliding with parameter names, state names, or caller free variables, AND
+        // scope template-level `lets` strictly around template clauses BEFORE appending caller extras!
+        let mut avoid_set = caller_fvs;
+        avoid_set.extend(tmpl_public_names);
+        self.alpha_rename_colliding_binders_in_behavior(&mut body_clone, &avoid_set, inst.span);
 
         // Apply alias name & caller extras
         match &mut body_clone {
@@ -6695,6 +6972,58 @@ impl<'a> Expander<'a> {
         res
     }
 
+    fn alpha_rename_lets_and_clauses(
+        &mut self,
+        lets: &mut Vec<(String, AExpr)>,
+        accept: &mut Option<AExpr>,
+        ensures: &mut Vec<AExpr>,
+        avoid: &BTreeSet<String>,
+        span: AuthoringSpan,
+    ) {
+        for i in 0..lets.len() {
+            lets[i].1 = self.alpha_rename_avoid(&lets[i].1, avoid, span);
+            let old_name = lets[i].0.clone();
+            if avoid.contains(&old_name) {
+                let fresh = self.fresh_name(&old_name, "hyg");
+                self.record_step(
+                    "hygienic_alpha_rename",
+                    format!(
+                        "alpha-renamed template-level let binder '{old_name}' -> '{fresh}' to prevent capture"
+                    ),
+                    span,
+                    format!("let {old_name} = ..."),
+                    format!("let {fresh} = ..."),
+                );
+                lets[i].0 = fresh.clone();
+                let mut shadowed = false;
+                for (later_name, later_val) in lets.iter_mut().skip(i + 1) {
+                    *later_val = alpha_rename_var(later_val, &old_name, &fresh);
+                    if later_name == &old_name {
+                        shadowed = true;
+                        break;
+                    }
+                }
+                if !shadowed {
+                    if let Some(a) = accept.as_mut() {
+                        *a = alpha_rename_var(a, &old_name, &fresh);
+                    }
+                    for e in ensures.iter_mut() {
+                        *e = alpha_rename_var(e, &old_name, &fresh);
+                    }
+                }
+            }
+        }
+        if let Some(a) = accept.as_mut() {
+            *a = self.alpha_rename_avoid(a, avoid, span);
+        }
+        for e in ensures.iter_mut() {
+            *e = self.alpha_rename_avoid(e, avoid, span);
+        }
+        // Scope template-level `lets` strictly around the template's own clauses so caller extras
+        // appended afterwards can NEVER fall inside a template-local `let` scope!
+        scope_lets_around_clauses(lets, accept, ensures);
+    }
+
     fn alpha_rename_colliding_binders_in_behavior(
         &mut self,
         beh: &mut ABehavior,
@@ -6703,40 +7032,98 @@ impl<'a> Expander<'a> {
     ) {
         match beh {
             ABehavior::Pure(p) => {
-                for (_, e) in &mut p.lets {
-                    *e = self.alpha_rename_avoid(e, avoid, span);
+                let mut p_avoid = avoid.clone();
+                for pm in &p.params {
+                    p_avoid.insert(pm.name.clone());
                 }
                 for e in &mut p.doms {
-                    *e = self.alpha_rename_avoid(e, avoid, span);
+                    *e = self.alpha_rename_avoid(e, &p_avoid, span);
                 }
-                if let Some(a) = &mut p.accept {
-                    *a = self.alpha_rename_avoid(a, avoid, span);
+                for e in &mut p.assumes {
+                    *e = self.alpha_rename_avoid(e, &p_avoid, span);
                 }
-                for e in &mut p.ensures {
-                    *e = self.alpha_rename_avoid(e, avoid, span);
-                }
+                self.alpha_rename_lets_and_clauses(
+                    &mut p.lets,
+                    &mut p.accept,
+                    &mut p.ensures,
+                    &p_avoid,
+                    span,
+                );
             }
             ABehavior::Transition(tr) => {
+                let mut tr_avoid = avoid.clone();
+                for sf in &tr.states {
+                    tr_avoid.insert(sf.name.clone());
+                }
+                for sf in &mut tr.states {
+                    sf.init = self.alpha_rename_avoid(&sf.init, &tr_avoid, span);
+                }
+                for v in &mut tr.views {
+                    let mut v_avoid = tr_avoid.clone();
+                    for pm in &v.params {
+                        v_avoid.insert(pm.name.clone());
+                    }
+                    v.body = self.alpha_rename_avoid(&v.body, &v_avoid, span);
+                }
                 for h in &mut tr.handlers {
-                    for (_, e) in &mut h.lets {
-                        *e = self.alpha_rename_avoid(e, avoid, span);
+                    let mut h_avoid = tr_avoid.clone();
+                    for pm in &h.params {
+                        h_avoid.insert(pm.name.clone());
                     }
                     for e in &mut h.doms {
-                        *e = self.alpha_rename_avoid(e, avoid, span);
+                        *e = self.alpha_rename_avoid(e, &h_avoid, span);
                     }
-                    if let Some(a) = &mut h.accept {
-                        *a = self.alpha_rename_avoid(a, avoid, span);
+                    for e in &mut h.assumes {
+                        *e = self.alpha_rename_avoid(e, &h_avoid, span);
                     }
-                    for e in &mut h.ensures {
-                        *e = self.alpha_rename_avoid(e, avoid, span);
+                    for ec in &mut h.emits {
+                        for a in &mut ec.args {
+                            *a = self.alpha_rename_avoid(a, &h_avoid, span);
+                        }
                     }
+                    self.alpha_rename_lets_and_clauses(
+                        &mut h.lets,
+                        &mut h.accept,
+                        &mut h.ensures,
+                        &h_avoid,
+                        span,
+                    );
                 }
                 for inv in &mut tr.invariants {
-                    *inv = self.alpha_rename_avoid(inv, avoid, span);
+                    *inv = self.alpha_rename_avoid(inv, &tr_avoid, span);
+                }
+                for (c, _) in &mut tr.conserves {
+                    *c = self.alpha_rename_avoid(c, &tr_avoid, span);
+                }
+                for (u, _) in &mut tr.uniques {
+                    *u = self.alpha_rename_avoid(u, &tr_avoid, span);
+                }
+                for (pr, _) in &mut tr.preserves {
+                    *pr = self.alpha_rename_avoid(pr, &tr_avoid, span);
+                }
+                for (nd, _) in &mut tr.nondecreasings {
+                    *nd = self.alpha_rename_avoid(nd, &tr_avoid, span);
+                }
+                for (ni, _) in &mut tr.nonincreasings {
+                    *ni = self.alpha_rename_avoid(ni, &tr_avoid, span);
+                }
+                for (a, _) in &mut tr.assumes {
+                    *a = self.alpha_rename_avoid(a, &tr_avoid, span);
+                }
+                for r in &mut tr.releases {
+                    r.when_e = self.alpha_rename_avoid(&r.when_e, &tr_avoid, span);
+                    r.reveal_e = self.alpha_rename_avoid(&r.reveal_e, &tr_avoid, span);
                 }
             }
             ABehavior::BiRel(b) => {
-                b.rel = self.alpha_rename_avoid(&b.rel, avoid, span);
+                let mut b_avoid = avoid.clone();
+                b_avoid.insert(b.a_name.clone());
+                b_avoid.insert(b.b_name.clone());
+                b.dom_fwd = self.alpha_rename_avoid(&b.dom_fwd, &b_avoid, span);
+                b.dom_inv = self.alpha_rename_avoid(&b.dom_inv, &b_avoid, span);
+                b.canon_a = self.alpha_rename_avoid(&b.canon_a, &b_avoid, span);
+                b.canon_b = self.alpha_rename_avoid(&b.canon_b, &b_avoid, span);
+                b.rel = self.alpha_rename_avoid(&b.rel, &b_avoid, span);
             }
             ABehavior::Compose(c) => {
                 for inv in &mut c.invariants {
@@ -6753,6 +7140,16 @@ impl<'a> Expander<'a> {
         span: AuthoringSpan,
     ) -> AExpr {
         match expr {
+            AExpr::UnitLit
+            | AExpr::BoolLit(_)
+            | AExpr::U64Lit(_)
+            | AExpr::I64Lit(_)
+            | AExpr::RatLit { .. }
+            | AExpr::StrLit(_)
+            | AExpr::Var(_)
+            | AExpr::Old(_)
+            | AExpr::Next(_)
+            | AExpr::Prime(_) => expr.clone(),
             AExpr::Let { name, val, body } => {
                 let nv = Box::new(self.alpha_rename_avoid(val, avoid, span));
                 if avoid.contains(name) {
@@ -6776,6 +7173,38 @@ impl<'a> Expander<'a> {
                         val: nv,
                         body: Box::new(self.alpha_rename_avoid(body, avoid, span)),
                     }
+                }
+            }
+            AExpr::Match { scrut, arms } => {
+                let nscrut = Box::new(self.alpha_rename_avoid(scrut, avoid, span));
+                let mut narms = Vec::with_capacity(arms.len());
+                for (ctor, binds, body) in arms {
+                    let mut cur_body = body.clone();
+                    let mut new_binds = Vec::with_capacity(binds.len());
+                    for b in binds {
+                        if avoid.contains(b) {
+                            let fresh = self.fresh_name(b, "hyg");
+                            self.record_step(
+                                "hygienic_alpha_rename",
+                                format!(
+                                    "alpha-renamed template-internal match binder '{b}' -> '{fresh}'"
+                                ),
+                                span,
+                                b.clone(),
+                                fresh.clone(),
+                            );
+                            cur_body = alpha_rename_var(&cur_body, b, &fresh);
+                            new_binds.push(fresh);
+                        } else {
+                            new_binds.push(b.clone());
+                        }
+                    }
+                    let nb = self.alpha_rename_avoid(&cur_body, avoid, span);
+                    narms.push((ctor.clone(), new_binds, nb));
+                }
+                AExpr::Match {
+                    scrut: nscrut,
+                    arms: narms,
                 }
             }
             AExpr::Quant {
@@ -6816,6 +7245,215 @@ impl<'a> Expander<'a> {
                     }
                 }
             }
+            AExpr::Comprehension {
+                elem_expr,
+                var,
+                source,
+                filter,
+                span: cspan,
+            } => {
+                let nsrc = Box::new(self.alpha_rename_avoid(source, avoid, span));
+                if avoid.contains(var) {
+                    let fresh = self.fresh_name(var, "hyg");
+                    self.record_step(
+                        "hygienic_alpha_rename",
+                        format!(
+                            "alpha-renamed template-internal comprehension binder '{var}' -> '{fresh}'"
+                        ),
+                        *cspan,
+                        var.clone(),
+                        fresh.clone(),
+                    );
+                    let r_el = alpha_rename_var(elem_expr, var, &fresh);
+                    let r_fl = filter.as_ref().map(|f| alpha_rename_var(f, var, &fresh));
+                    AExpr::Comprehension {
+                        elem_expr: Box::new(self.alpha_rename_avoid(&r_el, avoid, span)),
+                        var: fresh,
+                        source: nsrc,
+                        filter: r_fl.map(|f| Box::new(self.alpha_rename_avoid(&f, avoid, span))),
+                        span: *cspan,
+                    }
+                } else {
+                    AExpr::Comprehension {
+                        elem_expr: Box::new(self.alpha_rename_avoid(elem_expr, avoid, span)),
+                        var: var.clone(),
+                        source: nsrc,
+                        filter: filter
+                            .as_ref()
+                            .map(|f| Box::new(self.alpha_rename_avoid(f, avoid, span))),
+                        span: *cspan,
+                    }
+                }
+            }
+            AExpr::AggComp {
+                kind,
+                elem_expr,
+                var,
+                source,
+                range_hi,
+                filter,
+                group_by,
+                span: aspan,
+            } => {
+                let nsrc = Box::new(self.alpha_rename_avoid(source, avoid, span));
+                let nhi = range_hi
+                    .as_ref()
+                    .map(|h| Box::new(self.alpha_rename_avoid(h, avoid, span)));
+                if avoid.contains(var) {
+                    let fresh = self.fresh_name(var, "hyg");
+                    self.record_step(
+                        "hygienic_alpha_rename",
+                        format!(
+                            "alpha-renamed template-internal aggregation binder '{var}' -> '{fresh}'"
+                        ),
+                        *aspan,
+                        var.clone(),
+                        fresh.clone(),
+                    );
+                    let r_el = alpha_rename_var(elem_expr, var, &fresh);
+                    let r_fl = filter.as_ref().map(|f| alpha_rename_var(f, var, &fresh));
+                    let r_gb = group_by.as_ref().map(|g| alpha_rename_var(g, var, &fresh));
+                    AExpr::AggComp {
+                        kind: *kind,
+                        elem_expr: Box::new(self.alpha_rename_avoid(&r_el, avoid, span)),
+                        var: fresh,
+                        source: nsrc,
+                        range_hi: nhi,
+                        filter: r_fl.map(|f| Box::new(self.alpha_rename_avoid(&f, avoid, span))),
+                        group_by: r_gb.map(|g| Box::new(self.alpha_rename_avoid(&g, avoid, span))),
+                        span: *aspan,
+                    }
+                } else {
+                    AExpr::AggComp {
+                        kind: *kind,
+                        elem_expr: Box::new(self.alpha_rename_avoid(elem_expr, avoid, span)),
+                        var: var.clone(),
+                        source: nsrc,
+                        range_hi: nhi,
+                        filter: filter
+                            .as_ref()
+                            .map(|f| Box::new(self.alpha_rename_avoid(f, avoid, span))),
+                        group_by: group_by
+                            .as_ref()
+                            .map(|g| Box::new(self.alpha_rename_avoid(g, avoid, span))),
+                        span: *aspan,
+                    }
+                }
+            }
+            AExpr::OrderBy {
+                source,
+                keys,
+                tie,
+                span: ospan,
+            } => AExpr::OrderBy {
+                source: Box::new(self.alpha_rename_avoid(source, avoid, span)),
+                keys: keys.clone(),
+                tie: tie.clone(),
+                span: *ospan,
+            },
+            AExpr::Best {
+                var,
+                domain_ty,
+                explicit_range,
+                where_pred,
+                dir,
+                objectives,
+                tie,
+                empty,
+                span: bspan,
+            } => {
+                let nrange = explicit_range.as_ref().map(|(lo, hi)| {
+                    (
+                        Box::new(self.alpha_rename_avoid(lo, avoid, span)),
+                        Box::new(self.alpha_rename_avoid(hi, avoid, span)),
+                    )
+                });
+                if avoid.contains(var) {
+                    let fresh = self.fresh_name(var, "hyg");
+                    self.record_step(
+                        "hygienic_alpha_rename",
+                        format!("alpha-renamed template-internal best binder '{var}' -> '{fresh}'"),
+                        *bspan,
+                        var.clone(),
+                        fresh.clone(),
+                    );
+                    let r_wh = alpha_rename_var(where_pred, var, &fresh);
+                    let r_objs: Vec<AExpr> = objectives
+                        .iter()
+                        .map(|o| {
+                            let ro = alpha_rename_var(o, var, &fresh);
+                            self.alpha_rename_avoid(&ro, avoid, span)
+                        })
+                        .collect();
+                    AExpr::Best {
+                        var: fresh,
+                        domain_ty: domain_ty.clone(),
+                        explicit_range: nrange,
+                        where_pred: Box::new(self.alpha_rename_avoid(&r_wh, avoid, span)),
+                        dir: *dir,
+                        objectives: r_objs,
+                        tie: *tie,
+                        empty: empty.clone(),
+                        span: *bspan,
+                    }
+                } else {
+                    AExpr::Best {
+                        var: var.clone(),
+                        domain_ty: domain_ty.clone(),
+                        explicit_range: nrange,
+                        where_pred: Box::new(self.alpha_rename_avoid(where_pred, avoid, span)),
+                        dir: *dir,
+                        objectives: objectives
+                            .iter()
+                            .map(|o| self.alpha_rename_avoid(o, avoid, span))
+                            .collect(),
+                        tie: *tie,
+                        empty: empty.clone(),
+                        span: *bspan,
+                    }
+                }
+            }
+            AExpr::Distinct {
+                source,
+                span: dspan,
+            } => AExpr::Distinct {
+                source: Box::new(self.alpha_rename_avoid(source, avoid, span)),
+                span: *dspan,
+            },
+            AExpr::GroupBy {
+                var,
+                source,
+                key_expr,
+                span: gspan,
+            } => {
+                let nsrc = Box::new(self.alpha_rename_avoid(source, avoid, span));
+                if avoid.contains(var) {
+                    let fresh = self.fresh_name(var, "hyg");
+                    self.record_step(
+                        "hygienic_alpha_rename",
+                        format!(
+                            "alpha-renamed template-internal group-by binder '{var}' -> '{fresh}'"
+                        ),
+                        *gspan,
+                        var.clone(),
+                        fresh.clone(),
+                    );
+                    let r_ke = alpha_rename_var(key_expr, var, &fresh);
+                    AExpr::GroupBy {
+                        var: fresh,
+                        source: nsrc,
+                        key_expr: Box::new(self.alpha_rename_avoid(&r_ke, avoid, span)),
+                        span: *gspan,
+                    }
+                } else {
+                    AExpr::GroupBy {
+                        var: var.clone(),
+                        source: nsrc,
+                        key_expr: Box::new(self.alpha_rename_avoid(key_expr, avoid, span)),
+                        span: *gspan,
+                    }
+                }
+            }
             AExpr::BinOp { op, lhs, rhs } => AExpr::BinOp {
                 op: *op,
                 lhs: Box::new(self.alpha_rename_avoid(lhs, avoid, span)),
@@ -6849,7 +7487,6 @@ impl<'a> Expander<'a> {
                 base: Box::new(self.alpha_rename_avoid(base, avoid, span)),
                 idx: Box::new(self.alpha_rename_avoid(idx, avoid, span)),
             },
-            other => other.clone(),
         }
     }
 
@@ -7235,23 +7872,21 @@ impl<'a> Expander<'a> {
         }
 
         // Monotonicity clauses (`nondecreasing(e)` -> next(e) >= old(e); `nonincreasing(e)` -> next(e) <= old(e))
+        // Lower FIRST (expanding views, comprehensions, if/let/match cleanly), THEN shift state
+        // references on the lowered `CanonV4Expr`, and fail closed if zero state vars are referenced!
         let mut mono_clauses = Vec::new();
         for (nd, sp) in &tr.nondecreasings {
             self.has_monotonicity = true;
-            let next_e = self.lower_expr(
-                &shift_state_refs(nd, &state_names, true),
-                const_env,
-                &state_names,
-                *sp,
-                MAX_AUTHORING_PARSE_DEPTH,
-            )?;
-            let old_e = self.lower_expr(
-                &shift_state_refs(nd, &state_names, false),
-                const_env,
-                &state_names,
-                *sp,
-                MAX_AUTHORING_PARSE_DEPTH,
-            )?;
+            let base_e =
+                self.lower_expr(nd, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+            let next_e = shift_canon_state_refs(&base_e, &state_names, true);
+            let old_e = shift_canon_state_refs(&base_e, &state_names, false);
+            if next_e == old_e {
+                return Err(AuthoringError::Semantic {
+                    span: *sp,
+                    message: "`nondecreasing(...)` clause references zero state variables (vacuous reflexive tautology rejected)".into(),
+                });
+            }
             let cl = CanonV4Expr::BinOp {
                 op: CanonV4BinOp::Ge,
                 lhs: Box::new(next_e),
@@ -7268,20 +7903,16 @@ impl<'a> Expander<'a> {
         }
         for (ni, sp) in &tr.nonincreasings {
             self.has_monotonicity = true;
-            let next_e = self.lower_expr(
-                &shift_state_refs(ni, &state_names, true),
-                const_env,
-                &state_names,
-                *sp,
-                MAX_AUTHORING_PARSE_DEPTH,
-            )?;
-            let old_e = self.lower_expr(
-                &shift_state_refs(ni, &state_names, false),
-                const_env,
-                &state_names,
-                *sp,
-                MAX_AUTHORING_PARSE_DEPTH,
-            )?;
+            let base_e =
+                self.lower_expr(ni, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+            let next_e = shift_canon_state_refs(&base_e, &state_names, true);
+            let old_e = shift_canon_state_refs(&base_e, &state_names, false);
+            if next_e == old_e {
+                return Err(AuthoringError::Semantic {
+                    span: *sp,
+                    message: "`nonincreasing(...)` clause references zero state variables (vacuous reflexive tautology rejected)".into(),
+                });
+            }
             let cl = CanonV4Expr::BinOp {
                 op: CanonV4BinOp::Le,
                 lhs: Box::new(next_e),
@@ -7352,7 +7983,7 @@ impl<'a> Expander<'a> {
                 h.span,
                 MAX_TEMPLATE_DEPTH,
             )?;
-            let (err_ty, _) = self.lower_type(
+            let (err_ty, err_refs) = self.lower_type(
                 &h.err_ty,
                 type_env,
                 const_env,
@@ -7360,6 +7991,15 @@ impl<'a> Expander<'a> {
                 h.span,
                 MAX_TEMPLATE_DEPTH,
             )?;
+            if !err_refs.is_empty() {
+                return Err(AuthoringError::Semantic {
+                    span: h.span,
+                    message: format!(
+                        "refined error type on handler '{}' cannot be lifted to Canonical v4 without erasure",
+                        h.name
+                    ),
+                });
+            }
 
             for d in &h.doms {
                 let cd = self.lower_expr(
@@ -7625,6 +8265,8 @@ impl<'a> Expander<'a> {
         }
 
         // Conservation laws: ALWAYS relational `next_expr == old_expr` (NEVER reflexive tautology!)
+        // Lower FIRST (expanding views, if/let/match, comprehensions), THEN shift state references
+        // on the lowered `CanonV4Expr`, and fail closed if zero state variables are referenced!
         for (c, sp) in &tr.conserves {
             self.has_conservation = true;
             let c_expr = if matches!(
@@ -7634,22 +8276,33 @@ impl<'a> Expander<'a> {
                     ..
                 }
             ) {
-                self.lower_expr(c, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?
+                let lowered =
+                    self.lower_expr(c, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                if let CanonV4Expr::BinOp {
+                    op: CanonV4BinOp::Eq,
+                    ref lhs,
+                    ref rhs,
+                } = lowered
+                    && lhs == rhs
+                {
+                    return Err(AuthoringError::Semantic {
+                        span: *sp,
+                        message: "`conserve` clause is a vacuous reflexive tautology (lhs == rhs)"
+                            .into(),
+                    });
+                }
+                lowered
             } else {
-                let next_side = self.lower_expr(
-                    &shift_state_refs(c, &state_names, true),
-                    const_env,
-                    &state_names,
-                    *sp,
-                    MAX_AUTHORING_PARSE_DEPTH,
-                )?;
-                let old_side = self.lower_expr(
-                    &shift_state_refs(c, &state_names, false),
-                    const_env,
-                    &state_names,
-                    *sp,
-                    MAX_AUTHORING_PARSE_DEPTH,
-                )?;
+                let base_e =
+                    self.lower_expr(c, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                let next_side = shift_canon_state_refs(&base_e, &state_names, true);
+                let old_side = shift_canon_state_refs(&base_e, &state_names, false);
+                if next_side == old_side {
+                    return Err(AuthoringError::Semantic {
+                        span: *sp,
+                        message: "`conserve` clause references zero state variables (vacuous reflexive tautology rejected)".into(),
+                    });
+                }
                 CanonV4Expr::BinOp {
                     op: CanonV4BinOp::Eq,
                     lhs: Box::new(next_side),
@@ -7737,7 +8390,7 @@ impl<'a> Expander<'a> {
     ) -> Result<CanonV4Behavior, AuthoringError> {
         let visible: BTreeSet<String> = const_env.keys().cloned().collect();
         let empty = BTreeSet::new();
-        let (a_ty, _) = self.lower_type(
+        let (a_ty, a_refs) = self.lower_type(
             &b.a_ty,
             type_env,
             const_env,
@@ -7745,7 +8398,7 @@ impl<'a> Expander<'a> {
             b.span,
             MAX_TEMPLATE_DEPTH,
         )?;
-        let (b_ty, _) = self.lower_type(
+        let (b_ty, b_refs) = self.lower_type(
             &b.b_ty,
             type_env,
             const_env,
@@ -7753,20 +8406,71 @@ impl<'a> Expander<'a> {
             b.span,
             MAX_TEMPLATE_DEPTH,
         )?;
-        let dom_fwd = self.lower_expr(
+        let mut dom_fwd_parts = Vec::new();
+        for r in a_refs {
+            let mut smap = BTreeMap::new();
+            smap.insert("self".into(), AExpr::Var(b.a_name.clone()));
+            let inst_r = self.hygienic_subst(&r, &smap, b.span);
+            let cr = self.lower_expr(
+                &inst_r,
+                const_env,
+                &empty,
+                b.span,
+                MAX_AUTHORING_PARSE_DEPTH,
+            )?;
+            self.obligations.accepted_domain.push(format!(
+                "birel '{}' refinement: {}",
+                b.a_name,
+                format_canon_expr(&cr)
+            ));
+            self.obligations.rejected_domain.push(format!(
+                "malformed input outside refinement on '{}': !({})",
+                b.a_name,
+                format_canon_expr(&cr)
+            ));
+            dom_fwd_parts.push(cr);
+        }
+        dom_fwd_parts.push(self.lower_expr(
             &b.dom_fwd,
             const_env,
             &empty,
             b.span,
             MAX_AUTHORING_PARSE_DEPTH,
-        )?;
-        let dom_inv = self.lower_expr(
+        )?);
+        let dom_fwd = conjoin_exprs(dom_fwd_parts);
+
+        let mut dom_inv_parts = Vec::new();
+        for r in b_refs {
+            let mut smap = BTreeMap::new();
+            smap.insert("self".into(), AExpr::Var(b.b_name.clone()));
+            let inst_r = self.hygienic_subst(&r, &smap, b.span);
+            let cr = self.lower_expr(
+                &inst_r,
+                const_env,
+                &empty,
+                b.span,
+                MAX_AUTHORING_PARSE_DEPTH,
+            )?;
+            self.obligations.accepted_domain.push(format!(
+                "birel '{}' refinement: {}",
+                b.b_name,
+                format_canon_expr(&cr)
+            ));
+            self.obligations.rejected_domain.push(format!(
+                "malformed input outside refinement on '{}': !({})",
+                b.b_name,
+                format_canon_expr(&cr)
+            ));
+            dom_inv_parts.push(cr);
+        }
+        dom_inv_parts.push(self.lower_expr(
             &b.dom_inv,
             const_env,
             &empty,
             b.span,
             MAX_AUTHORING_PARSE_DEPTH,
-        )?;
+        )?);
+        let dom_inv = conjoin_exprs(dom_inv_parts);
         let canon_a = self.lower_expr(
             &b.canon_a,
             const_env,
@@ -7894,6 +8598,63 @@ fn has_dup_str<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
         }
     }
     false
+}
+
+fn conjoin_aexprs(mut exprs: Vec<AExpr>) -> AExpr {
+    if exprs.is_empty() {
+        return AExpr::BoolLit(true);
+    }
+    let first = exprs.remove(0);
+    exprs.into_iter().fold(first, |acc, next| {
+        if acc == AExpr::BoolLit(true) {
+            next
+        } else if next == AExpr::BoolLit(true) {
+            acc
+        } else {
+            AExpr::BinOp {
+                op: CanonV4BinOp::And,
+                lhs: Box::new(acc),
+                rhs: Box::new(next),
+            }
+        }
+    })
+}
+
+fn scope_lets_around_clauses(
+    lets: &mut Vec<(String, AExpr)>,
+    accept: &mut Option<AExpr>,
+    ensures: &mut Vec<AExpr>,
+) {
+    if lets.is_empty() {
+        return;
+    }
+    let mut ensure_body = if ensures.is_empty() {
+        AExpr::BoolLit(true)
+    } else {
+        conjoin_aexprs(std::mem::take(ensures))
+    };
+    for (lname, lval) in lets.iter().rev() {
+        if let Some(acc) = accept.take() {
+            let mut fvs = BTreeSet::new();
+            collect_free_vars(&acc, &BTreeSet::new(), &mut fvs);
+            if fvs.contains(lname) {
+                *accept = Some(AExpr::Let {
+                    name: lname.clone(),
+                    val: Box::new(lval.clone()),
+                    body: Box::new(acc),
+                });
+            } else {
+                *accept = Some(acc);
+            }
+        }
+        ensure_body = AExpr::Let {
+            name: lname.clone(),
+            val: Box::new(lval.clone()),
+            body: Box::new(ensure_body),
+        };
+    }
+    ensures.push(ensure_body);
+    lets.clear();
 }
 
 fn conjoin_exprs(mut exprs: Vec<CanonV4Expr>) -> CanonV4Expr {
@@ -8126,10 +8887,53 @@ fn collect_free_vars(e: &AExpr, bound: &BTreeSet<String>, out: &mut BTreeSet<Str
 
 fn collect_expr_binders(e: &AExpr, out: &mut BTreeSet<String>) {
     match e {
+        AExpr::UnitLit
+        | AExpr::BoolLit(_)
+        | AExpr::U64Lit(_)
+        | AExpr::I64Lit(_)
+        | AExpr::RatLit { .. }
+        | AExpr::StrLit(_)
+        | AExpr::Var(_)
+        | AExpr::Old(_)
+        | AExpr::Next(_)
+        | AExpr::Prime(_) => {}
+        AExpr::Field { base, .. } => collect_expr_binders(base, out),
+        AExpr::Index { base, idx } => {
+            collect_expr_binders(base, out);
+            collect_expr_binders(idx, out);
+        }
+        AExpr::Call { args, .. } => {
+            for a in args {
+                collect_expr_binders(a, out);
+            }
+        }
+        AExpr::UnOp { arg, .. } => collect_expr_binders(arg, out),
+        AExpr::BinOp { lhs, rhs, .. } => {
+            collect_expr_binders(lhs, out);
+            collect_expr_binders(rhs, out);
+        }
         AExpr::Let { name, val, body } => {
             out.insert(name.clone());
             collect_expr_binders(val, out);
             collect_expr_binders(body, out);
+        }
+        AExpr::If {
+            cond,
+            then_e,
+            else_e,
+        } => {
+            collect_expr_binders(cond, out);
+            collect_expr_binders(then_e, out);
+            collect_expr_binders(else_e, out);
+        }
+        AExpr::Match { scrut, arms } => {
+            collect_expr_binders(scrut, out);
+            for (_, binds, body) in arms {
+                for b in binds {
+                    out.insert(b.clone());
+                }
+                collect_expr_binders(body, out);
+            }
         }
         AExpr::Quant {
             var, lo, hi, body, ..
@@ -8153,38 +8957,58 @@ fn collect_expr_binders(e: &AExpr, out: &mut BTreeSet<String>) {
                 collect_expr_binders(f, out);
             }
         }
+        AExpr::AggComp {
+            var,
+            elem_expr,
+            source,
+            range_hi,
+            filter,
+            group_by,
+            ..
+        } => {
+            out.insert(var.clone());
+            collect_expr_binders(elem_expr, out);
+            collect_expr_binders(source, out);
+            if let Some(h) = range_hi {
+                collect_expr_binders(h, out);
+            }
+            if let Some(f) = filter {
+                collect_expr_binders(f, out);
+            }
+            if let Some(g) = group_by {
+                collect_expr_binders(g, out);
+            }
+        }
+        AExpr::OrderBy { source, .. } | AExpr::Distinct { source, .. } => {
+            collect_expr_binders(source, out);
+        }
         AExpr::Best {
             var,
+            explicit_range,
             where_pred,
             objectives,
             ..
         } => {
             out.insert(var.clone());
+            if let Some((lo, hi)) = explicit_range {
+                collect_expr_binders(lo, out);
+                collect_expr_binders(hi, out);
+            }
             collect_expr_binders(where_pred, out);
             for o in objectives {
                 collect_expr_binders(o, out);
             }
         }
-        AExpr::BinOp { lhs, rhs, .. } => {
-            collect_expr_binders(lhs, out);
-            collect_expr_binders(rhs, out);
-        }
-        AExpr::UnOp { arg, .. } => collect_expr_binders(arg, out),
-        AExpr::If {
-            cond,
-            then_e,
-            else_e,
+        AExpr::GroupBy {
+            var,
+            source,
+            key_expr,
+            ..
         } => {
-            collect_expr_binders(cond, out);
-            collect_expr_binders(then_e, out);
-            collect_expr_binders(else_e, out);
+            out.insert(var.clone());
+            collect_expr_binders(source, out);
+            collect_expr_binders(key_expr, out);
         }
-        AExpr::Call { args, .. } => {
-            for a in args {
-                collect_expr_binders(a, out);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -8195,25 +9019,70 @@ fn collect_behavior_internal_binders(beh: &ABehavior, out: &mut BTreeSet<String>
                 out.insert(nm.clone());
                 collect_expr_binders(e, out);
             }
-            for e in p.doms.iter().chain(p.ensures.iter()).chain(p.accept.iter()) {
+            for e in p
+                .doms
+                .iter()
+                .chain(p.ensures.iter())
+                .chain(p.assumes.iter())
+                .chain(p.accept.iter())
+            {
                 collect_expr_binders(e, out);
             }
         }
         ABehavior::Transition(tr) => {
+            for sf in &tr.states {
+                collect_expr_binders(&sf.init, out);
+            }
+            for v in &tr.views {
+                for pm in &v.params {
+                    out.insert(pm.name.clone());
+                }
+                collect_expr_binders(&v.body, out);
+            }
             for h in &tr.handlers {
                 for (nm, e) in &h.lets {
                     out.insert(nm.clone());
                     collect_expr_binders(e, out);
                 }
-                for e in h.doms.iter().chain(h.ensures.iter()).chain(h.accept.iter()) {
+                for e in h
+                    .doms
+                    .iter()
+                    .chain(h.ensures.iter())
+                    .chain(h.assumes.iter())
+                    .chain(h.accept.iter())
+                {
                     collect_expr_binders(e, out);
+                }
+                for ec in &h.emits {
+                    for a in &ec.args {
+                        collect_expr_binders(a, out);
+                    }
                 }
             }
             for inv in &tr.invariants {
                 collect_expr_binders(inv, out);
             }
+            for (e, _) in tr
+                .conserves
+                .iter()
+                .chain(tr.uniques.iter())
+                .chain(tr.preserves.iter())
+                .chain(tr.nondecreasings.iter())
+                .chain(tr.nonincreasings.iter())
+                .chain(tr.assumes.iter())
+            {
+                collect_expr_binders(e, out);
+            }
+            for r in &tr.releases {
+                collect_expr_binders(&r.when_e, out);
+                collect_expr_binders(&r.reveal_e, out);
+            }
         }
         ABehavior::BiRel(b) => {
+            collect_expr_binders(&b.dom_fwd, out);
+            collect_expr_binders(&b.dom_inv, out);
+            collect_expr_binders(&b.canon_a, out);
+            collect_expr_binders(&b.canon_b, out);
             collect_expr_binders(&b.rel, out);
         }
         ABehavior::Compose(c) => {
@@ -8499,6 +9368,15 @@ fn subst_consts_in_expr(e: &AExpr, consts: &BTreeMap<String, u64>) -> AExpr {
         return e.clone();
     }
     match e {
+        AExpr::UnitLit
+        | AExpr::BoolLit(_)
+        | AExpr::U64Lit(_)
+        | AExpr::I64Lit(_)
+        | AExpr::RatLit { .. }
+        | AExpr::StrLit(_)
+        | AExpr::Old(_)
+        | AExpr::Next(_)
+        | AExpr::Prime(_) => e.clone(),
         AExpr::Var(nm) => consts
             .get(nm)
             .map_or_else(|| e.clone(), |&v| AExpr::U64Lit(v)),
@@ -8535,6 +9413,28 @@ fn subst_consts_in_expr(e: &AExpr, consts: &BTreeMap<String, u64>) -> AExpr {
                 body: Box::new(subst_consts_in_expr(body, &c2)),
             }
         }
+        AExpr::If {
+            cond,
+            then_e,
+            else_e,
+        } => AExpr::If {
+            cond: Box::new(subst_consts_in_expr(cond, consts)),
+            then_e: Box::new(subst_consts_in_expr(then_e, consts)),
+            else_e: Box::new(subst_consts_in_expr(else_e, consts)),
+        },
+        AExpr::Match { scrut, arms } => AExpr::Match {
+            scrut: Box::new(subst_consts_in_expr(scrut, consts)),
+            arms: arms
+                .iter()
+                .map(|(ctor, binds, body)| {
+                    let mut c2 = consts.clone();
+                    for b in binds {
+                        c2.remove(b);
+                    }
+                    (ctor.clone(), binds.clone(), subst_consts_in_expr(body, &c2))
+                })
+                .collect(),
+        },
         AExpr::Quant {
             kind,
             var,
@@ -8552,58 +9452,23 @@ fn subst_consts_in_expr(e: &AExpr, consts: &BTreeMap<String, u64>) -> AExpr {
                 body: Box::new(subst_consts_in_expr(body, &c2)),
             }
         }
-        other => other.clone(),
-    }
-}
-
-fn shift_state_refs(e: &AExpr, state_names: &BTreeSet<String>, to_next: bool) -> AExpr {
-    match e {
-        AExpr::Var(nm) if state_names.contains(nm) => {
-            if to_next {
-                AExpr::Next(nm.clone())
-            } else {
-                AExpr::Old(nm.clone())
-            }
-        }
-        AExpr::Field { base, field } => AExpr::Field {
-            base: Box::new(shift_state_refs(base, state_names, to_next)),
-            field: field.clone(),
-        },
-        AExpr::Index { base, idx } => AExpr::Index {
-            base: Box::new(shift_state_refs(base, state_names, to_next)),
-            idx: Box::new(shift_state_refs(idx, state_names, to_next)),
-        },
-        AExpr::Call { func, args } => AExpr::Call {
-            func: func.clone(),
-            args: args
-                .iter()
-                .map(|a| shift_state_refs(a, state_names, to_next))
-                .collect(),
-        },
-        AExpr::UnOp { op, arg } => AExpr::UnOp {
-            op: *op,
-            arg: Box::new(shift_state_refs(arg, state_names, to_next)),
-        },
-        AExpr::BinOp { op, lhs, rhs } => AExpr::BinOp {
-            op: *op,
-            lhs: Box::new(shift_state_refs(lhs, state_names, to_next)),
-            rhs: Box::new(shift_state_refs(rhs, state_names, to_next)),
-        },
-        AExpr::Quant {
-            kind,
+        AExpr::Comprehension {
+            elem_expr,
             var,
-            lo,
-            hi,
-            body,
+            source,
+            filter,
+            span,
         } => {
-            let mut s2 = state_names.clone();
-            s2.remove(var);
-            AExpr::Quant {
-                kind: *kind,
+            let mut c2 = consts.clone();
+            c2.remove(var);
+            AExpr::Comprehension {
+                elem_expr: Box::new(subst_consts_in_expr(elem_expr, &c2)),
                 var: var.clone(),
-                lo: Box::new(shift_state_refs(lo, state_names, to_next)),
-                hi: Box::new(shift_state_refs(hi, state_names, to_next)),
-                body: Box::new(shift_state_refs(body, &s2, to_next)),
+                source: Box::new(subst_consts_in_expr(source, consts)),
+                filter: filter
+                    .as_ref()
+                    .map(|f| Box::new(subst_consts_in_expr(f, &c2))),
+                span: *span,
             }
         }
         AExpr::AggComp {
@@ -8616,26 +9481,192 @@ fn shift_state_refs(e: &AExpr, state_names: &BTreeSet<String>, to_next: bool) ->
             group_by,
             span,
         } => {
-            let mut s2 = state_names.clone();
-            s2.remove(var);
+            let mut c2 = consts.clone();
+            c2.remove(var);
             AExpr::AggComp {
                 kind: *kind,
-                elem_expr: Box::new(shift_state_refs(elem_expr, &s2, to_next)),
+                elem_expr: Box::new(subst_consts_in_expr(elem_expr, &c2)),
                 var: var.clone(),
-                source: Box::new(shift_state_refs(source, state_names, to_next)),
+                source: Box::new(subst_consts_in_expr(source, consts)),
                 range_hi: range_hi
                     .as_ref()
-                    .map(|h| Box::new(shift_state_refs(h, state_names, to_next))),
+                    .map(|h| Box::new(subst_consts_in_expr(h, consts))),
                 filter: filter
                     .as_ref()
-                    .map(|f| Box::new(shift_state_refs(f, &s2, to_next))),
+                    .map(|f| Box::new(subst_consts_in_expr(f, &c2))),
                 group_by: group_by
                     .as_ref()
-                    .map(|g| Box::new(shift_state_refs(g, &s2, to_next))),
+                    .map(|g| Box::new(subst_consts_in_expr(g, &c2))),
                 span: *span,
             }
         }
-        other => other.clone(),
+        AExpr::OrderBy {
+            source,
+            keys,
+            tie,
+            span,
+        } => AExpr::OrderBy {
+            source: Box::new(subst_consts_in_expr(source, consts)),
+            keys: keys.clone(),
+            tie: tie.clone(),
+            span: *span,
+        },
+        AExpr::Best {
+            var,
+            domain_ty,
+            explicit_range,
+            where_pred,
+            dir,
+            objectives,
+            tie,
+            empty,
+            span,
+        } => {
+            let mut c2 = consts.clone();
+            c2.remove(var);
+            AExpr::Best {
+                var: var.clone(),
+                domain_ty: domain_ty.clone(),
+                explicit_range: explicit_range.as_ref().map(|(lo, hi)| {
+                    (
+                        Box::new(subst_consts_in_expr(lo, consts)),
+                        Box::new(subst_consts_in_expr(hi, consts)),
+                    )
+                }),
+                where_pred: Box::new(subst_consts_in_expr(where_pred, &c2)),
+                dir: *dir,
+                objectives: objectives
+                    .iter()
+                    .map(|o| subst_consts_in_expr(o, &c2))
+                    .collect(),
+                tie: *tie,
+                empty: empty.clone(),
+                span: *span,
+            }
+        }
+        AExpr::Distinct { source, span } => AExpr::Distinct {
+            source: Box::new(subst_consts_in_expr(source, consts)),
+            span: *span,
+        },
+        AExpr::GroupBy {
+            var,
+            source,
+            key_expr,
+            span,
+        } => {
+            let mut c2 = consts.clone();
+            c2.remove(var);
+            AExpr::GroupBy {
+                var: var.clone(),
+                source: Box::new(subst_consts_in_expr(source, consts)),
+                key_expr: Box::new(subst_consts_in_expr(key_expr, &c2)),
+                span: *span,
+            }
+        }
+    }
+}
+
+fn shift_canon_state_refs(
+    e: &CanonV4Expr,
+    state_names: &BTreeSet<String>,
+    to_next: bool,
+) -> CanonV4Expr {
+    match e {
+        CanonV4Expr::UnitLit
+        | CanonV4Expr::BoolLit(_)
+        | CanonV4Expr::U64Lit(_)
+        | CanonV4Expr::I64Lit(_)
+        | CanonV4Expr::RatLit { .. }
+        | CanonV4Expr::StrLit(_)
+        | CanonV4Expr::Old(_)
+        | CanonV4Expr::Next(_) => e.clone(),
+        CanonV4Expr::Var(nm) => {
+            if state_names.contains(nm) {
+                if to_next {
+                    CanonV4Expr::Next(nm.clone())
+                } else {
+                    CanonV4Expr::Old(nm.clone())
+                }
+            } else {
+                CanonV4Expr::Var(nm.clone())
+            }
+        }
+        CanonV4Expr::Field { base, field } => CanonV4Expr::Field {
+            base: Box::new(shift_canon_state_refs(base, state_names, to_next)),
+            field: field.clone(),
+        },
+        CanonV4Expr::Index { base, idx } => CanonV4Expr::Index {
+            base: Box::new(shift_canon_state_refs(base, state_names, to_next)),
+            idx: Box::new(shift_canon_state_refs(idx, state_names, to_next)),
+        },
+        CanonV4Expr::Call { func, args } => CanonV4Expr::Call {
+            func: func.clone(),
+            args: args
+                .iter()
+                .map(|a| shift_canon_state_refs(a, state_names, to_next))
+                .collect(),
+        },
+        CanonV4Expr::UnOp { op, arg } => CanonV4Expr::UnOp {
+            op: *op,
+            arg: Box::new(shift_canon_state_refs(arg, state_names, to_next)),
+        },
+        CanonV4Expr::BinOp { op, lhs, rhs } => CanonV4Expr::BinOp {
+            op: *op,
+            lhs: Box::new(shift_canon_state_refs(lhs, state_names, to_next)),
+            rhs: Box::new(shift_canon_state_refs(rhs, state_names, to_next)),
+        },
+        CanonV4Expr::Let { name, val, body } => {
+            let mut s2 = state_names.clone();
+            s2.remove(name);
+            CanonV4Expr::Let {
+                name: name.clone(),
+                val: Box::new(shift_canon_state_refs(val, state_names, to_next)),
+                body: Box::new(shift_canon_state_refs(body, &s2, to_next)),
+            }
+        }
+        CanonV4Expr::If {
+            cond,
+            then_e,
+            else_e,
+        } => CanonV4Expr::If {
+            cond: Box::new(shift_canon_state_refs(cond, state_names, to_next)),
+            then_e: Box::new(shift_canon_state_refs(then_e, state_names, to_next)),
+            else_e: Box::new(shift_canon_state_refs(else_e, state_names, to_next)),
+        },
+        CanonV4Expr::Match { scrut, arms } => CanonV4Expr::Match {
+            scrut: Box::new(shift_canon_state_refs(scrut, state_names, to_next)),
+            arms: arms
+                .iter()
+                .map(|(ctor, binds, body)| {
+                    let mut s2 = state_names.clone();
+                    for b in binds {
+                        s2.remove(b);
+                    }
+                    (
+                        ctor.clone(),
+                        binds.clone(),
+                        shift_canon_state_refs(body, &s2, to_next),
+                    )
+                })
+                .collect(),
+        },
+        CanonV4Expr::Quant {
+            kind,
+            var,
+            lo,
+            hi,
+            body,
+        } => {
+            let mut s2 = state_names.clone();
+            s2.remove(var);
+            CanonV4Expr::Quant {
+                kind: *kind,
+                var: var.clone(),
+                lo: Box::new(shift_canon_state_refs(lo, state_names, to_next)),
+                hi: Box::new(shift_canon_state_refs(hi, state_names, to_next)),
+                body: Box::new(shift_canon_state_refs(body, &s2, to_next)),
+            }
+        }
     }
 }
 

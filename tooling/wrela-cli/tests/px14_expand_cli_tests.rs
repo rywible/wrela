@@ -497,61 +497,74 @@ fn intent_solver_recognizes_canonical_v4_and_authoring_v4_cleanly() {
     let stdlib = root.join("stdlib");
     let tmp = fresh_temp_dir("intent_v4");
 
-    let auth_path = tmp.join("queue16_auth.wrela");
-    fs::write(&auth_path, EXAMPLES[0].1).unwrap();
-    let out_dir = tmp.join("expanded");
-    let exp_out = Command::new(wrela_bin())
-        .args([
-            "expand",
-            auth_path.to_str().unwrap(),
-            "--out-dir",
-            out_dir.to_str().unwrap(),
-            "--stdlib-dir",
-            stdlib.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(exp_out.status.success());
-
-    for (label, path, expected_ver) in [
-        ("authored_v4", auth_path.as_path(), "authoring_v4"),
-        (
-            "canonical_v4",
-            out_dir.join("canonical.wrela").as_path(),
-            "canonical_v4",
-        ),
-    ] {
-        let out = Command::new("python3")
+    for (name, src) in EXAMPLES {
+        let auth_path = tmp.join(format!("{name}_auth.wrela"));
+        fs::write(&auth_path, src).unwrap();
+        let out_dir = tmp.join(format!("expanded_{name}"));
+        let exp_out = Command::new(wrela_bin())
             .args([
-                solver.to_str().unwrap(),
-                "--mode",
-                "lint",
+                "expand",
+                auth_path.to_str().unwrap(),
+                "--out-dir",
+                out_dir.to_str().unwrap(),
+                "--stdlib-dir",
+                stdlib.to_str().unwrap(),
                 "--json",
-                path.to_str().unwrap(),
             ])
             .output()
             .unwrap();
         assert!(
-            out.status.success(),
-            "intent solver failed on {label}:\nstdout={}\nstderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+            exp_out.status.success(),
+            "wrela expand failed for {name}: {}",
+            String::from_utf8_lossy(&exp_out.stderr)
         );
-        let j = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
-        assert_eq!(j.get("ok").and_then(|v| v.as_bool()), Some(true));
-        assert_eq!(
-            j.get("spec_version").and_then(|v| v.as_str()),
-            Some(expected_ver)
-        );
-        assert_eq!(
-            j.get("source_authority").and_then(|v| v.as_str()),
-            Some("canonical_only")
-        );
-        assert_eq!(
-            j.get("authored_certified").and_then(|v| v.as_bool()),
-            Some(false)
-        );
+
+        for (label, path, expected_ver) in [
+            (
+                format!("{name}_authored_v4"),
+                auth_path.as_path(),
+                "authoring_v4",
+            ),
+            (
+                format!("{name}_canonical_v4"),
+                out_dir.join("canonical.wrela").as_path(),
+                "canonical_v4",
+            ),
+        ] {
+            let out = Command::new("python3")
+                .args([
+                    solver.to_str().unwrap(),
+                    "--mode",
+                    "lint",
+                    "--json",
+                    path.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "intent solver failed on {label}:\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let j = parse_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
+            assert_eq!(j.get("ok").and_then(|v| v.as_bool()), Some(true), "{label}");
+            assert_eq!(
+                j.get("spec_version").and_then(|v| v.as_str()),
+                Some(expected_ver),
+                "{label}"
+            );
+            assert_eq!(
+                j.get("source_authority").and_then(|v| v.as_str()),
+                Some("canonical_only"),
+                "{label}"
+            );
+            assert_eq!(
+                j.get("authored_certified").and_then(|v| v.as_bool()),
+                Some(false),
+                "{label}"
+            );
+        }
     }
 
     let _ = fs::remove_dir_all(&tmp);

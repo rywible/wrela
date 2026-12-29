@@ -1484,6 +1484,12 @@ class WrelaParser:
             elif kw == "extern":
                 ep = self.parse_extern_block(vocab_name="")
                 self.ast.extern_ports.append(ep)
+            elif kw == "spec" and self.peek(2).val == "(":
+                self.advance()
+                self.ast.is_authoring_v4 = True
+                decl_name = self.peek().val if self.peek().kind == "IDENT" else "spec"
+                self.ast.v4_declarations.append(f"spec:{decl_name}")
+                self._skip_v4_decl_line_or_block()
             elif kw == "spec":
                 self.ast.pure_specs.append(self.parse_pure_spec("spec"))
             elif kw == "relate":
@@ -1847,6 +1853,23 @@ class WrelaParser:
                 e = self.parse_expr()
                 end_pos = self.tokens[max(0, self.pos - 1)].end_pos
                 sp.requires.append(Clause(kind="require", expr=e, line=tok.line, raw=self.slice_src(tok.pos, end_pos)))
+            elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
+                kw == "changes" and self.peek(1).val == "only"
+            ):
+                self.ast.is_authoring_v4 = True
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
+            elif kw == "ensure" and self.ast.is_authoring_v4:
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "ensure":
                 self.advance()
                 e = self.parse_expr()
@@ -1911,6 +1934,23 @@ class WrelaParser:
                 e = self.parse_expr()
                 end_pos = self.tokens[max(0, self.pos - 1)].end_pos
                 sp.requires.append(Clause(kind="require", expr=e, line=tok.line, raw=self.slice_src(tok.pos, end_pos)))
+            elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
+                kw == "changes" and self.peek(1).val == "only"
+            ):
+                self.ast.is_authoring_v4 = True
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
+            elif kw == "ensure" and self.ast.is_authoring_v4:
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "ensure":
                 self.advance()
                 e = self.parse_expr()
@@ -1937,6 +1977,9 @@ class WrelaParser:
         dur = "durable"
         if self.peek().val in ("durable", "ephemeral"):
             dur = self.advance().val
+        elif self.peek().val == "secret" and self.peek(2).val == ":":
+            dur = self.advance().val
+            self.ast.is_authoring_v4 = True
         name = self.advance().val
         self.expect(":")
         ty = self.parse_type()
@@ -2029,6 +2072,28 @@ class WrelaParser:
             elif kw in ("on", "step"):
                 m.handlers.append(self.parse_handler_decl(cmd_seq, is_protocol_step=(kw == "step")))
                 cmd_seq += 1
+            elif kw in (
+                "type",
+                "view",
+                "conserve",
+                "nondecreasing",
+                "nonincreasing",
+                "preserves",
+                "unique",
+                "release",
+                "instantiate",
+            ):
+                self.ast.is_authoring_v4 = True
+                decl_tag = f"machine:{m.name}"
+                if decl_tag not in self.ast.v4_declarations:
+                    self.ast.v4_declarations.append(decl_tag)
+                line_no = tok.line
+                self.advance()
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "reaction":
                 # CRN population protocol reactions: skip cleanly
                 self.advance()
@@ -2094,6 +2159,23 @@ class WrelaParser:
                 e = self.parse_expr()
                 end_pos = self.tokens[max(0, self.pos - 1)].end_pos
                 stmts.append(HandlerStmt(kind="require", line=tok.line, raw=self.slice_src(tok.pos, end_pos), expr=e))
+            elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
+                kw == "changes" and self.peek(1).val == "only"
+            ):
+                self.ast.is_authoring_v4 = True
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
+            elif kw == "ensure" and self.ast.is_authoring_v4:
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "ensure":
                 self.advance()
                 e = self.parse_expr()
@@ -10491,13 +10573,20 @@ def execute_mode(
         mode = "lint"
     t0_ns = time.perf_counter_ns()
     ast = load_wrela_file(spec_path)
-    if (ast.is_canonical_v4 or ast.is_authoring_v4) and not (
-        ast.pure_specs or ast.machines or ast.composes or ast.extern_ports
-    ):
+    if ast.is_canonical_v4 or ast.is_authoring_v4:
         elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
         spec_ver = "canonical_v4" if ast.is_canonical_v4 else "authoring_v4"
+        decls = list(ast.v4_declarations)
+        for m in ast.machines:
+            tag = f"machine:{m.name}"
+            if tag not in decls:
+                decls.append(tag)
+        for p in ast.pure_specs:
+            tag = f"spec:{p.name}"
+            if tag not in decls:
+                decls.append(tag)
         msg = (
-            f"Recognized {spec_ver} specification ({len(ast.v4_declarations)} declaration(s)); "
+            f"Recognized {spec_ver} specification ({len(decls)} declaration(s)); "
             "use `wrela expand` for hygienic v4 lowering and `wrela-admit verify-canonical-v4` for Tier 0A certification "
             "(source_authority=canonical_only, authored_certified=false)."
         )
@@ -10508,7 +10597,7 @@ def execute_mode(
             "spec_version": spec_ver,
             "source_authority": "canonical_only",
             "authored_certified": False,
-            "v4_declarations": ast.v4_declarations,
+            "v4_declarations": decls,
             "z3_version": "not-invoked (v4 declarative passthrough)",
             "z3_queries": 0,
             "elapsed_ms": elapsed_ms,
