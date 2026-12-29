@@ -1559,6 +1559,7 @@ run_roundtrip_job() {
   cat > "$rt_axiom_file" <<'LEAN'
 import WrelaCore.Grammar
 import WrelaCore.Core.CanonicalV4
+import WrelaCore.Core.ElaborationWitness
 #print axioms WrelaCore.Grammar.WrelaRoundtripBundle
 #print axioms WrelaCore.Grammar.RoundtripBinarySound
 #print axioms WrelaCore.Grammar.wrelaRoundtrip_accepts_witness
@@ -1600,6 +1601,54 @@ import WrelaCore.Core.CanonicalV4
 #print axioms WrelaCore.Core.CanonicalV4.roundtripV4_rejects_trailing_bytes
 #print axioms WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_witness
 #print axioms WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_with_deploy_witness
+#print axioms WrelaCore.Core.ElaborationWitness.checkAuthoredElaborationRaw_sound
+#print axioms WrelaCore.Core.ElaborationWitness.checkAuthoredElaborationRaw_sound_with_dep
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_implies_roundtripV4
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_accepts_generic_min_witness
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_accepts_refined_transition_witness
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_comparison_mutation
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_tie_mutation
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_bound_mutation
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_assumption_mutation
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_ownership_frame_mutation
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_import_mutation
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_deploy_budget_mutation
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_unsupported_surface_form
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_const_shadow_corruption
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_generic_refinement_substitutes_const
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_duplicate_singleton_clause
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_phantom_import_pin
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_accepts_count_agg_parity
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_accepts_indexed_group_by_parity
+LEAN
+
+  local rt_dyn_axiom_file="$STAGE/roundtrip_elab_dynamic_axioms.lean"
+  cat > "$rt_dyn_axiom_file" <<'LEAN'
+import Lean
+import WrelaCore.Core.ElaborationWitness
+
+open Lean in
+#eval show CoreM Unit from do
+  let env ← getEnv
+  let modName := `WrelaCore.Core.ElaborationWitness
+  let some idx := env.getModuleIdx? modName
+    | throwError "module not found: {modName}"
+  let constNames := env.header.moduleData[idx.toNat]!.constNames
+  let allowed : List Name := [`propext, `Quot.sound, `Classical.choice]
+  let mut total := 0
+  let mut thmCount := 0
+  let mut bad : List (Name × List Name) := []
+  for c in constNames do
+    total := total + 1
+    if let some (.thmInfo _) := env.find? c then
+      thmCount := thmCount + 1
+    let axioms ← Lean.collectAxioms c
+    let extra := axioms.toList.filter (fun a => !(allowed.contains a))
+    if !extra.isEmpty then
+      bad := (c, extra) :: bad
+  if !bad.isEmpty then
+    throwError "FORBIDDEN AXIOMS in {modName}: {bad}"
+  IO.println s!"DYNAMIC_AXIOM_AUDIT_OK module={modName} constants={total} theorems={thmCount} forbidden=0"
 LEAN
 
   local rt_fixtures="$STAGE/roundtrip_fixtures"
@@ -1612,13 +1661,14 @@ LEAN
   local ax_log="$STAGE/roundtrip_axiom.log"
   (
     rt_axiom_out=$(bash "$GUARD" lake env lean "$rt_axiom_file" 2>&1)
-    python3 - "$rt_axiom_out" "$REPO_ROOT/lean/core/WrelaCore/Grammar.lean" "$REPO_ROOT/lean/core/WrelaCore/Core/CanonicalV4.lean" <<'PY'
+    python3 - "$rt_axiom_out" "$REPO_ROOT/lean/core/WrelaCore/Grammar.lean" "$REPO_ROOT/lean/core/WrelaCore/Core/CanonicalV4.lean" "$REPO_ROOT/lean/core/WrelaCore/Core/ElaborationWitness.lean" <<'PY'
 import re, sys
 from pathlib import Path
 
 out = sys.argv[1]
 grammar_path = Path(sys.argv[2])
 canon_v4_path = Path(sys.argv[3])
+elab_wit_path = Path(sys.argv[4])
 allowed = {"propext", "Classical.choice", "Quot.sound"}
 
 if re.search(r"(?m)^warning:", out):
@@ -1666,6 +1716,25 @@ expected_decls = [
     "WrelaCore.Core.CanonicalV4.roundtripV4_rejects_trailing_bytes",
     "WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_witness",
     "WrelaCore.Core.CanonicalV4.roundtripV4_accepts_pure_with_deploy_witness",
+    "WrelaCore.Core.ElaborationWitness.checkAuthoredElaborationRaw_sound",
+    "WrelaCore.Core.ElaborationWitness.checkAuthoredElaborationRaw_sound_with_dep",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_implies_roundtripV4",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_accepts_generic_min_witness",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_accepts_refined_transition_witness",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_comparison_mutation",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_tie_mutation",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_bound_mutation",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_assumption_mutation",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_ownership_frame_mutation",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_import_mutation",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_deploy_budget_mutation",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_unsupported_surface_form",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_const_shadow_corruption",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_generic_refinement_substitutes_const",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_duplicate_singleton_clause",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_phantom_import_pin",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_accepts_count_agg_parity",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_accepts_indexed_group_by_parity",
 ]
 for decl in expected_decls:
     esc = re.escape(decl)
@@ -1687,22 +1756,28 @@ print(f"  OK  WrelaCore.Grammar + CanonicalV4 axiom audit ({len(expected_decls)}
 sys.path.insert(0, str(grammar_path.parents[3] / "scripts"))
 import audit_tcb_defs
 bad_re = re.compile(r"\b(?:sorry|axiom|native_decide|bv_decide|unsafe|partial|implemented_by|Float)\b")
-for lp in (grammar_path, canon_v4_path):
+for lp in (grammar_path, canon_v4_path, elab_wit_path):
     code = audit_tcb_defs.strip_lean_comments(lp.read_text(encoding="utf-8"), strip_strings=True)
     hits = [m.group(0) for m in bad_re.finditer(code) if not ((m.start() > 0 and code[m.start()-1] == "'") or (m.end() < len(code) and code[m.end()] == "'"))]
     if hits:
         raise SystemExit(f"FAIL: forbidden Lean keywords in {lp.name}: {sorted(set(hits))}")
-print("  OK  Grammar.lean & CanonicalV4.lean have ZERO forbidden Lean keywords")
+print("  OK  Grammar.lean, CanonicalV4.lean & ElaborationWitness.lean have ZERO forbidden Lean keywords")
 PY
+    rt_dyn_out=$(bash "$GUARD" lake env lean "$rt_dyn_axiom_file" 2>&1)
+    printf '%s\n' "$rt_dyn_out"
+    if ! grep -q "DYNAMIC_AXIOM_AUDIT_OK" <<<"$rt_dyn_out"; then
+      echo "FAIL: dynamic Lean.collectAxioms audit for WrelaCore.Core.ElaborationWitness failed" >&2
+      exit 1
+    fi
   ) >"$ax_log" 2>&1 &
   local pid_ax=$!
 
   if command -v cargo-nextest >/dev/null 2>&1; then
-    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests --no-fail-fast
+    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" run_cargo_test_env cargo nextest run -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests --test px15_certified_elab_tests --no-fail-fast
     WRELA_V4_ROUNDTRIP_FIXTURES="$rt_v4_fixtures" run_cargo_test_env cargo nextest run -p wrela-admit --test canon_v4_roundtrip_tests --no-fail-fast
   else
     local rt_threads=$(( JOBS >= 3 ? 4 : 2 ))
-    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests
+    WRELA_ROUNDTRIP_FIXTURES="$rt_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-cli --test lex_roundtrip_tests --test px13_v4_admission_tests --test px15_certified_elab_tests
     WRELA_V4_ROUNDTRIP_FIXTURES="$rt_v4_fixtures" RUST_TEST_THREADS="$rt_threads" run_cargo_test_env cargo test -p wrela-admit --test canon_v4_roundtrip_tests
   fi
 
@@ -1747,6 +1822,10 @@ PY
 
   ensure_wrela_built
   python3 "$REPO_ROOT/scripts/verify_px13_v4_admit.py" \
+    --root "$REPO_ROOT" \
+    --wrela "$WRELA" \
+    --wrela-admit "$WRELA_ADMIT"
+  python3 "$REPO_ROOT/scripts/verify_px15_certified_elab.py" \
     --root "$REPO_ROOT" \
     --wrela "$WRELA" \
     --wrela-admit "$WRELA_ADMIT"

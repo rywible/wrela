@@ -510,9 +510,13 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
         args,
         &[
             "--spec",
+            "--authored",
+            "--stdlib-dir",
             "--bin",
             "--cost",
             "--out",
+            "--canonical-out",
+            "--derivation-out",
             "--behavior-tlv-out",
             "--deploy-tlv-out",
             "--min-n",
@@ -522,6 +526,128 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
         &["--json"],
     )?;
     f.ensure_max_positionals(1, "emit-challenge")?;
+    let root = resolve_repo_root(f.flag_str("--root"));
+    let bin_arg = f.req_str("--bin")?;
+    let cost_bound =
+        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+
+    if let Some(auth_arg) = f.flag_str("--authored") {
+        if f.flag_str("--spec").is_some() || !f.positionals.is_empty() {
+            return Err(
+                "cannot combine --authored with --spec or positional <spec.wrela>".to_string(),
+            );
+        }
+        let auth_path = Path::new(auth_arg);
+        let authored_bytes = fs::read(auth_path)
+            .map_err(|e| format!("failed to read authored spec {}: {e}", auth_path.display()))?;
+        let defaults_bytes = read_defaults_bytes(&root)?;
+        let default_stdlib = root.join("stdlib");
+        let stdlib_dir_buf = f
+            .flag_str("--stdlib-dir")
+            .map(PathBuf::from)
+            .or_else(|| default_stdlib.is_dir().then_some(default_stdlib));
+        let opts = wrela_spec::authoring_v4::ExpandOptions {
+            stdlib_dir: stdlib_dir_buf.as_deref(),
+            defaults_bytes: Some(&defaults_bytes),
+            explicit_packages: std::collections::BTreeMap::new(),
+        };
+        let exp =
+            wrela_spec::authoring_v4::expand_authoring_v4(&authored_bytes, &opts).map_err(|e| {
+                format!(
+                    "authored v4 expansion failed for {}: {e}",
+                    auth_path.display()
+                )
+            })?;
+        let bundle = wrela_spec::canonical_v4::parse_canonical_v4(exp.canonical_source.as_bytes())
+            .map_err(|e| format!("expanded canonical_v4 parse failed: {e}"))?;
+        let allow_zkr = bundle
+            .deploy
+            .as_ref()
+            .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
+        let (_, words) =
+            read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
+        let (req_min, req_max) = bundle.behavior.size_range();
+        let min_n = match f.flag_str("--min-n") {
+            Some(s) => parse_u64_token(s)?,
+            None => req_min,
+        };
+        let max_n = match f.flag_str("--max-n") {
+            Some(s) => parse_u64_token(s)?,
+            None => req_max,
+        };
+        let challenge_lean = exp
+            .emit_authored_challenge_lean(&authored_bytes, &words, &cost_bound, min_n, max_n)
+            .map_err(|e| format!("failed to emit authored v4 Challenge.lean: {e}"))?;
+        let ch_sha = sha256(challenge_lean.as_bytes());
+        if let Some(out_p) = f.flag_str("--out") {
+            fs::write(out_p, &challenge_lean)
+                .map_err(|e| format!("failed to write --out '{out_p}': {e}"))?;
+        }
+        if let Some(canon_p) = f.flag_str("--canonical-out") {
+            fs::write(canon_p, exp.canonical_source.as_bytes())
+                .map_err(|e| format!("failed to write --canonical-out '{canon_p}': {e}"))?;
+        }
+        if let Some(deriv_p) = f.flag_str("--derivation-out") {
+            fs::write(deriv_p, exp.derivation_json())
+                .map_err(|e| format!("failed to write --derivation-out '{deriv_p}': {e}"))?;
+        }
+        if let Some(beh_p) = f.flag_str("--behavior-tlv-out") {
+            fs::write(beh_p, &exp.behavior_tlv)
+                .map_err(|e| format!("failed to write --behavior-tlv-out '{beh_p}': {e}"))?;
+        }
+        if let Some(dep_p) = f.flag_str("--deploy-tlv-out") {
+            fs::write(dep_p, &exp.deploy_tlv)
+                .map_err(|e| format!("failed to write --deploy-tlv-out '{dep_p}': {e}"))?;
+        }
+        let prov_json = JsonValue::object(vec![
+            (
+                "authored_sha256",
+                JsonValue::Str(exp.derivation.authored_source_sha256.to_hex()),
+            ),
+            (
+                "import_lock_digest",
+                JsonValue::Str(exp.import_lock_digest().to_hex()),
+            ),
+            (
+                "witness_digest",
+                JsonValue::Str(exp.derivation.witness_digest.to_hex()),
+            ),
+        ]);
+        if f.flag_bool("--json") {
+            let mut fields = vec![
+                ("name", JsonValue::from(exp.name.as_str())),
+                ("kind", JsonValue::from(exp.kind)),
+                ("spec_version", JsonValue::from(exp.spec_version)),
+                (
+                    "source_authority",
+                    JsonValue::from(wrela_admit::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY),
+                ),
+                ("authored_certified", JsonValue::Bool(true)),
+                ("checker_version", JsonValue::Uint(exp.checker_version)),
+                ("tlv_version", JsonValue::Uint(exp.tlv_version)),
+                ("behavior_id", JsonValue::Str(exp.behavior_id.to_hex())),
+                ("deploy_id", JsonValue::Str(exp.deploy_id.to_hex())),
+                ("provenance", prov_json),
+                ("min_n", JsonValue::Uint(min_n)),
+                ("max_n", JsonValue::Uint(max_n)),
+                ("challenge_sha256", JsonValue::Str(ch_sha.to_hex())),
+                ("challenge_lean", JsonValue::Str(challenge_lean)),
+            ];
+            if let Some(out_p) = f.flag_str("--out") {
+                fields.push(("out_path", JsonValue::from(out_p)));
+            }
+            println!("{}", JsonValue::object(fields).to_pretty_string());
+        } else if let Some(out_p) = f.flag_str("--out") {
+            println!(
+                "Emitted authored v4 Challenge.lean to {out_p} (spec={}, source_authority=authored_certified, BehaviorId={}, DeployId={}, witness_digest={})",
+                exp.name, exp.behavior_id, exp.deploy_id, exp.derivation.witness_digest
+            );
+        } else {
+            print!("{challenge_lean}");
+        }
+        return Ok(());
+    }
+
     let spec_arg = match (f.flag_str("--spec"), f.positionals.first()) {
         (Some(_), Some(_)) => {
             return Err(
@@ -533,18 +659,14 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
         (None, Some(s)) => s.as_str(),
         (None, None) => {
             return Err(
-                "usage: wrela emit-challenge --spec <spec.wrela> --bin <prog.bin> --cost <bound> [--out <Challenge.lean>] [--min-n <u64>] [--max-n <u64>] [--root <dir>] [--json]"
+                "usage: wrela emit-challenge (--spec <spec.wrela> | --authored <spec.wrela>) --bin <prog.bin> --cost <bound> [--out <Challenge.lean>] [--min-n <u64>] [--max-n <u64>] [--root <dir>] [--json]"
                     .to_string(),
             );
         }
     };
-    let root = resolve_repo_root(f.flag_str("--root"));
     let spec_path = Path::new(spec_arg);
     let raw_spec = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
-    let bin_arg = f.req_str("--bin")?;
-    let cost_bound =
-        CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
 
     if wrela_spec::canonical_v4::is_canonical_v4_source(&raw_spec) {
         let defaults_bytes = read_defaults_bytes(&root)?;
@@ -1139,6 +1261,11 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         args,
         &[
             "--spec",
+            "--authored",
+            "--authored-spec",
+            "--derivation",
+            "--stdlib-dir",
+            "--import-src",
             "--bin",
             "--cost",
             "--solution-lean",
@@ -1151,7 +1278,7 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             "--cas",
             "--root",
         ],
-        &["--promote", "--strict-5d", "--json"],
+        &["--canonical-only", "--promote", "--strict-5d", "--json"],
     )?;
     f.ensure_no_positionals("admit")?;
     let root = resolve_repo_root(f.flag_str("--root"));
@@ -1169,10 +1296,301 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         None => None,
     };
 
+    if f.flag_str("--authored").is_some() && f.flag_str("--authored-spec").is_some() {
+        return Err("specify at most one of --authored or --authored-spec, not both".to_string());
+    }
+    let authored_arg = f
+        .flag_str("--authored")
+        .or_else(|| f.flag_str("--authored-spec"));
+    let derivation_arg = f.flag_str("--derivation");
+    match (authored_arg, derivation_arg) {
+        (Some(_), None) => {
+            return Err(
+                "omitted derivation: authored admission requires --derivation <derivation.json> (fail-closed; no silent fallback to canonical_only)".to_string(),
+            );
+        }
+        (None, Some(_)) => {
+            return Err(
+                "--derivation requires --authored <authored.wrela> (fail-closed)".to_string(),
+            );
+        }
+        _ => {}
+    }
+
+    if let (Some(auth_arg), Some(deriv_arg)) = (authored_arg, derivation_arg) {
+        if f.flag_bool("--canonical-only") {
+            return Err(
+                "cannot combine --canonical-only with --authored / --derivation".to_string(),
+            );
+        }
+        if !matches!(checker_mode, CheckerMode::Root) {
+            return Err(
+                "authored v4 certification requires 6-kernel root verification (`--checker root`)"
+                    .to_string(),
+            );
+        }
+        if f.flag_str("--proof-payload").is_some() {
+            return Err(
+                "--proof-payload is not supported for authored v4 specifications".to_string(),
+            );
+        }
+        if f.flag_str("--solution-lean").is_some() && f.flag_str("--solution-export").is_some() {
+            return Err(
+                "specify exactly one of --solution-lean or --solution-export, not both".to_string(),
+            );
+        }
+        if f.flag_str("--solution-lean").is_none() && f.flag_str("--solution-export").is_none() {
+            return Err(
+                "must specify either --solution-lean <file> or --solution-export <file>"
+                    .to_string(),
+            );
+        }
+        let auth_path = Path::new(auth_arg);
+        let authored_bytes = fs::read(auth_path)
+            .map_err(|e| format!("failed to read authored spec {}: {e}", auth_path.display()))?;
+        let defaults_bytes = read_defaults_bytes(&root)?;
+        let default_stdlib = root.join("stdlib");
+        let stdlib_dir_buf = f
+            .flag_str("--stdlib-dir")
+            .map(PathBuf::from)
+            .or_else(|| default_stdlib.is_dir().then_some(default_stdlib));
+        let mut explicit_packages = std::collections::BTreeMap::new();
+        for item in f.flag_strs("--import-src") {
+            let (pkg, p_str) = item.split_once('=').ok_or_else(|| {
+                format!("invalid --import-src '{item}' (expected '<pkg>=<file>')")
+            })?;
+            let raw = fs::read(p_str)
+                .map_err(|e| format!("failed to read --import-src '{pkg}={p_str}': {e}"))?;
+            explicit_packages.insert(
+                pkg.to_string(),
+                wrela_spec::authoring_v4::InMemoryPackage {
+                    package_name: pkg.to_string(),
+                    version: "1.0.0".into(),
+                    source_bytes: raw,
+                    deps: Vec::new(),
+                },
+            );
+        }
+        let opts = wrela_spec::authoring_v4::ExpandOptions {
+            stdlib_dir: stdlib_dir_buf.as_deref(),
+            defaults_bytes: Some(&defaults_bytes),
+            explicit_packages,
+        };
+        let exp =
+            wrela_spec::authoring_v4::expand_authoring_v4(&authored_bytes, &opts).map_err(|e| {
+                format!(
+                    "authored v4 expansion failed for {}: {e}",
+                    auth_path.display()
+                )
+            })?;
+        let bundle = wrela_spec::canonical_v4::parse_canonical_v4(exp.canonical_source.as_bytes())
+            .map_err(|e| format!("expanded canonical_v4 parse failed: {e}"))?;
+        if bundle.deploy.is_none() {
+            return Err(format!(
+                "authored v4 spec '{}' requires a `deploy {{ ... }}` block for RV64 admission",
+                exp.name
+            ));
+        }
+        let composition_style = match (&bundle.behavior, requested_style) {
+            (wrela_spec::canonical_v4::CanonV4Behavior::Compose(_), None) => {
+                CompositionStyle::Fused
+            }
+            (wrela_spec::canonical_v4::CanonV4Behavior::Compose(_), Some(s))
+                if s != CompositionStyle::Standalone =>
+            {
+                s
+            }
+            (_, None | Some(CompositionStyle::Standalone)) => CompositionStyle::Standalone,
+            (_, Some(other)) => {
+                return Err(format!(
+                    "--composition-style '{}' is invalid for authored v4 {} spec '{}'",
+                    other.as_str(),
+                    exp.kind,
+                    exp.name
+                ));
+            }
+        };
+        let allow_zkr = bundle
+            .deploy
+            .as_ref()
+            .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
+        let bin_arg = f.req_str("--bin")?;
+        let (_, words) =
+            read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
+        let cost_bound =
+            CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
+        let (min_n, rep_n) = bundle.behavior.size_range();
+        let challenge_lean = exp
+            .emit_authored_challenge_lean(&authored_bytes, &words, &cost_bound, min_n, rep_n)
+            .map_err(|e| format!("failed to emit authored v4 Challenge.lean: {e}"))?;
+
+        let tmp = TempDirGuard::create("cli_admit_v4_authored")?;
+        let ch_path = tmp.path().join("Challenge.lean");
+        fs::write(&ch_path, &challenge_lean)
+            .map_err(|e| format!("failed to write staged Challenge.lean: {e}"))?;
+        let canon_path = if let Some(sp) = f.flag_str("--spec") {
+            PathBuf::from(sp)
+        } else {
+            let p = tmp.path().join("canonical.wrela");
+            fs::write(&p, exp.canonical_source.as_bytes())
+                .map_err(|e| format!("failed to write staged canonical.wrela: {e}"))?;
+            p
+        };
+        let beh_path = tmp.path().join("behavior.tlv");
+        let dep_path = tmp.path().join("deploy.tlv");
+        fs::write(&beh_path, &exp.behavior_tlv)
+            .map_err(|e| format!("failed to stage behavior.tlv: {e}"))?;
+        fs::write(&dep_path, &exp.deploy_tlv)
+            .map_err(|e| format!("failed to stage deploy.tlv: {e}"))?;
+
+        if f.flag_str("--prooflib").is_some() && f.flag_str("--stdlib").is_some() {
+            return Err("specify at most one of --prooflib or --stdlib, not both".to_string());
+        }
+        let prooflib_arg = f.flag_str("--prooflib").or_else(|| f.flag_str("--stdlib"));
+        let loaded_stdlib = load_stdlib_modules_for_proof(prooflib_arg, &cas, &root, kernel_id)?;
+
+        let mut admit_args = vec![
+            "admit-v4".to_string(),
+            "--spec".to_string(),
+            canon_path.display().to_string(),
+            "--authored-spec".to_string(),
+            auth_arg.to_string(),
+            "--derivation".to_string(),
+            deriv_arg.to_string(),
+            "--behavior-tlv".to_string(),
+            beh_path.display().to_string(),
+            "--deploy-tlv".to_string(),
+            dep_path.display().to_string(),
+            "--bin".to_string(),
+            bin_arg.to_string(),
+            "--cost".to_string(),
+            cost_bound.to_csv(),
+            "--behavior-id".to_string(),
+            exp.behavior_id.to_hex(),
+            "--deploy-id".to_string(),
+            exp.deploy_id.to_hex(),
+            "--min-n".to_string(),
+            min_n.to_string(),
+            "--rep-n".to_string(),
+            rep_n.to_string(),
+            "--composition-style".to_string(),
+            composition_style.as_str().to_string(),
+            "--challenge-lean".to_string(),
+            ch_path.display().to_string(),
+            "--cas".to_string(),
+            cas.root().display().to_string(),
+            "--root".to_string(),
+            root.display().to_string(),
+            "--json".to_string(),
+        ];
+        for (idx, (pkg, raw)) in exp.import_pins.iter().enumerate() {
+            let pp = tmp.path().join(format!("import_pin_{idx}.wrela"));
+            fs::write(&pp, raw).map_err(|e| format!("failed to stage import pin '{pkg}': {e}"))?;
+            admit_args.push("--import-src".to_string());
+            admit_args.push(format!("{pkg}={}", pp.display()));
+        }
+        if allow_zkr {
+            admit_args.push("--allow-zkr".to_string());
+        }
+        if f.flag_bool("--promote") {
+            admit_args.push("--promote".to_string());
+        }
+        if f.flag_bool("--strict-5d") {
+            admit_args.push("--strict-5d".to_string());
+        }
+        if let Some(p) = f.flag_str("--solution-lean") {
+            admit_args.push("--solution-lean".to_string());
+            admit_args.push(p.to_string());
+        }
+        if let Some(p) = f.flag_str("--solution-export") {
+            admit_args.push("--solution-export".to_string());
+            admit_args.push(p.to_string());
+        }
+        push_stdlib_mount_args(
+            &mut admit_args,
+            tmp.path(),
+            "prooflib",
+            &loaded_stdlib.mounts,
+        )?;
+        if let Some(d) = loaded_stdlib.digest {
+            admit_args.push("--prooflib-digest".to_string());
+            admit_args.push(d.to_hex());
+        }
+        if let Some(ref oob) = loaded_stdlib.out_of_band_blob {
+            let oob_path = tmp.path().join("prooflib_oob.bin");
+            fs::write(&oob_path, oob)
+                .map_err(|e| format!("failed to write prooflib OOB blob: {e}"))?;
+            admit_args.push("--prooflib-oob-blob".to_string());
+            admit_args.push(oob_path.display().to_string());
+        }
+        for cn in &loaded_stdlib.const_names {
+            admit_args.push("--prooflib-const-name".to_string());
+            admit_args.push(cn.clone());
+        }
+        for tm in &loaded_stdlib.target_modules {
+            admit_args.push("--prooflib-target-module".to_string());
+            admit_args.push(tm.clone());
+        }
+
+        let out = run_wrela_admit_json(&admit_args)?;
+        let receipt_id = Digest::from_hex(out.req_str("receipt_id")?)
+            .map_err(|e| format!("invalid receipt_id from wrela-admit: {e}"))?;
+
+        if !quiet {
+            if f.flag_bool("--json") {
+                println!("{}", out.to_pretty_string());
+            } else {
+                let v = out.req_object("verdict")?;
+                let sa = out
+                    .get("source_authority")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("authored_certified");
+                println!(
+                    "Admitted authored v4 receipt {} for {} ({}/{} kernels, source_authority={}, checker_version={})",
+                    receipt_id,
+                    exp.name,
+                    v.req_u64("kernels_ok")?,
+                    v.req_u64("kernels_total")?,
+                    sa,
+                    exp.checker_version,
+                );
+                if let Some(prov) = out.get("provenance") {
+                    println!(
+                        "Provenance: authored_sha256={} import_lock_digest={} witness_digest={}",
+                        prov.get("authored_sha256")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("-"),
+                        prov.get("import_lock_digest")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("-"),
+                        prov.get("witness_digest")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("-"),
+                    );
+                }
+                if let Some(rec) = out.get("promoted_head_record").and_then(JsonValue::as_str) {
+                    println!("Active verified head updated: {rec}");
+                }
+            }
+        }
+        return Ok(AdmitResult {
+            receipt_id,
+            behavior_id: exp.behavior_id,
+            deploy_id: exp.deploy_id,
+        });
+    }
+
     let spec_arg = f.req_str("--spec")?;
     let spec_path = Path::new(spec_arg);
     let raw_spec = fs::read(spec_path)
         .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
+    if wrela_spec::authoring_v4::is_authoring_v4_source(&raw_spec) {
+        return Err(format!(
+            "authored v4 spec '{}' cannot be admitted without a certified derivation witness: pass `--authored {} --derivation <derivation.json>` (or expand via `wrela expand` and explicitly submit the normalized canonical file)",
+            spec_path.display(),
+            spec_path.display()
+        ));
+    }
     if wrela_spec::canonical_v4::is_canonical_v4_source(&raw_spec) {
         if !matches!(checker_mode, CheckerMode::Root) {
             return Err(

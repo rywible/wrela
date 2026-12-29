@@ -330,6 +330,7 @@ pub fn fix_install_prooflib(
         kernel_names,
         source_authority: None,
         checker_version: None,
+        authored_provenance: None,
     };
     let rid = fix_put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)));
     let rd = fix_write_head(
@@ -418,6 +419,7 @@ pub fn fix_install_legacy_stdlib(
         kernel_names,
         source_authority: None,
         checker_version: None,
+        authored_provenance: None,
     };
     let rid = fix_put_receipt(cas, &AdmissionReceipt::new(body, ReceiptTelemetry::now(0)));
     let prev = cas

@@ -1364,6 +1364,38 @@ impl ChecksummedHead {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthoredProvenance {
+    pub authored_sha256: Digest,
+    pub import_lock_digest: Digest,
+    pub witness_digest: Digest,
+}
+impl AuthoredProvenance {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            (
+                "authored_sha256",
+                JsonValue::Str(self.authored_sha256.to_hex()),
+            ),
+            (
+                "import_lock_digest",
+                JsonValue::Str(self.import_lock_digest.to_hex()),
+            ),
+            (
+                "witness_digest",
+                JsonValue::Str(self.witness_digest.to_hex()),
+            ),
+        ])
+    }
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            authored_sha256: req_dig(v, "authored_sha256")?,
+            import_lock_digest: req_dig(v, "import_lock_digest")?,
+            witness_digest: req_dig(v, "witness_digest")?,
+        })
+    }
+}
+
 impl_str_enum!(#[allow(clippy::enum_variant_names)] ReceiptKind, "receipt kind", AppAdmission => "app_admission", RefutationAdmission => "refutation_admission", LiftAdmission => "lift_admission", CheckerAdmission => "checker_admission", CompilerAdmission => "compiler_admission", StdlibAdmission => "stdlib_admission", SpecStdlibAdmission => "spec_stdlib_admission", ProoflibAdmission => "prooflib_admission");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptBody {
@@ -1394,6 +1426,7 @@ pub struct ReceiptBody {
     pub kernel_names: Vec<String>,
     pub source_authority: Option<String>,
     pub checker_version: Option<u64>,
+    pub authored_provenance: Option<AuthoredProvenance>,
 }
 impl ReceiptBody {
     pub fn canonical_json_bytes(&self) -> Vec<u8> {
@@ -1479,6 +1512,9 @@ impl ReceiptBody {
         if let Some(cv) = self.checker_version {
             fields.push(("checker_version", JsonValue::Uint(cv)));
         }
+        if let Some(ref prov) = self.authored_provenance {
+            fields.push(("provenance", prov.to_json()));
+        }
         JsonValue::object(fields)
     }
     pub fn from_json(v: &JsonValue) -> Result<Self, String> {
@@ -1503,15 +1539,16 @@ impl ReceiptBody {
                     .ok_or_else(|| "field 'checker_version' must be u64 or null".to_string())?,
             ),
         };
-        match (&source_authority, checker_version) {
-            (None, None) => {}
-            (Some(sa), Some(cv)) => {
-                if sa != crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY {
-                    return Err(format!(
-                        "unsupported receipt source_authority '{sa}' (expected '{}')",
-                        crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY
-                    ));
-                }
+        let authored_provenance = match v.get("provenance") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj @ JsonValue::Object(_)) => Some(AuthoredProvenance::from_json(obj)?),
+            Some(_) => return Err("field 'provenance' must be object or null".into()),
+        };
+        match (&source_authority, checker_version, &authored_provenance) {
+            (None, None, None) => {}
+            (Some(sa), Some(cv), None)
+                if sa == crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY =>
+            {
                 if cv != crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION {
                     return Err(format!(
                         "unsupported receipt checker_version {cv} (expected {})",
@@ -1519,9 +1556,41 @@ impl ReceiptBody {
                     ));
                 }
             }
+            (Some(sa), Some(cv), Some(_))
+                if sa == crate::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY =>
+            {
+                if cv != crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION {
+                    return Err(format!(
+                        "unsupported receipt checker_version {cv} (expected {})",
+                        crate::canon_v4_roundtrip::CANON_V4_CHECKER_VERSION
+                    ));
+                }
+            }
+            (Some(sa), Some(_), None)
+                if sa == crate::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY =>
+            {
+                return Err(
+                    "receipt_body with source_authority='authored_certified' requires provenance"
+                        .into(),
+                );
+            }
+            (Some(sa), Some(_), Some(_))
+                if sa == crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY =>
+            {
+                return Err(
+                    "receipt_body with source_authority='canonical_only' forbids provenance".into(),
+                );
+            }
+            (Some(sa), Some(_), _) => {
+                return Err(format!(
+                    "unsupported receipt source_authority '{sa}' (expected '{}' or '{}')",
+                    crate::canon_v4_roundtrip::CANONICAL_ONLY_AUTHORITY,
+                    crate::canon_v4_roundtrip::AUTHORED_CERTIFIED_AUTHORITY
+                ));
+            }
             _ => {
                 return Err(
-                    "receipt_body must set both source_authority and checker_version together"
+                    "receipt_body must set source_authority, checker_version, and provenance consistently"
                         .into(),
                 );
             }
@@ -1559,6 +1628,7 @@ impl ReceiptBody {
             kernel_names: parse_str_vec(v, "kernel_names")?,
             source_authority,
             checker_version,
+            authored_provenance,
         };
         if b.min_n > b.representative_n {
             return Err(format!(

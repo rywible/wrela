@@ -364,6 +364,7 @@ fn px10_cli_legacy_refusal_migration_curated_stdlib_install_resolve_and_prooflib
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(0),
     );
@@ -745,6 +746,7 @@ fn px10_cli_ls_fails_closed_on_pending_journal_and_mixed_heads_while_inspect_wor
             kernel_names: Vec::new(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(0),
     );

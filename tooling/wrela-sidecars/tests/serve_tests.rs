@@ -124,6 +124,7 @@ fn admit_test_machine(
             ],
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );

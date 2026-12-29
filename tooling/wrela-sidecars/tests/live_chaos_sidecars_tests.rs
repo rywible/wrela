@@ -216,6 +216,7 @@ fn admit_spec(
             ],
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );

@@ -325,6 +325,7 @@ spec demo_sum {
             ],
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(5),
     );
@@ -837,6 +838,7 @@ deploy s8 { budget steps <= 128 }
             ],
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -944,6 +946,7 @@ deploy s8 { budget steps <= 128 }
             ],
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -1073,6 +1076,7 @@ deploy s8 { budget steps <= 128 }
             ],
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -1387,6 +1391,7 @@ fn stage3_p0_compiler_sandbox_toctou_eval_bin_diff_runner_ledger_n_k1_checker_an
                 kernel_names: six_kernels.clone(),
                 source_authority: None,
                 checker_version: None,
+                authored_provenance: None,
             },
             ReceiptTelemetry::now(1),
         );
@@ -2079,6 +2084,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             kernel_names: six_kernels.clone(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -2393,6 +2399,7 @@ fn audit_h2_h4_h5_run_invariants_distill_append_accounting_and_composition_style
             kernel_names: six_kernels,
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -2986,6 +2993,7 @@ machine sidecar_counter {
                     kernel_names: six_kernels.clone(),
                     source_authority: None,
                     checker_version: None,
+                    authored_provenance: None,
                 },
                 ReceiptTelemetry::now(1),
             );

@@ -93,6 +93,7 @@ fn make_app(
         kernel_names: six_kernels(),
         source_authority: None,
         checker_version: None,
+        authored_provenance: None,
     };
     (
         AdmissionReceipt::new(body, ReceiptTelemetry::now(1)),
@@ -311,6 +312,7 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(0),
     );
@@ -383,6 +385,7 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -443,6 +446,7 @@ fn cas_admin_gc_epoch_retention_stdlib_compiler_refutation_and_recovery_guards()
             kernel_names: six_kernels(),
             source_authority: None,
             checker_version: None,
+            authored_provenance: None,
         },
         ReceiptTelemetry::now(1),
     );

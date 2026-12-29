@@ -1,0 +1,27 @@
+import std.std
+
+type Delta = U64 where self <= 1000
+
+machine authored_counter {
+  state durable count : U64 = 0
+  state durable limit : U64 = 1000
+  assume count <= 1000000
+  invariant (count <= limit) && (limit <= 1000000)
+  conserve limit
+  on inc(delta : Delta) -> Result<U64, U64> {
+    accept iff (count + delta) <= limit
+    changes only count
+    emit ticked(count')
+    ensure (result == count') && (count' == old(count) + delta)
+  }
+}
+
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 1;
+  max_mem_bytes <= 4096;
+  memory_mode private_v1;
+  constraint audit_tier = "v4";
+}

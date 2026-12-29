@@ -25,12 +25,14 @@ use wrela_admit::kernel_id::{
 };
 use wrela_admit::sha256::{Digest, Hasher, ct_eq_digest, hmac_sha256, sha256};
 pub mod inspect;
+pub(crate) use self::inspect::AuthoredV4Binding;
 pub use self::inspect::{
     check_challenge_source_forbidden_constructs, check_solution_source_forbidden_constructs,
     check_stdlib_source_forbidden_constructs, export_references_any_const_from_roots,
     inspect_stdlib_module_sandboxed, validate_admit_challenge_source,
     validate_lift_challenge_source, validate_refute_challenge_source, validate_stdlib_module_name,
-    validate_v4_admit_challenge_source, verify_export_axioms_permitted,
+    validate_v4_admit_challenge_source, validate_v4_authored_admit_challenge_source,
+    verify_export_axioms_permitted,
 };
 use self::inspect::{
     verify_app_challenge_export, verify_lift_challenge_export, verify_refute_challenge_export,
@@ -47,6 +49,7 @@ pub(crate) enum ChallengeCheck<'a> {
         cost: &'a CostBound,
         min_n: u64,
         max_n: u64,
+        authored: Option<&'a AuthoredV4Binding<'a>>,
     },
     Lift(&'a VerifiedSpec),
     Refute(&'a str, &'a VerifiedSpec),
@@ -2496,7 +2499,10 @@ pub(crate) fn verify_challenge_and_solution_impl(
                     cost,
                     min_n,
                     max_n,
-                } => verify_v4_challenge_export(&exp, beh, dep, words, cost, min_n, max_n)?,
+                    authored,
+                } => {
+                    verify_v4_challenge_export(&exp, beh, dep, words, cost, min_n, max_n, authored)?
+                }
                 ChallengeCheck::Lift(sp) => verify_lift_challenge_export(&exp, sp)?,
                 ChallengeCheck::Refute(req, sp) => verify_refute_challenge_export(&exp, req, sp)?,
             }
