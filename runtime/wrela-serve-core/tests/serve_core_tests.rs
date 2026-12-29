@@ -1449,7 +1449,25 @@ fn serve_core_selects_rv64_over_coexisting_wasm_and_rejects_wasm_only() {
     let resp = rt.process_event(&ev).unwrap();
     assert_eq!(resp.to_json().req_str("status").unwrap(), "ok");
 
-    // 2. Wasm-only: ServeCoreRuntime::load MUST fail closed with a clean compatibility error!
+    // 2. Wasm-only without verified adapter MUST fail closed!
+    let err_no_adp = ServeCoreRuntime::load(
+        secret_vault_meta(bid_wasm_only, did),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig {
+            repo_root: Some(repo_root.clone()),
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("ServeCoreRuntime MUST fail closed when wasm_int lacks a verified adapter");
+    assert!(
+        err_no_adp.contains("adapter"),
+        "expected missing verified adapter error for wasm-only BehaviorId, got: {err_no_adp}"
+    );
+
+    // 3. Wasm-only on an RV64-only host MUST fail closed at host capability selection!
     let err = ServeCoreRuntime::load(
         secret_vault_meta(bid_wasm_only, did),
         manifest,
@@ -1457,14 +1475,17 @@ fn serve_core_selects_rv64_over_coexisting_wasm_and_rejects_wasm_only() {
         kid,
         ServeCoreConfig {
             repo_root: Some(repo_root),
+            host_capabilities: Some(wrela_admit::cas::HostCapabilities::rv64_default()),
             ..Default::default()
         },
     )
     .err()
-    .expect("ServeCoreRuntime MUST fail closed when only a wasm_int receipt exists");
+    .expect(
+        "ServeCoreRuntime MUST fail closed on RV64-only host when only a wasm_int receipt exists",
+    );
     assert!(
         err.contains("wasm32") || err.contains("host does not support"),
-        "expected clean compatibility error for wasm-only BehaviorId, got: {err}"
+        "expected clean compatibility error for wasm-only BehaviorId on RV64-only host, got: {err}"
     );
 
     let _ = fs::remove_dir_all(&dir);
