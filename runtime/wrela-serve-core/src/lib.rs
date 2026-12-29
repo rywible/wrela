@@ -6,6 +6,7 @@
 pub mod outbox;
 pub mod secret;
 pub mod sidecar;
+pub mod wasm_runner;
 
 pub use outbox::{
     DispatchedEffect, DurableStateFile, ExclusiveFileLock, OutboxEntry, OutboxWal,
@@ -23,6 +24,14 @@ pub use sidecar::{
 };
 #[cfg(unix)]
 pub use sidecar::{NonBlockingPipeSink, NonBlockingUnixSink};
+pub use wasm_runner::{
+    DEFAULT_PINNED_ADAPTER_SHA256, DEFAULT_WASM_CALL_TIMEOUT, WASM_EFFECT_RECORD_BYTES,
+    WASM_FRAME_MAGIC, WASM_MAX_EFFECT_BYTES, WASM_MAX_INPUT_BYTES, WASM_MAX_OUTPUT_BYTES,
+    WASM_MAX_STATE_BYTES, WASM_MODE_MACHINE, WASM_MODE_PURE, WASM_SANDBOX_POLICY_LABEL,
+    WasmFrameReply, WasmLaunchConfig, WasmMachineStepOutput, WasmRunner, WasmRunnerError,
+    build_wasmtime_seccomp_bpf, default_pinned_adapter_digest, encode_request_frame,
+    local_wasm_engine_available, probe_engine_version, probe_qemu_version, read_response_frame,
+};
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -37,16 +46,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wrela_admit::cas::{
-    CasStore, CostBound, CostVec, ExecutionPlanId, MemoryMode, SelectionConstraints, TargetId,
-    reject_path_overlapping_cas,
+    CasStore, CostBound, CostVec, ExecutionPlanId, HostCapabilities, MemoryMode,
+    SelectionConstraints, TargetId, VerifiedPayload, reject_path_overlapping_cas,
 };
 use wrela_admit::elf::{
     EffectRecord, ElfMode, Rv64ElfProfile, VerifiedRunOutput, run_ext_machine_qemu,
     run_verified_binary_for_profile,
 };
 use wrela_admit::json::{JsonValue, parse_json};
-use wrela_admit::kernel_id::CoreKernelId;
+use wrela_admit::kernel_id::{CoreKernelId, RuntimeId, runtime_identity_digest};
 use wrela_admit::sha256::{BehaviorId, DeployId, Digest};
+
+pub const RV64_SANDBOX_POLICY_LABEL: &str = "bwrap+seccomp-bpf+prlimit+qemu-riscv64";
 
 pub const MAX_TCP_LINE_BYTES: usize = 64 * 1024;
 pub const MAX_EVENTS_LINE_BYTES: usize = 1024 * 1024;
@@ -343,6 +354,64 @@ pub struct ServeCoreConfig {
     pub memory_mode: Option<String>,
     pub execution_plan_id: Option<ExecutionPlanId>,
     pub repo_root: Option<PathBuf>,
+    pub host_capabilities: Option<HostCapabilities>,
+    pub wasm_policy: WasmLaunchConfig,
+}
+
+/// Verified runtime startup and target-dispatch evidence emitted in JSON status metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeEvidence {
+    pub receipt_id: Digest,
+    pub target_id: TargetId,
+    pub target_arch: String,
+    pub isa_profile: String,
+    pub mem_profile: String,
+    pub adapter_receipt_id: Option<Digest>,
+    pub adapter_sha256: Option<Digest>,
+    pub execution_plan_id: ExecutionPlanId,
+    pub memory_mode: MemoryMode,
+    pub engine_name: String,
+    pub engine_version: String,
+    pub sandbox_policy: String,
+    pub runtime_id: Option<RuntimeId>,
+}
+
+impl RuntimeEvidence {
+    pub fn to_json(&self) -> JsonValue {
+        let mut fields = vec![
+            ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
+            ("target_id", JsonValue::Str(self.target_id.to_hex())),
+            ("target_arch", JsonValue::from(self.target_arch.as_str())),
+            ("isa_profile", JsonValue::from(self.isa_profile.as_str())),
+            ("mem_profile", JsonValue::from(self.mem_profile.as_str())),
+            (
+                "execution_plan_id",
+                JsonValue::Str(self.execution_plan_id.to_hex()),
+            ),
+            ("memory_mode", JsonValue::from(self.memory_mode.as_str())),
+            ("engine_name", JsonValue::from(self.engine_name.as_str())),
+            (
+                "engine_version",
+                JsonValue::from(self.engine_version.as_str()),
+            ),
+            (
+                "sandbox_policy",
+                JsonValue::from(self.sandbox_policy.as_str()),
+            ),
+            (
+                "runtime_id",
+                self.runtime_id
+                    .map_or(JsonValue::Null, |rid| JsonValue::Str(rid.to_hex())),
+            ),
+        ];
+        if let Some(adp_rid) = self.adapter_receipt_id {
+            fields.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
+        }
+        if let Some(adp_sha) = self.adapter_sha256 {
+            fields.push(("adapter_sha256", JsonValue::Str(adp_sha.to_hex())));
+        }
+        JsonValue::object(fields)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,6 +528,7 @@ pub struct ServeCoreSummary {
     pub behavior_id: BehaviorId,
     pub receipt_id: Digest,
     pub kernel_id: CoreKernelId,
+    pub evidence: RuntimeEvidence,
     pub total_events: u64,
     pub accepted_events: u64,
     pub rejected_events: u64,
@@ -477,6 +547,45 @@ impl ServeCoreSummary {
             ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
             ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
             ("kernel_id", JsonValue::Str(self.kernel_id.to_hex())),
+            (
+                "target_id",
+                JsonValue::Str(self.evidence.target_id.to_hex()),
+            ),
+            (
+                "target_arch",
+                JsonValue::from(self.evidence.target_arch.as_str()),
+            ),
+            (
+                "isa_profile",
+                JsonValue::from(self.evidence.isa_profile.as_str()),
+            ),
+            (
+                "mem_profile",
+                JsonValue::from(self.evidence.mem_profile.as_str()),
+            ),
+            (
+                "execution_plan_id",
+                JsonValue::Str(self.evidence.execution_plan_id.to_hex()),
+            ),
+            (
+                "memory_mode",
+                JsonValue::from(self.evidence.memory_mode.as_str()),
+            ),
+            (
+                "engine_name",
+                JsonValue::from(self.evidence.engine_name.as_str()),
+            ),
+            (
+                "engine_version",
+                JsonValue::from(self.evidence.engine_version.as_str()),
+            ),
+            (
+                "runtime_id",
+                self.evidence
+                    .runtime_id
+                    .map_or(JsonValue::Null, |rid| JsonValue::Str(rid.to_hex())),
+            ),
+            ("runtime_evidence", self.evidence.to_json()),
             ("verified", JsonValue::Bool(true)),
             ("total_events", JsonValue::Uint(self.total_events)),
             ("accepted_events", JsonValue::Uint(self.accepted_events)),
@@ -513,6 +622,9 @@ impl ServeCoreSummary {
                 JsonValue::Uint(self.sidecar_dropped_frames),
             ),
         ];
+        if let Some(adp_rid) = self.evidence.adapter_receipt_id {
+            f.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
+        }
         if let Some(r) = responses {
             f.push(("responses", JsonValue::Array(r.to_vec())));
         }
@@ -536,15 +648,23 @@ struct EventFrameMeta {
     event_start: Instant,
 }
 
+enum VerifiedRunner {
+    Rv64 {
+        profile: Rv64ElfProfile,
+        words: Vec<u32>,
+        target_allows_zkr: bool,
+    },
+    Wasm(Box<WasmRunner>),
+}
+
 pub struct ServeCoreRuntime {
     meta: MachineRuntimeMeta,
     manifest: CapabilityManifest,
-    words: Vec<u32>,
-    elf_profile: Rv64ElfProfile,
+    runner: VerifiedRunner,
+    evidence: RuntimeEvidence,
     target_id: TargetId,
     execution_plan_id: ExecutionPlanId,
     memory_mode: MemoryMode,
-    target_allows_zkr: bool,
     receipt_id: Digest,
     bin_digest: Digest,
     representative_cost: CostVec,
@@ -600,12 +720,15 @@ impl ServeCoreRuntime {
             pinned_receipt_id: config.receipt_id,
             ..SelectionConstraints::default()
         };
-        let rv64_caps = wrela_admit::cas::HostCapabilities::rv64_default();
+        let host_caps = config
+            .host_capabilities
+            .clone()
+            .unwrap_or_else(HostCapabilities::rv64_and_wasm_default);
         let verified = cas
             .select_and_load_verified_executable(
                 meta.behavior_id,
                 &constraints,
-                Some(&rv64_caps),
+                Some(&host_caps),
                 kernel_id,
                 config.repo_root.as_deref(),
             )
@@ -615,12 +738,6 @@ impl ServeCoreRuntime {
                     meta.spec_name
                 )
             })?;
-        if verified.is_wasm() {
-            return Err(format!(
-                "verified receipt {} targets '{}' (wasm32), which is not supported by the RV64 ServeCoreRuntime",
-                verified.receipt.receipt_id, verified.target.isa_profile
-            ));
-        }
         if verified.receipt.body.memory_mode != MemoryMode::Private
             || !verified.execution_plan.is_supported_serial()
         {
@@ -844,27 +961,90 @@ impl ServeCoreRuntime {
 
         let target_allows_zkr = verified.target.allows_zkr();
         let target_id = verified.target.target_id();
+        let target_arch = verified.target.target_arch.clone();
+        let isa_profile = verified.target.isa_profile.clone();
+        let mem_profile = verified.target.mem_profile.clone();
         let execution_plan_id = verified.execution_plan.execution_plan_id();
         let memory_mode = verified.receipt.body.memory_mode;
         let receipt_id = verified.receipt.receipt_id;
         let bin_digest = verified.receipt.body.artifact_sha256;
         let representative_cost = verified.receipt.body.representative_cost;
         let cost_bound = verified.receipt.body.cost_bound;
-        let (elf_profile, words) = verified.into_rv64_parts().map_err(|e| {
-            format!(
-                "failed to extract RV64 payload for '{}': {e}",
-                meta.spec_name
-            )
-        })?;
+        let runtime_id = config
+            .repo_root
+            .as_deref()
+            .and_then(|root| runtime_identity_digest(root).ok());
+
+        let (runner, evidence) = match verified.payload {
+            VerifiedPayload::Rv64 { profile, words } => {
+                let engine_version = probe_qemu_version().map_err(|e| {
+                    format!("RV64 engine unavailable for '{}': {e}", meta.spec_name)
+                })?;
+                let ev = RuntimeEvidence {
+                    receipt_id,
+                    target_id,
+                    target_arch,
+                    isa_profile,
+                    mem_profile,
+                    adapter_receipt_id: None,
+                    adapter_sha256: None,
+                    execution_plan_id,
+                    memory_mode,
+                    engine_name: "qemu-riscv64".into(),
+                    engine_version,
+                    sandbox_policy: RV64_SANDBOX_POLICY_LABEL.into(),
+                    runtime_id,
+                };
+                (
+                    VerifiedRunner::Rv64 {
+                        profile,
+                        words,
+                        target_allows_zkr,
+                    },
+                    ev,
+                )
+            }
+            VerifiedPayload::Wasm { raw_bytes } => {
+                let wasm_runner = WasmRunner::load_verified(
+                    &raw_bytes,
+                    cas,
+                    kernel_id,
+                    config.repo_root.as_deref(),
+                    config.wasm_policy,
+                )
+                .map_err(|e| {
+                    format!(
+                        "failed to initialize isolated Wasm runner for '{}': {e}",
+                        meta.spec_name
+                    )
+                })?;
+                let ev = RuntimeEvidence {
+                    receipt_id,
+                    target_id,
+                    target_arch,
+                    isa_profile,
+                    mem_profile,
+                    adapter_receipt_id: Some(wasm_runner.adapter_receipt_id()),
+                    adapter_sha256: Some(wasm_runner.adapter_sha256()),
+                    execution_plan_id,
+                    memory_mode,
+                    engine_name: "wasmtime".into(),
+                    engine_version: wasm_runner.engine_version().to_string(),
+                    sandbox_policy: WASM_SANDBOX_POLICY_LABEL.into(),
+                    runtime_id,
+                };
+                (VerifiedRunner::Wasm(Box::new(wasm_runner)), ev)
+            }
+        };
+
         Ok(Self {
             meta,
             manifest,
-            words,
-            elf_profile,
+            runner,
+            evidence,
             target_id,
             execution_plan_id,
             memory_mode,
-            target_allows_zkr,
             receipt_id,
             bin_digest,
             representative_cost,
@@ -920,11 +1100,25 @@ impl ServeCoreRuntime {
     pub fn memory_mode(&self) -> MemoryMode {
         self.memory_mode
     }
-    pub fn elf_profile(&self) -> Rv64ElfProfile {
-        self.elf_profile
+    pub fn elf_profile(&self) -> Option<Rv64ElfProfile> {
+        match self.runner {
+            VerifiedRunner::Rv64 { profile, .. } => Some(profile),
+            VerifiedRunner::Wasm(_) => None,
+        }
+    }
+    pub fn is_wasm(&self) -> bool {
+        matches!(self.runner, VerifiedRunner::Wasm(_))
+    }
+    pub fn runtime_evidence(&self) -> &RuntimeEvidence {
+        &self.evidence
     }
     pub fn target_allows_zkr(&self) -> bool {
-        self.target_allows_zkr
+        match self.runner {
+            VerifiedRunner::Rv64 {
+                target_allows_zkr, ..
+            } => target_allows_zkr,
+            VerifiedRunner::Wasm(_) => false,
+        }
     }
     pub fn bin_digest(&self) -> Digest {
         self.bin_digest
@@ -1028,6 +1222,7 @@ impl ServeCoreRuntime {
             behavior_id: self.meta.behavior_id,
             receipt_id: self.receipt_id,
             kernel_id: self.kernel_id,
+            evidence: self.evidence.clone(),
             total_events: self.total_events,
             accepted_events: self.accepted_events,
             rejected_events: self.rejected_events,
@@ -1258,68 +1453,85 @@ impl ServeCoreRuntime {
         self.process_command_inner(cmd, args, None, None)
     }
 
-    fn exec_verified_rv64(
-        &self,
+    fn exec_verified_step(
+        &mut self,
         cmd: u64,
         args: [u64; 3],
         all_sec: &[usize],
     ) -> Result<(u64, u64, ServeRunRegions, Vec<EffectRecord>), String> {
         let (out_w, max_e) = (self.meta.state_word_count, self.meta.max_effects);
         let mut in_w = self.regions.assemble_in_base(out_w, all_sec)?;
-        if !self.meta.abi_secret_indices.is_empty() {
-            if self.elf_profile != Rv64ElfProfile::Standard64k {
-                in_w.fill(0);
-                return Err(format!(
-                    "extended secret-state ABI is only supported for Standard64k profile (got {:?})",
-                    self.elf_profile
-                ));
+        match &mut self.runner {
+            VerifiedRunner::Rv64 {
+                profile,
+                words,
+                target_allows_zkr,
+            } => {
+                if !self.meta.abi_secret_indices.is_empty() {
+                    if *profile != Rv64ElfProfile::Standard64k {
+                        wasm_runner::zeroize_u64s(&mut in_w);
+                        return Err(format!(
+                            "extended secret-state ABI is only supported for Standard64k profile (got {:?})",
+                            profile
+                        ));
+                    }
+                    let res = run_ext_machine_qemu(
+                        words,
+                        &in_w,
+                        cmd,
+                        args,
+                        out_w.saturating_sub(self.meta.abi_secret_indices.len()),
+                        self.meta.abi_secret_indices.len(),
+                        max_e,
+                        None,
+                        *target_allows_zkr,
+                    );
+                    wasm_runner::zeroize_u64s(&mut in_w);
+                    let ext = res.map_err(|e| format!("verified binary execution failed: {e}"))?;
+                    let regs = ServeRunRegions::from_abi_split(
+                        PublicOutSlice::new(ext.public_out),
+                        OpaqueSecretBlob::from_raw_bytes(ext.secret_state_bytes),
+                        out_w,
+                        &self.meta.abi_secret_indices,
+                        all_sec,
+                    )?;
+                    return Ok((ext.status, ext.reply, regs, ext.effects));
+                }
+                let r = run_verified_binary_for_profile(
+                    *profile,
+                    words,
+                    &in_w,
+                    ElfMode::Machine {
+                        cmd,
+                        args,
+                        out_words: out_w,
+                        max_effects: max_e,
+                    },
+                    *target_allows_zkr,
+                );
+                wasm_runner::zeroize_u64s(&mut in_w);
+                let VerifiedRunOutput::Machine(mut out) =
+                    r.map_err(|e| format!("verified binary execution failed: {e}"))?
+                else {
+                    unreachable!()
+                };
+                let regs = ServeRunRegions::split_state(&out.post_state, all_sec);
+                if !all_sec.is_empty() {
+                    wasm_runner::zeroize_u64s(&mut out.post_state);
+                }
+                Ok((out.status, out.reply, regs, out.effects))
             }
-            let res = run_ext_machine_qemu(
-                &self.words,
-                &in_w,
-                cmd,
-                args,
-                out_w.saturating_sub(self.meta.abi_secret_indices.len()),
-                self.meta.abi_secret_indices.len(),
-                max_e,
-                None,
-                self.target_allows_zkr,
-            );
-            in_w.fill(0);
-            let ext = res.map_err(|e| format!("verified binary execution failed: {e}"))?;
-            let regs = ServeRunRegions::from_abi_split(
-                PublicOutSlice::new(ext.public_out),
-                OpaqueSecretBlob::from_raw_bytes(ext.secret_state_bytes),
-                out_w,
-                &self.meta.abi_secret_indices,
-                all_sec,
-            )?;
-            return Ok((ext.status, ext.reply, regs, ext.effects));
+            VerifiedRunner::Wasm(wasm_runner) => {
+                let res = wasm_runner.call_machine_step(&in_w, cmd, args, max_e);
+                wasm_runner::zeroize_u64s(&mut in_w);
+                let step = res.map_err(|e| format!("isolated Wasm execution failed: {e}"))?;
+                if step.status != 0 {
+                    return Ok((step.status, 0, self.regions.clone(), step.effects.clone()));
+                }
+                let regs = ServeRunRegions::split_state(&step.post_state_words, all_sec);
+                Ok((0, step.reply, regs, step.effects.clone()))
+            }
         }
-        let allow_zkr = self.target_allows_zkr;
-        let r = run_verified_binary_for_profile(
-            self.elf_profile,
-            &self.words,
-            &in_w,
-            ElfMode::Machine {
-                cmd,
-                args,
-                out_words: out_w,
-                max_effects: max_e,
-            },
-            allow_zkr,
-        );
-        in_w.fill(0);
-        let VerifiedRunOutput::Machine(mut out) =
-            r.map_err(|e| format!("verified binary execution failed: {e}"))?
-        else {
-            unreachable!()
-        };
-        let regs = ServeRunRegions::split_state(&out.post_state, all_sec);
-        if !all_sec.is_empty() {
-            out.post_state.fill(0);
-        }
-        Ok((out.status, out.reply, regs, out.effects))
     }
 
     fn process_command_inner(
@@ -1336,7 +1548,7 @@ impl ServeCoreRuntime {
         );
         let exec_start = Instant::now();
         let (out_status, out_reply, next_regions, out_effects) =
-            self.exec_verified_rv64(cmd, args, &all_sec)?;
+            self.exec_verified_step(cmd, args, &all_sec)?;
         let primary_exec_us = exec_start.elapsed().as_micros() as u64;
         self.total_events += 1;
         let (hname, harity, matched) = self
@@ -1844,6 +2056,7 @@ fn handle_tcp_conn(
     stream
         .set_nonblocking(false)
         .map_err(|e| format!("TCP blocking mode: {e}"))?;
+    let _ = stream.set_nodelay(true);
     stream
         .set_read_timeout(Some(TCP_POLL_SLICE))
         .map_err(|e| format!("TCP read timeout: {e}"))?;
@@ -2240,8 +2453,12 @@ mod tests {
                 !rt.target_allows_zkr(),
                 "rv64im verified receipt must keep target_allows_zkr == false even when meta.allow_zkr == true"
             );
-            // Inject Zkr seed word to verify exec_verified_rv64 passes allow_zkr == false to the runner!
-            rt.words = vec![seed_word, 0x0000_8067];
+            // Inject Zkr seed word to verify exec_verified_step passes allow_zkr == false to the runner!
+            if let VerifiedRunner::Rv64 { ref mut words, .. } = rt.runner {
+                *words = vec![seed_word, 0x0000_8067];
+            } else {
+                panic!("expected RV64 runner");
+            }
             let err = rt.process_command(0, [0, 0, 0]).unwrap_err();
             assert!(
                 err.contains("seed") || err.contains("Zkr") || err.contains("zkr"),

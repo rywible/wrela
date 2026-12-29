@@ -21,9 +21,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wrela_admit::cas::{
-    CandidateIndex, CasError, CasStore, CompositionStyle, ExecutionPlanId, HeadSlot, InstallRecord,
-    ProoflibManifest, SelectionConstraints, SpecStdlibManifest, TargetId, find_zstd_bin,
-    is_zstd_bytes, zstd_decompress,
+    CandidateIndex, CasError, CasStore, CompositionStyle, ExecutionPlanId, HeadSlot,
+    HostCapabilities, InstallRecord, ProoflibManifest, SelectionConstraints, SpecStdlibManifest,
+    TargetId, VerifiedPayload, find_zstd_bin, is_zstd_bytes, zstd_decompress,
 };
 use wrela_admit::elf::{
     EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
@@ -49,7 +49,11 @@ use wrela_policy::challenge::{
 };
 use wrela_policy::policy::evaluate_critic_eval_json;
 use wrela_policy::scratch::TempDirGuard;
-use wrela_serve_core::{CapabilityManifest, NonBlockingTcpSink};
+use wrela_serve_core::{
+    CapabilityManifest, EffectDesc, HandlerDesc, MachineRuntimeMeta, NonBlockingTcpSink,
+    SecretMask, ServeCoreConfig, ServeCoreRuntime, WasmLaunchConfig, WasmRunner,
+    probe_qemu_version,
+};
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
 use wrela_sidecars::{
@@ -2131,27 +2135,23 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    let host_caps = HostCapabilities::rv64_and_wasm_default();
+    let runtime_id_opt = runtime_identity_digest(&root).ok();
+
     if wrela_spec::canonical::is_canonical_source(&raw_spec_bytes) {
         let defaults_bytes = read_defaults_bytes(&root)?;
         let checked =
             wrela_spec::canonical::check_canonical_bytes(&raw_spec_bytes, &defaults_bytes, &[])
                 .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
-        let rv64_caps = wrela_admit::cas::HostCapabilities::rv64_default();
         let verified = cas
             .select_and_load_verified_executable(
                 to_admit_behavior_id(checked.behavior_id),
                 &constraints,
-                Some(&rv64_caps),
+                Some(&host_caps),
                 kernel_id,
                 Some(&root),
             )
             .map_err(|e| e.to_string())?;
-        if verified.is_wasm() {
-            return Err(format!(
-                "verified receipt {} targets '{}' (wasm32); isolated Wasm execution is dispatched via the verified frame adapter runner",
-                verified.receipt.receipt_id, verified.target.isa_profile
-            ));
-        }
         if !f.flag_bool("--allow-budget-mismatch")
             && checked.bundle.deploy.is_some()
             && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
@@ -2220,29 +2220,97 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     }
                     _ => (0usize, false),
                 };
-                let (elf_profile, words) = verified.rv64_parts().map_err(|e| e.to_string())?;
-                let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
-                    elf_profile,
-                    words,
-                    &flat_inputs,
-                    ElfMode::Pure {
-                        meta_args,
-                        out_words,
-                        out_is_array,
-                    },
-                    verified.target.allows_zkr(),
-                )
-                .map_err(|e| e.to_string())?
-                else {
-                    unreachable!()
-                };
+
+                let (scalar_res, out_arr_res, engine_name, engine_version, adapter_meta) =
+                    match &verified.payload {
+                        VerifiedPayload::Rv64 { profile, words } => {
+                            let engine_ver = probe_qemu_version()?;
+                            let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
+                                *profile,
+                                words,
+                                &flat_inputs,
+                                ElfMode::Pure {
+                                    meta_args,
+                                    out_words,
+                                    out_is_array,
+                                },
+                                verified.target.allows_zkr(),
+                            )
+                            .map_err(|e| e.to_string())?
+                            else {
+                                unreachable!()
+                            };
+                            (out.scalar, out.out_words, "qemu-riscv64", engine_ver, None)
+                        }
+                        VerifiedPayload::Wasm { raw_bytes } => {
+                            let mut runner = WasmRunner::load_verified(
+                                raw_bytes,
+                                &cas,
+                                kernel_id,
+                                Some(&root),
+                                WasmLaunchConfig::default(),
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let mut payload_bytes =
+                                Vec::with_capacity((flat_inputs.len() + scalar_count) * 8);
+                            for &w in &flat_inputs {
+                                payload_bytes.extend_from_slice(&w.to_le_bytes());
+                            }
+                            for idx in 0..scalar_count {
+                                let s = scalars.get(idx).copied().unwrap_or(0);
+                                payload_bytes.extend_from_slice(&s.to_le_bytes());
+                            }
+                            let reply = runner
+                                .call_pure_frame(&payload_bytes)
+                                .map_err(|e| e.to_string())?;
+                            if reply.status != 0 {
+                                return Err(format!(
+                                    "isolated Wasm pure execution rejected input (status={})",
+                                    reply.status
+                                ));
+                            }
+                            let (scalar_val, arr_val) = if out_is_array {
+                                if !reply.output_bytes.len().is_multiple_of(8) {
+                                    return Err(format!(
+                                        "isolated Wasm pure array output length {} is not a multiple of 8",
+                                        reply.output_bytes.len()
+                                    ));
+                                }
+                                let (chunks, _) = reply.output_bytes.as_chunks::<8>();
+                                let words: Vec<u64> =
+                                    chunks.iter().map(|&c| u64::from_le_bytes(c)).collect();
+                                (words.len() as u64, words)
+                            } else {
+                                if reply.output_bytes.len() != 8 {
+                                    return Err(format!(
+                                        "isolated Wasm pure scalar output length {} != 8 bytes",
+                                        reply.output_bytes.len()
+                                    ));
+                                }
+                                (
+                                    u64::from_le_bytes(
+                                        reply.output_bytes[0..8].try_into().unwrap(),
+                                    ),
+                                    Vec::new(),
+                                )
+                            };
+                            (
+                                scalar_val,
+                                arr_val,
+                                "wasmtime",
+                                runner.engine_version().to_string(),
+                                Some((runner.adapter_receipt_id(), runner.adapter_sha256())),
+                            )
+                        }
+                    };
+
                 if f.flag_bool("--json") {
                     let result_val = if out_is_array {
-                        JsonValue::Array(out.out_words.into_iter().map(JsonValue::Uint).collect())
+                        JsonValue::Array(out_arr_res.into_iter().map(JsonValue::Uint).collect())
                     } else {
-                        JsonValue::Uint(out.scalar)
+                        JsonValue::Uint(scalar_res)
                     };
-                    let val = JsonValue::object(vec![
+                    let mut fields = vec![
                         ("mode", JsonValue::from("pure")),
                         ("verified", JsonValue::Bool(true)),
                         (
@@ -2273,21 +2341,220 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                             "mem_profile",
                             JsonValue::from(verified.receipt.body.mem_profile.as_str()),
                         ),
+                        ("engine_name", JsonValue::from(engine_name)),
+                        ("engine_version", JsonValue::Str(engine_version)),
+                        (
+                            "runtime_id",
+                            runtime_id_opt
+                                .map_or(JsonValue::Null, |rid| JsonValue::Str(rid.to_hex())),
+                        ),
                         (
                             "artifact_sha256",
                             JsonValue::Str(verified.receipt.body.artifact_sha256.to_hex()),
                         ),
                         ("result", result_val),
-                    ]);
+                    ];
+                    if let Some((adp_rid, adp_sha)) = adapter_meta {
+                        fields.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
+                        fields.push(("adapter_sha256", JsonValue::Str(adp_sha.to_hex())));
+                    }
+                    let val = JsonValue::object(fields);
                     println!("{}", val.to_pretty_string());
+                } else if out_is_array {
+                    let s = out_arr_res
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    println!("[{s}]");
                 } else {
-                    println!("result = {}", out.scalar);
+                    println!("result = {scalar_res}");
+                }
+                return Ok(());
+            }
+            wrela_spec::canonical::CanonBehavior::Transition(tr) => {
+                let meta = canonical_transition_to_machine_meta(
+                    tr,
+                    to_admit_behavior_id(checked.behavior_id),
+                    to_admit_deploy_id(checked.deploy_id),
+                    checked.max_effects(),
+                )?;
+                let raw_state = f
+                    .flag_str("--state")
+                    .or_else(|| f.flag_str("--input"))
+                    .ok_or_else(|| {
+                        "missing required state vector (--state <csv> or --input <csv>)".to_string()
+                    })?;
+                let state_words = parse_u64_csv(raw_state)?;
+                if state_words.len() != meta.state_word_count {
+                    return Err(format!(
+                        "state vector length ({}) != spec state_word_count ({})",
+                        state_words.len(),
+                        meta.state_word_count
+                    ));
+                }
+                let cmd = match f.flag_str("--cmd") {
+                    Some(raw) => {
+                        if let Ok(num) = parse_u64_token(raw) {
+                            num
+                        } else if let Some(h) = meta.handlers.iter().find(|h| h.name == raw) {
+                            h.cmd_id
+                        } else {
+                            return Err(format!(
+                                "invalid --cmd '{raw}': neither a U64 nor a handler name of '{}'",
+                                meta.spec_name
+                            ));
+                        }
+                    }
+                    None => 0,
+                };
+                let cmd_args = parse_three_args(&f)?;
+                let (status, reply, post_state, effects, engine_name, engine_version, adapter_meta) =
+                    match &verified.payload {
+                        VerifiedPayload::Rv64 { profile, words } => {
+                            let engine_ver = probe_qemu_version()?;
+                            let VerifiedRunOutput::Machine(out) = run_verified_binary_for_profile(
+                                *profile,
+                                words,
+                                &state_words,
+                                ElfMode::Machine {
+                                    cmd,
+                                    args: cmd_args,
+                                    out_words: meta.state_word_count,
+                                    max_effects: meta.max_effects,
+                                },
+                                verified.target.allows_zkr(),
+                            )
+                            .map_err(|e| e.to_string())?
+                            else {
+                                unreachable!()
+                            };
+                            (
+                                out.status,
+                                out.reply,
+                                out.post_state,
+                                out.effects,
+                                "qemu-riscv64",
+                                engine_ver,
+                                None,
+                            )
+                        }
+                        VerifiedPayload::Wasm { raw_bytes } => {
+                            let mut runner = WasmRunner::load_verified(
+                                raw_bytes,
+                                &cas,
+                                kernel_id,
+                                Some(&root),
+                                WasmLaunchConfig::default(),
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let step = runner
+                                .call_machine_step(&state_words, cmd, cmd_args, meta.max_effects)
+                                .map_err(|e| e.to_string())?;
+                            let post = if step.status == 0 {
+                                step.post_state_words.clone()
+                            } else {
+                                state_words.clone()
+                            };
+                            (
+                                step.status,
+                                step.reply,
+                                post,
+                                step.effects.clone(),
+                                "wasmtime",
+                                runner.engine_version().to_string(),
+                                Some((runner.adapter_receipt_id(), runner.adapter_sha256())),
+                            )
+                        }
+                    };
+                let effects_json: Vec<JsonValue> = effects
+                    .iter()
+                    .map(|rec| {
+                        let decl = meta.effects.iter().find(|d| d.tag == rec.tag);
+                        let port = decl.map(|d| d.name.as_str()).unwrap_or("unknown");
+                        let arity = decl.map(|d| d.arity.min(3)).unwrap_or(3);
+                        let raw = [rec.arg0, rec.arg1, rec.arg2];
+                        JsonValue::object(vec![
+                            ("tag", JsonValue::Uint(rec.tag)),
+                            ("port", JsonValue::from(port)),
+                            (
+                                "args",
+                                JsonValue::Array(
+                                    raw[..arity].iter().copied().map(JsonValue::Uint).collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
+                if f.flag_bool("--json") {
+                    let mut fields = vec![
+                        ("mode", JsonValue::from("transition")),
+                        ("verified", JsonValue::Bool(true)),
+                        (
+                            "receipt_id",
+                            JsonValue::Str(verified.receipt.receipt_id.to_hex()),
+                        ),
+                        (
+                            "target_id",
+                            JsonValue::Str(verified.target.target_id().to_hex()),
+                        ),
+                        (
+                            "execution_plan_id",
+                            JsonValue::Str(verified.execution_plan.execution_plan_id().to_hex()),
+                        ),
+                        (
+                            "memory_mode",
+                            JsonValue::from(verified.receipt.body.memory_mode.as_str()),
+                        ),
+                        (
+                            "target_arch",
+                            JsonValue::from(verified.receipt.body.target_arch.as_str()),
+                        ),
+                        (
+                            "isa_profile",
+                            JsonValue::from(verified.receipt.body.isa_profile.as_str()),
+                        ),
+                        (
+                            "mem_profile",
+                            JsonValue::from(verified.receipt.body.mem_profile.as_str()),
+                        ),
+                        ("engine_name", JsonValue::from(engine_name)),
+                        ("engine_version", JsonValue::Str(engine_version)),
+                        (
+                            "runtime_id",
+                            runtime_id_opt
+                                .map_or(JsonValue::Null, |rid| JsonValue::Str(rid.to_hex())),
+                        ),
+                        ("status", JsonValue::Uint(status)),
+                        ("reply", JsonValue::Uint(reply)),
+                        (
+                            "post_state",
+                            JsonValue::Array(post_state.into_iter().map(JsonValue::Uint).collect()),
+                        ),
+                        ("effects", JsonValue::Array(effects_json)),
+                    ];
+                    if let Some((adp_rid, adp_sha)) = adapter_meta {
+                        fields.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
+                        fields.push(("adapter_sha256", JsonValue::Str(adp_sha.to_hex())));
+                    }
+                    println!("{}", JsonValue::object(fields).to_pretty_string());
+                } else {
+                    let state_str = post_state
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    println!(
+                        "status={status} reply={reply} post_state=[{state_str}] effects={} (verified receipt={})",
+                        effects.len(),
+                        verified.receipt.receipt_id
+                    );
                 }
                 return Ok(());
             }
             other => {
                 return Err(format!(
-                    "canonical '{}' execution via `wrela run` is only supported for pure specs",
+                    "canonical '{}' execution via `wrela run` is only supported for pure and transition specs",
                     other.kind_str()
                 ));
             }
@@ -2296,23 +2563,15 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 
     let (_, checked) = load_and_check_spec(spec_path, &root)?;
 
-    let rv64_caps = wrela_admit::cas::HostCapabilities::rv64_default();
     let verified = cas
         .select_and_load_verified_executable(
             to_admit_behavior_id(checked.behavior_id),
             &constraints,
-            Some(&rv64_caps),
+            Some(&host_caps),
             kernel_id,
             Some(&root),
         )
         .map_err(|e| e.to_string())?;
-    if verified.is_wasm() {
-        return Err(format!(
-            "verified receipt {} targets '{}' (wasm32); isolated Wasm execution is dispatched via the verified frame adapter runner",
-            verified.receipt.receipt_id, verified.target.isa_profile
-        ));
-    }
-    let (rv64_profile, rv64_words) = verified.rv64_parts().map_err(|e| e.to_string())?;
     let allow_zkr = spec_allows_zkr(&checked) && verified.target.allows_zkr();
 
     if !f.flag_bool("--allow-budget-mismatch")
@@ -2389,29 +2648,94 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 meta_args[idx] = v;
             }
 
-            let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
-                rv64_profile,
-                rv64_words,
-                &flat_inputs,
-                ElfMode::Pure {
-                    meta_args,
-                    out_words: p.out_words,
-                    out_is_array: p.out_is_array,
-                },
-                allow_zkr,
-            )
-            .map_err(|e| e.to_string())?
-            else {
-                unreachable!()
-            };
+            let (scalar_res, out_arr_res, engine_name, engine_version, adapter_meta) =
+                match &verified.payload {
+                    VerifiedPayload::Rv64 { profile, words } => {
+                        let engine_ver = probe_qemu_version()?;
+                        let VerifiedRunOutput::Pure(out) = run_verified_binary_for_profile(
+                            *profile,
+                            words,
+                            &flat_inputs,
+                            ElfMode::Pure {
+                                meta_args,
+                                out_words: p.out_words,
+                                out_is_array: p.out_is_array,
+                            },
+                            allow_zkr,
+                        )
+                        .map_err(|e| e.to_string())?
+                        else {
+                            unreachable!()
+                        };
+                        (out.scalar, out.out_words, "qemu-riscv64", engine_ver, None)
+                    }
+                    VerifiedPayload::Wasm { raw_bytes } => {
+                        let mut runner = WasmRunner::load_verified(
+                            raw_bytes,
+                            &cas,
+                            kernel_id,
+                            Some(&root),
+                            WasmLaunchConfig::default(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let mut payload_bytes =
+                            Vec::with_capacity((flat_inputs.len() + p.scalar_count) * 8);
+                        for &w in &flat_inputs {
+                            payload_bytes.extend_from_slice(&w.to_le_bytes());
+                        }
+                        for idx in 0..p.scalar_count {
+                            let s = scalars.get(idx).copied().unwrap_or(0);
+                            payload_bytes.extend_from_slice(&s.to_le_bytes());
+                        }
+                        let reply = runner
+                            .call_pure_frame(&payload_bytes)
+                            .map_err(|e| e.to_string())?;
+                        if reply.status != 0 {
+                            return Err(format!(
+                                "isolated Wasm pure execution rejected input (status={})",
+                                reply.status
+                            ));
+                        }
+                        let (scalar_val, arr_val) = if p.out_is_array {
+                            if !reply.output_bytes.len().is_multiple_of(8) {
+                                return Err(format!(
+                                    "isolated Wasm pure array output length {} is not a multiple of 8",
+                                    reply.output_bytes.len()
+                                ));
+                            }
+                            let (chunks, _) = reply.output_bytes.as_chunks::<8>();
+                            let words: Vec<u64> =
+                                chunks.iter().map(|&c| u64::from_le_bytes(c)).collect();
+                            (words.len() as u64, words)
+                        } else {
+                            if reply.output_bytes.len() != 8 {
+                                return Err(format!(
+                                    "isolated Wasm pure scalar output length {} != 8 bytes",
+                                    reply.output_bytes.len()
+                                ));
+                            }
+                            (
+                                u64::from_le_bytes(reply.output_bytes[0..8].try_into().unwrap()),
+                                Vec::new(),
+                            )
+                        };
+                        (
+                            scalar_val,
+                            arr_val,
+                            "wasmtime",
+                            runner.engine_version().to_string(),
+                            Some((runner.adapter_receipt_id(), runner.adapter_sha256())),
+                        )
+                    }
+                };
 
             if f.flag_bool("--json") {
                 let result_val = if p.out_is_array {
-                    JsonValue::Array(out.out_words.into_iter().map(JsonValue::Uint).collect())
+                    JsonValue::Array(out_arr_res.into_iter().map(JsonValue::Uint).collect())
                 } else {
-                    JsonValue::Uint(out.scalar)
+                    JsonValue::Uint(scalar_res)
                 };
-                let val = JsonValue::object(vec![
+                let mut fields = vec![
                     ("mode", JsonValue::from("pure")),
                     ("verified", JsonValue::Bool(true)),
                     (
@@ -2442,6 +2766,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                         "mem_profile",
                         JsonValue::from(verified.receipt.body.mem_profile.as_str()),
                     ),
+                    ("engine_name", JsonValue::from(engine_name)),
+                    ("engine_version", JsonValue::Str(engine_version)),
+                    (
+                        "runtime_id",
+                        runtime_id_opt.map_or(JsonValue::Null, |rid| JsonValue::Str(rid.to_hex())),
+                    ),
                     (
                         "artifact_sha256",
                         JsonValue::Str(verified.receipt.body.artifact_sha256.to_hex()),
@@ -2458,18 +2788,22 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
                     ("out_is_array", JsonValue::Bool(p.out_is_array)),
                     ("result", result_val),
-                ]);
+                ];
+                if let Some((adp_rid, adp_sha)) = adapter_meta {
+                    fields.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
+                    fields.push(("adapter_sha256", JsonValue::Str(adp_sha.to_hex())));
+                }
+                let val = JsonValue::object(fields);
                 println!("{}", val.to_pretty_string());
             } else if p.out_is_array {
-                let s = out
-                    .out_words
+                let s = out_arr_res
                     .iter()
                     .map(u64::to_string)
                     .collect::<Vec<_>>()
                     .join(",");
                 println!("[{s}]");
             } else {
-                println!("{}", out.scalar);
+                println!("{scalar_res}");
             }
         }
         LoweredSpec::Machine(_) | LoweredSpec::Compose(_) => {
@@ -2534,26 +2868,74 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 )
             })?;
 
-            let VerifiedRunOutput::Machine(out) = run_verified_binary_for_profile(
-                rv64_profile,
-                rv64_words,
-                &state_words,
-                ElfMode::Machine {
-                    cmd,
-                    args: cmd_args,
-                    out_words,
-                    max_effects,
-                },
-                allow_zkr,
-            )
-            .map_err(|e| e.to_string())?
-            else {
-                unreachable!()
+            let (
+                out_status,
+                out_reply,
+                out_post_state,
+                out_effects,
+                engine_name,
+                engine_version,
+                adapter_meta,
+            ) = match &verified.payload {
+                VerifiedPayload::Rv64 { profile, words } => {
+                    let engine_ver = probe_qemu_version()?;
+                    let VerifiedRunOutput::Machine(out) = run_verified_binary_for_profile(
+                        *profile,
+                        words,
+                        &state_words,
+                        ElfMode::Machine {
+                            cmd,
+                            args: cmd_args,
+                            out_words,
+                            max_effects,
+                        },
+                        allow_zkr,
+                    )
+                    .map_err(|e| e.to_string())?
+                    else {
+                        unreachable!()
+                    };
+                    (
+                        out.status,
+                        out.reply,
+                        out.post_state,
+                        out.effects,
+                        "qemu-riscv64",
+                        engine_ver,
+                        None,
+                    )
+                }
+                VerifiedPayload::Wasm { raw_bytes } => {
+                    let mut runner = WasmRunner::load_verified(
+                        raw_bytes,
+                        &cas,
+                        kernel_id,
+                        Some(&root),
+                        WasmLaunchConfig::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let step = runner
+                        .call_machine_step(&state_words, cmd, cmd_args, max_effects)
+                        .map_err(|e| e.to_string())?;
+                    let post = if step.status == 0 {
+                        step.post_state_words.clone()
+                    } else {
+                        state_words.clone()
+                    };
+                    (
+                        step.status,
+                        step.reply,
+                        post,
+                        step.effects.clone(),
+                        "wasmtime",
+                        runner.engine_version().to_string(),
+                        Some((runner.adapter_receipt_id(), runner.adapter_sha256())),
+                    )
+                }
             };
 
             let effect_decls = checked.effect_decls();
-            let effects_json: Vec<JsonValue> = out
-                .effects
+            let effects_json: Vec<JsonValue> = out_effects
                 .iter()
                 .map(|rec| {
                     let decl = effect_decls.iter().find(|d| d.tag == rec.tag);
@@ -2579,7 +2961,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 "machine"
             };
             if f.flag_bool("--json") {
-                let val = JsonValue::object(vec![
+                let mut fields = vec![
                     ("mode", JsonValue::from(mode_str)),
                     ("verified", JsonValue::Bool(true)),
                     (
@@ -2599,6 +2981,24 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                         JsonValue::from(verified.receipt.body.memory_mode.as_str()),
                     ),
                     (
+                        "target_arch",
+                        JsonValue::from(verified.receipt.body.target_arch.as_str()),
+                    ),
+                    (
+                        "isa_profile",
+                        JsonValue::from(verified.receipt.body.isa_profile.as_str()),
+                    ),
+                    (
+                        "mem_profile",
+                        JsonValue::from(verified.receipt.body.mem_profile.as_str()),
+                    ),
+                    ("engine_name", JsonValue::from(engine_name)),
+                    ("engine_version", JsonValue::Str(engine_version)),
+                    (
+                        "runtime_id",
+                        runtime_id_opt.map_or(JsonValue::Null, |rid| JsonValue::Str(rid.to_hex())),
+                    ),
+                    (
                         "artifact_sha256",
                         JsonValue::Str(verified.receipt.body.artifact_sha256.to_hex()),
                     ),
@@ -2612,24 +3012,27 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     ),
                     ("lineage_len", JsonValue::from(verified.lineage_len)),
                     ("kernel_id", JsonValue::Str(kernel_id.to_hex())),
-                    ("status", JsonValue::Uint(out.status)),
-                    ("reply", JsonValue::Uint(out.reply)),
+                    ("status", JsonValue::Uint(out_status)),
+                    ("reply", JsonValue::Uint(out_reply)),
                     (
                         "post_state",
-                        JsonValue::Array(out.post_state.into_iter().map(JsonValue::Uint).collect()),
+                        JsonValue::Array(out_post_state.into_iter().map(JsonValue::Uint).collect()),
                     ),
                     ("effects", JsonValue::Array(effects_json)),
-                ]);
+                ];
+                if let Some((adp_rid, adp_sha)) = adapter_meta {
+                    fields.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
+                    fields.push(("adapter_sha256", JsonValue::Str(adp_sha.to_hex())));
+                }
+                let val = JsonValue::object(fields);
                 println!("{}", val.to_pretty_string());
             } else {
-                let state_str = out
-                    .post_state
+                let state_str = out_post_state
                     .iter()
                     .map(u64::to_string)
                     .collect::<Vec<_>>()
                     .join(",");
-                let effs_str = out
-                    .effects
+                let effs_str = out_effects
                     .iter()
                     .map(|rec| {
                         let decl = effect_decls.iter().find(|d| d.tag == rec.tag);
@@ -2646,8 +3049,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 println!(
-                    "status={} reply={} post_state=[{}] effects=[{}] (verified receipt={})",
-                    out.status, out.reply, state_str, effs_str, verified.receipt.receipt_id
+                    "status={out_status} reply={out_reply} post_state=[{state_str}] effects=[{effs_str}] (verified receipt={})",
+                    verified.receipt.receipt_id
                 );
             }
         }
@@ -2802,6 +3205,85 @@ pub fn map_deploy_telemetry_policy(
     Ok(policy)
 }
 
+fn canonical_transition_to_machine_meta(
+    tr: &wrela_spec::canonical::CanonTransition,
+    behavior_id: wrela_admit::sha256::BehaviorId,
+    deploy_id: wrela_admit::sha256::DeployId,
+    max_effects: u64,
+) -> Result<MachineRuntimeMeta, String> {
+    let mut durable_word_indices = Vec::new();
+    let mut default_init_words = Vec::with_capacity(tr.states.len());
+    let mut abi_secret_indices = Vec::new();
+    let mut secret_mask = SecretMask::new();
+    for (idx, field) in tr.states.iter().enumerate() {
+        let init_val = match &field.init {
+            wrela_spec::canonical::CanonExpr::U64Lit(v) => *v,
+            wrela_spec::canonical::CanonExpr::BoolLit(b) => u64::from(*b),
+            _ => 0,
+        };
+        default_init_words.push(init_val);
+        match field.durability {
+            wrela_spec::canonical::CanonDurability::Durable => {
+                durable_word_indices.push(idx);
+            }
+            wrela_spec::canonical::CanonDurability::Secret => {
+                durable_word_indices.push(idx);
+                abi_secret_indices.push(idx);
+                secret_mask.word_indices.insert(idx);
+            }
+            wrela_spec::canonical::CanonDurability::Ephemeral => {}
+        }
+    }
+    let mut handlers = Vec::with_capacity(tr.handlers.len());
+    let mut effects: Vec<EffectDesc> = Vec::new();
+    for (cmd_idx, h) in tr.handlers.iter().enumerate() {
+        let cmd_id = cmd_idx as u64;
+        handlers.push(HandlerDesc {
+            cmd_id,
+            name: h.name.clone(),
+            arg_count: h.params.len(),
+        });
+        for (p_idx, p) in h.params.iter().enumerate() {
+            if matches!(p.ty, wrela_spec::canonical::CanonType::Secret(_)) {
+                secret_mask.handler_args.insert((cmd_id, p_idx));
+                secret_mask
+                    .handler_name_args
+                    .insert((h.name.clone(), p_idx));
+            }
+        }
+        if matches!(h.ok_ty, wrela_spec::canonical::CanonType::Secret(_)) {
+            secret_mask.secret_reply_cmds.insert(cmd_id);
+            secret_mask.secret_reply_handlers.insert(h.name.clone());
+        }
+        for eff in &h.emits {
+            if !effects.iter().any(|e| e.name == eff.name) {
+                let tag = effects.len() as u64;
+                effects.push(EffectDesc {
+                    tag,
+                    name: eff.name.clone(),
+                    arity: eff.args.len(),
+                });
+            }
+        }
+    }
+    let max_eff = usize::try_from(max_effects)
+        .map_err(|_| format!("max_effects ({max_effects}) exceeds platform usize"))?;
+    Ok(MachineRuntimeMeta {
+        spec_name: tr.name.clone(),
+        behavior_id,
+        deploy_id,
+        state_word_count: tr.states.len(),
+        durable_word_indices,
+        default_init_words,
+        abi_secret_indices,
+        secret_mask,
+        handlers,
+        effects,
+        max_effects: max_eff,
+        allow_zkr: false,
+    })
+}
+
 fn cmd_serve(args: &[String]) -> Result<(), String> {
     let partitioned = partition_serve_args(args)?;
     let ext = ServeCliExtFlags::parse(&partitioned.ext_args)?;
@@ -2811,6 +3293,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         &[
             "--spec",
             "--receipt",
+            "--target",
+            "--memory-mode",
+            "--execution-plan-id",
             "--caps",
             "--state-file",
             "--init-state",
@@ -2849,9 +3334,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let root = resolve_repo_root(f.flag_str("--root"));
     let cas = resolve_cas_store(f.flag_str("--cas"), f.flag_str("--root"));
     let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-    let (spec_bytes, checked) = load_and_check_spec(Path::new(f.req_str("--spec")?), &root)?;
-    let primary_source = String::from_utf8_lossy(&spec_bytes).into_owned();
-
+    let spec_path = Path::new(f.req_str("--spec")?);
+    let raw_spec_bytes = fs::read(spec_path)
+        .map_err(|e| format!("failed to read spec {}: {e}", spec_path.display()))?;
     let manifest = CapabilityManifest::from_file(Path::new(f.req_str("--caps")?))?;
     let init_state = match f.flag_str("--init-state") {
         Some(raw) => Some(parse_u64_csv(raw)?),
@@ -2867,11 +3352,183 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         }
         None => None,
     };
+    let allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
+    let (target_name, target_id) = match f.flag_str("--target") {
+        Some(t) => {
+            if let Ok(tid) = TargetId::from_hex(t) {
+                (None, Some(tid))
+            } else {
+                (Some(t.to_string()), None)
+            }
+        }
+        None => (None, None),
+    };
+    let memory_mode = f.flag_str("--memory-mode").map(ToOwned::to_owned);
+    let execution_plan_id = f
+        .flag_str("--execution-plan-id")
+        .map(|h| {
+            ExecutionPlanId::from_hex(h)
+                .map_err(|e| format!("invalid --execution-plan-id '{h}': {e}"))
+        })
+        .transpose()?;
+
+    if wrela_spec::canonical::is_canonical_source(&raw_spec_bytes) {
+        let defaults_bytes = read_defaults_bytes(&root)?;
+        let checked =
+            wrela_spec::canonical::check_canonical_bytes(&raw_spec_bytes, &defaults_bytes, &[])
+                .map_err(|e| format!("canonical check failed for {}: {e}", spec_path.display()))?;
+        let wrela_spec::canonical::CanonBehavior::Transition(ref tr) = checked.bundle.behavior
+        else {
+            return Err(format!(
+                "`wrela serve` requires a stateful `transition` or `machine` specification; '{}' is '{}'",
+                checked.name(),
+                checked.kind_str()
+            ));
+        };
+        if let Some(sf) = f.flag_str("--state-file") {
+            let _ = reject_path_overlapping_any_cas(
+                Path::new(sf),
+                "--state-file",
+                cas.root(),
+                &root,
+                false,
+            )?;
+        }
+        if let Some(ol) = f.flag_str("--out-log") {
+            let _ = reject_path_overlapping_any_cas(
+                Path::new(ol),
+                "--out-log",
+                cas.root(),
+                &root,
+                false,
+            )?;
+        }
+        for path in f.flag_strs("--sidecar-unix") {
+            if path.is_empty() {
+                return Err("invalid empty --sidecar-unix path".into());
+            }
+            let _ = reject_path_overlapping_any_cas(
+                Path::new(path),
+                "--sidecar-unix",
+                cas.root(),
+                &root,
+                false,
+            )?;
+        }
+        for path in f.flag_strs("--sidecar-pipe") {
+            if path.is_empty() {
+                return Err("invalid empty --sidecar-pipe path".into());
+            }
+            let _ = reject_path_overlapping_any_cas(
+                Path::new(path),
+                "--sidecar-pipe",
+                cas.root(),
+                &root,
+                false,
+            )?;
+        }
+        let mut meta = canonical_transition_to_machine_meta(
+            tr,
+            to_admit_behavior_id(checked.behavior_id),
+            to_admit_deploy_id(checked.deploy_id),
+            checked.max_effects(),
+        )?;
+        for &idx in &ext.secret_fields {
+            meta.secret_mask.word_indices.insert(idx);
+        }
+        let receipt_id = f
+            .flag_str("--receipt")
+            .map(|h| {
+                wrela_admit::sha256::Digest::from_hex(h)
+                    .map_err(|e| format!("invalid --receipt digest '{h}': {e}"))
+            })
+            .transpose()?;
+        let mut rt = ServeCoreRuntime::load(
+            meta,
+            manifest.clone(),
+            &cas,
+            kernel_id,
+            ServeCoreConfig {
+                state_file: f.flag_str("--state-file").map(PathBuf::from),
+                init_state,
+                out_log: f.flag_str("--out-log").map(PathBuf::from),
+                secret_base_fallback: None,
+                allow_budget_mismatch,
+                receipt_id,
+                target_name,
+                target_id,
+                memory_mode,
+                execution_plan_id,
+                repo_root: Some(root),
+                host_capabilities: None,
+                wasm_policy: WasmLaunchConfig::default(),
+            },
+        )?;
+        for addr in f.flag_strs("--sidecar-tcp") {
+            rt.add_sidecar_sink(Box::new(NonBlockingTcpSink::connect_loopback(addr)?));
+        }
+        #[cfg(unix)]
+        for path in f.flag_strs("--sidecar-unix") {
+            rt.add_sidecar_sink(Box::new(NonBlockingUnixSink::connect_unix(Path::new(
+                path,
+            ))?));
+        }
+        #[cfg(unix)]
+        for path in f.flag_strs("--sidecar-pipe") {
+            rt.add_sidecar_sink(Box::new(NonBlockingPipeSink::open_fifo(Path::new(path))?));
+        }
+        #[cfg(not(unix))]
+        if !f.flag_strs("--sidecar-unix").is_empty() || !f.flag_strs("--sidecar-pipe").is_empty() {
+            return Err("--sidecar-unix and --sidecar-pipe require Unix".into());
+        }
+        let bind_addr = tcp_opt
+            .map(|raw| manifest.validate_tcp_bind(raw))
+            .transpose()?;
+        rt.emit_run_start();
+        if let Some(events_path) = events_opt {
+            let run_res = rt.run_events_file(Path::new(events_path), max_events);
+            rt.emit_run_end();
+            let responses = run_res?;
+            let summary = rt.summary();
+            if f.flag_bool("--json") {
+                println!("{}", summary.to_json(Some(&responses)).to_pretty_string());
+            } else {
+                println!(
+                    "serve '{}' complete: target={} total={} accepted={} rejected={} capability_denials={} effects_dispatched={} durable_seq={}",
+                    summary.spec_name,
+                    summary.evidence.isa_profile,
+                    summary.total_events,
+                    summary.accepted_events,
+                    summary.rejected_events,
+                    summary.capability_denials,
+                    summary.effects_dispatched,
+                    summary.durable_seq,
+                );
+            }
+            return Ok(());
+        }
+        if let Some(bind_addr) = bind_addr {
+            let run_res = rt.run_tcp_server(bind_addr, max_events, |local_addr| {
+                println!("LISTENING {local_addr}");
+                std::io::stdout()
+                    .flush()
+                    .map_err(|e| format!("failed to flush stdout: {e}"))
+            });
+            rt.emit_run_end();
+            run_res?;
+            if f.flag_bool("--json") {
+                println!("{}", rt.summary().to_json(None).to_pretty_string());
+            }
+        }
+        return Ok(());
+    }
+
+    let (spec_bytes, checked) = load_and_check_spec(spec_path, &root)?;
+    let primary_source = String::from_utf8_lossy(&spec_bytes).into_owned();
     let telemetry_dir = f
         .flag_str("--telemetry-dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| default_telemetry_dir(&root));
-    let allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
 
     // Apply `deploy telemetry { ... }` defaults from the spec unless overridden by CLI flags.
     let telemetry_policy = match checked.deploy_telemetry() {
@@ -2981,6 +3638,18 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         let rid = Digest::from_hex(raw_rcpt)
             .map_err(|e| format!("invalid --receipt digest '{raw_rcpt}': {e}"))?;
         options = options.with_primary_receipt_id(rid);
+    }
+    if let Some(tn) = target_name {
+        options = options.with_target_name(tn);
+    }
+    if let Some(tid) = target_id {
+        options = options.with_target_id(tid);
+    }
+    if let Some(mm) = memory_mode {
+        options = options.with_memory_mode(mm);
+    }
+    if let Some(epid) = execution_plan_id {
+        options = options.with_execution_plan_id(epid);
     }
     if let Some(ref topo_path) = ext.topology_path {
         let topo = TopologyBinding::from_file(topo_path)?;

@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wrela_admit::cas::{CasStore, reject_path_overlapping_cas};
+use wrela_admit::cas::{CasStore, ExecutionPlanId, TargetId, reject_path_overlapping_cas};
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_serve_core::{
     CapabilityManifest, DispatchedEffect, EffectDispatcher, EventOutcome, OutboxEntry,
-    ServeCoreConfig, ServeCoreRuntime, ServeRunRegions, SidecarEventFrame, SidecarFrame,
-    SidecarSink, parse_secret_fields_csv,
+    RuntimeEvidence, ServeCoreConfig, ServeCoreRuntime, ServeRunRegions, SidecarEventFrame,
+    SidecarFrame, SidecarSink, WasmLaunchConfig, parse_secret_fields_csv,
 };
 use wrela_spec::{BehaviorId, CheckedSpec, Digest, LoweredSpec};
 
@@ -64,6 +64,11 @@ pub struct ServeOptions {
     pub serve: ServeConfig,
     pub primary_source: Option<String>,
     pub primary_receipt_id: Option<Digest>,
+    pub target_name: Option<String>,
+    pub target_id: Option<TargetId>,
+    pub memory_mode: Option<String>,
+    pub execution_plan_id: Option<ExecutionPlanId>,
+    pub wasm_policy: WasmLaunchConfig,
     pub shadows: Vec<ShadowTarget>,
     pub telemetry_policy: TelemetryPolicy,
     pub secret_scrubber: SecretScrubber,
@@ -77,6 +82,11 @@ impl ServeOptions {
             serve,
             primary_source: None,
             primary_receipt_id: None,
+            target_name: None,
+            target_id: None,
+            memory_mode: None,
+            execution_plan_id: None,
+            wasm_policy: WasmLaunchConfig::default(),
             shadows: Vec::new(),
             telemetry_policy: TelemetryPolicy::default(),
             secret_scrubber: SecretScrubber::new(),
@@ -94,6 +104,26 @@ impl ServeOptions {
     }
     pub fn with_primary_receipt_id(mut self, receipt_id: Digest) -> Self {
         self.primary_receipt_id = Some(receipt_id);
+        self
+    }
+    pub fn with_target_name(mut self, target_name: impl Into<String>) -> Self {
+        self.target_name = Some(target_name.into());
+        self
+    }
+    pub fn with_target_id(mut self, target_id: TargetId) -> Self {
+        self.target_id = Some(target_id);
+        self
+    }
+    pub fn with_memory_mode(mut self, memory_mode: impl Into<String>) -> Self {
+        self.memory_mode = Some(memory_mode.into());
+        self
+    }
+    pub fn with_execution_plan_id(mut self, execution_plan_id: ExecutionPlanId) -> Self {
+        self.execution_plan_id = Some(execution_plan_id);
+        self
+    }
+    pub fn with_wasm_policy(mut self, wasm_policy: WasmLaunchConfig) -> Self {
+        self.wasm_policy = wasm_policy;
         self
     }
     pub fn with_shadow(mut self, shadow: ShadowTarget) -> Self {
@@ -197,6 +227,7 @@ pub struct ServeSummary {
     pub behavior_id: BehaviorId,
     pub receipt_id: Digest,
     pub kernel_id: CoreKernelId,
+    pub runtime_evidence: RuntimeEvidence,
     pub total_events: u64,
     pub accepted_events: u64,
     pub rejected_events: u64,
@@ -209,6 +240,51 @@ pub struct ServeSummary {
 }
 
 impl ServeSummary {
+    fn append_runtime_evidence_fields(&self, fields: &mut Vec<(&'static str, JsonValue)>) {
+        fields.push((
+            "target_id",
+            JsonValue::Str(self.runtime_evidence.target_id.to_hex()),
+        ));
+        fields.push((
+            "target_arch",
+            JsonValue::from(self.runtime_evidence.target_arch.as_str()),
+        ));
+        fields.push((
+            "isa_profile",
+            JsonValue::from(self.runtime_evidence.isa_profile.as_str()),
+        ));
+        fields.push((
+            "mem_profile",
+            JsonValue::from(self.runtime_evidence.mem_profile.as_str()),
+        ));
+        fields.push((
+            "execution_plan_id",
+            JsonValue::Str(self.runtime_evidence.execution_plan_id.to_hex()),
+        ));
+        fields.push((
+            "memory_mode",
+            JsonValue::from(self.runtime_evidence.memory_mode.as_str()),
+        ));
+        fields.push((
+            "engine_name",
+            JsonValue::from(self.runtime_evidence.engine_name.as_str()),
+        ));
+        fields.push((
+            "engine_version",
+            JsonValue::from(self.runtime_evidence.engine_version.as_str()),
+        ));
+        fields.push((
+            "runtime_id",
+            self.runtime_evidence
+                .runtime_id
+                .map_or(JsonValue::Null, |rid| JsonValue::Str(rid.to_hex())),
+        ));
+        if let Some(adp_rid) = self.runtime_evidence.adapter_receipt_id {
+            fields.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
+        }
+        fields.push(("runtime_evidence", self.runtime_evidence.to_json()));
+    }
+
     pub fn to_json(&self, responses: Option<&[JsonValue]>) -> JsonValue {
         if self.scrubber.is_empty() {
             let mut fields = vec![
@@ -246,6 +322,7 @@ impl ServeSummary {
                         .map_or(JsonValue::Null, |p| JsonValue::Str(p.display().to_string())),
                 ),
             ];
+            self.append_runtime_evidence_fields(&mut fields);
             if let Some(resps) = responses {
                 fields.push(("responses", JsonValue::Array(resps.to_vec())));
             }
@@ -293,6 +370,7 @@ impl ServeSummary {
                     .map_or(JsonValue::Null, |p| JsonValue::Str(p.display().to_string())),
             ),
         ];
+        self.append_runtime_evidence_fields(&mut fields);
         if let Some(resps) = responses {
             fields.push(("responses", JsonValue::Array(resps.to_vec())));
         }
@@ -762,11 +840,13 @@ impl ServeRuntime {
             secret_base_fallback: config.telemetry_dir.clone(),
             allow_budget_mismatch: config.allow_budget_mismatch,
             receipt_id: options.primary_receipt_id.map(spec_to_admit_digest),
-            target_name: None,
-            target_id: None,
-            memory_mode: None,
-            execution_plan_id: None,
+            target_name: options.target_name.clone(),
+            target_id: options.target_id,
+            memory_mode: options.memory_mode.clone(),
+            execution_plan_id: options.execution_plan_id,
             repo_root: options.repo_root.clone(),
+            host_capabilities: None,
+            wasm_policy: options.wasm_policy.clone(),
         };
         let mut core = ServeCoreRuntime::load_with_validator(
             meta,
@@ -1240,6 +1320,7 @@ impl ServeRuntime {
             behavior_id: self.checked.behavior_id,
             receipt_id: admit_to_spec_digest(cs.receipt_id),
             kernel_id: cs.kernel_id,
+            runtime_evidence: cs.evidence,
             total_events: cs.total_events,
             accepted_events: cs.accepted_events,
             rejected_events: cs.rejected_events,

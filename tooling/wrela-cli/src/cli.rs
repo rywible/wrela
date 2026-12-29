@@ -67,21 +67,22 @@ SUBCOMMANDS:
       Deterministically select a compatible verified candidate (or report explicit per-candidate rejection reasons fail-closed).
   rollback (--behavior <bid> | --spec <spec.wrela>) (--target <name_or_id> | --receipt <digest>) [--reason <text>] [--cas <dir>] [--root <dir>] [--json]
       Roll back the active winner for a compatibility scope while preserving the full hash-chained install history.
-  run --spec <spec.wrela> [--receipt <digest>]
+  run --spec <spec.wrela> [--receipt <digest>] [--target <name_or_id>] [--memory-mode <mode>]
       (--input <csv> [--input2 <csv>] | --inputs <a;b;...> | --state <csv>)
       [--arg <u64> | --args <csv> | --a0 <u64> --a1 <u64> --a2 <u64>]
       [--cmd <u64|handler>] [--out-words <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Execute ONLY verified binaries from .cas/ on qemu-riscv64.
+      Execute ONLY verified binaries from .cas/ via isolated RV64/QEMU or Wasm/Wasmtime runners.
   serve --spec <spec.wrela> --caps <caps.json>
-      [--receipt <digest>] [--shadow <spec>[@<receipt_id>]]... [--secret-fields <idx_csv>]
+      [--receipt <digest>] [--target <name_or_id>] [--memory-mode <mode>] [--execution-plan-id <hex>]
+      [--shadow <spec>[@<receipt_id>]]... [--secret-fields <idx_csv>]
       [--state-file <state.json>] [--init-state <csv>] [--out-log <effects.ndjson>]
       [--telemetry-dir <dir>] [--telemetry-max-bytes <n>] [--telemetry-retention-secs <n>]
       [--replay-capture <policy>] [--telemetry-sink <sink>] [--topology <file.json>]
       [--sidecar-tcp <127.0.0.1:port>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]...
       (--events <events.ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Audited host runtime with verified-only loading, CAPTURE_ONLY shadows, secret scrubbing, and durable_on_ack.
+      Audited host runtime with verified-only loading, dual RV64/Wasm dispatch, CAPTURE_ONLY shadows, secret scrubbing, and durable_on_ack.
   dst (--spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
        [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
        | --cluster --nodes <N> --faulty <f> --ticks <T> [--seed <u64>] [--consistency <model>] [--spec <file> | --bin <file>]
