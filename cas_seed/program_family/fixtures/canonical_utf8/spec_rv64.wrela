@@ -1,0 +1,20 @@
+# Canonical RFC 3629 UTF-8 validator over up to 64 bytes.
+# Returns 1 iff data is valid canonical UTF-8 (rejecting overlong encodings,
+# UTF-16 surrogates U+D800..U+DFFF, scalars > U+10FFFF, and truncated/stray bytes).
+# Shares the exact canonical BehaviorId across rv64im and wasm_int.
+
+canonical
+pure canonical_utf8(data : Seq<U8>[0..64]) -> U64 {
+  dom forall (i in 0..len(data): (data[i] <= 255));
+  accept iff true;
+  ensure (result == if (forall (i in 0..len(data): let (b = data[i]) in (if ((b <= 127)) then (true) else (if ((b <= 191)) then (if ((i >= 1)) then (let (p1 = data[(i - 1)]) in (if (((p1 >= 194) && (p1 <= 244))) then (true) else (if ((((p1 >= 128) && (p1 <= 191)) && (i >= 2))) then (let (p2 = data[(i - 2)]) in (if (((p2 >= 224) && (p2 <= 244))) then (true) else (if ((((p2 >= 128) && (p2 <= 191)) && (i >= 3))) then (let (p3 = data[(i - 3)]) in (((p3 >= 240) && (p3 <= 244)))) else (false)))) else (false)))) else (false)) else (if ((b <= 193)) then (false) else (if ((b <= 223)) then (if (((i + 1) < len(data))) then (let (b1 = data[(i + 1)]) in ((((b1 >= 128) && (b1 <= 191)) && if (((i + 2) < len(data))) then (((data[(i + 2)] < 128) || (data[(i + 2)] > 191))) else (true)))) else (false)) else (if ((b <= 239)) then (if (((i + 2) < len(data))) then (let (b1 = data[(i + 1)]) in (let (b2 = data[(i + 2)]) in ((((b1 >= 128) && (b1 <= 191)) && (((b2 >= 128) && (b2 <= 191)) && (if ((b == 224)) then ((b1 >= 160)) else (true) && (if ((b == 237)) then ((b1 <= 159)) else (true) && if (((i + 3) < len(data))) then (((data[(i + 3)] < 128) || (data[(i + 3)] > 191))) else (true)))))))) else (false)) else (if ((b <= 244)) then (if (((i + 3) < len(data))) then (let (b1 = data[(i + 1)]) in (let (b2 = data[(i + 2)]) in (let (b3 = data[(i + 3)]) in ((((b1 >= 128) && (b1 <= 191)) && (((b2 >= 128) && (b2 <= 191)) && (((b3 >= 128) && (b3 <= 191)) && (if ((b == 240)) then ((b1 >= 144)) else (true) && (if ((b == 244)) then ((b1 <= 143)) else (true) && if (((i + 4) < len(data))) then (((data[(i + 4)] < 128) || (data[(i + 4)] > 191))) else (true)))))))))) else (false)) else (false))))))))) then (1) else (0));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 32768;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

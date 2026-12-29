@@ -1,0 +1,53 @@
+# Canonical sealed-bid secret auction with explicit declassifying release policy.
+# Stores bids in secret state with branchless constant-observation bid updates.
+# Zero disclosure before close; after close, reveal_winner releases only the winning
+# bidder and winning bid (losing bids remain hidden).
+# Shares the exact canonical BehaviorId across rv64im and wasm_int.
+
+canonical
+transition secret_auction {
+  state durable phase : U64 = 0;
+  state durable bid_count : U64 = 0;
+  state secret win_bidder : U64 = 0;
+  state secret win_bid : U64 = 0;
+  state secret loser_bid : U64 = 0;
+  on open() -> Result<U64, U64> {
+    dom true;
+    accept iff (phase == 0);
+    changes only phase, bid_count, win_bidder, win_bid, loser_bid;
+    emit ;
+    ensure ((result == 0) && ((next(phase) == 1) && ((next(bid_count) == 0) && ((next(win_bidder) == 0) && ((next(win_bid) == 0) && (next(loser_bid) == 0))))));
+  }
+  on submit_bid(bidder : U64, amount : U64) -> Result<U64, U64> {
+    dom true;
+    accept iff ((phase == 1) && (bid_count < 64));
+    changes only bid_count, win_bidder, win_bid, loser_bid;
+    emit ;
+    ensure ((result == next(bid_count)) && ((next(bid_count) == (old(bid_count) + 1)) && ((next(win_bidder) == if ((old(win_bid) < amount)) then (bidder) else (old(win_bidder))) && ((next(win_bid) == if ((old(win_bid) < amount)) then (amount) else (old(win_bid))) && (next(loser_bid) == if ((old(win_bid) < amount)) then (old(win_bid)) else (amount))))));
+  }
+  on close() -> Result<U64, U64> {
+    dom true;
+    accept iff (phase == 1);
+    changes only phase;
+    emit ;
+    ensure ((result == old(bid_count)) && (next(phase) == 2));
+  }
+  on reveal_winner() -> Result<U64, U64> {
+    dom true;
+    accept iff ((phase == 2) && (bid_count > 0));
+    changes only ;
+    emit winner_revealed(old(win_bidder), old(win_bid), old(bid_count));
+    ensure (result == old(win_bidder));
+  }
+  invariant ((phase <= 2) && (bid_count <= 64));
+  release winner_on_reveal on reveal_winner when ((old(phase) == 2) && (old(bid_count) > 0)) reveal old(win_bidder);
+  release price_on_reveal on reveal_winner when ((old(phase) == 2) && (old(bid_count) > 0)) reveal old(win_bid);
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 4096;
+  max_effects <= 1;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}

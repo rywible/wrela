@@ -1,0 +1,19 @@
+# Canonical realizable finite dyadic distribution over 3 fair entropy bits.
+# Realizes exact pushforward probabilities: P(0) = 4/8 = 1/2, P(1) = 3/8, P(2) = 1/8.
+# Shares the exact canonical BehaviorId across rv64im and wasm_int.
+
+canonical
+pure finite_dist_fair_bits(bits : Seq<U64>[3..3]) -> U64 {
+  dom forall (i in 0..len(bits): (bits[i] <= 1));
+  accept iff true;
+  ensure let (idx = ((bits[0] + (2 * bits[1])) + (4 * bits[2]))) in (((result <= 2) && (result == if ((idx < 4)) then (0) else (if ((idx == 7)) then (2) else (1)))));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 32768;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

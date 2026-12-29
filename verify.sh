@@ -35,7 +35,7 @@
 #       4-engine SIMD differential oracle + live 6/6 sandboxed scalar & SIMD
 #       admissions for dot_product_u16 and feature_mask_batch_u32 + negative,
 #       capability-selection, and target-isolation gates.
-#   - ir             (ir-rv64-pipeline, ir-wasm-pipeline):
+#   - ir             (ir-rv64-pipeline, ir-wasm-pipeline, program-family):
 #       Shared untrusted IR (`WrelaIR`, `WrelaIRSpecLib`) + reusable RV64IM
 #       lowering (`WrelaIRToRv64`) & Wasm lowering (`WrelaIRToWasm`), dynamic
 #       Lean.collectAxioms audit across all IR modules and app fixtures, 3-way
@@ -44,7 +44,10 @@
 #       wasm_int admissions under byte-for-byte identical BehaviorIds
 #       (including dual `seats_bitset` & `seats_sorted_set` coexistence), live
 #       negative rejections with 0 CAS leaks, post-IR-edit prooflib
-#       immutability, and measured proof-reuse & timing comparisons.
+#       immutability, measured proof-reuse & timing comparisons, and broad
+#       7-family dual-target (RV64IM + wasm_int) 6-kernel admissions, 5-way
+#       cross-ISA parity, admitted-object execution, and 4 negative security/
+#       semantic gates.
 #   - portability    (portability-gate):
 #       Complete 2x2 `seats` matrix (`rv64im`/`wasm_int` x `bitset`/`sorted_set`)
 #       + effectful `funded_ledger` live 6-kernel admissions, bidirectional
@@ -154,7 +157,7 @@ Options:
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
                          wasm           wasm-diff-oracle, wasm-target-smoke
                          wasm-simd      wasm-simd-oracle (WrelaTargets.Isa.WasmSimd + WasmSimdTarget + 4-engine SIMD oracle & live 6/6 admissions)
-                         ir             ir-rv64-pipeline, ir-wasm-pipeline (shared IR + RV64 & Wasm lowerings + live 6-kernel admissions)
+                         ir             ir-rv64-pipeline, ir-wasm-pipeline, program-family (shared IR + RV64 & Wasm lowerings + 7-family dual-target 6-kernel admissions)
                          portability    portability-gate (2x2 seats & funded_ledger interchange, pending-outbox recovery, 1000-tick multi-target DST)
                          scale          scale-profiles (large-value profiles, 1 MiB framing & 65K scaling gate)
                          time           time-monitors (ClockMonitor axioms + Tier 1 + dual-target 1,000-tick replays)
@@ -165,8 +168,8 @@ Options:
                          corpus-distilled, runtime-core, baremetal-qemu,
                          sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
                          wasm-target-smoke, wasm-simd-oracle, ir-rv64-pipeline,
-                         ir-wasm-pipeline, portability-gate, scale-profiles,
-                         time-monitors, multicore-gate
+                         ir-wasm-pipeline, program-family, portability-gate,
+                         scale-profiles, time-monitors, multicore-gate
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -266,6 +269,7 @@ ALL_PILLAR_ORDER=(
   wasm-simd-oracle
   ir-rv64-pipeline
   ir-wasm-pipeline
+  program-family
   portability-gate
   scale-profiles
   time-monitors
@@ -315,7 +319,7 @@ else
       for p in wasm-diff-oracle wasm-target-smoke; do RUN_PILLAR["$p"]=1; done
       ;;
     ir)
-      for p in ir-rv64-pipeline ir-wasm-pipeline; do RUN_PILLAR["$p"]=1; done
+      for p in ir-rv64-pipeline ir-wasm-pipeline program-family; do RUN_PILLAR["$p"]=1; done
       ;;
     portability)
       RUN_PILLAR["portability-gate"]=1
@@ -659,7 +663,7 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline portability-gate scale-profiles time-monitors multicore-gate; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors multicore-gate; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
@@ -671,7 +675,7 @@ else
   if any_pillar_selected wasm-target-smoke; then
     BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
   fi
-  if any_pillar_selected ir-wasm-pipeline portability-gate; then
+  if any_pillar_selected ir-wasm-pipeline program-family portability-gate; then
     BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget")
   fi
   if any_pillar_selected wasm-simd-oracle multicore-gate; then
@@ -687,7 +691,7 @@ fi
 if any_pillar_selected lean-core-oracle portability-gate; then
   BUILD_LAKE_TARGETS+=("rv64_diff_runner")
 fi
-if any_pillar_selected wasm-diff-oracle wasm-simd-oracle ir-wasm-pipeline portability-gate; then
+if any_pillar_selected wasm-diff-oracle wasm-simd-oracle ir-wasm-pipeline program-family portability-gate; then
   BUILD_LAKE_TARGETS+=("wasm_diff_runner")
 fi
 if any_pillar_selected wasm-simd-oracle; then
@@ -695,7 +699,7 @@ if any_pillar_selected wasm-simd-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline portability-gate scale-profiles time-monitors; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -763,7 +767,7 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline portability-gate scale-profiles; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles; then
   T_WARM=$(date +%s)
   _WARM_MODS=(
     "WrelaCore.Constitution.Bridge"
@@ -773,7 +777,7 @@ if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admi
   if any_pillar_selected scale-profiles; then
     _WARM_MODS+=("WrelaCore.TargetMachine")
   fi
-  if any_pillar_selected wasm-target-smoke ir-wasm-pipeline portability-gate; then
+  if any_pillar_selected wasm-target-smoke ir-wasm-pipeline program-family portability-gate; then
     _WARM_MODS+=("WrelaTargets.Isa.WasmTarget")
   fi
   if any_pillar_selected wasm-simd-oracle; then
@@ -1432,6 +1436,19 @@ run_ir_wasm_pipeline_job() {
   echo "  Pillar ir-wasm-pipeline complete (${secs}s)"
 }
 
+run_program_family_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR program-family: Broad 7-Family Dual-Target (RV64IM + Wasm) 6-Kernel Admissions, 5-Way Parity & Negative Gates"
+  python3 "$REPO_ROOT/cas_seed/program_family/verify_program_family.py" \
+    --wrela "$WRELA" \
+    --wrela-admit "$WRELA_ADMIT" \
+    --jobs "${CORPUS_INNER_JOBS:-$WRELA_INNER_JOBS}"
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "program-family" "ir" "Broad 7-family dual-target 6-kernel admissions & 5-way parity" "PASS" "$secs"
+  echo "  Pillar program-family complete (${secs}s)"
+}
+
 run_portability_gate_job() {
   local t0
   t0=$(date +%s)
@@ -1601,7 +1618,7 @@ if (( _POOL_COUNT > 0 )); then
     _HOST_CPUS="$(nproc 2>/dev/null || echo 4)"
   fi
   _HEAVY_COUNT=0
-  for _hp in corpus-distilled sechw-uc-nvme exotic-targets ir-rv64-pipeline ir-wasm-pipeline portability-gate; do
+  for _hp in corpus-distilled sechw-uc-nvme exotic-targets ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate; do
     if should_run_pillar "$_hp"; then _HEAVY_COUNT=$((_HEAVY_COUNT + 1)); fi
   done
   if (( _POOL_COUNT >= 6 )); then
@@ -1687,6 +1704,9 @@ if (( _POOL_COUNT > 0 )); then
   fi
   if should_run_pillar "ir-wasm-pipeline"; then
     launch_job_slots "$HEAVY_SLOTS" "ir_wasm_pipeline" run_ir_wasm_pipeline_job
+  fi
+  if should_run_pillar "program-family"; then
+    launch_job_slots "$HEAVY_SLOTS" "program_family" run_program_family_job
   fi
   if should_run_pillar "portability-gate"; then
     launch_job_slots "$HEAVY_SLOTS" "portability_gate" run_portability_gate_job

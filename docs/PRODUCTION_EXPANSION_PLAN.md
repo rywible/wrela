@@ -508,8 +508,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** PX-31, PX-32. **Owners:** `cas_seed/ir/` and target families, `stdlib/`, reference specs, differential and proof suites. Bounded-frame proof prototypes can start off G2; land with the real large-frame tests.
 
-- [ ] Admit stable filtering, UTF-8, a structural tree fold, keyed running sum, a finite-distribution example with a realizable source, a sequential counter and a secret auction with an explicit release policy on both targets. Preserve RV64-specific vector/atomic/entropy tests independently. A sequential counter is not a concurrency proof. Keep existing closed-form and incremental semantics equivalent.
-- [ ] **Live:** compare ordered results and recovery against golden behavior including duplicate keys, empty/tie cases and invalid codecs. Exercise a disclosure before close, secret-dependent observation, incorrect probability weights and an output violating approximation bounds. Require rejection or a checked refutation as appropriate. Verify runtime isolation and the precise scope of each observation theorem. Report admission, suite time, proof reuse and frame overhead.
+- [x] Admit stable filtering, UTF-8, a structural tree fold, keyed running sum, a finite-distribution example with a realizable source, a sequential counter and a secret auction with an explicit release policy on both targets. Preserve RV64-specific vector/atomic/entropy tests independently. A sequential counter is not a concurrency proof. Keep existing closed-form and incremental semantics equivalent.
+- [x] **Live:** compare ordered results and recovery against golden behavior including duplicate keys, empty/tie cases and invalid codecs. Exercise a disclosure before close, secret-dependent observation, incorrect probability weights and an output violating approximation bounds. Require rejection or a checked refutation as appropriate. Verify runtime isolation and the precise scope of each observation theorem. Report admission, suite time, proof reuse and frame overhead.
 
 ### PX-34 · Verified integer SIMD profile and lowering
 

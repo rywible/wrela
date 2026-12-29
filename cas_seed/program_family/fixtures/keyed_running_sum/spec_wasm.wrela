@@ -1,0 +1,39 @@
+# Canonical keyed running sum state machine over 8 durable key buckets (sum0..sum7).
+# Supports duplicate keys across delta sequences, empty sequences, tie queries, and
+# proved equivalence between incremental apply_delta execution and closed-form summation.
+# Shares the exact canonical BehaviorId across rv64im and wasm_int.
+
+canonical
+transition keyed_running_sum {
+  state durable sum0 : U64 = 0;
+  state durable sum1 : U64 = 0;
+  state durable sum2 : U64 = 0;
+  state durable sum3 : U64 = 0;
+  state durable sum4 : U64 = 0;
+  state durable sum5 : U64 = 0;
+  state durable sum6 : U64 = 0;
+  state durable sum7 : U64 = 0;
+  on apply_delta(key : U64, delta : U64) -> Result<U64, U64> {
+    dom (delta <= 1000000000);
+    accept iff ((key < 8) && if ((key == 0)) then (((sum0 + delta) <= 1000000000000)) else (if ((key == 1)) then (((sum1 + delta) <= 1000000000000)) else (if ((key == 2)) then (((sum2 + delta) <= 1000000000000)) else (if ((key == 3)) then (((sum3 + delta) <= 1000000000000)) else (if ((key == 4)) then (((sum4 + delta) <= 1000000000000)) else (if ((key == 5)) then (((sum5 + delta) <= 1000000000000)) else (if ((key == 6)) then (((sum6 + delta) <= 1000000000000)) else (((sum7 + delta) <= 1000000000000)))))))));
+    changes only sum0, sum1, sum2, sum3, sum4, sum5, sum6, sum7;
+    emit ;
+    ensure ((result == if ((key == 0)) then (next(sum0)) else (if ((key == 1)) then (next(sum1)) else (if ((key == 2)) then (next(sum2)) else (if ((key == 3)) then (next(sum3)) else (if ((key == 4)) then (next(sum4)) else (if ((key == 5)) then (next(sum5)) else (if ((key == 6)) then (next(sum6)) else (next(sum7))))))))) && ((next(sum0) == (old(sum0) + if ((key == 0)) then (delta) else (0))) && ((next(sum1) == (old(sum1) + if ((key == 1)) then (delta) else (0))) && ((next(sum2) == (old(sum2) + if ((key == 2)) then (delta) else (0))) && ((next(sum3) == (old(sum3) + if ((key == 3)) then (delta) else (0))) && ((next(sum4) == (old(sum4) + if ((key == 4)) then (delta) else (0))) && ((next(sum5) == (old(sum5) + if ((key == 5)) then (delta) else (0))) && ((next(sum6) == (old(sum6) + if ((key == 6)) then (delta) else (0))) && (next(sum7) == (old(sum7) + if ((key == 7)) then (delta) else (0)))))))))));
+  }
+  on query(key : U64) -> Result<U64, U64> {
+    dom true;
+    accept iff (key < 8);
+    changes only ;
+    emit ;
+    ensure (result == if ((key == 0)) then (old(sum0)) else (if ((key == 1)) then (old(sum1)) else (if ((key == 2)) then (old(sum2)) else (if ((key == 3)) then (old(sum3)) else (if ((key == 4)) then (old(sum4)) else (if ((key == 5)) then (old(sum5)) else (if ((key == 6)) then (old(sum6)) else (old(sum7)))))))));
+  }
+  invariant ((sum0 <= 1000000000000) && ((sum1 <= 1000000000000) && ((sum2 <= 1000000000000) && ((sum3 <= 1000000000000) && ((sum4 <= 1000000000000) && ((sum5 <= 1000000000000) && ((sum6 <= 1000000000000) && (sum7 <= 1000000000000))))))));
+}
+deploy {
+  checker_version 1;
+  target wasm_int;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 32768;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}
