@@ -1299,6 +1299,9 @@ class SpecFileAST:
     deploys: List[DeployDecl] = field(default_factory=list)
     hyperproperties: List[Clause] = field(default_factory=list)
     parse_warnings: List[str] = field(default_factory=list)
+    is_canonical_v4: bool = False
+    is_authoring_v4: bool = False
+    v4_declarations: List[str] = field(default_factory=list)
 
     def enum_value(self, name: str) -> Optional[int]:
         if "::" in name:
@@ -1312,9 +1315,10 @@ class SpecFileAST:
 
 
 TOP_LEVEL_KEYWORDS = {
-    "import", "use", "stratified", "param", "principal", "enum", "linear", "struct",
-    "def", "vocab", "extern", "spec", "relate", "machine", "stream", "protocol",
-    "compose", "hyperproperty", "deploy", "defaults",
+    "canonical_v4", "import", "use", "stratified", "param", "principal", "enum", "linear",
+    "struct", "def", "vocab", "extern", "spec", "pure", "relate", "birel", "machine",
+    "transition", "stream", "protocol", "compose", "hyperproperty", "deploy", "defaults",
+    "template", "instantiate", "type", "view",
 }
 
 STMT_STARTERS = {
@@ -1393,14 +1397,49 @@ class WrelaParser:
                 depth -= 1
         return start, self.tokens[max(0, self.pos - 1)].end_pos
 
+    def _skip_v4_decl_line_or_block(self) -> None:
+        """Consume a v4/authoring declaration (balanced braces or up to next top-level keyword/semicolon)."""
+        while not self.at_eof():
+            t = self.peek()
+            if t.val == "{":
+                self.skip_balanced_braces()
+                self.match(";")
+                return
+            if t.val == ";":
+                self.advance()
+                return
+            if t.val in TOP_LEVEL_KEYWORDS and self.pos > 0:
+                return
+            self.advance()
+
     def parse_file(self) -> SpecFileAST:
         while not self.at_eof():
             tok = self.peek()
             kw = tok.val
-            if kw == "import":
+            if kw == "canonical_v4":
+                self.advance()
+                self.ast.is_canonical_v4 = True
+            elif kw == "import":
                 self.advance()
                 if self.peek().kind == "IDENT":
-                    self.ast.imports.append(self.advance().val)
+                    pkg = self.advance().val
+                    while self.match("."):
+                        if self.peek().kind == "IDENT":
+                            pkg += "." + self.advance().val
+                    self.match(";")
+                    self.ast.imports.append(pkg)
+            elif kw in ("template", "instantiate", "type", "view"):
+                self.advance()
+                self.ast.is_authoring_v4 = True
+                decl_name = self.peek().val if self.peek().kind == "IDENT" else kw
+                self.ast.v4_declarations.append(f"{kw}:{decl_name}")
+                self._skip_v4_decl_line_or_block()
+            elif kw in ("pure", "transition", "birel"):
+                self.advance()
+                self.ast.is_authoring_v4 = True
+                decl_name = self.peek().val if self.peek().kind == "IDENT" else kw
+                self.ast.v4_declarations.append(f"{kw}:{decl_name}")
+                self._skip_v4_decl_line_or_block()
             elif kw == "use":
                 self.advance()
                 self.match("vocab")
@@ -1445,6 +1484,12 @@ class WrelaParser:
             elif kw == "extern":
                 ep = self.parse_extern_block(vocab_name="")
                 self.ast.extern_ports.append(ep)
+            elif kw == "spec" and self.peek(2).val == "(":
+                self.advance()
+                self.ast.is_authoring_v4 = True
+                decl_name = self.peek().val if self.peek().kind == "IDENT" else "spec"
+                self.ast.v4_declarations.append(f"spec:{decl_name}")
+                self._skip_v4_decl_line_or_block()
             elif kw == "spec":
                 self.ast.pure_specs.append(self.parse_pure_spec("spec"))
             elif kw == "relate":
@@ -1808,6 +1853,23 @@ class WrelaParser:
                 e = self.parse_expr()
                 end_pos = self.tokens[max(0, self.pos - 1)].end_pos
                 sp.requires.append(Clause(kind="require", expr=e, line=tok.line, raw=self.slice_src(tok.pos, end_pos)))
+            elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
+                kw == "changes" and self.peek(1).val == "only"
+            ):
+                self.ast.is_authoring_v4 = True
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
+            elif kw == "ensure" and self.ast.is_authoring_v4:
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "ensure":
                 self.advance()
                 e = self.parse_expr()
@@ -1872,6 +1934,23 @@ class WrelaParser:
                 e = self.parse_expr()
                 end_pos = self.tokens[max(0, self.pos - 1)].end_pos
                 sp.requires.append(Clause(kind="require", expr=e, line=tok.line, raw=self.slice_src(tok.pos, end_pos)))
+            elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
+                kw == "changes" and self.peek(1).val == "only"
+            ):
+                self.ast.is_authoring_v4 = True
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
+            elif kw == "ensure" and self.ast.is_authoring_v4:
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "ensure":
                 self.advance()
                 e = self.parse_expr()
@@ -1898,6 +1977,9 @@ class WrelaParser:
         dur = "durable"
         if self.peek().val in ("durable", "ephemeral"):
             dur = self.advance().val
+        elif self.peek().val == "secret" and self.peek(2).val == ":":
+            dur = self.advance().val
+            self.ast.is_authoring_v4 = True
         name = self.advance().val
         self.expect(":")
         ty = self.parse_type()
@@ -1990,6 +2072,28 @@ class WrelaParser:
             elif kw in ("on", "step"):
                 m.handlers.append(self.parse_handler_decl(cmd_seq, is_protocol_step=(kw == "step")))
                 cmd_seq += 1
+            elif kw in (
+                "type",
+                "view",
+                "conserve",
+                "nondecreasing",
+                "nonincreasing",
+                "preserves",
+                "unique",
+                "release",
+                "instantiate",
+            ):
+                self.ast.is_authoring_v4 = True
+                decl_tag = f"machine:{m.name}"
+                if decl_tag not in self.ast.v4_declarations:
+                    self.ast.v4_declarations.append(decl_tag)
+                line_no = tok.line
+                self.advance()
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "reaction":
                 # CRN population protocol reactions: skip cleanly
                 self.advance()
@@ -2055,6 +2159,23 @@ class WrelaParser:
                 e = self.parse_expr()
                 end_pos = self.tokens[max(0, self.pos - 1)].end_pos
                 stmts.append(HandlerStmt(kind="require", line=tok.line, raw=self.slice_src(tok.pos, end_pos), expr=e))
+            elif kw == "dom" or (kw == "accept" and self.peek(1).val == "iff") or (
+                kw == "changes" and self.peek(1).val == "only"
+            ):
+                self.ast.is_authoring_v4 = True
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
+            elif kw == "ensure" and self.ast.is_authoring_v4:
+                line_no = tok.line
+                while not self.at_eof() and self.peek().val != "}" and self.peek().line == line_no:
+                    if self.peek().val == "{":
+                        self.skip_balanced_braces()
+                        break
+                    self.advance()
             elif kw == "ensure":
                 self.advance()
                 e = self.parse_expr()
@@ -2282,7 +2403,7 @@ class WrelaParser:
 
     def parse_deploy(self) -> DeployDecl:
         st = self.expect("deploy")
-        name = self.advance().val
+        name = self.advance().val if self.peek().val != "{" else "<anonymous>"
         d = DeployDecl(name=name, line=st.line)
         if not self.match("{"):
             return d
@@ -10452,6 +10573,64 @@ def execute_mode(
         mode = "lint"
     t0_ns = time.perf_counter_ns()
     ast = load_wrela_file(spec_path)
+    if ast.is_canonical_v4 or ast.is_authoring_v4:
+        elapsed_ms = (time.perf_counter_ns() - t0_ns) // 1_000_000
+        spec_ver = "canonical_v4" if ast.is_canonical_v4 else "authoring_v4"
+        decls = list(ast.v4_declarations)
+        for m in ast.machines:
+            tag = f"machine:{m.name}"
+            if tag not in decls:
+                decls.append(tag)
+        for p in ast.pure_specs:
+            tag = f"spec:{p.name}"
+            if tag not in decls:
+                decls.append(tag)
+        msg = (
+            f"Recognized {spec_ver} specification ({len(decls)} declaration(s)); "
+            "use `wrela expand` for hygienic v4 lowering and `wrela-admit verify-canonical-v4` for Tier 0A certification "
+            "(source_authority=canonical_only, authored_certified=false)."
+        )
+        return sanitize_json_value({
+            "tool": "wrela_intent_solver",
+            "mode": mode,
+            "spec_path": str(spec_path),
+            "spec_version": spec_ver,
+            "source_authority": "canonical_only",
+            "authored_certified": False,
+            "v4_declarations": decls,
+            "z3_version": "not-invoked (v4 declarative passthrough)",
+            "z3_queries": 0,
+            "elapsed_ms": elapsed_ms,
+            "scratch_cleaned": True,
+            "ok": True,
+            "findings": [],
+            "implications": [],
+            "impossibilities": [],
+            "unsat_cores": [],
+            "dead_handlers": [],
+            "garden_of_eden": [],
+            "warnings": [msg],
+            "unverified_clauses": [],
+            "lean_stubs": [],
+            "badges": {
+                "proved": 0,
+                "assumed": 0,
+                "critic": 0,
+                "smt_bounded": 0,
+                "smt_unsat_core": 0,
+                "counterexample": 0,
+                "unverified_clause": 0,
+            },
+            "lean_certification": {
+                "enabled": bool(certify_lean),
+                "sandboxed": False,
+                "checked": 0,
+                "certified": 0,
+                "failed": 0,
+                "elapsed_ms": 0,
+            },
+            "parse_warnings": ast.parse_warnings,
+        })
     resolved_root = (repo_root or LeanCertifier._find_repo_root()).resolve()
     want_lean = emit_lean or certify_lean
     lowered_spec = _try_lower_spec_for_lean(spec_path, resolved_root) if want_lean else None

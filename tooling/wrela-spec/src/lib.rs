@@ -3,6 +3,7 @@
 use std::path::Path;
 
 pub mod ast;
+pub mod authoring_v4;
 pub mod canonical;
 pub mod canonical_v4;
 pub mod checker;
