@@ -1,0 +1,21 @@
+# Canonical bounded structural tree fold over interleaved preorder (arity, val) streams.
+# Returns (1 + structural sum of node values) iff the preorder stream is a valid balanced
+# bounded rose tree (exact node count balance & strictly positive prefix open slots),
+# and returns 0 on any malformed, truncated, trailing, or cyclic encoding.
+# Shares the exact canonical BehaviorId across rv64im and wasm_int.
+
+canonical
+pure tree_fold(enc : Seq<U64>[2..64]) -> U64 {
+  dom (((len(enc) % 2) == 0) && forall (i in 0..(len(enc) / 2): ((enc[(2 * i)] <= 32) && (enc[((2 * i) + 1)] <= 1000000))));
+  accept iff true;
+  ensure (result == if ((((sum (i in 0..(len(enc) / 2): enc[(2 * i)]) + 1) == (len(enc) / 2)) && forall (k in 1..(len(enc) / 2): (sum (j in 0..k: enc[(2 * j)]) >= k)))) then ((1 + sum (i in 0..(len(enc) / 2): enc[((2 * i) + 1)]))) else (0));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 16384;
+  max_effects <= 0;
+  max_mem_bytes <= 16384;
+  memory_mode private;
+}

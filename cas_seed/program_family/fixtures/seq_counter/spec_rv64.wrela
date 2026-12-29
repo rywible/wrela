@@ -1,0 +1,33 @@
+# Explicitly sequential bounded counter state machine (NOT a concurrency proof).
+# Enforces bounded monotonic increment and closed frame preservation over [count, max_bound].
+# Shares the exact canonical BehaviorId across rv64im and wasm_int.
+
+canonical
+transition seq_counter {
+  state durable count : U64 = 0;
+  state durable max_bound : U64 = 10000;
+  on inc(delta : U64) -> Result<U64, U64> {
+    dom true;
+    accept iff (delta <= (max_bound - count));
+    changes only count;
+    emit ;
+    ensure ((result == next(count)) && (next(count) == (old(count) + delta)));
+  }
+  on read() -> Result<U64, U64> {
+    dom true;
+    accept iff true;
+    changes only ;
+    emit ;
+    ensure (result == old(count));
+  }
+  invariant ((count <= max_bound) && (max_bound <= 1000000));
+  conserve max_bound;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 4096;
+  max_effects <= 0;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+}
