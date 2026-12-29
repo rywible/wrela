@@ -1193,6 +1193,7 @@ class LocalIdempotentSinkState:
         self.lock = threading.Lock()
         self.raw_envelopes: List[Dict[str, object]] = []
         self.by_seq: Dict[int, List[Dict[str, object]]] = {}
+        self.emitted_by_seq: Dict[int, List[Dict[str, object]]] = {}
         self.tag_to_msg: Dict[int, Tuple[int, int]] = {}
         self.pg_rows: Dict[int, int] = {}
         self.pg_logical_writes: Dict[int, int] = {}
@@ -1205,6 +1206,14 @@ class LocalIdempotentSinkState:
     def register_delivery(self, tag: int, msg_id: int, payload: int) -> None:
         with self.lock:
             self.tag_to_msg[tag] = (msg_id, payload)
+
+    def record_emitted_effects(self, effects: List[Dict[str, object]]) -> None:
+        """Record effects emitted by `wrela-serve-core` so `audit_delivered_effects` can
+        cross-check every TCP sink envelope against the emitted effect arguments."""
+        with self.lock:
+            for eff in effects:
+                seq = int(eff["seq"])  # type: ignore[arg-type]
+                self.emitted_by_seq.setdefault(seq, []).append(eff)
 
     def simulate_pg_commit_outcome(self, tag: int, committed: bool) -> None:
         """Apply external Postgres sink commit (idempotent `UNIQUE(msg_id)` upsert) when the
@@ -1253,8 +1262,55 @@ class LocalIdempotentSinkState:
             pg_tx_batches = 0
             for seq in sorted(self.by_seq.keys()):
                 batch = sorted(self.by_seq[seq], key=lambda e: int(e["effect_index"]))  # type: ignore[arg-type]
+                if seq in self.emitted_by_seq:
+                    emitted = sorted(
+                        self.emitted_by_seq[seq],
+                        key=lambda e: int(e["index"]),  # type: ignore[arg-type]
+                    )
+                    delivered_sig = [
+                        (int(e["effect_index"]), str(e["port"]), [int(x) for x in e["args"]])  # type: ignore[arg-type,index]
+                        for e in batch
+                    ]
+                    emitted_sig = [
+                        (int(e["index"]), str(e["port"]), [int(x) for x in e["args"]])  # type: ignore[arg-type,index]
+                        for e in emitted
+                    ]
+                    if delivered_sig != emitted_sig:
+                        raise RuntimeError(
+                            f"TCP sink envelope mismatch vs serve-core emitted effects for seq {seq}: "
+                            f"delivered={delivered_sig} != emitted={emitted_sig}"
+                        )
                 if len(batch) == 3:
-                    # rmq_deliver -> pg_begin, pg_upsert_if_absent, pg_commit
+                    # rmq_deliver -> pg_begin(tag), pg_upsert_if_absent(tag, msg_id, payload), pg_commit(tag)
+                    ports = [str(e["port"]) for e in batch]
+                    if ports != ["worker_eff_0", "worker_eff_1", "worker_eff_2"]:
+                        raise RuntimeError(
+                            f"Unexpected rmq_deliver effect ports for seq {seq}: {ports}"
+                        )
+                    b0_args = [int(x) for x in batch[0]["args"]]  # type: ignore[index]
+                    b1_args = [int(x) for x in batch[1]["args"]]  # type: ignore[index]
+                    b2_args = [int(x) for x in batch[2]["args"]]  # type: ignore[index]
+                    if len(b1_args) != 3:
+                        raise RuntimeError(
+                            f"Expected 3 args for pg_upsert_if_absent in seq {seq}, got {b1_args}"
+                        )
+                    tag = b1_args[0]
+                    if tag not in self.tag_to_msg:
+                        raise RuntimeError(
+                            f"Unregistered delivery tag {tag} in pg_upsert_if_absent for seq {seq}"
+                        )
+                    expected_msg_id, expected_payload = self.tag_to_msg[tag]
+                    expected_upsert_args = [tag, expected_msg_id, expected_payload]
+                    if b1_args != expected_upsert_args:
+                        raise RuntimeError(
+                            f"pg_upsert_if_absent args mismatch for seq {seq}: "
+                            f"got {b1_args}, expected {expected_upsert_args}"
+                        )
+                    if b0_args != [tag, 0, 0] or b2_args != [tag, 0, 0]:
+                        raise RuntimeError(
+                            f"pg_begin/pg_commit args mismatch for seq {seq} (tag={tag}): "
+                            f"begin={b0_args}, commit={b2_args}"
+                        )
                     pg_tx_batches += 1
                 elif len(batch) == 2:
                     # pg_commit_deadlocked / pg_commit_timeout_ambiguous -> pg_rollback, rmq_nack_requeue
@@ -1560,6 +1616,7 @@ def run_standalone_live_target(
                 raise RuntimeError(
                     f"[{target}] {handler}({args}): expected {expect_effs} effects, got {resp}"
                 )
+            sink.state.record_emitted_effects(effs)
             expected_envelopes += expect_effs
             observed_transcript.append((handler, status, int(resp.get("reply", 0)), len(effs)))
             return resp
@@ -1702,6 +1759,7 @@ def run_live_pending_outbox_swap(
         r, ms = runner_a.call("rmq_deliver", [201, 0, 7000])
         tx_latencies_ms.append(ms)
         assert r["status"] == "ok" and len(r["effects"]) == 3
+        sink.state.record_emitted_effects(r["effects"])
         sink.state.simulate_pg_commit_outcome(201, committed=True)
         r, ms = runner_a.call("pg_commit_committed", [201])
         tx_latencies_ms.append(ms)
@@ -1709,12 +1767,14 @@ def run_live_pending_outbox_swap(
         r, ms = runner_a.call("drain_outbox_ack", [201])
         tx_latencies_ms.append(ms)
         assert r["status"] == "ok" and len(r["effects"]) == 1
+        sink.state.record_emitted_effects(r["effects"])
 
         # Deliver & durably commit msg_id=1 (tag=202), leaving has_pending_ack=1 UN-DRAINED!
         sink.state.register_delivery(202, 1, 7001)
         r, ms = runner_a.call("rmq_deliver", [202, 1, 7001])
         tx_latencies_ms.append(ms)
         assert r["status"] == "ok" and len(r["effects"]) == 3
+        sink.state.record_emitted_effects(r["effects"])
         sink.state.simulate_pg_commit_outcome(202, committed=True)
         r, ms = runner_a.call("pg_commit_committed", [202])
         tx_latencies_ms.append(ms)
@@ -1768,6 +1828,7 @@ def run_live_pending_outbox_swap(
             raise RuntimeError(
                 f"Swap {from_target}->{to_target}: pending outbox drain failed: {r_drain}"
             )
+        sink.state.record_emitted_effects(r_drain["effects"])
 
         # Duplicate redelivery of msg_id=1 with fresh tag 204 after swap -> ACK duplicate, 0 DB write!
         sink.state.register_delivery(204, 1, 7001)
@@ -1777,12 +1838,14 @@ def run_live_pending_outbox_swap(
             raise RuntimeError(
                 f"Swap {from_target}->{to_target}: post-swap ack_duplicate failed: {r_dup}"
             )
+        sink.state.record_emitted_effects(r_dup["effects"])
 
         # Continue processing a fresh message (msg_id=2, tag=205) cleanly on Target B!
         sink.state.register_delivery(205, 2, 7002)
         r, ms = runner_b.call("rmq_deliver", [205, 2, 7002])
         tx_latencies_ms.append(ms)
         assert r["status"] == "ok" and len(r["effects"]) == 3
+        sink.state.record_emitted_effects(r["effects"])
         sink.state.simulate_pg_commit_outcome(205, committed=True)
         r, ms = runner_b.call("pg_commit_committed", [205])
         tx_latencies_ms.append(ms)
@@ -1790,6 +1853,7 @@ def run_live_pending_outbox_swap(
         r, ms = runner_b.call("drain_outbox_ack", [205])
         tx_latencies_ms.append(ms)
         assert r["status"] == "ok" and len(r["effects"]) == 1
+        sink.state.record_emitted_effects(r["effects"])
 
         # Total expected effects: 7 (pre-crash) + 1 (drain 202) + 1 (dup 204) + 3 (deliver 205) + 1 (drain 205) = 13
         sink.state.wait_for_envelopes(13, timeout_s=10.0)
@@ -1906,16 +1970,69 @@ def verify_live_serve_core_and_swaps(
 # ==============================================================================
 
 
+def _assert_negative_admit_rejection(
+    label: str,
+    proc: subprocess.CompletedProcess[str],
+    required_tokens: Tuple[str, ...],
+) -> str:
+    """Assert `wrela admit` failed for the exact expected proof/comparator/digest reason
+    rather than a CLI usage, missing-file, or syntax error."""
+    combined = "\n".join(
+        part.strip() for part in (proc.stdout, proc.stderr) if part and part.strip()
+    )
+    lower = combined.lower()
+    if proc.returncode == 0:
+        raise RuntimeError(
+            f"Negative gate FAILED ({label}): tampered binary was unexpectedly admitted:\n{combined}"
+        )
+    if proc.returncode == 2:
+        raise RuntimeError(
+            f"Negative gate FAILED ({label}): CLI usage error (exit code 2):\n{combined}"
+        )
+    forbidden_cli_tokens = (
+        "usage:",
+        "unknown flag",
+        "no such file",
+        "unexpected token",
+    )
+    for bad_tok in forbidden_cli_tokens:
+        if bad_tok in lower:
+            raise RuntimeError(
+                f"Negative gate FAILED ({label}): failed due to generic CLI/file/syntax error "
+                f"({bad_tok!r}) instead of proof/comparator rejection:\n{combined}"
+            )
+    missing = [tok for tok in required_tokens if tok.lower() not in lower]
+    if missing:
+        raise RuntimeError(
+            f"Negative gate FAILED ({label}): rejection output missing expected proof/comparator "
+            f"tokens {missing}:\n{combined}"
+        )
+    return combined.splitlines()[-1].strip()
+
+
 def verify_live_negative_admission_gate(bins: ToolchainBinaries) -> Dict[str, object]:
     with tempfile.TemporaryDirectory(prefix="wrela_worker_neg_admit_") as td:
         td_path = Path(td)
         neg_cas = td_path / "cas_neg"
         neg_cas.mkdir(parents=True, exist_ok=True)
 
-        # 7a. Tampered / premature-ACK RV64 binary (mutates effect word in rmq_deliver)
+        # 7a. Tampered RV64 binary: mutate word 54 (`ADDI x29, x0, 2` = 0x00200e93, bytes 216..219)
+        # in `rmq_deliver`'s effect-2 (`pg_commit`) setup before `SD x29, 64(x17)` (word 55).
+        # Flipping bit 20 (byte 218 ^= 0x10) turns it into valid `ADDI x29, x0, 3` (0x00300e93).
+        rv64_mutated_word_idx = 54
+        rv64_mutated_byte_offset = rv64_mutated_word_idx * 4 + 2  # byte 218
         bad_rv64 = bytearray(RV64_BIN.read_bytes())
-        bad_rv64[0] ^= 0x01
-        bad_rv64_path = td_path / "bad_premature_ack_rv64.bin"
+        orig_word54 = struct.unpack_from("<I", bad_rv64, rv64_mutated_word_idx * 4)[0]
+        if orig_word54 != 0x00200E93:
+            raise RuntimeError(
+                f"Expected word {rv64_mutated_word_idx} in {RV64_BIN} to be 0x00200e93 "
+                f"(ADDI x29, x0, 2 in rmq_deliver), got 0x{orig_word54:08x}"
+            )
+        bad_rv64[rv64_mutated_byte_offset] ^= 0x10
+        mutated_word54 = struct.unpack_from("<I", bad_rv64, rv64_mutated_word_idx * 4)[0]
+        if mutated_word54 != 0x00300E93:
+            raise RuntimeError(f"Unexpected mutated word 54: 0x{mutated_word54:08x}")
+        bad_rv64_path = td_path / "bad_tampered_effect_rv64.bin"
         bad_rv64_path.write_bytes(bytes(bad_rv64))
 
         rv64_neg = run_cmd(
@@ -1939,15 +2056,30 @@ def verify_live_negative_admission_gate(bins: ToolchainBinaries) -> Dict[str, ob
             cwd=REPO_ROOT,
             timeout=180,
         )
-        if rv64_neg.returncode == 0:
-            raise RuntimeError(
-                f"Negative gate FAILED: tampered RV64 worker was unexpectedly admitted:\n{rv64_neg.stdout}"
-            )
+        rv64_rejection_reason = _assert_negative_admit_rejection(
+            "rv64im",
+            rv64_neg,
+            (
+                "comparator rejected candidate",
+                "compare_statements",
+                "candidate_words_exact",
+                "do not match",
+            ),
+        )
 
-        # 7b. Tampered / premature-ACK Wasm binary (mutates payload byte in rmq_pg_worker.wasm)
+        # 7b. Tampered Wasm binary: mutate byte 511 in `h0Body` (`rmq_deliver`), where bytes
+        # 505..514 encode `st64Const 0x206040#32 2#64` (`41 c0 c0 81 01 42 02 37 03 00`, effect-2
+        # `pg_commit` tag). Flipping bit 0 of byte 511 changes `i64.const 2` -> `i64.const 3`.
+        wasm_effect2_offset = 505
+        wasm_mutated_byte_offset = 511
         bad_wasm = bytearray(WASM_BIN.read_bytes())
-        bad_wasm[-2] ^= 0x01
-        bad_wasm_path = td_path / "bad_premature_ack_wasm.wasm"
+        expected_wasm_seq = bytes([0x41, 0xC0, 0xC0, 0x81, 0x01, 0x42, 0x02, 0x37, 0x03, 0x00])
+        if bytes(bad_wasm[wasm_effect2_offset : wasm_effect2_offset + 10]) != expected_wasm_seq:
+            raise RuntimeError(
+                f"Expected rmq_deliver effect-2 tag store at bytes 505..514 in {WASM_BIN}"
+            )
+        bad_wasm[wasm_mutated_byte_offset] ^= 0x01
+        bad_wasm_path = td_path / "bad_tampered_effect_wasm.wasm"
         bad_wasm_path.write_bytes(bytes(bad_wasm))
 
         wasm_neg = run_cmd(
@@ -1975,10 +2107,15 @@ def verify_live_negative_admission_gate(bins: ToolchainBinaries) -> Dict[str, ob
             cwd=REPO_ROOT,
             timeout=180,
         )
-        if wasm_neg.returncode == 0:
-            raise RuntimeError(
-                f"Negative gate FAILED: tampered Wasm worker was unexpectedly admitted:\n{wasm_neg.stdout}"
-            )
+        wasm_rejection_reason = _assert_negative_admit_rejection(
+            "wasm_int",
+            wasm_neg,
+            (
+                "invalid comparator input",
+                "candidatecontract.expecteddigest",
+                "does not match exact --bin sha-256",
+            ),
+        )
 
         # Verify ZERO objects or receipts leaked into neg_cas
         cas_files = [
@@ -1994,8 +2131,13 @@ def verify_live_negative_admission_gate(bins: ToolchainBinaries) -> Dict[str, ob
     return {
         "rv64im_tampered_rejected": True,
         "rv64im_exit_code": rv64_neg.returncode,
+        "rv64im_mutated_word_index": rv64_mutated_word_idx,
+        "rv64im_mutated_byte_offset": rv64_mutated_byte_offset,
+        "rv64im_rejection_reason": rv64_rejection_reason,
         "wasm_int_tampered_rejected": True,
         "wasm_int_exit_code": wasm_neg.returncode,
+        "wasm_int_mutated_byte_offset": wasm_mutated_byte_offset,
+        "wasm_int_rejection_reason": wasm_rejection_reason,
         "cas_files_leaked": 0,
         "status": "PASS",
     }
