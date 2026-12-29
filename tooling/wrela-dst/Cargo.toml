@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 wrela-spec = { path = "../wrela-spec" }
 wrela-admit = { path = "../../tcb/wrela-admit" }
+wrela-serve-core = { path = "../../runtime/wrela-serve-core" }
 wrela-policy = { path = "../wrela-policy" }
 wrela-sidecars = { path = "../wrela-sidecars" }
 

@@ -7,6 +7,7 @@
 
 pub mod admit_exec;
 pub mod cli;
+pub mod cmd_checkpoint;
 pub mod cmd_distill;
 pub mod cmd_intent;
 pub mod cmd_lifecycle;
@@ -78,6 +79,7 @@ use crate::cli::{
     parse_u64_token, print_help, read_defaults_bytes, reject_path_overlapping_any_cas,
     resolve_cas_store, resolve_repo_root, resolve_spec_ids, spec_allows_zkr,
 };
+use crate::cmd_checkpoint::cmd_checkpoint;
 use crate::cmd_distill::{cmd_distill, cmd_prooflib, cmd_stdlib};
 use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
 use crate::cmd_lifecycle::{
@@ -119,6 +121,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "rollback" => cmd_rollback(rest),
         "run" => cmd_run(rest),
         "serve" => cmd_serve(rest),
+        "checkpoint" => cmd_checkpoint(rest),
         "dst" => dst_cmd_entry(rest),
         "obs" => cmd_obs(rest),
         "eval-bin" => cmd_eval_bin(rest),
@@ -3295,7 +3298,7 @@ fn canon_expr_references_secret(
     }
 }
 
-fn canonical_transition_to_machine_meta(
+pub(crate) fn canonical_transition_to_machine_meta(
     tr: &wrela_spec::canonical::CanonTransition,
     behavior_id: wrela_admit::sha256::BehaviorId,
     deploy_id: wrela_admit::sha256::DeployId,

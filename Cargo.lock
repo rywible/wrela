@@ -25,6 +25,7 @@ version = "0.1.0"
 dependencies = [
  "wrela-admit",
  "wrela-policy",
+ "wrela-serve-core",
  "wrela-sidecars",
  "wrela-spec",
 ]

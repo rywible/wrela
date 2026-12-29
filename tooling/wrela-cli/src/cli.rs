@@ -83,12 +83,18 @@ SUBCOMMANDS:
       (--events <events.ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>]
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
       Audited host runtime with verified-only loading, dual RV64/Wasm dispatch, CAPTURE_ONLY shadows, secret scrubbing, and durable_on_ack.
+  checkpoint <export|import|verify|recover> --spec <spec.wrela> --state-file <state.json> [--checkpoint <file.json> | --out <file.json>]
+      [--target <name_or_id>] [--receipt <digest>] [--repr <direct|bitset|sorted_set>] [--secret-handoff <path>] [--cas <dir>] [--root <dir>] [--json]
+      Export, crash-safely import across targets/representations, verify, or recover interrupted canonical checkpoints.
   dst (--spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
        [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
        | --cluster --nodes <N> --faulty <f> --ticks <T> [--seed <u64>] [--consistency <model>] [--spec <file> | --bin <file>]
+         [--require-verified-binary] [--target <auto|rv64im|wasm_int|mixed>] [--receipt <hex>] [--swap-receipt <hex>]
+         [--repr <direct|bitset|sorted_set>] [--swap-repr <direct|bitset|sorted_set>] [--swap-interval <n>]
+         [--adapter-sha256 <hex>] [--wasmtime-bin <path>] [--negative-fixture <path>]
        | --extern-sim --bin <worker.bin> [--seed <u64>] [--steps <n>])
       [--allow-budget-mismatch] [--cas <dir>] [--root <dir>] [--json]
-      Deterministic simulation tester (single-node, multi-node BFT/causal cluster, or Postgres/RabbitMQ fault sim).
+      Deterministic simulation tester (single-node, multi-node BFT/causal cluster across RV64/Wasm/Mixed, or Postgres/RabbitMQ fault sim).
   diff-shadow [--telemetry-dir <dir>] [--shadow <id>]
       [--primary-run <dir|file> --shadow-run <dir|file>]
       [--primary-spec <spec.wrela> --shadow-spec <spec.wrela> --events <events.ndjson>]

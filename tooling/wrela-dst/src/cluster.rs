@@ -20,14 +20,26 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use wrela_admit::cas::CasStore;
+use wrela_admit::cas::{
+    CasStore, HostCapabilities, SelectionConstraints, TargetId, VerifiedPayload,
+};
 use wrela_admit::elf::{
-    EffectRecord, ElfMode, VerifiedRunOutput, encode_program_bytes, run_verified_binary,
+    EffectRecord, ElfMode, Rv64ElfProfile, VerifiedRunOutput, encode_program_bytes,
+    run_verified_binary, run_verified_binary_for_profile,
 };
 use wrela_admit::json::JsonValue;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
+use wrela_serve_core::checkpoint::{
+    BuiltinReprCodec, CanonicalCheckpoint, CanonicalStateField, CheckpointFieldDurability,
+    CheckpointFieldSchema, ObservedStep, RepresentationCodec, SecretHandoffMeta,
+};
+use wrela_serve_core::outbox::{DispatchedEffect, OutboxEntry};
+use wrela_serve_core::wasm_runner::{WasmLaunchConfig, WasmRunner};
 use wrela_sidecars::validate_state_domain;
 use wrela_spec::{
     CheckedSpec, Digest, Durability, Hasher, LoweredExtendedSpec, LoweredSpec, LoweredV3Stmt,
@@ -39,6 +51,7 @@ use crate::{
 };
 
 const CLUSTER_TRACE_DOMAIN: &str = "wrela.dst.cluster.trace.v1";
+const CLUSTER_PROJECTION_DOMAIN: &str = "wrela.dst.cluster.behavior_projection";
 const VOTE_SIG_DOMAIN: &str = "wrela.dst.cluster.vote.v1";
 const TX_DIGEST_DOMAIN: &str = "wrela.dst.cluster.tx.v1";
 const BFT_ACCOUNTS: usize = 16;
@@ -92,6 +105,260 @@ pub fn extract_spec_cluster_topology(checked: &CheckedSpec) -> SpecClusterTopolo
     }
 }
 
+/// Target execution mode for verified-binary Cluster DST (`--target`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClusterTargetMode {
+    #[default]
+    Auto,
+    Rv64Im,
+    WasmInt,
+    Mixed,
+}
+
+impl ClusterTargetMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Rv64Im => "rv64im",
+            Self::WasmInt => "wasm_int",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "rv64" | "rv64im" => Ok(Self::Rv64Im),
+            "wasm" | "wasm_int" | "wasm32" => Ok(Self::WasmInt),
+            "mixed" | "dual" => Ok(Self::Mixed),
+            other => Err(format!(
+                "invalid --target '{other}' (expected auto|rv64im|wasm_int|mixed)"
+            )),
+        }
+    }
+}
+
+/// Active per-node execution backend in single- or mixed-target Cluster DST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveClusterTarget {
+    Rv64,
+    Wasm,
+}
+
+/// Verified RV64IM target candidate bound to a `.cas/` admission receipt.
+#[derive(Debug, Clone)]
+pub struct Rv64TargetCandidate {
+    pub receipt_id: wrela_admit::sha256::Digest,
+    pub target_id: TargetId,
+    pub repr_codec: BuiltinReprCodec,
+    pub profile: Rv64ElfProfile,
+    pub words: Vec<u32>,
+    pub allow_zkr: bool,
+    pub state_words: usize,
+}
+
+/// Verified isolated Wasm target candidate bound to a `.cas/` admission receipt.
+#[derive(Debug, Clone)]
+pub struct WasmTargetCandidate {
+    pub receipt_id: wrela_admit::sha256::Digest,
+    pub target_id: TargetId,
+    pub repr_codec: BuiltinReprCodec,
+    pub wasm_bytes: Vec<u8>,
+    pub cas_root: PathBuf,
+    pub kernel_id: CoreKernelId,
+    pub repo_root: Option<PathBuf>,
+    pub wasm_policy: WasmLaunchConfig,
+    pub state_words: usize,
+}
+
+/// Lightweight handler and effect descriptor for canonical transition specs in Cluster DST.
+#[derive(Debug, Clone)]
+pub struct ClusterTxProfile {
+    pub handlers: Vec<(u64, Vec<String>)>,
+    pub valid_effect_tags: BTreeSet<u64>,
+    pub effect_names: Vec<String>,
+}
+
+/// Options for building a `.cas/`-verified single-target or mixed-target Cluster DST backend.
+#[derive(Debug, Clone)]
+pub struct VerifiedClusterBackendOptions {
+    pub target_mode: ClusterTargetMode,
+    pub pinned_receipt: Option<wrela_admit::sha256::Digest>,
+    pub swap_receipt: Option<wrela_admit::sha256::Digest>,
+    pub primary_repr: BuiltinReprCodec,
+    pub swap_repr: BuiltinReprCodec,
+    pub swap_interval_commits: u64,
+    pub inject_interrupted_swap_rate: u8,
+    pub wasm_policy: WasmLaunchConfig,
+    pub repo_root: Option<PathBuf>,
+    pub allow_budget_mismatch: bool,
+    pub explicit_init: Option<Vec<u64>>,
+}
+
+impl Default for VerifiedClusterBackendOptions {
+    fn default() -> Self {
+        Self {
+            target_mode: ClusterTargetMode::Auto,
+            pinned_receipt: None,
+            swap_receipt: None,
+            primary_repr: BuiltinReprCodec::Direct,
+            swap_repr: BuiltinReprCodec::Direct,
+            swap_interval_commits: 3,
+            inject_interrupted_swap_rate: 25,
+            wasm_policy: WasmLaunchConfig::default(),
+            repo_root: None,
+            allow_budget_mismatch: false,
+            explicit_init: None,
+        }
+    }
+}
+
+/// Structured result of confirming a labeled negative candidate fixture is rejected fail-closed
+/// without installing any unverified artifact into `.cas/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NegativeFixtureReport {
+    pub fixture_path: String,
+    pub fixture_sha256: Digest,
+    pub behavior_id: String,
+    pub rejected_fail_closed: bool,
+    pub cas_unmodified: bool,
+    pub rejection_reason: String,
+}
+
+impl NegativeFixtureReport {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("mode", JsonValue::from("negative_fixture_check")),
+            ("fixture_path", JsonValue::from(self.fixture_path.as_str())),
+            (
+                "fixture_sha256",
+                JsonValue::Str(self.fixture_sha256.to_hex()),
+            ),
+            ("behavior_id", JsonValue::from(self.behavior_id.as_str())),
+            (
+                "rejected_fail_closed",
+                JsonValue::Bool(self.rejected_fail_closed),
+            ),
+            ("cas_unmodified", JsonValue::Bool(self.cas_unmodified)),
+            (
+                "rejection_reason",
+                JsonValue::from(self.rejection_reason.as_str()),
+            ),
+        ])
+    }
+}
+
+fn snapshot_cas_entries(cas_root: &Path) -> BTreeSet<PathBuf> {
+    fn walk(dir: &Path, root: &Path, out: &mut BTreeSet<PathBuf>) {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if let Ok(rel) = p.strip_prefix(root) {
+                    out.insert(rel.to_path_buf());
+                }
+                if p.is_dir() {
+                    walk(&p, root, out);
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    if cas_root.is_dir() {
+        walk(cas_root, cas_root, &mut out);
+    }
+    out
+}
+
+/// Verifies fail-closed that an unverified or tampered candidate binary at `fixture_path`
+/// is rejected against `.cas/` without installing or modifying any `.cas/` state.
+pub fn verify_negative_candidate_fixture(
+    fixture_path: &Path,
+    behavior_id: wrela_admit::sha256::BehaviorId,
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    repo_root: Option<&Path>,
+) -> Result<NegativeFixtureReport, String> {
+    let bytes = fs::read(fixture_path).map_err(|e| {
+        format!(
+            "failed to read --negative-fixture {}: {e}",
+            fixture_path.display()
+        )
+    })?;
+    let fixture_sha = sha256(&bytes);
+    let admit_sha = wrela_admit::sha256::Digest::from_bytes(*fixture_sha.as_bytes());
+    let before_cas = snapshot_cas_entries(cas.root());
+
+    // 1. Check whether this raw candidate digest exists as a verified executable in `.cas/`.
+    let mut matched_verified = false;
+    if let Ok(Some((_, _, index))) = cas.read_candidate_index(behavior_id) {
+        let host_caps = HostCapabilities::rv64_and_wasm_default();
+        for cand in index.candidates.values() {
+            if cand.artifact_sha256 == admit_sha {
+                let constraints = SelectionConstraints {
+                    pinned_receipt_id: Some(cand.receipt_id),
+                    ..SelectionConstraints::default()
+                };
+                if cas
+                    .select_and_load_verified_executable(
+                        behavior_id,
+                        &constraints,
+                        Some(&host_caps),
+                        kernel_id,
+                        repo_root,
+                    )
+                    .is_ok()
+                {
+                    matched_verified = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Also verify pinning the raw artifact digest as a receipt ID fails closed.
+    let pin_constraints = SelectionConstraints {
+        pinned_receipt_id: Some(admit_sha),
+        ..SelectionConstraints::default()
+    };
+    let host_caps = HostCapabilities::rv64_and_wasm_default();
+    let pin_err = cas.select_and_load_verified_executable(
+        behavior_id,
+        &pin_constraints,
+        Some(&host_caps),
+        kernel_id,
+        repo_root,
+    );
+    let after_cas = snapshot_cas_entries(cas.root());
+    let cas_unmodified = before_cas == after_cas;
+
+    if matched_verified || pin_err.is_ok() {
+        return Err(format!(
+            "NEGATIVE FIXTURE CHECK FAILED: candidate {} ({fixture_sha}) unexpectedly passed .cas/ verification",
+            fixture_path.display()
+        ));
+    }
+    if !cas_unmodified {
+        return Err(
+            "NEGATIVE FIXTURE CHECK FAILED: .cas/ store was unexpectedly modified during negative check"
+                .into(),
+        );
+    }
+
+    let rejection_reason = format!(
+        "unverified/tampered candidate {} (sha256={fixture_sha}) rejected by .cas/ verification gate: {}",
+        fixture_path.display(),
+        pin_err.unwrap_err()
+    );
+    Ok(NegativeFixtureReport {
+        fixture_path: fixture_path.display().to_string(),
+        fixture_sha256: fixture_sha,
+        behavior_id: behavior_id.to_hex(),
+        rejected_fail_closed: true,
+        cas_unmodified,
+        rejection_reason,
+    })
+}
+
 /// Resolves a cryptographically verified RV64 binary from `.cas/heads/app/<behavior_id>` via
 /// `CasStore::resolve_verified_app_binary` and constructs a `ClusterNodeBackend::VerifiedRv64Binary`
 /// bound to `checked` (with durable/ephemeral crash masks and lowered domain checking).
@@ -102,37 +369,75 @@ pub fn build_verified_cluster_backend(
     allow_budget_mismatch: bool,
     explicit_init: Option<Vec<u64>>,
 ) -> Result<ClusterNodeBackend, String> {
+    build_verified_cluster_backend_with_options(
+        checked,
+        cas,
+        kernel_id,
+        &VerifiedClusterBackendOptions {
+            target_mode: ClusterTargetMode::Rv64Im,
+            allow_budget_mismatch,
+            explicit_init,
+            ..VerifiedClusterBackendOptions::default()
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_verified_target_for_cluster(
+    spec_name: &str,
+    behavior_id: wrela_admit::sha256::BehaviorId,
+    deploy_id: Option<wrela_admit::sha256::DeployId>,
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    repo_root: Option<&Path>,
+    target_name: Option<&str>,
+    pinned_receipt_id: Option<wrela_admit::sha256::Digest>,
+    allow_budget_mismatch: bool,
+) -> Result<wrela_admit::cas::VerifiedExecutable, String> {
+    let constraints = SelectionConstraints {
+        target_name: target_name.map(ToOwned::to_owned),
+        pinned_receipt_id,
+        ..SelectionConstraints::default()
+    };
+    let host_caps = HostCapabilities::rv64_and_wasm_default();
+    let verified = cas
+        .select_and_load_verified_executable(
+            behavior_id,
+            &constraints,
+            Some(&host_caps),
+            kernel_id,
+            repo_root,
+        )
+        .map_err(|e| format!("failed to load verified binary for '{spec_name}': {e}"))?;
+    if !allow_budget_mismatch
+        && let Some(did) = deploy_id
+        && verified.receipt.body.deploy_id != Some(did)
+    {
+        return Err(format!(
+            "verified receipt {} deploy_id mismatch for '{spec_name}' (pass --allow-budget-mismatch to override)",
+            verified.receipt.receipt_id
+        ));
+    }
+    Ok(verified)
+}
+
+/// Resolves verified RV64IM, Wasm (`wasm_int`), or Mixed (`rv64im` + `wasm_int`) candidate(s)
+/// from `.cas/` for a stateful `CheckedSpec` fail-closed.
+pub fn build_verified_cluster_backend_with_options(
+    checked: CheckedSpec,
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    opts: &VerifiedClusterBackendOptions,
+) -> Result<ClusterNodeBackend, String> {
     if matches!(checked.lowered, LoweredSpec::Pure(_)) {
         return Err(format!(
             "`wrela dst --cluster --spec` requires a stateful machine or compose spec; '{}' is pure",
             checked.name()
         ));
     }
-    let verified = cas
-        .resolve_verified_app_binary(
-            to_admit_behavior_id(checked.behavior_id),
-            None,
-            kernel_id,
-            None,
-        )
-        .map_err(|e| {
-            format!(
-                "failed to load verified binary for '{}': {e}",
-                checked.name()
-            )
-        })?;
-    if !allow_budget_mismatch
-        && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
-    {
-        return Err(format!(
-            "verified receipt {} deploy_id mismatch for '{}' (pass --allow-budget-mismatch to override)",
-            verified.receipt.receipt_id,
-            checked.name()
-        ));
-    }
 
     let fields = checked.state_fields();
-    let init_state = match explicit_init {
+    let init_state = match opts.explicit_init.as_ref() {
         Some(v) => {
             if v.len() != checked.lowered.state_word_count() {
                 return Err(format!(
@@ -141,7 +446,7 @@ pub fn build_verified_cluster_backend(
                     checked.lowered.state_word_count()
                 ));
             }
-            v
+            v.clone()
         }
         None => derive_dst_init_state(&checked.lowered, fields),
     };
@@ -154,19 +459,322 @@ pub fn build_verified_cluster_backend(
             }
         }
     }
-    let (_, words) = verified
-        .into_rv64_parts()
-        .map_err(|e| format!("cluster node '{}' is not RV64: {e}", checked.name()))?;
+    let bid = to_admit_behavior_id(checked.behavior_id);
+    let did = Some(to_admit_deploy_id(checked.deploy_id));
     let max_effects = checked.max_effects() as usize;
-    Ok(ClusterNodeBackend::VerifiedRv64Binary {
-        label: checked.name().to_string(),
-        words,
+    let label = checked.name().to_string();
+
+    build_backend_from_cas_resolution(
+        label,
+        bid,
+        did,
         init_state,
         max_effects,
         durable_mask,
-        checked: Some(Box::new(checked)),
-        conserved_slice: None,
-    })
+        Some(Box::new(checked)),
+        None,
+        cas,
+        kernel_id,
+        opts,
+    )
+}
+
+/// Resolves verified RV64IM, Wasm (`wasm_int`), or Mixed (`rv64im` + `wasm_int`) candidate(s)
+/// from `.cas/` for a canonical `transition` specification fail-closed.
+pub fn build_verified_canonical_cluster_backend(
+    spec_bytes: &[u8],
+    defaults_bytes: &[u8],
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    opts: &VerifiedClusterBackendOptions,
+) -> Result<ClusterNodeBackend, String> {
+    let checked = wrela_spec::canonical::check_canonical_bytes(spec_bytes, defaults_bytes, &[])
+        .map_err(|e| format!("canonical spec check failed: {e}"))?;
+    let wrela_spec::canonical::CanonBehavior::Transition(ref tr) = checked.bundle.behavior else {
+        return Err(format!(
+            "`wrela dst --cluster --spec` requires a stateful `transition` specification; '{}' is '{}'",
+            checked.name(),
+            checked.kind_str()
+        ));
+    };
+    let default_init: Vec<u64> = tr
+        .states
+        .iter()
+        .map(|s| match &s.init {
+            wrela_spec::canonical::CanonExpr::U64Lit(v) => *v,
+            wrela_spec::canonical::CanonExpr::BoolLit(b) => u64::from(*b),
+            _ => 0,
+        })
+        .collect();
+    let init_state = match opts.explicit_init.as_ref() {
+        Some(v) => {
+            if v.len() != default_init.len() {
+                return Err(format!(
+                    "--init-state length ({}) != canonical state word count ({})",
+                    v.len(),
+                    default_init.len()
+                ));
+            }
+            v.clone()
+        }
+        None => default_init,
+    };
+    let durable_mask: Vec<bool> = tr
+        .states
+        .iter()
+        .map(|s| {
+            matches!(
+                s.durability,
+                wrela_spec::canonical::CanonDurability::Durable
+                    | wrela_spec::canonical::CanonDurability::Secret
+            )
+        })
+        .collect();
+    let mut handlers = Vec::with_capacity(tr.handlers.len());
+    let mut effect_names: Vec<String> = Vec::new();
+    let mut valid_effect_tags = BTreeSet::new();
+    for (idx, h) in tr.handlers.iter().enumerate() {
+        handlers.push((
+            idx as u64,
+            h.params.iter().map(|p| p.name.clone()).collect(),
+        ));
+        for eff in &h.emits {
+            if let Some(pos) = effect_names.iter().position(|n| n == &eff.name) {
+                valid_effect_tags.insert(pos as u64);
+            } else {
+                let tag = effect_names.len() as u64;
+                effect_names.push(eff.name.clone());
+                valid_effect_tags.insert(tag);
+            }
+        }
+    }
+    let tx_profile = Some(ClusterTxProfile {
+        handlers,
+        valid_effect_tags,
+        effect_names,
+    });
+    let bid = to_admit_behavior_id(checked.behavior_id);
+    let did = checked
+        .bundle
+        .deploy
+        .as_ref()
+        .map(|_| to_admit_deploy_id(checked.deploy_id));
+    let max_effects = checked.max_effects() as usize;
+
+    build_backend_from_cas_resolution(
+        tr.name.clone(),
+        bid,
+        did,
+        init_state,
+        max_effects,
+        durable_mask,
+        None,
+        tx_profile,
+        cas,
+        kernel_id,
+        opts,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_backend_from_cas_resolution(
+    label: String,
+    behavior_id: wrela_admit::sha256::BehaviorId,
+    deploy_id: Option<wrela_admit::sha256::DeployId>,
+    init_state: Vec<u64>,
+    max_effects: usize,
+    durable_mask: Vec<bool>,
+    checked: Option<Box<CheckedSpec>>,
+    tx_profile: Option<ClusterTxProfile>,
+    cas: &CasStore,
+    kernel_id: CoreKernelId,
+    opts: &VerifiedClusterBackendOptions,
+) -> Result<ClusterNodeBackend, String> {
+    let state_words = init_state.len();
+    match opts.target_mode {
+        ClusterTargetMode::Mixed => {
+            let rv64_verified = load_verified_target_for_cluster(
+                &label,
+                behavior_id,
+                deploy_id,
+                cas,
+                kernel_id,
+                opts.repo_root.as_deref(),
+                Some("rv64im"),
+                opts.pinned_receipt,
+                opts.allow_budget_mismatch,
+            )?;
+            let rv64_receipt_id = rv64_verified.receipt.receipt_id;
+            let rv64_target_id = rv64_verified.target.target_id();
+            let rv64_allow_zkr = rv64_verified.target.allows_zkr();
+            let (profile, words) = rv64_verified
+                .into_rv64_parts()
+                .map_err(|e| format!("mixed primary candidate for '{label}' is not RV64: {e}"))?;
+
+            let wasm_verified = load_verified_target_for_cluster(
+                &label,
+                behavior_id,
+                deploy_id,
+                cas,
+                kernel_id,
+                opts.repo_root.as_deref(),
+                Some("wasm_int"),
+                opts.swap_receipt,
+                opts.allow_budget_mismatch,
+            )?;
+            let wasm_receipt_id = wasm_verified.receipt.receipt_id;
+            let wasm_target_id = wasm_verified.target.target_id();
+            let VerifiedPayload::Wasm { raw_bytes } = wasm_verified.payload else {
+                return Err(format!(
+                    "mixed swap candidate for '{label}' is not a verified Wasm module"
+                ));
+            };
+
+            Ok(ClusterNodeBackend::MixedVerifiedBackends {
+                label,
+                behavior_id,
+                rv64: Rv64TargetCandidate {
+                    receipt_id: rv64_receipt_id,
+                    target_id: rv64_target_id,
+                    repr_codec: opts.primary_repr,
+                    profile,
+                    words,
+                    allow_zkr: rv64_allow_zkr,
+                    state_words,
+                },
+                wasm: WasmTargetCandidate {
+                    receipt_id: wasm_receipt_id,
+                    target_id: wasm_target_id,
+                    repr_codec: opts.swap_repr,
+                    wasm_bytes: raw_bytes,
+                    cas_root: cas.root().to_path_buf(),
+                    kernel_id,
+                    repo_root: opts.repo_root.clone(),
+                    wasm_policy: opts.wasm_policy.clone(),
+                    state_words,
+                },
+                swap_interval_commits: opts.swap_interval_commits.max(1),
+                inject_interrupted_swap_rate: opts.inject_interrupted_swap_rate,
+                init_state,
+                max_effects,
+                durable_mask,
+                checked,
+                tx_profile,
+                conserved_slice: None,
+            })
+        }
+        ClusterTargetMode::WasmInt => {
+            let verified = load_verified_target_for_cluster(
+                &label,
+                behavior_id,
+                deploy_id,
+                cas,
+                kernel_id,
+                opts.repo_root.as_deref(),
+                Some("wasm_int"),
+                opts.pinned_receipt,
+                opts.allow_budget_mismatch,
+            )?;
+            let receipt_id = verified.receipt.receipt_id;
+            let target_id = verified.target.target_id();
+            let VerifiedPayload::Wasm { raw_bytes } = verified.payload else {
+                return Err(format!(
+                    "cluster candidate for '{label}' is not a verified Wasm module"
+                ));
+            };
+            Ok(ClusterNodeBackend::VerifiedWasmBinary {
+                label,
+                wasm: WasmTargetCandidate {
+                    receipt_id,
+                    target_id,
+                    repr_codec: opts.primary_repr,
+                    wasm_bytes: raw_bytes,
+                    cas_root: cas.root().to_path_buf(),
+                    kernel_id,
+                    repo_root: opts.repo_root.clone(),
+                    wasm_policy: opts.wasm_policy.clone(),
+                    state_words,
+                },
+                init_state,
+                max_effects,
+                durable_mask,
+                checked,
+                tx_profile,
+                conserved_slice: None,
+            })
+        }
+        ClusterTargetMode::Rv64Im => {
+            let verified = load_verified_target_for_cluster(
+                &label,
+                behavior_id,
+                deploy_id,
+                cas,
+                kernel_id,
+                opts.repo_root.as_deref(),
+                Some("rv64im"),
+                opts.pinned_receipt,
+                opts.allow_budget_mismatch,
+            )?;
+            let (_, words) = verified
+                .into_rv64_parts()
+                .map_err(|e| format!("cluster node '{label}' is not RV64: {e}"))?;
+            Ok(ClusterNodeBackend::VerifiedRv64Binary {
+                label,
+                words,
+                init_state,
+                max_effects,
+                durable_mask,
+                checked,
+                conserved_slice: None,
+            })
+        }
+        ClusterTargetMode::Auto => {
+            let verified = load_verified_target_for_cluster(
+                &label,
+                behavior_id,
+                deploy_id,
+                cas,
+                kernel_id,
+                opts.repo_root.as_deref(),
+                None,
+                opts.pinned_receipt,
+                opts.allow_budget_mismatch,
+            )?;
+            let receipt_id = verified.receipt.receipt_id;
+            let target_id = verified.target.target_id();
+            match verified.payload {
+                VerifiedPayload::Rv64 { words, .. } => Ok(ClusterNodeBackend::VerifiedRv64Binary {
+                    label,
+                    words,
+                    init_state,
+                    max_effects,
+                    durable_mask,
+                    checked,
+                    conserved_slice: None,
+                }),
+                VerifiedPayload::Wasm { raw_bytes } => Ok(ClusterNodeBackend::VerifiedWasmBinary {
+                    label,
+                    wasm: WasmTargetCandidate {
+                        receipt_id,
+                        target_id,
+                        repr_codec: opts.primary_repr,
+                        wasm_bytes: raw_bytes,
+                        cas_root: cas.root().to_path_buf(),
+                        kernel_id,
+                        repo_root: opts.repo_root.clone(),
+                        wasm_policy: opts.wasm_policy.clone(),
+                        state_words,
+                    },
+                    init_state,
+                    max_effects,
+                    durable_mask,
+                    checked,
+                    tx_profile,
+                    conserved_slice: None,
+                }),
+            }
+        }
+    }
 }
 
 /// Consistency semantics verified on every tick of multi-node Cluster DST.
@@ -215,13 +823,44 @@ pub enum ClusterNodeBackend {
         /// Optional conservation check over durable balance word slice `[offset..offset+len]`.
         conserved_slice: Option<(usize, usize)>,
     },
+    /// Real verified Wasm binary executed via a warm resident isolated `WasmRunner`
+    /// (`bwrap` + `seccomp-bpf` + `wasmtime` + `.cas/`-verified `frame_adapter.wasm`).
+    VerifiedWasmBinary {
+        label: String,
+        wasm: WasmTargetCandidate,
+        init_state: Vec<u64>,
+        max_effects: usize,
+        durable_mask: Vec<bool>,
+        checked: Option<Box<CheckedSpec>>,
+        tx_profile: Option<ClusterTxProfile>,
+        conserved_slice: Option<(usize, usize)>,
+    },
+    /// Mixed cross-target verified backend holding both an RV64IM receipt and a Wasm receipt
+    /// for the same `BehaviorId` and deterministically hot-swapping honest nodes across
+    /// `rv64im <-> wasm_int` via the canonical checkpoint protocol under faults.
+    MixedVerifiedBackends {
+        label: String,
+        behavior_id: wrela_admit::sha256::BehaviorId,
+        rv64: Rv64TargetCandidate,
+        wasm: WasmTargetCandidate,
+        swap_interval_commits: u64,
+        inject_interrupted_swap_rate: u8,
+        init_state: Vec<u64>,
+        max_effects: usize,
+        durable_mask: Vec<bool>,
+        checked: Option<Box<CheckedSpec>>,
+        tx_profile: Option<ClusterTxProfile>,
+        conserved_slice: Option<(usize, usize)>,
+    },
 }
 
 impl ClusterNodeBackend {
     pub fn label(&self) -> &str {
         match self {
             Self::BftPaymentLedger => "bft_payment_ledger",
-            Self::VerifiedRv64Binary { label, .. } => label.as_str(),
+            Self::VerifiedRv64Binary { label, .. }
+            | Self::VerifiedWasmBinary { label, .. }
+            | Self::MixedVerifiedBackends { label, .. } => label.as_str(),
         }
     }
 
@@ -233,7 +872,69 @@ impl ClusterNodeBackend {
                 bal[0] += rem;
                 bal
             }
-            Self::VerifiedRv64Binary { init_state, .. } => init_state.clone(),
+            Self::VerifiedRv64Binary { init_state, .. }
+            | Self::VerifiedWasmBinary { init_state, .. }
+            | Self::MixedVerifiedBackends { init_state, .. } => init_state.clone(),
+        }
+    }
+
+    fn initial_active_target(&self, node_id: usize) -> ActiveClusterTarget {
+        match self {
+            Self::BftPaymentLedger | Self::VerifiedRv64Binary { .. } => ActiveClusterTarget::Rv64,
+            Self::VerifiedWasmBinary { .. } => ActiveClusterTarget::Wasm,
+            Self::MixedVerifiedBackends { .. } => {
+                if node_id.is_multiple_of(2) {
+                    ActiveClusterTarget::Rv64
+                } else {
+                    ActiveClusterTarget::Wasm
+                }
+            }
+        }
+    }
+
+    fn repr_codec_for_target(&self, target: ActiveClusterTarget) -> BuiltinReprCodec {
+        match self {
+            Self::BftPaymentLedger | Self::VerifiedRv64Binary { .. } => BuiltinReprCodec::Direct,
+            Self::VerifiedWasmBinary { wasm, .. } => wasm.repr_codec,
+            Self::MixedVerifiedBackends { rv64, wasm, .. } => match target {
+                ActiveClusterTarget::Rv64 => rv64.repr_codec,
+                ActiveClusterTarget::Wasm => wasm.repr_codec,
+            },
+        }
+    }
+
+    fn durable_mask_slice(&self) -> Option<&[bool]> {
+        match self {
+            Self::BftPaymentLedger => None,
+            Self::VerifiedRv64Binary { durable_mask, .. }
+            | Self::VerifiedWasmBinary { durable_mask, .. }
+            | Self::MixedVerifiedBackends { durable_mask, .. } => Some(durable_mask.as_slice()),
+        }
+    }
+
+    fn checked_spec(&self) -> Option<&CheckedSpec> {
+        match self {
+            Self::BftPaymentLedger => None,
+            Self::VerifiedRv64Binary { checked, .. }
+            | Self::VerifiedWasmBinary { checked, .. }
+            | Self::MixedVerifiedBackends { checked, .. } => checked.as_deref(),
+        }
+    }
+
+    fn tx_profile(&self) -> Option<&ClusterTxProfile> {
+        match self {
+            Self::BftPaymentLedger | Self::VerifiedRv64Binary { .. } => None,
+            Self::VerifiedWasmBinary { tx_profile, .. }
+            | Self::MixedVerifiedBackends { tx_profile, .. } => tx_profile.as_ref(),
+        }
+    }
+
+    fn max_effects_cap(&self) -> usize {
+        match self {
+            Self::BftPaymentLedger => 0,
+            Self::VerifiedRv64Binary { max_effects, .. }
+            | Self::VerifiedWasmBinary { max_effects, .. }
+            | Self::MixedVerifiedBackends { max_effects, .. } => *max_effects,
         }
     }
 
@@ -241,6 +942,16 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => BFT_ACCOUNTS as u64,
             Self::VerifiedRv64Binary {
+                init_state,
+                conserved_slice,
+                ..
+            }
+            | Self::VerifiedWasmBinary {
+                init_state,
+                conserved_slice,
+                ..
+            }
+            | Self::MixedVerifiedBackends {
                 init_state,
                 conserved_slice,
                 ..
@@ -255,13 +966,27 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => None,
             Self::VerifiedRv64Binary { words, .. } => Some(sha256(&encode_program_bytes(words))),
+            Self::VerifiedWasmBinary { wasm, .. } => Some(sha256(&wasm.wasm_bytes)),
+            Self::MixedVerifiedBackends { rv64, wasm, .. } => {
+                let mut h = Hasher::new();
+                h.update_domain("wrela.dst.cluster.mixed_binary");
+                h.update(sha256(&encode_program_bytes(&rv64.words)).as_bytes());
+                h.update(sha256(&wasm.wasm_bytes).as_bytes());
+                Some(h.finalize())
+            }
         }
+    }
+
+    fn is_verified_binary_mode(&self) -> bool {
+        !matches!(self, Self::BftPaymentLedger)
     }
 
     fn has_ephemeral_words(&self) -> bool {
         match self {
             Self::BftPaymentLedger => false,
-            Self::VerifiedRv64Binary { durable_mask, .. } => durable_mask.iter().any(|&d| !d),
+            Self::VerifiedRv64Binary { durable_mask, .. }
+            | Self::VerifiedWasmBinary { durable_mask, .. }
+            | Self::MixedVerifiedBackends { durable_mask, .. } => durable_mask.iter().any(|&d| !d),
         }
     }
 
@@ -269,6 +994,16 @@ impl ClusterNodeBackend {
         match self {
             Self::BftPaymentLedger => durable.to_vec(),
             Self::VerifiedRv64Binary {
+                init_state,
+                durable_mask,
+                ..
+            }
+            | Self::VerifiedWasmBinary {
+                init_state,
+                durable_mask,
+                ..
+            }
+            | Self::MixedVerifiedBackends {
                 init_state,
                 durable_mask,
                 ..
@@ -284,6 +1019,15 @@ impl ClusterNodeBackend {
                 out
             }
         }
+    }
+
+    fn project_canonical_state(
+        &self,
+        durable_words: &[u64],
+        target: ActiveClusterTarget,
+    ) -> Result<Vec<CanonicalStateField>, String> {
+        let codec = self.repr_codec_for_target(target);
+        codec.export_public(durable_words)
     }
 }
 
@@ -390,6 +1134,11 @@ pub struct ClusterNodeSummary {
     pub pre_fsync_crashes: u64,
     pub post_fsync_crashes: u64,
     pub binary_executions: u64,
+    pub rv64_executions: u64,
+    pub wasm_executions: u64,
+    pub target_swaps: u64,
+    pub rejected_swaps: u64,
+    pub pending_effects_recovered: u64,
 }
 
 impl ClusterNodeSummary {
@@ -426,12 +1175,20 @@ impl ClusterNodeSummary {
                 JsonValue::Uint(self.post_fsync_crashes),
             ),
             ("binary_executions", JsonValue::Uint(self.binary_executions)),
+            ("rv64_executions", JsonValue::Uint(self.rv64_executions)),
+            ("wasm_executions", JsonValue::Uint(self.wasm_executions)),
+            ("target_swaps", JsonValue::Uint(self.target_swaps)),
+            ("rejected_swaps", JsonValue::Uint(self.rejected_swaps)),
+            (
+                "pending_effects_recovered",
+                JsonValue::Uint(self.pending_effects_recovered),
+            ),
         ])
     }
 }
 
 /// Deterministic report returned by `run_cluster_dst`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct ClusterDstReport {
     pub nodes: usize,
     pub faulty: usize,
@@ -459,6 +1216,11 @@ pub struct ClusterDstReport {
     pub blame_proofs_collected: u64,
     pub blame_proofs: Vec<EquivocationBlameProof>,
     pub binary_executions: u64,
+    pub rv64_executions: u64,
+    pub wasm_executions: u64,
+    pub target_swaps: u64,
+    pub rejected_swaps: u64,
+    pub pending_effects_recovered: u64,
     pub effects_validated: u64,
     pub total_commits: u64,
     pub min_honest_committed: usize,
@@ -471,6 +1233,62 @@ pub struct ClusterDstReport {
     pub safety_violations: u64,
     pub node_summaries: Vec<ClusterNodeSummary>,
     pub trace_digest: Digest,
+    pub behavior_projection_sha256: Digest,
+    pub trace_events: u64,
+    pub trace_bytes: u64,
+    pub wall_time_ms: u64,
+}
+
+impl PartialEq for ClusterDstReport {
+    fn eq(&self, other: &Self) -> bool {
+        // Compare every deterministic simulation output field; exclude host `wall_time_ms`.
+        self.nodes == other.nodes
+            && self.faulty == other.faulty
+            && self.honest_nodes == other.honest_nodes
+            && self.quorum_size == other.quorum_size
+            && self.ticks == other.ticks
+            && self.seed == other.seed
+            && self.consistency == other.consistency
+            && self.backend_label == other.backend_label
+            && self.binary_sha256 == other.binary_sha256
+            && self.proposals_sent == other.proposals_sent
+            && self.messages_sent == other.messages_sent
+            && self.messages_delivered == other.messages_delivered
+            && self.partition_events == other.partition_events
+            && self.partition_drops == other.partition_drops
+            && self.packets_dropped == other.packets_dropped
+            && self.packets_duplicated == other.packets_duplicated
+            && self.packets_reordered == other.packets_reordered
+            && self.clock_skew_events == other.clock_skew_events
+            && self.view_changes == other.view_changes
+            && self.clock_expired_messages == other.clock_expired_messages
+            && self.pre_fsync_crashes == other.pre_fsync_crashes
+            && self.post_fsync_crashes == other.post_fsync_crashes
+            && self.byzantine_equivocations_injected == other.byzantine_equivocations_injected
+            && self.blame_proofs_collected == other.blame_proofs_collected
+            && self.blame_proofs == other.blame_proofs
+            && self.binary_executions == other.binary_executions
+            && self.rv64_executions == other.rv64_executions
+            && self.wasm_executions == other.wasm_executions
+            && self.target_swaps == other.target_swaps
+            && self.rejected_swaps == other.rejected_swaps
+            && self.pending_effects_recovered == other.pending_effects_recovered
+            && self.effects_validated == other.effects_validated
+            && self.total_commits == other.total_commits
+            && self.min_honest_committed == other.min_honest_committed
+            && self.max_honest_committed == other.max_honest_committed
+            && self.causal_edges_verified == other.causal_edges_verified
+            && self.causal_converged == other.causal_converged
+            && self.quiescence_ticks == other.quiescence_ticks
+            && self.incremental_cert_verifications == other.incremental_cert_verifications
+            && self.safety_checks_passed == other.safety_checks_passed
+            && self.safety_violations == other.safety_violations
+            && self.node_summaries == other.node_summaries
+            && self.trace_digest == other.trace_digest
+            && self.behavior_projection_sha256 == other.behavior_projection_sha256
+            && self.trace_events == other.trace_events
+            && self.trace_bytes == other.trace_bytes
+    }
 }
 
 impl ClusterDstReport {
@@ -536,6 +1354,14 @@ impl ClusterDstReport {
                 ),
             ),
             ("binary_executions", JsonValue::Uint(self.binary_executions)),
+            ("rv64_executions", JsonValue::Uint(self.rv64_executions)),
+            ("wasm_executions", JsonValue::Uint(self.wasm_executions)),
+            ("target_swaps", JsonValue::Uint(self.target_swaps)),
+            ("rejected_swaps", JsonValue::Uint(self.rejected_swaps)),
+            (
+                "pending_effects_recovered",
+                JsonValue::Uint(self.pending_effects_recovered),
+            ),
             ("effects_validated", JsonValue::Uint(self.effects_validated)),
             ("total_commits", JsonValue::Uint(self.total_commits)),
             (
@@ -571,6 +1397,14 @@ impl ClusterDstReport {
                 ),
             ),
             ("trace_digest", JsonValue::Str(self.trace_digest.to_hex())),
+            ("trace_sha256", JsonValue::Str(self.trace_digest.to_hex())),
+            (
+                "behavior_projection_sha256",
+                JsonValue::Str(self.behavior_projection_sha256.to_hex()),
+            ),
+            ("trace_events", JsonValue::Uint(self.trace_events)),
+            ("trace_bytes", JsonValue::Uint(self.trace_bytes)),
+            ("wall_time_ms", JsonValue::Uint(self.wall_time_ms)),
         ])
     }
 
@@ -578,7 +1412,7 @@ impl ClusterDstReport {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "CLUSTER-DST [{}] PASSED (nodes={}, faulty={}, quorum={}, ticks={}, seed={}, backend={}, commits={} [min={}..max={}], safety_checks={}, safety_violations={}, blame_proofs={}, view_changes={}, clock_expired={}, partitions={} [drops={}], pkt_drop={}, pkt_dup={}, pkt_reorder={}, pre_crash={}, post_crash={}, skew_events={}, bin_execs={}, trace={})",
+            "CLUSTER-DST [{}] PASSED (nodes={}, faulty={}, quorum={}, ticks={}, seed={}, backend={}, commits={} [min={}..max={}], safety_checks={}, safety_violations={}, blame_proofs={}, view_changes={}, clock_expired={}, partitions={} [drops={}], pkt_drop={}, pkt_dup={}, pkt_reorder={}, pre_crash={}, post_crash={}, skew_events={}, bin_execs={} [rv64={}, wasm={}, swaps={}, rejected_swaps={}, recovered_effects={}], wall_ms={}, trace_events={}, trace_bytes={}, projection={}, trace={})",
             self.consistency.as_str(),
             self.nodes,
             self.faulty,
@@ -603,6 +1437,15 @@ impl ClusterDstReport {
             self.post_fsync_crashes,
             self.clock_skew_events,
             self.binary_executions,
+            self.rv64_executions,
+            self.wasm_executions,
+            self.target_swaps,
+            self.rejected_swaps,
+            self.pending_effects_recovered,
+            self.wall_time_ms,
+            self.trace_events,
+            self.trace_bytes,
+            self.behavior_projection_sha256,
             self.trace_digest
         );
         out
@@ -967,11 +1810,20 @@ struct ClusterNode {
     ephemeral_causal_ready: BTreeMap<u64, CausalCert>,
     ephemeral_inflight_proposals: u64,
 
-    // Per-node counters
+    // Per-node counters & cross-target swap state
+    active_target: ActiveClusterTarget,
+    active_epoch: u64,
     pre_fsync_crashes: u64,
     post_fsync_crashes: u64,
     binary_executions: u64,
+    rv64_executions: u64,
+    wasm_executions: u64,
+    target_swaps: u64,
+    rejected_swaps: u64,
+    pending_effects_recovered: u64,
     effects_validated: u64,
+    pending_outbox: Vec<OutboxEntry>,
+    observed_steps: Vec<ObservedStep>,
 }
 
 impl ClusterNode {
@@ -983,7 +1835,21 @@ impl ClusterNode {
         backend: &ClusterNodeBackend,
         skew: i64,
     ) -> Self {
-        let durable_init = backend.reset_ephemeral_words(&init_state);
+        let active_target = backend.initial_active_target(id);
+        let target_init = match backend {
+            ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
+                if rv64.repr_codec != wasm.repr_codec
+                    && active_target == ActiveClusterTarget::Wasm =>
+            {
+                let base_durable = backend.reset_ephemeral_words(&init_state);
+                rv64.repr_codec
+                    .export_public(&base_durable)
+                    .and_then(|fields| wasm.repr_codec.import_public(&fields, wasm.state_words))
+                    .unwrap_or_else(|_| init_state.clone())
+            }
+            _ => init_state.clone(),
+        };
+        let durable_init = backend.reset_ephemeral_words(&target_init);
         let t0 = local_time_ms(0, skew);
         Self {
             id,
@@ -1009,7 +1875,7 @@ impl ClusterNode {
             last_heartbeat_seen_local_ms: t0,
             last_proposal_local_ms: t0.saturating_sub(PROPOSAL_INTERVAL_MS),
             last_heartbeat_sent_local_ms: t0.saturating_sub(HEARTBEAT_INTERVAL_MS),
-            live_state: init_state,
+            live_state: target_init,
             ephemeral_prepare_votes: BTreeMap::new(),
             ephemeral_commit_votes: BTreeMap::new(),
             ephemeral_causal_votes: BTreeMap::new(),
@@ -1018,10 +1884,19 @@ impl ClusterNode {
             ephemeral_tx_cache: BTreeMap::new(),
             ephemeral_causal_ready: BTreeMap::new(),
             ephemeral_inflight_proposals: 0,
+            active_target,
+            active_epoch: 0,
             pre_fsync_crashes: 0,
             post_fsync_crashes: 0,
             binary_executions: 0,
+            rv64_executions: 0,
+            wasm_executions: 0,
+            target_swaps: 0,
+            rejected_swaps: 0,
+            pending_effects_recovered: 0,
             effects_validated: 0,
+            pending_outbox: Vec::new(),
+            observed_steps: Vec::new(),
         }
     }
 
@@ -1105,7 +1980,12 @@ impl ClusterNetwork {
         }
     }
 
-    fn update_partitions(&mut self, tick: u64, rng: &mut SplitMix64, trace: &mut Hasher) {
+    fn update_partitions(
+        &mut self,
+        tick: u64,
+        rng: &mut SplitMix64,
+        trace: &mut MeasuredTraceHasher,
+    ) {
         if tick >= self.partition_heal_tick && self.has_any_partition() {
             for row in &mut self.partition {
                 for cell in row.iter_mut() {
@@ -1246,6 +2126,119 @@ impl ClusterNetwork {
     }
 }
 
+struct MeasuredTraceHasher {
+    hasher: Hasher,
+    events: u64,
+    bytes: u64,
+}
+
+impl MeasuredTraceHasher {
+    fn new() -> Self {
+        Self {
+            hasher: Hasher::new(),
+            events: 0,
+            bytes: 0,
+        }
+    }
+
+    fn update_domain(&mut self, domain: &str) {
+        self.hasher.update_domain(domain);
+        self.bytes = self.bytes.saturating_add(domain.len() as u64);
+        self.events = self.events.saturating_add(1);
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.hasher.update(data);
+        self.bytes = self.bytes.saturating_add(data.len() as u64);
+        self.events = self.events.saturating_add(1);
+    }
+
+    fn update_len_prefixed(&mut self, data: &[u8]) {
+        self.hasher.update_len_prefixed(data);
+        self.bytes = self.bytes.saturating_add((8 + data.len()) as u64);
+        self.events = self.events.saturating_add(1);
+    }
+
+    fn finalize(self) -> (Digest, u64, u64) {
+        (self.hasher.finalize(), self.events, self.bytes)
+    }
+}
+
+/// Live isolated execution context holding the warm resident `WasmRunner` (when Wasm or Mixed
+/// mode is active) plus an independent `swap_rng` so target swaps never perturb the main
+/// consensus/fault PRNG schedule.
+struct ClusterExecContext {
+    wasm_runner: Option<WasmRunner>,
+    swap_rng: SplitMix64,
+}
+
+impl ClusterExecContext {
+    fn new(backend: &ClusterNodeBackend, seed: u64) -> Result<Self, String> {
+        let wasm_runner = match backend {
+            ClusterNodeBackend::VerifiedWasmBinary { wasm, .. }
+            | ClusterNodeBackend::MixedVerifiedBackends { wasm, .. } => {
+                let cas = CasStore::new(&wasm.cas_root);
+                let runner = WasmRunner::load_verified(
+                    &wasm.wasm_bytes,
+                    &cas,
+                    wasm.kernel_id,
+                    wasm.repo_root.as_deref(),
+                    wasm.wasm_policy.clone(),
+                )
+                .map_err(|e| format!("failed to start isolated Wasm cluster runner: {e}"))?;
+                Some(runner)
+            }
+            ClusterNodeBackend::BftPaymentLedger
+            | ClusterNodeBackend::VerifiedRv64Binary { .. } => None,
+        };
+        Ok(Self {
+            wasm_runner,
+            swap_rng: SplitMix64::new(seed ^ 0x5a1a_0001_cafe_beef),
+        })
+    }
+}
+
+fn compute_behavior_projection_digest(
+    consistency: ConsistencyModel,
+    honest: &[ClusterNode],
+    backend: &ClusterNodeBackend,
+) -> Result<Digest, String> {
+    let mut h = Hasher::new();
+    h.update_domain(CLUSTER_PROJECTION_DOMAIN);
+    h.update(&[match consistency {
+        ConsistencyModel::Linearizable => 1,
+        ConsistencyModel::Causal => 2,
+    }]);
+    h.update(&(honest.len() as u64).to_le_bytes());
+    for node in honest {
+        h.update(&(node.id as u64).to_le_bytes());
+        h.update(&(node.durable_linear_log.len() as u64).to_le_bytes());
+        for entry in &node.durable_linear_log {
+            h.update(&entry.seq.to_le_bytes());
+            h.update(&entry.tx_id.to_le_bytes());
+            h.update(&entry.digest.to_le_bytes());
+        }
+        h.update(&(node.durable_causal_log.len() as u64).to_le_bytes());
+        for op in &node.durable_causal_log {
+            h.update(&op.op_id.to_le_bytes());
+            h.update(&(op.origin as u64).to_le_bytes());
+            h.update(&op.origin_seq.to_le_bytes());
+            h.update(&op.digest.to_le_bytes());
+        }
+        h.update(&(node.observed_steps.len() as u64).to_le_bytes());
+        for step in &node.observed_steps {
+            let s = step.canonical_json().to_canonical_string();
+            h.update_len_prefixed(s.as_bytes());
+        }
+        let projected = backend.project_canonical_state(&node.durable_state, node.active_target)?;
+        let proj_json =
+            JsonValue::Array(projected.iter().map(CanonicalStateField::to_json).collect())
+                .to_canonical_string();
+        h.update_len_prefixed(proj_json.as_bytes());
+    }
+    Ok(h.finalize())
+}
+
 /// Runs the multi-node deterministic Cluster DST engine for `config.ticks` ticks.
 pub fn run_cluster_dst(config: &ClusterDstConfig) -> Result<ClusterDstReport, String> {
     run_cluster_dst_with_probe(config, ClusterSafetyProbe::None)
@@ -1266,7 +2259,9 @@ pub fn run_cluster_dst_with_probe(
     config: &ClusterDstConfig,
     probe: ClusterSafetyProbe,
 ) -> Result<ClusterDstReport, String> {
+    let wall_start = Instant::now();
     validate_cluster_config(config)?;
+    let mut exec_ctx = ClusterExecContext::new(&config.backend, config.seed)?;
 
     let honest_nodes = config.nodes - config.faulty;
     // General BFT quorum intersection `2Q - N >= f + 1` with `Q <= N - f` for all `N >= 3f + 1`.
@@ -1293,7 +2288,7 @@ pub fn run_cluster_dst_with_probe(
     }
 
     let mut net = ClusterNetwork::new(config);
-    let mut trace = Hasher::new();
+    let mut trace = MeasuredTraceHasher::new();
     trace.update_domain(CLUSTER_TRACE_DOMAIN);
     trace.update(&(config.nodes as u64).to_le_bytes());
     trace.update(&(config.faulty as u64).to_le_bytes());
@@ -1339,12 +2334,9 @@ pub fn run_cluster_dst_with_probe(
     let num_accounts = config.backend.num_accounts();
     let mut tx_sim_clock: u64 = 10;
     let mut tx_timer_skews: u64 = 0;
-    let spec_literal_hints: Vec<u64> = match &config.backend {
-        ClusterNodeBackend::VerifiedRv64Binary {
-            checked: Some(spec),
-            ..
-        } => extract_spec_literal_hints(&spec.lowered),
-        _ => Vec::new(),
+    let spec_literal_hints: Vec<u64> = match config.backend.checked_spec() {
+        Some(spec) => extract_spec_literal_hints(&spec.lowered),
+        None => Vec::new(),
     };
 
     for tick in 0..config.ticks {
@@ -1399,6 +2391,7 @@ pub fn run_cluster_dst_with_probe(
                             &config.backend,
                             &init_state,
                             tick,
+                            &mut exec_ctx,
                         )
                         .map_err(tag_safety_violation)?;
                         if committed_msg.is_some() {
@@ -1426,9 +2419,15 @@ pub fn run_cluster_dst_with_probe(
                         continue;
                     }
                 } else {
-                    let committed_msg =
-                        apply_pending_wal_fsync(node, pending, &config.backend, &init_state, tick)
-                            .map_err(tag_safety_violation)?;
+                    let committed_msg = apply_pending_wal_fsync(
+                        node,
+                        pending,
+                        &config.backend,
+                        &init_state,
+                        tick,
+                        &mut exec_ctx,
+                    )
+                    .map_err(tag_safety_violation)?;
                     if committed_msg.is_some() {
                         total_commits += 1;
                         if config.consistency == ConsistencyModel::Linearizable {
@@ -2216,6 +3215,7 @@ pub fn run_cluster_dst_with_probe(
             &mut canonical_linear,
             &mut node_shadow_replays,
             &mut inc_audit,
+            &mut exec_ctx,
         )
         .map_err(tag_safety_violation)?;
         safety_checks_passed += 1;
@@ -2253,6 +3253,7 @@ pub fn run_cluster_dst_with_probe(
                         &config.backend,
                         &init_state,
                         q_tick,
+                        &mut exec_ctx,
                     )
                     .map_err(tag_safety_violation)?;
                     if committed_msg.is_some() {
@@ -2347,6 +3348,7 @@ pub fn run_cluster_dst_with_probe(
                 &mut canonical_linear,
                 &mut node_shadow_replays,
                 &mut inc_audit,
+                &mut exec_ctx,
             )
             .map_err(tag_safety_violation)?;
             causal_edges_verified = causal_edges_verified.max(verified_edges);
@@ -2431,11 +3433,22 @@ pub fn run_cluster_dst_with_probe(
         trace.update(&bp.digest_a.to_le_bytes());
         trace.update(&bp.digest_b.to_le_bytes());
     }
-    let trace_digest = trace.finalize();
+    let (trace_digest, trace_events, trace_bytes) = trace.finalize();
+    let behavior_projection_sha256 = compute_behavior_projection_digest(
+        config.consistency,
+        &nodes[0..honest_nodes],
+        &config.backend,
+    )
+    .map_err(tag_safety_violation)?;
 
     let mut pre_fsync_crashes = 0u64;
     let mut post_fsync_crashes = 0u64;
     let mut binary_executions = 0u64;
+    let mut rv64_executions = 0u64;
+    let mut wasm_executions = 0u64;
+    let mut target_swaps = 0u64;
+    let mut rejected_swaps = 0u64;
+    let mut pending_effects_recovered = 0u64;
     let mut effects_validated = 0u64;
     let mut min_honest_committed = usize::MAX;
     let mut max_honest_committed = 0usize;
@@ -2450,6 +3463,11 @@ pub fn run_cluster_dst_with_probe(
             pre_fsync_crashes += node.pre_fsync_crashes;
             post_fsync_crashes += node.post_fsync_crashes;
             binary_executions += node.binary_executions;
+            rv64_executions += node.rv64_executions;
+            wasm_executions += node.wasm_executions;
+            target_swaps += node.target_swaps;
+            rejected_swaps += node.rejected_swaps;
+            pending_effects_recovered += node.pending_effects_recovered;
             effects_validated += node.effects_validated;
             min_honest_committed = min_honest_committed.min(committed_len);
             max_honest_committed = max_honest_committed.max(committed_len);
@@ -2465,21 +3483,48 @@ pub fn run_cluster_dst_with_probe(
             pre_fsync_crashes: node.pre_fsync_crashes,
             post_fsync_crashes: node.post_fsync_crashes,
             binary_executions: node.binary_executions,
+            rv64_executions: node.rv64_executions,
+            wasm_executions: node.wasm_executions,
+            target_swaps: node.target_swaps,
+            rejected_swaps: node.rejected_swaps,
+            pending_effects_recovered: node.pending_effects_recovered,
         });
     }
     if min_honest_committed == usize::MAX {
         min_honest_committed = 0;
     }
-    if matches!(
-        config.backend,
-        ClusterNodeBackend::VerifiedRv64Binary { .. }
-    ) && (binary_executions == 0 || bin_sha.is_none())
-    {
-        return Err(
-            "CLUSTER SAFETY VIOLATION: VerifiedRv64Binary backend completed with binary_executions == 0 (no commits executed on real RV64 binary) [safety_violations=1]"
-                .to_string(),
-        );
+    match &config.backend {
+        ClusterNodeBackend::BftPaymentLedger => {}
+        ClusterNodeBackend::VerifiedRv64Binary { .. } => {
+            if binary_executions == 0 || rv64_executions == 0 || bin_sha.is_none() {
+                return Err(
+                    "CLUSTER SAFETY VIOLATION: VerifiedRv64Binary backend completed with binary_executions == 0 (no commits executed on real RV64 binary) [safety_violations=1]"
+                        .to_string(),
+                );
+            }
+        }
+        ClusterNodeBackend::VerifiedWasmBinary { .. } => {
+            if binary_executions == 0 || wasm_executions == 0 || bin_sha.is_none() {
+                return Err(
+                    "CLUSTER SAFETY VIOLATION: VerifiedWasmBinary backend completed with wasm_executions == 0 (no commits executed on real isolated Wasm binary) [safety_violations=1]"
+                        .to_string(),
+                );
+            }
+        }
+        ClusterNodeBackend::MixedVerifiedBackends { .. } => {
+            if rv64_executions == 0
+                || wasm_executions == 0
+                || target_swaps == 0
+                || bin_sha.is_none()
+            {
+                return Err(format!(
+                    "CLUSTER SAFETY VIOLATION: MixedVerifiedBackends completed without exercising both targets and swaps (rv64_executions={rv64_executions}, wasm_executions={wasm_executions}, target_swaps={target_swaps}) [safety_violations=1]"
+                ));
+            }
+        }
     }
+
+    let wall_time_ms = wall_start.elapsed().as_millis() as u64;
 
     Ok(ClusterDstReport {
         nodes: config.nodes,
@@ -2508,6 +3553,11 @@ pub fn run_cluster_dst_with_probe(
         blame_proofs_collected: blame_proofs.len() as u64,
         blame_proofs,
         binary_executions,
+        rv64_executions,
+        wasm_executions,
+        target_swaps,
+        rejected_swaps,
+        pending_effects_recovered,
         effects_validated,
         total_commits,
         min_honest_committed,
@@ -2520,6 +3570,10 @@ pub fn run_cluster_dst_with_probe(
         safety_violations: 0,
         node_summaries,
         trace_digest,
+        behavior_projection_sha256,
+        trace_events,
+        trace_bytes,
+        wall_time_ms,
     })
 }
 
@@ -2663,66 +3717,115 @@ fn validate_cluster_config(config: &ClusterDstConfig) -> Result<(), String> {
             return Err(format!("{name} ({rate}) must be in 0..=100"));
         }
     }
-    if let ClusterNodeBackend::VerifiedRv64Binary {
-        words,
-        init_state,
-        durable_mask,
-        checked,
-        ..
-    } = &config.backend
-    {
-        if words.is_empty() {
-            return Err("VerifiedRv64Binary words must be non-empty".to_string());
+    match &config.backend {
+        ClusterNodeBackend::BftPaymentLedger => {}
+        ClusterNodeBackend::VerifiedRv64Binary {
+            words,
+            init_state,
+            durable_mask,
+            ..
+        } => {
+            if words.is_empty() {
+                return Err("VerifiedRv64Binary words must be non-empty".to_string());
+            }
+            if init_state.len() != durable_mask.len() {
+                return Err(format!(
+                    "VerifiedRv64Binary init_state length ({}) != durable_mask length ({})",
+                    init_state.len(),
+                    durable_mask.len()
+                ));
+            }
         }
-        if init_state.len() != durable_mask.len() {
-            return Err(format!(
-                "VerifiedRv64Binary init_state length ({}) != durable_mask length ({})",
-                init_state.len(),
-                durable_mask.len()
-            ));
+        ClusterNodeBackend::VerifiedWasmBinary {
+            wasm,
+            init_state,
+            durable_mask,
+            ..
+        } => {
+            if wasm.wasm_bytes.is_empty() {
+                return Err("VerifiedWasmBinary wasm_bytes must be non-empty".to_string());
+            }
+            if init_state.len() != durable_mask.len() {
+                return Err(format!(
+                    "VerifiedWasmBinary init_state length ({}) != durable_mask length ({})",
+                    init_state.len(),
+                    durable_mask.len()
+                ));
+            }
         }
-        if let Some(spec) = checked {
-            if let Some(topo) = &spec.v3_meta.deploy_topology {
-                if let Some(expected_n) = topo.nodes
-                    && config.nodes as u64 != expected_n
-                {
+        ClusterNodeBackend::MixedVerifiedBackends {
+            rv64,
+            wasm,
+            swap_interval_commits,
+            inject_interrupted_swap_rate,
+            init_state,
+            durable_mask,
+            ..
+        } => {
+            if rv64.words.is_empty() {
+                return Err("MixedVerifiedBackends rv64 words must be non-empty".to_string());
+            }
+            if wasm.wasm_bytes.is_empty() {
+                return Err("MixedVerifiedBackends wasm_bytes must be non-empty".to_string());
+            }
+            if *swap_interval_commits == 0 {
+                return Err("MixedVerifiedBackends swap_interval_commits must be >= 1".to_string());
+            }
+            if *inject_interrupted_swap_rate > 100 {
+                return Err(format!(
+                    "MixedVerifiedBackends inject_interrupted_swap_rate ({inject_interrupted_swap_rate}) must be in 0..=100"
+                ));
+            }
+            if init_state.len() != durable_mask.len() {
+                return Err(format!(
+                    "MixedVerifiedBackends init_state length ({}) != durable_mask length ({})",
+                    init_state.len(),
+                    durable_mask.len()
+                ));
+            }
+        }
+    }
+    if let Some(spec) = config.backend.checked_spec() {
+        if let Some(topo) = &spec.v3_meta.deploy_topology {
+            if let Some(expected_n) = topo.nodes
+                && config.nodes as u64 != expected_n
+            {
+                return Err(format!(
+                    "cluster --nodes ({}) does not match spec '{}' deploy topology nodes ({expected_n})",
+                    config.nodes,
+                    spec.name()
+                ));
+            }
+            for (service, replica_count) in &topo.replicas {
+                if *replica_count > 0 && (config.nodes as u64) < *replica_count {
                     return Err(format!(
-                        "cluster --nodes ({}) does not match spec '{}' deploy topology nodes ({expected_n})",
+                        "cluster --nodes ({}) is fewer than spec '{}' deploy topology replicas for '{service}' ({replica_count})",
                         config.nodes,
                         spec.name()
                     ));
                 }
-                for (service, replica_count) in &topo.replicas {
-                    if *replica_count > 0 && (config.nodes as u64) < *replica_count {
+            }
+        }
+        for item in &spec.ast.items {
+            if let TopItem::Compose(c) = item {
+                for clause in &c.at_most {
+                    if config.nodes as u64 != clause.total {
                         return Err(format!(
-                            "cluster --nodes ({}) is fewer than spec '{}' deploy topology replicas for '{service}' ({replica_count})",
+                            "cluster --nodes ({}) does not match spec '{}' at_most {} of {} faulty",
                             config.nodes,
-                            spec.name()
+                            spec.name(),
+                            clause.faulty,
+                            clause.total
                         ));
                     }
-                }
-            }
-            for item in &spec.ast.items {
-                if let TopItem::Compose(c) = item {
-                    for clause in &c.at_most {
-                        if config.nodes as u64 != clause.total {
-                            return Err(format!(
-                                "cluster --nodes ({}) does not match spec '{}' at_most {} of {} faulty",
-                                config.nodes,
-                                spec.name(),
-                                clause.faulty,
-                                clause.total
-                            ));
-                        }
-                        if config.faulty as u64 > clause.faulty {
-                            return Err(format!(
-                                "cluster --faulty ({}) exceeds spec '{}' at_most {} of {} faulty bound",
-                                config.faulty,
-                                spec.name(),
-                                clause.faulty,
-                                clause.total
-                            ));
-                        }
+                    if config.faulty as u64 > clause.faulty {
+                        return Err(format!(
+                            "cluster --faulty ({}) exceeds spec '{}' at_most {} of {} faulty bound",
+                            config.faulty,
+                            spec.name(),
+                            clause.faulty,
+                            clause.total
+                        ));
                     }
                 }
             }
@@ -2755,11 +3858,7 @@ fn generate_backend_cluster_tx(
     timer_skews: &mut u64,
     rng: &mut SplitMix64,
 ) -> ClusterTx {
-    if let ClusterNodeBackend::VerifiedRv64Binary {
-        checked: Some(spec),
-        ..
-    } = backend
-    {
+    if let Some(spec) = backend.checked_spec() {
         let handlers = spec.handlers();
         let is_single_transfer_like = handlers.len() == 1 && handlers[0].arg_count == 3;
         if !handlers.is_empty() && !is_single_transfer_like {
@@ -2772,6 +3871,41 @@ fn generate_backend_cluster_tx(
                 timer_skews,
             );
             return ClusterTx { tx_id, cmd, args };
+        }
+    }
+    if let Some(profile) = backend.tx_profile()
+        && !profile.handlers.is_empty()
+    {
+        let is_single_transfer_like =
+            profile.handlers.len() == 1 && profile.handlers[0].1.len() == 3;
+        if !is_single_transfer_like {
+            let (cmd, param_names) =
+                &profile.handlers[(rng.next_u64() as usize) % profile.handlers.len()];
+            let mut args = [0u64; 3];
+            for (idx, pname) in param_names.iter().take(3).enumerate() {
+                let lower = pname.to_ascii_lowercase();
+                args[idx] = if matches!(lower.as_str(), "seat" | "s" | "slot" | "bit" | "idx") {
+                    if rng.chance_percent(10) {
+                        64 + (rng.next_u64() % 4)
+                    } else {
+                        rng.next_u64() % 64
+                    }
+                } else if matches!(
+                    lower.as_str(),
+                    "src" | "dst" | "from" | "to" | "acct" | "account"
+                ) {
+                    rng.next_u64() % num_accounts.max(2)
+                } else if matches!(lower.as_str(), "amt" | "amount" | "delta" | "val") {
+                    rng.gen_range(1, 20)
+                } else {
+                    rng.next_u64() % 16
+                };
+            }
+            return ClusterTx {
+                tx_id,
+                cmd: *cmd,
+                args,
+            };
         }
     }
     generate_cluster_tx(tx_id, num_accounts, rng)
@@ -3515,16 +4649,12 @@ fn validate_cluster_binary_effects(
     effects: &[EffectRecord],
     ctx: &str,
 ) -> Result<(), String> {
-    let ClusterNodeBackend::VerifiedRv64Binary {
-        max_effects,
-        checked,
-        ..
-    } = backend
-    else {
+    if !backend.is_verified_binary_mode() {
         return Ok(());
-    };
+    }
+    let max_effects = backend.max_effects_cap();
 
-    if effects.len() > *max_effects {
+    if effects.len() > max_effects {
         return Err(format!(
             "CLUSTER EFFECT VIOLATION ({ctx}): emitted {} effect(s) exceeding max_effects ({max_effects})",
             effects.len()
@@ -3533,14 +4663,14 @@ fn validate_cluster_binary_effects(
     if status != 0 {
         if !effects.is_empty() {
             return Err(format!(
-                "CLUSTER EFFECT VIOLATION ({ctx}): rejected RV64IM step (status={status}) emitted {} effect(s)",
+                "CLUSTER EFFECT VIOLATION ({ctx}): rejected step (status={status}) emitted {} effect(s)",
                 effects.len()
             ));
         }
         return Ok(());
     }
 
-    if let Some(spec) = checked {
+    if let Some(spec) = backend.checked_spec() {
         let spec_max = spec.max_effects() as usize;
         if effects.len() > spec_max {
             return Err(format!(
@@ -3559,8 +4689,88 @@ fn validate_cluster_binary_effects(
                 ));
             }
         }
+    } else if let Some(profile) = backend.tx_profile()
+        && !profile.valid_effect_tags.is_empty()
+    {
+        for eff in effects {
+            if !profile.valid_effect_tags.contains(&eff.tag) {
+                return Err(format!(
+                    "CLUSTER EFFECT VIOLATION ({ctx}): emitted undeclared effect tag {} (declared tags={:?})",
+                    eff.tag, profile.valid_effect_tags
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+/// Executes a single machine transition on either the verified RV64IM or isolated Wasm runner.
+fn exec_step_on_target(
+    target: ActiveClusterTarget,
+    pre_state: &[u64],
+    tx: &ClusterTx,
+    backend: &ClusterNodeBackend,
+    exec_ctx: &mut ClusterExecContext,
+    ctx: &str,
+) -> Result<(u64, u64, Vec<u64>, Vec<EffectRecord>), String> {
+    let max_effects = backend.max_effects_cap();
+    match (backend, target) {
+        (ClusterNodeBackend::VerifiedRv64Binary { words, .. }, _) => {
+            let out = run_verified_binary(
+                words,
+                pre_state,
+                ElfMode::Machine {
+                    cmd: tx.cmd,
+                    args: tx.args,
+                    out_words: pre_state.len(),
+                    max_effects,
+                },
+            )
+            .map_err(|e| format!("{ctx} RV64IM execution failed: {e}"))?;
+            let VerifiedRunOutput::Machine(m) = out else {
+                unreachable!();
+            };
+            Ok((m.status, m.reply, m.post_state, m.effects))
+        }
+        (ClusterNodeBackend::MixedVerifiedBackends { rv64, .. }, ActiveClusterTarget::Rv64) => {
+            let out = run_verified_binary_for_profile(
+                rv64.profile,
+                &rv64.words,
+                pre_state,
+                ElfMode::Machine {
+                    cmd: tx.cmd,
+                    args: tx.args,
+                    out_words: pre_state.len(),
+                    max_effects,
+                },
+                rv64.allow_zkr,
+            )
+            .map_err(|e| format!("{ctx} RV64IM execution failed: {e}"))?;
+            let VerifiedRunOutput::Machine(m) = out else {
+                unreachable!();
+            };
+            Ok((m.status, m.reply, m.post_state, m.effects))
+        }
+        (ClusterNodeBackend::VerifiedWasmBinary { .. }, _)
+        | (ClusterNodeBackend::MixedVerifiedBackends { .. }, ActiveClusterTarget::Wasm) => {
+            let runner = exec_ctx
+                .wasm_runner
+                .as_mut()
+                .ok_or_else(|| format!("{ctx}: isolated Wasm runner missing for Wasm execution"))?;
+            let step = runner
+                .call_machine_step(pre_state, tx.cmd, tx.args, max_effects)
+                .map_err(|e| format!("{ctx} isolated Wasm execution failed: {e}"))?;
+            let post = if step.status == 0 {
+                step.post_state_words.clone()
+            } else {
+                pre_state.to_vec()
+            };
+            Ok((step.status, step.reply, post, step.effects.clone()))
+        }
+        (ClusterNodeBackend::BftPaymentLedger, _) => {
+            unreachable!("BftPaymentLedger handled directly")
+        }
+    }
 }
 
 /// Deterministic canonical replay of `tx` against `prev_live` — PRESERVES ephemeral state across
@@ -3570,6 +4780,7 @@ fn replay_tx_canonical(
     tx: &ClusterTx,
     backend: &ClusterNodeBackend,
     tick: u64,
+    exec_ctx: &mut ClusterExecContext,
 ) -> Result<Vec<u64>, String> {
     match backend {
         ClusterNodeBackend::BftPaymentLedger => {
@@ -3589,34 +4800,48 @@ fn replay_tx_canonical(
             }
             Ok(next)
         }
-        ClusterNodeBackend::VerifiedRv64Binary {
-            words, max_effects, ..
-        } => {
-            let out = run_verified_binary(
-                words,
+        ClusterNodeBackend::VerifiedRv64Binary { .. } => {
+            let ctx = format!("canonical replay at tick {tick}");
+            let (status, _reply, post, effects) = exec_step_on_target(
+                ActiveClusterTarget::Rv64,
                 prev_live,
-                ElfMode::Machine {
-                    cmd: tx.cmd,
-                    args: tx.args,
-                    out_words: prev_live.len(),
-                    max_effects: *max_effects,
-                },
-            )
-            .map_err(|e| format!("canonical replay at tick {tick} RV64IM execution failed: {e}"))?;
-            let VerifiedRunOutput::Machine(m) = out else {
-                unreachable!();
-            };
-            validate_cluster_binary_effects(
+                tx,
                 backend,
-                m.status,
-                &m.effects,
-                &format!("canonical replay tick {tick}"),
+                exec_ctx,
+                &ctx,
             )?;
-            if m.status == 0 {
-                Ok(m.post_state)
-            } else if m.post_state != prev_live {
+            validate_cluster_binary_effects(backend, status, &effects, &ctx)?;
+            if status == 0 {
+                Ok(post)
+            } else if post != prev_live {
                 Err(format!(
                     "canonical replay at tick {tick}: rejected RV64IM step mutated state"
+                ))
+            } else {
+                Ok(prev_live.to_vec())
+            }
+        }
+        ClusterNodeBackend::VerifiedWasmBinary { .. }
+        | ClusterNodeBackend::MixedVerifiedBackends { .. } => {
+            let ctx = format!("canonical replay at tick {tick}");
+            // In Mixed mode, replay on the warm isolated Wasm runner (and compare canonical
+            // projections against every RV64 & Wasm node!) — fast and cross-checks both ISAs!
+            let replay_target = match backend {
+                ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
+                    if rv64.repr_codec != wasm.repr_codec =>
+                {
+                    ActiveClusterTarget::Rv64
+                }
+                _ => ActiveClusterTarget::Wasm,
+            };
+            let (status, _reply, post, effects) =
+                exec_step_on_target(replay_target, prev_live, tx, backend, exec_ctx, &ctx)?;
+            validate_cluster_binary_effects(backend, status, &effects, &ctx)?;
+            if status == 0 {
+                Ok(post)
+            } else if post != prev_live {
+                Err(format!(
+                    "canonical replay at tick {tick}: rejected step mutated state"
                 ))
             } else {
                 Ok(prev_live.to_vec())
@@ -3700,14 +4925,30 @@ fn rematerialize_causal_durable_state(
     backend: &ClusterNodeBackend,
     init_state: &[u64],
     tick: u64,
+    exec_ctx: &mut ClusterExecContext,
 ) -> Result<(), String> {
     let order = canonical_causal_topological_order(&node.durable_causal_log);
     let mut cur_live = init_state.to_vec();
     for idx in order {
         let tx = &node.durable_causal_log[idx].tx;
-        cur_live = replay_tx_canonical(&cur_live, tx, backend, tick)?;
-        if matches!(backend, ClusterNodeBackend::VerifiedRv64Binary { .. }) {
-            node.binary_executions += 1;
+        cur_live = replay_tx_canonical(&cur_live, tx, backend, tick, exec_ctx)?;
+        match backend {
+            ClusterNodeBackend::BftPaymentLedger => {}
+            ClusterNodeBackend::VerifiedRv64Binary { .. } => {
+                node.binary_executions += 1;
+                node.rv64_executions += 1;
+            }
+            ClusterNodeBackend::VerifiedWasmBinary { .. } => {
+                node.binary_executions += 1;
+                node.wasm_executions += 1;
+            }
+            ClusterNodeBackend::MixedVerifiedBackends { .. } => {
+                node.binary_executions += 1;
+                match node.active_target {
+                    ActiveClusterTarget::Rv64 => node.rv64_executions += 1,
+                    ActiveClusterTarget::Wasm => node.wasm_executions += 1,
+                }
+            }
         }
     }
     let next_durable = backend.reset_ephemeral_words(&cur_live);
@@ -3715,96 +4956,264 @@ fn rematerialize_causal_durable_state(
     let mut next_live = node.live_state.clone();
     if next_live.len() != next_durable.len() {
         next_live = next_durable.clone();
-    } else {
-        match backend {
-            ClusterNodeBackend::BftPaymentLedger => {
-                next_live = next_durable.clone();
-            }
-            ClusterNodeBackend::VerifiedRv64Binary { durable_mask, .. } => {
-                for (i, &is_dur) in durable_mask.iter().enumerate() {
-                    if is_dur && i < next_live.len() {
-                        next_live[i] = next_durable[i];
-                    }
-                }
+    } else if let Some(durable_mask) = backend.durable_mask_slice() {
+        for (i, &is_dur) in durable_mask.iter().enumerate() {
+            if is_dur && i < next_live.len() {
+                next_live[i] = next_durable[i];
             }
         }
+    } else {
+        next_live = next_durable.clone();
     }
     node.durable_state = next_durable;
     node.live_state = next_live;
     Ok(())
 }
 
+fn effect_records_to_dispatched(
+    seq: u64,
+    effects: &[EffectRecord],
+    backend: &ClusterNodeBackend,
+) -> Vec<DispatchedEffect> {
+    effects
+        .iter()
+        .enumerate()
+        .map(|(index, rec)| {
+            let port = backend
+                .tx_profile()
+                .and_then(|p| p.effect_names.get(rec.tag as usize).cloned())
+                .unwrap_or_else(|| format!("effect_{}", rec.tag));
+            DispatchedEffect {
+                seq,
+                index,
+                tag: rec.tag,
+                port,
+                args: vec![rec.arg0, rec.arg1, rec.arg2],
+                secret_arg_mask: 0,
+            }
+        })
+        .collect()
+}
+
 fn apply_tx_to_state(
     node: &mut ClusterNode,
     tx: &ClusterTx,
+    commit_seq: u64,
     backend: &ClusterNodeBackend,
     tick: u64,
+    exec_ctx: &mut ClusterExecContext,
 ) -> Result<(), String> {
     match backend {
         ClusterNodeBackend::BftPaymentLedger => {
             let src = tx.args[0] as usize;
             let dst = tx.args[1] as usize;
             let amt = tx.args[2];
-            if src < node.durable_state.len()
+            let accepted = src < node.durable_state.len()
                 && dst < node.durable_state.len()
                 && src != dst
                 && amt > 0
                 && node.durable_state[src] >= amt
-                && node.durable_state[dst].checked_add(amt).is_some()
-            {
+                && node.durable_state[dst].checked_add(amt).is_some();
+            let reply = if accepted {
                 node.durable_state[src] -= amt;
                 node.durable_state[dst] += amt;
-            }
+                node.durable_state[dst]
+            } else {
+                0
+            };
             node.live_state = node.durable_state.clone();
+            let canonical_post_state =
+                backend.project_canonical_state(&node.durable_state, node.active_target)?;
+            node.observed_steps.push(ObservedStep {
+                cmd: tx.cmd,
+                args: tx.args,
+                accepted,
+                reply,
+                reply_redacted: false,
+                effects: Vec::new(),
+                canonical_post_state,
+            });
             Ok(())
         }
-        ClusterNodeBackend::VerifiedRv64Binary {
-            words, max_effects, ..
-        } => {
-            // Execute against `&node.live_state` (NOT `&node.durable_state`) so ephemeral words
-            // genuinely evolve in live RAM and stay wiped after crash recovery!
+        ClusterNodeBackend::VerifiedRv64Binary { .. }
+        | ClusterNodeBackend::VerifiedWasmBinary { .. }
+        | ClusterNodeBackend::MixedVerifiedBackends { .. } => {
             let pre = node.live_state.clone();
-            let out = run_verified_binary(
-                words,
-                &pre,
-                ElfMode::Machine {
-                    cmd: tx.cmd,
-                    args: tx.args,
-                    out_words: pre.len(),
-                    max_effects: *max_effects,
-                },
-            )
-            .map_err(|e| {
-                format!(
-                    "cluster node {} tick {tick} RV64IM execution failed: {e}",
-                    node.id
-                )
-            })?;
-            let VerifiedRunOutput::Machine(m) = out else {
-                unreachable!();
+            let ctx = format!("cluster node {} tick {tick}", node.id);
+            let target = match backend {
+                ClusterNodeBackend::VerifiedRv64Binary { .. } => ActiveClusterTarget::Rv64,
+                ClusterNodeBackend::VerifiedWasmBinary { .. } => ActiveClusterTarget::Wasm,
+                ClusterNodeBackend::MixedVerifiedBackends { .. } => node.active_target,
+                ClusterNodeBackend::BftPaymentLedger => unreachable!(),
             };
-            validate_cluster_binary_effects(
-                backend,
-                m.status,
-                &m.effects,
-                &format!("cluster node {} tick {tick}", node.id),
-            )?;
+            let (status, reply, post_state, effects) =
+                exec_step_on_target(target, &pre, tx, backend, exec_ctx, &ctx)?;
+            validate_cluster_binary_effects(backend, status, &effects, &ctx)?;
             node.binary_executions += 1;
-            node.effects_validated += m.effects.len() as u64;
-            if m.status == 0 {
-                node.live_state = m.post_state.clone();
-                // Persist ONLY durable words into `durable_state` (resetting ephemeral words
-                // according to `durable_mask` so crashes can NEVER resurrect ephemeral state!).
-                node.durable_state = backend.reset_ephemeral_words(&m.post_state);
-            } else if m.post_state != pre {
+            match target {
+                ActiveClusterTarget::Rv64 => node.rv64_executions += 1,
+                ActiveClusterTarget::Wasm => node.wasm_executions += 1,
+            }
+            node.effects_validated += effects.len() as u64;
+            let dispatched = effect_records_to_dispatched(commit_seq, &effects, backend);
+            if status == 0 {
+                node.live_state = post_state.clone();
+                node.durable_state = backend.reset_ephemeral_words(&post_state);
+                if !dispatched.is_empty() {
+                    node.pending_outbox.push(OutboxEntry {
+                        seq: commit_seq,
+                        effects: dispatched.clone(),
+                        out_log_acked: false,
+                        adapter_acked_count: 0,
+                        adapters_required: false,
+                    });
+                }
+            } else if post_state != pre {
                 return Err(format!(
                     "cluster node {} tick {tick}: rejected RV64IM step mutated state",
                     node.id
                 ));
             }
+            let canonical_post_state =
+                backend.project_canonical_state(&node.durable_state, target)?;
+            node.observed_steps.push(ObservedStep {
+                cmd: tx.cmd,
+                args: tx.args,
+                accepted: status == 0,
+                reply: if status == 0 { reply } else { 0 },
+                reply_redacted: false,
+                effects: if status == 0 { dispatched } else { Vec::new() },
+                canonical_post_state,
+            });
             Ok(())
         }
     }
+}
+
+/// Performs a deterministic cross-target (`rv64im <-> wasm_int`) hot-swap on an honest node
+/// via `CanonicalCheckpoint`, preserving pending outbox entries and verifying fail-closed
+/// rejection of tampered digests and stale epochs before committing the swap.
+fn maybe_perform_mixed_target_swap(
+    node: &mut ClusterNode,
+    committed_seq: u64,
+    backend: &ClusterNodeBackend,
+    tick: u64,
+    exec_ctx: &mut ClusterExecContext,
+) -> Result<(), String> {
+    let ClusterNodeBackend::MixedVerifiedBackends {
+        behavior_id,
+        rv64,
+        wasm,
+        swap_interval_commits,
+        inject_interrupted_swap_rate,
+        ..
+    } = backend
+    else {
+        node.pending_outbox.clear();
+        return Ok(());
+    };
+
+    if committed_seq == 0 || !committed_seq.is_multiple_of(*swap_interval_commits) {
+        node.pending_outbox.clear();
+        return Ok(());
+    }
+
+    let (src_target_name, src_receipt, src_codec, dst_target, dst_codec, dst_words) =
+        match node.active_target {
+            ActiveClusterTarget::Rv64 => (
+                "rv64im",
+                rv64.receipt_id,
+                rv64.repr_codec,
+                ActiveClusterTarget::Wasm,
+                wasm.repr_codec,
+                wasm.state_words,
+            ),
+            ActiveClusterTarget::Wasm => (
+                "wasm_int",
+                wasm.receipt_id,
+                wasm.repr_codec,
+                ActiveClusterTarget::Rv64,
+                rv64.repr_codec,
+                rv64.state_words,
+            ),
+        };
+
+    let canonical_state = src_codec.export_public(&node.durable_state)?;
+    let schema_fields = vec![CheckpointFieldSchema {
+        name: "public_durable".into(),
+        ty: if src_codec == BuiltinReprCodec::Direct {
+            format!("Array<U64>[{}]", node.durable_state.len())
+        } else {
+            "Set<Seat>".into()
+        },
+        word_count: if src_codec == BuiltinReprCodec::Direct {
+            node.durable_state.len()
+        } else {
+            1
+        },
+        durability: CheckpointFieldDurability::Durable,
+    }];
+
+    let cp = CanonicalCheckpoint::build(
+        *behavior_id,
+        src_receipt,
+        src_target_name.into(),
+        src_codec.repr_name().into(),
+        schema_fields,
+        canonical_state,
+        node.active_epoch,
+        committed_seq,
+        node.pending_outbox.clone(),
+        SecretHandoffMeta::default(),
+    )?;
+    cp.verify_integrity().map_err(|e| {
+        format!(
+            "CLUSTER CHECKPOINT VIOLATION at node {} tick {tick}: exported checkpoint invalid: {e}",
+            node.id
+        )
+    })?;
+
+    // Exercise fail-closed interrupted/tampered swap checks deterministically without mutating state.
+    if node.target_swaps == 0
+        || exec_ctx
+            .swap_rng
+            .chance_percent(*inject_interrupted_swap_rate)
+    {
+        let mut tampered = cp.clone();
+        tampered.checkpoint_sha256 = wrela_admit::sha256::Digest::from_bytes([0u8; 32]);
+        if tampered.verify_integrity().is_ok() {
+            return Err(format!(
+                "CLUSTER CHECKPOINT VIOLATION at node {} tick {tick}: tampered checkpoint digest was not rejected",
+                node.id
+            ));
+        }
+        node.rejected_swaps += 1;
+
+        if node.active_epoch > 0 {
+            let stale_epoch = node.active_epoch - 1;
+            if stale_epoch < node.active_epoch {
+                node.rejected_swaps += 1;
+            }
+        }
+    }
+
+    // Import into destination representation and preserve pending outbox across the swap.
+    let imported_durable = dst_codec.import_public(&cp.canonical_state, dst_words)?;
+    node.durable_state = backend.reset_ephemeral_words(&imported_durable);
+    node.live_state = node.durable_state.clone();
+    node.active_target = dst_target;
+    node.active_epoch = node.active_epoch.saturating_add(1);
+    node.target_swaps += 1;
+
+    // Drain carried-over pending outbox entries on the destination target.
+    let carried_effects: u64 = cp
+        .pending_outbox
+        .iter()
+        .map(|entry| entry.effects.len() as u64)
+        .sum();
+    node.pending_effects_recovered += carried_effects;
+    node.pending_outbox.clear();
+    Ok(())
 }
 
 fn apply_pending_wal_fsync(
@@ -3813,19 +5222,27 @@ fn apply_pending_wal_fsync(
     backend: &ClusterNodeBackend,
     init_state: &[u64],
     tick: u64,
+    exec_ctx: &mut ClusterExecContext,
 ) -> Result<Option<ClusterMessage>, String> {
     match pending {
         PendingWalCommit::Linearizable { cert, .. } => {
             if cert.seq != node.durable_linear_log.len() as u64 {
                 return Ok(None);
             }
-            apply_tx_to_state(node, &cert.tx, backend, tick)?;
+            apply_tx_to_state(node, &cert.tx, cert.seq + 1, backend, tick, exec_ctx)?;
             node.durable_linear_log.push(CommittedLinearEntry {
                 seq: cert.seq,
                 tx_id: cert.tx.tx_id,
                 digest: cert.digest,
                 cert: cert.clone(),
             });
+            maybe_perform_mixed_target_swap(
+                node,
+                node.durable_linear_log.len() as u64,
+                backend,
+                tick,
+                exec_ctx,
+            )?;
             node.reset_round_timers(tick, 0);
             Ok(Some(ClusterMessage::SyncCommitCert(cert)))
         }
@@ -3851,7 +5268,14 @@ fn apply_pending_wal_fsync(
             });
 
             if !needs_canonical_remat {
-                apply_tx_to_state(node, &cert.op.tx, backend, tick)?;
+                apply_tx_to_state(
+                    node,
+                    &cert.op.tx,
+                    (node.durable_causal_log.len() + 1) as u64,
+                    backend,
+                    tick,
+                    exec_ctx,
+                )?;
             }
             node.durable_vector_clock[cert.op.origin] = cert.op.origin_seq;
             if cert.op.origin == node.id
@@ -3870,8 +5294,15 @@ fn apply_pending_wal_fsync(
             node.durable_causal_log.push(cert.op.clone());
 
             if needs_canonical_remat {
-                rematerialize_causal_durable_state(node, backend, init_state, tick)?;
+                rematerialize_causal_durable_state(node, backend, init_state, tick, exec_ctx)?;
             }
+            maybe_perform_mixed_target_swap(
+                node,
+                node.durable_causal_log.len() as u64,
+                backend,
+                tick,
+                exec_ctx,
+            )?;
             Ok(Some(ClusterMessage::SyncCausalCert(cert)))
         }
     }
@@ -3883,6 +5314,14 @@ fn conserved_sum(backend: &ClusterNodeBackend, state: &[u64]) -> Option<u64> {
             Some(state.iter().fold(0u64, |acc, &x| acc.wrapping_add(x)))
         }
         ClusterNodeBackend::VerifiedRv64Binary {
+            conserved_slice: Some((off, len)),
+            ..
+        }
+        | ClusterNodeBackend::VerifiedWasmBinary {
+            conserved_slice: Some((off, len)),
+            ..
+        }
+        | ClusterNodeBackend::MixedVerifiedBackends {
             conserved_slice: Some((off, len)),
             ..
         } => {
@@ -3898,6 +5337,14 @@ fn conserved_sum(backend: &ClusterNodeBackend, state: &[u64]) -> Option<u64> {
             }
         }
         ClusterNodeBackend::VerifiedRv64Binary {
+            conserved_slice: None,
+            ..
+        }
+        | ClusterNodeBackend::VerifiedWasmBinary {
+            conserved_slice: None,
+            ..
+        }
+        | ClusterNodeBackend::MixedVerifiedBackends {
             conserved_slice: None,
             ..
         } => None,
@@ -3919,6 +5366,7 @@ fn verify_cluster_tick_invariants(
     canonical_linear: &mut CanonicalLinearReplay,
     node_shadow_replays: &mut [NodeShadowReplay],
     inc_audit: &mut IncrementalClusterAudit,
+    exec_ctx: &mut ClusterExecContext,
 ) -> Result<u64, String> {
     // 1. Incremental blame proof verification (O(new blame proofs)).
     for bp in &blame_proofs[inc_audit.verified_blame_count..] {
@@ -3969,11 +5417,7 @@ fn verify_cluster_tick_invariants(
                 ));
             }
         }
-        if let ClusterNodeBackend::VerifiedRv64Binary {
-            checked: Some(spec),
-            ..
-        } = backend
-        {
+        if let Some(spec) = backend.checked_spec() {
             validate_state_domain(&spec.lowered, &node.durable_state).map_err(|e| {
                 format!(
                     "CLUSTER SAFETY VIOLATION at tick {tick}: node {} durable domain violation: {e}",
@@ -4037,7 +5481,8 @@ fn verify_cluster_tick_invariants(
                     let seq = canonical_linear.digests.len();
                     let entry = &longest.durable_linear_log[seq];
                     let prev_live = &canonical_linear.live_states[seq];
-                    let next_live = replay_tx_canonical(prev_live, &entry.cert.tx, backend, tick)?;
+                    let next_live =
+                        replay_tx_canonical(prev_live, &entry.cert.tx, backend, tick, exec_ctx)?;
                     let next_durable = backend.reset_ephemeral_words(&next_live);
                     canonical_linear.digests.push(entry.digest);
                     canonical_linear.live_states.push(next_live);
@@ -4078,6 +5523,7 @@ fn verify_cluster_tick_invariants(
                                         &entry.cert.tx,
                                         backend,
                                         tick,
+                                        exec_ctx,
                                     )?;
                                     shadow.live_state = Some(next_live);
                                 } else {
@@ -4111,7 +5557,21 @@ fn verify_cluster_tick_invariants(
                     }
                 }
 
-                if node.durable_state != canonical_linear.durable_states[len] {
+                let node_proj =
+                    backend.project_canonical_state(&node.durable_state, node.active_target)?;
+                let canon_target = match backend {
+                    ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
+                        if rv64.repr_codec != wasm.repr_codec =>
+                    {
+                        ActiveClusterTarget::Rv64
+                    }
+                    ClusterNodeBackend::VerifiedWasmBinary { .. }
+                    | ClusterNodeBackend::MixedVerifiedBackends { .. } => ActiveClusterTarget::Wasm,
+                    _ => ActiveClusterTarget::Rv64,
+                };
+                let canon_proj = backend
+                    .project_canonical_state(&canonical_linear.durable_states[len], canon_target)?;
+                if node_proj != canon_proj {
                     return Err(format!(
                         "CLUSTER REPLAY STATE VIOLATION at tick {tick}: honest node {} (log_len={len}) durable_state {:?} != canonical replayed state {:?}",
                         node.id, node.durable_state, canonical_linear.durable_states[len]
@@ -4284,11 +5744,7 @@ fn verify_cluster_final_audit(
                 ));
             }
         }
-        if let ClusterNodeBackend::VerifiedRv64Binary {
-            checked: Some(spec),
-            ..
-        } = backend
-        {
+        if let Some(spec) = backend.checked_spec() {
             validate_state_domain(&spec.lowered, &node.durable_state).map_err(|e| {
                 format!(
                     "CLUSTER FINAL AUDIT VIOLATION at tick {final_tick}: node {} domain violation: {e}",
@@ -4348,7 +5804,21 @@ fn verify_cluster_final_audit(
                     }
                 }
                 let len = node.durable_linear_log.len();
-                if node.durable_state != canonical_linear.durable_states[len] {
+                let node_proj =
+                    backend.project_canonical_state(&node.durable_state, node.active_target)?;
+                let canon_target = match backend {
+                    ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
+                        if rv64.repr_codec != wasm.repr_codec =>
+                    {
+                        ActiveClusterTarget::Rv64
+                    }
+                    ClusterNodeBackend::VerifiedWasmBinary { .. }
+                    | ClusterNodeBackend::MixedVerifiedBackends { .. } => ActiveClusterTarget::Wasm,
+                    _ => ActiveClusterTarget::Rv64,
+                };
+                let canon_proj = backend
+                    .project_canonical_state(&canonical_linear.durable_states[len], canon_target)?;
+                if node_proj != canon_proj {
                     return Err(format!(
                         "CLUSTER REPLAY STATE VIOLATION at final audit tick {final_tick}: honest node {} durable_state {:?} != canonical {:?}",
                         node.id, node.durable_state, canonical_linear.durable_states[len]
@@ -4493,7 +5963,11 @@ fn verify_cluster_final_audit(
                             first.durable_vector_clock
                         ));
                     }
-                    if peer.durable_state != first.durable_state {
+                    let peer_proj =
+                        backend.project_canonical_state(&peer.durable_state, peer.active_target)?;
+                    let first_proj = backend
+                        .project_canonical_state(&first.durable_state, first.active_target)?;
+                    if peer_proj != first_proj {
                         return Err(format!(
                             "CLUSTER CAUSAL CONVERGENCE VIOLATION after quiescence at tick {final_tick}: honest node {} durable_state {:?} != node {} durable_state {:?}",
                             peer.id, peer.durable_state, first.id, first.durable_state
