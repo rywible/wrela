@@ -1614,6 +1614,41 @@ import WrelaCore.Core.ElaborationWitness
 #print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_import_mutation
 #print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_deploy_budget_mutation
 #print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_unsupported_surface_form
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_const_shadow_corruption
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_generic_refinement_substitutes_const
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_duplicate_singleton_clause
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_rejects_phantom_import_pin
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_accepts_count_agg_parity
+#print axioms WrelaCore.Core.ElaborationWitness.authoredElab_accepts_indexed_group_by_parity
+LEAN
+
+  local rt_dyn_axiom_file="$STAGE/roundtrip_elab_dynamic_axioms.lean"
+  cat > "$rt_dyn_axiom_file" <<'LEAN'
+import Lean
+import WrelaCore.Core.ElaborationWitness
+
+open Lean in
+#eval show CoreM Unit from do
+  let env ← getEnv
+  let modName := `WrelaCore.Core.ElaborationWitness
+  let some idx := env.getModuleIdx? modName
+    | throwError "module not found: {modName}"
+  let constNames := env.header.moduleData[idx.toNat]!.constNames
+  let allowed : List Name := [`propext, `Quot.sound, `Classical.choice]
+  let mut total := 0
+  let mut thmCount := 0
+  let mut bad : List (Name × List Name) := []
+  for c in constNames do
+    total := total + 1
+    if let some (.thmInfo _) := env.find? c then
+      thmCount := thmCount + 1
+    let axioms ← Lean.collectAxioms c
+    let extra := axioms.toList.filter (fun a => !(allowed.contains a))
+    if !extra.isEmpty then
+      bad := (c, extra) :: bad
+  if !bad.isEmpty then
+    throwError "FORBIDDEN AXIOMS in {modName}: {bad}"
+  IO.println s!"DYNAMIC_AXIOM_AUDIT_OK module={modName} constants={total} theorems={thmCount} forbidden=0"
 LEAN
 
   local rt_fixtures="$STAGE/roundtrip_fixtures"
@@ -1694,6 +1729,12 @@ expected_decls = [
     "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_import_mutation",
     "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_deploy_budget_mutation",
     "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_unsupported_surface_form",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_const_shadow_corruption",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_generic_refinement_substitutes_const",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_duplicate_singleton_clause",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_rejects_phantom_import_pin",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_accepts_count_agg_parity",
+    "WrelaCore.Core.ElaborationWitness.authoredElab_accepts_indexed_group_by_parity",
 ]
 for decl in expected_decls:
     esc = re.escape(decl)
@@ -1722,6 +1763,12 @@ for lp in (grammar_path, canon_v4_path, elab_wit_path):
         raise SystemExit(f"FAIL: forbidden Lean keywords in {lp.name}: {sorted(set(hits))}")
 print("  OK  Grammar.lean, CanonicalV4.lean & ElaborationWitness.lean have ZERO forbidden Lean keywords")
 PY
+    rt_dyn_out=$(bash "$GUARD" lake env lean "$rt_dyn_axiom_file" 2>&1)
+    printf '%s\n' "$rt_dyn_out"
+    if ! grep -q "DYNAMIC_AXIOM_AUDIT_OK" <<<"$rt_dyn_out"; then
+      echo "FAIL: dynamic Lean.collectAxioms audit for WrelaCore.Core.ElaborationWitness failed" >&2
+      exit 1
+    fi
   ) >"$ax_log" 2>&1 &
   local pid_ax=$!
 

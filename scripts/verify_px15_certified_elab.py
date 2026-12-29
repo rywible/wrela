@@ -37,10 +37,63 @@ import argparse
 import hashlib
 import json
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+
+def _h_len_prefixed(h, data: bytes) -> None:
+    h.update(b"\x01")
+    h.update(struct.pack(">Q", len(data)))
+    h.update(data)
+
+
+def _h_domain(h, domain: str) -> None:
+    b = domain.encode("utf-8")
+    h.update(b"\x00")
+    h.update(struct.pack(">Q", len(b)))
+    h.update(b)
+
+
+def recompute_witness_digest(deriv: dict) -> str:
+    """Exact mirror of Tier 0A `wrela.elab_witness_digest.v1` SHA-256 computation."""
+    h = hashlib.sha256()
+    _h_domain(h, "wrela.elab_witness_digest.v1")
+    _h_len_prefixed(h, deriv["schema_version"].encode("utf-8"))
+    _h_len_prefixed(h, bytes.fromhex(deriv["authored_source_sha256"]))
+    h.update(struct.pack("<Q", int(deriv["authored_source_bytes_len"])))
+    lock = deriv["import_lock"]
+    h.update(struct.pack("<Q", len(lock)))
+    for imp in lock:
+        _h_len_prefixed(h, imp["requested_name"].encode("utf-8"))
+        _h_len_prefixed(h, imp["package_name"].encode("utf-8"))
+        _h_len_prefixed(h, imp["version"].encode("utf-8"))
+        _h_len_prefixed(h, bytes.fromhex(imp["raw_source_sha256"]))
+        _h_len_prefixed(h, bytes.fromhex(imp["semantic_digest"]))
+    insts = deriv["instantiations"]
+    h.update(struct.pack("<Q", len(insts)))
+    for inst in insts:
+        _h_len_prefixed(h, inst["template_name"].encode("utf-8"))
+        _h_len_prefixed(h, inst["alias_name"].encode("utf-8"))
+        args = inst["args"]
+        h.update(struct.pack("<Q", len(args)))
+        for a in args:
+            _h_len_prefixed(h, a.encode("utf-8"))
+        h.update(struct.pack("<Q", int(inst["depth"])))
+    steps = deriv["steps"]
+    h.update(struct.pack("<Q", len(steps)))
+    for st in steps:
+        h.update(struct.pack("<Q", int(st["step_index"])))
+        _h_len_prefixed(h, st["rule"].encode("utf-8"))
+        _h_len_prefixed(h, st["detail"].encode("utf-8"))
+        _h_len_prefixed(h, st["before_fragment"].encode("utf-8"))
+        _h_len_prefixed(h, st["after_fragment"].encode("utf-8"))
+    _h_len_prefixed(h, bytes.fromhex(deriv["canonical_source_sha256"]))
+    _h_len_prefixed(h, bytes.fromhex(deriv["behavior_tlv_sha256"]))
+    _h_len_prefixed(h, bytes.fromhex(deriv["deploy_tlv_sha256"]))
+    return h.hexdigest()
 
 
 def run_cmd(cmd, cwd, expect_ok=True):
@@ -283,7 +336,8 @@ def dual_mutate_and_expect_reject(
     rt_json = json.loads(proc_rt.stdout)
     assert rt_json["behavior_id"], f"{label}: dual-mutated canonical round-trip unexpectedly failed"
 
-    # Build a matching mutated derivation.json (attacker rewrites hashes to try to fool Tier 0A!)
+    # Build a matching mutated derivation.json (attacker rewrites ALL hashes including witness_digest
+    # so naive SHA & witness_digest checks are bypassed and 6-kernel Lean AuthoredElaborationSound is hit!)
     mut_deriv = json.loads(json.dumps(orig_derivation_json))
     mut_canon_bytes = mut_canon_p.read_bytes()
     mut_beh_bytes = mut_beh_p.read_bytes()
@@ -291,6 +345,7 @@ def dual_mutate_and_expect_reject(
     mut_deriv["canonical_source_sha256"] = sha256_hex(mut_canon_bytes)
     mut_deriv["behavior_tlv_sha256"] = sha256_hex(mut_beh_bytes)
     mut_deriv["deploy_tlv_sha256"] = sha256_hex(mut_dep_bytes)
+    mut_deriv["witness_digest"] = recompute_witness_digest(mut_deriv)
     mut_deriv_p = case_dir / "mut_derivation.json"
     mut_deriv_p.write_text(json.dumps(mut_deriv, indent=2), encoding="utf-8")
 
@@ -381,6 +436,9 @@ def dual_mutate_and_expect_reject(
     assert leaks == 0, f"{label}: CAS LEAK DETECTED ({leaks} files in {cas_dir})"
     err_snip = (proc_rej.stderr or proc_rej.stdout).strip().splitlines()
     first_err = err_snip[0] if err_snip else "rejected"
+    assert "witness_digest" not in first_err, (
+        f"{label}: expected rejection by 6-kernel Lean AuthoredElaborationSound, not witness_digest: {first_err}"
+    )
     print(
         f"  REJECTED [{label}] ({elapsed_ms}ms, canonical_rt=PASS, cas_leaks=0): {first_err[:140]}"
     )
@@ -785,29 +843,82 @@ def main():
             )
         )
 
-        # 6. Import mutation (tamper pinned `std.wrela` bytes/semantics) -> REJECTED!
-        tampered_std_p = tmp / "tampered_std.wrela"
+        # 6. Import mutation (CONSISTENTLY RE-HASHED spoofed official `std.wrela` with matching
+        #    derivation.json, Challenge.lean, AND Solution.lean!) -> REJECTED fail-closed by Tier 0A!
+        spoof_dir = tmp / "spoof_stdlib_case6"
+        spoof_stdlib_dir = spoof_dir / "stdlib"
+        shutil.copytree(root / "stdlib", spoof_stdlib_dir)
+        tampered_std_p = spoof_stdlib_dir / "std.wrela"
         tampered_std_bytes = b"vocab StdCore { def min_u64(a : U64, b : U64) -> U64 = a }\n"
         tampered_std_p.write_bytes(tampered_std_bytes)
-        tampered_deriv = json.loads(json.dumps(min_std_deriv))
-        tampered_deriv["import_lock"][0]["raw_source_sha256"] = sha256_hex(tampered_std_bytes)
+        spoof_exp_dir = spoof_dir / "exp"
+        run_cmd(
+            [
+                str(wrela), "expand", str(auth_min_std_p),
+                "--stdlib-dir", str(spoof_stdlib_dir),
+                "--out-dir", str(spoof_exp_dir),
+                "--root", str(root),
+                "--json",
+            ],
+            cwd=root,
+            expect_ok=True,
+        )
+        spoof_ch_p = spoof_exp_dir / "Challenge.lean"
+        proc_spoof_ch, _ = run_cmd(
+            [
+                str(wrela), "emit-challenge",
+                "--authored", str(auth_min_std_p),
+                "--stdlib-dir", str(spoof_stdlib_dir),
+                "--bin", str(min_bin),
+                "--cost", min_cost,
+                "--out", str(spoof_ch_p),
+                "--root", str(root),
+                "--json",
+            ],
+            cwd=root,
+            expect_ok=True,
+        )
+        spoof_meta = json.loads(proc_spoof_ch.stdout)
+        spoof_sol_p = spoof_exp_dir / "Solution.lean"
+        spoof_sol_p.write_text(
+            build_authored_min_solution(root, spoof_ch_p.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
+        spoof_cas = spoof_dir / "cas"
+        proc_spoof_rej, spoof_ms = run_cmd(
+            [
+                str(wrela_admit), "admit-v4",
+                "--spec", str(spoof_exp_dir / "canonical.wrela"),
+                "--authored-spec", str(auth_min_std_p),
+                "--derivation", str(spoof_exp_dir / "derivation.json"),
+                "--behavior-tlv", str(spoof_exp_dir / "behavior.tlv"),
+                "--deploy-tlv", str(spoof_exp_dir / "deploy.tlv"),
+                "--bin", str(min_bin),
+                "--cost", min_cost,
+                "--behavior-id", spoof_meta["behavior_id"],
+                "--deploy-id", spoof_meta["deploy_id"],
+                "--min-n", str(spoof_meta["min_n"]),
+                "--rep-n", str(spoof_meta["max_n"]),
+                "--challenge-lean", str(spoof_ch_p),
+                "--solution-lean", str(spoof_sol_p),
+                "--import-src", f"std={tampered_std_p}",
+                "--cas", str(spoof_cas),
+                "--root", str(root),
+                "--json",
+            ],
+            cwd=root,
+            expect_ok=False,
+        )
+        assert count_cas_entries(spoof_cas) == 0, "consistently re-hashed spoofed std leaked into CAS!"
+        spoof_err = (proc_spoof_rej.stderr or proc_spoof_rej.stdout).strip().splitlines()[0]
+        assert "official package 'std'" in spoof_err or "spoofed stdlib" in spoof_err, (
+            f"expected official stdlib authentication failure, got: {spoof_err}"
+        )
+        print(
+            f"  REJECTED [6_import_mutation_consistent_rehash] ({spoof_ms}ms, cas_leaks=0): {spoof_err[:140]}"
+        )
         neg_results.append(
-            dual_mutate_and_expect_reject(
-                label="6_import_mutation",
-                wrela=wrela,
-                wrela_admit=wrela_admit,
-                root=root,
-                work_dir=tmp,
-                orig_authored=auth_min_std_p,
-                orig_derivation_json=tampered_deriv,
-                orig_challenge_lean=auth_min_std_ch,
-                orig_solution_lean=auth_min_std_sol_text,
-                mutated_canon_text=min_std_canon,
-                bin_path=min_bin,
-                cost_str=min_cost,
-                import_pins=[("std", tampered_std_p)],
-                override_witness_import_raw=tampered_std_bytes,
-            )
+            {"case": "6_import_mutation", "rejected": True, "consistent_rehash": True, "cas_leaks": 0, "elapsed_ms": spoof_ms}
         )
 
         # 7. Deploy budget mutation (`4 / 1 * n + ... + 64` -> `8 / 1 * n + ... + 128`) + matching TLV
@@ -878,6 +989,84 @@ def main():
         neg_results.append(
             {"case": "8_omitted_derivation", "rejected": True, "cas_leaks": 0, "elapsed_ms": omit_ms}
         )
+
+        # 9. Forged `witness_digest = 0000...0000` on an otherwise completely valid authored bundle -> FAIL CLOSED!
+        forged_dir = tmp / "neg_9_forged_witness_digest"
+        forged_dir.mkdir(parents=True, exist_ok=True)
+        forged_cas = forged_dir / "cas"
+        forged_deriv = json.loads((exp_min_dir / "derivation.json").read_text(encoding="utf-8"))
+        forged_deriv["witness_digest"] = "0" * 64
+        forged_deriv_p = forged_dir / "forged_derivation.json"
+        forged_deriv_p.write_text(json.dumps(forged_deriv, indent=2), encoding="utf-8")
+        proc_forged_rej, forged_ms = run_cmd(
+            [
+                str(wrela_admit), "admit-v4",
+                "--spec", str(exp_min_dir / "canonical.wrela"),
+                "--authored-spec", str(auth_min_p),
+                "--derivation", str(forged_deriv_p),
+                "--behavior-tlv", str(exp_min_dir / "behavior.tlv"),
+                "--deploy-tlv", str(exp_min_dir / "deploy.tlv"),
+                "--bin", str(min_bin),
+                "--cost", min_cost,
+                "--behavior-id", amin["behavior_id"],
+                "--deploy-id", amin["deploy_id"],
+                "--challenge-lean", str(auth_min_ch_p),
+                "--solution-lean", str(auth_min_sol_p),
+                "--cas", str(forged_cas),
+                "--root", str(root),
+                "--json",
+            ],
+            cwd=root,
+            expect_ok=False,
+        )
+        assert count_cas_entries(forged_cas) == 0, "forged witness_digest leaked into CAS!"
+        forged_err = (proc_forged_rej.stderr or proc_forged_rej.stdout).strip().splitlines()[0]
+        assert "witness_digest" in forged_err, (
+            f"expected witness_digest verification error, got: {forged_err}"
+        )
+        print(
+            f"  REJECTED [9_forged_witness_digest] ({forged_ms}ms, cas_leaks=0): {forged_err[:140]}"
+        )
+        neg_results.append(
+            {"case": "9_forged_witness_digest", "rejected": True, "cas_leaks": 0, "elapsed_ms": forged_ms}
+        )
+
+        # =====================================================================
+        # Part 2B: Dynamic Lean.collectAxioms Sweep Across ALL Constants in ElaborationWitness
+        # =====================================================================
+        print("\n=== PX-15 Part 2B: Dynamic Lean.collectAxioms Audit (WrelaCore.Core.ElaborationWitness) ===")
+        ax_lean = tmp / "collect_elab_axioms.lean"
+        ax_lean.write_text(
+            "import Lean\n"
+            "import WrelaCore.Core.ElaborationWitness\n"
+            "open Lean in\n"
+            "#eval show CoreM Unit from do\n"
+            "  let env ← getEnv\n"
+            "  let modName := `WrelaCore.Core.ElaborationWitness\n"
+            "  let some idx := env.getModuleIdx? modName\n"
+            "    | throwError \"module not found: {modName}\"\n"
+            "  let constNames := env.header.moduleData[idx.toNat]!.constNames\n"
+            "  let allowed : List Name := [`propext, `Quot.sound, `Classical.choice]\n"
+            "  let mut total := 0\n"
+            "  let mut thmCount := 0\n"
+            "  let mut bad : List (Name × List Name) := []\n"
+            "  for c in constNames do\n"
+            "    total := total + 1\n"
+            "    if let some (.thmInfo _) := env.find? c then\n"
+            "      thmCount := thmCount + 1\n"
+            "    let axioms ← Lean.collectAxioms c\n"
+            "    let extra := axioms.toList.filter (fun a => !(allowed.contains a))\n"
+            "    if !extra.isEmpty then\n"
+            "      bad := (c, extra) :: bad\n"
+            "  if !bad.isEmpty then\n"
+            "    throwError \"FORBIDDEN AXIOMS in {modName}: {bad}\"\n"
+            "  IO.println s!\"DYNAMIC_AXIOM_AUDIT_OK module={modName} constants={total} theorems={thmCount} forbidden=0\"\n",
+            encoding="utf-8",
+        )
+        proc_ax, ax_ms = run_cmd(["lake", "env", "lean", str(ax_lean)], cwd=root, expect_ok=True)
+        ax_line = [ln for ln in proc_ax.stdout.splitlines() if "DYNAMIC_AXIOM_AUDIT_OK" in ln]
+        assert ax_line, f"missing DYNAMIC_AXIOM_AUDIT_OK in output:\n{proc_ax.stdout}\n{proc_ax.stderr}"
+        print(f"  {ax_line[0]} ({ax_ms}ms)")
 
         # =====================================================================
         # Part 3: Certified Expansion vs Canonical-Only Timing Summary
@@ -950,7 +1139,7 @@ def main():
             f"authored_certified={tc['counter_authored_certified_ms']}ms "
             f"(overhead={tc['counter_authored_overhead_ms']:+d}ms)"
         )
-        print(f"  ALL {len(neg_results)}/8 live adversarial dual-mutation & omission cases REJECTED (0 CAS leaks)!")
+        print(f"  ALL {len(neg_results)}/9 live adversarial dual-mutation, spoofed-std, forged-digest & omission cases REJECTED (0 CAS leaks)!")
 
         if args.json_out:
             Path(args.json_out).write_text(json.dumps(summary, indent=2), encoding="utf-8")

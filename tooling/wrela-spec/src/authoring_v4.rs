@@ -7860,6 +7860,7 @@ impl<'a> Expander<'a> {
         const_env: &BTreeMap<String, u64>,
     ) -> Result<CanonV4Behavior, AuthoringError> {
         let mut visible: BTreeSet<String> = const_env.keys().cloned().collect();
+        let mut active_consts = const_env.clone();
         let mut cparams = Vec::with_capacity(p.params.len());
         let mut refinement_doms = Vec::new();
         let empty_states = BTreeSet::new();
@@ -7868,18 +7869,19 @@ impl<'a> Expander<'a> {
             let (cty, refs) = self.lower_type(
                 &pm.ty,
                 type_env,
-                const_env,
+                &active_consts,
                 &visible,
                 pm.span,
                 MAX_TEMPLATE_DEPTH,
             )?;
+            active_consts.remove(&pm.name);
             for r in refs {
                 let mut smap = BTreeMap::new();
                 smap.insert("self".into(), AExpr::Var(pm.name.clone()));
                 let inst_r = self.hygienic_subst(&r, &smap, pm.span);
                 let cr = self.lower_expr(
                     &inst_r,
-                    const_env,
+                    &active_consts,
                     &empty_states,
                     pm.span,
                     MAX_AUTHORING_PARSE_DEPTH,
@@ -7905,7 +7907,7 @@ impl<'a> Expander<'a> {
         let (ret_ty, ret_refs) = self.lower_type(
             &p.ret_ty,
             type_env,
-            const_env,
+            &active_consts,
             &visible,
             p.span,
             MAX_TEMPLATE_DEPTH,
@@ -7915,7 +7917,7 @@ impl<'a> Expander<'a> {
         for d in &p.doms {
             let cd = self.lower_expr(
                 d,
-                const_env,
+                &active_consts,
                 &empty_states,
                 p.span,
                 MAX_AUTHORING_PARSE_DEPTH,
@@ -7928,7 +7930,7 @@ impl<'a> Expander<'a> {
         for a in &p.assumes {
             let ca = self.lower_expr(
                 a,
-                const_env,
+                &active_consts,
                 &empty_states,
                 p.span,
                 MAX_AUTHORING_PARSE_DEPTH,
@@ -7948,10 +7950,24 @@ impl<'a> Expander<'a> {
         }
         let dom = conjoin_exprs(dom_parts);
 
+        let mut let_consts = active_consts.clone();
+        let mut lowered_lets = Vec::with_capacity(p.lets.len());
+        for (lname, lval) in &p.lets {
+            let lv = self.lower_expr(
+                lval,
+                &let_consts,
+                &empty_states,
+                p.span,
+                MAX_AUTHORING_PARSE_DEPTH,
+            )?;
+            let_consts.remove(lname);
+            lowered_lets.push((lname.clone(), lv));
+        }
+
         let accept_raw = match &p.accept {
             Some(a) => self.lower_expr(
                 a,
-                const_env,
+                &let_consts,
                 &empty_states,
                 p.span,
                 MAX_AUTHORING_PARSE_DEPTH,
@@ -7975,7 +7991,7 @@ impl<'a> Expander<'a> {
             let inst_r = self.hygienic_subst(&rr, &smap, p.span);
             ensure_parts.push(self.lower_expr(
                 &inst_r,
-                const_env,
+                &let_consts,
                 &empty_states,
                 p.span,
                 MAX_AUTHORING_PARSE_DEPTH,
@@ -7984,7 +8000,7 @@ impl<'a> Expander<'a> {
         for e in &p.ensures {
             ensure_parts.push(self.lower_expr(
                 e,
-                const_env,
+                &let_consts,
                 &empty_states,
                 p.span,
                 MAX_AUTHORING_PARSE_DEPTH,
@@ -7995,15 +8011,8 @@ impl<'a> Expander<'a> {
         // Wrap `let` bindings around accept & ensure
         let mut accept = accept_raw;
         let mut ensure = ensure_raw;
-        for (lname, lval) in p.lets.iter().rev() {
-            let lv = self.lower_expr(
-                lval,
-                const_env,
-                &empty_states,
-                p.span,
-                MAX_AUTHORING_PARSE_DEPTH,
-            )?;
-            if expr_mentions_canon_var(&accept, lname) {
+        for (lname, lv) in lowered_lets.into_iter().rev() {
+            if expr_mentions_canon_var(&accept, &lname) {
                 accept = CanonV4Expr::Let {
                     name: lname.clone(),
                     val: Box::new(lv.clone()),
@@ -8011,7 +8020,7 @@ impl<'a> Expander<'a> {
                 };
             }
             ensure = CanonV4Expr::Let {
-                name: lname.clone(),
+                name: lname,
                 val: Box::new(lv),
                 body: Box::new(ensure),
             };
@@ -8080,6 +8089,7 @@ impl<'a> Expander<'a> {
         const_env: &BTreeMap<String, u64>,
     ) -> Result<CanonV4Behavior, AuthoringError> {
         let mut visible: BTreeSet<String> = const_env.keys().cloned().collect();
+        let mut tr_consts = const_env.clone();
         let mut state_names: BTreeSet<String> = BTreeSet::new();
         let mut cstates = Vec::new();
         let mut state_invs = Vec::new();
@@ -8088,18 +8098,19 @@ impl<'a> Expander<'a> {
             let (cty, refs) = self.lower_type(
                 &sf.ty,
                 type_env,
-                const_env,
+                &tr_consts,
                 &visible,
                 sf.span,
                 MAX_TEMPLATE_DEPTH,
             )?;
             let cinit = self.lower_expr(
                 &sf.init,
-                const_env,
+                &tr_consts,
                 &state_names,
                 sf.span,
                 MAX_AUTHORING_PARSE_DEPTH,
             )?;
+            tr_consts.remove(&sf.name);
             visible.insert(sf.name.clone());
             state_names.insert(sf.name.clone());
             for r in refs {
@@ -8108,7 +8119,7 @@ impl<'a> Expander<'a> {
                 let inst_r = self.hygienic_subst(&r, &smap, sf.span);
                 state_invs.push(self.lower_expr(
                     &inst_r,
-                    const_env,
+                    &tr_consts,
                     &state_names,
                     sf.span,
                     MAX_AUTHORING_PARSE_DEPTH,
@@ -8129,7 +8140,7 @@ impl<'a> Expander<'a> {
         let mut merged_releases: Vec<CanonV4Release> = Vec::new();
 
         for ninst in &tr.nested_instantiations {
-            let sub_beh = self.expand_instantiation(ninst, type_env, const_env, &visible)?;
+            let sub_beh = self.expand_instantiation(ninst, type_env, &tr_consts, &visible)?;
             match sub_beh {
                 CanonV4Behavior::Transition(sub_tr) => {
                     let pfx = format!("{}_", ninst.alias_name);
@@ -8137,6 +8148,7 @@ impl<'a> Expander<'a> {
                     for sf in sub_tr.states {
                         let new_nm = format!("{pfx}{}", sf.name);
                         rename_map.insert(sf.name.clone(), new_nm.clone());
+                        tr_consts.remove(&new_nm);
                         visible.insert(new_nm.clone());
                         state_names.insert(new_nm.clone());
                         cstates.push(CanonV4StateField {
@@ -8205,7 +8217,8 @@ impl<'a> Expander<'a> {
         // Transition-level assumptions become handler domain premises AND are surfaced in env_assumptions!
         let mut tr_assumes_c = Vec::new();
         for (a, sp) in &tr.assumes {
-            let ca = self.lower_expr(a, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+            let ca =
+                self.lower_expr(a, &tr_consts, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
             let s = format_canon_expr(&ca);
             self.obligations
                 .env_assumptions
@@ -8227,7 +8240,7 @@ impl<'a> Expander<'a> {
         for (nd, sp) in &tr.nondecreasings {
             self.has_monotonicity = true;
             let base_e =
-                self.lower_expr(nd, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                self.lower_expr(nd, &tr_consts, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
             let next_e = shift_canon_state_refs(&base_e, &state_names, true);
             let old_e = shift_canon_state_refs(&base_e, &state_names, false);
             if next_e == old_e {
@@ -8253,7 +8266,7 @@ impl<'a> Expander<'a> {
         for (ni, sp) in &tr.nonincreasings {
             self.has_monotonicity = true;
             let base_e =
-                self.lower_expr(ni, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                self.lower_expr(ni, &tr_consts, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
             let next_e = shift_canon_state_refs(&base_e, &state_names, true);
             let old_e = shift_canon_state_refs(&base_e, &state_names, false);
             if next_e == old_e {
@@ -8280,6 +8293,7 @@ impl<'a> Expander<'a> {
         // Handlers
         for h in &tr.handlers {
             let mut h_visible = visible.clone();
+            let mut h_consts = tr_consts.clone();
             let mut cparams = Vec::with_capacity(h.params.len());
             let mut dom_parts = tr_assumes_c.clone();
 
@@ -8287,18 +8301,19 @@ impl<'a> Expander<'a> {
                 let (cty, refs) = self.lower_type(
                     &pm.ty,
                     type_env,
-                    const_env,
+                    &h_consts,
                     &h_visible,
                     pm.span,
                     MAX_TEMPLATE_DEPTH,
                 )?;
+                h_consts.remove(&pm.name);
                 for r in refs {
                     let mut smap = BTreeMap::new();
                     smap.insert("self".into(), AExpr::Var(pm.name.clone()));
                     let inst_r = self.hygienic_subst(&r, &smap, pm.span);
                     let cr = self.lower_expr(
                         &inst_r,
-                        const_env,
+                        &h_consts,
                         &state_names,
                         pm.span,
                         MAX_AUTHORING_PARSE_DEPTH,
@@ -8327,7 +8342,7 @@ impl<'a> Expander<'a> {
             let (ok_ty, ok_refs) = self.lower_type(
                 &h.ok_ty,
                 type_env,
-                const_env,
+                &h_consts,
                 &h_visible,
                 h.span,
                 MAX_TEMPLATE_DEPTH,
@@ -8335,7 +8350,7 @@ impl<'a> Expander<'a> {
             let (err_ty, err_refs) = self.lower_type(
                 &h.err_ty,
                 type_env,
-                const_env,
+                &h_consts,
                 &h_visible,
                 h.span,
                 MAX_TEMPLATE_DEPTH,
@@ -8353,7 +8368,7 @@ impl<'a> Expander<'a> {
             for d in &h.doms {
                 let cd = self.lower_expr(
                     d,
-                    const_env,
+                    &h_consts,
                     &state_names,
                     h.span,
                     MAX_AUTHORING_PARSE_DEPTH,
@@ -8368,7 +8383,7 @@ impl<'a> Expander<'a> {
             for a in &h.assumes {
                 let ca = self.lower_expr(
                     a,
-                    const_env,
+                    &h_consts,
                     &state_names,
                     h.span,
                     MAX_AUTHORING_PARSE_DEPTH,
@@ -8388,10 +8403,24 @@ impl<'a> Expander<'a> {
             }
             let dom = conjoin_exprs(dom_parts);
 
+            let mut h_let_consts = h_consts.clone();
+            let mut h_lowered_lets = Vec::with_capacity(h.lets.len());
+            for (lname, lval) in &h.lets {
+                let lv = self.lower_expr(
+                    lval,
+                    &h_let_consts,
+                    &state_names,
+                    h.span,
+                    MAX_AUTHORING_PARSE_DEPTH,
+                )?;
+                h_let_consts.remove(lname);
+                h_lowered_lets.push((lname.clone(), lv));
+            }
+
             let accept_raw = match &h.accept {
                 Some(a) => self.lower_expr(
                     a,
-                    const_env,
+                    &h_let_consts,
                     &state_names,
                     h.span,
                     MAX_AUTHORING_PARSE_DEPTH,
@@ -8460,7 +8489,7 @@ impl<'a> Expander<'a> {
                 for a in &ec.args {
                     cargs.push(self.lower_expr(
                         a,
-                        const_env,
+                        &h_let_consts,
                         &state_names,
                         h.span,
                         MAX_AUTHORING_PARSE_DEPTH,
@@ -8485,7 +8514,7 @@ impl<'a> Expander<'a> {
                 let inst_r = self.hygienic_subst(&rr, &smap, h.span);
                 ensure_parts.push(self.lower_expr(
                     &inst_r,
-                    const_env,
+                    &h_let_consts,
                     &state_names,
                     h.span,
                     MAX_AUTHORING_PARSE_DEPTH,
@@ -8494,7 +8523,7 @@ impl<'a> Expander<'a> {
             for e in &h.ensures {
                 ensure_parts.push(self.lower_expr(
                     e,
-                    const_env,
+                    &h_let_consts,
                     &state_names,
                     h.span,
                     MAX_AUTHORING_PARSE_DEPTH,
@@ -8510,15 +8539,8 @@ impl<'a> Expander<'a> {
 
             let mut accept = accept_raw;
             let mut ensure = ensure_raw;
-            for (lname, lval) in h.lets.iter().rev() {
-                let lv = self.lower_expr(
-                    lval,
-                    const_env,
-                    &state_names,
-                    h.span,
-                    MAX_AUTHORING_PARSE_DEPTH,
-                )?;
-                if expr_mentions_canon_var(&accept, lname) {
+            for (lname, lv) in h_lowered_lets.into_iter().rev() {
+                if expr_mentions_canon_var(&accept, &lname) {
                     accept = CanonV4Expr::Let {
                         name: lname.clone(),
                         val: Box::new(lv.clone()),
@@ -8526,7 +8548,7 @@ impl<'a> Expander<'a> {
                     };
                 }
                 ensure = CanonV4Expr::Let {
-                    name: lname.clone(),
+                    name: lname,
                     val: Box::new(lv),
                     body: Box::new(ensure),
                 };
@@ -8549,7 +8571,7 @@ impl<'a> Expander<'a> {
         for inv in &tr.invariants {
             merged_invs.push(self.lower_expr(
                 inv,
-                const_env,
+                &tr_consts,
                 &state_names,
                 tr.span,
                 MAX_AUTHORING_PARSE_DEPTH,
@@ -8557,7 +8579,7 @@ impl<'a> Expander<'a> {
         }
         for (pr, sp) in &tr.preserves {
             let cp =
-                self.lower_expr(pr, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                self.lower_expr(pr, &tr_consts, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
             self.record_step(
                 "monotonicity_expand",
                 "expanded `preserves(...)` into transition invariant",
@@ -8569,7 +8591,7 @@ impl<'a> Expander<'a> {
         }
         for (uq, sp) in &tr.uniques {
             let cu =
-                self.lower_expr(uq, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                self.lower_expr(uq, &tr_consts, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
             let i_u = self.fresh_name("i", "uniq");
             let j_u = self.fresh_name("j", "uniq");
             let len_u = CanonV4Expr::Call {
@@ -8626,7 +8648,7 @@ impl<'a> Expander<'a> {
                 }
             ) {
                 let lowered =
-                    self.lower_expr(c, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                    self.lower_expr(c, &tr_consts, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
                 if let CanonV4Expr::BinOp {
                     op: CanonV4BinOp::Eq,
                     ref lhs,
@@ -8643,7 +8665,7 @@ impl<'a> Expander<'a> {
                 lowered
             } else {
                 let base_e =
-                    self.lower_expr(c, const_env, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
+                    self.lower_expr(c, &tr_consts, &state_names, *sp, MAX_AUTHORING_PARSE_DEPTH)?;
                 let next_side = shift_canon_state_refs(&base_e, &state_names, true);
                 let old_side = shift_canon_state_refs(&base_e, &state_names, false);
                 if next_side == old_side {
@@ -8673,14 +8695,14 @@ impl<'a> Expander<'a> {
             self.has_release = true;
             let cw = self.lower_expr(
                 &r.when_e,
-                const_env,
+                &tr_consts,
                 &state_names,
                 r.span,
                 MAX_AUTHORING_PARSE_DEPTH,
             )?;
             let cr = self.lower_expr(
                 &r.reveal_e,
-                const_env,
+                &tr_consts,
                 &state_names,
                 r.span,
                 MAX_AUTHORING_PARSE_DEPTH,

@@ -1120,6 +1120,208 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     );
     Ok(())
 }
+struct AuthenticatedOfficialStdlib {
+    packages: BTreeMap<String, (Digest, Vec<String>)>,
+    source: &'static str,
+}
+
+fn load_authenticated_official_stdlib(
+    root: &Path,
+    cas: &CasStore,
+    kid: CoreKernelId,
+) -> Result<AuthenticatedOfficialStdlib, String> {
+    if let Some(verified) = cas
+        .verify_spec_stdlib_head(Some(kid))
+        .map_err(|e| format!("failed to verify CAS spec stdlib head: {e}"))?
+    {
+        let mut out = BTreeMap::new();
+        for entry in &verified.manifest.packages {
+            if validate_spec_package_name(&entry.package_name)? {
+                let mut deps: Vec<String> =
+                    entry.deps.iter().map(|d| d.package_name.clone()).collect();
+                deps.sort();
+                out.insert(entry.package_name.clone(), (entry.semantic_digest, deps));
+            }
+        }
+        return Ok(AuthenticatedOfficialStdlib {
+            packages: out,
+            source: "verified .cas/heads/stdlib",
+        });
+    }
+
+    let stdlib_dir = root.join("stdlib");
+    let man_path = stdlib_dir.join("manifest.json");
+    reject_path_overlapping_cas(
+        &man_path,
+        "official stdlib manifest.json",
+        cas.root(),
+        false,
+    )?;
+    let raw_man = fs::read_to_string(&man_path).map_err(|e| {
+        format!(
+            "cannot authenticate official stdlib: .cas/heads/stdlib absent and failed to read {}: {e}",
+            man_path.display()
+        )
+    })?;
+    let val = parse_json(&raw_man)
+        .map_err(|e| format!("parse official stdlib manifest {}: {e}", man_path.display()))?;
+    struct RawOfficialPkg {
+        version: String,
+        source_bytes: Vec<u8>,
+        deps: Vec<String>,
+        is_official: bool,
+    }
+    let mut raw_pkgs: BTreeMap<String, RawOfficialPkg> = BTreeMap::new();
+    for item in val.req_array("packages")? {
+        let pkg_name = item.req_str("package_name")?.to_string();
+        let is_official = validate_spec_package_name(&pkg_name)?;
+        let version = item.req_str("version")?.to_string();
+        validate_spec_version(&version)?;
+        let rel = item.req_str("source_path")?;
+        if rel.starts_with('/') || rel.contains("..") || rel.contains('\\') {
+            return Err(format!(
+                "unsafe source_path '{rel}' in official stdlib manifest.json"
+            ));
+        }
+        let src_path = stdlib_dir.join(rel);
+        reject_path_overlapping_cas(&src_path, "official stdlib source", cas.root(), false)?;
+        let source_bytes = fs::read(&src_path).map_err(|e| {
+            format!(
+                "read official stdlib source '{}' for '{pkg_name}': {e}",
+                src_path.display()
+            )
+        })?;
+        let deps = item
+            .req_array("deps")?
+            .iter()
+            .map(|d| {
+                d.as_str()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("non-string dep in official manifest for '{pkg_name}'"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if raw_pkgs
+            .insert(
+                pkg_name.clone(),
+                RawOfficialPkg {
+                    version,
+                    source_bytes,
+                    deps,
+                    is_official,
+                },
+            )
+            .is_some()
+        {
+            return Err(format!(
+                "duplicate package '{pkg_name}' in official stdlib manifest.json"
+            ));
+        }
+    }
+
+    // Resolve topological semantic digests fail-closed (detect missing deps and cycles).
+    let mut resolved: BTreeMap<String, (String, Digest, Vec<String>)> = BTreeMap::new();
+    let total = raw_pkgs.len();
+    for _ in 0..=total {
+        if resolved.len() == total {
+            break;
+        }
+        let mut progressed = false;
+        for (pkg_name, info) in &raw_pkgs {
+            if resolved.contains_key(pkg_name) {
+                continue;
+            }
+            if info.deps.iter().all(|d| resolved.contains_key(d)) {
+                let mut dep_pins = Vec::with_capacity(info.deps.len());
+                let mut sorted_deps = info.deps.clone();
+                sorted_deps.sort();
+                for d in &info.deps {
+                    let (dv, dd, _) = resolved.get(d).unwrap();
+                    dep_pins.push(SpecStdlibDepPin {
+                        package_name: d.clone(),
+                        version: dv.clone(),
+                        semantic_digest: *dd,
+                    });
+                }
+                let sem = compute_spec_package_semantic_digest(&info.source_bytes, &dep_pins)?;
+                resolved.insert(pkg_name.clone(), (info.version.clone(), sem, sorted_deps));
+                progressed = true;
+            }
+        }
+        if !progressed {
+            return Err(
+                "official stdlib manifest.json contains cyclic or unresolved package dependencies"
+                    .into(),
+            );
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for (pkg_name, info) in &raw_pkgs {
+        if info.is_official {
+            let (_, sem, sorted_deps) = resolved.get(pkg_name).unwrap();
+            out.insert(pkg_name.clone(), (*sem, sorted_deps.clone()));
+        }
+    }
+    Ok(AuthenticatedOfficialStdlib {
+        packages: out,
+        source: "curated root/stdlib/manifest.json",
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recompute_elab_witness_digest(
+    schema_ver: &str,
+    authored_sha256: Digest,
+    authored_len: usize,
+    verified_lock: &[(String, String, String, Digest, Digest)],
+    deriv_json: &JsonValue,
+    canon_sha: Digest,
+    beh_sha: Digest,
+    dep_sha: Digest,
+) -> Result<Digest, String> {
+    let mut h = wrela_admit::sha256::Hasher::new();
+    h.update_domain("wrela.elab_witness_digest.v1");
+    h.update_len_prefixed(schema_ver.as_bytes());
+    h.update_len_prefixed(authored_sha256.as_bytes());
+    h.update(&(authored_len as u64).to_le_bytes());
+    h.update(&(verified_lock.len() as u64).to_le_bytes());
+    for (req_name, pkg_name, ver, raw_sha, sem_dig) in verified_lock {
+        h.update_len_prefixed(req_name.as_bytes());
+        h.update_len_prefixed(pkg_name.as_bytes());
+        h.update_len_prefixed(ver.as_bytes());
+        h.update_len_prefixed(raw_sha.as_bytes());
+        h.update_len_prefixed(sem_dig.as_bytes());
+    }
+    let insts = deriv_json.req_array("instantiations")?;
+    h.update(&(insts.len() as u64).to_le_bytes());
+    for inst in insts {
+        h.update_len_prefixed(inst.req_str("template_name")?.as_bytes());
+        h.update_len_prefixed(inst.req_str("alias_name")?.as_bytes());
+        let args = inst.req_array("args")?;
+        h.update(&(args.len() as u64).to_le_bytes());
+        for a in args {
+            let s = a
+                .as_str()
+                .ok_or_else(|| "non-string arg in derivation instantiations".to_string())?;
+            h.update_len_prefixed(s.as_bytes());
+        }
+        h.update(&inst.req_u64("depth")?.to_le_bytes());
+    }
+    let steps = deriv_json.req_array("steps")?;
+    h.update(&(steps.len() as u64).to_le_bytes());
+    for st in steps {
+        h.update(&st.req_u64("step_index")?.to_le_bytes());
+        h.update_len_prefixed(st.req_str("rule")?.as_bytes());
+        h.update_len_prefixed(st.req_str("detail")?.as_bytes());
+        h.update_len_prefixed(st.req_str("before_fragment")?.as_bytes());
+        h.update_len_prefixed(st.req_str("after_fragment")?.as_bytes());
+    }
+    h.update_len_prefixed(canon_sha.as_bytes());
+    h.update_len_prefixed(beh_sha.as_bytes());
+    h.update_len_prefixed(dep_sha.as_bytes());
+    Ok(h.finalize())
+}
+
 fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(
         args,
@@ -1242,26 +1444,29 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
                 authored_bytes.len()
             ));
         }
+        let actual_canon_sha = sha256(&spec_bytes);
         let claimed_canon_sha = Digest::from_hex(deriv_json.req_str("canonical_source_sha256")?)
             .map_err(|e| format!("invalid derivation canonical_source_sha256: {e}"))?;
-        if claimed_canon_sha != sha256(&spec_bytes) {
+        if claimed_canon_sha != actual_canon_sha {
             return Err(
                 "derivation canonical_source_sha256 does not match --spec canonical bytes".into(),
             );
         }
+        let actual_beh_sha = sha256(&beh_tlv);
         let claimed_beh_sha = Digest::from_hex(deriv_json.req_str("behavior_tlv_sha256")?)
             .map_err(|e| format!("invalid derivation behavior_tlv_sha256: {e}"))?;
-        if claimed_beh_sha != sha256(&beh_tlv) {
+        if claimed_beh_sha != actual_beh_sha {
             return Err(
                 "derivation behavior_tlv_sha256 does not match --behavior-tlv bytes".into(),
             );
         }
+        let actual_dep_sha = sha256(&dep_tlv);
         let claimed_dep_sha = Digest::from_hex(deriv_json.req_str("deploy_tlv_sha256")?)
             .map_err(|e| format!("invalid derivation deploy_tlv_sha256: {e}"))?;
-        if claimed_dep_sha != sha256(&dep_tlv) {
+        if claimed_dep_sha != actual_dep_sha {
             return Err("derivation deploy_tlv_sha256 does not match --deploy-tlv bytes".into());
         }
-        let witness_digest = Digest::from_hex(deriv_json.req_str("witness_digest")?)
+        let claimed_witness_digest = Digest::from_hex(deriv_json.req_str("witness_digest")?)
             .map_err(|e| format!("invalid derivation witness_digest: {e}"))?;
 
         let mut cli_pin_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -1285,15 +1490,16 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
         let mut sem_by_pkg: BTreeMap<String, (String, Digest)> = BTreeMap::new();
         let mut lock_hash_entries: Vec<(String, Digest, Digest)> =
             Vec::with_capacity(lock_arr.len());
+        let mut verified_lock_for_digest: Vec<(String, String, String, Digest, Digest)> =
+            Vec::with_capacity(lock_arr.len());
+        let mut official_stdlib: Option<AuthenticatedOfficialStdlib> = None;
 
         for item in lock_arr {
+            let requested_name = item.req_str("requested_name")?.to_string();
             let pkg = item.req_str("package_name")?;
-            let _ = validate_spec_package_name(pkg)?;
-            let ver = item
-                .get("version")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("1.0.0")
-                .to_string();
+            let is_official = validate_spec_package_name(pkg)?;
+            let ver = item.req_str("version")?.to_string();
+            validate_spec_version(&ver)?;
             let raw = cli_pin_map.remove(pkg).ok_or_else(|| {
                     format!(
                         "derivation import_lock requires pinned package '{pkg}', but no --import-src {pkg}=<file> was provided"
@@ -1336,9 +1542,41 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
                     "pinned import '{pkg}' semantic digest ({computed_sem}) != derivation import_lock semantic_digest ({claimed_sem})"
                 ));
             }
-            sem_by_pkg.insert(pkg.to_string(), (ver, computed_sem));
+            if is_official {
+                if official_stdlib.is_none() {
+                    official_stdlib = Some(load_authenticated_official_stdlib(&root, &cas, kid)?);
+                }
+                let auth_std = official_stdlib.as_ref().unwrap();
+                let auth_src = auth_std.source;
+                let Some((auth_sem, auth_deps)) = auth_std.packages.get(pkg) else {
+                    return Err(format!(
+                        "official package '{pkg}' is not present in authenticated {auth_src} (fail-closed)"
+                    ));
+                };
+                if computed_sem != *auth_sem {
+                    return Err(format!(
+                        "official package '{pkg}' semantic digest ({computed_sem}) does not match authenticated {auth_src} ({auth_sem}); spoofed stdlib rejected fail-closed"
+                    ));
+                }
+                let mut actual_deps: Vec<String> =
+                    dep_pins.iter().map(|d| d.package_name.clone()).collect();
+                actual_deps.sort();
+                if actual_deps != *auth_deps {
+                    return Err(format!(
+                        "official package '{pkg}' dependencies ({actual_deps:?}) do not match authenticated {auth_src} ({auth_deps:?}); spoofed stdlib rejected fail-closed"
+                    ));
+                }
+            }
+            sem_by_pkg.insert(pkg.to_string(), (ver.clone(), computed_sem));
             import_semantic_digests.push(computed_sem);
             lock_hash_entries.push((pkg.to_string(), raw_sha, computed_sem));
+            verified_lock_for_digest.push((
+                requested_name,
+                pkg.to_string(),
+                ver,
+                raw_sha,
+                computed_sem,
+            ));
             import_pins.push((pkg.to_string(), raw));
         }
         if !cli_pin_map.is_empty() {
@@ -1348,6 +1586,23 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
                 extra.join(", ")
             ));
         }
+
+        let computed_witness_digest = recompute_elab_witness_digest(
+            schema_ver,
+            authored_sha256,
+            authored_bytes.len(),
+            &verified_lock_for_digest,
+            &deriv_json,
+            actual_canon_sha,
+            actual_beh_sha,
+            actual_dep_sha,
+        )?;
+        if claimed_witness_digest != computed_witness_digest {
+            return Err(format!(
+                "derivation witness_digest ({claimed_witness_digest}) != Tier-0A recomputed witness_digest ({computed_witness_digest})"
+            ));
+        }
+
         lock_hash_entries.sort_by(|a, b| a.0.cmp(&b.0));
         let mut lh = wrela_admit::sha256::Hasher::new();
         lh.update_domain("wrela.import_lock.v1");
@@ -1378,7 +1633,7 @@ fn cmd_admit_v4(args: &[String]) -> Result<(), String> {
             provenance: AuthoredProvenance {
                 authored_sha256,
                 import_lock_digest,
-                witness_digest,
+                witness_digest: computed_witness_digest,
             },
         })
     } else {

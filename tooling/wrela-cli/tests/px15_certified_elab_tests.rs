@@ -380,3 +380,277 @@ fn px15_receipt_body_provenance_roundtrip_and_fail_closed_validation() {
     .to_json();
     assert!(ReceiptBody::from_json(&bad_canon_prov).is_err());
 }
+
+fn wrela_admit_bin() -> PathBuf {
+    let admit = wrela_bin().parent().unwrap().join("wrela-admit");
+    assert!(
+        admit.is_file(),
+        "expected wrela-admit adjacent to wrela at {}",
+        admit.display()
+    );
+    admit
+}
+
+fn count_cas_files(cas_dir: &Path) -> usize {
+    let mut n = 0usize;
+    for sub in ["receipts", "objects", "heads"] {
+        let dir = cas_dir.join(sub);
+        if dir.is_dir()
+            && let Ok(rd) = fs::read_dir(&dir)
+        {
+            n += rd.count();
+        }
+    }
+    n
+}
+
+fn unique_tmp_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let d = std::env::temp_dir().join(format!("wrela_px15_{tag}_{}_{nanos}", std::process::id()));
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn px15_tier0a_rejects_consistently_rehashed_spoofed_std_and_forged_witness_digest() {
+    let root = repo_root();
+    let tmp = unique_tmp_dir("audit_regressions");
+    let bin_p = root.join("cas_seed/canonical_v4/v4_min_u64/prog.bin");
+    let cost_s = fs::read_to_string(root.join("cas_seed/canonical_v4/v4_min_u64/cost.txt"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    // 1. Consistently re-hashed spoofed official `std.wrela` (`def min_u64(a, b) = a`)
+    //    with matching updated derivation.json, Challenge.lean, AND Solution.lean -> REJECTED!
+    let auth_std_p =
+        root.join("cas_seed/canonical_v4/authored_px15/generic_min_u64/authored_with_std.wrela");
+    let spoof_stdlib = tmp.join("spoof_stdlib");
+    fs::create_dir_all(&spoof_stdlib).unwrap();
+    for entry in fs::read_dir(root.join("stdlib")).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_file() {
+            fs::copy(&path, spoof_stdlib.join(entry.file_name())).unwrap();
+        }
+    }
+    let spoof_std_p = spoof_stdlib.join("std.wrela");
+    fs::write(
+        &spoof_std_p,
+        b"vocab StdCore { def min_u64(a : U64, b : U64) -> U64 = a }\n",
+    )
+    .unwrap();
+    let spoof_exp = tmp.join("spoof_exp");
+    let out_exp = Command::new(wrela_bin())
+        .args([
+            "expand",
+            auth_std_p.to_str().unwrap(),
+            "--stdlib-dir",
+            spoof_stdlib.to_str().unwrap(),
+            "--out-dir",
+            spoof_exp.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run wrela expand with spoofed stdlib");
+    assert!(
+        out_exp.status.success(),
+        "expand with spoofed stdlib failed: {}",
+        String::from_utf8_lossy(&out_exp.stderr)
+    );
+    let spoof_ch_p = spoof_exp.join("Challenge.lean");
+    let out_ch = Command::new(wrela_bin())
+        .args([
+            "emit-challenge",
+            "--authored",
+            auth_std_p.to_str().unwrap(),
+            "--stdlib-dir",
+            spoof_stdlib.to_str().unwrap(),
+            "--bin",
+            bin_p.to_str().unwrap(),
+            "--cost",
+            &cost_s,
+            "--out",
+            spoof_ch_p.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run wrela emit-challenge with spoofed stdlib");
+    assert!(
+        out_ch.status.success(),
+        "emit-challenge with spoofed stdlib failed: {}",
+        String::from_utf8_lossy(&out_ch.stderr)
+    );
+    let spoof_meta = parse_json(std::str::from_utf8(&out_ch.stdout).unwrap()).unwrap();
+    let spoof_bid = spoof_meta.req_str("behavior_id").unwrap();
+    let spoof_did = spoof_meta.req_str("deploy_id").unwrap();
+    let spoof_sol_p = spoof_exp.join("Solution.lean");
+    fs::copy(
+        root.join("cas_seed/canonical_v4/v4_min_u64/Solution.lean"),
+        &spoof_sol_p,
+    )
+    .unwrap();
+
+    let spoof_cas = tmp.join("spoof_cas");
+    let out_spoof_admit = Command::new(wrela_admit_bin())
+        .args([
+            "admit-v4",
+            "--spec",
+            spoof_exp.join("canonical.wrela").to_str().unwrap(),
+            "--authored-spec",
+            auth_std_p.to_str().unwrap(),
+            "--derivation",
+            spoof_exp.join("derivation.json").to_str().unwrap(),
+            "--behavior-tlv",
+            spoof_exp.join("behavior.tlv").to_str().unwrap(),
+            "--deploy-tlv",
+            spoof_exp.join("deploy.tlv").to_str().unwrap(),
+            "--bin",
+            bin_p.to_str().unwrap(),
+            "--cost",
+            &cost_s,
+            "--behavior-id",
+            spoof_bid,
+            "--deploy-id",
+            spoof_did,
+            "--challenge-lean",
+            spoof_ch_p.to_str().unwrap(),
+            "--solution-lean",
+            spoof_sol_p.to_str().unwrap(),
+            "--import-src",
+            &format!("std={}", spoof_std_p.display()),
+            "--cas",
+            spoof_cas.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run wrela-admit admit-v4 with consistently re-hashed spoofed std");
+    assert!(
+        !out_spoof_admit.status.success(),
+        "wrela-admit admit-v4 MUST reject consistently re-hashed spoofed official std!"
+    );
+    assert_eq!(
+        count_cas_files(&spoof_cas),
+        0,
+        "spoofed official std MUST NOT leak into CAS"
+    );
+    let spoof_err = String::from_utf8_lossy(&out_spoof_admit.stderr);
+    assert!(
+        spoof_err.contains("official package 'std'") || spoof_err.contains("spoofed stdlib"),
+        "expected official stdlib authentication error, got: {spoof_err}"
+    );
+
+    // 2. Forged `witness_digest = 0000...0000` on valid authored bundle -> REJECTED!
+    let auth_min_p =
+        root.join("cas_seed/canonical_v4/authored_px15/generic_min_u64/authored.wrela");
+    let min_exp = tmp.join("min_exp");
+    let out_min_exp = Command::new(wrela_bin())
+        .args([
+            "expand",
+            auth_min_p.to_str().unwrap(),
+            "--out-dir",
+            min_exp.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run wrela expand for forged witness_digest test");
+    assert!(out_min_exp.status.success());
+    let min_ch_p = min_exp.join("Challenge.lean");
+    let out_min_ch = Command::new(wrela_bin())
+        .args([
+            "emit-challenge",
+            "--authored",
+            auth_min_p.to_str().unwrap(),
+            "--bin",
+            bin_p.to_str().unwrap(),
+            "--cost",
+            &cost_s,
+            "--out",
+            min_ch_p.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run wrela emit-challenge for forged witness_digest test");
+    assert!(out_min_ch.status.success());
+    let min_meta = parse_json(std::str::from_utf8(&out_min_ch.stdout).unwrap()).unwrap();
+    let min_bid = min_meta.req_str("behavior_id").unwrap();
+    let min_did = min_meta.req_str("deploy_id").unwrap();
+
+    let orig_deriv_str = fs::read_to_string(min_exp.join("derivation.json")).unwrap();
+    let orig_deriv_json = parse_json(&orig_deriv_str).unwrap();
+    let real_wd = orig_deriv_json.req_str("witness_digest").unwrap();
+    let zero_wd = "0".repeat(64);
+    assert_ne!(real_wd, zero_wd);
+    let forged_deriv_p = min_exp.join("forged_derivation.json");
+    fs::write(
+        &forged_deriv_p,
+        orig_deriv_str.replacen(real_wd, &zero_wd, 1),
+    )
+    .unwrap();
+
+    let forged_cas = tmp.join("forged_cas");
+    let out_forged_admit = Command::new(wrela_admit_bin())
+        .args([
+            "admit-v4",
+            "--spec",
+            min_exp.join("canonical.wrela").to_str().unwrap(),
+            "--authored-spec",
+            auth_min_p.to_str().unwrap(),
+            "--derivation",
+            forged_deriv_p.to_str().unwrap(),
+            "--behavior-tlv",
+            min_exp.join("behavior.tlv").to_str().unwrap(),
+            "--deploy-tlv",
+            min_exp.join("deploy.tlv").to_str().unwrap(),
+            "--bin",
+            bin_p.to_str().unwrap(),
+            "--cost",
+            &cost_s,
+            "--behavior-id",
+            min_bid,
+            "--deploy-id",
+            min_did,
+            "--challenge-lean",
+            min_ch_p.to_str().unwrap(),
+            "--solution-lean",
+            root.join("cas_seed/canonical_v4/v4_min_u64/Solution.lean")
+                .to_str()
+                .unwrap(),
+            "--cas",
+            forged_cas.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run wrela-admit admit-v4 with forged witness_digest");
+    assert!(
+        !out_forged_admit.status.success(),
+        "wrela-admit admit-v4 MUST reject forged witness_digest = 0000...0000!"
+    );
+    assert_eq!(
+        count_cas_files(&forged_cas),
+        0,
+        "forged witness_digest MUST NOT leak into CAS"
+    );
+    let forged_err = String::from_utf8_lossy(&out_forged_admit.stderr);
+    assert!(
+        forged_err.contains("witness_digest"),
+        "expected witness_digest mismatch error, got: {forged_err}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

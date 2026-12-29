@@ -1210,47 +1210,91 @@ private def pViewDecl (ts : List AuthTok) : Option (AViewDecl × List AuthTok) :
   let (body, r4) ← pExpr ELAB_EXPR_PARSE_FUEL r3
   some ({ name := nm, params, body }, skipOptSemi r4)
 
+private def isLowerHex64 (s : String) : Bool :=
+  let bs := asciiBytes s
+  bs.length == 64 && bs.all (fun b => (0x30 ≤ b && b ≤ 0x39) || (0x61 ≤ b && b ≤ 0x66))
+
+private def insertSortedKV (kv : String × String) : List (String × String) → List (String × String)
+  | [] => [kv]
+  | x :: xs => if kv.1 < x.1 then kv :: x :: xs else x :: insertSortedKV kv xs
+
+private def pStepBudget (ts : List AuthTok) : Option (CanonV4StepBudget × List AuthTok) := do
+  let (linNum, r1) ← pNum ts
+  let (linDen, hasDiv, r2) ← match r1 with
+    | .op .div :: r1' => do
+      let (d, r1'') ← pNum r1'
+      if d == 0 then none else some (d, true, r1'')
+    | _ => some (1, false, r1)
+  match r2 with
+  | .op .mul :: .word "n" :: r3 =>
+    let rec go (f : Nat) (rem : List AuthTok)
+        (logM quadM constM : Option Nat) : Option (CanonV4StepBudget × List AuthTok) :=
+      match f, rem with
+      | 0, _ => none
+      | f' + 1, .op .add :: .num coeff :: rTerm =>
+        match rTerm with
+        | .op .mul :: .word "log2" :: .pun 0x28 :: .word "n" :: .pun 0x29 :: rNext =>
+          if logM.isSome then none else go f' rNext (some coeff) quadM constM
+        | .op .mul :: .word "n" :: .op .bitXor :: .num 2 :: rNext =>
+          if quadM.isSome then none else go f' rNext logM (some coeff) constM
+        | .op .mul :: _ => none
+        | rNext =>
+          if constM.isSome then none else go f' rNext logM quadM (some coeff)
+      | _, rem' =>
+        some ({ linNum, linDen, logMul := logM.getD 0, quadMul := quadM.getD 0,
+                constVal := constM.getD 0 }, rem')
+    go 8 r3 none none none
+  | .op .mul :: _ => none
+  | _ =>
+    if hasDiv then none
+    else some ({ linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := linNum }, r2)
+
 private def pDeploy (ts : List AuthTok) : Option (CanonV4Deploy × List AuthTok) := do
   let r0 ← pKw "deploy" ts
   let r1 ← pPun 0x7B r0
   let rec go (f : Nat) (rem : List AuthTok)
-      (chkVer : Nat) (tgt : Option String) (bud : Option CanonV4StepBudget)
-      (maxEff maxMem : Nat) (mm : CanonV4MemoryMode)
+      (chkVer : Option Nat) (tgt : Option String) (bud : Option CanonV4StepBudget)
+      (maxEff maxMem : Option Nat) (mm : Option CanonV4MemoryMode)
       (extras : List (String × String)) : Option (CanonV4Deploy × List AuthTok) :=
     match f, rem with
     | 0, _ => none
     | _, .pun 0x7D :: rEnd =>
       match tgt, bud with
       | some t, some b =>
-        if chkVer != CANON_V4_CHECKER_VERSION || b.linDen == 0 then none
-        else some ({ checkerVersion := chkVer, target := t, stepBudget := b,
-                     maxEffects := maxEff, maxMemBytes := maxMem,
-                     memoryMode := mm, extraConstraints := extras.reverse }, rEnd)
+        let cv := chkVer.getD CANON_V4_CHECKER_VERSION
+        if cv != CANON_V4_CHECKER_VERSION || b.linDen == 0 then none
+        else some ({ checkerVersion := cv, target := t, stepBudget := b,
+                     maxEffects := maxEff.getD 0, maxMemBytes := maxMem.getD 65536,
+                     memoryMode := mm.getD .privateV1, extraConstraints := extras }, rEnd)
       | _, _ => none
     | f' + 1, .word "checker_version" :: .num v :: r =>
-      go f' (skipOptSemi r) v tgt bud maxEff maxMem mm extras
+      if chkVer.isSome then none
+      else go f' (skipOptSemi r) (some v) tgt bud maxEff maxMem mm extras
     | f' + 1, .word "target" :: .word t :: r =>
-      go f' (skipOptSemi r) chkVer (some t) bud maxEff maxMem mm extras
-    | f' + 1, .word "budget" :: .word "steps" :: .op .le ::
-              .num ln :: .op .div :: .num ld :: .op .mul :: .word "n" :: .op .add ::
-              .num lm :: .op .mul :: .word "log2" :: .pun 0x28 :: .word "n" :: .pun 0x29 :: .op .add ::
-              .num qm :: .op .mul :: .word "n" :: .op .bitXor :: .num 2 :: .op .add ::
-              .num cv :: r =>
-      go f' (skipOptSemi r) chkVer tgt
-        (some { linNum := ln, linDen := ld, logMul := lm, quadMul := qm, constVal := cv })
-        maxEff maxMem mm extras
+      if tgt.isSome then none
+      else go f' (skipOptSemi r) chkVer (some t) bud maxEff maxMem mm extras
+    | f' + 1, .word "budget" :: .word "steps" :: .op .le :: r => do
+      if bud.isSome then none
+      else do
+        let (b, r') ← pStepBudget r
+        go f' (skipOptSemi r') chkVer tgt (some b) maxEff maxMem mm extras
     | f' + 1, .word "max_effects" :: .op .le :: .num v :: r =>
-      go f' (skipOptSemi r) chkVer tgt bud v maxMem mm extras
+      if maxEff.isSome then none
+      else go f' (skipOptSemi r) chkVer tgt bud (some v) maxMem mm extras
     | f' + 1, .word "max_mem_bytes" :: .op .le :: .num v :: r =>
-      go f' (skipOptSemi r) chkVer tgt bud maxEff v mm extras
+      if maxMem.isSome then none
+      else go f' (skipOptSemi r) chkVer tgt bud maxEff (some v) mm extras
     | f' + 1, .word "memory_mode" :: .word "private_v1" :: r =>
-      go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem .privateV1 extras
+      if mm.isSome then none
+      else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem (some .privateV1) extras
     | f' + 1, .word "memory_mode" :: .word "shared_regions_v1" :: r =>
-      go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem .sharedRegionsV1 extras
+      if mm.isSome then none
+      else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem (some .sharedRegionsV1) extras
     | f' + 1, .word "constraint" :: .word k :: .pun 0x3D :: .str v :: r =>
-      go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem mm ((k, v) :: extras)
+      if extras.any (fun p => p.1 == k) then none
+      else go f' (skipOptSemi r) chkVer tgt bud maxEff maxMem mm (insertSortedKV (k, v) extras)
     | _, _ => none
-  go 64 r1 CANON_V4_CHECKER_VERSION none none 0 4096 .privateV1 []
+  go 64 r1 none none none none none none []
 
 private def pPure (ts : List AuthTok) : Option (APure × List AuthTok) := do
   let r0 ← match ts with
@@ -1276,9 +1320,14 @@ private def pPure (ts : List AuthTok) : Option (APure × List AuthTok) := do
     | f' + 1, .word "dom" :: r => do
       let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
       go f' (skipOptSemi r') lets (e :: doms) acc ens asms tie
-    | f' + 1, .word "accept" :: .word "iff" :: r => do
+    | f' + 1, .word "require" :: r => do
       let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
-      go f' (skipOptSemi r') lets doms (some e) ens asms tie
+      go f' (skipOptSemi r') lets (e :: doms) acc ens asms tie
+    | f' + 1, .word "accept" :: .word "iff" :: r => do
+      if acc.isSome then none
+      else do
+        let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+        go f' (skipOptSemi r') lets doms (some e) ens asms tie
     | f' + 1, .word "ensure" :: r => do
       let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
       go f' (skipOptSemi r') lets doms acc (e :: ens) asms tie
@@ -1286,8 +1335,10 @@ private def pPure (ts : List AuthTok) : Option (APure × List AuthTok) := do
       let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
       go f' (skipOptSemi r') lets doms acc ens (e :: asms) tie
     | f' + 1, .word "tie" :: r => do
-      let (tp, r') ← pTiePolicy r
-      go f' (skipOptSemi r') lets doms acc ens asms (some tp)
+      if tie.isSome then none
+      else do
+        let (tp, r') ← pTiePolicy r
+        go f' (skipOptSemi r') lets doms acc ens asms (some tp)
     | _, _ => none
   go 128 r5 [] [] none [] [] none
 
@@ -1297,7 +1348,7 @@ private def pIdentListNoParen (ts : List AuthTok) : List String × List AuthTok 
     | 0, _ => (acc.reverse, rem)
     | f' + 1, .word nm :: .pun 0x2C :: r => go f' r (nm :: acc)
     | _, .word nm :: r =>
-      if nm == "dom" || nm == "accept" || nm == "emit" || nm == "ensure" ||
+      if nm == "dom" || nm == "require" || nm == "accept" || nm == "emit" || nm == "ensure" ||
          nm == "assume" || nm == "let" || nm == "changes" then
         (acc.reverse, rem)
       else ((nm :: acc).reverse, r)
@@ -1332,14 +1383,22 @@ private def pHandler (ts : List AuthTok) : Option (AHandler × List AuthTok) := 
     | f' + 1, .word "dom" :: r => do
       let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
       go f' (skipOptSemi r') lets (e :: doms) acc ch ems ens asms
-    | f' + 1, .word "accept" :: .word "iff" :: r => do
+    | f' + 1, .word "require" :: r => do
       let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
-      go f' (skipOptSemi r') lets doms (some e) ch ems ens asms
+      go f' (skipOptSemi r') lets (e :: doms) acc ch ems ens asms
+    | f' + 1, .word "accept" :: .word "iff" :: r => do
+      if acc.isSome then none
+      else do
+        let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+        go f' (skipOptSemi r') lets doms (some e) ch ems ens asms
     | f' + 1, .word "changes" :: .word "only" :: .word "none" :: r =>
-      go f' (skipOptSemi r) lets doms acc (some []) ems ens asms
+      if ch.isSome then none
+      else go f' (skipOptSemi r) lets doms acc (some []) ems ens asms
     | f' + 1, .word "changes" :: .word "only" :: r =>
-      let (names, r') := pIdentListNoParen r
-      go f' (skipOptSemi r') lets doms acc (some names) ems ens asms
+      if ch.isSome then none
+      else
+        let (names, r') := pIdentListNoParen r
+        go f' (skipOptSemi r') lets doms acc (some names) ems ens asms
     | f' + 1, .word "emit" :: .pun 0x3B :: r =>
       go f' r lets doms acc ch ems ens asms
     | f' + 1, .word "emit" :: .word "none" :: r =>
@@ -1375,8 +1434,10 @@ private def pInstantiate (ts : List AuthTok) : Option (AInstantiate × List Auth
                 extraInvariants := invs.reverse, extraEnsures := ens.reverse,
                 extraAssumes := asms.reverse, extraViews := views.reverse, deploy := dep }, rEnd)
       | f' + 1, .word "deploy" :: _ => do
-        let (d, r') ← pDeploy rem
-        go f' (skipOptSemi r') invs ens asms views (some d)
+        if dep.isSome then none
+        else do
+          let (d, r') ← pDeploy rem
+          go f' (skipOptSemi r') invs ens asms views (some d)
       | f' + 1, .word "invariant" :: r => do
         let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
         go f' (skipOptSemi r') (e :: invs) ens asms views dep
@@ -1480,7 +1541,10 @@ private def pTransition (ts : List AuthTok) : Option (ATransition × List AuthTo
   pTransitionBody nm r1
 
 private def pBiRel (ts : List AuthTok) : Option (ABiRel × List AuthTok) := do
-  let r0 ← pKw "birel" ts
+  let r0 ← match ts with
+    | .word "birel" :: r => some r
+    | .word "relate" :: r => some r
+    | _ => none
   let (nm, r1) ← pIdent r0
   let r2 ← pPun 0x28 r1
   let (aName, r3) ← pIdent r2
@@ -1503,35 +1567,71 @@ private def pBiRel (ts : List AuthTok) : Option (ABiRel × List AuthTok) := do
                 canonA := a', canonB := b', rel := r' }, rEnd)
       | _, _, _, _, _ => none
     | f' + 1, .word "dom_fwd" :: r => do
-      let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
-      go f' (skipOptSemi r') (some e) di ca cb rl
+      if df.isSome then none
+      else do
+        let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+        go f' (skipOptSemi r') (some e) di ca cb rl
     | f' + 1, .word "dom_inv" :: r => do
-      let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
-      go f' (skipOptSemi r') df (some e) ca cb rl
+      if di.isSome then none
+      else do
+        let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+        go f' (skipOptSemi r') df (some e) ca cb rl
     | f' + 1, .word "canon_a" :: r => do
-      let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
-      go f' (skipOptSemi r') df di (some e) cb rl
+      if ca.isSome then none
+      else do
+        let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+        go f' (skipOptSemi r') df di (some e) cb rl
     | f' + 1, .word "canon_b" :: r => do
-      let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
-      go f' (skipOptSemi r') df di ca (some e) rl
+      if cb.isSome then none
+      else do
+        let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+        go f' (skipOptSemi r') df di ca (some e) rl
     | f' + 1, .word "rel" :: r => do
-      let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
-      go f' (skipOptSemi r') df di ca cb (some e)
+      if rl.isSome then none
+      else do
+        let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+        go f' (skipOptSemi r') df di ca cb (some e)
     | _, _ => none
   go 32 r11 none none none none none
+
+private def pCompose (ts : List AuthTok) : Option (ACompose × List AuthTok) := do
+  let r0 ← pKw "compose" ts
+  let (nm, r1) ← pIdent r0
+  let r2 ← pPun 0x7B r1
+  let rec go (f : Nat) (rem : List AuthTok)
+      (chs : List CanonV4Child) (rts : List CanonV4Route)
+      (invs : List AExpr) : Option (ACompose × List AuthTok) :=
+    match f, rem with
+    | 0, _ => none
+    | _, .pun 0x7D :: rEnd =>
+      some ({ name := nm, children := chs.reverse, routes := rts.reverse,
+              invariants := invs.reverse }, rEnd)
+    | f' + 1, .word "child" :: .word al :: .pun 0x3A :: .str hex :: r =>
+      if !isLowerHex64 hex then none
+      else go f' (skipOptSemi r) ({ aliasName := al, behaviorIdHex := hex } :: chs) rts invs
+    | f' + 1, .word "route" :: .word sa :: .pun 0x2E :: .word se :: .op .imp ::
+              .word da :: .pun 0x2E :: .word dc :: r =>
+      go f' (skipOptSemi r) chs
+        ({ srcAlias := sa, srcEff := se, dstAlias := da, dstCmd := dc } :: rts) invs
+    | f' + 1, .word "invariant" :: r => do
+      let (e, r') ← pExpr ELAB_EXPR_PARSE_FUEL r
+      go f' (skipOptSemi r') chs rts (e :: invs)
+    | _, _ => none
+  go 64 r2 [] [] []
 
 private def pBehavior (ts : List AuthTok) : Option (ABehavior × List AuthTok) :=
   match ts with
   | .word "pure" :: _ | .word "spec" :: _ => (pPure ts).map (fun (p, r) => (.pure p, r))
   | .word "transition" :: _ | .word "machine" :: _ => (pTransition ts).map (fun (t, r) => (.transition t, r))
-  | .word "birel" :: _ => (pBiRel ts).map (fun (b, r) => (.birel b, r))
+  | .word "birel" :: _ | .word "relate" :: _ => (pBiRel ts).map (fun (b, r) => (.birel b, r))
+  | .word "compose" :: _ => (pCompose ts).map (fun (c, r) => (.compose c, r))
   | _ => none
 
 private def pTemplate (ts : List AuthTok) : Option (ATemplate × List AuthTok) := do
   let r0 ← pKw "template" ts
   match r0 with
   | .op .lt :: _ => do
-    -- `template <T, const N : U64> machine/spec/pure Name { ... }`
+    -- `template <T, const N : U64> machine/spec/pure/birel/relate/compose Name { ... }`
     let (params, r1) ← pTemplateParams r0
     let (beh, r2) ← pBehavior r1
     let nm := match beh with
@@ -1545,7 +1645,8 @@ private def pTemplate (ts : List AuthTok) : Option (ATemplate × List AuthTok) :
     let (params, r2) ← pTemplateParams r1
     match r2 with
     | .pun 0x7B :: .word kw :: _ =>
-      if kw == "pure" || kw == "spec" || kw == "transition" || kw == "machine" || kw == "birel" then do
+      if kw == "pure" || kw == "spec" || kw == "transition" || kw == "machine" ||
+         kw == "birel" || kw == "relate" || kw == "compose" then do
         let (beh, r3) ← pBehavior (r2.tail)
         let r4 ← pPun 0x7D r3
         some ({ name := nm, params, body := beh }, r4)
@@ -1564,8 +1665,8 @@ private def pImportPath (ts : List AuthTok) : Option (String × List AuthTok) :=
     | _, _ => some (acc, skipOptSemi rem)
   go 16 first r1
 
-/-- Total top-level authoring parser. Explicitly rejects ANY unsupported surface construct
-    or unexpected trailing token by returning `none`. -/
+/-- Total top-level authoring parser. Explicitly rejects ANY unsupported surface construct,
+    duplicate singleton `deploy` block, or unexpected trailing token by returning `none`. -/
 def parseAuthoredV4 (toks : List AuthTok) : Option AFile :=
   let (isCanon, rest0) := match toks with
     | .word "canonical_v4" :: r => (true, r)
@@ -1597,8 +1698,10 @@ def parseAuthoredV4 (toks : List AuthTok) : Option AFile :=
       let (inst, r') ← pInstantiate rem
       go f' r' imps tals vs tmpls (inst :: insts) behs dep
     | f' + 1, .word "deploy" :: _ => do
-      let (d, r') ← pDeploy rem
-      go f' r' imps tals vs tmpls insts behs (some d)
+      if dep.isSome then none
+      else do
+        let (d, r') ← pDeploy rem
+        go f' r' imps tals vs tmpls insts behs (some d)
     | f' + 1, _ => do
       let (b, r') ← pBehavior rem
       go f' r' imps tals vs tmpls insts (b :: behs) dep
@@ -1761,106 +1864,208 @@ private def canonMentionsVar : Nat → CanonV4Expr → String → Bool
       canonMentionsVar d lo t || canonMentionsVar d hi t || (v != t && canonMentionsVar d b t)
     | _ => false
 
+private def mapOpt {α β : Type} (f : α → Option β) : List α → Option (List β)
+  | [] => some []
+  | x :: xs => do
+    let y ← f x
+    let ys ← mapOpt f xs
+    some (y :: ys)
+
+private def dropConst (cenv : List (String × Nat)) (nm : String) : List (String × Nat) :=
+  cenv.filter (·.1 != nm)
+
+private def dropConsts (cenv : List (String × Nat)) (nms : List String) : List (String × Nat) :=
+  cenv.filter (fun p => !(nms.contains p.1))
+
 /-- Shift state variable references on a lowered `CanonV4Expr` into `next(...)` or `old(...)`
-    for relational conservation and monotonicity laws. -/
-private def shiftCanonStateRefs : Nat → List String → Bool → CanonV4Expr → CanonV4Expr
-  | 0, _, _, e => e
+    for relational conservation and monotonicity laws. Fails closed (`none`) on fuel exhaustion. -/
+private def shiftCanonStateRefs : Nat → List String → Bool → CanonV4Expr → Option CanonV4Expr
+  | 0, _, _, _ => none
   | d + 1, states, isNext, e =>
     match e with
-    | .var nm => if states.contains nm then (if isNext then .next nm else .old nm) else .var nm
-    | .field b fn => .field (shiftCanonStateRefs d states isNext b) fn
-    | .index b ix => .index (shiftCanonStateRefs d states isNext b) (shiftCanonStateRefs d states isNext ix)
-    | .call fn args => .call fn (args.map (shiftCanonStateRefs d states isNext))
-    | .unOp op a => .unOp op (shiftCanonStateRefs d states isNext a)
-    | .binOp op l r => .binOp op (shiftCanonStateRefs d states isNext l) (shiftCanonStateRefs d states isNext r)
-    | .letE n v b =>
-      let v' := shiftCanonStateRefs d states isNext v
+    | .var nm => some (if states.contains nm then (if isNext then .next nm else .old nm) else .var nm)
+    | .field b fn => do
+      let b' ← shiftCanonStateRefs d states isNext b
+      some (.field b' fn)
+    | .index b ix => do
+      let b' ← shiftCanonStateRefs d states isNext b
+      let ix' ← shiftCanonStateRefs d states isNext ix
+      some (.index b' ix')
+    | .call fn args => do
+      let args' ← mapOpt (shiftCanonStateRefs d states isNext) args
+      some (.call fn args')
+    | .unOp op a => do
+      let a' ← shiftCanonStateRefs d states isNext a
+      some (.unOp op a')
+    | .binOp op l r => do
+      let l' ← shiftCanonStateRefs d states isNext l
+      let r' ← shiftCanonStateRefs d states isNext r
+      some (.binOp op l' r')
+    | .letE n v b => do
+      let v' ← shiftCanonStateRefs d states isNext v
       let states' := states.filter (fun s => s != n)
-      .letE n v' (shiftCanonStateRefs d states' isNext b)
-    | .ifE c t el =>
-      .ifE (shiftCanonStateRefs d states isNext c) (shiftCanonStateRefs d states isNext t)
-           (shiftCanonStateRefs d states isNext el)
-    | .matchE sc arms =>
-      .matchE (shiftCanonStateRefs d states isNext sc)
-        (arms.map fun (c, bs, bd) =>
-          let states' := states.filter (fun s => !(bs.contains s))
-          (c, bs, shiftCanonStateRefs d states' isNext bd))
-    | .quant k v lo hi bd =>
+      let b' ← shiftCanonStateRefs d states' isNext b
+      some (.letE n v' b')
+    | .ifE c t el => do
+      let c' ← shiftCanonStateRefs d states isNext c
+      let t' ← shiftCanonStateRefs d states isNext t
+      let el' ← shiftCanonStateRefs d states isNext el
+      some (.ifE c' t' el')
+    | .matchE sc arms => do
+      let sc' ← shiftCanonStateRefs d states isNext sc
+      let arms' ← mapOpt (fun (c, bs, bd) => do
+        let states' := states.filter (fun s => !(bs.contains s))
+        let bd' ← shiftCanonStateRefs d states' isNext bd
+        some (c, bs, bd')) arms
+      some (.matchE sc' arms')
+    | .quant k v lo hi bd => do
       let states' := states.filter (fun s => s != v)
-      .quant k v (shiftCanonStateRefs d states isNext lo) (shiftCanonStateRefs d states isNext hi)
-        (shiftCanonStateRefs d states' isNext bd)
-    | other => other
+      let lo' ← shiftCanonStateRefs d states isNext lo
+      let hi' ← shiftCanonStateRefs d states isNext hi
+      let bd' ← shiftCanonStateRefs d states' isNext bd
+      some (.quant k v lo' hi' bd')
+    | other => some other
 
-/-- Rename state references during nested mixin instantiation. -/
-private def renameCanonStateRefs : Nat → List (String × String) → CanonV4Expr → CanonV4Expr
-  | 0, _, e => e
+/-- Rename state references during nested mixin instantiation. Fails closed (`none`) on fuel exhaustion. -/
+private def renameCanonStateRefs : Nat → List (String × String) → CanonV4Expr → Option CanonV4Expr
+  | 0, _, _ => none
   | d + 1, rmap, e =>
     match e with
-    | .var nm => match rmap.find? (·.1 == nm) with | some (_, n') => .var n' | none => .var nm
-    | .old nm => match rmap.find? (·.1 == nm) with | some (_, n') => .old n' | none => .old nm
-    | .next nm => match rmap.find? (·.1 == nm) with | some (_, n') => .next n' | none => .next nm
-    | .field b fn => .field (renameCanonStateRefs d rmap b) fn
-    | .index b ix => .index (renameCanonStateRefs d rmap b) (renameCanonStateRefs d rmap ix)
-    | .call fn args => .call fn (args.map (renameCanonStateRefs d rmap))
-    | .unOp op a => .unOp op (renameCanonStateRefs d rmap a)
-    | .binOp op l r => .binOp op (renameCanonStateRefs d rmap l) (renameCanonStateRefs d rmap r)
-    | .letE n v b =>
+    | .var nm => some (match rmap.find? (·.1 == nm) with | some (_, n') => .var n' | none => .var nm)
+    | .old nm => some (match rmap.find? (·.1 == nm) with | some (_, n') => .old n' | none => .old nm)
+    | .next nm => some (match rmap.find? (·.1 == nm) with | some (_, n') => .next n' | none => .next nm)
+    | .field b fn => do
+      let b' ← renameCanonStateRefs d rmap b
+      some (.field b' fn)
+    | .index b ix => do
+      let b' ← renameCanonStateRefs d rmap b
+      let ix' ← renameCanonStateRefs d rmap ix
+      some (.index b' ix')
+    | .call fn args => do
+      let args' ← mapOpt (renameCanonStateRefs d rmap) args
+      some (.call fn args')
+    | .unOp op a => do
+      let a' ← renameCanonStateRefs d rmap a
+      some (.unOp op a')
+    | .binOp op l r => do
+      let l' ← renameCanonStateRefs d rmap l
+      let r' ← renameCanonStateRefs d rmap r
+      some (.binOp op l' r')
+    | .letE n v b => do
       let rmap' := rmap.filter (·.1 != n)
-      .letE n (renameCanonStateRefs d rmap v) (renameCanonStateRefs d rmap' b)
-    | .ifE c t el => .ifE (renameCanonStateRefs d rmap c) (renameCanonStateRefs d rmap t) (renameCanonStateRefs d rmap el)
-    | .matchE sc arms =>
-      .matchE (renameCanonStateRefs d rmap sc)
-        (arms.map fun (c, bs, bd) =>
-          let rmap' := rmap.filter (fun p => !(bs.contains p.1))
-          (c, bs, renameCanonStateRefs d rmap' bd))
-    | .quant k v lo hi bd =>
+      let v' ← renameCanonStateRefs d rmap v
+      let b' ← renameCanonStateRefs d rmap' b
+      some (.letE n v' b')
+    | .ifE c t el => do
+      let c' ← renameCanonStateRefs d rmap c
+      let t' ← renameCanonStateRefs d rmap t
+      let el' ← renameCanonStateRefs d rmap el
+      some (.ifE c' t' el')
+    | .matchE sc arms => do
+      let sc' ← renameCanonStateRefs d rmap sc
+      let arms' ← mapOpt (fun (c, bs, bd) => do
+        let rmap' := rmap.filter (fun p => !(bs.contains p.1))
+        let bd' ← renameCanonStateRefs d rmap' bd
+        some (c, bs, bd')) arms
+      some (.matchE sc' arms')
+    | .quant k v lo hi bd => do
       let rmap' := rmap.filter (·.1 != v)
-      .quant k v (renameCanonStateRefs d rmap lo) (renameCanonStateRefs d rmap hi) (renameCanonStateRefs d rmap' bd)
-    | other => other
+      let lo' ← renameCanonStateRefs d rmap lo
+      let hi' ← renameCanonStateRefs d rmap hi
+      let bd' ← renameCanonStateRefs d rmap' bd
+      some (.quant k v lo' hi' bd')
+    | other => some other
 
-/-- Capture-avoiding variable alpha-renaming inside `AExpr`. -/
-private def alphaRenameAExpr : Nat → String → String → AExpr → AExpr
-  | 0, _, _, e => e
+/-- Capture-avoiding variable alpha-renaming inside `AExpr`. Fails closed (`none`) on fuel exhaustion. -/
+private def alphaRenameAExpr : Nat → String → String → AExpr → Option AExpr
+  | 0, _, _, _ => none
   | d + 1, oldN, newN, e =>
     match e with
-    | .var nm => if nm == oldN then .var newN else .var nm
-    | .field b fn => .field (alphaRenameAExpr d oldN newN b) fn
-    | .index b ix => .index (alphaRenameAExpr d oldN newN b) (alphaRenameAExpr d oldN newN ix)
-    | .call fn args => .call fn (args.map (alphaRenameAExpr d oldN newN))
-    | .unOp op a => .unOp op (alphaRenameAExpr d oldN newN a)
-    | .binOp op l r => .binOp op (alphaRenameAExpr d oldN newN l) (alphaRenameAExpr d oldN newN r)
-    | .letE n v b =>
-      .letE n (alphaRenameAExpr d oldN newN v)
-        (if n == oldN then b else alphaRenameAExpr d oldN newN b)
-    | .ifE c t el =>
-      .ifE (alphaRenameAExpr d oldN newN c) (alphaRenameAExpr d oldN newN t) (alphaRenameAExpr d oldN newN el)
-    | .matchE sc arms =>
-      .matchE (alphaRenameAExpr d oldN newN sc)
-        (arms.map fun (c, bs, bd) =>
-          (c, bs, if bs.contains oldN then bd else alphaRenameAExpr d oldN newN bd))
-    | .quant k v lo hi bd =>
-      .quant k v (alphaRenameAExpr d oldN newN lo) (alphaRenameAExpr d oldN newN hi)
-        (if v == oldN then bd else alphaRenameAExpr d oldN newN bd)
-    | .comp el v src flt =>
-      .comp (if v == oldN then el else alphaRenameAExpr d oldN newN el) v
-        (alphaRenameAExpr d oldN newN src)
-        (flt.map fun f => if v == oldN then f else alphaRenameAExpr d oldN newN f)
-    | .aggComp k el v src rhi flt grp =>
-      .aggComp k (if v == oldN then el else alphaRenameAExpr d oldN newN el) v
-        (alphaRenameAExpr d oldN newN src) (rhi.map (alphaRenameAExpr d oldN newN))
-        (flt.map fun f => if v == oldN then f else alphaRenameAExpr d oldN newN f)
-        (grp.map fun g => if v == oldN then g else alphaRenameAExpr d oldN newN g)
-    | .orderBy src ks tie => .orderBy (alphaRenameAExpr d oldN newN src) ks tie
-    | .best v ty rng wp dir objs tie emp =>
-      .best v ty
-        (rng.map fun (lo, hi) => (alphaRenameAExpr d oldN newN lo, alphaRenameAExpr d oldN newN hi))
-        (if v == oldN then wp else alphaRenameAExpr d oldN newN wp) dir
-        (objs.map fun o => if v == oldN then o else alphaRenameAExpr d oldN newN o) tie emp
-    | .distinct src => .distinct (alphaRenameAExpr d oldN newN src)
-    | .groupBy v src k =>
-      .groupBy v (alphaRenameAExpr d oldN newN src)
-        (if v == oldN then k else alphaRenameAExpr d oldN newN k)
-    | other => other
+    | .var nm => some (if nm == oldN then .var newN else .var nm)
+    | .field b fn => do
+      let b' ← alphaRenameAExpr d oldN newN b
+      some (.field b' fn)
+    | .index b ix => do
+      let b' ← alphaRenameAExpr d oldN newN b
+      let ix' ← alphaRenameAExpr d oldN newN ix
+      some (.index b' ix')
+    | .call fn args => do
+      let args' ← mapOpt (alphaRenameAExpr d oldN newN) args
+      some (.call fn args')
+    | .unOp op a => do
+      let a' ← alphaRenameAExpr d oldN newN a
+      some (.unOp op a')
+    | .binOp op l r => do
+      let l' ← alphaRenameAExpr d oldN newN l
+      let r' ← alphaRenameAExpr d oldN newN r
+      some (.binOp op l' r')
+    | .letE n v b => do
+      let v' ← alphaRenameAExpr d oldN newN v
+      let b' ← if n == oldN then some b else alphaRenameAExpr d oldN newN b
+      some (.letE n v' b')
+    | .ifE c t el => do
+      let c' ← alphaRenameAExpr d oldN newN c
+      let t' ← alphaRenameAExpr d oldN newN t
+      let el' ← alphaRenameAExpr d oldN newN el
+      some (.ifE c' t' el')
+    | .matchE sc arms => do
+      let sc' ← alphaRenameAExpr d oldN newN sc
+      let arms' ← mapOpt (fun (c, bs, bd) => do
+        let bd' ← if bs.contains oldN then some bd else alphaRenameAExpr d oldN newN bd
+        some (c, bs, bd')) arms
+      some (.matchE sc' arms')
+    | .quant k v lo hi bd => do
+      let lo' ← alphaRenameAExpr d oldN newN lo
+      let hi' ← alphaRenameAExpr d oldN newN hi
+      let bd' ← if v == oldN then some bd else alphaRenameAExpr d oldN newN bd
+      some (.quant k v lo' hi' bd')
+    | .comp el v src flt => do
+      let el' ← if v == oldN then some el else alphaRenameAExpr d oldN newN el
+      let src' ← alphaRenameAExpr d oldN newN src
+      let flt' ← match flt with
+        | none => some none
+        | some f =>
+          if v == oldN then some (some f)
+          else (alphaRenameAExpr d oldN newN f).map some
+      some (.comp el' v src' flt')
+    | .aggComp k el v src rhi flt grp => do
+      let el' ← if v == oldN then some el else alphaRenameAExpr d oldN newN el
+      let src' ← alphaRenameAExpr d oldN newN src
+      let rhi' ← match rhi with
+        | none => some none
+        | some h => (alphaRenameAExpr d oldN newN h).map some
+      let flt' ← match flt with
+        | none => some none
+        | some f =>
+          if v == oldN then some (some f)
+          else (alphaRenameAExpr d oldN newN f).map some
+      let grp' ← match grp with
+        | none => some none
+        | some g =>
+          if v == oldN then some (some g)
+          else (alphaRenameAExpr d oldN newN g).map some
+      some (.aggComp k el' v src' rhi' flt' grp')
+    | .orderBy src ks tie => do
+      let src' ← alphaRenameAExpr d oldN newN src
+      some (.orderBy src' ks tie)
+    | .best v ty rng wp dir objs tie emp => do
+      let rng' ← match rng with
+        | none => some none
+        | some (lo, hi) => do
+          let lo' ← alphaRenameAExpr d oldN newN lo
+          let hi' ← alphaRenameAExpr d oldN newN hi
+          some (some (lo', hi'))
+      let wp' ← if v == oldN then some wp else alphaRenameAExpr d oldN newN wp
+      let objs' ← mapOpt (fun o => if v == oldN then some o else alphaRenameAExpr d oldN newN o) objs
+      some (.best v ty rng' wp' dir objs' tie emp)
+    | .distinct src => do
+      let src' ← alphaRenameAExpr d oldN newN src
+      some (.distinct src')
+    | .groupBy v src k => do
+      let src' ← alphaRenameAExpr d oldN newN src
+      let k' ← if v == oldN then some k else alphaRenameAExpr d oldN newN k
+      some (.groupBy v src' k')
+    | other => some other
 
 /-- Collect free variable names of an `AExpr`. -/
 private def freeVarsAExpr : Nat → List String → AExpr → List String
@@ -1930,143 +2135,166 @@ private def internalBindersAExpr : Nat → AExpr → List String
     | .groupBy v src k => v :: (internalBindersAExpr d src ++ internalBindersAExpr d k)
     | _ => []
 
-/-- Hygienic capture-avoiding substitution of variables in `AExpr`. -/
-private def hygienicSubst : Nat → ElabState → List (String × AExpr) → List String → AExpr → AExpr × ElabState
-  | 0, st, _, _, e => (e, st)
+/-- Hygienic capture-avoiding substitution of variables in `AExpr`. Fails closed (`none`) on fuel exhaustion. -/
+private def hygienicSubst : Nat → ElabState → List (String × AExpr) → List String → AExpr → Option (AExpr × ElabState)
+  | 0, _, _, _, _ => none
   | d + 1, st, smap, replFvs, e =>
     match e with
     | .var nm =>
       match smap.find? (·.1 == nm) with
-      | some (_, repl) => (repl, st)
-      | none => (e, st)
-    | .field b fn =>
-      let (b', st1) := hygienicSubst d st smap replFvs b
-      (.field b' fn, st1)
-    | .index b ix =>
-      let (b', st1) := hygienicSubst d st smap replFvs b
-      let (ix', st2) := hygienicSubst d st1 smap replFvs ix
-      (.index b' ix', st2)
-    | .call fn args =>
-      let (args', st1) := args.foldl (fun (acc, s) a =>
-        let (a', s') := hygienicSubst d s smap replFvs a
-        (a' :: acc, s')) ([], st)
-      (.call fn args'.reverse, st1)
-    | .unOp op a =>
-      let (a', st1) := hygienicSubst d st smap replFvs a
-      (.unOp op a', st1)
-    | .binOp op l r =>
-      let (l', st1) := hygienicSubst d st smap replFvs l
-      let (r', st2) := hygienicSubst d st1 smap replFvs r
-      (.binOp op l' r', st2)
-    | .letE n v b =>
-      let (v', st1) := hygienicSubst d st smap replFvs v
+      | some (_, repl) => some (repl, st)
+      | none => some (e, st)
+    | .field b fn => do
+      let (b', st1) ← hygienicSubst d st smap replFvs b
+      some (.field b' fn, st1)
+    | .index b ix => do
+      let (b', st1) ← hygienicSubst d st smap replFvs b
+      let (ix', st2) ← hygienicSubst d st1 smap replFvs ix
+      some (.index b' ix', st2)
+    | .call fn args => do
+      let (args', st1) ← args.foldlM (fun (acc, s) a => do
+        let (a', s') ← hygienicSubst d s smap replFvs a
+        some (a' :: acc, s')) ([], st)
+      some (.call fn args'.reverse, st1)
+    | .unOp op a => do
+      let (a', st1) ← hygienicSubst d st smap replFvs a
+      some (.unOp op a', st1)
+    | .binOp op l r => do
+      let (l', st1) ← hygienicSubst d st smap replFvs l
+      let (r', st2) ← hygienicSubst d st1 smap replFvs r
+      some (.binOp op l' r', st2)
+    | .letE n v b => do
+      let (v', st1) ← hygienicSubst d st smap replFvs v
       let smap' := smap.filter (·.1 != n)
-      if replFvs.contains n then
+      if replFvs.contains n then do
         let (fr, st2) := freshName st1 n "hyg"
-        let bRen := alphaRenameAExpr d n fr b
-        let (b', st3) := hygienicSubst d st2 smap' replFvs bRen
-        (.letE fr v' b', st3)
-      else
-        let (b', st2) := hygienicSubst d st1 smap' replFvs b
-        (.letE n v' b', st2)
-    | .ifE c t el =>
-      let (c', st1) := hygienicSubst d st smap replFvs c
-      let (t', st2) := hygienicSubst d st1 smap replFvs t
-      let (el', st3) := hygienicSubst d st2 smap replFvs el
-      (.ifE c' t' el', st3)
-    | .matchE sc arms =>
-      let (sc', st1) := hygienicSubst d st smap replFvs sc
-      let (arms', st2) := arms.foldl (fun (acc, s) (ctor, bs, bd) =>
+        let bRen ← alphaRenameAExpr d n fr b
+        let (b', st3) ← hygienicSubst d st2 smap' replFvs bRen
+        some (.letE fr v' b', st3)
+      else do
+        let (b', st2) ← hygienicSubst d st1 smap' replFvs b
+        some (.letE n v' b', st2)
+    | .ifE c t el => do
+      let (c', st1) ← hygienicSubst d st smap replFvs c
+      let (t', st2) ← hygienicSubst d st1 smap replFvs t
+      let (el', st3) ← hygienicSubst d st2 smap replFvs el
+      some (.ifE c' t' el', st3)
+    | .matchE sc arms => do
+      let (sc', st1) ← hygienicSubst d st smap replFvs sc
+      let (arms', st2) ← arms.foldlM (fun (acc, s) (ctor, bs, bd) => do
         let smap' := smap.filter (fun p => !(bs.contains p.1))
-        let (bs', bdRen, s1) := bs.foldl (fun (ba, bcur, sx) b =>
-          if replFvs.contains b then
+        let (bs', bdRen, s1) ← bs.foldlM (fun (ba, bcur, sx) b => do
+          if replFvs.contains b then do
             let (fr, sx') := freshName sx b "hyg"
-            (fr :: ba, alphaRenameAExpr d b fr bcur, sx')
-          else (b :: ba, bcur, sx)) ([], bd, s)
-        let (bd', s2) := hygienicSubst d s1 smap' replFvs bdRen
-        ((ctor, bs'.reverse, bd') :: acc, s2)) ([], st1)
-      (.matchE sc' arms'.reverse, st2)
-    | .quant k v lo hi bd =>
-      let (lo', st1) := hygienicSubst d st smap replFvs lo
-      let (hi', st2) := hygienicSubst d st1 smap replFvs hi
+            let bcur' ← alphaRenameAExpr d b fr bcur
+            some (fr :: ba, bcur', sx')
+          else some (b :: ba, bcur, sx)) ([], bd, s)
+        let (bd', s2) ← hygienicSubst d s1 smap' replFvs bdRen
+        some ((ctor, bs'.reverse, bd') :: acc, s2)) ([], st1)
+      some (.matchE sc' arms'.reverse, st2)
+    | .quant k v lo hi bd => do
+      let (lo', st1) ← hygienicSubst d st smap replFvs lo
+      let (hi', st2) ← hygienicSubst d st1 smap replFvs hi
       let smap' := smap.filter (·.1 != v)
-      if replFvs.contains v then
+      if replFvs.contains v then do
         let (fr, st3) := freshName st2 v "hyg"
-        let bdRen := alphaRenameAExpr d v fr bd
-        let (bd', st4) := hygienicSubst d st3 smap' replFvs bdRen
-        (.quant k fr lo' hi' bd', st4)
-      else
-        let (bd', st3) := hygienicSubst d st2 smap' replFvs bd
-        (.quant k v lo' hi' bd', st3)
-    | .comp el v src flt =>
-      let (src', st1) := hygienicSubst d st smap replFvs src
+        let bdRen ← alphaRenameAExpr d v fr bd
+        let (bd', st4) ← hygienicSubst d st3 smap' replFvs bdRen
+        some (.quant k fr lo' hi' bd', st4)
+      else do
+        let (bd', st3) ← hygienicSubst d st2 smap' replFvs bd
+        some (.quant k v lo' hi' bd', st3)
+    | .comp el v src flt => do
+      let (src', st1) ← hygienicSubst d st smap replFvs src
       let smap' := smap.filter (·.1 != v)
-      let (v', el0, flt0, st2) :=
-        if replFvs.contains v then
+      let (v', el0, flt0, st2) ←
+        if replFvs.contains v then do
           let (fr, s') := freshName st1 v "hyg"
-          (fr, alphaRenameAExpr d v fr el, flt.map (alphaRenameAExpr d v fr), s')
-        else (v, el, flt, st1)
-      let (el', st3) := hygienicSubst d st2 smap' replFvs el0
-      let (flt', st4) := match flt0 with
-        | some f => let (f', s') := hygienicSubst d st3 smap' replFvs f; (some f', s')
-        | none => (none, st3)
-      (.comp el' v' src' flt', st4)
-    | .aggComp k el v src rhi flt grp =>
-      let (src', st1) := hygienicSubst d st smap replFvs src
-      let (rhi', st2) := match rhi with
-        | some h => let (h', s') := hygienicSubst d st1 smap replFvs h; (some h', s')
-        | none => (none, st1)
+          let elR ← alphaRenameAExpr d v fr el
+          let fltR ← match flt with
+            | none => some none
+            | some f => (alphaRenameAExpr d v fr f).map some
+          some (fr, elR, fltR, s')
+        else some (v, el, flt, st1)
+      let (el', st3) ← hygienicSubst d st2 smap' replFvs el0
+      let (flt', st4) ← match flt0 with
+        | some f => do
+          let (f', s') ← hygienicSubst d st3 smap' replFvs f
+          some (some f', s')
+        | none => some (none, st3)
+      some (.comp el' v' src' flt', st4)
+    | .aggComp k el v src rhi flt grp => do
+      let (src', st1) ← hygienicSubst d st smap replFvs src
+      let (rhi', st2) ← match rhi with
+        | some h => do
+          let (h', s') ← hygienicSubst d st1 smap replFvs h
+          some (some h', s')
+        | none => some (none, st1)
       let smap' := smap.filter (·.1 != v)
-      let (v', el0, flt0, grp0, st3) :=
-        if replFvs.contains v then
+      let (v', el0, flt0, grp0, st3) ←
+        if replFvs.contains v then do
           let (fr, s') := freshName st2 v "hyg"
-          (fr, alphaRenameAExpr d v fr el, flt.map (alphaRenameAExpr d v fr), grp.map (alphaRenameAExpr d v fr), s')
-        else (v, el, flt, grp, st2)
-      let (el', st4) := hygienicSubst d st3 smap' replFvs el0
-      let (flt', st5) := match flt0 with
-        | some f => let (f', s') := hygienicSubst d st4 smap' replFvs f; (some f', s')
-        | none => (none, st4)
-      let (grp', st6) := match grp0 with
-        | some g => let (g', s') := hygienicSubst d st5 smap' replFvs g; (some g', s')
-        | none => (none, st5)
-      (.aggComp k el' v' src' rhi' flt' grp', st6)
-    | .orderBy src ks tie =>
-      let (src', st1) := hygienicSubst d st smap replFvs src
-      (.orderBy src' ks tie, st1)
-    | .best v ty rng wp dir objs tie emp =>
-      let (rng', st1) := match rng with
-        | some (lo, hi) =>
-          let (lo', s1) := hygienicSubst d st smap replFvs lo
-          let (hi', s2) := hygienicSubst d s1 smap replFvs hi
-          (some (lo', hi'), s2)
-        | none => (none, st)
+          let elR ← alphaRenameAExpr d v fr el
+          let fltR ← match flt with
+            | none => some none
+            | some f => (alphaRenameAExpr d v fr f).map some
+          let grpR ← match grp with
+            | none => some none
+            | some g => (alphaRenameAExpr d v fr g).map some
+          some (fr, elR, fltR, grpR, s')
+        else some (v, el, flt, grp, st2)
+      let (el', st4) ← hygienicSubst d st3 smap' replFvs el0
+      let (flt', st5) ← match flt0 with
+        | some f => do
+          let (f', s') ← hygienicSubst d st4 smap' replFvs f
+          some (some f', s')
+        | none => some (none, st4)
+      let (grp', st6) ← match grp0 with
+        | some g => do
+          let (g', s') ← hygienicSubst d st5 smap' replFvs g
+          some (some g', s')
+        | none => some (none, st5)
+      some (.aggComp k el' v' src' rhi' flt' grp', st6)
+    | .orderBy src ks tie => do
+      let (src', st1) ← hygienicSubst d st smap replFvs src
+      some (.orderBy src' ks tie, st1)
+    | .best v ty rng wp dir objs tie emp => do
+      let (rng', st1) ← match rng with
+        | some (lo, hi) => do
+          let (lo', s1) ← hygienicSubst d st smap replFvs lo
+          let (hi', s2) ← hygienicSubst d s1 smap replFvs hi
+          some (some (lo', hi'), s2)
+        | none => some (none, st)
       let smap' := smap.filter (·.1 != v)
-      let (v', wp0, objs0, st2) :=
-        if replFvs.contains v then
+      let (v', wp0, objs0, st2) ←
+        if replFvs.contains v then do
           let (fr, s') := freshName st1 v "hyg"
-          (fr, alphaRenameAExpr d v fr wp, objs.map (alphaRenameAExpr d v fr), s')
-        else (v, wp, objs, st1)
-      let (wp', st3) := hygienicSubst d st2 smap' replFvs wp0
-      let (objs', st4) := objs0.foldl (fun (acc, s) o =>
-        let (o', s') := hygienicSubst d s smap' replFvs o
-        (o' :: acc, s')) ([], st3)
-      (.best v' ty rng' wp' dir objs'.reverse tie emp, st4)
-    | .distinct src =>
-      let (src', st1) := hygienicSubst d st smap replFvs src
-      (.distinct src', st1)
-    | .groupBy v src k =>
-      let (src', st1) := hygienicSubst d st smap replFvs src
+          let wpR ← alphaRenameAExpr d v fr wp
+          let objsR ← mapOpt (alphaRenameAExpr d v fr) objs
+          some (fr, wpR, objsR, s')
+        else some (v, wp, objs, st1)
+      let (wp', st3) ← hygienicSubst d st2 smap' replFvs wp0
+      let (objs', st4) ← objs0.foldlM (fun (acc, s) o => do
+        let (o', s') ← hygienicSubst d s smap' replFvs o
+        some (o' :: acc, s')) ([], st3)
+      some (.best v' ty rng' wp' dir objs'.reverse tie emp, st4)
+    | .distinct src => do
+      let (src', st1) ← hygienicSubst d st smap replFvs src
+      some (.distinct src', st1)
+    | .groupBy v src k => do
+      let (src', st1) ← hygienicSubst d st smap replFvs src
       let smap' := smap.filter (·.1 != v)
-      let (v', k0, st2) :=
-        if replFvs.contains v then
+      let (v', k0, st2) ←
+        if replFvs.contains v then do
           let (fr, s') := freshName st1 v "hyg"
-          (fr, alphaRenameAExpr d v fr k, s')
-        else (v, k, st1)
-      let (k', st3) := hygienicSubst d st2 smap' replFvs k0
-      (.groupBy v' src' k', st3)
-    | other => (other, st)
+          let kR ← alphaRenameAExpr d v fr k
+          some (fr, kR, s')
+        else some (v, k, st1)
+      let (k', st3) ← hygienicSubst d st2 smap' replFvs k0
+      some (.groupBy v' src' k', st3)
+    | other => some (other, st)
 
-private def substAExpr (st : ElabState) (smap : List (String × AExpr)) (e : AExpr) : AExpr × ElabState :=
+private def substAExpr (st : ElabState) (smap : List (String × AExpr)) (e : AExpr) : Option (AExpr × ElabState) :=
   let fvs := smap.foldl (fun acc (_, v) => acc ++ freeVarsAExpr ELAB_MAX_PARSE_DEPTH [] v) []
   hygienicSubst ELAB_MAX_PARSE_DEPTH st smap fvs e
 
@@ -2110,12 +2338,11 @@ private def expandViewChain : Nat → ElabState → AExpr → Option (List Strin
       | none => some ([], e, st)
       | some vd =>
         if st.activeViews.contains fn || args.length != vd.params.length then none
-        else
+        else do
           let smap := (vd.params.map (·.name)).zip args
-          let (body', st1) := substAExpr { st with activeViews := fn :: st.activeViews, usedViews := true } smap vd.body
-          match expandViewChain d st1 body' with
-          | none => none
-          | some (more, finalE, st2) => some (fn :: more, finalE, { st2 with activeViews := st.activeViews })
+          let (body', st1) ← substAExpr { st with activeViews := fn :: st.activeViews, usedViews := true } smap vd.body
+          let (more, finalE, st2) ← expandViewChain d st1 body'
+          some (fn :: more, finalE, { st2 with activeViews := st.activeViews })
     | _ => some ([], e, st)
 
 private def bindAliasArgs (tenv : List (String × AType)) (cenv : List (String × Nat)) :
@@ -2155,14 +2382,14 @@ private def lowerAType : Nat → ElabState → List (String × AType) → List (
       if l ≤ h then some (.seq .u8 l h, [], st) else none
     | .seq el lo hi => do
       let (cel, elRefs, st1) ← lowerAType d st tenv cenv vis el
-      let (seqRefs, st2) :=
-        if elRefs.isEmpty then ([], st1)
-        else
+      let (seqRefs, st2) ←
+        if elRefs.isEmpty then some ([], st1)
+        else do
           let (iv, s1) := freshName st1 "i" "ref"
           let pred := conjoinAExprs elRefs
-          let (body, s2) := substAExpr s1 [("self", .index (.var "self") (.var iv))] pred
-          ([.quant .forallQ iv (.u64Lit 0) (.call "len" [.var "self"]) body],
-           { s2 with usedRefines := true })
+          let (body, s2) ← substAExpr s1 [("self", .index (.var "self") (.var iv))] pred
+          some ([.quant .forallQ iv (.u64Lit 0) (.call "len" [.var "self"]) body],
+                { s2 with usedRefines := true })
       match lo, hi with
       | .var lv, .var hv =>
         if (lookupConst cenv lv).isNone && lv == hv then
@@ -2195,23 +2422,23 @@ private def lowerAType : Nat → ElabState → List (String × AType) → List (
       let (co, okR, st1) ← lowerAType d st tenv cenv vis okT
       let (ce, errR, st2) ← lowerAType d st1 tenv cenv vis errT
       if okR.isEmpty && errR.isEmpty then some (.result co ce, [], st2)
-      else
+      else do
         let (ov, s1) := freshName st2 "v" "ref"
         let (ev, s2) := freshName s1 "e" "ref"
-        let (okB, s3) :=
-          if okR.isEmpty then (.boolLit true, s2)
+        let (okB, s3) ←
+          if okR.isEmpty then some (.boolLit true, s2)
           else substAExpr s2 [("self", .var ov)] (conjoinAExprs okR)
-        let (errB, s4) :=
-          if errR.isEmpty then (.boolLit true, s3)
+        let (errB, s4) ←
+          if errR.isEmpty then some (.boolLit true, s3)
           else substAExpr s3 [("self", .var ev)] (conjoinAExprs errR)
         let m := AExpr.matchE (.var "self") [("Ok", [ov], okB), ("Err", [ev], errB)]
         some (.result co ce, [m], { s4 with usedRefines := true })
     | .option inn => do
       let (ci, innR, st1) ← lowerAType d st tenv cenv vis inn
       if innR.isEmpty then some (.option ci, [], st1)
-      else
+      else do
         let (vv, s1) := freshName st1 "v" "ref"
-        let (someB, s2) := substAExpr s1 [("self", .var vv)] (conjoinAExprs innR)
+        let (someB, s2) ← substAExpr s1 [("self", .var vv)] (conjoinAExprs innR)
         let m := AExpr.matchE (.var "self") [("Some", [vv], someB), ("None", [], .boolLit true)]
         some (.option ci, [m], { s2 with usedRefines := true })
     | .linear inn => do
@@ -2222,7 +2449,9 @@ private def lowerAType : Nat → ElabState → List (String × AType) → List (
       some (.secret ci, r, st1)
     | .refined base pred => do
       let (cb, br, st1) ← lowerAType d st tenv cenv vis base
-      some (cb, br ++ [pred], { st1 with usedRefines := true })
+      let cSubst := cenv.map fun (k, v) => (k, AExpr.u64Lit v)
+      let (predSub, st2) ← substAExpr st1 cSubst pred
+      some (cb, br ++ [predSub], { st2 with usedRefines := true })
     | .named nm args =>
       if args.isEmpty then
         match lookupType tenv nm with
@@ -2234,7 +2463,12 @@ private def lowerAType : Nat → ElabState → List (String × AType) → List (
             else do
               let (cb, br, st1) ← lowerAType d st [] cenv vis al.baseTy
               match al.refinement with
-              | some p => some (cb, br ++ [p], { st1 with usedRefines := true })
+              | some p => do
+                let cSubst := cenv.map fun (k, v) => (k, AExpr.u64Lit v)
+                let (pSub, st2) ← substAExpr st1 cSubst p
+                let fvs := freeVarsAExpr ELAB_MAX_PARSE_DEPTH [] pSub
+                if fvs.any (fun fv => fv != "self" && !(vis.contains fv)) then none
+                else some (cb, br ++ [pSub], { st2 with usedRefines := true })
               | none => some (cb, br, st1)
           | none => some (.named nm, [], st)
       else
@@ -2243,10 +2477,15 @@ private def lowerAType : Nat → ElabState → List (String × AType) → List (
         | some al =>
           if al.params.length != args.length then none
           else do
-            let (newT, newC) ← bindAliasArgs tenv cenv al.params args [] []
+            let (newT, newC) ← bindAliasArgs tenv cenv al.params args tenv cenv
             let (cb, br, st1) ← lowerAType d st newT newC vis al.baseTy
             match al.refinement with
-            | some p => some (cb, br ++ [p], { st1 with usedRefines := true })
+            | some p => do
+              let cSubst := newC.map fun (k, v) => (k, AExpr.u64Lit v)
+              let (pSub, st2) ← substAExpr st1 cSubst p
+              let fvs := freeVarsAExpr ELAB_MAX_PARSE_DEPTH [] pSub
+              if fvs.any (fun fv => fv != "self" && !(vis.contains fv)) then none
+              else some (cb, br ++ [pSub], { st2 with usedRefines := true })
             | none => some (cb, br, st1)
 
 private def lowerExprListWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
@@ -2256,13 +2495,13 @@ private def lowerExprListWith (recLower : ElabState → AExpr → Option (CanonV
     let (ca, st1) ← recLower st a
     lowerExprListWith recLower st1 rest (ca :: acc)
 
-private def lowerArmsWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
+private def lowerArmsWith (recLower : ElabState → List String → AExpr → Option (CanonV4Expr × ElabState))
     (st : ElabState) :
     List (String × List String × AExpr) → List (String × List String × CanonV4Expr) →
     Option (List (String × List String × CanonV4Expr) × ElabState)
   | [], acc => some (acc.reverse, st)
   | (c, bs, bd) :: rest, acc => do
-    let (cbd, st1) ← recLower st bd
+    let (cbd, st1) ← recLower st bs bd
     lowerArmsWith recLower st1 rest ((c, bs, cbd) :: acc)
 
 private def lowerEqCompWith (recLower : ElabState → AExpr → Option (CanonV4Expr × ElabState))
@@ -2273,18 +2512,18 @@ private def lowerEqCompWith (recLower : ElabState → AExpr → Option (CanonV4E
   let lenRes := CanonV4Expr.call "len" [resC]
   let lenSrc := CanonV4Expr.call "len" [srcC]
   match flt with
-  | some f =>
+  | some f => do
     let (i1, st3) := freshName st2 "i" "comp"
     let (k1, st4) := freshName st3 "k" "comp"
     let (i2, st5) := freshName st4 "i" "comp"
     let (j1, st6) := freshName st5 "j" "comp"
-    let (pi1A, s1) := substAExpr st6 [(v, .index src (.var i1))] f
+    let (pi1A, s1) ← substAExpr st6 [(v, .index src (.var i1))] f
     let (pi1, s2) ← recLower s1 pi1A
-    let (pi2A, s3) := substAExpr s2 [(v, .index src (.var i2))] f
+    let (pi2A, s3) ← substAExpr s2 [(v, .index src (.var i2))] f
     let (pi2, s4) ← recLower s3 pi2A
-    let (pj1A, s5) := substAExpr s4 [(v, .index src (.var j1))] f
+    let (pj1A, s5) ← substAExpr s4 [(v, .index src (.var j1))] f
     let (pj1, s6) ← recLower s5 pj1A
-    let (ei2A, s7) := substAExpr s6 [(v, .index src (.var i2))] el
+    let (ei2A, s7) ← substAExpr s6 [(v, .index src (.var i2))] el
     let (ei2, s8) ← recLower s7 ei2A
     let lenEq := CanonV4Expr.binOp .eq lenRes (.quant .countQ i1 (.u64Lit 0) lenSrc pi1)
     let pfxEq := CanonV4Expr.binOp .eq (.quant .countQ j1 (.u64Lit 0) (.var i2) pj1) (.var k1)
@@ -2292,9 +2531,9 @@ private def lowerEqCompWith (recLower : ElabState → AExpr → Option (CanonV4E
     let stable := CanonV4Expr.quant .forallQ k1 (.u64Lit 0) lenRes
       (.quant .existsQ i2 (.u64Lit 0) lenSrc (.binOp .and valEq (.binOp .and pi2 pfxEq)))
     some (.binOp .and lenEq stable, s8)
-  | none =>
+  | none => do
     let (k1, st3) := freshName st2 "k" "comp"
-    let (elA, s1) := substAExpr st3 [(v, .index src (.var k1))] el
+    let (elA, s1) ← substAExpr st3 [(v, .index src (.var k1))] el
     let (elC, s2) ← recLower s1 elA
     let lenEq := CanonV4Expr.binOp .eq lenRes lenSrc
     let mapEq := CanonV4Expr.quant .forallQ k1 (.u64Lit 0) lenRes
@@ -2318,11 +2557,11 @@ private def lowerEqOrderByWith (recLower : ElabState → AExpr → Option (Canon
   let (bM, st6) := freshName st5 "b" "ord"
   let (lenEq, msEq, st7) ← match fltOpt, compVar with
     | some flt, some cv => do
-      let (piA, s1) := substAExpr st6 [(cv, .index baseSrc (.var iCnt))] flt
+      let (piA, s1) ← substAExpr st6 [(cv, .index baseSrc (.var iCnt))] flt
       let (piC, s2) ← recLower s1 piA
-      let (pkA, s3) := substAExpr s2 [(cv, .index lhs (.var kM))] flt
+      let (pkA, s3) ← substAExpr s2 [(cv, .index lhs (.var kM))] flt
       let (pkC, s4) ← recLower s3 pkA
-      let (pbA, s5) := substAExpr s4 [(cv, .index baseSrc (.var bM))] flt
+      let (pbA, s5) ← substAExpr s4 [(cv, .index baseSrc (.var bM))] flt
       let (pbC, s6) ← recLower s5 pbA
       let le := CanonV4Expr.binOp .eq lenRes (.quant .countQ iCnt (.u64Lit 0) lenSrc piC)
       let resK := CanonV4Expr.index resC (.var kM)
@@ -2381,11 +2620,11 @@ private def lowerEqBestWith (recLower : ElabState → AExpr → Option (CanonV4E
   let (pEx, st3) := freshName st2 v "best"
   let (selV, st4) := freshName st3 v "sel"
   let (qV, st5) := freshName st4 "q" "best"
-  let (pExA, s1) := substAExpr st5 [(v, .var pEx)] wp
+  let (pExA, s1) ← substAExpr st5 [(v, .var pEx)] wp
   let (pExC, s2) ← recLower s1 pExA
-  let (pSelA, s3) := substAExpr s2 [(v, .var selV)] wp
+  let (pSelA, s3) ← substAExpr s2 [(v, .var selV)] wp
   let (pSelC, s4) ← recLower s3 pSelA
-  let (pQA, s5) := substAExpr s4 [(v, .var qV)] wp
+  let (pQA, s5) ← substAExpr s4 [(v, .var qV)] wp
   let (pQC, s6) ← recLower s5 pQA
   let exFeas := CanonV4Expr.quant .existsQ pEx loC hiC pExC
   let tieCmp := match tie with
@@ -2395,9 +2634,9 @@ private def lowerEqBestWith (recLower : ElabState → AExpr → Option (CanonV4E
     | .any => CanonV4Expr.boolLit true
   let sop := match dir with | .minimize => CanonV4BinOp.lt | .maximize => CanonV4BinOp.gt
   let (optCmp, s7) ← objs.reverse.foldlM (fun (acc, s) obj => do
-    let (oSelA, sa) := substAExpr s [(v, .var selV)] obj
+    let (oSelA, sa) ← substAExpr s [(v, .var selV)] obj
     let (oSelC, sb) ← recLower sa oSelA
-    let (oQA, sc) := substAExpr sb [(v, .var qV)] obj
+    let (oQA, sc) ← substAExpr sb [(v, .var qV)] obj
     let (oQC, sd) ← recLower sc oQA
     some (CanonV4Expr.binOp .or (.binOp sop oSelC oQC) (.binOp .and (.binOp .eq oSelC oQC) acc), sd))
     (tieCmp, s6)
@@ -2444,20 +2683,20 @@ private def lowerEqGroupedAggWith (recLower : ElabState → AExpr → Option (Ca
   let lenSrc := CanonV4Expr.call "len" [srcC]
   let (outI, st3) := freshName st2 "g" "grp"
   let (inJ, st4) := freshName st3 "j" "grp"
-  let (koA, s1) := substAExpr st4 [(v, .index src (.var outI))] keyE
+  let (koA, s1) ← substAExpr st4 [(v, .index src (.var outI))] keyE
   let (koC, s2) ← recLower s1 koA
-  let (kiA, s3) := substAExpr s2 [(v, .index src (.var inJ))] keyE
+  let (kiA, s3) ← substAExpr s2 [(v, .index src (.var inJ))] keyE
   let (kiC, s4) ← recLower s3 kiA
   let keyEq := CanonV4Expr.binOp .eq kiC koC
   let (cond, s5) ← match flt with
     | some f => do
-      let (fA, sa) := substAExpr s4 [(v, .index src (.var inJ))] f
+      let (fA, sa) ← substAExpr s4 [(v, .index src (.var inJ))] f
       let (fC, sb) ← recLower sa fA
       some (.binOp .and keyEq fC, sb)
     | none => some (keyEq, s4)
   let (inBody, s6) ← match k with
     | .sumQ => do
-      let (eA, sa) := substAExpr s5 [(v, .index src (.var inJ))] el
+      let (eA, sa) ← substAExpr s5 [(v, .index src (.var inJ))] el
       let (eC, sb) ← recLower sa eA
       some (.ifE cond eC (.u64Lit 0), sb)
     | _ => some (cond, s5)
@@ -2465,8 +2704,9 @@ private def lowerEqGroupedAggWith (recLower : ElabState → AExpr → Option (Ca
     (.binOp .eq (.index resC koC) (.quant k inJ (.u64Lit 0) lenSrc inBody)), s6)
 
 /-- Lower an authoring `AExpr` into normalized `CanonV4Expr`, expanding views,
-    comprehensions, `order by ... tie`, `best`, `distinct`, `group by`, primes, and
-    compile-time const bindings. Pure structural recursion on fuel `d : Nat` (zero mutual WF!). -/
+    comprehensions, `order by ... tie`, `best`, `distinct`, `group by` (both map-equality
+    and indexed `...[k]`), primes, and compile-time const bindings (with lexical shadowing!).
+    Pure structural recursion on fuel `d : Nat` (zero mutual WF!). -/
 private def lowerAExpr : Nat → ElabState → List (String × Nat) → List String →
     AExpr → Option (CanonV4Expr × ElabState)
   | 0, _, _, _, _ => none
@@ -2513,6 +2753,29 @@ private def lowerAExpr : Nat → ElabState → List (String × Nat) → List Str
     | .field b fn => do
       let (cb, st1) ← recL st b
       some (.field cb fn, st1)
+    | .index (.aggComp k el v src none flt (some keyE)) ix => do
+      -- Indexed `group by`: `sum(e.val for e in xs [where p] group by e.key)[k]`
+      let (keyVal, st1) ← recL st ix
+      let (srcC, st2) ← recL st1 src
+      let (iv, st3) := freshName st2 "i" "grp"
+      let smap := [(v, AExpr.index src (.var iv))]
+      let recInner (s : ElabState) (ex : AExpr) := lowerAExpr d s (dropConst cenv iv) states ex
+      let (keySub, st4) ← substAExpr st3 smap keyE
+      let (keySubC, st5) ← recInner st4 keySub
+      let keyMatch := CanonV4Expr.binOp .eq keySubC keyVal
+      let (cond, st6) ← match flt with
+        | some f => do
+          let (fSub, s1) ← substAExpr st5 smap f
+          let (fC, s2) ← recInner s1 fSub
+          some (.binOp .and keyMatch fC, s2)
+        | none => some (keyMatch, st5)
+      let (bodyC, st7) ← match k with
+        | .sumQ => do
+          let (elSub, s1) ← substAExpr st6 smap el
+          let (elC, s2) ← recInner s1 elSub
+          some (.ifE cond elC (.u64Lit 0), s2)
+        | _ => some (cond, st6)
+      some (.quant k iv (.u64Lit 0) (.call "len" [srcC]) bodyC, { st7 with usedViews := true })
     | .index b ix => do
       let (cb, st1) ← recL st b
       let (ci, st2) ← recL st1 ix
@@ -2535,7 +2798,7 @@ private def lowerAExpr : Nat → ElabState → List (String × Nat) → List Str
       some (.binOp op cl cr, st2)
     | .letE nm v b => do
       let (cv, st1) ← recL st v
-      let (cb, st2) ← recL st1 b
+      let (cb, st2) ← lowerAExpr d st1 (dropConst cenv nm) states b
       some (.letE nm cv cb, st2)
     | .ifE c t el => do
       let (cc, st1) ← recL st c
@@ -2544,37 +2807,41 @@ private def lowerAExpr : Nat → ElabState → List (String × Nat) → List Str
       some (.ifE cc ct ce, st3)
     | .matchE sc arms => do
       let (csc, st1) ← recL st sc
-      let (carms, st2) ← lowerArmsWith recL st1 arms []
+      let (carms, st2) ← lowerArmsWith (fun s bs ex => lowerAExpr d s (dropConsts cenv bs) states ex) st1 arms []
       some (.matchE csc carms, st2)
     | .quant k v lo hi bd => do
       let (clo, st1) ← recL st lo
       let (chi, st2) ← recL st1 hi
-      let (cbd, st3) ← recL st2 bd
+      let (cbd, st3) ← lowerAExpr d st2 (dropConst cenv v) states bd
       some (.quant k v clo chi cbd, st3)
     | .aggComp k el v src (some hi) flt none => do
       let (clo, st1) ← recL st src
       let (chi, st2) ← recL st1 hi
-      let (cel, st3) ← recL st2 el
+      let innerCenv := dropConst cenv v
+      let (cel, st3) ← lowerAExpr d st2 innerCenv states el
       let (body, st4) ← match flt with
         | some f => do
-          let (cf, s') ← recL st3 f
+          let (cf, s') ← lowerAExpr d st3 innerCenv states f
           if k == .sumQ then some (.ifE cf cel (.u64Lit 0), s')
-          else some (.binOp .and cf cel, s')
+          else some (cf, s')
         | none => some (cel, st3)
       some (.quant k v clo chi body, { st4 with usedViews := true })
     | .aggComp k el v src none flt none => do
       let (csrc, st1) ← recL st src
       let (iv, st2) := freshName st1 "i" "agg"
       let smap := [(v, AExpr.index src (.var iv))]
-      let (elS, st3) := substAExpr st2 smap el
-      let (cel, st4) ← recL st3 elS
+      let innerCenv := dropConst cenv iv
+      let (elS, st3) ← substAExpr st2 smap el
+      let (cel, st4) ← lowerAExpr d st3 innerCenv states elS
       let (body, st5) ← match flt with
         | some f => do
-          let (fS, s1) := substAExpr st4 smap f
-          let (cf, s2) ← recL s1 fS
+          let (fS, s1) ← substAExpr st4 smap f
+          let (cf, s2) ← lowerAExpr d s1 innerCenv states fS
           if k == .sumQ then some (.ifE cf cel (.u64Lit 0), s2)
-          else some (.binOp .and cf cel, s2)
-        | none => some (cel, st4)
+          else some (cf, s2)
+        | none =>
+          if k == .countQ then some (.boolLit true, st4)
+          else some (cel, st4)
       some (.quant k iv (.u64Lit 0) (.call "len" [csrc]) body, { st5 with usedViews := true })
     | _ => none
 
@@ -2585,64 +2852,69 @@ private def lowerACompose (st : ElabState) (cenv : List (String × Nat))
     some (acc ++ [ci], s')) ([], st)
   some (.compose { name := c.name, children := c.children, routes := c.routes, invariants := invs }, st1)
 
-/-- Lower `APure` to `CanonV4Behavior.pure`. -/
+/-- Lower `APure` to `CanonV4Behavior.pure` (with lexical `const` shadowing by parameters and `let`s). -/
 private def lowerAPure (st : ElabState) (tenv : List (String × AType)) (cenv : List (String × Nat))
     (p : APure) : Option (CanonV4Behavior × ElabState) := do
   let vis0 := cenv.map Prod.fst
-  let (cparams, refDoms, vis1, st1) ← p.params.foldlM (fun (ps, rds, vis, s) pm => do
-    let (cty, refs, s1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s tenv cenv vis pm.ty
+  let (cparams, refDoms, vis1, cenv1, st1) ← p.params.foldlM (fun (ps, rds, vis, ce, s) pm => do
+    let (cty, refs, s1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s tenv ce vis pm.ty
+    let ce' := dropConst ce pm.name
     let (rds', s2) ← refs.foldlM (fun (ra, sx) r => do
-      let (instR, sx1) := substAExpr sx [("self", .var pm.name)] r
-      let (cr, sx2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx1 cenv [] instR
+      let (instR, sx1) ← substAExpr sx [("self", .var pm.name)] r
+      let (cr, sx2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx1 ce' [] instR
       some (ra ++ [cr], sx2)) (rds, s1)
-    some (ps ++ [{ name := pm.name, ty := cty }], rds', pm.name :: vis, s2)) ([], [], vis0, st)
+    some (ps ++ [{ name := pm.name, ty := cty }], rds', pm.name :: vis, ce', s2)) ([], [], vis0, cenv, st)
   if !noDupStrings (cparams.map (·.name)) then none
   else do
-    let (retTy, retRefs, st2) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH st1 tenv cenv vis1 p.retTy
+    let (retTy, retRefs, st2) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH st1 tenv cenv1 vis1 p.retTy
     let (domDoms, st3) ← p.doms.foldlM (fun (acc, s) dm => do
-      let (cd, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s cenv [] dm
+      let (cd, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s cenv1 [] dm
       some (acc ++ [cd], s')) (refDoms, st2)
     let (allDoms, st4) ← p.assumes.foldlM (fun (acc, s) am => do
-      let (ca, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv [] am
+      let (ca, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv1 [] am
       some (acc ++ [ca], s')) (domDoms, st3)
     let dom := conjoinCanonExprs allDoms
+    let (loweredLets, letCenv, st4b) ← p.lets.foldlM (fun (acc, ce, s) (ln, lv) => do
+      let (clv, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s ce [] lv
+      some (acc ++ [(ln, clv)], dropConst ce ln, s')) ([], cenv1, st4)
     let (accRaw, st5) ← match p.accept with
-      | some a => lowerAExpr ELAB_MAX_PARSE_DEPTH st4 cenv [] a
-      | none => some (.boolLit true, st4)
+      | some a => lowerAExpr ELAB_MAX_PARSE_DEPTH st4b letCenv [] a
+      | none => some (.boolLit true, st4b)
     let (retEns, st6) ← retRefs.foldlM (fun (acc, s) rr => do
-      let (ir, s1) := substAExpr s [("self", .var "result")] rr
-      let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 cenv [] ir
+      let (ir, s1) ← substAExpr s [("self", .var "result")] rr
+      let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 letCenv [] ir
       some (acc ++ [cr], s2)) ([], st5)
     let (allEns, st7) ← p.ensures.foldlM (fun (acc, s) en => do
-      let (ce, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s cenv [] en
+      let (ce, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s letCenv [] en
       some (acc ++ [ce], s')) (retEns, st6)
     let ensRaw := conjoinCanonExprs allEns
-    let (accept, ensure, st8) ← p.lets.reverse.foldlM (fun (ac, en, s) (ln, lv) => do
-      let (clv, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s cenv [] lv
+    let (accept, ensure) := loweredLets.reverse.foldl (fun (ac, en) (ln, clv) =>
       let ac' := if canonMentionsVar ELAB_MAX_PARSE_DEPTH ac ln then .letE ln clv ac else ac
-      some (ac', .letE ln clv en, s')) (accRaw, ensRaw, st7)
-    let tie := p.tie.orElse (fun _ => st8.tieOverride) |>.getD .unique
-    some (.pure { name := p.name, params := cparams, retTy, dom, accept, ensure, tie }, st8)
+      (ac', .letE ln clv en)) (accRaw, ensRaw)
+    let tie := p.tie.orElse (fun _ => st7.tieOverride) |>.getD .unique
+    some (.pure { name := p.name, params := cparams, retTy, dom, accept, ensure, tie }, st7)
 
 /-- Lower `ABiRel` to `CanonV4Behavior.birel`. -/
 private def lowerABiRel (st : ElabState) (tenv : List (String × AType)) (cenv : List (String × Nat))
     (b : ABiRel) : Option (CanonV4Behavior × ElabState) := do
   let vis := cenv.map Prod.fst
   let (aTy, aRefs, st1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH st tenv cenv vis b.aTy
-  let (bTy, bRefs, st2) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH st1 tenv cenv (b.aName :: vis) b.bTy
+  let cenvA := dropConst cenv b.aName
+  let (bTy, bRefs, st2) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH st1 tenv cenvA (b.aName :: vis) b.bTy
+  let cenvAB := dropConst cenvA b.bName
   let (aRefCs, st3) ← aRefs.foldlM (fun (acc, s) r => do
-    let (ir, s1) := substAExpr s [("self", .var b.aName)] r
-    let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 cenv [] ir
+    let (ir, s1) ← substAExpr s [("self", .var b.aName)] r
+    let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 cenvAB [] ir
     some (acc ++ [cr], s2)) ([], st2)
   let (bRefCs, st4) ← bRefs.foldlM (fun (acc, s) r => do
-    let (ir, s1) := substAExpr s [("self", .var b.bName)] r
-    let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 cenv [] ir
+    let (ir, s1) ← substAExpr s [("self", .var b.bName)] r
+    let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 cenvAB [] ir
     some (acc ++ [cr], s2)) ([], st3)
-  let (df, st5) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st4 cenv [] b.domFwd
-  let (di, st6) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st5 cenv [] b.domInv
-  let (ca, st7) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st6 cenv [] b.canonA
-  let (cb, st8) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st7 cenv [] b.canonB
-  let (rl, st9) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st8 cenv [] b.rel
+  let (df, st5) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st4 cenvAB [] b.domFwd
+  let (di, st6) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st5 cenvAB [] b.domInv
+  let (ca, st7) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st6 cenvAB [] b.canonA
+  let (cb, st8) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st7 cenvAB [] b.canonB
+  let (rl, st9) ← lowerAExpr ELAB_MAX_PARSE_DEPTH st8 cenvAB [] b.rel
   some (.birel { name := b.name, aName := b.aName, aTy, bName := b.bName, bTy,
                  domFwd := conjoinCanonExprs (aRefCs ++ [df]),
                  domInv := conjoinCanonExprs (bRefCs ++ [di]),
@@ -2710,37 +2982,42 @@ private def mergeInstExtras (beh : ABehavior) (inst : AInstantiate) : Option ABe
     else some (.compose { c with invariants := c.invariants ++ inst.extraInvariants })
 
 private def lowerNestedInstsWith
-    (recExpand : ElabState → List String → AInstantiate → Option (CanonV4Behavior × ElabState))
+    (recExpand : ElabState → List (String × Nat) → List String → AInstantiate → Option (CanonV4Behavior × ElabState))
     (cs : List CanonV4StateField) (hs : List CanonV4Handler) (invs cons : List CanonV4Expr)
-    (rels : List CanonV4Release) (snms vis : List String) (s : ElabState) :
+    (rels : List CanonV4Release) (snms vis : List String) (cenv : List (String × Nat)) (s : ElabState) :
     List AInstantiate →
     Option (List CanonV4StateField × List CanonV4Handler × List CanonV4Expr × List CanonV4Expr ×
-            List CanonV4Release × List String × List String × ElabState)
-  | [] => some (cs, hs, invs, cons, rels, snms, vis, s)
+            List CanonV4Release × List String × List String × List (String × Nat) × ElabState)
+  | [] => some (cs, hs, invs, cons, rels, snms, vis, cenv, s)
   | ni :: rest => do
-    let (subB, s1) ← recExpand s vis ni
+    let (subB, s1) ← recExpand s cenv vis ni
     match subB with
-    | .transition subTr =>
+    | .transition subTr => do
       let pfx := ni.aliasName ++ "_"
       let rmap := subTr.states.map (fun sf => (sf.name, pfx ++ sf.name))
       let newStates := subTr.states.map (fun sf => { sf with name := pfx ++ sf.name })
-      let newHs := subTr.handlers.map (fun h =>
-        { name := pfx ++ h.name, params := h.params, okTy := h.okTy, errTy := h.errTy,
-          dom := renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap h.dom,
-          accept := renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap h.accept,
-          changes := h.changes.map (fun c => (rmap.find? (·.1 == c)).map Prod.snd |>.getD c),
-          emits := h.emits.map (fun ec => { ec with args := ec.args.map (renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap) }),
-          ensure := renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap h.ensure })
-      let newInvs := subTr.invariants.map (renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap)
-      let newCons := subTr.conserves.map (renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap)
-      let newRels := subTr.releases.map (fun r =>
-        { name := pfx ++ r.name, handler := pfx ++ r.handler,
-          whenE := renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap r.whenE,
-          revealE := renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap r.revealE })
+      let newHs ← mapOpt (fun h => do
+        let dom' ← renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap h.dom
+        let acc' ← renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap h.accept
+        let emits' ← mapOpt (fun ec => do
+          let args' ← mapOpt (renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap) ec.args
+          some { ec with args := args' }) h.emits
+        let ens' ← renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap h.ensure
+        some { name := pfx ++ h.name, params := h.params, okTy := h.okTy, errTy := h.errTy,
+               dom := dom', accept := acc',
+               changes := h.changes.map (fun c => (rmap.find? (·.1 == c)).map Prod.snd |>.getD c),
+               emits := emits', ensure := ens' }) subTr.handlers
+      let newInvs ← mapOpt (renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap) subTr.invariants
+      let newCons ← mapOpt (renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap) subTr.conserves
+      let newRels ← mapOpt (fun r => do
+        let w' ← renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap r.whenE
+        let rev' ← renameCanonStateRefs ELAB_MAX_PARSE_DEPTH rmap r.revealE
+        some { name := pfx ++ r.name, handler := pfx ++ r.handler, whenE := w', revealE := rev' }) subTr.releases
       let newSnms := newStates.map (·.name)
+      let cenv' := dropConsts cenv newSnms
       lowerNestedInstsWith recExpand
         (cs ++ newStates) (hs ++ newHs) (invs ++ newInvs) (cons ++ newCons) (rels ++ newRels)
-        (snms ++ newSnms) (newSnms ++ vis) s1 rest
+        (snms ++ newSnms) (newSnms ++ vis) cenv' s1 rest
     | _ => none
 
 mutual
@@ -2752,95 +3029,99 @@ mutual
       let savedViews := st.views
       let st0 := { st with typeAliases := tr.localTypes ++ st.typeAliases, views := tr.views ++ st.views }
       let vis0 := cenv.map Prod.fst
-      let (cstates, stInvs, stNames, vis1, st1) ← tr.states.foldlM
-        (fun (cs, invs, snms, vis, s) sf => do
-          let (cty, refs, s1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s tenv cenv vis sf.ty
-          let (cinit, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 cenv snms sf.initExpr
+      let (cstates, stInvs, stNames, vis1, trCenv1, st1) ← tr.states.foldlM
+        (fun (cs, invs, snms, vis, ce, s) sf => do
+          let (cty, refs, s1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s tenv ce vis sf.ty
+          let (cinit, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 ce snms sf.initExpr
+          let ce' := dropConst ce sf.name
           let snms' := snms ++ [sf.name]
           let vis' := sf.name :: vis
           let (invs', s3) ← refs.foldlM (fun (ia, sx) r => do
-            let (ir, sx1) := substAExpr sx [("self", .var sf.name)] r
-            let (cr, sx2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx1 cenv snms' ir
+            let (ir, sx1) ← substAExpr sx [("self", .var sf.name)] r
+            let (cr, sx2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx1 ce' snms' ir
             some (ia ++ [cr], sx2)) (invs, s2)
           some (cs ++ [{ durability := sf.durability, name := sf.name, ty := cty, initExpr := cinit }],
-                invs', snms', vis', s3))
-        ([], [], [], vis0, st0)
-      let (cstates2, mHandlers, mInvs, mCons, mRels, stNames2, vis2, st2) ←
-        lowerNestedInstsWith (fun s vis ni => expandAInst d s tenv cenv vis ni)
-          cstates [] stInvs [] [] stNames vis1 st1 tr.nestedInsts
+                invs', snms', vis', ce', s3))
+        ([], [], [], vis0, cenv, st0)
+      let (cstates2, mHandlers, mInvs, mCons, mRels, stNames2, vis2, trCenv2, st2) ←
+        lowerNestedInstsWith (fun s ce vis ni => expandAInst d s tenv ce vis ni)
+          cstates [] stInvs [] [] stNames vis1 trCenv1 st1 tr.nestedInsts
       -- Transition-level assumptions
       let (trAsms, st3) ← tr.assumes.foldlM (fun (acc, s) a => do
-        let (ca, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv stNames2 a
+        let (ca, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } trCenv2 stNames2 a
         some (acc ++ [ca], s')) ([], st2)
       -- Monotonicity (`nondecreasing`, `nonincreasing`)
       let (ndClauses, st4) ← tr.nondecreasings.foldlM (fun (acc, s) nd => do
-        let (base, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv stNames2 nd
-        let nx := shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 true base
-        let ol := shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 false base
+        let (base, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } trCenv2 stNames2 nd
+        let nx ← shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 true base
+        let ol ← shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 false base
         if beqExpr nx ol then none else some (acc ++ [.binOp .ge nx ol], s')) ([], st3)
       let (monoClauses, st5) ← tr.nonincreasings.foldlM (fun (acc, s) ni => do
-        let (base, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv stNames2 ni
-        let nx := shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 true base
-        let ol := shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 false base
+        let (base, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } trCenv2 stNames2 ni
+        let nx ← shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 true base
+        let ol ← shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 false base
         if beqExpr nx ol then none else some (acc ++ [.binOp .le nx ol], s')) (ndClauses, st4)
       -- Handlers
       let (handlers, st6) ← tr.handlers.foldlM (fun (hs, s) h => do
-        let (cparams, domParts0, hVis, s1) ← h.params.foldlM (fun (ps, dps, hv, sx) pm => do
-          let (cty, refs, sx1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH sx tenv cenv hv pm.ty
+        let (cparams, domParts0, hVis, hCenv, s1) ← h.params.foldlM (fun (ps, dps, hv, ce, sx) pm => do
+          let (cty, refs, sx1) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH sx tenv ce hv pm.ty
+          let ce' := dropConst ce pm.name
           let (dps', sx2) ← refs.foldlM (fun (da, sy) r => do
-            let (ir, sy1) := substAExpr sy [("self", .var pm.name)] r
-            let (cr, sy2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sy1 cenv stNames2 ir
+            let (ir, sy1) ← substAExpr sy [("self", .var pm.name)] r
+            let (cr, sy2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sy1 ce' stNames2 ir
             some (da ++ [cr], sy2)) (dps, sx1)
-          some (ps ++ [{ name := pm.name, ty := cty }], dps', pm.name :: hv, sx2)) ([], trAsms, vis2, s)
+          some (ps ++ [{ name := pm.name, ty := cty }], dps', pm.name :: hv, ce', sx2)) ([], trAsms, vis2, trCenv2, s)
         if !noDupStrings (cparams.map (·.name)) then none
         else do
-          let (okTy, okRefs, s2) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s1 tenv cenv hVis h.okTy
-          let (errTy, errRefs, s3) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s2 tenv cenv hVis h.errTy
+          let (okTy, okRefs, s2) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s1 tenv hCenv hVis h.okTy
+          let (errTy, errRefs, s3) ← lowerAType ELAB_MAX_TEMPLATE_DEPTH s2 tenv hCenv hVis h.errTy
           if !errRefs.isEmpty then none
           else do
             let (domParts1, s4) ← h.doms.foldlM (fun (acc, sx) dm => do
-              let (cd, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx cenv stNames2 dm
+              let (cd, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx hCenv stNames2 dm
               some (acc ++ [cd], sx')) (domParts0, s3)
             let (domParts2, s5) ← h.assumes.foldlM (fun (acc, sx) am => do
-              let (ca, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { sx with usedFrames := true } cenv stNames2 am
+              let (ca, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { sx with usedFrames := true } hCenv stNames2 am
               some (acc ++ [ca], sx')) (domParts1, s4)
             let dom := conjoinCanonExprs domParts2
+            let (hLoweredLets, hLetCenv, s5b) ← h.lets.foldlM (fun (acc, ce, sx) (ln, lv) => do
+              let (clv, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx ce stNames2 lv
+              some (acc ++ [(ln, clv)], dropConst ce ln, sx')) ([], hCenv, s5)
             let (accRaw, s6) ← match h.accept with
-              | some a => lowerAExpr ELAB_MAX_PARSE_DEPTH s5 cenv stNames2 a
-              | none => some (.boolLit true, s5)
+              | some a => lowerAExpr ELAB_MAX_PARSE_DEPTH s5b hLetCenv stNames2 a
+              | none => some (.boolLit true, s5b)
             let changes := h.changes.getD []
             if !(changes.all (fun ch => stNames2.contains ch)) || !noDupStrings changes then none
             else do
               let s7 := { s6 with usedFrames := true }
               let (cemits, s8) ← h.emits.foldlM (fun (ea, sx) ec => do
                 let (cargs, sx') ← ec.args.foldlM (fun (aa, sy) a => do
-                  let (ca, sy') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sy cenv stNames2 a
+                  let (ca, sy') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sy hLetCenv stNames2 a
                   some (aa ++ [ca], sy')) ([], sx)
                 some (ea ++ [{ name := ec.name, args := cargs }], sx')) ([], s7)
               let (ens0, s9) ← okRefs.foldlM (fun (acc, sx) rr => do
-                let (ir, sx1) := substAExpr sx [("self", .var "result")] rr
-                let (cr, sx2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx1 cenv stNames2 ir
+                let (ir, sx1) ← substAExpr sx [("self", .var "result")] rr
+                let (cr, sx2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx1 hLetCenv stNames2 ir
                 some (acc ++ [cr], sx2)) ([], s8)
               let (ens1, s10) ← h.ensures.foldlM (fun (acc, sx) en => do
-                let (ce, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx cenv stNames2 en
+                let (ce, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx hLetCenv stNames2 en
                 some (acc ++ [ce], sx')) (ens0, s9)
               let ensRaw := conjoinCanonExprs (ens1 ++ monoClauses)
-              let (accept, ensure, s11) ← h.lets.reverse.foldlM (fun (ac, en, sx) (ln, lv) => do
-                let (clv, sx') ← lowerAExpr ELAB_MAX_PARSE_DEPTH sx cenv stNames2 lv
+              let (accept, ensure) := hLoweredLets.reverse.foldl (fun (ac, en) (ln, clv) =>
                 let ac' := if canonMentionsVar ELAB_MAX_PARSE_DEPTH ac ln then .letE ln clv ac else ac
-                some (ac', .letE ln clv en, sx')) (accRaw, ensRaw, s10)
+                (ac', .letE ln clv en)) (accRaw, ensRaw)
               some (hs ++ [{ name := h.name, params := cparams, okTy, errTy,
-                             dom, accept, changes, emits := cemits, ensure }], s11))
+                             dom, accept, changes, emits := cemits, ensure }], s10))
         (mHandlers, st5)
       -- Invariants, preserves, uniques
       let (invs1, st7) ← tr.invariants.foldlM (fun (acc, s) iv => do
-        let (ci, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s cenv stNames2 iv
+        let (ci, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH s trCenv2 stNames2 iv
         some (acc ++ [ci], s')) (mInvs, st6)
       let (invs2, st8) ← tr.preserves.foldlM (fun (acc, s) pr => do
-        let (cp, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv stNames2 pr
+        let (cp, s') ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } trCenv2 stNames2 pr
         some (acc ++ [cp], s')) (invs1, st7)
       let (invs3, st9) ← tr.uniques.foldlM (fun (acc, s) uq => do
-        let (cu, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv stNames2 uq
+        let (cu, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } trCenv2 stNames2 uq
         let (iu, s2) := freshName s1 "i" "uniq"
         let (ju, s3) := freshName s2 "j" "uniq"
         let lenU := CanonV4Expr.call "len" [cu]
@@ -2853,19 +3134,19 @@ mutual
         let s' := { s with usedFrames := true }
         match c with
         | .binOp .eq _ _ => do
-          let (cl, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s' cenv stNames2 c
+          let (cl, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s' trCenv2 stNames2 c
           match cl with
           | .binOp .eq l r => if beqExpr l r then none else some (acc ++ [cl], s1)
           | _ => none
         | _ => do
-          let (base, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s' cenv stNames2 c
-          let nx := shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 true base
-          let ol := shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 false base
+          let (base, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s' trCenv2 stNames2 c
+          let nx ← shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 true base
+          let ol ← shiftCanonStateRefs ELAB_MAX_PARSE_DEPTH stNames2 false base
           if beqExpr nx ol then none else some (acc ++ [.binOp .eq nx ol], s1)) (mCons, st9)
       -- Releases
       let (rels1, st11) ← tr.releases.foldlM (fun (acc, s) r => do
-        let (cw, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } cenv stNames2 r.whenE
-        let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 cenv stNames2 r.revealE
+        let (cw, s1) ← lowerAExpr ELAB_MAX_PARSE_DEPTH { s with usedFrames := true } trCenv2 stNames2 r.whenE
+        let (cr, s2) ← lowerAExpr ELAB_MAX_PARSE_DEPTH s1 trCenv2 stNames2 r.revealE
         some (acc ++ [{ name := r.name, handler := r.handler, whenE := cw, revealE := cr }], s2))
         (mRels, st10)
       if !noDupStrings (cstates2.map (·.name)) || !noDupStrings (handlers.map (·.name)) then none
@@ -2944,9 +3225,11 @@ private def elaborateAuthoredFromBytes (authoredSrc : List UInt8) :
         | .compose c => lowerACompose st0 [] c
       some (cbeh, file.deploy, file, st1)
     | [], [inst] => do
-      let (cbeh, st1) ← expandAInst ELAB_MAX_TEMPLATE_DEPTH st0 [] [] [] inst
-      let dep := inst.deploy.orElse (fun _ => file.deploy)
-      some (cbeh, dep, file, st1)
+      if inst.deploy.isSome && file.deploy.isSome then none
+      else do
+        let (cbeh, st1) ← expandAInst ELAB_MAX_TEMPLATE_DEPTH st0 [] [] [] inst
+        let dep := inst.deploy.orElse (fun _ => file.deploy)
+        some (cbeh, dep, file, st1)
     | _, _ => none
 
 /-! ============================================================================
@@ -2963,8 +3246,17 @@ private def checkImportStep (pins : List ElabImportPin) (reqNm pkgNm : String)
     | some actualToks => actualToks == expToks
     | none => false
 
+/-- Exact transitive closure of `file.imports` over `pin.deps` (given `pins` is already
+    topologically ordered by `verifyImportPinsAcyclic`, one reverse pass visits every
+    dependent before its dependencies). -/
+private def reachableImportPkgs (pins : List ElabImportPin) (fileImports : List String) : List String :=
+  pins.reverse.foldl
+    (fun need p => if need.contains p.pkgName then p.deps ++ need else need)
+    (fileImports.map normalizeImportPkgName)
+
 /-- Linearly verify all `ElabStep`s in `witness.steps` against the independently
-    elaborated `(expectedBeh, expectedDep, file, st)` and pinned imports. -/
+    elaborated `(expectedBeh, expectedDep, file, st)` and pinned imports, failing closed
+    if ANY phantom/unimported package appears in `pins`. -/
 def verifyWitnessSteps (file : AFile) (st : ElabState) (pins : List ElabImportPin)
     (expectedBeh : CanonV4Behavior) (expectedDep : Option CanonV4Deploy)
     (steps : List ElabStep) : Bool :=
@@ -2978,6 +3270,8 @@ def verifyWitnessSteps (file : AFile) (st : ElabState) (pins : List ElabImportPi
     let emitOk := match steps.getLast? with
       | some (.emitCanonical b d) => beqCanonV4Beh b expectedBeh && d == expectedDep
       | _ => false
+    let reachable := reachableImportPkgs pins file.imports
+    let noPhantomPins := pins.all (fun p => reachable.contains p.pkgName)
     let importsOk := file.imports.all fun req =>
       let norm := normalizeImportPkgName req
       pins.any (fun p => p.pkgName == norm) &&
@@ -2995,7 +3289,7 @@ def verifyWitnessSteps (file : AFile) (st : ElabState) (pins : List ElabImportPi
         | .instantiateTemplate t a a' d _ =>
           t == tnm && a == anm && a' == args && d == depth && d ≤ ELAB_MAX_TEMPLATE_DEPTH
         | _ => false)
-    parseOk && emitOk && importsOk && allResolveStepsValid && instsOk
+    parseOk && emitOk && importsOk && noPhantomPins && allResolveStepsValid && instsOk
 
 private def beqByteList : List UInt8 → List UInt8 → Bool
   | [], [] => true
@@ -3478,13 +3772,77 @@ private theorem checkRaw_false_of_missing_import_pin
             split at hSteps
             · cases hSteps
             · simp only [Bool.and_eq_true] at hSteps
-              have hImpsAll := hSteps.1.1.2
+              have hImpsAll := hSteps.1.1.1.2
               have hReqOk := List.all_eq_true.mp hImpsAll req hReq
               have hAnyPin := (Bool.and_eq_true_iff.mp hReqOk).1
               obtain ⟨pin, hPinMem, hPinEq⟩ := List.any_eq_true.mp hAnyPin
               have hMemPair : (pin.pkgName, pin.rawBytes) ∈ importPins :=
                 map_pair_beq_mem hPinsEq hPinMem
               exact hMiss (pin.pkgName, pin.rawBytes) hMemPair (eq_of_beq hPinEq)
+
+private theorem reachableImportPkgs_nil :
+    ∀ (pins : List ElabImportPin), reachableImportPkgs pins [] = [] := by
+  intro pins
+  unfold reachableImportPkgs
+  simp only [List.map_nil]
+  suffices h : ∀ (l : List ElabImportPin),
+      l.foldl (fun need p => if need.contains p.pkgName then p.deps ++ need else need) [] = [] from
+    h pins.reverse
+  intro l
+  induction l with
+  | nil => rfl
+  | cons p tl ih =>
+    simp only [List.foldl_cons]
+    exact ih
+
+private theorem checkRaw_false_of_phantom_import_pin
+    (authoredSrc : List UInt8)
+    (importPins : List (String × List UInt8))
+    (canonSrc behTlv depTlv : List UInt8)
+    (expBeh : CanonV4Behavior) (expDep : Option CanonV4Deploy)
+    (file : AFile) (st : ElabState)
+    (hElab : elaborateAuthoredFromBytes authoredSrc = some (expBeh, expDep, file, st))
+    (hNoImps : file.imports = [])
+    (hNonEmptyPins : importPins ≠ []) :
+    ∀ w : ElabWitness, ¬ AuthoredElaborationSound authoredSrc importPins canonSrc behTlv depTlv w := by
+  intro w hSound
+  have hRaw := hSound.1
+  unfold checkAuthoredElaborationRaw at hRaw
+  split at hRaw
+  · cases hRaw
+  · split at hRaw
+    · cases hRaw
+    · split at hRaw
+      · cases hRaw
+      · rename_i hPinsNotNe
+        have hPinsEq : w.imports.map (fun p => (p.pkgName, p.rawBytes)) = importPins := by
+          have hB : (w.imports.map (fun p => (p.pkgName, p.rawBytes)) == importPins) = true := by
+            cases hEq : (w.imports.map (fun p => (p.pkgName, p.rawBytes)) == importPins) <;>
+              simp_all [bne]
+          exact eq_of_beq hB
+        split at hRaw
+        · cases hRaw
+        · rw [hElab] at hRaw
+          dsimp only at hRaw
+          split at hRaw
+          · cases hRaw
+          · rename_i hStepsNotFalse
+            have hSteps : verifyWitnessSteps file st w.imports expBeh expDep w.steps = true := by
+              cases hS : verifyWitnessSteps file st w.imports expBeh expDep w.steps <;> simp_all
+            unfold verifyWitnessSteps at hSteps
+            split at hSteps
+            · cases hSteps
+            · simp only [Bool.and_eq_true] at hSteps
+              have hNoPhantom := hSteps.1.1.2
+              rw [hNoImps, reachableImportPkgs_nil] at hNoPhantom
+              cases hW : w.imports with
+              | nil =>
+                rw [hW] at hPinsEq
+                exact hNonEmptyPins hPinsEq.symm
+              | cons p tl =>
+                rw [hW] at hNoPhantom
+                simp only [List.all_cons, List.contains_nil, Bool.false_and] at hNoPhantom
+                cases hNoPhantom
 
 /-! ### Minimal Canonical v4 Binary TLV Encoders (for Self-Contained Anti-Tamper Witnesses) -/
 
@@ -4061,6 +4419,347 @@ theorem authoredElab_rejects_unsupported_surface_form :
   dsimp only
   intro pins canon beh dep w
   exact checkRaw_false_of_elaborate_none _ pins canon beh dep rfl w
+
+/-! ### Additional Security & Parity Audit Theorems (Blocking #3-#7) -/
+
+private def authoredConstShadowSrc : List UInt8 :=
+  asciiBytes
+    ("template T<const N : U64> {\n" ++
+     "  pure f(x : U64) -> U64 {\n" ++
+     "    dom true\n" ++
+     "    accept iff true\n" ++
+     "    ensure (forall N in 0..5: N < 5)\n" ++
+     "    tie unique\n" ++
+     "  }\n" ++
+     "}\n" ++
+     "instantiate T<3> as bad_shadow {\n" ++
+     "  deploy {\n" ++
+     "    checker_version 1;\n" ++
+     "    target rv64im;\n" ++
+     "    budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n" ++
+     "    max_effects <= 0;\n" ++
+     "    max_mem_bytes <= 4096;\n" ++
+     "    memory_mode private_v1;\n" ++
+     "  }\n" ++
+     "}\n")
+
+private def expectedConstShadowBeh : CanonV4Behavior :=
+  .pure
+    { name := "bad_shadow"
+      params := [{ name := "x", ty := .u64 }]
+      retTy := .u64
+      dom := .boolLit true
+      accept := .boolLit true
+      ensure := .quant .forallQ "N" (.u64Lit 0) (.u64Lit 5) (.binOp .lt (.var "N") (.u64Lit 5))
+      tie := .unique }
+
+private def corruptedConstShadowBeh : CanonV4Behavior :=
+  .pure
+    { name := "bad_shadow"
+      params := [{ name := "x", ty := .u64 }]
+      retTy := .u64
+      dom := .boolLit true
+      accept := .boolLit true
+      ensure := .quant .forallQ "N" (.u64Lit 0) (.u64Lit 5) (.binOp .lt (.u64Lit 3) (.u64Lit 5))
+      tie := .unique }
+
+private def canonConstShadowGoodSrc : List UInt8 :=
+  asciiBytes
+    ("canonical_v4 pure bad_shadow(x : U64) -> U64 { dom true; accept iff true; " ++
+     "ensure forall (N in 0..5: (N < 5)); tie unique; } " ++
+     "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+
+private def canonConstShadowBadSrc : List UInt8 :=
+  asciiBytes
+    ("canonical_v4 pure bad_shadow(x : U64) -> U64 { dom true; accept iff true; " ++
+     "ensure forall (N in 0..5: (3 < 5)); tie unique; } " ++
+     "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+
+private def constShadowWitness : ElabWitness :=
+  { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
+    imports := []
+    steps := [
+      .parseAuthored "bad_shadow" "template_inst",
+      .instantiateTemplate "T" "bad_shadow" [.constArg 3] 1 [],
+      .emitCanonical expectedConstShadowBeh (some expectedGenericMinDep)
+    ] }
+
+private theorem constShadow_elab_beh :
+    (elaborateAuthoredFromBytes authoredConstShadowSrc).map Prod.fst = some expectedConstShadowBeh := rfl
+
+/-- Audit #3 (Const Shadowing): `forall N in 0..5: N < 5` inside `template T<const N : U64>`
+    MUST shadow `const N`: REJECTS corrupted `forall (N in 0..5: (3 < 5))` `∀ w` and
+    ACCEPTS `forall (N in 0..5: (N < 5))`! -/
+theorem authoredElab_rejects_const_shadow_corruption :
+    (∀ w : ElabWitness,
+      ¬ AuthoredElaborationSound authoredConstShadowSrc []
+          canonConstShadowBadSrc (encBehTlv corruptedConstShadowBeh) (encDepTlv expectedGenericMinDep) w) ∧
+    AuthoredElaborationSound authoredConstShadowSrc []
+      canonConstShadowGoodSrc (encBehTlv expectedConstShadowBeh) (encDepTlv expectedGenericMinDep)
+      constShadowWitness := by
+  constructor
+  · cases hElab : elaborateAuthoredFromBytes authoredConstShadowSrc with
+    | none => exact checkRaw_false_of_elaborate_none _ _ _ _ _ hElab
+    | some r =>
+      rcases r with ⟨eb, ed, f, s⟩
+      exact checkRaw_false_of_beh_mismatch _ _ _ _ _ eb corruptedConstShadowBeh ed f s hElab rfl
+        (by have : eb = expectedConstShadowBeh := by
+              have h0 := constShadow_elab_beh
+              rw [hElab] at h0; injection h0
+            subst this; rfl)
+  · exact checkAuthoredElaborationRaw_sound_with_dep
+      _ _ _ _ _ _ expectedConstShadowBeh expectedGenericMinDep rfl rfl rfl rfl rfl rfl
+
+private def authoredGenericRefinementSrc : List UInt8 :=
+  asciiBytes
+    ("type Bounded<const MAX : U64> = U64 where self <= MAX;\n" ++
+     "pure f(x : Bounded<10>) -> U64 {\n" ++
+     "  dom true\n" ++
+     "  accept iff true\n" ++
+     "  ensure result == x\n" ++
+     "  tie unique\n" ++
+     "}\n" ++
+     "deploy {\n" ++
+     "  checker_version 1;\n" ++
+     "  target rv64im;\n" ++
+     "  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64;\n" ++
+     "  max_effects <= 0;\n" ++
+     "  max_mem_bytes <= 4096;\n" ++
+     "  memory_mode private_v1;\n" ++
+     "}\n")
+
+private def expectedBoundedBeh : CanonV4Behavior :=
+  .pure
+    { name := "f"
+      params := [{ name := "x", ty := .u64 }]
+      retTy := .u64
+      dom := .binOp .le (.var "x") (.u64Lit 10)
+      accept := .boolLit true
+      ensure := .binOp .eq (.var "result") (.var "x")
+      tie := .unique }
+
+private def corruptedBoundedBeh : CanonV4Behavior :=
+  .pure
+    { name := "f"
+      params := [{ name := "x", ty := .u64 }]
+      retTy := .u64
+      dom := .binOp .le (.var "x") (.var "MAX")
+      accept := .boolLit true
+      ensure := .binOp .eq (.var "result") (.var "x")
+      tie := .unique }
+
+private def canonBoundedGoodSrc : List UInt8 :=
+  asciiBytes
+    ("canonical_v4 pure f(x : U64) -> U64 { dom (x <= 10); accept iff true; " ++
+     "ensure (result == x); tie unique; } " ++
+     "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+
+private def canonBoundedBadSrc : List UInt8 :=
+  asciiBytes
+    ("canonical_v4 pure f(x : U64) -> U64 { dom (x <= MAX); accept iff true; " ++
+     "ensure (result == x); tie unique; } " ++
+     "deploy { checker_version 1; target rv64im; budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 64; " ++
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+
+private def boundedWitness : ElabWitness :=
+  { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
+    imports := []
+    steps := [
+      .parseAuthored "f" "pure",
+      .desugarRefinement "Bounded" "x" [],
+      .emitCanonical expectedBoundedBeh (some expectedGenericMinDep)
+    ] }
+
+private theorem bounded_elab_beh :
+    (elaborateAuthoredFromBytes authoredGenericRefinementSrc).map Prod.fst = some expectedBoundedBeh := rfl
+
+/-- Audit #4 (Generic Refined Type Alias Const Substitution): `type Bounded<const MAX : U64> = U64 where self <= MAX`
+    instantiated as `Bounded<10>` MUST substitute `MAX := 10`: REJECTS `dom (x <= MAX)` `∀ w` and
+    ACCEPTS `dom (x <= 10)`! -/
+theorem authoredElab_generic_refinement_substitutes_const :
+    (∀ w : ElabWitness,
+      ¬ AuthoredElaborationSound authoredGenericRefinementSrc []
+          canonBoundedBadSrc (encBehTlv corruptedBoundedBeh) (encDepTlv expectedGenericMinDep) w) ∧
+    AuthoredElaborationSound authoredGenericRefinementSrc []
+      canonBoundedGoodSrc (encBehTlv expectedBoundedBeh) (encDepTlv expectedGenericMinDep)
+      boundedWitness := by
+  constructor
+  · cases hElab : elaborateAuthoredFromBytes authoredGenericRefinementSrc with
+    | none => exact checkRaw_false_of_elaborate_none _ _ _ _ _ hElab
+    | some r =>
+      rcases r with ⟨eb, ed, f, s⟩
+      exact checkRaw_false_of_beh_mismatch _ _ _ _ _ eb corruptedBoundedBeh ed f s hElab rfl
+        (by have : eb = expectedBoundedBeh := by
+              have h0 := bounded_elab_beh
+              rw [hElab] at h0; injection h0
+            subst this; rfl)
+  · exact checkAuthoredElaborationRaw_sound_with_dep
+      _ _ _ _ _ _ expectedBoundedBeh expectedGenericMinDep rfl rfl rfl rfl rfl rfl
+
+/-- Audit #5 (Duplicate Singleton Clauses): duplicate `accept iff` or duplicate `tie` clauses
+    MUST fail closed (`none`) and be rejected `∀ pins canon beh dep w`! -/
+theorem authoredElab_rejects_duplicate_singleton_clause :
+    let dupAcceptSrc := asciiBytes
+      ("pure dup_acc(x : U64) -> U64 { dom true; accept iff x < 10; accept iff true; " ++
+       "ensure result == x; tie unique; }")
+    let dupTieSrc := asciiBytes
+      ("pure dup_tie(x : U64) -> U64 { dom true; accept iff true; " ++
+       "ensure result == x; tie smallest; tie any; }")
+    (∀ (pins : List (String × List UInt8)) (canon beh dep : List UInt8) (w : ElabWitness),
+      ¬ AuthoredElaborationSound dupAcceptSrc pins canon beh dep w) ∧
+    (∀ (pins : List (String × List UInt8)) (canon beh dep : List UInt8) (w : ElabWitness),
+      ¬ AuthoredElaborationSound dupTieSrc pins canon beh dep w) := by
+  dsimp only
+  constructor
+  · intro pins canon beh dep w
+    exact checkRaw_false_of_elaborate_none _ pins canon beh dep rfl w
+  · intro pins canon beh dep w
+    exact checkRaw_false_of_elaborate_none _ pins canon beh dep rfl w
+
+private theorem bounded_elab_imports :
+    (elaborateAuthoredFromBytes authoredGenericRefinementSrc).map (fun x => x.2.2.1.imports) = some [] := rfl
+
+/-- Audit #6 (Phantom Unimported Package Pin): an authored spec with ZERO `import` statements
+    MUST reject `importPins = [("phantom", stdPinBytes)]` for EVERY witness `w`! -/
+theorem authoredElab_rejects_phantom_import_pin :
+    ∀ w : ElabWitness,
+      ¬ AuthoredElaborationSound authoredGenericRefinementSrc [("phantom", stdPinBytes)]
+          canonBoundedGoodSrc (encBehTlv expectedBoundedBeh) (encDepTlv expectedGenericMinDep) w := by
+  cases hElab : elaborateAuthoredFromBytes authoredGenericRefinementSrc with
+  | none => exact checkRaw_false_of_elaborate_none _ _ _ _ _ hElab
+  | some r =>
+    rcases r with ⟨eb, ed, f, s⟩
+    have hNoImps : f.imports = [] := by
+      have h0 := bounded_elab_imports
+      rw [hElab] at h0
+      injection h0
+    exact checkRaw_false_of_phantom_import_pin _ _ _ _ _ eb ed f s hElab hNoImps (by decide)
+
+private def authoredCountAggSrc : List UInt8 :=
+  asciiBytes
+    ("pure cnt_pos(xs : Seq<U64>[0..16]) -> U64 {\n" ++
+     "  require len(xs) <= 16\n" ++
+     "  accept iff true\n" ++
+     "  ensure (result == count(x for x in xs where x > 0)) && (count(x for x in xs) == len(xs))\n" ++
+     "  tie unique\n" ++
+     "}\n" ++
+     "deploy {\n" ++
+     "  checker_version 1;\n" ++
+     "  target rv64im;\n" ++
+     "  budget steps <= 256;\n" ++
+     "  max_effects <= 0;\n" ++
+     "  max_mem_bytes <= 4096;\n" ++
+     "  memory_mode private_v1;\n" ++
+     "}\n")
+
+private def expectedCountAggBeh : CanonV4Behavior :=
+  .pure
+    { name := "cnt_pos"
+      params := [{ name := "xs", ty := .seq .u64 0 16 }]
+      retTy := .u64
+      dom := .binOp .le (.call "len" [.var "xs"]) (.u64Lit 16)
+      accept := .boolLit true
+      ensure := .binOp .and
+        (.binOp .eq (.var "result")
+          (.quant .countQ "i__agg_1" (.u64Lit 0) (.call "len" [.var "xs"])
+            (.binOp .gt (.index (.var "xs") (.var "i__agg_1")) (.u64Lit 0))))
+        (.binOp .eq
+          (.quant .countQ "i__agg_2" (.u64Lit 0) (.call "len" [.var "xs"]) (.boolLit true))
+          (.call "len" [.var "xs"]))
+      tie := .unique }
+
+private def expectedConstBudgetDep : CanonV4Deploy :=
+  { checkerVersion := 1
+    target := "rv64im"
+    stepBudget := { linNum := 0, linDen := 1, logMul := 0, quadMul := 0, constVal := 256 }
+    maxEffects := 0
+    maxMemBytes := 4096
+    memoryMode := .privateV1
+    extraConstraints := [] }
+
+private def canonCountAggSrc : List UInt8 :=
+  asciiBytes
+    ("canonical_v4 pure cnt_pos(xs : Seq<U64>[0..16]) -> U64 { dom (len(xs) <= 16); accept iff true; " ++
+     "ensure ((result == count (i__agg_1 in 0..len(xs): (xs[i__agg_1] > 0))) && " ++
+     "(count (i__agg_2 in 0..len(xs): true) == len(xs))); tie unique; } " ++
+     "deploy { checker_version 1; target rv64im; budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 256; " ++
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+
+private def countAggWitness : ElabWitness :=
+  { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
+    imports := []
+    steps := [
+      .parseAuthored "cnt_pos" "pure",
+      .emitCanonical expectedCountAggBeh (some expectedConstBudgetDep)
+    ] }
+
+/-- Audit #7A (Parity for `count(x for x in xs [where p])`, `require`, and constant `budget steps <= 256`):
+    positive witness proving `AuthoredElaborationSound` accepts filtered & unfiltered `count`! -/
+theorem authoredElab_accepts_count_agg_parity :
+    AuthoredElaborationSound authoredCountAggSrc []
+      canonCountAggSrc (encBehTlv expectedCountAggBeh) (encDepTlv expectedConstBudgetDep)
+      countAggWitness :=
+  checkAuthoredElaborationRaw_sound_with_dep
+    _ _ _ _ _ _ expectedCountAggBeh expectedConstBudgetDep rfl rfl rfl rfl rfl rfl
+
+private def authoredIndexedGroupBySrc : List UInt8 :=
+  asciiBytes
+    ("pure grp_sum(xs : Seq<U64>[0..16], k : U64) -> U64 {\n" ++
+     "  dom true\n" ++
+     "  accept iff true\n" ++
+     "  ensure result == sum(e.val for e in xs group by e.key)[k]\n" ++
+     "  tie unique\n" ++
+     "}\n" ++
+     "deploy {\n" ++
+     "  checker_version 1;\n" ++
+     "  target rv64im;\n" ++
+     "  budget steps <= 256;\n" ++
+     "  max_effects <= 0;\n" ++
+     "  max_mem_bytes <= 4096;\n" ++
+     "  memory_mode private_v1;\n" ++
+     "}\n")
+
+private def expectedIndexedGroupByBeh : CanonV4Behavior :=
+  .pure
+    { name := "grp_sum"
+      params := [{ name := "xs", ty := .seq .u64 0 16 }, { name := "k", ty := .u64 }]
+      retTy := .u64
+      dom := .boolLit true
+      accept := .boolLit true
+      ensure := .binOp .eq (.var "result")
+        (.quant .sumQ "i__grp_1" (.u64Lit 0) (.call "len" [.var "xs"])
+          (.ifE (.binOp .eq (.field (.index (.var "xs") (.var "i__grp_1")) "key") (.var "k"))
+            (.field (.index (.var "xs") (.var "i__grp_1")) "val")
+            (.u64Lit 0)))
+      tie := .unique }
+
+private def canonIndexedGroupBySrc : List UInt8 :=
+  asciiBytes
+    ("canonical_v4 pure grp_sum(xs : Seq<U64>[0..16], k : U64) -> U64 { dom true; accept iff true; " ++
+     "ensure (result == sum (i__grp_1 in 0..len(xs): if ((xs[i__grp_1].key == k)) then (xs[i__grp_1].val) else (0))); " ++
+     "tie unique; } " ++
+     "deploy { checker_version 1; target rv64im; budget steps <= 0/1*n + 0*log2(n) + 0*n^2 + 256; " ++
+     "max_effects <= 0; max_mem_bytes <= 4096; memory_mode private_v1; }")
+
+private def indexedGroupByWitness : ElabWitness :=
+  { schemaVersion := ELAB_WITNESS_SCHEMA_VERSION
+    imports := []
+    steps := [
+      .parseAuthored "grp_sum" "pure",
+      .emitCanonical expectedIndexedGroupByBeh (some expectedConstBudgetDep)
+    ] }
+
+/-- Audit #7B (Parity for indexed `group by`: `sum(e.val for e in xs group by e.key)[k]`):
+    positive witness proving `AuthoredElaborationSound` accepts keyed `group by` aggregation! -/
+theorem authoredElab_accepts_indexed_group_by_parity :
+    AuthoredElaborationSound authoredIndexedGroupBySrc []
+      canonIndexedGroupBySrc (encBehTlv expectedIndexedGroupByBeh) (encDepTlv expectedConstBudgetDep)
+      indexedGroupByWitness :=
+  checkAuthoredElaborationRaw_sound_with_dep
+    _ _ _ _ _ _ expectedIndexedGroupByBeh expectedConstBudgetDep rfl rfl rfl rfl rfl rfl
 
 end AntiTamperTheorems
 
