@@ -52,6 +52,15 @@ fn all_58_repo_wrela_files_parse_cleanly() {
     for path in &files {
         let src = fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        if canonical_v4::is_canonical_v4_source(src.as_bytes()) {
+            let _bundle = canonical_v4::parse_canonical_v4(src.as_bytes()).unwrap_or_else(|e| {
+                panic!(
+                    "canonical_v4 parser failed on {}: {e}",
+                    path.strip_prefix(&root).unwrap_or(path).display()
+                )
+            });
+            continue;
+        }
         let ast = parse_source(&src).unwrap_or_else(|e| {
             panic!(
                 "unified LL(2) parser failed on {}: {e}",

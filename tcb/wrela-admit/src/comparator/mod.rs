@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
-use wrela_admit::cas::{MAX_ZSTD_OUTPUT_BYTES, MIN_PARANOID_KERNELS};
+use wrela_admit::canon_v4_roundtrip::{CanonV4Behavior, CanonV4Deploy};
+use wrela_admit::cas::{CostBound, MAX_ZSTD_OUTPUT_BYTES, MIN_PARANOID_KERNELS};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{
     TargetConeId, compute_target_cone_identity, core_kernel_identity_digest,
@@ -29,15 +30,24 @@ pub use self::inspect::{
     check_stdlib_source_forbidden_constructs, export_references_any_const_from_roots,
     inspect_stdlib_module_sandboxed, validate_admit_challenge_source,
     validate_lift_challenge_source, validate_refute_challenge_source, validate_stdlib_module_name,
-    verify_export_axioms_permitted,
+    validate_v4_admit_challenge_source, verify_export_axioms_permitted,
 };
 use self::inspect::{
     verify_app_challenge_export, verify_lift_challenge_export, verify_refute_challenge_export,
+    verify_v4_challenge_export,
 };
 #[derive(Clone, Copy)]
 pub(crate) enum ChallengeCheck<'a> {
     None,
     App(bool, &'a VerifiedSpec),
+    AppV4 {
+        beh: &'a CanonV4Behavior,
+        dep: &'a CanonV4Deploy,
+        words: &'a [u32],
+        cost: &'a CostBound,
+        min_n: u64,
+        max_n: u64,
+    },
     Lift(&'a VerifiedSpec),
     Refute(&'a str, &'a VerifiedSpec),
 }
@@ -2479,6 +2489,14 @@ pub(crate) fn verify_challenge_and_solution_impl(
             match ch_check {
                 ChallengeCheck::None => {}
                 ChallengeCheck::App(is_ext, sp) => verify_app_challenge_export(&exp, is_ext, sp)?,
+                ChallengeCheck::AppV4 {
+                    beh,
+                    dep,
+                    words,
+                    cost,
+                    min_n,
+                    max_n,
+                } => verify_v4_challenge_export(&exp, beh, dep, words, cost, min_n, max_n)?,
                 ChallengeCheck::Lift(sp) => verify_lift_challenge_export(&exp, sp)?,
                 ChallengeCheck::Refute(req, sp) => verify_refute_challenge_export(&exp, req, sp)?,
             }

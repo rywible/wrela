@@ -265,6 +265,8 @@ fn admit_test_machine_into_cas(
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_root_kernels(),
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -1406,6 +1408,8 @@ theorem spec_impossible :
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_root_kernels(),
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );
@@ -2841,6 +2845,8 @@ theorem candidate_total_correct : WrelaCore.Constitution.ExtendedSpec.TotalCorre
             kernels_ok: 6,
             kernels_total: 6,
             kernel_names: six_root_kernels(),
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );

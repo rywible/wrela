@@ -122,6 +122,8 @@ fn admit_test_machine(
                 "con-leche".into(),
                 "con-ron".into(),
             ],
+            source_authority: None,
+            checker_version: None,
         },
         ReceiptTelemetry::now(1),
     );

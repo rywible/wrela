@@ -4,6 +4,7 @@ use std::path::Path;
 
 pub mod ast;
 pub mod canonical;
+pub mod canonical_v4;
 pub mod checker;
 pub mod lean_emit;
 pub mod parser;
