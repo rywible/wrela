@@ -1940,6 +1940,7 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
             "--max-total-steps",
             "--max-mem-bytes",
             "--max-code-bytes",
+            "--supported-features",
             "--receipt",
             "--cas",
             "--root",
@@ -1999,6 +2000,15 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
     }
     if let Some(mc) = f.flag_str("--max-code-bytes") {
         constraints.max_code_bytes = Some(parse_u64_token(mc)?);
+    }
+    if let Some(sf) = f.flag_str("--supported-features") {
+        let set: std::collections::BTreeSet<String> = sf
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        constraints.supported_features = Some(set);
     }
     if let Some(r) = f.flag_str("--receipt") {
         constraints.pinned_receipt_id = Some(

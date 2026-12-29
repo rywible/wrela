@@ -10,7 +10,7 @@ use crate::spec_bind::{
     lean_canon_behavior, lean_canon_bytes, lean_canon_deploy, lean_canon_import_pins,
     lean_canon_is_empty_list, lean_canon_nat, lean_cost_bound, lean_option_bytes,
     lean_wasm_adapter_profile, lean_wasm_app_contract, lean_wasm_launch_policy_digest,
-    lean_words_list,
+    lean_wasm_simd_app_contract, lean_words_list,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
@@ -966,7 +966,12 @@ pub fn validate_wasm_admit_challenge_source(
             "Wasm Challenge.lean theorems must have body ':= sorry'".into(),
         ));
     }
-    if !starts_pred(tc_t, "WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon")
+    let is_seq_canon = starts_pred(
+        tc_t,
+        "WrelaTargets.Isa.WasmSeqTarget.TotalCorrectWasmSeqCanon",
+    );
+    let is_scalar_canon = starts_pred(tc_t, "WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon");
+    if (!is_scalar_canon && !is_seq_canon)
         || !has_id(tc_t, "canonicalBehavior")
         || !has_id(tc_t, "canonicalDeploy")
         || !has_id(tc_t, "candidateContract")
@@ -974,24 +979,142 @@ pub fn validate_wasm_admit_challenge_source(
         || !has_id(tc_t, "candidateCostBound")
     {
         return Err(ComparatorError::InvalidInput(
-            "Wasm Challenge.lean candidate_total_correct must apply WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon to canonicalBehavior, canonicalDeploy, candidateContract, candidateBytes, candidateCostBound".into(),
+            "Wasm Challenge.lean candidate_total_correct must apply WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon or WrelaTargets.Isa.WasmSeqTarget.TotalCorrectWasmSeqCanon to canonicalBehavior, canonicalDeploy, candidateContract, candidateBytes, candidateCostBound".into(),
         ));
     }
-    if !starts_pred(bg_t, "WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon")
+    let want_bg = if is_seq_canon {
+        "WrelaTargets.Isa.WasmSeqTarget.WithinBudgetWasmSeqCanon"
+    } else {
+        "WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon"
+    };
+    if !starts_pred(bg_t, want_bg)
         || !has_id(bg_t, "canonicalBehavior")
         || !has_id(bg_t, "canonicalDeploy")
         || !has_id(bg_t, "candidateContract")
         || !has_id(bg_t, "candidateCostBound")
     {
-        return Err(ComparatorError::InvalidInput(
-            "Wasm Challenge.lean candidate_budget_ok must apply WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon to canonicalBehavior, canonicalDeploy, candidateContract, candidateCostBound".into(),
-        ));
+        return Err(ComparatorError::InvalidInput(format!(
+            "Wasm Challenge.lean candidate_budget_ok must apply {want_bg} to canonicalBehavior, canonicalDeploy, candidateContract, candidateCostBound"
+        )));
     }
     if !starts_pred(nv_t, "WrelaCore.Core.Canonical.NonVacuous")
         || !has_id(nv_t, "canonicalBehavior")
     {
         return Err(ComparatorError::InvalidInput(
             "Wasm Challenge.lean spec_non_vacuous must apply WrelaCore.Core.Canonical.NonVacuous to canonicalBehavior".into(),
+        ));
+    }
+    Ok(())
+}
+pub fn validate_wasm_simd_admit_challenge_source(
+    ch_lean: &str,
+    cost: &CostBound,
+) -> Result<(), ComparatorError> {
+    let d = parse_strict_challenge_decls(
+        ch_lean,
+        &[
+            ("def", "canonicalBehavior"),
+            ("def", "canonicalDeploy"),
+            ("def", "candidateContract"),
+            ("def", "candidateBytes"),
+            ("def", "candidateCostBound"),
+            ("theorem", "candidate_bytes_exact"),
+            ("theorem", "candidate_cost_exact"),
+            ("theorem", "candidate_total_correct"),
+            ("theorem", "candidate_budget_ok"),
+            ("theorem", "spec_non_vacuous"),
+        ],
+    )?;
+    for &(nm, expected_ty) in &[
+        (
+            "canonicalBehavior",
+            "WrelaCore.Core.Canonical.CanonBehavior",
+        ),
+        ("canonicalDeploy", "WrelaCore.Core.Canonical.CanonDeploy"),
+        (
+            "candidateContract",
+            "WrelaTargets.Isa.WasmSimdTarget.WasmSimdAppContract",
+        ),
+    ] {
+        if norm_ws(&d[nm].0) != expected_ty {
+            return Err(ComparatorError::InvalidInput(format!(
+                "Wasm SIMD Challenge.lean '{nm}' must have type {expected_ty}"
+            )));
+        }
+        if has_id(&strip_lean_comments_ex(&d[nm].1, true, true)?, "sorry") {
+            return Err(ComparatorError::InvalidInput(format!(
+                "Wasm SIMD Challenge.lean '{nm}' forbids 'sorry' in body"
+            )));
+        }
+    }
+    if norm_ws(&d["candidateBytes"].0) != "List UInt8" {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean 'candidateBytes' must have type List UInt8".into(),
+        ));
+    }
+    let cl = cost.to_lean_literal();
+    if norm_ws(&d["candidateCostBound"].0) != "WrelaCore.Constitution.CostBound"
+        || (norm_ws(&d["candidateCostBound"].1) != "sorry"
+            && norm_ws(&d["candidateCostBound"].1) != cl)
+    {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean 'candidateCostBound' binding mismatch".into(),
+        ));
+    }
+    let (be_t, be_b) = &d["candidate_bytes_exact"];
+    if !norm_ws(be_t).starts_with("candidateBytes =") || !is_sorry_body(be_b) {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean 'candidate_bytes_exact' must bind candidateBytes := sorry"
+                .into(),
+        ));
+    }
+    let (ce_t, ce_b) = &d["candidate_cost_exact"];
+    if norm_ws(ce_t) != format!("candidateCostBound = {cl}") || !is_sorry_body(ce_b) {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean 'candidate_cost_exact' does not bind exact --cost bound"
+                .into(),
+        ));
+    }
+    let ((tc_t, tc_b), (bg_t, bg_b), (nv_t, nv_b)) = (
+        &d["candidate_total_correct"],
+        &d["candidate_budget_ok"],
+        &d["spec_non_vacuous"],
+    );
+    if !is_sorry_body(tc_b) || !is_sorry_body(bg_b) || !is_sorry_body(nv_b) {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean theorems must have body ':= sorry'".into(),
+        ));
+    }
+    if !starts_pred(
+        tc_t,
+        "WrelaTargets.Isa.WasmSimdTarget.TotalCorrectWasmSimdCanon",
+    ) || !has_id(tc_t, "canonicalBehavior")
+        || !has_id(tc_t, "canonicalDeploy")
+        || !has_id(tc_t, "candidateContract")
+        || !has_id(tc_t, "candidateBytes")
+        || !has_id(tc_t, "candidateCostBound")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean candidate_total_correct must apply WrelaTargets.Isa.WasmSimdTarget.TotalCorrectWasmSimdCanon".into(),
+        ));
+    }
+    if !starts_pred(
+        bg_t,
+        "WrelaTargets.Isa.WasmSimdTarget.WithinBudgetWasmSimdCanon",
+    ) || !has_id(bg_t, "canonicalBehavior")
+        || !has_id(bg_t, "canonicalDeploy")
+        || !has_id(bg_t, "candidateContract")
+        || !has_id(bg_t, "candidateCostBound")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean candidate_budget_ok must apply WrelaTargets.Isa.WasmSimdTarget.WithinBudgetWasmSimdCanon".into(),
+        ));
+    }
+    if !starts_pred(nv_t, "WrelaCore.Core.Canonical.NonVacuous")
+        || !has_id(nv_t, "canonicalBehavior")
+    {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.lean spec_non_vacuous must apply WrelaCore.Core.Canonical.NonVacuous to canonicalBehavior".into(),
         ));
     }
     Ok(())
@@ -1997,37 +2120,64 @@ pub(crate) fn verify_wasm_challenge_export(
         .cost_bound
         .branch
         .saturating_add(contract.cost_bound.call);
-    for sample_n in [min_n, max_n] {
-        let eval_cost = cost.eval(sample_n);
-        if contract.cost_bound.alu > eval_cost.alu
-            || contract.cost_bound.mem > eval_cost.mem
-            || eff_branch > eval_cost.branch
-            || contract.cost_bound.mul_div > eval_cost.mul_div
+    let (tc_segs, tc) =
+        expr_spine(&g, decl_ty(&g, "candidate_total_correct")?).ok_or_else(|| {
+            ComparatorError::InvalidInput(
+                "exported Wasm Challenge 'candidate_total_correct' has non-constant spine".into(),
+            )
+        })?;
+    let is_seq_canon =
+        tc_segs == parse_const_segs("WrelaTargets.Isa.WasmSeqTarget.TotalCorrectWasmSeqCanon");
+    let is_scalar_canon =
+        tc_segs == parse_const_segs("WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon");
+    if (!is_scalar_canon && !is_seq_canon) || tc.len() != 8 {
+        return Err(ComparatorError::InvalidInput(format!(
+            "exported Wasm Challenge 'candidate_total_correct' spine mismatch: got '{}/{}'",
+            tc_segs.join("."),
+            tc.len()
+        )));
+    }
+    let eval_max = cost.eval(max_n);
+    if contract.cost_bound.alu > eval_max.alu
+        || contract.cost_bound.mem > eval_max.mem
+        || eff_branch > eval_max.branch
+        || contract.cost_bound.mul_div > eval_max.mul_div
+    {
+        return Err(ComparatorError::InvalidInput(format!(
+            "Wasm contract costBound ({:?}, branch+call={eff_branch}) exceeds --cost bound ({eval_max:?}) at n={max_n}",
+            contract.cost_bound
+        )));
+    }
+    if !is_seq_canon {
+        let eval_min = cost.eval(min_n);
+        if contract.cost_bound.alu > eval_min.alu
+            || contract.cost_bound.mem > eval_min.mem
+            || eff_branch > eval_min.branch
+            || contract.cost_bound.mul_div > eval_min.mul_div
         {
             return Err(ComparatorError::InvalidInput(format!(
-                "Wasm contract costBound ({:?}, branch+call={eff_branch}) exceeds --cost bound ({:?}) at n={sample_n}",
-                contract.cost_bound, eval_cost
-            )));
-        }
-        let dep_budget = dep_axis.eval_u128(sample_n);
-        if (contract.cost_bound.total() as u128) > dep_budget
-            || cost.total_steps_u128(sample_n) > dep_budget
-        {
-            return Err(ComparatorError::InvalidInput(format!(
-                "Wasm cost total (contract={}, --cost={}) exceeds deploy step budget ({dep_budget}) at n={sample_n}",
-                contract.cost_bound.total(),
-                cost.total_steps_u128(sample_n)
+                "Wasm contract costBound ({:?}, branch+call={eff_branch}) exceeds --cost bound ({eval_min:?}) at n={min_n}",
+                contract.cost_bound
             )));
         }
     }
-
-    let tc = expect_spine(
-        &g,
-        decl_ty(&g, "candidate_total_correct")?,
-        "candidate_total_correct",
-        "WrelaTargets.Isa.WasmTarget.TotalCorrectWasmCanon",
-        8,
-    )?;
+    for sample_n in [min_n, max_n] {
+        let dep_budget = dep_axis.eval_u128(sample_n);
+        if cost.total_steps_u128(sample_n) > dep_budget {
+            return Err(ComparatorError::InvalidInput(format!(
+                "Wasm --cost total ({}) exceeds deploy step budget ({dep_budget}) at n={sample_n}",
+                cost.total_steps_u128(sample_n)
+            )));
+        }
+        if (!is_seq_canon || sample_n == max_n)
+            && (contract.cost_bound.total() as u128) > dep_budget
+        {
+            return Err(ComparatorError::InvalidInput(format!(
+                "Wasm contract costBound total ({}) exceeds deploy step budget ({dep_budget}) at n={sample_n}",
+                contract.cost_bound.total()
+            )));
+        }
+    }
     expect_arg_const(
         &g,
         tc[0],
@@ -2068,11 +2218,16 @@ pub(crate) fn verify_wasm_challenge_export(
         ));
     }
 
+    let bg_head = if is_seq_canon {
+        "WrelaTargets.Isa.WasmSeqTarget.WithinBudgetWasmSeqCanon"
+    } else {
+        "WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon"
+    };
     let bg = expect_spine(
         &g,
         decl_ty(&g, "candidate_budget_ok")?,
         "candidate_budget_ok",
-        "WrelaTargets.Isa.WasmTarget.WithinBudgetWasmCanon",
+        bg_head,
         6,
     )?;
     expect_arg_const(&g, bg[0], "candidate_budget_ok(beh)", "canonicalBehavior")?;
@@ -2104,6 +2259,253 @@ pub(crate) fn verify_wasm_challenge_export(
         return Err(ComparatorError::InvalidInput(
             "exported Wasm Challenge 'spec_non_vacuous' must use empty childMap for standalone canonical admission"
                 .into(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_wasm_simd_challenge_export(
+    ch_export: &[u8],
+    beh: &CanonBehavior,
+    dep: &CanonDeploy,
+    raw_bytes: &[u8],
+    artifact_sha256: &[u8; 32],
+    cost: &CostBound,
+    min_n: u64,
+    max_n: u64,
+) -> Result<(), ComparatorError> {
+    if dep.target != "wasm_simd128" {
+        return Err(ComparatorError::InvalidInput(format!(
+            "Wasm SIMD Challenge.ndjson requires deploy target 'wasm_simd128', got '{}'",
+            dep.target
+        )));
+    }
+    if dep.memory_mode != wrela_admit::canon_roundtrip::CanonMemoryMode::Private {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge.ndjson requires memory_mode 'private' (shared_regions rejected fail-closed)".into(),
+        ));
+    }
+    let g = parse_export_ndjson_graph(ch_export, false)?;
+    expect_arg_const(
+        &g,
+        decl_ty(&g, "canonicalBehavior")?,
+        "canonicalBehavior(type)",
+        "WrelaCore.Core.Canonical.CanonBehavior",
+    )?;
+    let decoded_beh = lean_canon_behavior(&g, decl_val(&g, "canonicalBehavior")?)
+        .map_err(ComparatorError::InvalidInput)?;
+    if &decoded_beh != beh {
+        return Err(ComparatorError::InvalidInput(
+            "exported Wasm SIMD Challenge 'canonicalBehavior' does not match verified behavior TLV"
+                .into(),
+        ));
+    }
+    expect_arg_const(
+        &g,
+        decl_ty(&g, "canonicalDeploy")?,
+        "canonicalDeploy(type)",
+        "WrelaCore.Core.Canonical.CanonDeploy",
+    )?;
+    let decoded_dep = lean_canon_deploy(&g, decl_val(&g, "canonicalDeploy")?)
+        .map_err(ComparatorError::InvalidInput)?;
+    if &decoded_dep != dep {
+        return Err(ComparatorError::InvalidInput(
+            "exported Wasm SIMD Challenge 'canonicalDeploy' does not match verified deploy TLV"
+                .into(),
+        ));
+    }
+    expect_arg_const(
+        &g,
+        decl_ty(&g, "candidateContract")?,
+        "candidateContract(type)",
+        "WrelaTargets.Isa.WasmSimdTarget.WasmSimdAppContract",
+    )?;
+    let contract = lean_wasm_simd_app_contract(&g, decl_val(&g, "candidateContract")?)
+        .map_err(ComparatorError::InvalidInput)?;
+    if !contract.is_simd_private_profile {
+        return Err(ComparatorError::InvalidInput(
+            "Wasm SIMD Challenge MUST use WasmSimdExecProfile.wasm_simd128_private".into(),
+        ));
+    }
+    if contract.layout_mem_bytes > dep.max_mem_bytes {
+        return Err(ComparatorError::InvalidInput(format!(
+            "Wasm SIMD contract layout '{}' memory ({} bytes) exceeds deploy max_mem_bytes ({})",
+            contract.layout_name, contract.layout_mem_bytes, dep.max_mem_bytes
+        )));
+    }
+    if contract.entry_name != "handle_frame" || !contract.is_i32_pair_to_i32 {
+        return Err(ComparatorError::InvalidInput(format!(
+            "Wasm SIMD contract entry must be 'handle_frame : (i32, i32) -> i32', got '{}' (i32PairToI32={})",
+            contract.entry_name, contract.is_i32_pair_to_i32
+        )));
+    }
+    if contract.expected_digest.as_deref() != Some(artifact_sha256.as_slice()) {
+        return Err(ComparatorError::InvalidInput(
+            "exported Wasm SIMD Challenge 'candidateContract.expectedDigest' does not match exact --bin SHA-256".into(),
+        ));
+    }
+
+    let be = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_bytes_exact")?,
+        "candidate_bytes_exact",
+        "Eq",
+        3,
+    )?;
+    expect_arg_const(&g, be[1], "candidate_bytes_exact(lhs)", "candidateBytes")?;
+    let decoded_bytes = lean_canon_bytes(&g, be[2]).map_err(ComparatorError::InvalidInput)?;
+    if decoded_bytes.as_slice() != raw_bytes {
+        return Err(ComparatorError::InvalidInput(
+            "exported Wasm SIMD Challenge 'candidate_bytes_exact' bytes do not match exact --bin file".into(),
+        ));
+    }
+
+    let ce = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_cost_exact")?,
+        "candidate_cost_exact",
+        "Eq",
+        3,
+    )?;
+    expect_arg_const(&g, ce[1], "candidate_cost_exact(lhs)", "candidateCostBound")?;
+    let decoded_cost = lean_cost_bound(&g, ce[2]).map_err(ComparatorError::InvalidInput)?;
+    if &decoded_cost != cost {
+        return Err(ComparatorError::InvalidInput(
+            "exported Wasm SIMD Challenge 'candidate_cost_exact' cost bound does not match --cost"
+                .into(),
+        ));
+    }
+
+    let (req_min, req_max) = beh.required_size_range();
+    if min_n > max_n || min_n > req_min || max_n < req_max {
+        return Err(ComparatorError::InvalidInput(format!(
+            "canonical size range ({min_n}..={max_n}) does not cover required behavior size range ({req_min}..={req_max})"
+        )));
+    }
+    let dep_axis = wrela_admit::cas::AxisBound {
+        lin_num: dep.step_budget.lin_num,
+        lin_den: dep.step_budget.lin_den,
+        log_mul: dep.step_budget.log_mul,
+        quad_mul: dep.step_budget.quad_mul,
+        const_val: dep.step_budget.const_val,
+    };
+    let eff_alu = contract
+        .cost_bound
+        .alu
+        .saturating_add(contract.cost_bound.simd);
+    let eff_branch = contract
+        .cost_bound
+        .branch
+        .saturating_add(contract.cost_bound.call);
+    let eval_max = cost.eval(max_n);
+    if eff_alu > eval_max.alu
+        || contract.cost_bound.mem > eval_max.mem
+        || eff_branch > eval_max.branch
+        || contract.cost_bound.mul_div > eval_max.mul_div
+    {
+        return Err(ComparatorError::InvalidInput(format!(
+            "Wasm SIMD contract costBound ({:?}, alu+simd={eff_alu}, branch+call={eff_branch}) exceeds --cost bound ({eval_max:?}) at n={max_n}",
+            contract.cost_bound
+        )));
+    }
+    for sample_n in [min_n, max_n] {
+        let dep_budget = dep_axis.eval_u128(sample_n);
+        if cost.total_steps_u128(sample_n) > dep_budget {
+            return Err(ComparatorError::InvalidInput(format!(
+                "Wasm SIMD --cost total ({}) exceeds deploy step budget ({dep_budget}) at n={sample_n}",
+                cost.total_steps_u128(sample_n)
+            )));
+        }
+        if sample_n == max_n && (contract.cost_bound.total() as u128) > dep_budget {
+            return Err(ComparatorError::InvalidInput(format!(
+                "Wasm SIMD contract costBound total ({}) exceeds deploy step budget ({dep_budget}) at n={sample_n}",
+                contract.cost_bound.total()
+            )));
+        }
+    }
+
+    let tc = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_total_correct")?,
+        "candidate_total_correct",
+        "WrelaTargets.Isa.WasmSimdTarget.TotalCorrectWasmSimdCanon",
+        8,
+    )?;
+    expect_arg_const(
+        &g,
+        tc[0],
+        "candidate_total_correct(beh)",
+        "canonicalBehavior",
+    )?;
+    expect_arg_const(&g, tc[1], "candidate_total_correct(dep)", "canonicalDeploy")?;
+    expect_arg_const(
+        &g,
+        tc[2],
+        "candidate_total_correct(contract)",
+        "candidateContract",
+    )?;
+    expect_arg_const(
+        &g,
+        tc[3],
+        "candidate_total_correct(bytes)",
+        "candidateBytes",
+    )?;
+    expect_arg_const(
+        &g,
+        tc[4],
+        "candidate_total_correct(cost)",
+        "candidateCostBound",
+    )?;
+    let tc_min = lean_canon_nat(&g, tc[5]).map_err(ComparatorError::InvalidInput)?;
+    let tc_max = lean_canon_nat(&g, tc[6]).map_err(ComparatorError::InvalidInput)?;
+    if tc_min != min_n || tc_max != max_n {
+        return Err(ComparatorError::InvalidInput(format!(
+            "exported Wasm SIMD Challenge 'candidate_total_correct' size range ({tc_min}..={tc_max}) != expected ({min_n}..={max_n})"
+        )));
+    }
+    let tc_dig = lean_option_bytes(&g, tc[7]).map_err(ComparatorError::InvalidInput)?;
+    if tc_dig.as_deref() != Some(artifact_sha256.as_slice()) {
+        return Err(ComparatorError::InvalidInput(
+            "exported Wasm SIMD Challenge 'candidate_total_correct' digest does not match --bin SHA-256".into(),
+        ));
+    }
+
+    let bg = expect_spine(
+        &g,
+        decl_ty(&g, "candidate_budget_ok")?,
+        "candidate_budget_ok",
+        "WrelaTargets.Isa.WasmSimdTarget.WithinBudgetWasmSimdCanon",
+        6,
+    )?;
+    expect_arg_const(&g, bg[0], "candidate_budget_ok(beh)", "canonicalBehavior")?;
+    expect_arg_const(&g, bg[1], "candidate_budget_ok(dep)", "canonicalDeploy")?;
+    expect_arg_const(
+        &g,
+        bg[2],
+        "candidate_budget_ok(contract)",
+        "candidateContract",
+    )?;
+    expect_arg_const(&g, bg[3], "candidate_budget_ok(cost)", "candidateCostBound")?;
+    let bg_min = lean_canon_nat(&g, bg[4]).map_err(ComparatorError::InvalidInput)?;
+    let bg_max = lean_canon_nat(&g, bg[5]).map_err(ComparatorError::InvalidInput)?;
+    if bg_min != min_n || bg_max != max_n {
+        return Err(ComparatorError::InvalidInput(format!(
+            "exported Wasm SIMD Challenge 'candidate_budget_ok' size range ({bg_min}..={bg_max}) != expected ({min_n}..={max_n})"
+        )));
+    }
+
+    let nv = expect_spine(
+        &g,
+        decl_ty(&g, "spec_non_vacuous")?,
+        "spec_non_vacuous",
+        "WrelaCore.Core.Canonical.NonVacuous",
+        2,
+    )?;
+    expect_arg_const(&g, nv[0], "spec_non_vacuous(beh)", "canonicalBehavior")?;
+    if !lean_canon_is_empty_list(&g, nv[1]).map_err(ComparatorError::InvalidInput)? {
+        return Err(ComparatorError::InvalidInput(
+            "exported Wasm SIMD Challenge 'spec_non_vacuous' must use empty childMap for standalone canonical admission".into(),
         ));
     }
     Ok(())
