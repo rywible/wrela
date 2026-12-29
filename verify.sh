@@ -21,11 +21,15 @@
 #       Live bare-metal qemu-system-riscv64 -machine virt OS boot + Sv39/DMA
 #       proof; SecHw/UC/NVMe 18-kernel suite + Ising p-bit sampler; exotic
 #       substrates 42-kernel proof + cheat suite.
+#   - wasm           (wasm-diff-oracle):
+#       Tier 0B WrelaTargets.Isa.Wasm (`wasm_int`) build + dynamic
+#       Lean.collectAxioms audit across all constants + 4-engine differential
+#       oracle (Lean wasm_diff_runner, W3C wasm, wasmtime, node).
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -93,16 +97,18 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib
                          core           Alias for core-distilled
                          runtime        runtime-core (wrela-serve-core, sidecars, dst, obs)
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
+                         wasm           wasm-diff-oracle (WrelaTargets.Isa.Wasm + 4-engine diff oracle)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
-                         runtime-core, baremetal-qemu, sechw-uc-nvme, exotic-targets
+                         runtime-core, baremetal-qemu, sechw-uc-nvme, exotic-targets,
+                         wasm-diff-oracle
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -164,9 +170,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, or all)" >&2
     exit 2
     ;;
 esac
@@ -196,6 +202,7 @@ ALL_PILLAR_ORDER=(
   baremetal-qemu
   sechw-uc-nvme
   exotic-targets
+  wasm-diff-oracle
 )
 
 is_valid_pillar_id() {
@@ -236,6 +243,9 @@ else
       ;;
     targets)
       for p in baremetal-qemu sechw-uc-nvme exotic-targets; do RUN_PILLAR["$p"]=1; done
+      ;;
+    wasm)
+      RUN_PILLAR["wasm-diff-oracle"]=1
       ;;
   esac
 fi
@@ -569,12 +579,17 @@ if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
   BUILD_LAKE_TARGETS+=("WrelaTargets")
+elif any_pillar_selected wasm-diff-oracle; then
+  BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm")
 fi
 if any_pillar_selected roundtrip-parity lean-core-oracle; then
   BUILD_LAKE_TARGETS+=("WrelaCI")
 fi
 if any_pillar_selected lean-core-oracle; then
   BUILD_LAKE_TARGETS+=("rv64_diff_runner")
+fi
+if any_pillar_selected wasm-diff-oracle; then
+  BUILD_LAKE_TARGETS+=("wasm_diff_runner")
 fi
 
 NEED_RELEASE_BINS=0
@@ -1153,6 +1168,31 @@ run_exotic_targets_job() {
   echo "  Pillar exotic-targets complete (${secs}s)"
 }
 
+run_wasm_diff_oracle_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR wasm-diff-oracle: WrelaTargets.Isa.Wasm Dynamic Axiom Audit + 4-Engine Differential Oracle"
+
+  local wasm_diff_out
+  wasm_diff_out=$(bash "$GUARD" python3 scripts/diff_wasm_engines.py --seed 2026 --count 200)
+  printf '%s\n' "$wasm_diff_out"
+  python3 - "$wasm_diff_out" <<'PY'
+import re, sys
+out = sys.argv[1]
+if "Dynamic axiom audit:     WrelaTargets.Isa.Wasm " not in out or "forbidden=0" not in out:
+    raise SystemExit(f"FAIL [wasm-diff-oracle]: missing clean dynamic axiom audit line:\n{out}")
+if "102/102 wasm_int ops" not in out:
+    raise SystemExit(f"FAIL [wasm-diff-oracle]: expected 102/102 wasm_int instruction coverage:\n{out}")
+if not re.search(r"Discrepancies:\s+0\b", out):
+    raise SystemExit(f"FAIL [wasm-diff-oracle]: expected 0 discrepancies:\n{out}")
+print("  OK  WrelaTargets.Isa.Wasm dynamic collectAxioms + 102/102 wasm_int 4-engine oracle verified (0 discrepancies)")
+PY
+
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "wasm-diff-oracle" "wasm" "Wasm dynamic axioms + 4-engine diff oracle" "PASS" "$secs"
+  echo "  Pillar wasm-diff-oracle complete (${secs}s)"
+}
+
 # ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
@@ -1222,6 +1262,9 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "lean-core-oracle"; then
     launch_job_slots "$MED_SLOTS" "lean_core_oracle" run_lean_core_oracle_job
   fi
+  if should_run_pillar "wasm-diff-oracle"; then
+    launch_job_slots "$MED_SLOTS" "wasm_diff_oracle" run_wasm_diff_oracle_job
+  fi
   if should_run_pillar "runtime-core"; then
     launch_job_slots 1 "runtime_core" run_runtime_core_job
   fi
@@ -1271,7 +1314,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets; do
+for _sname in roundtrip core-distilled runtime targets wasm; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi
