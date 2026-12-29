@@ -17,15 +17,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, compiler_fence};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use wrela_admit::cas::{
     CasStore, ComponentRole, ExecutionPlanDescriptor, ExecutionPlanId, ExecutionPlanMode,
-    HostCapabilities, HostCapabilityProbe, MemoryMode, ParallelBudgetBounds, RejectionReason,
-    TargetDescriptor, TargetId, VerifiedComponentReceipt, VerifiedPayload,
+    HostCapabilities, HostCapabilityProbe, MIN_PARANOID_KERNELS, MemoryMode, ParallelBudgetBounds,
+    ReceiptKind, RegisteredTargetKind, RejectionReason, TargetDescriptor, TargetId,
+    VerifiedComponentReceipt, VerifiedPayload, has_required_wasm_simd_target_modules,
+    has_required_wasm_target_modules,
 };
 use wrela_admit::elf::{
     EffectRecord, ElfMode, Rv64ElfProfile, VerifiedRunOutput, run_verified_binary_for_profile,
@@ -81,22 +83,56 @@ impl WorkerCountPolicy {
     }
 
     /// Resolves the effective worker count against host CPU count and an execution plan.
-    /// Fails closed if the host cannot satisfy `plan.worker_min`.
+    /// Fails closed if `host_worker_cap == Some(0)`, if `--workers > 1` is requested for a
+    /// `Serial` plan (or exceeds `plan.worker_max`), or if the host cannot satisfy `plan.worker_min`.
     pub fn resolve_for_plan(
         self,
         plan: &ExecutionPlanDescriptor,
         host_worker_cap: Option<u32>,
     ) -> Result<u32, ParallelError> {
+        let mode = plan.mode().map_err(ParallelError::PlanVerificationFailed)?;
+        if plan.worker_min < 1 || plan.worker_min > plan.worker_max {
+            return Err(ParallelError::PlanVerificationFailed(format!(
+                "invalid execution plan worker_range ({}, {})",
+                plan.worker_min, plan.worker_max
+            )));
+        }
+        if !mode.is_parallel() && (plan.worker_min != 1 || plan.worker_max != 1) {
+            return Err(ParallelError::PlanVerificationFailed(format!(
+                "serial execution plan must have worker_range (1, 1), found ({}, {})",
+                plan.worker_min, plan.worker_max
+            )));
+        }
+        if host_worker_cap == Some(0) {
+            return Err(ParallelError::InsufficientWorkers {
+                required: plan.worker_min.max(1),
+                available: 0,
+            });
+        }
         let detected_cpus = thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(1)
             .clamp(1, MAX_AUTO_WORKERS);
-        let available = host_worker_cap.map_or(detected_cpus, |cap| cap.max(1));
+        let available = host_worker_cap.unwrap_or(detected_cpus);
 
         let requested = match self {
             Self::One => 1,
-            Self::Fixed(n) => n,
-            Self::Auto => available.min(plan.worker_max.max(1)),
+            Self::Fixed(n) => {
+                if n > 1 && !mode.is_parallel() {
+                    return Err(ParallelError::PlanVerificationFailed(format!(
+                        "explicit --workers {n} is incompatible with serial execution plan '{}'",
+                        plan.kind
+                    )));
+                }
+                if n > plan.worker_max {
+                    return Err(ParallelError::PlanVerificationFailed(format!(
+                        "explicit --workers {n} exceeds execution plan worker_max ({})",
+                        plan.worker_max
+                    )));
+                }
+                n
+            }
+            Self::Auto => available.min(plan.worker_max),
         };
 
         if requested > available {
@@ -111,7 +147,7 @@ impl WorkerCountPolicy {
                 available: requested,
             });
         }
-        Ok(requested.clamp(plan.worker_min, plan.worker_max))
+        Ok(requested)
     }
 }
 
@@ -679,6 +715,14 @@ struct SplitJoinCompletion {
     output: PureWorkerOutput,
 }
 
+struct PartitionedCompletion {
+    idx: usize,
+    comp_ord: usize,
+    cpu_us: u64,
+    wall_us: u64,
+    reply: PartitionedReply,
+}
+
 impl WorkerSlotBackend {
     fn pid(&self) -> u32 {
         match self {
@@ -903,14 +947,58 @@ fn spawn_worker_slot(
     }
 }
 
+/// RAII wrapper for secret-bearing `u64` word buffers that unconditionally wipes every word
+/// on drop across all normal, error, and panic unwinding paths, and redacts `Debug` output.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct ZeroizingWords(Vec<u64>);
+
+impl ZeroizingWords {
+    fn from_vec(v: Vec<u64>) -> Self {
+        Self(v)
+    }
+
+    fn as_slice(&self) -> &[u64] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ZeroizingWords {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ZeroizingWords(<{} words redacted>)", self.0.len())
+    }
+}
+
+impl Drop for ZeroizingWords {
+    fn drop(&mut self) {
+        zeroize_u64s(&mut self.0);
+        self.0.clear();
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+struct QueueSlotGuard<'a> {
+    counter: &'a AtomicUsize,
+    count: usize,
+}
+
+impl Drop for QueueSlotGuard<'_> {
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.counter.fetch_sub(self.count, Ordering::AcqRel);
+        }
+    }
+}
+
 /// Verified pool of `W` isolated OS worker processes bound to a checked `ExecutionPlanDescriptor`.
 pub struct IsolatedWorkerPool {
     plan: ExecutionPlanDescriptor,
     mode: ExecutionPlanMode,
     target: TargetDescriptor,
+    worker_mem_bytes: u64,
     requested_workers: u32,
     effective_workers: u32,
     max_queue_depth: usize,
+    inflight_tasks: AtomicUsize,
     epoch_fence: EpochFence,
     slots: Vec<Arc<Mutex<WorkerSlotBackend>>>,
     crashes: AtomicU64,
@@ -1005,7 +1093,8 @@ impl IsolatedWorkerPool {
                     )
                 })?
         } else {
-            // Serial base plan: verify the single root receipt directly.
+            // Serial base plan: enforce full cryptographic verification matching
+            // `verify_candidate_for_selection` and `verify_component_receipt_recursive`.
             let rid = root_receipt_id.ok_or_else(|| {
                 ParallelError::PlanVerificationFailed(
                     "serial execution plan requires root_receipt_id".into(),
@@ -1014,34 +1103,109 @@ impl IsolatedWorkerPool {
             let receipt = cas
                 .get_verified_receipt(rid)
                 .map_err(|e| ParallelError::PlanVerificationFailed(e.to_string()))?;
+            cas.verify_receipt_canonical_copy(&receipt)
+                .map_err(|e| ParallelError::PlanVerificationFailed(e.to_string()))?;
+            if receipt.body.kind != ReceiptKind::AppAdmission {
+                return Err(ParallelError::PlanVerificationFailed(format!(
+                    "serial receipt kind '{}' is not 'app_admission'",
+                    receipt.body.kind.as_str()
+                )));
+            }
+            if !receipt.body.sandboxed
+                || receipt.body.kernels_ok < MIN_PARANOID_KERNELS as u64
+                || receipt.body.kernels_ok != receipt.body.kernels_total
+            {
+                return Err(ParallelError::PlanVerificationFailed(format!(
+                    "serial receipt failed 6-kernel sandboxed quorum ({}/{}, sandboxed={})",
+                    receipt.body.kernels_ok, receipt.body.kernels_total, receipt.body.sandboxed
+                )));
+            }
             if receipt.body.core_kernel_id != kernel_id {
                 return Err(ParallelError::PlanVerificationFailed(
                     "serial receipt core_kernel_id mismatch".into(),
                 ));
             }
-            if !receipt.body.sandboxed || receipt.body.kernels_ok < 6 {
+            if receipt.body.memory_mode != MemoryMode::Private {
+                return Err(ParallelError::PlanVerificationFailed(format!(
+                    "serial receipt uses unsupported memory_mode '{}'",
+                    receipt.body.memory_mode
+                )));
+            }
+            let expected_tid = target.target_id();
+            if receipt.body.target_id != Some(expected_tid)
+                || receipt.body.target_descriptor.as_ref() != Some(&target)
+            {
                 return Err(ParallelError::PlanVerificationFailed(
-                    "serial receipt failed 6-kernel sandboxed verification".into(),
+                    "serial receipt target_id/target_descriptor mismatch".into(),
                 ));
             }
+            let expected_epid = plan.execution_plan_id();
+            if receipt.body.execution_plan_id != Some(expected_epid)
+                || receipt.body.execution_plan.as_ref() != Some(&plan)
+                || plan.artifact_digest != receipt.body.artifact_sha256
+            {
+                return Err(ParallelError::PlanVerificationFailed(
+                    "serial receipt execution_plan_id/execution_plan/artifact_sha256 mismatch"
+                        .into(),
+                ));
+            }
+            plan.validate_serial(expected_tid, receipt.body.artifact_sha256, &target)
+                .map_err(ParallelError::PlanVerificationFailed)?;
+
+            cas.verify_receipt_objects(&receipt.body)
+                .map_err(|e| ParallelError::PlanVerificationFailed(e.to_string()))?;
+            cas.verify_receipt_target_cone(
+                &receipt,
+                config.repo_root.as_deref(),
+                "parallel_serial_worker",
+            )
+            .map_err(|e| ParallelError::PlanVerificationFailed(e.to_string()))?;
+            cas.verify_receipt_checker_trust(&receipt, Some(kernel_id))
+                .map_err(|e| ParallelError::PlanVerificationFailed(e.to_string()))?;
+
+            let target_kind = target
+                .validate_registered_target()
+                .map_err(ParallelError::IncompatibleWorker)?;
+            if matches!(target_kind, RegisteredTargetKind::WasmPrivate)
+                && (receipt.body.target_cone_id.is_empty()
+                    || !has_required_wasm_target_modules(&receipt.body.target_modules))
+            {
+                return Err(ParallelError::PlanVerificationFailed(
+                    "Wasm serial receipt missing required WrelaTargets.Isa.Wasm / WasmTarget target_cone_id"
+                        .into(),
+                ));
+            }
+            if matches!(target_kind, RegisteredTargetKind::WasmSimdPrivate)
+                && (receipt.body.target_cone_id.is_empty()
+                    || !has_required_wasm_simd_target_modules(&receipt.body.target_modules))
+            {
+                return Err(ParallelError::PlanVerificationFailed(
+                    "wasm_simd128 serial receipt missing required WasmSimdTarget target_cone_id"
+                        .into(),
+                ));
+            }
+
             if let Err(msg) = host_caps.check_candidate(&target, &plan, &receipt.body) {
                 return Err(ParallelError::IncompatibleWorker(msg));
             }
             let artifact_bytes = cas
                 .get_verified_object(receipt.body.artifact_sha256)
                 .map_err(|e| ParallelError::PlanVerificationFailed(e.to_string()))?;
-            let payload = match target
-                .validate_registered_target()
-                .map_err(ParallelError::IncompatibleWorker)?
-            {
-                wrela_admit::cas::RegisteredTargetKind::Rv64(_) => {
+            if artifact_bytes.len() as u64 != receipt.body.artifact_len {
+                return Err(ParallelError::PlanVerificationFailed(format!(
+                    "serial artifact byte length ({}) != receipt artifact_len ({})",
+                    artifact_bytes.len(),
+                    receipt.body.artifact_len
+                )));
+            }
+            let payload = match target_kind {
+                RegisteredTargetKind::Rv64(_) => {
                     let (profile, words) = target
                         .decode_rv64_artifact(&artifact_bytes)
                         .map_err(ParallelError::PlanVerificationFailed)?;
                     VerifiedPayload::Rv64 { profile, words }
                 }
-                wrela_admit::cas::RegisteredTargetKind::WasmPrivate
-                | wrela_admit::cas::RegisteredTargetKind::WasmSimdPrivate => {
+                RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
                     target
                         .validate_raw_artifact(&artifact_bytes)
                         .map_err(ParallelError::PlanVerificationFailed)?;
@@ -1060,6 +1224,7 @@ impl IsolatedWorkerPool {
             }
         };
 
+        let worker_mem_bytes = worker_comp.target.max_mem_bytes;
         let mut slots = Vec::with_capacity(effective_workers as usize);
         for slot_id in 0..effective_workers as usize {
             let backend = spawn_worker_slot(
@@ -1083,9 +1248,11 @@ impl IsolatedWorkerPool {
             plan,
             mode,
             target,
+            worker_mem_bytes,
             requested_workers,
             effective_workers,
             max_queue_depth: config.max_queue_depth,
+            inflight_tasks: AtomicUsize::new(0),
             epoch_fence: EpochFence::new(1),
             slots,
             crashes: AtomicU64::new(0),
@@ -1128,6 +1295,46 @@ impl IsolatedWorkerPool {
         self.replacements.load(Ordering::Acquire)
     }
 
+    fn acquire_queue_slots(&self, count: usize) -> Result<QueueSlotGuard<'_>, ParallelError> {
+        if count == 0 {
+            return Ok(QueueSlotGuard {
+                counter: &self.inflight_tasks,
+                count: 0,
+            });
+        }
+        let mut current = self.inflight_tasks.load(Ordering::Acquire);
+        loop {
+            let Some(next) = current.checked_add(count) else {
+                self.backpressure_rejections.fetch_add(1, Ordering::AcqRel);
+                return Err(ParallelError::QueueSaturated {
+                    queued: usize::MAX,
+                    capacity: self.max_queue_depth,
+                });
+            };
+            if next > self.max_queue_depth {
+                self.backpressure_rejections.fetch_add(1, Ordering::AcqRel);
+                return Err(ParallelError::QueueSaturated {
+                    queued: next,
+                    capacity: self.max_queue_depth,
+                });
+            }
+            match self.inflight_tasks.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Ok(QueueSlotGuard {
+                        counter: &self.inflight_tasks,
+                        count,
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
     fn enforce_aggregate_budget(
         &self,
         total_work: u64,
@@ -1142,8 +1349,7 @@ impl IsolatedWorkerPool {
         }
         if let Some(budget) = self.plan.parallel_budget {
             let agg_mem = self
-                .target
-                .max_mem_bytes
+                .worker_mem_bytes
                 .saturating_mul(self.effective_workers as u64);
             if agg_mem > budget.max_aggregate_memory_bytes {
                 return Err(ParallelError::BudgetExceeded(format!(
@@ -1192,13 +1398,7 @@ impl IsolatedWorkerPool {
                 self.mode
             )));
         }
-        if requests.len() > self.max_queue_depth {
-            self.backpressure_rejections.fetch_add(1, Ordering::AcqRel);
-            return Err(ParallelError::QueueSaturated {
-                queued: requests.len(),
-                capacity: self.max_queue_depth,
-            });
-        }
+        let _queue_guard = self.acquire_queue_slots(requests.len())?;
         if let Some(tok) = cancel
             && tok.is_cancelled()
         {
@@ -1277,15 +1477,20 @@ impl IsolatedWorkerPool {
                                 }
                                 if f.crash_task_index == Some(idx) {
                                     crashes_ref.fetch_add(1, Ordering::AcqRel);
-                                    let _ = guard.crash_and_replace();
-                                    replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    let replace_err = guard.crash_and_replace().err();
+                                    if replace_err.is_none() {
+                                        replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    }
                                     let mut e = first_err_ref.lock().unwrap();
                                     if e.is_none() {
+                                        let mut reason =
+                                            format!("abrupt worker crash injected on task {idx}");
+                                        if let Some(re) = replace_err {
+                                            reason.push_str(&format!("; replacement failed: {re}"));
+                                        }
                                         *e = Some(ParallelError::WorkerCrashed {
                                             worker_slot,
-                                            reason: format!(
-                                                "abrupt worker crash injected on task {idx}"
-                                            ),
+                                            reason,
                                         });
                                     }
                                     break;
@@ -1301,13 +1506,19 @@ impl IsolatedWorkerPool {
                                 Ok(v) => v,
                                 Err(err) => {
                                     crashes_ref.fetch_add(1, Ordering::AcqRel);
-                                    let _ = guard.crash_and_replace();
-                                    replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    let replace_err = guard.crash_and_replace().err();
+                                    if replace_err.is_none() {
+                                        replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    }
                                     let mut e = first_err_ref.lock().unwrap();
                                     if e.is_none() {
+                                        let mut reason = err.to_string();
+                                        if let Some(re) = replace_err {
+                                            reason.push_str(&format!("; replacement failed: {re}"));
+                                        }
                                         *e = Some(ParallelError::WorkerCrashed {
                                             worker_slot,
-                                            reason: err.to_string(),
+                                            reason,
                                         });
                                     }
                                     break;
@@ -1362,6 +1573,10 @@ impl IsolatedWorkerPool {
                 self.cancellations.fetch_add(1, Ordering::AcqRel);
                 return Err(ParallelError::Cancelled);
             }
+            if let Err(err) = self.epoch_fence.check(active_epoch) {
+                self.stale_epoch_rejections.fetch_add(1, Ordering::AcqRel);
+                return Err(err);
+            }
 
             for item in collected.into_inner().unwrap() {
                 let idx = item.task_index;
@@ -1405,6 +1620,11 @@ impl IsolatedWorkerPool {
         let total_messages = (num_tasks as u64).saturating_mul(2);
         self.enforce_aggregate_budget(total_work, span_work, total_messages, 0)?;
 
+        if let Err(err) = self.epoch_fence.check(active_epoch) {
+            self.stale_epoch_rejections.fetch_add(1, Ordering::AcqRel);
+            return Err(err);
+        }
+
         let mut dig = Hasher::new();
         dig.update_domain("wrela.parallel.ordered_gather");
         for out in &ordered_outputs {
@@ -1427,8 +1647,7 @@ impl IsolatedWorkerPool {
             aggregate_work_units: total_work,
             span_work_units: span_work,
             aggregate_memory_bytes: self
-                .target
-                .max_mem_bytes
+                .worker_mem_bytes
                 .saturating_mul(self.effective_workers as u64),
             total_messages,
             cross_partition_effects: 0,
@@ -1485,13 +1704,7 @@ impl IsolatedWorkerPool {
         };
         validate_chunk_coverage(total_items, &ranges)?;
 
-        if ranges.len() > self.max_queue_depth {
-            self.backpressure_rejections.fetch_add(1, Ordering::AcqRel);
-            return Err(ParallelError::QueueSaturated {
-                queued: ranges.len(),
-                capacity: self.max_queue_depth,
-            });
-        }
+        let _queue_guard = self.acquire_queue_slots(ranges.len())?;
 
         let t0 = Instant::now();
         let active_epoch = self.epoch_fence.current();
@@ -1574,15 +1787,20 @@ impl IsolatedWorkerPool {
                                 }
                                 if f.crash_task_index == Some(cidx) {
                                     crashes_ref.fetch_add(1, Ordering::AcqRel);
-                                    let _ = guard.crash_and_replace();
-                                    replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    let replace_err = guard.crash_and_replace().err();
+                                    if replace_err.is_none() {
+                                        replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    }
                                     let mut e = first_err_ref.lock().unwrap();
                                     if e.is_none() {
+                                        let mut reason =
+                                            format!("abrupt worker crash injected on chunk {cidx}");
+                                        if let Some(re) = replace_err {
+                                            reason.push_str(&format!("; replacement failed: {re}"));
+                                        }
                                         *e = Some(ParallelError::WorkerCrashed {
                                             worker_slot,
-                                            reason: format!(
-                                                "abrupt worker crash injected on chunk {cidx}"
-                                            ),
+                                            reason,
                                         });
                                     }
                                     break;
@@ -1598,13 +1816,19 @@ impl IsolatedWorkerPool {
                                 Ok(v) => v,
                                 Err(err) => {
                                     crashes_ref.fetch_add(1, Ordering::AcqRel);
-                                    let _ = guard.crash_and_replace();
-                                    replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    let replace_err = guard.crash_and_replace().err();
+                                    if replace_err.is_none() {
+                                        replacements_ref.fetch_add(1, Ordering::AcqRel);
+                                    }
                                     let mut e = first_err_ref.lock().unwrap();
                                     if e.is_none() {
+                                        let mut reason = err.to_string();
+                                        if let Some(re) = replace_err {
+                                            reason.push_str(&format!("; replacement failed: {re}"));
+                                        }
                                         *e = Some(ParallelError::WorkerCrashed {
                                             worker_slot,
-                                            reason: err.to_string(),
+                                            reason,
                                         });
                                     }
                                     break;
@@ -1684,6 +1908,10 @@ impl IsolatedWorkerPool {
                 self.cancellations.fetch_add(1, Ordering::AcqRel);
                 return Err(ParallelError::Cancelled);
             }
+            if let Err(err) = self.epoch_fence.check(active_epoch) {
+                self.stale_epoch_rejections.fetch_add(1, Ordering::AcqRel);
+                return Err(err);
+            }
             raw_completions = collected.into_inner().unwrap();
         }
 
@@ -1753,6 +1981,11 @@ impl IsolatedWorkerPool {
             dig.update_len_prefixed(&out.bytes);
         }
 
+        if let Err(err) = self.epoch_fence.check(active_epoch) {
+            self.stale_epoch_rejections.fetch_add(1, Ordering::AcqRel);
+            return Err(err);
+        }
+
         let joined = join_ordered(&ranges, &ordered_chunks)?;
         let metrics = ParallelRunMetrics {
             mode: self.mode,
@@ -1770,8 +2003,7 @@ impl IsolatedWorkerPool {
             aggregate_work_units: total_work,
             span_work_units: span_work,
             aggregate_memory_bytes: self
-                .target
-                .max_mem_bytes
+                .worker_mem_bytes
                 .saturating_mul(self.effective_workers as u64),
             total_messages,
             cross_partition_effects: 0,
@@ -1818,7 +2050,7 @@ pub struct PartitionedReply {
 
 struct OwnerPartitionState {
     backend: WorkerSlotBackend,
-    key_states: BTreeMap<u64, Vec<u64>>,
+    key_states: BTreeMap<u64, ZeroizingWords>,
     key_seqs: BTreeMap<u64, u64>,
     committed_effects: Vec<(u64, u64, EffectRecord)>,
     cpu_us: u64,
@@ -1835,10 +2067,11 @@ pub struct PartitionedServicePool {
     plan: ExecutionPlanDescriptor,
     mode: ExecutionPlanMode,
     target: TargetDescriptor,
+    worker_mem_bytes: u64,
     requested_workers: u32,
     effective_workers: u32,
     max_queue_depth: usize,
-    default_init_state: Vec<u64>,
+    default_init_state: ZeroizingWords,
     secret_word_indices: BTreeSet<usize>,
     max_effects: usize,
     epoch_fence: EpochFence,
@@ -1886,6 +2119,7 @@ impl PartitionedServicePool {
             kernel_id,
             config,
         )?;
+        let worker_mem_bytes = base_pool.worker_mem_bytes;
         let requested_workers = base_pool.requested_workers;
         let effective_workers = base_pool.effective_workers;
         let max_queue_depth = base_pool.max_queue_depth;
@@ -1911,10 +2145,11 @@ impl PartitionedServicePool {
             plan,
             mode,
             target,
+            worker_mem_bytes,
             requested_workers,
             effective_workers,
             max_queue_depth,
-            default_init_state,
+            default_init_state: ZeroizingWords::from_vec(default_init_state),
             secret_word_indices,
             max_effects,
             epoch_fence: EpochFence::new(1),
@@ -1945,6 +2180,29 @@ impl PartitionedServicePool {
         self.cross_partition_rejections.load(Ordering::Acquire)
     }
 
+    fn enforce_aggregate_budget(
+        &self,
+        total_work: u64,
+        span_work: u64,
+        total_messages: u64,
+    ) -> Result<(), ParallelError> {
+        if let Some(budget) = self.plan.parallel_budget {
+            let agg_mem = self
+                .worker_mem_bytes
+                .saturating_mul(self.effective_workers as u64);
+            if agg_mem > budget.max_aggregate_memory_bytes
+                || total_work > budget.max_total_work
+                || span_work > budget.max_span
+                || total_messages > budget.max_total_messages
+            {
+                return Err(ParallelError::BudgetExceeded(format!(
+                    "partitioned aggregate usage (work={total_work}, span={span_work}, mem={agg_mem}, msgs={total_messages}) exceeded plan budget"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn scrub_public_state(&self, full_state: &[u64]) -> Vec<u64> {
         full_state
             .iter()
@@ -1968,6 +2226,17 @@ impl PartitionedServicePool {
         cancel: Option<&CancelToken>,
         inject_crash: bool,
     ) -> Result<PartitionedReply, ParallelError> {
+        self.enforce_aggregate_budget(1, 1, 2)?;
+        self.process_request_inner(req, cancel, inject_crash)
+            .map(|(reply, _, _)| reply)
+    }
+
+    fn process_request_inner(
+        &self,
+        req: &PartitionedRequest,
+        cancel: Option<&CancelToken>,
+        inject_crash: bool,
+    ) -> Result<(PartitionedReply, u64, u64), ParallelError> {
         if let Some(tok) = cancel
             && tok.is_cancelled()
         {
@@ -2031,28 +2300,36 @@ impl PartitionedServicePool {
 
         if inject_crash {
             self.crashes.fetch_add(1, Ordering::AcqRel);
-            let _ = owner.backend.crash_and_replace();
-            self.replacements.fetch_add(1, Ordering::AcqRel);
+            let replace_err = owner.backend.crash_and_replace().err();
+            if replace_err.is_none() {
+                self.replacements.fetch_add(1, Ordering::AcqRel);
+            }
+            let mut reason = format!(
+                "abrupt owner crash injected on partitioned request {}",
+                req.request_id
+            );
+            if let Some(re) = replace_err {
+                reason.push_str(&format!("; replacement failed: {re}"));
+            }
             return Err(ParallelError::WorkerCrashed {
                 worker_slot: owner_slot,
-                reason: format!(
-                    "abrupt owner crash injected on partitioned request {}",
-                    req.request_id
-                ),
+                reason,
             });
         }
 
-        let pre_state = owner
+        let pre_state: ZeroizingWords = owner
             .key_states
             .get(&req.partition_key)
             .cloned()
             .unwrap_or_else(|| self.default_init_state.clone());
 
         let t0 = Instant::now();
-        let step_res =
-            owner
-                .backend
-                .execute_machine_step(&pre_state, req.cmd, req.args, self.max_effects);
+        let step_res = owner.backend.execute_machine_step(
+            pre_state.as_slice(),
+            req.cmd,
+            req.args,
+            self.max_effects,
+        );
         let wall_us = t0.elapsed().as_micros().max(1) as u64;
         let pid = owner.backend.pid();
 
@@ -2060,11 +2337,17 @@ impl PartitionedServicePool {
             Ok(v) => v,
             Err(err) => {
                 self.crashes.fetch_add(1, Ordering::AcqRel);
-                let _ = owner.backend.crash_and_replace();
-                self.replacements.fetch_add(1, Ordering::AcqRel);
+                let replace_err = owner.backend.crash_and_replace().err();
+                if replace_err.is_none() {
+                    self.replacements.fetch_add(1, Ordering::AcqRel);
+                }
+                let mut reason = err.to_string();
+                if let Some(re) = replace_err {
+                    reason.push_str(&format!("; replacement failed: {re}"));
+                }
                 return Err(ParallelError::WorkerCrashed {
                     worker_slot: owner_slot,
-                    reason: err.to_string(),
+                    reason,
                 });
             }
         };
@@ -2082,24 +2365,32 @@ impl PartitionedServicePool {
 
         if step.status != 0 {
             let cur_seq = *owner.key_seqs.get(&req.partition_key).unwrap_or(&0);
-            return Ok(PartitionedReply {
-                request_id: req.request_id,
-                partition_key: req.partition_key,
-                owner_slot,
-                owner_pid: pid,
-                key_seq: cur_seq,
-                status: step.status,
-                reply: 0,
-                post_public_state: self.scrub_public_state(&pre_state),
-                effects: Vec::new(),
-            });
+            return Ok((
+                PartitionedReply {
+                    request_id: req.request_id,
+                    partition_key: req.partition_key,
+                    owner_slot,
+                    owner_pid: pid,
+                    key_seq: cur_seq,
+                    status: step.status,
+                    reply: 0,
+                    post_public_state: self.scrub_public_state(pre_state.as_slice()),
+                    effects: Vec::new(),
+                },
+                cpu_us,
+                wall_us,
+            ));
         }
 
         let next_seq = owner.key_seqs.get(&req.partition_key).copied().unwrap_or(0) + 1;
         let public_post = self.scrub_public_state(&step.post_state_words);
-        owner
-            .key_states
-            .insert(req.partition_key, step.post_state_words.clone());
+        if let Some(mut old_state) = owner.key_states.insert(
+            req.partition_key,
+            ZeroizingWords::from_vec(step.post_state_words.clone()),
+        ) {
+            zeroize_u64s(&mut old_state.0);
+            drop(old_state);
+        }
         owner.key_seqs.insert(req.partition_key, next_seq);
         for eff in &step.effects {
             owner
@@ -2107,22 +2398,30 @@ impl PartitionedServicePool {
                 .push((req.partition_key, next_seq, *eff));
         }
 
-        Ok(PartitionedReply {
-            request_id: req.request_id,
-            partition_key: req.partition_key,
-            owner_slot,
-            owner_pid: pid,
-            key_seq: next_seq,
-            status: 0,
-            reply: step.reply,
-            post_public_state: public_post,
-            effects: step.effects.clone(),
-        })
+        Ok((
+            PartitionedReply {
+                request_id: req.request_id,
+                partition_key: req.partition_key,
+                owner_slot,
+                owner_pid: pid,
+                key_seq: next_seq,
+                status: 0,
+                reply: step.reply,
+                post_public_state: public_post,
+                effects: step.effects.clone(),
+            },
+            cpu_us,
+            wall_us,
+        ))
     }
 
     /// Executes a batch of partitioned requests concurrently across owner threads,
     /// preserving per-key order for all requests sharing a key while executing disjoint
     /// keys in parallel across isolated owner processes!
+    ///
+    /// Atomically pre-validates cancellation, epochs, cross-partition isolation, and
+    /// per-batch aggregate work/span/memory/message budgets BEFORE spawning any owner
+    /// thread or mutating any owner state.
     pub fn execute_partitioned_batch(
         &self,
         requests: &[PartitionedRequest],
@@ -2136,20 +2435,52 @@ impl PartitionedServicePool {
                 capacity: self.max_queue_depth,
             });
         }
+        if let Some(tok) = cancel
+            && tok.is_cancelled()
+        {
+            self.cancellations.fetch_add(1, Ordering::AcqRel);
+            return Err(ParallelError::Cancelled);
+        }
+
         let t0 = Instant::now();
         let num_owners = self.owners.len();
 
-        // Group requests by owner slot while preserving exact input arrival order for every key
-        // owned by that slot! Disjoint owners run simultaneously on separate OS threads & sandboxes.
+        // Pre-validate EVERY request (epoch, cross-partition isolation) and group by owner slot
+        // BEFORE spawning any thread or mutating any owner state!
         let mut by_owner: Vec<Vec<(usize, &PartitionedRequest)>> = vec![Vec::new(); num_owners];
         for (idx, req) in requests.iter().enumerate() {
+            if let Err(err) = self.epoch_fence.check(req.expected_epoch) {
+                self.stale_epoch_rejections.fetch_add(1, Ordering::AcqRel);
+                return Err(err);
+            }
             let slot = self.owner_for_key(req.partition_key);
+            if let Some(target_part) = req.effect_target_partition
+                && target_part != slot
+            {
+                self.cross_partition_rejections
+                    .fetch_add(1, Ordering::AcqRel);
+                return Err(ParallelError::CrossPartitionEffectForbidden {
+                    key: req.partition_key,
+                    owner_partition: slot,
+                    target_partition: target_part,
+                });
+            }
             by_owner[slot].push((idx, req));
         }
 
+        // Pre-validate per-batch aggregate budget BEFORE executing or mutating any owner state!
+        let expected_batch_work = requests.len() as u64;
+        let expected_batch_span = by_owner.iter().map(|q| q.len() as u64).max().unwrap_or(0);
+        let expected_batch_messages = (requests.len() as u64).saturating_mul(2);
+        self.enforce_aggregate_budget(
+            expected_batch_work,
+            expected_batch_span,
+            expected_batch_messages,
+        )?;
+
         let completion_seq = AtomicU64::new(0);
         let first_err: Mutex<Option<ParallelError>> = Mutex::new(None);
-        let collected: Mutex<Vec<(usize, usize, PartitionedReply)>> =
+        let collected: Mutex<Vec<PartitionedCompletion>> =
             Mutex::new(Vec::with_capacity(requests.len()));
 
         thread::scope(|s| {
@@ -2172,11 +2503,17 @@ impl PartitionedServicePool {
                             thread::sleep(Duration::from_millis(ms));
                         }
                         let inject_crash = faults.is_some_and(|f| f.crash_task_index == Some(idx));
-                        match self.process_request(req, cancel, inject_crash) {
-                            Ok(reply) => {
+                        match self.process_request_inner(req, cancel, inject_crash) {
+                            Ok((reply, cpu_us, wall_us)) => {
                                 let ord =
                                     completion_seq_ref.fetch_add(1, Ordering::AcqRel) as usize;
-                                collected_ref.lock().unwrap().push((idx, ord, reply));
+                                collected_ref.lock().unwrap().push(PartitionedCompletion {
+                                    idx,
+                                    comp_ord: ord,
+                                    cpu_us,
+                                    wall_us,
+                                    reply,
+                                });
                             }
                             Err(err) => {
                                 let mut e = first_err_ref.lock().unwrap();
@@ -2197,16 +2534,26 @@ impl PartitionedServicePool {
 
         let mut ordered: Vec<Option<PartitionedReply>> = vec![None; requests.len()];
         let mut assignments = Vec::with_capacity(requests.len());
-        for (idx, comp_ord, reply) in collected.into_inner().unwrap() {
+        let mut per_worker_cpu = vec![0u64; num_owners];
+        let mut per_worker_wall = vec![0u64; num_owners];
+        let mut per_worker_tasks = vec![0u64; num_owners];
+        let mut per_worker_work = vec![0u64; num_owners];
+
+        for item in collected.into_inner().unwrap() {
+            let slot = item.reply.owner_slot;
+            per_worker_cpu[slot] = per_worker_cpu[slot].saturating_add(item.cpu_us);
+            per_worker_wall[slot] = per_worker_wall[slot].saturating_add(item.wall_us);
+            per_worker_tasks[slot] = per_worker_tasks[slot].saturating_add(1);
+            per_worker_work[slot] = per_worker_work[slot].saturating_add(1);
             assignments.push(ChunkAssignment {
-                chunk_index: idx,
-                range_start: idx,
-                range_end: idx + 1,
-                worker_slot: reply.owner_slot,
-                worker_pid: reply.owner_pid,
-                completion_order: comp_ord,
+                chunk_index: item.idx,
+                range_start: item.idx,
+                range_end: item.idx + 1,
+                worker_slot: slot,
+                worker_pid: item.reply.owner_pid,
+                completion_order: item.comp_ord,
             });
-            ordered[idx] = Some(reply);
+            ordered[item.idx] = Some(item.reply);
         }
         assignments.sort_by_key(|a| a.chunk_index);
 
@@ -2218,39 +2565,16 @@ impl PartitionedServicePool {
             })?);
         }
 
-        let mut per_worker_cpu = Vec::with_capacity(num_owners);
-        let mut per_worker_wall = Vec::with_capacity(num_owners);
-        let mut per_worker_tasks = Vec::with_capacity(num_owners);
-        let mut per_worker_work = Vec::with_capacity(num_owners);
-        let mut worker_pids = Vec::with_capacity(num_owners);
-        for owner_mtx in &self.owners {
-            let g = owner_mtx.lock().unwrap();
-            per_worker_cpu.push(g.cpu_us);
-            per_worker_wall.push(g.wall_us);
-            per_worker_tasks.push(g.tasks);
-            per_worker_work.push(g.work_units);
-            worker_pids.push(g.backend.pid());
-        }
+        let worker_pids: Vec<u32> = self
+            .owners
+            .iter()
+            .map(|owner_mtx| owner_mtx.lock().unwrap().backend.pid())
+            .collect();
 
         let total_work: u64 = per_worker_work.iter().copied().sum();
         let span_work: u64 = per_worker_work.iter().copied().max().unwrap_or(0);
         let total_messages = (requests.len() as u64).saturating_mul(2);
-
-        if let Some(budget) = self.plan.parallel_budget {
-            let agg_mem = self
-                .target
-                .max_mem_bytes
-                .saturating_mul(self.effective_workers as u64);
-            if agg_mem > budget.max_aggregate_memory_bytes
-                || total_work > budget.max_total_work
-                || span_work > budget.max_span
-                || total_messages > budget.max_total_messages
-            {
-                return Err(ParallelError::BudgetExceeded(format!(
-                    "partitioned aggregate usage (work={total_work}, span={span_work}, mem={agg_mem}, msgs={total_messages}) exceeded plan budget"
-                )));
-            }
-        }
+        self.enforce_aggregate_budget(total_work, span_work, total_messages)?;
 
         let mut dig = Hasher::new();
         dig.update_domain("wrela.parallel.partitioned_projection");
@@ -2281,8 +2605,7 @@ impl PartitionedServicePool {
             aggregate_work_units: total_work,
             span_work_units: span_work,
             aggregate_memory_bytes: self
-                .target
-                .max_mem_bytes
+                .worker_mem_bytes
                 .saturating_mul(self.effective_workers as u64),
             total_messages,
             cross_partition_effects: 0,
@@ -2305,7 +2628,7 @@ impl PartitionedServicePool {
             let g = owner_mtx.lock().unwrap();
             for (&k, st) in &g.key_states {
                 let seq = g.key_seqs.get(&k).copied().unwrap_or(0);
-                out.insert(k, (seq, self.scrub_public_state(st)));
+                out.insert(k, (seq, self.scrub_public_state(st.as_slice())));
             }
         }
         out
@@ -2508,5 +2831,15 @@ mod tests {
             validate_chunk_coverage(7, &trunc),
             Err(ParallelError::CoverageGap(_))
         ));
+    }
+
+    #[test]
+    fn zeroizing_words_redacts_debug_and_zeroes_contents() {
+        let mut w = ZeroizingWords::from_vec(vec![0xDEAD_BEEF_CAFE_BABE, 0x1234_5678_9ABC_DEF0]);
+        let dbg = format!("{w:?}");
+        assert!(dbg.contains("redacted"));
+        assert!(!dbg.contains("dead") && !dbg.contains("beef") && !dbg.contains("1234"));
+        zeroize_u64s(&mut w.0);
+        assert!(w.as_slice().iter().all(|&x| x == 0));
     }
 }

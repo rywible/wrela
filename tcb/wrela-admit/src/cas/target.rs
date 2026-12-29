@@ -4,6 +4,7 @@
 //! All domain tags are clean and timeless: `"wrela.target"`, `"wrela.exec_plan"`,
 //! `"wrela.receipt"`, `"wrela.install_record"`, and `"wrela.candidate_index"`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -1207,6 +1208,174 @@ impl ExecutionPlanDescriptor {
         Ok(())
     }
 
+    /// Validates mode-specific structural invariants (canonical kind string, worker range,
+    /// non-empty unique component bindings matching `component_receipts` 1:1, mode-allowed roles,
+    /// and required mode contracts) for composite parallel plans.
+    pub fn validate_parallel_structure(
+        &self,
+    ) -> Result<(ExecutionPlanMode, ParallelBudgetBounds), String> {
+        let mode = self.mode()?;
+        if self.kind != mode.as_str() {
+            return Err(format!(
+                "non-canonical execution plan kind '{}' (expected '{}')",
+                self.kind,
+                mode.as_str()
+            ));
+        }
+        if !mode.is_parallel() {
+            return Err(format!(
+                "execution plan kind '{}' is not a composite parallel mode",
+                self.kind
+            ));
+        }
+        if self.worker_min < 1 || self.worker_min > self.worker_max {
+            return Err(format!(
+                "invalid parallel worker_range ({}, {}): require 1 <= min_workers <= max_workers",
+                self.worker_min, self.worker_max
+            ));
+        }
+        if self.component_receipts.is_empty() || self.component_roles.is_empty() {
+            return Err(format!(
+                "composite parallel plan '{}' must bind at least one verified component receipt",
+                mode.as_str()
+            ));
+        }
+        if self.component_roles.len() != self.component_receipts.len() {
+            return Err(format!(
+                "composite parallel plan '{}' component_roles length ({}) != component_receipts length ({})",
+                mode.as_str(),
+                self.component_roles.len(),
+                self.component_receipts.len()
+            ));
+        }
+        let mut seen_roles = BTreeSet::new();
+        let mut seen_receipts = BTreeSet::new();
+        for (i, (rid, binding)) in self
+            .component_receipts
+            .iter()
+            .zip(self.component_roles.iter())
+            .enumerate()
+        {
+            if *rid != binding.receipt_id {
+                return Err(format!(
+                    "composite parallel plan component_roles[{i}] receipt_id ({}) != component_receipts[{i}] ({rid})",
+                    binding.receipt_id
+                ));
+            }
+            if !seen_roles.insert(binding.role) {
+                return Err(format!(
+                    "composite parallel plan '{}' contains duplicate component role '{}'",
+                    mode.as_str(),
+                    binding.role.as_str()
+                ));
+            }
+            if !seen_receipts.insert(binding.receipt_id) {
+                return Err(format!(
+                    "composite parallel plan '{}' contains duplicate component receipt_id {}",
+                    mode.as_str(),
+                    binding.receipt_id
+                ));
+            }
+        }
+        let budget = self.parallel_budget.ok_or_else(|| {
+            format!(
+                "composite parallel plan '{}' missing required aggregate parallel_budget",
+                mode.as_str()
+            )
+        })?;
+
+        match mode {
+            ExecutionPlanMode::Independent => {
+                if self.split_join.is_some() || self.partitioned.is_some() {
+                    return Err(
+                        "independent plan must not attach split_join or partitioned contracts"
+                            .into(),
+                    );
+                }
+                for c in &self.component_roles {
+                    if !matches!(c.role, ComponentRole::Worker) {
+                        return Err(format!(
+                            "independent plan forbids component role '{}' (allowed: worker)",
+                            c.role.as_str()
+                        ));
+                    }
+                }
+                if !self
+                    .component_roles
+                    .iter()
+                    .any(|c| matches!(c.role, ComponentRole::Worker))
+                {
+                    return Err(
+                        "independent plan must include at least one 'worker' component".into(),
+                    );
+                }
+            }
+            ExecutionPlanMode::Partitioned => {
+                if self.split_join.is_some() {
+                    return Err("partitioned plan must not attach split_join contract".into());
+                }
+                let pt = self.partitioned.ok_or_else(|| {
+                    "partitioned plan missing required partitioned contract".to_string()
+                })?;
+                pt.validate()?;
+                for c in &self.component_roles {
+                    if !matches!(c.role, ComponentRole::Owner | ComponentRole::Worker) {
+                        return Err(format!(
+                            "partitioned plan forbids component role '{}' (allowed: owner, worker)",
+                            c.role.as_str()
+                        ));
+                    }
+                }
+                if !self
+                    .component_roles
+                    .iter()
+                    .any(|c| matches!(c.role, ComponentRole::Owner | ComponentRole::Worker))
+                {
+                    return Err(
+                        "partitioned plan must include at least one 'owner' or 'worker' component"
+                            .into(),
+                    );
+                }
+            }
+            ExecutionPlanMode::SplitJoin => {
+                if self.partitioned.is_some() {
+                    return Err("split_join plan must not attach partitioned contract".into());
+                }
+                let sj = self.split_join.ok_or_else(|| {
+                    "split_join plan missing required split_join contract".to_string()
+                })?;
+                sj.validate()?;
+                for c in &self.component_roles {
+                    if !matches!(
+                        c.role,
+                        ComponentRole::Worker
+                            | ComponentRole::Mapper
+                            | ComponentRole::Reducer
+                            | ComponentRole::Joiner
+                    ) {
+                        return Err(format!(
+                            "split_join plan forbids component role '{}' (allowed: worker, mapper, reducer, joiner)",
+                            c.role.as_str()
+                        ));
+                    }
+                }
+                if !self
+                    .component_roles
+                    .iter()
+                    .any(|c| matches!(c.role, ComponentRole::Worker | ComponentRole::Mapper))
+                {
+                    return Err(
+                        "split_join plan must include at least one 'worker' or 'mapper' component"
+                            .into(),
+                    );
+                }
+            }
+            ExecutionPlanMode::Serial => unreachable!(),
+        }
+
+        Ok((mode, budget))
+    }
+
     /// Strict fail-closed validation for both serial base plans and checked composite
     /// parallel plans (`independent`, `partitioned`, `split_join`).
     pub fn validate_checked(
@@ -1216,6 +1385,13 @@ impl ExecutionPlanDescriptor {
         target: &TargetDescriptor,
     ) -> Result<ExecutionPlanMode, String> {
         let mode = self.mode()?;
+        if self.kind != mode.as_str() {
+            return Err(format!(
+                "non-canonical execution plan kind '{}' (expected '{}')",
+                self.kind,
+                mode.as_str()
+            ));
+        }
         match mode {
             ExecutionPlanMode::Serial => {
                 self.validate_serial(expected_target_id, expected_artifact_digest, target)?;
@@ -1229,109 +1405,9 @@ impl ExecutionPlanDescriptor {
                     expected_artifact_digest,
                     target,
                 )?;
-                if self.worker_min < 1 || self.worker_min > self.worker_max {
-                    return Err(format!(
-                        "invalid parallel worker_range ({}, {}): require 1 <= min_workers <= max_workers",
-                        self.worker_min, self.worker_max
-                    ));
-                }
-                if self.component_receipts.is_empty() {
-                    return Err(format!(
-                        "composite parallel plan '{}' must bind at least one verified component receipt",
-                        mode.as_str()
-                    ));
-                }
-                if self.component_roles.len() != self.component_receipts.len() {
-                    return Err(format!(
-                        "composite parallel plan '{}' component_roles length ({}) != component_receipts length ({})",
-                        mode.as_str(),
-                        self.component_roles.len(),
-                        self.component_receipts.len()
-                    ));
-                }
-                for (i, (rid, binding)) in self
-                    .component_receipts
-                    .iter()
-                    .zip(self.component_roles.iter())
-                    .enumerate()
-                {
-                    if *rid != binding.receipt_id {
-                        return Err(format!(
-                            "composite parallel plan component_roles[{i}] receipt_id ({}) != component_receipts[{i}] ({rid})",
-                            binding.receipt_id
-                        ));
-                    }
-                }
-                let budget = self.parallel_budget.ok_or_else(|| {
-                    format!(
-                        "composite parallel plan '{}' missing required aggregate parallel_budget",
-                        mode.as_str()
-                    )
-                })?;
+                let (validated_mode, budget) = self.validate_parallel_structure()?;
                 budget.validate(target.max_mem_bytes, self.worker_min)?;
-
-                match mode {
-                    ExecutionPlanMode::Independent => {
-                        if self.split_join.is_some() || self.partitioned.is_some() {
-                            return Err(
-                                "independent plan must not attach split_join or partitioned contracts"
-                                    .into(),
-                            );
-                        }
-                        if !self
-                            .component_roles
-                            .iter()
-                            .any(|c| matches!(c.role, ComponentRole::Worker))
-                        {
-                            return Err(
-                                "independent plan must include at least one 'worker' component"
-                                    .into(),
-                            );
-                        }
-                    }
-                    ExecutionPlanMode::Partitioned => {
-                        if self.split_join.is_some() {
-                            return Err(
-                                "partitioned plan must not attach split_join contract".into()
-                            );
-                        }
-                        let pt = self.partitioned.ok_or_else(|| {
-                            "partitioned plan missing required partitioned contract".to_string()
-                        })?;
-                        pt.validate()?;
-                        if !self
-                            .component_roles
-                            .iter()
-                            .any(|c| matches!(c.role, ComponentRole::Owner | ComponentRole::Worker))
-                        {
-                            return Err(
-                                "partitioned plan must include at least one 'owner' or 'worker' component"
-                                    .into(),
-                            );
-                        }
-                    }
-                    ExecutionPlanMode::SplitJoin => {
-                        if self.partitioned.is_some() {
-                            return Err(
-                                "split_join plan must not attach partitioned contract".into()
-                            );
-                        }
-                        let sj = self.split_join.ok_or_else(|| {
-                            "split_join plan missing required split_join contract".to_string()
-                        })?;
-                        sj.validate()?;
-                        if !self.component_roles.iter().any(|c| {
-                            matches!(c.role, ComponentRole::Worker | ComponentRole::Mapper)
-                        }) {
-                            return Err(
-                                "split_join plan must include at least one 'worker' or 'mapper' component"
-                                    .into(),
-                            );
-                        }
-                    }
-                    ExecutionPlanMode::Serial => unreachable!(),
-                }
-                Ok(mode)
+                Ok(validated_mode)
             }
         }
     }

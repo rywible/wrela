@@ -1717,3 +1717,692 @@ fn adversarial_fault_matrix_zero_partial_commits_and_clean_worker_replacement() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn audit_hardening_worker_policy_fails_closed_on_serial_gt1_and_zero_host_cap() {
+    let td = TargetDescriptor::rv64im_default();
+    let art = sha256(b"serial_policy_art");
+    let serial_plan = ExecutionPlanDescriptor::serial_for_target(&td, art, 0);
+
+    // 1. Explicit Fixed(4) on a Serial plan MUST fail closed (never silently clamp to 1)!
+    let err_serial = WorkerCountPolicy::Fixed(4)
+        .resolve_for_plan(&serial_plan, Some(4))
+        .unwrap_err();
+    assert!(
+        matches!(err_serial, ParallelError::PlanVerificationFailed(_)),
+        "Fixed(4) on Serial plan must fail closed with PlanVerificationFailed, got {err_serial:?}"
+    );
+
+    // 2. Auto on a Serial plan cleanly resolves to 1!
+    assert_eq!(
+        WorkerCountPolicy::Auto
+            .resolve_for_plan(&serial_plan, Some(4))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        WorkerCountPolicy::One
+            .resolve_for_plan(&serial_plan, Some(4))
+            .unwrap(),
+        1
+    );
+
+    // 3. host_worker_cap == Some(0) MUST fail closed with InsufficientWorkers { available: 0 }!
+    for policy in [
+        WorkerCountPolicy::One,
+        WorkerCountPolicy::Fixed(2),
+        WorkerCountPolicy::Auto,
+    ] {
+        let zero_err = policy.resolve_for_plan(&serial_plan, Some(0)).unwrap_err();
+        assert_eq!(
+            zero_err,
+            ParallelError::InsufficientWorkers {
+                required: 1,
+                available: 0
+            },
+            "host_worker_cap=Some(0) must fail closed for {policy:?}"
+        );
+    }
+
+    // 4. Explicit Fixed(n) > plan.worker_max on a parallel plan MUST fail closed!
+    let par_plan = ExecutionPlanDescriptor::independent_for_target(
+        &td,
+        art,
+        vec![ComponentBinding {
+            receipt_id: sha256(b"comp"),
+            role: ComponentRole::Worker,
+        }],
+        2,
+        4,
+        0,
+        0,
+        default_parallel_budget_for_target(&td, 4, 1000, 1000, 64),
+    );
+    let over_max = WorkerCountPolicy::Fixed(8)
+        .resolve_for_plan(&par_plan, Some(8))
+        .unwrap_err();
+    assert!(
+        matches!(over_max, ParallelError::PlanVerificationFailed(_)),
+        "Fixed(8) > worker_max(4) must fail closed, got {over_max:?}"
+    );
+    let zero_par = WorkerCountPolicy::Auto
+        .resolve_for_plan(&par_plan, Some(0))
+        .unwrap_err();
+    assert_eq!(
+        zero_par,
+        ParallelError::InsufficientWorkers {
+            required: 2,
+            available: 0
+        }
+    );
+}
+
+#[test]
+fn audit_hardening_serial_branch_cryptographic_verification_rejects_forgeries() {
+    let root = repo_root();
+    let dir = temp_dir("serial_branch_verify");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"serial_verify_bid"));
+    let did = DeployId::new(sha256(b"serial_verify_did"));
+    install_verified_adapter(&cas, &root, kid);
+
+    let rv64_bin = encode_program_bytes(&rv64_dot_u16_words());
+    let (valid_rv64_rid, rv64_td) =
+        install_component_receipt(&cas, &root, bid, did, kid, "rv64im", &rv64_bin, 0);
+    let valid_rv64_plan =
+        ExecutionPlanDescriptor::serial_for_target(&rv64_td, sha256(&rv64_bin), 0);
+
+    // Control: genuine verified serial receipt loads cleanly!
+    let ok_pool = IsolatedWorkerPool::load_verified(
+        valid_rv64_plan.clone(),
+        Some(valid_rv64_rid),
+        rv64_td.clone(),
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::One,
+            host_worker_cap: Some(4),
+            repo_root: Some(root.clone()),
+            ..ParallelPoolConfig::default()
+        },
+    );
+    assert!(ok_pool.is_ok(), "genuine serial receipt must succeed");
+
+    // 1. Forged/substituted ExecutionPlanDescriptor (different max_effects -> different ExecutionPlanId)!
+    let forged_plan = ExecutionPlanDescriptor::serial_for_target(&rv64_td, sha256(&rv64_bin), 99);
+    let err_plan = IsolatedWorkerPool::load_verified(
+        forged_plan,
+        Some(valid_rv64_rid),
+        rv64_td.clone(),
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::One,
+            host_worker_cap: Some(4),
+            repo_root: Some(root.clone()),
+            ..ParallelPoolConfig::default()
+        },
+    );
+    assert!(
+        matches!(err_plan, Err(ParallelError::PlanVerificationFailed(_))),
+        "forged serial execution plan must fail closed"
+    );
+
+    // 2. Forged/mismatched TargetDescriptor (claiming rv64im_zbb for an rv64im receipt)!
+    let zbb_td = TargetDescriptor::for_registered_target("rv64im_zbb").unwrap();
+    let zbb_plan = ExecutionPlanDescriptor::serial_for_target(&zbb_td, sha256(&rv64_bin), 0);
+    let err_target = IsolatedWorkerPool::load_verified(
+        zbb_plan,
+        Some(valid_rv64_rid),
+        zbb_td,
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::One,
+            host_worker_cap: Some(4),
+            repo_root: Some(root.clone()),
+            ..ParallelPoolConfig::default()
+        },
+    );
+    assert!(
+        matches!(err_target, Err(ParallelError::PlanVerificationFailed(_))),
+        "mismatched target descriptor in serial branch must fail closed"
+    );
+
+    // 3. Wasm serial receipt missing required WasmTarget target_cone_id!
+    let dot_sc = real_dot_scalar_wasm();
+    write_cas_obj(&cas, &dot_sc);
+    let wasm_td = TargetDescriptor::wasm_int_default();
+    let bad_cone_rcpt = AdmissionReceipt::new(
+        ReceiptBody::executable(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            Some(did),
+            wasm_td.clone(),
+            sha256(&dot_sc),
+            dot_sc.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(), // missing required Wasm target cone!
+            Vec::new(),
+            "root".into(),
+            true,
+            Some(sha256(b"parallel_worker_spec_fixture")),
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 64, 0, 16, 0, 8, 0, 0),
+            1,
+            64,
+            CompositionStyle::Standalone,
+            classify_wasm_niche(&dot_sc, false, CompositionStyle::Standalone),
+            6,
+            6,
+            kernel_names_6(),
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(1),
+    );
+    write_cas_obj(&cas, &bad_cone_rcpt.body.canonical_json_bytes());
+    atomic_write(
+        &cas.receipt_path(bad_cone_rcpt.receipt_id),
+        bad_cone_rcpt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
+    let bad_cone_plan = ExecutionPlanDescriptor::serial_for_target(&wasm_td, sha256(&dot_sc), 0);
+    let err_cone = IsolatedWorkerPool::load_verified(
+        bad_cone_plan,
+        Some(bad_cone_rcpt.receipt_id),
+        wasm_td,
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::One,
+            host_worker_cap: Some(4),
+            repo_root: Some(root.clone()),
+            ..ParallelPoolConfig::default()
+        },
+    );
+    assert!(
+        matches!(err_cone, Err(ParallelError::PlanVerificationFailed(_))),
+        "Wasm serial receipt missing WasmTarget cone must fail closed"
+    );
+
+    // 4. Untrusted checker_mode in serial receipt!
+    let bad_checker_rcpt = AdmissionReceipt::new(
+        ReceiptBody::executable(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            Some(did),
+            rv64_td.clone(),
+            sha256(&rv64_bin),
+            rv64_bin.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "forged_checker_mode".into(),
+            true,
+            Some(sha256(b"parallel_worker_spec_fixture")),
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 64, 0, 16, 0, 8, 0, 0),
+            1,
+            64,
+            CompositionStyle::Standalone,
+            classify_rv64_niche(&rv64_dot_u16_words(), false, CompositionStyle::Standalone),
+            6,
+            6,
+            kernel_names_6(),
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(1),
+    );
+    write_cas_obj(&cas, &bad_checker_rcpt.body.canonical_json_bytes());
+    atomic_write(
+        &cas.receipt_path(bad_checker_rcpt.receipt_id),
+        bad_checker_rcpt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
+    let err_checker = IsolatedWorkerPool::load_verified(
+        valid_rv64_plan.clone(),
+        Some(bad_checker_rcpt.receipt_id),
+        rv64_td.clone(),
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::One,
+            host_worker_cap: Some(4),
+            repo_root: Some(root.clone()),
+            ..ParallelPoolConfig::default()
+        },
+    );
+    assert!(
+        matches!(err_checker, Err(ParallelError::PlanVerificationFailed(_))),
+        "untrusted checker_mode in serial branch must fail closed"
+    );
+
+    // 5. Non-AppAdmission (CompilerAdmission) receipt rejected in serial branch!
+    let compiler_rcpt = AdmissionReceipt::new(
+        ReceiptBody::executable(
+            ReceiptKind::CompilerAdmission,
+            None,
+            None,
+            rv64_td.clone(),
+            sha256(&rv64_bin),
+            rv64_bin.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 64, 0, 16, 0, 8, 0, 0),
+            1,
+            64,
+            CompositionStyle::Standalone,
+            classify_rv64_niche(&rv64_dot_u16_words(), false, CompositionStyle::Standalone),
+            6,
+            6,
+            kernel_names_6(),
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(1),
+    );
+    write_cas_obj(&cas, &compiler_rcpt.body.canonical_json_bytes());
+    atomic_write(
+        &cas.receipt_path(compiler_rcpt.receipt_id),
+        compiler_rcpt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
+    let err_kind = IsolatedWorkerPool::load_verified(
+        valid_rv64_plan,
+        Some(compiler_rcpt.receipt_id),
+        rv64_td,
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::One,
+            host_worker_cap: Some(4),
+            repo_root: Some(root),
+            ..ParallelPoolConfig::default()
+        },
+    );
+    assert!(
+        matches!(err_kind, Err(ParallelError::PlanVerificationFailed(_))),
+        "CompilerAdmission receipt in serial branch must fail closed"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_hardening_partitioned_atomic_prevalidation_and_per_batch_work_accounting() {
+    let root = repo_root();
+    let dir = temp_dir("partitioned_atomic_batch");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"partitioned_atomic_bid"));
+    let did = DeployId::new(sha256(b"partitioned_atomic_did"));
+    install_verified_adapter(&cas, &root, kid);
+
+    let (wasm_rid, wasm_td) = install_component_receipt(
+        &cas,
+        &root,
+        bid,
+        did,
+        kid,
+        "wasm_int",
+        WASM_KEYED_VAULT_BYTES,
+        4,
+    );
+    let canary: u64 = 0xCAFE_BABE_1234_5678;
+    let secret_words: BTreeSet<usize> = [0usize].into_iter().collect();
+
+    // Tight per-batch budget: allows up to 4 work units, span 2, 8 messages per batch!
+    let tight_budget = default_parallel_budget_for_target(&wasm_td, 4, 4, 2, 8);
+    let plan = ExecutionPlanDescriptor::partitioned_for_target(
+        &wasm_td,
+        sha256(WASM_KEYED_VAULT_BYTES),
+        vec![ComponentBinding {
+            receipt_id: wasm_rid,
+            role: ComponentRole::Owner,
+        }],
+        1,
+        4,
+        0,
+        4,
+        tight_budget,
+    );
+
+    let pool = PartitionedServicePool::load_verified(
+        plan,
+        None,
+        wasm_td.clone(),
+        vec![0, 100],
+        secret_words.clone(),
+        4,
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::Fixed(4),
+            host_worker_cap: Some(4),
+            repo_root: Some(root.clone()),
+            ..ParallelPoolConfig::default()
+        },
+    )
+    .expect("load partitioned pool");
+
+    // (a1) Mixed batch with 1 valid request (key 0 -> slot 0) + 1 cross-partition request
+    //      (key 1 -> slot 1 trying to touch partition 0) MUST reject atomically with ZERO
+    //      state or effect mutations on ALL owners (including key 0)!
+    let mixed_xpart_batch = vec![
+        PartitionedRequest {
+            request_id: 1,
+            partition_key: 0,
+            cmd: 0,
+            args: [42, canary, 0],
+            expected_epoch: 1,
+            effect_target_partition: Some(0),
+        },
+        PartitionedRequest {
+            request_id: 2,
+            partition_key: 1,
+            cmd: 0,
+            args: [99, canary, 0],
+            expected_epoch: 1,
+            effect_target_partition: Some(0), // cross-partition!
+        },
+    ];
+    let xerr = pool
+        .execute_partitioned_batch(&mixed_xpart_batch, None, None)
+        .unwrap_err();
+    assert!(matches!(
+        xerr,
+        ParallelError::CrossPartitionEffectForbidden {
+            key: 1,
+            owner_partition: 1,
+            target_partition: 0
+        }
+    ));
+    assert!(
+        pool.snapshot_public_key_states().is_empty(),
+        "rejected cross-partition batch must leave ZERO state mutations on all owners"
+    );
+    assert!(
+        pool.snapshot_committed_effects().is_empty(),
+        "rejected cross-partition batch must leave ZERO effect mutations on all owners"
+    );
+
+    // (a2) Mixed batch exceeding per-batch budget (5 valid requests > max_total_work=4)
+    //      MUST reject atomically BEFORE executing any request, leaving ZERO mutations!
+    let over_budget_batch: Vec<PartitionedRequest> = (0..5)
+        .map(|i| PartitionedRequest {
+            request_id: 10 + i,
+            partition_key: i % 4,
+            cmd: 0,
+            args: [5, canary, 0],
+            expected_epoch: 1,
+            effect_target_partition: None,
+        })
+        .collect();
+    let berr = pool
+        .execute_partitioned_batch(&over_budget_batch, None, None)
+        .unwrap_err();
+    assert!(matches!(berr, ParallelError::BudgetExceeded(_)));
+    assert!(
+        pool.snapshot_public_key_states().is_empty(),
+        "rejected over-budget batch must leave ZERO state mutations on all owners"
+    );
+    assert!(
+        pool.snapshot_committed_effects().is_empty(),
+        "rejected over-budget batch must leave ZERO effect mutations on all owners"
+    );
+
+    // (a3) Mixed batch with 3 requests on the same key (span=3 > max_span=2) MUST reject
+    //      atomically before executing any request!
+    let over_span_batch = vec![
+        PartitionedRequest {
+            request_id: 20,
+            partition_key: 0,
+            cmd: 0,
+            args: [1, canary, 0],
+            expected_epoch: 1,
+            effect_target_partition: None,
+        },
+        PartitionedRequest {
+            request_id: 21,
+            partition_key: 0,
+            cmd: 0,
+            args: [2, canary, 0],
+            expected_epoch: 1,
+            effect_target_partition: None,
+        },
+        PartitionedRequest {
+            request_id: 22,
+            partition_key: 0,
+            cmd: 0,
+            args: [3, canary, 0],
+            expected_epoch: 1,
+            effect_target_partition: None,
+        },
+    ];
+    let serr = pool
+        .execute_partitioned_batch(&over_span_batch, None, None)
+        .unwrap_err();
+    assert!(matches!(serr, ParallelError::BudgetExceeded(_)));
+    assert!(pool.snapshot_public_key_states().is_empty());
+
+    // (b) 5 sequential valid batches of 4 requests each (20 total lifetime work units >
+    //     per-batch max_total_work=4) MUST ALL SUCCEED without failing from lifetime
+    //     work_units accumulation!
+    for round in 0u64..5 {
+        let valid_batch: Vec<PartitionedRequest> = (0u64..4)
+            .map(|k| PartitionedRequest {
+                request_id: 100 + round * 10 + k,
+                partition_key: k,
+                cmd: 0,
+                args: [10, canary, 0],
+                expected_epoch: 1,
+                effect_target_partition: Some(k as usize),
+            })
+            .collect();
+        let (replies, metrics) = pool
+            .execute_partitioned_batch(&valid_batch, None, None)
+            .unwrap_or_else(|e| panic!("sequential batch round {round} must succeed: {e}"));
+        assert_eq!(replies.len(), 4);
+        assert_eq!(
+            metrics.aggregate_work_units, 4,
+            "aggregate_work_units must reflect per-batch delta, not lifetime accumulation"
+        );
+        assert_eq!(
+            metrics.span_work_units, 1,
+            "span_work_units must reflect per-batch delta, not lifetime accumulation"
+        );
+        assert_eq!(metrics.total_messages, 8);
+    }
+
+    let final_states = pool.snapshot_public_key_states();
+    for k in 0u64..4 {
+        assert_eq!(final_states.get(&k), Some(&(5, vec![0, 150])));
+    }
+
+    // (c) Single-request process_request() also enforces budget bounds BEFORE mutating state!
+    let tiny_msg_budget = ParallelBudgetBounds {
+        max_total_work: 1,
+        max_span: 1,
+        max_aggregate_memory_bytes: wasm_td.max_mem_bytes * 2,
+        max_total_messages: 1, // 1 request requires 2 messages -> fails closed!
+        max_cross_partition_effects: 0,
+    };
+    let tiny_plan = ExecutionPlanDescriptor::partitioned_for_target(
+        &wasm_td,
+        sha256(WASM_KEYED_VAULT_BYTES),
+        vec![ComponentBinding {
+            receipt_id: wasm_rid,
+            role: ComponentRole::Owner,
+        }],
+        1,
+        2,
+        0,
+        4,
+        tiny_msg_budget,
+    );
+    let tiny_pool = PartitionedServicePool::load_verified(
+        tiny_plan,
+        None,
+        wasm_td,
+        vec![0, 100],
+        secret_words,
+        4,
+        &cas,
+        kid,
+        ParallelPoolConfig {
+            workers: WorkerCountPolicy::Fixed(2),
+            host_worker_cap: Some(2),
+            repo_root: Some(root),
+            ..ParallelPoolConfig::default()
+        },
+    )
+    .expect("load tiny partitioned pool");
+    let single_req = PartitionedRequest {
+        request_id: 999,
+        partition_key: 0,
+        cmd: 0,
+        args: [7, canary, 0],
+        expected_epoch: 1,
+        effect_target_partition: None,
+    };
+    assert!(matches!(
+        tiny_pool.process_request(&single_req, None, false),
+        Err(ParallelError::BudgetExceeded(_))
+    ));
+    assert!(tiny_pool.snapshot_public_key_states().is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_hardening_concurrent_queue_depth_and_wasm_simd_gate_live() {
+    let root = repo_root();
+    let dir = temp_dir("concurrent_queue_and_simd");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"concurrent_queue_bid"));
+    let did = DeployId::new(sha256(b"concurrent_queue_did"));
+    install_verified_adapter(&cas, &root, kid);
+
+    // 1. Live check: forged SIMD descriptor and wasm_frame_adapter are rejected even with real CAS + adapter!
+    let dot_simd = real_dot_simd_wasm();
+    let mut forged = TargetDescriptor::wasm_int_default();
+    forged.isa_profile = "wasm_simd128".into();
+    assert!(matches!(
+        WasmRunner::load_verified_for_target(
+            &dot_simd,
+            &forged,
+            &cas,
+            kid,
+            Some(&root),
+            WasmLaunchConfig::default(),
+        ),
+        Err(WasmRunnerError::UnsupportedFeature(_))
+    ));
+    assert!(matches!(
+        WasmRunner::load_verified_for_target(
+            &dot_simd,
+            &TargetDescriptor::wasm_frame_adapter(),
+            &cas,
+            kid,
+            Some(&root),
+            WasmLaunchConfig::default(),
+        ),
+        Err(WasmRunnerError::UnsupportedFeature(_))
+    ));
+
+    // 2. Concurrent `&self` callers on IsolatedWorkerPool enforce `max_queue_depth` atomically!
+    let dot_sc = real_dot_scalar_wasm();
+    let (sc_rid, sc_td) =
+        install_component_receipt(&cas, &root, bid, did, kid, "wasm_int", &dot_sc, 0);
+    let plan = ExecutionPlanDescriptor::independent_for_target(
+        &sc_td,
+        sha256(&dot_sc),
+        vec![ComponentBinding {
+            receipt_id: sc_rid,
+            role: ComponentRole::Worker,
+        }],
+        1,
+        2,
+        0,
+        0,
+        default_parallel_budget_for_target(&sc_td, 2, 100_000, 100_000, 64),
+    );
+    let pool = std::sync::Arc::new(
+        IsolatedWorkerPool::load_verified(
+            plan,
+            None,
+            sc_td,
+            &cas,
+            kid,
+            ParallelPoolConfig {
+                workers: WorkerCountPolicy::Fixed(2),
+                host_worker_cap: Some(2),
+                max_queue_depth: 3, // Two concurrent 2-task batches (total 4 > 3) must trip saturation!
+                repo_root: Some(root),
+                ..ParallelPoolConfig::default()
+            },
+        )
+        .expect("load pool"),
+    );
+
+    let frame = encode_dot_u16_wasm_frame(&[1, 2, 3], &[4, 5, 6]).unwrap();
+    let batch = vec![
+        PureWorkerInput::WasmFrame(frame.clone()),
+        PureWorkerInput::WasmFrame(frame),
+    ];
+
+    let p1 = std::sync::Arc::clone(&pool);
+    let b1 = batch.clone();
+    let p2 = std::sync::Arc::clone(&pool);
+    let b2 = batch.clone();
+
+    let (r1, r2) = std::thread::scope(|s| {
+        let mut delays = BTreeMap::new();
+        delays.insert(0, 60);
+        let slow = ParallelFaultSpec {
+            per_task_delay_ms: delays,
+            ..ParallelFaultSpec::default()
+        };
+        let h1 = s.spawn(move || p1.execute_independent_batch(&b1, None, Some(&slow)));
+        // Give caller 1 a moment to reserve 2 of 3 queue slots while running.
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let h2 = s.spawn(move || p2.execute_independent_batch(&b2, None, None));
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+
+    assert!(r1.is_ok(), "first concurrent batch should succeed: {r1:?}");
+    assert!(
+        matches!(r2, Err(ParallelError::QueueSaturated { capacity: 3, .. })),
+        "second concurrent batch exceeding shared max_queue_depth must fail with QueueSaturated, got {r2:?}"
+    );
+    // After RAII guard drops, subsequent 2-task batch succeeds cleanly!
+    let (outs, _) = pool.execute_independent_batch(&batch, None, None).unwrap();
+    assert_eq!(outs.len(), 2);
+    assert_eq!(outs[0].scalar, 32);
+
+    let _ = fs::remove_dir_all(&dir);
+}

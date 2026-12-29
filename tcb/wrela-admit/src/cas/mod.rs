@@ -2423,13 +2423,30 @@ impl CasStore {
             Ok(m) => m,
             Err(msg) => return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg))),
         };
+        if plan.kind != mode.as_str() {
+            return Ok(Err(RejectionReason::UnsupportedExecutionPlan(format!(
+                "non-canonical execution plan kind '{}' (expected '{}')",
+                plan.kind,
+                mode.as_str()
+            ))));
+        }
         if !mode.is_parallel() {
-            if !plan.component_receipts.is_empty() {
+            if !plan.is_supported_serial() {
                 return Ok(Err(RejectionReason::UnsupportedExecutionPlan(
-                    "serial execution plan must have empty component_receipts".into(),
+                    "serial execution plan must have worker_range (1, 1), empty component_receipts, and no parallel extensions".into(),
                 )));
             }
             return Ok(Ok(Vec::new()));
+        }
+
+        // Validate worker_range, non-empty 1:1 component bindings, allowed roles, and mode
+        // contracts BEFORE checking host workers, clamping, or traversing the DAG.
+        let (_, budget) = match plan.validate_parallel_structure() {
+            Ok(v) => v,
+            Err(msg) => return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg))),
+        };
+        if let Err(msg) = budget.validate(plan.resource_limits.max_mem_bytes, plan.worker_min) {
+            return Ok(Err(RejectionReason::ParallelBudgetExceeded(msg)));
         }
 
         if let Some(avail_w) = host_workers
@@ -2439,19 +2456,6 @@ impl CasStore {
                 required: plan.worker_min,
                 available: avail_w,
             }));
-        }
-
-        let Some(budget) = plan.parallel_budget else {
-            return Ok(Err(RejectionReason::UnsupportedExecutionPlan(format!(
-                "parallel plan '{}' missing required parallel_budget",
-                mode.as_str()
-            ))));
-        };
-        if budget.max_cross_partition_effects != 0 {
-            return Ok(Err(RejectionReason::ParallelBudgetExceeded(format!(
-                "max_cross_partition_effects ({}) must be 0",
-                budget.max_cross_partition_effects
-            ))));
         }
 
         let mut active_stack = BTreeSet::new();
@@ -2524,6 +2528,15 @@ impl CasStore {
             }
             Err(err) => return Err(err),
         };
+        if receipt.body.kind != ReceiptKind::AppAdmission {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: format!(
+                    "component receipt kind '{}' is not 'app_admission'",
+                    receipt.body.kind.as_str()
+                ),
+            }));
+        }
         if !receipt.body.sandboxed {
             return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
                 receipt_id: comp_rid,
@@ -2558,6 +2571,26 @@ impl CasStore {
         self.verify_receipt_objects(&receipt.body)?;
         match self.verify_receipt_target_cone(&receipt, repo_root, "execution_plan_component") {
             Ok(()) => {}
+            Err(CasError::TargetConeIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::TargetConeIdMismatch {
+                    expected,
+                    actual,
+                }));
+            }
+            Err(err) => return Err(err),
+        }
+        match self.verify_receipt_checker_trust(&receipt, Some(kid)) {
+            Ok(()) => {}
+            Err(CasError::CoreKernelIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::CoreKernelIdMismatch {
+                    expected,
+                    actual,
+                }));
+            }
             Err(CasError::TargetConeIdMismatch {
                 expected, actual, ..
             }) => {

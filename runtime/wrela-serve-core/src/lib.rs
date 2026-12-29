@@ -878,6 +878,12 @@ impl ServeCoreRuntime {
             .workers
             .resolve_for_plan(&verified.execution_plan, host_caps.max_workers)
             .map_err(|e| format!("worker policy rejected for '{}': {e}", meta.spec_name))?;
+        if effective_workers > 1 {
+            return Err(format!(
+                "ServeCoreRuntime serial loop does not support multi-worker dispatch (resolved effective_workers={effective_workers} for '{}' plan '{}'); use IsolatedWorkerPool or PartitionedServicePool for parallel execution or pass --workers 1",
+                meta.spec_name, verified.execution_plan.kind
+            ));
+        }
         let requested_workers = match config.workers {
             WorkerCountPolicy::One => 1,
             WorkerCountPolicy::Fixed(n) => n,

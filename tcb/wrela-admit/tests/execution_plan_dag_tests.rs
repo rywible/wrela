@@ -885,3 +885,535 @@ fn cas_dag_verification_and_capability_aware_fallback_for_parallel_plans() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn audit_hardening_validate_checked_rejects_non_canonical_kind_duplicates_and_disallowed_roles() {
+    let td = TargetDescriptor::wasm_simd128_default();
+    let art = sha256(b"hardened_plan_artifact");
+    let r1 = sha256(b"comp_receipt_1");
+    let r2 = sha256(b"comp_receipt_2");
+    let budget = ParallelBudgetBounds {
+        max_total_work: 100_000,
+        max_span: 50_000,
+        max_aggregate_memory_bytes: td.max_mem_bytes * 4,
+        max_total_messages: 64,
+        max_cross_partition_effects: 0,
+    };
+
+    // 1. Whitespace-padded kind must be rejected fail-closed!
+    for padded in [
+        " independent ",
+        "independent ",
+        " partitioned",
+        " split_join ",
+        " serial ",
+    ] {
+        let mut plan = ExecutionPlanDescriptor::independent_for_target(
+            &td,
+            art,
+            vec![ComponentBinding {
+                receipt_id: r1,
+                role: ComponentRole::Worker,
+            }],
+            1,
+            4,
+            0,
+            0,
+            budget,
+        );
+        plan.kind = padded.into();
+        assert!(
+            plan.validate_checked(td.target_id(), art, &td).is_err(),
+            "whitespace-padded kind '{padded}' must fail validate_checked"
+        );
+    }
+
+    // 2. Duplicate ComponentRole rejected fail-closed!
+    let dup_role = ExecutionPlanDescriptor::independent_for_target(
+        &td,
+        art,
+        vec![
+            ComponentBinding {
+                receipt_id: r1,
+                role: ComponentRole::Worker,
+            },
+            ComponentBinding {
+                receipt_id: r2,
+                role: ComponentRole::Worker,
+            },
+        ],
+        1,
+        4,
+        0,
+        0,
+        budget,
+    );
+    assert!(
+        dup_role.validate_checked(td.target_id(), art, &td).is_err(),
+        "duplicate ComponentRole must be rejected"
+    );
+
+    // 3. Duplicate receipt_id across distinct roles rejected fail-closed!
+    let dup_receipt = ExecutionPlanDescriptor::split_join_for_target(
+        &td,
+        art,
+        vec![
+            ComponentBinding {
+                receipt_id: r1,
+                role: ComponentRole::Mapper,
+            },
+            ComponentBinding {
+                receipt_id: r1,
+                role: ComponentRole::Joiner,
+            },
+        ],
+        1,
+        4,
+        0,
+        0,
+        budget,
+    );
+    assert!(
+        dup_receipt
+            .validate_checked(td.target_id(), art, &td)
+            .is_err(),
+        "duplicate component receipt_id must be rejected"
+    );
+
+    // 4. Mode-specific role allowlists strictly enforced!
+    // Independent forbids Owner, Mapper, Reducer, Joiner (only Worker allowed).
+    for bad_role in [
+        ComponentRole::Owner,
+        ComponentRole::Mapper,
+        ComponentRole::Reducer,
+        ComponentRole::Joiner,
+    ] {
+        let plan = ExecutionPlanDescriptor::independent_for_target(
+            &td,
+            art,
+            vec![
+                ComponentBinding {
+                    receipt_id: r1,
+                    role: ComponentRole::Worker,
+                },
+                ComponentBinding {
+                    receipt_id: r2,
+                    role: bad_role,
+                },
+            ],
+            1,
+            4,
+            0,
+            0,
+            budget,
+        );
+        assert!(
+            plan.validate_checked(td.target_id(), art, &td).is_err(),
+            "independent plan must reject role {:?}",
+            bad_role
+        );
+    }
+
+    // Partitioned forbids Mapper, Reducer, Joiner (only Owner, Worker allowed).
+    for bad_role in [
+        ComponentRole::Mapper,
+        ComponentRole::Reducer,
+        ComponentRole::Joiner,
+    ] {
+        let plan = ExecutionPlanDescriptor::partitioned_for_target(
+            &td,
+            art,
+            vec![
+                ComponentBinding {
+                    receipt_id: r1,
+                    role: ComponentRole::Owner,
+                },
+                ComponentBinding {
+                    receipt_id: r2,
+                    role: bad_role,
+                },
+            ],
+            1,
+            4,
+            0,
+            4,
+            budget,
+        );
+        assert!(
+            plan.validate_checked(td.target_id(), art, &td).is_err(),
+            "partitioned plan must reject role {:?}",
+            bad_role
+        );
+    }
+
+    // SplitJoin forbids Owner (only Worker, Mapper, Reducer, Joiner allowed).
+    let sj_with_owner = ExecutionPlanDescriptor::split_join_for_target(
+        &td,
+        art,
+        vec![
+            ComponentBinding {
+                receipt_id: r1,
+                role: ComponentRole::Mapper,
+            },
+            ComponentBinding {
+                receipt_id: r2,
+                role: ComponentRole::Owner,
+            },
+        ],
+        1,
+        4,
+        0,
+        0,
+        budget,
+    );
+    assert!(
+        sj_with_owner
+            .validate_checked(td.target_id(), art, &td)
+            .is_err(),
+        "split_join plan must reject Owner role"
+    );
+}
+
+#[test]
+fn audit_hardening_dag_and_admission_reject_untrusted_checker_compiler_component_malformed_plan_and_non_app_parallel()
+ {
+    let root = repo_root();
+    let dir = temp_dir("audit_hardening_dag");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"audit_hardening_bid"));
+    let did = DeployId::new(sha256(b"audit_hardening_did"));
+    let rv64_bin = encode_program_bytes(&rv64_add_words());
+    let rv64_td = TargetDescriptor::rv64im_default();
+    let rv64_niche = classify_rv64_niche(&rv64_add_words(), false, CompositionStyle::Standalone);
+    let budget = ParallelBudgetBounds {
+        max_total_work: 1000,
+        max_span: 500,
+        max_aggregate_memory_bytes: rv64_td.max_mem_bytes * 4,
+        max_total_messages: 32,
+        max_cross_partition_effects: 0,
+    };
+
+    // 1. Component receipt with untrusted checker_mode MUST fail closed in verify_execution_plan_dag!
+    write_cas_obj(&cas, &rv64_bin);
+    write_cas_obj(&cas, b"exec_plan_dag_spec");
+    let untrusted_checker_rcpt = AdmissionReceipt::new(
+        ReceiptBody::executable(
+            ReceiptKind::AppAdmission,
+            Some(bid),
+            Some(did),
+            rv64_td.clone(),
+            sha256(&rv64_bin),
+            rv64_bin.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "forged_untrusted_checker".into(),
+            true,
+            Some(sha256(b"exec_plan_dag_spec")),
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 10, 0, 2, 0, 1, 0, 0),
+            1,
+            16,
+            CompositionStyle::Standalone,
+            rv64_niche,
+            6,
+            6,
+            kernel_names_6(),
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(1),
+    );
+    write_cas_obj(&cas, &untrusted_checker_rcpt.body.canonical_json_bytes());
+    atomic_write(
+        &cas.receipt_path(untrusted_checker_rcpt.receipt_id),
+        untrusted_checker_rcpt
+            .to_json()
+            .to_pretty_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let untrusted_plan = ExecutionPlanDescriptor::independent_for_target(
+        &rv64_td,
+        sha256(&rv64_bin),
+        vec![ComponentBinding {
+            receipt_id: untrusted_checker_rcpt.receipt_id,
+            role: ComponentRole::Worker,
+        }],
+        1,
+        2,
+        0,
+        0,
+        budget,
+    );
+    let untrusted_res =
+        cas.verify_execution_plan_dag(&untrusted_plan, None, kid, None, Some(2), Some(&root));
+    assert!(
+        matches!(untrusted_res, Err(CasError::CorruptReceipt { .. })),
+        "untrusted checker_mode component receipt must fail closed, got {untrusted_res:?}"
+    );
+
+    // 2. CompilerAdmission receipt used as a worker component MUST fail closed in verify_execution_plan_dag!
+    let compiler_rcpt = AdmissionReceipt::new(
+        ReceiptBody::executable(
+            ReceiptKind::CompilerAdmission,
+            None,
+            None,
+            rv64_td.clone(),
+            sha256(&rv64_bin),
+            rv64_bin.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 10, 0, 2, 0, 1, 0, 0),
+            1,
+            16,
+            CompositionStyle::Standalone,
+            rv64_niche,
+            6,
+            6,
+            kernel_names_6(),
+            None,
+            None,
+            None,
+        ),
+        ReceiptTelemetry::now(1),
+    );
+    write_cas_obj(&cas, &compiler_rcpt.body.canonical_json_bytes());
+    atomic_write(
+        &cas.receipt_path(compiler_rcpt.receipt_id),
+        compiler_rcpt.to_json().to_pretty_string().as_bytes(),
+    )
+    .unwrap();
+    let compiler_comp_plan = ExecutionPlanDescriptor::independent_for_target(
+        &rv64_td,
+        sha256(&rv64_bin),
+        vec![ComponentBinding {
+            receipt_id: compiler_rcpt.receipt_id,
+            role: ComponentRole::Worker,
+        }],
+        1,
+        2,
+        0,
+        0,
+        budget,
+    );
+    let compiler_comp_res = cas
+        .verify_execution_plan_dag(&compiler_comp_plan, None, kid, None, Some(2), Some(&root))
+        .unwrap();
+    assert!(
+        matches!(
+            compiler_comp_res,
+            Err(RejectionReason::IncompatibleComponentReceipt { .. })
+        ),
+        "CompilerAdmission receipt as worker component must be rejected, got {compiler_comp_res:?}"
+    );
+
+    // 3. Direct malformed plans passed straight to verify_execution_plan_dag MUST NOT panic or bypass!
+    let (valid_comp_rid, _, _) =
+        install_serial_component(&cas, &root, bid, did, kid, "rv64im", &rv64_bin, true, 6);
+
+    // 3a. worker_min > worker_max (would panic on clamp if unchecked!)
+    let mut inverted_workers = ExecutionPlanDescriptor::independent_for_target(
+        &rv64_td,
+        sha256(&rv64_bin),
+        vec![ComponentBinding {
+            receipt_id: valid_comp_rid,
+            role: ComponentRole::Worker,
+        }],
+        4,
+        2,
+        0,
+        0,
+        budget,
+    );
+    let inv_res = cas
+        .verify_execution_plan_dag(&inverted_workers, None, kid, None, Some(4), Some(&root))
+        .unwrap();
+    assert!(matches!(
+        inv_res,
+        Err(RejectionReason::UnsupportedExecutionPlan(_))
+    ));
+
+    // 3b. Empty component_roles bypass attempt!
+    inverted_workers.worker_min = 1;
+    inverted_workers.worker_max = 2;
+    inverted_workers.component_roles.clear();
+    let empty_roles_res = cas
+        .verify_execution_plan_dag(&inverted_workers, None, kid, None, Some(2), Some(&root))
+        .unwrap();
+    assert!(matches!(
+        empty_roles_res,
+        Err(RejectionReason::UnsupportedExecutionPlan(_))
+    ));
+
+    // 3c. Both component_receipts and component_roles empty!
+    inverted_workers.component_receipts.clear();
+    let empty_both_res = cas
+        .verify_execution_plan_dag(&inverted_workers, None, kid, None, Some(2), Some(&root))
+        .unwrap();
+    assert!(matches!(
+        empty_both_res,
+        Err(RejectionReason::UnsupportedExecutionPlan(_))
+    ));
+
+    // 3d. Invalid budget (span > total_work) passed directly to verify_execution_plan_dag!
+    let bad_budget_plan = ExecutionPlanDescriptor::independent_for_target(
+        &rv64_td,
+        sha256(&rv64_bin),
+        vec![ComponentBinding {
+            receipt_id: valid_comp_rid,
+            role: ComponentRole::Worker,
+        }],
+        1,
+        2,
+        0,
+        0,
+        ParallelBudgetBounds {
+            max_total_work: 100,
+            max_span: 200, // span > total_work!
+            max_aggregate_memory_bytes: rv64_td.max_mem_bytes * 2,
+            max_total_messages: 16,
+            max_cross_partition_effects: 0,
+        },
+    );
+    let bad_budget_res = cas
+        .verify_execution_plan_dag(&bad_budget_plan, None, kid, None, Some(2), Some(&root))
+        .unwrap();
+    assert!(matches!(
+        bad_budget_res,
+        Err(RejectionReason::ParallelBudgetExceeded(_))
+    ));
+
+    // 4. Parallel execution plan on non-AppAdmission receipts MUST fail validate_for_admission!
+    let valid_indep = ExecutionPlanDescriptor::independent_for_target(
+        &rv64_td,
+        sha256(&rv64_bin),
+        vec![ComponentBinding {
+            receipt_id: valid_comp_rid,
+            role: ComponentRole::Worker,
+        }],
+        1,
+        2,
+        0,
+        0,
+        budget,
+    );
+    for non_app_kind in [
+        ReceiptKind::CompilerAdmission,
+        ReceiptKind::CheckerAdmission,
+    ] {
+        let non_app_body = ReceiptBody::executable(
+            non_app_kind,
+            None,
+            None,
+            rv64_td.clone(),
+            sha256(&rv64_bin),
+            rv64_bin.len() as u64,
+            0,
+            kid,
+            TargetConeId::empty(),
+            Vec::new(),
+            "root".into(),
+            true,
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            CostBound::from_linear(0, 10, 0, 2, 0, 1, 0, 0),
+            1,
+            16,
+            CompositionStyle::Standalone,
+            rv64_niche,
+            6,
+            6,
+            kernel_names_6(),
+            None,
+            None,
+            None,
+        )
+        .with_execution_plan(valid_indep.clone());
+        assert!(
+            non_app_body.validate_for_admission().is_err(),
+            "parallel execution plan must be rejected on {:?}",
+            non_app_kind
+        );
+    }
+
+    // AdapterAdmission with a parallel plan must also fail validate_for_admission!
+    let adp_td = TargetDescriptor::wasm_frame_adapter();
+    let adp_bin = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let adp_mods = wasm_scalar_modules();
+    let adp_cone = target_cone_identity_digest(&root, &adp_mods).unwrap();
+    let adp_par_plan = ExecutionPlanDescriptor::independent_for_target(
+        &adp_td,
+        sha256(&adp_bin),
+        vec![ComponentBinding {
+            receipt_id: valid_comp_rid,
+            role: ComponentRole::Worker,
+        }],
+        1,
+        2,
+        0,
+        0,
+        ParallelBudgetBounds {
+            max_total_work: 1000,
+            max_span: 500,
+            max_aggregate_memory_bytes: adp_td.max_mem_bytes * 2,
+            max_total_messages: 16,
+            max_cross_partition_effects: 0,
+        },
+    );
+    let adp_body = ReceiptBody::executable(
+        ReceiptKind::AdapterAdmission,
+        None,
+        None,
+        adp_td,
+        sha256(&adp_bin),
+        adp_bin.len() as u64,
+        0,
+        kid,
+        adp_cone,
+        adp_mods,
+        "root".into(),
+        true,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        CostBound::from_linear(0, 1, 0, 0, 0, 0, 0, 0),
+        1,
+        1,
+        CompositionStyle::Standalone,
+        classify_wasm_niche(&adp_bin, false, CompositionStyle::Standalone),
+        6,
+        6,
+        kernel_names_6(),
+        None,
+        None,
+        None,
+    )
+    .with_execution_plan(adp_par_plan);
+    assert!(
+        adp_body.validate_for_admission().is_err(),
+        "parallel execution plan must be rejected on AdapterAdmission"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

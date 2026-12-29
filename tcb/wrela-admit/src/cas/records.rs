@@ -1761,6 +1761,7 @@ impl ReceiptBody {
                             "AdapterAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget".into(),
                         );
                     }
+                    ep.validate_serial(tid, self.artifact_sha256, td)?;
                 }
                 ReceiptKind::AppAdmission => {
                     let kind = td.validate_registered_target()?;
@@ -1780,13 +1781,14 @@ impl ReceiptBody {
                             "wasm_simd128 AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSeqTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget".into(),
                         );
                     }
+                    let _ = ep.validate_checked(tid, self.artifact_sha256, td)?;
                 }
                 ReceiptKind::CheckerAdmission | ReceiptKind::CompilerAdmission => {
                     let _ = td.validate_registered()?;
+                    ep.validate_serial(tid, self.artifact_sha256, td)?;
                 }
                 _ => {}
             }
-            let _ = ep.validate_checked(tid, self.artifact_sha256, td)?;
         }
         Ok(())
     }
