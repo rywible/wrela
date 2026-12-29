@@ -15,7 +15,8 @@ use wrela_serve_core::{
     BuiltinReprCodec, CanonicalCheckpoint, CapabilityManifest, CheckpointImportRequest,
     ClockPolicy, ClockPolicyMode, DurableClockState, MachineRuntimeMeta, NonBlockingTcpSink,
     ReplacementMeta, ServeCoreConfig, ServeCoreRuntime, SwapCrashPoint, WasmLaunchConfig,
-    import_checkpoint_atomic, parse_secret_fields_csv, secret_handoff_path, swap_meta_path,
+    WorkerCountPolicy, import_checkpoint_atomic, parse_secret_fields_csv, secret_handoff_path,
+    swap_meta_path,
 };
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
@@ -41,7 +42,7 @@ fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         eprintln!(
-            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--target <name>] [--target-id <hex>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--adapter-sha256 <hex>] [--wasmtime-bin <path>] [--wasm-timeout-ms <ms>] [--state-file <json>] [--init-state <csv>] [--import-checkpoint <json>] [--export-checkpoint <json>] [--secret-handoff <path>] [--repr <direct|bitset|sorted_set>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
+            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--target <name>] [--target-id <hex>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--workers <1|N|auto>] [--no-simd128] [--adapter-sha256 <hex>] [--wasmtime-bin <path>] [--wasm-timeout-ms <ms>] [--state-file <json>] [--init-state <csv>] [--import-checkpoint <json>] [--export-checkpoint <json>] [--secret-handoff <path>] [--repr <direct|bitset|sorted_set>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
         );
         return Ok(());
     }
@@ -51,6 +52,8 @@ fn run(args: &[String]) -> Result<(), String> {
         (None, None, None, None);
     let (mut target_name, mut target_id_hex, mut memory_mode, mut execution_plan_id_hex) =
         (None, None, None, None);
+    let mut workers = WorkerCountPolicy::One;
+    let mut no_simd128 = false;
     let (mut adapter_sha_hex, mut wasmtime_bin, mut wasm_timeout_ms) = (None, None, None);
     let (mut clock_policy_mode, mut clock_epoch, mut clock_tick) = (None, None, None);
     let (mut clock_max_step, mut clock_max_stall, mut clock_max_skew) = (None, None, None);
@@ -89,6 +92,11 @@ fn run(args: &[String]) -> Result<(), String> {
             "--target-id" => target_id_hex = Some(val(&mut i)?),
             "--memory-mode" => memory_mode = Some(val(&mut i)?),
             "--execution-plan-id" => execution_plan_id_hex = Some(val(&mut i)?),
+            "--workers" => workers = WorkerCountPolicy::parse(&val(&mut i)?)?,
+            "--no-simd128" => {
+                no_simd128 = true;
+                i += 1;
+            }
             "--adapter-sha256" => adapter_sha_hex = Some(val(&mut i)?),
             "--clock-policy" => clock_policy_mode = Some(ClockPolicyMode::parse(&val(&mut i)?)?),
             "--clock-epoch" => {
@@ -248,6 +256,9 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(ms) = wasm_timeout_ms {
         wasm_policy.call_timeout = Duration::from_millis(ms);
     }
+    if no_simd128 {
+        wasm_policy.host_supports_simd128 = false;
+    }
 
     let codec = match repr_name.as_deref() {
         Some(r) => BuiltinReprCodec::parse(r)?,
@@ -347,6 +358,7 @@ fn run(args: &[String]) -> Result<(), String> {
             repo_root: Some(root),
             host_capabilities: None,
             wasm_policy,
+            workers,
         },
     )?;
     if let (Some(policy), Some(init_clk)) = (clock_policy, initial_clock) {

@@ -1797,6 +1797,7 @@ fn p2_run_dst_no_bogus_bal_sum_conservation_and_no_hardcoded_gateway_price_10() 
             crash_rate: 15,
             init_state: Some(vec![100, 100, 100, 100]),
             allow_budget_mismatch: false,
+            ..DstConfig::default()
         },
     )
     .expect("deposit/withdraw machine with durable `bal` must NOT trip bogus hardcoded sum-conservation");
@@ -1905,6 +1906,7 @@ fn p2_run_dst_no_bogus_bal_sum_conservation_and_no_hardcoded_gateway_price_10() 
             crash_rate: 10,
             init_state: Some(vec![0, 500, 0]),
             allow_budget_mismatch: false,
+            ..DstConfig::default()
         },
     )
     .expect("compose gateway with price=25 must succeed using spec-derived literal hints");

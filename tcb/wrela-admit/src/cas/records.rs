@@ -1786,7 +1786,7 @@ impl ReceiptBody {
                 }
                 _ => {}
             }
-            ep.validate_serial(tid, self.artifact_sha256, td)?;
+            let _ = ep.validate_checked(tid, self.artifact_sha256, td)?;
         }
         Ok(())
     }
@@ -2138,6 +2138,15 @@ impl ReceiptBody {
 
     /// Generic helper constructor for executable receipts (RV64, `wasm_int`, or `wasm_frame_adapter`)
     /// with a canonical `TargetDescriptor` and serial execution plan.
+    /// Attaches a checked composite `ExecutionPlanDescriptor` to an executable receipt body,
+    /// updating `execution_plan_id` deterministically.
+    pub fn with_execution_plan(mut self, plan: ExecutionPlanDescriptor) -> Self {
+        let epid = plan.execution_plan_id();
+        self.execution_plan_id = Some(epid);
+        self.execution_plan = Some(plan);
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn executable(
         kind: ReceiptKind,

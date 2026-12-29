@@ -6,6 +6,7 @@
 pub mod checkpoint;
 pub mod clock;
 pub mod outbox;
+pub mod parallel;
 pub mod resident;
 pub mod resident_runner;
 pub mod secret;
@@ -65,6 +66,14 @@ pub use outbox::{
     advisory_lock_path, atomic_write_private, atomic_write_private_pair,
     atomic_write_private_unsynced, outbox_wal_path, reject_symlink_or_non_regular,
 };
+pub use parallel::{
+    CancelToken, ChunkAssignment, ChunkRange, DEFAULT_PARALLEL_QUEUE_CAPACITY, EpochFence,
+    IsolatedWorkerPool, MAX_AUTO_WORKERS, ParallelError, ParallelFaultSpec, ParallelPoolConfig,
+    ParallelRunMetrics, PartitionedReply, PartitionedRequest, PartitionedServicePool,
+    PureWorkerInput, PureWorkerOutput, WorkerCountPolicy, decode_feature_mask_wasm_output,
+    default_parallel_budget_for_target, encode_dot_u16_wasm_frame, encode_feature_mask_wasm_frame,
+    split_balanced_ranges, validate_chunk_coverage,
+};
 pub use secret::{
     OpaqueSecretBlob, PUBLIC_OUT_BASE, PublicOutSlice, REDACTED_SECRET_MARKER, SECRET_STATE_BASE,
     SecretMask, ServeRunRegions, parse_secret_fields_csv, secret_state_path,
@@ -80,9 +89,10 @@ pub use wasm_runner::{
     DEFAULT_PINNED_ADAPTER_SHA256, DEFAULT_WASM_CALL_TIMEOUT, WASM_EFFECT_RECORD_BYTES,
     WASM_FRAME_MAGIC, WASM_MAX_EFFECT_BYTES, WASM_MAX_INPUT_BYTES, WASM_MAX_OUTPUT_BYTES,
     WASM_MAX_STATE_BYTES, WASM_MODE_MACHINE, WASM_MODE_PURE, WASM_SANDBOX_POLICY_LABEL,
-    WasmFrameReply, WasmLaunchConfig, WasmMachineStepOutput, WasmRunner, WasmRunnerError,
-    build_wasmtime_seccomp_bpf, default_pinned_adapter_digest, encode_request_frame,
-    local_wasm_engine_available, probe_engine_version, probe_qemu_version, read_response_frame,
+    WASM_SIMD_SANDBOX_POLICY_LABEL, WasmFrameReply, WasmLaunchConfig, WasmMachineStepOutput,
+    WasmRunner, WasmRunnerError, build_wasmtime_seccomp_bpf, default_pinned_adapter_digest,
+    encode_request_frame, local_wasm_engine_available, probe_engine_version, probe_qemu_version,
+    read_response_frame,
 };
 
 use std::collections::BTreeSet;
@@ -441,6 +451,7 @@ pub struct ServeCoreConfig {
     pub repo_root: Option<PathBuf>,
     pub host_capabilities: Option<HostCapabilities>,
     pub wasm_policy: WasmLaunchConfig,
+    pub workers: WorkerCountPolicy,
 }
 
 /// Verified runtime startup and target-dispatch evidence emitted in JSON status metadata.
@@ -454,6 +465,9 @@ pub struct RuntimeEvidence {
     pub adapter_receipt_id: Option<Digest>,
     pub adapter_sha256: Option<Digest>,
     pub execution_plan_id: ExecutionPlanId,
+    pub execution_plan_kind: String,
+    pub requested_workers: u32,
+    pub effective_workers: u32,
     pub memory_mode: MemoryMode,
     pub engine_name: String,
     pub engine_version: String,
@@ -472,6 +486,18 @@ impl RuntimeEvidence {
             (
                 "execution_plan_id",
                 JsonValue::Str(self.execution_plan_id.to_hex()),
+            ),
+            (
+                "execution_plan_kind",
+                JsonValue::from(self.execution_plan_kind.as_str()),
+            ),
+            (
+                "requested_workers",
+                JsonValue::Uint(self.requested_workers as u64),
+            ),
+            (
+                "effective_workers",
+                JsonValue::Uint(self.effective_workers as u64),
             ),
             ("memory_mode", JsonValue::from(self.memory_mode.as_str())),
             ("engine_name", JsonValue::from(self.engine_name.as_str())),
@@ -803,18 +829,27 @@ impl ServeCoreRuntime {
         validate_state: V,
     ) -> Result<Self, String> {
         let cas_root = cas.root();
+        let requested_workers_constraint = match config.workers {
+            WorkerCountPolicy::One | WorkerCountPolicy::Auto => None,
+            WorkerCountPolicy::Fixed(n) if n > 1 => Some(n),
+            WorkerCountPolicy::Fixed(_) => None,
+        };
         let constraints = SelectionConstraints {
             target_id: config.target_id,
             target_name: config.target_name.clone(),
             memory_mode: config.memory_mode.clone(),
             execution_plan_id: config.execution_plan_id,
             pinned_receipt_id: config.receipt_id,
+            requested_workers: requested_workers_constraint,
             ..SelectionConstraints::default()
         };
-        let host_caps = config
+        let mut host_caps = config
             .host_capabilities
             .clone()
             .unwrap_or_else(HostCapabilities::rv64_and_wasm_default);
+        if !config.wasm_policy.host_supports_simd128 {
+            host_caps.supported_features.remove("simd128");
+        }
         let verified = cas
             .select_and_load_verified_executable(
                 meta.behavior_id,
@@ -830,7 +865,7 @@ impl ServeCoreRuntime {
                 )
             })?;
         if verified.receipt.body.memory_mode != MemoryMode::Private
-            || !verified.execution_plan.is_supported_serial()
+            || !verified.execution_plan.is_supported_kind()
         {
             return Err(format!(
                 "verified receipt {} uses unsupported runtime contract (memory_mode='{}', plan_kind='{}')",
@@ -839,6 +874,16 @@ impl ServeCoreRuntime {
                 verified.execution_plan.kind
             ));
         }
+        let effective_workers = config
+            .workers
+            .resolve_for_plan(&verified.execution_plan, host_caps.max_workers)
+            .map_err(|e| format!("worker policy rejected for '{}': {e}", meta.spec_name))?;
+        let requested_workers = match config.workers {
+            WorkerCountPolicy::One => 1,
+            WorkerCountPolicy::Fixed(n) => n,
+            WorkerCountPolicy::Auto => effective_workers,
+        };
+        let execution_plan_kind = verified.execution_plan.kind.clone();
         if !config.allow_budget_mismatch && verified.receipt.body.deploy_id != Some(meta.deploy_id)
         {
             return Err(format!(
@@ -1020,6 +1065,9 @@ impl ServeCoreRuntime {
                     adapter_receipt_id: None,
                     adapter_sha256: None,
                     execution_plan_id,
+                    execution_plan_kind,
+                    requested_workers,
+                    effective_workers,
                     memory_mode,
                     engine_name: "qemu-riscv64".into(),
                     engine_version,
@@ -1036,8 +1084,9 @@ impl ServeCoreRuntime {
                 )
             }
             VerifiedPayload::Wasm { raw_bytes } => {
-                let wasm_runner = WasmRunner::load_verified(
+                let wasm_runner = WasmRunner::load_verified_for_target(
                     &raw_bytes,
+                    &verified.target,
                     cas,
                     kernel_id,
                     config.repo_root.as_deref(),
@@ -1049,6 +1098,7 @@ impl ServeCoreRuntime {
                         meta.spec_name
                     )
                 })?;
+                let sandbox_policy = wasm_runner.sandbox_policy_label().into();
                 let ev = RuntimeEvidence {
                     receipt_id,
                     target_id,
@@ -1058,10 +1108,13 @@ impl ServeCoreRuntime {
                     adapter_receipt_id: Some(wasm_runner.adapter_receipt_id()),
                     adapter_sha256: Some(wasm_runner.adapter_sha256()),
                     execution_plan_id,
+                    execution_plan_kind,
+                    requested_workers,
+                    effective_workers,
                     memory_mode,
                     engine_name: "wasmtime".into(),
                     engine_version: wasm_runner.engine_version().to_string(),
-                    sandbox_policy: WASM_SANDBOX_POLICY_LABEL.into(),
+                    sandbox_policy,
                     runtime_id,
                 };
                 (VerifiedRunner::Wasm(Box::new(wasm_runner)), ev)

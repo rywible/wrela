@@ -20,6 +20,7 @@ import WrelaCI.TargetMachineTests
 import WrelaCI.WasmTargetTests
 import WrelaCI.ResidentDeltaTests
 import WrelaCI.ClockMonitorTests
+import WrelaCI.ParallelPlanTests
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -49,6 +50,7 @@ import WrelaTargets.Devices.ITree
 import WrelaTargets.Domains.Reversible
 import WrelaTargets.Domains.PopulationCrn
 import WrelaTargets.Domains.ClockMonitor
+import WrelaTargets.Domains.ParallelPlan
 
 namespace WrelaCI.All
 
@@ -290,7 +292,9 @@ theorem wrela_all_sanity_check :
     WrelaCI.ResidentDeltaTests.ResidentDeltaSanityProp ∧
     -- 20. Durable Clock/Epoch & Bounded Temporal Monitor Positive + Negative Suite
     WrelaCI.ClockMonitorTests.ClockMonitorSanityProp ∧
-    -- 21. `wasm_simd128` Conservative Extension (Embed, Lanes, Round-Trip, Obs, Cost)
+    -- 21. Multicore Execution Plan Composition Positive + Negative Suite
+    WrelaCI.ParallelPlanTests.ParallelPlanSanityProp ∧
+    -- 22. `wasm_simd128` Conservative Extension (Embed, Lanes, Round-Trip, Obs, Cost)
     ((∀ m : WrelaTargets.Isa.Wasm.WasmModule,
         WrelaTargets.Isa.WasmSimd.encodeSimdModule (WrelaTargets.Isa.WasmSimd.embedScalar m) =
           WrelaTargets.Isa.Wasm.encodeModule m) ∧
@@ -379,6 +383,7 @@ theorem wrela_all_sanity_check :
   , WrelaCI.WasmTargetTests.wasm_target_sanity_check
   , WrelaCI.ResidentDeltaTests.resident_delta_sanity_check
   , WrelaCI.ClockMonitorTests.clock_monitor_sanity_check
+  , WrelaCI.ParallelPlanTests.parallel_plan_sanity_check
   , ⟨ WrelaTargets.Isa.WasmSimd.encodeSimdModule_embedScalar
     , WrelaTargets.Isa.WasmSimd.decodeSimdModule_encodeSimdModule
     , WrelaTargets.Isa.WasmSimd.readV128_writeV128

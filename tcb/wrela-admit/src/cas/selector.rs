@@ -9,7 +9,7 @@ use crate::cas::records::{
     compare_cost_bound_range_with_rep, opt_digest, parse_str_vec, req_dig,
 };
 use crate::cas::target::{
-    CANDIDATE_INDEX_SCHEMA_KIND, EXEC_PLAN_KIND_SERIAL, ExecutionPlanDescriptor, ExecutionPlanId,
+    CANDIDATE_INDEX_SCHEMA_KIND, ExecutionPlanDescriptor, ExecutionPlanId, ExecutionPlanMode,
     MemoryMode, TargetDescriptor, TargetId,
 };
 use crate::json::JsonValue;
@@ -423,6 +423,7 @@ pub struct HostCapabilities {
     pub supported_memory_modes: BTreeSet<String>,
     pub supported_obs_models: BTreeSet<String>,
     pub max_mem_bytes: Option<u64>,
+    pub max_workers: Option<u32>,
 }
 
 impl HostCapabilities {
@@ -444,6 +445,7 @@ impl HostCapabilities {
             supported_memory_modes: ["private"].into_iter().map(String::from).collect(),
             supported_obs_models: ["rv64_step_obs"].into_iter().map(String::from).collect(),
             max_mem_bytes: None,
+            max_workers: None,
         }
     }
 
@@ -458,6 +460,7 @@ impl HostCapabilities {
             supported_memory_modes: ["private"].into_iter().map(String::from).collect(),
             supported_obs_models: ["wasm_step_obs"].into_iter().map(String::from).collect(),
             max_mem_bytes: None,
+            max_workers: None,
         }
     }
 
@@ -486,7 +489,7 @@ impl HostCapabilityProbe for HostCapabilities {
     fn check_candidate(
         &self,
         target: &TargetDescriptor,
-        _plan: &ExecutionPlanDescriptor,
+        plan: &ExecutionPlanDescriptor,
         _receipt: &crate::cas::ReceiptBody,
     ) -> Result<(), String> {
         if !self.supported_arches.contains(&target.target_arch) {
@@ -521,13 +524,30 @@ impl HostCapabilityProbe for HostCapabilities {
                 target.obs_model
             ));
         }
-        if let Some(limit) = self.max_mem_bytes
-            && target.max_mem_bytes > limit
+        if let Some(max_w) = self.max_workers
+            && plan.worker_min > max_w
         {
             return Err(format!(
-                "candidate target max_mem_bytes ({}) exceeds host cap ({limit})",
-                target.max_mem_bytes
+                "execution plan requires min_workers ({}) > host max_workers ({max_w})",
+                plan.worker_min
             ));
+        }
+        if let Some(limit) = self.max_mem_bytes {
+            let min_required_mem = target.max_mem_bytes.saturating_mul(plan.worker_min as u64);
+            if min_required_mem > limit {
+                return Err(format!(
+                    "candidate aggregate min memory ({min_required_mem} bytes for {} worker(s)) exceeds host cap ({limit})",
+                    plan.worker_min
+                ));
+            }
+            if let Some(budget) = plan.parallel_budget
+                && budget.max_aggregate_memory_bytes > limit
+            {
+                return Err(format!(
+                    "parallel plan max_aggregate_memory_bytes ({}) exceeds host cap ({limit})",
+                    budget.max_aggregate_memory_bytes
+                ));
+            }
         }
         Ok(())
     }
@@ -553,6 +573,7 @@ pub struct SelectionConstraints {
     pub max_code_bytes: Option<u64>,
     pub supported_features: Option<BTreeSet<String>>,
     pub pinned_receipt_id: Option<Digest>,
+    pub requested_workers: Option<u32>,
 }
 
 /// Explicit structured reason why a candidate was rejected during selection.
@@ -576,6 +597,16 @@ pub enum RejectionReason {
     UnsupportedExecutionPlan(String),
     SubstitutedExecutionPlan(String),
     MissingComponentReceipt(Digest),
+    ExecutionPlanCycle(Digest),
+    IncompatibleComponentReceipt {
+        receipt_id: Digest,
+        reason: String,
+    },
+    InsufficientWorkers {
+        required: u32,
+        available: u32,
+    },
+    ParallelBudgetExceeded(String),
     ObservationModelMismatch(String),
     DeployIdMismatch {
         expected: DeployId,
@@ -608,6 +639,10 @@ impl RejectionReason {
             Self::UnsupportedExecutionPlan(_) => "UnsupportedExecutionPlan",
             Self::SubstitutedExecutionPlan(_) => "SubstitutedExecutionPlan",
             Self::MissingComponentReceipt(_) => "MissingComponentReceipt",
+            Self::ExecutionPlanCycle(_) => "ExecutionPlanCycle",
+            Self::IncompatibleComponentReceipt { .. } => "IncompatibleComponentReceipt",
+            Self::InsufficientWorkers { .. } => "InsufficientWorkers",
+            Self::ParallelBudgetExceeded(_) => "ParallelBudgetExceeded",
             Self::ObservationModelMismatch(_) => "ObservationModelMismatch",
             Self::DeployIdMismatch { .. } => "DeployIdMismatch",
             Self::BudgetExceeded(_) => "BudgetExceeded",
@@ -643,6 +678,22 @@ impl fmt::Display for RejectionReason {
             Self::UnsupportedExecutionPlan(m) => write!(f, "unsupported execution plan: {m}"),
             Self::SubstitutedExecutionPlan(m) => write!(f, "substituted execution plan: {m}"),
             Self::MissingComponentReceipt(d) => write!(f, "missing component receipt {d}"),
+            Self::ExecutionPlanCycle(d) => {
+                write!(f, "execution plan dependency cycle involving receipt {d}")
+            }
+            Self::IncompatibleComponentReceipt { receipt_id, reason } => {
+                write!(f, "incompatible component receipt {receipt_id}: {reason}")
+            }
+            Self::InsufficientWorkers {
+                required,
+                available,
+            } => {
+                write!(
+                    f,
+                    "execution plan requires at least {required} worker(s), host provides {available}"
+                )
+            }
+            Self::ParallelBudgetExceeded(m) => write!(f, "parallel budget exceeded: {m}"),
             Self::ObservationModelMismatch(m) => write!(f, "observation model mismatch: {m}"),
             Self::DeployIdMismatch { expected, actual } => {
                 write!(f, "deploy_id mismatch: expected {expected}, got {actual:?}")
@@ -930,10 +981,8 @@ pub fn filter_index_entry(
         }
     }
     if let Some(ref req_pk) = constraints.execution_plan_kind {
-        if req_pk != EXEC_PLAN_KIND_SERIAL {
-            return Err(RejectionReason::UnsupportedExecutionPlan(format!(
-                "requested execution plan kind '{req_pk}' is unsupported (only '{EXEC_PLAN_KIND_SERIAL}' permitted)"
-            )));
+        if let Err(msg) = ExecutionPlanMode::parse(req_pk) {
+            return Err(RejectionReason::UnsupportedExecutionPlan(msg));
         }
         if entry.plan_kind != *req_pk {
             return Err(RejectionReason::UnsupportedExecutionPlan(format!(
@@ -942,11 +991,8 @@ pub fn filter_index_entry(
             )));
         }
     }
-    if entry.plan_kind != EXEC_PLAN_KIND_SERIAL {
-        return Err(RejectionReason::UnsupportedExecutionPlan(format!(
-            "candidate plan_kind '{}' is unsupported (only '{EXEC_PLAN_KIND_SERIAL}' permitted)",
-            entry.plan_kind
-        )));
+    if let Err(msg) = ExecutionPlanMode::parse(&entry.plan_kind) {
+        return Err(RejectionReason::UnsupportedExecutionPlan(msg));
     }
     if let Some(req_epid) = constraints.execution_plan_id
         && entry.execution_plan_id != req_epid

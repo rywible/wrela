@@ -565,6 +565,7 @@ fn load_runtime_for_target(
             repo_root: Some(repo_root.to_path_buf()),
             host_capabilities: None,
             wasm_policy,
+            workers: wrela_serve_core::WorkerCountPolicy::One,
         },
     )
 }
