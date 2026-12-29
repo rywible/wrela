@@ -2044,7 +2044,7 @@ impl CasStore {
         {
             return Err(CasError::CorruptReceipt {
                 path: self.receipt_path(rid),
-                reason: "wasm_simd128 receipt missing required WrelaTargets.Isa.Wasm / WasmTarget / WasmSimd / WasmSimdTarget target_cone_id"
+                reason: "wasm_simd128 receipt missing required WrelaTargets.Isa.Wasm / WasmTarget / WasmSeqTarget / WasmSimd / WasmSimdTarget target_cone_id"
                     .into(),
             });
         }

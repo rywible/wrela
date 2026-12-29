@@ -1389,7 +1389,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             || !wrela_admit::cas::has_required_wasm_simd_target_modules(&art.target_modules)
         {
             return Err(
-                "wasm_simd128 admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget"
+                "wasm_simd128 admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSeqTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget"
                     .into(),
             );
         }

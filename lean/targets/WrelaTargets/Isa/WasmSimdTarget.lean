@@ -548,12 +548,17 @@ def TotalCorrectWasmSimdCanon
       contract.entrySig = .i32PairToI32 ∧
       bound.valid ∧
       minN ≤ maxN ∧
+      (let (reqMin, reqMax) := wasmSeqRequiredSizeRange beh; minN ≤ reqMin ∧ reqMax ≤ maxN) ∧
       (∀ kv ∈ dep.extraConstraints,
         SatisfiesWasmSimdExtraConstraint dep contract (some rawBytes) kv) ∧
       match beh with
       | .pure p =>
         (∀ param ∈ p.params, isWasmSeqPureParamType param.ty = true) ∧
         isWasmSeqPureRetType p.retTy = true ∧
+        (∀ param ∈ p.params, wasmSeqTypeValid param.ty = true) ∧
+        wasmSeqParamsMaxBytes p.params ≤ contract.layout.inputRegion.len ∧
+        wasmSeqTypeValid p.retTy = true ∧
+        wasmSeqMaxEncodedBytes p.retTy ≤ contract.layout.outputRegion.len ∧
         (∀ (argVals : List CanonVal) (inputBytes entropyBytes : List UInt8) (initMem : WasmMem),
           encodeWasmPureArgs p.params argVals = some inputBytes →
           inputBytes.length ≤ contract.layout.inputRegion.len →
@@ -620,6 +625,7 @@ def WithinBudgetWasmSimdCanon
   1 ≤ dep.stepBudget.linDen ∧
   bound.valid ∧
   minN ≤ maxN ∧
+  (let (reqMin, reqMax) := wasmSeqRequiredSizeRange beh; minN ≤ reqMin ∧ reqMax ≤ maxN) ∧
   contract.layout.memBytes ≤ dep.maxMemBytes ∧
   dep.maxEffects ≤ CANON_MAX_EFFECTS_PER_STEP ∧
   behaviorFitsMaxEffects beh dep.maxEffects ∧
@@ -635,6 +641,50 @@ theorem totalCorrectWasmSimdCanon_rejects_none_digest
     ¬ TotalCorrectWasmSimdCanon beh dep contract rawBytes bound minN maxN none := by
   rintro ⟨_, hEq, _⟩
   cases hEq
+
+/-- Fail-closed: `TotalCorrectWasmSimdCanon` strictly rejects any pure spec with an `.i64` parameter. -/
+theorem totalCorrectWasmSimdCanon_rejects_i64_param
+    (p : CanonPure) (dep : CanonDeploy) (contract : WasmSimdAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) (expectedDigest : Option (List UInt8))
+    (hHasI64 : ∃ pm ∈ p.params, pm.ty = .i64) :
+    ¬ TotalCorrectWasmSimdCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hParamTy, _⟩
+  rcases hHasI64 with ⟨pm, hMem, hTy⟩
+  have hOk := hParamTy pm hMem
+  rw [hTy] at hOk
+  cases hOk
+
+/-- Fail-closed: `TotalCorrectWasmSimdCanon` strictly rejects any pure spec with a `.bitVec 8` parameter. -/
+theorem totalCorrectWasmSimdCanon_rejects_bitvec8_param
+    (p : CanonPure) (dep : CanonDeploy) (contract : WasmSimdAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) (expectedDigest : Option (List UInt8))
+    (hHasBv8 : ∃ pm ∈ p.params, pm.ty = .bitVec 8) :
+    ¬ TotalCorrectWasmSimdCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hParamTy, _⟩
+  rcases hHasBv8 with ⟨pm, hMem, hTy⟩
+  have hOk := hParamTy pm hMem
+  rw [hTy] at hOk
+  cases hOk
+
+/-- Fail-closed: `TotalCorrectWasmSimdCanon` strictly rejects an oversized `Seq<U64>[200000..200000]`
+    parameter whose worst-case wire encoding (`1600004` bytes) exceeds `standardPrivateLayout.inputRegion.len`. -/
+theorem totalCorrectWasmSimdCanon_rejects_oversized_seq_param
+    (p : CanonPure) (dep : CanonDeploy) (contract : WasmSimdAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) (expectedDigest : Option (List UInt8))
+    (hLay : contract.layout = standardPrivateLayout)
+    (hHasOver : ∃ pm ∈ p.params, pm.ty = .seq .u64 200000 200000) :
+    ¬ TotalCorrectWasmSimdCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hCap, _⟩
+  rcases hHasOver with ⟨pm, hMem, hTy⟩
+  have hGe := wasmSeqParamsMaxBytes_ge_of_mem hMem
+  rw [hTy] at hGe
+  rw [hLay] at hCap
+  have hElem : wasmSeqMaxEncodedBytes (.seq .u64 200000 200000) = 1600004 := rfl
+  have hInCap : standardPrivateLayout.inputRegion.len = 1048576 := rfl
+  omega
 
 /-- Fail-closed: `WithinBudgetWasmSimdCanon` strictly rejects non-`wasm_simd128` targets. -/
 theorem withinBudgetWasmSimdCanon_rejects_wrong_target
@@ -655,6 +705,16 @@ theorem withinBudgetWasmSimdCanon_rejects_shared_memory
   rw [hShared] at hMm
   cases hMm
 
+/-- Fail-closed: `WithinBudgetWasmSimdCanon` strictly rejects a size range `(minN, maxN)` that
+    does not cover `wasmSeqRequiredSizeRange beh`. -/
+theorem withinBudgetWasmSimdCanon_rejects_narrow_size_range
+    (beh : CanonBehavior) (dep : CanonDeploy) (contract : WasmSimdAppContract)
+    (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (hBad : ¬ (minN ≤ (wasmSeqRequiredSizeRange beh).1 ∧ (wasmSeqRequiredSizeRange beh).2 ≤ maxN)) :
+    ¬ WithinBudgetWasmSimdCanon beh dep contract bound minN maxN := by
+  rintro ⟨_, _, _, _, _, _, _, _, hCov, _⟩
+  exact hBad hCov
+
 /-- Fail-closed: `WithinBudgetWasmSimdCanon` rejects a zero `CostBound` whenever ANY axis
     of `contract.costBound` (including `simd` and `call`!) is non-zero. -/
 theorem withinBudgetWasmSimdCanon_rejects_zero_cost_when_nonzero_simd
@@ -669,7 +729,7 @@ theorem withinBudgetWasmSimdCanon_rejects_zero_cost_when_nonzero_simd
       { alu := zeroAxis, mem := zeroAxis, branch := zeroAxis, mulDiv := zeroAxis }
     ¬ WithinBudgetWasmSimdCanon beh dep contract zeroBound minN maxN := by
   intro zeroAxis zeroBound h
-  have hAtMax := h.2.2.2.2.2.2.2.2.2.2.2.1
+  rcases h with ⟨_, _, _, _, _, _, _, _, _, _, _, _, hAtMax, _⟩
   unfold wasmSimdCostWithinBound wasmSimdCostToCoreCostVec WrelaCore.Isa.Rv64.CostVec.le at hAtMax
   have hCeil0 : WrelaCore.Semantics.ceilDiv 0 1 = 0 := rfl
   simp only [WrelaCore.Constitution.CostBound.eval, WrelaCore.Constitution.AxisBound.eval,
@@ -1327,8 +1387,10 @@ def wasmSimdContractDriver (targetId : String) (c : WasmSimdAppContract) :
       WasmCoreInput WasmCoreOutput WasmSimdCostVec WasmSimdModule (List UInt8) where
   defaultEnv       := []
   pureSupported    := fun p =>
-    (∀ param ∈ p.params, isWasmSeqPureParamType param.ty = true) ∧
-    isWasmSeqPureRetType p.retTy = true
+    (∀ param ∈ p.params, wasmSeqTypeValid param.ty = true) ∧
+    wasmSeqParamsMaxBytes p.params ≤ c.layout.inputRegion.len ∧
+    wasmSeqTypeValid p.retTy = true ∧
+    wasmSeqMaxEncodedBytes p.retTy ≤ c.layout.outputRegion.len
   pureCall         := fun inp env =>
     let payload := inp.scalars.flatMap encodeU64LE
     { mode := 0#32, stateBytes := [], inputBytes := payload, entropyBytes := env,

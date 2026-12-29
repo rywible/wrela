@@ -1624,9 +1624,11 @@ pub fn has_required_wasm_target_modules(mods: &[String]) -> bool {
 
 /// Checks that a `wasm_simd128` receipt's `target_modules` explicitly binds the full
 /// SIMD target cone (`WrelaTargets.Isa.Wasm`, `WrelaTargets.Isa.WasmTarget`,
-/// `WrelaTargets.Isa.WasmSimd`, and `WrelaTargets.Isa.WasmSimdTarget`).
+/// `WrelaTargets.Isa.WasmSeqTarget`, `WrelaTargets.Isa.WasmSimd`, and
+/// `WrelaTargets.Isa.WasmSimdTarget`).
 pub fn has_required_wasm_simd_target_modules(mods: &[String]) -> bool {
     has_required_wasm_target_modules(mods)
+        && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmSeqTarget")
         && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmSimd")
         && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmSimdTarget")
 }
@@ -1775,7 +1777,7 @@ impl ReceiptBody {
                             || !has_required_wasm_simd_target_modules(&self.target_modules))
                     {
                         return Err(
-                            "wasm_simd128 AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget".into(),
+                            "wasm_simd128 AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSeqTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget".into(),
                         );
                     }
                 }

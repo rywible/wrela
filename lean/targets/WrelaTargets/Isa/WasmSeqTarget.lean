@@ -64,15 +64,62 @@ def isWasmSeqElemType : CanonType → Bool
   | .bitVec 64 => true
   | _          => false
 
-/-- Pure parameter types supported by the private-ABI sequence framing codec. -/
+/-- Pure parameter types supported by the private-ABI sequence framing codec.
+    Strictly matches `isWasmSeqElemType` for both scalar parameters and `Seq` element types
+    (rejecting `.i64`, `.bool`, `.unit`, and `.bitVec w` for `w ∉ {16, 32, 64}`). -/
 def isWasmSeqPureParamType : CanonType → Bool
   | .seq elem _ _ => isWasmSeqElemType elem
-  | other         => isWasmScalarType other
+  | other         => isWasmSeqElemType other
 
-/-- Pure return types supported by the private-ABI sequence framing codec. -/
+/-- Pure return types supported by the private-ABI sequence framing codec.
+    Strictly matches `isWasmSeqElemType` for both scalar returns and `Seq` element types. -/
 def isWasmSeqPureRetType : CanonType → Bool
   | .seq elem _ _ => isWasmSeqElemType elem
-  | other         => isWasmScalarType other
+  | other         => isWasmSeqElemType other
+
+/-- Packed byte width of a supported private-ABI element type (`0` for unsupported types). -/
+def wasmSeqElemByteWidth : CanonType → Nat
+  | .u8        => 1
+  | .bitVec 16 => 2
+  | .bitVec 32 => 4
+  | .u64       => 8
+  | .bitVec 64 => 8
+  | _          => 0
+
+/-- Decidable well-formedness of a private-ABI parameter or return type:
+    scalars must satisfy `isWasmSeqElemType`, and sequences must have a valid element
+    type with `minLen ≤ maxLen` and `maxLen < 2 ^ 32`. -/
+def wasmSeqTypeValid : CanonType → Bool
+  | .seq elem mn mx =>
+    isWasmSeqElemType elem && decide (mn ≤ mx) && decide (mx < 2 ^ 32)
+  | other => isWasmSeqElemType other
+
+/-- Worst-case encoded wire byte length of a single parameter or return value. -/
+def wasmSeqMaxEncodedBytes : CanonType → Nat
+  | .seq elem _ mx => 4 + mx * wasmSeqElemByteWidth elem
+  | other          => wasmSeqElemByteWidth other
+
+/-- Worst-case encoded wire byte length of a full parameter list. -/
+def wasmSeqParamsMaxBytes : List CanonParam → Nat
+  | []      => 0
+  | p :: ps => wasmSeqMaxEncodedBytes p.ty + wasmSeqParamsMaxBytes ps
+
+/-- Required `(minN, maxN)` problem-size envelope for a `CanonBehavior` (matching
+    Tier 0A `CanonBehavior.required_size_range()` and `wasmPureInputSize`). -/
+def wasmSeqRequiredSizeRange : CanonBehavior → Nat × Nat
+  | .pure p =>
+    let rec go (hasSeq : Bool) (lo hi : Nat) : List CanonParam → Nat × Nat
+      | [] => if hasSeq then (lo, hi) else (1, 1)
+      | pm :: rest =>
+        match pm.ty with
+        | .seq _ mn mx =>
+          if hasSeq then go true (max lo mn) (max hi mx) rest
+          else go true mn mx rest
+        | _ => go hasSeq lo hi rest
+    go false 0 0 p.params
+  | .transition t => (t.states.length, t.states.length)
+  | .birel _      => (1, 1)
+  | .compose _    => (1, 1)
 
 /-- Encode a single typed element value into packed little-endian bytes. -/
 def encodeWasmElemVal (ty : CanonType) (v : CanonVal) : Option (List UInt8) :=
@@ -87,10 +134,6 @@ def encodeWasmElemVal (ty : CanonType) (v : CanonVal) : Option (List UInt8) :=
     if n < 2 ^ 64 then some (encodeU64LE (BitVec.ofNat 64 n)) else none
   | .bitVec 64, .u64 n =>
     if n < 2 ^ 64 then some (encodeU64LE (BitVec.ofNat 64 n)) else none
-  | .bool, .bool b =>
-    some (encodeU64LE (if b then 1#64 else 0#64))
-  | .unit, .unit =>
-    some (encodeU64LE 0#64)
   | _, _ => none
 
 /-- Encode a list of typed elements into contiguous packed little-endian bytes. -/
@@ -270,6 +313,167 @@ theorem encodeWasmElemList_u32_length (xs : List CanonVal) (bs : List UInt8)
         simp only [List.length_append, List.length_cons, hbxLen, hbrLen]
         omega
 
+/-- A `CanonVal` is a valid element value of supported private-ABI element type `ty`. -/
+def WasmSeqElemValTyped : CanonType → CanonVal → Prop
+  | .u8,        .u64 n => n < 256
+  | .bitVec 16, .u64 n => n < 65536
+  | .bitVec 32, .u64 n => n < 2 ^ 32
+  | .u64,       .u64 n => n < 2 ^ 64
+  | .bitVec 64, .u64 n => n < 2 ^ 64
+  | _,          _      => False
+
+/-- A `CanonVal` is a valid parameter or return value of private-ABI type `ty`. -/
+def WasmSeqValTyped : CanonType → CanonVal → Prop
+  | .seq elem mn mx, .seq xs =>
+    mn ≤ xs.length ∧ xs.length ≤ mx ∧ ∀ x ∈ xs, WasmSeqElemValTyped elem x
+  | other, v => WasmSeqElemValTyped other v
+
+/-- Positional well-typedness of `argVals` against `params`. -/
+def WasmSeqArgsTyped : List CanonParam → List CanonVal → Prop
+  | [],      []      => True
+  | p :: ps, v :: vs => WasmSeqValTyped p.ty v ∧ WasmSeqArgsTyped ps vs
+  | _,       _       => False
+
+theorem wasmSeqParamsMaxBytes_ge_of_mem {params : List CanonParam} {pm : CanonParam}
+    (hMem : pm ∈ params) :
+    wasmSeqMaxEncodedBytes pm.ty ≤ wasmSeqParamsMaxBytes params := by
+  induction params with
+  | nil => cases hMem
+  | cons p ps ih =>
+    simp only [wasmSeqParamsMaxBytes]
+    rcases List.mem_cons.mp hMem with rfl | hTail
+    · omega
+    · have hT := ih hTail; omega
+
+theorem encodeWasmElemVal_complete (ty : CanonType) (v : CanonVal)
+    (ht : isWasmSeqElemType ty = true) (hv : WasmSeqElemValTyped ty v) :
+    ∃ bs, encodeWasmElemVal ty v = some bs ∧ bs.length = wasmSeqElemByteWidth ty := by
+  cases ty with
+  | u8 =>
+    cases v with
+    | u64 n =>
+      dsimp only [WasmSeqElemValTyped] at hv
+      exact ⟨[UInt8.ofNat n], by simp [encodeWasmElemVal, hv], rfl⟩
+    | _ => simp [WasmSeqElemValTyped] at hv
+  | u64 =>
+    cases v with
+    | u64 n =>
+      dsimp only [WasmSeqElemValTyped] at hv
+      exact ⟨encodeU64LE (BitVec.ofNat 64 n), by simp [encodeWasmElemVal, hv], encodeU64LE_length _⟩
+    | _ => simp [WasmSeqElemValTyped] at hv
+  | bitVec w =>
+    by_cases h16 : w = 16
+    · subst h16
+      cases v with
+      | u64 n =>
+        simp only [WasmSeqElemValTyped] at hv
+        exact ⟨encodeU16LE n, by simp [encodeWasmElemVal, hv], encodeU16LE_length n⟩
+      | _ => simp [WasmSeqElemValTyped] at hv
+    · by_cases h32 : w = 32
+      · subst h32
+        cases v with
+        | u64 n =>
+          simp only [WasmSeqElemValTyped] at hv
+          exact ⟨encodeU32LE (BitVec.ofNat 32 n), by simp [encodeWasmElemVal, hv], encodeU32LE_length _⟩
+        | _ => simp [WasmSeqElemValTyped] at hv
+      · by_cases h64 : w = 64
+        · subst h64
+          cases v with
+          | u64 n =>
+            simp only [WasmSeqElemValTyped] at hv
+            exact ⟨encodeU64LE (BitVec.ofNat 64 n), by simp [encodeWasmElemVal, hv], encodeU64LE_length _⟩
+          | _ => simp [WasmSeqElemValTyped] at hv
+        · simp [isWasmSeqElemType, h16, h32, h64] at ht
+  | _ => simp [isWasmSeqElemType] at ht
+
+theorem encodeWasmElemList_complete (elemTy : CanonType) (xs : List CanonVal)
+    (ht : isWasmSeqElemType elemTy = true)
+    (hxs : ∀ x ∈ xs, WasmSeqElemValTyped elemTy x) :
+    ∃ bs, encodeWasmElemList elemTy xs = some bs ∧
+          bs.length = xs.length * wasmSeqElemByteWidth elemTy := by
+  induction xs with
+  | nil =>
+    exact ⟨[], rfl, by simp⟩
+  | cons x rest ih =>
+    have hx : WasmSeqElemValTyped elemTy x := hxs x (List.mem_cons_self ..)
+    have hr : ∀ y ∈ rest, WasmSeqElemValTyped elemTy y :=
+      fun y hy => hxs y (List.mem_cons_of_mem x hy)
+    obtain ⟨bx, hbx, hbxLen⟩ := encodeWasmElemVal_complete elemTy x ht hx
+    obtain ⟨br, hbr, hbrLen⟩ := ih hr
+    refine ⟨bx ++ br, ?_, ?_⟩
+    · simp [encodeWasmElemList, hbx, hbr]
+    · simp only [List.length_append, List.length_cons, hbxLen, hbrLen, Nat.succ_mul]
+      omega
+
+theorem encodeWasmParamVal_complete (ty : CanonType) (v : CanonVal)
+    (ht : wasmSeqTypeValid ty = true) (hv : WasmSeqValTyped ty v) :
+    ∃ bs, encodeWasmParamVal ty v = some bs ∧ bs.length ≤ wasmSeqMaxEncodedBytes ty := by
+  cases ty with
+  | seq elem mn mx =>
+    cases v with
+    | seq xs =>
+      simp only [wasmSeqTypeValid, Bool.and_eq_true, decide_eq_true_eq] at ht
+      rcases ht with ⟨⟨hElem, hMnMx⟩, hMxLt⟩
+      rcases hv with ⟨hLo, hHi, hXs⟩
+      have hLenLt : xs.length < 2 ^ 32 := by omega
+      obtain ⟨payload, hPay, hPayLen⟩ := encodeWasmElemList_complete elem xs hElem hXs
+      refine ⟨encodeU32LE (BitVec.ofNat 32 xs.length) ++ payload, ?_, ?_⟩
+      · simp [encodeWasmParamVal, hLo, hHi, hLenLt, hPay]
+      · simp only [wasmSeqMaxEncodedBytes, List.length_append, encodeU32LE_length, hPayLen]
+        have hMul : xs.length * wasmSeqElemByteWidth elem ≤ mx * wasmSeqElemByteWidth elem :=
+          Nat.mul_le_mul_right _ hHi
+        omega
+    | _ => simp [WasmSeqValTyped, WasmSeqElemValTyped] at hv
+  | unit | bool | u8 | u64 | i64 | int | rat | bitVec _ | map _ _ _ | result _ _ | option _ | named _ | linear _ | secret _ =>
+    dsimp only [wasmSeqTypeValid] at ht
+    dsimp only [WasmSeqValTyped] at hv
+    obtain ⟨bs, hEnc, hLen⟩ := encodeWasmElemVal_complete _ v ht hv
+    exact ⟨bs, hEnc, by simp [wasmSeqMaxEncodedBytes, hLen]⟩
+
+/-- **Codec Completeness & Capacity Theorem (`encodeWasmPureArgs_complete`)**:
+    For ANY well-typed argument list `argVals` matching `params` where every parameter
+    type satisfies `wasmSeqTypeValid`, `encodeWasmPureArgs params argVals` ALWAYS succeeds
+    and produces a wire buffer whose length is bounded by `wasmSeqParamsMaxBytes params`.
+    Combined with the mandatory conjunct `wasmSeqParamsMaxBytes p.params ≤ contract.layout.inputRegion.len`,
+    this mathematically eliminates `hEnc` / `hFit` vacuity in `TotalCorrectWasmSeqCanon`
+    and `TotalCorrectWasmSimdCanon`. -/
+theorem encodeWasmPureArgs_complete (params : List CanonParam) (argVals : List CanonVal)
+    (hValid : ∀ param ∈ params, wasmSeqTypeValid param.ty = true)
+    (hTyped : WasmSeqArgsTyped params argVals) :
+    ∃ inputBytes,
+      encodeWasmPureArgs params argVals = some inputBytes ∧
+      inputBytes.length ≤ wasmSeqParamsMaxBytes params := by
+  induction params generalizing argVals with
+  | nil =>
+    cases argVals with
+    | nil => exact ⟨[], rfl, Nat.le_refl 0⟩
+    | cons _ _ => simp [WasmSeqArgsTyped] at hTyped
+  | cons p ps ih =>
+    cases argVals with
+    | nil => simp [WasmSeqArgsTyped] at hTyped
+    | cons v vs =>
+      rcases hTyped with ⟨hv, hvs⟩
+      have hpValid : wasmSeqTypeValid p.ty = true := hValid p (List.mem_cons_self ..)
+      have hpsValid : ∀ q ∈ ps, wasmSeqTypeValid q.ty = true :=
+        fun q hq => hValid q (List.mem_cons_of_mem p hq)
+      obtain ⟨bv, hbv, hbvLen⟩ := encodeWasmParamVal_complete p.ty v hpValid hv
+      obtain ⟨rest, hrest, hrestLen⟩ := ih vs hpsValid hvs
+      refine ⟨bv ++ rest, ?_, ?_⟩
+      · simp [encodeWasmPureArgs, hbv, hrest]
+      · simp only [wasmSeqParamsMaxBytes, List.length_append]
+        omega
+
+theorem encodeWasmPureArgs_fits_layout (params : List CanonParam) (argVals : List CanonVal)
+    (cap : Nat)
+    (hValid : ∀ param ∈ params, wasmSeqTypeValid param.ty = true)
+    (hCap : wasmSeqParamsMaxBytes params ≤ cap)
+    (hTyped : WasmSeqArgsTyped params argVals) :
+    ∃ inputBytes,
+      encodeWasmPureArgs params argVals = some inputBytes ∧
+      inputBytes.length ≤ cap := by
+  obtain ⟨bs, hEnc, hLe⟩ := encodeWasmPureArgs_complete params argVals hValid hTyped
+  exact ⟨bs, hEnc, Nat.le_trans hLe hCap⟩
+
 /-! ## 3. Canonical Scalar `wasm_int` Sequence Admission Predicates -/
 
 /-- **Canonical Scalar `wasm_int` Total Correctness & Secret-Isolation Obligation for
@@ -297,11 +501,16 @@ def TotalCorrectWasmSeqCanon
       contract.entrySig = .i32PairToI32 ∧
       bound.valid ∧
       minN ≤ maxN ∧
+      (let (reqMin, reqMax) := wasmSeqRequiredSizeRange beh; minN ≤ reqMin ∧ reqMax ≤ maxN) ∧
       (∀ kv ∈ dep.extraConstraints, SatisfiesWasmExtraConstraint dep contract (some rawBytes) kv) ∧
       match beh with
       | .pure p =>
         (∀ param ∈ p.params, isWasmSeqPureParamType param.ty = true) ∧
         isWasmSeqPureRetType p.retTy = true ∧
+        (∀ param ∈ p.params, wasmSeqTypeValid param.ty = true) ∧
+        wasmSeqParamsMaxBytes p.params ≤ contract.layout.inputRegion.len ∧
+        wasmSeqTypeValid p.retTy = true ∧
+        wasmSeqMaxEncodedBytes p.retTy ≤ contract.layout.outputRegion.len ∧
         (∀ (argVals : List CanonVal) (inputBytes entropyBytes : List UInt8) (initMem : WasmMem),
           encodeWasmPureArgs p.params argVals = some inputBytes →
           inputBytes.length ≤ contract.layout.inputRegion.len →
@@ -366,6 +575,7 @@ def WithinBudgetWasmSeqCanon
   1 ≤ dep.stepBudget.linDen ∧
   bound.valid ∧
   minN ≤ maxN ∧
+  (let (reqMin, reqMax) := wasmSeqRequiredSizeRange beh; minN ≤ reqMin ∧ reqMax ≤ maxN) ∧
   contract.layout.memBytes ≤ dep.maxMemBytes ∧
   dep.maxEffects ≤ CANON_MAX_EFFECTS_PER_STEP ∧
   behaviorFitsMaxEffects beh dep.maxEffects ∧
@@ -382,6 +592,50 @@ theorem totalCorrectWasmSeqCanon_rejects_none_digest
   rintro ⟨_, hEq, _⟩
   cases hEq
 
+/-- Fail-closed: `TotalCorrectWasmSeqCanon` strictly rejects any pure spec with an `.i64` parameter. -/
+theorem totalCorrectWasmSeqCanon_rejects_i64_param
+    (p : CanonPure) (dep : CanonDeploy) (contract : WasmAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) (expectedDigest : Option (List UInt8))
+    (hHasI64 : ∃ pm ∈ p.params, pm.ty = .i64) :
+    ¬ TotalCorrectWasmSeqCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hParamTy, _⟩
+  rcases hHasI64 with ⟨pm, hMem, hTy⟩
+  have hOk := hParamTy pm hMem
+  rw [hTy] at hOk
+  cases hOk
+
+/-- Fail-closed: `TotalCorrectWasmSeqCanon` strictly rejects any pure spec with a `.bitVec 8` parameter. -/
+theorem totalCorrectWasmSeqCanon_rejects_bitvec8_param
+    (p : CanonPure) (dep : CanonDeploy) (contract : WasmAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) (expectedDigest : Option (List UInt8))
+    (hHasBv8 : ∃ pm ∈ p.params, pm.ty = .bitVec 8) :
+    ¬ TotalCorrectWasmSeqCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hParamTy, _⟩
+  rcases hHasBv8 with ⟨pm, hMem, hTy⟩
+  have hOk := hParamTy pm hMem
+  rw [hTy] at hOk
+  cases hOk
+
+/-- Fail-closed: `TotalCorrectWasmSeqCanon` strictly rejects an oversized `Seq<U64>[200000..200000]`
+    parameter whose worst-case wire encoding (`1600004` bytes) exceeds `standardPrivateLayout.inputRegion.len`. -/
+theorem totalCorrectWasmSeqCanon_rejects_oversized_seq_param
+    (p : CanonPure) (dep : CanonDeploy) (contract : WasmAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound)
+    (minN maxN : Nat) (expectedDigest : Option (List UInt8))
+    (hLay : contract.layout = standardPrivateLayout)
+    (hHasOver : ∃ pm ∈ p.params, pm.ty = .seq .u64 200000 200000) :
+    ¬ TotalCorrectWasmSeqCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hCap, _⟩
+  rcases hHasOver with ⟨pm, hMem, hTy⟩
+  have hGe := wasmSeqParamsMaxBytes_ge_of_mem hMem
+  rw [hTy] at hGe
+  rw [hLay] at hCap
+  have hElem : wasmSeqMaxEncodedBytes (.seq .u64 200000 200000) = 1600004 := rfl
+  have hInCap : standardPrivateLayout.inputRegion.len = 1048576 := rfl
+  omega
+
 /-- Fail-closed: `WithinBudgetWasmSeqCanon` strictly rejects non-`wasm_int` targets. -/
 theorem withinBudgetWasmSeqCanon_rejects_wrong_target
     (beh : CanonBehavior) (dep : CanonDeploy) (contract : WasmAppContract)
@@ -389,5 +643,15 @@ theorem withinBudgetWasmSeqCanon_rejects_wrong_target
     (hNe : dep.target ≠ "wasm_int") :
     ¬ WithinBudgetWasmSeqCanon beh dep contract bound minN maxN :=
   fun h => hNe h.2.1
+
+/-- Fail-closed: `WithinBudgetWasmSeqCanon` strictly rejects a size range `(minN, maxN)` that
+    does not cover `wasmSeqRequiredSizeRange beh`. -/
+theorem withinBudgetWasmSeqCanon_rejects_narrow_size_range
+    (beh : CanonBehavior) (dep : CanonDeploy) (contract : WasmAppContract)
+    (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (hBad : ¬ (minN ≤ (wasmSeqRequiredSizeRange beh).1 ∧ (wasmSeqRequiredSizeRange beh).2 ≤ maxN)) :
+    ¬ WithinBudgetWasmSeqCanon beh dep contract bound minN maxN := by
+  rintro ⟨_, _, _, _, _, _, _, _, hCov, _⟩
+  exact hBad hCov
 
 end WrelaTargets.Isa.WasmSeqTarget

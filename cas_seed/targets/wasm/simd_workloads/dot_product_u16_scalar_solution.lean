@@ -105,13 +105,16 @@ private theorem dot_scalar_validate_ok :
 
 theorem candidate_total_correct :
   WrelaTargets.Isa.WasmSeqTarget.TotalCorrectWasmSeqCanon canonicalBehavior canonicalDeploy candidateContract candidateBytes candidateCostBound 0 64 (some [0x44, 0x69, 0x83, 0xc6, 0xe4, 0xc3, 0x6f, 0x11, 0x96, 0xfa, 0xae, 0x92, 0x8a, 0x0e, 0x81, 0x86, 0x36, 0xae, 0xd2, 0x44, 0x4f, 0x1e, 0xac, 0xa0, 0x23, 0x08, 0xd6, 0xac, 0x84, 0x13, 0xd1, 0xb4]) := by
-  refine ⟨[0x44, 0x69, 0x83, 0xc6, 0xe4, 0xc3, 0x6f, 0x11, 0x96, 0xfa, 0xae, 0x92, 0x8a, 0x0e, 0x81, 0x86, 0x36, 0xae, 0xd2, 0x44, 0x4f, 0x1e, 0xac, 0xa0, 0x23, 0x08, 0xd6, 0xac, 0x84, 0x13, 0xd1, 0xb4], rfl, rfl, rfl, { mod := dotScalarFrameMod }, dot_scalar_validate_ok, rfl, rfl, ?_, by omega, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨[0x44, 0x69, 0x83, 0xc6, 0xe4, 0xc3, 0x6f, 0x11, 0x96, 0xfa, 0xae, 0x92, 0x8a, 0x0e, 0x81, 0x86, 0x36, 0xae, 0xd2, 0x44, 0x4f, 0x1e, 0xac, 0xa0, 0x23, 0x08, 0xd6, 0xac, 0x84, 0x13, 0xd1, 0xb4], rfl, rfl, rfl, { mod := dotScalarFrameMod }, dot_scalar_validate_ok, rfl, rfl, ?_, by omega, by decide, ?_, ?_, ?_, ?_, by decide, rfl, by decide, ?_, ?_⟩
   · simp [candidateCostBound, WrelaCore.Constitution.CostBound.valid, WrelaCore.Constitution.AxisBound.valid]
   · intro kv hkv; cases hkv
   · intro pm hpm
     simp at hpm
     rcases hpm with rfl | rfl <;> rfl
   · rfl
+  · intro pm hpm
+    simp at hpm
+    rcases hpm with rfl | rfl <;> rfl
   · intro argVals inputBytes entropyBytes initMem hEnc _hInLen _hPages hSz hEnt hDom
     obtain ⟨a, b, hArgs, hLen, hLe, haU16, hbU16, hInEq⟩ :=
       unpack_dot_pure_args argVals inputBytes hEnc hDom
@@ -175,7 +178,7 @@ theorem candidate_total_correct :
 
 theorem candidate_budget_ok :
   WrelaTargets.Isa.WasmSeqTarget.WithinBudgetWasmSeqCanon canonicalBehavior canonicalDeploy candidateContract candidateCostBound 0 64 := by
-  refine ⟨rfl, rfl, rfl, rfl, standardPrivateLayout_valid, by decide, ?_, by omega, by decide, by decide, trivial, ?_, ?_, ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, standardPrivateLayout_valid, by decide, ?_, by omega, by decide, by decide, by decide, trivial, ?_, ?_, ?_⟩
   · simp [candidateCostBound, WrelaCore.Constitution.CostBound.valid, WrelaCore.Constitution.AxisBound.valid]
   · simp [wasmCostWithinBound, wasmCostToCoreCostVec, WrelaCore.Isa.Rv64.CostVec.le,
           WrelaCore.Constitution.CostBound.eval, WrelaCore.Constitution.AxisBound.eval,

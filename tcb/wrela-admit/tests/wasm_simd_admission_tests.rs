@@ -146,14 +146,22 @@ fn wasm_simd128_cone_binding_rejects_scalar_only_cone() {
         "WrelaTargets.Isa.Wasm".to_string(),
         "WrelaTargets.Isa.WasmTarget".to_string(),
     ];
-    let full_simd = vec![
+    let missing_seq = vec![
         "WrelaTargets.Isa.Wasm".to_string(),
         "WrelaTargets.Isa.WasmTarget".to_string(),
         "WrelaTargets.Isa.WasmSimd".to_string(),
         "WrelaTargets.Isa.WasmSimdTarget".to_string(),
     ];
+    let full_simd = vec![
+        "WrelaTargets.Isa.Wasm".to_string(),
+        "WrelaTargets.Isa.WasmTarget".to_string(),
+        "WrelaTargets.Isa.WasmSeqTarget".to_string(),
+        "WrelaTargets.Isa.WasmSimd".to_string(),
+        "WrelaTargets.Isa.WasmSimdTarget".to_string(),
+    ];
     assert!(has_required_wasm_target_modules(&scalar_only));
     assert!(!has_required_wasm_simd_target_modules(&scalar_only));
+    assert!(!has_required_wasm_simd_target_modules(&missing_seq));
     assert!(has_required_wasm_simd_target_modules(&full_simd));
 
     let root = repo_root();

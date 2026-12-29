@@ -593,30 +593,129 @@ console.log(JSON.stringify({ ok: true, count: cases.length }));
     }
 
 
-def verify_negative_admissions(workdir: Path) -> dict[str, Any]:
-    """Run all 4 required live negative admission rejections (0 `.cas/` leaks) + exact Lean
-    decoder/validator reason checks + live Wasmtime verification of buggy SIMD mutants."""
+def verify_negative_admissions(workdir: Path, seeded_cas: Path) -> dict[str, Any]:
+    """Run all 5 required live negative `wrela admit` rejections (0 `.cas/` leaks) using
+    mutated `Challenge.lean` files whose `expectedDigest` and `candidate_bytes_exact`
+    match the exact mutated `.wasm` bytes so EVERY run passes `--bin` SHA-256 and reaches
+    the actual Lean proof/validation/6-kernel comparator gate, plus exact Lean Tier 0B
+    decoder/validator reason checks and live Wasmtime verification of buggy SIMD mutants."""
     neg_cas = workdir / "neg_cas"
-    results: dict[str, str] = {}
+    shutil.copytree(seeded_cas, neg_cas)
+
+    def snapshot_cas(root: Path) -> dict[str, str]:
+        return {
+            str(p.relative_to(root)): sha256_bytes(p.read_bytes())
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+
+    def lean_byte_lit(bs: bytes) -> str:
+        return "[" + ", ".join(f"0x{b:02x}" for b in bs) + "]"
+
+    def build_mutated_challenge(template_path: Path, mutated_bytes: bytes, out_path: Path) -> Path:
+        src = template_path.read_text(encoding="utf-8")
+        new_digest_lit = lean_byte_lit(hashlib.sha256(mutated_bytes).digest())
+        new_bytes_lit = lean_byte_lit(mutated_bytes)
+
+        m_dig = re.search(r"expectedDigest\s*:=\s*some\s*(\[[^\]]+\])", src)
+        assert m_dig is not None, f"missing expectedDigest in {template_path}"
+        old_digest_lit = m_dig.group(1)
+        dig_count = src.count(old_digest_lit)
+        assert dig_count >= 2, (
+            f"expected original digest at least twice in {template_path}, found {dig_count}"
+        )
+        src = src.replace(old_digest_lit, new_digest_lit)
+
+        bytes_rx = re.compile(
+            r"(theorem candidate_bytes_exact\s*:\s*candidateBytes\s*=\s*)\[[^\]]+\](\s*:=\s*sorry)",
+            re.DOTALL,
+        )
+        src, n_sub = bytes_rx.subn(rf"\g<1>{new_bytes_lit}\g<2>", src, count=1)
+        assert n_sub == 1, f"failed to rewrite candidate_bytes_exact in {template_path}"
+
+        out_path.write_text(src, encoding="utf-8")
+        return out_path
+
+    GENERIC_CLI_TOKENS = (
+        "usage:",
+        "unknown flag",
+        "no such file",
+        "unexpected token",
+        "unknown module prefix",
+        "does not match exact --bin sha-256",
+        "bytes do not match exact --bin file",
+    )
+
+    def assert_rejected_past_sha256(
+        label: str,
+        proc: subprocess.CompletedProcess[bytes],
+        cas_before: dict[str, str],
+        required_tokens: tuple[str, ...],
+    ) -> dict[str, Any]:
+        combined = (
+            proc.stdout.decode(errors="replace") + "\n" + proc.stderr.decode(errors="replace")
+        ).strip()
+        lower = combined.lower()
+        assert proc.returncode != 0 and proc.returncode != 2, (
+            f"[{label}] expected non-zero, non-CLI exit code, got rc={proc.returncode}:\n{combined}"
+        )
+        for bad_tok in GENERIC_CLI_TOKENS:
+            assert bad_tok not in lower, (
+                f"[{label}] rejected for forbidden generic/CLI/pre-proof reason '{bad_tok}':\n{combined}"
+            )
+        missing = [tok for tok in required_tokens if tok not in combined]
+        assert not missing, (
+            f"[{label}] missing required proof/comparator rejection diagnostic tokens "
+            f"{missing}; got rc={proc.returncode}:\n{combined}"
+        )
+        cas_after = snapshot_cas(neg_cas)
+        leaked = len(set(cas_after.items()) ^ set(cas_before.items()))
+        assert leaked == 0, f"[{label}] leaked {leaked} CAS file mutations into {neg_cas}!"
+        first_line = next((ln.strip() for ln in combined.splitlines() if ln.strip()), "")
+        return {
+            "status": "REJECTED_0_CAS_LEAKS",
+            "returncode": proc.returncode,
+            "matched_diagnostics": list(required_tokens),
+            "diagnostic_excerpt": first_line[:240],
+            "cas_files_leaked": leaked,
+        }
+
+    EXACT_COMPARATOR_TOKENS = (
+        "comparator rejected candidate",
+        'stage=Some("compare_statements")',
+        "Challenge and solution theorem statement do not match: 'candidate_bytes_exact'",
+    )
+
+    results: dict[str, Any] = {}
 
     dot_simd_bytes = (WORKLOAD_DIR / "dot_product_u16_simd.wasm").read_bytes()
     mask_simd_bytes = (WORKLOAD_DIR / "feature_mask_batch_u32_simd.wasm").read_bytes()
 
-    # (1) Vector SIMD `.wasm` submitted under scalar `wasm_int` receipt -> REJECTED!
+    # (1) Vector SIMD `.wasm` submitted under scalar `wasm_int` receipt -> REJECTED past SHA-256 at comparator!
+    cas_before = snapshot_cas(neg_cas)
+    ch1 = build_mutated_challenge(
+        WORKLOAD_DIR / "dot_product_u16_scalar_challenge.lean",
+        dot_simd_bytes,
+        workdir / "neg_r1_challenge.lean",
+    )
     r1 = run_cmd([
         str(WRELA_BIN), "admit",
         "--spec", str(SPECS_DIR / "dot_product_u16_scalar.wrela"),
         "--bin", str(WORKLOAD_DIR / "dot_product_u16_simd.wasm"),
         "--target", "wasm_int",
         "--cost", "20,22,2,2,2,5,1,0",
-        "--challenge-lean", str(WORKLOAD_DIR / "dot_product_u16_scalar_challenge.lean"),
+        "--challenge-lean", str(ch1),
         "--solution-lean", str(WORKLOAD_DIR / "dot_product_u16_scalar_solution.lean"),
         "--cas", str(neg_cas), "--root", str(REPO_ROOT),
     ])
-    assert r1.returncode != 0 and not neg_cas.exists(), "SIMD .wasm under wasm_int MUST fail closed!"
-    results["simd_binary_under_wasm_int"] = "REJECTED_0_CAS_LEAKS"
+    results["simd_binary_under_wasm_int"] = assert_rejected_past_sha256(
+        "r1:simd_binary_under_wasm_int",
+        r1,
+        cas_before,
+        EXACT_COMPARATOR_TOKENS,
+    )
 
-    # (2) Relaxed-SIMD opcode (`0xFD 0x80 0x02` = i8x16.relaxed_swizzle) under `wasm_simd128` -> REJECTED!
+    # (2) Relaxed-SIMD opcode (`0xFD 0x80 0x02` = i8x16.relaxed_swizzle) under `wasm_simd128` -> REJECTED past SHA-256 at comparator!
     # Replace 3-byte `0xFD 0xD5 0x01` (i64x2.mul) with 3-byte `0xFD 0x80 0x02` (relaxed SIMD 0x100)
     assert b"\xfd\xd5\x01" in dot_simd_bytes
     relaxed_bytes = dot_simd_bytes.replace(b"\xfd\xd5\x01", b"\xfd\x80\x02", 1)
@@ -627,20 +726,30 @@ def verify_negative_admissions(workdir: Path) -> dict[str, Any]:
         "-o", "/dev/null", str(relaxed_wasm),
     ])
     assert r_wt_rel.returncode != 0, "wasmtime -W relaxed-simd=n must reject relaxed-SIMD opcode"
+    cas_before = snapshot_cas(neg_cas)
+    ch2 = build_mutated_challenge(
+        WORKLOAD_DIR / "dot_product_u16_simd_challenge.lean",
+        relaxed_bytes,
+        workdir / "neg_r2_challenge.lean",
+    )
     r2 = run_cmd([
         str(WRELA_BIN), "admit",
         "--spec", str(SPECS_DIR / "dot_product_u16_simd.wrela"),
         "--bin", str(relaxed_wasm),
         "--target", "wasm_simd128",
         "--cost", "17,34,2,2,1,7,1,0",
-        "--challenge-lean", str(WORKLOAD_DIR / "dot_product_u16_simd_challenge.lean"),
+        "--challenge-lean", str(ch2),
         "--solution-lean", str(WORKLOAD_DIR / "dot_product_u16_simd_solution.lean"),
         "--cas", str(neg_cas), "--root", str(REPO_ROOT),
     ])
-    assert r2.returncode != 0 and not neg_cas.exists(), "Relaxed-SIMD .wasm MUST fail closed!"
-    results["relaxed_simd_opcode_under_wasm_simd128"] = "REJECTED_0_CAS_LEAKS"
+    results["relaxed_simd_opcode_under_wasm_simd128"] = assert_rejected_past_sha256(
+        "r2:relaxed_simd_opcode_under_wasm_simd128",
+        r2,
+        cas_before,
+        EXACT_COMPARATOR_TOKENS,
+    )
 
-    # (3) Bad lane index (`0xFD 0x1D 0x02` = i64x2.extract_lane 2, out of bounds for 2-lane i64x2!) -> REJECTED!
+    # (3) Bad lane index (`0xFD 0x1D 0x02` = i64x2.extract_lane 2, out of bounds for 2-lane i64x2!) -> REJECTED past SHA-256 at comparator!
     assert b"\xfd\x1d\x01" in dot_simd_bytes
     bad_lane_bytes = dot_simd_bytes.replace(b"\xfd\x1d\x01", b"\xfd\x1d\x02", 1)
     bad_lane_wasm = workdir / "neg_bad_lane.wasm"
@@ -650,18 +759,28 @@ def verify_negative_admissions(workdir: Path) -> dict[str, Any]:
         "-o", "/dev/null", str(bad_lane_wasm),
     ])
     assert r_wt_lane.returncode != 0, "wasmtime must reject bad lane index 2 on i64x2.extract_lane"
+    cas_before = snapshot_cas(neg_cas)
+    ch3 = build_mutated_challenge(
+        WORKLOAD_DIR / "dot_product_u16_simd_challenge.lean",
+        bad_lane_bytes,
+        workdir / "neg_r3_challenge.lean",
+    )
     r3 = run_cmd([
         str(WRELA_BIN), "admit",
         "--spec", str(SPECS_DIR / "dot_product_u16_simd.wrela"),
         "--bin", str(bad_lane_wasm),
         "--target", "wasm_simd128",
         "--cost", "17,34,2,2,1,7,1,0",
-        "--challenge-lean", str(WORKLOAD_DIR / "dot_product_u16_simd_challenge.lean"),
+        "--challenge-lean", str(ch3),
         "--solution-lean", str(WORKLOAD_DIR / "dot_product_u16_simd_solution.lean"),
         "--cas", str(neg_cas), "--root", str(REPO_ROOT),
     ])
-    assert r3.returncode != 0 and not neg_cas.exists(), "Bad lane index .wasm MUST fail closed!"
-    results["bad_lane_index_under_wasm_simd128"] = "REJECTED_0_CAS_LEAKS"
+    results["bad_lane_index_under_wasm_simd128"] = assert_rejected_past_sha256(
+        "r3:bad_lane_index_under_wasm_simd128",
+        r3,
+        cas_before,
+        EXACT_COMPARATOR_TOKENS,
+    )
 
     # (4a) Wrong reduction (`i64x2.extract_lane 1` -> `i64x2.extract_lane 0`, valid Wasm SIMD but wrong sum!)
     wrong_red_bytes = dot_simd_bytes.replace(b"\xfd\x1d\x01", b"\xfd\x1d\x00", 1)
@@ -673,18 +792,28 @@ def verify_negative_admissions(workdir: Path) -> dict[str, Any]:
         workdir / "neg_wrong_red_harness.wasm", enable_simd=True,
     )
     assert not wt_ok, "wrong-reduction mutant must disagree with true dot product 17"
+    cas_before = snapshot_cas(neg_cas)
+    ch4a = build_mutated_challenge(
+        WORKLOAD_DIR / "dot_product_u16_simd_challenge.lean",
+        wrong_red_bytes,
+        workdir / "neg_r4a_challenge.lean",
+    )
     r4a = run_cmd([
         str(WRELA_BIN), "admit",
         "--spec", str(SPECS_DIR / "dot_product_u16_simd.wrela"),
         "--bin", str(wrong_red_wasm),
         "--target", "wasm_simd128",
         "--cost", "17,34,2,2,1,7,1,0",
-        "--challenge-lean", str(WORKLOAD_DIR / "dot_product_u16_simd_challenge.lean"),
+        "--challenge-lean", str(ch4a),
         "--solution-lean", str(WORKLOAD_DIR / "dot_product_u16_simd_solution.lean"),
         "--cas", str(neg_cas), "--root", str(REPO_ROOT),
     ])
-    assert r4a.returncode != 0 and not neg_cas.exists(), "Wrong-reduction SIMD .wasm MUST fail closed!"
-    results["wrong_reduction_under_wasm_simd128"] = "REJECTED_0_CAS_LEAKS"
+    results["wrong_reduction_under_wasm_simd128"] = assert_rejected_past_sha256(
+        "r4a:wrong_reduction_under_wasm_simd128",
+        r4a,
+        cas_before,
+        EXACT_COMPARATOR_TOKENS,
+    )
 
     # (4b) Reordered output (`mask_simd`: swap i32x4.extract_lane 0 & 1 so output lanes [0,1] are swapped!)
     pat0 = b"\xfd\x1b\x00\x41\x01\x71"
@@ -700,23 +829,30 @@ def verify_negative_admissions(workdir: Path) -> dict[str, Any]:
         workdir / "neg_reordered_harness.wasm", enable_simd=True,
     )
     assert not wt_ok_m, "reordered-output mutant must disagree with true ordered mask output"
+    cas_before = snapshot_cas(neg_cas)
+    ch4b = build_mutated_challenge(
+        WORKLOAD_DIR / "feature_mask_batch_u32_simd_challenge.lean",
+        reordered_bytes,
+        workdir / "neg_r4b_challenge.lean",
+    )
     r4b = run_cmd([
         str(WRELA_BIN), "admit",
         "--spec", str(SPECS_DIR / "feature_mask_batch_u32_simd.wrela"),
         "--bin", str(reordered_wasm),
         "--target", "wasm_simd128",
         "--cost", "19,64,2,3,1,11,0,0",
-        "--challenge-lean", str(WORKLOAD_DIR / "feature_mask_batch_u32_simd_challenge.lean"),
+        "--challenge-lean", str(ch4b),
         "--solution-lean", str(WORKLOAD_DIR / "feature_mask_batch_u32_simd_solution.lean"),
         "--cas", str(neg_cas), "--root", str(REPO_ROOT),
     ])
-    assert r4b.returncode != 0 and not neg_cas.exists(), "Reordered-output SIMD .wasm MUST fail closed!"
-    results["reordered_output_under_wasm_simd128"] = "REJECTED_0_CAS_LEAKS"
+    results["reordered_output_under_wasm_simd128"] = assert_rejected_past_sha256(
+        "r4b:reordered_output_under_wasm_simd128",
+        r4b,
+        cas_before,
+        EXACT_COMPARATOR_TOKENS,
+    )
 
     # (5) Verify EXACT Lean Tier 0B decoder/validator rejection variants for #1, #2, #3!
-    def lean_byte_lit(bs: bytes) -> str:
-        return "[" + ", ".join(f"0x{b:02x}" for b in bs) + "]"
-
     lean_neg = workdir / "CheckLeanSimdNegatives.lean"
     lean_neg.write_text(
         f"""import WrelaTargets.Isa.WasmTarget
@@ -1003,8 +1139,10 @@ def run_all_admission_gates(workdir: Path, shared_olean_dir: Path | None = None)
     assert mask_scalar["target_id"] != mask_simd["target_id"]
     assert dot_scalar["target_cone_id"] != dot_simd["target_cone_id"]
     assert mask_scalar["target_cone_id"] != mask_simd["target_cone_id"]
+    assert "WrelaTargets.Isa.WasmSeqTarget" in dot_simd["target_modules"]
     assert "WrelaTargets.Isa.WasmSimd" in dot_simd["target_modules"]
     assert "WrelaTargets.Isa.WasmSimdTarget" in dot_simd["target_modules"]
+    assert "WrelaTargets.Isa.WasmSeqTarget" in mask_simd["target_modules"]
     assert "WrelaTargets.Isa.WasmSimd" in mask_simd["target_modules"]
     assert "WrelaTargets.Isa.WasmSimdTarget" in mask_simd["target_modules"]
 
@@ -1074,7 +1212,7 @@ def run_all_admission_gates(workdir: Path, shared_olean_dir: Path | None = None)
         }
 
     # 7. Live negative admission gates (0 `.cas/` leaks)
-    neg_admissions = verify_negative_admissions(workdir)
+    neg_admissions = verify_negative_admissions(workdir, cas_dir)
 
     # 8. Live Target-Isolation Gate (RV64 + scalar wasm_int unaffected when WasmSimd.lean changes)
     isolation = verify_target_isolation_gate(

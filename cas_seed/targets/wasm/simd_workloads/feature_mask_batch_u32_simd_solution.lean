@@ -254,13 +254,16 @@ private theorem mask_simd_run_from_prepared (initMem : WasmMem) (req : List UInt
 
 theorem candidate_total_correct :
   WrelaTargets.Isa.WasmSimdTarget.TotalCorrectWasmSimdCanon canonicalBehavior canonicalDeploy candidateContract candidateBytes candidateCostBound 0 64 (some [0xdc, 0xa2, 0xd4, 0xa8, 0x40, 0x71, 0x4e, 0x43, 0x10, 0x4a, 0xc2, 0xc4, 0xac, 0x4f, 0x4b, 0xe9, 0x4b, 0x04, 0x71, 0xa5, 0xeb, 0xbd, 0x0d, 0xe8, 0xe9, 0x3b, 0xcc, 0x4c, 0xe3, 0xd0, 0x75, 0x90]) := by
-  refine ⟨[0xdc, 0xa2, 0xd4, 0xa8, 0x40, 0x71, 0x4e, 0x43, 0x10, 0x4a, 0xc2, 0xc4, 0xac, 0x4f, 0x4b, 0xe9, 0x4b, 0x04, 0x71, 0xa5, 0xeb, 0xbd, 0x0d, 0xe8, 0xe9, 0x3b, 0xcc, 0x4c, 0xe3, 0xd0, 0x75, 0x90], rfl, rfl, rfl, { mod := maskSimdFrameMod }, mask_simd_validate_ok, rfl, rfl, ?_, by omega, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨[0xdc, 0xa2, 0xd4, 0xa8, 0x40, 0x71, 0x4e, 0x43, 0x10, 0x4a, 0xc2, 0xc4, 0xac, 0x4f, 0x4b, 0xe9, 0x4b, 0x04, 0x71, 0xa5, 0xeb, 0xbd, 0x0d, 0xe8, 0xe9, 0x3b, 0xcc, 0x4c, 0xe3, 0xd0, 0x75, 0x90], rfl, rfl, rfl, { mod := maskSimdFrameMod }, mask_simd_validate_ok, rfl, rfl, ?_, by omega, by decide, ?_, ?_, ?_, ?_, by decide, rfl, by decide, ?_, ?_⟩
   · simp [candidateCostBound, WrelaCore.Constitution.CostBound.valid, WrelaCore.Constitution.AxisBound.valid]
   · intro kv hkv; cases hkv
   · intro pm hpm
     simp at hpm
     rcases hpm with rfl | rfl <;> rfl
   · rfl
+  · intro pm hpm
+    simp at hpm
+    rcases hpm with rfl | rfl <;> rfl
   · intro argVals inputBytes entropyBytes initMem hEnc _hInLen _hPages hSz hEnt _hDom
     obtain ⟨req, avail, hArgs, hLe, hInEq⟩ := unpack_mask_pure_args argVals inputBytes hEnc
     subst hArgs hInEq
@@ -313,7 +316,7 @@ theorem candidate_total_correct :
 
 theorem candidate_budget_ok :
   WrelaTargets.Isa.WasmSimdTarget.WithinBudgetWasmSimdCanon canonicalBehavior canonicalDeploy candidateContract candidateCostBound 0 64 := by
-  refine ⟨rfl, rfl, rfl, rfl, standardPrivateLayout_valid, by decide, ?_, by omega, by decide, by decide, trivial, ?_, ?_, ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, standardPrivateLayout_valid, by decide, ?_, by omega, by decide, by decide, by decide, trivial, ?_, ?_, ?_⟩
   · simp [candidateCostBound, WrelaCore.Constitution.CostBound.valid, WrelaCore.Constitution.AxisBound.valid]
   · simp [wasmSimdCostWithinBound, wasmSimdCostToCoreCostVec, WrelaCore.Isa.Rv64.CostVec.le,
           WrelaCore.Constitution.CostBound.eval, WrelaCore.Constitution.AxisBound.eval,
