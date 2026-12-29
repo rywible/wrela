@@ -19,6 +19,8 @@ import WrelaCI.BoundedValuesTests
 import WrelaCI.TargetMachineTests
 import WrelaCI.WasmTargetTests
 import WrelaCI.ResidentDeltaTests
+import WrelaCI.ClockMonitorTests
+import WrelaCI.ParallelPlanTests
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -38,12 +40,17 @@ import WrelaTargets.Isa.HybridOde
 import WrelaTargets.Isa.Spiking
 import WrelaTargets.Isa.Quantum
 import WrelaTargets.Isa.Wasm
+import WrelaTargets.Isa.WasmSeqTarget
+import WrelaTargets.Isa.WasmSimd
+import WrelaTargets.Isa.WasmSimdTarget
 import WrelaTargets.Devices.Uart16550
 import WrelaTargets.Devices.VirtioBlk
 import WrelaTargets.Devices.Nvme
 import WrelaTargets.Devices.ITree
 import WrelaTargets.Domains.Reversible
 import WrelaTargets.Domains.PopulationCrn
+import WrelaTargets.Domains.ClockMonitor
+import WrelaTargets.Domains.ParallelPlan
 
 namespace WrelaCI.All
 
@@ -282,7 +289,53 @@ theorem wrela_all_sanity_check :
     -- 18. `wasm_int` Private-ABI Target, Fixed Frame Adapter & TargetMachine Suite
     WrelaCI.WasmTargetTests.WasmTargetSanityProp ∧
     -- 19. Resident State, Validated Delta Log, Compaction & Secret Isolation Suite
-    WrelaCI.ResidentDeltaTests.ResidentDeltaSanityProp :=
+    WrelaCI.ResidentDeltaTests.ResidentDeltaSanityProp ∧
+    -- 20. Durable Clock/Epoch & Bounded Temporal Monitor Positive + Negative Suite
+    WrelaCI.ClockMonitorTests.ClockMonitorSanityProp ∧
+    -- 21. Multicore Execution Plan Composition Positive + Negative Suite
+    WrelaCI.ParallelPlanTests.ParallelPlanSanityProp ∧
+    -- 22. `wasm_simd128` Conservative Extension (Embed, Lanes, Round-Trip, Obs, Cost)
+    ((∀ m : WrelaTargets.Isa.Wasm.WasmModule,
+        WrelaTargets.Isa.WasmSimd.encodeSimdModule (WrelaTargets.Isa.WasmSimd.embedScalar m) =
+          WrelaTargets.Isa.Wasm.encodeModule m) ∧
+     (∀ m, m.Encodable →
+        WrelaTargets.Isa.WasmSimd.decodeSimdModule (WrelaTargets.Isa.WasmSimd.encodeSimdModule m) = .ok m) ∧
+     (∀ mem ea v, ea + 16 ≤ mem.byteLen →
+        ∃ mem', WrelaTargets.Isa.WasmSimd.writeV128 mem ea v = .ok mem' ∧
+                WrelaTargets.Isa.WasmSimd.readV128 mem' ea = .ok v) ∧
+     (∀ m name args mem fuel,
+        WrelaTargets.Isa.WasmSimd.eraseSimdObs
+          (WrelaTargets.Isa.WasmSimd.execSimdModuleObs m name args mem fuel) =
+          WrelaTargets.Isa.WasmSimd.execSimdModule m name args mem fuel) ∧
+     (∀ m fuel (st : WrelaTargets.Isa.WasmSimd.ExecStateSimd) obs,
+        st.cost.le (WrelaTargets.Isa.WasmSimd.runSimdObsAux m fuel st obs).finalCost) ∧
+     (WrelaTargets.Isa.WasmSimdTarget.WasmSimdExecProfile.wasm_simd128_private.features.hasSimd128 = true ∧
+      WrelaTargets.Isa.WasmSimdTarget.WasmSimdExecProfile.wasm_simd128_private.features.relaxedSimdAllowed = false ∧
+      WrelaTargets.Isa.WasmSimdTarget.WasmSimdExecProfile.wasm_simd128_private.features.sharedMemoryAllowed = false ∧
+      WrelaTargets.Isa.WasmSimdTarget.WasmSimdExecProfile.wasm_simd128_private.features.floatOpsAllowed = false ∧
+      WrelaTargets.Isa.WasmSimdTarget.WasmSimdExecProfile.wasm_simd128_private.features.v128ExportAllowed = false) ∧
+     (∀ c : WrelaTargets.Isa.WasmSimdTarget.WasmSimdAppContract,
+        (hLay : c.layout = WrelaTargets.Isa.WasmTarget.standardPrivateLayout) →
+        let tm := WrelaTargets.Isa.WasmSimdTarget.standardWasmSimdTargetMachine c hLay
+        (∀ s, tm.sem.runFuel 1 s = tm.sem.step s) ∧
+        (∀ f, tm.abi.validLogicalIn f → (tm.abi.encodeIn f).isSome = true) ∧
+        (∀ r, tm.abi.validLogicalOut r → (tm.abi.encodeOut r).isSome = true) ∧
+        (∀ s, tm.abi.validLogicalState s → (tm.abi.encodeCheckpoint s).isSome = true) ∧
+        (∀ k prog inp, tm.obs.eraseObs (tm.obs.execFuelObs k prog inp) = tm.sem.execFuel k prog inp)) ∧
+     (∀ sc m (_hm : m.Encodable) dig vm,
+        WrelaTargets.Isa.WasmTarget.validatePrivateApp sc (WrelaTargets.Isa.Wasm.encodeModule m) dig = .ok vm →
+        vm.mod = m ∧
+        WrelaTargets.Isa.WasmSimdTarget.validatePrivateSimdApp
+          (WrelaTargets.Isa.WasmSimdTarget.liftScalarContract sc) (WrelaTargets.Isa.Wasm.encodeModule m) dig =
+          .ok { mod := WrelaTargets.Isa.WasmSimd.embedScalar m } ∧
+        (∀ args mem fuel,
+          WrelaTargets.Isa.WasmSimd.execSimdModuleObs (WrelaTargets.Isa.WasmSimd.embedScalar m) sc.entryName args mem fuel =
+            WrelaTargets.Isa.WasmSimd.liftExecOutcomeObs (WrelaTargets.Isa.Wasm.execModuleObs m sc.entryName args mem fuel) ∧
+          WrelaTargets.Isa.WasmSimd.execSimdModule (WrelaTargets.Isa.WasmSimd.embedScalar m) sc.entryName args mem fuel =
+            WrelaTargets.Isa.WasmSimd.liftExecOutcome (WrelaTargets.Isa.Wasm.execModule m sc.entryName args mem fuel))) ∧
+     (∀ v, v < 65536 → ∀ rest,
+        WrelaTargets.Isa.WasmSeqTarget.decodeU16LE (WrelaTargets.Isa.WasmSeqTarget.encodeU16LE v ++ rest) =
+          .ok (v, rest))) :=
   ⟨ WrelaCore.Isa.Rv64.decode_encode
   , WrelaCore.Semantics.evalPredBool_eq_true_iff
   , WrelaCore.Constitution.wrelaDefaults_core_enforced
@@ -329,6 +382,17 @@ theorem wrela_all_sanity_check :
     , WrelaTargets.Isa.Wasm.cost_monotone ⟩
   , WrelaCI.WasmTargetTests.wasm_target_sanity_check
   , WrelaCI.ResidentDeltaTests.resident_delta_sanity_check
+  , WrelaCI.ClockMonitorTests.clock_monitor_sanity_check
+  , WrelaCI.ParallelPlanTests.parallel_plan_sanity_check
+  , ⟨ WrelaTargets.Isa.WasmSimd.encodeSimdModule_embedScalar
+    , WrelaTargets.Isa.WasmSimd.decodeSimdModule_encodeSimdModule
+    , WrelaTargets.Isa.WasmSimd.readV128_writeV128
+    , WrelaTargets.Isa.WasmSimd.eraseObs_execSimdModuleObs_eq_execSimdModule
+    , WrelaTargets.Isa.WasmSimd.simd_cost_monotone
+    , WrelaTargets.Isa.WasmSimdTarget.wasmSimd128_profile_feature_contract
+    , WrelaTargets.Isa.WasmSimdTarget.standardWasmSimdTargetMachine_laws
+    , WrelaTargets.Isa.WasmSimdTarget.wasmSimd_conservative_over_scalar
+    , WrelaTargets.Isa.WasmSeqTarget.decodeU16LE_encodeU16LE ⟩
   ⟩
 
 /-- Dedicated `wasm_int` sanity theorem bundling Tier 0B Wasm laws for `#print axioms`. -/
@@ -415,6 +479,141 @@ theorem wasm_sanity_check :
   , WrelaTargets.Isa.Wasm.cost_monotone
   , WrelaTargets.Isa.Wasm.cost_add_assoc
   , WrelaTargets.Isa.Wasm.cost_zero_left
+  ⟩
+
+/-- Dedicated `wasm_simd128` sanity theorem bundling Tier 0B integer SIMD
+    conservative-extension, lane/bitwise, encoding/rejection, observation, fuel, and
+    cost laws for `#print axioms`. -/
+theorem wasm_simd_sanity_check :
+    -- 1. Conservative scalar extension (encoding, decode, validation, obs+erased exec)
+    (∀ m : WrelaTargets.Isa.Wasm.WasmModule,
+      WrelaTargets.Isa.WasmSimd.encodeSimdModule (WrelaTargets.Isa.WasmSimd.embedScalar m) =
+        WrelaTargets.Isa.Wasm.encodeModule m ∧
+      (m.Encodable →
+        WrelaTargets.Isa.WasmSimd.decodeSimdModule (WrelaTargets.Isa.Wasm.encodeModule m) =
+          .ok (WrelaTargets.Isa.WasmSimd.embedScalar m)) ∧
+      (∀ vm, WrelaTargets.Isa.Wasm.validateModule m = .ok vm →
+        WrelaTargets.Isa.WasmSimd.validateSimdModule (WrelaTargets.Isa.WasmSimd.embedScalar m) =
+          .ok { mod := WrelaTargets.Isa.WasmSimd.embedScalar m }) ∧
+      (∀ name args mem fuel,
+        WrelaTargets.Isa.WasmSimd.execSimdModuleObs (WrelaTargets.Isa.WasmSimd.embedScalar m) name args mem fuel =
+          WrelaTargets.Isa.WasmSimd.liftExecOutcomeObs (WrelaTargets.Isa.Wasm.execModuleObs m name args mem fuel) ∧
+        WrelaTargets.Isa.WasmSimd.execSimdModule (WrelaTargets.Isa.WasmSimd.embedScalar m) name args mem fuel =
+          WrelaTargets.Isa.WasmSimd.liftExecOutcome (WrelaTargets.Isa.Wasm.execModule m name args mem fuel))) ∧
+    -- 2. Lane & bitwise algebraic laws + 16-byte little-endian memory round-trip
+    (∀ x l, l < 2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2Splat x) l = x) ∧
+    (∀ v l x, l < 2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2ReplaceLane v l x) l = x) ∧
+    (∀ v l1 l2 x, l1 < 2 → l2 < 2 → l1 ≠ l2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2ReplaceLane v l1 x) l2 =
+        WrelaTargets.Isa.WasmSimd.extractLaneI64x2 v l2) ∧
+    (∀ a b l, l < 2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2Add a b) l =
+        WrelaTargets.Isa.WasmSimd.extractLaneI64x2 a l + WrelaTargets.Isa.WasmSimd.extractLaneI64x2 b l) ∧
+    (∀ a b l, l < 2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2Sub a b) l =
+        WrelaTargets.Isa.WasmSimd.extractLaneI64x2 a l - WrelaTargets.Isa.WasmSimd.extractLaneI64x2 b l) ∧
+    (∀ a b l, l < 2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2Mul a b) l =
+        WrelaTargets.Isa.WasmSimd.extractLaneI64x2 a l * WrelaTargets.Isa.WasmSimd.extractLaneI64x2 b l) ∧
+    (∀ a s l, l < 2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2Shl a s) l =
+        BitVec.shiftLeft (WrelaTargets.Isa.WasmSimd.extractLaneI64x2 a l) (s.toNat % 64)) ∧
+    (∀ a s l, l < 2 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI64x2 (WrelaTargets.Isa.WasmSimd.i64x2ShrU a s) l =
+        BitVec.ushiftRight (WrelaTargets.Isa.WasmSimd.extractLaneI64x2 a l) (s.toNat % 64)) ∧
+    (∀ a b l, l < 4 →
+      WrelaTargets.Isa.WasmSimd.extractLaneI32x4 (WrelaTargets.Isa.WasmSimd.i32x4Eq a b) l =
+        if WrelaTargets.Isa.WasmSimd.extractLaneI32x4 a l == WrelaTargets.Isa.WasmSimd.extractLaneI32x4 b l
+        then 0xFFFFFFFF#32 else 0x00000000#32) ∧
+    (∀ a b, WrelaTargets.Isa.WasmSimd.v128AndNot a b =
+      WrelaTargets.Isa.WasmSimd.v128And a (WrelaTargets.Isa.WasmSimd.v128Not b)) ∧
+    (∀ mem ea v, ea + 16 ≤ mem.byteLen →
+      ∃ mem', WrelaTargets.Isa.WasmSimd.writeV128 mem ea v = .ok mem' ∧
+              WrelaTargets.Isa.WasmSimd.readV128 mem' ea = .ok v) ∧
+    -- 3. Canonical encoding round-trip & strict rejection laws
+    (∀ m, m.Encodable →
+      WrelaTargets.Isa.WasmSimd.decodeSimdModule (WrelaTargets.Isa.WasmSimd.encodeSimdModule m) = .ok m) ∧
+    (∀ lane rest, lane.toNat ≥ 4 →
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD (0x1B :: lane :: rest) =
+        .error (.invalidLaneIndex lane.toNat 4)) ∧
+    (∀ lane rest, lane.toNat ≥ 2 →
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD (0x1D :: lane :: rest) =
+        .error (.invalidLaneIndex lane.toNat 2) ∧
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD (0x1E :: lane :: rest) =
+        .error (.invalidLaneIndex lane.toNat 2)) ∧
+    (∀ subOp rest, 256 ≤ subOp → subOp < 2 ^ 32 →
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD
+        (WrelaTargets.Isa.Wasm.encodeU32Leb subOp ++ rest) =
+        .error (.relaxedSimdForbidden subOp)) ∧
+    (∀ rest,
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD
+        (WrelaTargets.Isa.Wasm.encodeU32Leb 0xE4 ++ rest) = .error (.floatSimdForbidden 0xE4) ∧
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD
+        (WrelaTargets.Isa.Wasm.encodeU32Leb 0xF0 ++ rest) = .error (.floatSimdForbidden 0xF0) ∧
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD
+        (WrelaTargets.Isa.Wasm.encodeU32Leb 0x13 ++ rest) = .error (.floatSimdForbidden 0x13) ∧
+      WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD
+        (WrelaTargets.Isa.Wasm.encodeU32Leb 0x14 ++ rest) = .error (.floatSimdForbidden 0x14) ∧
+      (∀ subOp, subOp < 256 → WrelaTargets.Isa.WasmSimd.isFloatSimdSubOp subOp = true →
+        WrelaTargets.Isa.WasmSimd.decodeSimpleInstrSimd 0xFD
+          (WrelaTargets.Isa.Wasm.encodeU32Leb subOp ++ rest) = .error (.floatSimdForbidden subOp))) ∧
+    (∀ m e idx fty, e.desc = .func idx → idx < m.funcs.length →
+      WrelaTargets.Isa.WasmSimd.funcTypeOfSimd? m idx = some fty →
+      fty.isHostAbiScalar = false →
+      WrelaTargets.Isa.WasmSimd.validateExportSimd m e = .error (.exportUsesV128 e.name)) ∧
+    (∀ (mem : WrelaTargets.Isa.Wasm.WasmMem) (addr : BitVec 32) (ma : WrelaTargets.Isa.Wasm.MemArg),
+      mem.byteLen < addr.toNat + ma.offset + 16 →
+      WrelaTargets.Isa.WasmSimd.readV128 mem (addr.toNat + ma.offset) = .error .memOutOfBounds) ∧
+    (∀ (mem : WrelaTargets.Isa.Wasm.WasmMem) (addr : BitVec 32) (ma : WrelaTargets.Isa.Wasm.MemArg) (v : BitVec 128),
+      mem.byteLen < addr.toNat + ma.offset + 16 →
+      WrelaTargets.Isa.WasmSimd.writeV128 mem (addr.toNat + ma.offset) v = .error .memOutOfBounds) ∧
+    -- 4. Observation erasure, independence, fuel monotonicity, cost monotonicity
+    (∀ m name args mem fuel,
+      WrelaTargets.Isa.WasmSimd.eraseSimdObs
+        (WrelaTargets.Isa.WasmSimd.execSimdModuleObs m name args mem fuel) =
+        WrelaTargets.Isa.WasmSimd.execSimdModule m name args mem fuel) ∧
+    (∀ m fuel st obs1 obs2,
+      WrelaTargets.Isa.WasmSimd.eraseSimdObs (WrelaTargets.Isa.WasmSimd.runSimdObsAux m fuel st obs1) =
+        WrelaTargets.Isa.WasmSimd.eraseSimdObs (WrelaTargets.Isa.WasmSimd.runSimdObsAux m fuel st obs2)) ∧
+    (∀ m name args mem k k', k ≤ k' →
+      (∀ vals mem' cost,
+        WrelaTargets.Isa.WasmSimd.execSimdModule m name args mem k = .ok vals mem' cost →
+        WrelaTargets.Isa.WasmSimd.execSimdModule m name args mem k' = .ok vals mem' cost) ∧
+      (∀ kind mem' cost,
+        WrelaTargets.Isa.WasmSimd.execSimdModule m name args mem k = .trap kind mem' cost →
+        WrelaTargets.Isa.WasmSimd.execSimdModule m name args mem k' = .trap kind mem' cost)) ∧
+    (∀ m fuel (st : WrelaTargets.Isa.WasmSimd.ExecStateSimd) obs,
+      st.cost.le (WrelaTargets.Isa.WasmSimd.runSimdObsAux m fuel st obs).finalCost) ∧
+    (∀ a b c : WrelaTargets.Isa.WasmSimd.WasmSimdCostVec, (a.add b).add c = a.add (b.add c)) ∧
+    (∀ c : WrelaTargets.Isa.WasmSimd.WasmSimdCostVec, WrelaTargets.Isa.WasmSimd.WasmSimdCostVec.zero.add c = c) :=
+  ⟨ WrelaTargets.Isa.WasmSimd.conservative_scalar_embed
+  , WrelaTargets.Isa.WasmSimd.i64x2_extract_splat
+  , WrelaTargets.Isa.WasmSimd.i64x2_extract_replace_same
+  , WrelaTargets.Isa.WasmSimd.i64x2_extract_replace_other
+  , WrelaTargets.Isa.WasmSimd.i64x2_add_lanes
+  , WrelaTargets.Isa.WasmSimd.i64x2_sub_lanes
+  , WrelaTargets.Isa.WasmSimd.i64x2_mul_lanes
+  , WrelaTargets.Isa.WasmSimd.i64x2_shl_lanes
+  , WrelaTargets.Isa.WasmSimd.i64x2_shr_u_lanes
+  , WrelaTargets.Isa.WasmSimd.i32x4_eq_lanes
+  , WrelaTargets.Isa.WasmSimd.v128_andnot_def
+  , WrelaTargets.Isa.WasmSimd.readV128_writeV128
+  , WrelaTargets.Isa.WasmSimd.decodeSimdModule_encodeSimdModule
+  , WrelaTargets.Isa.WasmSimd.decodeSimd_rejects_bad_lane_i32x4
+  , WrelaTargets.Isa.WasmSimd.decodeSimd_rejects_bad_lane_i64x2
+  , WrelaTargets.Isa.WasmSimd.decodeSimd_rejects_relaxed_simd
+  , WrelaTargets.Isa.WasmSimd.decodeSimd_rejects_float_simd
+  , WrelaTargets.Isa.WasmSimd.validateSimd_rejects_v128_export
+  , WrelaTargets.Isa.WasmSimd.execSimd_v128_oob_load_traps
+  , WrelaTargets.Isa.WasmSimd.execSimd_v128_oob_store_traps
+  , WrelaTargets.Isa.WasmSimd.eraseObs_execSimdModuleObs_eq_execSimdModule
+  , WrelaTargets.Isa.WasmSimd.runSimdObsAux_obs_independent
+  , fun m name args mem _ _ hle => WrelaTargets.Isa.WasmSimd.execSimdModule_fuel_mono m name args mem hle
+  , WrelaTargets.Isa.WasmSimd.simd_cost_monotone
+  , WrelaTargets.Isa.WasmSimd.simd_cost_add_assoc
+  , WrelaTargets.Isa.WasmSimd.simd_cost_zero_left
   ⟩
 
 end WrelaCI.All

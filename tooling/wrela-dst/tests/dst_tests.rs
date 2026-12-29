@@ -269,6 +269,7 @@ fn dst_reproducible_seeded_replay_with_faults_and_crash_recovery() {
         crash_rate: 35,
         init_state: Some(vec![100, 100, 100, 100]),
         allow_budget_mismatch: false,
+        ..DstConfig::default()
     };
 
     let r1 = run_dst(&checked, &cas, kid, &cfg).expect("first DST run must succeed");
@@ -357,6 +358,7 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
             crash_rate: 80,
             init_state: None,
             allow_budget_mismatch: false,
+            ..DstConfig::default()
         },
     )
     .expect("ephemeral bal resetting on crash must NOT cause false-positive sum drift");
@@ -387,6 +389,7 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
             crash_rate: 0,
             init_state: None,
             allow_budget_mismatch: false,
+            ..DstConfig::default()
         },
     )
     .expect_err("DST must catch real lowered invariant violation tokens=11 > 10");
@@ -466,6 +469,7 @@ fn audit_m7_l10_real_lowered_invariants_ephemeral_bal_and_splitmix_u64_max() {
             crash_rate: 50,
             init_state: Some(vec![0, 100, 500]),
             allow_budget_mismatch: false,
+            ..DstConfig::default()
         },
     )
     .expect("compose with bal[1]==500 must NOT trip hardcoded gateway invariant");

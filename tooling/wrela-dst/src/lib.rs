@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use wrela_admit::cas::CasStore;
+use wrela_admit::cas::{CasStore, ExecutionPlanId, HostCapabilities, SelectionConstraints};
 use wrela_admit::elf::{
     ElfMode, VerifiedRunOutput, read_program_file, run_verified_binary_for_profile,
 };
@@ -29,10 +29,19 @@ use wrela_spec::{
 };
 
 pub mod cli;
+pub mod clock_dst;
 pub mod cluster;
 pub mod compare;
 pub mod extern_sim;
 pub mod rv64_cost;
+
+pub use crate::clock_dst::{
+    CLOCK_REPLAY_PROJECTION_DOMAIN, ClockFaultProfile, ClockPersistenceOverhead, ClockReplayConfig,
+    ClockReplayTarget, DualTargetClockReplayReport, HostMigrationClockReport, MemorySamplePoint,
+    SingleTargetClockReplayReport, cmd_dst_clock_replay, run_host_migration_clock_replay,
+    run_paired_dual_target_clock_replay, run_single_target_clock_replay,
+    runtime_meta_from_checked_spec,
+};
 
 pub use crate::cluster::{
     ActiveClusterTarget, ClusterDstConfig, ClusterDstReport, ClusterNodeBackend,
@@ -116,6 +125,8 @@ pub struct DstConfig {
     pub crash_rate: u8,
     pub init_state: Option<Vec<u64>>,
     pub allow_budget_mismatch: bool,
+    pub workers: wrela_serve_core::WorkerCountPolicy,
+    pub execution_plan_id: Option<ExecutionPlanId>,
 }
 
 impl Default for DstConfig {
@@ -129,6 +140,8 @@ impl Default for DstConfig {
             crash_rate: 15,
             init_state: None,
             allow_budget_mismatch: false,
+            workers: wrela_serve_core::WorkerCountPolicy::One,
+            execution_plan_id: None,
         }
     }
 }
@@ -579,8 +592,36 @@ fn run_dst_with_repo_root(
         }
     }
 
-    let verified = cas
-        .resolve_verified_app_binary(
+    let verified = if config.execution_plan_id.is_some()
+        || !matches!(config.workers, wrela_serve_core::WorkerCountPolicy::One)
+    {
+        let requested_workers = match config.workers {
+            wrela_serve_core::WorkerCountPolicy::One
+            | wrela_serve_core::WorkerCountPolicy::Auto => None,
+            wrela_serve_core::WorkerCountPolicy::Fixed(n) if n > 1 => Some(n),
+            wrela_serve_core::WorkerCountPolicy::Fixed(_) => None,
+        };
+        let constraints = SelectionConstraints {
+            execution_plan_id: config.execution_plan_id,
+            requested_workers,
+            ..SelectionConstraints::default()
+        };
+        let rv64_caps = HostCapabilities::rv64_default();
+        cas.select_and_load_verified_executable(
+            to_admit_behavior_id(checked.behavior_id),
+            &constraints,
+            Some(&rv64_caps),
+            kernel_id,
+            repo_root,
+        )
+        .map_err(|e| {
+            format!(
+                "failed to load verified binary for '{}': {e}",
+                checked.name()
+            )
+        })?
+    } else {
+        cas.resolve_verified_app_binary(
             to_admit_behavior_id(checked.behavior_id),
             None,
             kernel_id,
@@ -591,7 +632,12 @@ fn run_dst_with_repo_root(
                 "failed to load verified binary for '{}': {e}",
                 checked.name()
             )
-        })?;
+        })?
+    };
+    let _effective_workers = config
+        .workers
+        .resolve_for_plan(&verified.execution_plan, None)
+        .map_err(|e| format!("worker policy rejected for '{}': {e}", checked.name()))?;
 
     if !config.allow_budget_mismatch
         && verified.receipt.body.deploy_id != Some(to_admit_deploy_id(checked.deploy_id))
@@ -834,6 +880,9 @@ fn run_dst_with_repo_root(
 /// - v4 Multi-node Cluster DST (`--cluster --nodes <N> --faulty <f> --ticks <T> ...`)
 /// - v3 Fault-injecting external Postgres/RabbitMQ simulator (`--extern-sim --bin <worker.bin> ...`)
 pub fn cmd_dst(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--clock-replay") {
+        return cmd_dst_clock_replay(args);
+    }
     if args.iter().any(|a| a == "--cluster") {
         return cmd_dst_cluster(args);
     }
@@ -855,6 +904,8 @@ fn cmd_dst_single_node(args: &[String]) -> Result<(), String> {
             "--dup-rate",
             "--reorder-rate",
             "--crash-rate",
+            "--workers",
+            "--execution-plan-id",
             "--cas",
             "--root",
         ],
@@ -878,6 +929,15 @@ fn cmd_dst_single_node(args: &[String]) -> Result<(), String> {
         None => None,
     };
     cfg.allow_budget_mismatch = f.flag_bool("--allow-budget-mismatch");
+    if let Some(raw_w) = f.flag_str("--workers") {
+        cfg.workers = wrela_serve_core::WorkerCountPolicy::parse(raw_w)?;
+    }
+    if let Some(raw_ep) = f.flag_str("--execution-plan-id") {
+        cfg.execution_plan_id = Some(
+            ExecutionPlanId::from_hex(raw_ep)
+                .map_err(|e| format!("invalid --execution-plan-id '{raw_ep}': {e}"))?,
+        );
+    }
 
     let report = run_dst_with_repo_root(&checked, &cas, kernel_id, &cfg, Some(&root))?;
 

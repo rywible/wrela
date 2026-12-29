@@ -19,7 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{env, fmt};
 
-use wrela_admit::cas::CasStore;
+use wrela_admit::cas::{CasStore, RegisteredTargetKind, TargetDescriptor};
 use wrela_admit::elf::EffectRecord;
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_admit::sha256::Digest;
@@ -41,6 +41,8 @@ pub const WASM_MAX_EFFECT_BYTES: usize = 16_384;
 pub const WASM_EFFECT_RECORD_BYTES: usize = 32;
 pub const DEFAULT_WASM_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 pub const WASM_SANDBOX_POLICY_LABEL: &str = "bwrap+seccomp-bpf+wasmtime-private-preload";
+pub const WASM_SIMD_SANDBOX_POLICY_LABEL: &str =
+    "bwrap+seccomp-bpf+wasmtime-simd128-private-preload";
 const ENGINE_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_VERSION_OUTPUT_BYTES: u64 = 4096;
 
@@ -130,6 +132,9 @@ pub struct WasmLaunchConfig {
     pub wasmtime_bin: Option<PathBuf>,
     pub bwrap_bin: Option<PathBuf>,
     pub call_timeout: Duration,
+    /// Host SIMD128 capability gate. When `false`, any mandatory `wasm_simd128` launch
+    /// fails closed before spawning Wasmtime.
+    pub host_supports_simd128: bool,
 }
 
 impl Default for WasmLaunchConfig {
@@ -139,6 +144,7 @@ impl Default for WasmLaunchConfig {
             wasmtime_bin: None,
             bwrap_bin: None,
             call_timeout: DEFAULT_WASM_CALL_TIMEOUT,
+            host_supports_simd128: true,
         }
     }
 }
@@ -148,6 +154,7 @@ impl Default for WasmLaunchConfig {
 pub enum WasmRunnerError {
     AdapterVerificationFailed(String),
     MissingEngine(String),
+    UnsupportedFeature(String),
     UnsupportedHostArch(String),
     FrameBoundsExceeded(String),
     MalformedResponse(String),
@@ -170,6 +177,7 @@ impl fmt::Display for WasmRunnerError {
                 write!(f, "verified Wasm frame adapter check failed: {m}")
             }
             Self::MissingEngine(m) => write!(f, "isolated Wasm engine unavailable: {m}"),
+            Self::UnsupportedFeature(m) => write!(f, "unsupported Wasm engine feature: {m}"),
             Self::UnsupportedHostArch(m) => write!(f, "unsupported host architecture: {m}"),
             Self::FrameBoundsExceeded(m) => write!(f, "Wasm frame bounds exceeded: {m}"),
             Self::MalformedResponse(m) => write!(f, "malformed Wasm response frame: {m}"),
@@ -615,7 +623,9 @@ fn build_bwrap_args(
     wasmtime_bin: &Path,
     app_wasm_path: &Path,
     adapter_wasm_path: &Path,
+    enable_simd128: bool,
 ) -> Vec<OsString> {
+    let simd_flag = if enable_simd128 { "simd=y" } else { "simd=n" };
     let mut bargs: Vec<OsString> = Vec::new();
     for sys_dir in ["/usr", "/lib", "/lib64", "/bin"] {
         if Path::new(sys_dir).exists() {
@@ -663,7 +673,7 @@ fn build_bwrap_args(
         "-C".into(),
         "parallel-compilation=n".into(),
         "-W".into(),
-        "simd=n".into(),
+        simd_flag.into(),
         "-W".into(),
         "relaxed-simd=n".into(),
         "-W".into(),
@@ -783,13 +793,62 @@ pub struct WasmRunner {
     engine_version: String,
     seccomp_bpf: Vec<u8>,
     call_timeout: Duration,
+    enable_simd128: bool,
     resident: Option<ResidentWasmChild>,
     spawn_count: u64,
 }
 
 impl WasmRunner {
+    /// Target-aware verified loader: enables `-W simd=y` strictly after verifying
+    /// `target.validate_registered_target()?` returns `RegisteredTargetKind::WasmSimdPrivate`
+    /// AND `config.host_supports_simd128 == true`. Keeps `-W simd=n` for scalar `wasm_int`,
+    /// and rejects `wasm_frame_adapter`, RV64, and forged/unregistered target descriptors
+    /// fail-closed before spawning Wasmtime.
+    pub fn load_verified_for_target(
+        app_wasm_bytes: &[u8],
+        target: &TargetDescriptor,
+        cas: &CasStore,
+        kernel_id: CoreKernelId,
+        repo_root: Option<&Path>,
+        config: WasmLaunchConfig,
+    ) -> Result<Self, WasmRunnerError> {
+        let enable_simd128 = match target.validate_registered_target() {
+            Ok(RegisteredTargetKind::WasmPrivate) => false,
+            Ok(RegisteredTargetKind::WasmSimdPrivate) => {
+                if !config.host_supports_simd128 {
+                    return Err(WasmRunnerError::UnsupportedFeature(
+                        "wasm_simd128 receipt requires host simd128 support (disabled fail-closed)"
+                            .into(),
+                    ));
+                }
+                true
+            }
+            Ok(RegisteredTargetKind::Rv64(_)) => {
+                return Err(WasmRunnerError::UnsupportedFeature(format!(
+                    "cannot launch WasmRunner for non-Wasm target '{}'",
+                    target.isa_profile
+                )));
+            }
+            Err(msg) => {
+                return Err(WasmRunnerError::UnsupportedFeature(format!(
+                    "cannot launch WasmRunner for unregistered or restricted target '{}': {msg}",
+                    target.isa_profile
+                )));
+            }
+        };
+        Self::load_verified_inner(
+            app_wasm_bytes,
+            cas,
+            kernel_id,
+            repo_root,
+            config,
+            enable_simd128,
+        )
+    }
+
     /// Verifies the pinned frame adapter in `.cas/`, validates the host sandbox & engine,
-    /// materializes verified read-only module images, and warms up the sandboxed resident child.
+    /// materializes verified read-only module images, and warms up the sandboxed resident child
+    /// strictly in scalar (`-W simd=n`) mode.
     pub fn load_verified(
         app_wasm_bytes: &[u8],
         cas: &CasStore,
@@ -797,6 +856,22 @@ impl WasmRunner {
         repo_root: Option<&Path>,
         config: WasmLaunchConfig,
     ) -> Result<Self, WasmRunnerError> {
+        Self::load_verified_inner(app_wasm_bytes, cas, kernel_id, repo_root, config, false)
+    }
+
+    fn load_verified_inner(
+        app_wasm_bytes: &[u8],
+        cas: &CasStore,
+        kernel_id: CoreKernelId,
+        repo_root: Option<&Path>,
+        config: WasmLaunchConfig,
+        enable_simd128: bool,
+    ) -> Result<Self, WasmRunnerError> {
+        if enable_simd128 && !config.host_supports_simd128 {
+            return Err(WasmRunnerError::UnsupportedFeature(
+                "wasm_simd128 receipt requires host simd128 support (disabled fail-closed)".into(),
+            ));
+        }
         const WASM_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
         if app_wasm_bytes.len() < WASM_HEADER.len()
             || app_wasm_bytes[..WASM_HEADER.len()] != WASM_HEADER
@@ -832,6 +907,7 @@ impl WasmRunner {
             engine_version,
             seccomp_bpf,
             call_timeout: config.call_timeout,
+            enable_simd128,
             resident: None,
             spawn_count: 0,
         };
@@ -853,6 +929,29 @@ impl WasmRunner {
 
     pub fn spawn_count(&self) -> u64 {
         self.spawn_count
+    }
+
+    pub fn is_simd_enabled(&self) -> bool {
+        self.enable_simd128
+    }
+
+    pub fn sandbox_policy_label(&self) -> &'static str {
+        if self.enable_simd128 {
+            WASM_SIMD_SANDBOX_POLICY_LABEL
+        } else {
+            WASM_SANDBOX_POLICY_LABEL
+        }
+    }
+
+    /// Returns the OS process ID of the live isolated sandboxed Wasm child, if running.
+    pub fn child_pid(&self) -> Option<u32> {
+        self.resident.as_ref().map(|r| r.child.id())
+    }
+
+    /// Immediately terminates and reaps the live sandboxed child process (used for
+    /// deterministic crash recovery and fault-injection cleanup).
+    pub fn terminate_resident(&mut self) {
+        self.kill_and_reap();
     }
 
     fn kill_and_reap(&mut self) {
@@ -877,6 +976,7 @@ impl WasmRunner {
             &self.wasmtime_bin,
             self.app_file.path(),
             self.adapter_file.path(),
+            self.enable_simd128,
         );
 
         // Pure safe Rust fd-3 handoff for `bwrap --seccomp 3`:
@@ -1409,7 +1509,7 @@ mod tests {
                 "/home/user/.local/bin",
             ),
         ] {
-            let bargs = build_bwrap_args(wasmtime_path, app, adapter);
+            let bargs = build_bwrap_args(wasmtime_path, app, adapter, false);
             let strs: Vec<String> = bargs
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -1460,7 +1560,154 @@ mod tests {
                 strs.get(sep_pos + 1).map(String::as_str),
                 Some(SANDBOX_WASMTIME_PATH)
             );
+            // Scalar mode MUST pass -W simd=n and keep all forbidden extensions disabled.
+            assert!(strs.windows(2).any(|w| w == ["-W", "simd=n"]));
+            assert!(!strs.windows(2).any(|w| w == ["-W", "simd=y"]));
+            for forbidden in [
+                "relaxed-simd=n",
+                "threads=n",
+                "shared-memory=n",
+                "multi-memory=n",
+                "memory64=n",
+            ] {
+                assert!(strs.windows(2).any(|w| w == ["-W", forbidden]));
+            }
+
+            // SIMD128 mode passes -W simd=y ONLY and still keeps ALL forbidden flags disabled!
+            let simd_bargs = build_bwrap_args(wasmtime_path, app, adapter, true);
+            let simd_strs: Vec<String> = simd_bargs
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(simd_strs.windows(2).any(|w| w == ["-W", "simd=y"]));
+            assert!(!simd_strs.windows(2).any(|w| w == ["-W", "simd=n"]));
+            for forbidden in [
+                "relaxed-simd=n",
+                "threads=n",
+                "shared-memory=n",
+                "multi-memory=n",
+                "memory64=n",
+            ] {
+                assert!(simd_strs.windows(2).any(|w| w == ["-W", forbidden]));
+            }
         }
+    }
+
+    #[test]
+    fn wasm_simd128_fails_closed_when_host_simd_disabled() {
+        let cas = CasStore::new(std::env::temp_dir().join("wrela_nonexistent_simd_gate"));
+        let kid = CoreKernelId::new(wrela_admit::sha256::sha256(b"kid"));
+        let cfg = WasmLaunchConfig {
+            host_supports_simd128: false,
+            ..WasmLaunchConfig::default()
+        };
+        let err = match WasmRunner::load_verified_for_target(
+            &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+            &TargetDescriptor::wasm_simd128_default(),
+            &cas,
+            kid,
+            None,
+            cfg,
+        ) {
+            Ok(_) => panic!("expected UnsupportedFeature error"),
+            Err(e) => e,
+        };
+        assert!(matches!(err, WasmRunnerError::UnsupportedFeature(_)));
+    }
+
+    #[test]
+    fn wasm_simd_gate_rejects_adapter_forged_descriptors_and_non_wasm_targets() {
+        let cas = CasStore::new(std::env::temp_dir().join("wrela_nonexistent_simd_forge_gate"));
+        let kid = CoreKernelId::new(wrela_admit::sha256::sha256(b"kid"));
+        let hdr = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+        // 1. Restricted wasm_frame_adapter profile is rejected before adapter lookup / spawn.
+        let adapter_err = match WasmRunner::load_verified_for_target(
+            &hdr,
+            &TargetDescriptor::wasm_frame_adapter(),
+            &cas,
+            kid,
+            None,
+            WasmLaunchConfig::default(),
+        ) {
+            Ok(_) => panic!("wasm_frame_adapter must be rejected"),
+            Err(e) => e,
+        };
+        assert!(matches!(
+            adapter_err,
+            WasmRunnerError::UnsupportedFeature(_)
+        ));
+
+        // 2. Forged SIMD TargetDescriptor (scalar wasm_int with mutated isa_profile = "wasm_simd128")
+        //    cannot pass validate_registered_target and fails closed with UnsupportedFeature!
+        let mut forged_simd = TargetDescriptor::wasm_int_default();
+        forged_simd.isa_profile = "wasm_simd128".into();
+        let forged_err = match WasmRunner::load_verified_for_target(
+            &hdr,
+            &forged_simd,
+            &cas,
+            kid,
+            None,
+            WasmLaunchConfig::default(),
+        ) {
+            Ok(_) => panic!("forged SIMD TargetDescriptor must be rejected"),
+            Err(e) => e,
+        };
+        assert!(matches!(forged_err, WasmRunnerError::UnsupportedFeature(_)));
+
+        // 3. Forged wasm_simd128 with tampered max_mem_bytes also fails closed!
+        let mut tampered_simd = TargetDescriptor::wasm_simd128_default();
+        tampered_simd.max_mem_bytes += 65_536;
+        let tampered_err = match WasmRunner::load_verified_for_target(
+            &hdr,
+            &tampered_simd,
+            &cas,
+            kid,
+            None,
+            WasmLaunchConfig::default(),
+        ) {
+            Ok(_) => panic!("tampered SIMD TargetDescriptor must be rejected"),
+            Err(e) => e,
+        };
+        assert!(matches!(
+            tampered_err,
+            WasmRunnerError::UnsupportedFeature(_)
+        ));
+
+        // 4. RV64 target descriptor is rejected with UnsupportedFeature.
+        let rv64_err = match WasmRunner::load_verified_for_target(
+            &hdr,
+            &TargetDescriptor::rv64im_default(),
+            &cas,
+            kid,
+            None,
+            WasmLaunchConfig::default(),
+        ) {
+            Ok(_) => panic!("RV64 target must be rejected by WasmRunner"),
+            Err(e) => e,
+        };
+        assert!(matches!(rv64_err, WasmRunnerError::UnsupportedFeature(_)));
+
+        // 5. Scalar wasm_int with host_supports_simd128 == false proceeds past target check
+        //    (fails at adapter lookup in nonexistent CAS, NEVER enables SIMD).
+        let scalar_err = match WasmRunner::load_verified_for_target(
+            &hdr,
+            &TargetDescriptor::wasm_int_default(),
+            &cas,
+            kid,
+            None,
+            WasmLaunchConfig {
+                host_supports_simd128: false,
+                ..WasmLaunchConfig::default()
+            },
+        ) {
+            Ok(_) => panic!("expected adapter missing error in nonexistent CAS"),
+            Err(e) => e,
+        };
+        assert!(matches!(
+            scalar_err,
+            WasmRunnerError::AdapterVerificationFailed(_)
+        ));
     }
 
     #[test]

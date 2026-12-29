@@ -4,13 +4,23 @@
 //! Strictly isolated from Tier 0 (`core_kernel_id`) and Tier 2 crates (`wrela-spec`, `wrela-sidecars`, etc.).
 
 pub mod checkpoint;
+pub mod clock;
 pub mod outbox;
+pub mod parallel;
 pub mod resident;
 pub mod resident_runner;
 pub mod secret;
 pub mod sidecar;
 pub mod wasm_runner;
 
+pub use clock::{
+    CLOCK_MONITOR_DIGEST_DOMAIN, CLOCK_MONITOR_SNAPSHOT_FORMAT, ClockMonitorEvent,
+    ClockMonitorSnapshot, ClockPolicy, ClockPolicyMode, ClockSample, ClockStepError, ClockStepKind,
+    DEFAULT_DEADLINE_TICKS, DEFAULT_MAX_PENDING_DEADLINES, DEFAULT_MAX_SKEW_TICKS,
+    DEFAULT_MAX_STALL_TICKS, DEFAULT_MAX_STEP_DELTA, DurableClockState, EnvironmentAssumptionFault,
+    EpochRevalidationEvidence, PendingObligation, TemporalMonitor, TemporalMonitorDiagnostics,
+    TemporalOutcome, ViolationWitness, clock_monitor_path,
+};
 pub use resident::{
     CANONICAL_MAP_DELTA_BYTES, CompactionCrashPoint, CompactionRecoveryAction, CompactionReport,
     DEFAULT_MAX_DELTA_PAYLOAD_BYTES, DecodedMapDelta, DeltaAppendReport, DeltaValidationError,
@@ -22,8 +32,9 @@ pub use resident::{
     ResidentRecoveryReport, ResidentSnapshot, ResumeBinding, WAL_FIXED_BODY_MIN,
     WAL_FRAME_HDR_BYTES, WalScanResult, compaction_journal_path, decode_canonical_kv_bytes,
     decode_canonical_map_delta, delta_wal_path, encode_canonical_kv_bytes,
-    encode_canonical_map_delta, inspect_resident_snapshot, read_file_bytes_if_exists,
-    read_process_cpu_time_us, recover_resident_store, scan_delta_wal_bytes, wal_frame_header_tag,
+    encode_canonical_map_delta, inspect_resident_clock_monitor, inspect_resident_snapshot,
+    read_file_bytes_if_exists, read_process_cpu_time_us, recover_resident_store,
+    resident_clock_monitor_path, scan_delta_wal_bytes, wal_frame_header_tag,
 };
 pub use resident_runner::{
     CallByteAccounting, RESIDENT_OP_EXPORT_CHECKPOINT, RESIDENT_OP_GET_KEY,
@@ -55,6 +66,14 @@ pub use outbox::{
     advisory_lock_path, atomic_write_private, atomic_write_private_pair,
     atomic_write_private_unsynced, outbox_wal_path, reject_symlink_or_non_regular,
 };
+pub use parallel::{
+    CancelToken, ChunkAssignment, ChunkRange, DEFAULT_PARALLEL_QUEUE_CAPACITY, EpochFence,
+    IsolatedWorkerPool, MAX_AUTO_WORKERS, ParallelError, ParallelFaultSpec, ParallelPoolConfig,
+    ParallelRunMetrics, PartitionedReply, PartitionedRequest, PartitionedServicePool,
+    PureWorkerInput, PureWorkerOutput, WorkerCountPolicy, decode_feature_mask_wasm_output,
+    default_parallel_budget_for_target, encode_dot_u16_wasm_frame, encode_feature_mask_wasm_frame,
+    split_balanced_ranges, validate_chunk_coverage,
+};
 pub use secret::{
     OpaqueSecretBlob, PUBLIC_OUT_BASE, PublicOutSlice, REDACTED_SECRET_MARKER, SECRET_STATE_BASE,
     SecretMask, ServeRunRegions, parse_secret_fields_csv, secret_state_path,
@@ -70,9 +89,10 @@ pub use wasm_runner::{
     DEFAULT_PINNED_ADAPTER_SHA256, DEFAULT_WASM_CALL_TIMEOUT, WASM_EFFECT_RECORD_BYTES,
     WASM_FRAME_MAGIC, WASM_MAX_EFFECT_BYTES, WASM_MAX_INPUT_BYTES, WASM_MAX_OUTPUT_BYTES,
     WASM_MAX_STATE_BYTES, WASM_MODE_MACHINE, WASM_MODE_PURE, WASM_SANDBOX_POLICY_LABEL,
-    WasmFrameReply, WasmLaunchConfig, WasmMachineStepOutput, WasmRunner, WasmRunnerError,
-    build_wasmtime_seccomp_bpf, default_pinned_adapter_digest, encode_request_frame,
-    local_wasm_engine_available, probe_engine_version, probe_qemu_version, read_response_frame,
+    WASM_SIMD_SANDBOX_POLICY_LABEL, WasmFrameReply, WasmLaunchConfig, WasmMachineStepOutput,
+    WasmRunner, WasmRunnerError, build_wasmtime_seccomp_bpf, default_pinned_adapter_digest,
+    encode_request_frame, local_wasm_engine_available, probe_engine_version, probe_qemu_version,
+    read_response_frame,
 };
 
 use std::collections::BTreeSet;
@@ -436,6 +456,7 @@ pub struct ServeCoreConfig {
     pub repo_root: Option<PathBuf>,
     pub host_capabilities: Option<HostCapabilities>,
     pub wasm_policy: WasmLaunchConfig,
+    pub workers: WorkerCountPolicy,
 }
 
 /// Verified runtime startup and target-dispatch evidence emitted in JSON status metadata.
@@ -449,6 +470,9 @@ pub struct RuntimeEvidence {
     pub adapter_receipt_id: Option<Digest>,
     pub adapter_sha256: Option<Digest>,
     pub execution_plan_id: ExecutionPlanId,
+    pub execution_plan_kind: String,
+    pub requested_workers: u32,
+    pub effective_workers: u32,
     pub memory_mode: MemoryMode,
     pub engine_name: String,
     pub engine_version: String,
@@ -467,6 +491,18 @@ impl RuntimeEvidence {
             (
                 "execution_plan_id",
                 JsonValue::Str(self.execution_plan_id.to_hex()),
+            ),
+            (
+                "execution_plan_kind",
+                JsonValue::from(self.execution_plan_kind.as_str()),
+            ),
+            (
+                "requested_workers",
+                JsonValue::Uint(self.requested_workers as u64),
+            ),
+            (
+                "effective_workers",
+                JsonValue::Uint(self.effective_workers as u64),
             ),
             ("memory_mode", JsonValue::from(self.memory_mode.as_str())),
             ("engine_name", JsonValue::from(self.engine_name.as_str())),
@@ -618,6 +654,7 @@ pub struct ServeCoreSummary {
     pub final_state: Vec<u64>,
     pub sidecar_emitted_frames: u64,
     pub sidecar_dropped_frames: u64,
+    pub temporal_diagnostics: Option<TemporalMonitorDiagnostics>,
     secret_mask: SecretMask,
 }
 impl ServeCoreSummary {
@@ -705,6 +742,9 @@ impl ServeCoreSummary {
         if let Some(adp_rid) = self.evidence.adapter_receipt_id {
             f.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
         }
+        if let Some(ref td) = self.temporal_diagnostics {
+            f.push(("temporal_monitor", td.to_json()));
+        }
         if let Some(r) = responses {
             f.push(("responses", JsonValue::Array(r.to_vec())));
         }
@@ -757,6 +797,8 @@ pub struct ServeCoreRuntime {
     _out_log_lock: Option<ExclusiveFileLock>,
     outbox_path: Option<PathBuf>,
     outbox_wal: Option<OutboxWal>,
+    clock_monitor_path: Option<PathBuf>,
+    clock_monitor: Option<TemporalMonitor>,
     recovered_pending_outbox_seqs: BTreeSet<u64>,
     regions: ServeRunRegions,
     secret_state_file: Option<PathBuf>,
@@ -792,18 +834,27 @@ impl ServeCoreRuntime {
         validate_state: V,
     ) -> Result<Self, String> {
         let cas_root = cas.root();
+        let requested_workers_constraint = match config.workers {
+            WorkerCountPolicy::One | WorkerCountPolicy::Auto => None,
+            WorkerCountPolicy::Fixed(n) if n > 1 => Some(n),
+            WorkerCountPolicy::Fixed(_) => None,
+        };
         let constraints = SelectionConstraints {
             target_id: config.target_id,
             target_name: config.target_name.clone(),
             memory_mode: config.memory_mode.clone(),
             execution_plan_id: config.execution_plan_id,
             pinned_receipt_id: config.receipt_id,
+            requested_workers: requested_workers_constraint,
             ..SelectionConstraints::default()
         };
-        let host_caps = config
+        let mut host_caps = config
             .host_capabilities
             .clone()
             .unwrap_or_else(HostCapabilities::rv64_and_wasm_default);
+        if !config.wasm_policy.host_supports_simd128 {
+            host_caps.supported_features.remove("simd128");
+        }
         let verified = cas
             .select_and_load_verified_executable(
                 meta.behavior_id,
@@ -819,7 +870,7 @@ impl ServeCoreRuntime {
                 )
             })?;
         if verified.receipt.body.memory_mode != MemoryMode::Private
-            || !verified.execution_plan.is_supported_serial()
+            || !verified.execution_plan.is_supported_kind()
         {
             return Err(format!(
                 "verified receipt {} uses unsupported runtime contract (memory_mode='{}', plan_kind='{}')",
@@ -828,6 +879,22 @@ impl ServeCoreRuntime {
                 verified.execution_plan.kind
             ));
         }
+        let effective_workers = config
+            .workers
+            .resolve_for_plan(&verified.execution_plan, host_caps.max_workers)
+            .map_err(|e| format!("worker policy rejected for '{}': {e}", meta.spec_name))?;
+        if effective_workers > 1 {
+            return Err(format!(
+                "ServeCoreRuntime serial loop does not support multi-worker dispatch (resolved effective_workers={effective_workers} for '{}' plan '{}'); use IsolatedWorkerPool or PartitionedServicePool for parallel execution or pass --workers 1",
+                meta.spec_name, verified.execution_plan.kind
+            ));
+        }
+        let requested_workers = match config.workers {
+            WorkerCountPolicy::One => 1,
+            WorkerCountPolicy::Fixed(n) => n,
+            WorkerCountPolicy::Auto => effective_workers,
+        };
+        let execution_plan_kind = verified.execution_plan.kind.clone();
         if !config.allow_budget_mismatch && verified.receipt.body.deploy_id != Some(meta.deploy_id)
         {
             return Err(format!(
@@ -861,6 +928,15 @@ impl ServeCoreRuntime {
             .map(|sf| {
                 let p = outbox_wal_path(sf);
                 validate_serve_file_path(&p, "outbox WAL", cas_root)?;
+                Ok::<_, String>(p)
+            })
+            .transpose()?;
+        let clock_monitor_path = config
+            .state_file
+            .as_ref()
+            .map(|sf| {
+                let p = clock_monitor_path(sf);
+                validate_serve_file_path(&p, "clock monitor snapshot", cas_root)?;
                 Ok::<_, String>(p)
             })
             .transpose()?;
@@ -1000,6 +1076,9 @@ impl ServeCoreRuntime {
                     adapter_receipt_id: None,
                     adapter_sha256: None,
                     execution_plan_id,
+                    execution_plan_kind,
+                    requested_workers,
+                    effective_workers,
                     memory_mode,
                     engine_name: "qemu-riscv64".into(),
                     engine_version,
@@ -1016,8 +1095,9 @@ impl ServeCoreRuntime {
                 )
             }
             VerifiedPayload::Wasm { raw_bytes } => {
-                let wasm_runner = WasmRunner::load_verified(
+                let wasm_runner = WasmRunner::load_verified_for_target(
                     &raw_bytes,
+                    &verified.target,
                     cas,
                     kernel_id,
                     config.repo_root.as_deref(),
@@ -1029,6 +1109,7 @@ impl ServeCoreRuntime {
                         meta.spec_name
                     )
                 })?;
+                let sandbox_policy = wasm_runner.sandbox_policy_label().into();
                 let ev = RuntimeEvidence {
                     receipt_id,
                     target_id,
@@ -1038,10 +1119,13 @@ impl ServeCoreRuntime {
                     adapter_receipt_id: Some(wasm_runner.adapter_receipt_id()),
                     adapter_sha256: Some(wasm_runner.adapter_sha256()),
                     execution_plan_id,
+                    execution_plan_kind,
+                    requested_workers,
+                    effective_workers,
                     memory_mode,
                     engine_name: "wasmtime".into(),
                     engine_version: wasm_runner.engine_version().to_string(),
-                    sandbox_policy: WASM_SANDBOX_POLICY_LABEL.into(),
+                    sandbox_policy,
                     runtime_id,
                 };
                 (VerifiedRunner::Wasm(Box::new(wasm_runner)), ev)
@@ -1128,6 +1212,14 @@ impl ServeCoreRuntime {
             })
             .unwrap_or_default();
 
+        let clock_monitor = if let Some(ref cmp) = clock_monitor_path
+            && reject_symlink_or_non_regular(cmp, "clock monitor snapshot")?
+        {
+            Some(TemporalMonitor::load_and_verify(cmp, meta.behavior_id)?)
+        } else {
+            None
+        };
+
         Ok(Self {
             meta,
             manifest,
@@ -1148,6 +1240,8 @@ impl ServeCoreRuntime {
             _out_log_lock: out_log_lock,
             outbox_path,
             outbox_wal,
+            clock_monitor_path,
+            clock_monitor,
             recovered_pending_outbox_seqs: rec_seqs,
             regions,
             secret_state_file,
@@ -1323,8 +1417,79 @@ impl ServeCoreRuntime {
             final_state: self.state.clone(),
             sidecar_emitted_frames: self.sidecars.emitted_total(),
             sidecar_dropped_frames: self.sidecars.dropped_total(),
+            temporal_diagnostics: self
+                .clock_monitor
+                .as_ref()
+                .map(TemporalMonitor::diagnostics),
             secret_mask: self.meta.secret_mask.clone(),
         }
+    }
+
+    pub fn clock_monitor(&self) -> Option<&TemporalMonitor> {
+        self.clock_monitor.as_ref()
+    }
+
+    /// Attaches an explicit `ClockPolicy` and initial `DurableClockState` to this runtime.
+    /// If a persisted `<state_file>.clock_monitor.json` was already recovered during `load`,
+    /// the recovered persisted monitor is preserved intact (never clobbered by initial defaults).
+    pub fn attach_clock_monitor(
+        &mut self,
+        policy: ClockPolicy,
+        initial_clock: DurableClockState,
+    ) -> Result<(), String> {
+        if self.clock_monitor.is_some() {
+            return Ok(());
+        }
+        let mon = TemporalMonitor::new(self.meta.behavior_id, policy, initial_clock)?;
+        if let Some(ref cmp) = self.clock_monitor_path {
+            let _ = mon.save_atomic(cmp, &self.cas_root)?;
+        }
+        self.clock_monitor = Some(mon);
+        Ok(())
+    }
+
+    pub fn temporal_outcome(&self) -> Option<TemporalOutcome> {
+        self.clock_monitor.as_ref().map(TemporalMonitor::outcome)
+    }
+
+    pub fn temporal_diagnostics(&self) -> Option<TemporalMonitorDiagnostics> {
+        self.clock_monitor
+            .as_ref()
+            .map(TemporalMonitor::diagnostics)
+    }
+
+    pub fn persist_clock_monitor(&self) -> Result<usize, String> {
+        match (
+            self.clock_monitor.as_ref(),
+            self.clock_monitor_path.as_ref(),
+        ) {
+            (Some(mon), Some(path)) => mon.save_atomic(path, &self.cas_root),
+            _ => Ok(0),
+        }
+    }
+
+    pub fn step_clock_monitor(
+        &mut self,
+        event: ClockMonitorEvent,
+    ) -> Result<TemporalOutcome, String> {
+        let (outcome, _) = self.step_clock_monitor_with_bytes(event)?;
+        Ok(outcome)
+    }
+
+    /// Steps the attached `TemporalMonitor`, persists atomically if a durable state file is
+    /// configured, and returns `(TemporalOutcome, persisted_bytes)`.
+    pub fn step_clock_monitor_with_bytes(
+        &mut self,
+        event: ClockMonitorEvent,
+    ) -> Result<(TemporalOutcome, usize), String> {
+        let mon = self
+            .clock_monitor
+            .as_mut()
+            .ok_or_else(|| "clock monitor is not configured on ServeCoreRuntime".to_string())?;
+        mon.step(event);
+        let outcome = mon.outcome();
+        let written = self.persist_clock_monitor()?;
+        Ok((outcome, written))
     }
 
     fn save_outbox_wal(&self) -> Result<(), String> {
@@ -1538,6 +1703,66 @@ impl ServeCoreRuntime {
             }
         };
         let (args, seed) = parse_args_and_seed(ev)?;
+        if self.clock_monitor.is_some() {
+            let sample = match ev.get("clock") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(ClockSample::from_json(v)?),
+            };
+            let corr_id = match ev.get("correlation_id") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .ok_or("event field 'correlation_id' must be a u64")?,
+                ),
+            };
+            let deadline_ticks = match ev.get("deadline_ticks") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .ok_or("event field 'deadline_ticks' must be a u64")?,
+                ),
+            };
+            let action = match ev.get("clock_action") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or("event field 'clock_action' must be a string")?,
+                ),
+            };
+            match action {
+                Some("trigger") => {
+                    let cid = corr_id
+                        .ok_or("clock_action='trigger' requires numeric 'correlation_id'")?;
+                    let _ = self.step_clock_monitor(ClockMonitorEvent::Trigger {
+                        correlation_id: cid,
+                        deadline_ticks,
+                        obligation_tag: h_by_name.clone().unwrap_or_else(|| format!("cmd_{cmd}")),
+                        sample,
+                    })?;
+                }
+                Some("response") => {
+                    let cid = corr_id
+                        .ok_or("clock_action='response' requires numeric 'correlation_id'")?;
+                    let _ = self.step_clock_monitor(ClockMonitorEvent::Response {
+                        correlation_id: cid,
+                        sample,
+                    })?;
+                }
+                Some("tick") | None => {
+                    if let Some(s) = sample {
+                        let _ = self.step_clock_monitor(ClockMonitorEvent::ClockTick {
+                            sample: s,
+                            env_ok: true,
+                        })?;
+                    }
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "unknown event clock_action '{other}' (expected tick|trigger|response)"
+                    ));
+                }
+            }
+        }
         self.process_command_inner(cmd, args, h_by_name.as_deref(), seed)
     }
     pub fn process_command(&mut self, cmd: u64, args: [u64; 3]) -> Result<EventOutcome, String> {

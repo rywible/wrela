@@ -2481,9 +2481,9 @@ pub fn emit_canonical_wasm_challenge_lean(
             bundle.behavior.name()
         )));
     };
-    if dep.target != "wasm_int" {
+    if dep.target != "wasm_int" && dep.target != "wasm_simd128" {
         return Err(CanonSpecError::InvalidProgram(format!(
-            "emit_canonical_wasm_challenge_lean requires deploy target 'wasm_int', got '{}'",
+            "emit_canonical_wasm_challenge_lean requires deploy target 'wasm_int' or 'wasm_simd128', got '{}'",
             dep.target
         )));
     }
@@ -2507,6 +2507,29 @@ pub fn emit_canonical_wasm_challenge_lean(
         .join(", ");
     let cost_literal = cost.to_lean_literal();
     let eval_cost = cost.eval(max_n);
+    if dep.target == "wasm_simd128" {
+        let simd_budget = if eval_cost.alu == 0 {
+            0
+        } else {
+            (eval_cost.alu / 4).max(1)
+        };
+        let alu_budget = eval_cost.alu - simd_budget;
+        return Ok(format!(
+            "import WrelaCore.Core.Canonical\nimport WrelaTargets.Isa.WasmSimdTarget\n\n\
+def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n  {beh_lean}\n\n\
+def canonicalDeploy : WrelaCore.Core.Canonical.CanonDeploy :=\n  {dep_lean}\n\n\
+def candidateContract : WrelaTargets.Isa.WasmSimdTarget.WasmSimdAppContract :=\n\
+  {{ profile := .wasm_simd128_private, layout := WrelaTargets.Isa.WasmTarget.standardPrivateLayout, entryName := \"handle_frame\", entrySig := .i32PairToI32, expectedDigest := some [{digest_list}], fuelLimit := {fuel_limit}, costBound := {{ alu := {}, mem := {}, branch := {}, mulDiv := {}, call := 0, simd := {} }} }}\n\n\
+def candidateBytes : List UInt8 := sorry\n\n\
+def candidateCostBound : WrelaCore.Constitution.CostBound := sorry\n\n\
+theorem candidate_bytes_exact :\n  candidateBytes = [{bytes_list}] := sorry\n\n\
+theorem candidate_cost_exact :\n  candidateCostBound = {cost_literal} := sorry\n\n\
+theorem candidate_total_correct :\n  WrelaTargets.Isa.WasmSimdTarget.TotalCorrectWasmSimdCanon canonicalBehavior canonicalDeploy candidateContract candidateBytes candidateCostBound {min_n} {max_n} (some [{digest_list}]) := sorry\n\n\
+theorem candidate_budget_ok :\n  WrelaTargets.Isa.WasmSimdTarget.WithinBudgetWasmSimdCanon canonicalBehavior canonicalDeploy candidateContract candidateCostBound {min_n} {max_n} := sorry\n\n\
+theorem spec_non_vacuous :\n  WrelaCore.Core.Canonical.NonVacuous canonicalBehavior := sorry\n",
+            alu_budget, eval_cost.mem, eval_cost.branch, eval_cost.mul_div, simd_budget
+        ));
+    }
     Ok(format!(
         "import WrelaCore.Core.Canonical\nimport WrelaTargets.Isa.WasmTarget\n\n\
 def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n  {beh_lean}\n\n\
@@ -2748,5 +2771,72 @@ mod tests {
                 .is_err(),
             "unknown target profile must fail closed"
         );
+    }
+
+    #[test]
+    fn wasm_simd128_challenge_emits_nonzero_simd_budget_within_alu() {
+        let mk_wasm_spec = |target: &str| {
+            format!(
+                concat!(
+                    "canonical\n",
+                    "pure id_u64(x : U64) -> U64 {{\n",
+                    "  dom true;\n",
+                    "  accept iff true;\n",
+                    "  ensure (result == x);\n",
+                    "  tie any;\n",
+                    "}}\n",
+                    "deploy {{\n",
+                    "  checker_version 1;\n",
+                    "  target {target};\n",
+                    "  budget steps <= 20/1*n + 0*log2(n) + 0*n^2 + 64;\n",
+                    "  max_effects <= 0;\n",
+                    "  max_mem_bytes <= 2359296;\n",
+                    "  memory_mode private;\n",
+                    "}}\n",
+                ),
+                target = target
+            )
+        };
+        let cost = CostBound::parse("0,40,0,4,0,4,0,0").unwrap();
+        let raw_wasm = b"\x00asm\x01\x00\x00\x00";
+        let digest = [0xABu8; 32];
+
+        let simd_checked =
+            check_canonical_bytes(mk_wasm_spec("wasm_simd128").as_bytes(), DEFAULTS, &[]).unwrap();
+        let simd_ch = emit_canonical_wasm_challenge_lean(
+            &simd_checked.bundle,
+            raw_wasm,
+            &digest,
+            &cost,
+            1,
+            1,
+            2000,
+        )
+        .unwrap();
+        // eval_cost.alu = 40 -> simd = 10, alu = 30 (alu + simd == 40)
+        assert!(
+            simd_ch.contains("costBound := { alu := 30, mem := 4, branch := 4, mulDiv := 0, call := 0, simd := 10 }"),
+            "expected split non-zero simd budget in wasm_simd128 challenge, got:\n{simd_ch}"
+        );
+
+        let scalar_checked =
+            check_canonical_bytes(mk_wasm_spec("wasm_int").as_bytes(), DEFAULTS, &[]).unwrap();
+        let scalar_ch = emit_canonical_wasm_challenge_lean(
+            &scalar_checked.bundle,
+            raw_wasm,
+            &digest,
+            &cost,
+            1,
+            1,
+            2000,
+        )
+        .unwrap();
+        assert!(
+            scalar_ch.contains(
+                "costBound := { alu := 40, mem := 4, branch := 4, mulDiv := 0, call := 0 }"
+            ),
+            "expected scalar costBound in wasm_int challenge, got:\n{scalar_ch}"
+        );
+        assert!(!scalar_ch.contains("simd :="));
     }
 }

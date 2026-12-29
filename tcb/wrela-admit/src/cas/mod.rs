@@ -2002,26 +2002,41 @@ impl CasStore {
                 ep.target_id, ep.artifact_digest
             ))));
         }
-        for &comp_rid in &ep.component_receipts {
-            match self.get_verified_receipt(comp_rid) {
-                Ok(_) => {}
-                Err(CasError::NotFound { .. }) => {
-                    return Ok(Err(RejectionReason::MissingComponentReceipt(comp_rid)));
+        let mode = match ep.validate_checked(tid, r.body.artifact_sha256, &td) {
+            Ok(m) => m,
+            Err(msg) => {
+                // Distinguish missing component receipts even on malformed serial plans.
+                for &comp_rid in &ep.component_receipts {
+                    match self.get_verified_receipt(comp_rid) {
+                        Ok(_) => {}
+                        Err(CasError::NotFound { .. }) => {
+                            return Ok(Err(RejectionReason::MissingComponentReceipt(comp_rid)));
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
-                Err(err) => return Err(err),
+                return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg)));
             }
-        }
-        if !ep.is_supported_serial() {
-            return Ok(Err(RejectionReason::UnsupportedExecutionPlan(format!(
-                "execution plan kind='{}' workers=({},{}) components={} is unsupported (only serial (1,1) permitted)",
-                ep.kind,
-                ep.worker_min,
-                ep.worker_max,
-                ep.component_receipts.len()
-            ))));
-        }
-        if let Err(msg) = ep.validate_serial(tid, r.body.artifact_sha256, &td) {
-            return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg)));
+        };
+        if mode.is_parallel() {
+            if let Some(req_w) = constraints.requested_workers
+                && ep.worker_min > req_w
+            {
+                return Ok(Err(RejectionReason::InsufficientWorkers {
+                    required: ep.worker_min,
+                    available: req_w,
+                }));
+            }
+            if let Err(reason) = self.verify_execution_plan_dag(
+                &ep,
+                Some(rid),
+                kid,
+                host_probe,
+                constraints.requested_workers,
+                root,
+            )? {
+                return Ok(Err(reason));
+            }
         }
 
         let target_kind = match td.validate_registered_target() {
@@ -2035,6 +2050,16 @@ impl CasStore {
             return Err(CasError::CorruptReceipt {
                 path: self.receipt_path(rid),
                 reason: "Wasm receipt missing required WrelaTargets.Isa.Wasm / WrelaTargets.Isa.WasmTarget target_cone_id"
+                    .into(),
+            });
+        }
+        if matches!(target_kind, RegisteredTargetKind::WasmSimdPrivate)
+            && (r.body.target_cone_id.is_empty()
+                || !has_required_wasm_simd_target_modules(&r.body.target_modules))
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "wasm_simd128 receipt missing required WrelaTargets.Isa.Wasm / WasmTarget / WasmSeqTarget / WasmSimd / WasmSimdTarget target_cone_id"
                     .into(),
             });
         }
@@ -2071,7 +2096,7 @@ impl CasStore {
                     })?;
                 VerifiedPayload::Rv64 { profile, words }
             }
-            RegisteredTargetKind::WasmPrivate => {
+            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
                 let _ = td
                     .validate_raw_artifact(&artifact_bytes)
                     .map_err(|reason| CasError::CorruptReceipt {
@@ -2155,25 +2180,24 @@ impl CasStore {
 
         // Pre-validate globally unsupported constraint values so zero candidates match fail-closed
         // with explicit structured rejection reasons.
-        let global_rejection: Option<RejectionReason> = if let Some(ref mm) =
-            constraints.memory_mode
-        {
-            MemoryMode::parse(mm)
-                .err()
-                .map(RejectionReason::UnsupportedMemoryMode)
-        } else if let Some(ref pk) = constraints.execution_plan_kind
-            && pk != EXEC_PLAN_KIND_SERIAL
-        {
-            Some(RejectionReason::UnsupportedExecutionPlan(format!(
-                "requested execution plan kind '{pk}' is unsupported (only '{EXEC_PLAN_KIND_SERIAL}' permitted)"
-            )))
-        } else if let Some(ref tn) = constraints.target_name {
-            TargetDescriptor::for_registered_target(tn)
-                .err()
-                .map(RejectionReason::UnrecognizedTarget)
-        } else {
-            None
-        };
+        let global_rejection: Option<RejectionReason> =
+            if let Some(ref mm) = constraints.memory_mode {
+                MemoryMode::parse(mm)
+                    .err()
+                    .map(RejectionReason::UnsupportedMemoryMode)
+            } else if let Some(ref pk) = constraints.execution_plan_kind
+                && ExecutionPlanMode::parse(pk).is_err()
+            {
+                Some(RejectionReason::UnsupportedExecutionPlan(
+                    ExecutionPlanMode::parse(pk).unwrap_err(),
+                ))
+            } else if let Some(ref tn) = constraints.target_name {
+                TargetDescriptor::for_registered_target(tn)
+                    .err()
+                    .map(RejectionReason::UnrecognizedTarget)
+            } else {
+                None
+            };
 
         let evaluated_count = index.candidates.len();
         let active_set = index.active_receipt_ids();
@@ -2299,7 +2323,16 @@ impl CasStore {
             }
         }
 
-        let summary = if let Some(first) = rejected.first() {
+        let primary_rejection = rejected
+            .iter()
+            .find(|r| {
+                !matches!(
+                    r.reason,
+                    RejectionReason::TargetMismatch(_) | RejectionReason::NotPinnedReceipt
+                )
+            })
+            .or_else(|| rejected.first());
+        let summary = if let Some(first) = primary_rejection {
             format!(
                 "zero compatible verified candidates (e.g. {})",
                 first.reason
@@ -2370,6 +2403,349 @@ impl CasStore {
             Err(other) => Err(other),
         }
     }
+    /// Verifies a composite `ExecutionPlanDescriptor` DAG against `.cas/` fail-closed:
+    /// - Enforces DAG acyclicity (zero self-reference, zero cycles across component receipts).
+    /// - Verifies every component receipt exists in `.cas/`, passes full 6-kernel quorum,
+    ///   `sandboxed == true`, canonical object integrity, `core_kernel_id == kid`,
+    ///   `target_cone_id`, `MemoryMode::Private`, registered target, and `host_probe`.
+    /// - Enforces host worker availability (`worker_min <= host_workers`) and aggregate
+    ///   memory bounds across all active workers (never per-worker-only!).
+    pub fn verify_execution_plan_dag(
+        &self,
+        plan: &ExecutionPlanDescriptor,
+        root_receipt_id: Option<Digest>,
+        kid: CoreKernelId,
+        host_probe: Option<&dyn HostCapabilityProbe>,
+        host_workers: Option<u32>,
+        repo_root: Option<&Path>,
+    ) -> Result<Result<Vec<VerifiedComponentReceipt>, RejectionReason>, CasError> {
+        let mode = match plan.mode() {
+            Ok(m) => m,
+            Err(msg) => return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg))),
+        };
+        if plan.kind != mode.as_str() {
+            return Ok(Err(RejectionReason::UnsupportedExecutionPlan(format!(
+                "non-canonical execution plan kind '{}' (expected '{}')",
+                plan.kind,
+                mode.as_str()
+            ))));
+        }
+        if !mode.is_parallel() {
+            if !plan.is_supported_serial() {
+                return Ok(Err(RejectionReason::UnsupportedExecutionPlan(
+                    "serial execution plan must have worker_range (1, 1), empty component_receipts, and no parallel extensions".into(),
+                )));
+            }
+            return Ok(Ok(Vec::new()));
+        }
+
+        // Validate worker_range, non-empty 1:1 component bindings, allowed roles, and mode
+        // contracts BEFORE checking host workers, clamping, or traversing the DAG.
+        let (_, budget) = match plan.validate_parallel_structure() {
+            Ok(v) => v,
+            Err(msg) => return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg))),
+        };
+        if let Err(msg) = budget.validate(plan.resource_limits.max_mem_bytes, plan.worker_min) {
+            return Ok(Err(RejectionReason::ParallelBudgetExceeded(msg)));
+        }
+
+        if let Some(avail_w) = host_workers
+            && plan.worker_min > avail_w
+        {
+            return Ok(Err(RejectionReason::InsufficientWorkers {
+                required: plan.worker_min,
+                available: avail_w,
+            }));
+        }
+
+        let mut active_stack = BTreeSet::new();
+        let mut verified_dag = BTreeSet::new();
+        if let Some(root_rid) = root_receipt_id {
+            active_stack.insert(root_rid);
+        }
+
+        let mut components = Vec::with_capacity(plan.component_roles.len());
+        let mut max_comp_mem: u64 = 0;
+
+        for binding in &plan.component_roles {
+            let comp = match self.verify_component_receipt_recursive(
+                binding.receipt_id,
+                binding.role,
+                kid,
+                host_probe,
+                repo_root,
+                &mut active_stack,
+                &mut verified_dag,
+            )? {
+                Ok(c) => c,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            max_comp_mem = max_comp_mem.max(comp.target.max_mem_bytes);
+            components.push(comp);
+        }
+
+        // Enforce aggregate memory bound across the active worker pool (not just per-worker!).
+        let effective_workers = match host_workers {
+            Some(avail) => avail.clamp(plan.worker_min, plan.worker_max),
+            None => plan.worker_min,
+        };
+        let min_agg_mem = max_comp_mem.saturating_mul(plan.worker_min as u64);
+        if min_agg_mem > budget.max_aggregate_memory_bytes {
+            return Ok(Err(RejectionReason::ParallelBudgetExceeded(format!(
+                "minimum aggregate worker memory ({min_agg_mem} bytes for {} workers) exceeds plan max_aggregate_memory_bytes ({})",
+                plan.worker_min, budget.max_aggregate_memory_bytes
+            ))));
+        }
+        let eff_agg_mem = max_comp_mem.saturating_mul(effective_workers as u64);
+        if eff_agg_mem > budget.max_aggregate_memory_bytes {
+            return Ok(Err(RejectionReason::ParallelBudgetExceeded(format!(
+                "aggregate worker memory ({eff_agg_mem} bytes for {effective_workers} workers) exceeds plan max_aggregate_memory_bytes ({})",
+                budget.max_aggregate_memory_bytes
+            ))));
+        }
+
+        Ok(Ok(components))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_component_receipt_recursive(
+        &self,
+        comp_rid: Digest,
+        role: ComponentRole,
+        kid: CoreKernelId,
+        host_probe: Option<&dyn HostCapabilityProbe>,
+        repo_root: Option<&Path>,
+        active_stack: &mut BTreeSet<Digest>,
+        verified_dag: &mut BTreeSet<Digest>,
+    ) -> Result<Result<VerifiedComponentReceipt, RejectionReason>, CasError> {
+        if active_stack.contains(&comp_rid) {
+            return Ok(Err(RejectionReason::ExecutionPlanCycle(comp_rid)));
+        }
+        let receipt = match self.get_verified_receipt(comp_rid) {
+            Ok(r) => r,
+            Err(CasError::NotFound { .. }) => {
+                return Ok(Err(RejectionReason::MissingComponentReceipt(comp_rid)));
+            }
+            Err(err) => return Err(err),
+        };
+        if receipt.body.kind != ReceiptKind::AppAdmission {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: format!(
+                    "component receipt kind '{}' is not 'app_admission'",
+                    receipt.body.kind.as_str()
+                ),
+            }));
+        }
+        if !receipt.body.sandboxed {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: "component receipt was not verified inside sandbox".into(),
+            }));
+        }
+        if receipt.body.kernels_ok < MIN_PARANOID_KERNELS as u64
+            || receipt.body.kernels_ok != receipt.body.kernels_total
+        {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: format!(
+                    "component receipt failed 6-kernel quorum ({}/{})",
+                    receipt.body.kernels_ok, receipt.body.kernels_total
+                ),
+            }));
+        }
+        if receipt.body.core_kernel_id != kid {
+            return Ok(Err(RejectionReason::CoreKernelIdMismatch {
+                expected: kid,
+                actual: receipt.body.core_kernel_id,
+            }));
+        }
+        if receipt.body.memory_mode != MemoryMode::Private {
+            return Ok(Err(RejectionReason::UnsupportedMemoryMode(format!(
+                "component receipt {comp_rid} uses unsupported memory_mode '{}'",
+                receipt.body.memory_mode
+            ))));
+        }
+
+        self.verify_receipt_canonical_copy(&receipt)?;
+        self.verify_receipt_objects(&receipt.body)?;
+        match self.verify_receipt_target_cone(&receipt, repo_root, "execution_plan_component") {
+            Ok(()) => {}
+            Err(CasError::TargetConeIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::TargetConeIdMismatch {
+                    expected,
+                    actual,
+                }));
+            }
+            Err(err) => return Err(err),
+        }
+        match self.verify_receipt_checker_trust(&receipt, Some(kid)) {
+            Ok(()) => {}
+            Err(CasError::CoreKernelIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::CoreKernelIdMismatch {
+                    expected,
+                    actual,
+                }));
+            }
+            Err(CasError::TargetConeIdMismatch {
+                expected, actual, ..
+            }) => {
+                return Ok(Err(RejectionReason::TargetConeIdMismatch {
+                    expected,
+                    actual,
+                }));
+            }
+            Err(err) => return Err(err),
+        }
+
+        let Some(td) = receipt.body.target_descriptor.clone() else {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: "component receipt missing target_descriptor".into(),
+            }));
+        };
+        let Some(tid) = receipt.body.target_id else {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: "component receipt missing target_id".into(),
+            }));
+        };
+        let Some(ep) = receipt.body.execution_plan.clone() else {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: "component receipt missing execution_plan".into(),
+            }));
+        };
+        let Some(epid) = receipt.body.execution_plan_id else {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: "component receipt missing execution_plan_id".into(),
+            }));
+        };
+        if ep.execution_plan_id() != epid {
+            return Ok(Err(RejectionReason::SubstitutedExecutionPlan(format!(
+                "component receipt {comp_rid} execution_plan_id mismatch"
+            ))));
+        }
+        if let Err(msg) = ep.validate_checked(tid, receipt.body.artifact_sha256, &td) {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: msg,
+            }));
+        }
+
+        let target_kind = match td.validate_registered_target() {
+            Ok(k) => k,
+            Err(msg) => return Ok(Err(RejectionReason::UnrecognizedTarget(msg))),
+        };
+        if matches!(target_kind, RegisteredTargetKind::WasmPrivate)
+            && (receipt.body.target_cone_id.is_empty()
+                || !has_required_wasm_target_modules(&receipt.body.target_modules))
+        {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason: "Wasm component receipt missing required WasmTarget target_cone_id".into(),
+            }));
+        }
+        if matches!(target_kind, RegisteredTargetKind::WasmSimdPrivate)
+            && (receipt.body.target_cone_id.is_empty()
+                || !has_required_wasm_simd_target_modules(&receipt.body.target_modules))
+        {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason:
+                    "wasm_simd128 component receipt missing required WasmSimdTarget target_cone_id"
+                        .into(),
+            }));
+        }
+
+        if let Some(probe) = host_probe
+            && let Err(msg) = probe.check_candidate(&td, &ep, &receipt.body)
+        {
+            return Ok(Err(RejectionReason::HostCapabilityRejected(format!(
+                "component receipt {comp_rid}: {msg}"
+            ))));
+        }
+
+        if !verified_dag.contains(&comp_rid) {
+            active_stack.insert(comp_rid);
+            for sub in &ep.component_roles {
+                if let Err(reason) = self.verify_component_receipt_recursive(
+                    sub.receipt_id,
+                    sub.role,
+                    kid,
+                    host_probe,
+                    repo_root,
+                    active_stack,
+                    verified_dag,
+                )? {
+                    active_stack.remove(&comp_rid);
+                    return Ok(Err(reason));
+                }
+            }
+            active_stack.remove(&comp_rid);
+            verified_dag.insert(comp_rid);
+        }
+
+        let artifact_bytes = self.get_verified_object(receipt.body.artifact_sha256)?;
+        if artifact_bytes.len() as u64 != receipt.body.artifact_len {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(comp_rid),
+                reason: format!(
+                    "component artifact byte length ({}) != receipt artifact_len ({})",
+                    artifact_bytes.len(),
+                    receipt.body.artifact_len
+                ),
+            });
+        }
+        let payload = match target_kind {
+            RegisteredTargetKind::Rv64(_) => {
+                let (profile, words) =
+                    td.decode_rv64_artifact(&artifact_bytes).map_err(|reason| {
+                        CasError::CorruptReceipt {
+                            path: self.receipt_path(comp_rid),
+                            reason,
+                        }
+                    })?;
+                VerifiedPayload::Rv64 { profile, words }
+            }
+            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
+                let _ = td
+                    .validate_raw_artifact(&artifact_bytes)
+                    .map_err(|reason| CasError::CorruptReceipt {
+                        path: self.receipt_path(comp_rid),
+                        reason,
+                    })?;
+                VerifiedPayload::Wasm {
+                    raw_bytes: artifact_bytes.clone(),
+                }
+            }
+        };
+
+        Ok(Ok(VerifiedComponentReceipt {
+            role,
+            receipt,
+            target: td,
+            execution_plan: ep,
+            artifact_bytes,
+            payload,
+        }))
+    }
+}
+
+/// Cryptographically verified component receipt belonging to a composite parallel plan DAG.
+#[derive(Debug, Clone)]
+pub struct VerifiedComponentReceipt {
+    pub role: ComponentRole,
+    pub receipt: AdmissionReceipt,
+    pub target: TargetDescriptor,
+    pub execution_plan: ExecutionPlanDescriptor,
+    pub artifact_bytes: Vec<u8>,
+    pub payload: VerifiedPayload,
 }
 
 struct VerifiedCandidateLoad {

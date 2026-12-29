@@ -294,7 +294,7 @@ fn target_id_execution_plan_id_and_memory_mode_contracts() {
     // 2. Unrecognized or restricted targets fail closed.
     for bad in [
         "wasm_frame_adapter",
-        "wasm_simd128",
+        "wasm_relaxed_simd",
         "x86_64",
         "unknown_target",
         "rv64im_unknown",
@@ -731,7 +731,7 @@ fn fail_closed_selection_refusals_and_pinned_receipt_compatibility() {
         .select_candidate(
             bid,
             &SelectionConstraints {
-                target_name: Some("wasm_simd128".into()),
+                target_name: Some("wasm_relaxed_simd".into()),
                 ..Default::default()
             },
             None,

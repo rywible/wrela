@@ -556,7 +556,7 @@ macro_rules! impl_str_enum {
     };
 }
 impl_str_enum!(ControlStyle, "control_style", Branchless => "branchless", Branching => "branching");
-impl_str_enum!(IsaProfile, "isa_profile", Rv64I => "rv64i", Rv64IM => "rv64im", Rv64IZbb => "rv64i_zbb", Rv64IMZbb => "rv64im_zbb", Rv64IMV => "rv64imv", Rv64Ima => "rv64ima", Rv64ImaZkr => "rv64ima_zkr", WasmInt => "wasm_int", WasmFrameAdapter => "wasm_frame_adapter");
+impl_str_enum!(IsaProfile, "isa_profile", Rv64I => "rv64i", Rv64IM => "rv64im", Rv64IZbb => "rv64i_zbb", Rv64IMZbb => "rv64im_zbb", Rv64IMV => "rv64imv", Rv64Ima => "rv64ima", Rv64ImaZkr => "rv64ima_zkr", WasmInt => "wasm_int", WasmSimd128 => "wasm_simd128", WasmFrameAdapter => "wasm_frame_adapter");
 impl_str_enum!(SizeBucket, "size_bucket", Tiny => "tiny", Small => "small", Medium => "medium", Large => "large");
 impl_str_enum!(ReuseBucket, "reuse_bucket", Standalone => "standalone", StdlibBacked => "stdlib_backed");
 impl_str_enum!(CompositionStyle, "composition_style", Standalone => "standalone", Modular => "modular", Fused => "fused");
@@ -1123,6 +1123,33 @@ pub fn classify_wasm_niche(
     }
 }
 
+pub fn classify_wasm_simd_niche(
+    raw_bytes: &[u8],
+    uses_stdlib: bool,
+    composition_style: CompositionStyle,
+) -> NicheKey {
+    let cb = raw_bytes.len();
+    NicheKey {
+        control_style: ControlStyle::Branching,
+        isa_profile: IsaProfile::WasmSimd128,
+        size_bucket: if cb <= 128 {
+            SizeBucket::Tiny
+        } else if cb <= 512 {
+            SizeBucket::Small
+        } else if cb <= 4096 {
+            SizeBucket::Medium
+        } else {
+            SizeBucket::Large
+        },
+        reuse_bucket: if uses_stdlib {
+            ReuseBucket::StdlibBacked
+        } else {
+            ReuseBucket::Standalone
+        },
+        composition_style,
+    }
+}
+
 pub fn classify_wasm_adapter_niche(raw_bytes: &[u8]) -> NicheKey {
     let cb = raw_bytes.len();
     NicheKey {
@@ -1595,6 +1622,17 @@ pub fn has_required_wasm_target_modules(mods: &[String]) -> bool {
         && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmTarget")
 }
 
+/// Checks that a `wasm_simd128` receipt's `target_modules` explicitly binds the full
+/// SIMD target cone (`WrelaTargets.Isa.Wasm`, `WrelaTargets.Isa.WasmTarget`,
+/// `WrelaTargets.Isa.WasmSeqTarget`, `WrelaTargets.Isa.WasmSimd`, and
+/// `WrelaTargets.Isa.WasmSimdTarget`).
+pub fn has_required_wasm_simd_target_modules(mods: &[String]) -> bool {
+    has_required_wasm_target_modules(mods)
+        && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmSeqTarget")
+        && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmSimd")
+        && mods.iter().any(|m| m == "WrelaTargets.Isa.WasmSimdTarget")
+}
+
 impl ReceiptBody {
     pub fn canonical_json_bytes(&self) -> Vec<u8> {
         self.to_json().to_canonical_string().into_bytes()
@@ -1723,6 +1761,7 @@ impl ReceiptBody {
                             "AdapterAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget".into(),
                         );
                     }
+                    ep.validate_serial(tid, self.artifact_sha256, td)?;
                 }
                 ReceiptKind::AppAdmission => {
                     let kind = td.validate_registered_target()?;
@@ -1734,13 +1773,22 @@ impl ReceiptBody {
                             "Wasm AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm and WrelaTargets.Isa.WasmTarget".into(),
                         );
                     }
+                    if matches!(kind, crate::cas::RegisteredTargetKind::WasmSimdPrivate)
+                        && (self.target_cone_id.is_empty()
+                            || !has_required_wasm_simd_target_modules(&self.target_modules))
+                    {
+                        return Err(
+                            "wasm_simd128 AppAdmission receipt must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WrelaTargets.Isa.WasmTarget, WrelaTargets.Isa.WasmSeqTarget, WrelaTargets.Isa.WasmSimd, and WrelaTargets.Isa.WasmSimdTarget".into(),
+                        );
+                    }
+                    let _ = ep.validate_checked(tid, self.artifact_sha256, td)?;
                 }
                 ReceiptKind::CheckerAdmission | ReceiptKind::CompilerAdmission => {
                     let _ = td.validate_registered()?;
+                    ep.validate_serial(tid, self.artifact_sha256, td)?;
                 }
                 _ => {}
             }
-            ep.validate_serial(tid, self.artifact_sha256, td)?;
         }
         Ok(())
     }
@@ -2092,6 +2140,15 @@ impl ReceiptBody {
 
     /// Generic helper constructor for executable receipts (RV64, `wasm_int`, or `wasm_frame_adapter`)
     /// with a canonical `TargetDescriptor` and serial execution plan.
+    /// Attaches a checked composite `ExecutionPlanDescriptor` to an executable receipt body,
+    /// updating `execution_plan_id` deterministically.
+    pub fn with_execution_plan(mut self, plan: ExecutionPlanDescriptor) -> Self {
+        let epid = plan.execution_plan_id();
+        self.execution_plan_id = Some(epid);
+        self.execution_plan = Some(plan);
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn executable(
         kind: ReceiptKind,

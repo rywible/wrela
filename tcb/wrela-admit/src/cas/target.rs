@@ -4,6 +4,7 @@
 //! All domain tags are clean and timeless: `"wrela.target"`, `"wrela.exec_plan"`,
 //! `"wrela.receipt"`, `"wrela.install_record"`, and `"wrela.candidate_index"`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -28,6 +29,8 @@ pub const RV64_OBS_MODEL: &str = "rv64_step_obs";
 pub const RV64_COST_MODEL: &str = "rv64_4axis_cost";
 pub const WASM_OBS_MODEL: &str = "wasm_step_obs";
 pub const WASM_COST_MODEL: &str = "wasm_5axis_cost";
+pub const WASM_SIMD_OBS_MODEL: &str = "wasm_simd_step_obs";
+pub const WASM_SIMD_COST_MODEL: &str = "wasm_simd_6axis_cost";
 pub const WASM_ADAPTER_OBS_MODEL: &str = "wasm_adapter_transport";
 pub const WASM_ADAPTER_COST_MODEL: &str = "wasm_adapter_fixed";
 pub const WASM_STANDARD_MAX_CODE_BYTES: u64 = 1_048_576;
@@ -35,6 +38,15 @@ pub const WASM_STANDARD_MEM_BYTES: u64 = 36 * 65_536;
 pub const WASM_ADAPTER_MAX_CODE_BYTES: u64 = 65_536;
 pub const WASM_BINARY_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 pub const EXEC_PLAN_KIND_SERIAL: &str = "serial";
+pub const EXEC_PLAN_KIND_INDEPENDENT: &str = "independent";
+pub const EXEC_PLAN_KIND_PARTITIONED: &str = "partitioned";
+pub const EXEC_PLAN_KIND_SPLIT_JOIN: &str = "split_join";
+pub const SUPPORTED_EXEC_PLAN_KINDS: &[&str] = &[
+    EXEC_PLAN_KIND_SERIAL,
+    EXEC_PLAN_KIND_INDEPENDENT,
+    EXEC_PLAN_KIND_PARTITIONED,
+    EXEC_PLAN_KIND_SPLIT_JOIN,
+];
 
 pub const REGISTERED_TARGET_NAMES: &[&str] = &[
     "rv64im",
@@ -44,12 +56,14 @@ pub const REGISTERED_TARGET_NAMES: &[&str] = &[
     "rv64im_standard_16m",
     "rv64im_bulk_64m",
     "wasm_int",
+    "wasm_simd128",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisteredTargetKind {
     Rv64(Rv64ElfProfile),
     WasmPrivate,
+    WasmSimdPrivate,
 }
 
 macro_rules! impl_cas_id {
@@ -255,6 +269,19 @@ impl TargetDescriptor {
                 obs_model: WASM_OBS_MODEL.into(),
                 cost_model: WASM_COST_MODEL.into(),
             },
+            "wasm_simd128" => Self {
+                target_arch: "wasm32".into(),
+                isa_profile: "wasm_simd128".into(),
+                mem_profile: "wasm_standard".into(),
+                artifact_format: ARTIFACT_FORMAT_WASM_MODULE_BYTES.into(),
+                guest_abi: "wasm_private_frame".into(),
+                memory_mode: MemoryMode::Private,
+                max_code_bytes: WASM_STANDARD_MAX_CODE_BYTES,
+                max_mem_bytes: WASM_STANDARD_MEM_BYTES,
+                required_engine_features: vec!["simd128".into()],
+                obs_model: WASM_SIMD_OBS_MODEL.into(),
+                cost_model: WASM_SIMD_COST_MODEL.into(),
+            },
             "wasm_frame_adapter" => {
                 return Err(
                     "target 'wasm_frame_adapter' is a restricted host adapter profile and cannot be requested by applications (fail-closed)".into(),
@@ -280,6 +307,10 @@ impl TargetDescriptor {
         Self::for_registered_target("wasm_int").unwrap()
     }
 
+    pub fn wasm_simd128_default() -> Self {
+        Self::for_registered_target("wasm_simd128").unwrap()
+    }
+
     /// Restricted fixed host frame-adapter profile (`wasm_frame_adapter`).
     /// Strictly separated from application targets: NEVER accepted by
     /// `for_registered_target`, `validate_registered_target`, or `AppAdmission`.
@@ -301,6 +332,10 @@ impl TargetDescriptor {
 
     pub fn is_wasm(&self) -> bool {
         self.target_arch == "wasm32" && self.artifact_format == ARTIFACT_FORMAT_WASM_MODULE_BYTES
+    }
+
+    pub fn is_wasm_simd(&self) -> bool {
+        self.is_wasm() && self.isa_profile == "wasm_simd128"
     }
 
     pub fn is_wasm_adapter(&self) -> bool {
@@ -347,6 +382,9 @@ impl TargetDescriptor {
                 if name == "wasm_int" {
                     return Ok(RegisteredTargetKind::WasmPrivate);
                 }
+                if name == "wasm_simd128" {
+                    return Ok(RegisteredTargetKind::WasmSimdPrivate);
+                }
                 return Rv64ElfProfile::from_target(name)
                     .map(RegisteredTargetKind::Rv64)
                     .map_err(|e| e.to_string());
@@ -367,10 +405,12 @@ impl TargetDescriptor {
     pub fn validate_registered(&self) -> Result<Rv64ElfProfile, String> {
         match self.validate_registered_target()? {
             RegisteredTargetKind::Rv64(profile) => Ok(profile),
-            RegisteredTargetKind::WasmPrivate => Err(format!(
-                "target descriptor '{}' is wasm32, not an RV64 ELF profile",
-                self.isa_profile
-            )),
+            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
+                Err(format!(
+                    "target descriptor '{}' is wasm32, not an RV64 ELF profile",
+                    self.isa_profile
+                ))
+            }
         }
     }
 
@@ -449,7 +489,7 @@ impl TargetDescriptor {
                 let (profile, words) = self.decode_rv64_artifact(raw_bytes)?;
                 Ok((Some(profile), words))
             }
-            RegisteredTargetKind::WasmPrivate => {
+            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
                 if self.artifact_format != ARTIFACT_FORMAT_WASM_MODULE_BYTES {
                     return Err(format!(
                         "unsupported artifact_format '{}' for Wasm target",
@@ -581,10 +621,293 @@ impl ResourceLimits {
     }
 }
 
+/// Canonical execution plan mode bound into `ExecutionPlanId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ExecutionPlanMode {
+    Serial,
+    Independent,
+    Partitioned,
+    SplitJoin,
+}
+
+impl ExecutionPlanMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Serial => EXEC_PLAN_KIND_SERIAL,
+            Self::Independent => EXEC_PLAN_KIND_INDEPENDENT,
+            Self::Partitioned => EXEC_PLAN_KIND_PARTITIONED,
+            Self::SplitJoin => EXEC_PLAN_KIND_SPLIT_JOIN,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            EXEC_PLAN_KIND_SERIAL => Ok(Self::Serial),
+            EXEC_PLAN_KIND_INDEPENDENT => Ok(Self::Independent),
+            EXEC_PLAN_KIND_PARTITIONED => Ok(Self::Partitioned),
+            EXEC_PLAN_KIND_SPLIT_JOIN => Ok(Self::SplitJoin),
+            other => Err(format!(
+                "unsupported execution plan kind '{other}' (supported kinds: {})",
+                SUPPORTED_EXEC_PLAN_KINDS.join(", ")
+            )),
+        }
+    }
+
+    pub const fn is_parallel(self) -> bool {
+        !matches!(self, Self::Serial)
+    }
+}
+
+impl fmt::Display for ExecutionPlanMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ExecutionPlanMode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+/// Role of a verified component receipt in a composite parallel execution plan DAG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ComponentRole {
+    Worker,
+    Mapper,
+    Reducer,
+    Joiner,
+    Owner,
+}
+
+impl ComponentRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Mapper => "mapper",
+            Self::Reducer => "reducer",
+            Self::Joiner => "joiner",
+            Self::Owner => "owner",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "worker" => Ok(Self::Worker),
+            "mapper" => Ok(Self::Mapper),
+            "reducer" => Ok(Self::Reducer),
+            "joiner" => Ok(Self::Joiner),
+            "owner" => Ok(Self::Owner),
+            other => Err(format!("unknown execution plan component role '{other}'")),
+        }
+    }
+}
+
+/// Explicit verified component receipt + role binding in a composite execution plan DAG.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ComponentBinding {
+    pub receipt_id: Digest,
+    pub role: ComponentRole,
+}
+
+impl ComponentBinding {
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("receipt_id", JsonValue::Str(self.receipt_id.to_hex())),
+            ("role", JsonValue::from(self.role.as_str())),
+        ])
+    }
+
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            receipt_id: req_dig(v, "receipt_id")?,
+            role: ComponentRole::parse(v.req_str("role")?)?,
+        })
+    }
+}
+
+/// Aggregate resource bounds enforced across the entire parallel execution plan
+/// (never per-worker-only!).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ParallelBudgetBounds {
+    pub max_total_work: u64,
+    pub max_span: u64,
+    pub max_aggregate_memory_bytes: u64,
+    pub max_total_messages: u64,
+    pub max_cross_partition_effects: u64,
+}
+
+impl ParallelBudgetBounds {
+    pub fn validate(&self, per_worker_mem: u64, worker_min: u32) -> Result<(), String> {
+        if self.max_total_work == 0 {
+            return Err("parallel budget max_total_work must be >= 1".into());
+        }
+        if self.max_span == 0 {
+            return Err("parallel budget max_span must be >= 1".into());
+        }
+        if self.max_span > self.max_total_work {
+            return Err(format!(
+                "parallel budget max_span ({}) exceeds max_total_work ({})",
+                self.max_span, self.max_total_work
+            ));
+        }
+        let min_agg_mem = per_worker_mem.saturating_mul(worker_min as u64);
+        if self.max_aggregate_memory_bytes == 0 || self.max_aggregate_memory_bytes < min_agg_mem {
+            return Err(format!(
+                "parallel budget max_aggregate_memory_bytes ({}) is below minimum required aggregate memory ({min_agg_mem}) for {worker_min} worker(s)",
+                self.max_aggregate_memory_bytes
+            ));
+        }
+        if self.max_total_messages == 0 {
+            return Err("parallel budget max_total_messages must be >= 1".into());
+        }
+        if self.max_cross_partition_effects != 0 {
+            return Err(format!(
+                "parallel budget max_cross_partition_effects ({}) must be 0 (cross-partition effects are forbidden)",
+                self.max_cross_partition_effects
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("max_total_work", JsonValue::Uint(self.max_total_work)),
+            ("max_span", JsonValue::Uint(self.max_span)),
+            (
+                "max_aggregate_memory_bytes",
+                JsonValue::Uint(self.max_aggregate_memory_bytes),
+            ),
+            (
+                "max_total_messages",
+                JsonValue::Uint(self.max_total_messages),
+            ),
+            (
+                "max_cross_partition_effects",
+                JsonValue::Uint(self.max_cross_partition_effects),
+            ),
+        ])
+    }
+
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            max_total_work: v.req_u64("max_total_work")?,
+            max_span: v.req_u64("max_span")?,
+            max_aggregate_memory_bytes: v.req_u64("max_aggregate_memory_bytes")?,
+            max_total_messages: v.req_u64("max_total_messages")?,
+            max_cross_partition_effects: v.req_u64("max_cross_partition_effects")?,
+        })
+    }
+}
+
+/// Checked split-join contract bound into `ExecutionPlanId` for `split_join` plans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SplitJoinContract {
+    pub ordered_gather: bool,
+    pub allow_uneven_splits: bool,
+    pub allow_more_slots_than_items: bool,
+}
+
+impl SplitJoinContract {
+    pub const fn canonical() -> Self {
+        Self {
+            ordered_gather: true,
+            allow_uneven_splits: true,
+            allow_more_slots_than_items: true,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.ordered_gather {
+            return Err("split_join contract requires ordered_gather == true".into());
+        }
+        if !self.allow_uneven_splits {
+            return Err("split_join contract requires allow_uneven_splits == true".into());
+        }
+        if !self.allow_more_slots_than_items {
+            return Err("split_join contract requires allow_more_slots_than_items == true".into());
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            ("ordered_gather", JsonValue::Bool(self.ordered_gather)),
+            (
+                "allow_uneven_splits",
+                JsonValue::Bool(self.allow_uneven_splits),
+            ),
+            (
+                "allow_more_slots_than_items",
+                JsonValue::Bool(self.allow_more_slots_than_items),
+            ),
+        ])
+    }
+
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            ordered_gather: v.req_bool("ordered_gather")?,
+            allow_uneven_splits: v.req_bool("allow_uneven_splits")?,
+            allow_more_slots_than_items: v.req_bool("allow_more_slots_than_items")?,
+        })
+    }
+}
+
+/// Checked partitioned-service contract bound into `ExecutionPlanId` for `partitioned` plans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PartitionedContract {
+    pub same_key_serialized: bool,
+    pub cross_partition_effects_forbidden: bool,
+}
+
+impl PartitionedContract {
+    pub const fn canonical() -> Self {
+        Self {
+            same_key_serialized: true,
+            cross_partition_effects_forbidden: true,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.same_key_serialized {
+            return Err("partitioned contract requires same_key_serialized == true".into());
+        }
+        if !self.cross_partition_effects_forbidden {
+            return Err(
+                "partitioned contract requires cross_partition_effects_forbidden == true".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            (
+                "same_key_serialized",
+                JsonValue::Bool(self.same_key_serialized),
+            ),
+            (
+                "cross_partition_effects_forbidden",
+                JsonValue::Bool(self.cross_partition_effects_forbidden),
+            ),
+        ])
+    }
+
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        Ok(Self {
+            same_key_serialized: v.req_bool("same_key_serialized")?,
+            cross_partition_effects_forbidden: v.req_bool("cross_partition_effects_forbidden")?,
+        })
+    }
+}
+
 /// Canonical execution plan contract bound into every executable receipt via `ExecutionPlanId`.
 ///
-/// Only the `"serial"` base case (`worker_range == (1, 1)`, `component_receipts == []`,
-/// zero self-reference) is supported; parallel plans, missing component receipts, or
+/// Supports the strict `"serial"` base case (default, `worker_range == (1, 1)`,
+/// `component_receipts == []`, zero self-reference) as well as checked composite parallel
+/// DAG plans (`"independent"`, `"partitioned"`, `"split_join"`). Unknown plan kinds,
+/// missing or unverified component receipts, cycles, violated aggregate bounds, or
 /// substituted plans are rejected fail-closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionPlanDescriptor {
@@ -597,6 +920,10 @@ pub struct ExecutionPlanDescriptor {
     pub resource_limits: ResourceLimits,
     pub obs_policy: String,
     pub component_receipts: Vec<Digest>,
+    pub component_roles: Vec<ComponentBinding>,
+    pub parallel_budget: Option<ParallelBudgetBounds>,
+    pub split_join: Option<SplitJoinContract>,
+    pub partitioned: Option<PartitionedContract>,
 }
 
 impl ExecutionPlanDescriptor {
@@ -619,10 +946,132 @@ impl ExecutionPlanDescriptor {
             },
             obs_policy: target.obs_model.clone(),
             component_receipts: Vec::new(),
+            component_roles: Vec::new(),
+            parallel_budget: None,
+            split_join: None,
+            partitioned: None,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn independent_for_target(
+        target: &TargetDescriptor,
+        artifact_digest: Digest,
+        components: Vec<ComponentBinding>,
+        worker_min: u32,
+        worker_max: u32,
+        retry_limit: u32,
+        max_effects: u64,
+        budget: ParallelBudgetBounds,
+    ) -> Self {
+        let component_receipts = components.iter().map(|c| c.receipt_id).collect();
+        Self {
+            kind: EXEC_PLAN_KIND_INDEPENDENT.into(),
+            target_id: target.target_id(),
+            artifact_digest,
+            worker_min,
+            worker_max,
+            retry_limit,
+            resource_limits: ResourceLimits {
+                max_mem_bytes: target.max_mem_bytes,
+                max_code_bytes: target.max_code_bytes,
+                max_effects,
+            },
+            obs_policy: target.obs_model.clone(),
+            component_receipts,
+            component_roles: components,
+            parallel_budget: Some(budget),
+            split_join: None,
+            partitioned: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn partitioned_for_target(
+        target: &TargetDescriptor,
+        artifact_digest: Digest,
+        components: Vec<ComponentBinding>,
+        worker_min: u32,
+        worker_max: u32,
+        retry_limit: u32,
+        max_effects: u64,
+        budget: ParallelBudgetBounds,
+    ) -> Self {
+        let component_receipts = components.iter().map(|c| c.receipt_id).collect();
+        Self {
+            kind: EXEC_PLAN_KIND_PARTITIONED.into(),
+            target_id: target.target_id(),
+            artifact_digest,
+            worker_min,
+            worker_max,
+            retry_limit,
+            resource_limits: ResourceLimits {
+                max_mem_bytes: target.max_mem_bytes,
+                max_code_bytes: target.max_code_bytes,
+                max_effects,
+            },
+            obs_policy: target.obs_model.clone(),
+            component_receipts,
+            component_roles: components,
+            parallel_budget: Some(budget),
+            split_join: None,
+            partitioned: Some(PartitionedContract::canonical()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_join_for_target(
+        target: &TargetDescriptor,
+        artifact_digest: Digest,
+        components: Vec<ComponentBinding>,
+        worker_min: u32,
+        worker_max: u32,
+        retry_limit: u32,
+        max_effects: u64,
+        budget: ParallelBudgetBounds,
+    ) -> Self {
+        let component_receipts = components.iter().map(|c| c.receipt_id).collect();
+        Self {
+            kind: EXEC_PLAN_KIND_SPLIT_JOIN.into(),
+            target_id: target.target_id(),
+            artifact_digest,
+            worker_min,
+            worker_max,
+            retry_limit,
+            resource_limits: ResourceLimits {
+                max_mem_bytes: target.max_mem_bytes,
+                max_code_bytes: target.max_code_bytes,
+                max_effects,
+            },
+            obs_policy: target.obs_model.clone(),
+            component_receipts,
+            component_roles: components,
+            parallel_budget: Some(budget),
+            split_join: Some(SplitJoinContract::canonical()),
+            partitioned: None,
+        }
+    }
+
+    pub fn mode(&self) -> Result<ExecutionPlanMode, String> {
+        ExecutionPlanMode::parse(&self.kind)
+    }
+
+    pub fn is_parallel(&self) -> bool {
+        self.mode().is_ok_and(ExecutionPlanMode::is_parallel)
+    }
+
+    fn has_composite_extensions(&self) -> bool {
+        !self.component_roles.is_empty()
+            || self.parallel_budget.is_some()
+            || self.split_join.is_some()
+            || self.partitioned.is_some()
+    }
+
     /// Canonical domain-separated `ExecutionPlanId = sha256("wrela.exec_plan", canonical_fields)`.
+    ///
+    /// Serial base plans without composite extensions hash the exact canonical base fields,
+    /// while composite parallel plans deterministically fold every component role, aggregate
+    /// budget ceiling, and mode contract into the same domain-separated digest.
     pub fn execution_plan_id(&self) -> ExecutionPlanId {
         let mut h = Hasher::new();
         h.update_domain(EXEC_PLAN_ID_DOMAIN);
@@ -640,6 +1089,43 @@ impl ExecutionPlanDescriptor {
         for comp in &self.component_receipts {
             h.update(comp.as_bytes());
         }
+        if self.has_composite_extensions() {
+            h.update_domain("wrela.exec_plan.composite");
+            h.update(&(self.component_roles.len() as u64).to_le_bytes());
+            for binding in &self.component_roles {
+                h.update(binding.receipt_id.as_bytes());
+                h.update_len_prefixed(binding.role.as_str().as_bytes());
+            }
+            if let Some(b) = self.parallel_budget {
+                h.update(&[1u8]);
+                h.update(&b.max_total_work.to_le_bytes());
+                h.update(&b.max_span.to_le_bytes());
+                h.update(&b.max_aggregate_memory_bytes.to_le_bytes());
+                h.update(&b.max_total_messages.to_le_bytes());
+                h.update(&b.max_cross_partition_effects.to_le_bytes());
+            } else {
+                h.update(&[0u8]);
+            }
+            if let Some(sj) = self.split_join {
+                h.update(&[
+                    1u8,
+                    u8::from(sj.ordered_gather),
+                    u8::from(sj.allow_uneven_splits),
+                    u8::from(sj.allow_more_slots_than_items),
+                ]);
+            } else {
+                h.update(&[0u8]);
+            }
+            if let Some(pt) = self.partitioned {
+                h.update(&[
+                    1u8,
+                    u8::from(pt.same_key_serialized),
+                    u8::from(pt.cross_partition_effects_forbidden),
+                ]);
+            } else {
+                h.update(&[0u8]);
+            }
+        }
         ExecutionPlanId::new(h.finalize())
     }
 
@@ -648,9 +1134,14 @@ impl ExecutionPlanDescriptor {
             && self.worker_min == 1
             && self.worker_max == 1
             && self.component_receipts.is_empty()
+            && !self.has_composite_extensions()
     }
 
-    /// Strict fail-closed validation for admission and execution.
+    pub fn is_supported_kind(&self) -> bool {
+        self.mode().is_ok()
+    }
+
+    /// Strict fail-closed validation for serial base-case plans.
     pub fn validate_serial(
         &self,
         expected_target_id: TargetId,
@@ -659,7 +1150,7 @@ impl ExecutionPlanDescriptor {
     ) -> Result<(), String> {
         if self.kind != EXEC_PLAN_KIND_SERIAL {
             return Err(format!(
-                "unsupported execution plan kind '{}' (only '{}' is supported; parallel plans are rejected fail-closed)",
+                "unsupported execution plan kind '{}' (expected '{}')",
                 self.kind, EXEC_PLAN_KIND_SERIAL
             ));
         }
@@ -669,12 +1160,21 @@ impl ExecutionPlanDescriptor {
                 self.worker_min, self.worker_max
             ));
         }
-        if !self.component_receipts.is_empty() {
+        if !self.component_receipts.is_empty() || self.has_composite_extensions() {
             return Err(format!(
-                "serial execution plan must have empty component_receipts (found {})",
+                "serial execution plan must have empty component_receipts and no parallel extensions (found {} components)",
                 self.component_receipts.len()
             ));
         }
+        self.validate_common_target_bindings(expected_target_id, expected_artifact_digest, target)
+    }
+
+    fn validate_common_target_bindings(
+        &self,
+        expected_target_id: TargetId,
+        expected_artifact_digest: Digest,
+        target: &TargetDescriptor,
+    ) -> Result<(), String> {
         if self.target_id != expected_target_id {
             return Err(format!(
                 "substituted execution plan: plan target_id ({}) != receipt target_id ({expected_target_id})",
@@ -708,8 +1208,212 @@ impl ExecutionPlanDescriptor {
         Ok(())
     }
 
+    /// Validates mode-specific structural invariants (canonical kind string, worker range,
+    /// non-empty unique component bindings matching `component_receipts` 1:1, mode-allowed roles,
+    /// and required mode contracts) for composite parallel plans.
+    pub fn validate_parallel_structure(
+        &self,
+    ) -> Result<(ExecutionPlanMode, ParallelBudgetBounds), String> {
+        let mode = self.mode()?;
+        if self.kind != mode.as_str() {
+            return Err(format!(
+                "non-canonical execution plan kind '{}' (expected '{}')",
+                self.kind,
+                mode.as_str()
+            ));
+        }
+        if !mode.is_parallel() {
+            return Err(format!(
+                "execution plan kind '{}' is not a composite parallel mode",
+                self.kind
+            ));
+        }
+        if self.worker_min < 1 || self.worker_min > self.worker_max {
+            return Err(format!(
+                "invalid parallel worker_range ({}, {}): require 1 <= min_workers <= max_workers",
+                self.worker_min, self.worker_max
+            ));
+        }
+        if self.component_receipts.is_empty() || self.component_roles.is_empty() {
+            return Err(format!(
+                "composite parallel plan '{}' must bind at least one verified component receipt",
+                mode.as_str()
+            ));
+        }
+        if self.component_roles.len() != self.component_receipts.len() {
+            return Err(format!(
+                "composite parallel plan '{}' component_roles length ({}) != component_receipts length ({})",
+                mode.as_str(),
+                self.component_roles.len(),
+                self.component_receipts.len()
+            ));
+        }
+        let mut seen_roles = BTreeSet::new();
+        let mut seen_receipts = BTreeSet::new();
+        for (i, (rid, binding)) in self
+            .component_receipts
+            .iter()
+            .zip(self.component_roles.iter())
+            .enumerate()
+        {
+            if *rid != binding.receipt_id {
+                return Err(format!(
+                    "composite parallel plan component_roles[{i}] receipt_id ({}) != component_receipts[{i}] ({rid})",
+                    binding.receipt_id
+                ));
+            }
+            if !seen_roles.insert(binding.role) {
+                return Err(format!(
+                    "composite parallel plan '{}' contains duplicate component role '{}'",
+                    mode.as_str(),
+                    binding.role.as_str()
+                ));
+            }
+            if !seen_receipts.insert(binding.receipt_id) {
+                return Err(format!(
+                    "composite parallel plan '{}' contains duplicate component receipt_id {}",
+                    mode.as_str(),
+                    binding.receipt_id
+                ));
+            }
+        }
+        let budget = self.parallel_budget.ok_or_else(|| {
+            format!(
+                "composite parallel plan '{}' missing required aggregate parallel_budget",
+                mode.as_str()
+            )
+        })?;
+
+        match mode {
+            ExecutionPlanMode::Independent => {
+                if self.split_join.is_some() || self.partitioned.is_some() {
+                    return Err(
+                        "independent plan must not attach split_join or partitioned contracts"
+                            .into(),
+                    );
+                }
+                for c in &self.component_roles {
+                    if !matches!(c.role, ComponentRole::Worker) {
+                        return Err(format!(
+                            "independent plan forbids component role '{}' (allowed: worker)",
+                            c.role.as_str()
+                        ));
+                    }
+                }
+                if !self
+                    .component_roles
+                    .iter()
+                    .any(|c| matches!(c.role, ComponentRole::Worker))
+                {
+                    return Err(
+                        "independent plan must include at least one 'worker' component".into(),
+                    );
+                }
+            }
+            ExecutionPlanMode::Partitioned => {
+                if self.split_join.is_some() {
+                    return Err("partitioned plan must not attach split_join contract".into());
+                }
+                let pt = self.partitioned.ok_or_else(|| {
+                    "partitioned plan missing required partitioned contract".to_string()
+                })?;
+                pt.validate()?;
+                for c in &self.component_roles {
+                    if !matches!(c.role, ComponentRole::Owner | ComponentRole::Worker) {
+                        return Err(format!(
+                            "partitioned plan forbids component role '{}' (allowed: owner, worker)",
+                            c.role.as_str()
+                        ));
+                    }
+                }
+                if !self
+                    .component_roles
+                    .iter()
+                    .any(|c| matches!(c.role, ComponentRole::Owner | ComponentRole::Worker))
+                {
+                    return Err(
+                        "partitioned plan must include at least one 'owner' or 'worker' component"
+                            .into(),
+                    );
+                }
+            }
+            ExecutionPlanMode::SplitJoin => {
+                if self.partitioned.is_some() {
+                    return Err("split_join plan must not attach partitioned contract".into());
+                }
+                let sj = self.split_join.ok_or_else(|| {
+                    "split_join plan missing required split_join contract".to_string()
+                })?;
+                sj.validate()?;
+                for c in &self.component_roles {
+                    if !matches!(
+                        c.role,
+                        ComponentRole::Worker
+                            | ComponentRole::Mapper
+                            | ComponentRole::Reducer
+                            | ComponentRole::Joiner
+                    ) {
+                        return Err(format!(
+                            "split_join plan forbids component role '{}' (allowed: worker, mapper, reducer, joiner)",
+                            c.role.as_str()
+                        ));
+                    }
+                }
+                if !self
+                    .component_roles
+                    .iter()
+                    .any(|c| matches!(c.role, ComponentRole::Worker | ComponentRole::Mapper))
+                {
+                    return Err(
+                        "split_join plan must include at least one 'worker' or 'mapper' component"
+                            .into(),
+                    );
+                }
+            }
+            ExecutionPlanMode::Serial => unreachable!(),
+        }
+
+        Ok((mode, budget))
+    }
+
+    /// Strict fail-closed validation for both serial base plans and checked composite
+    /// parallel plans (`independent`, `partitioned`, `split_join`).
+    pub fn validate_checked(
+        &self,
+        expected_target_id: TargetId,
+        expected_artifact_digest: Digest,
+        target: &TargetDescriptor,
+    ) -> Result<ExecutionPlanMode, String> {
+        let mode = self.mode()?;
+        if self.kind != mode.as_str() {
+            return Err(format!(
+                "non-canonical execution plan kind '{}' (expected '{}')",
+                self.kind,
+                mode.as_str()
+            ));
+        }
+        match mode {
+            ExecutionPlanMode::Serial => {
+                self.validate_serial(expected_target_id, expected_artifact_digest, target)?;
+                Ok(mode)
+            }
+            ExecutionPlanMode::Independent
+            | ExecutionPlanMode::Partitioned
+            | ExecutionPlanMode::SplitJoin => {
+                self.validate_common_target_bindings(
+                    expected_target_id,
+                    expected_artifact_digest,
+                    target,
+                )?;
+                let (validated_mode, budget) = self.validate_parallel_structure()?;
+                budget.validate(target.max_mem_bytes, self.worker_min)?;
+                Ok(validated_mode)
+            }
+        }
+    }
+
     pub fn to_json(&self) -> JsonValue {
-        JsonValue::object(vec![
+        let mut fields = vec![
             ("record_type", JsonValue::from(EXEC_PLAN_ID_DOMAIN)),
             (
                 "execution_plan_id",
@@ -740,7 +1444,28 @@ impl ExecutionPlanDescriptor {
                         .collect(),
                 ),
             ),
-        ])
+        ];
+        if !self.component_roles.is_empty() {
+            fields.push((
+                "component_roles",
+                JsonValue::Array(
+                    self.component_roles
+                        .iter()
+                        .map(ComponentBinding::to_json)
+                        .collect(),
+                ),
+            ));
+        }
+        if let Some(budget) = self.parallel_budget {
+            fields.push(("parallel_budget", budget.to_json()));
+        }
+        if let Some(sj) = self.split_join {
+            fields.push(("split_join", sj.to_json()));
+        }
+        if let Some(pt) = self.partitioned {
+            fields.push(("partitioned", pt.to_json()));
+        }
+        JsonValue::object(fields)
     }
 
     pub fn from_json(v: &JsonValue) -> Result<Self, String> {
@@ -769,6 +1494,27 @@ impl ExecutionPlanDescriptor {
             .into_iter()
             .map(|s| Digest::from_hex(&s).map_err(|e| format!("invalid component_receipt: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
+        let component_roles = match v.get("component_roles") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(arr) => arr
+                .as_array()
+                .ok_or("field 'component_roles' must be an array")?
+                .iter()
+                .map(ComponentBinding::from_json)
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let parallel_budget = match v.get("parallel_budget") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj) => Some(ParallelBudgetBounds::from_json(obj)?),
+        };
+        let split_join = match v.get("split_join") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj) => Some(SplitJoinContract::from_json(obj)?),
+        };
+        let partitioned = match v.get("partitioned") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj) => Some(PartitionedContract::from_json(obj)?),
+        };
         let plan = Self {
             kind: v.req_str("kind")?.into(),
             target_id: TargetId::new(req_dig(v, "target_id")?),
@@ -779,6 +1525,10 @@ impl ExecutionPlanDescriptor {
             resource_limits: ResourceLimits::from_json(v.req_object("resource_limits")?)?,
             obs_policy: v.req_str("obs_policy")?.into(),
             component_receipts,
+            component_roles,
+            parallel_budget,
+            split_join,
+            partitioned,
         };
         let claimed = ExecutionPlanId::new(req_dig(v, "execution_plan_id")?);
         let actual = plan.execution_plan_id();

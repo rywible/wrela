@@ -1701,6 +1701,7 @@ fn pending_outbox_strictly_ascending_nonzero_seq_and_bitset_aux_and_integrity_ch
             sequence_num: 5,
             pending_outbox,
             secret_handoff: SecretHandoffMeta::default(),
+            clock_monitor: None,
             checkpoint_sha256: Digest::from_bytes([0u8; 32]),
         };
         cp.checkpoint_sha256 = cp.compute_digest();

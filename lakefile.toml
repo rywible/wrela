@@ -26,3 +26,8 @@ root = "WrelaCI.DiffRunner"
 name = "wasm_diff_runner"
 srcDir = "lean/ci"
 root = "WrelaCI.WasmDiffRunner"
+
+[[lean_exe]]
+name = "wasm_simd_diff_runner"
+srcDir = "lean/ci"
+root = "WrelaCI.WasmSimdDiffRunner"

@@ -69,6 +69,7 @@ pub struct ServeOptions {
     pub memory_mode: Option<String>,
     pub execution_plan_id: Option<ExecutionPlanId>,
     pub wasm_policy: WasmLaunchConfig,
+    pub workers: wrela_serve_core::WorkerCountPolicy,
     pub shadows: Vec<ShadowTarget>,
     pub telemetry_policy: TelemetryPolicy,
     pub secret_scrubber: SecretScrubber,
@@ -87,6 +88,7 @@ impl ServeOptions {
             memory_mode: None,
             execution_plan_id: None,
             wasm_policy: WasmLaunchConfig::default(),
+            workers: wrela_serve_core::WorkerCountPolicy::One,
             shadows: Vec::new(),
             telemetry_policy: TelemetryPolicy::default(),
             secret_scrubber: SecretScrubber::new(),
@@ -124,6 +126,10 @@ impl ServeOptions {
     }
     pub fn with_wasm_policy(mut self, wasm_policy: WasmLaunchConfig) -> Self {
         self.wasm_policy = wasm_policy;
+        self
+    }
+    pub fn with_workers(mut self, workers: wrela_serve_core::WorkerCountPolicy) -> Self {
+        self.workers = workers;
         self
     }
     pub fn with_shadow(mut self, shadow: ShadowTarget) -> Self {
@@ -847,6 +853,7 @@ impl ServeRuntime {
             repo_root: options.repo_root.clone(),
             host_capabilities: None,
             wasm_policy: options.wasm_policy.clone(),
+            workers: options.workers,
         };
         let mut core = ServeCoreRuntime::load_with_validator(
             meta,

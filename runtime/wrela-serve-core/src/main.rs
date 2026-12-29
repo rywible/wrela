@@ -13,9 +13,10 @@ use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_admit::sha256::Digest;
 use wrela_serve_core::{
     BuiltinReprCodec, CanonicalCheckpoint, CapabilityManifest, CheckpointImportRequest,
-    MachineRuntimeMeta, NonBlockingTcpSink, ReplacementMeta, ServeCoreConfig, ServeCoreRuntime,
-    SwapCrashPoint, WasmLaunchConfig, import_checkpoint_atomic, parse_secret_fields_csv,
-    secret_handoff_path, swap_meta_path,
+    ClockPolicy, ClockPolicyMode, DurableClockState, MachineRuntimeMeta, NonBlockingTcpSink,
+    ReplacementMeta, ServeCoreConfig, ServeCoreRuntime, SwapCrashPoint, WasmLaunchConfig,
+    WorkerCountPolicy, import_checkpoint_atomic, parse_secret_fields_csv, secret_handoff_path,
+    swap_meta_path,
 };
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
@@ -41,7 +42,7 @@ fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         eprintln!(
-            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--target <name>] [--target-id <hex>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--adapter-sha256 <hex>] [--wasmtime-bin <path>] [--wasm-timeout-ms <ms>] [--state-file <json>] [--init-state <csv>] [--import-checkpoint <json>] [--export-checkpoint <json>] [--secret-handoff <path>] [--repr <direct|bitset|sorted_set>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
+            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--target <name>] [--target-id <hex>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--workers <1|N|auto>] [--no-simd128] [--adapter-sha256 <hex>] [--wasmtime-bin <path>] [--wasm-timeout-ms <ms>] [--state-file <json>] [--init-state <csv>] [--import-checkpoint <json>] [--export-checkpoint <json>] [--secret-handoff <path>] [--repr <direct|bitset|sorted_set>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
         );
         return Ok(());
     }
@@ -51,7 +52,13 @@ fn run(args: &[String]) -> Result<(), String> {
         (None, None, None, None);
     let (mut target_name, mut target_id_hex, mut memory_mode, mut execution_plan_id_hex) =
         (None, None, None, None);
+    let mut workers = WorkerCountPolicy::One;
+    let mut no_simd128 = false;
     let (mut adapter_sha_hex, mut wasmtime_bin, mut wasm_timeout_ms) = (None, None, None);
+    let (mut clock_policy_mode, mut clock_epoch, mut clock_tick) = (None, None, None);
+    let (mut clock_max_step, mut clock_max_stall, mut clock_max_skew) = (None, None, None);
+    let (mut clock_max_pending, mut clock_default_deadline, mut clock_host_id) = (None, None, None);
+    let mut require_clock_flag = false;
     let (mut out_log, mut events_path, mut tcp_addr, mut max_events) = (None, None, None, None);
     let (mut s_tcps, mut s_unixs, mut s_pipes, mut sec_fields) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -85,7 +92,67 @@ fn run(args: &[String]) -> Result<(), String> {
             "--target-id" => target_id_hex = Some(val(&mut i)?),
             "--memory-mode" => memory_mode = Some(val(&mut i)?),
             "--execution-plan-id" => execution_plan_id_hex = Some(val(&mut i)?),
+            "--workers" => workers = WorkerCountPolicy::parse(&val(&mut i)?)?,
+            "--no-simd128" => {
+                no_simd128 = true;
+                i += 1;
+            }
             "--adapter-sha256" => adapter_sha_hex = Some(val(&mut i)?),
+            "--clock-policy" => clock_policy_mode = Some(ClockPolicyMode::parse(&val(&mut i)?)?),
+            "--clock-epoch" => {
+                clock_epoch = Some(
+                    val(&mut i)?
+                        .parse::<u64>()
+                        .map_err(|e| format!("invalid --clock-epoch: {e}"))?,
+                );
+            }
+            "--clock-tick" => {
+                clock_tick = Some(
+                    val(&mut i)?
+                        .parse::<u64>()
+                        .map_err(|e| format!("invalid --clock-tick: {e}"))?,
+                );
+            }
+            "--clock-max-step" => {
+                clock_max_step = Some(
+                    val(&mut i)?
+                        .parse::<u64>()
+                        .map_err(|e| format!("invalid --clock-max-step: {e}"))?,
+                );
+            }
+            "--clock-max-stall" => {
+                clock_max_stall = Some(
+                    val(&mut i)?
+                        .parse::<u64>()
+                        .map_err(|e| format!("invalid --clock-max-stall: {e}"))?,
+                );
+            }
+            "--clock-max-skew" => {
+                clock_max_skew = Some(
+                    val(&mut i)?
+                        .parse::<u64>()
+                        .map_err(|e| format!("invalid --clock-max-skew: {e}"))?,
+                );
+            }
+            "--clock-max-pending" => {
+                clock_max_pending = Some(
+                    val(&mut i)?
+                        .parse::<usize>()
+                        .map_err(|e| format!("invalid --clock-max-pending: {e}"))?,
+                );
+            }
+            "--clock-default-deadline" => {
+                clock_default_deadline = Some(
+                    val(&mut i)?
+                        .parse::<u64>()
+                        .map_err(|e| format!("invalid --clock-default-deadline: {e}"))?,
+                );
+            }
+            "--clock-host-id" => clock_host_id = Some(val(&mut i)?),
+            "--require-clock" => {
+                require_clock_flag = true;
+                i += 1;
+            }
             "--wasmtime-bin" => wasmtime_bin = Some(PathBuf::from(val(&mut i)?)),
             "--wasm-timeout-ms" => {
                 let ms = val(&mut i)?
@@ -189,6 +256,9 @@ fn run(args: &[String]) -> Result<(), String> {
     if let Some(ms) = wasm_timeout_ms {
         wasm_policy.call_timeout = Duration::from_millis(ms);
     }
+    if no_simd128 {
+        wasm_policy.host_supports_simd128 = false;
+    }
 
     let codec = match repr_name.as_deref() {
         Some(r) => BuiltinReprCodec::parse(r)?,
@@ -227,6 +297,48 @@ fn run(args: &[String]) -> Result<(), String> {
         let _ = import_checkpoint_atomic(&cp, &req, |_| Ok(()))?;
     }
 
+    let (clock_policy, initial_clock) = if clock_policy_mode.is_some()
+        || clock_epoch.is_some()
+        || clock_tick.is_some()
+        || clock_max_step.is_some()
+        || clock_max_stall.is_some()
+        || clock_max_skew.is_some()
+        || clock_max_pending.is_some()
+        || clock_default_deadline.is_some()
+        || clock_host_id.is_some()
+        || require_clock_flag
+    {
+        let mut policy = match clock_policy_mode.unwrap_or(ClockPolicyMode::AuthoritativeEpochClock)
+        {
+            ClockPolicyMode::LogicalTick => ClockPolicy::logical_default(),
+            ClockPolicyMode::AuthoritativeEpochClock => ClockPolicy::authoritative_default(),
+        };
+        if let Some(v) = clock_max_step {
+            policy.max_step_delta = v;
+        }
+        if let Some(v) = clock_max_stall {
+            policy.max_stall_ticks = v;
+        }
+        if let Some(v) = clock_max_skew {
+            policy.max_skew_ticks = v;
+        }
+        if let Some(v) = clock_max_pending {
+            policy.max_pending_deadlines = v;
+        }
+        if let Some(v) = clock_default_deadline {
+            policy.default_deadline_ticks = v;
+        }
+        if require_clock_flag {
+            policy.require_clock = true;
+        }
+        let host = clock_host_id.unwrap_or_else(|| "local".to_string());
+        let init_clk =
+            DurableClockState::init(clock_epoch.unwrap_or(0), clock_tick.unwrap_or(0), host);
+        (Some(policy), Some(init_clk))
+    } else {
+        (None, None)
+    };
+
     let mut rt = ServeCoreRuntime::load(
         meta,
         manifest.clone(),
@@ -246,8 +358,12 @@ fn run(args: &[String]) -> Result<(), String> {
             repo_root: Some(root),
             host_capabilities: None,
             wasm_policy,
+            workers,
         },
     )?;
+    if let (Some(policy), Some(init_clk)) = (clock_policy, initial_clock) {
+        rt.attach_clock_monitor(policy, init_clk)?;
+    }
     for a in &s_tcps {
         rt.add_sidecar_sink(Box::new(NonBlockingTcpSink::connect_loopback(a)?));
     }

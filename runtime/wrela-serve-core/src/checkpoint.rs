@@ -30,6 +30,7 @@ use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
 use wrela_admit::sha256::{BehaviorId, Digest, Hasher};
 
+use crate::clock::{ClockMonitorSnapshot, clock_monitor_path};
 use crate::outbox::{
     DispatchedEffect, DurableStateFile, ExclusiveFileLock, OutboxEntry, OutboxWal,
     atomic_write_private, load_json_verified, outbox_wal_path, reject_symlink_or_non_regular,
@@ -629,12 +630,13 @@ pub struct CanonicalCheckpoint {
     pub sequence_num: u64,
     pub pending_outbox: Vec<OutboxEntry>,
     pub secret_handoff: SecretHandoffMeta,
+    pub clock_monitor: Option<ClockMonitorSnapshot>,
     pub checkpoint_sha256: Digest,
 }
 
 impl CanonicalCheckpoint {
     fn payload_json(&self) -> JsonValue {
-        JsonValue::object(vec![
+        let mut fields = vec![
             ("format", JsonValue::from(self.format.as_str())),
             ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
             (
@@ -676,7 +678,11 @@ impl CanonicalCheckpoint {
                 ),
             ),
             ("secret_handoff", self.secret_handoff.to_json()),
-        ])
+        ];
+        if let Some(ref cm) = self.clock_monitor {
+            fields.push(("clock_monitor", cm.to_json()));
+        }
+        JsonValue::object(fields)
     }
 
     pub fn compute_digest(&self) -> Digest {
@@ -716,11 +722,28 @@ impl CanonicalCheckpoint {
             sequence_num,
             pending_outbox,
             secret_handoff,
+            clock_monitor: None,
             checkpoint_sha256: Digest::from_bytes([0u8; 32]),
         };
         cp.checkpoint_sha256 = cp.compute_digest();
         cp.verify_integrity()?;
         Ok(cp)
+    }
+
+    /// Attaches a verified `ClockMonitorSnapshot` to this checkpoint and recomputes
+    /// `checkpoint_sha256`.
+    pub fn with_clock_monitor(mut self, cm: ClockMonitorSnapshot) -> Result<Self, String> {
+        cm.verify_integrity()?;
+        if cm.behavior_id != self.behavior_id {
+            return Err(format!(
+                "clock monitor snapshot behavior_id ({}) != checkpoint behavior_id ({})",
+                cm.behavior_id, self.behavior_id
+            ));
+        }
+        self.clock_monitor = Some(cm);
+        self.checkpoint_sha256 = self.compute_digest();
+        self.verify_integrity()?;
+        Ok(self)
     }
 
     pub fn verify_integrity(&self) -> Result<(), String> {
@@ -744,6 +767,15 @@ impl CanonicalCheckpoint {
             }
         }
         validate_pending_outbox_seqs(&self.pending_outbox, None)?;
+        if let Some(ref cm) = self.clock_monitor {
+            cm.verify_integrity()?;
+            if cm.behavior_id != self.behavior_id {
+                return Err(format!(
+                    "checkpoint clock_monitor behavior_id ({}) != checkpoint behavior_id ({})",
+                    cm.behavior_id, self.behavior_id
+                ));
+            }
+        }
         let expected = self.compute_digest();
         if self.checkpoint_sha256 != expected {
             return Err(format!(
@@ -788,7 +820,7 @@ impl CanonicalCheckpoint {
     }
 
     pub fn to_json(&self) -> JsonValue {
-        JsonValue::object(vec![
+        let mut fields = vec![
             ("format", JsonValue::from(self.format.as_str())),
             ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
             (
@@ -830,11 +862,15 @@ impl CanonicalCheckpoint {
                 ),
             ),
             ("secret_handoff", self.secret_handoff.to_json()),
-            (
-                "checkpoint_sha256",
-                JsonValue::Str(self.checkpoint_sha256.to_hex()),
-            ),
-        ])
+        ];
+        if let Some(ref cm) = self.clock_monitor {
+            fields.push(("clock_monitor", cm.to_json()));
+        }
+        fields.push((
+            "checkpoint_sha256",
+            JsonValue::Str(self.checkpoint_sha256.to_hex()),
+        ));
+        JsonValue::object(fields)
     }
 
     pub fn from_json(v: &JsonValue) -> Result<Self, String> {
@@ -855,6 +891,7 @@ impl CanonicalCheckpoint {
                     | "sequence_num"
                     | "pending_outbox"
                     | "secret_handoff"
+                    | "clock_monitor"
                     | "checkpoint_sha256"
             ) {
                 return Err(format!("unknown key '{k}' in canonical checkpoint"));
@@ -888,6 +925,10 @@ impl CanonicalCheckpoint {
             v.get("secret_handoff")
                 .ok_or("missing 'secret_handoff' in canonical checkpoint")?,
         )?;
+        let clock_monitor = match v.get("clock_monitor") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj) => Some(ClockMonitorSnapshot::from_json(obj)?),
+        };
         let checkpoint_sha256 = Digest::from_hex(v.req_str("checkpoint_sha256")?)
             .map_err(|e| format!("invalid checkpoint_sha256: {e}"))?;
 
@@ -903,6 +944,7 @@ impl CanonicalCheckpoint {
             sequence_num,
             pending_outbox,
             secret_handoff,
+            clock_monitor,
             checkpoint_sha256,
         };
         cp.verify_integrity()?;
@@ -1047,6 +1089,7 @@ struct ReplacementJournal {
     had_prior_outbox: bool,
     had_prior_secret: bool,
     had_prior_meta: bool,
+    had_prior_clock_monitor: bool,
 }
 
 impl ReplacementJournal {
@@ -1068,6 +1111,10 @@ impl ReplacementJournal {
             ("had_prior_outbox", JsonValue::Bool(self.had_prior_outbox)),
             ("had_prior_secret", JsonValue::Bool(self.had_prior_secret)),
             ("had_prior_meta", JsonValue::Bool(self.had_prior_meta)),
+            (
+                "had_prior_clock_monitor",
+                JsonValue::Bool(self.had_prior_clock_monitor),
+            ),
         ])
     }
 
@@ -1097,6 +1144,10 @@ impl ReplacementJournal {
             had_prior_outbox: req_bool("had_prior_outbox")?,
             had_prior_secret: req_bool("had_prior_secret")?,
             had_prior_meta: req_bool("had_prior_meta")?,
+            had_prior_clock_monitor: v
+                .get("had_prior_clock_monitor")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
         })
     }
 }
@@ -1267,7 +1318,7 @@ fn restore_or_remove_secret_from_backup(
 
 fn cleanup_committed_swap_artifacts(state_file: &Path) -> Result<(), String> {
     let parent = state_parent_dir(state_file);
-    for suffix in ["state", "outbox", "secret", "meta"] {
+    for suffix in ["state", "outbox", "secret", "meta", "clock_monitor"] {
         remove_file_if_exists(&swap_backup_path(state_file, suffix))?;
     }
     remove_file_if_exists(&swap_journal_path(state_file))?;
@@ -1296,6 +1347,7 @@ pub(crate) fn recover_interrupted_replacement_locked(
             let outbox_path = outbox_wal_path(state_file);
             let secret_path = secret_state_path(state_file);
             let meta_path = swap_meta_path(state_file);
+            let clock_path = clock_monitor_path(state_file);
             restore_or_remove_from_backup(
                 journal.had_prior_state,
                 &swap_backup_path(state_file, "state"),
@@ -1319,13 +1371,19 @@ pub(crate) fn recover_interrupted_replacement_locked(
                 &meta_path,
                 "replacement metadata",
             )?;
+            restore_or_remove_from_backup(
+                journal.had_prior_clock_monitor,
+                &swap_backup_path(state_file, "clock_monitor"),
+                &clock_path,
+                "clock monitor snapshot",
+            )?;
             sync_parent_dir(parent)?;
             // Finalize rollback durably by unlinking `.swap.journal` FIRST while backups remain
             // intact for idempotent retry on crash before journal unlink.
             remove_file_if_exists(&journal_path)?;
             sync_parent_dir(parent)?;
             // ONLY THEN unlink backup files and sync the parent directory.
-            for suffix in ["state", "outbox", "secret", "meta"] {
+            for suffix in ["state", "outbox", "secret", "meta", "clock_monitor"] {
                 remove_file_if_exists(&swap_backup_path(state_file, suffix))?;
             }
             sync_parent_dir(parent)?;
@@ -1612,7 +1670,7 @@ pub fn export_checkpoint_from_disk(
         }
     };
 
-    CanonicalCheckpoint::build(
+    let cp = CanonicalCheckpoint::build(
         meta.behavior_id,
         verified.receipt.receipt_id,
         verified.target.isa_profile.clone(),
@@ -1623,7 +1681,13 @@ pub fn export_checkpoint_from_disk(
         loaded_state.seq,
         pending_outbox,
         secret_handoff,
-    )
+    )?;
+    let cm_path = clock_monitor_path(state_file);
+    if reject_symlink_or_non_regular(&cm_path, "clock monitor snapshot")? {
+        let cm = ClockMonitorSnapshot::load_and_verify(&cm_path)?;
+        return cp.with_clock_monitor(cm);
+    }
+    Ok(cp)
 }
 
 /// Fail-closed, crash-safe atomic checkpoint import & cross-target / cross-representation swap.
@@ -1639,11 +1703,13 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
     let secret_path = secret_state_path(req.state_file);
     let meta_path = swap_meta_path(req.state_file);
     let journal_path = swap_journal_path(req.state_file);
+    let clock_path = clock_monitor_path(req.state_file);
     for (p, lbl) in [
         (&outbox_path, "outbox WAL"),
         (&secret_path, "secret state"),
         (&meta_path, "replacement metadata"),
         (&journal_path, "swap journal"),
+        (&clock_path, "clock monitor snapshot"),
     ] {
         let _ = reject_path_overlapping_cas(p, lbl, cas_root, false)?;
         let _ = reject_symlink_or_non_regular(p, lbl)?;
@@ -1828,6 +1894,11 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
         &swap_backup_path(req.state_file, "meta"),
         "replacement metadata",
     )?;
+    let had_prior_clock_monitor = copy_private_if_exists(
+        &clock_path,
+        &swap_backup_path(req.state_file, "clock_monitor"),
+        "clock monitor snapshot",
+    )?;
 
     let mut journal = ReplacementJournal {
         format: REPLACEMENT_JOURNAL_FORMAT.into(),
@@ -1843,6 +1914,7 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
         had_prior_outbox,
         had_prior_secret,
         had_prior_meta,
+        had_prior_clock_monitor,
     };
     atomic_write_private(
         &journal_path,
@@ -1884,6 +1956,13 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
         entries: checkpoint.pending_outbox.clone(),
     };
     new_wal.save_atomic(&outbox_path)?;
+
+    if let Some(ref cm) = checkpoint.clock_monitor {
+        let _ = cm.save_atomic(&clock_path, cas_root)?;
+    } else if had_prior_clock_monitor {
+        remove_file_if_exists(&clock_path)?;
+        sync_parent_dir(state_parent_dir(req.state_file))?;
+    }
 
     let new_meta = ReplacementMeta {
         format: REPLACEMENT_META_FORMAT.into(),
@@ -2143,7 +2222,7 @@ impl ServeCoreRuntime {
             }
         };
 
-        CanonicalCheckpoint::build(
+        let cp = CanonicalCheckpoint::build(
             self.meta().behavior_id,
             self.receipt_id(),
             self.runtime_evidence().isa_profile.clone(),
@@ -2154,7 +2233,11 @@ impl ServeCoreRuntime {
             self.durable_seq(),
             pending_outbox,
             secret_handoff,
-        )
+        )?;
+        if let Some(mon) = self.clock_monitor() {
+            return cp.with_clock_monitor(mon.to_snapshot());
+        }
+        Ok(cp)
     }
 }
 

@@ -1,0 +1,14 @@
+canonical pure dot_product_u16(a: Seq<BitVec<16> >[0..64], b: Seq<BitVec<16> >[0..64]) -> U64 {
+  dom ((len(a) == len(b)) && forall(i in 0..len(a): ((a[i] < 65536) && (b[i] < 65536))));
+  accept iff true;
+  ensure (result == sum(i in 0..len(a): (a[i] * b[i])));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_simd128;
+  budget steps <= 21 / 1 * n + 0 * log2(n) + 0 * n ^ 2 + 96;
+  max_effects <= 0;
+  max_mem_bytes <= 2359296;
+  memory_mode private;
+}

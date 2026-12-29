@@ -12,6 +12,7 @@ pub mod cmd_distill;
 pub mod cmd_intent;
 pub mod cmd_lifecycle;
 pub mod cmd_resident;
+pub mod cmd_time;
 pub mod compiler_exec;
 
 use std::collections::BTreeSet;
@@ -87,6 +88,7 @@ use crate::cmd_lifecycle::{
     cmd_admit_compiler, extended_spec_kind_str, spec_ext_meta_to_json, validate_stage2_cost_ceiling,
 };
 use crate::cmd_resident::cmd_resident;
+use crate::cmd_time::cmd_time_monitor;
 use crate::compiler_exec::{canonicalize_or_abs, cmd_compile, cmd_eval_compiler};
 
 pub const DIFF_RUNNER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -125,6 +127,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "serve" => cmd_serve(rest),
         "checkpoint" => cmd_checkpoint(rest),
         "resident" => cmd_resident(rest),
+        "time-monitor" => cmd_time_monitor(rest),
         "dst" => dst_cmd_entry(rest),
         "obs" => cmd_obs(rest),
         "eval-bin" => cmd_eval_bin(rest),
@@ -1937,6 +1940,7 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
             "--max-total-steps",
             "--max-mem-bytes",
             "--max-code-bytes",
+            "--supported-features",
             "--receipt",
             "--cas",
             "--root",
@@ -1996,6 +2000,15 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
     }
     if let Some(mc) = f.flag_str("--max-code-bytes") {
         constraints.max_code_bytes = Some(parse_u64_token(mc)?);
+    }
+    if let Some(sf) = f.flag_str("--supported-features") {
+        let set: std::collections::BTreeSet<String> = sf
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        constraints.supported_features = Some(set);
     }
     if let Some(r) = f.flag_str("--receipt") {
         constraints.pinned_receipt_id = Some(
@@ -3444,6 +3457,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             "--target",
             "--memory-mode",
             "--execution-plan-id",
+            "--workers",
             "--caps",
             "--state-file",
             "--init-state",
@@ -3519,6 +3533,10 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 .map_err(|e| format!("invalid --execution-plan-id '{h}': {e}"))
         })
         .transpose()?;
+    let workers = match f.flag_str("--workers") {
+        Some(raw) => wrela_serve_core::WorkerCountPolicy::parse(raw)?,
+        None => wrela_serve_core::WorkerCountPolicy::One,
+    };
 
     if wrela_spec::canonical::is_canonical_source(&raw_spec_bytes) {
         let defaults_bytes = read_defaults_bytes(&root)?;
@@ -3610,6 +3628,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 repo_root: Some(root),
                 host_capabilities: None,
                 wasm_policy: WasmLaunchConfig::default(),
+                workers,
             },
         )?;
         for addr in f.flag_strs("--sidecar-tcp") {
@@ -3799,6 +3818,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     if let Some(epid) = execution_plan_id {
         options = options.with_execution_plan_id(epid);
     }
+    options = options.with_workers(workers);
     if let Some(ref topo_path) = ext.topology_path {
         let topo = TopologyBinding::from_file(topo_path)?;
         options = options.with_topology(topo);
