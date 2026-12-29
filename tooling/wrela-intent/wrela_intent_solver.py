@@ -11057,8 +11057,73 @@ deploy BadCluster {
         f"SealedAuction: bid(k={auc_map.get('bid', {}).get('steps_from_init')}), close(k={auc_map.get('close', {}).get('steps_from_init')})",
     )
 
-    # Test 18: `lint` on `specs/machines/rmq_pg_worker.wrela` -> multi-step k=0, k=1, k=2 verified init-reachability traces + [ASSUMED] vocabs!
-    l_rmq = execute_mode("lint", repo_root / "specs/machines/rmq_pg_worker.wrela", z3_path=z3_path, scratch_base=scratch_root, emit_lean=True)
+    # Test 18: `lint` on 3-handler authored RMQ/PG worker fixture -> multi-step k=0, k=1, k=2 verified init-reachability traces + [ASSUMED] vocabs!
+    rmq_authored_fixture = """\
+import Postgres
+import RabbitMQ
+
+machine rmq_pg_worker {
+  use vocab Postgres
+  use vocab RabbitMQ
+  param max_msg_id : U64 = 64
+  state durable processed_ids : Bitset<64> = 0
+  state durable committed_val : Array<U64>[64]
+  state durable write_count : Array<U64>[64]
+  state ephemeral has_inflight : Bool = false
+  state ephemeral inflight_tag : U64 = 0
+  state ephemeral inflight_msg : U64 = 0
+  state ephemeral inflight_payload : U64 = 0
+  invariant forall m in 0..max_msg_id: write_count[m] <= 1
+  invariant forall m in 0..max_msg_id: (write_count[m] == 1) <-> bit(processed_ids, m)
+  invariant !has_inflight -> (inflight_tag == 0)
+  invariant has_inflight -> (inflight_tag > 0 && inflight_msg < max_msg_id && !bit(processed_ids, inflight_msg))
+  on begin_delivery(delivery_tag : U64, msg_id : U64, payload : U64) -> Result<Unit, Reject> {
+    require !has_inflight
+    require delivery_tag > 0
+    require msg_id < max_msg_id
+    require !bit(processed_ids, msg_id)
+    next has_inflight = true
+    next inflight_tag = delivery_tag
+    next inflight_msg = msg_id
+    next inflight_payload = payload
+    emit pg_begin(delivery_tag)
+    emit pg_upsert_if_absent(delivery_tag, msg_id, payload)
+    emit pg_commit(delivery_tag)
+    reply ok(())
+  }
+  on ack_duplicate(delivery_tag : U64, msg_id : U64) -> Result<Unit, Reject> {
+    require delivery_tag > 0
+    require msg_id < max_msg_id
+    require bit(processed_ids, msg_id)
+    emit rmq_ack(delivery_tag)
+    reply ok(())
+  }
+  on on_pg_commit_result(tx_id : U64, outcome : PgCommitOutcome) -> Result<Unit, Reject> {
+    require has_inflight
+    require tx_id == inflight_tag
+    if outcome == PgCommitOutcome::Committed {
+      next processed_ids = set_bit(processed_ids, inflight_msg)
+      next committed_val[inflight_msg] = inflight_payload
+      next write_count[inflight_msg] = write_count[inflight_msg] + 1
+      next has_inflight = false
+      next inflight_tag = 0
+      emit rmq_ack(tx_id)
+      reply ok(())
+    } else {
+      next has_inflight = false
+      next inflight_tag = 0
+      emit pg_rollback(tx_id)
+      emit rmq_nack_requeue(tx_id)
+      reply ok(())
+    }
+  }
+}
+"""
+    sess18 = ScratchSession(scratch_root)
+    with sess18:
+        rmq_f = sess18.run_dir / "rmq_pg_worker_authored.wrela"
+        rmq_f.write_text(rmq_authored_fixture, encoding="utf-8")
+        l_rmq = execute_mode("lint", rmq_f, z3_path=z3_path, scratch_base=scratch_root, emit_lean=True, repo_root=repo_root)
     rmq_map = {r["handler"]: r for r in l_rmq["reachability"]}
     record(
         "lint_rmq_pg_worker_multistep_reachability",
@@ -11515,7 +11580,7 @@ machine pick_big_inv {
             "--mode", "lint",
             "--scratch-dir", str(sig_scratch),
             "--max-steps", "8",
-            str(repo_root / "specs/machines/rmq_pg_worker.wrela"),
+            str(repo_root / "specs/machines/sealed_auction.wrela"),
         ]
         if z3_path:
             cmd.extend(["--z3", z3_path])

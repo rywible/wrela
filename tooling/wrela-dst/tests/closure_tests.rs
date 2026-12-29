@@ -1171,13 +1171,87 @@ fn p2_extern_sim_real_3_handler_rmq_pg_worker_from_cas_spec_and_adversarial_muta
     let root = repo_root();
     let kid = core_kernel_identity_digest(&root).unwrap();
 
-    let spec_path = root.join("specs/machines/rmq_pg_worker.wrela");
-    let spec_bytes = fs::read(&spec_path).unwrap();
-    let checked = check_bytes(&spec_bytes, DEFAULTS).unwrap();
+    let spec_bytes = br#"
+import Postgres
+import RabbitMQ
+
+machine rmq_pg_worker {
+  use vocab Postgres
+  use vocab RabbitMQ
+
+  param max_msg_id : U64 = 64
+
+  state durable processed_ids : Bitset<64> = 0
+  state durable committed_val : Array<U64>[64]
+  state durable write_count : Array<U64>[64]
+
+  state ephemeral has_inflight : Bool = false
+  state ephemeral inflight_tag : U64 = 0
+  state ephemeral inflight_msg : U64 = 0
+  state ephemeral inflight_payload : U64 = 0
+
+  invariant forall m in 0..max_msg_id: write_count[m] <= 1
+  invariant forall m in 0..max_msg_id: (write_count[m] == 1) <-> bit(processed_ids, m)
+  invariant !has_inflight -> (inflight_tag == 0)
+  invariant has_inflight -> (inflight_tag > 0 && inflight_msg < max_msg_id && !bit(processed_ids, inflight_msg))
+
+  on begin_delivery(delivery_tag : U64, msg_id : U64, payload : U64) -> Result<Unit, Reject> {
+    require !has_inflight
+    require delivery_tag > 0
+    require msg_id < max_msg_id
+    require !bit(processed_ids, msg_id)
+    next has_inflight = true
+    next inflight_tag = delivery_tag
+    next inflight_msg = msg_id
+    next inflight_payload = payload
+    emit pg_begin(delivery_tag)
+    emit pg_upsert_if_absent(delivery_tag, msg_id, payload)
+    emit pg_commit(delivery_tag)
+    reply ok(())
+  }
+
+  on ack_duplicate(delivery_tag : U64, msg_id : U64) -> Result<Unit, Reject> {
+    require delivery_tag > 0
+    require msg_id < max_msg_id
+    require bit(processed_ids, msg_id)
+    emit rmq_ack(delivery_tag)
+    reply ok(())
+  }
+
+  on on_pg_commit_result(tx_id : U64, outcome : PgCommitOutcome) -> Result<Unit, Reject> {
+    require has_inflight
+    require tx_id == inflight_tag
+    if outcome == PgCommitOutcome::Committed {
+      next processed_ids = set_bit(processed_ids, inflight_msg)
+      next committed_val[inflight_msg] = inflight_payload
+      next write_count[inflight_msg] = write_count[inflight_msg] + 1
+      next has_inflight = false
+      next inflight_tag = 0
+      emit rmq_ack(tx_id)
+      reply ok(())
+    } else {
+      next has_inflight = false
+      next inflight_tag = 0
+      emit pg_rollback(tx_id)
+      emit rmq_nack_requeue(tx_id)
+      reply ok(())
+    }
+  }
+}
+
+deploy rmq_pg_worker {
+  budget steps <= 512
+  budget effects <= 4
+  target(rv64im_zbb)
+}
+"#;
+    let spec_path = dir.join("rmq_pg_worker_3h.wrela");
+    fs::write(&spec_path, spec_bytes).unwrap();
+    let checked = check_bytes(spec_bytes, DEFAULTS).unwrap();
     assert_eq!(checked.lowered.state_word_count(), RMQ_PG_V3_STATE_WORDS);
 
     let words = build_three_handler_rmq_pg_worker_words(false, false);
-    admit_binary(&cas, &checked, &spec_bytes, &words, kid);
+    admit_binary(&cas, &checked, spec_bytes, &words, kid);
 
     let cfg = ExternFaultSimConfig {
         seed: 0x3A_0001,

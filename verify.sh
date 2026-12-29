@@ -86,11 +86,20 @@
 #       execution, fault/cancel/64 MiB zero-scrub & auto fallback gate; live
 #       16 MiB shared-input measurement gate across W=1,2,4 (private vs shared,
 #       scalar vs SIMD).
+#   - worker         (idempotent-worker):
+#       Idempotent external worker (`specs/machines/rmq_pg_worker.wrela`) +
+#       official `stdlib/{postgres,rabbitmq}.wrela`, dynamic Lean.collectAxioms
+#       audit across logical model + RV64IM & Wasm proofs, live 6/6 sandboxed
+#       dual-target admission (`rv64im` + `wasm_int` + `frame_adapter.wasm`) under
+#       identical BehaviorId, live Tier 1 `wrela-serve-core` execution on both
+#       targets + bidirectional pending-outbox cross-target swap + unprivileged
+#       `wrela-adapterd` local sink boundary, DST fault replay, and live negative
+#       admission rejections with 0 CAS leaks.
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore|shared-regions|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore|shared-regions|worker|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -158,7 +167,7 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, wasm-simd, ir, portability, scale, time, multicore, shared-regions)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, wasm-simd, ir, portability, scale, time, multicore, shared-regions, worker)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
@@ -172,6 +181,7 @@ Options:
                          time           time-monitors (ClockMonitor axioms + Tier 1 + dual-target 1,000-tick replays)
                          multicore      multicore-gate (live CPU overlap & SIMD hotpath matrix + repeated 1,000-tick multicore DST)
                          shared-regions shared-regions (Level 3 shared_regions proofs, 4-variant 6/6 matrix admissions, 9 negative gates & 16 MiB shared-input gate)
+                         worker         idempotent-worker (dual-target RV64+Wasm admission, live serve-core swap & adapter)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
@@ -180,7 +190,7 @@ Options:
                          wasm-target-smoke, wasm-simd-oracle, ir-rv64-pipeline,
                          ir-wasm-pipeline, program-family, portability-gate,
                          scale-profiles, time-monitors, multicore-gate,
-                         shared-regions
+                         shared-regions, idempotent-worker
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -242,9 +252,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore|shared-regions) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm|wasm-simd|ir|portability|scale|time|multicore|shared-regions|worker) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, wasm-simd, ir, portability, scale, time, multicore, shared-regions, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, wasm-simd, ir, portability, scale, time, multicore, shared-regions, worker, or all)" >&2
     exit 2
     ;;
 esac
@@ -286,6 +296,7 @@ ALL_PILLAR_ORDER=(
   time-monitors
   multicore-gate
   shared-regions
+  idempotent-worker
 )
 
 is_valid_pillar_id() {
@@ -350,6 +361,9 @@ else
       ;;
     shared-regions)
       RUN_PILLAR["shared-regions"]=1
+      ;;
+    worker)
+      RUN_PILLAR["idempotent-worker"]=1
       ;;
   esac
 fi
@@ -678,7 +692,7 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors multicore-gate shared-regions; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors multicore-gate shared-regions idempotent-worker; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
@@ -690,7 +704,7 @@ else
   if any_pillar_selected wasm-target-smoke; then
     BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
   fi
-  if any_pillar_selected ir-wasm-pipeline program-family portability-gate; then
+  if any_pillar_selected ir-wasm-pipeline program-family portability-gate idempotent-worker; then
     BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget")
   fi
   if any_pillar_selected wasm-simd-oracle multicore-gate; then
@@ -717,7 +731,7 @@ if any_pillar_selected wasm-simd-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors shared-regions; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors shared-regions idempotent-worker; then
   NEED_RELEASE_BINS=1
 fi
 
@@ -789,7 +803,7 @@ if (( ${#BUILD_LAKE_TARGETS[@]} > 0 || NEED_RELEASE_BINS == 1 || NEED_TEST_PREP 
 fi
 
 # Authenticate Tier 0A HMAC .olean manifests ONCE sequentially before parallel jobs launch.
-if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles shared-regions; then
+if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled wasm-target-smoke wasm-simd-oracle ir-rv64-pipeline ir-wasm-pipeline program-family portability-gate scale-profiles time-monitors shared-regions idempotent-worker; then
   T_WARM=$(date +%s)
   _WARM_MODS=(
     "WrelaCore.Constitution.Bridge"
@@ -799,7 +813,7 @@ if (( WRELA_BUILT == 1 )) && any_pillar_selected roundtrip-parity canonical-admi
   if any_pillar_selected scale-profiles; then
     _WARM_MODS+=("WrelaCore.TargetMachine")
   fi
-  if any_pillar_selected wasm-target-smoke ir-wasm-pipeline program-family portability-gate; then
+  if any_pillar_selected wasm-target-smoke ir-wasm-pipeline program-family portability-gate idempotent-worker; then
     _WARM_MODS+=("WrelaTargets.Isa.WasmTarget")
   fi
   if any_pillar_selected wasm-simd-oracle; then
@@ -1679,12 +1693,56 @@ PY
   echo "  Pillar shared-regions complete (${secs}s)"
 }
 
+run_idempotent_worker_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR idempotent-worker: Dual-Target RV64+Wasm 6-Kernel Admission, Live Serve-Core Swap & Adapter"
+  local -a extra_args=()
+  if should_run_pillar "workspace-ci"; then
+    extra_args+=(--skip-cargo)
+  fi
+  local worker_out
+  worker_out=$(bash "$GUARD" python3 "$REPO_ROOT/cas_seed/machines/rmq_pg_worker/verify_worker_witness.py" --json "${extra_args[@]}")
+  printf '%s\n' "$worker_out"
+  python3 - "$worker_out" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert data.get("status") == "PASS", f"unexpected status: {data.get('status')}"
+adm = data.get("gate5_live_dual_target_admission", {})
+assert adm.get("behavior_id_identical") is True
+assert adm.get("target_ids_distinct") is True
+assert adm.get("rv64im", {}).get("kernels_ok") == "6/6"
+assert adm.get("wasm_int", {}).get("kernels_ok") == "6/6"
+assert adm.get("frame_adapter", {}).get("kernels_ok") == "6/6"
+srv = data.get("gate6_live_serve_core_and_swaps", {})
+assert srv.get("cross_target_transcript_identical") is True
+for key in ("swap_rv64im_to_wasm_int", "swap_wasm_int_to_rv64im"):
+    sw = srv.get(key, {})
+    assert sw.get("premature_acks") == 0
+    assert sw.get("lost_committed_effects") == 0
+    assert sw.get("double_logical_writes") == 0
+neg = data.get("gate7_live_negative_admission_gate", {})
+assert neg.get("rv64im_tampered_rejected") is True
+assert neg.get("wasm_int_tampered_rejected") is True
+assert neg.get("cas_files_leaked") == 0
+print(
+    f"  OK  idempotent-worker dual-target 6/6 verified: BehaviorId={adm['behavior_id'][:12]}... "
+    f"rv64={adm['rv64im']['target_id'][:12]}... wasm={adm['wasm_int']['target_id'][:12]}... "
+    f"swap_rv64_to_wasm={srv['swap_rv64im_to_wasm_int']['recovery_time_ms']}ms "
+    f"swap_wasm_to_rv64={srv['swap_wasm_int_to_rv64im']['recovery_time_ms']}ms"
+)
+PY
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "idempotent-worker" "worker" "Dual-target RV64+Wasm worker & live swap" "PASS" "$secs"
+  echo "  Pillar idempotent-worker complete (${secs}s)"
+}
+
 # ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
 _POOL_COUNT=0
 for _p in "${ALL_PILLAR_ORDER[@]}"; do
-  if [[ "$_p" != "multicore-gate" ]] && should_run_pillar "$_p"; then
+  if [[ "$_p" != "multicore-gate" && "$_p" != "shared-regions" ]] && should_run_pillar "$_p"; then
     _POOL_COUNT=$((_POOL_COUNT + 1))
   fi
 done
@@ -1794,6 +1852,9 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "time-monitors"; then
     launch_job_slots "$MED_SLOTS" "time_monitors" run_time_monitors_job
   fi
+  if should_run_pillar "idempotent-worker"; then
+    launch_job_slots "$MED_SLOTS" "idempotent_worker" run_idempotent_worker_job
+  fi
   if should_run_pillar "baremetal-qemu"; then
     launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
   fi
@@ -1852,7 +1913,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm wasm-simd ir portability scale time multicore shared-regions; do
+for _sname in roundtrip core-distilled runtime targets wasm wasm-simd ir portability scale time multicore shared-regions worker; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi

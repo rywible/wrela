@@ -1,9 +1,16 @@
 # Official Wrela Standard Specification Library: PostgreSQL boundary (`std.postgres`).
-# Models parameterized, injection-free SQL ports and explicit [ASSUMED]
-# external database commit, deadlock, and ambiguous-timeout contracts.
+# Models parameterized, injection-free SQL ports and explicit [ASSUMED] external
+# database commit, deadlock, ambiguous-timeout, and unique-dedup-key sink contracts.
+#
+# Honest external-assumption boundary:
+# - Emitting `pg_commit(tx_id)` is STRICTLY DISTINCT from receiving durable commit
+#   evidence `pg_commit_result(tx_id, PgCommitOutcome::Committed)`.
+# - An outbox alone is NOT an exactly-once external service: after `TimeoutAmbiguous`,
+#   no-double-logical-write across retries holds strictly UNDER the declared external
+#   Postgres `UNIQUE (dedup_key)` idempotent upsert sink contract below.
 
 vocab Postgres {
-  label "PostgreSQL transactional port vocabulary with explicit [ASSUMED] failure semantics"
+  label "PostgreSQL transactional port vocabulary with explicit [ASSUMED] dedup-key sink semantics"
 
   enum PgCommitOutcome {
     Committed,
@@ -16,8 +23,27 @@ vocab Postgres {
     val : U64
   }
 
+  struct PgDedupRecord {
+    dedup_key : U64,
+    payload : U64,
+    committed : Bool
+  }
+
+  # Durable commit evidence holds strictly on `Committed`, never on `pg_commit(tx)` emission alone.
+  def is_durable_commit_evidence(outcome : PgCommitOutcome) -> Bool =
+    outcome == PgCommitOutcome::Committed
+
+  # Both `Deadlocked` and `TimeoutAmbiguous` leave durable status unconfirmed to the caller
+  # and require retry under the external `pg_upsert_if_absent` dedup-key contract.
+  def is_retryable_outcome(outcome : PgCommitOutcome) -> Bool =
+    outcome == PgCommitOutcome::Deadlocked || outcome == PgCommitOutcome::TimeoutAmbiguous
+
+  # Stable deduplication identity predicate over Postgres `UNIQUE (dedup_key)` keys.
+  def same_dedup_key(a : PgDedupRecord, b : PgDedupRecord) -> Bool =
+    a.dedup_key == b.dedup_key
+
   extern port pg_db {
-    label "Parameterized PostgreSQL transaction port"
+    label "Parameterized PostgreSQL transaction port with idempotent dedup-key upsert"
 
     effect pg_begin(tx_id : U64)
     effect pg_upsert_if_absent(tx_id : U64, dedup_key : U64, payload : U64)
@@ -25,8 +51,9 @@ vocab Postgres {
     effect pg_rollback(tx_id : U64)
 
     event pg_commit_result(tx_id : U64, outcome : PgCommitOutcome)
+    event pg_logical_insert(tx_id : U64, dedup_key : U64)
 
-    assume "every pg_commit(tx_id) eventually returns a commit outcome":
+    assume "every pg_commit(tx_id) eventually returns a correlated commit outcome":
       forall tx in 1..1000000:
         always(
           pg_commit(tx) -> eventually(
@@ -36,7 +63,7 @@ vocab Postgres {
           )
         )
 
-    assume "Committed outcome guarantees durable persistence before callback":
+    assume "Committed outcome requires prior pg_commit(tx_id) and guarantees durable persistence":
       forall tx in 1..1000000:
         always(
           pg_commit_result(tx, PgCommitOutcome::Committed)
@@ -50,11 +77,29 @@ vocab Postgres {
           -> !pg_commit_result(tx, PgCommitOutcome::Committed)
         )
 
-    assume "TimeoutAmbiguous may have durably committed or rolled back, requiring idempotent upsert":
+    assume "TimeoutAmbiguous requires prior pg_commit(tx_id) and may have durably committed or rolled back":
       forall tx in 1..1000000:
         always(
           pg_commit_result(tx, PgCommitOutcome::TimeoutAmbiguous)
           -> happens_before(pg_commit(tx), pg_commit_result(tx, PgCommitOutcome::TimeoutAmbiguous))
         )
+
+    assume "within a committed transaction, pg_upsert_if_absent happens before its Committed outcome":
+      forall tx in 1..1000000:
+        forall dedup_key in 0..64:
+          forall payload in 0..1000000:
+            always(
+              (pg_upsert_if_absent(tx, dedup_key, payload) && pg_commit_result(tx, PgCommitOutcome::Committed))
+              -> happens_before(pg_upsert_if_absent(tx, dedup_key, payload), pg_commit_result(tx, PgCommitOutcome::Committed))
+            )
+
+    assume "external UNIQUE(dedup_key) sink contract admits at most one logical insert across distinct retry transactions (tx1 != tx2)":
+      forall tx1 in 1..1000000:
+        forall tx2 in 1..1000000:
+          forall dedup_key in 0..64:
+            always(
+              (tx1 != tx2 && pg_logical_insert(tx1, dedup_key))
+              -> !pg_logical_insert(tx2, dedup_key)
+            )
   }
 }

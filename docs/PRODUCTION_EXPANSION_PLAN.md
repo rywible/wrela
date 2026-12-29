@@ -546,8 +546,8 @@ Track these **separate** outcomes per source/instantiation and target. Store the
 
 **Depends on:** G3. **Owners:** `stdlib/{postgres,rabbitmq}.wrela`, `specs/machines/`, `cas_seed/machines/`, unprivileged adapters and `worker` suite.
 
-- [ ] Migrate the RabbitMQ/Postgres example using a logical processed-message view, durable deduplication key, correlated result events and a commit-before-ACK law. Separate request, durable success, ambiguous timeout, retry, duplicate delivery and externally assumed idempotence. Stable message identity is not a delivery tag. Demonstrate the two component guarantees discharge the declared assumptions where possible; publish what remains external.
-- [ ] **Live:** admit and execute both targets. Exercise duplicate delivery, reordering, deadlock, ambiguous commit, crash between commit and ACK, retry and target swap with a pending outbox. Check no premature ACK, no lost committed effect and no double logical write **under the declared sink contract**. Run real adapter/service integration for any advertised provider claim; keep deterministic fault experiments labeled DST. Report recovery and end-to-end cost separately.
+- [x] Migrate the RabbitMQ/Postgres example using a logical processed-message view, durable deduplication key, correlated result events and a commit-before-ACK law. Separate request, durable success, ambiguous timeout, retry, duplicate delivery and externally assumed idempotence. Stable message identity is not a delivery tag. Demonstrate the two component guarantees discharge the declared assumptions where possible; publish what remains external.
+- [x] **Live:** admit and execute both targets. Exercise duplicate delivery, reordering, deadlock, ambiguous commit, crash between commit and ACK, retry and target swap with a pending outbox. Check no premature ACK, no lost committed effect and no double logical write **under the declared sink contract**. Run real adapter/service integration for any advertised provider claim; keep deterministic fault experiments labeled DST. Report recovery and end-to-end cost separately.
 
 ### PX-41 · Lease service as a temporal witness
 
