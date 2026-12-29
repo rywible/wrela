@@ -93,6 +93,7 @@ structure RelocatableFrame where
   spInit       : Word
   maxCodeWords : Nat := MAX_CODE_WORDS
   maxArrayLen  : Nat := MAX_ARRAY_LEN
+  ramEnd       : Word := RAM_END
   deriving DecidableEq, BEq, Repr
 
 /-- Standard top-level Wrela flat-memory ABI frame (`wrela/GRAMMAR.md`). -/
@@ -139,7 +140,8 @@ def initPureStateAtFrame (frame : RelocatableFrame) (words : List InstWord)
     pc           := frame.codeBase
     cost         := CostVec.zero
     entropyTape  := entropyTape
-    seedOpstTape := seedOpstTape }
+    seedOpstTape := seedOpstTape
+    ramEnd       := frame.ramEnd }
 
 /-- Initial RV64IM machine state for pure specifications at `standardFrame`. -/
 def initPureState (words : List InstWord) (inp : PureInput)
@@ -174,7 +176,8 @@ def initMachineStateAtFrame (frame : RelocatableFrame) (words : List InstWord)
     pc           := frame.codeBase
     cost         := CostVec.zero
     entropyTape  := entropyTape
-    seedOpstTape := seedOpstTape }
+    seedOpstTape := seedOpstTape
+    ramEnd       := frame.ramEnd }
 
 /-- Initial RV64IM machine state for machine and composite specifications at `standardFrame`. -/
 def initMachineState (words : List InstWord) (st : List Word)
@@ -2231,7 +2234,9 @@ theorem relocatable_call_lemma_getReg
     (hclean : ExtStateClean sHost)
     (hcode : CodeExtends sHost.code frame.codeBase words)
     (hmem : MemAgreesOn (inAddrRange frame.inBase (8 * st.length))
-      (initMemWords frame.inBase st) sHost.mem) :
+      (initMemWords frame.inBase st) sHost.mem)
+    (hram : effectiveRamEnd frame.ramEnd ≤ effectiveRamEnd sHost.ramEnd :=
+      by simpa using ramEnd_le_effectiveRamEnd sHost.ramEnd) :
     ∃ (steps : Nat) (childCost : CostVec) (sHost' : MachineState),
       stepN steps sHost = some sHost' ∧
       sHost'.pc = frame.haltAddr ∧
@@ -2259,8 +2264,7 @@ theorem relocatable_call_lemma_getReg
   have hextInit : SameExtState
       (initMachineStateAtFrame frame words st cmd a0 a1 a2 sHost.entropyTape sHost.seedOpstTape) sHost := by
     obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hclean
-    exact ⟨h1, h2, h3, h4, h5, h6, rfl, rfl, h7,
-      by simpa [initMachineStateAtFrame] using ramEnd_le_effectiveRamEnd sHost.ramEnd⟩
+    exact ⟨h1, h2, h3, h4, h5, h6, rfl, rfl, h7, hram⟩
   have ⟨delta, sHost', hrunHost, hpc', hregs', _, hcode', hcostA, hcostB, hfr, hmem'⟩ :=
     stepN_congr hconf hpc hregsInit hextInit hcode hmem
   have hdeltaEq : delta = sChild'.cost := by
@@ -2299,7 +2303,9 @@ theorem relocatable_call_lemma
     (hclean : ExtStateClean sHost)
     (hcode : CodeExtends sHost.code frame.codeBase words)
     (hmem : MemAgreesOn (inAddrRange frame.inBase (8 * st.length))
-      (initMemWords frame.inBase st) sHost.mem) :
+      (initMemWords frame.inBase st) sHost.mem)
+    (hram : effectiveRamEnd frame.ramEnd ≤ effectiveRamEnd sHost.ramEnd :=
+      by simpa using ramEnd_le_effectiveRamEnd sHost.ramEnd) :
     ∃ (steps : Nat) (childCost : CostVec) (sHost' : MachineState),
       stepN steps sHost = some sHost' ∧
       sHost'.pc = frame.haltAddr ∧
@@ -2314,7 +2320,7 @@ theorem relocatable_call_lemma
           postState := readOutWordsAt frame.outBase sHost'.mem (machineStateLen d)
           effects   := readEffectsAt frame.effectBase sHost'.mem (sHost'.getReg .x12).toNat } ∧
       FramePreserves writeRegion sHost.mem sHost'.mem := by
-  apply relocatable_call_lemma_getReg hcon hdom hpc _ hclean hcode hmem
+  apply relocatable_call_lemma_getReg hcon hdom hpc _ hclean hcode hmem hram
   intro r
   unfold MachineState.getReg
   rw [hregs]

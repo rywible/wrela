@@ -58,12 +58,13 @@ pub use checker::{
     target_wire_id,
 };
 pub use lean_emit::{
-    AxisBound, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound, CostVec,
-    LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, MAX_V3_PROGRAM_WORDS, PERMITTED_AXIOMS,
-    emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
-    emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean, encode_behavior_wire,
-    encode_behavior_wire_tlv, encode_behavior_wire_tlv_with_vocabs, encode_cost_bound_wire,
-    encode_deploy_wire, encode_spec_wire,
+    AxisBound, BULK_64M_MAX_PROGRAM_WORDS, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound,
+    CostVec, LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, MAX_V3_PROGRAM_WORDS, PERMITTED_AXIOMS,
+    STANDARD_16M_MAX_PROGRAM_WORDS, emit_challenge_lean, emit_v3_challenge_lean,
+    emit_v3_deploy_budget_lean, emit_v3_refute_challenge_lean, emit_v3_spec_lean,
+    emit_wrela_spec_lean, encode_behavior_wire, encode_behavior_wire_tlv,
+    encode_behavior_wire_tlv_with_vocabs, encode_cost_bound_wire, encode_deploy_wire,
+    encode_spec_wire,
 };
 pub use parser::{MAX_PARSE_DEPTH, parse_bytes, parse_source, parse_tokens};
 pub use sha256::{BehaviorId, DeployId, Digest, DigestParseError, Hasher, sha256};

@@ -486,17 +486,8 @@ impl ExpandedSpec {
     ) -> Result<String, AuthoringError> {
         use crate::canonical::{
             emit_canon_behavior_lean, emit_canon_deploy_lean, emit_canon_type_lean,
+            rv64_target_frame_binding,
         };
-        if words.is_empty() || words.len() > crate::MAX_PROGRAM_WORDS {
-            return Err(AuthoringError::Semantic {
-                span: AuthoringSpan::default(),
-                message: format!(
-                    "candidate binary length ({} words) outside 1..={}",
-                    words.len(),
-                    crate::MAX_PROGRAM_WORDS
-                ),
-            });
-        }
         if !cost.is_valid() {
             return Err(AuthoringError::Semantic {
                 span: AuthoringSpan::default(),
@@ -511,6 +502,18 @@ impl ExpandedSpec {
                 message: "authored RV64 Challenge.lean requires a `deploy { ... }` block".into(),
             });
         };
+        let (frame_const, extra_import, max_words) =
+            rv64_target_frame_binding(&dep.target).map_err(AuthoringError::CanonicalCheck)?;
+        if words.is_empty() || words.len() > max_words {
+            return Err(AuthoringError::Semantic {
+                span: AuthoringSpan::default(),
+                message: format!(
+                    "candidate binary length ({} words) outside 1..={max_words} for target '{}'",
+                    words.len(),
+                    dep.target
+                ),
+            });
+        }
         let (req_min, req_max) = bundle.behavior.size_range();
         if min_n > max_n || min_n > req_min || max_n < req_max {
             return Err(AuthoringError::Semantic {
@@ -672,10 +675,16 @@ impl ExpandedSpec {
             .join(", ");
         let cost_lit = cost.to_lean_literal();
 
+        let target_import_line = match extra_import {
+            Some(imp) => format!("import {imp}\n"),
+            None => String::new(),
+        };
+
         Ok(format!(
             concat!(
                 "import WrelaCore.Core.Canonical\n",
-                "import WrelaCore.Core.ElaborationWitness\n\n",
+                "import WrelaCore.Core.ElaborationWitness\n",
+                "{target_import_line}\n",
                 "def canonicalBehavior : WrelaCore.Core.Canonical.CanonBehavior :=\n",
                 "  {beh_lean}\n\n",
                 "def canonicalDeploy : WrelaCore.Core.Canonical.CanonDeploy :=\n",
@@ -699,7 +708,7 @@ impl ExpandedSpec {
                 "theorem candidate_cost_exact :\n",
                 "    candidateCostBound = {cost_lit} := sorry\n\n",
                 "theorem candidate_total_correct :\n",
-                "    WrelaCore.Core.Canonical.TotalCorrectRv64 WrelaCore.Constitution.standardFrame canonicalBehavior candidateWords candidateCostBound [] := sorry\n\n",
+                "    WrelaCore.Core.Canonical.TotalCorrectRv64 {frame_const} canonicalBehavior candidateWords candidateCostBound [] := sorry\n\n",
                 "theorem candidate_budget_ok :\n",
                 "    WrelaCore.Core.Canonical.WithinBudgetRv64 canonicalBehavior canonicalDeploy candidateWords candidateCostBound {min_n} {max_n} [] := sorry\n\n",
                 "theorem spec_non_vacuous :\n",
@@ -707,6 +716,8 @@ impl ExpandedSpec {
                 "theorem authored_elaboration_sound :\n",
                 "    WrelaCore.Core.ElaborationWitness.AuthoredElaborationSound authoredBytes importPins canonBytes behTlv depTlv elabWitness := sorry\n",
             ),
+            target_import_line = target_import_line,
+            frame_const = frame_const,
             beh_lean = beh_lean,
             dep_lean = dep_lean,
             authored_lean = authored_lean,

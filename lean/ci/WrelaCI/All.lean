@@ -16,6 +16,7 @@
 import WrelaCore
 import WrelaCI.RelationalTests
 import WrelaCI.BoundedValuesTests
+import WrelaCI.TargetMachineTests
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -258,7 +259,9 @@ theorem wrela_all_sanity_check :
     -- 14. Relational Contract & Refinement Calculus Positive + Negative Suite
     WrelaCI.RelationalTests.RelationalSanityProp ∧
     -- 15. Bounded Values, LFP, Traces & Distributions Positive + Negative Suite
-    WrelaCI.BoundedValuesTests.BoundedValuesSanityProp :=
+    WrelaCI.BoundedValuesTests.BoundedValuesSanityProp ∧
+    -- 16. Law-Carrying TargetMachine Interfaces & Extensible RV64 Suite
+    WrelaCI.TargetMachineTests.TargetMachineSanityProp :=
   ⟨ WrelaCore.Isa.Rv64.decode_encode
   , WrelaCore.Semantics.evalPredBool_eq_true_iff
   , WrelaCore.Constitution.wrelaDefaults_core_enforced
@@ -296,6 +299,7 @@ theorem wrela_all_sanity_check :
   , WrelaCore.Core.Canonical.roundtrip_accepts_pure_with_deploy_witness
   , WrelaCI.RelationalTests.relational_sanity_check
   , WrelaCI.BoundedValuesTests.bounded_values_sanity_check
+  , WrelaCI.TargetMachineTests.target_machine_sanity_check
   ⟩
 
 end WrelaCI.All

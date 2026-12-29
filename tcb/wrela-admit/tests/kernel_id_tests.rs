@@ -74,6 +74,10 @@ fn make_fake_tcb_repo() -> PathBuf {
             "-- bridge\n",
         ),
         (
+            "lean/core/WrelaCore/TargetMachine.lean",
+            "-- target machine\n",
+        ),
+        (
             "lean/targets/WrelaTargets/Isa/Quantum.lean",
             "-- quantum target\n",
         ),
@@ -541,6 +545,7 @@ fn real_repo_computes_core_target_and_runtime_identities_cleanly() {
         "lean/core/WrelaCore/Core/ElaborationWitness.lean",
         "lean/core/WrelaCore/Isa/Rv64.lean",
         "lean/core/WrelaCore/Semantics.lean",
+        "lean/core/WrelaCore/TargetMachine.lean",
         "tcb/wrela-admit/src/lib.rs",
         "tcb/wrela-admit/src/canon_roundtrip.rs",
         "tcb/wrela-admit/src/main.rs",

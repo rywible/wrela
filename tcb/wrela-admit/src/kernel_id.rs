@@ -19,6 +19,7 @@ pub const FIXED_TCB_FILES: &[&str] = &[
     "lakefile.toml",
     "lean-toolchain",
     "lean/core/WrelaCore.lean",
+    "lean/core/WrelaCore/TargetMachine.lean",
     "runtime/wrela-serve-core/Cargo.toml",
     "tcb/wrela-admit/Cargo.toml",
     "tooling/wrela-cli/Cargo.toml",

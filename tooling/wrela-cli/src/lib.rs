@@ -26,7 +26,8 @@ use wrela_admit::cas::{
 };
 use wrela_admit::elf::{
     EFFECT_BASE, ElfMode, HALT_ADDR, IN_BASE, INIT_SP, MAX_EFFECTS, MAX_INPUT_WORDS,
-    MAX_OUTPUT_WORDS, OUT_BASE, VerifiedRunOutput, decode_program_bytes, read_program_file,
+    MAX_OUTPUT_WORDS, OUT_BASE, VerifiedRunOutput, decode_program_bytes,
+    max_program_words_for_target, read_program_file, read_program_file_for_limit,
     read_program_file_with_zkr, run_machine_qemu_with_zkr, run_pure_qemu_v2_with_zkr,
     run_verified_binary_with_zkr,
 };
@@ -548,8 +549,12 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
             .deploy
             .as_ref()
             .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
-        let (_, words) =
-            read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
+        let max_words = match bundle.deploy.as_ref() {
+            Some(d) => max_program_words_for_target(&d.target).map_err(|e| e.to_string())?,
+            None => wrela_admit::elf::MAX_PROGRAM_WORDS,
+        };
+        let (_, words) = read_program_file_for_limit(Path::new(bin_arg), allow_zkr, max_words)
+            .map_err(|e| e.to_string())?;
         let (req_min, req_max) = bundle.behavior.size_range();
         let min_n = match f.flag_str("--min-n") {
             Some(s) => parse_u64_token(s)?,
@@ -666,8 +671,12 @@ fn cmd_emit_challenge(args: &[String]) -> Result<(), String> {
         .deploy
         .as_ref()
         .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
-    let (_, words) =
-        read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
+    let max_words = match checked.bundle.deploy.as_ref() {
+        Some(d) => max_program_words_for_target(&d.target).map_err(|e| e.to_string())?,
+        None => wrela_admit::elf::MAX_PROGRAM_WORDS,
+    };
+    let (_, words) = read_program_file_for_limit(Path::new(bin_arg), allow_zkr, max_words)
+        .map_err(|e| e.to_string())?;
     let min_n = match f.flag_str("--min-n") {
         Some(s) => parse_u64_token(s)?,
         None => checked.min_n,
@@ -1317,9 +1326,13 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             .deploy
             .as_ref()
             .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
+        let max_words = match bundle.deploy.as_ref() {
+            Some(d) => max_program_words_for_target(&d.target).map_err(|e| e.to_string())?,
+            None => wrela_admit::elf::MAX_PROGRAM_WORDS,
+        };
         let bin_arg = f.req_str("--bin")?;
-        let (_, words) =
-            read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
+        let (_, words) = read_program_file_for_limit(Path::new(bin_arg), allow_zkr, max_words)
+            .map_err(|e| e.to_string())?;
         let cost_bound =
             CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
         let (min_n, rep_n) = bundle.behavior.size_range();
@@ -1531,9 +1544,13 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         .deploy
         .as_ref()
         .is_some_and(|d| d.target.eq_ignore_ascii_case("rv64ima_zkr"));
+    let max_words = match checked.bundle.deploy.as_ref() {
+        Some(d) => max_program_words_for_target(&d.target).map_err(|e| e.to_string())?,
+        None => wrela_admit::elf::MAX_PROGRAM_WORDS,
+    };
     let bin_arg = f.req_str("--bin")?;
-    let (_, words) =
-        read_program_file_with_zkr(Path::new(bin_arg), allow_zkr).map_err(|e| e.to_string())?;
+    let (_, words) = read_program_file_for_limit(Path::new(bin_arg), allow_zkr, max_words)
+        .map_err(|e| e.to_string())?;
     let cost_bound =
         CostBound::parse(f.req_str("--cost")?).map_err(|e| format!("invalid --cost: {e}"))?;
     let (min_n, rep_n) = (checked.min_n, checked.max_n);

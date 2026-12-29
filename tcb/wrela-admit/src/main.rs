@@ -32,7 +32,9 @@ use wrela_admit::cas::{
     reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
     validate_stdlib_module_name,
 };
-use wrela_admit::elf::{read_program_file, read_program_file_with_zkr};
+use wrela_admit::elf::{
+    max_program_words_for_target, read_program_file, read_program_file_for_limit,
+};
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::{
     CoreKernelId, TargetConeId, compute_core_kernel_identity, compute_target_cone_identity,
@@ -892,6 +894,18 @@ fn recompute_elab_witness_digest(
     Ok(h.finalize())
 }
 
+fn ensure_cas_persistence_supported_for_target(target: &str) -> Result<(), String> {
+    match target {
+        "rv64im" | "rv64im_zbb" | "rv64imv" | "rv64ima_zkr" => Ok(()),
+        "rv64im_standard_16m" | "rv64im_bulk_64m" => Err(format!(
+            ".cas/ persistence for target '{target}' is fail-closed until TargetId receipt binding and runtime profile selection are enabled; refusing to write '{target}' artifact into un-scoped .cas/heads/app/<behavior_id>"
+        )),
+        other => Err(format!(
+            "unsupported canonical RV64 target profile '{other}' for .cas/ persistence"
+        )),
+    }
+}
+
 fn cmd_admit(args: &[String]) -> Result<(), String> {
     let f = Flags::parse(
         args,
@@ -1261,8 +1275,10 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             dep.target
         ));
     }
+    ensure_cas_persistence_supported_for_target(&dep.target)?;
+    let max_words = max_program_words_for_target(&dep.target).map_err(|e| e.to_string())?;
     let (bin_bytes, words) =
-        read_program_file_with_zkr(Path::new(f.req("--bin")?), target_allows_zkr)
+        read_program_file_for_limit(Path::new(f.req("--bin")?), target_allows_zkr, max_words)
             .map_err(|e| e.to_string())?;
     let (bin_d, ch) = (sha256(&bin_bytes), f.read_str("--challenge-lean")?);
     let (def_names, thm_names) = if authored_inputs.is_some() {
@@ -2207,4 +2223,169 @@ fn cmd_recover(args: &[String], target: RecoverTarget) -> Result<(), String> {
         ("install_record_digest", JsonValue::Str(rec.to_hex())),
     ]);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use wrela_admit::canon_roundtrip::{
+        CANON_CHECKER_VERSION, CanonBehavior, CanonBinOp, CanonDeploy, CanonExpr, CanonMemoryMode,
+        CanonParam, CanonPure, CanonStepBudget, CanonTiePolicy, CanonType, compute_behavior_id,
+        compute_deploy_id, encode_beh_tlv, encode_dep_tlv,
+    };
+
+    static MAIN_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn fresh_temp_dir(tag: &str) -> PathBuf {
+        let seq = MAIN_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!(
+            "wrela_admit_main_{tag}_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn ensure_cas_persistence_fails_closed_for_extensible_rv64_profiles() {
+        for ok_target in ["rv64im", "rv64im_zbb", "rv64imv", "rv64ima_zkr"] {
+            assert!(
+                ensure_cas_persistence_supported_for_target(ok_target).is_ok(),
+                "standard 64 KiB target '{ok_target}' must remain allowed"
+            );
+        }
+        for blocked_target in ["rv64im_standard_16m", "rv64im_bulk_64m"] {
+            let err = ensure_cas_persistence_supported_for_target(blocked_target)
+                .expect_err("16m/64m targets MUST fail closed before TargetId receipt binding");
+            assert!(
+                err.contains("fail-closed")
+                    && err.contains("TargetId")
+                    && err.contains(blocked_target),
+                "unexpected diagnostic for '{blocked_target}': {err}"
+            );
+        }
+        assert!(ensure_cas_persistence_supported_for_target("unknown_isa").is_err());
+    }
+
+    #[test]
+    fn cmd_admit_fails_closed_before_cas_write_for_16m_and_64m_profiles() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let defaults = fs::read(root.join("wrela").join("defaults.wrela")).unwrap();
+
+        let beh = CanonBehavior::Pure(CanonPure {
+            name: "id_u64".into(),
+            params: vec![CanonParam {
+                name: "x".into(),
+                ty: CanonType::U64,
+            }],
+            ret_ty: CanonType::U64,
+            dom: CanonExpr::BoolLit(true),
+            accept: CanonExpr::BoolLit(true),
+            ensure: CanonExpr::BinOp {
+                op: CanonBinOp::Eq,
+                lhs: Box::new(CanonExpr::Var("result".into())),
+                rhs: Box::new(CanonExpr::Var("x".into())),
+            },
+            tie: CanonTiePolicy::Any,
+        });
+        let beh_tlv = encode_beh_tlv(&beh);
+        let bid = compute_behavior_id(&defaults, &beh_tlv, &[]);
+
+        for (target, max_mem_bytes) in [
+            ("rv64im_standard_16m", 16_777_216u64),
+            ("rv64im_bulk_64m", 67_108_864u64),
+        ] {
+            let tmp = fresh_temp_dir(target);
+            let cas_dir = tmp.join("cas");
+            let spec_src = format!(
+                concat!(
+                    "canonical pure id_u64(x: U64) -> U64 {{\n",
+                    "  dom true;\n",
+                    "  accept iff true;\n",
+                    "  ensure (result == x);\n",
+                    "  tie any;\n",
+                    "}}\n",
+                    "deploy {{\n",
+                    "  checker_version 1;\n",
+                    "  target {target};\n",
+                    "  budget steps <= 0 / 1 * n + 0 * log2(n) + 0 * n ^ 2 + 100;\n",
+                    "  max_effects <= 0;\n",
+                    "  max_mem_bytes <= {max_mem_bytes};\n",
+                    "  memory_mode private;\n",
+                    "}}\n"
+                ),
+                target = target,
+                max_mem_bytes = max_mem_bytes
+            );
+            let dep = CanonDeploy {
+                checker_version: CANON_CHECKER_VERSION,
+                target: target.into(),
+                step_budget: CanonStepBudget {
+                    lin_num: 0,
+                    lin_den: 1,
+                    log_mul: 0,
+                    quad_mul: 0,
+                    const_val: 100,
+                },
+                max_effects: 0,
+                max_mem_bytes,
+                memory_mode: CanonMemoryMode::Private,
+                extra_constraints: Vec::new(),
+            };
+            let dep_tlv = encode_dep_tlv(&dep);
+            let did = compute_deploy_id(bid, &dep_tlv);
+
+            let spec_p = tmp.join("spec.wrela");
+            let beh_p = tmp.join("beh.tlv");
+            let dep_p = tmp.join("dep.tlv");
+            let bin_p = tmp.join("cand.bin");
+            let ch_p = tmp.join("Challenge.lean");
+            fs::write(&spec_p, spec_src.as_bytes()).unwrap();
+            fs::write(&beh_p, &beh_tlv).unwrap();
+            fs::write(&dep_p, &dep_tlv).unwrap();
+            fs::write(&bin_p, 0x0000_8067u32.to_le_bytes()).unwrap();
+            fs::write(&ch_p, "-- placeholder\n").unwrap();
+
+            let args: Vec<String> = vec![
+                "--spec".into(),
+                spec_p.display().to_string(),
+                "--behavior-tlv".into(),
+                beh_p.display().to_string(),
+                "--deploy-tlv".into(),
+                dep_p.display().to_string(),
+                "--bin".into(),
+                bin_p.display().to_string(),
+                "--cost".into(),
+                CostBound::zero().to_csv(),
+                "--challenge-lean".into(),
+                ch_p.display().to_string(),
+                "--behavior-id".into(),
+                bid.to_hex(),
+                "--deploy-id".into(),
+                did.to_hex(),
+                "--cas".into(),
+                cas_dir.display().to_string(),
+                "--root".into(),
+                root.display().to_string(),
+            ];
+            let err = cmd_admit(&args).expect_err(
+                "cmd_admit MUST fail closed on 16m/64m targets before TargetId receipt binding",
+            );
+            assert!(
+                err.contains("fail-closed") && err.contains("TargetId") && err.contains(target),
+                "unexpected cmd_admit error for '{target}': {err}"
+            );
+            assert!(
+                !cas_dir.exists(),
+                "cmd_admit must NOT create or write into .cas/ when failing closed on '{target}'"
+            );
+            let _ = fs::remove_dir_all(&tmp);
+        }
+    }
 }
