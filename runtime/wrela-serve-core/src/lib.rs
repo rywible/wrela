@@ -18,12 +18,12 @@ pub use resident::{
     MAX_WAL_FRAME_BYTES, RESIDENT_BINDING_DIGEST_DOMAIN, RESIDENT_CANONICAL_STATE_FIELD_NAME,
     RESIDENT_COMPACTION_JOURNAL_FORMAT, RESIDENT_DEFAULT_SCHEMA_VERSION,
     RESIDENT_DELTA_RECORD_DIGEST_DOMAIN, RESIDENT_DELTA_WAL_MAGIC, RESIDENT_SNAPSHOT_DIGEST_DOMAIN,
-    RESIDENT_SNAPSHOT_MAGIC, ResidentDeltaRecord, ResidentDeltaStore, ResidentRecoveryReport,
-    ResidentSnapshot, ResumeBinding, WalScanResult, compaction_journal_path,
-    decode_canonical_kv_bytes, decode_canonical_map_delta, delta_wal_path,
-    encode_canonical_kv_bytes, encode_canonical_map_delta, inspect_resident_snapshot,
-    read_file_bytes_if_exists, read_process_cpu_time_us, recover_resident_store,
-    scan_delta_wal_bytes,
+    RESIDENT_SNAPSHOT_MAGIC, RESIDENT_WAL_HDR_TAG_DOMAIN, ResidentDeltaRecord, ResidentDeltaStore,
+    ResidentRecoveryReport, ResidentSnapshot, ResumeBinding, WAL_FIXED_BODY_MIN,
+    WAL_FRAME_HDR_BYTES, WalScanResult, compaction_journal_path, decode_canonical_kv_bytes,
+    decode_canonical_map_delta, delta_wal_path, encode_canonical_kv_bytes,
+    encode_canonical_map_delta, inspect_resident_snapshot, read_file_bytes_if_exists,
+    read_process_cpu_time_us, recover_resident_store, scan_delta_wal_bytes, wal_frame_header_tag,
 };
 pub use resident_runner::{
     CallByteAccounting, RESIDENT_OP_EXPORT_CHECKPOINT, RESIDENT_OP_GET_KEY,

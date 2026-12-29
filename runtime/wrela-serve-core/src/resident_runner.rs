@@ -24,7 +24,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{env, fmt};
 
+use wrela_admit::cas::{
+    CasStore, HostCapabilities, MemoryMode, SelectionConstraints, VerifiedPayload,
+};
 use wrela_admit::json::JsonValue;
+use wrela_admit::sha256::Digest;
 
 use crate::outbox::DispatchedEffect;
 use crate::resident::{
@@ -34,7 +38,10 @@ use crate::resident::{
     encode_canonical_map_delta, read_process_cpu_time_us,
 };
 use crate::secret::OpaqueSecretBlob;
-use crate::wasm_runner::{DEFAULT_WASM_CALL_TIMEOUT, build_wasmtime_seccomp_bpf, zeroize_bytes};
+use crate::wasm_runner::{
+    DEFAULT_WASM_CALL_TIMEOUT, build_wasmtime_seccomp_bpf, default_pinned_adapter_digest,
+    zeroize_bytes,
+};
 
 /// 4-byte little-endian framed wire magic (`"WSC1"` = `0x57534331`).
 pub const RESIDENT_WIRE_MAGIC: u32 = 0x5753_4331;
@@ -191,6 +198,7 @@ impl Default for ResidentRunnerConfig {
 /// Secret-free error surface for warm resident guest execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResidentRunnerError {
+    CasVerificationFailed(String),
     MissingEngine(String),
     UnsupportedHostArch(String),
     InvalidGuestBinary(String),
@@ -205,6 +213,9 @@ pub enum ResidentRunnerError {
 impl fmt::Display for ResidentRunnerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CasVerificationFailed(m) => {
+                write!(f, "resident CAS verification failed: {m}")
+            }
             Self::MissingEngine(m) => write!(f, "resident runner engine unavailable: {m}"),
             Self::UnsupportedHostArch(m) => write!(f, "unsupported host architecture: {m}"),
             Self::InvalidGuestBinary(m) => write!(f, "invalid resident guest binary: {m}"),
@@ -1120,8 +1131,121 @@ pub struct WarmResidentRunner {
 }
 
 impl WarmResidentRunner {
-    /// Spawns a warm sandboxed `wasm_int` resident runner (`bwrap + seccomp-bpf + wasmtime --preload`).
-    pub fn spawn_wasm(
+    /// Fail-closed production constructor loading a 6-kernel `.cas/`-verified resident guest
+    /// (verifying SHA-256, `InstallRecord` chain, `sandboxed == true`, 6-kernel quorum,
+    /// `core_kernel_id`, `target_cone_id`, `behavior_id`, `target_id`, `receipt_id`, and for
+    /// `wasm_int` also `cas.verify_adapter_head(...)`) before spawning the isolated sandbox.
+    pub fn load_verified_from_cas(
+        cas: &CasStore,
+        binding: &ResumeBinding,
+        expected_adapter_sha256: Option<Digest>,
+        repo_root: Option<&Path>,
+        config: ResidentRunnerConfig,
+    ) -> Result<Self, ResidentRunnerError> {
+        let constraints = SelectionConstraints {
+            target_id: Some(binding.target_id),
+            memory_mode: Some(MemoryMode::Private.as_str().into()),
+            pinned_receipt_id: Some(binding.receipt_id),
+            ..SelectionConstraints::default()
+        };
+        let host_caps = HostCapabilities::rv64_and_wasm_default();
+        let verified = cas
+            .select_and_load_verified_executable(
+                binding.behavior_id,
+                &constraints,
+                Some(&host_caps),
+                binding.core_kernel_id,
+                repo_root,
+            )
+            .map_err(|e| ResidentRunnerError::CasVerificationFailed(e.to_string()))?;
+
+        // Defense-in-depth binding & admission assertions matching Tier 1 contract.
+        if !verified.receipt.body.sandboxed {
+            return Err(ResidentRunnerError::CasVerificationFailed(format!(
+                "verified receipt {} is not marked sandboxed",
+                verified.receipt.receipt_id
+            )));
+        }
+        if verified.receipt.body.kernels_ok < 6 {
+            return Err(ResidentRunnerError::CasVerificationFailed(format!(
+                "verified receipt {} lacks 6-kernel quorum (got {})",
+                verified.receipt.receipt_id, verified.receipt.body.kernels_ok
+            )));
+        }
+        if verified.receipt.body.behavior_id != Some(binding.behavior_id) {
+            return Err(ResidentRunnerError::CasVerificationFailed(format!(
+                "verified receipt behavior_id ({:?}) != binding behavior_id ({})",
+                verified.receipt.body.behavior_id, binding.behavior_id
+            )));
+        }
+        if verified.receipt.receipt_id != binding.receipt_id {
+            return Err(ResidentRunnerError::CasVerificationFailed(format!(
+                "verified receipt_id ({}) != binding receipt_id ({})",
+                verified.receipt.receipt_id, binding.receipt_id
+            )));
+        }
+        if verified.receipt.body.target_id != Some(binding.target_id)
+            || verified.target.target_id() != binding.target_id
+        {
+            return Err(ResidentRunnerError::CasVerificationFailed(format!(
+                "verified target_id ({:?}) != binding target_id ({})",
+                verified.receipt.body.target_id, binding.target_id
+            )));
+        }
+        if verified.receipt.body.core_kernel_id != binding.core_kernel_id {
+            return Err(ResidentRunnerError::CasVerificationFailed(format!(
+                "verified core_kernel_id ({}) != binding core_kernel_id ({})",
+                verified.receipt.body.core_kernel_id, binding.core_kernel_id
+            )));
+        }
+        if verified.receipt.body.memory_mode != MemoryMode::Private
+            || !verified.execution_plan.is_supported_serial()
+        {
+            return Err(ResidentRunnerError::CasVerificationFailed(format!(
+                "verified receipt {} uses unsupported runtime contract (memory_mode='{}', plan_kind='{}')",
+                verified.receipt.receipt_id,
+                verified.receipt.body.memory_mode,
+                verified.execution_plan.kind
+            )));
+        }
+
+        match &verified.payload {
+            VerifiedPayload::Wasm { raw_bytes } => {
+                let adapter_sha =
+                    expected_adapter_sha256.unwrap_or_else(default_pinned_adapter_digest);
+                let verified_adapter = cas
+                    .verify_adapter_head(adapter_sha, binding.core_kernel_id, repo_root)
+                    .map_err(|e| ResidentRunnerError::CasVerificationFailed(e.to_string()))?;
+                if !verified_adapter.receipt.body.sandboxed
+                    || verified_adapter.receipt.body.kernels_ok < 6
+                    || verified_adapter.receipt.body.core_kernel_id != binding.core_kernel_id
+                    || verified_adapter.receipt.body.artifact_sha256 != adapter_sha
+                {
+                    return Err(ResidentRunnerError::CasVerificationFailed(
+                        "verified Wasm frame adapter failed Tier 1 binding checks".into(),
+                    ));
+                }
+                Self::spawn_wasm_internal(raw_bytes, &verified_adapter.artifact_bytes, config)
+            }
+            VerifiedPayload::Rv64 { .. } => {
+                Self::spawn_rv64_internal(&verified.artifact_bytes, config)
+            }
+        }
+    }
+
+    /// Unverified raw-byte test/harness helper spawning a warm sandboxed `wasm_int` resident
+    /// runner (`bwrap + seccomp-bpf + wasmtime --preload`). Production callers MUST use
+    /// `WarmResidentRunner::load_verified_from_cas`.
+    #[doc(hidden)]
+    pub fn spawn_wasm_unverified_harness(
+        app_wasm_bytes: &[u8],
+        adapter_wasm_bytes: &[u8],
+        config: ResidentRunnerConfig,
+    ) -> Result<Self, ResidentRunnerError> {
+        Self::spawn_wasm_internal(app_wasm_bytes, adapter_wasm_bytes, config)
+    }
+
+    fn spawn_wasm_internal(
         app_wasm_bytes: &[u8],
         adapter_wasm_bytes: &[u8],
         config: ResidentRunnerConfig,
@@ -1161,8 +1285,18 @@ impl WarmResidentRunner {
         Ok(runner)
     }
 
-    /// Spawns a warm sandboxed `rv64im` resident runner (`bwrap + seccomp-bpf + qemu-riscv64`).
-    pub fn spawn_rv64(
+    /// Unverified raw-byte test/harness helper spawning a warm sandboxed `rv64im` resident
+    /// runner (`bwrap + seccomp-bpf + qemu-riscv64`). Production callers MUST use
+    /// `WarmResidentRunner::load_verified_from_cas`.
+    #[doc(hidden)]
+    pub fn spawn_rv64_unverified_harness(
+        guest_rv64_bytes: &[u8],
+        config: ResidentRunnerConfig,
+    ) -> Result<Self, ResidentRunnerError> {
+        Self::spawn_rv64_internal(guest_rv64_bytes, config)
+    }
+
+    fn spawn_rv64_internal(
         guest_rv64_bytes: &[u8],
         config: ResidentRunnerConfig,
     ) -> Result<Self, ResidentRunnerError> {
@@ -1393,12 +1527,15 @@ impl WarmResidentRunner {
     }
 
     fn ensure_running(&mut self) -> Result<(), ResidentRunnerError> {
-        let needs_spawn = match self.child.as_mut() {
-            None => true,
-            Some(c) => !c.is_healthy(),
+        let healthy = match self.child.as_mut() {
+            None => false,
+            Some(c) => c.is_healthy(),
         };
-        if needs_spawn {
-            self.spawn_child()?;
+        if !healthy {
+            self.kill_and_reap();
+            return Err(ResidentRunnerError::GuestCrashed(
+                "resident guest is not running; explicit restart_and_recover() required".into(),
+            ));
         }
         Ok(())
     }
@@ -1762,10 +1899,60 @@ pub struct ResidentServiceSession {
 }
 
 impl ResidentServiceSession {
-    /// Initializes a session over an already-opened `ResidentDeltaStore` and `WarmResidentRunner`,
-    /// hydrating the warm guest's resident state from the store's recovered canonical KV bytes
-    /// (and re-installing any isolated `0600` secret canary word if present).
-    pub fn attach(
+    /// Fail-closed production constructor loading a `.cas/`-verified resident guest via
+    /// `WarmResidentRunner::load_verified_from_cas`, opening/creating the bound
+    /// `ResidentDeltaStore`, and hydrating canonical state + any isolated `0600` secret canary.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_verified(
+        cas: &CasStore,
+        store_base: &Path,
+        binding: &ResumeBinding,
+        expected_adapter_sha256: Option<Digest>,
+        repo_root: Option<&Path>,
+        config: ResidentRunnerConfig,
+        mode: ResidentExecutionMode,
+    ) -> Result<Self, String> {
+        let runner = WarmResidentRunner::load_verified_from_cas(
+            cas,
+            binding,
+            expected_adapter_sha256,
+            repo_root,
+            config,
+        )
+        .map_err(|e| e.to_string())?;
+        let store = ResidentDeltaStore::create_or_open(
+            store_base,
+            cas.root(),
+            binding.clone(),
+            MAX_RESIDENT_KV_KEYS,
+            BTreeSet::new(),
+        )
+        .map_err(|e| e.to_string())?;
+        Self::attach_internal(
+            runner,
+            store,
+            mode,
+            cas.root().to_path_buf(),
+            MAX_RESIDENT_KV_KEYS,
+            BTreeSet::new(),
+        )
+    }
+
+    /// Unverified test/harness helper attaching an already-opened `ResidentDeltaStore` and
+    /// `WarmResidentRunner`. Production callers MUST use `ResidentServiceSession::open_verified`.
+    #[doc(hidden)]
+    pub fn attach_unverified_harness(
+        runner: WarmResidentRunner,
+        store: ResidentDeltaStore,
+        mode: ResidentExecutionMode,
+        cas_root: PathBuf,
+        max_keys: u64,
+        secret_keys: BTreeSet<u64>,
+    ) -> Result<Self, String> {
+        Self::attach_internal(runner, store, mode, cas_root, max_keys, secret_keys)
+    }
+
+    fn attach_internal(
         mut runner: WarmResidentRunner,
         store: ResidentDeltaStore,
         mode: ResidentExecutionMode,
@@ -1872,13 +2059,33 @@ impl ResidentServiceSession {
 
         match self.mode {
             ResidentExecutionMode::ResidentIncremental => {
+                let epoch_u32 = u32::try_from(self.binding.epoch).map_err(|_| {
+                    format!(
+                        "resident binding epoch {} exceeds u32 wire limit",
+                        self.binding.epoch
+                    )
+                })?;
+                let next_store_seq = self
+                    .store()
+                    .active_seq()
+                    .checked_add(1)
+                    .ok_or_else(|| "resident store sequence overflow".to_string())?;
+                let next_store_seq_u32 = u32::try_from(next_store_seq).map_err(|_| {
+                    format!("resident store seq {next_store_seq} exceeds u32 wire limit")
+                })?;
+
                 let step = self
                     .runner
                     .replace_key(key, val)
                     .map_err(|e| e.to_string())?;
                 let next_guest_seq = self.expected_guest_seq + 1;
-                let decoded =
-                    decode_canonical_map_delta(&step.delta_bytes).map_err(|e| e.to_string())?;
+                let decoded = match decode_canonical_map_delta(&step.delta_bytes) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        self.runner.kill_and_reap();
+                        return Err(e.to_string());
+                    }
+                };
                 if decoded.schema_version != self.binding.schema_version
                     || decoded.op_tag != MAP_DELTA_OP_PUT
                     || u64::from(decoded.seq) != next_guest_seq
@@ -1886,27 +2093,35 @@ impl ResidentServiceSession {
                     || decoded.val != Some(val)
                     || step.guest_seq != next_guest_seq
                 {
+                    self.runner.kill_and_reap();
                     return Err(format!(
                         "guest delta validation failed: expected (schema={}, seq={next_guest_seq}, key={key}, val={val}), got {decoded:?}",
                         self.binding.schema_version
                     ));
                 }
-                self.expected_guest_seq = next_guest_seq;
 
-                let store = self.store.as_mut().expect("session store active");
-                let next_store_seq = store.active_seq() + 1;
                 let durable_delta_bytes = encode_canonical_map_delta(
                     self.binding.schema_version,
-                    self.binding.epoch as u32,
-                    next_store_seq as u32,
+                    epoch_u32,
+                    next_store_seq_u32,
                     key,
                     val,
                 )
                 .to_vec();
+                let store = self.store.as_mut().expect("session store active");
                 let old_val = store.get(key);
-                let append = store
-                    .append_delta(key, Some(val), old_val, durable_delta_bytes, effects)
-                    .map_err(|e| e.to_string())?;
+                let append =
+                    match store.append_delta(key, Some(val), old_val, durable_delta_bytes, effects)
+                    {
+                        Ok(rep) => rep,
+                        Err(e) => {
+                            // Guest memory was already mutated by `replace_key`; kill immediately
+                            // and refuse to advance `expected_guest_seq` so guest/store can never diverge!
+                            self.runner.kill_and_reap();
+                            return Err(e.to_string());
+                        }
+                    };
+                self.expected_guest_seq = next_guest_seq;
 
                 let elapsed_us = t0.elapsed().as_micros() as u64;
                 let cpu_delta = read_process_cpu_time_us().saturating_sub(cpu0);
@@ -1947,33 +2162,57 @@ impl ResidentServiceSession {
             }
             ResidentExecutionMode::FullCopyBaseline => {
                 // Honest full-copy baseline: fresh sandboxed process + full state import +
-                // single-key update + full state export + full snapshot atomic disk write!
+                // secret canary re-installation + single-key update + full state export +
+                // full snapshot atomic disk write (+ effects + delta.wal reset)!
                 let pre_kv_bytes = self.store().canonical_kv_bytes()?;
+                let secret_canary = self.store().load_secret_blob()?.and_then(|blob| {
+                    (blob.byte_len() >= 8)
+                        .then(|| u64::from_le_bytes(blob.raw_bytes()[0..8].try_into().unwrap()))
+                });
                 self.runner.restart_fresh().map_err(|e| e.to_string())?;
                 let imp_acct = self
                     .runner
                     .import_canonical_bytes(&pre_kv_bytes)
                     .map_err(|e| e.to_string())?;
+                if let Some(canary) = secret_canary {
+                    self.runner
+                        .set_secret_canary(canary)
+                        .map_err(|e| e.to_string())?;
+                }
                 let step = self
                     .runner
                     .replace_key(key, val)
                     .map_err(|e| e.to_string())?;
-                let (post_kv_bytes, exp_acct) = self
-                    .runner
-                    .export_canonical_bytes()
-                    .map_err(|e| e.to_string())?;
-                let decoded_map = decode_canonical_kv_bytes(&post_kv_bytes, self.max_keys)
-                    .map_err(|e| e.to_string())?;
+                let (post_kv_bytes, exp_acct) = match self.runner.export_canonical_bytes() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.runner.kill_and_reap();
+                        return Err(e.to_string());
+                    }
+                };
+                let decoded_map = match decode_canonical_kv_bytes(&post_kv_bytes, self.max_keys) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        self.runner.kill_and_reap();
+                        return Err(e.to_string());
+                    }
+                };
                 if decoded_map.get(&key).copied() != Some(val) {
+                    self.runner.kill_and_reap();
                     return Err(format!(
                         "full-copy baseline guest export mismatch for key {key}"
                     ));
                 }
 
                 let store = self.store.as_mut().expect("session store active");
-                let (seq, snap_bytes_written) = store
-                    .persist_full_snapshot_baseline(key, Some(val))
-                    .map_err(|e| e.to_string())?;
+                let (seq, snap_bytes_written) =
+                    match store.persist_full_snapshot_baseline(key, Some(val), effects) {
+                        Ok(res) => res,
+                        Err(e) => {
+                            self.runner.kill_and_reap();
+                            return Err(e.to_string());
+                        }
+                    };
                 self.expected_guest_seq = step.guest_seq;
 
                 let elapsed_us = t0.elapsed().as_micros() as u64;

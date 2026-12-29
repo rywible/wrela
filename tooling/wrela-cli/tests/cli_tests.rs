@@ -3016,3 +3016,100 @@ machine sidecar_counter {
     let _ = fs::remove_dir_all(&td_tel_dir);
     let _ = fs::remove_dir_all(&cli_tel_dir);
 }
+
+#[test]
+fn cli_resident_recover_json_reports_compaction_action() {
+    use std::collections::BTreeSet;
+    use wrela_admit::cas::TargetId;
+    use wrela_serve_core::{
+        CompactionCrashPoint, DeltaValidationError, MAX_RESIDENT_KV_KEYS,
+        RESIDENT_DEFAULT_SCHEMA_VERSION, ResidentDeltaStore, ResumeBinding,
+        encode_canonical_map_delta,
+    };
+
+    let bin = compiled_wrela_bin().expect("compiled wrela binary must exist");
+    let root = make_temp_dir("resident_recover_cli");
+    let cas_dir = root.join("cas");
+    fs::create_dir_all(&cas_dir).unwrap();
+
+    for (tag, crash_point, expected_status) in [
+        (
+            "rollback",
+            CompactionCrashPoint::AfterJournalBeforeSwap,
+            "rolled_back_prepared_compaction",
+        ),
+        (
+            "rollforward",
+            CompactionCrashPoint::AfterSnapshotSwapBeforeWalReset,
+            "rolled_forward_swapped_compaction",
+        ),
+    ] {
+        let dir = root.join(tag);
+        fs::create_dir_all(&dir).unwrap();
+        let store_path = dir.join("resident.snap");
+        let binding = ResumeBinding {
+            behavior_id: AdmitBehaviorId(admit_sha256(b"cli_resident_recover")),
+            target_id: TargetId(admit_sha256(b"rv64im")),
+            receipt_id: admit_sha256(b"rcpt_cli_rec"),
+            repr_id: "direct_kv_65k".into(),
+            core_kernel_id: CoreKernelId(admit_sha256(b"cli_rec_kernel")),
+            schema_version: RESIDENT_DEFAULT_SCHEMA_VERSION,
+            epoch: 1,
+        };
+        let mut store = ResidentDeltaStore::create_or_open(
+            &store_path,
+            &cas_dir,
+            binding,
+            MAX_RESIDENT_KV_KEYS,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        for seq in 1..=3u64 {
+            store
+                .append_delta(
+                    seq,
+                    Some(seq * 10),
+                    None,
+                    encode_canonical_map_delta(1, 1, seq as u32, seq, seq * 10).to_vec(),
+                    Vec::new(),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            store.compact_with_crash_point(crash_point).unwrap_err(),
+            DeltaValidationError::CompactionAbortedAtCrashPoint(crash_point)
+        );
+        drop(store);
+
+        let out = Command::new(&bin)
+            .args([
+                "resident",
+                "recover",
+                "--state-file",
+                store_path.to_str().unwrap(),
+                "--cas",
+                cas_dir.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "wrela resident recover --json failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed = parse_json(&String::from_utf8_lossy(&out.stdout)).unwrap();
+        let rec = parsed.get("recovery").expect("recovery object");
+        let ca = rec
+            .get("compaction_action")
+            .expect("compaction_action object");
+        assert_eq!(
+            ca.req_str("status").unwrap(),
+            expected_status,
+            "wrela resident recover --json must preserve compaction_action instead of reporting clean"
+        );
+        assert_eq!(rec.req_u64("active_seq").unwrap(), 3);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

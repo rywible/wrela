@@ -42,10 +42,19 @@ use crate::outbox::{
     DispatchedEffect, ExclusiveFileLock, OutboxEntry, OutboxWal, atomic_write_private,
     load_json_verified, outbox_wal_path, reject_symlink_or_non_regular, sync_parent_dir,
 };
+#[cfg(unix)]
+use crate::secret::O_NOFOLLOW;
 use crate::secret::{OpaqueSecretBlob, secret_state_path};
 
 /// 4-byte little-endian magic (`"WDWL"`) framing every `delta.wal` record.
 pub const RESIDENT_DELTA_WAL_MAGIC: u32 = 0x4c57_4457;
+/// Byte width of the authenticated `delta.wal` frame header:
+/// `[magic:4][frame_len:4][hdr_tag:4]`.
+pub const WAL_FRAME_HDR_BYTES: usize = 12;
+/// Minimum valid byte length of a `delta.wal` frame body (fixed fields + 32-byte digest).
+pub const WAL_FIXED_BODY_MIN: usize = 4 + 8 + 8 + 32 + 32 + 1 + 8 + 8 + 8 + 4 + 4 + 32;
+/// Domain tag for the 4-byte truncated SHA-256 WAL frame header authentication tag.
+pub const RESIDENT_WAL_HDR_TAG_DOMAIN: &str = "wrela.resident.wal_hdr";
 /// 4-byte little-endian magic (`"WRSN"`) framing every resident base snapshot file.
 pub const RESIDENT_SNAPSHOT_MAGIC: u32 = 0x4e53_5257;
 /// Canonical schema version for resident keyed-map delta and snapshot records.
@@ -113,6 +122,43 @@ fn remove_file_if_exists(path: &Path) -> Result<(), DeltaValidationError> {
             path.display()
         ))),
     }
+}
+
+/// Computes the 4-byte truncated SHA-256 authentication tag for a `delta.wal` frame header:
+/// `sha256("wrela.resident.wal_hdr" || magic_le || frame_len_le)[0..4]`.
+pub fn wal_frame_header_tag(magic: u32, frame_len: u32) -> [u8; 4] {
+    let mut h = Hasher::new();
+    h.update(RESIDENT_WAL_HDR_TAG_DOMAIN.as_bytes());
+    h.update(&magic.to_le_bytes());
+    h.update(&frame_len.to_le_bytes());
+    let d = h.finalize();
+    let b = d.as_bytes();
+    [b[0], b[1], b[2], b[3]]
+}
+
+fn read_regular_nofollow(path: &Path, label: &str) -> Result<Vec<u8>, DeltaValidationError> {
+    let _ = reject_symlink_or_non_regular(path, label).map_err(DeltaValidationError::Io)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(O_NOFOLLOW);
+    let mut file = opts.open(path).map_err(|e| {
+        DeltaValidationError::Io(format!("failed opening {label} {}: {e}", path.display()))
+    })?;
+    let meta = file.metadata().map_err(|e| {
+        DeltaValidationError::Io(format!("failed statting {label} {}: {e}", path.display()))
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(DeltaValidationError::Io(format!(
+            "refusing non-regular file for {label} {}",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).map_err(|e| {
+        DeltaValidationError::Io(format!("failed reading {label} {}: {e}", path.display()))
+    })?;
+    Ok(buf)
 }
 
 /// Explicit fail-closed error domain for resident binding, delta WAL validation,
@@ -551,8 +597,11 @@ pub fn decode_canonical_kv_bytes(
             "canonical KV entry count {count} exceeds max keys ({max_keys})"
         )));
     }
+    let payload_bytes = count
+        .checked_mul(16)
+        .ok_or_else(|| DeltaValidationError::CanonicalPayloadError("KV size overflow".into()))?;
     let expected_len = 4usize
-        .checked_add(count.saturating_mul(16))
+        .checked_add(payload_bytes)
         .ok_or_else(|| DeltaValidationError::CanonicalPayloadError("KV size overflow".into()))?;
     if raw.len() != expected_len {
         return Err(DeltaValidationError::CanonicalPayloadError(format!(
@@ -563,9 +612,14 @@ pub fn decode_canonical_kv_bytes(
     let mut map = BTreeMap::new();
     let mut prev_key: Option<u64> = None;
     for idx in 0..count {
-        let off = 4 + idx * 16;
-        let k = u64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
-        let v = u64::from_le_bytes(raw[off + 8..off + 16].try_into().unwrap());
+        let entry_off = idx
+            .checked_mul(16)
+            .and_then(|n| 4usize.checked_add(n))
+            .ok_or_else(|| {
+                DeltaValidationError::CanonicalPayloadError("KV offset overflow".into())
+            })?;
+        let k = u64::from_le_bytes(raw[entry_off..entry_off + 8].try_into().unwrap());
+        let v = u64::from_le_bytes(raw[entry_off + 8..entry_off + 16].try_into().unwrap());
         if k >= max_keys {
             return Err(DeltaValidationError::KeyOutOfBounds { key: k, max_keys });
         }
@@ -740,8 +794,8 @@ impl ResidentDeltaRecord {
         Ok(())
     }
 
-    /// Encodes this record into a compact self-framed binary WAL entry:
-    /// `[magic:u32][frame_len:u32][body...][record_sha256:32]`.
+    /// Encodes this record into a compact authenticated binary WAL entry:
+    /// `[magic:u32][frame_len:u32][hdr_tag:4][body...][record_sha256:32]`.
     pub fn encode_wal_frame(&self) -> Result<Vec<u8>, DeltaValidationError> {
         let eff_bytes = if self.outbox_effects.is_empty() {
             Vec::new()
@@ -755,21 +809,9 @@ impl ResidentDeltaRecord {
             .to_canonical_string()
             .into_bytes()
         };
-        let body_len = 4usize
-            + 8
-            + 8
-            + 32
-            + 32
-            + 1
-            + 8
-            + 8
-            + 8
-            + 4
-            + self.public_delta_bytes.len()
-            + 4
-            + eff_bytes.len();
-        let frame_len = body_len
-            .checked_add(32)
+        let frame_len = WAL_FIXED_BODY_MIN
+            .checked_add(self.public_delta_bytes.len())
+            .and_then(|n| n.checked_add(eff_bytes.len()))
             .ok_or(DeltaValidationError::PayloadTooLarge {
                 max_bytes: MAX_WAL_FRAME_BYTES,
                 actual: usize::MAX,
@@ -780,9 +822,27 @@ impl ResidentDeltaRecord {
                 actual: frame_len,
             });
         }
-        let mut out = Vec::with_capacity(8 + frame_len);
+        let frame_len_u32 =
+            u32::try_from(frame_len).map_err(|_| DeltaValidationError::PayloadTooLarge {
+                max_bytes: MAX_WAL_FRAME_BYTES,
+                actual: frame_len,
+            })?;
+        let delta_len_u32 = u32::try_from(self.public_delta_bytes.len()).map_err(|_| {
+            DeltaValidationError::PayloadTooLarge {
+                max_bytes: MAX_WAL_FRAME_BYTES,
+                actual: self.public_delta_bytes.len(),
+            }
+        })?;
+        let eff_len_u32 =
+            u32::try_from(eff_bytes.len()).map_err(|_| DeltaValidationError::PayloadTooLarge {
+                max_bytes: MAX_WAL_FRAME_BYTES,
+                actual: eff_bytes.len(),
+            })?;
+        let hdr_tag = wal_frame_header_tag(RESIDENT_DELTA_WAL_MAGIC, frame_len_u32);
+        let mut out = Vec::with_capacity(WAL_FRAME_HDR_BYTES + frame_len);
         out.extend_from_slice(&RESIDENT_DELTA_WAL_MAGIC.to_le_bytes());
-        out.extend_from_slice(&(frame_len as u32).to_le_bytes());
+        out.extend_from_slice(&frame_len_u32.to_le_bytes());
+        out.extend_from_slice(&hdr_tag);
         out.extend_from_slice(&self.schema_version.to_le_bytes());
         out.extend_from_slice(&self.epoch.to_le_bytes());
         out.extend_from_slice(&self.seq.to_le_bytes());
@@ -799,20 +859,22 @@ impl ResidentDeltaRecord {
         out.extend_from_slice(&self.key.to_le_bytes());
         out.extend_from_slice(&self.old_val.unwrap_or(0).to_le_bytes());
         out.extend_from_slice(&self.new_val.unwrap_or(0).to_le_bytes());
-        out.extend_from_slice(&(self.public_delta_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&delta_len_u32.to_le_bytes());
         out.extend_from_slice(&self.public_delta_bytes);
-        out.extend_from_slice(&(eff_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&eff_len_u32.to_le_bytes());
         out.extend_from_slice(&eff_bytes);
         out.extend_from_slice(self.record_sha256.as_bytes());
         Ok(out)
     }
 
     fn decode_wal_body(body: &[u8], offset: usize) -> Result<Self, DeltaValidationError> {
-        const FIXED_BODY_MIN: usize = 4 + 8 + 8 + 32 + 32 + 1 + 8 + 8 + 8 + 4 + 4 + 32;
-        if body.len() < FIXED_BODY_MIN {
+        if body.len() < WAL_FIXED_BODY_MIN {
             return Err(DeltaValidationError::MidLogCorruption {
                 offset,
-                detail: format!("frame body too short ({} < {FIXED_BODY_MIN})", body.len()),
+                detail: format!(
+                    "frame body too short ({} < {WAL_FIXED_BODY_MIN})",
+                    body.len()
+                ),
             });
         }
         let mut pos = 0usize;
@@ -843,26 +905,67 @@ impl ResidentDeltaRecord {
         let old_val = if (flags & 1) != 0 {
             Some(old_raw)
         } else {
+            if old_raw != 0 {
+                return Err(DeltaValidationError::MidLogCorruption {
+                    offset,
+                    detail: format!(
+                        "non-zero old_val field (0x{old_raw:x}) when old_val flag is unset"
+                    ),
+                });
+            }
             None
         };
         let new_val = if (flags & 2) != 0 {
             Some(new_raw)
         } else {
+            if new_raw != 0 {
+                return Err(DeltaValidationError::MidLogCorruption {
+                    offset,
+                    detail: format!(
+                        "non-zero new_val field (0x{new_raw:x}) when new_val flag is unset"
+                    ),
+                });
+            }
             None
         };
         let delta_len = u32::from_le_bytes(body[pos..pos + 4].try_into().unwrap()) as usize;
         pos += 4;
-        if pos + delta_len + 4 + 32 > body.len() {
+        let delta_end =
+            pos.checked_add(delta_len)
+                .ok_or_else(|| DeltaValidationError::MidLogCorruption {
+                    offset,
+                    detail: "delta payload length overflow".into(),
+                })?;
+        let min_after_delta = delta_end.checked_add(4 + 32).ok_or_else(|| {
+            DeltaValidationError::MidLogCorruption {
+                offset,
+                detail: "delta payload bounds overflow".into(),
+            }
+        })?;
+        if min_after_delta > body.len() {
             return Err(DeltaValidationError::MidLogCorruption {
                 offset,
                 detail: "delta payload length exceeds frame bounds".into(),
             });
         }
-        let public_delta_bytes = body[pos..pos + delta_len].to_vec();
-        pos += delta_len;
+        let public_delta_bytes = body[pos..delta_end].to_vec();
+        pos = delta_end;
         let eff_len = u32::from_le_bytes(body[pos..pos + 4].try_into().unwrap()) as usize;
         pos += 4;
-        if pos + eff_len + 32 != body.len() {
+        let eff_end =
+            pos.checked_add(eff_len)
+                .ok_or_else(|| DeltaValidationError::MidLogCorruption {
+                    offset,
+                    detail: "effects payload length overflow".into(),
+                })?;
+        let expected_total =
+            eff_end
+                .checked_add(32)
+                .ok_or_else(|| DeltaValidationError::MidLogCorruption {
+                    offset,
+                    detail: "effects payload bounds overflow".into(),
+                })?;
+        if expected_total != body.len() {
             return Err(DeltaValidationError::MidLogCorruption {
                 offset,
                 detail: "effects payload length does not match frame bounds".into(),
@@ -871,7 +974,7 @@ impl ResidentDeltaRecord {
         let outbox_effects = if eff_len == 0 {
             Vec::new()
         } else {
-            let eff_str = std::str::from_utf8(&body[pos..pos + eff_len]).map_err(|_| {
+            let eff_str = std::str::from_utf8(&body[pos..eff_end]).map_err(|_| {
                 DeltaValidationError::MidLogCorruption {
                     offset,
                     detail: "non-UTF-8 effects payload".into(),
@@ -899,7 +1002,7 @@ impl ResidentDeltaRecord {
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
-        pos += eff_len;
+        pos = eff_end;
         let record_sha256 = Digest::from_bytes(body[pos..pos + 32].try_into().unwrap());
         let rec = Self {
             schema_version,
@@ -933,27 +1036,80 @@ pub struct WalScanResult {
     pub truncated_tail_bytes: usize,
 }
 
+/// Scans `tail` (starting at absolute WAL offset `base_offset`) for any valid subsequent
+/// `WDWL` frame whose authenticated header tag and body decode cleanly.
+fn find_subsequent_valid_wal_record(tail: &[u8], base_offset: usize) -> Option<usize> {
+    let magic_le = RESIDENT_DELTA_WAL_MAGIC.to_le_bytes();
+    let mut rel = 0usize;
+    while rel + WAL_FRAME_HDR_BYTES <= tail.len() {
+        if tail[rel..rel + 4] == magic_le {
+            let cand_len_u32 = u32::from_le_bytes(tail[rel + 4..rel + 8].try_into().unwrap());
+            let cand_len = cand_len_u32 as usize;
+            if (WAL_FIXED_BODY_MIN..=MAX_WAL_FRAME_BYTES).contains(&cand_len) {
+                let expected_tag = wal_frame_header_tag(RESIDENT_DELTA_WAL_MAGIC, cand_len_u32);
+                if tail[rel + 8..rel + WAL_FRAME_HDR_BYTES] == expected_tag
+                    && let Some(body_start) = rel.checked_add(WAL_FRAME_HDR_BYTES)
+                    && let Some(body_end) = body_start.checked_add(cand_len)
+                    && body_end <= tail.len()
+                    && let Some(abs_off) = base_offset.checked_add(rel)
+                    && ResidentDeltaRecord::decode_wal_body(&tail[body_start..body_end], abs_off)
+                        .is_ok()
+                {
+                    return Some(abs_off);
+                }
+            }
+        }
+        rel += 1;
+    }
+    None
+}
+
 /// Scans a raw `delta.wal` byte slice into validated checksum-verified frames.
 ///
 /// - Cleanly detects a single incomplete trailing record (partial magic/header prefix or
-///   truncated frame body with valid header magic and `frame_len <= MAX_WAL_FRAME_BYTES`).
-/// - Rejects fail-closed on ANY bad magic at a full header boundary, corrupt `frame_len`,
-///   mid-log structural corruption, or bad SHA-256 checksum on any complete frame.
+///   truncated frame body with valid authenticated header tag and no subsequent valid records).
+/// - Rejects fail-closed on ANY bad magic at a full header boundary, corrupt `frame_len` or
+///   header tag, mid-log structural corruption (including any truncated frame followed by a
+///   subsequent valid record), or bad SHA-256 checksum on any complete frame.
 pub fn scan_delta_wal_bytes(raw: &[u8]) -> Result<WalScanResult, DeltaValidationError> {
     let magic_le = RESIDENT_DELTA_WAL_MAGIC.to_le_bytes();
     let mut records = Vec::new();
     let mut off = 0usize;
     while off < raw.len() {
         let remaining = raw.len() - off;
-        if remaining < 8 {
+        if remaining < WAL_FRAME_HDR_BYTES {
             // Only treat a partial trailing header as a crash-cut truncation if the
-            // leading magic bytes match the WAL magic prefix; otherwise fail closed.
+            // leading magic bytes, frame_len bounds (if present), and partial header tag
+            // (if present) all match cleanly; otherwise fail closed.
             let check_len = remaining.min(4);
             if raw[off..off + check_len] != magic_le[..check_len] {
                 return Err(DeltaValidationError::MidLogCorruption {
                     offset: off,
                     detail: "trailing partial header does not match WAL magic prefix".into(),
                 });
+            }
+            if remaining >= 8 {
+                let frame_len_u32 = u32::from_le_bytes(raw[off + 4..off + 8].try_into().unwrap());
+                let frame_len = frame_len_u32 as usize;
+                if !(WAL_FIXED_BODY_MIN..=MAX_WAL_FRAME_BYTES).contains(&frame_len) {
+                    return Err(DeltaValidationError::MidLogCorruption {
+                        offset: off,
+                        detail: format!(
+                            "invalid trailing WAL frame_len {frame_len} (expected {WAL_FIXED_BODY_MIN}..={MAX_WAL_FRAME_BYTES})"
+                        ),
+                    });
+                }
+                if remaining > 8 {
+                    let expected_tag =
+                        wal_frame_header_tag(RESIDENT_DELTA_WAL_MAGIC, frame_len_u32);
+                    let tag_len = remaining - 8;
+                    if raw[off + 8..off + remaining] != expected_tag[..tag_len] {
+                        return Err(DeltaValidationError::MidLogCorruption {
+                            offset: off,
+                            detail: "trailing partial WAL header tag mismatch".into(),
+                        });
+                    }
+                }
             }
             return Ok(WalScanResult {
                 records,
@@ -968,15 +1124,41 @@ pub fn scan_delta_wal_bytes(raw: &[u8]) -> Result<WalScanResult, DeltaValidation
                 actual: magic,
             });
         }
-        let frame_len = u32::from_le_bytes(raw[off + 4..off + 8].try_into().unwrap()) as usize;
-        if frame_len == 0 || frame_len > MAX_WAL_FRAME_BYTES {
+        let frame_len_u32 = u32::from_le_bytes(raw[off + 4..off + 8].try_into().unwrap());
+        let frame_len = frame_len_u32 as usize;
+        if !(WAL_FIXED_BODY_MIN..=MAX_WAL_FRAME_BYTES).contains(&frame_len) {
             return Err(DeltaValidationError::MidLogCorruption {
                 offset: off,
-                detail: format!("invalid WAL frame_len {frame_len}"),
+                detail: format!(
+                    "invalid WAL frame_len {frame_len} (expected {WAL_FIXED_BODY_MIN}..={MAX_WAL_FRAME_BYTES})"
+                ),
             });
         }
-        let total = 8usize.saturating_add(frame_len);
+        let expected_tag = wal_frame_header_tag(magic, frame_len_u32);
+        if raw[off + 8..off + WAL_FRAME_HDR_BYTES] != expected_tag {
+            return Err(DeltaValidationError::MidLogCorruption {
+                offset: off,
+                detail: "WAL frame header authentication tag mismatch".into(),
+            });
+        }
+        let total = WAL_FRAME_HDR_BYTES.checked_add(frame_len).ok_or_else(|| {
+            DeltaValidationError::MidLogCorruption {
+                offset: off,
+                detail: "WAL frame total size overflow".into(),
+            }
+        })?;
         if remaining < total {
+            let tail_start = off + WAL_FRAME_HDR_BYTES;
+            if let Some(later_off) =
+                find_subsequent_valid_wal_record(&raw[tail_start..], tail_start)
+            {
+                return Err(DeltaValidationError::MidLogCorruption {
+                    offset: off,
+                    detail: format!(
+                        "incomplete WAL frame at offset {off} precedes valid committed record at offset {later_off}"
+                    ),
+                });
+            }
             // Authentic truncated final trailing record from crash mid-append.
             return Ok(WalScanResult {
                 records,
@@ -984,9 +1166,16 @@ pub fn scan_delta_wal_bytes(raw: &[u8]) -> Result<WalScanResult, DeltaValidation
                 truncated_tail_bytes: remaining,
             });
         }
-        let rec = ResidentDeltaRecord::decode_wal_body(&raw[off + 8..off + total], off)?;
+        let body_start = off + WAL_FRAME_HDR_BYTES;
+        let frame_end =
+            off.checked_add(total)
+                .ok_or_else(|| DeltaValidationError::MidLogCorruption {
+                    offset: off,
+                    detail: "WAL offset overflow".into(),
+                })?;
+        let rec = ResidentDeltaRecord::decode_wal_body(&raw[body_start..frame_end], off)?;
         records.push(rec);
-        off += total;
+        off = frame_end;
     }
     Ok(WalScanResult {
         records,
@@ -1098,12 +1287,18 @@ impl ResidentSnapshot {
             )));
         }
         let hdr_len = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
-        if 8 + hdr_len + 4 > raw.len() {
+        let hdr_end = 8usize.checked_add(hdr_len).ok_or_else(|| {
+            DeltaValidationError::SnapshotIntegrityFailed("snapshot header length overflow".into())
+        })?;
+        let kv_start = hdr_end.checked_add(4).ok_or_else(|| {
+            DeltaValidationError::SnapshotIntegrityFailed("snapshot header bounds overflow".into())
+        })?;
+        if kv_start > raw.len() {
             return Err(DeltaValidationError::SnapshotIntegrityFailed(
                 "snapshot header length exceeds file bounds".into(),
             ));
         }
-        let hdr_str = std::str::from_utf8(&raw[8..8 + hdr_len]).map_err(|_| {
+        let hdr_str = std::str::from_utf8(&raw[8..hdr_end]).map_err(|_| {
             DeltaValidationError::SnapshotIntegrityFailed("non-UTF-8 snapshot header".into())
         })?;
         let hdr_val = parse_json(hdr_str).map_err(|e| {
@@ -1137,16 +1332,17 @@ impl ResidentSnapshot {
         )
         .map_err(|e| DeltaValidationError::SnapshotIntegrityFailed(e.to_string()))?;
 
-        let kv_len_off = 8 + hdr_len;
-        let kv_len =
-            u32::from_le_bytes(raw[kv_len_off..kv_len_off + 4].try_into().unwrap()) as usize;
-        if kv_len > MAX_CANONICAL_KV_BYTES || kv_len_off + 4 + kv_len != raw.len() {
+        let kv_len = u32::from_le_bytes(raw[hdr_end..kv_start].try_into().unwrap()) as usize;
+        let expected_end = kv_start.checked_add(kv_len).ok_or_else(|| {
+            DeltaValidationError::SnapshotIntegrityFailed("snapshot KV length overflow".into())
+        })?;
+        if kv_len > MAX_CANONICAL_KV_BYTES || expected_end != raw.len() {
             return Err(DeltaValidationError::SnapshotIntegrityFailed(format!(
                 "snapshot KV byte length {kv_len} mismatches file length {}",
                 raw.len()
             )));
         }
-        let kv_bytes = &raw[kv_len_off + 4..];
+        let kv_bytes = &raw[kv_start..];
         let actual_kv_sha = sha256(kv_bytes);
         if actual_kv_sha != stored_kv_sha {
             return Err(DeltaValidationError::SnapshotIntegrityFailed(format!(
@@ -1470,10 +1666,24 @@ fn recover_compaction_locked(
         .map_err(DeltaValidationError::Io)?;
 
     if !has_journal {
+        let bak_snap = compaction_backup_path(store_base, "snap");
+        let bak_wal = compaction_backup_path(store_base, "wal");
         let had_tmp = reject_symlink_or_non_regular(&tmp_snap, "compaction temp snapshot")
             .map_err(DeltaValidationError::Io)?;
-        if had_tmp {
-            remove_file_if_exists(&tmp_snap)?;
+        let had_bak_snap = reject_symlink_or_non_regular(&bak_snap, "compaction backup snapshot")
+            .map_err(DeltaValidationError::Io)?;
+        let had_bak_wal = reject_symlink_or_non_regular(&bak_wal, "compaction backup WAL")
+            .map_err(DeltaValidationError::Io)?;
+        if had_tmp || had_bak_snap || had_bak_wal {
+            if had_tmp {
+                remove_file_if_exists(&tmp_snap)?;
+            }
+            if had_bak_snap {
+                remove_file_if_exists(&bak_snap)?;
+            }
+            if had_bak_wal {
+                remove_file_if_exists(&bak_wal)?;
+            }
             sync_parent_dir(parent).map_err(DeltaValidationError::Io)?;
             return Ok(CompactionRecoveryAction::RemovedOrphanTempSnapshot);
         }
@@ -1580,6 +1790,7 @@ pub struct ResidentDeltaStore {
     deltas_since_compaction: usize,
     entries: BTreeMap<u64, u64>,
     outbox_wal: OutboxWal,
+    outbox_disk_dirty: bool,
     recovery_report: ResidentRecoveryReport,
 }
 
@@ -1653,6 +1864,7 @@ impl ResidentDeltaStore {
                 deltas_since_compaction: 0,
                 entries: BTreeMap::new(),
                 outbox_wal,
+                outbox_disk_dirty: false,
                 recovery_report,
             });
         }
@@ -1686,6 +1898,12 @@ impl ResidentDeltaStore {
         let wal_path = delta_wal_path(store_base);
         let outbox_path = outbox_wal_path(store_base);
         let secret_path = secret_state_path(store_base);
+        let _ = reject_path_overlapping_cas(&wal_path, "resident delta WAL", cas_root, false)
+            .map_err(DeltaValidationError::Io)?;
+        let _ = reject_path_overlapping_cas(&outbox_path, "resident outbox WAL", cas_root, false)
+            .map_err(DeltaValidationError::Io)?;
+        let _ = reject_path_overlapping_cas(&secret_path, "resident secret state", cas_root, false)
+            .map_err(DeltaValidationError::Io)?;
         let lock = ExclusiveFileLock::acquire(store_base, "resident delta store")
             .map_err(DeltaValidationError::Io)?;
 
@@ -1729,14 +1947,14 @@ impl ResidentDeltaStore {
         compaction_action: CompactionRecoveryAction,
         t0: Instant,
     ) -> Result<Self, DeltaValidationError> {
-        let snap_bytes = fs::read(store_base).map_err(|e| {
-            DeltaValidationError::Io(format!(
-                "failed reading resident snapshot {}: {e}",
-                store_base.display()
-            ))
-        })?;
+        let snap_bytes = read_regular_nofollow(store_base, "resident snapshot")?;
         let snap = ResidentSnapshot::decode_bytes(&snap_bytes, max_keys)?;
         snap.binding.verify_resume_match(&expected_binding)?;
+        if let Some(&leaked_key) = snap.entries.keys().find(|k| secret_keys.contains(k)) {
+            return Err(DeltaValidationError::SecretMutationForbiddenInPublicWal {
+                key: leaked_key,
+            });
+        }
 
         let mut entries = snap.entries;
         let base_seq = snap.base_seq;
@@ -1762,12 +1980,7 @@ impl ResidentDeltaStore {
         if reject_symlink_or_non_regular(&wal_path, "resident delta WAL")
             .map_err(DeltaValidationError::Io)?
         {
-            let wal_bytes = fs::read(&wal_path).map_err(|e| {
-                DeltaValidationError::Io(format!(
-                    "failed reading delta WAL {}: {e}",
-                    wal_path.display()
-                ))
-            })?;
+            let wal_bytes = read_regular_nofollow(&wal_path, "resident delta WAL")?;
             wal_bytes_read = wal_bytes.len();
             let scan = scan_delta_wal_bytes(&wal_bytes)?;
             truncated_tail_bytes = scan.truncated_tail_bytes;
@@ -1813,15 +2026,28 @@ impl ResidentDeltaStore {
             // If a single truncated trailing record was detected on crash cut, durably truncate
             // `delta.wal` to the last valid committed frame boundary + fsync + sync_parent_dir.
             if truncated_tail_bytes > 0 {
-                let file = OpenOptions::new()
-                    .write(true)
-                    .open(&wal_path)
-                    .map_err(|e| {
-                        DeltaValidationError::Io(format!(
-                            "failed opening delta WAL for tail repair {}: {e}",
-                            wal_path.display()
-                        ))
-                    })?;
+                let mut opts = OpenOptions::new();
+                opts.write(true);
+                #[cfg(unix)]
+                opts.custom_flags(O_NOFOLLOW);
+                let file = opts.open(&wal_path).map_err(|e| {
+                    DeltaValidationError::Io(format!(
+                        "failed opening delta WAL for tail repair {}: {e}",
+                        wal_path.display()
+                    ))
+                })?;
+                let meta = file.metadata().map_err(|e| {
+                    DeltaValidationError::Io(format!(
+                        "failed statting delta WAL {}: {e}",
+                        wal_path.display()
+                    ))
+                })?;
+                if !meta.file_type().is_file() {
+                    return Err(DeltaValidationError::Io(format!(
+                        "refusing non-regular delta WAL {}",
+                        wal_path.display()
+                    )));
+                }
                 file.set_len(scan.valid_prefix_bytes as u64).map_err(|e| {
                     DeltaValidationError::Io(format!(
                         "failed truncating trailing crash-cut record in {}: {e}",
@@ -1874,6 +2100,7 @@ impl ResidentDeltaStore {
             deltas_since_compaction: replayed_deltas,
             entries,
             outbox_wal,
+            outbox_disk_dirty: false,
             recovery_report,
         })
     }
@@ -1938,6 +2165,17 @@ impl ResidentDeltaStore {
         OpaqueSecretBlob::load_private_0600_if_exists(&self.secret_path)
     }
 
+    fn discard_stale_uncommitted_outbox(&mut self) -> Result<(), DeltaValidationError> {
+        let pruned = self.outbox_wal.discard_uncommitted(self.active_seq);
+        if pruned > 0 || self.outbox_disk_dirty {
+            self.outbox_wal
+                .save_atomic(&self.outbox_path)
+                .map_err(DeltaValidationError::Io)?;
+            self.outbox_disk_dirty = false;
+        }
+        Ok(())
+    }
+
     /// Appends a single validated public delta record to `delta.wal` (and persists any
     /// associated pending effects to `outbox.wal` BEFORE returning, ensuring durable-on-ack).
     pub fn append_delta(
@@ -1995,11 +2233,16 @@ impl ResidentDeltaStore {
         let frame = record.encode_wal_frame()?;
         let encoded_delta_bytes = record.public_delta_bytes.len();
 
+        // Always prune any stale uncommitted outbox entries (seq > active_seq) before committing
+        // the next delta, even when `outbox_effects` is empty.
+        self.discard_stale_uncommitted_outbox()?;
+
         // Persist pending outbox entry BEFORE committing the delta record so a crash after
         // outbox write but before WAL append discards the uncommitted outbox entry cleanly,
         // while a crash after WAL append guarantees the pending effect is recovered and never lost.
+        // Do NOT update `self.outbox_wal` until `delta.wal` write + fsync succeed!
         let mut outbox_bytes_persisted = 0usize;
-        if !outbox_effects.is_empty() {
+        let staged_outbox = if !outbox_effects.is_empty() {
             let mut staged = self.outbox_wal.clone();
             staged.upsert_entry(OutboxEntry {
                 seq: next_seq,
@@ -2012,44 +2255,79 @@ impl ResidentDeltaStore {
             outbox_bytes_persisted = outbox_bytes.len();
             atomic_write_private(&self.outbox_path, &outbox_bytes)
                 .map_err(DeltaValidationError::Io)?;
+            self.outbox_disk_dirty = true;
+            Some(staged)
+        } else {
+            None
+        };
+
+        // Append the compact binary delta record to `delta.wal` (with `O_NOFOLLOW`) and fsync!
+        let wal_commit_res: Result<(), DeltaValidationError> = (|| {
+            let existed = reject_symlink_or_non_regular(&self.wal_path, "resident delta WAL")
+                .map_err(DeltaValidationError::Io)?;
+            let mut opts = OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                opts.mode(0o600);
+                opts.custom_flags(O_NOFOLLOW);
+            }
+            let mut file = opts.open(&self.wal_path).map_err(|e| {
+                DeltaValidationError::Io(format!(
+                    "failed opening delta WAL {}: {e}",
+                    self.wal_path.display()
+                ))
+            })?;
+            let meta = file.metadata().map_err(|e| {
+                DeltaValidationError::Io(format!(
+                    "failed statting delta WAL {}: {e}",
+                    self.wal_path.display()
+                ))
+            })?;
+            if !meta.file_type().is_file() {
+                return Err(DeltaValidationError::Io(format!(
+                    "refusing non-regular delta WAL {}",
+                    self.wal_path.display()
+                )));
+            }
+            #[cfg(unix)]
+            if !existed {
+                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+            }
+            file.write_all(&frame).map_err(|e| {
+                DeltaValidationError::Io(format!(
+                    "failed appending to delta WAL {}: {e}",
+                    self.wal_path.display()
+                ))
+            })?;
+            file.sync_all().map_err(|e| {
+                DeltaValidationError::Io(format!(
+                    "failed fsyncing delta WAL {}: {e}",
+                    self.wal_path.display()
+                ))
+            })?;
+            drop(file);
+            if !existed {
+                sync_parent_dir(store_parent_dir(&self.wal_path))
+                    .map_err(DeltaValidationError::Io)?;
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = wal_commit_res {
+            // Best-effort rollback of staged uncommitted outbox entry on disk;
+            // `self.outbox_wal` was NOT mutated so memory remains clean.
+            let _ = self.outbox_wal.discard_uncommitted(self.active_seq);
+            if self.outbox_disk_dirty && self.outbox_wal.save_atomic(&self.outbox_path).is_ok() {
+                self.outbox_disk_dirty = false;
+            }
+            return Err(err);
+        }
+
+        if let Some(staged) = staged_outbox {
             self.outbox_wal = staged;
+            self.outbox_disk_dirty = false;
         }
-
-        // Append the compact binary delta record to `delta.wal` and fsync!
-        let _ = reject_symlink_or_non_regular(&self.wal_path, "resident delta WAL")
-            .map_err(DeltaValidationError::Io)?;
-        let existed = self.wal_path.exists();
-        let mut opts = OpenOptions::new();
-        opts.create(true).append(true);
-        #[cfg(unix)]
-        opts.mode(0o600);
-        let mut file = opts.open(&self.wal_path).map_err(|e| {
-            DeltaValidationError::Io(format!(
-                "failed opening delta WAL {}: {e}",
-                self.wal_path.display()
-            ))
-        })?;
-        #[cfg(unix)]
-        if !existed {
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-        }
-        file.write_all(&frame).map_err(|e| {
-            DeltaValidationError::Io(format!(
-                "failed appending to delta WAL {}: {e}",
-                self.wal_path.display()
-            ))
-        })?;
-        file.sync_all().map_err(|e| {
-            DeltaValidationError::Io(format!(
-                "failed fsyncing delta WAL {}: {e}",
-                self.wal_path.display()
-            ))
-        })?;
-        drop(file);
-        if !existed {
-            sync_parent_dir(store_parent_dir(&self.wal_path)).map_err(DeltaValidationError::Io)?;
-        }
-
         match new_val {
             Some(v) => {
                 self.entries.insert(key, v);
@@ -2086,6 +2364,7 @@ impl ResidentDeltaStore {
         self.outbox_wal
             .save_atomic(&self.outbox_path)
             .map_err(DeltaValidationError::Io)?;
+        self.outbox_disk_dirty = true;
         Ok(next_seq)
     }
 
@@ -2105,10 +2384,12 @@ impl ResidentDeltaStore {
 
     /// Persists the entire snapshot atomically on every update (honest full-copy persistence
     /// baseline for apples-to-apples comparison against incremental `delta.wal` persistence).
+    /// Also persists any attached outbox effects and resets `delta.wal` to empty.
     pub fn persist_full_snapshot_baseline(
         &mut self,
         key: u64,
         new_val: Option<u64>,
+        outbox_effects: Vec<DispatchedEffect>,
     ) -> Result<(u64, usize), DeltaValidationError> {
         if key >= self.max_keys {
             return Err(DeltaValidationError::KeyOutOfBounds {
@@ -2126,26 +2407,70 @@ impl ResidentDeltaStore {
                 expected: u64::MAX,
                 actual: 0,
             })?;
+        self.discard_stale_uncommitted_outbox()?;
+
+        let mut next_entries = self.entries.clone();
         match new_val {
             Some(v) => {
-                self.entries.insert(key, v);
+                next_entries.insert(key, v);
             }
             None => {
-                self.entries.remove(&key);
+                next_entries.remove(&key);
             }
         }
+        let mut outbox_bytes_persisted = 0usize;
+        let staged_outbox = if !outbox_effects.is_empty() {
+            let mut staged = self.outbox_wal.clone();
+            staged.upsert_entry(OutboxEntry {
+                seq: next_seq,
+                effects: outbox_effects,
+                out_log_acked: false,
+                adapter_acked_count: 0,
+                adapters_required: false,
+            });
+            let outbox_bytes = staged.to_json().to_pretty_string().into_bytes();
+            outbox_bytes_persisted = outbox_bytes.len();
+            atomic_write_private(&self.outbox_path, &outbox_bytes)
+                .map_err(DeltaValidationError::Io)?;
+            self.outbox_disk_dirty = true;
+            Some(staged)
+        } else {
+            None
+        };
+        let pending_entries = staged_outbox
+            .as_ref()
+            .map_or(&self.outbox_wal.entries, |s| &s.entries)
+            .clone();
         let snap = ResidentSnapshot::build(
             self.binding.clone(),
             next_seq,
-            self.outbox_wal.entries.clone(),
-            self.entries.clone(),
+            pending_entries,
+            next_entries.clone(),
         )?;
         let bytes = snap.encode_bytes()?;
-        atomic_write_private(&self.store_base, &bytes).map_err(DeltaValidationError::Io)?;
+        let commit_res: Result<(), DeltaValidationError> = (|| {
+            atomic_write_private(&self.store_base, &bytes).map_err(DeltaValidationError::Io)?;
+            atomic_write_private(&self.wal_path, &[]).map_err(DeltaValidationError::Io)?;
+            sync_parent_dir(store_parent_dir(&self.store_base))
+                .map_err(DeltaValidationError::Io)?;
+            Ok(())
+        })();
+        if let Err(err) = commit_res {
+            let _ = self.outbox_wal.discard_uncommitted(self.active_seq);
+            if self.outbox_disk_dirty && self.outbox_wal.save_atomic(&self.outbox_path).is_ok() {
+                self.outbox_disk_dirty = false;
+            }
+            return Err(err);
+        }
+        if let Some(staged) = staged_outbox {
+            self.outbox_wal = staged;
+            self.outbox_disk_dirty = false;
+        }
+        self.entries = next_entries;
         self.base_seq = next_seq;
         self.active_seq = next_seq;
         self.deltas_since_compaction = 0;
-        Ok((next_seq, bytes.len()))
+        Ok((next_seq, bytes.len() + outbox_bytes_persisted))
     }
 
     /// Performs crash-safe atomic compaction of base snapshot + validated `delta.wal` into
@@ -2173,6 +2498,7 @@ impl ResidentDeltaStore {
         crash_point: CompactionCrashPoint,
     ) -> Result<CompactionReport, DeltaValidationError> {
         let t0 = Instant::now();
+        self.discard_stale_uncommitted_outbox()?;
         let old_base_seq = self.base_seq;
         let new_base_seq = self.active_seq;
         let compacted_deltas = self.deltas_since_compaction;
@@ -2394,7 +2720,11 @@ impl ResidentDeltaStore {
             return Err("canonical checkpoint kv_entries word array must not be empty".into());
         }
         let count = usize::try_from(words[0]).map_err(|_| "kv_entries count overflow")?;
-        if count as u64 > max_keys || words.len() != 1 + count * 2 {
+        let expected_words = count
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(1))
+            .ok_or("kv_entries word length overflow")?;
+        if count as u64 > max_keys || words.len() != expected_words {
             return Err(format!(
                 "canonical checkpoint kv_entries length {} inconsistent with count {count} (max {max_keys})",
                 words.len()
@@ -2447,10 +2777,20 @@ impl ResidentDeltaStore {
             None
         };
 
-        let _ = reject_path_overlapping_cas(store_base, "resident store", cas_root, false)?;
         let wal_path = delta_wal_path(store_base);
         let outbox_path = outbox_wal_path(store_base);
         let secret_path = secret_state_path(store_base);
+        let journal_path = compaction_journal_path(store_base);
+        let tmp_snap_path = compaction_tmp_snapshot_path(store_base);
+        let bak_snap_path = compaction_backup_path(store_base, "snap");
+        let bak_wal_path = compaction_backup_path(store_base, "wal");
+
+        let _ = reject_path_overlapping_cas(store_base, "resident store", cas_root, false)?;
+        let _ = reject_path_overlapping_cas(&journal_path, "compaction journal", cas_root, false)?;
+        let _ = reject_path_overlapping_cas(&wal_path, "resident delta WAL", cas_root, false)?;
+        let _ = reject_path_overlapping_cas(&outbox_path, "resident outbox WAL", cas_root, false)?;
+        let _ =
+            reject_path_overlapping_cas(&secret_path, "resident secret state", cas_root, false)?;
         let lock = ExclusiveFileLock::acquire(store_base, "resident checkpoint import")?;
 
         let snap = ResidentSnapshot::build(
@@ -2461,6 +2801,21 @@ impl ResidentDeltaStore {
         )
         .map_err(|e| e.to_string())?;
         let snap_bytes = snap.encode_bytes().map_err(|e| e.to_string())?;
+
+        // Clean any leftover compaction journal FIRST + sync_parent_dir, then remove any
+        // leftover temp snapshot and backup files + sync_parent_dir before committing the
+        // imported checkpoint so a subsequent restart can NEVER replay a stale journal!
+        let parent = store_parent_dir(store_base);
+        remove_file_if_exists(&journal_path).map_err(|e| e.to_string())?;
+        if parent.exists() {
+            sync_parent_dir(parent)?;
+        }
+        remove_file_if_exists(&tmp_snap_path).map_err(|e| e.to_string())?;
+        remove_file_if_exists(&bak_snap_path).map_err(|e| e.to_string())?;
+        remove_file_if_exists(&bak_wal_path).map_err(|e| e.to_string())?;
+        if parent.exists() {
+            sync_parent_dir(parent)?;
+        }
 
         // Persist secret state first (`0600`), then outbox WAL, then base snapshot, then empty delta WAL.
         if let Some(ref blob) = secret_blob {
@@ -2473,7 +2828,7 @@ impl ResidentDeltaStore {
         outbox_wal.save_atomic(&outbox_path)?;
         atomic_write_private(store_base, &snap_bytes)?;
         atomic_write_private(&wal_path, &[])?;
-        sync_parent_dir(store_parent_dir(store_base))?;
+        sync_parent_dir(parent)?;
 
         let recovery_report = ResidentRecoveryReport {
             compaction_action: CompactionRecoveryAction::Clean,
@@ -2503,6 +2858,7 @@ impl ResidentDeltaStore {
             deltas_since_compaction: 0,
             entries,
             outbox_wal,
+            outbox_disk_dirty: false,
             recovery_report,
         })
     }
@@ -2532,26 +2888,51 @@ pub fn inspect_resident_snapshot(
 }
 
 /// Standalone recovery helper for CLI (`wrela resident recover`) that recovers any
-/// interrupted compaction journal and truncated trailing WAL record, returning the
-/// full `ResidentRecoveryReport`.
+/// interrupted compaction journal and truncated trailing WAL record under a single
+/// exclusive lock, preserving the exact `CompactionRecoveryAction` in the returned report.
 pub fn recover_resident_store(
     store_base: &Path,
     cas_root: &Path,
     max_keys: u64,
 ) -> Result<(ResumeBinding, ResidentRecoveryReport), DeltaValidationError> {
-    let snap = {
-        let _lock = ExclusiveFileLock::acquire(store_base, "resident store recover pre-check")
-            .map_err(DeltaValidationError::Io)?;
-        let _ = recover_compaction_locked(store_base, cas_root, max_keys)?;
-        inspect_resident_snapshot(store_base, max_keys)?
-    };
+    let _ = reject_path_overlapping_cas(store_base, "resident store", cas_root, false)
+        .map_err(DeltaValidationError::Io)?;
+    let wal_path = delta_wal_path(store_base);
+    let outbox_path = outbox_wal_path(store_base);
+    let secret_path = secret_state_path(store_base);
+    let _ = reject_path_overlapping_cas(&wal_path, "resident delta WAL", cas_root, false)
+        .map_err(DeltaValidationError::Io)?;
+    let _ = reject_path_overlapping_cas(&outbox_path, "resident outbox WAL", cas_root, false)
+        .map_err(DeltaValidationError::Io)?;
+    let _ = reject_path_overlapping_cas(&secret_path, "resident secret state", cas_root, false)
+        .map_err(DeltaValidationError::Io)?;
+
+    let lock = ExclusiveFileLock::acquire(store_base, "resident store recover")
+        .map_err(DeltaValidationError::Io)?;
+    let t0 = Instant::now();
+    let compaction_action = recover_compaction_locked(store_base, cas_root, max_keys)?;
+    if !reject_symlink_or_non_regular(store_base, "resident base snapshot")
+        .map_err(DeltaValidationError::Io)?
+    {
+        return Err(DeltaValidationError::SnapshotIntegrityFailed(format!(
+            "resident base snapshot {} does not exist",
+            store_base.display()
+        )));
+    }
+    let snap = inspect_resident_snapshot(store_base, max_keys)?;
     let binding = snap.binding;
-    let store = ResidentDeltaStore::open_existing(
+    let store = ResidentDeltaStore::open_locked(
         store_base,
+        wal_path,
+        outbox_path,
+        secret_path,
         cas_root,
+        lock,
         binding.clone(),
         max_keys,
         BTreeSet::new(),
+        compaction_action,
+        t0,
     )?;
     let report = store.recovery_report().clone();
     Ok((binding, report))
