@@ -593,11 +593,13 @@ theorem matrixL3Scalar_total_correct_canon
       featureMaskMatrixBehavior dep (matrixL3ScalarContract expD)
       (encodeSharedRegionModule matrixL3ScalarMod) matrixL3CostBound 0 8 (some expD) := by
   refine ⟨expD, rfl, hLenD, rfl, hDepMode, hDepTgt, { mod := matrixL3ScalarMod }, hVal, hDepMem,
-          ?_, by decide, by decide, ?_, rfl, ?_, rfl, ?_⟩
+          ?_, by decide, by decide, ?_,
+          by decide, by decide, by decide, by decide, by decide, by decide,
+          by dsimp only [WasmSharedRegionsAppContract.memBytes, matrixL3ScalarContract]; decide,
+          by decide, ?_⟩
   · simp [matrixL3CostBound, WrelaCore.Constitution.CostBound.valid,
           WrelaCore.Constitution.AxisBound.valid]
   · rw [hDepExtra]; intro kv hkv; cases hkv
-  · intro pm hpm; simp [featureMaskMatrixPure] at hpm; rcases hpm with rfl | rfl <;> rfl
   · intro availVal reqVal avail req hA hR hEnc _hDom W hWmin hWmax
     have ⟨hHle, hJle⟩ := matrix_encode_implies_lengths_le8 hA hR hEnc
     have hAvEq := decodeCanonBitVec32Seq_roundtrip hA
@@ -736,11 +738,13 @@ theorem matrixL3Simd_total_correct_canon
       featureMaskMatrixBehavior dep (matrixL3SimdContract expD)
       (encodeSharedRegionModule matrixL3SimdMod) matrixL3CostBound 0 8 (some expD) := by
   refine ⟨expD, rfl, hLenD, rfl, hDepMode, hDepTgt, { mod := matrixL3SimdMod }, hVal, hDepMem,
-          ?_, by decide, by decide, ?_, rfl, ?_, rfl, ?_⟩
+          ?_, by decide, by decide, ?_,
+          by decide, by decide, by decide, by decide, by decide, by decide,
+          by dsimp only [WasmSharedRegionsAppContract.memBytes, matrixL3SimdContract]; decide,
+          by decide, ?_⟩
   · simp [matrixL3CostBound, WrelaCore.Constitution.CostBound.valid,
           WrelaCore.Constitution.AxisBound.valid]
   · rw [hDepExtra]; intro kv hkv; cases hkv
-  · intro pm hpm; simp [featureMaskMatrixPure] at hpm; rcases hpm with rfl | rfl <;> rfl
   · intro availVal reqVal avail req hA hR hEnc _hDom W hWmin hWmax
     have ⟨hHle, hJle⟩ := matrix_encode_implies_lengths_le8 hA hR hEnc
     have hAvEq := decodeCanonBitVec32Seq_roundtrip hA

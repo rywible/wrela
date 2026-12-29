@@ -344,7 +344,7 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
 
     # 1. Strictly scalar prooflib (ZERO WasmSimd / WasmSharedRegions imports!)
     p_rec = install_pl("MatrixPrivateScalarFrameProof", HERE / "MatrixPrivateScalarFrameProof.lean", None)
-    v1_ref_scalar = admit_variant(
+    ref_scalar = admit_variant(
         "matrix_ref_scalar",
         HERE / "feature_mask_matrix_u32_ref_scalar.wrela",
         bin_dir / "ref_scalar_frame.wasm",
@@ -353,13 +353,13 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
         HERE / "feature_mask_matrix_u32_ref_scalar_challenge.lean",
         HERE / "feature_mask_matrix_u32_ref_scalar_solution.lean",
     )
-    assert v1_ref_scalar["memory_mode"] == "private"
-    assert "WrelaTargets.Isa.WasmSimd" not in v1_ref_scalar["target_modules"]
-    assert "WrelaTargets.Isa.WasmSharedRegions" not in v1_ref_scalar["target_modules"]
+    assert ref_scalar["memory_mode"] == "private"
+    assert "WrelaTargets.Isa.WasmSimd" not in ref_scalar["target_modules"]
+    assert "WrelaTargets.Isa.WasmSharedRegions" not in ref_scalar["target_modules"]
 
     # 2. Append private SIMD prooflib (ZERO WasmSharedRegions imports!)
     p_rec = install_pl("MatrixPrivateSimdFrameProof", HERE / "MatrixPrivateSimdFrameProof.lean", p_rec)
-    v2_priv_simd_worker = admit_variant(
+    priv_simd_worker = admit_variant(
         "matrix_private_simd_worker",
         HERE / "feature_mask_matrix_u32_private_simd.wrela",
         bin_dir / "priv_simd_frame.wasm",
@@ -368,15 +368,15 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
         HERE / "feature_mask_matrix_u32_private_simd_challenge.lean",
         HERE / "feature_mask_matrix_u32_private_simd_solution.lean",
     )
-    assert v2_priv_simd_worker["memory_mode"] == "private"
-    assert "WrelaTargets.Isa.WasmSharedRegions" not in v2_priv_simd_worker["target_modules"]
+    assert priv_simd_worker["memory_mode"] == "private"
+    assert "WrelaTargets.Isa.WasmSharedRegions" not in priv_simd_worker["target_modules"]
 
     def receipt_plan_kind(rid: str) -> str:
         rec = json.loads((cas_dir / "receipts" / f"{rid}.json").read_text(encoding="utf-8"))
         ep = rec["canonical_body"].get("execution_plan")
         return ep["kind"] if ep else "serial"
 
-    v2_priv_split_join = admit_variant(
+    priv_split_join = admit_variant(
         "matrix_private_split_join",
         HERE / "feature_mask_matrix_u32_private_simd.wrela",
         bin_dir / "priv_simd_frame.wasm",
@@ -388,12 +388,12 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
             "--plan-kind", "split_join",
             "--worker-min", "1",
             "--worker-max", "4",
-            "--component-receipt", v2_priv_simd_worker["receipt_id"],
+            "--component-receipt", priv_simd_worker["receipt_id"],
             "--component-role", "worker",
         ],
     )
-    assert v2_priv_split_join["memory_mode"] == "private"
-    assert receipt_plan_kind(v2_priv_split_join["receipt_id"]) == "split_join"
+    assert priv_split_join["memory_mode"] == "private"
+    assert receipt_plan_kind(priv_split_join["receipt_id"]) == "split_join"
 
     # 3. Append Level 3 shared_regions prooflibs & admit L3 scalar + L3 SIMD
     p_rec = install_pl("MatrixRef", HERE / "MatrixRef.lean", p_rec)
@@ -401,7 +401,7 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
     p_rec = install_pl("MatrixCanonBridge", HERE / "MatrixCanonBridge.lean", p_rec)
 
     l3_cost = "alu=144*n^2+288*n+272,mem=144*n^2+288*n+272,branch=144*n^2+288*n+272,mul_div=144*n^2+288*n+272"
-    v3_l3_scalar = admit_variant(
+    l3_scalar = admit_variant(
         "matrix_l3_scalar",
         HERE / "feature_mask_matrix_u32_l3_scalar.wrela",
         bin_dir / "l3_scalar.wasm",
@@ -411,12 +411,12 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
         HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
         extra_args=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
     )
-    assert v3_l3_scalar["memory_mode"] == "shared_regions"
-    assert receipt_plan_kind(v3_l3_scalar["receipt_id"]) == "shared_regions"
-    assert "WrelaTargets.Isa.WasmSharedRegions" in v3_l3_scalar["target_modules"]
-    assert "WrelaTargets.Isa.WasmSharedRegionsTarget" in v3_l3_scalar["target_modules"]
+    assert l3_scalar["memory_mode"] == "shared_regions"
+    assert receipt_plan_kind(l3_scalar["receipt_id"]) == "shared_regions"
+    assert "WrelaTargets.Isa.WasmSharedRegions" in l3_scalar["target_modules"]
+    assert "WrelaTargets.Isa.WasmSharedRegionsTarget" in l3_scalar["target_modules"]
 
-    v4_l3_simd = admit_variant(
+    l3_simd = admit_variant(
         "matrix_l3_simd",
         HERE / "feature_mask_matrix_u32_l3_simd.wrela",
         bin_dir / "l3_simd.wasm",
@@ -426,38 +426,38 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
         HERE / "feature_mask_matrix_u32_l3_simd_solution.lean",
         extra_args=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
     )
-    assert v4_l3_simd["memory_mode"] == "shared_regions"
-    assert receipt_plan_kind(v4_l3_simd["receipt_id"]) == "shared_regions"
-    assert "WrelaTargets.Isa.WasmSharedRegions" in v4_l3_simd["target_modules"]
-    assert "WrelaTargets.Isa.WasmSharedRegionsTarget" in v4_l3_simd["target_modules"]
+    assert l3_simd["memory_mode"] == "shared_regions"
+    assert receipt_plan_kind(l3_simd["receipt_id"]) == "shared_regions"
+    assert "WrelaTargets.Isa.WasmSharedRegions" in l3_simd["target_modules"]
+    assert "WrelaTargets.Isa.WasmSharedRegionsTarget" in l3_simd["target_modules"]
 
     # ALL variants MUST share the EXACT IDENTICAL canonical BehaviorId!
     bids = {
-        v1_ref_scalar["behavior_id"],
-        v2_priv_simd_worker["behavior_id"],
-        v2_priv_split_join["behavior_id"],
-        v3_l3_scalar["behavior_id"],
-        v4_l3_simd["behavior_id"],
+        ref_scalar["behavior_id"],
+        priv_simd_worker["behavior_id"],
+        priv_split_join["behavior_id"],
+        l3_scalar["behavior_id"],
+        l3_simd["behavior_id"],
     }
     assert len(bids) == 1, f"All 4 matrix variants MUST share ONE identical BehaviorId, got {bids}"
     shared_bid = next(iter(bids))
 
     # Distinct TargetIds across all 4 targets
     tids = {
-        v1_ref_scalar["target_id"],
-        v2_priv_split_join["target_id"],
-        v3_l3_scalar["target_id"],
-        v4_l3_simd["target_id"],
+        ref_scalar["target_id"],
+        priv_split_join["target_id"],
+        l3_scalar["target_id"],
+        l3_simd["target_id"],
     }
     assert len(tids) == 4, f"Expected 4 distinct TargetIds, got {tids}"
 
     # Distinct ExecutionPlanIds between private worker, private split_join, L3 scalar, and L3 SIMD
     epids = {
-        v1_ref_scalar["execution_plan_id"],
-        v2_priv_simd_worker["execution_plan_id"],
-        v2_priv_split_join["execution_plan_id"],
-        v3_l3_scalar["execution_plan_id"],
-        v4_l3_simd["execution_plan_id"],
+        ref_scalar["execution_plan_id"],
+        priv_simd_worker["execution_plan_id"],
+        priv_split_join["execution_plan_id"],
+        l3_scalar["execution_plan_id"],
+        l3_simd["execution_plan_id"],
     }
     assert len(epids) == 5, f"Expected 5 distinct ExecutionPlanIds, got {epids}"
 
@@ -478,11 +478,11 @@ def step2_live_6kernel_admissions(cas_dir: Path, bin_dir: Path) -> dict[str, Any
 
     return {
         "shared_behavior_id": shared_bid,
-        "v1_ref_scalar": summarize(v1_ref_scalar),
-        "v2_priv_simd_worker": summarize(v2_priv_simd_worker),
-        "v2_priv_split_join": summarize(v2_priv_split_join),
-        "v3_l3_scalar": summarize(v3_l3_scalar),
-        "v4_l3_simd": summarize(v4_l3_simd),
+        "ref_scalar": summarize(ref_scalar),
+        "priv_simd_worker": summarize(priv_simd_worker),
+        "priv_split_join": summarize(priv_split_join),
+        "l3_scalar": summarize(l3_scalar),
+        "l3_simd": summarize(l3_simd),
     }
 
 
@@ -518,14 +518,14 @@ def step3_host_selection_gate(cas_dir: Path, bid: str, admissions: dict[str, Any
     sr_full = sel(["--memory-mode", "shared_regions"], expect_ok=True)
     assert sr_full["selected"]["memory_mode"] == "shared_regions"
     assert sr_full["selected"]["receipt_id"] in {
-        admissions["v3_l3_scalar"]["receipt_id"],
-        admissions["v4_l3_simd"]["receipt_id"],
+        admissions["l3_scalar"]["receipt_id"],
+        admissions["l3_simd"]["receipt_id"],
     }
 
     sr_no_simd = sel(["--memory-mode", "shared_regions", "--no-simd128"], expect_ok=True)
     assert sr_no_simd["selected"]["memory_mode"] == "shared_regions"
     assert sr_no_simd["selected"]["isa_profile"] == "wasm_shared_regions"
-    assert sr_no_simd["selected"]["receipt_id"] == admissions["v3_l3_scalar"]["receipt_id"]
+    assert sr_no_simd["selected"]["receipt_id"] == admissions["l3_scalar"]["receipt_id"]
 
     return {
         "auto_unsupported_host_selected_mode": auto_unsup["selected"]["memory_mode"],
@@ -540,7 +540,61 @@ def step3_host_selection_gate(cas_dir: Path, bid: str, admissions: dict[str, Any
 # ---------------------------------------------------------------------------
 # Step 4: ALL 9 Negative Gates (exact non-CLI diagnostics + 0 .cas/ leaks)
 # ---------------------------------------------------------------------------
-def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
+def _fmt_lean_bytes(data: bytes) -> str:
+    return "[ " + ", ".join(f"0x{b:02x}" for b in data) + " ]"
+
+
+def _build_rogue_challenge_and_solution(
+    tmpd: Path,
+    tag: str,
+    base_challenge: Path,
+    base_solution: Path,
+    wasm_path: Path,
+    pages_override: int | None = None,
+) -> tuple[Path, Path]:
+    """Generate per-rogue Challenge.lean and Solution.lean binding the rogue binary's
+    EXACT SHA-256 and EXACT raw bytes so `wrela admit` NEVER masks the gate behind an
+    early `expectedDigest` or `candidate_bytes_exact` mismatch."""
+    raw = wasm_path.read_bytes()
+    dig_lean = _fmt_lean_bytes(hashlib.sha256(raw).digest())
+    raw_lean = _fmt_lean_bytes(raw)
+
+    def patch_lean_src(src: str) -> str:
+        m_old = re.search(r"expectedDigest\s*:=\s*some\s*(\[[^\]]*\])", src)
+        out = src
+        if m_old:
+            out = out.replace(m_old.group(1), dig_lean)
+        out = re.sub(
+            r"(theorem candidate_bytes_exact\s*:\s*\n\s*candidateBytes\s*=\s*\n\s*)\[[^\]]*\]",
+            rf"\1{raw_lean}",
+            out,
+            flags=re.S,
+        )
+        out = re.sub(
+            r"(def candidateBytes\s*:\s*List UInt8\s*:=\s*\n\s*)\[[^\]]*\]",
+            rf"\1{raw_lean}",
+            out,
+            flags=re.S,
+        )
+        if pages_override is not None:
+            out = re.sub(
+                r"(pages\s*:=\s*)\d+",
+                rf"\g<1>{pages_override}",
+                out,
+                count=1,
+            )
+        return out
+
+    rogue_dir = tmpd / "rogue_challenges" / tag
+    rogue_dir.mkdir(parents=True, exist_ok=True)
+    ch_out = rogue_dir / "Challenge.lean"
+    sol_out = rogue_dir / "Solution.lean"
+    ch_out.write_text(patch_lean_src(base_challenge.read_text(encoding="utf-8")), encoding="utf-8")
+    sol_out.write_text(patch_lean_src(base_solution.read_text(encoding="utf-8")), encoding="utf-8")
+    return ch_out, sol_out
+
+
+def step4_nine_negative_gates(tmpd: Path, cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
     l3_cost = "alu=144*n^2+288*n+272,mem=144*n^2+288*n+272,branch=144*n^2+288*n+272,mul_div=144*n^2+288*n+272"
     priv_cost = "alu=22*n^2+22*n+37,mem=2*n^2+1*n+3,branch=2*n^2+5*n+5,mul_div=1"
 
@@ -552,6 +606,9 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         cost: str,
         ch: Path,
         sol: Path,
+        *,
+        expected_substrs: list[str],
+        forbidden_substrs: list[str] | None = None,
         extra: list[str] | None = None,
     ) -> str:
         before = cas_receipt_files(cas_dir)
@@ -575,42 +632,97 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         assert r.returncode != 0, f"Negative gate {label} unexpectedly succeeded!"
         diag = (r.stderr.decode(errors="replace") + "\n" + r.stdout.decode(errors="replace")).strip()
         assert diag, f"Negative gate {label} emitted empty diagnostic"
-        assert "usage:" not in diag.lower(), f"Negative gate {label} hit CLI usage error instead of gate: {diag}"
+        low = diag.lower()
+        assert "usage:" not in low, f"Negative gate {label} hit CLI usage error instead of gate: {diag}"
+        for bad in (forbidden_substrs if forbidden_substrs is not None else [
+            "expecteddigest",
+            "digest does not match",
+            "candidate_bytes_exact",
+        ]):
+            assert bad.lower() not in low, (
+                f"Negative gate {label} was masked by forbidden early error '{bad}':\n{diag}"
+            )
+        for req in expected_substrs:
+            assert req.lower() in low, (
+                f"Negative gate {label} missing expected diagnostic substring '{req}':\n{diag}"
+            )
         return diag.splitlines()[0][:240]
 
-    # Gate 1: Store to frozen input region (Lean `neg_rogue_write_input_unsafe` + live rejected admit)
+    # Per-rogue temp Challenge.lean + Solution.lean binding each rogue binary's exact SHA-256 & bytes
+    g1_ch, g1_sol = _build_rogue_challenge_and_solution(
+        tmpd, "g1_write_input",
+        HERE / "feature_mask_matrix_u32_l3_scalar_challenge.lean",
+        HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
+        bin_dir / "rogue_write_input.wasm",
+    )
+    g3_ch, g3_sol = _build_rogue_challenge_and_solution(
+        tmpd, "g3_peer_read",
+        HERE / "feature_mask_matrix_u32_l3_scalar_challenge.lean",
+        HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
+        bin_dir / "rogue_peer_read.wasm",
+    )
+    g4_ch, g4_sol = _build_rogue_challenge_and_solution(
+        tmpd, "g4_cross_simd_tail",
+        HERE / "feature_mask_matrix_u32_l3_simd_challenge.lean",
+        HERE / "feature_mask_matrix_u32_l3_simd_solution.lean",
+        bin_dir / "rogue_cross_simd_tail.wasm",
+    )
+    g8d_ch, g8d_sol = _build_rogue_challenge_and_solution(
+        tmpd, "g8d_simd_in_scalar",
+        HERE / "feature_mask_matrix_u32_l3_scalar_challenge.lean",
+        HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
+        bin_dir / "l3_simd.wasm",
+    )
+    g9a_ch, g9a_sol = _build_rogue_challenge_and_solution(
+        tmpd, "g9a_atomic",
+        HERE / "feature_mask_matrix_u32_l3_simd_challenge.lean",
+        HERE / "feature_mask_matrix_u32_l3_simd_solution.lean",
+        bin_dir / "rogue_atomic.wasm",
+        pages_override=1,
+    )
+    g9b_ch, g9b_sol = _build_rogue_challenge_and_solution(
+        tmpd, "g9b_relaxed_simd",
+        HERE / "feature_mask_matrix_u32_l3_simd_challenge.lean",
+        HERE / "feature_mask_matrix_u32_l3_simd_solution.lean",
+        bin_dir / "rogue_relaxed_simd.wasm",
+    )
+
+    # Gate 1: Store to frozen input region (exact rogue digest & bytes pass Challenge; Lean proof gate rejects!)
     g1_diag = expect_admit_rejected(
         "gate1_store_to_frozen_input",
         HERE / "feature_mask_matrix_u32_l3_scalar.wrela",
         bin_dir / "rogue_write_input.wasm",
         "wasm_shared_regions",
         l3_cost,
-        HERE / "feature_mask_matrix_u32_l3_scalar_challenge.lean",
-        HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
+        g1_ch,
+        g1_sol,
+        expected_substrs=["lean elaboration failed during compile solution (sandboxed)"],
         extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
     )
 
-    # Gate 3: Peer read outside worker's assigned slice (Lean `neg_rogue_peer_read_unsafe` + live rejected admit)
+    # Gate 3: Peer read outside worker's assigned slice (exact rogue digest & bytes pass Challenge; Lean proof gate rejects!)
     g3_diag = expect_admit_rejected(
         "gate3_peer_read",
         HERE / "feature_mask_matrix_u32_l3_scalar.wrela",
         bin_dir / "rogue_peer_read.wasm",
         "wasm_shared_regions",
         l3_cost,
-        HERE / "feature_mask_matrix_u32_l3_scalar_challenge.lean",
-        HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
+        g3_ch,
+        g3_sol,
+        expected_substrs=["lean elaboration failed during compile solution (sandboxed)"],
         extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
     )
 
-    # Gate 4: Cross-boundary vector tail (Lean `neg_rogue_cross_boundary_simd_tail_unsafe` + live rejected admit)
+    # Gate 4: Cross-boundary vector tail (exact rogue digest & bytes pass Challenge; Lean proof gate rejects!)
     g4_diag = expect_admit_rejected(
         "gate4_cross_boundary_vector_tail",
         HERE / "feature_mask_matrix_u32_l3_simd.wrela",
         bin_dir / "rogue_cross_simd_tail.wasm",
         "wasm_shared_regions_simd128",
         l3_cost,
-        HERE / "feature_mask_matrix_u32_l3_simd_challenge.lean",
-        HERE / "feature_mask_matrix_u32_l3_simd_solution.lean",
+        g4_ch,
+        g4_sol,
+        expected_substrs=["lean elaboration failed during compile solution (sandboxed)"],
         extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
     )
 
@@ -624,6 +736,7 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         priv_cost,
         HERE / "feature_mask_matrix_u32_ref_scalar_challenge.lean",
         HERE / "feature_mask_matrix_u32_ref_scalar_solution.lean",
+        expected_substrs=["private wasm profile forbids import section"],
     )
     g8_priv_simd = expect_admit_rejected(
         "gate8_shared_import_under_private_wasm_simd128",
@@ -633,6 +746,7 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         "alu=22*n^2+36*n+37,mem=2*n^2+1*n+3,branch=2*n^2+8*n+5,mul_div=1",
         HERE / "feature_mask_matrix_u32_private_simd_challenge.lean",
         HERE / "feature_mask_matrix_u32_private_simd_solution.lean",
+        expected_substrs=["private wasm profile forbids import section"],
     )
     g8_wrong_pages = expect_admit_rejected(
         "gate8_wrong_backing_pages",
@@ -642,6 +756,7 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         l3_cost,
         HERE / "feature_mask_matrix_u32_l3_scalar_challenge.lean",
         HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
+        expected_substrs=["imports 1024 shared pages", "requested 512 shared pages"],
         extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "512"],
     )
     g8_simd_in_scalar = expect_admit_rejected(
@@ -650,8 +765,9 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         bin_dir / "l3_simd.wasm",
         "wasm_shared_regions",
         l3_cost,
-        HERE / "feature_mask_matrix_u32_l3_scalar_challenge.lean",
-        HERE / "feature_mask_matrix_u32_l3_scalar_solution.lean",
+        g8d_ch,
+        g8d_sol,
+        expected_substrs=["shared_regions scalar profile forbids simd"],
         extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
     )
 
@@ -662,9 +778,10 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         bin_dir / "rogue_atomic.wasm",
         "wasm_shared_regions_simd128",
         l3_cost,
-        HERE / "feature_mask_matrix_u32_l3_simd_challenge.lean",
-        HERE / "feature_mask_matrix_u32_l3_simd_solution.lean",
-        extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
+        g9a_ch,
+        g9a_sol,
+        expected_substrs=["forbids guest atomic opcode prefix 0xfe"],
+        extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1"],
     )
     g9_relaxed = expect_admit_rejected(
         "gate9_relaxed_simd_0xFD_0x100",
@@ -672,8 +789,9 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
         bin_dir / "rogue_relaxed_simd.wasm",
         "wasm_shared_regions_simd128",
         l3_cost,
-        HERE / "feature_mask_matrix_u32_l3_simd_challenge.lean",
-        HERE / "feature_mask_matrix_u32_l3_simd_solution.lean",
+        g9b_ch,
+        g9b_sol,
+        expected_substrs=["forbids relaxed-simd opcode 0xfd 0x100"],
         extra=["--worker-min", "1", "--worker-max", "4", "--shared-pages", "1024"],
     )
 
@@ -685,7 +803,7 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
             "diag": g1_diag,
         },
         "gate2_aliasing_output_scratch": {
-            "lean_refutation": "WrelaCI.SharedRegionsTests.neg_aliasing_output_scratch_rejected",
+            "lean_refutation": "WrelaCI.SharedRegionsTests.neg_aliasing_output_scratch",
             "checked_layout_refused": True,
             "cas_leaks": 0,
         },
@@ -702,16 +820,17 @@ def step4_nine_negative_gates(cas_dir: Path, bin_dir: Path) -> dict[str, Any]:
             "diag": g4_diag,
         },
         "gate5_integer_wrap_offset_len": {
-            "lean_refutation": "MatrixRef.neg_mkMatrixL3Layout_overflow",
+            "lean_refutation": "WrelaCI.SharedRegionsTests.neg_integer_wrap_region",
+            "matrix_layout_refutation": "MatrixRef.mkMatrixL3Layout_rejects_u32_overflow",
             "tier1_prelaunch_refused": "checked_matrix_layout_handles_uneven_empty_surplus_and_rejects_overflow",
             "cas_leaks": 0,
         },
         "gate6_two_writers_packed_byte": {
-            "lean_refutation": "WrelaCI.SharedRegionsTests.neg_two_writers_packed_byte_rejected",
+            "lean_refutation": "WrelaCI.SharedRegionsTests.neg_two_writers_packed_byte",
             "cas_leaks": 0,
         },
         "gate7_incomplete_output_gap": {
-            "lean_refutation": "WrelaCI.SharedRegionsTests.neg_incomplete_output_coverage_rejected",
+            "lean_refutation": "WrelaCI.SharedRegionsTests.neg_incomplete_output_no_publish",
             "host_join_refused": True,
             "cas_leaks": 0,
         },
@@ -773,8 +892,8 @@ def step6_shared_input_measurement_gate(
     work_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(NODE_DRIVER, work_dir / "node_l3_matrix_driver.mjs")
     shutil.copy2(NODE_WORKER, work_dir / "node_l3_matrix_worker.mjs")
-    shutil.copy2(cas_dir / "objects" / admissions["v3_l3_scalar"]["artifact_sha256"], work_dir / "l3_scalar.wasm")
-    shutil.copy2(cas_dir / "objects" / admissions["v4_l3_simd"]["artifact_sha256"], work_dir / "l3_simd.wasm")
+    shutil.copy2(cas_dir / "objects" / admissions["l3_scalar"]["artifact_sha256"], work_dir / "l3_scalar.wasm")
+    shutil.copy2(cas_dir / "objects" / admissions["l3_simd"]["artifact_sha256"], work_dir / "l3_simd.wasm")
     shutil.copy2(bin_dir / "priv_scalar_slice.wasm", work_dir / "priv_scalar.wasm")
     shutil.copy2(bin_dir / "priv_simd_slice.wasm", work_dir / "priv_simd.wasm")
 
@@ -782,11 +901,12 @@ def step6_shared_input_measurement_gate(
     if not node_real.startswith(("/usr/", "/bin/", "/lib/", "/lib64/")):
         ro_binds.append((str(Path(node_real).parent.parent), str(Path(node_real).parent.parent)))
 
-    inner_cmd = [
+    bpf_bytes = base_verify.build_node_seccomp_bpf()
+    common_driver_args = [
         node_real,
         "--no-liftoff",
+        "--expose-gc",
         "/work/node_l3_matrix_driver.mjs",
-        "--benchmark-gate", "true",
         "--bench-h", "8",
         "--bench-j", "4194304",
         "--bench-samples", "5",
@@ -797,46 +917,85 @@ def step6_shared_input_measurement_gate(
         "--priv-simd", "/work/priv_simd.wasm",
     ]
 
-    bpf_bytes = base_verify.build_node_seccomp_bpf()
-    with tempfile.TemporaryFile() as bpf_file:
-        bpf_file.write(bpf_bytes)
-        bpf_file.flush()
-        bpf_file.seek(0)
-        fd = bpf_file.fileno()
+    def run_bwrap_node(label: str, extra_args: list[str]) -> dict[str, Any]:
+        with tempfile.TemporaryFile() as bpf_file:
+            bpf_file.write(bpf_bytes)
+            bpf_file.flush()
+            bpf_file.seek(0)
+            fd = bpf_file.fileno()
 
-        cmd = [bwrap]
-        for d in ("/usr", "/lib", "/lib64", "/bin"):
-            if os.path.exists(d):
-                cmd += ["--ro-bind", d, d]
-        cmd += ["--size", "67108864", "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc"]
-        for src, dst in ro_binds:
-            cmd += ["--ro-bind", src, dst]
-        cmd += [
-            "--clearenv",
-            "--setenv", "PATH", "/usr/bin:/bin",
-            "--unshare-all",
-            "--cap-drop", "ALL",
-            "--hostname", "wrela-shared-regions-bench",
-            "--new-session",
-            "--die-with-parent",
-            "--seccomp", str(fd),
-            "--",
-        ] + inner_cmd
+            cmd = [bwrap]
+            for d in ("/usr", "/lib", "/lib64", "/bin"):
+                if os.path.exists(d):
+                    cmd += ["--ro-bind", d, d]
+            cmd += ["--size", "67108864", "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc"]
+            for src, dst in ro_binds:
+                cmd += ["--ro-bind", src, dst]
+            cmd += [
+                "--clearenv",
+                "--setenv", "PATH", "/usr/bin:/bin",
+                "--unshare-all",
+                "--cap-drop", "ALL",
+                "--hostname", "wrela-shared-regions-bench",
+                "--new-session",
+                "--die-with-parent",
+                "--seccomp", str(fd),
+                "--",
+            ] + common_driver_args + extra_args
 
-        res = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            pass_fds=(fd,),
-            timeout=300.0,
-            check=False,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"Benchmark gate failed (rc={res.returncode}):\n"
-                f"STDOUT:\n{res.stdout.decode(errors='replace')}\nSTDERR:\n{res.stderr.decode(errors='replace')}"
+            res = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(fd,),
+                timeout=300.0,
+                check=False,
             )
-        bench = json.loads(res.stdout.decode("utf-8"))
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"Benchmark gate ({label}) failed (rc={res.returncode}):\n"
+                    f"STDOUT:\n{res.stdout.decode(errors='replace')}\nSTDERR:\n{res.stderr.decode(errors='replace')}"
+                )
+            return json.loads(res.stdout.decode("utf-8"))
+
+    # Run each (variant, W) config in its own short-lived sandboxed Node process so V8
+    # detached memory is reclaimed cleanly by the OS and each config gets an unpolluted
+    # /proc/self/smaps_rollup PSS/RSS measurement.
+    matrix: list[dict[str, Any]] = []
+    catalog_shape: dict[str, Any] = {}
+    exec_argv: list[str] = []
+    shared_pages = 1024
+    gen_start = 1000
+    for variant_key in ("private_scalar", "private_simd", "l3_scalar", "l3_simd"):
+        for w_cnt in (1, 2, 4):
+            cfg_res = run_bwrap_node(
+                f"{variant_key}:W={w_cnt}",
+                ["--bench-single-config", f"{variant_key}:{w_cnt}", "--gen-start", str(gen_start)],
+            )
+            gen_start += 100
+            matrix.append(cfg_res["entry"])
+            catalog_shape = cfg_res["catalog_shape"]
+            exec_argv = cfg_res["exec_argv"]
+            shared_pages = cfg_res["shared_pages"]
+
+    edge_cancel = run_bwrap_node("edge_and_cancel", ["--bench-edge-cancel", "true"])
+    bench: dict[str, Any] = {
+        "benchmark_gate": True,
+        "isolated_per_config_processes": True,
+        "node_version": edge_cancel["node_version"],
+        "exec_argv": exec_argv,
+        "shared_pages": shared_pages,
+        "catalog_shape": catalog_shape,
+        "smaps_note": (
+            "Each (variant, W) config runs in its own fresh sandboxed bwrap+seccomp Node process "
+            "with --no-liftoff --expose-gc so /proc/self/smaps_rollup Pss/Rss is unpolluted across "
+            "configs and host memory is reclaimed cleanly between runs."
+        ),
+        "matrix": matrix,
+        "edge_cases": edge_cancel["edge_cases"],
+        "publication_gate_checks": edge_cancel["publication_gate_checks"],
+        "forced_cancellation": edge_cancel["forced_cancellation"],
+    }
 
     # Verify strict equivalence, 1x backing identity, CPU overlap, edge cases, and cancel scrub
     matrix = bench["matrix"]
@@ -902,7 +1061,7 @@ def main() -> int:
         bin_dir = Path(s1["bin_dir"])
         s2 = step2_live_6kernel_admissions(cas_dir, bin_dir)
         s3 = step3_host_selection_gate(cas_dir, s2["shared_behavior_id"], s2)
-        s4 = step4_nine_negative_gates(cas_dir, bin_dir)
+        s4 = step4_nine_negative_gates(tmpd, cas_dir, bin_dir)
         s5 = step5_live_tier1_runner(cas_dir, s2["shared_behavior_id"])
         s6 = step6_shared_input_measurement_gate(tmpd, cas_dir, bin_dir, s2)
 

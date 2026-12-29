@@ -394,6 +394,28 @@ impl TargetDescriptor {
             && self.isa_profile == "wasm_shared_regions_simd128"
     }
 
+    /// Validates an optional CLI `--plan-kind` argument against this target descriptor.
+    /// Level 3 `shared_regions` targets MUST use `shared_regions` (rejecting any explicit
+    /// conflicting `--plan-kind` such as `serial`, `split_join`, `independent`, or `partitioned`
+    /// fail-closed).
+    pub fn validate_requested_plan_kind(
+        &self,
+        plan_kind: Option<&str>,
+    ) -> Result<Option<ExecutionPlanMode>, String> {
+        let Some(raw) = plan_kind else {
+            return Ok(None);
+        };
+        let mode = ExecutionPlanMode::parse(raw)?;
+        if self.is_wasm_shared_regions() && mode != ExecutionPlanMode::SharedRegions {
+            return Err(format!(
+                "target '{}' requires execution plan kind 'shared_regions'; explicit --plan-kind '{}' is forbidden (fail-closed)",
+                self.isa_profile,
+                mode.as_str()
+            ));
+        }
+        Ok(Some(mode))
+    }
+
     pub fn is_wasm_adapter(&self) -> bool {
         self.target_id() == Self::wasm_frame_adapter().target_id()
     }
@@ -600,7 +622,10 @@ impl TargetDescriptor {
                             .into(),
                     );
                 }
-                let _ = validate_shared_regions_wasm_binary_sections(raw_bytes)?;
+                let allow_simd = self.is_wasm_shared_regions_simd();
+                let _ = validate_shared_regions_wasm_binary_sections_for_profile(
+                    raw_bytes, allow_simd,
+                )?;
                 Ok((None, Vec::new()))
             }
         }
@@ -1989,12 +2014,292 @@ pub fn validate_private_wasm_binary_sections(raw_bytes: &[u8]) -> Result<(), Str
     Ok(())
 }
 
-/// Defense-in-depth binary section check for Level 3 `shared_regions` Wasm profiles
-/// (`wasm_shared_regions`, `wasm_shared_regions_simd128`):
+fn skip_wasm_sleb(bytes: &[u8], pos: &mut usize, max_bytes: usize) -> Result<(), String> {
+    for _ in 0..max_bytes {
+        let b = *bytes
+            .get(*pos)
+            .ok_or_else(|| "truncated Wasm signed LEB128".to_string())?;
+        *pos += 1;
+        if (b & 0x80) == 0 {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "overlong Wasm signed LEB128 (exceeded {max_bytes} bytes)"
+    ))
+}
+
+fn validate_shared_regions_valtype(b: u8, allow_simd: bool, ctx: &str) -> Result<(), String> {
+    match b {
+        0x7f | 0x7e => Ok(()),
+        0x7b => {
+            if allow_simd {
+                Ok(())
+            } else {
+                Err(format!(
+                    "shared_regions scalar profile forbids SIMD v128 {ctx} type (0x7b)"
+                ))
+            }
+        }
+        0x7d | 0x7c => Err(format!(
+            "shared_regions module forbids floating-point {ctx} type (0x{b:02x})"
+        )),
+        other => Err(format!(
+            "shared_regions module invalid {ctx} value type (0x{other:02x})"
+        )),
+    }
+}
+
+fn validate_shared_regions_blocktype(b: u8, allow_simd: bool) -> Result<(), String> {
+    if b == 0x40 {
+        return Ok(());
+    }
+    validate_shared_regions_valtype(b, allow_simd, "block")
+}
+
+fn is_wasm_float_opcode(op: u8) -> bool {
+    op == 0x43
+        || op == 0x44
+        || (0x5b..=0x66).contains(&op)
+        || (0x8b..=0xa6).contains(&op)
+        || (0xa8..=0xab).contains(&op)
+        || (0xae..=0xbf).contains(&op)
+        || op == 0x2a
+        || op == 0x2b
+        || op == 0x38
+        || op == 0x39
+}
+
+fn is_wasm_float_simd_subop(sub_op: u32) -> bool {
+    sub_op == 0x13
+        || sub_op == 0x14
+        || (0x1f..=0x22).contains(&sub_op)
+        || (0x41..=0x4c).contains(&sub_op)
+        || sub_op == 0x5e
+        || sub_op == 0x5f
+        || (0x67..=0x6a).contains(&sub_op)
+        || sub_op == 0x74
+        || sub_op == 0x75
+        || sub_op == 0x7a
+        || sub_op == 0x94
+        || (0xe0..=0xff).contains(&sub_op)
+}
+
+fn validate_shared_regions_wasm_type_section(
+    payload: &[u8],
+    allow_simd: bool,
+) -> Result<(), String> {
+    let mut p = 0usize;
+    let count = read_wasm_u32_leb(payload, &mut p)?;
+    for _ in 0..count {
+        let tag = *payload
+            .get(p)
+            .ok_or_else(|| "truncated shared_regions type section".to_string())?;
+        p += 1;
+        if tag != 0x60 {
+            return Err(format!(
+                "shared_regions type section invalid func type tag 0x{tag:02x}"
+            ));
+        }
+        let param_cnt = read_wasm_u32_leb(payload, &mut p)?;
+        for _ in 0..param_cnt {
+            let b = *payload
+                .get(p)
+                .ok_or_else(|| "truncated shared_regions param type".to_string())?;
+            p += 1;
+            validate_shared_regions_valtype(b, allow_simd, "param")?;
+        }
+        let res_cnt = read_wasm_u32_leb(payload, &mut p)?;
+        for _ in 0..res_cnt {
+            let b = *payload
+                .get(p)
+                .ok_or_else(|| "truncated shared_regions result type".to_string())?;
+            p += 1;
+            validate_shared_regions_valtype(b, allow_simd, "result")?;
+        }
+    }
+    if p != payload.len() {
+        return Err("trailing bytes in shared_regions type section".into());
+    }
+    Ok(())
+}
+
+/// Structurally parses Wasm code-section function bodies (locals + opcode immediates) so literal
+/// immediate payloads (e.g. `i32.const 0xFE` or `v128.const` bytes) never false-positive, while
+/// strictly rejecting guest atomics (`0xFE`), relaxed-SIMD (`0xFD` sub-opcode `>= 0x100`),
+/// SIMD opcodes (`0xFD`) in scalar `wasm_shared_regions`, float ops, `memory.grow`, and
+/// `call_indirect`.
+fn validate_shared_regions_wasm_code_section(
+    payload: &[u8],
+    allow_simd: bool,
+) -> Result<(), String> {
+    let mut p = 0usize;
+    let func_count = read_wasm_u32_leb(payload, &mut p)?;
+    for _ in 0..func_count {
+        let body_size = read_wasm_u32_leb(payload, &mut p)? as usize;
+        let body_end = p
+            .checked_add(body_size)
+            .ok_or_else(|| "shared_regions code body size overflow".to_string())?;
+        let body = payload
+            .get(p..body_end)
+            .ok_or_else(|| "truncated shared_regions function body".to_string())?;
+        p = body_end;
+
+        let mut bp = 0usize;
+        let local_decls = read_wasm_u32_leb(body, &mut bp)?;
+        for _ in 0..local_decls {
+            let _cnt = read_wasm_u32_leb(body, &mut bp)?;
+            let ty = *body
+                .get(bp)
+                .ok_or_else(|| "truncated shared_regions local decl".to_string())?;
+            bp += 1;
+            validate_shared_regions_valtype(ty, allow_simd, "local")?;
+        }
+
+        let mut depth: usize = 1;
+        while depth > 0 {
+            let op = *body
+                .get(bp)
+                .ok_or_else(|| "unterminated shared_regions function body".to_string())?;
+            bp += 1;
+            match op {
+                0x02..=0x04 => {
+                    let bt = *body
+                        .get(bp)
+                        .ok_or_else(|| "truncated shared_regions block type".to_string())?;
+                    bp += 1;
+                    validate_shared_regions_blocktype(bt, allow_simd)?;
+                    depth = depth
+                        .checked_add(1)
+                        .ok_or_else(|| "shared_regions block depth overflow".to_string())?;
+                }
+                0x05 => {
+                    if depth <= 1 {
+                        return Err("unexpected else (0x05) at top level of function body".into());
+                    }
+                }
+                0x0b => {
+                    depth -= 1;
+                }
+                0x00 | 0x01 | 0x0f | 0x1a | 0x1b => {}
+                0x0c | 0x0d | 0x10 | 0x20..=0x22 => {
+                    let _ = read_wasm_u32_leb(body, &mut bp)?;
+                }
+                0x11 => {
+                    return Err("shared_regions module forbids call_indirect (0x11)".into());
+                }
+                0x28 | 0x29 | 0x2c..=0x37 | 0x3a..=0x3e => {
+                    let _align = read_wasm_u32_leb(body, &mut bp)?;
+                    let _offset = read_wasm_u32_leb(body, &mut bp)?;
+                }
+                0x3f => {
+                    let mem_idx = *body
+                        .get(bp)
+                        .ok_or_else(|| "truncated memory.size immediate".to_string())?;
+                    bp += 1;
+                    if mem_idx != 0x00 {
+                        return Err(format!(
+                            "shared_regions memory.size requires memory index 0x00, got 0x{mem_idx:02x}"
+                        ));
+                    }
+                }
+                0x40 => {
+                    return Err("shared_regions module forbids memory.grow (0x40)".into());
+                }
+                0x41 => skip_wasm_sleb(body, &mut bp, 5)?,
+                0x42 => skip_wasm_sleb(body, &mut bp, 10)?,
+                0x45..=0x5a | 0x67..=0x8a | 0xa7 | 0xac | 0xad | 0xc0..=0xc4 => {}
+                0xfe => {
+                    return Err(
+                        "shared_regions module forbids guest atomic opcode prefix 0xfe".into(),
+                    );
+                }
+                0xfd => {
+                    let sub_op = read_wasm_u32_leb(body, &mut bp)?;
+                    if sub_op >= 0x100 {
+                        return Err(format!(
+                            "shared_regions module forbids relaxed-SIMD opcode 0xfd 0x{sub_op:x}"
+                        ));
+                    }
+                    if !allow_simd {
+                        return Err(format!(
+                            "shared_regions scalar profile forbids SIMD opcode 0xfd 0x{sub_op:x}"
+                        ));
+                    }
+                    match sub_op {
+                        0 | 11 => {
+                            let _align = read_wasm_u32_leb(body, &mut bp)?;
+                            let _offset = read_wasm_u32_leb(body, &mut bp)?;
+                        }
+                        12 => {
+                            let end = bp
+                                .checked_add(16)
+                                .ok_or_else(|| "v128.const offset overflow".to_string())?;
+                            if end > body.len() {
+                                return Err("truncated v128.const 16-byte immediate".into());
+                            }
+                            bp = end;
+                        }
+                        27 | 29 | 30 => {
+                            let lane = *body
+                                .get(bp)
+                                .ok_or_else(|| "truncated SIMD lane immediate".to_string())?;
+                            bp += 1;
+                            let max_lanes = if sub_op == 27 { 4 } else { 2 };
+                            if lane >= max_lanes {
+                                return Err(format!(
+                                    "SIMD lane index {lane} out of range 0..{max_lanes}"
+                                ));
+                            }
+                        }
+                        18 | 55 | 77..=81 | 203 | 205 | 206 | 209 | 213 => {}
+                        other => {
+                            if is_wasm_float_simd_subop(other) {
+                                return Err(format!(
+                                    "shared_regions module forbids floating-point SIMD opcode 0xfd 0x{other:x}"
+                                ));
+                            }
+                            return Err(format!(
+                                "shared_regions module forbids unsupported SIMD opcode 0xfd 0x{other:x}"
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    if is_wasm_float_opcode(other) {
+                        return Err(format!(
+                            "shared_regions module forbids floating-point opcode 0x{other:02x}"
+                        ));
+                    }
+                    return Err(format!(
+                        "shared_regions module forbids unsupported opcode 0x{other:02x}"
+                    ));
+                }
+            }
+        }
+        if bp != body.len() {
+            return Err("trailing bytes in shared_regions function body".into());
+        }
+    }
+    if p != payload.len() {
+        return Err("trailing bytes in shared_regions code section".into());
+    }
+    Ok(())
+}
+
+/// Defense-in-depth binary section and opcode check for Level 3 `shared_regions` Wasm profiles
+/// (`wasm_shared_regions` with `allow_simd = false`, `wasm_shared_regions_simd128` with
+/// `allow_simd = true`):
 /// - Strictly ONE import: `"env"."memory"` shared linear memory (`flags == 0x03`, `min == max`, `1..=1200`),
 /// - Strictly forbids internal memory (section 5), table (4), global (6), start (8), elem (9),
-///   data (11), and data-count (12) sections.
-pub fn validate_shared_regions_wasm_binary_sections(raw_bytes: &[u8]) -> Result<u32, String> {
+///   data (11), and data-count (12) sections,
+/// - Structurally screens type and code sections to forbid guest atomics (`0xFE`), relaxed-SIMD
+///   (`0xFD` sub-opcode `>= 0x100`), SIMD (`0xFD`/`v128`) in scalar `wasm_shared_regions`, floats,
+///   `memory.grow`, and `call_indirect`.
+pub fn validate_shared_regions_wasm_binary_sections_for_profile(
+    raw_bytes: &[u8],
+    allow_simd: bool,
+) -> Result<u32, String> {
     let mut pos = WASM_BINARY_HEADER.len();
     let mut saw_shared_import: Option<u32> = None;
     while pos < raw_bytes.len() {
@@ -2009,7 +2314,9 @@ pub fn validate_shared_regions_wasm_binary_sections(raw_bytes: &[u8]) -> Result<
             .ok_or_else(|| "truncated Wasm shared_regions section payload".to_string())?;
         pos = end;
         match sec_id {
-            1 | 3 | 7 | 10 => {}
+            1 => validate_shared_regions_wasm_type_section(payload, allow_simd)?,
+            3 | 7 => {}
+            10 => validate_shared_regions_wasm_code_section(payload, allow_simd)?,
             2 => {
                 if saw_shared_import.is_some() {
                     return Err("duplicate Wasm import section in shared_regions module".into());
@@ -2080,6 +2387,13 @@ pub fn validate_shared_regions_wasm_binary_sections(raw_bytes: &[u8]) -> Result<
         Some(pages) => Ok(pages),
         None => Err("shared_regions module missing required 'env.memory' shared import".into()),
     }
+}
+
+/// Defense-in-depth binary section check for Level 3 `shared_regions` Wasm modules
+/// (permits integer SIMD128 opcodes; use `validate_shared_regions_wasm_binary_sections_for_profile`
+/// to enforce scalar-only screening).
+pub fn validate_shared_regions_wasm_binary_sections(raw_bytes: &[u8]) -> Result<u32, String> {
+    validate_shared_regions_wasm_binary_sections_for_profile(raw_bytes, true)
 }
 
 /// Validates a `shared_regions` Wasm module binary AND enforces exact equality between the

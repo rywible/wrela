@@ -1485,7 +1485,7 @@ data = json.loads(sys.argv[1])
 assert data.get("status") == "PASS", f"verify_shared_regions_gate failed: {data.get('status')}"
 adm = data["step2_live_6kernel_admissions"]
 bid = adm["shared_behavior_id"]
-for key in ("v1_ref_scalar", "v2_priv_simd_worker", "v2_priv_split_join", "v3_l3_scalar", "v4_l3_simd"):
+for key in ("ref_scalar", "priv_simd_worker", "priv_split_join", "l3_scalar", "l3_simd"):
     assert adm[key]["behavior_id"] == bid
     assert adm[key]["kernels_ok"] == 6 and adm[key]["sandboxed"] is True
 assert data["step5_live_tier1_runner"]["status"] == "PASS"

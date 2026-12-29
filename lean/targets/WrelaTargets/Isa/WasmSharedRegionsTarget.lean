@@ -195,7 +195,7 @@ def validateSharedRegionsAppBody (c : WasmSharedRegionsAppContract) (rawBytes : 
 /-- Validate raw `.wasm` bytes against a checked Level 3 `WasmSharedRegionsAppContract`.
     Strictly enforces:
     - bounded page count (`1 ≤ pages ≤ MAX_L3_PAGES`) and valid worker range (`1 ≤ minW ≤ maxW`),
-    - fixed entry `"run_slice"` with exact 7-`i32` -> `i32` scalar signature,
+    - fixed entry `"run_slice"` with exact 7-`i32` -> `i64` scalar signature,
     - exact 32-byte digest match whenever `c.expectedDigest = some expD`,
     - `WasmSharedRegions.decodeSharedRegionModule` (strictly ONE `"env"."memory"` shared import,
       no internal memory section, no guest atomics `0xFE`, no `memory.grow`, no start/data/floats/
@@ -628,46 +628,54 @@ def TotalCorrectWasmSharedRegionsCanon
         SatisfiesWasmSharedRegionsExtraConstraint dep contract (some rawBytes) kv) ∧
       match beh with
       | .pure p =>
-        p.params.length = 2 ∧
-        (∀ param ∈ p.params, isWasmSeqPureParamType param.ty = true) ∧
-        isWasmSeqPureRetType p.retTy = true ∧
-        (∀ (availVal reqVal : CanonVal) (avail req : List (BitVec 32)),
-          decodeCanonBitVec32Seq availVal = some avail →
-          decodeCanonBitVec32Seq reqVal = some req →
-          (encodeWasmPureArgs p.params [availVal, reqVal]).isSome = true →
-          (toTransitionContract (.pure p)).dom [] (p.name, [availVal, reqVal]) →
-          ∀ (W : Nat), contract.minWorkers ≤ W → W ≤ contract.maxWorkers →
-            ∃ L : L3RegionLayout W,
-              mkSharedMatrixLayout avail.length req.length W contract.pages = some L ∧
-              L3LayoutValid L ∧
-              ∀ (initMem : WasmMem),
-                SharedMatrixInputLoaded initMem avail req contract.pages →
-                let jobs : Fin W → L3WorkerJob := fun i =>
-                  { mod   := vm.mod
-                    entry := contract.entryName
-                    args  := l3MatrixWorkerArgs avail.length req.length W i
-                    fuel  := contract.fuelLimit }
-                (∀ i : Fin W,
-                  ∃ retVal finalMem cost obs,
-                    execL3WorkerObs vm.mod contract.entryName
-                      (l3MatrixWorkerArgs avail.length req.length W i)
-                      initMem contract.fuelLimit = .ok [.i64 retVal] finalMem cost obs ∧
-                    WorkerAccessSafe L i obs ∧
-                    cost.le contract.costBound ∧
-                    wasmSimdCostWithinBound cost bound
-                      (wasmPureInputSize p.params [availVal, reqVal])) ∧
-                (∀ (sched : List (Fin W)),
-                  (∀ i : Fin W, schedSteps sched i = contract.fuelLimit) →
-                  let finSt := runConcurrent jobs (L3ConcurrentState.init jobs initMem) sched
-                  let gathered := gatherOutputs finSt.sharedMem L
-                  let outVal := CanonVal.seq (gathered.map (fun b => CanonVal.u64 b.toNat))
-                  MemAgreeOn L.inputRegion.contains finSt.sharedMem initMem ∧
-                  (∀ addr, (∀ i : Fin W, ¬ WorkerWriteDomain L i addr) →
-                    finSt.sharedMem.bytes.getD addr 0 = initMem.bytes.getD addr 0) ∧
-                  gathered = (List.finRange W).flatMap (fun i =>
-                    let res := execL3WorkerObs (jobs i).mod (jobs i).entry (jobs i).args initMem (jobs i).fuel
-                    readBytes (outcomeMem res) (L.outputRegion i).base (L.outputRegion i).len) ∧
-                  (toTransitionContract (.pure p)).step [] (p.name, [availVal, reqVal]) [] (.ok outVal) []))
+        match p.params, p.retTy with
+        | [p0, p1], .seq .u8 retMin retMax =>
+          match p0.ty, p1.ty with
+          | .seq (.bitVec 32) minH maxH, .seq (.bitVec 32) minJ maxJ =>
+            minH ≤ maxH ∧ maxH < 2 ^ 32 ∧
+            minJ ≤ maxJ ∧ maxJ < 2 ^ 32 ∧
+            retMin ≤ retMax ∧ retMax < 2 ^ 32 ∧
+            l3MatrixTotalBytes maxH maxJ ≤ contract.memBytes ∧
+            l3MatrixTotalBytes maxH maxJ < 2 ^ 32 ∧
+            (∀ (availVal reqVal : CanonVal) (avail req : List (BitVec 32)),
+              decodeCanonBitVec32Seq availVal = some avail →
+              decodeCanonBitVec32Seq reqVal = some req →
+              (encodeWasmPureArgs p.params [availVal, reqVal]).isSome = true →
+              (toTransitionContract (.pure p)).dom [] (p.name, [availVal, reqVal]) →
+              ∀ (W : Nat), contract.minWorkers ≤ W → W ≤ contract.maxWorkers →
+                ∃ L : L3RegionLayout W,
+                  mkSharedMatrixLayout avail.length req.length W contract.pages = some L ∧
+                  L3LayoutValid L ∧
+                  ∀ (initMem : WasmMem),
+                    SharedMatrixInputLoaded initMem avail req contract.pages →
+                    let jobs : Fin W → L3WorkerJob := fun i =>
+                      { mod   := vm.mod
+                        entry := contract.entryName
+                        args  := l3MatrixWorkerArgs avail.length req.length W i
+                        fuel  := contract.fuelLimit }
+                    (∀ i : Fin W,
+                      ∃ retVal finalMem cost obs,
+                        execL3WorkerObs vm.mod contract.entryName
+                          (l3MatrixWorkerArgs avail.length req.length W i)
+                          initMem contract.fuelLimit = .ok [.i64 retVal] finalMem cost obs ∧
+                        WorkerAccessSafe L i obs ∧
+                        cost.le contract.costBound ∧
+                        wasmSimdCostWithinBound cost bound
+                          (wasmPureInputSize p.params [availVal, reqVal])) ∧
+                    (∀ (sched : List (Fin W)),
+                      (∀ i : Fin W, schedSteps sched i = contract.fuelLimit) →
+                      let finSt := runConcurrent jobs (L3ConcurrentState.init jobs initMem) sched
+                      let gathered := gatherOutputs finSt.sharedMem L
+                      let outVal := CanonVal.seq (gathered.map (fun b => CanonVal.u64 b.toNat))
+                      MemAgreeOn L.inputRegion.contains finSt.sharedMem initMem ∧
+                      (∀ addr, (∀ i : Fin W, ¬ WorkerWriteDomain L i addr) →
+                        finSt.sharedMem.bytes.getD addr 0 = initMem.bytes.getD addr 0) ∧
+                      gathered = (List.finRange W).flatMap (fun i =>
+                        let res := execL3WorkerObs (jobs i).mod (jobs i).entry (jobs i).args initMem (jobs i).fuel
+                        readBytes (outcomeMem res) (L.outputRegion i).base (L.outputRegion i).len) ∧
+                      (toTransitionContract (.pure p)).step [] (p.name, [availVal, reqVal]) [] (.ok outVal) []))
+          | _, _ => False
+        | _, _ => False
       | _ => False
 
 /-- **Canonical Level 3 `shared_regions` Deployment & Budget Compliance Obligation
@@ -706,6 +714,123 @@ theorem totalCorrectWasmSharedRegionsCanon_rejects_none_digest
     ¬ TotalCorrectWasmSharedRegionsCanon beh dep contract rawBytes bound minN maxN none := by
   rintro ⟨_, hEq, _⟩
   cases hEq
+
+/-- Fail-closed: `TotalCorrectWasmSharedRegionsCanon` strictly rejects scalar-parameter
+    specifications (`(u64, u64)`) instead of allowing vacuous satisfaction. -/
+theorem totalCorrectWasmSharedRegionsCanon_rejects_scalar_params
+    (p : CanonPure) (n0 n1 : String)
+    (hParams : p.params = [{ name := n0, ty := .u64 }, { name := n1, ty := .u64 }])
+    (dep : CanonDeploy) (contract : WasmSharedRegionsAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) :
+    ¬ TotalCorrectWasmSharedRegionsCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hBody⟩
+  dsimp only at hBody
+  rw [hParams] at hBody
+  cases hRet : p.retTy <;> simp [hRet] at hBody
+  case seq elemTy rMin rMax =>
+    cases elemTy <;> simp at hBody
+
+/-- Fail-closed: `TotalCorrectWasmSharedRegionsCanon` strictly rejects inverted-bound `Seq`
+    specifications (e.g. `Seq<BitVec<32>, 5..3>` or any `maxH < minH ∨ maxJ < minJ`). -/
+theorem totalCorrectWasmSharedRegionsCanon_rejects_inverted_seq_bounds
+    (p : CanonPure) (n0 n1 : String) (minH maxH minJ maxJ : Nat)
+    (hParams : p.params =
+      [ { name := n0, ty := .seq (.bitVec 32) minH maxH }
+      , { name := n1, ty := .seq (.bitVec 32) minJ maxJ } ])
+    (hInv : maxH < minH ∨ maxJ < minJ)
+    (dep : CanonDeploy) (contract : WasmSharedRegionsAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) :
+    ¬ TotalCorrectWasmSharedRegionsCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hBody⟩
+  dsimp only at hBody
+  rw [hParams] at hBody
+  cases hRet : p.retTy <;> simp [hRet] at hBody
+  case seq elemTy rMin rMax =>
+    cases elemTy <;> simp at hBody
+    case u8 =>
+      rcases hBody with ⟨hH, _, hJ, _⟩
+      rcases hInv with hBadH | hBadJ <;> omega
+
+/-- Concrete fail-closed witness: inverted-bound `Seq<BitVec<32>, 5..3>` is rejected. -/
+theorem totalCorrectWasmSharedRegionsCanon_rejects_inverted_5_3
+    (p : CanonPure) (n0 n1 : String)
+    (hParams : p.params =
+      [ { name := n0, ty := .seq (.bitVec 32) 5 3 }
+      , { name := n1, ty := .seq (.bitVec 32) 0 8 } ])
+    (dep : CanonDeploy) (contract : WasmSharedRegionsAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) :
+    ¬ TotalCorrectWasmSharedRegionsCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest :=
+  totalCorrectWasmSharedRegionsCanon_rejects_inverted_seq_bounds p n0 n1 5 3 0 8 hParams
+    (Or.inl (by decide)) dep contract rawBytes bound minN maxN expectedDigest
+
+/-- Fail-closed: `TotalCorrectWasmSharedRegionsCanon` strictly rejects `Seq<U64>` parameter
+    specifications instead of allowing vacuous satisfaction via failed `decodeCanonBitVec32Seq`. -/
+theorem totalCorrectWasmSharedRegionsCanon_rejects_seq_u64_params
+    (p : CanonPure) (n0 n1 : String) (minH maxH minJ maxJ : Nat)
+    (hParams : p.params =
+      [ { name := n0, ty := .seq .u64 minH maxH }
+      , { name := n1, ty := .seq .u64 minJ maxJ } ])
+    (dep : CanonDeploy) (contract : WasmSharedRegionsAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) :
+    ¬ TotalCorrectWasmSharedRegionsCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hBody⟩
+  dsimp only at hBody
+  rw [hParams] at hBody
+  cases hRet : p.retTy <;> simp [hRet] at hBody
+  case seq elemTy rMin rMax =>
+    cases elemTy <;> simp at hBody
+
+/-- Fail-closed: `TotalCorrectWasmSharedRegionsCanon` strictly rejects specifications whose
+    worst-case matrix footprint `l3MatrixTotalBytes maxH maxJ` exceeds `contract.memBytes`. -/
+theorem totalCorrectWasmSharedRegionsCanon_rejects_oversized_matrix
+    (p : CanonPure) (n0 n1 : String) (minH maxH minJ maxJ : Nat)
+    (hParams : p.params =
+      [ { name := n0, ty := .seq (.bitVec 32) minH maxH }
+      , { name := n1, ty := .seq (.bitVec 32) minJ maxJ } ])
+    (dep : CanonDeploy) (contract : WasmSharedRegionsAppContract)
+    (hOver : contract.memBytes < l3MatrixTotalBytes maxH maxJ)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) :
+    ¬ TotalCorrectWasmSharedRegionsCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hBody⟩
+  dsimp only at hBody
+  rw [hParams] at hBody
+  cases hRet : p.retTy <;> simp [hRet] at hBody
+  case seq elemTy rMin rMax =>
+    cases elemTy <;> simp at hBody
+    case u8 =>
+      rcases hBody with ⟨_, _, _, _, _, _, hFits, _⟩
+      omega
+
+/-- Fail-closed: `TotalCorrectWasmSharedRegionsCanon` strictly rejects non-`Seq<U8>` return types. -/
+theorem totalCorrectWasmSharedRegionsCanon_rejects_non_seq_u8_return
+    (p : CanonPure)
+    (hRetBad : ∀ rMin rMax, p.retTy ≠ .seq .u8 rMin rMax)
+    (dep : CanonDeploy) (contract : WasmSharedRegionsAppContract)
+    (rawBytes : List UInt8) (bound : WrelaCore.Constitution.CostBound) (minN maxN : Nat)
+    (expectedDigest : Option (List UInt8)) :
+    ¬ TotalCorrectWasmSharedRegionsCanon (.pure p) dep contract rawBytes bound minN maxN expectedDigest := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hBody⟩
+  dsimp only at hBody
+  cases hP : p.params with
+  | nil => simp [hP] at hBody
+  | cons p0 r0 =>
+    cases r0 with
+    | nil => simp [hP] at hBody
+    | cons p1 r1 =>
+      cases r1 with
+      | cons _ _ => simp [hP] at hBody
+      | nil =>
+        cases hRet : p.retTy with
+        | seq elemTy rMin rMax =>
+          cases elemTy with
+          | u8 => exact hRetBad rMin rMax hRet
+          | _ => simp [hP, hRet] at hBody
+        | _ => simp [hP, hRet] at hBody
 
 /-- Fail-closed: `WithinBudgetWasmSharedRegionsCanon` rejects `privateMem`. -/
 theorem withinBudgetWasmSharedRegionsCanon_rejects_private_memory

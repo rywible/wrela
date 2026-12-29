@@ -15,6 +15,7 @@ use wrela_admit::cas::{
     WASM_SHARED_REGIONS_DEFAULT_PAGES, WASM_SHARED_REGIONS_MEM_BYTES,
     has_required_wasm_shared_regions_target_modules, validate_private_wasm_binary_sections,
     validate_shared_regions_wasm_binary_pages, validate_shared_regions_wasm_binary_sections,
+    validate_shared_regions_wasm_binary_sections_for_profile,
 };
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_admit::sha256::{BehaviorId, DeployId, sha256};
@@ -426,4 +427,143 @@ fn shared_regions_execution_plan_contract_and_auto_fallback_vs_mandatory_refusal
 
     let _ = cas;
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn mk_shared_regions_wasm_with_body(pages: u32, body: &[u8]) -> Vec<u8> {
+    let mut imp_payload = vec![1u8];
+    imp_payload.extend(wasm_str("env"));
+    imp_payload.extend(wasm_str("memory"));
+    imp_payload.extend([0x02, 0x03]);
+    imp_payload.extend(u32_leb(pages));
+    imp_payload.extend(u32_leb(pages));
+
+    // Type 0: () -> i64
+    let type_payload = vec![1u8, 0x60, 0x00, 0x01, 0x7e];
+    let func_payload = vec![1u8, 0x00];
+    let mut exp_payload = vec![1u8];
+    exp_payload.extend(wasm_str("run_slice"));
+    exp_payload.extend([0x00, 0x00]);
+    let mut code_payload = vec![1u8];
+    code_payload.extend(u32_leb(body.len() as u32));
+    code_payload.extend_from_slice(body);
+
+    let mut out = WASM_BINARY_HEADER.to_vec();
+    out.extend(wasm_section(1, &type_payload));
+    out.extend(wasm_section(2, &imp_payload));
+    out.extend(wasm_section(3, &func_payload));
+    out.extend(wasm_section(7, &exp_payload));
+    out.extend(wasm_section(10, &code_payload));
+    out
+}
+
+#[test]
+fn shared_regions_code_section_screening_and_no_immediate_false_positives() {
+    let t_scalar = TargetDescriptor::wasm_shared_regions_default();
+    let t_simd = TargetDescriptor::wasm_shared_regions_simd128_default();
+
+    // 1. i32.const 254 (encoded as [0x41, 0xFE, 0x01] -> contains literal byte 0xFE!)
+    //    MUST NOT false-positive as guest atomic prefix 0xFE!
+    let i32_const_fe_body = [0x00, 0x41, 0xfe, 0x01, 0xad, 0x0b];
+    let i32_const_fe_mod = mk_shared_regions_wasm_with_body(1024, &i32_const_fe_body);
+    t_scalar.validate_raw_artifact(&i32_const_fe_mod).unwrap();
+    t_simd.validate_raw_artifact(&i32_const_fe_mod).unwrap();
+
+    // 2. v128.const containing literal 0xFE and 0xFD bytes:
+    //    REJECTED in scalar wasm_shared_regions, ACCEPTED in wasm_shared_regions_simd128!
+    let mut v128_const_fe_body = vec![0x00, 0xfd, 0x0c];
+    v128_const_fe_body.extend([
+        0xfe, 0xfd, 0xfe, 0xfd, 0x40, 0x11, 0x00, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    v128_const_fe_body.extend([0x1a, 0x42, 0x00, 0x0b]); // drop; i64.const 0; end
+    let v128_const_fe_mod = mk_shared_regions_wasm_with_body(1024, &v128_const_fe_body);
+    t_simd.validate_raw_artifact(&v128_const_fe_mod).unwrap();
+    let err_simd_in_scalar = t_scalar
+        .validate_raw_artifact(&v128_const_fe_mod)
+        .unwrap_err();
+    assert!(
+        err_simd_in_scalar.contains("scalar profile forbids SIMD"),
+        "expected scalar SIMD rejection, got: {err_simd_in_scalar}"
+    );
+    assert!(
+        validate_shared_regions_wasm_binary_sections_for_profile(&v128_const_fe_mod, false)
+            .is_err()
+    );
+
+    // 3. Guest atomic opcode 0xFE: REJECTED in BOTH scalar & SIMD shared_regions profiles!
+    let atomic_body = [0x00, 0x41, 0x00, 0xfe, 0x10, 0x02, 0x00, 0xad, 0x0b];
+    let atomic_mod = mk_shared_regions_wasm_with_body(1024, &atomic_body);
+    let err_atom_s = t_scalar.validate_raw_artifact(&atomic_mod).unwrap_err();
+    let err_atom_v = t_simd.validate_raw_artifact(&atomic_mod).unwrap_err();
+    assert!(
+        err_atom_s.contains("guest atomic opcode prefix 0xfe"),
+        "got: {err_atom_s}"
+    );
+    assert!(
+        err_atom_v.contains("guest atomic opcode prefix 0xfe"),
+        "got: {err_atom_v}"
+    );
+
+    // 4. Relaxed-SIMD opcode 0xFD 0x100 ([0xFD, 0x80, 0x02]): REJECTED in BOTH profiles!
+    let mut relaxed_body = vec![0x00, 0xfd, 0x0c];
+    relaxed_body.extend([0u8; 16]);
+    relaxed_body.extend([0xfd, 0x0c]);
+    relaxed_body.extend([0u8; 16]);
+    relaxed_body.extend([0xfd, 0x80, 0x02, 0x1a, 0x42, 0x00, 0x0b]);
+    let relaxed_mod = mk_shared_regions_wasm_with_body(1024, &relaxed_body);
+    let err_rel_s = t_scalar.validate_raw_artifact(&relaxed_mod).unwrap_err();
+    let err_rel_v = t_simd.validate_raw_artifact(&relaxed_mod).unwrap_err();
+    assert!(
+        err_rel_s.contains("scalar profile forbids SIMD"),
+        "got: {err_rel_s}"
+    );
+    assert!(
+        err_rel_v.contains("relaxed-SIMD opcode 0xfd 0x100"),
+        "got: {err_rel_v}"
+    );
+
+    // Direct relaxed-SIMD opcode without prior v128.const hits relaxed-SIMD error on BOTH profiles!
+    let direct_relaxed_mod =
+        mk_shared_regions_wasm_with_body(1024, &[0x00, 0xfd, 0x80, 0x02, 0x0b]);
+    assert!(
+        t_scalar
+            .validate_raw_artifact(&direct_relaxed_mod)
+            .unwrap_err()
+            .contains("relaxed-SIMD opcode 0xfd 0x100")
+    );
+    assert!(
+        t_simd
+            .validate_raw_artifact(&direct_relaxed_mod)
+            .unwrap_err()
+            .contains("relaxed-SIMD opcode 0xfd 0x100")
+    );
+}
+
+#[test]
+fn shared_regions_targets_reject_explicit_conflicting_plan_kind() {
+    let t_scalar = TargetDescriptor::wasm_shared_regions_default();
+    let t_simd = TargetDescriptor::wasm_shared_regions_simd128_default();
+    for target in [&t_scalar, &t_simd] {
+        assert_eq!(target.validate_requested_plan_kind(None).unwrap(), None);
+        assert_eq!(
+            target
+                .validate_requested_plan_kind(Some("shared_regions"))
+                .unwrap(),
+            Some(ExecutionPlanMode::SharedRegions)
+        );
+        for conflicting in ["serial", "split_join", "independent", "partitioned"] {
+            let err = target
+                .validate_requested_plan_kind(Some(conflicting))
+                .unwrap_err();
+            assert!(
+                err.contains("requires execution plan kind 'shared_regions'")
+                    && err.contains(conflicting),
+                "expected explicit conflicting --plan-kind error for {conflicting}, got: {err}"
+            );
+        }
+        assert!(
+            target
+                .validate_requested_plan_kind(Some("bogus_plan"))
+                .is_err()
+        );
+    }
 }

@@ -396,6 +396,9 @@ async function runSingleMode({
       new Uint8Array(sharedMem.buffer).fill(0);
       sharedMem = null;
     }
+    if (typeof global.gc === "function") {
+      global.gc();
+    }
   }
 }
 
@@ -551,7 +554,182 @@ async function runForcedCancellationTest(wasmBytes, H, J, avail, req) {
       new Uint8Array(sharedMem.buffer).fill(0);
       sharedMem = null;
     }
+    if (typeof global.gc === "function") {
+      global.gc();
+    }
   }
+}
+
+async function runSingleBenchConfig(v, W, benchH, benchJ, samples, rounds, avail, req, genStart) {
+  const catalogBytes = avail.byteLength + req.byteLength;
+  const outputBytes = benchH * benchJ;
+  const cellsPerRun = benchH * benchJ * rounds;
+  const totalWorkBytesPerRun = (catalogBytes + outputBytes) * rounds;
+  let gen = genStart;
+  const runs = [];
+  for (let s = 0; s < samples; s++) {
+    runs.push(
+      await runSingleMode({
+        mode: v.mode,
+        profile: v.profile,
+        wasmBytes: v.bytes,
+        H: benchH,
+        J: benchJ,
+        W,
+        rounds,
+        avail,
+        req,
+        generation: gen++,
+      })
+    );
+  }
+
+  const shas = new Set(runs.map((r) => r.output_sha256));
+  if (shas.size !== 1) {
+    throw new Error(`Non-deterministic output SHA across samples for ${v.key} W=${W}`);
+  }
+  const wallSorted = runs.map((r) => r.wall_ms).sort((a, b) => a - b);
+  const e2eSorted = runs.map((r) => r.e2e_ms).sort((a, b) => a - b);
+  const stageSorted = runs.map((r) => r.stage_ms).sort((a, b) => a - b);
+  const syncSorted = runs.map((r) => r.sync_and_spawn_ms).sort((a, b) => a - b);
+  const overlapSorted = runs.map((r) => r.cpu_overlap_ratio).sort((a, b) => a - b);
+  const pssLiveSorted = runs.map((r) => r.smaps_live_kb.Pss).sort((a, b) => a - b);
+  const rssLiveSorted = runs.map((r) => r.smaps_live_kb.Rss).sort((a, b) => a - b);
+  const pssDeltaSorted = runs.map((r) => r.smaps_delta_kb.Pss).sort((a, b) => a - b);
+  const rssDeltaSorted = runs.map((r) => r.smaps_delta_kb.Rss).sort((a, b) => a - b);
+  const sharedCleanSorted = runs.map((r) => r.smaps_live_kb.Shared_Clean).sort((a, b) => a - b);
+  const privDirtySorted = runs.map((r) => r.smaps_live_kb.Private_Dirty).sort((a, b) => a - b);
+
+  const wallP50 = percentile(wallSorted, 50);
+  const e2eP50 = percentile(e2eSorted, 50);
+  const maxDistinctCpus = Math.max(...runs.map((r) => r.distinct_cpu_count));
+  const allBackingOk =
+    v.mode === "shared_regions" ? runs.every((r) => r.backing_identity_all_ok) : false;
+  const allInputIntact = runs.every((r) => r.input_intact);
+  const rep = runs[runs.length - 1];
+
+  return {
+    variant: v.key,
+    mode: v.mode,
+    profile: v.profile,
+    H: benchH,
+    J: benchJ,
+    W,
+    rounds,
+    samples,
+    catalog_bytes: catalogBytes,
+    output_bytes: outputBytes,
+    padding_bytes: rep.padding_bytes,
+    total_scratch_bytes: rep.total_scratch_bytes,
+    per_worker_scratch_bytes: rep.per_worker_scratch_bytes,
+    host_copied_input_bytes: rep.host_copied_input_bytes,
+    worker_copied_input_bytes: rep.worker_copied_input_bytes,
+    total_copied_input_bytes: rep.total_copied_input_bytes,
+    input_copy_multiplier: rep.input_copy_multiplier,
+    backing_identity_all_ok: allBackingOk,
+    distinct_dynamic_nonces:
+      v.mode === "shared_regions" ? new Set(runs.map((r) => r.dynamic_nonce)).size : 0,
+    input_intact: allInputIntact,
+    total_matches: rep.total_matches,
+    output_sha256: rep.output_sha256,
+    wall_ms: {
+      p50: wallP50,
+      p95: percentile(wallSorted, 95),
+      p99: percentile(wallSorted, 99),
+    },
+    e2e_ms: {
+      p50: e2eP50,
+      p95: percentile(e2eSorted, 95),
+      p99: percentile(e2eSorted, 99),
+    },
+    stage_ms_p50: percentile(stageSorted, 50),
+    sync_and_spawn_ms_p50: percentile(syncSorted, 50),
+    throughput_mcells_per_sec: wallP50 > 0 ? cellsPerRun / (wallP50 * 1e3) : 0,
+    throughput_mib_per_sec:
+      e2eP50 > 0 ? totalWorkBytesPerRun / (1048576 * (e2eP50 / 1000)) : 0,
+    cpu_overlap_ratio_p50: percentile(overlapSorted, 50),
+    cpu_overlap_ratio_max: overlapSorted[overlapSorted.length - 1],
+    max_distinct_cpus: maxDistinctCpus,
+    smaps_live_p50_kb: {
+      Pss: percentile(pssLiveSorted, 50),
+      Rss: percentile(rssLiveSorted, 50),
+      Shared_Clean: percentile(sharedCleanSorted, 50),
+      Private_Dirty: percentile(privDirtySorted, 50),
+    },
+    smaps_delta_p50_kb: {
+      Pss: percentile(pssDeltaSorted, 50),
+      Rss: percentile(rssDeltaSorted, 50),
+    },
+  };
+}
+
+async function runEdgeAndCancelSuite(variants, cfg) {
+  const benchH = Number(cfg["bench-h"] || 8);
+  const benchJ = Number(cfg["bench-j"] || 4194304);
+  const { avail, req } = makeDeterministicInputs(benchH, benchJ, 0x12345678);
+  let gen = 5000;
+
+  const edgeSpecs = [
+    { name: "empty_partition_0x16", H: 0, J: 16, W: 4, seed: 0x11111111 },
+    { name: "surplus_empty_3x7", H: 3, J: 7, W: 4, seed: 0xCAFEBABE },
+    { name: "odd_5x13", H: 5, J: 13, W: 4, seed: 0x12345678 },
+    { name: "odd_tail_7x1031", H: 7, J: 1031, W: 4, seed: 0x12345678 },
+  ];
+  const edgeResults = [];
+  for (const es of edgeSpecs) {
+    const inp = makeDeterministicInputs(es.H, es.J, es.seed);
+    for (const v of variants) {
+      const r = await runSingleMode({
+        mode: v.mode,
+        profile: v.profile,
+        wasmBytes: v.bytes,
+        H: es.H,
+        J: es.J,
+        W: es.W,
+        rounds: 1,
+        avail: inp.avail,
+        req: inp.req,
+        generation: gen++,
+      });
+      edgeResults.push({
+        case_name: es.name,
+        variant: v.key,
+        mode: v.mode,
+        W: es.W,
+        output_sha256: r.output_sha256,
+        total_matches: r.total_matches,
+        input_intact: r.input_intact,
+        backing_identity_all_ok: r.backing_identity_all_ok,
+        input_copy_multiplier: r.input_copy_multiplier,
+      });
+    }
+  }
+
+  const dummySlice = new Uint8Array([1, 2, 3, 4]);
+  const gateChecks = {
+    stale_generation_rejected: publishIfCommitted(2, 1, 4, 4, dummySlice) === null,
+    incomplete_join_rejected: publishIfCommitted(1, 1, 3, 4, dummySlice) === null,
+    zero_completed_rejected: publishIfCommitted(1, 1, 0, 4, dummySlice) === null,
+    committed_accepted: publishIfCommitted(1, 1, 4, 4, dummySlice) !== null,
+  };
+
+  const l3SimdVariant = variants.find((v) => v.key === "l3_simd");
+  const cancelResult = await runForcedCancellationTest(
+    l3SimdVariant.bytes,
+    benchH,
+    benchJ,
+    avail,
+    req
+  );
+
+  return {
+    node_version: process.version,
+    exec_argv: process.execArgv,
+    shared_pages: SHARED_PAGES,
+    edge_cases: edgeResults,
+    publication_gate_checks: gateChecks,
+    forced_cancellation: cancelResult,
+  };
 }
 
 function percentile(sortedAsc, q) {
@@ -767,6 +945,61 @@ async function main() {
     { key: "l3_scalar", mode: "shared_regions", profile: "wasm_int", bytes: l3ScalarBytes },
     { key: "l3_simd", mode: "shared_regions", profile: "wasm_simd128", bytes: l3SimdBytes },
   ];
+
+  if (cfg["bench-single-config"]) {
+    const [variantKey, wStr] = cfg["bench-single-config"].split(":");
+    const W = Number(wStr);
+    const v = variants.find((item) => item.key === variantKey);
+    if (!v || !Number.isInteger(W) || W < 1) {
+      throw new Error(`Invalid --bench-single-config '${cfg["bench-single-config"]}'`);
+    }
+    const benchH = Number(cfg["bench-h"] || 8);
+    const benchJ = Number(cfg["bench-j"] || 4194304);
+    const samples = Number(cfg["bench-samples"] || 5);
+    const rounds = Number(cfg["bench-rounds"] || 2);
+    const genStart = Number(cfg["gen-start"] || 1000);
+    const { avail, req } = makeDeterministicInputs(benchH, benchJ, 0x12345678);
+    const catalogBytes = avail.byteLength + req.byteLength;
+    const outputBytes = benchH * benchJ;
+    const entry = await runSingleBenchConfig(
+      v,
+      W,
+      benchH,
+      benchJ,
+      samples,
+      rounds,
+      avail,
+      req,
+      genStart
+    );
+    process.stdout.write(
+      JSON.stringify(
+        {
+          node_version: process.version,
+          exec_argv: process.execArgv,
+          shared_pages: SHARED_PAGES,
+          catalog_shape: {
+            H: benchH,
+            J: benchJ,
+            catalog_bytes: catalogBytes,
+            output_bytes: outputBytes,
+            rounds,
+            samples,
+          },
+          entry,
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    return;
+  }
+
+  if (cfg["bench-edge-cancel"] === "true") {
+    const out = await runEdgeAndCancelSuite(variants, cfg);
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+    return;
+  }
 
   if (cfg["benchmark-gate"] === "true") {
     const out = await runBenchmarkGate(variants, cfg);

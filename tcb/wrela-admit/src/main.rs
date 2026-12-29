@@ -1367,6 +1367,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
                         .into(),
                 );
         }
+        let _ = target_desc.validate_requested_plan_kind(f.get("--plan-kind"))?;
         let wmin = f
             .get("--worker-min")
             .map(|s| {
@@ -1641,6 +1642,7 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     };
     let prooflib_deps: Vec<Digest> = std_d.into_iter().collect();
     let custom_plan = if target_desc.is_wasm_shared_regions() {
+        let _ = target_desc.validate_requested_plan_kind(f.get("--plan-kind"))?;
         let wmin = f
             .get("--worker-min")
             .map(|s| {
