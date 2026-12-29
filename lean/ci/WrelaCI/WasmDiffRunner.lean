@@ -138,6 +138,9 @@ private def parseSliceSpec (tok : String) : Except String (Nat × Nat) := do
     | _, _ => throw s!"invalid mem-slice spec: {tok}"
   | _ => throw s!"expected <offset>:<len>, got: {tok}"
 
+private def parseSliceSpecs (tok : String) : Except String (List (Nat × Nat)) := do
+  (tok.splitOn ";").mapM parseSliceSpec
+
 private def formatValJson : Val → String
   | .i32 v =>
     "{" ++
@@ -172,13 +175,10 @@ private def formatCostJson (c : WasmCostVec) : String :=
     s!"\"total\":{c.total}" ++
   "}"
 
-private def extractMemSliceHex (mem : WasmMem) (sliceSpec : Option (Nat × Nat)) : String :=
-  match sliceSpec with
-  | none => ""
-  | some (off, len) =>
+private def extractMemSliceHex (mem : WasmMem) (sliceSpecs : List (Nat × Nat)) : String :=
+  String.intercalate ";" <| sliceSpecs.map fun (off, len) =>
     if off + len ≤ mem.bytes.size then
-      let sub := mem.bytes.extract off (off + len)
-      bytesToHex sub
+      bytesToHex (mem.bytes.extract off (off + len))
     else
       ""
 
@@ -195,7 +195,7 @@ private structure RunRequest where
   funcName  : String := ""
   args      : List Val := []
   initMem   : List (Nat × Array UInt8) := []
-  memSlice  : Option (Nat × Nat) := none
+  memSlice  : List (Nat × Nat) := []
   fuel      : Nat := 100000
 
 private def runSingle (req : RunRequest) : IO String := do
@@ -313,8 +313,8 @@ private def parseBatchLine (line : String) : Except String RunRequest := do
     if initField.isEmpty then pure []
     else (initField.splitOn ",").mapM parseInitMemSpec
   let memSlice ←
-    if sliceField.isEmpty then pure none
-    else do let p ← parseSliceSpec sliceField; pure (some p)
+    if sliceField.isEmpty then pure []
+    else parseSliceSpecs sliceField
   let fuel ←
     match parseDecNat fuelField with
     | some f => pure f
@@ -336,8 +336,8 @@ private def parseCliArgs (args : List String) : Except String (Bool × RunReques
       let w ← parseInitMemSpec spec
       go tl batch { req with initMem := req.initMem ++ [w] }
     | "--mem-slice" :: spec :: tl => do
-      let s ← parseSliceSpec spec
-      go tl batch { req with memSlice := some s }
+      let s ← parseSliceSpecs spec
+      go tl batch { req with memSlice := s }
     | "--fuel" :: fStr :: tl =>
       match parseDecNat fStr with
       | some f => go tl batch { req with fuel := f }
