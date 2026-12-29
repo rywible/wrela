@@ -1,34 +1,33 @@
 #!/usr/bin/env python3
 """Scale Profile, 1 MiB Framing & 65K O(1) Delta Scaling Verification Harness.
 
-Four-stage live verification suite:
+Five-stage live verification suite:
   Stage 1: Dynamic `Lean.collectAxioms` across ALL theorems in
            `cas_seed/scale/ScaleProfileProof.lean` (strictly subset of
-           `{propext, Quot.sound, Classical.choice}`, 0 `sorryAx`, 0 forbidden
-           tokens) + bit-exact RV64 binary parity against Lean `large1280ProgWords`
-           + `wat2wasm` byte-exact parity for all `.wat` modules.
+           `{propext, Quot.sound, Classical.choice}`, 0 `sorryAx`, 0 warnings,
+           0 forbidden tokens) + bit-exact RV64 binary parity against Lean
+           `large1280ProgWords` + `wat2wasm` byte-exact parity for all `.wat` modules.
   Stage 2: Tier 2A (`wrela check-spec --json`, `wrela expand --json` idempotence,
            and `wrela emit-challenge --json`) + Tier 0A
            (`wrela-admit verify-canonical --json`, `source_authority = canonical_only`)
-           on both `specs/scale/bulk_frame.wrela` and
-           `specs/scale/resident_kv_scale.wrela`.
+           on `specs/scale/bulk_frame.wrela` and `specs/scale/resident_kv_scale.wrela`,
+           PLUS real live 6-kernel `wrela admit` for `rv64im_standard_16m` and
+           `rv64im_bulk_64m` into an isolated `.cas/` store with `wrela select`.
   Stage 3: Live 1,280-word (5,120-byte) RV64IM execution under
            `bwrap + seccomp + qemu-riscv64` (including 256 KiB input frame) +
            live 1 MiB (`1,048,576`-byte) payload parity across
            `bwrap + seccomp + qemu-riscv64`, `bwrap + seccomp + wasmtime`, and
            `bwrap + seccomp + node` (empty, odd-length, 192 KiB+1, exact 1 MiB,
            1 MiB+1 reject, truncated reject, plus hostile RV64 trampoline OOB exploit rejection).
-  Stage 4: Mandatory Scaling Gate across N in {256, 4096, 65536} occupied keys on
+  Stage 4: Cross-engine Scaling Gate across N in {256, 4096, 65536} occupied keys on
            BOTH warm persistent `wasm_int` (`bwrap + seccomp + wasmtime`) and
-           warm persistent `rv64im` (`bwrap + seccomp + qemu-riscv64`), plus `node` parity:
-             - 100 warmup + 1,000 measured fixed-width single-key replacements per size
-             - Exact per-update p95 boundary bytes, p95 logical delta bytes,
-               guest+host touched slots/bytes, latency p50/p95/p99, WAL replay,
-               compaction frequency, amortized bytes, physical write amplification
-             - 100% golden reference verification of all N entries + two-way
-               cross-target checkpoint migration (`rv64im <-> wasm_int`)
-             - Secret canary isolation + two-run noninterference check
-             - Strict <= 4.0x scaling gate + negative full-copy rejection check.
+           warm persistent `rv64im` (`bwrap + seccomp + qemu-riscv64`), plus `node`
+           1 MiB resident table byte-diff and static O(1) CFG verification.
+  Stage 5: Live Tier 1 `wrela-serve-core` (`ResidentDeltaStore` + `WarmResidentRunner` +
+           `ResidentServiceSession` opened via fail-closed `.cas/` verification)
+           256 / 4,096 / 65,536 scaling gate, compaction & WAL replay separation,
+           cross-target canonical checkpoint migration, secret isolation, and negative
+           full-copy rejection (`scale_benchmark_tests`).
 """
 
 from __future__ import annotations
@@ -1616,6 +1615,9 @@ end DynamicAxiomAudit
         )
         if r.returncode != 0:
             raise RuntimeError(f"Lean dynamic axiom audit failed:\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
+        combined_lean_out = r.stdout + "\n" + r.stderr
+        if re.search(r"(?m)^warning:", combined_lean_out):
+            raise RuntimeError(f"Lean emitted warning(s) during ScaleProfileProof.lean audit:\n{combined_lean_out}")
 
     thm_count = 0
     violations = -1
@@ -1628,7 +1630,7 @@ end DynamicAxiomAudit
         elif line.startswith("LARGE1280_WORDS="):
             lean_words = [int(x) for x in line.split("=", 1)[1].split(",") if x]
 
-    assert thm_count >= 25, f"expected >=25 theorems in WrelaScale, got {thm_count}"
+    assert thm_count >= 180, f"expected >=180 theorems in WrelaScale, got {thm_count}"
     assert violations == 0, f"axiom audit found violations:\n{r.stdout}"
     assert len(lean_words) == 1280, f"expected 1280 Lean words, got {len(lean_words)}"
 
@@ -1660,11 +1662,13 @@ end DynamicAxiomAudit
         "bulk_1mib_rv64.bin": sha256_bytes(disk_bulk_rv),
         "resident_kv_65k_rv64.bin": sha256_bytes(disk_kv_rv),
     }
-    print(f"  PASS  Dynamic Lean.collectAxioms: {thm_count} theorems, 0 violations (strictly {{propext, Quot.sound, Classical.choice}})")
+    print(f"  PASS  Dynamic Lean.collectAxioms: {thm_count} theorems, 0 warnings, 0 violations (strictly {{propext, Quot.sound, Classical.choice}})")
     print(f"  PASS  Bit-exact RV64IM parity (rv64_large_1280w.bin == Lean large1280ProgWords: 1,280 words / 5,120 B)")
     print(f"  PASS  Bit-exact wat2wasm parity across all 3 .wat/.wasm modules")
     return {
+        "evidence_kind": "lean_checked_witness",
         "theorem_count": thm_count,
+        "lean_warnings": 0,
         "axiom_violations": violations,
         "allowed_axioms": ["propext", "Quot.sound", "Classical.choice"],
         "rv64_digests": rv_digests,
@@ -1782,6 +1786,7 @@ def run_stage2_canonical_specs() -> Dict[str, Any]:
             assert t0_res["source_authority"] == "canonical_only"
 
             results[name] = {
+                "evidence_kind": "canonical_source_verified",
                 "behavior_id": meta["behavior_id"],
                 "deploy_id": meta["deploy_id"],
                 "spec_sha256": t0_res["spec_sha256"],
@@ -1794,6 +1799,127 @@ def run_stage2_canonical_specs() -> Dict[str, Any]:
                 f"  PASS  {name}: Tier 2A + Tier 0A verified "
                 f"(BehaviorId={meta['behavior_id'][:16]}..., DeployId={meta['deploy_id'][:16]}...)"
             )
+
+        # 5. Live 6-kernel `wrela admit` for extensible large-memory RV64 profiles
+        #    (`rv64im_standard_16m` & `rv64im_bulk_64m`) into an isolated temporary `.cas/`.
+        seed_dir = REPO_ROOT / "cas_seed/canonical/min_u64"
+        base_spec = (seed_dir / "spec.wrela").read_text(encoding="utf-8")
+        base_sol = (seed_dir / "Solution.lean").read_text(encoding="utf-8")
+        base_bin = seed_dir / "prog.bin"
+        base_cost = (seed_dir / "cost.txt").read_text(encoding="utf-8").strip()
+
+        profile_cas = td_p / "scale_profiles_cas"
+        six_kernel_admissions: Dict[str, Any] = {}
+        shared_bid: Optional[str] = None
+        for prof_name, max_mem, frame_lean, expected_mem_prof in (
+            ("rv64im_standard_16m", 16_777_216, "WrelaCore.TargetMachine.rv64Standard16mFrame", "standard_16m"),
+            ("rv64im_bulk_64m", 67_108_864, "WrelaCore.TargetMachine.rv64Bulk64mFrame", "bulk_64m"),
+        ):
+            prof_spec = td_p / f"min_u64_{prof_name}.wrela"
+            prof_sol = td_p / f"Solution_{prof_name}.lean"
+            prof_spec.write_text(
+                base_spec.replace("target rv64im;", f"target {prof_name};").replace(
+                    "max_mem_bytes <= 4096;", f"max_mem_bytes <= {max_mem};"
+                ),
+                encoding="utf-8",
+            )
+            prof_sol.write_text(
+                base_sol.replace(
+                    "import WrelaCore.Core.Canonical",
+                    "import WrelaCore.Core.Canonical\nimport WrelaCore.TargetMachine",
+                )
+                .replace('target := "rv64im"', f'target := "{prof_name}"')
+                .replace("maxMemBytes := 4096", f"maxMemBytes := {max_mem}")
+                .replace(
+                    "WrelaCore.Core.Canonical.TotalCorrectRv64 WrelaCore.Constitution.standardFrame",
+                    f"WrelaCore.Core.Canonical.TotalCorrectRv64 {frame_lean}",
+                )
+                .replace(
+                    "initPureStateAtFrame standardFrame",
+                    f"initPureStateAtFrame {frame_lean}",
+                )
+                .replace("HALT_ADDR", f"{frame_lean}.haltAddr"),
+                encoding="utf-8",
+            )
+            p_adm = subprocess.run(
+                [
+                    str(wrela), "admit",
+                    "--spec", str(prof_spec),
+                    "--bin", str(base_bin),
+                    "--solution-lean", str(prof_sol),
+                    "--cost", base_cost,
+                    "--promote",
+                    "--cas", str(profile_cas),
+                    "--root", str(REPO_ROOT),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            assert p_adm.returncode == 0, (
+                f"live 6-kernel wrela admit failed for {prof_name}:\n"
+                f"STDOUT:\n{p_adm.stdout}\nSTDERR:\n{p_adm.stderr}"
+            )
+            adm = json.loads(p_adm.stdout)
+            verdict = adm["verdict"]
+            assert verdict["kernels_ok"] == 6 and verdict["kernels_total"] == 6, (
+                f"{prof_name}: expected 6/6 kernels, got {verdict}"
+            )
+            assert verdict["sandboxed"] is True, f"{prof_name}: expected sandboxed=true"
+            assert adm["mem_profile"] == expected_mem_prof, (
+                f"{prof_name}: expected mem_profile={expected_mem_prof}, got {adm['mem_profile']}"
+            )
+            assert adm["memory_mode"] == "private"
+            if shared_bid is None:
+                shared_bid = adm["behavior_id"]
+            else:
+                assert adm["behavior_id"] == shared_bid, "both RV64 profiles must share one BehaviorId"
+
+            p_sel = subprocess.run(
+                [
+                    str(wrela), "select",
+                    "--behavior", adm["behavior_id"],
+                    "--target", prof_name,
+                    "--cas", str(profile_cas),
+                    "--root", str(REPO_ROOT),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert p_sel.returncode == 0, f"wrela select failed for {prof_name}: {p_sel.stderr}"
+            sel = json.loads(p_sel.stdout)
+            chosen = sel["selected"]
+            assert chosen["receipt_id"] == adm["receipt_id"]
+            assert chosen["target_id"] == adm["target_id"]
+            assert chosen["memory_mode"] == "private"
+
+            six_kernel_admissions[prof_name] = {
+                "evidence_kind": "live_six_kernel_cas_admission",
+                "behavior_id": adm["behavior_id"],
+                "deploy_id": adm["deploy_id"],
+                "target_id": adm["target_id"],
+                "receipt_id": adm["receipt_id"],
+                "mem_profile": adm["mem_profile"],
+                "memory_mode": adm["memory_mode"],
+                "kernels_ok": f"{verdict['kernels_ok']}/{verdict['kernels_total']}",
+                "sandboxed": verdict["sandboxed"],
+                "select_verified": True,
+            }
+            print(
+                f"  PASS  live 6-kernel wrela admit ({prof_name}): 6/6 sandboxed=true "
+                f"receipt={adm['receipt_id'][:16]}... mem_profile={adm['mem_profile']}"
+            )
+
+        assert (
+            six_kernel_admissions["rv64im_standard_16m"]["target_id"]
+            != six_kernel_admissions["rv64im_bulk_64m"]["target_id"]
+        )
+        results["live_six_kernel_rv64_profiles"] = six_kernel_admissions
     return results
 
 
@@ -2597,10 +2723,74 @@ console.log(JSON.stringify({
     }
 
 
+def validate_and_load_tier1_bench(json_path: Optional[Path]) -> Dict[str, Any]:
+    """Stage 5: Execute (or validate pre-run) Tier 1 `wrela-serve-core` `scale_benchmark_tests`."""
+    print("=== Stage 5: Tier 1 wrela-serve-core 65K Resident Scaling Gate ===")
+    with tempfile.TemporaryDirectory(prefix="wrela_tier1_scale_") as td:
+        if json_path is None:
+            out_file = Path(td) / "tier1_scale_bench.json"
+            env = dict(os.environ)
+            env["WRELA_SCALE_BENCH_JSON_OUT"] = str(out_file)
+            cmd = [
+                "cargo", "test", "--release",
+                "-p", "wrela-serve-core",
+                "--test", "scale_benchmark_tests",
+                "--", "--nocapture",
+            ]
+            r = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                raise RuntimeError(
+                    f"Tier 1 scale_benchmark_tests failed (rc={r.returncode}):\n"
+                    f"STDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}"
+                )
+            data = json.loads(out_file.read_text(encoding="utf-8"))
+        else:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+
+    assert data.get("runner") == "tier1_wrela_serve_core"
+    assert data.get("cas_verified_open") is True
+    assert data.get("cross_target_canonical_parity_all_sizes") is True
+    gate = data["scaling_gate"]
+    metrics = data["metrics_by_target"]
+    for tgt in ("rv64im", "wasm_int"):
+        g = gate[tgt]
+        assert g["passed"] is True, f"Tier 1 scaling gate failed for {tgt}: {g}"
+        assert float(g["boundary_ratio_65k_vs_256"]) <= 4.0
+        assert float(g["wal_delta_ratio_65k_vs_256"]) <= 4.0
+        assert g["max_touched_slots_65k"] == 1
+        assert g["no_full_copy_or_scan_on_update_path"] is True
+        for sz in ("256", "4096", "65536"):
+            m = metrics[tgt][sz]
+            assert m["measured_updates"] >= 1000
+            assert m["max_touched_slots"] == 1
+            assert m["golden_full_state_verified"] is True
+            assert m["secret_canary_absent"] is True
+        print(
+            f"  PASS  Tier 1 [{tgt}]: 256->4096->65536 "
+            f"p95_boundary={metrics[tgt]['65536']['p95_boundary_bytes']}B "
+            f"({g['boundary_ratio_65k_vs_256']}x), "
+            f"p95_wal={metrics[tgt]['65536']['p95_wal_delta_bytes']}B "
+            f"({g['wal_delta_ratio_65k_vs_256']}x), "
+            f"compact_us={metrics[tgt]['65536']['compaction_time_us']}, "
+            f"replay_us={metrics[tgt]['65536']['wal_replay_recovery_us']}"
+        )
+    return data
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Scale Profile & 65K Delta Verification Harness")
     ap.add_argument("--generate-fixtures", action="store_true", help="Regenerate committed .bin and .wasm fixtures")
     ap.add_argument("--json-out", default=None, help="Optional path to write full JSON evidence report")
+    ap.add_argument(
+        "--tier1-bench-json",
+        default=None,
+        help="Optional pre-generated JSON report from `cargo test --release -p wrela-serve-core --test scale_benchmark_tests`",
+    )
+    ap.add_argument(
+        "--skip-tier1-rust",
+        action="store_true",
+        help="Skip invoking cargo test for Stage 5 (only for targeted debugging)",
+    )
     args = ap.parse_args()
 
     if args.generate_fixtures:
@@ -2612,20 +2802,36 @@ def main() -> None:
     s2 = run_stage2_canonical_specs()
     s3 = run_stage3_large1280w_and_1mib()
     s4 = run_stage4_scaling_gate()
+    s5 = None
+    if args.tier1_bench_json:
+        s5 = validate_and_load_tier1_bench(Path(args.tier1_bench_json))
+    elif not args.skip_tier1_rust:
+        s5 = validate_and_load_tier1_bench(None)
     elapsed_s = round(time.monotonic() - t0, 2)
 
     report = {
         "suite": "scale_profiles_and_65k_deltas",
         "elapsed_seconds": elapsed_s,
+        "evidence_boundaries": {
+            "live_six_kernel_cas_admissions": ["rv64im_standard_16m", "rv64im_bulk_64m"],
+            "lean_checked_witness": "cas_seed/scale/ScaleProfileProof.lean",
+            "canonical_source_verified": [
+                "specs/scale/bulk_frame.wrela",
+                "specs/scale/resident_kv_scale.wrela",
+            ],
+            "tier1_rust_scaling_gate_included": s5 is not None,
+        },
         "stage1_lean_and_parity": s1,
-        "stage2_canonical_specs": s2,
+        "stage2_canonical_specs_and_six_kernel_profiles": s2,
         "stage3_large1280w_and_1mib": s3,
-        "stage4_scaling_gate": s4,
+        "stage4_cross_engine_scaling_gate": s4,
+        "stage5_tier1_rust_scaling_gate": s5,
         "all_passed": True,
     }
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"\nALL 4 SCALE VERIFICATION STAGES PASSED in {elapsed_s}s!")
+    stage_count = 5 if s5 is not None else 4
+    print(f"\nALL {stage_count} SCALE VERIFICATION STAGES PASSED in {elapsed_s}s!")
     print(json.dumps(report, indent=2))
 
 
