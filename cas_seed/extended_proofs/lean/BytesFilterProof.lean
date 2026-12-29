@@ -1,7 +1,7 @@
 /-
   BytesFilterProof: 6-kernel-verified RV64IM proof for `specs/v3/bytes_filter.wrela`.
 
-  Proves that the real 15-instruction RV64IM binary `V3BinWords.bytesFilterWords`:
+  Proves that the real 15-instruction RV64IM binary `ExtendedBinWords.bytesFilterWords`:
   1. Filters any packed `Bytes` buffer (`len ≤ 1024`) keeping every byte `≥ threshold`
      in exact original order into a dynamic length-prefixed buffer at `OUT_BASE`.
   2. Executes within `≤ 16 * len(data) + 32` RV64IM steps (`deploy bytes_filter`).
@@ -16,17 +16,17 @@ import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
-import V3BinWords
-import V3Common
+import ExtendedBinWords
+import ExtendedCommon
 
-namespace V3Proofs.BytesFilter
+namespace ExtendedProofs.BytesFilter
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
-open V3BinWords
-open V3Common
+open ExtendedBinWords
+open ExtendedCommon
 
 /-- Reference byte-filter semantics matching `specs/v3/bytes_filter.wrela`. -/
 def filterBytes (bs : Bytes) (thresh : UInt8) : Bytes :=
@@ -212,7 +212,7 @@ private theorem zext_byte_ult_iff (b thresh : UInt8) :
 
 /-- End-to-end 6-kernel-verified RV64IM theorem for `bytes_filter`:
     for EVERY `data : Bytes` (`data.length ≤ 1024`) and EVERY `thresh : UInt8`,
-    executing `V3BinWords.bytesFilterWords` halts at `HALT_ADDR` within
+    executing `ExtendedBinWords.bytesFilterWords` halts at `HALT_ADDR` within
     `16 * data.length + 32` steps, returns `(filterBytes data thresh).length` in `x10`,
     and populates `OUT_BASE` with exact `packBytesToU64 (filterBytes data thresh)`! -/
 theorem bytesFilter_rv64_correct (data : Bytes) (hlen : data.length ≤ 1024) (thresh : UInt8) :
@@ -676,4 +676,4 @@ theorem bytesFilter_spec_ensures (data : Bytes) (thresh : UInt8) :
   obtain ⟨_, _, hge, heq, _⟩ := filterBytes_index_witness data thresh k hk
   rw [heq]; exact hge
 
-end V3Proofs.BytesFilter
+end ExtendedProofs.BytesFilter

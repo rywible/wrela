@@ -42,7 +42,7 @@ use wrela_serve_core::outbox::{DispatchedEffect, OutboxEntry};
 use wrela_serve_core::wasm_runner::{WasmLaunchConfig, WasmRunner};
 use wrela_sidecars::validate_state_domain;
 use wrela_spec::{
-    CheckedSpec, Digest, Durability, Hasher, LoweredExtendedSpec, LoweredSpec, LoweredV3Stmt,
+    CheckedSpec, Digest, Durability, Hasher, LoweredExtStmt, LoweredExtendedSpec, LoweredSpec,
     TopItem, sha256,
 };
 
@@ -50,10 +50,10 @@ use crate::{
     SplitMix64, derive_dst_init_state, extract_spec_literal_hints, generate_sim_message_public,
 };
 
-const CLUSTER_TRACE_DOMAIN: &str = "wrela.dst.cluster.trace.v1";
+const CLUSTER_TRACE_DOMAIN: &str = "wrela.dst.cluster.trace";
 const CLUSTER_PROJECTION_DOMAIN: &str = "wrela.dst.cluster.behavior_projection";
-const VOTE_SIG_DOMAIN: &str = "wrela.dst.cluster.vote.v1";
-const TX_DIGEST_DOMAIN: &str = "wrela.dst.cluster.tx.v1";
+const VOTE_SIG_DOMAIN: &str = "wrela.dst.cluster.vote";
+const TX_DIGEST_DOMAIN: &str = "wrela.dst.cluster.tx";
 const BFT_ACCOUNTS: usize = 16;
 const BFT_INITIAL_SUPPLY: u64 = 1_000_000;
 const MAX_SAFE_CLOCK_SKEW_MS: u64 = (i64::MAX as u64) / 2;
@@ -80,7 +80,7 @@ pub struct SpecClusterTopology {
 /// checked specification.
 pub fn extract_spec_cluster_topology(checked: &CheckedSpec) -> SpecClusterTopology {
     let topology_nodes = checked
-        .v3_meta
+        .spec_meta
         .deploy_topology
         .as_ref()
         .and_then(|t| t.nodes)
@@ -3884,7 +3884,7 @@ fn validate_cluster_config(config: &ClusterDstConfig) -> Result<(), String> {
         }
     }
     if let Some(spec) = config.backend.checked_spec() {
-        if let Some(topo) = &spec.v3_meta.deploy_topology {
+        if let Some(topo) = &spec.spec_meta.deploy_topology {
             if let Some(expected_n) = topo.nodes
                 && config.nodes as u64 != expected_n
             {
@@ -4028,7 +4028,7 @@ fn compute_causal_op_digest(
     tx: &ClusterTx,
 ) -> u64 {
     let mut h = Hasher::new();
-    h.update_domain("wrela.dst.cluster.causal_op.v1");
+    h.update_domain("wrela.dst.cluster.causal_op");
     h.update(&(origin as u64).to_le_bytes());
     h.update(&origin_seq.to_le_bytes());
     h.update(&(deps.len() as u64).to_le_bytes());
@@ -4692,15 +4692,15 @@ fn verify_causal_cert(cert: &CausalCert, quorum_size: usize, total_nodes: usize)
     signers.len() >= quorum_size
 }
 
-fn collect_v3_stmt_effect_tags(stmts: &[LoweredV3Stmt], out: &mut BTreeSet<u64>) {
+fn collect_ext_stmt_effect_tags(stmts: &[LoweredExtStmt], out: &mut BTreeSet<u64>) {
     for stmt in stmts {
         match stmt {
-            LoweredV3Stmt::EmitEff { tag, .. } => {
+            LoweredExtStmt::EmitEff { tag, .. } => {
                 out.insert(*tag);
             }
-            LoweredV3Stmt::IfElse { thens, elses, .. } => {
-                collect_v3_stmt_effect_tags(thens, out);
-                collect_v3_stmt_effect_tags(elses, out);
+            LoweredExtStmt::IfElse { thens, elses, .. } => {
+                collect_ext_stmt_effect_tags(thens, out);
+                collect_ext_stmt_effect_tags(elses, out);
             }
             _ => {}
         }
@@ -4709,8 +4709,8 @@ fn collect_v3_stmt_effect_tags(stmts: &[LoweredV3Stmt], out: &mut BTreeSet<u64>)
 
 fn collect_spec_valid_effect_tags(spec: &CheckedSpec) -> BTreeSet<u64> {
     let mut tags: BTreeSet<u64> = spec.effect_decls().iter().map(|d| d.tag).collect();
-    if spec.v3_meta.has_v3_plus_behavior
-        && let Some(ref v3) = spec.lowered_v3
+    if spec.spec_meta.has_extended_behavior
+        && let Some(ref v3) = spec.lowered_spec
     {
         match v3 {
             LoweredExtendedSpec::Machine(m) => {
@@ -4718,7 +4718,7 @@ fn collect_spec_valid_effect_tags(spec: &CheckedSpec) -> BTreeSet<u64> {
                     tags.insert(eff.tag);
                 }
                 for h in &m.handlers {
-                    collect_v3_stmt_effect_tags(&h.stmts, &mut tags);
+                    collect_ext_stmt_effect_tags(&h.stmts, &mut tags);
                 }
             }
             LoweredExtendedSpec::Compose(c) => {
@@ -4727,7 +4727,7 @@ fn collect_spec_valid_effect_tags(spec: &CheckedSpec) -> BTreeSet<u64> {
                         tags.insert(eff.tag);
                     }
                     for h in &ch.handlers {
-                        collect_v3_stmt_effect_tags(&h.stmts, &mut tags);
+                        collect_ext_stmt_effect_tags(&h.stmts, &mut tags);
                     }
                 }
             }

@@ -12,7 +12,7 @@
 import WrelaCore.Constitution.Bridge
 import WrelaTargets.Domains.Physics
 
-namespace WrelaV4V5.OpticsPbrCel
+namespace WrelaDomainTargets.OpticsPbrCel
 
 open WrelaCore.Semantics
 open WrelaCore.Isa.Rv64
@@ -20,7 +20,7 @@ open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
 open WrelaTargets.Domains.Physics
 
-/-- Exact 36-word RV64IM binary matching `cas_seed/v4_v5_proofs/bins/optics_pbr_cel.bin`. -/
+/-- Exact 36-word RV64IM binary matching `cas_seed/domain_target_proofs/bins/optics_pbr_cel.bin`. -/
 def opticsPbrCelWords : List InstWord :=
   [ 0x00053283#32, 0x00853303#32, 0x01053383#32, 0x01853e03#32, 0x02053e83#32
   , 0x02853f03#32, 0x03ce0e33#32, 0x010e5e13#32, 0x03c30333#32, 0x01035313#32
@@ -729,4 +729,4 @@ theorem optics_pbr_cel_rv64_verified (rho_d rho_s cosI cosH L_in absNdotV : Nat)
           hpcf, by simpa [pix, fixedShaderPixel, fixedCelLevel, hb1, hb2, hb3] using hx10f,
           by simpa [pix, cel, fixedShaderPixel, fixedCelLevel, hb1, hb2, hb3] using houtf⟩
 
-end WrelaV4V5.OpticsPbrCel
+end WrelaDomainTargets.OpticsPbrCel

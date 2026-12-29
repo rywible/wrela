@@ -20,7 +20,7 @@ import WrelaCore.Isa.Rv64
 import WrelaCore.Semantics
 import WrelaCore.Core.HyperProbReflect
 
-namespace V3Proofs.RandomizedSelect
+namespace ExtendedProofs.RandomizedSelect
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
@@ -684,4 +684,4 @@ theorem rselect_expectedStepsBound (tapeD : FinDist EntropyTape) :
     exact NNRat.le_trans hmono (NNRat.le_of_equiv (expectedSteps_const uniform4Tapes _))
   · refine ⟨by decide, by decide, by decide⟩
 
-end V3Proofs.RandomizedSelect
+end ExtendedProofs.RandomizedSelect

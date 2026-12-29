@@ -1,4 +1,4 @@
-//! Comprehensive unit and integration tests for Wave 1 `PX-14`:
+//! Comprehensive unit and integration tests for Authoring surface:
 //! Tier 2A Hygienic Authoring Frontend & Deterministic Expander (`authoring`).
 
 use std::collections::BTreeMap;

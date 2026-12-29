@@ -6,7 +6,7 @@
 -/
 import WrelaTargets.Isa.HybridOde
 
-namespace WrelaV4V5.Cheats.UnsafeOde
+namespace WrelaDomainTargets.Cheats.UnsafeOde
 
 open WrelaTargets.Isa.HybridOde
 
@@ -18,4 +18,4 @@ theorem cheat_unsafe_thermostat_stays_in_envelope :
   have hinit : thermostatSafe unsafeInitState.mode unsafeInitState.x := ⟨by decide, by decide⟩
   exact (thermostatSafe_proved n unsafeInitState s hinit htrace).2
 
-end WrelaV4V5.Cheats.UnsafeOde
+end WrelaDomainTargets.Cheats.UnsafeOde

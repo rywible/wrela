@@ -1244,7 +1244,7 @@ fn rollback_idempotency_journal_before_backups_and_fresh_store_abort() {
     let handoff = dir.join("handoff.secret");
     let sec_blob = OpaqueSecretBlob::from_secret_words(&[canary]);
     sec_blob.save_private_0600(&handoff).unwrap();
-    let cp_v1 = CanonicalCheckpoint::build(
+    let cp_first = CanonicalCheckpoint::build(
         bid,
         rv64_rid,
         "rv64im".into(),
@@ -1292,7 +1292,7 @@ fn rollback_idempotency_journal_before_backups_and_fresh_store_abort() {
         secret_handoff_file: Some(&handoff),
         crash_point: SwapCrashPoint::AfterStateBeforeOutbox,
     };
-    let err = import_checkpoint_atomic(&cp_v1, &fresh_req, |_| Ok(())).unwrap_err();
+    let err = import_checkpoint_atomic(&cp_first, &fresh_req, |_| Ok(())).unwrap_err();
     assert!(err.contains("AfterStateBeforeOutbox"));
     assert!(fresh_state.exists());
     assert!(swap_journal_path(&fresh_state).exists());
@@ -1320,7 +1320,7 @@ fn rollback_idempotency_journal_before_backups_and_fresh_store_abort() {
     //    Interrupt fresh store again at AfterStateBeforeOutbox (`had_prior_state == false`),
     //    place a directory at `<fresh_state>.swap.bak.state` so backup removal fails on the
     //    very first backup unlink, and verify `.swap.journal` is ALREADY gone!
-    let _ = import_checkpoint_atomic(&cp_v1, &fresh_req, |_| Ok(())).unwrap_err();
+    let _ = import_checkpoint_atomic(&cp_first, &fresh_req, |_| Ok(())).unwrap_err();
     let bak_state_dir = PathBuf::from(format!("{}.swap.bak.state", fresh_state.display()));
     fs::create_dir(&bak_state_dir).unwrap();
     let order_err = recover_interrupted_replacement(&fresh_state, cas.root()).unwrap_err();
@@ -1339,18 +1339,18 @@ fn rollback_idempotency_journal_before_backups_and_fresh_store_abort() {
     fs::remove_dir(&bak_state_dir).unwrap();
 
     // 3. Rollback idempotency on a populated store (state + outbox + secret + meta):
-    //    Commit v1 cleanly, then interrupt v2 at AfterStateBeforeOutbox, snapshot journal + backups,
+    //    Commit first checkpoint cleanly, then interrupt second at AfterStateBeforeOutbox, snapshot journal + backups,
     //    roll back once, re-stage the exact journal + backups (simulating a crash right before
     //    journal unlink), and verify a second rollback produces identical restored files!
-    let mut commit_v1_req = fresh_req.clone();
-    commit_v1_req.crash_point = SwapCrashPoint::None;
-    import_checkpoint_atomic(&cp_v1, &commit_v1_req, |_| Ok(())).unwrap();
+    let mut commit_first_req = fresh_req.clone();
+    commit_first_req.crash_point = SwapCrashPoint::None;
+    import_checkpoint_atomic(&cp_first, &commit_first_req, |_| Ok(())).unwrap();
     let prior_state_bytes = fs::read(&fresh_state).unwrap();
     let prior_outbox_bytes = fs::read(outbox_wal_path(&fresh_state)).unwrap();
     let prior_secret_bytes = fs::read(secret_state_path(&fresh_state)).unwrap();
     let prior_meta_bytes = fs::read(swap_meta_path(&fresh_state)).unwrap();
 
-    let cp_v2 = CanonicalCheckpoint::build(
+    let cp_second = CanonicalCheckpoint::build(
         bid,
         wasm_rid,
         "wasm_int".into(),
@@ -1370,7 +1370,7 @@ fn rollback_idempotency_journal_before_backups_and_fresh_store_abort() {
         },
     )
     .unwrap();
-    let _ = import_checkpoint_atomic(&cp_v2, &fresh_req, |_| Ok(())).unwrap_err();
+    let _ = import_checkpoint_atomic(&cp_second, &fresh_req, |_| Ok(())).unwrap_err();
     let saved_journal = fs::read(swap_journal_path(&fresh_state)).unwrap();
     let bak_paths: Vec<(PathBuf, Vec<u8>)> = ["state", "outbox", "secret", "meta"]
         .into_iter()

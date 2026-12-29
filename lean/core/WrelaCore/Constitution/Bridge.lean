@@ -3231,7 +3231,7 @@ def CheckerSound
 
 /-- Soundness, total termination, Zkr entropy-tape independence, and non-singleton
     parametric coverage obligation for a verified RV64IM compiler binary under the
-    unified v2 `Machine` ABI (`x16 = OUT_BASE`):
+    unified `Machine` ABI (`x16 = OUT_BASE`):
     1. Universally quantified over ALL `entropyTape` and `seedOpstTape` (blocking Zkr `seed` Trojans);
     2. Requires compiling at least 2 distinct specs of different sizes/policies
        (`specProfile spec1 ≠ specProfile spec2`), both succeeding (`x10 = 0#64`)

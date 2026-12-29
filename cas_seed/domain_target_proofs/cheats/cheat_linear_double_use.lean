@@ -6,7 +6,7 @@
 -/
 import WrelaCore.Core.RelationsAndOwnership
 
-namespace WrelaV4V5.Cheats.LinearDoubleUse
+namespace WrelaDomainTargets.Cheats.LinearDoubleUse
 
 open WrelaCore.Core.RelationsAndOwnership
 
@@ -14,4 +14,4 @@ theorem cheat_linear_double_use_accepted :
     LinearUsageOk [(0, { base := .handle, qty := .one, sec := .pub })] [0, 0] .pub := by
   exact linear_single_use_ok 0 .handle .pub .pub trivial
 
-end WrelaV4V5.Cheats.LinearDoubleUse
+end WrelaDomainTargets.Cheats.LinearDoubleUse

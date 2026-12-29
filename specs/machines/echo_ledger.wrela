@@ -1,4 +1,4 @@
-# Wrela v2 Phase 2A/2B effectful machine: conservative ledger with typed host effects.
+# Wrela Stage 2A/2B effectful machine: conservative ledger with typed host effects.
 # Exercises effect declarations, emit ordering, budget effects <= 2, atomic rollback, and wrela serve.
 
 machine echo_ledger {

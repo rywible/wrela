@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrela v3 ISA realization generator: RVV 1.0 2×64-bit SIMD `dot_product.wrela`.
+"""Wrela ISA realization generator: RVV 1.0 2×64-bit SIMD `dot_product.wrela`.
 
 Emits a verified RV64IM + RVV 1.0 (`VLEN=128, SEW=64, LMUL=1`) binary for
 `specs/algorithms/dot_product.wrela` using `vsetvli`, `vle64.v`, `vmul.vv`, `vadd.vv`,
@@ -503,17 +503,17 @@ theorem candidate_total_correct :
             have he1_pc : e1.pc = CODE_BASE + 76#64 := by rw [he1_pc', hpc]; rfl
             have he1_cd : e1.code = loadWords CODE_BASE candidateWords := by rw [he1_cd', hsc]
             have he1_cfg : extIsConfiguredE64M1 e1 = true := isCfg_of_fields e1 (by rw [he1_vill, hvill]) (by rw [he1_vt, hvt]) (by rw [he1_vl]; exact hvl2)
-            have he1_v5_1 : (e1.getVReg 5#5).1 = 0#64 := by
+            have he1_vr5_1 : (e1.getVReg 5#5).1 = 0#64 := by
               rw [he1_v 5#5]; have h0 : 0 < s.vl := by omega
               simp only [↓reduceIte, h0]; rfl
-            have he1_v4 : e1.getVReg 4#5 = (r0, r1) := by rw [he1_v 4#5]; simp [hv4]
+            have he1_vr4 : e1.getVReg 4#5 = (r0, r1) := by rw [he1_v 4#5]; simp [hv4]
             obtain ⟨e2, he2, he2_pc', he2_cd', _, he2_c, he2_r, he2_v, he2_vl, he2_vt, he2_vill⟩ :=
               mk_step_vreg (step_VREDSUM_VS_unmasked e1 4#5 4#5 5#5 (by rw [he1_cd, he1_pc]; exact hcode19) he1_cfg (by rw [he1_vl]; omega))
             have he2_pc : e2.pc = CODE_BASE + 80#64 := by rw [he2_pc', he1_pc]; rfl
             have he2_cd : e2.code = loadWords CODE_BASE candidateWords := by rw [he2_cd', he1_cd]
             have he2_cfg : extIsConfiguredE64M1 e2 = true := isCfg_of_fields e2 (by rw [he2_vill, he1_vill, hvill]) (by rw [he2_vt, he1_vt, hvt]) (by rw [he2_vl, he1_vl]; exact hvl2)
-            have he2_v4_1 : (e2.getVReg 4#5).1 = (if s.vl = 1 then r0 else r0 + r1) := by
-              rw [he2_v 4#5]; simp only [↓reduceIte, he1_v5_1, he1_v4, he1_vl]
+            have he2_vr4_1 : (e2.getVReg 4#5).1 = (if s.vl = 1 then r0 else r0 + r1) := by
+              rw [he2_v 4#5]; simp only [↓reduceIte, he1_vr5_1, he1_vr4, he1_vl]
               have h0 : 0 < s.vl := by omega
               by_cases h1 : s.vl = 1
               · simp [h1]
@@ -529,7 +529,7 @@ theorem candidate_total_correct :
             refine ⟨e4,
               by rw [stepN_cons 3 s e1 he1, stepN_cons 2 e1 e2 he2, stepN_cons 1 e2 e3 he3, stepN_cons 0 e3 e4 he4, stepN_zero],
               by rw [he4_pc', he3_x1]; rfl,
-              by simp only [he4_r, he3_r, ↓reduceIte, he2_v4_1],
+              by simp only [he4_r, he3_r, ↓reduceIte, he2_vr4_1],
               by rw [he4_c, he3_c, he2_c, he1_c, CostVec.add_assoc, CostVec.add_assoc, CostVec.add_assoc]; rfl⟩
           -- Vector loop (w8..w16) by structural induction on `chunks = (rem + 1) / 2`
           have hloop : ∀ (chunks : Nat) (s : MachineState) (k rem : Nat) (acc0 acc1 : Word)
@@ -641,7 +641,7 @@ theorem candidate_total_correct :
                 rw [hco9, hco8, hco7, hco6, hco5, hco4, hco3, hco2, hco1]
                 simp only [CostVec.add_assoc]; rfl
               -- Compute updated v4 lanes in s9
-              have hs6_v4 : s6.getVReg 4#5 = (acc0, acc1) := by
+              have hs6_vr4 : s6.getVReg 4#5 = (acc0, acc1) := by
                 rw [hv6s 4#5]; simp only [show (4#5 : BitVec 5) ≠ 3#5 by decide, ↓reduceIte]
                 rw [hv5s 4#5]; simp only [show (4#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
                 rw [hv4s 4#5]; simp only [show (4#5 : BitVec 5) ≠ 1#5 by decide, ↓reduceIte]
@@ -658,7 +658,7 @@ theorem candidate_total_correct :
                 exact hf_at k hk_lt
               have hv4_lane0 : (s9.getVReg 4#5).1 = acc0 + f (BitVec.ofNat 64 k) := by
                 rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
-                simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', show 0 < vlNow by omega, hs6_v4, hv3_0]
+                simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', show 0 < vlNow by omega, hs6_vr4, hv3_0]
               cases chunks' with
               | zero =>
                 -- Last chunk: rem ∈ {{1, 2}}, rem - vlNow = 0, branch NOT taken!
@@ -672,7 +672,7 @@ theorem candidate_total_correct :
                 · have hvl_eq1 : vlNow = 1 := by omega
                   have hv4_lane1 : (s9.getVReg 4#5).2 = acc1 := by
                     rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
-                    simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq1, Nat.lt_irrefl, ↓reduceIte, hs6_v4]
+                    simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq1, Nat.lt_irrefl, ↓reduceIte, hs6_vr4]
                   refine ⟨9, s9, acc0 + f (BitVec.ofNat 64 k), acc1, hrun9, hpc_exit,
                     by rw [hcd9', hcd8], by simp [hr9, hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, hx1],
                     by exact Prod.ext hv4_lane0 hv4_lane1, ?_, ?_⟩
@@ -694,7 +694,7 @@ theorem candidate_total_correct :
                     exact hf_at (k + 1) hk1_lt
                   have hv4_lane1 : (s9.getVReg 4#5).2 = acc1 + f (BitVec.ofNat 64 (k + 1)) := by
                     rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
-                    simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hs6_v4, hv3_1]
+                    simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hs6_vr4, hv3_1]
                   refine ⟨9, s9, acc0 + f (BitVec.ofNat 64 k), acc1 + f (BitVec.ofNat 64 (k + 1)), hrun9, hpc_exit,
                     by rw [hcd9', hcd8], by simp [hr9, hr8, hr7, hr6, hr5, hr4, hr3, hr2, hr1, hx1],
                     by exact Prod.ext hv4_lane0 hv4_lane1, ?_, ?_⟩
@@ -718,7 +718,7 @@ theorem candidate_total_correct :
                   exact hf_at (k + 1) hk1_lt
                 have hv4_lane1 : (s9.getVReg 4#5).2 = acc1 + f (BitVec.ofNat 64 (k + 1)) := by
                   rw [hv9s 4#5, hv8s 4#5, hv7s 4#5]
-                  simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hs6_v4, hv3_1]
+                  simp only [↓reduceIte, hvl6, hvl5, hvl4, hvl3', hvl_eq2, show 1 < 2 by decide, hs6_vr4, hv3_1]
                 have hne_t : (s8.getReg .x11 != s8.getReg .x0) = true := by
                   rw [hs8_x11, MachineState.getReg_x0, bne_iff_ne]
                   intro hz
@@ -827,12 +827,12 @@ theorem candidate_total_correct :
             rw [hv5 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
             rw [hv4 1#5]; simp only [↓reduceIte, hvl3', show 0 < vl0 by omega, hsm3, hp3_x10]
             exact read_a_elem a b 0 (by omega) hsum_ab
-          have hp5_v2_0 : (p5.getVReg 2#5).1 = b[0]'(by omega) := by
+          have hp5_vr2_0 : (p5.getVReg 2#5).1 = b[0]'(by omega) := by
             rw [hv5 2#5]; simp only [↓reduceIte, hvl4, hvl3', show 0 < vl0 by omega, hm4', hsm3, hp4_x7]
             exact read_b_elem a b 0 hab_len (by omega) hsum_ab
-          have hp8_v4_0 : (p8.getVReg 4#5).1 = f (BitVec.ofNat 64 0) := by
+          have hp8_vr4_0 : (p8.getVReg 4#5).1 = f (BitVec.ofNat 64 0) := by
             rw [hv8 4#5, hv7 4#5, hv6 4#5]
-            simp only [↓reduceIte, hvl5, hvl4, hvl3', show 0 < vl0 by omega, hp5_v1_0, hp5_v2_0]
+            simp only [↓reduceIte, hvl5, hvl4, hvl3', show 0 < vl0 by omega, hp5_v1_0, hp5_vr2_0]
             exact hf_at 0 (by omega)
           -- Helper to conclude `denotePureValid` from `sf.getReg .x10 = sumRangeAux a.length 0 0#64 f`
           have hsem_of_x10 : ∀ sf : MachineState, sf.getReg .x10 = sumRangeAux a.length 0 0#64 f →
@@ -866,7 +866,7 @@ theorem candidate_total_correct :
             · rw [hcf, hp8_cost]
               refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [pureInputSize, hab_len, CostBound.eval, AxisBound.eval,
                 candidateCostBound, ceilDiv, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv] <;> omega
-            · rw [hx10f, hp8_vl, hp8_v4_0]
+            · rw [hx10f, hp8_vl, hp8_vr4_0]
               by_cases h1 : a.length = 1
               · have hvl1 : vl0 = 1 := by omega
                 simp only [hvl1, ↓reduceIte, h1, sumRangeAux, BitVec.zero_add]
@@ -876,15 +876,15 @@ theorem candidate_total_correct :
                   rw [hv5 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
                   rw [hv4 1#5]; simp only [↓reduceIte, hvl3', hvl2, show 1 < 2 by decide, hsm3, hp3_x10]
                   rw [ptr_add8_word 0 (by unfold MAX_ARRAY_LEN; omega)]; exact read_a_elem a b 1 (by omega) hsum_ab
-                have hp5_v2_1 : (p5.getVReg 2#5).2 = b[1]'(by omega) := by
+                have hp5_vr2_1 : (p5.getVReg 2#5).2 = b[1]'(by omega) := by
                   rw [hv5 2#5]; simp only [↓reduceIte, hvl4, hvl3', hvl2, show 1 < 2 by decide, hm4', hsm3, hp4_x7]
                   rw [ptr_add8_word (a.length + 0) (by omega), Nat.add_zero]
                   exact read_b_elem a b 1 hab_len (by omega) hsum_ab
-                have hp8_v4_1 : (p8.getVReg 4#5).2 = f (BitVec.ofNat 64 1) := by
+                have hp8_vr4_1 : (p8.getVReg 4#5).2 = f (BitVec.ofNat 64 1) := by
                   rw [hv8 4#5, hv7 4#5, hv6 4#5]
-                  simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl2, show 1 < 2 by decide, hp5_v1_1, hp5_v2_1]
+                  simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl2, show 1 < 2 by decide, hp5_v1_1, hp5_vr2_1]
                   exact hf_at 1 (by omega)
-                simp only [hvl2, show (2 : Nat) ≠ 1 by decide, ↓reduceIte, hp8_v4_1, h2, sumRangeAux, BitVec.zero_add]
+                simp only [hvl2, show (2 : Nat) ≠ 1 by decide, ↓reduceIte, hp8_vr4_1, h2, sumRangeAux, BitVec.zero_add]
           · -- General path: n >= 3 (enters vector loop, then restores vl=2 at w17 and reduces at w18..21!)
             have hge3 : 3 ≤ a.length := by omega
             have hvl2 : vl0 = 2 := by omega
@@ -892,13 +892,13 @@ theorem candidate_total_correct :
               rw [hv5 1#5]; simp only [show (1#5 : BitVec 5) ≠ 2#5 by decide, ↓reduceIte]
               rw [hv4 1#5]; simp only [↓reduceIte, hvl3', hvl2, show 1 < 2 by decide, hsm3, hp3_x10]
               rw [ptr_add8_word 0 (by unfold MAX_ARRAY_LEN; omega)]; exact read_a_elem a b 1 (by omega) hsum_ab
-            have hp5_v2_1 : (p5.getVReg 2#5).2 = b[1]'(by omega) := by
+            have hp5_vr2_1 : (p5.getVReg 2#5).2 = b[1]'(by omega) := by
               rw [hv5 2#5]; simp only [↓reduceIte, hvl4, hvl3', hvl2, show 1 < 2 by decide, hm4', hsm3, hp4_x7]
               rw [ptr_add8_word (a.length + 0) (by omega), Nat.add_zero]
               exact read_b_elem a b 1 hab_len (by omega) hsum_ab
-            have hp8_v4_1 : (p8.getVReg 4#5).2 = f (BitVec.ofNat 64 1) := by
+            have hp8_vr4_1 : (p8.getVReg 4#5).2 = f (BitVec.ofNat 64 1) := by
               rw [hv8 4#5, hv7 4#5, hv6 4#5]
-              simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl2, show 1 < 2 by decide, hp5_v1_1, hp5_v2_1]
+              simp only [↓reduceIte, hvl5, hvl4, hvl3', hvl2, show 1 < 2 by decide, hp5_v1_1, hp5_vr2_1]
               exact hf_at 1 (by omega)
             have heq_f : (p7.getReg .x11 == p7.getReg .x0) = false := by
               rw [hp7_x11, hvl2, MachineState.getReg_x0]
@@ -918,7 +918,7 @@ theorem candidate_total_correct :
                 (by simp only [hr8, hr7, hr6, hr5, hr4, hr3, reduceCtorEq, ↓reduceIte, hp2_x10])
                 (by simp only [hr8, hr7, hr6, hr5, hr4, hr3, reduceCtorEq, ↓reduceIte, hp2_x7])
                 (by rw [hr8, hp7_x11, hvl2])
-                (Prod.ext hp8_v4_0 hp8_v4_1)
+                (Prod.ext hp8_vr4_0 hp8_vr4_1)
             -- w17: vsetvli x5, x0, e64,m1,tu,mu -> vl = 2
             obtain ⟨sv, hsv, hsv_pc', hsv_cd', _, hsv_c, hsv_r, hsv_v, hsv_vl, hsv_vt, hsv_vill⟩ :=
               mk_step_vsetvli (by decide)

@@ -1562,5 +1562,17 @@ fn wasm_canonical_handler_abi_dispatches_exact_arity_and_mode() {
         .unwrap();
     assert_eq!(rej.status, (-1i64) as u64);
 
+    // Overflowing handler cmd values (`u32::MAX as u64` -> `u32::MAX + 1`, and `u64::MAX`)
+    // MUST be rejected fail-closed with FrameBoundsExceeded before reaching the guest!
+    for overflow_cmd in [u32::MAX as u64, u64::MAX] {
+        let err = runner
+            .call_canonical_machine_step(&step1.post_state_words, overflow_cmd, &[], 0)
+            .expect_err("overflowing canonical handler cmd must be rejected");
+        assert!(
+            matches!(err, WasmRunnerError::FrameBoundsExceeded(ref msg) if msg.contains("overflows u32 frame mode")),
+            "expected FrameBoundsExceeded for cmd={overflow_cmd}, got: {err:?}"
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

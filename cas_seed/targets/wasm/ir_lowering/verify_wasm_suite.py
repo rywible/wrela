@@ -80,10 +80,10 @@ EXPECTED_WRELA_IR_SPECLIB_SHA256 = (
 
 # Pinned canonical BehaviorIds shared identically between RV64IM and wasm_int receipts
 EXPECTED_BEHAVIOR_IDS: Dict[str, str] = {
-    "search_argmin": "2ab94ddad48acd63c14923bcff3a39252ffd8ff1930431cae66cf5c63fea5673",
-    "funded_ledger": "c4ab23d5fe0c6901e291c174a6d4e0d359aa93386c487682898887c3fa0701f9",
-    "seats_bitset": "1948965dd4b0a5f1ce1928af629ba116e948de26fd7a5bfba7704dce8cc3a360",
-    "seats_sorted_set": "1948965dd4b0a5f1ce1928af629ba116e948de26fd7a5bfba7704dce8cc3a360",
+    "search_argmin": "28a9b4df6e34cbf20e31daa230ee1f1fd456cb7b08e03992b763725dca4994eb",
+    "funded_ledger": "25370676b302e481544baf1c680a25e6718ee6fb0cbad123cac8e442f4a5c397",
+    "seats_bitset": "4badbf53c34ce4ce529cdd6d2ed67b9e2668ad1d1d509ff279f88646e90ef7fd",
+    "seats_sorted_set": "4badbf53c34ce4ce529cdd6d2ed67b9e2668ad1d1d509ff279f88646e90ef7fd",
 }
 
 EXPECTED_WASM_TARGET_MODULES = [

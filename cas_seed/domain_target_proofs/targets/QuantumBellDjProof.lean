@@ -9,7 +9,7 @@
 -/
 import WrelaTargets.Isa.Quantum
 
-namespace WrelaV4V5.QuantumBellDj
+namespace WrelaDomainTargets.QuantumBellDj
 
 open WrelaTargets.Isa.Quantum
 
@@ -86,4 +86,4 @@ theorem quantum_no_cloning_verified :
    fun circ anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp =>
      no_cloning_circuit circ anc j₀ j₁ jP c₀ c₁ cP hcP hjP h0 h1 hp⟩
 
-end WrelaV4V5.QuantumBellDj
+end WrelaDomainTargets.QuantumBellDj

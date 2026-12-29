@@ -86,7 +86,7 @@ fn load_spec_for_checkpoint(
 
     for field in fields {
         let is_secret = checked
-            .v3_meta
+            .spec_meta
             .secret_fields
             .iter()
             .any(|s| s == &field.name)

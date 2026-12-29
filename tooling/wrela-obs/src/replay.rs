@@ -28,7 +28,7 @@ use wrela_spec::{BehaviorId, CheckedSpec, Digest, Hasher, LoweredSpec, TopItem, 
 use crate::storage::{TelemetryLayout, is_redacted_marker};
 
 /// Domain separator for deterministic `wrela obs replay` execution digests.
-pub const REPLAY_TRACE_DOMAIN: &str = "wrela.obs.replay.v1";
+pub const REPLAY_TRACE_DOMAIN: &str = "wrela.obs.replay";
 
 /// Hard upper bound on `ReplaySlice::steps` for DST replay fallback to prevent DoS loops
 /// on crafted replay slices.
@@ -1640,7 +1640,7 @@ fn set_json_verified(val: JsonValue, verified: bool) -> JsonValue {
 
 fn derive_fallback_entropy_seed(slice_digest: Digest, behavior_id: BehaviorId) -> u64 {
     let mut h = Hasher::new();
-    h.update_domain("wrela.obs.replay.seed.v1");
+    h.update_domain("wrela.obs.replay.seed");
     h.update_len_prefixed(slice_digest.as_bytes());
     h.update_len_prefixed(behavior_id.as_bytes());
     let dig = h.finalize();

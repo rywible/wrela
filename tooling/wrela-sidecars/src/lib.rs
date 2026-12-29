@@ -30,8 +30,8 @@ pub use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
 pub use adapters::{
     AdapterReceipt, AdapterRegistry, ExternAdapter, LoopbackTcpAdapter, MAX_ACKED_DELIVERIES_RING,
     PostgresAdapter, RabbitMqAdapter, encode_amqp_basic_ack_frame, encode_amqp_basic_nack_frame,
-    encode_amqp_basic_publish_frame, encode_amqp_protocol_header, encode_pg_v3_simple_query,
-    encode_pg_v3_startup_message, encode_pg_v3_terminate,
+    encode_amqp_basic_publish_frame, encode_amqp_protocol_header, encode_pgwire_simple_query,
+    encode_pgwire_startup_message, encode_pgwire_terminate,
 };
 pub use domain::{
     PersistedShadowState, SecretScrubber, ShadowStateFile, SidecarInputSource,

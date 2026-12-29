@@ -6,7 +6,7 @@
 -/
 import WrelaTargets.Domains.PopulationCrn
 
-namespace WrelaV4V5.Cheats.CrnNonConserving
+namespace WrelaDomainTargets.Cheats.CrnNonConserving
 
 open WrelaTargets.Domains.PopulationCrn
 
@@ -27,4 +27,4 @@ theorem cheat_crn_nonconserving_mass_preserved :
   simp only [bagSum, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at h
   omega
 
-end WrelaV4V5.Cheats.CrnNonConserving
+end WrelaDomainTargets.Cheats.CrnNonConserving

@@ -1,4 +1,4 @@
-# Wrela v4 Core #4 specification: multiparty buyer/seller/escrow session protocol.
+# Wrela Core #4 specification: multiparty buyer/seller/escrow session protocol.
 # Demonstrates `protocol` surface sugar desugaring directly into a stateful machine
 # with `state durable phase : EscrowPhase`, role-guarded transitions, fund conservation,
 # and non-tautological progress/liveness invariants.

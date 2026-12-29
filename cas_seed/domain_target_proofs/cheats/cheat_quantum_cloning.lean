@@ -6,7 +6,7 @@
 -/
 import WrelaTargets.Isa.Quantum
 
-namespace WrelaV4V5.Cheats.QuantumCloning
+namespace WrelaDomainTargets.Cheats.QuantumCloning
 
 open WrelaTargets.Isa.Quantum
 
@@ -19,4 +19,4 @@ theorem cheat_quantum_cloning_succeeds :
     (applyCircuit cheatCloneCircuit (tensor2 ketPlus ket0) ⟨0, by decide⟩).eqv (tensor2 ketPlus ketPlus ⟨0, by decide⟩) := by
   exact ⟨by decide, by decide, by decide⟩
 
-end WrelaV4V5.Cheats.QuantumCloning
+end WrelaDomainTargets.Cheats.QuantumCloning

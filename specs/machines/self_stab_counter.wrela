@@ -1,4 +1,4 @@
-# Wrela v4 Core #4 specification: self-stabilizing counter machine.
+# Wrela Core #4 specification: self-stabilizing counter machine.
 # Uses `recover within 2 steps` so that from ANY arbitrary corrupted state
 # (bit-flips, undervolting glitches, torn storage), repeated scrub steps deterministically
 # restore all consistency invariants within at most 2 transitions.

@@ -8,7 +8,7 @@
 -/
 import WrelaTargets.Isa.CheriRv64
 
-namespace WrelaV4V5.CheriCompartment
+namespace WrelaDomainTargets.CheriCompartment
 
 open WrelaCore.Isa.Rv64
 open WrelaTargets.Isa.CheriRv64
@@ -113,4 +113,4 @@ theorem cheri_oob_and_forged_rejected (s : CheriState) :
   · intro hseal
     exact cheri_sealed_deref_rejected s (.cload .x11 .x10 0#12) hseal
 
-end WrelaV4V5.CheriCompartment
+end WrelaDomainTargets.CheriCompartment

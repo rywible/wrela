@@ -911,6 +911,10 @@ fn live_tier1_65k_scaling_gate_both_targets() {
     let report = JsonValue::object(vec![
         ("runner", JsonValue::from("tier1_wrela_serve_core")),
         ("cas_verified_open", JsonValue::Bool(true)),
+        (
+            "receipt_provenance",
+            JsonValue::from("unit_test_synthetic_cas_fixture"),
+        ),
         ("rv64_profile", JsonValue::from("rv64im_bulk_64m")),
         ("wasm_profile", JsonValue::from("wasm_int")),
         ("map_growth_factor", JsonValue::Uint(256)),

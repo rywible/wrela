@@ -10,14 +10,14 @@
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.RelationsAndOwnership
 
-namespace WrelaV4V5.RleCodec
+namespace WrelaDomainTargets.RleCodec
 
 open WrelaCore.Semantics
 open WrelaCore.Isa.Rv64
 open WrelaCore.Constitution
 open WrelaCore.Core.RelationsAndOwnership
 
-/-- Exact 29-word RV64IM bounded-255 forward encoder matching `cas_seed/v4_v5_proofs/bins/rle_encode.bin`. -/
+/-- Exact 29-word RV64IM bounded-255 forward encoder matching `cas_seed/domain_target_proofs/bins/rle_encode.bin`. -/
 def rleEncodeWords : List InstWord :=
   [ 0x00059663#32, 0x00000513#32, 0x00008067#32, 0x00359593#32, 0x00b505b3#32
   , 0x00053283#32, 0x00100313#32, 0x00850393#32, 0x00080e13#32, 0x00000f13#32
@@ -26,7 +26,7 @@ def rleEncodeWords : List InstWord :=
   , 0x001f0f13#32, 0x000e8293#32, 0x00100313#32, 0x00838393#32, 0xfcb3e8e3#32
   , 0x006e3023#32, 0x005e3423#32, 0x001f0513#32, 0x00008067#32 ]
 
-/-- Exact 18-word RV64IM inverse decoder matching `cas_seed/v4_v5_proofs/bins/rle_decode.bin`. -/
+/-- Exact 18-word RV64IM inverse decoder matching `cas_seed/domain_target_proofs/bins/rle_decode.bin`. -/
 def rleDecodeWords : List InstWord :=
   [ 0x00359593#32, 0x00b505b3#32, 0x00050393#32, 0x00080e13#32, 0x00000f13#32
   , 0x02b3f663#32, 0x0003b283#32, 0x0083b303#32, 0x01038393#32, 0x00028c63#32
@@ -1487,4 +1487,4 @@ theorem rle_rv64_roundtrip_sound (bs : List UInt8) (hlen : bs.length ≤ 512) :
   rw [houtEnc]
   exact hrDec
 
-end WrelaV4V5.RleCodec
+end WrelaDomainTargets.RleCodec

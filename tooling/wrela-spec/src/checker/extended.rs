@@ -49,7 +49,7 @@ use super::{
 /// Upper bound on total lowered state words per machine / composition to prevent OOM allocations.
 const MAX_STATE_WORDS: usize = 65_536;
 
-/// Canonical hardware execution targets defined in `docs/V3_V4_GRAMMAR_SPEC.md` §3 / §6.5.
+/// Canonical hardware execution targets defined in `wrela/GRAMMAR.md` §3 / §6.5.
 pub const CANONICAL_TARGETS: &[&str] = &[
     "rv64im",
     "rv64im_zbb",
@@ -82,7 +82,7 @@ pub(super) struct ExtractedDeployBudgets {
 
 /// Deterministic symbol & memoization context shared across typechecking, linearity, secrecy,
 /// and stratification submodules (using `BTreeMap`/`BTreeSet` throughout for 100% determinism).
-pub(super) struct V3Context<'a> {
+pub(super) struct ExtContext<'a> {
     pub(super) file_level: u64,
     pub(super) same_file_specs: BTreeSet<String>,
     pub(super) structs: BTreeMap<String, &'a StructDecl>,
@@ -361,7 +361,7 @@ pub(super) fn validate_and_extract_deploy_meta(
     for b in &deploy.budgets {
         match b {
             BudgetClause::Steps { expr, span } => {
-                let lowered = lower_v3_budget_expr(expr, params, array_lens)?;
+                let lowered = lower_ext_budget_expr(expr, params, array_lens)?;
                 let min_eval = eval_budget_ast_min_u128(expr, params, array_lens, min_n)?;
                 if lowered.is_zero() || min_eval == 0 {
                     return Err(SpecError::InvalidDomain {
@@ -376,7 +376,7 @@ pub(super) fn validate_and_extract_deploy_meta(
                 explicit_step_ast = Some(expr.clone());
             }
             BudgetClause::DirSteps { expr, span, .. } => {
-                let lowered = lower_v3_budget_expr(expr, params, array_lens)?;
+                let lowered = lower_ext_budget_expr(expr, params, array_lens)?;
                 let min_eval = eval_budget_ast_min_u128(expr, params, array_lens, min_n)?;
                 if lowered.is_zero() || min_eval == 0 {
                     return Err(SpecError::InvalidDomain {
@@ -390,7 +390,7 @@ pub(super) fn validate_and_extract_deploy_meta(
                 }
             }
             BudgetClause::ExpectedSteps { expr, span } => {
-                let lowered = lower_v3_budget_expr(expr, params, array_lens)?;
+                let lowered = lower_ext_budget_expr(expr, params, array_lens)?;
                 let min_eval = eval_budget_ast_min_u128(expr, params, array_lens, min_n)?;
                 if lowered.is_zero() || min_eval == 0 {
                     return Err(SpecError::InvalidDomain {
@@ -455,16 +455,16 @@ fn validate_target_clause(target: &TargetClause) -> Result<(), SpecError> {
     validate_target_opts(&target.options)
 }
 
-/// Checks any v3/v4/v5 `SpecFile` with sibling/embedded `vocab` resolution, full expression
+/// Checks any extended `SpecFile` with sibling/embedded `vocab` resolution, full expression
 /// typechecking and name resolution, `Fixed<S>` enforcement, `extern`/`assume` enforcement,
 /// hardened linearity, secrecy, productivity, and stratification validation, plus lossless
 /// `LoweredExtendedSpec` lowering.
-pub(super) fn check_v3_file_with_dir(
+pub(super) fn check_ext_file_with_dir(
     file: &SpecFile,
     vocab_dir: Option<&Path>,
 ) -> Result<CheckOutput, SpecError> {
     let resolved_vocabs = resolve_vocabs_for_file(file, vocab_dir)?;
-    check_v3_file_with_resolved_vocabs(file, &resolved_vocabs)
+    check_ext_file_with_resolved_vocabs(file, &resolved_vocabs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -531,14 +531,14 @@ fn register_vocab_into_maps<'a>(
     }
 }
 
-fn check_v3_file_with_resolved_vocabs(
+fn check_ext_file_with_resolved_vocabs(
     file: &SpecFile,
     resolved_vocabs: &ResolvedVocabs,
 ) -> Result<CheckOutput, SpecError> {
     let mut meta = ExtendedSpecMeta {
-        is_v3_plus: true,
-        has_v3_plus_behavior: file.has_v3_plus_behavior(),
-        has_v3_plus_deploy: file.has_v3_plus_deploy(),
+        is_extended: true,
+        has_extended_behavior: file.has_extended_behavior(),
+        has_extended_deploy: file.has_extended_deploy(),
         ..ExtendedSpecMeta::default()
     };
 
@@ -719,7 +719,7 @@ fn check_v3_file_with_resolved_vocabs(
         }
     }
 
-    let mut ctx = V3Context {
+    let mut ctx = ExtContext {
         file_level,
         same_file_specs,
         structs,
@@ -768,7 +768,7 @@ fn check_v3_file_with_resolved_vocabs(
                 push_unique(&mut meta.vocab_imports, &uv.name.node);
             }
             TopItem::Param(p) => {
-                validate_type_expr_v3(&p.ty, &ctx.top_params, &ctx, false)?;
+                validate_type_expr_ext(&p.ty, &ctx.top_params, &ctx, false)?;
                 check_stratification_expr(&p.expr, &ctx.top_params, &ctx.top_var_types, &ctx)?;
                 typecheck_param_decl(p, &ctx.top_params, &ctx)?;
                 if let Some(v) = eval_param_u64(p, &ctx.top_params) {
@@ -778,13 +778,13 @@ fn check_v3_file_with_resolved_vocabs(
                     .insert(p.name.node.clone(), p.ty.node.clone());
             }
             TopItem::Struct(st) => {
-                validate_struct_decl_v3(st, &ctx.top_params, &ctx)?;
+                validate_struct_decl_ext(st, &ctx.top_params, &ctx)?;
                 typecheck_struct_decl(st, &ctx.top_params, &ctx)?;
             }
             TopItem::Enum(en) => {
                 for v in &en.variants {
                     for pt in &v.payload_types {
-                        validate_type_expr_v3(pt, &ctx.top_params, &ctx, false)?;
+                        validate_type_expr_ext(pt, &ctx.top_params, &ctx, false)?;
                         if contains_linear_type(&pt.node, &ctx) {
                             return Err(SpecError::Type {
                                 span: pt.span,
@@ -799,13 +799,13 @@ fn check_v3_file_with_resolved_vocabs(
                 typecheck_enum_decl(en, &ctx.top_params, &ctx)?;
             }
             TopItem::Def(d) => {
-                validate_def_decl_v3(d, &ctx.top_params, &ctx.top_var_types, &ctx)?;
+                validate_def_decl_ext(d, &ctx.top_params, &ctx.top_var_types, &ctx)?;
                 typecheck_def_decl(d, &ctx.top_params, &ctx)?;
             }
             TopItem::Inductive(ind) => {
                 let mut local_var_types = ctx.top_var_types.clone();
                 for p in &ind.params {
-                    validate_type_expr_v3(&p.ty, &ctx.top_params, &ctx, false)?;
+                    validate_type_expr_ext(&p.ty, &ctx.top_params, &ctx, false)?;
                     local_var_types.insert(p.name.node.clone(), p.ty.node.clone());
                 }
                 for r in &ind.rules {
@@ -814,7 +814,7 @@ fn check_v3_file_with_resolved_vocabs(
                 typecheck_inductive_decl(ind, &ctx.top_params, &ctx)?;
             }
             TopItem::ExternPort(ep) => {
-                validate_extern_port_v3(ep, &ctx.top_params, &ctx.top_var_types, &ctx)?;
+                validate_extern_port_ext(ep, &ctx.top_params, &ctx.top_var_types, &ctx)?;
                 typecheck_extern_port(ep, &ctx.top_params, &ctx, &BTreeSet::new())?;
                 meta.extern_ports.push(extern_port_to_meta(ep));
             }
@@ -825,7 +825,7 @@ fn check_v3_file_with_resolved_vocabs(
                             push_unique(&mut meta.vocab_imports, &uv.name.node);
                         }
                         VocabItem::Param(p) => {
-                            validate_type_expr_v3(&p.ty, &ctx.top_params, &ctx, false)?;
+                            validate_type_expr_ext(&p.ty, &ctx.top_params, &ctx, false)?;
                             check_stratification_expr(
                                 &p.expr,
                                 &ctx.top_params,
@@ -839,12 +839,12 @@ fn check_v3_file_with_resolved_vocabs(
                                 .insert(p.name.node.clone(), p.ty.node.clone());
                         }
                         VocabItem::Struct(st) => {
-                            validate_struct_decl_v3(st, &ctx.top_params, &ctx)?;
+                            validate_struct_decl_ext(st, &ctx.top_params, &ctx)?;
                         }
                         VocabItem::Enum(en) => {
                             for v in &en.variants {
                                 for pt in &v.payload_types {
-                                    validate_type_expr_v3(pt, &ctx.top_params, &ctx, false)?;
+                                    validate_type_expr_ext(pt, &ctx.top_params, &ctx, false)?;
                                     if contains_linear_type(&pt.node, &ctx) {
                                         return Err(SpecError::Type {
                                             span: pt.span,
@@ -858,12 +858,12 @@ fn check_v3_file_with_resolved_vocabs(
                             }
                         }
                         VocabItem::Def(d) => {
-                            validate_def_decl_v3(d, &ctx.top_params, &ctx.top_var_types, &ctx)?;
+                            validate_def_decl_ext(d, &ctx.top_params, &ctx.top_var_types, &ctx)?;
                         }
                         VocabItem::Inductive(ind) => {
                             let mut local_vt = ctx.top_var_types.clone();
                             for p in &ind.params {
-                                validate_type_expr_v3(&p.ty, &ctx.top_params, &ctx, false)?;
+                                validate_type_expr_ext(&p.ty, &ctx.top_params, &ctx, false)?;
                                 local_vt.insert(p.name.node.clone(), p.ty.node.clone());
                             }
                             for r in &ind.rules {
@@ -876,7 +876,12 @@ fn check_v3_file_with_resolved_vocabs(
                             }
                         }
                         VocabItem::ExternPort(ep) => {
-                            validate_extern_port_v3(ep, &ctx.top_params, &ctx.top_var_types, &ctx)?;
+                            validate_extern_port_ext(
+                                ep,
+                                &ctx.top_params,
+                                &ctx.top_var_types,
+                                &ctx,
+                            )?;
                             meta.extern_ports.push(extern_port_to_meta(ep));
                         }
                         VocabItem::Assume(a) => {
@@ -925,31 +930,31 @@ fn check_v3_file_with_resolved_vocabs(
     for item in &file.items {
         match item {
             TopItem::Pure(p) => {
-                validate_pure_v3(p, &ctx, &mut meta)?;
+                validate_pure_ext(p, &ctx, &mut meta)?;
                 pures.push(p);
             }
             TopItem::Machine(m) => {
-                validate_machine_v3(m, &ctx, &mut meta)?;
+                validate_machine_ext(m, &ctx, &mut meta)?;
                 machines.push(m);
             }
             TopItem::Stream(s) => {
-                validate_stream_v3(s, &ctx, &mut meta)?;
+                validate_stream_ext(s, &ctx, &mut meta)?;
                 streams.push(s);
             }
             TopItem::Relate(r) => {
-                validate_relate_v3(r, &ctx, &mut meta)?;
+                validate_relate_ext(r, &ctx, &mut meta)?;
                 relates.push(r);
             }
             TopItem::Protocol(pr) => {
-                validate_protocol_v3(pr, &ctx, &mut meta)?;
+                validate_protocol_ext(pr, &ctx, &mut meta)?;
                 protocols.push(pr);
             }
             TopItem::Compose(c) => {
-                validate_compose_v3(c, &machines_by_name, &ctx, &mut meta)?;
+                validate_compose_ext(c, &machines_by_name, &ctx, &mut meta)?;
                 composes.push(c);
             }
             TopItem::Crn(crn) => {
-                validate_crn_v3(crn, &ctx, &mut meta)?;
+                validate_crn_ext(crn, &ctx, &mut meta)?;
                 crns.push(crn);
             }
             TopItem::Hyperproperty(hp) => {
@@ -1003,7 +1008,7 @@ fn check_v3_file_with_resolved_vocabs(
     let mut validated_deploys: BTreeSet<&str> = BTreeSet::new();
 
     let mut result = if let Some(&comp) = composes.first() {
-        build_v3_compose_output(
+        build_ext_compose_output(
             comp,
             &machines,
             &deploy_map,
@@ -1016,37 +1021,37 @@ fn check_v3_file_with_resolved_vocabs(
         if deploy.is_some() {
             validated_deploys.insert(m.name.node.as_str());
         }
-        build_v3_machine_output(m, deploy, &ctx, meta)?
+        build_ext_machine_output(m, deploy, &ctx, meta)?
     } else if let Some(&s) = streams.first() {
         let deploy = deploy_map.get(s.name.node.as_str()).copied();
         if deploy.is_some() {
             validated_deploys.insert(s.name.node.as_str());
         }
-        build_v3_stream_output(s, deploy, &ctx, meta)?
+        build_ext_stream_output(s, deploy, &ctx, meta)?
     } else if let Some(&pr) = protocols.first() {
         let deploy = deploy_map.get(pr.name.node.as_str()).copied();
         if deploy.is_some() {
             validated_deploys.insert(pr.name.node.as_str());
         }
-        build_v3_protocol_output(pr, deploy, &ctx, meta)?
+        build_ext_protocol_output(pr, deploy, &ctx, meta)?
     } else if let Some(&crn) = crns.first() {
         let deploy = deploy_map.get(crn.name.node.as_str()).copied();
         if deploy.is_some() {
             validated_deploys.insert(crn.name.node.as_str());
         }
-        build_v3_crn_output(crn, deploy, &ctx, meta)?
+        build_ext_crn_output(crn, deploy, &ctx, meta)?
     } else if let Some(&r) = relates.first() {
         let deploy = deploy_map.get(r.name.node.as_str()).copied();
         if deploy.is_some() {
             validated_deploys.insert(r.name.node.as_str());
         }
-        build_v3_relate_output(r, deploy, &ctx, meta)?
+        build_ext_relate_output(r, deploy, &ctx, meta)?
     } else if let Some(&p) = pures.first() {
         let deploy = deploy_map.get(p.name.node.as_str()).copied();
         if deploy.is_some() {
             validated_deploys.insert(p.name.node.as_str());
         }
-        build_v3_pure_output(p, deploy, &ctx, meta)?
+        build_ext_pure_output(p, deploy, &ctx, meta)?
     } else if let Some(&vname) = vocab_names.first() {
         meta.spec_kind = ExtendedSpecKind::Vocab;
         non_executable_vocab_output(vname, meta)
@@ -1072,16 +1077,16 @@ fn check_v3_file_with_resolved_vocabs(
         &ctx,
     )?;
 
-    if result.v3_meta.spec_kind != ExtendedSpecKind::Vocab {
-        let (lowered_v3, deploy_budget_v3) = super::lower_ext::lower_v3_file_with_vocabs(
+    if result.spec_meta.spec_kind != ExtendedSpecKind::Vocab {
+        let (lowered_spec, deploy_budget) = super::lower_ext::lower_ext_file_with_vocabs(
             file,
             resolved_vocabs,
-            &result.v3_meta,
+            &result.spec_meta,
             &result.lowered,
             result.explicit_effect_budget,
         )?;
-        result.lowered_v3 = Some(lowered_v3);
-        result.deploy_budget_v3 = Some(deploy_budget_v3);
+        result.lowered_spec = Some(lowered_spec);
+        result.deploy_budget = Some(deploy_budget);
     }
 
     Ok(result)
@@ -1108,9 +1113,9 @@ fn non_executable_vocab_output(name: &str, meta: ExtendedSpecMeta) -> CheckOutpu
         explicit_step_budget: None,
         explicit_effect_budget: None,
         effective_max_hops: None,
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     }
 }
 
@@ -1155,7 +1160,7 @@ fn validate_remaining_deploys(
     relates: &[&RelateSpec],
     protocols: &[&ProtocolBlock],
     crns: &[&CrnSpec],
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     for (&target, &deploy) in deploy_map {
         if validated.contains(target) {
@@ -1208,7 +1213,7 @@ fn validate_remaining_deploys(
                 && let WithinStepsBound::Finite(ref expr) = ws.bound
                 && let Some(dep_b) = extracted.step_budget
             {
-                let within_b = lower_v3_budget_expr(expr, &local_params, &array_lens)?;
+                let within_b = lower_ext_budget_expr(expr, &local_params, &array_lens)?;
                 check_deploy_within_stream_bound(
                     &s.name.node,
                     dep_b,
@@ -1331,13 +1336,13 @@ fn extend_params(base: &HashMap<String, u64>, decls: &[ParamDecl]) -> HashMap<St
     local
 }
 
-fn validate_struct_decl_v3(
+fn validate_struct_decl_ext(
     st: &StructDecl,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     for f in &st.fields {
-        validate_type_expr_v3(&f.ty, params, ctx, st.is_linear)?;
+        validate_type_expr_ext(&f.ty, params, ctx, st.is_linear)?;
         if !st.is_linear && contains_linear_type(&f.ty.node, ctx) {
             return Err(SpecError::Type {
                 span: f.span,
@@ -1351,16 +1356,16 @@ fn validate_struct_decl_v3(
     Ok(())
 }
 
-fn validate_def_decl_v3(
+fn validate_def_decl_ext(
     d: &DefDecl,
     params: &HashMap<String, u64>,
     top_var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut local_vt = top_var_types.clone();
     let mut secret_params: HashSet<String> = ctx.all_machine_secret_states.clone();
     for p in &d.params {
-        validate_type_expr_v3(&p.ty, params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, params, ctx, false)?;
         local_vt.insert(p.name.node.clone(), p.ty.node.clone());
         if is_secret_type(&p.ty.node, ctx) {
             secret_params.insert(p.name.node.clone());
@@ -1369,7 +1374,7 @@ fn validate_def_decl_v3(
             secret_params.remove(&p.name.node);
         }
     }
-    validate_type_expr_v3(&d.ret_ty, params, ctx, false)?;
+    validate_type_expr_ext(&d.ret_ty, params, ctx, false)?;
 
     // Core #8 stratification inside def body.
     check_stratification_expr(&d.body, params, &local_vt, ctx)?;
@@ -1393,20 +1398,20 @@ fn validate_def_decl_v3(
     Ok(())
 }
 
-fn validate_extern_port_v3(
+fn validate_extern_port_ext(
     ep: &ExternPortDecl,
     params: &HashMap<String, u64>,
     var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     for eff in &ep.effects {
         for p in &eff.params {
-            validate_type_expr_v3(&p.ty, params, ctx, false)?;
+            validate_type_expr_ext(&p.ty, params, ctx, false)?;
         }
     }
     for ev in &ep.events {
         for p in &ev.params {
-            validate_type_expr_v3(&p.ty, params, ctx, false)?;
+            validate_type_expr_ext(&p.ty, params, ctx, false)?;
         }
     }
     for a in &ep.assumes {
@@ -1416,12 +1421,12 @@ fn validate_extern_port_v3(
 }
 
 // ---------------------------------------------------------------------------
-// Per-construct v3/v4/v5 validators
+// Per-construct extended validators
 // ---------------------------------------------------------------------------
 
-fn validate_pure_v3(
+fn validate_pure_ext(
     spec: &PureSpec,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
@@ -1430,7 +1435,7 @@ fn validate_pure_v3(
         push_unique(&mut meta.vocab_imports, &uv.name.node);
     }
     for p in &spec.params {
-        validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
         check_stratification_expr(&p.expr, &local_params, &var_types, ctx)?;
         if let Some(v) = eval_param_u64(p, &local_params) {
             local_params.insert(p.name.node.clone(), v);
@@ -1482,7 +1487,7 @@ fn validate_pure_v3(
     let mut u64_vars: HashSet<String> = HashSet::new();
 
     for inp in &spec.inputs {
-        validate_type_expr_v3(&inp.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&inp.ty, &local_params, ctx, false)?;
         var_types.insert(inp.name.node.clone(), inp.ty.node.clone());
         if is_linear_type(&inp.ty.node, ctx) {
             let base_key = canonical_stripped_type_key(&inp.ty.node);
@@ -1501,7 +1506,7 @@ fn validate_pure_v3(
         }
     }
     for out in &spec.outputs {
-        validate_type_expr_v3(&out.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&out.ty, &local_params, ctx, false)?;
         var_types.insert(out.name.node.clone(), out.ty.node.clone());
         if is_linear_type(&out.ty.node, ctx) {
             let base_key = canonical_stripped_type_key(&out.ty.node);
@@ -1571,15 +1576,15 @@ fn validate_pure_v3(
 
     let (array_lens, min_n, _) = collect_input_array_lens(&spec.inputs, &local_params);
     for b in &spec.budgets {
-        validate_inline_budget_v3(b, &local_params, &array_lens, min_n)?;
+        validate_inline_budget_ext(b, &local_params, &array_lens, min_n)?;
     }
 
     Ok(())
 }
 
-fn validate_machine_v3(
+fn validate_machine_ext(
     spec: &MachineSpec,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
@@ -1588,7 +1593,7 @@ fn validate_machine_v3(
         push_unique(&mut meta.vocab_imports, &uv.name.node);
     }
     for p in &spec.params {
-        validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
         check_stratification_expr(&p.expr, &local_params, &var_types, ctx)?;
         if let Some(v) = eval_param_u64(p, &local_params) {
             local_params.insert(p.name.node.clone(), v);
@@ -1609,7 +1614,7 @@ fn validate_machine_v3(
     let mut linear_states: BTreeMap<String, (bool, Span)> = BTreeMap::new();
     let mut state_array_lens: HashMap<String, (u64, u64)> = HashMap::new();
     for st in &spec.states {
-        validate_type_expr_v3(&st.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&st.ty, &local_params, ctx, false)?;
         if let Some(ref init) = st.init {
             check_stratification_expr(init, &local_params, &var_types, ctx)?;
         }
@@ -1632,7 +1637,7 @@ fn validate_machine_v3(
     for eff in &spec.effects {
         let mut secs = Vec::with_capacity(eff.params.len());
         for p in &eff.params {
-            validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+            validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
             secs.push(is_secret_type(&p.ty.node, ctx));
             if is_linear_type(&p.ty.node, ctx)
                 && let TypeExpr::Named(n) = p.ty.node.strip_grade()
@@ -1656,7 +1661,7 @@ fn validate_machine_v3(
     }
 
     for ep in &spec.extern_ports {
-        validate_extern_port_v3(ep, &local_params, &var_types, ctx)?;
+        validate_extern_port_ext(ep, &local_params, &var_types, ctx)?;
         for eff in &ep.effects {
             effect_param_secrecy.insert(
                 eff.name.node.clone(),
@@ -1727,7 +1732,7 @@ fn validate_machine_v3(
 
     let tainted_state_provenance = collect_machine_linear_state_provenance(&spec.handlers, ctx);
     for h in &spec.handlers {
-        validate_handler_v3(
+        validate_handler_ext(
             h,
             &local_params,
             &secret_states,
@@ -1742,14 +1747,14 @@ fn validate_machine_v3(
     }
 
     for b in &spec.budgets {
-        validate_inline_budget_v3(b, &local_params, &state_array_lens, 1)?;
+        validate_inline_budget_ext(b, &local_params, &state_array_lens, 1)?;
     }
 
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_handler_v3(
+fn validate_handler_ext(
     handler: &OnHandler,
     params: &HashMap<String, u64>,
     secret_states: &HashSet<String>,
@@ -1758,10 +1763,10 @@ fn validate_handler_v3(
     effect_param_secrecy: &HashMap<String, Vec<bool>>,
     reply_audiences: Option<&BTreeSet<String>>,
     var_types: &BTreeMap<String, TypeExpr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
-    validate_type_expr_v3(&handler.ok_type, params, ctx, false)?;
+    validate_type_expr_ext(&handler.ok_type, params, ctx, false)?;
     if is_linear_type(&handler.ok_type.node, ctx)
         && let TypeExpr::Named(n) = handler.ok_type.node.strip_grade()
     {
@@ -1778,7 +1783,7 @@ fn validate_handler_v3(
     let mut local_vt = var_types.clone();
 
     for p in &handler.params {
-        validate_type_expr_v3(&p.ty, params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, params, ctx, false)?;
         local_vt.insert(p.name.node.clone(), p.ty.node.clone());
         if is_linear_type(&p.ty.node, ctx) || contains_linear_type(&p.ty.node, ctx) {
             linear_env
@@ -1821,9 +1826,9 @@ fn validate_handler_v3(
     Ok(())
 }
 
-fn validate_stream_v3(
+fn validate_stream_ext(
     spec: &StreamSpec,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
@@ -1832,7 +1837,7 @@ fn validate_stream_v3(
         push_unique(&mut meta.vocab_imports, &uv.name.node);
     }
     for p in &spec.params {
-        validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
         check_stratification_expr(&p.expr, &local_params, &var_types, ctx)?;
         if let Some(v) = eval_param_u64(p, &local_params) {
             local_params.insert(p.name.node.clone(), v);
@@ -1844,7 +1849,7 @@ fn validate_stream_v3(
     let mut secret_states: HashSet<String> = HashSet::new();
     let mut linear_states: BTreeMap<String, (bool, Span)> = BTreeMap::new();
     for st in &spec.states {
-        validate_type_expr_v3(&st.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&st.ty, &local_params, ctx, false)?;
         if let Some(ref init) = st.init {
             check_stratification_expr(init, &local_params, &var_types, ctx)?;
         }
@@ -1864,7 +1869,7 @@ fn validate_stream_v3(
     let mut secret_vars: HashSet<String> = secret_states.clone();
     let mut min_input_opt: Option<u64> = None;
     for inp in &spec.inputs {
-        validate_type_expr_v3(&inp.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&inp.ty, &local_params, ctx, false)?;
         var_types.insert(inp.name.node.clone(), inp.ty.node.clone());
         if let Some((mn, mx)) = type_len_bounds(&inp.ty.node, &local_params) {
             array_lens.insert(inp.name.node.clone(), (mn, mx));
@@ -1896,7 +1901,7 @@ fn validate_stream_v3(
     let mut linear_outputs: HashMap<String, String> = HashMap::new();
     let mut public_outputs: HashSet<String> = HashSet::new();
     for out in &spec.outputs {
-        validate_type_expr_v3(&out.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&out.ty, &local_params, ctx, false)?;
         var_types.insert(out.name.node.clone(), out.ty.node.clone());
         output_names.insert(out.name.node.clone());
         let is_empty_ty = matches!(out.ty.node.strip_grade(), TypeExpr::Unit)
@@ -2026,7 +2031,7 @@ fn validate_stream_v3(
             });
         }
         WithinStepsBound::Finite(expr) => {
-            let lowered = lower_v3_budget_expr(expr, &local_params, &array_lens)?;
+            let lowered = lower_ext_budget_expr(expr, &local_params, &array_lens)?;
             let min_eval = eval_budget_ast_min_u128(expr, &local_params, &array_lens, min_n)?;
             if lowered.is_zero() || min_eval == 0 {
                 return Err(SpecError::NonProductiveStream {
@@ -2237,9 +2242,9 @@ fn validate_stream_v3(
     Ok(())
 }
 
-fn validate_relate_v3(
+fn validate_relate_ext(
     spec: &RelateSpec,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
@@ -2248,15 +2253,15 @@ fn validate_relate_v3(
         push_unique(&mut meta.vocab_imports, &uv.name.node);
     }
     for p in &spec.params {
-        validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
         check_stratification_expr(&p.expr, &local_params, &var_types, ctx)?;
         if let Some(v) = eval_param_u64(p, &local_params) {
             local_params.insert(p.name.node.clone(), v);
         }
         var_types.insert(p.name.node.clone(), p.ty.node.clone());
     }
-    validate_type_expr_v3(&spec.lhs.ty, &local_params, ctx, false)?;
-    validate_type_expr_v3(&spec.rhs.ty, &local_params, ctx, false)?;
+    validate_type_expr_ext(&spec.lhs.ty, &local_params, ctx, false)?;
+    validate_type_expr_ext(&spec.rhs.ty, &local_params, ctx, false)?;
     var_types.insert(spec.lhs.name.node.clone(), spec.lhs.ty.node.clone());
     var_types.insert(spec.rhs.name.node.clone(), spec.rhs.ty.node.clone());
     if spec.ensures.is_empty() {
@@ -2296,9 +2301,9 @@ fn validate_relate_v3(
     Ok(())
 }
 
-fn validate_protocol_v3(
+fn validate_protocol_ext(
     proto: &ProtocolBlock,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
@@ -2307,7 +2312,7 @@ fn validate_protocol_v3(
         push_unique(&mut meta.vocab_imports, &uv.name.node);
     }
     for p in &proto.params {
-        validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
         check_stratification_expr(&p.expr, &local_params, &var_types, ctx)?;
         if let Some(v) = eval_param_u64(p, &local_params) {
             local_params.insert(p.name.node.clone(), v);
@@ -2327,7 +2332,7 @@ fn validate_protocol_v3(
     let mut secret_states: HashSet<String> = HashSet::new();
     let mut linear_states: BTreeMap<String, (bool, Span)> = BTreeMap::new();
     for st in &proto.states {
-        validate_type_expr_v3(&st.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&st.ty, &local_params, ctx, false)?;
         if let Some(ref init) = st.init {
             check_stratification_expr(init, &local_params, &var_types, ctx)?;
         }
@@ -2343,7 +2348,7 @@ fn validate_protocol_v3(
     for eff in &proto.effects {
         let mut secs = Vec::with_capacity(eff.params.len());
         for p in &eff.params {
-            validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+            validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
             secs.push(is_secret_type(&p.ty.node, ctx));
         }
         effect_param_secrecy.insert(eff.name.node.clone(), secs);
@@ -2393,7 +2398,7 @@ fn validate_protocol_v3(
             body: body_with_whens,
             span: step.span,
         };
-        validate_handler_v3(
+        validate_handler_ext(
             &synth_handler,
             &local_params,
             &secret_states,
@@ -2409,10 +2414,10 @@ fn validate_protocol_v3(
     Ok(())
 }
 
-fn validate_compose_v3(
+fn validate_compose_ext(
     comp: &ComposeSpec,
     machines: &BTreeMap<String, &MachineSpec>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     for uv in &comp.vocab_uses {
@@ -2428,10 +2433,10 @@ fn validate_compose_v3(
         });
     }
     for ch in &comp.channels {
-        validate_type_expr_v3(&ch.elem_ty, &ctx.top_params, ctx, false)?;
+        validate_type_expr_ext(&ch.elem_ty, &ctx.top_params, ctx, false)?;
     }
     for nch in &comp.new_channels {
-        validate_type_expr_v3(&nch.elem_ty, &ctx.top_params, ctx, false)?;
+        validate_type_expr_ext(&nch.elem_ty, &ctx.top_params, ctx, false)?;
     }
     for sp in &comp.spawns {
         for a in &sp.args {
@@ -2462,7 +2467,7 @@ fn validate_compose_v3(
     }
     for eh in &comp.exposed_handlers {
         for p in &eh.params {
-            validate_type_expr_v3(&p.ty, &ctx.top_params, ctx, false)?;
+            validate_type_expr_ext(&p.ty, &ctx.top_params, ctx, false)?;
         }
     }
 
@@ -2475,7 +2480,7 @@ fn validate_compose_v3(
     for u in &comp.utilities {
         let mut u_vt = ctx.top_var_types.clone();
         for p in &u.params {
-            validate_type_expr_v3(&p.ty, &ctx.top_params, ctx, false)?;
+            validate_type_expr_ext(&p.ty, &ctx.top_params, ctx, false)?;
             u_vt.insert(p.name.node.clone(), p.ty.node.clone());
         }
         check_stratification_expr(&u.expr, &ctx.top_params, &u_vt, ctx)?;
@@ -2503,14 +2508,14 @@ fn validate_compose_v3(
     }
     let empty_arrs = HashMap::new();
     for b in &comp.budgets {
-        validate_inline_budget_v3(b, &ctx.top_params, &empty_arrs, 1)?;
+        validate_inline_budget_ext(b, &ctx.top_params, &empty_arrs, 1)?;
     }
     Ok(())
 }
 
-fn validate_crn_v3(
+fn validate_crn_ext(
     crn: &CrnSpec,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
 ) -> Result<(), SpecError> {
     let mut local_params = ctx.top_params.clone();
@@ -2519,7 +2524,7 @@ fn validate_crn_v3(
         push_unique(&mut meta.vocab_imports, &uv.name.node);
     }
     for p in &crn.params {
-        validate_type_expr_v3(&p.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&p.ty, &local_params, ctx, false)?;
         check_stratification_expr(&p.expr, &local_params, &var_types, ctx)?;
         if let Some(v) = eval_param_u64(p, &local_params) {
             local_params.insert(p.name.node.clone(), v);
@@ -2535,7 +2540,7 @@ fn validate_crn_v3(
     let mut secret_states: HashSet<String> = HashSet::new();
     let mut linear_states: BTreeMap<String, (bool, Span)> = BTreeMap::new();
     for st in &crn.states {
-        validate_type_expr_v3(&st.ty, &local_params, ctx, false)?;
+        validate_type_expr_ext(&st.ty, &local_params, ctx, false)?;
         if let Some(ref init) = st.init {
             check_stratification_expr(init, &local_params, &var_types, ctx)?;
         }
@@ -2560,7 +2565,7 @@ fn validate_crn_v3(
     let empty_eff = HashMap::new();
     let empty_taint = BTreeSet::new();
     for h in &crn.handlers {
-        validate_handler_v3(
+        validate_handler_ext(
             h,
             &local_params,
             &secret_states,
@@ -2934,10 +2939,10 @@ pub(super) fn visit_child_exprs(
 // Type, Dim, Budget, and Compatible LoweredSpec Builders
 // ---------------------------------------------------------------------------
 
-pub(super) fn validate_type_expr_v3(
+pub(super) fn validate_type_expr_ext(
     ty: &Spanned<TypeExpr>,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     allow_linear_container: bool,
 ) -> Result<(), SpecError> {
     // §3.4: Validate `Spec<L>` stratification recursively (rejecting bare `Spec` at all levels
@@ -2946,7 +2951,7 @@ pub(super) fn validate_type_expr_v3(
 
     match &ty.node {
         TypeExpr::Graded { linear, inner, .. } => {
-            validate_type_expr_v3(inner, params, ctx, allow_linear_container || *linear)
+            validate_type_expr_ext(inner, params, ctx, allow_linear_container || *linear)
         }
         TypeExpr::Spec { .. } => Ok(()),
         TypeExpr::Named(name) => {
@@ -3026,7 +3031,7 @@ pub(super) fn validate_type_expr_v3(
                     message: "non-linear Array cannot contain a linear element type without outer 'linear' qualifier".to_string(),
                 });
             }
-            validate_type_expr_v3(elem, params, ctx, false)?;
+            validate_type_expr_ext(elem, params, ctx, false)?;
             let mn_opt = resolve_dim_opt(&min_len.node, params);
             let mx_opt = resolve_dim_opt(&max_len.node, params);
             if let Some(mx) = mx_opt
@@ -3082,8 +3087,8 @@ pub(super) fn validate_type_expr_v3(
                     message: "non-linear Map cannot contain a linear key or value type without outer 'linear' qualifier".to_string(),
                 });
             }
-            validate_type_expr_v3(key, params, ctx, false)?;
-            validate_type_expr_v3(val, params, ctx, false)
+            validate_type_expr_ext(key, params, ctx, false)?;
+            validate_type_expr_ext(val, params, ctx, false)
         }
         TypeExpr::Set { elem, .. }
         | TypeExpr::Option { inner: elem }
@@ -3095,7 +3100,7 @@ pub(super) fn validate_type_expr_v3(
                     message: "non-linear container cannot hold a linear type without outer 'linear' qualifier".to_string(),
                 });
             }
-            validate_type_expr_v3(elem, params, ctx, false)
+            validate_type_expr_ext(elem, params, ctx, false)
         }
         TypeExpr::Result { ok, err } => {
             if !allow_linear_container
@@ -3109,9 +3114,9 @@ pub(super) fn validate_type_expr_v3(
                     message: "non-linear Result type cannot hold a linear type without outer 'linear' qualifier".to_string(),
                 });
             }
-            validate_type_expr_v3(ok, params, ctx, false)?;
+            validate_type_expr_ext(ok, params, ctx, false)?;
             if let Some(e) = err {
-                validate_type_expr_v3(e, params, ctx, false)?;
+                validate_type_expr_ext(e, params, ctx, false)?;
             }
             Ok(())
         }
@@ -3119,7 +3124,7 @@ pub(super) fn validate_type_expr_v3(
     }
 }
 
-fn validate_inline_budget_v3(
+fn validate_inline_budget_ext(
     b: &BudgetClause,
     params: &HashMap<String, u64>,
     array_lens: &HashMap<String, (u64, u64)>,
@@ -3129,7 +3134,7 @@ fn validate_inline_budget_v3(
         BudgetClause::Steps { expr, span }
         | BudgetClause::DirSteps { expr, span, .. }
         | BudgetClause::ExpectedSteps { expr, span } => {
-            let lowered = lower_v3_budget_expr(expr, params, array_lens)?;
+            let lowered = lower_ext_budget_expr(expr, params, array_lens)?;
             let min_eval = eval_budget_ast_min_u128(expr, params, array_lens, min_n)?;
             if lowered.is_zero() || min_eval == 0 {
                 return Err(SpecError::InvalidDomain {
@@ -3434,7 +3439,7 @@ fn type_word_count(
     Ok(wc)
 }
 
-fn approx_v2_type(ty: &TypeExpr, params: &HashMap<String, u64>) -> Type {
+fn approx_base_type(ty: &TypeExpr, params: &HashMap<String, u64>) -> Type {
     match ty.strip_grade() {
         TypeExpr::Bool => Type::Bool,
         TypeExpr::Unit => Type::Unit,
@@ -3585,7 +3590,7 @@ fn eval_budget_ast_min_u128(
 /// Lowers a v3 budget AST into `BudgetExpr`, validating EVERY referenced array/param exists
 /// (closing §3.5 ghost `len(GHOST_ARRAY)`!) and returning `SpecError::InvalidDomain` on any
 /// arithmetic overflow (closing §3.5 `add_rat` overflow clamping!).
-pub(super) fn lower_v3_budget_expr(
+pub(super) fn lower_ext_budget_expr(
     expr: &BudgetExprAst,
     params: &HashMap<String, u64>,
     array_lens: &HashMap<String, (u64, u64)>,
@@ -3926,7 +3931,7 @@ fn extern_port_to_meta(ep: &ExternPortDecl) -> ExternPortMeta {
     }
 }
 
-fn apply_inline_v3_budgets(
+fn apply_inline_ext_budgets(
     budgets: &[BudgetClause],
     params: &HashMap<String, u64>,
     array_lens: &HashMap<String, (u64, u64)>,
@@ -3939,18 +3944,18 @@ fn apply_inline_v3_budgets(
     for b in budgets {
         match b {
             BudgetClause::Steps { expr, .. } => {
-                *step_budget = lower_v3_budget_expr(expr, params, array_lens)?;
+                *step_budget = lower_ext_budget_expr(expr, params, array_lens)?;
                 *explicit_step_budget = Some(expr.clone());
                 has_explicit_steps = true;
             }
             BudgetClause::DirSteps { expr, .. } => {
                 if !has_explicit_steps {
-                    *step_budget = lower_v3_budget_expr(expr, params, array_lens)?;
+                    *step_budget = lower_ext_budget_expr(expr, params, array_lens)?;
                     *explicit_step_budget = Some(expr.clone());
                 }
             }
             BudgetClause::ExpectedSteps { expr, .. } => {
-                let lowered = lower_v3_budget_expr(expr, params, array_lens)?;
+                let lowered = lower_ext_budget_expr(expr, params, array_lens)?;
                 meta.expected_steps_budget = Some(lowered);
                 if !has_explicit_steps {
                     *step_budget = lowered;
@@ -3981,7 +3986,7 @@ fn eval_state_init_words(
     ty: &TypeExpr,
     init: &Expr,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     wc: usize,
 ) -> Vec<u64> {
     let mut words = Vec::with_capacity(wc);
@@ -3998,7 +4003,7 @@ fn eval_init_into(
     ty: &TypeExpr,
     init: &Expr,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     out: &mut Vec<u64>,
 ) {
     match ty.strip_grade() {
@@ -4082,7 +4087,7 @@ fn eval_init_into(
 fn build_state_fields(
     states: &[StateDecl],
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     meta: &mut ExtendedSpecMeta,
     prefix: Option<&str>,
     base_word_offset: usize,
@@ -4124,7 +4129,7 @@ fn build_state_fields(
             durability: st.durability,
             offset,
             word_count: wc,
-            ty: approx_v2_type(&st.ty.node, params),
+            ty: approx_base_type(&st.ty.node, params),
             init_words,
             has_explicit_init: st.init.is_some(),
         });
@@ -4133,10 +4138,10 @@ fn build_state_fields(
     Ok((fields, offset - base_word_offset))
 }
 
-fn build_v3_pure_output(
+fn build_ext_pure_output(
     spec: &PureSpec,
     deploy: Option<&DeployBlock>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Pure;
@@ -4170,7 +4175,7 @@ fn build_v3_pure_output(
     let mut budget = DEFAULT_PURE_BUDGET;
     let mut explicit_step_budget = None;
     let mut explicit_effect_budget = None;
-    apply_inline_v3_budgets(
+    apply_inline_ext_budgets(
         &spec.budgets,
         &local_params,
         &array_lens,
@@ -4191,7 +4196,7 @@ fn build_v3_pure_output(
     }
 
     let out_first = &spec.outputs[0];
-    let out_ty = approx_v2_type(&out_first.ty.node, &local_params);
+    let out_ty = approx_base_type(&out_first.ty.node, &local_params);
     let out_is_array = type_len_bounds(&out_first.ty.node, &local_params).is_some();
 
     Ok(CheckOutput {
@@ -4217,16 +4222,16 @@ fn build_v3_pure_output(
         explicit_step_budget,
         explicit_effect_budget: None,
         effective_max_hops: None,
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
-fn build_v3_relate_output(
+fn build_ext_relate_output(
     spec: &RelateSpec,
     deploy: Option<&DeployBlock>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Relate;
@@ -4270,7 +4275,7 @@ fn build_v3_relate_output(
             scalar_names: Vec::new(),
             scalar_count: 0,
             output_name: spec.rhs.name.node.clone(),
-            output_type: approx_v2_type(&spec.rhs.ty.node, &local_params),
+            output_type: approx_base_type(&spec.rhs.ty.node, &local_params),
             out_words: 1,
             out_is_array: type_len_bounds(&spec.rhs.ty.node, &local_params).is_some(),
             requires: Vec::new(),
@@ -4281,16 +4286,16 @@ fn build_v3_relate_output(
         explicit_step_budget,
         explicit_effect_budget: None,
         effective_max_hops: None,
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
-fn build_v3_machine_output(
+fn build_ext_machine_output(
     spec: &MachineSpec,
     deploy: Option<&DeployBlock>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Machine;
@@ -4317,7 +4322,7 @@ fn build_v3_machine_output(
             cmd_id: i as u64,
             arg_count: h.params.len(),
             arg_names: h.params.iter().map(|p| p.name.node.clone()).collect(),
-            ok_type: approx_v2_type(&h.ok_type.node, &local_params),
+            ok_type: approx_base_type(&h.ok_type.node, &local_params),
         })
         .collect();
 
@@ -4331,7 +4336,7 @@ fn build_v3_machine_output(
     let mut budget = DEFAULT_MACHINE_BUDGET;
     let mut explicit_step_budget = None;
     let mut explicit_effect_budget = None;
-    apply_inline_v3_budgets(
+    apply_inline_ext_budgets(
         &spec.budgets,
         &local_params,
         &state_arrs,
@@ -4371,16 +4376,16 @@ fn build_v3_machine_output(
         explicit_step_budget,
         explicit_effect_budget,
         effective_max_hops: None,
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
-fn build_v3_stream_output(
+fn build_ext_stream_output(
     spec: &StreamSpec,
     deploy: Option<&DeployBlock>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Stream;
@@ -4425,7 +4430,7 @@ fn build_v3_stream_output(
         ok_type: spec
             .outputs
             .first()
-            .map_or(Type::Unit, |o| approx_v2_type(&o.ty.node, &local_params)),
+            .map_or(Type::Unit, |o| approx_base_type(&o.ty.node, &local_params)),
     };
 
     Ok(CheckOutput {
@@ -4444,16 +4449,16 @@ fn build_v3_stream_output(
         explicit_step_budget,
         explicit_effect_budget,
         effective_max_hops: None,
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
-fn build_v3_protocol_output(
+fn build_ext_protocol_output(
     proto: &ProtocolBlock,
     deploy: Option<&DeployBlock>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Protocol;
@@ -4480,7 +4485,7 @@ fn build_v3_protocol_output(
             cmd_id: i as u64,
             arg_count: s.params.len(),
             arg_names: s.params.iter().map(|p| p.name.node.clone()).collect(),
-            ok_type: approx_v2_type(&s.ok_type.node, &local_params),
+            ok_type: approx_base_type(&s.ok_type.node, &local_params),
         })
         .collect();
 
@@ -4515,16 +4520,16 @@ fn build_v3_protocol_output(
         explicit_step_budget,
         explicit_effect_budget,
         effective_max_hops: None,
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
 fn build_crn_population_fields(
     crn: &CrnSpec,
     params: &HashMap<String, u64>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(Vec<StateFieldMeta>, usize), SpecError> {
     let mut fields = Vec::with_capacity(crn.populations.len());
     let mut offset = 0usize;
@@ -4584,10 +4589,10 @@ fn build_crn_population_fields(
     Ok((fields, offset))
 }
 
-fn build_v3_crn_output(
+fn build_ext_crn_output(
     crn: &CrnSpec,
     deploy: Option<&DeployBlock>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     mut meta: ExtendedSpecMeta,
 ) -> Result<CheckOutput, SpecError> {
     meta.spec_kind = ExtendedSpecKind::Crn;
@@ -4612,7 +4617,7 @@ fn build_v3_crn_output(
             cmd_id: i as u64,
             arg_count: h.params.len(),
             arg_names: h.params.iter().map(|p| p.name.node.clone()).collect(),
-            ok_type: approx_v2_type(&h.ok_type.node, &local_params),
+            ok_type: approx_base_type(&h.ok_type.node, &local_params),
         })
         .collect();
 
@@ -4647,17 +4652,17 @@ fn build_v3_crn_output(
         explicit_step_budget,
         explicit_effect_budget,
         effective_max_hops: None,
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 
-fn build_v3_compose_output<'a>(
+fn build_ext_compose_output<'a>(
     comp: &'a ComposeSpec,
     machines: &[&'a MachineSpec],
     deploy_map: &BTreeMap<&'a str, &'a DeployBlock>,
-    ctx: &V3Context<'a>,
+    ctx: &ExtContext<'a>,
     mut meta: ExtendedSpecMeta,
     validated_deploys: &mut BTreeSet<&'a str>,
 ) -> Result<CheckOutput, SpecError> {
@@ -4758,7 +4763,7 @@ fn build_v3_compose_output<'a>(
         let mut child_explicit_steps = None;
         let mut child_explicit_effects = None;
         let mut child_meta = ExtendedSpecMeta::default();
-        apply_inline_v3_budgets(
+        apply_inline_ext_budgets(
             &m.budgets,
             &local_params,
             &empty_arrs,
@@ -4814,7 +4819,7 @@ fn build_v3_compose_output<'a>(
                     cmd_id: i as u64,
                     arg_count: h.params.len(),
                     arg_names: h.params.iter().map(|p| p.name.node.clone()).collect(),
-                    ok_type: approx_v2_type(&h.ok_type.node, &local_params),
+                    ok_type: approx_base_type(&h.ok_type.node, &local_params),
                 })
                 .collect(),
             max_effects: child_max_effects,
@@ -4834,7 +4839,7 @@ fn build_v3_compose_output<'a>(
                     m.handlers
                         .iter()
                         .find(|h| h.name.node == eh.dst_handler.node)
-                        .map(|h| approx_v2_type(&h.ok_type.node, &local_p))
+                        .map(|h| approx_base_type(&h.ok_type.node, &local_p))
                 })
                 .unwrap_or(Type::U64);
             HandlerMeta {
@@ -4879,7 +4884,7 @@ fn build_v3_compose_output<'a>(
     let mut explicit_step_budget = None;
     let mut explicit_effect_budget = None;
 
-    apply_inline_v3_budgets(
+    apply_inline_ext_budgets(
         &comp.budgets,
         &ctx.top_params,
         &empty_arrs,
@@ -4926,9 +4931,9 @@ fn build_v3_compose_output<'a>(
         explicit_step_budget,
         explicit_effect_budget,
         effective_max_hops: Some(effective_max_hops),
-        v3_meta: meta,
-        lowered_v3: None,
-        deploy_budget_v3: None,
+        spec_meta: meta,
+        lowered_spec: None,
+        deploy_budget: None,
     })
 }
 

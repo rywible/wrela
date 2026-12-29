@@ -6,7 +6,7 @@ kernels) + live QEMU end-to-end verification harness for Bridge-4B-V4-E2E
 Pure Python standard library only (zero external dependencies).
 Generates deterministic `prog.bin`, `cost.txt`, and zero-`sorry` `Solution.lean`
 for every v4 target matching the EXACT `Challenge.lean` emitted by
-`crates/wrela-spec/src/lean_emit.rs` (`emit_v3_challenge_lean`) against hardened
+`crates/wrela-spec/src/lean_emit.rs` (`emit_ext_challenge_lean`) against hardened
 `Wrela/Constitution/V3Semantics.lean` (Audit-J1/J2), then verifies:
   1. Source hygiene (zero sorry/admit/native_decide/bv_decide/Float/custom axioms/unsafe/partial/opaque).
   2. Live `wrela try-proof` (exact challenge/solution match, zero Lean warnings, strictly
@@ -472,7 +472,7 @@ use wrela_spec::{check_source, CostBound};
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() != 5 {
-        eprintln!("usage: emit_v3_helper <defaults.wrela> <spec.wrela> <prog.bin> <cost_csv>");
+        eprintln!("usage: emit_ext_helper <defaults.wrela> <spec.wrela> <prog.bin> <cost_csv>");
         std::process::exit(2);
     }
     let defaults = fs::read(&args[1]).expect("read defaults");
@@ -489,15 +489,15 @@ fn main() {
         std::process::exit(1);
     });
     let chal = checked
-        .emit_v3_challenge_lean(&words, &cost)
+        .emit_ext_challenge_lean(&words, &cost)
         .unwrap_or_else(|e| {
-            eprintln!("emit_v3_challenge_lean failed: {e}");
+            eprintln!("emit_ext_challenge_lean failed: {e}");
             std::process::exit(1);
         });
-    let spec_term = checked.emit_v3_spec_lean().expect("emit_v3_spec_lean");
+    let spec_term = checked.emit_ext_spec_lean().expect("emit_ext_spec_lean");
     let deploy_term = checked
-        .emit_v3_deploy_budget_lean()
-        .expect("emit_v3_deploy_budget_lean");
+        .emit_ext_deploy_budget_lean()
+        .expect("emit_ext_deploy_budget_lean");
     println!("<<<WRELA_SPEC_TERM>>>");
     println!("{spec_term}");
     println!("<<<WRELA_DEPLOY_TERM>>>");
@@ -510,12 +510,12 @@ fn main() {
 
 class WrelaSpecEmitter:
     """Compiles a tiny ephemeral Rust helper linked against `crates/wrela-spec` to emit
-    the EXACT `ExtSpec`, `DeployBudgetExtSpec`, and `Challenge.lean` from `emit_v3_challenge_lean`."""
+    the EXACT `ExtSpec`, `DeployBudgetExtSpec`, and `Challenge.lean` from `emit_ext_challenge_lean`."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
         self._tmp_dir = Path(tempfile.mkdtemp(prefix="wrela_v4e2e_emit_"))
-        self._bin_path = self._tmp_dir / "emit_v3_helper"
+        self._bin_path = self._tmp_dir / "emit_ext_helper"
         self._built = False
 
     def close(self) -> None:
@@ -524,7 +524,7 @@ class WrelaSpecEmitter:
     def _ensure_built(self) -> None:
         if self._built:
             return
-        src_rs = self._tmp_dir / "emit_v3_helper.rs"
+        src_rs = self._tmp_dir / "emit_ext_helper.rs"
         src_rs.write_text(_EMITTER_RS, encoding="utf-8")
 
         def _try_rustc(rlib_p: Path, deps_p: Path) -> subprocess.CompletedProcess[str]:
@@ -572,7 +572,7 @@ class WrelaSpecEmitter:
             raise RuntimeError(f"missing {rlib}")
         rproc = _try_rustc(rlib, deps_dir)
         if rproc.returncode != 0:
-            raise RuntimeError(f"rustc emit_v3_helper failed:\n{rproc.stdout}")
+            raise RuntimeError(f"rustc emit_ext_helper failed:\n{rproc.stdout}")
         self._built = True
 
     def emit(self, spec_path: Path, prog_bin: Path, cost_csv: str) -> Tuple[str, str, str]:
@@ -591,7 +591,7 @@ class WrelaSpecEmitter:
             text=True,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"emit_v3_helper failed on {spec_path}: {proc.stderr}")
+            raise RuntimeError(f"emit_ext_helper failed on {spec_path}: {proc.stderr}")
         out = proc.stdout
         m1 = out.index("<<<WRELA_SPEC_TERM>>>\n") + len("<<<WRELA_SPEC_TERM>>>\n")
         m2 = out.index("\n<<<WRELA_DEPLOY_TERM>>>\n")
@@ -879,7 +879,7 @@ def verify_comparator_6kernel(
         # 3. Run all 6/6 independent paranoid kernels in parallel inside hardened `bwrap`!
         shutil.copy2(REPO_ROOT / "lean-toolchain", cmp_dir / "lean-toolchain")
         shutil.copy2(REPO_ROOT / "lake-manifest.json", cmp_dir / "lake-manifest.json")
-        (cmp_dir / "lakefile.toml").write_text('name = "v4_e2e_cmp"\nversion = "0.1.0"\n', encoding="utf-8")
+        (cmp_dir / "lakefile.toml").write_text('name = "domains_e2e_cmp"\nversion = "0.1.0"\n', encoding="utf-8")
         cfg = {
             "challenge_module": "Challenge",
             "solution_module": "Solution",
@@ -6273,7 +6273,7 @@ private theorem packChunksLE_getElem_toNat (bs : List UInt8) (q : Nat) (hq : q <
       simp only [List.getElem_cons_succ, ih, hsh0, hshift 1, hshift 2, hshift 3,
                  hshift 4, hshift 5, hshift 6, hshift 7]
 
-private theorem decodeV3ValFromMemAux_bytes (m : Word → BitVec 8)
+private theorem decodeExtValFromMemAux_bytes (m : Word → BitVec 8)
     (bs : List UInt8) (hlen : bs.length ≤ 511)
     (h0 : readDword m OUT_BASE = BitVec.ofNat 64 bs.length)
     (hbytes : ∀ k (hk : k < bs.length), readByte m (OUT_BASE + BitVec.ofNat 64 (8 + k)) = (bs[k]'hk).toBitVec)
@@ -6421,7 +6421,7 @@ private theorem decMem_rleRun_gen (fuel : Nat) (m : Word → BitVec 8) (off : Na
       cases heq
       rfl)
 
-private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec 8)
+private theorem decodeExtValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec 8)
     (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256)
     (h0 : readDword m OUT_BASE = BitVec.ofNat 64 runs.length)
     (hruns : ∀ j (hj : j < runs.length),
@@ -6486,7 +6486,7 @@ private theorem decodeV3ValFromMemAux_runs_gen (fuel : Nat) (m : Word → BitVec
       dsimp only
       congr 1; congr 1; omega)
 
-private theorem decodeV3ValFromMemAux_runs (m : Word → BitVec 8)
+private theorem decodeExtValFromMemAux_runs (m : Word → BitVec 8)
     (runs : List (Nat × UInt8)) (hlen : runs.length ≤ 511) (hrb : ∀ r ∈ runs, r.1 < 256)
     (h0 : readDword m OUT_BASE = BitVec.ofNat 64 runs.length)
     (hruns : ∀ j (hj : j < runs.length),
@@ -6494,7 +6494,7 @@ private theorem decodeV3ValFromMemAux_runs (m : Word → BitVec 8)
       readDword m (OUT_BASE + BitVec.ofNat 64 (8 * (2 + 2 * j))) = BitVec.ofNat 64 (runs[j]'hj).2.toNat) :
     decodeExtValFromMemAux rleRelateSpec.structs [] OUT_BASE m EXT_OUT_MAX_WORDS EXT_TYPE_FUEL (.array (.named "RleRun") 0 511) 0 =
       some (runsToV3Val runs, 1 + 2 * runs.length) :=
-  decodeV3ValFromMemAux_runs_gen 29 m runs hlen hrb h0 hruns
+  decodeExtValFromMemAux_runs_gen 29 m runs hlen hrb h0 hruns
 
 private theorem decodeV3RelateOut_rle_enc (s' : MachineState) (runs : List (Nat × UInt8))
     (hx10 : s'.getReg .x10 = 0#64)
@@ -7337,7 +7337,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
     · rw [hcost6, hcost5, hcost4, hcost3, hcost2, hcost1, hcost0, candidateCostBound_eval]
       simp [CostVec.le]
     · exact decodeV3RelateOut_rle_enc s6 [] (by rw [hreg6, hreg5, if_t rfl])
-        (decodeV3ValFromMemAux_runs s6.mem [] (by decide) (fun _ h => by cases h)
+        (decodeExtValFromMemAux_runs s6.mem [] (by decide) (fun _ h => by cases h)
           (by rw [hmem6, hmem5, hmem4, readDword_writeDword_same]; rfl) (fun _ hj => by cases hj))
   | cons b0 rest0 =>
     have hne0 : (BitVec.ofNat 64 (b0 :: rest0).length != 0#64) = true := by
@@ -7476,7 +7476,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
         refine ⟨by omega, by omega, by omega, by omega⟩
       · rw [List.nil_append, hrunsEq] at hlenFin hrunsFin
         exact decodeV3RelateOut_rle_enc sFin runs hx10Fin
-          (decodeV3ValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
+          (decodeExtValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
             have e1 : 8 * (1 + 2 * j) = 8 + 16 * j := by omega
             have e2 : 8 * (2 + 2 * j) = 16 + 16 * j := by omega
             rw [e1, e2]; exact hrunsFin j hj))
@@ -7524,7 +7524,7 @@ private theorem rv64_encode_exec (bs : List UInt8) (runs : List (Nat × UInt8))
                 by have := hcostL.2.2.2; omega⟩
       · rw [hloopRuns] at hlenFin hrunsFin
         exact decodeV3RelateOut_rle_enc sFin runs hx10Fin
-          (decodeV3ValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
+          (decodeExtValFromMemAux_runs sFin.mem runs hrunsLen hrb hlenFin (fun j hj => by
             have e1 : 8 * (1 + 2 * j) = 8 + 16 * j := by omega
             have e2 : 8 * (2 + 2 * j) = 16 + 16 * j := by omega
             rw [e1, e2]; exact hrunsFin j hj))
@@ -8543,7 +8543,7 @@ private theorem rv64_decode_all (runs : List (Nat × UInt8))
       simp only [CostVec.le, CostVec.add_alu, CostVec.add_mem, CostVec.add_branch, CostVec.add_mulDiv]
       exact ⟨by omega, by omega, by omega, by omega⟩
     · exact decodeV3RelateOut_rle_dec sFin [] hx10Fin
-        (decodeV3ValFromMemAux_bytes sFin.mem [] (by decide)
+        (decodeExtValFromMemAux_bytes sFin.mem [] (by decide)
           (by rw [hmemD, readDword_writeDword_same]; rfl) (fun _ hk => by cases hk) (fun _ _ hk => by simp at hk))
   | cons hd tl =>
     have h39 : StepPC s6 (CODE_BASE + BitVec.ofNat 64 (4 * 40)) {{ branch := 1 }} := by
@@ -8658,7 +8658,7 @@ private theorem rv64_decode_all (runs : List (Nat × UInt8))
       · simp only [List.nil_append] at hlenFin hbytesFin hpadFin
         have hlenBs : (expandRuns (hd :: tl)).length ≤ 511 := by rw [expandRuns_length]; exact hexpLe
         exact decodeV3RelateOut_rle_dec sFin (expandRuns (hd :: tl)) hx10Fin
-          (decodeV3ValFromMemAux_bytes sFin.mem (expandRuns (hd :: tl)) hlenBs hlenFin hbytesFin
+          (decodeExtValFromMemAux_bytes sFin.mem (expandRuns (hd :: tl)) hlenBs hlenFin hbytesFin
             (fun k hk1 hk2 => hpadFin k hk1 (by omega)))
     · have hvtF : validTail 256 0 0 (hd :: tl) = false := Bool.eq_false_iff.mpr hvt
       simp only [hvtF, Bool.false_eq_true, ↓reduceIte] at hval ⊢
@@ -9140,7 +9140,7 @@ OPTICS_PIXEL_COST = LinearCost(0, 61, 0, 40, 0, 1, 0, 28)  # total = 130 <= 512
 
 def build_optics_pixel_words() -> List[int]:
     w: List[int] = [
-        # Phase 1 (PC 0..19): constants, ndotl = dot3(normal, light_dir), cosPos in x12
+        # Stage 1 (PC 0..19): constants, ndotl = dot3(normal, light_dir), cosPos in x12
         LUI(31, 16),              # 0:  x31 = 65536
         ADDI(30, 0, 625),         # 1:  x30 = 625
         SLLI(30, 30, 4),          # 2:  x30 = 10000
@@ -9162,7 +9162,7 @@ def build_optics_pixel_words() -> List[int]:
         ADDI(28, 28, -1),         # 18: 0 if neg else -1
         AND(12, 12, 28),          # 19: x12 = cosPos
 
-        # Phase 2 (PC 20..35): ndotv = dot3(normal, view_dir), mask_not_sil in x17
+        # Stage 2 (PC 20..35): ndotv = dot3(normal, view_dir), mask_not_sil in x17
         LD(28, 10, 48),           # 20: x28 = vx
         LD(29, 10, 56),           # 21: x29 = vy
         LD(11, 10, 64),           # 22: x11 = vz
@@ -9180,7 +9180,7 @@ def build_optics_pixel_words() -> List[int]:
         OR(28, 29, 28),           # 34: not_sil
         SUB(17, 0, 28),           # 35: x17 = -1 if not_sil else 0
 
-        # Phase 3 (PC 36..56): lambert_radiance -> x5,x6,x7 and OUT+24,32,40
+        # Stage 3 (PC 36..56): lambert_radiance -> x5,x6,x7 and OUT+24,32,40
         LD(5, 10, 120),           # 36: ar
         LD(28, 10, 96),           # 37: lr
         MUL(5, 5, 28),            # 38: ar*lr
@@ -9203,7 +9203,7 @@ def build_optics_pixel_words() -> List[int]:
         DIV(7, 7, 31),            # 55: x7 = rad.b
         SD(16, 7, 40),            # 56: OUT+40 = rad.b
 
-        # Phase 4 (PC 57..70): luminance -> x18 and OUT+8,80,88
+        # Stage 4 (PC 57..70): luminance -> x18 and OUT+8,80,88
         ADDI(28, 0, 1063),        # 57: 1063
         SLLI(28, 28, 1),          # 58: 2126
         MUL(5, 5, 28),            # 59: rad.r * 2126
@@ -9219,7 +9219,7 @@ def build_optics_pixel_words() -> List[int]:
         SD(16, 18, 80),           # 69: OUT+80 = lum_real.num
         SD(16, 31, 88),           # 70: OUT+88 = lum_real.den (65536)
 
-        # Phase 5 (PC 71..95): quantize_band + clamp -> x19
+        # Stage 5 (PC 71..95): quantize_band + clamp -> x19
         LD(14, 10, 160),          # 71: x14 = bc
         LD(28, 10, 168),          # 72: th0
         SLT(28, 18, 28),          # 73: lum < th0
@@ -9246,7 +9246,7 @@ def build_optics_pixel_words() -> List[int]:
         XORI(28, 28, 1),          # 94: raw_band >= bc
         SUB(19, 19, 28),          # 95: x19 = clamped_band
 
-        # Phase 6 (PC 96..110): temporal hysteresis -> x21 and OUT+0,72
+        # Stage 6 (PC 96..110): temporal hysteresis -> x21 and OUT+0,72
         LD(20, 10, 0),            # 96:  x20 = prev_band
         LD(28, 10, 8),            # 97:  x28 = prev_lum
         SUB(28, 18, 28),          # 98:  delta = lum - prev_lum
@@ -9263,7 +9263,7 @@ def build_optics_pixel_words() -> List[int]:
         SD(16, 21, 0),            # 109: OUT+0  = next prev_band
         SD(16, 21, 72),           # 110: OUT+72 = out band
 
-        # Phase 7 (PC 111..128): pixel = sil ? 0 : palette[band], frame_index+1, ret 0
+        # Stage 7 (PC 111..128): pixel = sil ? 0 : palette[band], frame_index+1, ret 0
         SLLI(28, 21, 4),          # 111: 16 * band
         SLLI(29, 21, 3),          # 112: 8 * band
         ADD(28, 28, 29),          # 113: 24 * band

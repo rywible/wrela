@@ -1,7 +1,7 @@
 /-
   ml_scorer/Solution.lean:
   Real 6-kernel-verified RV64IM binary and zero-`sorry` proof for `specs/v3/ml_scorer.wrela`
-  matching the EXACT `Challenge.lean` emitted by `crates/wrela-spec` (`emit_v3_challenge_lean`).
+  matching the EXACT `Challenge.lean` emitted by `crates/wrela-spec` (`emit_ext_challenge_lean`).
 
   Implements a 26-instruction RV64IM float-free quantized Fixed<1000> linear scorer with
   alternating weights (+60, -40), exact signed MUL/DIV scaling by 1000, clamping to [0, 1000],

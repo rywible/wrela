@@ -1,4 +1,4 @@
-# Wrela v3 Core #1 productive coinductive stream specification: DBSP running sum.
+# Wrela Core #1 productive coinductive stream specification: DBSP running sum.
 # Emits incremental keyed running-sum chunks with change-proportional step budget `len(delta)`
 # independent of total stream history length.
 

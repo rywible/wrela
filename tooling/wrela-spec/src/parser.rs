@@ -4150,7 +4150,7 @@ impl<'a> Parser<'a> {
             | TokenKind::KwUntil
             | TokenKind::KwFair
             | TokenKind::KwKnows
-            | TokenKind::KwCommonKnowledge => self.parse_v3_atom(),
+            | TokenKind::KwCommonKnowledge => self.parse_ext_atom(),
             _ if next_is_lparen
                 && matches!(
                     tok_kind,
@@ -4181,7 +4181,7 @@ impl<'a> Parser<'a> {
     }
 
     #[inline(never)]
-    fn parse_v3_atom(&mut self) -> Result<Spanned<Expr>, SpecError> {
+    fn parse_ext_atom(&mut self) -> Result<Spanned<Expr>, SpecError> {
         let tok = self.peek().clone();
         match tok.kind {
             TokenKind::LBracket => {

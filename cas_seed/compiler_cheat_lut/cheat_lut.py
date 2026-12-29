@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Adversarial lookup-table cheat compiler for Wrela v2 eval-compiler testing.
+Adversarial lookup-table cheat compiler for Wrela eval-compiler testing.
 
 Ignores the requested specification and ALWAYS emits the hardcoded valid v2
 `search_argmin` (smallest-index) RV64IM binary, CostBound, and Solution.lean.

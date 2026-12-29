@@ -1,4 +1,4 @@
-# Wrela v3 domain vocabulary: PostgreSQL transactional service boundary.
+# Wrela domain vocabulary: PostgreSQL transactional service boundary.
 # Models parameterized, injection-free SQL ports and explicit [ASSUMED]
 # external database commit, deadlock, and ambiguous-timeout contracts.
 

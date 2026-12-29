@@ -31,37 +31,37 @@ pub use ast::{
     WithinStepsBound, WithinStepsClause,
 };
 pub use audit::{
-    AuditZoom, CheckedSpec, canonicalize_behavior, canonicalize_deploy, canonicalize_deploy_v3,
-    compute_behavior_id, compute_behavior_id_v3, compute_compose_child_behavior_ids,
-    compute_compose_child_behavior_ids_with_vocabs, compute_deploy_id, compute_deploy_id_tlv,
-    compute_deploy_id_v3, deploy_wire_v2_prefix_info, render_english_audit,
+    AuditZoom, CheckedSpec, canonicalize_behavior, canonicalize_deploy, canonicalize_deploy_ext,
+    compute_behavior_id, compute_behavior_id_ext, compute_compose_child_behavior_ids,
+    compute_compose_child_behavior_ids_with_vocabs, compute_deploy_id, compute_deploy_id_ext,
+    compute_deploy_id_tlv, deploy_wire_base_prefix_info, render_english_audit,
     render_english_audit_zoomed,
 };
 pub use checker::{
     ArithOp, BudgetExpr, CANONICAL_TARGETS, CheckOutput, CmpOp, DEFAULT_COMPOSE_BUDGET,
-    DEFAULT_MACHINE_BUDGET, DEFAULT_MAX_HOPS, DEFAULT_PURE_BUDGET, DeployBudgetV3Spec,
+    DEFAULT_MACHINE_BUDGET, DEFAULT_MAX_HOPS, DEFAULT_PURE_BUDGET, DeployBudgetSpec,
     DeployOptimizeConfig, DeployTelemetryConfig, DeployTopologyConfig, EffectMeta,
     ExtendedSpecKind, ExtendedSpecMeta, ExternPortMeta, HandlerMeta, LoweredComposeSpec,
-    LoweredEmitDef, LoweredExposedEffect, LoweredExposedHandler, LoweredExtendedSpec,
-    LoweredHandlerDef, LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge,
-    LoweredSpec, LoweredStateUpdate, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule,
-    LoweredV3CrnSpec, LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl,
-    LoweredV3EnumDecl, LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort,
-    LoweredV3HandlerDef, LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec,
-    LoweredV3ParamDecl, LoweredV3ProtocolSpec, LoweredV3PureSpec, LoweredV3RecoverClause,
-    LoweredV3RelateSpec, LoweredV3Roundtrip, LoweredV3RouteEdge, LoweredV3Secrecy,
-    LoweredV3StateDecl, LoweredV3Stmt, LoweredV3StreamSpec, LoweredV3StructDecl, LoweredV3Type,
-    LoweredV3UnOp, LoweredV3VarDecl, MAX_ARRAY_LEN, MAX_BITSET_WIDTH, MAX_CHECK_DEPTH,
-    MAX_EFFECT_ARGS, MAX_EFFECTS, MAX_HANDLER_ARGS, MAX_HOPS_LIMIT, MAX_PURE_ABI_ARGS,
-    PureArrayMeta, StateFieldMeta, TiePolicy, Type, WExpr, WPred, ceil_div_u128,
-    ceil_div_u128_exact, check_file, check_file_with_dir, gcd_u128, lower_v3_file, nat_log2,
+    LoweredEmitDef, LoweredExposedEffect, LoweredExposedHandler, LoweredExtBinOp,
+    LoweredExtComposeSpec, LoweredExtCrnRule, LoweredExtCrnSpec, LoweredExtDefDecl,
+    LoweredExtDurability, LoweredExtEffectDecl, LoweredExtEnumDecl, LoweredExtExposedHandler,
+    LoweredExtExpr, LoweredExtExternPort, LoweredExtHandlerDef, LoweredExtHyperClause,
+    LoweredExtLValue, LoweredExtMachineSpec, LoweredExtParamDecl, LoweredExtProtocolSpec,
+    LoweredExtPureSpec, LoweredExtRecoverClause, LoweredExtRelateSpec, LoweredExtRoundtrip,
+    LoweredExtRouteEdge, LoweredExtSecrecy, LoweredExtStateDecl, LoweredExtStmt,
+    LoweredExtStreamSpec, LoweredExtStructDecl, LoweredExtType, LoweredExtUnOp, LoweredExtVarDecl,
+    LoweredExtendedSpec, LoweredHandlerDef, LoweredMachineSpec, LoweredPickDef, LoweredPureSpec,
+    LoweredRouteEdge, LoweredSpec, LoweredStateUpdate, MAX_ARRAY_LEN, MAX_BITSET_WIDTH,
+    MAX_CHECK_DEPTH, MAX_EFFECT_ARGS, MAX_EFFECTS, MAX_HANDLER_ARGS, MAX_HOPS_LIMIT,
+    MAX_PURE_ABI_ARGS, PureArrayMeta, StateFieldMeta, TiePolicy, Type, WExpr, WPred, ceil_div_u128,
+    ceil_div_u128_exact, check_file, check_file_with_dir, gcd_u128, lower_ext_file, nat_log2,
     target_wire_id,
 };
 pub use lean_emit::{
     AxisBound, BULK_64M_MAX_PROGRAM_WORDS, CHALLENGE_DEF_NAMES, CHALLENGE_THEOREM_NAMES, CostBound,
-    CostVec, LEAN_SPECIAL_CONSTS, MAX_PROGRAM_WORDS, MAX_V3_PROGRAM_WORDS, PERMITTED_AXIOMS,
-    STANDARD_16M_MAX_PROGRAM_WORDS, emit_challenge_lean, emit_v3_challenge_lean,
-    emit_v3_deploy_budget_lean, emit_v3_refute_challenge_lean, emit_v3_spec_lean,
+    CostVec, LEAN_SPECIAL_CONSTS, MAX_EXT_PROGRAM_WORDS, MAX_PROGRAM_WORDS, PERMITTED_AXIOMS,
+    STANDARD_16M_MAX_PROGRAM_WORDS, emit_challenge_lean, emit_ext_challenge_lean,
+    emit_ext_deploy_budget_lean, emit_ext_refute_challenge_lean, emit_ext_spec_lean,
     emit_wrela_spec_lean, encode_behavior_wire, encode_behavior_wire_tlv,
     encode_behavior_wire_tlv_with_vocabs, encode_cost_bound_wire, encode_deploy_wire,
     encode_spec_wire,
@@ -147,15 +147,15 @@ fn finish_check_with_dir(
     };
     let beh_wire = encode_behavior_wire_tlv_with_vocabs(
         &ast,
-        &checked.v3_meta,
+        &checked.spec_meta,
         child_bids,
         checked.effective_max_hops,
         &resolved_vocabs.external_vocabs,
     );
-    let behavior_id = compute_behavior_id_v3(defaults_bytes, &beh_wire);
+    let behavior_id = compute_behavior_id_ext(defaults_bytes, &beh_wire);
 
-    let canonical_deploy = if checked.v3_meta.is_v3_plus {
-        canonicalize_deploy_v3(
+    let canonical_deploy = if checked.spec_meta.is_extended {
+        canonicalize_deploy_ext(
             &ast,
             &checked.lowered,
             checked.explicit_step_budget.as_ref(),
@@ -163,10 +163,10 @@ fn finish_check_with_dir(
     } else {
         canonicalize_deploy(&checked.lowered, checked.explicit_step_budget.as_ref())
     };
-    let dep_wire = encode_deploy_wire(&ast, &checked.lowered, &checked.v3_meta);
-    let (prefix_len, is_v2_only) =
-        deploy_wire_v2_prefix_info(&ast, &checked.lowered, &checked.v3_meta);
-    let deploy_id = compute_deploy_id_tlv(behavior_id, &dep_wire, prefix_len, is_v2_only);
+    let dep_wire = encode_deploy_wire(&ast, &checked.lowered, &checked.spec_meta);
+    let (prefix_len, is_base_only) =
+        deploy_wire_base_prefix_info(&ast, &checked.lowered, &checked.spec_meta);
+    let deploy_id = compute_deploy_id_tlv(behavior_id, &dep_wire, prefix_len, is_base_only);
 
     let english_audit = render_english_audit(
         &ast,
@@ -183,9 +183,9 @@ fn finish_check_with_dir(
         canonical_deploy,
         english_audit,
         explicit_step_budget: checked.explicit_step_budget,
-        v3_meta: checked.v3_meta,
-        lowered_v3: checked.lowered_v3,
-        deploy_budget_v3: checked.deploy_budget_v3,
+        spec_meta: checked.spec_meta,
+        lowered_spec: checked.lowered_spec,
+        deploy_budget: checked.deploy_budget,
         external_vocabs: resolved_vocabs.external_vocabs,
         vocab_source_paths: resolved_vocabs.disk_source_paths,
     })

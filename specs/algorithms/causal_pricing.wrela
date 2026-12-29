@@ -1,4 +1,4 @@
-# Wrela v3 Core #7 specification: causal pricing with Pearl do-interventions.
+# Wrela Core #7 specification: causal pricing with Pearl do-interventions.
 # Proves downward-sloping interventional demand under `do(price = p)` and
 # twin-run counterfactual fairness across `protected_group` interventions.
 
@@ -46,7 +46,7 @@ deploy causal_pricing {
   budget steps <= 256
   target(rv64ima_zkr)
   critic causal_pricing_eval {
-    dataset = "held_out_v3_pricing_rct"
+    dataset = "held_out_pricing_rct"
     min_samples = 5000
     confidence >= 95 / 100
   }

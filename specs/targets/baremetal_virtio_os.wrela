@@ -1,4 +1,4 @@
-# Wrela v5+ specification: bare-metal privileged RV64 Sv39 + UART16550 + VirtIO-Blk kernel.
+# Wrela specification: bare-metal privileged RV64 Sv39 + UART16550 + VirtIO-Blk kernel.
 # Targets `qemu-system-riscv64 -machine virt` with formally verified W^X Sv39 page tables,
 # explicit PPN exclusion guards forbidding mapping kernel/MMIO/DMA physical frames,
 # live `tlb_clean` shootdown gating, mandatory `sfence_vma` and `fence_rw_rw` barriers,

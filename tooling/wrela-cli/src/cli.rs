@@ -516,13 +516,13 @@ pub fn verify_kernel_id_unchanged(root: &Path, expected: CoreKernelId) -> Result
 
 /// Fails closed when an extended behavioral spec has no executable lowering.
 pub fn reject_unlowered_behavior(checked: &CheckedSpec, subcommand: &str) -> Result<(), String> {
-    if checked.v3_meta.has_v3_plus_behavior
-        && (checked.lowered_v3.is_none() || checked.deploy_budget_v3.is_none())
+    if checked.spec_meta.has_extended_behavior
+        && (checked.lowered_spec.is_none() || checked.deploy_budget.is_none())
     {
         return Err(format!(
             "`wrela {subcommand}` cannot verify unlowered/vocab-only behavioral specification '{}' (kind={})",
             checked.name(),
-            crate::cmd_lifecycle::extended_spec_kind_str(checked.v3_meta.spec_kind)
+            crate::cmd_lifecycle::extended_spec_kind_str(checked.spec_meta.spec_kind)
         ));
     }
     Ok(())
@@ -531,11 +531,11 @@ pub fn reject_unlowered_behavior(checked: &CheckedSpec, subcommand: &str) -> Res
 /// Returns `true` iff `checked` explicitly authorizes RISC-V Zkr (`seed` CSR) hardware entropy
 /// instructions via a Zkr ISA profile (`target_isa` containing `"zkr"`).
 pub fn spec_allows_zkr(checked: &CheckedSpec) -> bool {
-    if !checked.v3_meta.has_v3_plus_behavior {
+    if !checked.spec_meta.has_extended_behavior {
         return false;
     }
     checked
-        .v3_meta
+        .spec_meta
         .target_isa
         .as_deref()
         .is_some_and(|isa| isa.to_ascii_lowercase().contains("zkr"))

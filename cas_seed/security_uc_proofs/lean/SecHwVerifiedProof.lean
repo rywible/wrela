@@ -1,6 +1,6 @@
 /-
   SecHwVerifiedProof.lean:
-  Standalone 6-kernel-verified proof suite for Wrela v4 Constitutional Hardware
+  Standalone 6-kernel-verified proof suite for Wrela Constitutional Hardware
   Security (`WrelaTargets.Domains.SecHw`):
     1. `sechw_slh_speculative_ni_verified`:
        Branching Speculative Load Hardening (SLH) speculative non-interference

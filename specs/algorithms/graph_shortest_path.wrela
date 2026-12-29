@@ -1,4 +1,4 @@
-# Wrela v4 Core #1 specification: inductive finite graph shortest-path predicate.
+# Wrela Core #1 specification: inductive finite graph shortest-path predicate.
 # Defines bounded-hop weighted reachability inductively over a flattened N x N adjacency matrix,
 # then specifies exact globally minimal shortest-path distance and hop witness.
 # Float-free: all weights and distances are exact unsigned 64-bit integers.

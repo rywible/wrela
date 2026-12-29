@@ -1049,19 +1049,19 @@ fn build_three_handler_rmq_pg_worker_words(
     a.emit(enc_sd(16, 14, 1048)); // inflight_msg = msg_id
     a.emit(enc_sd(16, 15, 1056)); // inflight_payload = payload
     // Effect 0: pg_begin(tag=0, delivery_tag, 0, 0)
-    a.emit(enc_addi(30, 0, TAG_V3_PG_BEGIN as i32));
+    a.emit(enc_addi(30, 0, TAG_EXT_PG_BEGIN as i32));
     a.emit(enc_sd(17, 30, 0));
     a.emit(enc_sd(17, 13, 8));
     a.emit(enc_sd(17, 0, 16));
     a.emit(enc_sd(17, 0, 24));
     // Effect 1: pg_upsert_if_absent(tag=1, delivery_tag, msg_id, payload)
-    a.emit(enc_addi(30, 0, TAG_V3_PG_UPSERT_IF_ABSENT as i32));
+    a.emit(enc_addi(30, 0, TAG_EXT_PG_UPSERT_IF_ABSENT as i32));
     a.emit(enc_sd(17, 30, 32));
     a.emit(enc_sd(17, 13, 40));
     a.emit(enc_sd(17, 14, 48));
     a.emit(enc_sd(17, 15, 56));
     // Effect 2: pg_commit(tag=2, delivery_tag, 0, 0)
-    a.emit(enc_addi(30, 0, TAG_V3_PG_COMMIT as i32));
+    a.emit(enc_addi(30, 0, TAG_EXT_PG_COMMIT as i32));
     a.emit(enc_sd(17, 30, 64));
     a.emit(enc_sd(17, 13, 72));
     a.emit(enc_sd(17, 0, 80));
@@ -1081,7 +1081,7 @@ fn build_three_handler_rmq_pg_worker_words(
     a.emit(enc_sll(28, 28, 14));
     a.emit(enc_and(29, 7, 28));
     a.beq(29, 0, "reject"); // require bit(processed_ids, msg_id)
-    a.emit(enc_addi(30, 0, TAG_V3_RMQ_ACK as i32));
+    a.emit(enc_addi(30, 0, TAG_EXT_RMQ_ACK as i32));
     a.emit(enc_sd(17, 30, 0));
     a.emit(enc_sd(17, 13, 8));
     a.emit(enc_sd(17, 0, 16));
@@ -1114,7 +1114,7 @@ fn build_three_handler_rmq_pg_worker_words(
     a.emit(enc_sd(31, 29, 520)); // write_count[msg] += 1
     a.emit(enc_sd(16, 0, 1032)); // has_inflight = false
     a.emit(enc_sd(16, 0, 1040)); // inflight_tag = 0
-    a.emit(enc_addi(30, 0, TAG_V3_RMQ_ACK as i32));
+    a.emit(enc_addi(30, 0, TAG_EXT_RMQ_ACK as i32));
     a.emit(enc_sd(17, 30, 0));
     a.emit(enc_sd(17, 13, 8));
     a.emit(enc_sd(17, 0, 16));
@@ -1129,7 +1129,7 @@ fn build_three_handler_rmq_pg_worker_words(
     a.emit(enc_sd(16, 0, 1032)); // has_inflight = false
     a.emit(enc_sd(16, 0, 1040)); // inflight_tag = 0
     if bug_ack_on_rollback {
-        a.emit(enc_addi(30, 0, TAG_V3_RMQ_ACK as i32));
+        a.emit(enc_addi(30, 0, TAG_EXT_RMQ_ACK as i32));
         a.emit(enc_sd(17, 30, 0));
         a.emit(enc_sd(17, 13, 8));
         a.emit(enc_sd(17, 0, 16));
@@ -1138,12 +1138,12 @@ fn build_three_handler_rmq_pg_worker_words(
         a.emit(enc_addi(11, 0, 0));
         a.emit(enc_addi(12, 0, 1));
     } else {
-        a.emit(enc_addi(30, 0, TAG_V3_PG_ROLLBACK as i32));
+        a.emit(enc_addi(30, 0, TAG_EXT_PG_ROLLBACK as i32));
         a.emit(enc_sd(17, 30, 0));
         a.emit(enc_sd(17, 13, 8));
         a.emit(enc_sd(17, 0, 16));
         a.emit(enc_sd(17, 0, 24));
-        a.emit(enc_addi(30, 0, TAG_V3_RMQ_NACK_REQUEUE as i32));
+        a.emit(enc_addi(30, 0, TAG_EXT_RMQ_NACK_REQUEUE as i32));
         a.emit(enc_sd(17, 30, 32));
         a.emit(enc_sd(17, 13, 40));
         a.emit(enc_sd(17, 0, 48));
@@ -1248,7 +1248,7 @@ deploy rmq_pg_worker {
     let spec_path = dir.join("rmq_pg_worker_3h.wrela");
     fs::write(&spec_path, spec_bytes).unwrap();
     let checked = check_bytes(spec_bytes, DEFAULTS).unwrap();
-    assert_eq!(checked.lowered.state_word_count(), RMQ_PG_V3_STATE_WORDS);
+    assert_eq!(checked.lowered.state_word_count(), RMQ_PG_STATE_WORDS);
 
     let words = build_three_handler_rmq_pg_worker_words(false, false);
     admit_binary(&cas, &checked, spec_bytes, &words, kid);
@@ -1273,7 +1273,7 @@ deploy rmq_pg_worker {
     assert_eq!(r1.trace_digest, r2.trace_digest);
     assert_eq!(r1, r2);
     assert_eq!(r1.protocol, "three_handler_rmq_pg");
-    assert_eq!(r1.final_state.len(), RMQ_PG_V3_STATE_WORDS);
+    assert_eq!(r1.final_state.len(), RMQ_PG_STATE_WORDS);
     assert_eq!(r1.double_write_violations, 0);
     assert_eq!(r1.ack_before_commit_violations, 0);
     assert!(r1.fresh_commits > 0);

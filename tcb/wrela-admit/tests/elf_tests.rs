@@ -56,7 +56,7 @@ fn qemu_pure_multi_array_and_array_output_via_out_base() {
         0x00c5_8533u32,
         RET,
     ];
-    let out = run_pure_qemu_v2(&words, &[10, 20, 3, 4], [2, 2, 5, 0, 0], 2, true)
+    let out = run_pure_qemu_meta(&words, &[10, 20, 3, 4], [2, 2, 5, 0, 0], 2, true)
         .expect("multi-array pure array-output run must succeed");
     assert_eq!(out.scalar, 4);
     assert_eq!(out.out_words, vec![18, 29]);
@@ -358,13 +358,13 @@ fn audit_i_m5_run_compiler_qemu_ignores_clobbered_caller_saved_x12() {
 }
 
 #[test]
-fn audit_j2_h1_v3_extended_ram_entropy_base_load_succeeds_and_v2_traps() {
-    // Binary: `ld x10, 0(x17); ret` reading the first entropy word from `V3_ENTROPY_BASE = 0x40014000`
+fn audit_extended_ram_entropy_base_load_succeeds_and_base_traps() {
+    // Binary: `ld x10, 0(x17); ret` reading the first entropy word from `EXT_ENTROPY_BASE = 0x40014000`
     let words = [stub_ld(10, 17, 0), RET];
     let expected_word = 0x1234_5678_9abc_def0u64;
 
-    // 1. Under v3 extended RAM (`0x4000_0000..0x4003_0000`, `x17 = V3_ENTROPY_BASE`), succeeds cleanly!
-    let v3_out = run_pure_v3_entropy_qemu(
+    // 1. Under extended RAM (`0x4000_0000..0x4003_0000`, `x17 = EXT_ENTROPY_BASE`), succeeds cleanly!
+    let ext_out = run_pure_ext_entropy_qemu(
         &words,
         &[0],
         [1, 0, 0, 0, 0],
@@ -372,20 +372,20 @@ fn audit_j2_h1_v3_extended_ram_entropy_base_load_succeeds_and_v2_traps() {
         1,
         false,
     )
-    .expect("v3 extended RAM load from V3_ENTROPY_BASE = 0x40014000 MUST succeed on qemu-riscv64");
-    assert_eq!(v3_out.scalar, expected_word);
+    .expect("extended RAM load from EXT_ENTROPY_BASE = 0x40014000 MUST succeed on qemu-riscv64");
+    assert_eq!(ext_out.scalar, expected_word);
 
-    // 2. Under v2 64 KiB RAM (`0x4000_0000..0x4001_0000`), loading `0x40014000` MUST STILL TRAP!
+    // 2. Under base 64 KiB RAM (`0x4000_0000..0x4001_0000`), loading `0x40014000` MUST STILL TRAP!
     let oob_words = [
         ((0x40014u32) << 12) | (5 << 7) | 0x37, // lui t0, 0x40014 (t0 = 0x4001_4000)
-        stub_ld(10, 5, 0),                      // ld x10, 0(t0) -> SIGSEGV under v2 RAM_END!
+        stub_ld(10, 5, 0),                      // ld x10, 0(t0) -> SIGSEGV under base RAM_END!
         RET,
     ];
-    let v2_err = run_pure_qemu_v2(&oob_words, &[0], [1, 0, 0, 0, 0], 1, false)
-        .expect_err("v2 64 KiB RAM MUST trap on load at 0x40014000");
+    let base_err = run_pure_qemu_meta(&oob_words, &[0], [1, 0, 0, 0, 0], 1, false)
+        .expect_err("base 64 KiB RAM MUST trap on load at 0x40014000");
     assert!(
-        matches!(v2_err, ElfError::QemuFailed { .. }),
-        "expected QemuFailed trap on v2 OOB load, got: {v2_err:?}"
+        matches!(base_err, ElfError::QemuFailed { .. }),
+        "expected QemuFailed trap on base OOB load, got: {base_err:?}"
     );
 }
 
@@ -622,22 +622,22 @@ fn zkr_fp_fallthrough_stub_jump_pf_x_randomization_and_rvc_sigill() {
 }
 
 #[test]
-fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() {
+fn extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() {
     // 1. Byte-for-byte address parity with `WrelaCore.Constitution.{SpecBridge,ExtendedSpec}`.
-    assert_eq!(V3_RAM_END, 0x4003_0000);
-    assert_eq!(V3_INIT_SP, 0x4002_fff0);
-    assert_eq!(V3_ENTROPY_BASE, 0x4001_4000);
-    assert_eq!(V3_BYTES_OUT_BASE, 0x4001_8000);
+    assert_eq!(EXT_RAM_END, 0x4003_0000);
+    assert_eq!(EXT_INIT_SP, 0x4002_fff0);
+    assert_eq!(EXT_ENTROPY_BASE, 0x4001_4000);
+    assert_eq!(EXT_BYTES_OUT_BASE, 0x4001_8000);
     assert_eq!(PUBLIC_OUT_BASE, 0x4001_c000);
     assert_eq!(SECRET_STATE_BASE, 0x4002_0000);
-    assert_eq!(V3_SCRATCH_BASE, 0x4002_4000);
+    assert_eq!(EXT_SCRATCH_BASE, 0x4002_4000);
     const {
-        assert!(V3_ENTROPY_BASE + 0x4000 <= V3_BYTES_OUT_BASE);
-        assert!(V3_BYTES_OUT_BASE + 0x4000 <= PUBLIC_OUT_BASE);
+        assert!(EXT_ENTROPY_BASE + 0x4000 <= EXT_BYTES_OUT_BASE);
+        assert!(EXT_BYTES_OUT_BASE + 0x4000 <= PUBLIC_OUT_BASE);
         assert!(PUBLIC_OUT_BASE + 0x4000 <= SECRET_STATE_BASE);
-        assert!(SECRET_STATE_BASE + 0x4000 <= V3_SCRATCH_BASE);
+        assert!(SECRET_STATE_BASE + 0x4000 <= EXT_SCRATCH_BASE);
     }
-    assert!((V3_SCRATCH_BASE..V3_RAM_END).contains(&V3_INIT_SP));
+    assert!((EXT_SCRATCH_BASE..EXT_RAM_END).contains(&EXT_INIT_SP));
 
     let lui = |rd: u32, imm20: u32| ((imm20 & 0x000f_ffff) << 12) | ((rd & 0x1f) << 7) | 0x37;
     let sw_byte = |rs1: u32, rs2: u32, imm12: i32| {
@@ -645,11 +645,11 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
         ((u >> 5) << 25) | ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | ((u & 0x1f) << 7) | 0x23
     };
 
-    // 2. Pure extended entropy ABI: verify `x2 == V3_INIT_SP`, `x17 == V3_ENTROPY_BASE`,
+    // 2. Pure extended entropy ABI: verify `x2 == EXT_INIT_SP`, `x17 == EXT_ENTROPY_BASE`,
     //    and `x18 == entropy.len()` register-for-register against `ExtendedSpec.initExtPureState`!
     let pure_reg_probe = [
-        stub_sd(16, 2, 0),    // OUT[0] = x2 (V3_INIT_SP)
-        stub_sd(16, 17, 8),   // OUT[1] = x17 (V3_ENTROPY_BASE)
+        stub_sd(16, 2, 0),    // OUT[0] = x2 (EXT_INIT_SP)
+        stub_sd(16, 17, 8),   // OUT[1] = x17 (EXT_ENTROPY_BASE)
         stub_sd(16, 18, 16),  // OUT[2] = x18 (entropy.len())
         stub_ld(5, 17, 8),    // t0 = entropy[1]
         stub_sd(16, 5, 24),   // OUT[3] = entropy[1]
@@ -661,33 +661,33 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
         0xaaaa_bbbb_cccc_dddd,
         0x9999_8888_7777_6666,
     ];
-    let pure_out = run_pure_v3_entropy_qemu(&pure_reg_probe, &[0], [1, 0, 0, 0, 0], &ent, 4, true)
+    let pure_out = run_pure_ext_entropy_qemu(&pure_reg_probe, &[0], [1, 0, 0, 0, 0], &ent, 4, true)
         .expect("extended pure entropy probe must succeed");
     assert_eq!(pure_out.scalar, 3);
     assert_eq!(
         pure_out.out_words,
-        vec![V3_INIT_SP, V3_ENTROPY_BASE, 3, 0xaaaa_bbbb_cccc_dddd]
+        vec![EXT_INIT_SP, EXT_ENTROPY_BASE, 3, 0xaaaa_bbbb_cccc_dddd]
     );
 
-    // 3. Pure extended `V3_BYTES_OUT_BASE` (`0x4001_8000`) length-prefixed payload + `x2 == V3_INIT_SP`!
+    // 3. Pure extended `EXT_BYTES_OUT_BASE` (`0x4001_8000`) length-prefixed payload + `x2 == EXT_INIT_SP`!
     let bytes_prog = [
-        lui(5, (V3_BYTES_OUT_BASE >> 12) as u32), // t0 = V3_BYTES_OUT_BASE
-        stub_addi(6, 0, 3),                       // t1 = 3 bytes
-        stub_sd(5, 6, 0),                         // *(u64*)BYTES_OUT_BASE = 3
+        lui(5, (EXT_BYTES_OUT_BASE >> 12) as u32), // t0 = EXT_BYTES_OUT_BASE
+        stub_addi(6, 0, 3),                        // t1 = 3 bytes
+        stub_sd(5, 6, 0),                          // *(u64*)BYTES_OUT_BASE = 3
         stub_addi(6, 0, b'o' as i32),
         sw_byte(5, 6, 8),
         stub_addi(6, 0, b'k' as i32),
         sw_byte(5, 6, 9),
         stub_addi(6, 0, b'!' as i32),
         sw_byte(5, 6, 10),
-        stub_addi(10, 2, 0), // return x2 (V3_INIT_SP)
+        stub_addi(10, 2, 0), // return x2 (EXT_INIT_SP)
         RET,
     ];
-    let bytes_out = run_pure_v3_bytes_qemu(&bytes_prog, &[0], [0; 5], None, 16)
-        .expect("V3_BYTES_OUT_BASE run must succeed");
-    assert_eq!(bytes_out.scalar, V3_INIT_SP);
+    let bytes_out = run_pure_ext_bytes_qemu(&bytes_prog, &[0], [0; 5], None, 16)
+        .expect("EXT_BYTES_OUT_BASE run must succeed");
+    assert_eq!(bytes_out.scalar, EXT_INIT_SP);
     assert_eq!(bytes_out.out_bytes, b"ok!");
-    let cap_err = run_pure_v3_bytes_qemu(&bytes_prog, &[0], [0; 5], None, 2)
+    let cap_err = run_pure_ext_bytes_qemu(&bytes_prog, &[0], [0; 5], None, 2)
         .expect_err("length > bytes_out_cap must fail closed");
     assert_eq!(
         cap_err,
@@ -698,13 +698,13 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
     );
 
     // 4. Extended Machine disjoint `PUBLIC_OUT_BASE` (`0x4001_c000`) + `SECRET_STATE_BASE` (`0x4002_0000`)
-    //    + `x18 == V3_ENTROPY_BASE` + `x19 == entropy.len()` + `x2 == INIT_SP`!
+    //    + `x18 == EXT_ENTROPY_BASE` + `x19 == entropy.len()` + `x2 == INIT_SP`!
     const CANARY: u64 = 0x5EC7_E700_CAFE_BABE;
     let ext_mach_prog = [
         lui(25, (PUBLIC_OUT_BASE >> 12) as u32), // s9  = PUBLIC_OUT_BASE
         lui(26, (SECRET_STATE_BASE >> 12) as u32), // s10 = SECRET_STATE_BASE
         stub_sd(25, 2, 0),                       // PUBLIC_OUT[0] = x2 (INIT_SP)
-        stub_sd(25, 18, 8),                      // PUBLIC_OUT[1] = x18 (V3_ENTROPY_BASE)
+        stub_sd(25, 18, 8),                      // PUBLIC_OUT[1] = x18 (EXT_ENTROPY_BASE)
         stub_sd(25, 19, 16),                     // PUBLIC_OUT[2] = x19 (entropy.len())
         stub_ld(5, 18, 0),                       // t0 = entropy[0]
         stub_sd(25, 5, 24),                      // PUBLIC_OUT[3] = entropy[0]
@@ -732,7 +732,7 @@ fn pr4b_extended_abi_parity_x18_bytes_out_public_out_and_secret_state_regions() 
     assert_eq!(em.reply, 77);
     assert_eq!(
         em.public_out,
-        vec![INIT_SP, V3_ENTROPY_BASE, 1, 0xfeed_face]
+        vec![INIT_SP, EXT_ENTROPY_BASE, 1, 0xfeed_face]
     );
     assert!(!em.public_out.contains(&CANARY));
     let mut expected_sec = Vec::new();

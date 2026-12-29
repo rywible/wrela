@@ -85,7 +85,7 @@ impl fmt::Display for LexError {
 
 impl std::error::Error for LexError {}
 
-/// All tokens defined in `wrela/GRAMMAR.md` (v2) and `docs/V3_V4_GRAMMAR_SPEC.md` (v3+v4+v5).
+/// All tokens defined in `wrela/GRAMMAR.md` (v2) and `wrela/GRAMMAR.md` (v3+v4+v5).
 ///
 /// Contextual keywords (`ok`, `target`, `chunk`, `step`, `channel`, `level`, `d`, `dt`,
 /// `queries`, `expected_steps`, `erased_bits`, `minimize`, `maximize`, `pareto`, `dataset`,
@@ -357,7 +357,7 @@ pub fn tokenize_bytes(bytes: &[u8]) -> Result<Vec<Token>, LexError> {
     }
 }
 
-/// Tokenizes UTF-8 Wrela source according to `wrela/GRAMMAR.md` and `docs/V3_V4_GRAMMAR_SPEC.md`.
+/// Tokenizes UTF-8 Wrela source according to `wrela/GRAMMAR.md` and `wrela/GRAMMAR.md`.
 /// Rejects any non-ASCII byte outside comments (`#` / `//`) and rejects all IEEE-754 float literals.
 pub fn tokenize(source: &str) -> Result<Vec<Token>, LexError> {
     let mut lexer = Lexer::new(source);

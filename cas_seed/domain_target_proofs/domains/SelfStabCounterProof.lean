@@ -12,14 +12,14 @@
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.RelationsAndOwnership
 
-namespace WrelaV4V5.SelfStabCounter
+namespace WrelaDomainTargets.SelfStabCounter
 
 open WrelaCore.Semantics
 open WrelaCore.Isa.Rv64
 open WrelaCore.Constitution
 open WrelaCore.Core.RelationsAndOwnership
 
-/-- Exact 104-word RV64IM machine binary matching `cas_seed/v4_v5_proofs/bins/self_stab_counter.bin`. -/
+/-- Exact 104-word RV64IM machine binary matching `cas_seed/domain_target_proofs/bins/self_stab_counter.bin`. -/
 def selfStabCounterWords : List InstWord :=
   [ 0x00053283#32, 0x00853303#32, 0x01053383#32, 0x01853e03#32, 0x0a061c63#32
   , 0x00028e93#32, 0x150001ef#32, 0x3e800f13#32, 0x065f6263#32, 0x06629863#32
@@ -1248,4 +1248,4 @@ theorem self_stab_counter_rv64_unknown_cmd_reject (st : CounterState) (cmd a0 a1
            hr7, hr7, hr7, hr7, hr6, if_neg (by decide), hr6, if_neg (by decide), hr6, if_neg (by decide), hr6, if_neg (by decide),
            hr5, hr5, hr5, hr5, hx5_4, hx6_4, hx7_4, hx28_4]; rfl⟩
 
-end WrelaV4V5.SelfStabCounter
+end WrelaDomainTargets.SelfStabCounter

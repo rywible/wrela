@@ -1,4 +1,4 @@
-# Wrela v3 domain vocabulary: RabbitMQ broker delivery and acknowledgement boundary.
+# Wrela domain vocabulary: RabbitMQ broker delivery and acknowledgement boundary.
 # Models at-least-once delivery with arbitrary duplicate redeliveries and reordering
 # under explicit [ASSUMED] broker contracts.
 

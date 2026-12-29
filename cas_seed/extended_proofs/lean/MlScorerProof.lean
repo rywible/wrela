@@ -2,7 +2,7 @@
   MlScorerProof: 6-kernel-verified RV64IM proof for `specs/v3/ml_scorer.wrela`.
 
   Proves that the real 26-instruction float-free quantized `Fixed<1000>` RV64IM binary
-  `V3BinWords.mlScorerWords`:
+  `ExtendedBinWords.mlScorerWords`:
   1. Computes the exact signed `Fixed<1000>` dot product with alternating quantized weights
      `[+60, -40, +60, -40, ...]`, scaled via `DIV 1000`, biased by `+500`, clamped to `[0, 1000]`,
      and thresholded at `500` (`decision = 1 ↔ score ≥ 500`), halting within `32 * n + 128` steps.
@@ -19,18 +19,18 @@ import WrelaCore.Semantics
 import WrelaCore.Constitution.Bridge
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.HyperProbReflect
-import V3BinWords
-import V3Common
+import ExtendedBinWords
+import ExtendedCommon
 
-namespace V3Proofs.MlScorer
+namespace ExtendedProofs.MlScorer
 
 open WrelaCore.Isa.Rv64
 open WrelaCore.Semantics
 open WrelaCore.Constitution
 open WrelaCore.Core.DataAndStreams
 open WrelaCore.Core.HyperProbReflect
-open V3BinWords
-open V3Common
+open ExtendedBinWords
+open ExtendedCommon
 
 /-- Alternating quantized `Fixed<1000>` weight vector: `+60` (`0.060`) at even indices,
     `-40` (`-0.040`) at odd indices. -/
@@ -119,7 +119,7 @@ private theorem inRange_of_abs_le (z : Int) (h : -100000000 ≤ z ∧ z ≤ 1000
 
 /-- End-to-end 6-kernel-verified RV64IM theorem for `ml_scorer.bin`:
     for EVERY valid quantized feature vector `features` (`1 ≤ len ≤ 64`, `∈ [-10000, 10000]`),
-    executing `V3BinWords.mlScorerWords` halts at `HALT_ADDR` in `≤ 32 * len + 128` steps,
+    executing `ExtendedBinWords.mlScorerWords` halts at `HALT_ADDR` in `≤ 32 * len + 128` steps,
     writes `(score, decision)` to `OUT_BASE[0..1]`, returns `score` in `x10` and `decision` in `x11`,
     and satisfies all three hard `[PROVED]` ensures of `specs/v3/ml_scorer.wrela`! -/
 theorem mlScorer_rv64_correct (features : List I64) (hvalid : ValidFeatures features) :
@@ -623,4 +623,4 @@ theorem mlScorer_fixed_quantization_realBound (feat weight : Fixed 1000) :
       ⟨1, 1000, by decide⟩ :=
   Fixed.mulTrunc_realBound (by decide) feat weight
 
-end V3Proofs.MlScorer
+end ExtendedProofs.MlScorer

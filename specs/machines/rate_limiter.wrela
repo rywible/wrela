@@ -1,4 +1,4 @@
-# Wrela v2 custom stateful machine: deterministic token-bucket rate limiter.
+# Wrela custom stateful machine: deterministic token-bucket rate limiter.
 # Exercises durable vs ephemeral state, if-then-else overflow-safe refill, and inductive invariants.
 
 machine rate_limiter {

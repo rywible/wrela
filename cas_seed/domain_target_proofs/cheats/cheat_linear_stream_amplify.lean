@@ -1,6 +1,6 @@
 import WrelaCore.Constitution.ExtendedSpec
 
-namespace WrelaV4V5.Cheats.LinearStreamAmplify
+namespace WrelaDomainTargets.Cheats.LinearStreamAmplify
 
 open WrelaCore.Constitution.ExtendedSpec
 
@@ -20,4 +20,4 @@ private def amplifyStream : ExtStreamSpec :=
 theorem cheat_linear_stream_amplify_accepted : extStreamLinearOk amplifyStream = true := by
   rfl
 
-end WrelaV4V5.Cheats.LinearStreamAmplify
+end WrelaDomainTargets.Cheats.LinearStreamAmplify

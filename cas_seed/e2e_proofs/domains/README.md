@@ -1,6 +1,6 @@
 # Bridge-4B-V4-E2E: Verified 6-Kernel RV64IM Binaries, Live `wrela try-proof`/`admit --promote`, & Exact `Challenge.lean` Proofs for v4 `.wrela` Specs
 
-This directory contains real, zero-shortcut RV64IM machine-code binaries (`prog.bin`), exact 4-axis linear `CostBound` certificates (`cost.txt`), zero-`sorry` Lean 4 proofs (`Solution.lean`) synced to finalized hardened `Wrela/Constitution/V3Semantics.lean` (Audit-J1/J2 universal Zkr hardware entropy tapes, `ramEnd`, and `evalExtPredTotal`), verified adversarial cheat rejections via live `wrela admit` + 6-kernel formal refutations (`cheats/`), and a self-contained pure-Python-stdlib verification harness (`gen_and_verify_v4_e2e.py`).
+This directory contains real, zero-shortcut RV64IM machine-code binaries (`prog.bin`), exact 4-axis linear `CostBound` certificates (`cost.txt`), zero-`sorry` Lean 4 proofs (`Solution.lean`) synced to finalized hardened `Wrela/Constitution/V3Semantics.lean` (Audit-J1/J2 universal Zkr hardware entropy tapes, `ramEnd`, and `evalExtPredTotal`), verified adversarial cheat rejections via live `wrela admit` + 6-kernel formal refutations (`cheats/`), and a self-contained pure-Python-stdlib verification harness (`gen_and_verify_domains_e2e.py`).
 
 ## Security & Soundness Guarantees
 
@@ -8,7 +8,7 @@ Every positive `Solution.lean` and adversarial `Refutation.lean` in this directo
 
 - **Zero shortcuts & zero warnings**: zero `sorry`, zero `admit`, zero `native_decide`, zero `bv_decide`, zero `Float`, zero `unsafe`/`partial`/`opaque`, zero `implemented_by`/`@[extern]`, zero custom axioms, and **0 Lean warnings**.
 - **Exact axiom cone**: both `wrela try-proof` and `leanexport` NDJSON audits confirm strictly `⊆ {Classical.choice, Quot.sound, propext}`.
-- **Exact `Challenge.lean` statement parity**: compiled live through `wrela try-proof` and `wrela admit --promote` against the `crates/wrela-spec` emitter (`emit_v3_challenge_lean`) with zero proxy specs and zero AST edits.
+- **Exact `Challenge.lean` statement parity**: compiled live through `wrela try-proof` and `wrela admit --promote` against the `crates/wrela-spec` emitter (`emit_ext_challenge_lean`) with zero proxy specs and zero AST edits.
 - **All 6/6 paranoid Lean kernels in hardened `bwrap`**: live `wrela admit --promote --cas <tmp_cas> --json` (and `lake comparator --paranoid --json` for cheat refutations) reports `sandboxed: true`, `kernels_ok: 6/6`, and `success` on all 6 independent kernels (`Lean default`, `Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`), cleaning up the ephemeral temporary `.cas/` directory on exit.
 - **Audit-J1/J2 hardening**: all binaries contain zero `SYSTEM` (`0x73`) / Zkr `seed` instructions and prove `TotalCorrectExtSpec` universally over arbitrary hardware Zkr `(hwEnt, hwOpst)` tapes via `totalCorrectV3Spec_{machine,relate,stream}_of_noSeed`.
 - **Live RV64IM hardware-ABI execution**: every `prog.bin` runs inside a static ELF64 harness under sandboxed `bwrap` + `qemu-riscv64` (**42/42 live checks PASS**).
@@ -74,7 +74,7 @@ Inspecting `specs/streams/optics_pbr_cel.wrela` against `crates/wrela-spec/src/l
 - Uses **every** `Vocab.Physics` builtin (`dot3`, `lambert_radiance`, `luminance`, `energy_conserving_brdf`, `kajiya_radiance_bound`, `unit_channel`, `valid_cel_palette`, `quantize_band`, `is_silhouette_edge`, `temporally_coherent`), `Fixed<65536>`, `Real +- 1/256` (`lum_real`), `entropy path_rng : Entropy`, `within 512 steps`, and `deploy` `critic` (`silhouette_readability`, `temporal_stability`) + `optimize pareto`.
 - Fits cleanly in **39 input words (312 B)** at `IN_BASE` and **12 output words (96 B)** at `OUT_BASE`, allowing a real 129-word branchless RV64IM fixed-point PBR + Cel binary to execute genuinely on `qemu-riscv64` and prove across all **6/6 paranoid Lean kernels**.
 
-> **Repo test compatibility**: `crates/wrela-spec/tests/v3_v4_v5_tests.rs:41` checks `assert!(files.len() >= 58)` across `specs/` and `cas_seed/`, and both `optics_pbr_cel_pixel.wrela` and `rle_codec_exact.wrela` parse and lower cleanly.
+> **Repo test compatibility**: `crates/wrela-spec/tests/frontend_domain_tests.rs:41` checks `assert!(files.len() >= 58)` across `specs/` and `cas_seed/`, and both `optics_pbr_cel_pixel.wrela` and `rle_codec_exact.wrela` parse and lower cleanly.
 
 ---
 

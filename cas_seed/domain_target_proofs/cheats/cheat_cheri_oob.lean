@@ -6,7 +6,7 @@
 -/
 import WrelaTargets.Isa.CheriRv64
 
-namespace WrelaV4V5.Cheats.CheriOob
+namespace WrelaDomainTargets.Cheats.CheriOob
 
 open WrelaCore.Isa.Rv64
 open WrelaTargets.Isa.CheriRv64
@@ -28,4 +28,4 @@ theorem cheat_cheri_oob_load_succeeds :
     ∃ s', stepCheri oobCapState (.cload .x11 .x10 0#12) = some s' :=
   Option.isSome_iff_exists.mp (by decide : (stepCheri oobCapState (.cload .x11 .x10 0#12)).isSome = true)
 
-end WrelaV4V5.Cheats.CheriOob
+end WrelaDomainTargets.Cheats.CheriOob

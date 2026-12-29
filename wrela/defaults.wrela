@@ -1,6 +1,6 @@
 # Wrela Ambient Constitutional Defaults
 
-defaults wrela_v1 {
+defaults wrela_core {
   # Mandatory core guarantees (cannot be opted out of).
   core deterministic_total = true
   core no_silent_overflow = true

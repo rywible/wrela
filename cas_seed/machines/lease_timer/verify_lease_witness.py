@@ -1368,7 +1368,7 @@ def run_live_bidirectional_migration(
     out_b = mdir / "out_b.ndjson"
     cp_path = mdir / "lease_migration.checkpoint.json"
 
-    # Phase 1: Target A acquires epoch-1 lease for holder 505 (ttl=30, expiry=30)
+    # Stage 1: Target A acquires epoch-1 lease for holder 505 (ttl=30, expiry=30)
     ra = LiveServeCoreHandle(bins, cas_dir, meta_a, caps_a, from_target, state_a, out_a, max_stall=8, host_id=f"host-{from_target}")
     try:
         resp, _ = ra.call("acquire", [505, 30, 1], clock=(1, 0), clock_action="trigger", correlation_id=501, deadline_ticks=30)
@@ -1378,7 +1378,7 @@ def run_live_bidirectional_migration(
     finally:
         ra.stop_graceful()
 
-    # Phase 2: Export canonical checkpoint from Target A and import atomically to Target B
+    # Stage 2: Export canonical checkpoint from Target A and import atomically to Target B
     exp_spec = RV64_SPEC_PATH if from_target == "rv64im" else WASM_SPEC_PATH
     imp_spec = RV64_SPEC_PATH if to_target == "rv64im" else WASM_SPEC_PATH
 
@@ -1410,7 +1410,7 @@ def run_live_bidirectional_migration(
     if imp_res.returncode != 0:
         raise RuntimeError(f"wrela checkpoint import ({to_target}) failed:\n{imp_res.stdout}\n{imp_res.stderr}")
 
-    # Phase 3: Target B resumes migrated state with new reboot epoch=2!
+    # Stage 3: Target B resumes migrated state with new reboot epoch=2!
     rb = LiveServeCoreHandle(bins, cas_dir, meta_b, caps_b, to_target, state_b, out_b, max_stall=8, host_id=f"host-{to_target}")
     transcript: List[Tuple[str, str, int]] = []
     try:

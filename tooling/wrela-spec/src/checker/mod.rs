@@ -21,14 +21,14 @@ use crate::token::Span;
 pub use self::extended::{CANONICAL_TARGETS, target_wire_id};
 use self::lower::{check_compose_spec, check_machine_spec, check_pure_spec};
 pub use self::lower_ext::{
-    DeployBudgetV3Spec, LoweredExtendedSpec, LoweredV3BinOp, LoweredV3ComposeSpec,
-    LoweredV3CrnRule, LoweredV3CrnSpec, LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl,
-    LoweredV3EnumDecl, LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort,
-    LoweredV3HandlerDef, LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec,
-    LoweredV3ParamDecl, LoweredV3ProtocolSpec, LoweredV3PureSpec, LoweredV3RecoverClause,
-    LoweredV3RelateSpec, LoweredV3Roundtrip, LoweredV3RouteEdge, LoweredV3Secrecy,
-    LoweredV3StateDecl, LoweredV3Stmt, LoweredV3StreamSpec, LoweredV3StructDecl, LoweredV3Type,
-    LoweredV3UnOp, LoweredV3VarDecl, lower_v3_file,
+    DeployBudgetSpec, LoweredExtBinOp, LoweredExtComposeSpec, LoweredExtCrnRule, LoweredExtCrnSpec,
+    LoweredExtDefDecl, LoweredExtDurability, LoweredExtEffectDecl, LoweredExtEnumDecl,
+    LoweredExtExposedHandler, LoweredExtExpr, LoweredExtExternPort, LoweredExtHandlerDef,
+    LoweredExtHyperClause, LoweredExtLValue, LoweredExtMachineSpec, LoweredExtParamDecl,
+    LoweredExtProtocolSpec, LoweredExtPureSpec, LoweredExtRecoverClause, LoweredExtRelateSpec,
+    LoweredExtRoundtrip, LoweredExtRouteEdge, LoweredExtSecrecy, LoweredExtStateDecl,
+    LoweredExtStmt, LoweredExtStreamSpec, LoweredExtStructDecl, LoweredExtType, LoweredExtUnOp,
+    LoweredExtVarDecl, LoweredExtendedSpec, lower_ext_file,
 };
 
 pub const MAX_ARRAY_LEN: u64 = 1024;
@@ -105,7 +105,7 @@ pub const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
-/// Resolved static type in Wrela v2.
+/// Resolved static type in Wrela.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
     U64,
@@ -758,12 +758,12 @@ pub struct DeployOptimizeConfig {
     pub critics: Vec<String>,
 }
 
-/// Additive v3/v4/v5 metadata extracted alongside `LoweredSpec` without altering v2 variants.
+/// Additive extended metadata extracted alongside `LoweredSpec` without altering v2 variants.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ExtendedSpecMeta {
-    pub is_v3_plus: bool,
-    pub has_v3_plus_behavior: bool,
-    pub has_v3_plus_deploy: bool,
+    pub is_extended: bool,
+    pub has_extended_behavior: bool,
+    pub has_extended_deploy: bool,
     pub spec_kind: ExtendedSpecKind,
     pub stratification_level: u64,
     pub secret_fields: Vec<String>,
@@ -798,9 +798,9 @@ pub struct CheckOutput {
     pub explicit_step_budget: Option<BudgetExprAst>,
     pub explicit_effect_budget: Option<u64>,
     pub effective_max_hops: Option<u64>,
-    pub v3_meta: ExtendedSpecMeta,
-    pub lowered_v3: Option<LoweredExtendedSpec>,
-    pub deploy_budget_v3: Option<DeployBudgetV3Spec>,
+    pub spec_meta: ExtendedSpecMeta,
+    pub lowered_spec: Option<LoweredExtendedSpec>,
+    pub deploy_budget: Option<DeployBudgetSpec>,
 }
 
 /// Typechecks `file`, runs dead-guard, vacuity, budget, composition, linearity, secrecy,
@@ -815,8 +815,8 @@ pub fn check_file_with_dir(
     file: &SpecFile,
     vocab_dir: Option<&Path>,
 ) -> Result<CheckOutput, SpecError> {
-    if file.has_v3_plus_behavior() {
-        return extended::check_v3_file_with_dir(file, vocab_dir);
+    if file.has_extended_behavior() {
+        return extended::check_ext_file_with_dir(file, vocab_dir);
     }
 
     let mut pures: Vec<&PureSpec> = Vec::new();
@@ -855,7 +855,7 @@ pub fn check_file_with_dir(
                 composes.push(c);
             }
             TopItem::Deploy(d) => deploys.push(d),
-            _ => return extended::check_v3_file_with_dir(file, vocab_dir),
+            _ => return extended::check_ext_file_with_dir(file, vocab_dir),
         }
     }
 
@@ -957,10 +957,10 @@ pub fn check_file_with_dir(
     };
 
     // If a pure v2 spec carries v3+ deploy clauses (telemetry, topology, target, optimize, critic),
-    // validate and attach those into `v3_meta` while keeping v2 `BehaviorId` 100% untouched.
-    if file.has_v3_plus_deploy() {
-        out.v3_meta.is_v3_plus = true;
-        out.v3_meta.has_v3_plus_deploy = true;
+    // validate and attach those into `spec_meta` while keeping v2 `BehaviorId` 100% untouched.
+    if file.has_extended_deploy() {
+        out.spec_meta.is_extended = true;
+        out.spec_meta.has_extended_deploy = true;
         let mut params = HashMap::new();
         for m in &machines {
             for p in &m.params {
@@ -980,7 +980,7 @@ pub fn check_file_with_dir(
                 &params,
                 &arrs,
                 min_n,
-                &mut out.v3_meta,
+                &mut out.spec_meta,
             )?;
         }
     }

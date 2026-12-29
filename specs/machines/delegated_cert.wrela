@@ -1,4 +1,4 @@
-# Wrela v4 Core #8 specification: stratified reflection with quoted Spec + runtime verify_cert.
+# Wrela Core #8 specification: stratified reflection with quoted Spec + runtime verify_cert.
 # Demonstrates verifiable offload: a verified level-1 gateway dispatches heavy search work
 # to an untrusted remote coprocessor and commits outputs ONLY after verifying a succinct
 # certificate against the quoted level-0 Spec and BehaviorId.

@@ -13,24 +13,24 @@ use crate::ast::{
     TargetOptValue, TopItem, TypeExpr, UseVocabDecl, VocabBlock, VocabItem, WithinStepsBound,
 };
 use crate::checker::{
-    BudgetExpr, DeployBudgetV3Spec, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind,
+    BudgetExpr, DeployBudgetSpec, DeployTelemetryConfig, EffectMeta, ExtendedSpecKind,
     ExtendedSpecMeta, ExternPortMeta, HandlerMeta, LoweredExtendedSpec, LoweredSpec,
     StateFieldMeta, gcd_u128,
 };
 use crate::lean_emit::{
-    CostBound, emit_challenge_lean, emit_v3_challenge_lean, emit_v3_deploy_budget_lean,
-    emit_v3_refute_challenge_lean, emit_v3_spec_lean, emit_wrela_spec_lean,
+    CostBound, emit_challenge_lean, emit_ext_challenge_lean, emit_ext_deploy_budget_lean,
+    emit_ext_refute_challenge_lean, emit_ext_spec_lean, emit_wrela_spec_lean,
     encode_behavior_wire_tlv_with_vocabs, encode_deploy_wire,
 };
 use crate::sha256::{BehaviorId, DeployId, Hasher};
 use crate::vocab::resolve_vocabs_for_file;
 
-const BEHAVIOR_DOMAIN_TAG: &str = "wrela.behavior.v2";
-const DEPLOY_DOMAIN_TAG: &str = "wrela.deploy.v2";
-const BEHAVIOR_V3_DOMAIN_TAG: &str = "wrela.behavior.v3";
-const DEPLOY_V3_DOMAIN_TAG: &str = "wrela.deploy.v3";
+const BEHAVIOR_DOMAIN_TAG: &str = "wrela.behavior.base";
+const DEPLOY_DOMAIN_TAG: &str = "wrela.deploy.base";
+const BEHAVIOR_EXT_DOMAIN_TAG: &str = "wrela.behavior.ext";
+const DEPLOY_EXT_DOMAIN_TAG: &str = "wrela.deploy.ext";
 
-/// Zoom level for Controlled-English specification audit projection (`docs/V3_V4_GRAMMAR_SPEC.md` §8).
+/// Zoom level for Controlled-English specification audit projection (`wrela/GRAMMAR.md` §8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AuditZoom {
     /// Zoom Level 0: Executive contract summary grouped by `[PROVED]`, `[ASSUMED]`, and `[CRITIC]`
@@ -41,7 +41,7 @@ pub enum AuditZoom {
     Full,
 }
 
-/// Fully validated Wrela v2/v3/v4/v5 specification with canonical serializations,
+/// Fully validated Wrela specification with canonical serializations,
 /// strictly separated `BehaviorId` and `DeployId` digests, direct open-world Lean lowering,
 /// typed v3+ metadata (`ExtendedSpecMeta`), and deterministic Zoomable Controlled-English audit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,9 +54,9 @@ pub struct CheckedSpec {
     pub canonical_deploy: String,
     pub english_audit: String,
     pub explicit_step_budget: Option<BudgetExprAst>,
-    pub v3_meta: ExtendedSpecMeta,
-    pub lowered_v3: Option<LoweredExtendedSpec>,
-    pub deploy_budget_v3: Option<DeployBudgetV3Spec>,
+    pub spec_meta: ExtendedSpecMeta,
+    pub lowered_spec: Option<LoweredExtendedSpec>,
+    pub deploy_budget: Option<DeployBudgetSpec>,
     pub external_vocabs: Vec<VocabBlock>,
     pub vocab_source_paths: Vec<PathBuf>,
 }
@@ -100,15 +100,15 @@ impl CheckedSpec {
     }
 
     pub fn secret_fields(&self) -> &[String] {
-        &self.v3_meta.secret_fields
+        &self.spec_meta.secret_fields
     }
 
     pub fn secret_word_indices(&self) -> &[usize] {
-        &self.v3_meta.secret_word_indices
+        &self.spec_meta.secret_word_indices
     }
 
     pub fn deploy_telemetry(&self) -> Option<&DeployTelemetryConfig> {
-        self.v3_meta.deploy_telemetry.as_ref()
+        self.spec_meta.deploy_telemetry.as_ref()
     }
 
     /// Renders Zoomable Controlled-English audit output at `AuditZoom::Summary` (Level 0)
@@ -131,7 +131,7 @@ impl CheckedSpec {
         };
         encode_behavior_wire_tlv_with_vocabs(
             &self.ast,
-            &self.v3_meta,
+            &self.spec_meta,
             child_bids,
             max_hops,
             &self.external_vocabs,
@@ -152,7 +152,7 @@ impl CheckedSpec {
 
     /// Encodes all deployment, budget, numeric `within B steps`, topology, telemetry, and critic clauses.
     pub fn encode_deploy_wire(&self) -> Vec<u64> {
-        encode_deploy_wire(&self.ast, &self.lowered, &self.v3_meta)
+        encode_deploy_wire(&self.ast, &self.lowered, &self.spec_meta)
     }
 
     /// Emits the canonical `WrelaCore.Semantics.WrelaSpec` Lean 4.37.1 term.
@@ -170,9 +170,9 @@ impl CheckedSpec {
     }
 
     /// Emits the canonical lossless `WrelaCore.Constitution.ExtendedSpec.ExtSpec` Lean 4 term
-    /// for executable v3/v4/v5 specifications (rejects pure v2 and vocab-only files cleanly).
-    pub fn emit_v3_spec_lean(&self) -> Result<String, SpecError> {
-        let Some(ref v3) = self.lowered_v3 else {
+    /// for executable extended specifications (rejects pure v2 and vocab-only files cleanly).
+    pub fn emit_ext_spec_lean(&self) -> Result<String, SpecError> {
+        let Some(ref v3) = self.lowered_spec else {
             return Err(SpecError::VacuousSpec {
                 span: crate::token::Span::new(1, 1, 0, 0),
                 message: format!(
@@ -181,13 +181,13 @@ impl CheckedSpec {
                 ),
             });
         };
-        Ok(emit_v3_spec_lean(v3))
+        Ok(emit_ext_spec_lean(v3))
     }
 
     /// Emits the canonical `WrelaCore.Constitution.ExtendedSpec.DeployBudgetExtSpec` Lean 4 term
-    /// for executable v3/v4/v5 specifications.
-    pub fn emit_v3_deploy_budget_lean(&self) -> Result<String, SpecError> {
-        let Some(ref deploy) = self.deploy_budget_v3 else {
+    /// for executable extended specifications.
+    pub fn emit_ext_deploy_budget_lean(&self) -> Result<String, SpecError> {
+        let Some(ref deploy) = self.deploy_budget else {
             return Err(SpecError::VacuousSpec {
                 span: crate::token::Span::new(1, 1, 0, 0),
                 message: format!(
@@ -196,17 +196,17 @@ impl CheckedSpec {
                 ),
             });
         };
-        Ok(emit_v3_deploy_budget_lean(deploy))
+        Ok(emit_ext_deploy_budget_lean(deploy))
     }
 
-    /// Emits a lossless v3/v4/v5 `Challenge.lean` file targeting `WrelaCore.Constitution.ExtendedSpec`
+    /// Emits a lossless extended `Challenge.lean` file targeting `WrelaCore.Constitution.ExtendedSpec`
     /// (rejects pure v2 and vocab-only libraries cleanly).
-    pub fn emit_v3_challenge_lean(
+    pub fn emit_ext_challenge_lean(
         &self,
         words: &[u32],
         cost: &CostBound,
     ) -> Result<String, SpecError> {
-        let (Some(v3), Some(deploy)) = (&self.lowered_v3, &self.deploy_budget_v3) else {
+        let (Some(v3), Some(deploy)) = (&self.lowered_spec, &self.deploy_budget) else {
             return Err(SpecError::VacuousSpec {
                 span: crate::token::Span::new(1, 1, 0, 0),
                 message: format!(
@@ -215,13 +215,13 @@ impl CheckedSpec {
                 ),
             });
         };
-        emit_v3_challenge_lean(v3, deploy, words, cost)
+        emit_ext_challenge_lean(v3, deploy, words, cost)
     }
 
-    /// Emits a lossless v3/v4/v5 refutation `Challenge.lean` file targeting
+    /// Emits a lossless extended refutation `Challenge.lean` file targeting
     /// `WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt`.
-    pub fn emit_v3_refute_challenge_lean(&self) -> Result<String, SpecError> {
-        let Some(ref v3) = self.lowered_v3 else {
+    pub fn emit_ext_refute_challenge_lean(&self) -> Result<String, SpecError> {
+        let Some(ref v3) = self.lowered_spec else {
             return Err(SpecError::VacuousSpec {
                 span: crate::token::Span::new(1, 1, 0, 0),
                 message: format!(
@@ -230,7 +230,7 @@ impl CheckedSpec {
                 ),
             });
         };
-        Ok(emit_v3_refute_challenge_lean(v3))
+        Ok(emit_ext_refute_challenge_lean(v3))
     }
 }
 
@@ -243,11 +243,11 @@ pub fn compute_behavior_id(defaults_bytes: &[u8], canonical_behavior: &str) -> B
     BehaviorId(hasher.finalize())
 }
 
-/// Computes v3/v4/v5 `BehaviorId` using `"wrela.behavior.v3"` over `defaults_bytes` and
+/// Computes extended `BehaviorId` using `"wrela.behavior.ext"` over `defaults_bytes` and
 /// split behavioral wire words (`encode_behavior_wire`), strictly excluding all `deploy` fields.
-pub fn compute_behavior_id_v3(defaults_bytes: &[u8], behavior_wire: &[u64]) -> BehaviorId {
+pub fn compute_behavior_id_ext(defaults_bytes: &[u8], behavior_wire: &[u64]) -> BehaviorId {
     let mut hasher = Hasher::new();
-    hasher.update_domain(BEHAVIOR_V3_DOMAIN_TAG);
+    hasher.update_domain(BEHAVIOR_EXT_DOMAIN_TAG);
     hasher.update_len_prefixed(defaults_bytes);
     let mut wire_bytes = Vec::with_capacity(behavior_wire.len() * 8);
     for &w in behavior_wire {
@@ -268,7 +268,7 @@ pub fn compute_deploy_id(behavior_id: BehaviorId, canonical_deploy: &str) -> Dep
 
 /// Computes `DeployId` strictly from `BehaviorId` and split deployment wire words
 /// (`encode_deploy_wire`), matching Tier 0A `lex_roundtrip.rs` bit-for-bit.
-pub fn compute_deploy_id_v3(
+pub fn compute_deploy_id_ext(
     behavior_id: BehaviorId,
     _canonical_deploy: &str,
     deploy_wire: &[u64],
@@ -276,23 +276,23 @@ pub fn compute_deploy_id_v3(
     compute_deploy_id_tlv(behavior_id, deploy_wire, deploy_wire.len(), false)
 }
 
-/// Computes `DeployId` purely from `(behavior_id, deploy_wire)` using `"wrela.deploy.v3"`.
-/// When `is_v2_only` is true (pure v2 `budget steps`/`budget effects` with no v3 deploy clauses),
+/// Computes `DeployId` purely from `(behavior_id, deploy_wire)` using `"wrela.deploy.ext"`.
+/// When `is_base_only` is true (pure v2 `budget steps`/`budget effects` with no v3 deploy clauses),
 /// hashes the normalized budget prefix (`deploy_wire[..prefix_len]`) so inline and `deploy`-block
 /// v2 budgets with equal normalized forms yield identical `DeployId`s.
 pub fn compute_deploy_id_tlv(
     behavior_id: BehaviorId,
     deploy_wire: &[u64],
     prefix_len: usize,
-    is_v2_only: bool,
+    is_base_only: bool,
 ) -> DeployId {
-    let slice = if is_v2_only && prefix_len <= deploy_wire.len() {
+    let slice = if is_base_only && prefix_len <= deploy_wire.len() {
         &deploy_wire[..prefix_len]
     } else {
         deploy_wire
     };
     let mut hasher = Hasher::new();
-    hasher.update_domain(DEPLOY_V3_DOMAIN_TAG);
+    hasher.update_domain(DEPLOY_EXT_DOMAIN_TAG);
     hasher.update_len_prefixed(behavior_id.as_bytes());
     let mut wire_bytes = Vec::with_capacity(slice.len() * 8);
     for &w in slice {
@@ -302,11 +302,11 @@ pub fn compute_deploy_id_tlv(
     DeployId(hasher.finalize())
 }
 
-/// Returns `(budget_prefix_len, is_v2_only)` matching Tier 0A `lex_roundtrip.rs`.
-pub fn deploy_wire_v2_prefix_info(
+/// Returns `(budget_prefix_len, is_base_only)` matching Tier 0A `lex_roundtrip.rs`.
+pub fn deploy_wire_base_prefix_info(
     file: &SpecFile,
     lowered: &LoweredSpec,
-    v3_meta: &ExtendedSpecMeta,
+    spec_meta: &ExtendedSpecMeta,
 ) -> (usize, bool) {
     let prefix_len = match lowered {
         LoweredSpec::Compose(c) => 8 + 1 + 8 * c.children.len(),
@@ -330,7 +330,7 @@ pub fn deploy_wire_v2_prefix_info(
             TopItem::Compose(c) => (c.name.node.as_str(), c.budgets.as_slice()),
             _ => return false,
         };
-        budgets.iter().any(BudgetClause::is_v3_plus)
+        budgets.iter().any(BudgetClause::is_extended)
             || (name != primary_name && !budgets.is_empty())
     });
     let deploys: Vec<&DeployBlock> = file
@@ -341,7 +341,7 @@ pub fn deploy_wire_v2_prefix_info(
             _ => None,
         })
         .collect();
-    let deploys_v2_only = deploys.is_empty()
+    let deploys_base_only = deploys.is_empty()
         || (deploys.len() == 1
             && deploys[0].name.node == primary_name
             && deploys[0].targets.is_empty()
@@ -355,11 +355,11 @@ pub fn deploy_wire_v2_prefix_info(
                 .budgets
                 .iter()
                 .all(|b| matches!(b, BudgetClause::Steps { .. } | BudgetClause::Effects { .. })));
-    let is_v2_only = v3_meta.stream_within_steps.is_none()
+    let is_base_only = spec_meta.stream_within_steps.is_none()
         && !has_finite_stream
         && !has_inline_block
-        && deploys_v2_only;
-    (prefix_len, is_v2_only)
+        && deploys_base_only;
+    (prefix_len, is_base_only)
 }
 
 fn type_is_secret_with_structs(
@@ -465,7 +465,7 @@ fn build_child_machine_slice(file: &SpecFile, m: &MachineSpec) -> SpecFile {
     SpecFile { items }
 }
 
-fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> ExtendedSpecMeta {
+fn compute_child_machine_ext_meta(child_file: &SpecFile, m: &MachineSpec) -> ExtendedSpecMeta {
     let mut strat_level = 0u64;
     let mut structs: HashMap<&str, &StructDecl> = HashMap::new();
     let mut linear_structs: HashSet<&str> = HashSet::new();
@@ -527,8 +527,8 @@ fn compute_child_machine_v3_meta(child_file: &SpecFile, m: &MachineSpec) -> Exte
     }
 
     let mut meta = ExtendedSpecMeta {
-        is_v3_plus: true,
-        has_v3_plus_behavior: true,
+        is_extended: true,
+        has_extended_behavior: true,
         spec_kind: ExtendedSpecKind::Machine,
         stratification_level: strat_level,
         recover_steps: m.recovers.iter().map(|r| r.steps).min(),
@@ -607,7 +607,7 @@ fn encode_child_machine_wire(
     external_vocabs: &[VocabBlock],
 ) -> Vec<u64> {
     let child_file = build_child_machine_slice(file, m);
-    let mut child_meta = compute_child_machine_v3_meta(&child_file, m);
+    let mut child_meta = compute_child_machine_ext_meta(&child_file, m);
     for vb in external_vocabs {
         for vi in &vb.items {
             match vi {
@@ -678,7 +678,7 @@ fn compute_child_machine_behavior_id(
     external_vocabs: &[VocabBlock],
 ) -> BehaviorId {
     let beh_wire = encode_child_machine_wire(file, m, external_vocabs);
-    compute_behavior_id_v3(defaults_bytes, &beh_wire)
+    compute_behavior_id_ext(defaults_bytes, &beh_wire)
 }
 
 /// Computes `(alias, BehaviorId)` pairs for every `use alias : MachineName` and
@@ -726,8 +726,8 @@ pub fn compute_compose_child_behavior_ids_with_vocabs(
 /// comments, whitespace, `label` strings, `budget` clauses, numeric `within B steps`,
 /// and `deploy` blocks.
 ///
-/// For pure v2 files (`!file.has_v3_plus_behavior()`), output is 100% bit-for-bit identical
-/// to Wrela v2.
+/// For pure v2 files (`!file.has_extended_behavior()`), output is 100% bit-for-bit identical
+/// to Wrela.
 pub fn canonicalize_behavior(
     file: &SpecFile,
     defaults_bytes: &[u8],
@@ -735,7 +735,7 @@ pub fn canonicalize_behavior(
 ) -> String {
     let mut out = String::new();
 
-    if !file.has_v3_plus_behavior() {
+    if !file.has_extended_behavior() {
         if let Some(compose) = file.items.iter().find_map(|item| match item {
             TopItem::Compose(c) => Some(c),
             _ => None,
@@ -754,7 +754,7 @@ pub fn canonicalize_behavior(
         return out;
     }
 
-    // Unified v3/v4/v5 canonical behavioral serialization (strictly excluding ALL deploy/budget/within-numeric/label).
+    // Unified extended canonical behavioral serialization (strictly excluding ALL deploy/budget/within-numeric/label).
     // Hash EVERY TopItem::Machine not already hashed via `compose.uses` (so spawned or auxiliary
     // machines always contribute to `BehaviorId`).
     let compose_used_machines: HashSet<&str> = file
@@ -857,7 +857,7 @@ pub fn canonicalize_deploy(
 /// Serializes ALL deployment clauses (v2 normalized budgets + inline v3 budgets + numeric
 /// `within B steps`, deadlines, targets, topology, telemetry, optimize, critics, deploy requires),
 /// excluding labels/comments.
-pub fn canonicalize_deploy_v3(
+pub fn canonicalize_deploy_ext(
     file: &SpecFile,
     lowered: &LoweredSpec,
     explicit_step_budget: Option<&BudgetExprAst>,
@@ -884,7 +884,7 @@ pub fn canonicalize_deploy_v3(
             TopItem::Compose(c) => (c.name.node.as_str(), &c.budgets),
             _ => continue,
         };
-        let has_extra = budgets.iter().any(BudgetClause::is_v3_plus)
+        let has_extra = budgets.iter().any(BudgetClause::is_extended)
             || (target_name != lowered.name() && !budgets.is_empty());
         if has_extra {
             let _ = writeln!(out, "inline_budgets {target_name} {{");
@@ -1229,11 +1229,11 @@ fn write_canonical_budget_dim(out: &mut String, dim: &BudgetDim) {
 }
 
 // ---------------------------------------------------------------------------
-// Canonical Behavioral Writers (v2 preserved verbatim + v3/v4/v5 extensions)
+// Canonical Behavioral Writers (v2 preserved verbatim + extended extensions)
 // ---------------------------------------------------------------------------
 
 fn write_canonical_param(out: &mut String, p: &ParamDecl, indent: &str) {
-    if p.is_v2_u64_lit() {
+    if p.is_base_u64_lit() {
         let _ = writeln!(out, "{indent}param {}: U64 = {}", p.name.node, p.value);
     } else {
         let _ = write!(out, "{indent}param {}: ", p.name.node);
@@ -3046,7 +3046,7 @@ fn render_full_english(
     explicit_step_budget: Option<&BudgetExprAst>,
 ) -> String {
     let mut out = String::new();
-    let is_v3_behavior = file.has_v3_plus_behavior();
+    let is_extended_behavior = file.has_extended_behavior();
 
     // Render top-level metadata, defaults, parameters, principals, ADTs, defs, inductives,
     // and external ports so Zoom Level 1 is strictly a superset of Zoom Level 0.
@@ -3061,7 +3061,7 @@ fn render_full_english(
             TopItem::Defaults(d) => {
                 render_defaults_english(&mut out, d);
             }
-            TopItem::Param(p) if is_v3_behavior => {
+            TopItem::Param(p) if is_extended_behavior => {
                 let _ = writeln!(
                     out,
                     "Top-level parameter \"{}\": {} = {}.",
@@ -3147,7 +3147,7 @@ fn render_full_english(
     let mut rendered_vocab_primary: Option<&str> = None;
     let mut rendered_compose_children: HashSet<&str> = HashSet::new();
 
-    if is_v3_behavior {
+    if is_extended_behavior {
         for item in &file.items {
             match item {
                 TopItem::Stream(s) if s.name.node == lowered.name() => {
@@ -3198,7 +3198,13 @@ fn render_full_english(
                     TopItem::Pure(p) if p.name.node == lowered.name() => Some(p),
                     _ => None,
                 }) {
-                    render_pure_english(&mut out, p, lowered, explicit_step_budget, is_v3_behavior);
+                    render_pure_english(
+                        &mut out,
+                        p,
+                        lowered,
+                        explicit_step_budget,
+                        is_extended_behavior,
+                    );
                     rendered_primary_name = Some(p.name.node.clone());
                 }
             }
@@ -3212,7 +3218,7 @@ fn render_full_english(
                         m,
                         lowered,
                         explicit_step_budget,
-                        is_v3_behavior,
+                        is_extended_behavior,
                     );
                     rendered_primary_name = Some(m.name.node.clone());
                 }
@@ -3234,7 +3240,7 @@ fn render_full_english(
                         c,
                         lowered,
                         explicit_step_budget,
-                        is_v3_behavior,
+                        is_extended_behavior,
                     );
                     rendered_primary_name = Some(c.name.node.clone());
                 }
@@ -3244,7 +3250,7 @@ fn render_full_english(
 
     // Render all secondary behavioral specs in multi-spec files so Zoom Level 1 stays consistent
     // with Zoom Level 0!
-    if is_v3_behavior {
+    if is_extended_behavior {
         for item in &file.items {
             match item {
                 TopItem::Pure(p)
@@ -3352,12 +3358,12 @@ fn render_full_english(
         }
     }
 
-    // Render v3/v4/v5 deploy clauses (`[CRITIC]`, telemetry, topology, targets, deadlines).
+    // Render extended deploy clauses (`[CRITIC]`, telemetry, topology, targets, deadlines).
     for item in &file.items {
         if let TopItem::Deploy(d) = item
-            && d.is_v3_plus()
+            && d.is_extended()
         {
-            render_deploy_v3_english(&mut out, d);
+            render_deploy_ext_english(&mut out, d);
         }
     }
 
@@ -3441,7 +3447,7 @@ fn render_vocab_english(out: &mut String, vb: &VocabBlock) {
     }
 }
 
-fn render_deploy_v3_english(out: &mut String, d: &DeployBlock) {
+fn render_deploy_ext_english(out: &mut String, d: &DeployBlock) {
     for t in &d.targets {
         let _ = writeln!(out, "Target hardware: {}.", t.name.node);
     }
@@ -3546,7 +3552,7 @@ fn render_pure_english(
     spec: &PureSpec,
     lowered: &LoweredSpec,
     explicit_step_budget: Option<&BudgetExprAst>,
-    is_v3_behavior: bool,
+    is_extended_behavior: bool,
 ) {
     let _ = writeln!(out, "Pure specification \"{}\".", spec.name.node);
     for inp in &spec.inputs {
@@ -3585,7 +3591,7 @@ fn render_pure_english(
     };
     let _ = writeln!(out, "Tie-breaking: {tie_desc}.");
     render_budget_english(out, lowered.budget_expr(), None, explicit_step_budget);
-    if is_v3_behavior {
+    if is_extended_behavior {
         let _ = writeln!(
             out,
             "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic postconditions and pointwise non-vacuity are lowered to ExtendedSpec and discharged by SMT/Lean."
@@ -3742,7 +3748,7 @@ fn render_machine_english(
     spec: &MachineSpec,
     lowered: &LoweredSpec,
     explicit_step_budget: Option<&BudgetExprAst>,
-    is_v3_behavior: bool,
+    is_extended_behavior: bool,
 ) {
     let _ = writeln!(out, "State machine specification \"{}\".", spec.name.node);
     for p in &spec.params {
@@ -3847,7 +3853,7 @@ fn render_machine_english(
         Some(lowered.max_effects()),
         explicit_step_budget,
     );
-    if is_v3_behavior {
+    if is_extended_behavior {
         let _ = writeln!(
             out,
             "[PROVED] Static frontend checks (wrela): name resolution, typing, Fixed<S>, linearity, secrecy, and stratification verified; semantic invariants, per-handler non-vacuity, and rollback are lowered to ExtendedSpec and discharged by SMT/Lean."
@@ -4134,7 +4140,7 @@ fn render_compose_english(
     spec: &ComposeSpec,
     lowered: &LoweredSpec,
     explicit_step_budget: Option<&BudgetExprAst>,
-    is_v3_behavior: bool,
+    is_extended_behavior: bool,
 ) {
     let LoweredSpec::Compose(c) = lowered else {
         return;
@@ -4360,7 +4366,7 @@ fn render_compose_english(
         Some(lowered.max_effects()),
         explicit_step_budget,
     );
-    if is_v3_behavior {
+    if is_extended_behavior {
         let _ = writeln!(
             out,
             "[PROVED] Static frontend checks (wrela): composition routes, exposes, acyclicity, secrecy, and boundaries verified; semantic invariants, per-handler non-vacuity, and product-state rollback are lowered to ExtendedSpec and discharged by SMT/Lean."

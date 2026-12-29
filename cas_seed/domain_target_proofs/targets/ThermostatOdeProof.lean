@@ -8,7 +8,7 @@
 -/
 import WrelaTargets.Isa.HybridOde
 
-namespace WrelaV4V5.ThermostatOde
+namespace WrelaDomainTargets.ThermostatOde
 
 open WrelaTargets.Isa.HybridOde
 
@@ -59,4 +59,4 @@ theorem thermostat_unsafe_cheat_counterexample :
       thermostatBarrier sBad.mode sBad.x < QRat.zero :=
   unsafeThermostat_violates_envelope
 
-end WrelaV4V5.ThermostatOde
+end WrelaDomainTargets.ThermostatOde

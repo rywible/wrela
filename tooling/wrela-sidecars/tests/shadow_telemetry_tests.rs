@@ -787,7 +787,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
 
     // 1. Test automatic typed Core #3 `CheckedSpec` detection (`state ... secret` AND `on ... secret`)
     //    while ensuring comments mentioning `secret` are NOT falsely flagged!
-    let v3_annotated_source = r#"
+    let ext_annotated_source = r#"
         machine vault_primary {
           state durable count : U64 = 10 // public counter, not secret
           state durable vault_key : U64 secret = 0
@@ -803,7 +803,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
           budget effects <= 4
         }
     "#;
-    let sec_checked = check_bytes(v3_annotated_source.as_bytes(), DEFAULTS).unwrap();
+    let sec_checked = check_bytes(ext_annotated_source.as_bytes(), DEFAULTS).unwrap();
     let auto_scrubber = SecretScrubber::from_checked_spec(&sec_checked, None);
     assert!(
         !auto_scrubber.is_secret_word(0),
@@ -857,7 +857,7 @@ fn core3_secret_scrubbing_explicit_and_source_detected_zero_plaintext_leaks() {
         allow_budget_mismatch: false,
     })
     .with_primary_receipt_id(primary_receipt)
-    .with_primary_source(v3_annotated_source)
+    .with_primary_source(ext_annotated_source)
     .with_secret_scrubber(combined_scrubber)
     .with_telemetry_policy(TelemetryPolicy {
         retention_secs: 3600,
@@ -1620,7 +1620,7 @@ fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
     assert_eq!(received_json.req_str("port").unwrap(), "tcp_send");
 
     // 3. Multi-word `Array<U64>[2]` secret field & compose `alias.field` detection!
-    let compose_v2 = r#"
+    let compose_base = r#"
         machine c_auth {
           state durable keys : Array<U64>[2]
           state durable public_cnt : U64 = 0
@@ -1636,7 +1636,7 @@ fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
           budget steps <= 256
         }
     "#;
-    let compose_v3_src = r#"
+    let compose_ext_src = r#"
         machine c_auth {
           state durable keys : Array<U64>[2] secret
           state durable public_cnt : U64 = 0
@@ -1653,8 +1653,8 @@ fn loopback_tcp_adapter_and_multiword_compose_secret_source_detection() {
           budget steps <= 256
         }
     "#;
-    let _ = compose_v2;
-    let comp_checked = check_bytes(compose_v3_src.as_bytes(), DEFAULTS).unwrap();
+    let _ = compose_base;
+    let comp_checked = check_bytes(compose_ext_src.as_bytes(), DEFAULTS).unwrap();
     let scrubber = SecretScrubber::from_checked_spec(&comp_checked, None);
     assert!(scrubber.is_secret_word(0), "auth.keys[0] must be redacted");
     assert!(scrubber.is_secret_word(1), "auth.keys[1] must be redacted");
@@ -1698,7 +1698,7 @@ fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
         },
     );
 
-    let v3_src = r#"
+    let ext_src = r#"
         machine vault_primary {
           state durable count : U64 = 10
           state durable vault_key : U64 secret = 0
@@ -1727,7 +1727,7 @@ fn c1_c2_c3_producer_wire_alignment_and_ttl_boundary() {
         allow_budget_mismatch: false,
     })
     .with_primary_receipt_id(receipt_id)
-    .with_primary_source(v3_src)
+    .with_primary_source(ext_src)
     .with_secret_scrubber(wire_scrubber)
     .with_telemetry_policy(TelemetryPolicy {
         retention_secs: 600,
@@ -2082,7 +2082,7 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
     let kid = CoreKernelId::new(admit_sha256(b"h1_m4_kid"));
 
     // 1. Typed `compose` + `expose on` + multi-line `state` + multi-line `on` + reordered `arg_map`!
-    let compose_typed_v3 = r#"
+    let compose_typed_ext = r#"
         machine c_auth {
           state durable
             keys : Array<U64>[2] secret
@@ -2118,7 +2118,7 @@ fn h1_m4_core3_secret_scrubbing_bypasses_all_closed() {
           budget steps <= 256
         }
     "#;
-    let comp_checked = check_bytes(compose_typed_v3.as_bytes(), DEFAULTS).unwrap();
+    let comp_checked = check_bytes(compose_typed_ext.as_bytes(), DEFAULTS).unwrap();
     let comp_checked_scrubber = SecretScrubber::from_checked_spec(&comp_checked, None);
     assert!(comp_checked_scrubber.is_secret_word(0));
     assert!(comp_checked_scrubber.is_secret_word(1));
@@ -2535,7 +2535,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
         assert!(err.contains("telemetry-dir"), "got: {err}");
     }
 
-    // 2. No resurrection after Phase 3 ring-trim of `shadow_diffs.zst`!
+    // 2. No resurrection after Stage 3 ring-trim of `shadow_diffs.zst`!
     let tel_trim = dir.join("tel_trim");
     let mut rt = ServeRuntime::load_with_options(
         primary_checked.clone(),
@@ -2569,7 +2569,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     let before_trim_recs = read_zst_ndjson(&diffs_path).unwrap();
     assert_eq!(before_trim_recs.len(), 25);
 
-    // Tighten cap so Phase 3 ring-trims `shadow_diffs.zst` (leaving fewer than 25 records while keeping > 0).
+    // Tighten cap so Stage 3 ring-trims `shadow_diffs.zst` (leaving fewer than 25 records while keeping > 0).
     let run_manifest_size = fs::metadata(
         tel_trim
             .join("runs")
@@ -2597,7 +2597,7 @@ fn h3_no_resurrection_after_ring_trim_record_ttl_and_sink_overlap() {
     let after_trim_recs = read_zst_ndjson(&diffs_path).unwrap();
     assert!(
         after_trim_recs.len() < 25,
-        "expected Phase 3 ring-trim to drop oldest shadow diffs (remaining={})",
+        "expected Stage 3 ring-trim to drop oldest shadow diffs (remaining={})",
         after_trim_recs.len()
     );
     let min_surviving_seq = after_trim_recs
@@ -2881,7 +2881,7 @@ fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
     );
 
     // 5. L3: Phase-2 eviction NEVER whole-file deletes `metrics.zst`/`shadow_diffs.zst` when
-    //    `protected_run_id` is `None` (Phase 3 ring-trims them so surviving suffix remains!).
+    //    `protected_run_id` is `None` (Stage 3 ring-trims them so surviving suffix remains!).
     let tel_p2 = dir.join("tel_phase2_zst");
     fs::create_dir_all(&tel_p2).unwrap();
     let now_secs = SystemTime::now()
@@ -2915,7 +2915,7 @@ fn m3_l3_corrupt_zst_error_collector_cap_gate_prom_escape_and_hardening() {
     let trimmed_recs = read_zst_ndjson(&tel_p2.join("shadow_diffs.zst")).unwrap();
     assert!(
         !trimmed_recs.is_empty() && trimmed_recs.len() < 40,
-        "expected Phase 3 ring-trim to retain newest suffix rather than Phase 2 whole-file deleting (kept={})",
+        "expected Stage 3 ring-trim to retain newest suffix rather than Stage 2 whole-file deleting (kept={})",
         trimmed_recs.len()
     );
     assert_eq!(
@@ -3811,7 +3811,7 @@ fn audit_j2_h2_secret_args_do_not_leak_into_entropy_seed() {
         },
     );
 
-    let v3_src = r#"
+    let ext_src = r#"
         machine vault_primary {
           state durable count : U64 = 10
           state durable vault_key : U64 secret = 0
@@ -3839,7 +3839,7 @@ fn audit_j2_h2_secret_args_do_not_leak_into_entropy_seed() {
         allow_budget_mismatch: false,
     })
     .with_primary_receipt_id(receipt_id)
-    .with_primary_source(v3_src)
+    .with_primary_source(ext_src)
     .with_secret_scrubber(wire_scrubber)
     .with_telemetry_policy(TelemetryPolicy {
         retention_secs: 600,

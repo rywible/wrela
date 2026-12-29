@@ -524,7 +524,7 @@ theorem majority_consensus_reachable (cfg0 : Bag MajState)
       CrnReach majorityRules cfg0 cfg ∧
       isTerminal majorityRules cfg ∧
       cfg.count .B = 0 ∧ cfg.count .b = 0 := by
-  -- Phase 1: repeatedly fire `majRuleCancel` until `count B = 0`.
+  -- Stage 1: repeatedly fire `majRuleCancel` until `count B = 0`.
   have hphase1 : ∀ n : Nat, ∀ c : Bag MajState,
       c.count .B = n → c.count .B < c.count .A →
       ∃ c1 : Bag MajState, CrnReach majorityRules c c1 ∧ c1.count .B = 0 ∧ 1 ≤ c1.count .A := by
@@ -545,7 +545,7 @@ theorem majority_consensus_reachable (cfg0 : Bag MajState)
       have hst := majStep_cancel happ
       have ⟨c1, hr1, hB1, hA1⟩ := ih cNext (by omega) (by omega)
       exact ⟨c1, CrnReach.step (by simp [majorityRules]) happ hr1, hB1, hA1⟩
-  -- Phase 2: with `count B = 0` and `1 ≤ count A`, repeatedly fire `majRuleConv1` until `count b = 0`.
+  -- Stage 2: with `count B = 0` and `1 ≤ count A`, repeatedly fire `majRuleConv1` until `count b = 0`.
   have hphase2 : ∀ m : Nat, ∀ c : Bag MajState,
       c.count .b = m → c.count .B = 0 → 1 ≤ c.count .A →
       ∃ c2 : Bag MajState, CrnReach majorityRules c c2 ∧ c2.count .B = 0 ∧ c2.count .b = 0 := by
@@ -701,7 +701,7 @@ theorem majority_fair_convergence {cfg0 : Bag MajState} {trace : Nat → Bag Maj
     rw [hinit] at hreach
     have hm := majority_margin_invariant hreach
     omega
-  -- Phase 1: Strong fairness on `majRuleCancel` drives `count B` down to `0`.
+  -- Stage 1: Strong fairness on `majRuleCancel` drives `count B` down to `0`.
   have hphase1 : ∀ m : Nat, ∀ k : Nat, (trace k).count .B ≤ m →
       ∃ T1 : Nat, k ≤ T1 ∧ (trace T1).count .B = 0 := by
     intro m
@@ -736,7 +736,7 @@ theorem majority_fair_convergence {cfg0 : Bag MajState} {trace : Nat → Bag Maj
     intro t hle
     have := majority_trace_B_noninc htr T1 t hle
     omega
-  -- Phase 2: With `count B = 0` permanently, strong fairness on `majRuleConv1` drives `count b` to `0`.
+  -- Stage 2: With `count B = 0` permanently, strong fairness on `majRuleConv1` drives `count b` to `0`.
   have hphase2 : ∀ m : Nat, ∀ k : Nat, T1 ≤ k → (trace k).count .b ≤ m →
       ∃ T2 : Nat, k ≤ T2 ∧ (trace T2).count .b = 0 := by
     intro m

@@ -29,7 +29,7 @@ unsandboxed host execution of untrusted Lean files):
   17. Untested cheat #3: `cas_seed/cheats/targets/irreversible_cheat.wrela` + `cas_seed/domain_target_proofs/cheats/cheat_irreversible.lean`
   18. Untested cheat #4: `cas_seed/cheats/targets/unsafe_ode_cheat.wrela` + `cas_seed/domain_target_proofs/cheats/cheat_unsafe_ode.lean`
 
-Note on `.wrela.cheat` file extension: `crates/wrela-spec/tests/v3_v4_v5_tests.rs` asserts the
+Note on `.wrela.cheat` file extension: `crates/wrela-spec/tests/frontend_domain_tests.rs` asserts the
 exact count of `*.wrela` files under `specs/` and `cas_seed/` (58 files), and `crates/**` is
 owned by a separate workstream. Using `.wrela.cheat` preserves that count verbatim while this
 harness copies each `.wrela.cheat` to a temporary `.wrela` file when invoking `wrela check-spec`.
@@ -56,10 +56,10 @@ from typing import List, Optional, Sequence, Tuple
 
 THIS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = THIS_DIR.parent.parent.parent
-V4_V5_DIR = REPO_ROOT / "cas_seed" / "domain_target_proofs"
+DOMAIN_TARGETS_DIR = REPO_ROOT / "cas_seed" / "domain_target_proofs"
 
 sys.dont_write_bytecode = True
-for p in (str(THIS_DIR), str(V4_V5_DIR), str(REPO_ROOT / "scripts")):
+for p in (str(THIS_DIR), str(DOMAIN_TARGETS_DIR), str(REPO_ROOT / "scripts")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -407,13 +407,13 @@ def main() -> int:
          THIS_DIR / "cheat_missing_persist_barrier_sem.lean"),
         (16, "untested_cheri_oob_cheat",
          "cas_seed/cheats/targets/cheri_oob_cheat.wrela",
-         V4_V5_DIR / "cheats" / "cheat_cheri_oob.lean"),
+         DOMAIN_TARGETS_DIR / "cheats" / "cheat_cheri_oob.lean"),
         (17, "untested_irreversible_cheat",
          "cas_seed/cheats/targets/irreversible_cheat.wrela",
-         V4_V5_DIR / "cheats" / "cheat_irreversible.lean"),
+         DOMAIN_TARGETS_DIR / "cheats" / "cheat_irreversible.lean"),
         (18, "untested_unsafe_ode_cheat",
          "cas_seed/cheats/targets/unsafe_ode_cheat.wrela",
-         V4_V5_DIR / "cheats" / "cheat_unsafe_ode.lean"),
+         DOMAIN_TARGETS_DIR / "cheats" / "cheat_unsafe_ode.lean"),
     ]
 
     default_workers = p6k.inner_jobs(min(16, max(1, (os.cpu_count() or 4) // 2)), cap=16)

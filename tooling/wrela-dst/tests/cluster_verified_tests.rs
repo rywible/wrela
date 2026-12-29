@@ -528,7 +528,7 @@ fn faulty_rv64_binary_triggers_safety_violation() {
 }
 
 #[test]
-fn v4_reference_specs_are_non_vacuous_and_typecheck() {
+fn reference_specs_are_non_vacuous_and_typecheck() {
     let root = repo_root();
 
     let bft_src =

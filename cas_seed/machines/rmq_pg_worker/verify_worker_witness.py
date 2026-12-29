@@ -1741,7 +1741,7 @@ def run_live_pending_outbox_swap(
     runner_a: Optional[LiveServeCoreHandle] = None
     runner_b: Optional[LiveServeCoreHandle] = None
     try:
-        # Phase 1: Run Target A up to durable commit with pending ACK in state.json
+        # Stage 1: Run Target A up to durable commit with pending ACK in state.json
         runner_a = LiveServeCoreHandle(
             bins,
             cas_dir,
@@ -1798,7 +1798,7 @@ def run_live_pending_outbox_swap(
         runner_a = None
         stop_proc(adapter_proc_a)
 
-        # Phase 2: Restart on Target B with a fresh adapterd appending to the SAME receipt_log
+        # Stage 2: Restart on Target B with a fresh adapterd appending to the SAME receipt_log
         # against the EXACT SAME state.json + outbox.wal + out.ndjson + local TCP sink!
         adapter_proc_b, adapter_addr_b = start_adapterd(bins, cas_dir, caps_b, sink.port, receipt_log)
         t_recover_start = time.monotonic()

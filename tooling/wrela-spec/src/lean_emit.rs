@@ -3,17 +3,18 @@ use std::fmt::Write;
 
 use crate::ast::SpecError;
 use crate::checker::{
-    ArithOp, BudgetExpr, CmpOp, DeployBudgetV3Spec, LoweredComposeSpec, LoweredEmitDef,
-    LoweredExposedEffect, LoweredExposedHandler, LoweredExtendedSpec, LoweredHandlerDef,
-    LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge, LoweredSpec,
-    LoweredStateUpdate, LoweredV3BinOp, LoweredV3ComposeSpec, LoweredV3CrnRule, LoweredV3CrnSpec,
-    LoweredV3DefDecl, LoweredV3Durability, LoweredV3EffectDecl, LoweredV3EnumDecl,
-    LoweredV3ExposedHandler, LoweredV3Expr, LoweredV3ExternPort, LoweredV3HandlerDef,
-    LoweredV3HyperClause, LoweredV3LValue, LoweredV3MachineSpec, LoweredV3ParamDecl,
-    LoweredV3ProtocolSpec, LoweredV3PureSpec, LoweredV3RecoverClause, LoweredV3RelateSpec,
-    LoweredV3Roundtrip, LoweredV3RouteEdge, LoweredV3Secrecy, LoweredV3StateDecl, LoweredV3Stmt,
-    LoweredV3StreamSpec, LoweredV3StructDecl, LoweredV3Type, LoweredV3UnOp, LoweredV3VarDecl,
-    StateFieldMeta, TiePolicy, WExpr, WPred, ceil_div_u128_exact, gcd_u128, nat_log2,
+    ArithOp, BudgetExpr, CmpOp, DeployBudgetSpec, LoweredComposeSpec, LoweredEmitDef,
+    LoweredExposedEffect, LoweredExposedHandler, LoweredExtBinOp, LoweredExtComposeSpec,
+    LoweredExtCrnRule, LoweredExtCrnSpec, LoweredExtDefDecl, LoweredExtDurability,
+    LoweredExtEffectDecl, LoweredExtEnumDecl, LoweredExtExposedHandler, LoweredExtExpr,
+    LoweredExtExternPort, LoweredExtHandlerDef, LoweredExtHyperClause, LoweredExtLValue,
+    LoweredExtMachineSpec, LoweredExtParamDecl, LoweredExtProtocolSpec, LoweredExtPureSpec,
+    LoweredExtRecoverClause, LoweredExtRelateSpec, LoweredExtRoundtrip, LoweredExtRouteEdge,
+    LoweredExtSecrecy, LoweredExtStateDecl, LoweredExtStmt, LoweredExtStreamSpec,
+    LoweredExtStructDecl, LoweredExtType, LoweredExtUnOp, LoweredExtVarDecl, LoweredExtendedSpec,
+    LoweredHandlerDef, LoweredMachineSpec, LoweredPickDef, LoweredPureSpec, LoweredRouteEdge,
+    LoweredSpec, LoweredStateUpdate, StateFieldMeta, TiePolicy, WExpr, WPred, ceil_div_u128_exact,
+    gcd_u128, nat_log2,
 };
 
 /// Maximum RV64IM instruction count between `CODE_BASE` (`0x80000000`) and `START_ADDR` (`0x80000ff0`).
@@ -25,10 +26,10 @@ pub const STANDARD_16M_MAX_PROGRAM_WORDS: usize = 65_536;
 /// Maximum RV64IM instruction count for the `rv64im_bulk_64m` profile (1 MiB code).
 pub const BULK_64M_MAX_PROGRAM_WORDS: usize = 262_144;
 
-/// Maximum RV64IM instruction count for v3/v4/v5 challenges, matching `MAX_PROGRAM_WORDS = 1020`
+/// Maximum RV64IM instruction count for extended challenges, matching `MAX_PROGRAM_WORDS = 1020`
 /// (`WrelaCore.Constitution.ExtendedSpec.MAX_CODE_WORDS = 1020`, fitting between `CODE_BASE` `0x80000000`
 /// and `START_ADDR` `0x80000ff0`).
-pub const MAX_V3_PROGRAM_WORDS: usize = MAX_PROGRAM_WORDS;
+pub const MAX_EXT_PROGRAM_WORDS: usize = MAX_PROGRAM_WORDS;
 
 /// Single-source-of-truth definition holes expected in `Challenge.lean` by `lake comparator`.
 pub const CHALLENGE_DEF_NAMES: &[&str] = &["candidateWords", "candidateCostBound"];
@@ -1591,7 +1592,7 @@ fn encode_compose_def_wire(out: &mut Vec<u64>, c: &LoweredComposeSpec) {
 }
 
 // ---------------------------------------------------------------------------
-// Split v3/v4/v5 Structural TLV Wire Encoders
+// Split extended Structural TLV Wire Encoders
 // (`encode_behavior_wire_tlv` vs `encode_deploy_wire`)
 // ---------------------------------------------------------------------------
 
@@ -1667,7 +1668,7 @@ fn encode_opt_dim_wire(out: &mut Vec<u64>, opt: Option<&crate::ast::Spanned<DimE
 
 /// Encodes `TypeExpr` structurally using `TypeWire` tags `0..21` with grade header
 /// `(qty << 2) | sec` (`qty: 0=Unrestricted, 1=Linear`; `sec: 0=Public, 1=Secret`),
-/// per `docs/V3_V4_GRAMMAR_SPEC.md` §6.1–§6.2.
+/// per `wrela/GRAMMAR.md` §6.1–§6.2.
 fn encode_type_wire(out: &mut Vec<u64>, ty: &TypeExpr) {
     let mut is_linear = false;
     let mut is_secret = false;
@@ -3016,24 +3017,24 @@ fn encode_hyperproperty_wire(out: &mut Vec<u64>, hp: &HyperpropertyBlock) {
 /// fields so `BehaviorId` and Core #8 `Spec<L>` are structurally invariant under deployment edits.
 pub fn encode_behavior_wire_tlv(
     file: &SpecFile,
-    v3_meta: &ExtendedSpecMeta,
+    spec_meta: &ExtendedSpecMeta,
     child_bids: &[(String, BehaviorId)],
     effective_max_hops: Option<u64>,
 ) -> Vec<u64> {
-    encode_behavior_wire_tlv_with_vocabs(file, v3_meta, child_bids, effective_max_hops, &[])
+    encode_behavior_wire_tlv_with_vocabs(file, spec_meta, child_bids, effective_max_hops, &[])
 }
 
 /// Real structural TLV behavioral wire encoder including expanded external `VocabBlock`s as
 /// trailing tag-`105` items (100% compatible with Lean's `ExtendedSpec.decodeBehaviorTlv`).
 pub fn encode_behavior_wire_tlv_with_vocabs(
     file: &SpecFile,
-    v3_meta: &ExtendedSpecMeta,
+    spec_meta: &ExtendedSpecMeta,
     child_bids: &[(String, BehaviorId)],
     effective_max_hops: Option<u64>,
     external_vocabs: &[VocabBlock],
 ) -> Vec<u64> {
     let mut out = Vec::new();
-    let tag: u64 = match v3_meta.spec_kind {
+    let tag: u64 = match spec_meta.spec_kind {
         ExtendedSpecKind::Pure => 3,
         ExtendedSpecKind::Machine | ExtendedSpecKind::Protocol => 4,
         ExtendedSpecKind::Stream => 5,
@@ -3043,23 +3044,23 @@ pub fn encode_behavior_wire_tlv_with_vocabs(
         ExtendedSpecKind::Vocab => 9,
     };
     out.push(tag);
-    out.push(v3_meta.stratification_level);
-    out.push(u64::from(v3_meta.productive_stream));
-    out.push(v3_meta.recover_steps.unwrap_or(0));
-    out.push(u64::from(v3_meta.has_hyperproperty));
-    out.push(u64::from(v3_meta.has_persist_barrier));
-    out.push(u64::from(v3_meta.has_ode));
+    out.push(spec_meta.stratification_level);
+    out.push(u64::from(spec_meta.productive_stream));
+    out.push(spec_meta.recover_steps.unwrap_or(0));
+    out.push(u64::from(spec_meta.has_hyperproperty));
+    out.push(u64::from(spec_meta.has_persist_barrier));
+    out.push(u64::from(spec_meta.has_ode));
 
-    out.push(v3_meta.secret_fields.len() as u64);
-    for sf in &v3_meta.secret_fields {
+    out.push(spec_meta.secret_fields.len() as u64);
+    for sf in &spec_meta.secret_fields {
         push_hash_256(&mut out, sf);
     }
-    out.push(v3_meta.linear_types.len() as u64);
-    for lt in &v3_meta.linear_types {
+    out.push(spec_meta.linear_types.len() as u64);
+    for lt in &spec_meta.linear_types {
         push_hash_256(&mut out, lt);
     }
-    out.push(v3_meta.extern_ports.len() as u64);
-    for ep in &v3_meta.extern_ports {
+    out.push(spec_meta.extern_ports.len() as u64);
+    for ep in &spec_meta.extern_ports {
         push_hash_256(&mut out, &ep.name);
         out.push(ep.assumptions.len() as u64);
     }
@@ -3183,9 +3184,9 @@ pub fn encode_behavior_wire_tlv_with_vocabs(
 
 /// Legacy string-based behavioral wire helper retained for API compatibility (upgraded to full
 /// 256-bit SHA-256 digests). Prefer [`encode_behavior_wire_tlv`] or [`CheckedSpec::encode_behavior_wire`].
-pub fn encode_behavior_wire(canonical_behavior: &str, v3_meta: &ExtendedSpecMeta) -> Vec<u64> {
+pub fn encode_behavior_wire(canonical_behavior: &str, spec_meta: &ExtendedSpecMeta) -> Vec<u64> {
     let mut out = Vec::new();
-    let tag: u64 = match v3_meta.spec_kind {
+    let tag: u64 = match spec_meta.spec_kind {
         ExtendedSpecKind::Pure => 3,
         ExtendedSpecKind::Machine | ExtendedSpecKind::Protocol => 4,
         ExtendedSpecKind::Stream => 5,
@@ -3195,23 +3196,23 @@ pub fn encode_behavior_wire(canonical_behavior: &str, v3_meta: &ExtendedSpecMeta
         ExtendedSpecKind::Vocab => 9,
     };
     out.push(tag);
-    out.push(v3_meta.stratification_level);
-    out.push(u64::from(v3_meta.productive_stream));
-    out.push(v3_meta.recover_steps.unwrap_or(0));
-    out.push(u64::from(v3_meta.has_hyperproperty));
-    out.push(u64::from(v3_meta.has_persist_barrier));
-    out.push(u64::from(v3_meta.has_ode));
+    out.push(spec_meta.stratification_level);
+    out.push(u64::from(spec_meta.productive_stream));
+    out.push(spec_meta.recover_steps.unwrap_or(0));
+    out.push(u64::from(spec_meta.has_hyperproperty));
+    out.push(u64::from(spec_meta.has_persist_barrier));
+    out.push(u64::from(spec_meta.has_ode));
 
-    out.push(v3_meta.secret_fields.len() as u64);
-    for sf in &v3_meta.secret_fields {
+    out.push(spec_meta.secret_fields.len() as u64);
+    for sf in &spec_meta.secret_fields {
         push_hash_256(&mut out, sf);
     }
-    out.push(v3_meta.linear_types.len() as u64);
-    for lt in &v3_meta.linear_types {
+    out.push(spec_meta.linear_types.len() as u64);
+    for lt in &spec_meta.linear_types {
         push_hash_256(&mut out, lt);
     }
-    out.push(v3_meta.extern_ports.len() as u64);
-    for ep in &v3_meta.extern_ports {
+    out.push(spec_meta.extern_ports.len() as u64);
+    for ep in &spec_meta.extern_ports {
         push_hash_256(&mut out, &ep.name);
         out.push(ep.assumptions.len() as u64);
     }
@@ -3327,7 +3328,7 @@ fn encode_target_name_wire(out: &mut Vec<u64>, name: &str) {
 pub fn encode_deploy_wire(
     file: &SpecFile,
     lowered: &LoweredSpec,
-    v3_meta: &ExtendedSpecMeta,
+    spec_meta: &ExtendedSpecMeta,
 ) -> Vec<u64> {
     let mut out = Vec::new();
 
@@ -3351,9 +3352,9 @@ pub fn encode_deploy_wire(
             _ => None,
         })
         .collect();
-    if v3_meta.stream_within_steps.is_some() || !finite_streams.is_empty() {
+    if spec_meta.stream_within_steps.is_some() || !finite_streams.is_empty() {
         out.push(13);
-        if let Some(ws) = v3_meta.stream_within_steps {
+        if let Some(ws) = spec_meta.stream_within_steps {
             out.push(1);
             encode_budget_expr_wire(&mut out, ws.normalize());
         } else {
@@ -3388,7 +3389,7 @@ pub fn encode_deploy_wire(
                 TopItem::Compose(c) => (c.name.node.as_str(), c.budgets.as_slice()),
                 _ => return None,
             };
-            let include = budgets.iter().any(BudgetClause::is_v3_plus)
+            let include = budgets.iter().any(BudgetClause::is_extended)
                 || (name != lowered.name() && !budgets.is_empty());
             include.then_some((name, budgets))
         })
@@ -3750,7 +3751,7 @@ fn encode_target_opt_val_wire(out: &mut Vec<u64>, val: &TargetOptValue) {
 }
 
 // ---------------------------------------------------------------------------
-// Lossless v3/v4/v5 Lean 4 Emitter (`WrelaCore.Constitution.ExtendedSpec`)
+// Lossless extended Lean 4 Emitter (`WrelaCore.Constitution.ExtendedSpec`)
 // ---------------------------------------------------------------------------
 
 fn emit_lean_string(out: &mut String, s: &str) {
@@ -3771,122 +3772,126 @@ fn emit_lean_string(out: &mut String, s: &str) {
     out.push('"');
 }
 
-fn emit_v3_secrecy(out: &mut String, s: LoweredV3Secrecy) {
+fn emit_ext_secrecy(out: &mut String, s: LoweredExtSecrecy) {
     match s {
-        LoweredV3Secrecy::Pub => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSecrecy.pub"),
-        LoweredV3Secrecy::Sec => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSecrecy.sec"),
+        LoweredExtSecrecy::Pub => {
+            out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSecrecy.pub")
+        }
+        LoweredExtSecrecy::Sec => {
+            out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSecrecy.sec")
+        }
     }
 }
 
-fn emit_v3_durability(out: &mut String, d: LoweredV3Durability) {
+fn emit_ext_durability(out: &mut String, d: LoweredExtDurability) {
     match d {
-        LoweredV3Durability::Durable => {
+        LoweredExtDurability::Durable => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtDurability.durable")
         }
-        LoweredV3Durability::Ephemeral => {
+        LoweredExtDurability::Ephemeral => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtDurability.ephemeral")
         }
     }
 }
 
-fn emit_v3_type(out: &mut String, ty: &LoweredV3Type) {
+fn emit_ext_type(out: &mut String, ty: &LoweredExtType) {
     match ty {
-        LoweredV3Type::U64 => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.u64"),
-        LoweredV3Type::I64 => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.i64"),
-        LoweredV3Type::U8 => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.u8"),
-        LoweredV3Type::Bool => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.bool"),
-        LoweredV3Type::Unit => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.unit"),
-        LoweredV3Type::Rat => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.rat"),
-        LoweredV3Type::Fixed { scale } => {
+        LoweredExtType::U64 => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.u64"),
+        LoweredExtType::I64 => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.i64"),
+        LoweredExtType::U8 => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.u8"),
+        LoweredExtType::Bool => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.bool"),
+        LoweredExtType::Unit => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.unit"),
+        LoweredExtType::Rat => out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtType.rat"),
+        LoweredExtType::Fixed { scale } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtType.fixed {scale})"
             );
         }
-        LoweredV3Type::RealEps { eps_num, eps_den } => {
+        LoweredExtType::RealEps { eps_num, eps_den } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtType.realEps ({eps_num} : Int) {eps_den})"
             );
         }
-        LoweredV3Type::Bytes { min_len, max_len } => {
+        LoweredExtType::Bytes { min_len, max_len } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtType.bytes {min_len} {max_len})"
             );
         }
-        LoweredV3Type::Array {
+        LoweredExtType::Array {
             elem,
             min_len,
             max_len,
         } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.array ");
-            emit_v3_type(out, elem);
+            emit_ext_type(out, elem);
             let _ = write!(out, " {min_len} {max_len})");
         }
-        LoweredV3Type::Bitset { width } => {
+        LoweredExtType::Bitset { width } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtType.bitset {width})"
             );
         }
-        LoweredV3Type::Map { key_ty, val_ty } => {
+        LoweredExtType::Map { key_ty, val_ty } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.map ");
-            emit_v3_type(out, key_ty);
+            emit_ext_type(out, key_ty);
             out.push(' ');
-            emit_v3_type(out, val_ty);
+            emit_ext_type(out, val_ty);
             out.push(')');
         }
-        LoweredV3Type::Set { elem } => {
+        LoweredExtType::Set { elem } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.set ");
-            emit_v3_type(out, elem);
+            emit_ext_type(out, elem);
             out.push(')');
         }
-        LoweredV3Type::Option { inner } => {
+        LoweredExtType::Option { inner } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.option ");
-            emit_v3_type(out, inner);
+            emit_ext_type(out, inner);
             out.push(')');
         }
-        LoweredV3Type::Result { ok_ty, err_ty } => {
+        LoweredExtType::Result { ok_ty, err_ty } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.result ");
-            emit_v3_type(out, ok_ty);
+            emit_ext_type(out, ok_ty);
             out.push(' ');
-            emit_v3_type(out, err_ty);
+            emit_ext_type(out, err_ty);
             out.push(')');
         }
-        LoweredV3Type::Named(name) => {
+        LoweredExtType::Named(name) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.named ");
             emit_lean_string(out, name);
             out.push(')');
         }
-        LoweredV3Type::Entropy { len } => {
+        LoweredExtType::Entropy { len } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtType.entropy {len})"
             );
         }
-        LoweredV3Type::Dist { inner } => {
+        LoweredExtType::Dist { inner } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.dist ");
-            emit_v3_type(out, inner);
+            emit_ext_type(out, inner);
             out.push(')');
         }
-        LoweredV3Type::SpecLevel { lvl } => {
+        LoweredExtType::SpecLevel { lvl } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtType.specLevel {lvl})"
             );
         }
-        LoweredV3Type::Bag { inner } => {
+        LoweredExtType::Bag { inner } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.bag ");
-            emit_v3_type(out, inner);
+            emit_ext_type(out, inner);
             out.push(')');
         }
-        LoweredV3Type::Chan { inner } => {
+        LoweredExtType::Chan { inner } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtType.chan ");
-            emit_v3_type(out, inner);
+            emit_ext_type(out, inner);
             out.push(')');
         }
-        LoweredV3Type::Graded {
+        LoweredExtType::Graded {
             is_linear,
             secrecy,
             inner,
@@ -3896,154 +3901,154 @@ fn emit_v3_type(out: &mut String, ty: &LoweredV3Type) {
                 "(WrelaCore.Constitution.ExtendedSpec.ExtType.graded {} ",
                 if *is_linear { "true" } else { "false" }
             );
-            emit_v3_secrecy(out, *secrecy);
+            emit_ext_secrecy(out, *secrecy);
             out.push(' ');
-            emit_v3_type(out, inner);
+            emit_ext_type(out, inner);
             out.push(')');
         }
     }
 }
 
-fn v3_unop_lean(op: LoweredV3UnOp) -> &'static str {
+fn spec_unop_lean(op: LoweredExtUnOp) -> &'static str {
     match op {
-        LoweredV3UnOp::Not => "WrelaCore.Constitution.ExtendedSpec.ExtUnOp.not",
-        LoweredV3UnOp::Neg => "WrelaCore.Constitution.ExtendedSpec.ExtUnOp.neg",
-        LoweredV3UnOp::BitNot => "WrelaCore.Constitution.ExtendedSpec.ExtUnOp.bitNot",
+        LoweredExtUnOp::Not => "WrelaCore.Constitution.ExtendedSpec.ExtUnOp.not",
+        LoweredExtUnOp::Neg => "WrelaCore.Constitution.ExtendedSpec.ExtUnOp.neg",
+        LoweredExtUnOp::BitNot => "WrelaCore.Constitution.ExtendedSpec.ExtUnOp.bitNot",
     }
 }
 
-fn v3_binop_lean(op: LoweredV3BinOp) -> &'static str {
+fn spec_binop_lean(op: LoweredExtBinOp) -> &'static str {
     match op {
-        LoweredV3BinOp::Add => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add",
-        LoweredV3BinOp::Sub => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.sub",
-        LoweredV3BinOp::Mul => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.mul",
-        LoweredV3BinOp::Div => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.div",
-        LoweredV3BinOp::Rem => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.rem",
-        LoweredV3BinOp::BitAnd => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.bitAnd",
-        LoweredV3BinOp::BitOr => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.bitOr",
-        LoweredV3BinOp::BitXor => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.bitXor",
-        LoweredV3BinOp::Shl => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.shl",
-        LoweredV3BinOp::Shr => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.shr",
-        LoweredV3BinOp::Eq => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq",
-        LoweredV3BinOp::Ne => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.ne",
-        LoweredV3BinOp::Lt => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt",
-        LoweredV3BinOp::Le => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le",
-        LoweredV3BinOp::Gt => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.gt",
-        LoweredV3BinOp::Ge => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.ge",
-        LoweredV3BinOp::And => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and",
-        LoweredV3BinOp::Or => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.or",
-        LoweredV3BinOp::Implies => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.implies",
-        LoweredV3BinOp::Iff => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.iff",
+        LoweredExtBinOp::Add => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.add",
+        LoweredExtBinOp::Sub => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.sub",
+        LoweredExtBinOp::Mul => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.mul",
+        LoweredExtBinOp::Div => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.div",
+        LoweredExtBinOp::Rem => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.rem",
+        LoweredExtBinOp::BitAnd => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.bitAnd",
+        LoweredExtBinOp::BitOr => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.bitOr",
+        LoweredExtBinOp::BitXor => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.bitXor",
+        LoweredExtBinOp::Shl => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.shl",
+        LoweredExtBinOp::Shr => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.shr",
+        LoweredExtBinOp::Eq => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.eq",
+        LoweredExtBinOp::Ne => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.ne",
+        LoweredExtBinOp::Lt => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.lt",
+        LoweredExtBinOp::Le => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.le",
+        LoweredExtBinOp::Gt => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.gt",
+        LoweredExtBinOp::Ge => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.ge",
+        LoweredExtBinOp::And => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.and",
+        LoweredExtBinOp::Or => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.or",
+        LoweredExtBinOp::Implies => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.implies",
+        LoweredExtBinOp::Iff => "WrelaCore.Constitution.ExtendedSpec.ExtBinOp.iff",
     }
 }
 
-fn emit_v3_expr(out: &mut String, expr: &LoweredV3Expr) {
+fn emit_ext_expr(out: &mut String, expr: &LoweredExtExpr) {
     match expr {
-        LoweredV3Expr::U64Lit(n) => {
+        LoweredExtExpr::U64Lit(n) => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.u64Lit {n}#64)"
             );
         }
-        LoweredV3Expr::I64Lit(n) => {
+        LoweredExtExpr::I64Lit(n) => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.i64Lit ({n} : Int))"
             );
         }
-        LoweredV3Expr::RatLit { num, den } => {
+        LoweredExtExpr::RatLit { num, den } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.ratLit ({num} : Int) {den})"
             );
         }
-        LoweredV3Expr::BoolLit(b) => {
+        LoweredExtExpr::BoolLit(b) => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.boolLit {})",
                 if *b { "true" } else { "false" }
             );
         }
-        LoweredV3Expr::UnitLit => {
+        LoweredExtExpr::UnitLit => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtExpr.unitLit");
         }
-        LoweredV3Expr::StrLit(s) => {
+        LoweredExtExpr::StrLit(s) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.strLit ");
             emit_lean_string(out, s);
             out.push(')');
         }
-        LoweredV3Expr::Var(name) => {
+        LoweredExtExpr::Var(name) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.var ");
             emit_lean_string(out, name);
             out.push(')');
         }
-        LoweredV3Expr::Old(inner) => {
+        LoweredExtExpr::Old(inner) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.old ");
-            emit_v3_expr(out, inner);
+            emit_ext_expr(out, inner);
             out.push(')');
         }
-        LoweredV3Expr::UnOp { op, expr } => {
+        LoweredExtExpr::UnOp { op, expr } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.unOp {} ",
-                v3_unop_lean(*op)
+                spec_unop_lean(*op)
             );
-            emit_v3_expr(out, expr);
+            emit_ext_expr(out, expr);
             out.push(')');
         }
-        LoweredV3Expr::BinOp { op, lhs, rhs } => {
+        LoweredExtExpr::BinOp { op, lhs, rhs } => {
             let _ = write!(
                 out,
                 "(WrelaCore.Constitution.ExtendedSpec.ExtExpr.binOp {} ",
-                v3_binop_lean(*op)
+                spec_binop_lean(*op)
             );
-            emit_v3_expr(out, lhs);
+            emit_ext_expr(out, lhs);
             out.push(' ');
-            emit_v3_expr(out, rhs);
+            emit_ext_expr(out, rhs);
             out.push(')');
         }
-        LoweredV3Expr::Ite {
+        LoweredExtExpr::Ite {
             cond,
             then_expr,
             else_expr,
         } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.ite ");
-            emit_v3_expr(out, cond);
+            emit_ext_expr(out, cond);
             out.push(' ');
-            emit_v3_expr(out, then_expr);
+            emit_ext_expr(out, then_expr);
             out.push(' ');
-            emit_v3_expr(out, else_expr);
+            emit_ext_expr(out, else_expr);
             out.push(')');
         }
-        LoweredV3Expr::LetIn { name, val, body } => {
+        LoweredExtExpr::LetIn { name, val, body } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.letIn ");
             emit_lean_string(out, name);
             out.push(' ');
-            emit_v3_expr(out, val);
+            emit_ext_expr(out, val);
             out.push(' ');
-            emit_v3_expr(out, body);
+            emit_ext_expr(out, body);
             out.push(')');
         }
-        LoweredV3Expr::Index { base, idx } => {
+        LoweredExtExpr::Index { base, idx } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.index ");
-            emit_v3_expr(out, base);
+            emit_ext_expr(out, base);
             out.push(' ');
-            emit_v3_expr(out, idx);
+            emit_ext_expr(out, idx);
             out.push(')');
         }
-        LoweredV3Expr::Field { base, field_name } => {
+        LoweredExtExpr::Field { base, field_name } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.field ");
-            emit_v3_expr(out, base);
+            emit_ext_expr(out, base);
             out.push(' ');
             emit_lean_string(out, field_name);
             out.push(')');
         }
-        LoweredV3Expr::Len(inner) => {
+        LoweredExtExpr::Len(inner) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.len ");
-            emit_v3_expr(out, inner);
+            emit_ext_expr(out, inner);
             out.push(')');
         }
-        LoweredV3Expr::StructLit { name, fields } => {
+        LoweredExtExpr::StructLit { name, fields } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.structLit ");
             emit_lean_string(out, name);
             out.push(' ');
@@ -4051,17 +4056,17 @@ fn emit_v3_expr(out: &mut String, expr: &LoweredV3Expr) {
                 o.push('(');
                 emit_lean_string(o, fname);
                 o.push_str(", ");
-                emit_v3_expr(o, fval);
+                emit_ext_expr(o, fval);
                 o.push(')');
             });
             out.push(')');
         }
-        LoweredV3Expr::ArrayLit(elems) => {
+        LoweredExtExpr::ArrayLit(elems) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.arrayLit ");
-            emit_list(out, elems, emit_v3_expr);
+            emit_list(out, elems, emit_ext_expr);
             out.push(')');
         }
-        LoweredV3Expr::EnumLit {
+        LoweredExtExpr::EnumLit {
             enum_name,
             variant,
             args,
@@ -4071,88 +4076,88 @@ fn emit_v3_expr(out: &mut String, expr: &LoweredV3Expr) {
             out.push(' ');
             emit_lean_string(out, variant);
             out.push(' ');
-            emit_list(out, args, emit_v3_expr);
+            emit_list(out, args, emit_ext_expr);
             out.push(')');
         }
-        LoweredV3Expr::Call { fn_name, args } => {
+        LoweredExtExpr::Call { fn_name, args } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.call ");
             emit_lean_string(out, fn_name);
             out.push(' ');
-            emit_list(out, args, emit_v3_expr);
+            emit_list(out, args, emit_ext_expr);
             out.push(')');
         }
-        LoweredV3Expr::ForallRange { var, lo, hi, body } => {
+        LoweredExtExpr::ForallRange { var, lo, hi, body } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallRange ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_expr(out, lo);
+            emit_ext_expr(out, lo);
             out.push(' ');
-            emit_v3_expr(out, hi);
+            emit_ext_expr(out, hi);
             out.push(' ');
-            emit_v3_expr(out, body);
+            emit_ext_expr(out, body);
             out.push(')');
         }
-        LoweredV3Expr::ExistsRange { var, lo, hi, body } => {
+        LoweredExtExpr::ExistsRange { var, lo, hi, body } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.existsRange ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_expr(out, lo);
+            emit_ext_expr(out, lo);
             out.push(' ');
-            emit_v3_expr(out, hi);
+            emit_ext_expr(out, hi);
             out.push(' ');
-            emit_v3_expr(out, body);
+            emit_ext_expr(out, body);
             out.push(')');
         }
-        LoweredV3Expr::SumRange { var, lo, hi, body } => {
+        LoweredExtExpr::SumRange { var, lo, hi, body } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.sumRange ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_expr(out, lo);
+            emit_ext_expr(out, lo);
             out.push(' ');
-            emit_v3_expr(out, hi);
+            emit_ext_expr(out, hi);
             out.push(' ');
-            emit_v3_expr(out, body);
+            emit_ext_expr(out, body);
             out.push(')');
         }
-        LoweredV3Expr::CountRange { var, lo, hi, body } => {
+        LoweredExtExpr::CountRange { var, lo, hi, body } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.countRange ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_expr(out, lo);
+            emit_ext_expr(out, lo);
             out.push(' ');
-            emit_v3_expr(out, hi);
+            emit_ext_expr(out, hi);
             out.push(' ');
-            emit_v3_expr(out, body);
+            emit_ext_expr(out, body);
             out.push(')');
         }
-        LoweredV3Expr::ForallTyped { var, ty, body } => {
+        LoweredExtExpr::ForallTyped { var, ty, body } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.forallTyped ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_type(out, ty);
+            emit_ext_type(out, ty);
             out.push(' ');
-            emit_v3_expr(out, body);
+            emit_ext_expr(out, body);
             out.push(')');
         }
-        LoweredV3Expr::ExistsTyped { var, ty, body } => {
+        LoweredExtExpr::ExistsTyped { var, ty, body } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.existsTyped ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_type(out, ty);
+            emit_ext_type(out, ty);
             out.push(' ');
-            emit_v3_expr(out, body);
+            emit_ext_expr(out, body);
             out.push(')');
         }
-        LoweredV3Expr::CausalDo { var, val, target } => {
+        LoweredExtExpr::CausalDo { var, val, target } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtExpr.causalDo ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_expr(out, val);
+            emit_ext_expr(out, val);
             out.push(' ');
-            emit_v3_expr(out, target);
+            emit_ext_expr(out, target);
             out.push(')');
         }
-        LoweredV3Expr::HyperField {
+        LoweredExtExpr::HyperField {
             run_var,
             field_name,
         } => {
@@ -4165,23 +4170,23 @@ fn emit_v3_expr(out: &mut String, expr: &LoweredV3Expr) {
     }
 }
 
-fn emit_v3_lvalue(out: &mut String, lv: &LoweredV3LValue) {
+fn emit_ext_lvalue(out: &mut String, lv: &LoweredExtLValue) {
     match lv {
-        LoweredV3LValue::Var(name) => {
+        LoweredExtLValue::Var(name) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtLValue.var ");
             emit_lean_string(out, name);
             out.push(')');
         }
-        LoweredV3LValue::Index { base, idx } => {
+        LoweredExtLValue::Index { base, idx } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtLValue.index ");
-            emit_v3_lvalue(out, base);
+            emit_ext_lvalue(out, base);
             out.push(' ');
-            emit_v3_expr(out, idx);
+            emit_ext_expr(out, idx);
             out.push(')');
         }
-        LoweredV3LValue::Field { base, field_name } => {
+        LoweredExtLValue::Field { base, field_name } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtLValue.field ");
-            emit_v3_lvalue(out, base);
+            emit_ext_lvalue(out, base);
             out.push(' ');
             emit_lean_string(out, field_name);
             out.push(')');
@@ -4189,26 +4194,26 @@ fn emit_v3_lvalue(out: &mut String, lv: &LoweredV3LValue) {
     }
 }
 
-fn emit_v3_stmt(out: &mut String, stmt: &LoweredV3Stmt) {
+fn emit_ext_stmt(out: &mut String, stmt: &LoweredExtStmt) {
     match stmt {
-        LoweredV3Stmt::Req(c) => {
+        LoweredExtStmt::Req(c) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.req ");
-            emit_v3_expr(out, c);
+            emit_ext_expr(out, c);
             out.push(')');
         }
-        LoweredV3Stmt::Ens(c) => {
+        LoweredExtStmt::Ens(c) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.ens ");
-            emit_v3_expr(out, c);
+            emit_ext_expr(out, c);
             out.push(')');
         }
-        LoweredV3Stmt::LetBind { name, val } => {
+        LoweredExtStmt::LetBind { name, val } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.letBind ");
             emit_lean_string(out, name);
             out.push(' ');
-            emit_v3_expr(out, val);
+            emit_ext_expr(out, val);
             out.push(')');
         }
-        LoweredV3Stmt::Pick {
+        LoweredExtStmt::Pick {
             var,
             lo,
             hi,
@@ -4218,39 +4223,39 @@ fn emit_v3_stmt(out: &mut String, stmt: &LoweredV3Stmt) {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.pick ");
             emit_lean_string(out, var);
             out.push(' ');
-            emit_v3_expr(out, lo);
+            emit_ext_expr(out, lo);
             out.push(' ');
-            emit_v3_expr(out, hi);
+            emit_ext_expr(out, hi);
             out.push(' ');
-            emit_v3_expr(out, pred);
+            emit_ext_expr(out, pred);
             let _ = write!(out, " {})", tie_policy_lean(*tie));
         }
-        LoweredV3Stmt::NextAssign { lv, val } => {
+        LoweredExtStmt::NextAssign { lv, val } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.nextAssign ");
-            emit_v3_lvalue(out, lv);
+            emit_ext_lvalue(out, lv);
             out.push(' ');
-            emit_v3_expr(out, val);
+            emit_ext_expr(out, val);
             out.push(')');
         }
-        LoweredV3Stmt::EmitEff { name, tag, args } => {
+        LoweredExtStmt::EmitEff { name, tag, args } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.emitEff ");
             emit_lean_string(out, name);
             let _ = write!(out, " {tag} ");
-            emit_list(out, args, emit_v3_expr);
+            emit_list(out, args, emit_ext_expr);
             out.push(')');
         }
-        LoweredV3Stmt::Declassify {
+        LoweredExtStmt::Declassify {
             expr,
             when_opt,
             to_opt,
         } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.declassify ");
-            emit_v3_expr(out, expr);
+            emit_ext_expr(out, expr);
             out.push(' ');
             match when_opt {
                 Some(w) => {
                     out.push_str("(some ");
-                    emit_v3_expr(out, w);
+                    emit_ext_expr(out, w);
                     out.push(')');
                 }
                 None => out.push_str("none"),
@@ -4266,24 +4271,24 @@ fn emit_v3_stmt(out: &mut String, stmt: &LoweredV3Stmt) {
             }
             out.push(')');
         }
-        LoweredV3Stmt::PersistBarrier => {
+        LoweredExtStmt::PersistBarrier => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtStmt.persistBarrier");
         }
-        LoweredV3Stmt::IfElse { cond, thens, elses } => {
+        LoweredExtStmt::IfElse { cond, thens, elses } => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.ifElse ");
-            emit_v3_expr(out, cond);
+            emit_ext_expr(out, cond);
             out.push(' ');
-            emit_list(out, thens, emit_v3_stmt);
+            emit_list(out, thens, emit_ext_stmt);
             out.push(' ');
-            emit_list(out, elses, emit_v3_stmt);
+            emit_list(out, elses, emit_ext_stmt);
             out.push(')');
         }
-        LoweredV3Stmt::ReplyOk(v) => {
+        LoweredExtStmt::ReplyOk(v) => {
             out.push_str("(WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyOk ");
-            emit_v3_expr(out, v);
+            emit_ext_expr(out, v);
             out.push(')');
         }
-        LoweredV3Stmt::ReplyReject => {
+        LoweredExtStmt::ReplyReject => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtStmt.replyReject");
         }
     }
@@ -4291,25 +4296,25 @@ fn emit_v3_stmt(out: &mut String, stmt: &LoweredV3Stmt) {
 
 /// Emits a `(name, ty)` pair using Lean 4 anonymous constructor notation `⟨name, ty⟩`,
 /// which elaborates unambiguously against both `V3VarDecl` and `String × V3Type`.
-fn emit_v3_var_decl(out: &mut String, v: &LoweredV3VarDecl) {
+fn emit_ext_var_decl(out: &mut String, v: &LoweredExtVarDecl) {
     out.push('⟨');
     emit_lean_string(out, &v.name);
     out.push_str(", ");
-    emit_v3_type(out, &v.ty);
+    emit_ext_type(out, &v.ty);
     out.push('⟩');
 }
 
-fn emit_v3_param_decl(out: &mut String, p: &LoweredV3ParamDecl) {
+fn emit_ext_param_decl(out: &mut String, p: &LoweredExtParamDecl) {
     out.push_str("{ name := ");
     emit_lean_string(out, &p.name);
     out.push_str(", ty := ");
-    emit_v3_type(out, &p.ty);
+    emit_ext_type(out, &p.ty);
     out.push_str(", val := ");
-    emit_v3_expr(out, &p.val);
+    emit_ext_expr(out, &p.val);
     out.push_str(" }");
 }
 
-fn emit_v3_struct_decl(out: &mut String, st: &LoweredV3StructDecl) {
+fn emit_ext_struct_decl(out: &mut String, st: &LoweredExtStructDecl) {
     out.push_str("{ name := ");
     emit_lean_string(out, &st.name);
     let _ = write!(
@@ -4317,11 +4322,11 @@ fn emit_v3_struct_decl(out: &mut String, st: &LoweredV3StructDecl) {
         ", isLinear := {}, fields := ",
         if st.is_linear { "true" } else { "false" }
     );
-    emit_list(out, &st.fields, emit_v3_var_decl);
+    emit_list(out, &st.fields, emit_ext_var_decl);
     out.push_str(" }");
 }
 
-fn emit_v3_enum_decl(out: &mut String, en: &LoweredV3EnumDecl) {
+fn emit_ext_enum_decl(out: &mut String, en: &LoweredExtEnumDecl) {
     out.push_str("{ name := ");
     emit_lean_string(out, &en.name);
     out.push_str(", variants := ");
@@ -4329,36 +4334,36 @@ fn emit_v3_enum_decl(out: &mut String, en: &LoweredV3EnumDecl) {
         o.push('(');
         emit_lean_string(o, vname);
         o.push_str(", ");
-        emit_list(o, ptys, emit_v3_type);
+        emit_list(o, ptys, emit_ext_type);
         o.push(')');
     });
     out.push_str(" }");
 }
 
-fn emit_v3_def_decl(out: &mut String, d: &LoweredV3DefDecl) {
+fn emit_ext_def_decl(out: &mut String, d: &LoweredExtDefDecl) {
     out.push_str("{ name := ");
     emit_lean_string(out, &d.name);
     out.push_str(", params := ");
-    emit_list(out, &d.params, emit_v3_var_decl);
+    emit_list(out, &d.params, emit_ext_var_decl);
     out.push_str(", retTy := ");
-    emit_v3_type(out, &d.ret_ty);
+    emit_ext_type(out, &d.ret_ty);
     out.push_str(", body := ");
-    emit_v3_expr(out, &d.body);
+    emit_ext_expr(out, &d.body);
     out.push_str(" }");
 }
 
-fn emit_v3_state_decl(out: &mut String, st: &LoweredV3StateDecl) {
+fn emit_ext_state_decl(out: &mut String, st: &LoweredExtStateDecl) {
     out.push_str("{ name := ");
     emit_lean_string(out, &st.name);
     out.push_str(", durability := ");
-    emit_v3_durability(out, st.durability);
+    emit_ext_durability(out, st.durability);
     out.push_str(", ty := ");
-    emit_v3_type(out, &st.ty);
+    emit_ext_type(out, &st.ty);
     out.push_str(", init := ");
     match &st.init {
         Some(e) => {
             out.push_str("(some ");
-            emit_v3_expr(out, e);
+            emit_ext_expr(out, e);
             out.push(')');
         }
         None => out.push_str("none"),
@@ -4366,21 +4371,21 @@ fn emit_v3_state_decl(out: &mut String, st: &LoweredV3StateDecl) {
     out.push_str(" }");
 }
 
-fn emit_v3_effect_decl(out: &mut String, eff: &LoweredV3EffectDecl) {
+fn emit_ext_effect_decl(out: &mut String, eff: &LoweredExtEffectDecl) {
     out.push_str("{ name := ");
     emit_lean_string(out, &eff.name);
     let _ = write!(out, ", tag := {}, params := ", eff.tag);
-    emit_list(out, &eff.params, emit_v3_var_decl);
+    emit_list(out, &eff.params, emit_ext_var_decl);
     out.push_str(" }");
 }
 
-fn emit_v3_name_nat_pair(out: &mut String, (name, n): &(String, u64)) {
+fn emit_ext_name_nat_pair(out: &mut String, (name, n): &(String, u64)) {
     out.push('(');
     emit_lean_string(out, name);
     let _ = write!(out, ", {n})");
 }
 
-fn emit_v3_extern_port(out: &mut String, ep: &LoweredV3ExternPort) {
+fn emit_ext_extern_port(out: &mut String, ep: &LoweredExtExternPort) {
     out.push_str("{ name := ");
     emit_lean_string(out, &ep.name);
     out.push_str(", effects := ");
@@ -4388,21 +4393,21 @@ fn emit_v3_extern_port(out: &mut String, ep: &LoweredV3ExternPort) {
     out.push_str(", events := ");
     emit_list(out, &ep.events, |o, s| emit_lean_string(o, s));
     out.push_str(", assumptions := ");
-    emit_list(out, &ep.assumptions, emit_v3_expr);
+    emit_list(out, &ep.assumptions, emit_ext_expr);
     out.push_str(" }");
 }
 
-fn emit_v3_hyper_clause(out: &mut String, hc: &LoweredV3HyperClause) {
+fn emit_ext_hyper_clause(out: &mut String, hc: &LoweredExtHyperClause) {
     out.push_str("{ run1 := ");
     emit_lean_string(out, &hc.run1);
     out.push_str(", run2 := ");
     emit_lean_string(out, &hc.run2);
     out.push_str(", body := ");
-    emit_v3_expr(out, &hc.body);
+    emit_ext_expr(out, &hc.body);
     out.push_str(" }");
 }
 
-fn emit_v3_recover_clause(out: &mut String, rc: &LoweredV3RecoverClause) {
+fn emit_ext_recover_clause(out: &mut String, rc: &LoweredExtRecoverClause) {
     let _ = write!(out, "{{ steps := {}, viaHandler := ", rc.steps);
     match &rc.via_handler {
         Some(h) => {
@@ -4415,27 +4420,27 @@ fn emit_v3_recover_clause(out: &mut String, rc: &LoweredV3RecoverClause) {
     out.push_str(" }");
 }
 
-fn emit_v3_handler_def(out: &mut String, h: &LoweredV3HandlerDef) {
+fn emit_ext_handler_def(out: &mut String, h: &LoweredExtHandlerDef) {
     out.push_str("{ name := ");
     emit_lean_string(out, &h.name);
     let _ = write!(out, ", cmdId := {}, params := ", h.cmd_id);
-    emit_list(out, &h.params, emit_v3_var_decl);
+    emit_list(out, &h.params, emit_ext_var_decl);
     out.push_str(", okTy := ");
-    emit_v3_type(out, &h.ok_ty);
+    emit_ext_type(out, &h.ok_ty);
     out.push_str(", stmts := ");
-    emit_list(out, &h.stmts, emit_v3_stmt);
+    emit_list(out, &h.stmts, emit_ext_stmt);
     out.push_str(" }");
 }
 
-fn emit_v3_roundtrip(out: &mut String, rt: &LoweredV3Roundtrip) {
+fn emit_ext_roundtrip(out: &mut String, rt: &LoweredExtRoundtrip) {
     out.push_str("{ name := ");
     emit_lean_string(out, &rt.name);
     out.push_str(", body := ");
-    emit_v3_expr(out, &rt.body);
+    emit_ext_expr(out, &rt.body);
     out.push_str(" }");
 }
 
-fn emit_v3_route_edge(out: &mut String, r: &LoweredV3RouteEdge) {
+fn emit_ext_route_edge(out: &mut String, r: &LoweredExtRouteEdge) {
     out.push_str("{ srcAlias := ");
     emit_lean_string(out, &r.src_alias);
     out.push_str(", srcEff := ");
@@ -4451,21 +4456,21 @@ fn emit_v3_route_edge(out: &mut String, r: &LoweredV3RouteEdge) {
     out.push_str(" }");
 }
 
-fn emit_v3_exposed_handler(out: &mut String, eh: &LoweredV3ExposedHandler) {
+fn emit_ext_exposed_handler(out: &mut String, eh: &LoweredExtExposedHandler) {
     out.push_str("{ name := ");
     emit_lean_string(out, &eh.name);
     let _ = write!(out, ", cmdId := {}, params := ", eh.cmd_id);
-    emit_list(out, &eh.params, emit_v3_var_decl);
+    emit_list(out, &eh.params, emit_ext_var_decl);
     out.push_str(", targetAlias := ");
     emit_lean_string(out, &eh.target_alias);
     out.push_str(", targetCmd := ");
     emit_lean_string(out, &eh.target_cmd);
     out.push_str(", argExprs := ");
-    emit_list(out, &eh.arg_exprs, emit_v3_expr);
+    emit_list(out, &eh.arg_exprs, emit_ext_expr);
     out.push_str(" }");
 }
 
-fn emit_v3_crn_rule(out: &mut String, r: &LoweredV3CrnRule) {
+fn emit_ext_crn_rule(out: &mut String, r: &LoweredExtCrnRule) {
     out.push_str("{ reactants := ");
     emit_list(out, &r.reactants, |o, s| emit_lean_string(o, s));
     out.push_str(", products := ");
@@ -4477,96 +4482,96 @@ fn emit_v3_crn_rule(out: &mut String, r: &LoweredV3CrnRule) {
     );
 }
 
-fn emit_v3_common_header(
+fn emit_ext_common_header(
     out: &mut String,
     name: &str,
-    params: &[LoweredV3ParamDecl],
-    structs: &[LoweredV3StructDecl],
-    enums: &[LoweredV3EnumDecl],
-    defs: &[LoweredV3DefDecl],
+    params: &[LoweredExtParamDecl],
+    structs: &[LoweredExtStructDecl],
+    enums: &[LoweredExtEnumDecl],
+    defs: &[LoweredExtDefDecl],
     vocabs: &[String],
 ) {
     out.push_str("name := ");
     emit_lean_string(out, name);
     out.push_str(", params := ");
-    emit_list(out, params, emit_v3_param_decl);
+    emit_list(out, params, emit_ext_param_decl);
     out.push_str(", structs := ");
-    emit_list(out, structs, emit_v3_struct_decl);
+    emit_list(out, structs, emit_ext_struct_decl);
     out.push_str(", enums := ");
-    emit_list(out, enums, emit_v3_enum_decl);
+    emit_list(out, enums, emit_ext_enum_decl);
     out.push_str(", defs := ");
-    emit_list(out, defs, emit_v3_def_decl);
+    emit_list(out, defs, emit_ext_def_decl);
     out.push_str(", vocabs := ");
     emit_list(out, vocabs, |o, s| emit_lean_string(o, s));
 }
 
-fn emit_v3_pure_spec(out: &mut String, p: &LoweredV3PureSpec) {
+fn emit_ext_pure_spec(out: &mut String, p: &LoweredExtPureSpec) {
     out.push_str("{ ");
-    emit_v3_common_header(
+    emit_ext_common_header(
         out, &p.name, &p.params, &p.structs, &p.enums, &p.defs, &p.vocabs,
     );
     out.push_str(", inputs := ");
-    emit_list(out, &p.inputs, emit_v3_var_decl);
+    emit_list(out, &p.inputs, emit_ext_var_decl);
     out.push_str(", outputs := ");
-    emit_list(out, &p.outputs, emit_v3_var_decl);
+    emit_list(out, &p.outputs, emit_ext_var_decl);
     out.push_str(", entropies := ");
-    emit_list(out, &p.entropies, emit_v3_name_nat_pair);
+    emit_list(out, &p.entropies, emit_ext_name_nat_pair);
     out.push_str(", requires := ");
-    emit_list(out, &p.requires, emit_v3_expr);
+    emit_list(out, &p.requires, emit_ext_expr);
     out.push_str(", ensures := ");
-    emit_list(out, &p.ensures, emit_v3_expr);
+    emit_list(out, &p.ensures, emit_ext_expr);
     let _ = write!(out, ", tie := {}, hypers := ", tie_policy_lean(p.tie));
-    emit_list(out, &p.hypers, emit_v3_hyper_clause);
+    emit_list(out, &p.hypers, emit_ext_hyper_clause);
     out.push_str(" }");
 }
 
-fn emit_v3_machine_spec(out: &mut String, m: &LoweredV3MachineSpec) {
+fn emit_ext_machine_spec(out: &mut String, m: &LoweredExtMachineSpec) {
     out.push_str("{ ");
-    emit_v3_common_header(
+    emit_ext_common_header(
         out, &m.name, &m.params, &m.structs, &m.enums, &m.defs, &m.vocabs,
     );
     out.push_str(", states := ");
-    emit_list(out, &m.states, emit_v3_state_decl);
+    emit_list(out, &m.states, emit_ext_state_decl);
     out.push_str(", effects := ");
-    emit_list(out, &m.effects, emit_v3_effect_decl);
+    emit_list(out, &m.effects, emit_ext_effect_decl);
     out.push_str(", externPorts := ");
-    emit_list(out, &m.extern_ports, emit_v3_extern_port);
+    emit_list(out, &m.extern_ports, emit_ext_extern_port);
     out.push_str(", entropies := ");
-    emit_list(out, &m.entropies, emit_v3_name_nat_pair);
+    emit_list(out, &m.entropies, emit_ext_name_nat_pair);
     out.push_str(", invariants := ");
-    emit_list(out, &m.invariants, emit_v3_expr);
+    emit_list(out, &m.invariants, emit_ext_expr);
     out.push_str(", recovers := ");
-    emit_list(out, &m.recovers, emit_v3_recover_clause);
+    emit_list(out, &m.recovers, emit_ext_recover_clause);
     out.push_str(", hypers := ");
-    emit_list(out, &m.hypers, emit_v3_hyper_clause);
+    emit_list(out, &m.hypers, emit_ext_hyper_clause);
     out.push_str(", handlers := ");
-    emit_list(out, &m.handlers, emit_v3_handler_def);
+    emit_list(out, &m.handlers, emit_ext_handler_def);
     out.push_str(" }");
 }
 
-fn emit_v3_stream_spec(out: &mut String, s: &LoweredV3StreamSpec) {
+fn emit_ext_stream_spec(out: &mut String, s: &LoweredExtStreamSpec) {
     out.push_str("{ ");
-    emit_v3_common_header(
+    emit_ext_common_header(
         out, &s.name, &s.params, &s.structs, &s.enums, &s.defs, &s.vocabs,
     );
     out.push_str(", states := ");
-    emit_list(out, &s.states, emit_v3_state_decl);
+    emit_list(out, &s.states, emit_ext_state_decl);
     out.push_str(", inputs := ");
-    emit_list(out, &s.inputs, emit_v3_var_decl);
+    emit_list(out, &s.inputs, emit_ext_var_decl);
     out.push_str(", outputs := ");
-    emit_list(out, &s.outputs, emit_v3_var_decl);
+    emit_list(out, &s.outputs, emit_ext_var_decl);
     out.push_str(", entropies := ");
-    emit_list(out, &s.entropies, emit_v3_name_nat_pair);
+    emit_list(out, &s.entropies, emit_ext_name_nat_pair);
     out.push_str(", invariants := ");
-    emit_list(out, &s.invariants, emit_v3_expr);
+    emit_list(out, &s.invariants, emit_ext_expr);
     out.push_str(", chunkStmts := ");
-    emit_list(out, &s.chunk_stmts, emit_v3_stmt);
+    emit_list(out, &s.chunk_stmts, emit_ext_stmt);
     out.push_str(", requires := ");
-    emit_list(out, &s.requires, emit_v3_expr);
+    emit_list(out, &s.requires, emit_ext_expr);
     out.push_str(", ensures := ");
-    emit_list(out, &s.ensures, emit_v3_expr);
+    emit_list(out, &s.ensures, emit_ext_expr);
     out.push_str(", hypers := ");
-    emit_list(out, &s.hypers, emit_v3_hyper_clause);
+    emit_list(out, &s.hypers, emit_ext_hyper_clause);
     let _ = write!(
         out,
         ", productive := {} }}",
@@ -4574,43 +4579,43 @@ fn emit_v3_stream_spec(out: &mut String, s: &LoweredV3StreamSpec) {
     );
 }
 
-fn emit_v3_relate_spec(out: &mut String, r: &LoweredV3RelateSpec) {
+fn emit_ext_relate_spec(out: &mut String, r: &LoweredExtRelateSpec) {
     out.push_str("{ ");
-    emit_v3_common_header(
+    emit_ext_common_header(
         out, &r.name, &r.params, &r.structs, &r.enums, &r.defs, &r.vocabs,
     );
     out.push_str(", lhs := ");
-    emit_v3_var_decl(out, &r.lhs);
+    emit_ext_var_decl(out, &r.lhs);
     out.push_str(", rhs := ");
-    emit_v3_var_decl(out, &r.rhs);
+    emit_ext_var_decl(out, &r.rhs);
     out.push_str(", requires := ");
-    emit_list(out, &r.requires, emit_v3_expr);
+    emit_list(out, &r.requires, emit_ext_expr);
     out.push_str(", ensures := ");
-    emit_list(out, &r.ensures, emit_v3_expr);
+    emit_list(out, &r.ensures, emit_ext_expr);
     out.push_str(", roundtrips := ");
-    emit_list(out, &r.roundtrips, emit_v3_roundtrip);
+    emit_list(out, &r.roundtrips, emit_ext_roundtrip);
     out.push_str(" }");
 }
 
-fn emit_v3_protocol_spec(out: &mut String, p: &LoweredV3ProtocolSpec) {
+fn emit_ext_protocol_spec(out: &mut String, p: &LoweredExtProtocolSpec) {
     out.push_str("{ ");
-    emit_v3_common_header(
+    emit_ext_common_header(
         out, &p.name, &p.params, &p.structs, &p.enums, &p.defs, &p.vocabs,
     );
     out.push_str(", roles := ");
     emit_list(out, &p.roles, |o, s| emit_lean_string(o, s));
     out.push_str(", states := ");
-    emit_list(out, &p.states, emit_v3_state_decl);
+    emit_list(out, &p.states, emit_ext_state_decl);
     out.push_str(", effects := ");
-    emit_list(out, &p.effects, emit_v3_effect_decl);
+    emit_list(out, &p.effects, emit_ext_effect_decl);
     out.push_str(", invariants := ");
-    emit_list(out, &p.invariants, emit_v3_expr);
+    emit_list(out, &p.invariants, emit_ext_expr);
     out.push_str(", steps := ");
-    emit_list(out, &p.steps, emit_v3_handler_def);
+    emit_list(out, &p.steps, emit_ext_handler_def);
     out.push_str(" }");
 }
 
-fn emit_v3_compose_spec(out: &mut String, c: &LoweredV3ComposeSpec) {
+fn emit_ext_compose_spec(out: &mut String, c: &LoweredExtComposeSpec) {
     out.push_str("{ name := ");
     emit_lean_string(out, &c.name);
     let _ = write!(
@@ -4618,13 +4623,13 @@ fn emit_v3_compose_spec(out: &mut String, c: &LoweredV3ComposeSpec) {
         ", isAsync := {}, params := ",
         if c.is_async { "true" } else { "false" }
     );
-    emit_list(out, &c.params, emit_v3_param_decl);
+    emit_list(out, &c.params, emit_ext_param_decl);
     out.push_str(", structs := ");
-    emit_list(out, &c.structs, emit_v3_struct_decl);
+    emit_list(out, &c.structs, emit_ext_struct_decl);
     out.push_str(", enums := ");
-    emit_list(out, &c.enums, emit_v3_enum_decl);
+    emit_list(out, &c.enums, emit_ext_enum_decl);
     out.push_str(", defs := ");
-    emit_list(out, &c.defs, emit_v3_def_decl);
+    emit_list(out, &c.defs, emit_ext_def_decl);
     out.push_str(", vocabs := ");
     emit_list(out, &c.vocabs, |o, s| emit_lean_string(o, s));
     out.push_str(", children := ");
@@ -4632,7 +4637,7 @@ fn emit_v3_compose_spec(out: &mut String, c: &LoweredV3ComposeSpec) {
         o.push('(');
         emit_lean_string(o, alias);
         o.push_str(", ");
-        emit_v3_machine_spec(o, m);
+        emit_ext_machine_spec(o, m);
         o.push(')');
     });
     out.push_str(", spawns := ");
@@ -4644,9 +4649,9 @@ fn emit_v3_compose_spec(out: &mut String, c: &LoweredV3ComposeSpec) {
         o.push(')');
     });
     out.push_str(", routes := ");
-    emit_list(out, &c.routes, emit_v3_route_edge);
+    emit_list(out, &c.routes, emit_ext_route_edge);
     out.push_str(", exposedHandlers := ");
-    emit_list(out, &c.exposed_handlers, emit_v3_exposed_handler);
+    emit_list(out, &c.exposed_handlers, emit_ext_exposed_handler);
     out.push_str(", exposedEffects := ");
     emit_list(out, &c.exposed_effects, |o, (src_a, src_e, ext_n)| {
         o.push('(');
@@ -4658,15 +4663,15 @@ fn emit_v3_compose_spec(out: &mut String, c: &LoweredV3ComposeSpec) {
         o.push(')');
     });
     out.push_str(", invariants := ");
-    emit_list(out, &c.invariants, emit_v3_expr);
+    emit_list(out, &c.invariants, emit_ext_expr);
     out.push_str(", ensures := ");
-    emit_list(out, &c.ensures, emit_v3_expr);
+    emit_list(out, &c.ensures, emit_ext_expr);
     let _ = write!(out, ", maxHops := {} }}", c.max_hops);
 }
 
-fn emit_v3_crn_spec(out: &mut String, crn: &LoweredV3CrnSpec) {
+fn emit_ext_crn_spec(out: &mut String, crn: &LoweredExtCrnSpec) {
     out.push_str("{ ");
-    emit_v3_common_header(
+    emit_ext_common_header(
         out,
         &crn.name,
         &crn.params,
@@ -4676,52 +4681,52 @@ fn emit_v3_crn_spec(out: &mut String, crn: &LoweredV3CrnSpec) {
         &crn.vocabs,
     );
     out.push_str(", populations := ");
-    emit_list(out, &crn.populations, emit_v3_name_nat_pair);
+    emit_list(out, &crn.populations, emit_ext_name_nat_pair);
     out.push_str(", rules := ");
-    emit_list(out, &crn.rules, emit_v3_crn_rule);
+    emit_list(out, &crn.rules, emit_ext_crn_rule);
     out.push_str(", states := ");
-    emit_list(out, &crn.states, emit_v3_state_decl);
+    emit_list(out, &crn.states, emit_ext_state_decl);
     out.push_str(", invariants := ");
-    emit_list(out, &crn.invariants, emit_v3_expr);
+    emit_list(out, &crn.invariants, emit_ext_expr);
     out.push_str(", ensures := ");
-    emit_list(out, &crn.ensures, emit_v3_expr);
+    emit_list(out, &crn.ensures, emit_ext_expr);
     out.push_str(", handlers := ");
-    emit_list(out, &crn.handlers, emit_v3_handler_def);
+    emit_list(out, &crn.handlers, emit_ext_handler_def);
     out.push_str(" }");
 }
 
 /// Emits the canonical lossless `WrelaCore.Constitution.ExtendedSpec.ExtSpec` Lean 4 term
 /// containing strictly behavioral semantics (ZERO deploy-only fields).
-pub fn emit_v3_spec_lean(spec: &LoweredExtendedSpec) -> String {
+pub fn emit_ext_spec_lean(spec: &LoweredExtendedSpec) -> String {
     let mut out = String::new();
     match spec {
         LoweredExtendedSpec::Pure(p) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.pure ");
-            emit_v3_pure_spec(&mut out, p);
+            emit_ext_pure_spec(&mut out, p);
         }
         LoweredExtendedSpec::Machine(m) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.machine ");
-            emit_v3_machine_spec(&mut out, m);
+            emit_ext_machine_spec(&mut out, m);
         }
         LoweredExtendedSpec::Stream(s) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.stream ");
-            emit_v3_stream_spec(&mut out, s);
+            emit_ext_stream_spec(&mut out, s);
         }
         LoweredExtendedSpec::Relate(r) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.relate ");
-            emit_v3_relate_spec(&mut out, r);
+            emit_ext_relate_spec(&mut out, r);
         }
         LoweredExtendedSpec::Protocol(p) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.protocol ");
-            emit_v3_protocol_spec(&mut out, p);
+            emit_ext_protocol_spec(&mut out, p);
         }
         LoweredExtendedSpec::Compose(c) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.compose ");
-            emit_v3_compose_spec(&mut out, c);
+            emit_ext_compose_spec(&mut out, c);
         }
         LoweredExtendedSpec::Crn(crn) => {
             out.push_str("WrelaCore.Constitution.ExtendedSpec.ExtSpec.crn ");
-            emit_v3_crn_spec(&mut out, crn);
+            emit_ext_crn_spec(&mut out, crn);
         }
     }
     out
@@ -4749,7 +4754,7 @@ fn emit_option_nat(out: &mut String, opt: Option<u64>) {
 
 /// Emits the canonical `WrelaCore.Constitution.ExtendedSpec.DeployBudgetExtSpec` Lean 4 structure
 /// literal containing strictly deploy-only budgets.
-pub fn emit_v3_deploy_budget_lean(deploy: &DeployBudgetV3Spec) -> String {
+pub fn emit_ext_deploy_budget_lean(deploy: &DeployBudgetSpec) -> String {
     let mut out = String::new();
     out.push_str("{ stepBudget := ");
     emit_budget_expr(&mut out, deploy.step_budget);
@@ -4793,88 +4798,88 @@ const PHYSICS_BUILTIN_NAMES: &[&str] = &[
     "passive_energy_bound",
 ];
 
-fn expr_uses_builtin(e: &LoweredV3Expr, pred: &dyn Fn(&str) -> bool) -> bool {
+fn expr_uses_builtin(e: &LoweredExtExpr, pred: &dyn Fn(&str) -> bool) -> bool {
     match e {
-        LoweredV3Expr::U64Lit(_)
-        | LoweredV3Expr::I64Lit(_)
-        | LoweredV3Expr::RatLit { .. }
-        | LoweredV3Expr::BoolLit(_)
-        | LoweredV3Expr::UnitLit
-        | LoweredV3Expr::StrLit(_)
-        | LoweredV3Expr::Var(_)
-        | LoweredV3Expr::HyperField { .. } => false,
-        LoweredV3Expr::Old(x)
-        | LoweredV3Expr::UnOp { expr: x, .. }
-        | LoweredV3Expr::Len(x)
-        | LoweredV3Expr::Field { base: x, .. } => expr_uses_builtin(x, pred),
-        LoweredV3Expr::BinOp { lhs: l, rhs: r, .. }
-        | LoweredV3Expr::Index { base: l, idx: r }
-        | LoweredV3Expr::LetIn {
+        LoweredExtExpr::U64Lit(_)
+        | LoweredExtExpr::I64Lit(_)
+        | LoweredExtExpr::RatLit { .. }
+        | LoweredExtExpr::BoolLit(_)
+        | LoweredExtExpr::UnitLit
+        | LoweredExtExpr::StrLit(_)
+        | LoweredExtExpr::Var(_)
+        | LoweredExtExpr::HyperField { .. } => false,
+        LoweredExtExpr::Old(x)
+        | LoweredExtExpr::UnOp { expr: x, .. }
+        | LoweredExtExpr::Len(x)
+        | LoweredExtExpr::Field { base: x, .. } => expr_uses_builtin(x, pred),
+        LoweredExtExpr::BinOp { lhs: l, rhs: r, .. }
+        | LoweredExtExpr::Index { base: l, idx: r }
+        | LoweredExtExpr::LetIn {
             val: l, body: r, ..
         }
-        | LoweredV3Expr::CausalDo {
+        | LoweredExtExpr::CausalDo {
             val: l, target: r, ..
         } => expr_uses_builtin(l, pred) || expr_uses_builtin(r, pred),
-        LoweredV3Expr::Ite {
+        LoweredExtExpr::Ite {
             cond: c,
             then_expr: t,
             else_expr: f,
         } => expr_uses_builtin(c, pred) || expr_uses_builtin(t, pred) || expr_uses_builtin(f, pred),
-        LoweredV3Expr::StructLit { fields, .. } => {
+        LoweredExtExpr::StructLit { fields, .. } => {
             fields.iter().any(|(_, v)| expr_uses_builtin(v, pred))
         }
-        LoweredV3Expr::ArrayLit(xs) => xs.iter().any(|x| expr_uses_builtin(x, pred)),
-        LoweredV3Expr::EnumLit { args, .. } => args.iter().any(|x| expr_uses_builtin(x, pred)),
-        LoweredV3Expr::Call { fn_name, args } => {
+        LoweredExtExpr::ArrayLit(xs) => xs.iter().any(|x| expr_uses_builtin(x, pred)),
+        LoweredExtExpr::EnumLit { args, .. } => args.iter().any(|x| expr_uses_builtin(x, pred)),
+        LoweredExtExpr::Call { fn_name, args } => {
             pred(fn_name) || args.iter().any(|a| expr_uses_builtin(a, pred))
         }
-        LoweredV3Expr::ForallRange { lo, hi, body, .. }
-        | LoweredV3Expr::ExistsRange { lo, hi, body, .. }
-        | LoweredV3Expr::SumRange { lo, hi, body, .. }
-        | LoweredV3Expr::CountRange { lo, hi, body, .. } => {
+        LoweredExtExpr::ForallRange { lo, hi, body, .. }
+        | LoweredExtExpr::ExistsRange { lo, hi, body, .. }
+        | LoweredExtExpr::SumRange { lo, hi, body, .. }
+        | LoweredExtExpr::CountRange { lo, hi, body, .. } => {
             expr_uses_builtin(lo, pred)
                 || expr_uses_builtin(hi, pred)
                 || expr_uses_builtin(body, pred)
         }
-        LoweredV3Expr::ForallTyped { body, .. } | LoweredV3Expr::ExistsTyped { body, .. } => {
+        LoweredExtExpr::ForallTyped { body, .. } | LoweredExtExpr::ExistsTyped { body, .. } => {
             expr_uses_builtin(body, pred)
         }
     }
 }
 
-fn lvalue_uses_builtin(lv: &LoweredV3LValue, pred: &dyn Fn(&str) -> bool) -> bool {
+fn lvalue_uses_builtin(lv: &LoweredExtLValue, pred: &dyn Fn(&str) -> bool) -> bool {
     match lv {
-        LoweredV3LValue::Var(_) => false,
-        LoweredV3LValue::Index { base, idx } => {
+        LoweredExtLValue::Var(_) => false,
+        LoweredExtLValue::Index { base, idx } => {
             lvalue_uses_builtin(base, pred) || expr_uses_builtin(idx, pred)
         }
-        LoweredV3LValue::Field { base, .. } => lvalue_uses_builtin(base, pred),
+        LoweredExtLValue::Field { base, .. } => lvalue_uses_builtin(base, pred),
     }
 }
 
-fn stmt_uses_builtin(stmt: &LoweredV3Stmt, pred: &dyn Fn(&str) -> bool) -> bool {
+fn stmt_uses_builtin(stmt: &LoweredExtStmt, pred: &dyn Fn(&str) -> bool) -> bool {
     match stmt {
-        LoweredV3Stmt::Req(c) | LoweredV3Stmt::Ens(c) | LoweredV3Stmt::ReplyOk(c) => {
+        LoweredExtStmt::Req(c) | LoweredExtStmt::Ens(c) | LoweredExtStmt::ReplyOk(c) => {
             expr_uses_builtin(c, pred)
         }
-        LoweredV3Stmt::LetBind { val, .. } => expr_uses_builtin(val, pred),
-        LoweredV3Stmt::Pick {
+        LoweredExtStmt::LetBind { val, .. } => expr_uses_builtin(val, pred),
+        LoweredExtStmt::Pick {
             lo, hi, pred: p, ..
         } => {
             expr_uses_builtin(lo, pred) || expr_uses_builtin(hi, pred) || expr_uses_builtin(p, pred)
         }
-        LoweredV3Stmt::NextAssign { lv, val } => {
+        LoweredExtStmt::NextAssign { lv, val } => {
             lvalue_uses_builtin(lv, pred) || expr_uses_builtin(val, pred)
         }
-        LoweredV3Stmt::EmitEff { args, .. } => args.iter().any(|a| expr_uses_builtin(a, pred)),
-        LoweredV3Stmt::Declassify { expr, when_opt, .. } => {
+        LoweredExtStmt::EmitEff { args, .. } => args.iter().any(|a| expr_uses_builtin(a, pred)),
+        LoweredExtStmt::Declassify { expr, when_opt, .. } => {
             expr_uses_builtin(expr, pred)
                 || when_opt
                     .as_ref()
                     .is_some_and(|w| expr_uses_builtin(w, pred))
         }
-        LoweredV3Stmt::PersistBarrier | LoweredV3Stmt::ReplyReject => false,
-        LoweredV3Stmt::IfElse { cond, thens, elses } => {
+        LoweredExtStmt::PersistBarrier | LoweredExtStmt::ReplyReject => false,
+        LoweredExtStmt::IfElse { cond, thens, elses } => {
             expr_uses_builtin(cond, pred)
                 || thens.iter().any(|s| stmt_uses_builtin(s, pred))
                 || elses.iter().any(|s| stmt_uses_builtin(s, pred))
@@ -4882,7 +4887,7 @@ fn stmt_uses_builtin(stmt: &LoweredV3Stmt, pred: &dyn Fn(&str) -> bool) -> bool 
     }
 }
 
-fn machine_uses_builtin(m: &LoweredV3MachineSpec, pred: &dyn Fn(&str) -> bool) -> bool {
+fn machine_uses_builtin(m: &LoweredExtMachineSpec, pred: &dyn Fn(&str) -> bool) -> bool {
     m.params.iter().any(|p| expr_uses_builtin(&p.val, pred))
         || m.defs.iter().any(|d| expr_uses_builtin(&d.body, pred))
         || m.states
@@ -5010,12 +5015,12 @@ fn spec_domain_hooks_emit(spec: &LoweredExtendedSpec) -> (&'static str, &'static
     }
 }
 
-/// Emits a lossless v3/v4/v5 `Challenge.lean` targeting `WrelaCore.Constitution.ExtendedSpec`,
+/// Emits a lossless extended `Challenge.lean` targeting `WrelaCore.Constitution.ExtendedSpec`,
 /// binding `candidate_words` and `cost` against strictly separated `ExtSpec` and
 /// `DeployBudgetExtSpec` and wiring live `WrelaTargets` `DomainHooks` for Physics / CRN specs.
-pub fn emit_v3_challenge_lean(
+pub fn emit_ext_challenge_lean(
     spec: &LoweredExtendedSpec,
-    deploy: &DeployBudgetV3Spec,
+    deploy: &DeployBudgetSpec,
     candidate_words: &[u32],
     cost: &CostBound,
 ) -> Result<String, SpecError> {
@@ -5033,10 +5038,10 @@ pub fn emit_v3_challenge_lean(
             message: "candidate program must contain at least one 32-bit RV64IM word".to_string(),
         });
     }
-    if candidate_words.len() > MAX_V3_PROGRAM_WORDS {
+    if candidate_words.len() > MAX_EXT_PROGRAM_WORDS {
         return Err(SpecError::InvalidProgram {
             message: format!(
-                "candidate program length ({} words) exceeds v3 ABI limit ({MAX_V3_PROGRAM_WORDS} words)",
+                "candidate program length ({} words) exceeds v3 ABI limit ({MAX_EXT_PROGRAM_WORDS} words)",
                 candidate_words.len()
             ),
         });
@@ -5048,13 +5053,13 @@ pub fn emit_v3_challenge_lean(
     }
     if !deploy.is_valid() {
         return Err(SpecError::InvalidCostBound {
-            message: "DeployBudgetV3Spec contains an invalid zero denominator".to_string(),
+            message: "DeployBudgetSpec contains an invalid zero denominator".to_string(),
         });
     }
 
     let (imports, hooks_arg) = spec_domain_hooks_emit(spec);
-    let spec_term = emit_v3_spec_lean(spec);
-    let deploy_term = emit_v3_deploy_budget_lean(deploy);
+    let spec_term = emit_ext_spec_lean(spec);
+    let deploy_term = emit_ext_deploy_budget_lean(deploy);
     let words_list = candidate_words
         .iter()
         .map(|w| format!("0x{w:08x}#32"))
@@ -5079,11 +5084,11 @@ theorem spec_non_vacuous :\n\
     ))
 }
 
-/// Emits a lossless v3/v4/v5 refutation `Challenge.lean` targeting
+/// Emits a lossless extended refutation `Challenge.lean` targeting
 /// `WrelaCore.Constitution.ExtendedSpec.SpecImpossibleExt`.
-pub fn emit_v3_refute_challenge_lean(spec: &LoweredExtendedSpec) -> String {
+pub fn emit_ext_refute_challenge_lean(spec: &LoweredExtendedSpec) -> String {
     let (imports, hooks_arg) = spec_domain_hooks_emit(spec);
-    let spec_term = emit_v3_spec_lean(spec);
+    let spec_term = emit_ext_spec_lean(spec);
     format!(
         "{imports}\n\
 theorem spec_impossible :\n\

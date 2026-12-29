@@ -1,11 +1,11 @@
-# Wrela v4 Core #2 exact feasible specification: symmetric bidirectional run-length codec.
+# Wrela Core #2 exact feasible specification: symmetric bidirectional run-length codec.
 # Derived directly from `specs/v4/rle_codec.wrela` with tight matching bounds
 # `Bytes[0..511] <-> Array<RleRun>[0..511]` so that:
 #   1. Every `b : Bytes[0..511]` has a canonical encoding in `Array<RleRun>[0..511]`
 #      (unlike `Bytes[0..1024] <-> Array<RleRun>[0..512]`, where alternating inputs of
 #       length 513..1024 violate `roundtrip encode_then_decode` by pigeonhole), and
 #   2. Every `Array<RleRun>[0..511]` output occupies at most `1 + 2 * 511 = 1023 <= 1024`
-#      words within `V3_OUT_MAX_WORDS` (`decodeV3ValFromMemAux`).
+#      words within `EXT_OUT_MAX_WORDS` (`decodeExtValFromMemAux`).
 # All `RleRun` struct fields, `expanded_len`/`run_offset`/`canonical_runs` definitions,
 # `ensure` clauses, `roundtrip` obligations, and `24 * len(raw) + 64` budgets match
 # `specs/v4/rle_codec.wrela` verbatim.

@@ -1,4 +1,4 @@
-# Wrela v2 pure open-world specification: check whether an array is non-decreasing.
+# Wrela pure open-world specification: check whether an array is non-decreasing.
 # Also exercises contextual `ok` as an ordinary output identifier.
 
 spec is_sorted {

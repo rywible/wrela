@@ -1,4 +1,4 @@
-# Wrela v4 Core #1 specification: float-free exact Fixed<65536> floor square root.
+# Wrela Core #1 specification: float-free exact Fixed<65536> floor square root.
 # Uses exact Fixed<65536> scaled integers and the exact 1-ULP floor-sqrt bracket
 # `out^2 <= x < (out + 1/65536)^2` (so `|out^2 - x| <= (2*out + 1/65536)/65536 <= eps`)
 # with zero IEEE-754 floats, zero NaN, and proved exact monotonicity.

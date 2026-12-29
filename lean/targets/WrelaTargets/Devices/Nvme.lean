@@ -2240,7 +2240,7 @@ theorem nvme_submission_order_flush_durable
         have hm : { slot := some sl, cmd := .write c lba a' l' } ∈ sa.pending := by rw [hpend]; simp
         exact hnocid _ hm rfl rfl
     · exact hnooth sl c p hc heq
-  -- Phase 1 invariant over tr1 (`sSubW → sSubF0`):
+  -- Stage 1 invariant over tr1 (`sSubW → sSubF0`):
   -- Either wPs is uniquely the only pending write with cidW (and buffer still holds payload),
   -- OR wPs already executed (so logicalSector lba = payload AND no pending write has cidW).
   let Inv1 (st : NvmeSystemState) : Prop :=
@@ -2423,7 +2423,7 @@ theorem nvme_submission_order_flush_durable
         · exact absurd heq hne
   obtain ⟨hregF0, hsafeF0, hinvF0⟩ :=
     hphase1 htr1 (hstepReg hsubW) (hstepSafe hsafe0 hsubW) hnoOther1 hnoResubW1 hinvSubW
-  -- Phase 2 invariant over tr2 (`sSubF1 → sFl0`):
+  -- Stage 2 invariant over tr2 (`sSubF1 → sFl0`):
   -- Either wPs strictly precedes the unique fPs in submission order (`fPs ∉ l1 ++ wPs :: l2` and `fPs ∉ l3`),
   -- OR wPs ALREADY executed (`logicalSector lba = payload` and no pending write has `cidW`).
   let Inv2 (st : NvmeSystemState) : Prop :=
@@ -2746,7 +2746,7 @@ theorem nvme_linear_dma_and_flush_durable
     dsimp only at hreg
     rw [hslotSec] at hreg
     simp only [isValidDmaTransfer, hslotSec, beq_self_eq_true, hreg.1, hreg.2, decide_true, Bool.and_self]
-  -- Phase 1: Linear DMA Write
+  -- Stage 1: Linear DMA Write
   let s1 := { s0 with hostMem := writeBytes s0.hostMem (s0.dmaRegions slot).1 payload }
   let s2 := submitWriteState s1 slot cidW lba
   let s3 := ctrlExecWriteState s2 slot cidW lba (regions slot).1 (regions slot).2 []
@@ -2774,7 +2774,7 @@ theorem nvme_linear_dma_and_flush_durable
     change readBytes (writeBytes initMem (regions slot).1 payload) (regions slot).1 (regions slot).2 = payload
     rw [hslotSec, ← hlen]
     exact readBytes_writeBytes_same initMem (regions slot).1 payload hbufBound
-  -- Phase 2: nvmeFlush
+  -- Stage 2: nvmeFlush
   let sf1 := submitFlushState sWrite cidF
   let sf2 := ctrlExecFlushState sf1 cidF []
   let sFlush := reapCompletionState sf2 none []
@@ -2804,7 +2804,7 @@ theorem nvme_linear_dma_and_flush_durable
       reapCompletionState, ctrlExecFlushState, submitFlushState, ctrlExecWriteState,
       hvalidXfer, ↓reduceIte, flushCacheToNand, setVolatileCache_same]
     exact hpayEq
-  -- Phase 3: Post-powerLoss Linear DMA Readback
+  -- Stage 3: Post-powerLoss Linear DMA Readback
   let sCrash := nvmePowerLoss sFlush
   have hregFlush : sFlush.dmaRegions = regions := by
     simp [sFlush, sf2, sf1, sWrite, s3, s2, s1, s0, reapCompletionState,

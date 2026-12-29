@@ -1,8 +1,8 @@
 /-
   sealed_auction_array/Solution.lean:
   Real 6-kernel-verified CONSTANT-TIME RV64IM binary and zero-`sorry` proof for
-  `cas_seed/v3_e2e_proofs/v3/sealed_auction_array.wrela`, matching the EXACT
-  `Challenge.lean` emitted by `crates/wrela-spec` (`emit_v3_challenge_lean`).
+  `cas_seed/e2e_proofs/extended/v3/sealed_auction_array.wrela`, matching the EXACT
+  `Challenge.lean` emitted by `crates/wrela-spec` (`emit_ext_challenge_lean`).
 
   Implements a 95-instruction branchless constant-time RV64IM sealed-bid auction:
   - State: `bids : Array<U64>[4] secret`, `closed : Bool = false`, `winner : U64 = 0`

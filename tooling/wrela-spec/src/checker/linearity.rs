@@ -7,7 +7,7 @@ use crate::ast::{
 use crate::audit::canonical_type_string;
 use crate::token::Span;
 
-use super::extended::{V3Context, collect_expr_var_refs, visit_child_exprs};
+use super::extended::{ExtContext, collect_expr_var_refs, visit_child_exprs};
 
 // ---------------------------------------------------------------------------
 // Core #3 Linearity Checker (Hardened: Memoized DAG + ALL 5 §3.2 Bypasses Closed)
@@ -132,7 +132,7 @@ pub(super) fn compute_struct_contains_linear_memo(
     memo
 }
 
-pub(super) fn is_linear_type(ty: &TypeExpr, ctx: &V3Context<'_>) -> bool {
+pub(super) fn is_linear_type(ty: &TypeExpr, ctx: &ExtContext<'_>) -> bool {
     if ty.is_linear() {
         return true;
     }
@@ -143,7 +143,7 @@ pub(super) fn is_linear_type(ty: &TypeExpr, ctx: &V3Context<'_>) -> bool {
 }
 
 /// O(1) per named struct via precomputed memo table (zero exponential DAG DoS).
-pub(super) fn contains_linear_type(ty: &TypeExpr, ctx: &V3Context<'_>) -> bool {
+pub(super) fn contains_linear_type(ty: &TypeExpr, ctx: &ExtContext<'_>) -> bool {
     if ty.contains_linear() {
         return true;
     }
@@ -183,7 +183,7 @@ pub(super) fn contains_linear_type(ty: &TypeExpr, ctx: &V3Context<'_>) -> bool {
 pub(super) fn expr_produces_linear(
     expr: &Expr,
     linear_vars: &BTreeSet<String>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> bool {
     match expr {
         Expr::Var(v) => linear_vars.contains(v),
@@ -335,7 +335,7 @@ fn close_block_linear_locals(
 pub(super) fn check_linearity_stmts(
     stmts: &[HandlerStmt],
     env: &mut LinearEnv,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<bool, SpecError> {
     for stmt in stmts {
         match stmt {
@@ -462,7 +462,7 @@ pub(super) fn check_next_linearity(
     value: &Spanned<Expr>,
     span: Span,
     env: &mut LinearEnv,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let target_name = &target.base_ident().node;
 
@@ -512,7 +512,7 @@ pub(super) fn check_let_linearity(
     value: &Spanned<Expr>,
     span: Span,
     env: &mut LinearEnv,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if let Some(existing) = env.vars.get(name)
         && !existing.is_consumed()
@@ -558,7 +558,7 @@ pub(super) fn check_let_linearity(
 ///   (rejecting `def drop_h(h: linear Handle) -> U64 = 0` and double-moves!).
 /// - Predicate `def`s (`-> Bool`) reject explicitly-`linear`-annotated dropped params and double-moves,
 ///   while permitting read-only property predicates over `linear struct`s (e.g. `is_unit_state(reg: QReg2) -> Bool`).
-pub(super) fn check_def_linearity(d: &DefDecl, ctx: &V3Context<'_>) -> Result<(), SpecError> {
+pub(super) fn check_def_linearity(d: &DefDecl, ctx: &ExtContext<'_>) -> Result<(), SpecError> {
     let mut env = LinearEnv::default();
     let ret_is_bool = matches!(d.ret_ty.node.strip_grade(), TypeExpr::Bool);
     let ret_is_linear =
@@ -613,7 +613,7 @@ pub(super) fn check_def_linearity(d: &DefDecl, ctx: &V3Context<'_>) -> Result<()
 /// Validates linearity inside `relate` specifications (§3.2 Bypass #4).
 pub(super) fn check_relate_linearity(
     spec: &RelateSpec,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let lhs_lin =
         is_linear_type(&spec.lhs.ty.node, ctx) || contains_linear_type(&spec.lhs.ty.node, ctx);
@@ -657,7 +657,7 @@ pub(super) fn check_relate_linearity(
 /// (`next saved = h.id`), catching cross-handler field-smuggling into linear struct constructors.
 pub(super) fn collect_machine_linear_state_provenance(
     handlers: &[crate::ast::OnHandler],
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> BTreeSet<String> {
     let mut tainted_states = BTreeSet::new();
     for h in handlers {
@@ -676,7 +676,7 @@ fn collect_stmts_linear_state_taint(
     stmts: &[HandlerStmt],
     lin_vars: &mut BTreeSet<String>,
     tainted_states: &mut BTreeSet<String>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) {
     for stmt in stmts {
         match stmt {
@@ -801,7 +801,7 @@ fn consume_linear_field_transfer(
 
 fn check_no_unconsumed_linear_lit(
     expr: &Spanned<Expr>,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if let Expr::StructLit { name, .. } = &expr.node
         && ctx.linear_structs.contains(&name.node)
@@ -909,7 +909,7 @@ pub(super) fn check_no_use_after_move(
 fn collect_linear_field_refs(
     expr: &Expr,
     env: &LinearEnv,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
     out: &mut BTreeSet<String>,
     skip_linear_struct_lits: bool,
 ) {
@@ -1009,7 +1009,7 @@ fn collect_linear_field_refs(
 pub(super) fn scan_lvalue_linearity(
     lv: &LValue,
     env: &mut LinearEnv,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     if !env.linear_states.contains_key(&lv.base_ident().node) {
         check_var_not_moved(&lv.base_ident().node, lv.base_ident().span, env)?;
@@ -1031,7 +1031,7 @@ pub(super) fn scan_lvalue_linearity(
 pub(super) fn scan_emit_linearity(
     args: &[Spanned<Expr>],
     env: &mut LinearEnv,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     let mut emit_field_sources: BTreeSet<String> = BTreeSet::new();
     for arg in args {
@@ -1052,7 +1052,7 @@ pub(super) fn scan_emit_linearity(
 pub(super) fn scan_expr_linearity(
     expr: &Spanned<Expr>,
     env: &mut LinearEnv,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     match &expr.node {
         Expr::Var(v) => {
@@ -1213,7 +1213,7 @@ pub(super) fn scan_expr_linearity(
 fn check_not_discarded_fresh_linear(
     base: &Spanned<Expr>,
     span: Span,
-    ctx: &V3Context<'_>,
+    ctx: &ExtContext<'_>,
 ) -> Result<(), SpecError> {
     match &base.node {
         Expr::StructLit { name, .. } if ctx.linear_structs.contains(&name.node) => {

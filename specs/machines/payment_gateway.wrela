@@ -1,4 +1,4 @@
-# Wrela v2 Phase 2C/2D machine composition: atomic seat reservation + treasury payment gateway.
+# Wrela Stage 2C/2D machine composition: atomic seat reservation + treasury payment gateway.
 # Competes Mode A (modular assume-guarantee via RelocatableContract) vs Mode B (zero-copy fused)
 # under the exact same composite BehaviorId.
 

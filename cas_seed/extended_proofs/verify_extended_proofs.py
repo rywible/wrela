@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Standalone 6-kernel, QEMU-RV64IM, and adversarial-cheat verifier for Wrela v3 proofs.
+"""Standalone 6-kernel, QEMU-RV64IM, and adversarial-cheat verifier for Wrela proofs.
 
 Performs end-to-end live verification of `cas_seed/extended_proofs/`:
 1. Generator integrity check (`gen_extended_suite.py --check`) ensuring bit-exact sync between
-   `bins/*.bin`, `lean/V3BinWords.lean`, and `manifest.json`.
+   `bins/*.bin`, `lean/ExtendedBinWords.lean`, and `manifest.json`.
 2. Static soundness scan over all positive `.lean` modules forbidding `sorry`, `admit`,
    `native_decide`, `bv_decide`, `axiom`, `Float`, `unsafe`, `partial`, and compiler-trust attrs.
 3. Builds Wrela core libraries (`Wrela`, `WrelaCore.Core.*`, `WrelaCore.Constitution.Lift`).
-4. Compiles `V3BinWords`, `V3Common`, and ALL 10 positive proof modules inside hardened `bwrap`
+4. Compiles `ExtendedBinWords`, `ExtendedCommon`, and ALL 10 positive proof modules inside hardened `bwrap`
    sandboxes, exports each module's theorem cone via `leanexport` with the 29 standard
    `LEAN_SPECIAL_CONSTS`, audits every transitive axiom strictly against
    `{propext, Quot.sound, Classical.choice}`, and runs ALL 6 independent kernels via
@@ -391,7 +391,7 @@ def strip_lean_comments(src: str) -> str:
 
 
 def audit_static_soundness(positive_modules: List[Dict[str, Any]]) -> None:
-    files_to_check = [LEAN_DIR / "V3BinWords.lean", LEAN_DIR / "V3Common.lean"]
+    files_to_check = [LEAN_DIR / "ExtendedBinWords.lean", LEAN_DIR / "ExtendedCommon.lean"]
     for mod in positive_modules:
         files_to_check.append(LEAN_DIR / f"{mod['module']}.lean")
     for p in files_to_check:
@@ -840,8 +840,8 @@ def run_all_qemu_tests() -> List[Dict[str, Any]]:
         assert acc == sum(all_seen), "incremental DBSP sum diverged from full batch sum!"
     results.append({"binary": "dbsp_running_sum.bin", "cases": len(chunks), "status": "PASS"})
 
-    # 7. search_argmin_v2.bin
-    sa2_words = load_bin_words("search_argmin_v2")
+    # 7. search_argmin_base.bin
+    sa2_words = load_bin_words("search_argmin_base")
     sa2_cases = [
         ([99], 0),
         ([50, 40, 30, 20, 10], 4),
@@ -849,9 +849,9 @@ def run_all_qemu_tests() -> List[Dict[str, Any]]:
         ([7, 7, 7, 7], 0),
     ]
     for arr, exp_idx in sa2_cases:
-        regs, _ = run_pure_qemu("search_argmin_v2", sa2_words, [arr], out_words=1)
-        assert regs[10] == exp_idx, f"search_argmin_v2 on {arr}: got {regs[10]} != {exp_idx}"
-    results.append({"binary": "search_argmin_v2.bin", "cases": len(sa2_cases), "status": "PASS"})
+        regs, _ = run_pure_qemu("search_argmin_base", sa2_words, [arr], out_words=1)
+        assert regs[10] == exp_idx, f"search_argmin_base on {arr}: got {regs[10]} != {exp_idx}"
+    results.append({"binary": "search_argmin_base.bin", "cases": len(sa2_cases), "status": "PASS"})
 
     # 8. secret_branch_leak.bin (adversarial live divergence demonstration!)
     leak_words = load_bin_words("secret_branch_leak")
@@ -951,7 +951,7 @@ def verify_adversarial_cheat_rejected(
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify complete Wrela v3 6-kernel proof & QEMU suite.")
+    parser = argparse.ArgumentParser(description="Verify complete Wrela 6-kernel proof & QEMU suite.")
     parser.add_argument("--jobs", type=int, default=min(10, os.cpu_count() or 4), help="Parallel worker count.")
     parser.add_argument("--json-out", type=Path, default=None, help="Optional path to write JSON scorecard.")
     args = parser.parse_args()
@@ -986,13 +986,13 @@ def main() -> int:
         )
     env_info = resolve_lean_env()
 
-    with tempfile.TemporaryDirectory(prefix="wrela_v3_verify_") as td:
+    with tempfile.TemporaryDirectory(prefix="wrela_ext_verify_") as td:
         work_root = Path(td)
         olean_dir = work_root / "oleans"
         olean_dir.mkdir(parents=True, exist_ok=True)
 
         print("=== [4/6] Compiling shared foundations + 6-kernel verification of all 10 positive proofs ===", flush=True)
-        for base_mod in ("V3BinWords", "V3Common"):
+        for base_mod in ("ExtendedBinWords", "ExtendedCommon"):
             p = compile_lean_in_bwrap(env_info, LEAN_DIR / f"{base_mod}.lean", olean_dir / f"{base_mod}.olean", olean_dir)
             if p.returncode != 0:
                 raise RuntimeError(f"Base module {base_mod} failed:\n{p.stdout}\n{p.stderr}")

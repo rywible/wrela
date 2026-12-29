@@ -787,7 +787,7 @@ impl TelemetryLayout {
             });
         }
 
-        // Phase 1: Age-based TTL pruning (`now_unix_secs - ts >= retention_secs`) across
+        // Stage 1: Age-based TTL pruning (`now_unix_secs - ts >= retention_secs`) across
         // `runs/`, `replays/`, orphan `.tmp` files, and any stray root/subdir files.
         // Tuple: `(is_tmp, ts, rel_path, full_path, size)`.
         let mut survivors: Vec<(bool, u64, String, PathBuf, u64)> = Vec::new();
@@ -967,7 +967,7 @@ impl TelemetryLayout {
             }
         }
 
-        // Phase 2: Enforce hard `max_size_bytes` cap by evicting orphan `.tmp` files first,
+        // Stage 2: Enforce hard `max_size_bytes` cap by evicting orphan `.tmp` files first,
         // then oldest files.
         let mut cur_bytes = if dry_run {
             simulated_bytes
@@ -999,7 +999,7 @@ impl TelemetryLayout {
         }
 
         // If STILL above `max_size_bytes`, ring-trim oldest records from `shadow_diffs.zst`,
-        // then `events.zst`, then `metrics.zst` (matching `wrela-serve` Phase 3 order).
+        // then `events.zst`, then `metrics.zst` (matching `wrela-serve` Stage 3 order).
         if cur_bytes > config.max_size_bytes {
             ndjson_phase1_state.sort_by_key(|(rel, _, _, _)| match *rel {
                 "shadow_diffs.zst" => 0u8,

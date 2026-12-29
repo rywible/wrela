@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """RV64IM assembler, binary emitter, static ELF64 builder, and live qemu-riscv64
-runner for the Wrela v4 & v5+ proof realization suite (`cas_seed/domain_target_proofs/`).
+runner for the Wrela domain/target proof realization suite (`cas_seed/domain_target_proofs/`).
 
 All 32-bit instruction encodings match `WrelaCore.Isa.Rv64.encode` bit-for-bit, and
 the static ELF64 layout matches `crates/wrela-gate/src/elf.rs` verbatim.

@@ -1,5 +1,5 @@
 /-
-  WrelaCore.Semantics: Pure mathematical denotational semantics of Wrela v2 open-world
+  WrelaCore.Semantics: Pure mathematical denotational semantics of Wrela open-world
   specifications, stateful machines, and bounded routed compositions.
   Zero imports and zero dependence on any target ISA.
 -/
@@ -226,7 +226,7 @@ structure ComposeSpecDef where
   budget          : BudgetExpr
   deriving Repr
 
-/-- Unified canonical Wrela v2 specification. -/
+/-- Unified canonical Wrela specification. -/
 inductive WrelaSpec where
   | pure    (spec : PureSpecDef)
   | machine (spec : MachineSpecDef)
@@ -1932,7 +1932,7 @@ def composeSpecNonVacuous (d : ComposeSpecDef) : Prop :=
       out.effects.length ≤ d.maxEffects ∧
       ¬ denoteComposeValid d st (BitVec.ofNat 64 eh.cmdId) a0 a1 a2 out)
 
-/-- Inherent constitutional non-vacuity obligation for any Wrela v2 specification. -/
+/-- Inherent constitutional non-vacuity obligation for any Wrela specification. -/
 def specNonVacuous : WrelaSpec → Prop
   | .pure d    => pureSpecNonVacuous d
   | .machine d => machineSpecNonVacuous d

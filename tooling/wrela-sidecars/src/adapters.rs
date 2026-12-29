@@ -35,7 +35,7 @@ pub const MAX_ACKED_DELIVERIES_RING: usize = 4096;
 
 /// Encodes a PostgreSQL Frontend/Backend Protocol v3.0 `StartupMessage` frame
 /// (`Int32 len | Int32 0x00030000 | "user\0<user>\0database\0<db>\0\0"`).
-pub fn encode_pg_v3_startup_message(user: &str, database: &str) -> Vec<u8> {
+pub fn encode_pgwire_startup_message(user: &str, database: &str) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&196_608u32.to_be_bytes()); // Protocol 3.0 (0x00030000)
     body.extend_from_slice(b"user\0");
@@ -54,7 +54,7 @@ pub fn encode_pg_v3_startup_message(user: &str, database: &str) -> Vec<u8> {
 
 /// Encodes a PostgreSQL Protocol v3.0 `SimpleQuery` (`'Q'`) wire frame
 /// (`Byte1('Q') | Int32 len | sql\0`).
-pub fn encode_pg_v3_simple_query(sql: &str) -> Vec<u8> {
+pub fn encode_pgwire_simple_query(sql: &str) -> Vec<u8> {
     let len = (4 + sql.len() + 1) as u32;
     let mut frame = Vec::with_capacity(1 + 4 + sql.len() + 1);
     frame.push(b'Q');
@@ -65,7 +65,7 @@ pub fn encode_pg_v3_simple_query(sql: &str) -> Vec<u8> {
 }
 
 /// Encodes a PostgreSQL Protocol v3.0 `Terminate` (`'X'`) wire frame.
-pub fn encode_pg_v3_terminate() -> [u8; 5] {
+pub fn encode_pgwire_terminate() -> [u8; 5] {
     [b'X', 0, 0, 0, 4]
 }
 
@@ -612,8 +612,8 @@ impl PostgresAdapter {
         Ok(())
     }
 
-    fn build_pg_v3_wire_payload(&self, effect: &DispatchedEffect) -> Vec<u8> {
-        let mut wire = encode_pg_v3_startup_message("wrela", "wrela");
+    fn build_pgwire_payload(&self, effect: &DispatchedEffect) -> Vec<u8> {
+        let mut wire = encode_pgwire_startup_message("wrela", "wrela");
         let sql = match effect.port.as_str() {
             "pg_begin" => "BEGIN;".to_string(),
             "pg_write" => {
@@ -631,8 +631,8 @@ impl PostgresAdapter {
             }
             other => format!("-- wrela:{other} seq={}", effect.seq),
         };
-        wire.extend_from_slice(&encode_pg_v3_simple_query(&sql));
-        wire.extend_from_slice(&encode_pg_v3_terminate());
+        wire.extend_from_slice(&encode_pgwire_simple_query(&sql));
+        wire.extend_from_slice(&encode_pgwire_terminate());
         wire
     }
 }
@@ -747,7 +747,7 @@ impl ExternAdapter for PostgresAdapter {
             append_durable_ndjson_line(order_log, "shared adapter order log", &rec)?;
         }
         if let Some(addr) = self.loopback_endpoint {
-            let wire = self.build_pg_v3_wire_payload(effect);
+            let wire = self.build_pgwire_payload(effect);
             send_loopback_bytes(addr, &wire)?;
         }
 

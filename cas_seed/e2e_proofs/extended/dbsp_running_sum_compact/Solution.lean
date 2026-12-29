@@ -1,8 +1,8 @@
 /-
   dbsp_running_sum_compact/Solution.lean:
   Real 6-kernel-verified RV64IM binary and zero-`sorry` proof for
-  `cas_seed/v3_e2e_proofs/v3/dbsp_running_sum_compact.wrela`, matching the EXACT
-  `Challenge.lean` emitted by `crates/wrela-spec` (`emit_v3_challenge_lean`).
+  `cas_seed/e2e_proofs/extended/v3/dbsp_running_sum_compact.wrela`, matching the EXACT
+  `Challenge.lean` emitted by `crates/wrela-spec` (`emit_ext_challenge_lean`).
 
   Implements a 26-instruction productive DBSP incremental running-sum stream processor
   over 4 `I64` state buckets and variable-length `DeltaEntry { key : U64, diff : I64 }`

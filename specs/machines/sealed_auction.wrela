@@ -1,4 +1,4 @@
-# Wrela v3 Core #3 + Core #4 + Core #6 reference specification: SealedAuction.
+# Wrela Core #3 + Core #4 + Core #6 reference specification: SealedAuction.
 # Exercises secret bids, explicit declassification of argmax(bids) on close(),
 # 2-run constant-time non-interference, 1-step self-stabilization, and deploy telemetry.
 

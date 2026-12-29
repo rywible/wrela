@@ -13,7 +13,7 @@ use wrela_dst::*;
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_cost_vec, to_admit_deploy_id};
 use wrela_spec::{CheckedSpec, check_bytes};
 
-static V3_V4_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+static EXT_DST_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
 
 fn repo_root() -> PathBuf {
@@ -26,7 +26,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let seq = V3_V4_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let seq = EXT_DST_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
     let d = std::env::temp_dir().join(format!("wrela_dst_v3v4_{tag}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();

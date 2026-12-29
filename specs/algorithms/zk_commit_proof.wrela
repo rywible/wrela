@@ -1,4 +1,4 @@
-# Wrela v5+ specification: 2-run zero-knowledge witness-hiding commitment protocol.
+# Wrela specification: 2-run zero-knowledge witness-hiding commitment protocol.
 # Combines Core #3 (`secret` witness and blinding factor), Core #6 (2-run hyperproperty),
 # and Core #7 (`Entropy` uniform blinding tape) upgraded from the broken 31-bit group to
 # the 61-bit Mersenne-prime bound `MERSENNE_P61 = 2305843009213693951 = 2^61 - 1`

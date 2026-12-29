@@ -31,11 +31,11 @@ from typing import Dict, List, Sequence, Set, Tuple
 
 THIS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = THIS_DIR.parent.parent.parent
-V4_V5_DIR = REPO_ROOT / "cas_seed" / "domain_target_proofs"
+DOMAIN_TARGETS_DIR = REPO_ROOT / "cas_seed" / "domain_target_proofs"
 
 sys.dont_write_bytecode = True
-if str(V4_V5_DIR) not in sys.path:
-    sys.path.insert(0, str(V4_V5_DIR))
+if str(DOMAIN_TARGETS_DIR) not in sys.path:
+    sys.path.insert(0, str(DOMAIN_TARGETS_DIR))
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 

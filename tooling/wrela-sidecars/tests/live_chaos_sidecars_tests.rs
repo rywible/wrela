@@ -1,4 +1,4 @@
-//! Live multi-process chaos, crash-recovery, secrecy, and p99 latency proof for PR-5A:
+//! Live multi-process chaos, crash-recovery, secrecy, and p99 latency proof for isolated sidecars:
 //! Spawns REAL standalone `wrela-serve-core`, `wrela-shadowd`, `wrela-telemetryd`, and `wrela-adapterd`
 //! OS processes communicating strictly over unidirectional non-blocking TCP/pipe `SidecarFrame` streams.
 
@@ -663,7 +663,7 @@ fn live_chaos_sigstop_shadowd_sigkill_telemetryd_sigkill_serve_core_50_tx_and_p9
     //               live wrela-adapterd, strict <= +15% median-of-3 p99 cap!
     //               Uses tmpfs (/dev/shm) for the perf trials to avoid cloud
     //               ext4 jbd2 journal-checkpoint spikes while still executing
-    //               real durable fsyncs & sidecar emits; Phase 3 tests real
+    //               real durable fsyncs & sidecar emits; Stage 3 tests real
     //               ext4 disk fsync + SIGKILL crash recovery below.
     // =========================================================================
     let perf_root = perf_temp_dir("sigstop_p99");
@@ -724,7 +724,7 @@ fn live_chaos_sigstop_shadowd_sigkill_telemetryd_sigkill_serve_core_50_tx_and_p9
         stop_p50s.push(sp50);
         stop_p99s.push(sp99);
         eprintln!(
-            "[PR-5A PERF pair {pair_idx}] baseline p50={bp50}us p99={bp99}us | chaos p50={sp50}us p99={sp99}us"
+            "[SIDECAR PERF pair {pair_idx}] baseline p50={bp50}us p99={bp99}us | chaos p50={sp50}us p99={sp99}us"
         );
     }
     let _ = fs::remove_dir_all(&perf_root);
@@ -739,7 +739,7 @@ fn live_chaos_sigstop_shadowd_sigkill_telemetryd_sigkill_serve_core_50_tx_and_p9
         ((stop_p99 as f64 - base_p99 as f64) / base_p99 as f64) * 100.0
     };
     eprintln!(
-        "[PR-5A PERF] 3x(5w+100m) live TCP txns median: baseline p50={base_p50}us p99={base_p99}us | SIGSTOP(shadowd)+SIGKILL(telemetryd) p50={stop_p50}us p99={stop_p99}us | p99 delta={deg_pct:+.2}%"
+        "[SIDECAR PERF] 3x(5w+100m) live TCP txns median: baseline p50={base_p50}us p99={base_p99}us | SIGSTOP(shadowd)+SIGKILL(telemetryd) p50={stop_p50}us p99={stop_p99}us | p99 delta={deg_pct:+.2}%"
     );
     assert!(
         stop_p99 <= (base_p99 as f64 * 1.15).ceil() as u64,

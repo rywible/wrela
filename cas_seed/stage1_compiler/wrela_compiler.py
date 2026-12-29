@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Wrela v2/v3 Stage-1 untrusted RV64IM / Zbb / RVV compiler & Lean 4 proof generator.
+"""Wrela Stage-1 untrusted RV64IM / Zbb / RVV compiler & Lean 4 proof generator.
 
-Compiles greenfield Wrela v2 open-world specifications AND v3 specifications into:
+Compiles greenfield Wrela open-world specifications AND v3 specifications into:
   - prog.bin       (raw little-endian 32-bit RV64IM / Zbb / RVV machine words)
   - cost.txt       (20-field CostBound CSV)
   - Solution.lean  (sorry-free, axiom-free Lean 4 proof)
@@ -808,7 +808,7 @@ def _strip_wrela_comments(src: str) -> str:
     return "\n".join(lines)
 
 
-def _parse_v3_linear_budget(clean_src: str, default_slope: int, default_const: int) -> dict:
+def _parse_ext_linear_budget(clean_src: str, default_slope: int, default_const: int) -> dict:
     m = re.search(
         r"budget\s+steps\s*<=\s*(\d+)\s*\*\s*len\s*\([^)]+\)\s*\+\s*(\d+)",
         clean_src,
@@ -839,12 +839,12 @@ def _parse_v3_linear_budget(clean_src: str, default_slope: int, default_const: i
     }
 
 
-def _parse_v3_param_int(clean_src: str, name: str, default: int) -> int:
+def _parse_ext_param_int(clean_src: str, name: str, default: int) -> int:
     m = re.search(rf"param\s+{re.escape(name)}\s*:\s*(?:U64|I64)\s*=\s*(-?\d+)", clean_src)
     return int(m.group(1)) if m else default
 
 
-def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = None) -> Optional[ParsedSpec]:
+def parse_ext_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = None) -> Optional[ParsedSpec]:
     """Direct v3 `.wrela` surface recognizer (fallback when `wrela check-spec` is v2-only,
     and compatible once `wrela-spec` v3 lowering lands)."""
     if not spec_path.is_file():
@@ -862,11 +862,11 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
     if m_bytes:
         name = m_bytes.group(1)
         min_len, max_len = int(m_bytes.group(2)), int(m_bytes.group(3))
-        budget = _parse_v3_linear_budget(clean, 16, 32)
+        budget = _parse_ext_linear_budget(clean, 16, 32)
         return ParsedSpec(
-            kind="v3_pure",
+            kind="ext_pure",
             lowered_lean="",
-            task_family="v3_bytes_filter",
+            task_family="ext_bytes_filter",
             task_param=name,
             min_len=min_len,
             max_len=max_len,
@@ -886,14 +886,14 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
         or ("pg_commit" in clean and "rmq_ack" in clean and "on begin_delivery" in clean)
     ):
         name = m_mach.group(1)
-        max_msg_id = _parse_v3_param_int(clean, "max_msg_id", 64)
-        budget = _parse_v3_linear_budget(clean, 0, 512)
+        max_msg_id = _parse_ext_param_int(clean, "max_msg_id", 64)
+        budget = _parse_ext_linear_budget(clean, 0, 512)
         m_eff = re.search(r"budget\s+effects\s*<=\s*(\d+)", clean)
         max_effects = int(m_eff.group(1)) if m_eff else 4
         return ParsedSpec(
-            kind="v3_machine",
+            kind="ext_machine",
             lowered_lean="",
-            task_family="v3_rmq_pg_worker",
+            task_family="ext_rmq_pg_worker",
             task_param=str(max_msg_id),
             min_len=3,
             max_len=3,
@@ -915,13 +915,13 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
         and "on close" in clean
     ):
         name = m_mach.group(1)
-        budget = _parse_v3_linear_budget(clean, 0, 256)
+        budget = _parse_ext_linear_budget(clean, 0, 256)
         m_rec = re.search(r"recover\s+within\s+(\d+)\s+steps", clean)
         recover_k = int(m_rec.group(1)) if m_rec else 1
         return ParsedSpec(
-            kind="v3_machine",
+            kind="ext_machine",
             lowered_lean="",
-            task_family="v3_sealed_auction",
+            task_family="ext_sealed_auction",
             task_param=str(recover_k),
             min_len=4,
             max_len=4,
@@ -937,13 +937,13 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
     m_stream = re.search(r"\bstream\s+(\w+)\s*\{", clean)
     if m_stream and "on chunk" in clean and "delta" in clean:
         name = m_stream.group(1)
-        buckets = _parse_v3_param_int(clean, "buckets", 64)
-        max_diff = _parse_v3_param_int(clean, "max_diff", 1_000_000)
-        max_total = _parse_v3_param_int(clean, "max_total", 1_000_000_000_000)
+        buckets = _parse_ext_param_int(clean, "buckets", 64)
+        max_diff = _parse_ext_param_int(clean, "max_diff", 1_000_000)
+        max_total = _parse_ext_param_int(clean, "max_total", 1_000_000_000_000)
         m_dlen = re.search(r"input\s+delta\s*:\s*Array<[^>]+>\s*\[\s*(\d+)\s*\.\.\s*(\d+)\s*\]", clean)
         min_d = int(m_dlen.group(1)) if m_dlen else 1
         max_d = int(m_dlen.group(2)) if m_dlen else 256
-        budget = _parse_v3_linear_budget(clean, 16, 32)
+        budget = _parse_ext_linear_budget(clean, 16, 32)
         m_within = re.search(
             r"within\s+(\d+)\s*\*\s*len\s*\([^)]+\)\s*\+\s*(\d+)\s+steps",
             clean,
@@ -951,9 +951,9 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
         within_slope = int(m_within.group(1)) if m_within else 32
         within_const = int(m_within.group(2)) if m_within else 64
         return ParsedSpec(
-            kind="v3_stream",
+            kind="ext_stream",
             lowered_lean="",
-            task_family="v3_dbsp_running_sum",
+            task_family="ext_dbsp_running_sum",
             task_param=str(buckets),
             min_len=min_d,
             max_len=max_d,
@@ -979,11 +979,11 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
         name = m_ml.group(1)
         scale = int(m_ml.group(2))
         min_len, max_len = int(m_ml.group(3)), int(m_ml.group(4))
-        budget = _parse_v3_linear_budget(clean, 32, 128)
+        budget = _parse_ext_linear_budget(clean, 32, 128)
         return ParsedSpec(
-            kind="v3_pure",
+            kind="ext_pure",
             lowered_lean="",
-            task_family="v3_ml_scorer",
+            task_family="ext_ml_scorer",
             task_param=str(scale),
             min_len=min_len,
             max_len=max_len,
@@ -1003,18 +1003,18 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
         and "weights" in clean
     ):
         name = m_mach.group(1)
-        arms = _parse_v3_param_int(clean, "arms", 4)
-        min_w = _parse_v3_param_int(clean, "min_weight", -10000)
-        max_w = _parse_v3_param_int(clean, "max_weight", 10000)
-        step_cap = _parse_v3_param_int(clean, "step_cap", 100)
-        max_pulls = _parse_v3_param_int(clean, "max_pulls", 1_000_000_000)
+        arms = _parse_ext_param_int(clean, "arms", 4)
+        min_w = _parse_ext_param_int(clean, "min_weight", -10000)
+        max_w = _parse_ext_param_int(clean, "max_weight", 10000)
+        step_cap = _parse_ext_param_int(clean, "step_cap", 100)
+        max_pulls = _parse_ext_param_int(clean, "max_pulls", 1_000_000_000)
         m_sc = re.search(r"Fixed<\s*(\d+)\s*>", clean)
         scale = int(m_sc.group(1)) if m_sc else 1000
-        budget = _parse_v3_linear_budget(clean, 0, 256)
+        budget = _parse_ext_linear_budget(clean, 0, 256)
         return ParsedSpec(
-            kind="v3_machine",
+            kind="ext_machine",
             lowered_lean="",
-            task_family="v3_online_bandit",
+            task_family="ext_online_bandit",
             task_param=str(arms),
             min_len=2 * arms + 1,
             max_len=2 * arms + 1,
@@ -1040,11 +1040,11 @@ def parse_v3_surface_spec(spec_path: Path, check_spec_json: Optional[dict] = Non
         and "do(" in clean
     ):
         name = m_cp.group(1)
-        budget = _parse_v3_linear_budget(clean, 0, 256)
+        budget = _parse_ext_linear_budget(clean, 0, 256)
         return ParsedSpec(
-            kind="v3_pure",
+            kind="ext_pure",
             lowered_lean="",
-            task_family="v3_causal_pricing",
+            task_family="ext_causal_pricing",
             task_param=name,
             min_len=1,
             max_len=1,
@@ -1086,9 +1086,9 @@ def load_spec(spec_path: Path, root: Path) -> ParsedSpec:
         else:
             wrela_err = f"wrela check-spec failed:\n{proc.stderr}{proc.stdout}"
 
-    v3_spec = parse_v3_surface_spec(spec_path, check_spec_json=data)
-    if v3_spec is not None:
-        return v3_spec
+    ext_spec = parse_ext_surface_spec(spec_path, check_spec_json=data)
+    if ext_spec is not None:
+        return ext_spec
 
     if wrela_err is not None:
         raise RuntimeError(wrela_err)
@@ -6977,7 +6977,7 @@ theorem spec_non_vacuous :
 
 
 # ---------------------------------------------------------------------------
-# Family 13: echo_ledger (Phase 2A/2B effectful machine, 60 words)
+# Family 13: echo_ledger (Stage 2A/2B effectful machine, 60 words)
 # ---------------------------------------------------------------------------
 
 def compile_echo_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
@@ -7110,7 +7110,7 @@ def compile_echo_ledger(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
 """
     else:
         echo_nonvac_block = f"""/-- Legacy v2 (non-init-reachability) non-vacuity holds on non-zero states. -/
-theorem spec_non_vacuous_v2_legacy :
+theorem spec_non_vacuous_base_legacy :
     WrelaCore.Semantics.machineSpecNonVacuous specD := by
   refine ⟨by decide, by decide, by decide, by decide, fun h hh => ?_⟩
   simp only [specD, List.mem_cons, List.not_mem_nil, or_false] at hh
@@ -8255,7 +8255,7 @@ class _V3SymAsm:
         return "\n".join(lines) + "\n"
 
 
-def compile_v3_bytes_filter(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+def compile_ext_bytes_filter(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     min_len = spec.min_len
     max_len = spec.max_len
     slope = spec.budget["linNum"]
@@ -8407,7 +8407,7 @@ private theorem filterWords_drop_succ (xs : List Word) (t : Word) (k : Nat) (hk 
     for every input array `data` (`{min_len} ≤ data.length ≤ {max_len}`) and `threshold`,
     `candidateWords` halts at `HALT_ADDR` within `candidateCostBound`, returns the exact
     filtered length in `x10`, and writes the exact filtered sequence to `OUT_BASE`. -/
-theorem candidate_v3_bytes_filter_correct
+theorem candidate_ext_bytes_filter_correct
     (data : List Word) (threshold : Word)
     (hmin : {min_len} ≤ data.length) (hmax : data.length ≤ {max_len}) :
     candidateCostBound.valid ∧
@@ -8666,7 +8666,7 @@ theorem candidate_v3_bytes_filter_correct
       rw [readOutWordsAt_getElem OUT_BASE e2.mem _ j hj2, hem2', hem1']
       simpa using houtd j (by simpa using hj2)
 
-theorem candidate_v3_within_budget :
+theorem candidate_ext_within_budget :
     candidateCostBound.valid ∧
     ∀ n, {min_len} ≤ n → n ≤ {max_len} →
       candidateCostBound.totalSteps n ≤ {slope} * n + {overhead} := by
@@ -8678,7 +8678,7 @@ theorem candidate_v3_within_budget :
     return words, cost, sol
 
 
-def compile_v3_rmq_pg_worker(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+def compile_ext_rmq_pg_worker(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     budget_const = spec.budget["constVal"]
     max_effects = spec.extra.get("max_effects", 4)
 
@@ -9157,7 +9157,7 @@ private theorem exec_reject_tail (s : MachineState)
 /-- Core #4 `[PROVED]` worker safety directly under `[ASSUMED]` `rmqExternContract`:
     zero double-writes (`NoDoubleWrite`) and strict commit-before-ACK ordering (`CommitBeforeAck`)
     for EVERY delivery trace (including duplicates, committed timeouts, and rolled-back timeouts). -/
-theorem candidate_v3_rmq_pg_worker_protocol_safety :
+theorem candidate_ext_rmq_pg_worker_protocol_safety :
     rmqExternContract.isAssumed ∧
     (∀ trace : List DeliveryEvent,
       let finalSt := rmqPgRunTrace RmqPgState.init trace
@@ -9174,7 +9174,7 @@ theorem candidate_v3_rmq_pg_worker_protocol_safety :
    rmq_pg_worker_rollback_and_commit_timeout_exact⟩
 
 /-- CostBound validity, v3 code capacity (`MAX_EXT_CODE_WORDS`), step budget, and effect budget. -/
-theorem candidate_v3_rmq_pg_worker_binary_valid :
+theorem candidate_ext_rmq_pg_worker_binary_valid :
     candidateCostBound.valid ∧
     candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     candidateCostBound.totalSteps 3 ≤ {budget_const} ∧
@@ -9185,7 +9185,7 @@ theorem candidate_v3_rmq_pg_worker_binary_valid :
     For any unseen message (`has_inflight = 0`, `tag ≠ 0`, `msgId < 64`, `bit(mask, msgId) = 0`),
     sets `has_inflight = 1`, `inflight_tag = tag`, and emits ALL 3 ordered Postgres effects
     `[pg_begin(tag), pg_upsert(tag, msgId, payload), pg_commit(tag)]` (zero `rmq_ack`!) within budget. -/
-theorem candidate_v3_rmq_pg_worker_exec_begin_delivery_ok
+theorem candidate_ext_rmq_pg_worker_exec_begin_delivery_ok
     (mask itag tag msgId payload : Word)
     (htag : tag ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true)
     (hunseen : (BitVec.ushiftRight mask (msgId.toNat % 64) &&& 1#64) = 0#64) :
@@ -9293,7 +9293,7 @@ theorem candidate_v3_rmq_pg_worker_exec_begin_delivery_ok
     refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [CostBound.eval, AxisBound.eval, candidateCostBound, ceilDiv]
 
 /-- Real RV64IM `stepN` proof #2: `cmd = 0` (`begin_delivery`) REJECT on already-processed duplicate! -/
-theorem candidate_v3_rmq_pg_worker_exec_begin_delivery_reject_dup
+theorem candidate_ext_rmq_pg_worker_exec_begin_delivery_reject_dup
     (mask itag tag msgId payload : Word)
     (htag : tag ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true)
     (hseen : (BitVec.ushiftRight mask (msgId.toNat % 64) &&& 1#64) ≠ 0#64) :
@@ -9355,7 +9355,7 @@ theorem candidate_v3_rmq_pg_worker_exec_begin_delivery_reject_dup
 
 /-- Real RV64IM `stepN` proof #3: `cmd = 1` (`ack_duplicate`) ACCEPT path on `candidateWords`!
     Idempotently ACKs already-processed duplicate deliveries with ZERO state change & ZERO DB writes. -/
-theorem candidate_v3_rmq_pg_worker_exec_ack_duplicate_ok
+theorem candidate_ext_rmq_pg_worker_exec_ack_duplicate_ok
     (mask infl itag tag msgId a2 : Word)
     (htag : tag ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true)
     (hseen : (BitVec.ushiftRight mask (msgId.toNat % 64) &&& 1#64) ≠ 0#64) :
@@ -9524,7 +9524,7 @@ private theorem exec_cmd2_guards (mask infl txId outcome msgId : Word)
     Sets bit `msgId` in `processed_mask`, clears `has_inflight` & `inflight_tag`, emits `rmq_ack(txId)`. -/
 """
 
-    sol += f"""theorem candidate_v3_rmq_pg_worker_exec_commit_ok
+    sol += f"""theorem candidate_ext_rmq_pg_worker_exec_commit_ok
     (mask infl txId msgId : Word)
     (hinfl : infl ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true) :
     ∃ steps s',
@@ -9593,7 +9593,7 @@ private theorem exec_cmd2_guards (mask infl txId outcome msgId : Word)
 /-- Real RV64IM `stepN` proof #5: `cmd = 2` (`on_pg_commit_result`) ROLLBACK/TIMEOUT path (`outcome ≠ 1`)!
     Leaves `processed_mask` STRICTLY UNCHANGED, clears `has_inflight` & `inflight_tag`,
     and emits BOTH `[pg_rollback(txId), rmq_nack_requeue(txId)]` (zero `rmq_ack`!). -/
-theorem candidate_v3_rmq_pg_worker_exec_rollback_ok
+theorem candidate_ext_rmq_pg_worker_exec_rollback_ok
     (mask infl txId outcome msgId : Word)
     (hinfl : infl ≠ 0#64) (hmsg : BitVec.ult msgId 64#64 = true) (hneq : outcome ≠ 1#64) :
     ∃ steps s',
@@ -9652,7 +9652,7 @@ theorem candidate_v3_rmq_pg_worker_exec_rollback_ok
 
 /-- Real RV64IM `stepN` proof #6: ANY unknown command (`cmd ≠ 0, 1, 2`) cleanly rejects with
     unchanged state `[mask, infl, tag]` and zero effects! -/
-theorem candidate_v3_rmq_pg_worker_exec_reject (mask infl tag cmd a0 a1 a2 : Word)
+theorem candidate_ext_rmq_pg_worker_exec_reject (mask infl tag cmd a0 a1 a2 : Word)
     (hc0 : cmd ≠ 0#64) (hc1 : cmd ≠ 1#64) (hc2 : cmd ≠ 2#64) :
     ∃ steps s',
       stepN steps (initMachineState candidateWords [mask, infl, tag] cmd a0 a1 a2) = some s' ∧
@@ -9702,7 +9702,7 @@ theorem candidate_v3_rmq_pg_worker_exec_reject (mask infl tag cmd a0 a1 a2 : Wor
     return words, cost, sol
 
 
-def compile_v3_sealed_auction(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+def compile_ext_sealed_auction(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     budget_const = spec.budget["constVal"]
     # Full `V3Semantics` 4-slot map state (`EXT_MAP_SLOTS = 4`):
     # 6 words at IN_BASE[0..5]: [b0, b1, b2, b3, closed, winner] -> registers (x5, x6, x7, x8, x9, x18)
@@ -10734,7 +10734,7 @@ private theorem halt_no_step (s : MachineState)
     for ANY public `user : Fin 4` and ANY two secret 4-slot bid maps + secret amounts,
     both executions terminate in 48 steps, produce identical public outputs `(0, 0)`,
     identical `ObsEvent` traces (`bidConstTrace`), and identical `CostVec`! -/
-theorem candidate_v3_sealed_auction_bid_ni (user : Fin 4) :
+theorem candidate_ext_sealed_auction_bid_ni (user : Fin 4) :
     DeclassifyingNI
       (fun (_ _ : BidMap4 × Word) => True)
       (fun (_ : BidMap4 × Word) => ())
@@ -10759,7 +10759,7 @@ theorem candidate_v3_sealed_auction_bid_ni (user : Fin 4) :
     for ANY two 4-slot secret bid maps `b1, b2` agreeing on `V3Semantics.extArgExtremum true`,
     both executions terminate in 53 steps, produce identical public outputs (`reply = winner`),
     identical `ObsEvent` traces (`closeConstTrace`), and identical `CostVec`! -/
-theorem candidate_v3_sealed_auction_declassifying_ni :
+theorem candidate_ext_sealed_auction_declassifying_ni :
     DeclassifyingNI
       (fun (_ _ : BidMap4) => True)
       closeDeclassify4
@@ -10783,7 +10783,7 @@ theorem candidate_v3_sealed_auction_declassifying_ni :
 /-- **Real RV64IM `stepN` proof for `recover()` (`cmd = 2`) 1-step self-stabilization:**
     from ANY corrupted `(b0, b1, b2, b3, closed, winner)` state, executing `cmd = 2` halts at
     `HALT_ADDR` within `candidateCostBound` and restores `(!closed' → winner' = 0)` in 1 step! -/
-theorem candidate_v3_sealed_auction_recover_exec (b : BidMap4) (closed winner : Word) :
+theorem candidate_ext_sealed_auction_recover_exec (b : BidMap4) (closed winner : Word) :
     ∃ s' tr,
       stepNWithObs 24 (initMachineState candidateWords [b.b0, b.b1, b.b2, b.b3, closed, winner] 2#64 0#64 0#64 0#64) =
         some (s', tr) ∧
@@ -10857,7 +10857,7 @@ theorem candidate_v3_sealed_auction_recover_exec (b : BidMap4) (closed winner : 
 /-- **Core #4 `recover within 1 steps` + Budget theorem:**
     combines `auction_recover_within_1_step` (`SelfStabilizing 1`), `MAX_EXT_CODE_WORDS`,
     and `candidateCostBound.totalSteps 6 ≤ {budget_const}`. -/
-theorem candidate_v3_sealed_auction_recover_and_budget :
+theorem candidate_ext_sealed_auction_recover_and_budget :
     SelfStabilizing 1 auctionRecoverInv auctionRecoverStep ∧
     candidateCostBound.valid ∧
     candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
@@ -10867,7 +10867,7 @@ theorem candidate_v3_sealed_auction_recover_and_budget :
     return words, cost, sol
 
 
-def compile_v3_dbsp_running_sum(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+def compile_ext_dbsp_running_sum(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     max_d = spec.max_len
     buckets = spec.extra.get("buckets", 64)
     max_diff = spec.extra.get("max_diff", 1_000_000)
@@ -10877,7 +10877,7 @@ def compile_v3_dbsp_running_sum(spec: ParsedSpec) -> Tuple[List[int], CostBound,
     within_slope = spec.extra.get("within_slope", 32)
     within_const = spec.extra.get("within_const", 64)
     if buckets != 64:
-        raise RuntimeError(f"compile_v3_dbsp_running_sum expects buckets == 64, got {buckets}")
+        raise RuntimeError(f"compile_ext_dbsp_running_sum expects buckets == 64, got {buckets}")
 
     # Keyed 64-bucket DBSP stream binary over `initStreamChunkState standardExtFrame`:
     #   IN_BASE[0..63]         = totals[0..63] (updated in-place per keyed delta entry!)
@@ -11244,7 +11244,7 @@ private theorem chunk_len_shr1 (m : Nat) (hm : m ≤ {max_d}) :
 /-- **Full Constitutional `TotalCorrectStream` Proof (`WrelaCore.Constitution.SpecBridge`):**
     proves `candidateWords` implements the keyed 64-bucket DBSP stream `candidateDbspKeyedStream`
     over `standardExtFrame` with exact change-proportional cost `13 * len(delta) + 7 ≤ {slope} * len(delta) + {overhead}`! -/
-theorem candidate_v3_dbsp_total_correct_stream :
+theorem candidate_ext_dbsp_total_correct_stream :
     TotalCorrectStream standardExtFrame candidateDbspKeyedStream dbspKeyedAbi candidateWords candidateCostBound {slope} {overhead} := by
   refine totalCorrectStream_of_noSeed (by decide) (by decide) candidateDbspKeyedStream_productive
     (fun dLen => ?_) candidateWords_noSeed
@@ -11680,7 +11680,7 @@ theorem candidate_v3_dbsp_total_correct_stream :
 def ValidKeyedTotals (tot : KeyedTotals) : Prop :=
   ∀ k : Fin 64, Int.natAbs (I64.toSignedInt (tot k)) ≤ {max_total}
 
-theorem candidate_v3_dbsp_keyed_spec_ensures (tot : KeyedTotals) (ds : List KeyedDeltaEntry)
+theorem candidate_ext_dbsp_keyed_spec_ensures (tot : KeyedTotals) (ds : List KeyedDeltaEntry)
     (hds : ds.length ≤ {max_d})
     (hinv : ValidKeyedTotals tot)
     (hdiff : ∀ e ∈ ds, Int.natAbs (I64.toSignedInt e.diff) ≤ {max_diff})
@@ -11750,7 +11750,7 @@ theorem candidate_v3_dbsp_keyed_spec_ensures (tot : KeyedTotals) (ds : List Keye
 
 /-- Immediate DBSP change-proportional & infinite-horizon progress corollaries via `SpecBridge`
     plus `dbsp_incremental_sum_equiv` and `dbspSumStream_productive` from `DataAndStreams`! -/
-theorem candidate_v3_dbsp_corollaries (deltas : List Delta)
+theorem candidate_ext_dbsp_corollaries (deltas : List Delta)
     (inputs : Nat → {{ ds : List KeyedDeltaEntry // ds.length ≤ {max_d} }}) :
     DBSPCostBound (fun d : Delta => candidateCostBound.totalSteps d.length) {slope} {overhead} ∧
     DBSPCostBound (fun d : Delta => candidateCostBound.totalSteps d.length) {within_slope} {within_const} ∧
@@ -11765,16 +11765,16 @@ theorem candidate_v3_dbsp_corollaries (deltas : List Delta)
       rvSteps ≤ {slope} * dbspKeyedAbi.deltaLen (inputs k) + {overhead} ∧
       dbspKeyedAbi.decodeState s' = stNext ∧
       dbspKeyedAbi.decodeOut s' = out) := by
-  have hdbsp := (totalCorrectStream_implies_dbsp_bound candidate_v3_dbsp_total_correct_stream).1
+  have hdbsp := (totalCorrectStream_implies_dbsp_bound candidate_ext_dbsp_total_correct_stream).1
   refine ⟨hdbsp, fun d => Nat.le_trans (hdbsp d) (by omega),
     (dbsp_incremental_sum_equiv deltas).1,
     dbspSumStream_productive {max_d},
-    totalCorrectStream_progress candidate_v3_dbsp_total_correct_stream inputs⟩
+    totalCorrectStream_progress candidate_ext_dbsp_total_correct_stream inputs⟩
 """
     return words, cost, sol
 
 
-def compile_v3_ml_scorer(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+def compile_ext_ml_scorer(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     min_len = spec.min_len
     max_len = spec.max_len
     scale = spec.extra.get("scale", 1000)
@@ -11914,7 +11914,7 @@ private theorem featWordSum_drop_succ (fs : List Word) (k : Nat) (hk : k < fs.le
     every valid quantized `Fixed {scale}` input halts within `candidateCostBound`,
     produces calibrated `score ∈ [0, 1000]`, exact `decision ∈ {{0, 1}}` with
     `(decision == 1) ↔ (score ≥ 500)`, and writes `[score, decision]` to `OUT_BASE`. -/
-theorem candidate_v3_ml_scorer_correct (fs : List Word) (hv : ValidFeatures fs) :
+theorem candidate_ext_ml_scorer_correct (fs : List Word) (hv : ValidFeatures fs) :
     candidateCostBound.valid ∧
     candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     0 ≤ (mlScoreFixed fs).raw ∧ (mlScoreFixed fs).raw ≤ 1000 ∧
@@ -12172,7 +12172,7 @@ private theorem featIntSum_diff_le_l1 (f1 f2 : List Word) (hlen : f1.length = f2
 /-- **Core #6 2-Run Hyperproperty (`LipschitzStable` from `WrelaCore.Core.HyperProbReflect`):**
     exact `L = 1` Lipschitz stability in L1 feature distance AND the exact `specs/algorithms/ml_scorer.wrela`
     perturbation bound: `|f1[i] - f2[i]| ≤ 10 → |score(f1) - score(f2)| ≤ 50`! -/
-theorem candidate_v3_ml_scorer_lipschitz :
+theorem candidate_ext_ml_scorer_lipschitz :
     LipschitzStable
       (fun (a b : {{ fs : List Word // ValidFeatures fs }}) =>
         if a.val.length = b.val.length then featL1Dist a.val b.val else 1000)
@@ -12231,7 +12231,7 @@ theorem candidate_v3_ml_scorer_lipschitz :
     unfold mlScoreFixed mlScoreNat; dsimp only
     omega
 
-theorem candidate_v3_within_budget :
+theorem candidate_ext_within_budget :
     candidateCostBound.valid ∧
     ∀ n, {min_len} ≤ n → n ≤ {max_len} →
       candidateCostBound.totalSteps n ≤ {slope} * n + {overhead} := by
@@ -12243,7 +12243,7 @@ theorem candidate_v3_within_budget :
     return words, cost, sol
 
 
-def compile_v3_online_bandit(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+def compile_ext_online_bandit(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     arms = spec.extra.get("arms", 4)
     min_w = spec.extra.get("min_weight", -10000)
     max_w = spec.extra.get("max_weight", 10000)
@@ -12253,7 +12253,7 @@ def compile_v3_online_bandit(spec: ParsedSpec) -> Tuple[List[int], CostBound, st
     budget_const = spec.budget["constVal"]
     if arms != 4 or min_w != -10000 or max_w != 10000 or step_cap != 100 or max_pulls != 1_000_000_000:
         raise RuntimeError(
-            f"compile_v3_online_bandit expects arms=4, min_w=-10000, max_w=10000, step_cap=100, max_pulls=1000000000; "
+            f"compile_ext_online_bandit expects arms=4, min_w=-10000, max_w=10000, step_cap=100, max_pulls=1000000000; "
             f"got arms={arms}, min_w={min_w}, max_w={max_w}, step_cap={step_cap}, max_pulls={max_pulls}"
         )
 
@@ -12493,7 +12493,7 @@ def banditUniformArms : FinDist (Fin {arms}) :=
   FinDist.uniform [⟨0, by decide⟩, ⟨1, by decide⟩, ⟨2, by decide⟩, ⟨3, by decide⟩] (by decide)
 
 /-- Inductive preservation of ALL 3 `BanditInv` invariants across arbitrary `observe` updates! -/
-theorem candidate_v3_online_bandit_inv_preserved :
+theorem candidate_ext_online_bandit_inv_preserved :
     BanditInv BanditState.init ∧
     ∀ (st : BanditState) (arm : Fin {arms}) (reward : Fixed {scale}),
       BanditInv st →
@@ -12932,7 +12932,7 @@ private theorem exec_clamp_sym_x30 (s : MachineState) (hi : Int)
     executes `candidateWords` through the full 20-step prologue, guard checks, and branchless
     4-arm signed argmax, proving `x10 = 0` (ok), `x11 = banditArgmax4 st.weights`, global
     weight optimality across all 4 arms, durable state preservation, and `s'.cost ≤ candidateCostBound`! -/
-theorem candidate_v3_online_bandit_select_exec (st : BanditState) (ctxId : Word)
+theorem candidate_ext_online_bandit_select_exec (st : BanditState) (ctxId : Word)
     (hinv : BanditInv st) (hctx : ctxId ≠ 0#64) (hpulls : st.totalPulls < {max_pulls}) :
     let s0 := initMachineState candidateWords (encodeBanditState st) 0#64 ctxId 0#64 0#64
     ∃ s', stepN 57 s0 = some s' ∧
@@ -13085,7 +13085,7 @@ theorem candidate_v3_online_bandit_select_exec (st : BanditState) (ctxId : Word)
     executes `candidateWords` through prologue, guards, `DIV 10`, branchless `[-100, 100]`
     step clamp, branchless `[-10000, 10000]` weight clamp, durable state writeback, and return,
     proving exact bit-for-bit match with `banditObserveStep`, `BanditInv` preservation, and `CostBound`! -/
-theorem candidate_v3_online_bandit_observe_exec (st : BanditState) (arm : Fin 4) (reward : Fixed {scale})
+theorem candidate_ext_online_bandit_observe_exec (st : BanditState) (arm : Fin 4) (reward : Fixed {scale})
     (hinv : BanditInv st) (hrLo : 0 ≤ reward.raw) (hrHi : reward.raw ≤ 1000)
     (hpulls : st.totalPulls < {max_pulls}) :
     let s0 := initMachineState candidateWords (encodeBanditState st) 1#64
@@ -13455,7 +13455,7 @@ theorem candidate_v3_online_bandit_observe_exec (st : BanditState) (arm : Fin 4)
            reg_ne hrw5 _ (by decide), hrw4, reg_ne hrw3 _ (by decide), reg_ne hrw2 _ (by decide), hrw1,
            hc2_x30_eq, add_zero_imm, hw_st'_arm],
     by rw [hrw10, reg_eq hrw9]; rfl, ?_,
-    candidate_v3_online_bandit_inv_preserved.2 st arm reward hinv hrLo hrHi hpulls⟩
+    candidate_ext_online_bandit_inv_preserved.2 st arm reward hinv hrLo hrHi hpulls⟩
   · rw [hcow10, hcow9, hcow8, hcow7, hcow6, hcow5, hcow4, hcow3, hcow2, hcow1, hcoc2,
         hco18, hco17, hco16, hcoc1, hco15, hco14, hco13, hco12, hco11, hco10, hco9, hco8,
         hco7, hco6, hco5, hco4, hco3, hco2, hco1, hcop]
@@ -13487,7 +13487,7 @@ theorem candidate_v3_online_bandit_observe_exec (st : BanditState) (arm : Fin 4)
 /-- **Real RV64IM `stepN` Execution Proof for unknown `cmd` rejection:**
     executes `candidateWords` on any `cmd ≠ 0 ∧ cmd ≠ 1`, proving clean halt with
     `x10 = 1` (reject), `x11 = 0`, `x12 = 0`, and unchanged 9-word durable state! -/
-theorem candidate_v3_online_bandit_reject_exec (st : BanditState) (cmd a0 a1 a2 : Word)
+theorem candidate_ext_online_bandit_reject_exec (st : BanditState) (cmd a0 a1 a2 : Word)
     (h0 : cmd ≠ 0#64) (h1 : cmd ≠ 1#64) :
     let s0 := initMachineState candidateWords (encodeBanditState st) cmd a0 a1 a2
     ∃ s', stepN 27 s0 = some s' ∧
@@ -13553,7 +13553,7 @@ theorem candidate_v3_online_bandit_reject_exec (st : BanditState) (cmd a0 a1 a2 
 
 /-- CostBound validity, v3 code capacity (`MAX_EXT_CODE_WORDS`), step budget (`≤ {budget_const}`),
     and exact unit probability mass of `banditUniformArms`. -/
-theorem candidate_v3_online_bandit_binary_valid :
+theorem candidate_ext_online_bandit_binary_valid :
     candidateCostBound.valid ∧
     candidateWords.length ≤ MAX_EXT_CODE_WORDS ∧
     candidateCostBound.totalSteps 9 ≤ {budget_const} ∧
@@ -13563,7 +13563,7 @@ theorem candidate_v3_online_bandit_binary_valid :
     return words, cost, sol
 
 
-def compile_v3_causal_pricing(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
+def compile_ext_causal_pricing(spec: ParsedSpec) -> Tuple[List[int], CostBound, str]:
     """Compile `specs/algorithms/causal_pricing.wrela` to a real seed-free 12-instruction RV64IM binary
     with full `stepN` soundness, universal entropy independence, Core #7 interventional
     monotonicity under `do(price = price + 100)`, counterfactual fairness under
@@ -13667,7 +13667,7 @@ theorem causal_pricing_counterfactual_fairness
 
 /-- Full RV64IM `stepN` soundness for `causal_pricing`, universally quantified over ALL
     hardware Zkr `entropyTape`s and `seedOpstTape`s via `stepN_independent_of_entropy`! -/
-theorem candidate_v3_causal_pricing_correct
+theorem candidate_ext_causal_pricing_correct
     (price group signal baseCost : Nat)
     (hv : ValidCausalInput price group signal baseCost)
     (entropyTape : Nat → Word) (seedOpstTape : Nat → SeedOpst) :
@@ -13870,20 +13870,20 @@ def _compile_spec_inner(
             f"--target rv64imv is not supported for task family '{fam}'; "
             "refusing silent scalar rv64im fallback"
         )
-    if fam == "v3_bytes_filter":
-        return compile_v3_bytes_filter(spec)
-    if fam == "v3_rmq_pg_worker":
-        return compile_v3_rmq_pg_worker(spec)
-    if fam == "v3_sealed_auction":
-        return compile_v3_sealed_auction(spec)
-    if fam == "v3_dbsp_running_sum":
-        return compile_v3_dbsp_running_sum(spec)
-    if fam == "v3_ml_scorer":
-        return compile_v3_ml_scorer(spec)
-    if fam == "v3_online_bandit":
-        return compile_v3_online_bandit(spec)
-    if fam == "v3_causal_pricing":
-        return compile_v3_causal_pricing(spec)
+    if fam == "ext_bytes_filter":
+        return compile_ext_bytes_filter(spec)
+    if fam == "ext_rmq_pg_worker":
+        return compile_ext_rmq_pg_worker(spec)
+    if fam == "ext_sealed_auction":
+        return compile_ext_sealed_auction(spec)
+    if fam == "ext_dbsp_running_sum":
+        return compile_ext_dbsp_running_sum(spec)
+    if fam == "ext_ml_scorer":
+        return compile_ext_ml_scorer(spec)
+    if fam == "ext_online_bandit":
+        return compile_ext_online_bandit(spec)
+    if fam == "ext_causal_pricing":
+        return compile_ext_causal_pricing(spec)
     if fam in ("argmin", "argmax"):
         if opt == "naive":
             return compile_extremum_naive(spec)
@@ -13932,7 +13932,7 @@ def compile_spec(
 
 def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(
-        description="Wrela v2/v3 Stage-1 untrusted RV64IM / Zbb / RVV compiler & Lean 4 proof generator"
+        description="Wrela Stage-1 untrusted RV64IM / Zbb / RVV compiler & Lean 4 proof generator"
     )
     parser.add_argument("spec_path", help="Path to input .wrela specification file")
     parser.add_argument("--out", required=True, help="Output directory for prog.bin, cost.txt, Solution.lean")

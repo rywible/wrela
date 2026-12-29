@@ -1,5 +1,5 @@
-# Wrela v3 impossible sealed-bid auction over canonical 4-slot Map<U64, U64> secret.
-# Demonstrates a genuine constitutional refutation (`SpecImpossibleV3`) under Audit-J1 C4:
+# Wrela impossible sealed-bid auction over canonical 4-slot Map<U64, U64> secret.
+# Demonstrates a genuine constitutional refutation (`SpecImpossibleExt`) under Audit-J1 C4:
 # canonical `Map<U64, U64>` keys are strictly `{0, 1, 2, 3}`, so `argmax(bids)` on the
 # initial 4-slot map `[(0, 0), (1, 0), (2, 0), (3, 0)]` evaluates to `0 < 4`.
 # Calling `close()` sets `closed = true` and `winner = 0`, violating the invariant

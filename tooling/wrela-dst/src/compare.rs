@@ -34,7 +34,7 @@ use crate::{
     SplitMix64, derive_dst_init_state, extract_spec_literal_hints, generate_sim_message_public,
 };
 
-const COMPARE_TRACE_DOMAIN: &str = "wrela.dst.compare_specs.v1";
+const COMPARE_TRACE_DOMAIN: &str = "wrela.dst.compare_specs";
 const MAX_DYNAMIC_COST_STEPS: usize = 200_000;
 const MAX_PURE_PRED_EVAL_DEPTH: usize = 128;
 const MAX_PURE_PRED_EVAL_STEPS: usize = 1_000_000;

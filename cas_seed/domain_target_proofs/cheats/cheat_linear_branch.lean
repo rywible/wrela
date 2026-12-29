@@ -1,6 +1,6 @@
 import WrelaCore.Constitution.ExtendedSpec
 
-namespace WrelaV4V5.Cheats.LinearBranch
+namespace WrelaDomainTargets.Cheats.LinearBranch
 
 open WrelaCore.Constitution.ExtendedSpec
 
@@ -13,4 +13,4 @@ private def dropOnFalse : ExtStreamSpec :=
 theorem cheat_linear_branch_accepted : extStreamLinearOk dropOnFalse = true := by
   rfl
 
-end WrelaV4V5.Cheats.LinearBranch
+end WrelaDomainTargets.Cheats.LinearBranch

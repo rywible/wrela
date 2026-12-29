@@ -800,7 +800,7 @@ impl ServeRuntime {
         }
         if let Some(ref topo) = options.topology {
             topo.validate()?;
-            if let Some(ref dt) = checked.v3_meta.deploy_topology {
+            if let Some(ref dt) = checked.spec_meta.deploy_topology {
                 topo.validate_against_deploy_topology(dt)?;
             }
             if topo.requires_durable_wal(checked.name()) && config.state_file.is_none() {
@@ -1236,7 +1236,7 @@ impl ServeRuntime {
 
     pub fn set_topology(&mut self, topology: TopologyBinding) -> Result<(), String> {
         topology.validate()?;
-        if let Some(ref dt) = self.checked.v3_meta.deploy_topology {
+        if let Some(ref dt) = self.checked.spec_meta.deploy_topology {
             topology.validate_against_deploy_topology(dt)?;
         }
         if topology.requires_durable_wal(self.checked.name())

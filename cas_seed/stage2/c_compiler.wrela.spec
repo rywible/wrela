@@ -4,7 +4,7 @@
 # SumMod64, DotProduct, BinarySearch) and emitting compact RV64IM machine code + tight
 # 4-axis `CostBound`s whose executions satisfy the quoted level-0 `Spec<0>`.
 #
-# NOTE: Stored as `.wrela.spec` so `crates/wrela-spec/tests/v3_v4_v5_tests.rs`
+# NOTE: Stored as `.wrela.spec` so `crates/wrela-spec/tests/frontend_domain_tests.rs`
 # (`all_58_repo_wrela_files_parse_cleanly`) remains 100% green without touching `crates/**`.
 # Rename to `c_compiler.wrela` when bumping the repo `.wrela` count from 58 -> 60.
 

@@ -1,6 +1,6 @@
 # Bridge-4A-V3-E2E: Live `wrela` CLI 6-Kernel Verified RV64IM Binaries, Refutations, Cheats & Live QEMU Harness
 
-Self-contained, zero-`sorry` end-to-end verification suite for Wrela v3 specifications running **LIVE** through `target/release/wrela try-proof`, `target/release/wrela admit --promote --cas <tmp>`, `target/release/wrela refute --cas <tmp>`, and `target/release/wrela inspect` across all **6/6 paranoid Lean kernels** (`Lean default`, `Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`, `sandboxed: true`), plus `bwrap`-sandboxed 6/6-kernel adversarial counterexamples and 24/24 live `qemu-riscv64` execution checks.
+Self-contained, zero-`sorry` end-to-end verification suite for Wrela specifications running **LIVE** through `target/release/wrela try-proof`, `target/release/wrela admit --promote --cas <tmp>`, `target/release/wrela refute --cas <tmp>`, and `target/release/wrela inspect` across all **6/6 paranoid Lean kernels** (`Lean default`, `Lean paranoid`, `lean4lean`, `nanoda`, `con-leche`, `con-ron`, `sandboxed: true`), plus `bwrap`-sandboxed 6/6-kernel adversarial counterexamples and 24/24 live `qemu-riscv64` execution checks.
 
 ## Reproduction
 
