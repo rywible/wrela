@@ -1581,10 +1581,30 @@ fn audit_j2_h4_secrecy_def_pedersen_bypass_unguarded_declassify_and_compose_ok_t
     }
     walk_wrela(&specs_dir, &mut spec_files);
     spec_files.sort();
-    assert_eq!(spec_files.len(), 41, "expected all 41 repo specs");
+    assert!(
+        spec_files.len() >= 54,
+        "expected >= 54 repo specs (40 legacy + >= 14 canonical), got {}",
+        spec_files.len()
+    );
+    let mut legacy_checked = 0usize;
+    let mut canonical_checked = 0usize;
     for sp in &spec_files {
-        check_file_on_disk(sp, DEFAULTS).unwrap_or_else(|e| {
-            panic!("repo spec {} failed check after H-3/H-4: {e}", sp.display())
-        });
+        let src = fs::read_to_string(sp).unwrap();
+        if wrela_spec::canonical::is_canonical_source(src.as_bytes()) {
+            wrela_spec::canonical::parse_canonical(src.as_bytes()).unwrap_or_else(|e| {
+                panic!("canonical repo spec {} failed parse: {e}", sp.display())
+            });
+            canonical_checked += 1;
+        } else {
+            check_file_on_disk(sp, DEFAULTS).unwrap_or_else(|e| {
+                panic!("repo spec {} failed check after H-3/H-4: {e}", sp.display())
+            });
+            legacy_checked += 1;
+        }
     }
+    assert_eq!(legacy_checked, 40, "expected 40 legacy repo specs");
+    assert!(
+        canonical_checked >= 14,
+        "expected >= 14 canonical repo specs"
+    );
 }

@@ -1,0 +1,20 @@
+# Realizable exact finite distribution over two explicit fair entropy bits (b0, b1).
+# Pushforward law over {0, 1, 2}: P(0) = 1/4, P(1) = 1/4, P(2) = 1/2.
+# Consumes explicit entropy bits via the input frame with zero hidden randomness.
+
+canonical
+pure finite_dist_fair_bits(b0 : U64, b1 : U64) -> U64 {
+  dom ((b0 <= 1) && (b1 <= 1));
+  accept iff true;
+  ensure ((result <= 2) && (result == if ((b0 == 1)) then (2) else (b1)));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 4/1*n + 0*log2(n) + 0*n^2 + 32;
+  max_effects <= 0;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+  constraint no_seed = "true";
+}

@@ -1,0 +1,18 @@
+# Corrected bounded run-length codec over up to 1024 bytes and up to 1024 runs.
+# Sufficient run capacity ensures every input up to 1024 bytes (including the
+# 1024-byte alternating sequence) encodes and round-trips losslessly.
+canonical
+pure rle_corrected_1024(raw : Seq<U8>[0..1024]) -> U64 {
+  dom forall (i in 0..len(raw): (raw[i] <= 255));
+  accept iff true;
+  ensure ((result <= 1024) && if ((len(raw) == 0)) then ((result == 0)) else (((result >= (1 + count (i in 0..(len(raw) - 1): (raw[i] != raw[(i + 1)])))) && (result <= len(raw)))));
+  tie any;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 24/1*n + 0*log2(n) + 0*n^2 + 64;
+  max_effects <= 0;
+  max_mem_bytes <= 32768;
+  memory_mode private;
+}
