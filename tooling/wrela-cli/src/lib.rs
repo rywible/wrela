@@ -7,6 +7,7 @@
 
 pub mod admit_exec;
 pub mod cli;
+pub mod cmd_checkpoint;
 pub mod cmd_distill;
 pub mod cmd_intent;
 pub mod cmd_lifecycle;
@@ -50,9 +51,9 @@ use wrela_policy::challenge::{
 use wrela_policy::policy::evaluate_critic_eval_json;
 use wrela_policy::scratch::TempDirGuard;
 use wrela_serve_core::{
-    CapabilityManifest, EffectDesc, HandlerDesc, MachineRuntimeMeta, NonBlockingTcpSink,
-    SecretMask, ServeCoreConfig, ServeCoreRuntime, WasmLaunchConfig, WasmRunner,
-    probe_qemu_version,
+    CapabilityManifest, CheckpointFieldDurability, CheckpointFieldSchema, EffectDesc, HandlerDesc,
+    MachineRuntimeMeta, NonBlockingTcpSink, SecretMask, ServeCoreConfig, ServeCoreRuntime,
+    WasmLaunchConfig, WasmRunner, probe_qemu_version,
 };
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
@@ -78,6 +79,7 @@ use crate::cli::{
     parse_u64_token, print_help, read_defaults_bytes, reject_path_overlapping_any_cas,
     resolve_cas_store, resolve_repo_root, resolve_spec_ids, spec_allows_zkr,
 };
+use crate::cmd_checkpoint::cmd_checkpoint;
 use crate::cmd_distill::{cmd_distill, cmd_prooflib, cmd_stdlib};
 use crate::cmd_intent::{cmd_imply, cmd_lint_spec, cmd_probe};
 use crate::cmd_lifecycle::{
@@ -119,6 +121,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         "rollback" => cmd_rollback(rest),
         "run" => cmd_run(rest),
         "serve" => cmd_serve(rest),
+        "checkpoint" => cmd_checkpoint(rest),
         "dst" => dst_cmd_entry(rest),
         "obs" => cmd_obs(rest),
         "eval-bin" => cmd_eval_bin(rest),
@@ -3295,7 +3298,7 @@ fn canon_expr_references_secret(
     }
 }
 
-fn canonical_transition_to_machine_meta(
+pub(crate) fn canonical_transition_to_machine_meta(
     tr: &wrela_spec::canonical::CanonTransition,
     behavior_id: wrela_admit::sha256::BehaviorId,
     deploy_id: wrela_admit::sha256::DeployId,
@@ -3306,6 +3309,7 @@ fn canonical_transition_to_machine_meta(
     let mut abi_secret_indices = Vec::new();
     let mut secret_mask = SecretMask::new();
     let mut secret_state_names: BTreeSet<&str> = BTreeSet::new();
+    let mut schema_fields = Vec::with_capacity(tr.states.len());
     for (idx, field) in tr.states.iter().enumerate() {
         let init_val = match &field.init {
             wrela_spec::canonical::CanonExpr::U64Lit(v) => *v,
@@ -3327,6 +3331,25 @@ fn canonical_transition_to_machine_meta(
             secret_mask.word_indices.insert(idx);
             secret_state_names.insert(field.name.as_str());
         }
+        let durability = if is_secret {
+            CheckpointFieldDurability::Secret
+        } else {
+            match field.durability {
+                wrela_spec::canonical::CanonDurability::Durable => {
+                    CheckpointFieldDurability::Durable
+                }
+                wrela_spec::canonical::CanonDurability::Ephemeral => {
+                    CheckpointFieldDurability::Ephemeral
+                }
+                wrela_spec::canonical::CanonDurability::Secret => CheckpointFieldDurability::Secret,
+            }
+        };
+        schema_fields.push(CheckpointFieldSchema {
+            name: field.name.clone(),
+            ty: wrela_spec::authoring::format_canon_type(&field.ty),
+            word_count: 1,
+            durability,
+        });
     }
     let mut handlers = Vec::with_capacity(tr.handlers.len());
     let mut effects: Vec<EffectDesc> = Vec::new();
@@ -3391,6 +3414,7 @@ fn canonical_transition_to_machine_meta(
         effects,
         max_effects: max_eff,
         allow_zkr: false,
+        schema_fields: Some(schema_fields),
     })
 }
 

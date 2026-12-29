@@ -35,9 +35,13 @@ pub mod extern_sim;
 pub mod rv64_cost;
 
 pub use crate::cluster::{
-    ClusterDstConfig, ClusterDstReport, ClusterNodeBackend, ClusterNodeSummary, ClusterSafetyProbe,
-    ConsistencyModel, EquivocationBlameProof, SpecClusterTopology, build_verified_cluster_backend,
+    ActiveClusterTarget, ClusterDstConfig, ClusterDstReport, ClusterNodeBackend,
+    ClusterNodeSummary, ClusterSafetyProbe, ClusterTargetMode, ClusterTxProfile, ConsistencyModel,
+    EquivocationBlameProof, NegativeFixtureReport, Rv64TargetCandidate, SpecClusterTopology,
+    VerifiedClusterBackendOptions, WasmTargetCandidate, build_verified_canonical_cluster_backend,
+    build_verified_cluster_backend, build_verified_cluster_backend_with_options,
     extract_spec_cluster_topology, run_cluster_dst, run_cluster_dst_with_probe,
+    verify_negative_candidate_fixture,
 };
 pub use crate::compare::{
     CompareBinaryMode, CompareInput, CompareSpecsConfig, CompareSpecsReport, CostComparison,
@@ -919,6 +923,15 @@ fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
             "--consistency",
             "--spec",
             "--bin",
+            "--target",
+            "--receipt",
+            "--swap-receipt",
+            "--repr",
+            "--swap-repr",
+            "--swap-interval",
+            "--adapter-sha256",
+            "--wasmtime-bin",
+            "--negative-fixture",
             "--init-state",
             "--max-effects",
             "--cas",
@@ -959,6 +972,46 @@ fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
         return Err("cannot pass both --spec and --bin to `wrela dst --cluster`".to_string());
     }
 
+    if let Some(neg_path) = f.flag_str("--negative-fixture") {
+        let spec_path = f.req_str("--spec")?;
+        let root = cli::resolve_repo_root(f.flag_str("--root"));
+        let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
+        let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
+        let defaults_bytes = std::fs::read(root.join("wrela").join("defaults.wrela"))
+            .map_err(|e| format!("failed to read defaults.wrela: {e}"))?;
+        let spec_bytes = std::fs::read(spec_path)
+            .map_err(|e| format!("failed to read spec {spec_path}: {e}"))?;
+        let bid = if wrela_spec::canonical::is_canonical_source(&spec_bytes) {
+            let checked =
+                wrela_spec::canonical::check_canonical_bytes(&spec_bytes, &defaults_bytes, &[])
+                    .map_err(|e| format!("canonical spec check failed for {spec_path}: {e}"))?;
+            to_admit_behavior_id(checked.behavior_id)
+        } else {
+            let checked = wrela_spec::check_bytes(&spec_bytes, &defaults_bytes)
+                .map_err(|e| format!("spec check failed for {spec_path}: {e}"))?;
+            to_admit_behavior_id(checked.behavior_id)
+        };
+        let neg_rep = verify_negative_candidate_fixture(
+            Path::new(neg_path),
+            bid,
+            &cas,
+            kernel_id,
+            Some(&root),
+        )?;
+        if f.flag_bool("--json") {
+            println!("{}", neg_rep.to_json().to_pretty_string());
+        } else {
+            println!(
+                "NEGATIVE-FIXTURE REJECTED FAIL-CLOSED (fixture={}, sha256={}, cas_unmodified={}): {}",
+                neg_rep.fixture_path,
+                neg_rep.fixture_sha256,
+                neg_rep.cas_unmodified,
+                neg_rep.rejection_reason
+            );
+        }
+        return Ok(());
+    }
+
     if let Some(bin_path) = f.flag_str("--bin") {
         if !f.flag_bool("--allow-unverified-bin") {
             return Err(format!(
@@ -983,21 +1036,81 @@ fn cmd_dst_cluster(args: &[String]) -> Result<(), String> {
         let root = cli::resolve_repo_root(f.flag_str("--root"));
         let cas = cli::resolve_cas_store(f.flag_str("--cas"), &root);
         let kernel_id = core_kernel_identity_digest(&root).map_err(|e| e.to_string())?;
-        let (_, checked) = cli::load_and_check_spec(Path::new(spec_path), &root)?;
-        let spec_topo = extract_spec_cluster_topology(&checked);
-        if !explicit_nodes && let Some(n) = spec_topo.topology_nodes.or(spec_topo.at_most_total) {
-            cfg.nodes = n;
+        let target_mode = match f.flag_str("--target") {
+            Some(raw) => ClusterTargetMode::parse(raw)?,
+            None => ClusterTargetMode::Auto,
+        };
+        let pinned_receipt = f
+            .flag_str("--receipt")
+            .map(|h| {
+                wrela_admit::sha256::Digest::from_hex(h)
+                    .map_err(|e| format!("invalid --receipt digest '{h}': {e}"))
+            })
+            .transpose()?;
+        let swap_receipt = f
+            .flag_str("--swap-receipt")
+            .map(|h| {
+                wrela_admit::sha256::Digest::from_hex(h)
+                    .map_err(|e| format!("invalid --swap-receipt digest '{h}': {e}"))
+            })
+            .transpose()?;
+        let primary_repr = match f.flag_str("--repr") {
+            Some(raw) => wrela_serve_core::checkpoint::BuiltinReprCodec::parse(raw)?,
+            None => wrela_serve_core::checkpoint::BuiltinReprCodec::Direct,
+        };
+        let swap_repr = match f.flag_str("--swap-repr") {
+            Some(raw) => wrela_serve_core::checkpoint::BuiltinReprCodec::parse(raw)?,
+            None => primary_repr,
+        };
+        let swap_interval_commits = f.parse_u64_opt("--swap-interval", 3)?;
+        let mut wasm_policy = wrela_serve_core::wasm_runner::WasmLaunchConfig::default();
+        if let Some(hex) = f.flag_str("--adapter-sha256") {
+            wasm_policy.expected_adapter_sha256 = wrela_admit::sha256::Digest::from_hex(hex)
+                .map_err(|e| format!("invalid --adapter-sha256 '{hex}': {e}"))?;
         }
-        if !explicit_faulty && let Some(faulty) = spec_topo.at_most_faulty {
-            cfg.faulty = faulty;
+        if let Some(bin) = f.flag_str("--wasmtime-bin") {
+            wasm_policy.wasmtime_bin = Some(std::path::PathBuf::from(bin));
         }
-        cfg.backend = build_verified_cluster_backend(
-            checked,
-            &cas,
-            kernel_id,
-            f.flag_bool("--allow-budget-mismatch"),
+
+        let opts = VerifiedClusterBackendOptions {
+            target_mode,
+            pinned_receipt,
+            swap_receipt,
+            primary_repr,
+            swap_repr,
+            swap_interval_commits,
+            inject_interrupted_swap_rate: 25,
+            wasm_policy,
+            repo_root: Some(root.clone()),
+            allow_budget_mismatch: f.flag_bool("--allow-budget-mismatch"),
             explicit_init,
-        )?;
+        };
+
+        let spec_bytes = std::fs::read(spec_path)
+            .map_err(|e| format!("failed to read spec {spec_path}: {e}"))?;
+        let defaults_bytes = std::fs::read(root.join("wrela").join("defaults.wrela"))
+            .map_err(|e| format!("failed to read defaults.wrela: {e}"))?;
+        if wrela_spec::canonical::is_canonical_source(&spec_bytes) {
+            cfg.backend = build_verified_canonical_cluster_backend(
+                &spec_bytes,
+                &defaults_bytes,
+                &cas,
+                kernel_id,
+                &opts,
+            )?;
+        } else {
+            let (_, checked) = cli::load_and_check_spec(Path::new(spec_path), &root)?;
+            let spec_topo = extract_spec_cluster_topology(&checked);
+            if !explicit_nodes && let Some(n) = spec_topo.topology_nodes.or(spec_topo.at_most_total)
+            {
+                cfg.nodes = n;
+            }
+            if !explicit_faulty && let Some(faulty) = spec_topo.at_most_faulty {
+                cfg.faulty = faulty;
+            }
+            cfg.backend =
+                build_verified_cluster_backend_with_options(checked, &cas, kernel_id, &opts)?;
+        }
     }
 
     let report = run_cluster_dst(&cfg)?;

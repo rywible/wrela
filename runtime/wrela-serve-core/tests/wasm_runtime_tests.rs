@@ -215,6 +215,7 @@ fn vault_meta(bid: BehaviorId, did: DeployId) -> MachineRuntimeMeta {
         }],
         max_effects: 4,
         allow_zkr: false,
+        schema_fields: None,
     }
 }
 

@@ -70,13 +70,13 @@ impl DstFlags {
         if is_cluster_cli && bools.contains("--require-verified-binary") {
             if values.contains_key("--bin") {
                 return Err(
-                    "--require-verified-binary refuses raw unverified --bin; supply a .cas/-verified RV64 binary via --spec <file.wrela>"
+                    "--require-verified-binary refuses raw unverified --bin; supply a .cas/-verified binary via --spec <file.wrela>"
                         .to_string(),
                 );
             }
             if values.get("--spec").is_none_or(|s| s.trim().is_empty()) {
                 return Err(
-                    "--require-verified-binary requires a .cas/-verified RV64 binary via --spec <file.wrela> (refusing fallback to built-in BftPaymentLedger)"
+                    "--require-verified-binary requires a .cas/-verified binary via --spec <file.wrela> (refusing fallback to built-in BftPaymentLedger)"
                         .to_string(),
                 );
             }

@@ -3,10 +3,24 @@
 //! Minimal Tier 1 Execution Micro-Runner (`runtime/wrela-serve-core/`, hashed into `RuntimeId`).
 //! Strictly isolated from Tier 0 (`core_kernel_id`) and Tier 2 crates (`wrela-spec`, `wrela-sidecars`, etc.).
 
+pub mod checkpoint;
 pub mod outbox;
 pub mod secret;
 pub mod sidecar;
 pub mod wasm_runner;
+
+pub use checkpoint::{
+    AdmissibilityComparison, BuiltinReprCodec, CANONICAL_CHECKPOINT_DIGEST_DOMAIN,
+    CANONICAL_CHECKPOINT_FORMAT, CanonicalCheckpoint, CanonicalStateField, CanonicalValue,
+    CheckpointFieldDurability, CheckpointFieldSchema, CheckpointImportReport,
+    CheckpointImportRequest, ObservedStep, REPLACEMENT_JOURNAL_FORMAT, REPLACEMENT_META_FORMAT,
+    ReplacementMeta, RepresentationCodec, SecretHandoffMeta, SwapCrashPoint, SwapRecoveryOutcome,
+    TRACE_PROJECTION_DOMAIN, compare_admissible_choice_traces, compare_deterministic_traces,
+    contains_forbidden_u64_canary, export_checkpoint_from_disk, extract_public_durable_words,
+    import_checkpoint_atomic, parse_checkpoint_str, public_durable_word_indices,
+    recover_interrupted_replacement, secret_handoff_path, swap_journal_path, swap_meta_path,
+    trace_projection_digest, validate_unique_schema_field_names,
+};
 
 pub use outbox::{
     DispatchedEffect, DurableStateFile, ExclusiveFileLock, OutboxEntry, OutboxWal,
@@ -219,8 +233,27 @@ pub struct MachineRuntimeMeta {
     pub effects: Vec<EffectDesc>,
     pub max_effects: usize,
     pub allow_zkr: bool,
+    pub schema_fields: Option<Vec<CheckpointFieldSchema>>,
 }
 impl MachineRuntimeMeta {
+    pub fn checkpoint_schema_fields(&self) -> Vec<CheckpointFieldSchema> {
+        match &self.schema_fields {
+            Some(fields) => {
+                let mut out = fields.clone();
+                let mut offset = 0usize;
+                for f in &mut out {
+                    if (offset..offset + f.word_count)
+                        .any(|idx| self.secret_mask.is_secret_word(idx))
+                    {
+                        f.durability = CheckpointFieldDurability::Secret;
+                    }
+                    offset = offset.saturating_add(f.word_count);
+                }
+                out
+            }
+            None => CheckpointFieldSchema::default_from_meta(self),
+        }
+    }
     pub fn extract_durable_words(&self, state: &[u64]) -> Vec<u64> {
         self.durable_word_indices
             .iter()
@@ -301,6 +334,19 @@ impl MachineRuntimeMeta {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let schema_fields = match v.get("schema_fields") {
+            None | Some(JsonValue::Null) => None,
+            Some(arr) => {
+                let parsed = arr
+                    .as_array()
+                    .ok_or("MachineRuntimeMeta 'schema_fields' must be an array or null")?
+                    .iter()
+                    .map(CheckpointFieldSchema::from_json)
+                    .collect::<Result<Vec<_>, _>>()?;
+                validate_unique_schema_field_names(&parsed)?;
+                Some(parsed)
+            }
+        };
         Ok(Self {
             spec_name: v.req_str("spec_name")?.into(),
             behavior_id: BehaviorId::from_hex(v.req_str("behavior_id")?)
@@ -323,6 +369,7 @@ impl MachineRuntimeMeta {
                 .get("allow_zkr")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false),
+            schema_fields,
         })
     }
     pub fn from_file(path: &Path) -> Result<Self, String> {
@@ -789,6 +836,13 @@ impl ServeCoreRuntime {
             .as_ref()
             .map(|sf| ExclusiveFileLock::acquire(sf, "--state-file"))
             .transpose()?;
+        if let Some(ref sf) = config.state_file {
+            let _ = checkpoint::recover_interrupted_replacement_locked(sf, cas_root)?;
+        }
+        let state_file_exists_post_recovery = match config.state_file.as_ref() {
+            Some(sf) => reject_symlink_or_non_regular(sf, "--state-file")?,
+            None => false,
+        };
         let out_log_lock = config
             .out_log
             .as_ref()
@@ -817,9 +871,9 @@ impl ServeCoreRuntime {
 
         let (regions, state, seq, need_persist, restarted) = match (
             config.state_file.as_ref(),
-            &val_sf,
+            state_file_exists_post_recovery,
         ) {
-            (Some(sf), Some((_, true))) => {
+            (Some(sf), true) => {
                 if config.init_state.is_some() {
                     return Err(format!(
                         "cannot pass --init-state when --state-file {} already exists on disk",
@@ -2444,6 +2498,7 @@ mod tests {
                 effects: Vec::new(),
                 max_effects: 0,
                 allow_zkr: true, // Untrusted meta attempts to widen Zkr!
+                schema_fields: None,
             };
             let mut rt = ServeCoreRuntime::load(
                 meta,

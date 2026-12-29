@@ -12,8 +12,10 @@ use wrela_admit::cas::{CasStore, ExecutionPlanId, TargetId, reject_path_overlapp
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_admit::sha256::Digest;
 use wrela_serve_core::{
-    CapabilityManifest, MachineRuntimeMeta, NonBlockingTcpSink, ServeCoreConfig, ServeCoreRuntime,
-    WasmLaunchConfig, parse_secret_fields_csv,
+    BuiltinReprCodec, CanonicalCheckpoint, CapabilityManifest, CheckpointImportRequest,
+    MachineRuntimeMeta, NonBlockingTcpSink, ReplacementMeta, ServeCoreConfig, ServeCoreRuntime,
+    SwapCrashPoint, WasmLaunchConfig, import_checkpoint_atomic, parse_secret_fields_csv,
+    secret_handoff_path, swap_meta_path,
 };
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
@@ -39,12 +41,14 @@ fn parse_u64_csv(raw: &str) -> Result<Vec<u64>, String> {
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         eprintln!(
-            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--target <name>] [--target-id <hex>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--adapter-sha256 <hex>] [--wasmtime-bin <path>] [--wasm-timeout-ms <ms>] [--state-file <json>] [--init-state <csv>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
+            "usage: wrela-serve-core --meta <meta.json> --caps <caps.json> [--cas <dir>] [--root <dir>] [--kernel-id <hex>] [--receipt <hex>] [--target <name>] [--target-id <hex>] [--memory-mode <mode>] [--execution-plan-id <hex>] [--adapter-sha256 <hex>] [--wasmtime-bin <path>] [--wasm-timeout-ms <ms>] [--state-file <json>] [--init-state <csv>] [--import-checkpoint <json>] [--export-checkpoint <json>] [--secret-handoff <path>] [--repr <direct|bitset|sorted_set>] [--out-log <ndjson>] [--secret-fields <csv>] [--sidecar-tcp <addr>]... [--sidecar-unix <path>]... [--sidecar-pipe <path>]... (--events <ndjson> | --tcp <127.0.0.1:port>) [--max-events <n>] [--allow-budget-mismatch] [--json]"
         );
         return Ok(());
     }
     let (mut meta_path, mut caps_path, mut cas_dir, mut root_dir) = (None, None, None, None);
     let (mut kid_hex, mut receipt_hex, mut state_file, mut init_csv) = (None, None, None, None);
+    let (mut import_checkpoint, mut export_checkpoint, mut secret_handoff, mut repr_name) =
+        (None, None, None, None);
     let (mut target_name, mut target_id_hex, mut memory_mode, mut execution_plan_id_hex) =
         (None, None, None, None);
     let (mut adapter_sha_hex, mut wasmtime_bin, mut wasm_timeout_ms) = (None, None, None);
@@ -94,6 +98,10 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             "--state-file" => state_file = Some(PathBuf::from(val(&mut i)?)),
             "--init-state" => init_csv = Some(val(&mut i)?),
+            "--import-checkpoint" => import_checkpoint = Some(PathBuf::from(val(&mut i)?)),
+            "--export-checkpoint" => export_checkpoint = Some(PathBuf::from(val(&mut i)?)),
+            "--secret-handoff" => secret_handoff = Some(PathBuf::from(val(&mut i)?)),
+            "--repr" => repr_name = Some(val(&mut i)?),
             "--out-log" => out_log = Some(PathBuf::from(val(&mut i)?)),
             "--events" => events_path = Some(PathBuf::from(val(&mut i)?)),
             "--tcp" => tcp_addr = Some(val(&mut i)?),
@@ -182,13 +190,50 @@ fn run(args: &[String]) -> Result<(), String> {
         wasm_policy.call_timeout = Duration::from_millis(ms);
     }
 
+    let codec = match repr_name.as_deref() {
+        Some(r) => BuiltinReprCodec::parse(r)?,
+        None => BuiltinReprCodec::Direct,
+    };
+    let schema_fields = meta.checkpoint_schema_fields();
+    if let Some(ref cp_path) = import_checkpoint {
+        let sf = state_file
+            .as_ref()
+            .ok_or("--import-checkpoint requires --state-file <json>")?;
+        let cp = CanonicalCheckpoint::load_and_verify(cp_path)?;
+        let handoff_fallback = secret_handoff_path(cp_path);
+        let handoff_ref = secret_handoff.as_deref().or_else(|| {
+            cp.secret_handoff
+                .has_secret_fields
+                .then_some(handoff_fallback.as_path())
+        });
+        let req = CheckpointImportRequest {
+            state_file: sf,
+            target_meta: &meta,
+            expected_schema: &schema_fields,
+            target_codec: &codec,
+            cas: &cas,
+            kernel_id,
+            repo_root: Some(&root),
+            target_name: target_name.as_deref(),
+            target_id,
+            pinned_receipt_id: receipt_id,
+            memory_mode: memory_mode.as_deref(),
+            execution_plan_id,
+            host_capabilities: None,
+            allow_budget_mismatch: allow_bm,
+            secret_handoff_file: handoff_ref,
+            crash_point: SwapCrashPoint::None,
+        };
+        let _ = import_checkpoint_atomic(&cp, &req, |_| Ok(()))?;
+    }
+
     let mut rt = ServeCoreRuntime::load(
         meta,
         manifest.clone(),
         &cas,
         kernel_id,
         ServeCoreConfig {
-            state_file,
+            state_file: state_file.clone(),
             init_state,
             out_log,
             secret_base_fallback: None,
@@ -229,6 +274,24 @@ fn run(args: &[String]) -> Result<(), String> {
         let run_res = rt.run_events_file(Path::new(&ev_path), max_events);
         rt.emit_run_end();
         let resps = run_res?;
+        if let Some(ref export_path) = export_checkpoint {
+            let epoch = state_file
+                .as_ref()
+                .and_then(|sf| {
+                    ReplacementMeta::load_opt(&swap_meta_path(sf))
+                        .ok()
+                        .flatten()
+                })
+                .map_or(0, |m| m.epoch);
+            let handoff_default = secret_handoff_path(export_path);
+            let handoff_out = if rt.meta().secret_mask.secret_word_indices().is_empty() {
+                None
+            } else {
+                Some(secret_handoff.as_deref().unwrap_or(&handoff_default))
+            };
+            let cp = rt.export_checkpoint(&codec, schema_fields, epoch, handoff_out)?;
+            cp.save_atomic(export_path, cas.root())?;
+        }
         let s = rt.summary();
         if json_out {
             println!("{}", s.to_json(Some(&resps)).to_pretty_string());
@@ -255,6 +318,24 @@ fn run(args: &[String]) -> Result<(), String> {
         });
         rt.emit_run_end();
         run_res?;
+        if let Some(ref export_path) = export_checkpoint {
+            let epoch = state_file
+                .as_ref()
+                .and_then(|sf| {
+                    ReplacementMeta::load_opt(&swap_meta_path(sf))
+                        .ok()
+                        .flatten()
+                })
+                .map_or(0, |m| m.epoch);
+            let handoff_default = secret_handoff_path(export_path);
+            let handoff_out = if rt.meta().secret_mask.secret_word_indices().is_empty() {
+                None
+            } else {
+                Some(secret_handoff.as_deref().unwrap_or(&handoff_default))
+            };
+            let cp = rt.export_checkpoint(&codec, schema_fields, epoch, handoff_out)?;
+            cp.save_atomic(export_path, cas.root())?;
+        }
         if json_out {
             println!("{}", rt.summary().to_json(None).to_pretty_string());
         }
