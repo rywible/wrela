@@ -27,15 +27,19 @@
 //!   `MissingClock`, `FailedEnvironmentAssumption`, `PendingResponse`,
 //!   `ViolatedGuarantee`, and `OperationalFault` (plus `Satisfied`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use wrela_admit::cas::reject_path_overlapping_cas;
-use wrela_admit::json::JsonValue;
+use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::sha256::{BehaviorId, Digest, Hasher};
 
-use crate::outbox::{atomic_write_private, load_json_verified, reject_symlink_or_non_regular};
+use crate::outbox::{atomic_write_private, reject_symlink_or_non_regular};
 
 pub const CLOCK_MONITOR_SNAPSHOT_FORMAT: &str = "wrela.runtime.clock.monitor";
 pub const CLOCK_MONITOR_DIGEST_DOMAIN: &str = "wrela.runtime.clock.monitor.digest";
@@ -525,8 +529,11 @@ impl DurableClockState {
         if new_epoch == 0 {
             return Err(ClockStepError::InvalidEpochZero);
         }
-        if new_epoch < self.max_observed_epoch || new_epoch <= self.clock_epoch {
+        if new_epoch < self.max_observed_epoch || new_epoch < self.clock_epoch {
             return Err(ClockStepError::EpochRollback);
+        }
+        if new_epoch == self.clock_epoch {
+            return Err(ClockStepError::RevalidationFailed);
         }
         Ok(Self {
             clock_epoch: new_epoch,
@@ -1183,6 +1190,11 @@ impl TemporalMonitor {
                 reason: reason.clone(),
             };
         }
+        if self.clock.clock_epoch == 0 && self.policy.require_clock {
+            return TemporalOutcome::MissingClock {
+                reason: "clock port unconfigured (clock_epoch == 0)".into(),
+            };
+        }
         if let Some(ref fault) = self.environment_fault {
             return TemporalOutcome::FailedEnvironmentAssumption {
                 fault: fault.clone(),
@@ -1219,8 +1231,10 @@ impl TemporalMonitor {
 
     pub fn diagnostics(&self) -> TemporalMonitorDiagnostics {
         let outcome = self.outcome();
+        let missing_clock = self.missing_clock_reason.is_some()
+            || (self.clock.clock_epoch == 0 && self.policy.require_clock);
         TemporalMonitorDiagnostics {
-            missing_clock: self.missing_clock_reason.is_some(),
+            missing_clock,
             failed_environment_assumption: self.environment_fault.is_some(),
             operational_fault: self.operational_fault_reason.is_some(),
             guarantee_violated: self.violation_witness.is_some(),
@@ -1447,18 +1461,27 @@ impl TemporalMonitor {
                     ));
                 } else {
                     let k = deadline_ticks.unwrap_or(self.policy.default_deadline_ticks);
-                    let deadline_tick = self.clock.last_tick.saturating_add(k);
-                    self.active_obligations.push(PendingObligation {
-                        correlation_id,
-                        trigger_tick: self.clock.last_tick,
-                        deadline_tick,
-                        clock_epoch: self.clock.clock_epoch,
-                        obligation_tag,
-                        trigger_step: self.step_count,
-                    });
-                    self.max_active_obligations_seen = self
-                        .max_active_obligations_seen
-                        .max(self.active_obligations.len());
+                    match self.clock.last_tick.checked_add(k) {
+                        Some(deadline_tick) => {
+                            self.active_obligations.push(PendingObligation {
+                                correlation_id,
+                                trigger_tick: self.clock.last_tick,
+                                deadline_tick,
+                                clock_epoch: self.clock.clock_epoch,
+                                obligation_tag,
+                                trigger_step: self.step_count,
+                            });
+                            self.max_active_obligations_seen = self
+                                .max_active_obligations_seen
+                                .max(self.active_obligations.len());
+                        }
+                        None => {
+                            self.record_op_fault(format!(
+                                "deadline tick overflow: last_tick ({}) + deadline_ticks ({k}) exceeds u64::MAX",
+                                self.clock.last_tick
+                            ));
+                        }
+                    }
                 }
             }
             ClockMonitorEvent::Response {
@@ -1516,11 +1539,25 @@ impl TemporalMonitor {
                 duration_ticks,
                 sample,
             } => {
-                let target_sample = sample.unwrap_or_else(|| ClockSample {
-                    epoch: self.clock.clock_epoch,
-                    tick: self.clock.last_tick.saturating_add(duration_ticks),
-                });
-                let _ = self.apply_clock_sample(target_sample);
+                let target_sample = match sample {
+                    Some(s) => Some(s),
+                    None => match self.clock.last_tick.checked_add(duration_ticks) {
+                        Some(tick) => Some(ClockSample {
+                            epoch: self.clock.clock_epoch,
+                            tick,
+                        }),
+                        None => {
+                            self.record_op_fault(format!(
+                                "network partition tick overflow: last_tick ({}) + duration_ticks ({duration_ticks}) exceeds u64::MAX",
+                                self.clock.last_tick
+                            ));
+                            None
+                        }
+                    },
+                };
+                if let Some(target_sample) = target_sample {
+                    let _ = self.apply_clock_sample(target_sample);
+                }
             }
             ClockMonitorEvent::ProcessRestart { resume_sample } => {
                 // Verify lossless round-trip serialization across process restart.
@@ -1660,16 +1697,38 @@ impl TemporalMonitor {
                             false,
                         ) {
                             Ok(clk_next) => {
-                                self.clock = clk_next;
                                 if preserve_deadlines {
-                                    for entry in &mut self.active_obligations {
+                                    let mut new_deadlines =
+                                        Vec::with_capacity(self.active_obligations.len());
+                                    let mut overflow_entry = None;
+                                    for entry in &self.active_obligations {
                                         let remaining =
                                             entry.deadline_tick.saturating_sub(old_tick);
-                                        entry.clock_epoch = ep;
-                                        entry.trigger_tick = tick;
-                                        entry.deadline_tick = tick.saturating_add(remaining);
+                                        match tick.checked_add(remaining) {
+                                            Some(new_deadline) => new_deadlines.push(new_deadline),
+                                            None => {
+                                                overflow_entry =
+                                                    Some((entry.correlation_id, remaining));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if let Some((corr_id, remaining)) = overflow_entry {
+                                        self.record_op_fault(format!(
+                                            "host migration deadline overflow for correlation_id {corr_id}: new_tick ({tick}) + remaining ({remaining}) exceeds u64::MAX"
+                                        ));
+                                    } else {
+                                        self.clock = clk_next;
+                                        for (entry, new_deadline) in
+                                            self.active_obligations.iter_mut().zip(new_deadlines)
+                                        {
+                                            entry.clock_epoch = ep;
+                                            entry.trigger_tick = tick;
+                                            entry.deadline_tick = new_deadline;
+                                        }
                                     }
                                 } else {
+                                    self.clock = clk_next;
                                     let retired = self.active_obligations.len() as u64;
                                     self.active_obligations.clear();
                                     self.aborted_by_epoch_change =
@@ -1946,6 +2005,41 @@ impl ClockMonitorSnapshot {
         if !self.clock.is_well_formed() {
             return Err("clock monitor snapshot contains malformed DurableClockState".into());
         }
+        if self.clock.clock_epoch == 0
+            && self.policy.require_clock
+            && self.missing_clock_reason.is_none()
+        {
+            return Err(
+                "clock monitor snapshot has clock_epoch == 0 with require_clock == true but missing_clock_reason is None"
+                    .into(),
+            );
+        }
+        if self.clock.clock_epoch == 0 && !self.active_obligations.is_empty() {
+            return Err(
+                "clock monitor snapshot has active_obligations while clock_epoch == 0".into(),
+            );
+        }
+        let mut seen_corr_ids = BTreeSet::new();
+        for entry in &self.active_obligations {
+            if entry.clock_epoch == 0 || entry.clock_epoch != self.clock.clock_epoch {
+                return Err(format!(
+                    "clock monitor snapshot obligation correlation_id={} has clock_epoch {} != clock.clock_epoch {}",
+                    entry.correlation_id, entry.clock_epoch, self.clock.clock_epoch
+                ));
+            }
+            if entry.deadline_tick < entry.trigger_tick {
+                return Err(format!(
+                    "clock monitor snapshot obligation correlation_id={} has deadline_tick {} < trigger_tick {}",
+                    entry.correlation_id, entry.deadline_tick, entry.trigger_tick
+                ));
+            }
+            if self.policy.reject_active_reuse && !seen_corr_ids.insert(entry.correlation_id) {
+                return Err(format!(
+                    "clock monitor snapshot contains duplicate active correlation_id={} while reject_active_reuse is true",
+                    entry.correlation_id
+                ));
+            }
+        }
         if self.active_obligations.len() > self.policy.max_pending_deadlines {
             return Err(format!(
                 "clock monitor snapshot active_obligations ({}) exceeds max_pending_deadlines ({})",
@@ -2112,13 +2206,62 @@ impl ClockMonitorSnapshot {
     }
 
     pub fn load_and_verify(path: &Path) -> Result<Self, String> {
-        if !reject_symlink_or_non_regular(path, "clock monitor snapshot")? {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        opts.custom_flags(crate::secret::O_NOFOLLOW);
+        let mut file = opts.open(path).map_err(|e| {
+            format!(
+                "failed to open clock monitor snapshot {}: {e}",
+                path.display()
+            )
+        })?;
+        let meta = file.metadata().map_err(|e| {
+            format!(
+                "failed to stat clock monitor snapshot {}: {e}",
+                path.display()
+            )
+        })?;
+        if !meta.file_type().is_file() {
             return Err(format!(
-                "clock monitor snapshot not found: {}",
+                "refusing non-regular file for clock monitor snapshot {}",
                 path.display()
             ));
         }
-        let val = load_json_verified(path, "clock monitor snapshot")?;
+        let mut content = String::new();
+        file.read_to_string(&mut content).map_err(|e| {
+            format!(
+                "failed to read clock monitor snapshot {}: {e}",
+                path.display()
+            )
+        })?;
+        let val = parse_json(&content)
+            .map_err(|e| format!("malformed clock monitor snapshot {}: {e}", path.display()))?;
         Self::from_json(&val)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wrela_admit::sha256::sha256;
+
+    #[test]
+    fn outcome_and_diagnostics_defensively_report_missing_clock_when_reason_is_none() {
+        let bid = BehaviorId::new(sha256(b"defensive_missing_clock"));
+        let mut policy = ClockPolicy::authoritative_default();
+        policy.require_clock = true;
+        let mut mon =
+            TemporalMonitor::new(bid, policy, DurableClockState::missing("host")).unwrap();
+        // Simulate corrupted/cleared internal reason field; outcome() and diagnostics() must
+        // still fail closed as MissingClock whenever clock_epoch == 0 && policy.require_clock.
+        mon.missing_clock_reason = None;
+        assert!(matches!(
+            mon.outcome(),
+            TemporalOutcome::MissingClock { .. }
+        ));
+        let diag = mon.diagnostics();
+        assert!(diag.missing_clock);
+        assert!(matches!(diag.outcome, TemporalOutcome::MissingClock { .. }));
     }
 }

@@ -289,6 +289,12 @@ fn run(args: &[String]) -> Result<(), String> {
     let (clock_policy, initial_clock) = if clock_policy_mode.is_some()
         || clock_epoch.is_some()
         || clock_tick.is_some()
+        || clock_max_step.is_some()
+        || clock_max_stall.is_some()
+        || clock_max_skew.is_some()
+        || clock_max_pending.is_some()
+        || clock_default_deadline.is_some()
+        || clock_host_id.is_some()
         || require_clock_flag
     {
         let mut policy = match clock_policy_mode.unwrap_or(ClockPolicyMode::AuthoritativeEpochClock)

@@ -17,6 +17,7 @@ use wrela_admit::elf::encode_program_bytes;
 use wrela_admit::json::parse_json;
 use wrela_admit::kernel_id::{CoreKernelId, TargetConeId};
 use wrela_admit::sha256::{BehaviorId, DeployId, Digest, sha256};
+use wrela_serve_core::PendingObligation;
 use wrela_serve_core::{
     BuiltinReprCodec, CanonicalCheckpoint, CapabilityManifest, CheckpointImportRequest,
     ClockMonitorEvent, ClockMonitorSnapshot, ClockPolicy, ClockPolicyMode, ClockSample,
@@ -455,6 +456,11 @@ fn epoch_rollback_blocked_and_reboot_suspends_authority_until_revalidation() {
         clk1.reboot_or_migrate_epoch(1, 0, None, true),
         Err(ClockStepError::EpochRollback)
     );
+    // Same-epoch reboot/migrate returns RevalidationFailed matching ClockMonitor.lean 1-to-1.
+    assert_eq!(
+        clk1.reboot_or_migrate_epoch(2, 0, None, true),
+        Err(ClockStepError::RevalidationFailed)
+    );
 
     // Incomplete revalidation evidence fails closed.
     assert_eq!(
@@ -646,6 +652,371 @@ fn runtime_restart_checkpoint_migration_rollback_and_zero_secret_leakage() {
             .is_err()
     );
     assert!(!Path::new(&bad_path).exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn u64_max_overflow_in_trigger_partition_and_migrate_fails_closed() {
+    let bid = BehaviorId::new(sha256(b"overflow_fail_closed"));
+    let policy = ClockPolicy {
+        mode: ClockPolicyMode::AuthoritativeEpochClock,
+        max_step_delta: 0,
+        max_stall_ticks: 4,
+        max_skew_ticks: 4,
+        max_pending_deadlines: 8,
+        default_deadline_ticks: 10,
+        reject_active_reuse: true,
+        require_clock: true,
+    };
+
+    // 1. Trigger overflow: last_tick + deadline_ticks > u64::MAX must record OperationalFault
+    //    and MUST NOT push the obligation.
+    let mut m_trig = TemporalMonitor::new(
+        bid,
+        policy.clone(),
+        DurableClockState::init(1, u64::MAX - 5, "host-a"),
+    )
+    .unwrap();
+    m_trig.step(ClockMonitorEvent::Trigger {
+        correlation_id: 100,
+        deadline_ticks: Some(10),
+        obligation_tag: "overflow_trigger".into(),
+        sample: None,
+    });
+    assert!(matches!(
+        m_trig.outcome(),
+        TemporalOutcome::OperationalFault { .. }
+    ));
+    assert!(
+        m_trig.active_obligations().is_empty(),
+        "overflowed trigger must not push an obligation"
+    );
+    m_trig.to_snapshot().verify_integrity().unwrap();
+
+    // 2. NetworkPartition overflow (sample == None): last_tick + duration_ticks > u64::MAX
+    //    must record OperationalFault without invoking apply_clock_sample.
+    let mut m_part = TemporalMonitor::new(
+        bid,
+        policy.clone(),
+        DurableClockState::init(1, u64::MAX - 5, "host-a"),
+    )
+    .unwrap();
+    m_part.step(ClockMonitorEvent::NetworkPartition {
+        duration_ticks: 10,
+        sample: None,
+    });
+    assert!(matches!(
+        m_part.outcome(),
+        TemporalOutcome::OperationalFault { .. }
+    ));
+    assert_eq!(m_part.clock().last_tick, u64::MAX - 5);
+    assert_eq!(m_part.ticks_observed(), 0);
+    m_part.to_snapshot().verify_integrity().unwrap();
+
+    // 3. HostMigrate (preserve_deadlines: true) overflow: pre-validate ALL active entries before
+    //    mutating self.clock or any obligation; second entry overflows so first must stay intact!
+    let mut m_mig =
+        TemporalMonitor::new(bid, policy, DurableClockState::init(1, 100, "host-a")).unwrap();
+    m_mig.step(ClockMonitorEvent::Trigger {
+        correlation_id: 1,
+        deadline_ticks: Some(1),
+        obligation_tag: "fits".into(),
+        sample: None,
+    });
+    m_mig.step(ClockMonitorEvent::Trigger {
+        correlation_id: 2,
+        deadline_ticks: Some(10),
+        obligation_tag: "overflows".into(),
+        sample: None,
+    });
+    m_mig.step(ClockMonitorEvent::HostMigrate {
+        new_epoch: Some(2),
+        new_tick: Some(u64::MAX - 2),
+        new_host_id: "host-b".into(),
+        preserve_deadlines: true,
+    });
+    assert!(matches!(
+        m_mig.outcome(),
+        TemporalOutcome::OperationalFault { .. }
+    ));
+    assert_eq!(
+        m_mig.clock().clock_epoch,
+        1,
+        "clock must not mutate on overflow"
+    );
+    assert_eq!(m_mig.clock().last_tick, 100);
+    assert_eq!(m_mig.clock().host_id, "host-a");
+    assert_eq!(m_mig.active_obligations().len(), 2);
+    assert_eq!(m_mig.active_obligations()[0].clock_epoch, 1);
+    assert_eq!(m_mig.active_obligations()[0].deadline_tick, 101);
+    assert_eq!(m_mig.active_obligations()[1].clock_epoch, 1);
+    assert_eq!(m_mig.active_obligations()[1].deadline_tick, 110);
+    m_mig.to_snapshot().verify_integrity().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn clock_monitor_snapshot_load_rejects_symlink_and_non_regular_file() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fresh_temp_dir("symlink_reject");
+    let cas_root = dir.join(".cas");
+    fs::create_dir_all(&cas_root).unwrap();
+    let bid = BehaviorId::new(sha256(b"symlink_reject"));
+    let mon = TemporalMonitor::new(
+        bid,
+        ClockPolicy::authoritative_default(),
+        DurableClockState::init(1, 10, "host-a"),
+    )
+    .unwrap();
+    let real_path = dir.join("real.clock_monitor.json");
+    mon.save_atomic(&real_path, &cas_root).unwrap();
+
+    // Regular file loads cleanly.
+    ClockMonitorSnapshot::load_and_verify(&real_path).unwrap();
+
+    // Symlink to valid snapshot must be rejected (O_NOFOLLOW closes TOCTOU).
+    let sym_path = dir.join("link.clock_monitor.json");
+    symlink(&real_path, &sym_path).unwrap();
+    assert!(
+        ClockMonitorSnapshot::load_and_verify(&sym_path).is_err(),
+        "symlink clock monitor snapshot must be rejected"
+    );
+    assert!(
+        TemporalMonitor::load_and_verify(&sym_path, bid).is_err(),
+        "TemporalMonitor::load_and_verify must reject symlink"
+    );
+
+    // Non-regular file (directory) must also be rejected.
+    let sub_dir = dir.join("dir_as_snapshot");
+    fs::create_dir_all(&sub_dir).unwrap();
+    assert!(
+        ClockMonitorSnapshot::load_and_verify(&sub_dir).is_err(),
+        "directory must be rejected as clock monitor snapshot"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn snapshot_verify_integrity_rejects_forged_valid_digest_invariant_violations() {
+    let bid = BehaviorId::new(sha256(b"snapshot_invariants"));
+    let resign = |mut snap: ClockMonitorSnapshot| -> ClockMonitorSnapshot {
+        snap.snapshot_sha256 = snap.compute_digest();
+        snap
+    };
+
+    // Baseline valid snapshot with require_clock = true and clock_epoch = 2.
+    let mut base_mon = TemporalMonitor::new(
+        bid,
+        ClockPolicy::authoritative_default(),
+        DurableClockState::init(2, 50, "host-a"),
+    )
+    .unwrap();
+    base_mon.step(ClockMonitorEvent::Trigger {
+        correlation_id: 10,
+        deadline_ticks: Some(20),
+        obligation_tag: "op".into(),
+        sample: None,
+    });
+    let valid_snap = base_mon.to_snapshot();
+    valid_snap.verify_integrity().unwrap();
+
+    // 1. clock_epoch == 0 && policy.require_clock && missing_clock_reason.is_none()
+    {
+        let mut s = valid_snap.clone();
+        s.clock = DurableClockState::missing("host-a");
+        s.active_obligations.clear();
+        s.policy.require_clock = true;
+        s.missing_clock_reason = None;
+        let s = resign(s);
+        assert!(s.verify_integrity().is_err());
+        assert!(ClockMonitorSnapshot::from_json(&s.to_json()).is_err());
+        assert!(TemporalMonitor::from_snapshot(&s).is_err());
+    }
+
+    // 2. clock_epoch == 0 && !active_obligations.is_empty() (even with require_clock == false)
+    {
+        let mut s = valid_snap.clone();
+        s.clock = DurableClockState::missing("host-a");
+        s.policy.require_clock = false;
+        s.missing_clock_reason = None;
+        s.active_obligations = vec![PendingObligation {
+            correlation_id: 1,
+            trigger_tick: 0,
+            deadline_tick: 10,
+            clock_epoch: 0,
+            obligation_tag: "ghost".into(),
+            trigger_step: 0,
+        }];
+        let s = resign(s);
+        assert!(s.verify_integrity().is_err());
+        assert!(ClockMonitorSnapshot::from_json(&s.to_json()).is_err());
+    }
+
+    // 3a. entry.clock_epoch == 0 while clock.clock_epoch > 0
+    {
+        let mut s = valid_snap.clone();
+        s.active_obligations[0].clock_epoch = 0;
+        let s = resign(s);
+        assert!(s.verify_integrity().is_err());
+        assert!(ClockMonitorSnapshot::from_json(&s.to_json()).is_err());
+    }
+
+    // 3b. entry.clock_epoch != clock.clock_epoch
+    {
+        let mut s = valid_snap.clone();
+        s.active_obligations[0].clock_epoch = 1;
+        let s = resign(s);
+        assert!(s.verify_integrity().is_err());
+        assert!(ClockMonitorSnapshot::from_json(&s.to_json()).is_err());
+    }
+
+    // 4. entry.deadline_tick < entry.trigger_tick
+    {
+        let mut s = valid_snap.clone();
+        s.active_obligations[0].trigger_tick = 50;
+        s.active_obligations[0].deadline_tick = 49;
+        let s = resign(s);
+        assert!(s.verify_integrity().is_err());
+        assert!(ClockMonitorSnapshot::from_json(&s.to_json()).is_err());
+    }
+
+    // 5. duplicate correlation_id when policy.reject_active_reuse == true
+    {
+        let mut s = valid_snap.clone();
+        s.policy.reject_active_reuse = true;
+        let dup = s.active_obligations[0].clone();
+        s.active_obligations.push(dup);
+        let s = resign(s);
+        assert!(s.verify_integrity().is_err());
+        assert!(ClockMonitorSnapshot::from_json(&s.to_json()).is_err());
+    }
+}
+
+#[test]
+fn importing_no_clock_checkpoint_over_existing_clock_monitor_deletes_stale_file() {
+    let dir = fresh_temp_dir("no_clock_import_cleans_stale");
+    let cas = CasStore::new(dir.join(".cas"));
+    let bid = BehaviorId::new(sha256(b"no_clock_cleanup_bid"));
+    let did = DeployId::new(sha256(b"no_clock_cleanup_did"));
+    let kid = CoreKernelId::new(sha256(b"no_clock_cleanup_kid"));
+    let rcpt = admit_rv64_counter(&cas, bid, did, kid);
+
+    let meta = counter_meta(bid, did, false);
+    let manifest = empty_manifest();
+    let schema = meta.checkpoint_schema_fields();
+    let codec = BuiltinReprCodec::Direct;
+
+    // 1. Target state_file starts WITH an active persisted <state_file>.clock_monitor.json.
+    let target_state = dir.join("target_state.json");
+    let mut rt_with_clock = ServeCoreRuntime::load(
+        meta.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig {
+            state_file: Some(target_state.clone()),
+            init_state: Some(vec![10, 0]),
+            allow_budget_mismatch: true,
+            receipt_id: Some(rcpt),
+            ..ServeCoreConfig::default()
+        },
+    )
+    .unwrap();
+    rt_with_clock
+        .attach_clock_monitor(
+            ClockPolicy::authoritative_default(),
+            DurableClockState::init(1, 5, "host-old"),
+        )
+        .unwrap();
+    let _ = rt_with_clock
+        .step_clock_monitor(ClockMonitorEvent::Trigger {
+            correlation_id: 909,
+            deadline_ticks: Some(15),
+            obligation_tag: "stale".into(),
+            sample: Some(ClockSample::new(1, 6)),
+        })
+        .unwrap();
+    drop(rt_with_clock);
+
+    let stale_cmp = clock_monitor_path(&target_state);
+    assert!(
+        stale_cmp.exists(),
+        "precondition: stale clock monitor file must exist before import"
+    );
+
+    // 2. Source runtime has NO clock monitor; export a no-clock CanonicalCheckpoint.
+    let src_state = dir.join("src_no_clock_state.json");
+    let rt_no_clock = ServeCoreRuntime::load(
+        meta.clone(),
+        manifest.clone(),
+        &cas,
+        kid,
+        ServeCoreConfig {
+            state_file: Some(src_state),
+            init_state: Some(vec![99, 0]),
+            allow_budget_mismatch: true,
+            receipt_id: Some(rcpt),
+            ..ServeCoreConfig::default()
+        },
+    )
+    .unwrap();
+    assert!(rt_no_clock.clock_monitor().is_none());
+    let no_clock_cp = rt_no_clock
+        .export_checkpoint(&codec, schema.clone(), 2, None)
+        .unwrap();
+    assert!(no_clock_cp.clock_monitor.is_none());
+    drop(rt_no_clock);
+
+    // 3. Import the no-clock checkpoint over target_state -> stale clock_monitor.json must be removed!
+    let req = CheckpointImportRequest {
+        state_file: &target_state,
+        target_meta: &meta,
+        expected_schema: &schema,
+        target_codec: &codec,
+        cas: &cas,
+        kernel_id: kid,
+        repo_root: None,
+        target_name: Some("rv64im"),
+        target_id: None,
+        pinned_receipt_id: Some(rcpt),
+        memory_mode: None,
+        execution_plan_id: None,
+        host_capabilities: None,
+        allow_budget_mismatch: true,
+        secret_handoff_file: None,
+        crash_point: SwapCrashPoint::None,
+    };
+    let _ = import_checkpoint_atomic(&no_clock_cp, &req, |_| Ok(())).unwrap();
+
+    assert!(
+        !stale_cmp.exists(),
+        "stale <state_file>.clock_monitor.json must be deleted when importing a no-clock checkpoint"
+    );
+    assert!(
+        inspect_resident_clock_monitor(&target_state)
+            .unwrap()
+            .is_none()
+    );
+
+    // 4. Reloading runtime from target_state reflects new state [99, 0] and no clock monitor.
+    let reloaded = ServeCoreRuntime::load(
+        meta,
+        manifest,
+        &cas,
+        kid,
+        ServeCoreConfig {
+            state_file: Some(target_state),
+            allow_budget_mismatch: true,
+            receipt_id: Some(rcpt),
+            ..ServeCoreConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(reloaded.state()[0], 99);
+    assert!(reloaded.clock_monitor().is_none());
 
     let _ = fs::remove_dir_all(&dir);
 }
