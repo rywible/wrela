@@ -29,10 +29,19 @@ use wrela_spec::{
 };
 
 pub mod cli;
+pub mod clock_dst;
 pub mod cluster;
 pub mod compare;
 pub mod extern_sim;
 pub mod rv64_cost;
+
+pub use crate::clock_dst::{
+    CLOCK_REPLAY_PROJECTION_DOMAIN, ClockFaultProfile, ClockPersistenceOverhead, ClockReplayConfig,
+    ClockReplayTarget, DualTargetClockReplayReport, HostMigrationClockReport, MemorySamplePoint,
+    SingleTargetClockReplayReport, cmd_dst_clock_replay, run_host_migration_clock_replay,
+    run_paired_dual_target_clock_replay, run_single_target_clock_replay,
+    runtime_meta_from_checked_spec,
+};
 
 pub use crate::cluster::{
     ActiveClusterTarget, ClusterDstConfig, ClusterDstReport, ClusterNodeBackend,
@@ -834,6 +843,9 @@ fn run_dst_with_repo_root(
 /// - v4 Multi-node Cluster DST (`--cluster --nodes <N> --faulty <f> --ticks <T> ...`)
 /// - v3 Fault-injecting external Postgres/RabbitMQ simulator (`--extern-sim --bin <worker.bin> ...`)
 pub fn cmd_dst(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--clock-replay") {
+        return cmd_dst_clock_replay(args);
+    }
     if args.iter().any(|a| a == "--cluster") {
         return cmd_dst_cluster(args);
     }

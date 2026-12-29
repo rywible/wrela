@@ -1,13 +1,45 @@
 # Official Wrela Standard Specification Library: logical clocks & leases (`std.time`).
-# Models time strictly as a typed extern port with explicit clock epochs, regression
-# rejection, and lease validity rules (Contract B).
+# Models time strictly as a typed extern port with explicit monotonic clock epochs,
+# epoch rollback rejection, same-epoch regression rejection, authority suspension on
+# reboot/migration, explicit monotonic epoch revalidation, and inclusive bounded-tick
+# response deadlines.
 
 vocab StdTime {
-  label "Logical clock port, monotonic epoch, and lease deadline vocabulary"
+  label "Logical clock port, monotonic epoch, revalidation, and bounded deadline vocabulary"
+
+  enum ClockStepStatus {
+    Stalled,
+    Advanced,
+    EpochChanged,
+    RegressionRejected,
+    EpochRollbackRejected,
+    InvalidEpochZero
+  }
+
+  enum MonitorVerdict {
+    Satisfied,
+    Violated,
+    Pending
+  }
 
   struct ClockSample {
     epoch : U64,
     tick : U64
+  }
+
+  struct ClockEpoch {
+    epoch : U64,
+    last_authorized_epoch : U64,
+    max_observed_epoch : U64,
+    last_tick : U64,
+    authority_valid : Bool
+  }
+
+  struct EpochRevalidation {
+    expected_epoch : U64,
+    quorum_attested : Bool,
+    epoch_monotone : Bool,
+    drain_completed : Bool
   }
 
   struct LeaseWindow {
@@ -18,25 +50,160 @@ vocab StdTime {
 
   # Same-epoch samples must be nondecreasing; regressions are rejected, never clamped.
   def valid_same_epoch_sample(prev : ClockSample, curr : ClockSample) -> Bool =
-    curr.epoch == prev.epoch && curr.tick >= prev.tick
+    curr.epoch > 0 && curr.epoch == prev.epoch && curr.tick >= prev.tick
+
+  # Identical same-epoch samples represent a stalled clock (zero elapsed time claimed).
+  def clock_sample_stalled(prev : ClockSample, curr : ClockSample) -> Bool =
+    curr.epoch > 0 && curr.epoch == prev.epoch && curr.tick == prev.tick
+
+  # Same-epoch regression is strictly rejected and never clamped to claim elapsed time.
+  def clock_sample_regressed(prev : ClockSample, curr : ClockSample) -> Bool =
+    curr.epoch > 0 && curr.epoch == prev.epoch && curr.tick < prev.tick
+
+  # Strict forward epoch change signals host reboot or migration and suspends authority.
+  def clock_epoch_changed(prev : ClockSample, curr : ClockSample) -> Bool =
+    curr.epoch > prev.epoch
+
+  # Epoch rollback is strictly rejected to prevent expired-lease resurrection.
+  def clock_epoch_rolled_back(clk : ClockEpoch, sample : ClockSample) -> Bool =
+    sample.epoch > 0 && (sample.epoch < clk.max_observed_epoch || sample.epoch < clk.epoch)
+
+  # Classify a candidate clock sample relative to persisted ClockEpoch state.
+  def clock_advance_status(clk : ClockEpoch, sample : ClockSample) -> ClockStepStatus =
+    if sample.epoch == 0 then
+      ClockStepStatus::InvalidEpochZero
+    else if sample.epoch < clk.max_observed_epoch || sample.epoch < clk.epoch then
+      ClockStepStatus::EpochRollbackRejected
+    else if sample.epoch == clk.epoch then
+      if sample.tick < clk.last_tick then
+        ClockStepStatus::RegressionRejected
+      else if sample.tick == clk.last_tick then
+        ClockStepStatus::Stalled
+      else
+        ClockStepStatus::Advanced
+    else
+      ClockStepStatus::EpochChanged
+
+  # Canonical clock epoch transition:
+  # - `sample.epoch == 0` is rejected and preserves prior state unchanged.
+  # - Epoch rollback (`sample.epoch < max_observed_epoch` or `< epoch`) is strictly
+  #   rejected and preserves prior state unchanged (blocks expired-lease resurrection).
+  # - Same-epoch regression preserves prior state unchanged (never clamps).
+  # - Same-epoch nondecreasing sample updates last_tick preserving authority_valid.
+  # - Forward cross-epoch sample advances max_observed_epoch and immediately suspends
+  #   authority_valid until explicit monotonic revalidation succeeds.
+  def clock_advance(clk : ClockEpoch, sample : ClockSample) -> ClockEpoch =
+    if sample.epoch == 0 then
+      clk
+    else if sample.epoch < clk.max_observed_epoch || sample.epoch < clk.epoch then
+      clk
+    else if sample.epoch == clk.epoch then
+      if sample.tick < clk.last_tick then
+        clk
+      else
+        ClockEpoch {
+          epoch: clk.epoch,
+          last_authorized_epoch: clk.last_authorized_epoch,
+          max_observed_epoch: clk.max_observed_epoch,
+          last_tick: sample.tick,
+          authority_valid: clk.authority_valid
+        }
+    else
+      ClockEpoch {
+        epoch: sample.epoch,
+        last_authorized_epoch: clk.last_authorized_epoch,
+        max_observed_epoch: sample.epoch,
+        last_tick: sample.tick,
+        authority_valid: false
+      }
+
+  # Explicit monotonic epoch revalidation boundary after host reboot or migration.
+  # Requires strict epoch advancement above `last_authorized_epoch` and exact match
+  # with `max_observed_epoch`; any failed revalidation forces `authority_valid: false`.
+  def clock_revalidate_epoch(clk : ClockEpoch, reval : EpochRevalidation) -> ClockEpoch =
+    if clk.epoch > 0
+      && clk.epoch > clk.last_authorized_epoch
+      && clk.epoch == clk.max_observed_epoch
+      && reval.expected_epoch == clk.epoch
+      && reval.quorum_attested
+      && reval.epoch_monotone
+      && reval.drain_completed
+    then
+      ClockEpoch {
+        epoch: clk.epoch,
+        last_authorized_epoch: clk.epoch,
+        max_observed_epoch: clk.max_observed_epoch,
+        last_tick: clk.last_tick,
+        authority_valid: true
+      }
+    else
+      ClockEpoch {
+        epoch: clk.epoch,
+        last_authorized_epoch: clk.last_authorized_epoch,
+        max_observed_epoch: clk.max_observed_epoch,
+        last_tick: clk.last_tick,
+        authority_valid: false
+      }
 
   # Authority is valid strictly inside the same clock epoch and before expiry.
   def lease_authorizes(lease : LeaseWindow, now : ClockSample) -> Bool =
-    lease.epoch == now.epoch && now.tick < lease.expires_at
+    now.epoch > 0 && lease.epoch == now.epoch && now.tick < lease.expires_at
+
+  # Epoch-guarded lease authorization: fails closed whenever authority is suspended,
+  # epoch invariants are violated, or the lease belongs to a different clock epoch.
+  def lease_authorizes_checked(clk : ClockEpoch, lease : LeaseWindow) -> Bool =
+    clk.authority_valid
+    && clk.epoch > 0
+    && clk.epoch == clk.last_authorized_epoch
+    && clk.epoch == clk.max_observed_epoch
+    && clk.epoch == lease.epoch
+    && clk.last_tick <= lease.expires_at
 
   # Inclusive bounded deadline check: t0 <= tr <= t0 + limit_ticks.
   def within_tick_deadline(trigger_tick : U64, response_tick : U64, limit_ticks : U64) -> Bool =
     response_tick >= trigger_tick && response_tick <= trigger_tick + limit_ticks
 
+  # Epoch-safe inclusive bounded-tick response check (never compares across epochs).
+  def within_ticks(
+    trigger_epoch : U64,
+    trigger_tick : U64,
+    response_epoch : U64,
+    response_tick : U64,
+    limit_ticks : U64
+  ) -> Bool =
+    trigger_epoch > 0
+    && trigger_epoch == response_epoch
+    && within_tick_deadline(trigger_tick, response_tick, limit_ticks)
+
   extern port logical_clock {
-    label "Monotonic epoch-tagged external logical clock port"
+    label "Monotonic epoch-tagged external logical clock port with explicit revalidation"
 
     effect clock_query(req_id : U64)
+    effect clock_revalidate(epoch : U64)
     event clock_tick(epoch : U64, tick : U64)
+    event clock_epoch_revalidated(epoch : U64)
 
     assume "every delivered clock tick carries a positive clock epoch":
       forall ep in 0..1000000:
         forall t in 0..1000000:
           always(clock_tick(ep, t) -> (ep > 0))
+
+    assume "epoch revalidation confirmation requires a prior clock_revalidate request for the same positive epoch":
+      forall ep in 1..1000000:
+        always(
+          clock_epoch_revalidated(ep)
+          -> happens_before(clock_revalidate(ep), clock_epoch_revalidated(ep))
+        )
+
+    assume "within_ticks liveness assumption: every clock_query eventually delivers a positive-epoch clock_tick":
+      forall req in 1..1000000:
+        always(
+          clock_query(req)
+          -> eventually(
+            exists ep in 1..1000000:
+              exists t in 0..1000000:
+                clock_tick(ep, t)
+          )
+        )
   }
 }

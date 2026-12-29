@@ -2971,3 +2971,21 @@ pub fn read_file_bytes_if_exists(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(e) => Err(e),
     }
 }
+
+/// Returns the companion clock monitor snapshot path associated with a resident state file.
+pub fn resident_clock_monitor_path(state_file: &Path) -> PathBuf {
+    crate::clock::clock_monitor_path(state_file)
+}
+
+/// Inspects and verifies an optional companion clock monitor snapshot alongside a resident store.
+pub fn inspect_resident_clock_monitor(
+    state_file: &Path,
+) -> Result<Option<crate::clock::ClockMonitorSnapshot>, String> {
+    let path = resident_clock_monitor_path(state_file);
+    if !reject_symlink_or_non_regular(&path, "resident clock monitor snapshot")? {
+        return Ok(None);
+    }
+    Ok(Some(crate::clock::ClockMonitorSnapshot::load_and_verify(
+        &path,
+    )?))
+}

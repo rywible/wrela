@@ -88,8 +88,12 @@ SUBCOMMANDS:
       Export, crash-safely import across targets/representations, verify, or recover interrupted canonical checkpoints.
   resident <inspect|compact|recover> --state-file <path> [--max-keys <n>] [--cas <dir>] [--root <dir>] [--json]
       Inspect, crash-safely compact, or recover a Tier 1 private resident delta store.
+  time-monitor <inspect|verify> (--state-file <path> | --snapshot <path>) [--cas <dir>] [--root <dir>] [--json]
+      Inspect and verify persisted Tier 1 clock/epoch state and bounded temporal monitor verdicts.
   dst (--spec <spec.wrela> [--seed <u64>] [--steps <n>] [--init-state <csv>]
        [--drop-rate <0..100>] [--dup-rate <0..100>] [--reorder-rate <0..100>] [--crash-rate <0..100>]
+       | --clock-replay --spec <spec.wrela> [--target <rv64im|wasm_int|dual>] [--clock-faults <profile>]
+         [--clock-policy <logical_tick|authoritative_epoch_clock>] [--ticks <T>] [--seed <u64>] [--measure-overhead]
        | --cluster --nodes <N> --faulty <f> --ticks <T> [--seed <u64>] [--consistency <model>] [--spec <file> | --bin <file>]
          [--require-verified-binary] [--target <auto|rv64im|wasm_int|mixed>] [--receipt <hex>] [--swap-receipt <hex>]
          [--repr <direct|bitset|sorted_set>] [--swap-repr <direct|bitset|sorted_set>] [--swap-interval <n>]

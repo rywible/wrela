@@ -19,6 +19,7 @@ import WrelaCI.BoundedValuesTests
 import WrelaCI.TargetMachineTests
 import WrelaCI.WasmTargetTests
 import WrelaCI.ResidentDeltaTests
+import WrelaCI.ClockMonitorTests
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -44,6 +45,7 @@ import WrelaTargets.Devices.Nvme
 import WrelaTargets.Devices.ITree
 import WrelaTargets.Domains.Reversible
 import WrelaTargets.Domains.PopulationCrn
+import WrelaTargets.Domains.ClockMonitor
 
 namespace WrelaCI.All
 
@@ -282,7 +284,9 @@ theorem wrela_all_sanity_check :
     -- 18. `wasm_int` Private-ABI Target, Fixed Frame Adapter & TargetMachine Suite
     WrelaCI.WasmTargetTests.WasmTargetSanityProp ∧
     -- 19. Resident State, Validated Delta Log, Compaction & Secret Isolation Suite
-    WrelaCI.ResidentDeltaTests.ResidentDeltaSanityProp :=
+    WrelaCI.ResidentDeltaTests.ResidentDeltaSanityProp ∧
+    -- 20. Durable Clock/Epoch & Bounded Temporal Monitor Positive + Negative Suite
+    WrelaCI.ClockMonitorTests.ClockMonitorSanityProp :=
   ⟨ WrelaCore.Isa.Rv64.decode_encode
   , WrelaCore.Semantics.evalPredBool_eq_true_iff
   , WrelaCore.Constitution.wrelaDefaults_core_enforced
@@ -329,6 +333,7 @@ theorem wrela_all_sanity_check :
     , WrelaTargets.Isa.Wasm.cost_monotone ⟩
   , WrelaCI.WasmTargetTests.wasm_target_sanity_check
   , WrelaCI.ResidentDeltaTests.resident_delta_sanity_check
+  , WrelaCI.ClockMonitorTests.clock_monitor_sanity_check
   ⟩
 
 /-- Dedicated `wasm_int` sanity theorem bundling Tier 0B Wasm laws for `#print axioms`. -/

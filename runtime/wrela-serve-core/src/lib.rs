@@ -4,6 +4,7 @@
 //! Strictly isolated from Tier 0 (`core_kernel_id`) and Tier 2 crates (`wrela-spec`, `wrela-sidecars`, etc.).
 
 pub mod checkpoint;
+pub mod clock;
 pub mod outbox;
 pub mod resident;
 pub mod resident_runner;
@@ -11,6 +12,14 @@ pub mod secret;
 pub mod sidecar;
 pub mod wasm_runner;
 
+pub use clock::{
+    CLOCK_MONITOR_DIGEST_DOMAIN, CLOCK_MONITOR_SNAPSHOT_FORMAT, ClockMonitorEvent,
+    ClockMonitorSnapshot, ClockPolicy, ClockPolicyMode, ClockSample, ClockStepError, ClockStepKind,
+    DEFAULT_DEADLINE_TICKS, DEFAULT_MAX_PENDING_DEADLINES, DEFAULT_MAX_SKEW_TICKS,
+    DEFAULT_MAX_STALL_TICKS, DEFAULT_MAX_STEP_DELTA, DurableClockState, EnvironmentAssumptionFault,
+    EpochRevalidationEvidence, PendingObligation, TemporalMonitor, TemporalMonitorDiagnostics,
+    TemporalOutcome, ViolationWitness, clock_monitor_path,
+};
 pub use resident::{
     CANONICAL_MAP_DELTA_BYTES, CompactionCrashPoint, CompactionRecoveryAction, CompactionReport,
     DEFAULT_MAX_DELTA_PAYLOAD_BYTES, DecodedMapDelta, DeltaAppendReport, DeltaValidationError,
@@ -22,8 +31,9 @@ pub use resident::{
     ResidentRecoveryReport, ResidentSnapshot, ResumeBinding, WAL_FIXED_BODY_MIN,
     WAL_FRAME_HDR_BYTES, WalScanResult, compaction_journal_path, decode_canonical_kv_bytes,
     decode_canonical_map_delta, delta_wal_path, encode_canonical_kv_bytes,
-    encode_canonical_map_delta, inspect_resident_snapshot, read_file_bytes_if_exists,
-    read_process_cpu_time_us, recover_resident_store, scan_delta_wal_bytes, wal_frame_header_tag,
+    encode_canonical_map_delta, inspect_resident_clock_monitor, inspect_resident_snapshot,
+    read_file_bytes_if_exists, read_process_cpu_time_us, recover_resident_store,
+    resident_clock_monitor_path, scan_delta_wal_bytes, wal_frame_header_tag,
 };
 pub use resident_runner::{
     CallByteAccounting, RESIDENT_OP_EXPORT_CHECKPOINT, RESIDENT_OP_GET_KEY,
@@ -613,6 +623,7 @@ pub struct ServeCoreSummary {
     pub final_state: Vec<u64>,
     pub sidecar_emitted_frames: u64,
     pub sidecar_dropped_frames: u64,
+    pub temporal_diagnostics: Option<TemporalMonitorDiagnostics>,
     secret_mask: SecretMask,
 }
 impl ServeCoreSummary {
@@ -700,6 +711,9 @@ impl ServeCoreSummary {
         if let Some(adp_rid) = self.evidence.adapter_receipt_id {
             f.push(("adapter_receipt_id", JsonValue::Str(adp_rid.to_hex())));
         }
+        if let Some(ref td) = self.temporal_diagnostics {
+            f.push(("temporal_monitor", td.to_json()));
+        }
         if let Some(r) = responses {
             f.push(("responses", JsonValue::Array(r.to_vec())));
         }
@@ -752,6 +766,8 @@ pub struct ServeCoreRuntime {
     _out_log_lock: Option<ExclusiveFileLock>,
     outbox_path: Option<PathBuf>,
     outbox_wal: Option<OutboxWal>,
+    clock_monitor_path: Option<PathBuf>,
+    clock_monitor: Option<TemporalMonitor>,
     recovered_pending_outbox_seqs: BTreeSet<u64>,
     regions: ServeRunRegions,
     secret_state_file: Option<PathBuf>,
@@ -856,6 +872,15 @@ impl ServeCoreRuntime {
             .map(|sf| {
                 let p = outbox_wal_path(sf);
                 validate_serve_file_path(&p, "outbox WAL", cas_root)?;
+                Ok::<_, String>(p)
+            })
+            .transpose()?;
+        let clock_monitor_path = config
+            .state_file
+            .as_ref()
+            .map(|sf| {
+                let p = clock_monitor_path(sf);
+                validate_serve_file_path(&p, "clock monitor snapshot", cas_root)?;
                 Ok::<_, String>(p)
             })
             .transpose()?;
@@ -1123,6 +1148,14 @@ impl ServeCoreRuntime {
             })
             .unwrap_or_default();
 
+        let clock_monitor = if let Some(ref cmp) = clock_monitor_path
+            && reject_symlink_or_non_regular(cmp, "clock monitor snapshot")?
+        {
+            Some(TemporalMonitor::load_and_verify(cmp, meta.behavior_id)?)
+        } else {
+            None
+        };
+
         Ok(Self {
             meta,
             manifest,
@@ -1143,6 +1176,8 @@ impl ServeCoreRuntime {
             _out_log_lock: out_log_lock,
             outbox_path,
             outbox_wal,
+            clock_monitor_path,
+            clock_monitor,
             recovered_pending_outbox_seqs: rec_seqs,
             regions,
             secret_state_file,
@@ -1318,8 +1353,79 @@ impl ServeCoreRuntime {
             final_state: self.state.clone(),
             sidecar_emitted_frames: self.sidecars.emitted_total(),
             sidecar_dropped_frames: self.sidecars.dropped_total(),
+            temporal_diagnostics: self
+                .clock_monitor
+                .as_ref()
+                .map(TemporalMonitor::diagnostics),
             secret_mask: self.meta.secret_mask.clone(),
         }
+    }
+
+    pub fn clock_monitor(&self) -> Option<&TemporalMonitor> {
+        self.clock_monitor.as_ref()
+    }
+
+    /// Attaches an explicit `ClockPolicy` and initial `DurableClockState` to this runtime.
+    /// If a persisted `<state_file>.clock_monitor.json` was already recovered during `load`,
+    /// the recovered persisted monitor is preserved intact (never clobbered by initial defaults).
+    pub fn attach_clock_monitor(
+        &mut self,
+        policy: ClockPolicy,
+        initial_clock: DurableClockState,
+    ) -> Result<(), String> {
+        if self.clock_monitor.is_some() {
+            return Ok(());
+        }
+        let mon = TemporalMonitor::new(self.meta.behavior_id, policy, initial_clock)?;
+        if let Some(ref cmp) = self.clock_monitor_path {
+            let _ = mon.save_atomic(cmp, &self.cas_root)?;
+        }
+        self.clock_monitor = Some(mon);
+        Ok(())
+    }
+
+    pub fn temporal_outcome(&self) -> Option<TemporalOutcome> {
+        self.clock_monitor.as_ref().map(TemporalMonitor::outcome)
+    }
+
+    pub fn temporal_diagnostics(&self) -> Option<TemporalMonitorDiagnostics> {
+        self.clock_monitor
+            .as_ref()
+            .map(TemporalMonitor::diagnostics)
+    }
+
+    pub fn persist_clock_monitor(&self) -> Result<usize, String> {
+        match (
+            self.clock_monitor.as_ref(),
+            self.clock_monitor_path.as_ref(),
+        ) {
+            (Some(mon), Some(path)) => mon.save_atomic(path, &self.cas_root),
+            _ => Ok(0),
+        }
+    }
+
+    pub fn step_clock_monitor(
+        &mut self,
+        event: ClockMonitorEvent,
+    ) -> Result<TemporalOutcome, String> {
+        let (outcome, _) = self.step_clock_monitor_with_bytes(event)?;
+        Ok(outcome)
+    }
+
+    /// Steps the attached `TemporalMonitor`, persists atomically if a durable state file is
+    /// configured, and returns `(TemporalOutcome, persisted_bytes)`.
+    pub fn step_clock_monitor_with_bytes(
+        &mut self,
+        event: ClockMonitorEvent,
+    ) -> Result<(TemporalOutcome, usize), String> {
+        let mon = self
+            .clock_monitor
+            .as_mut()
+            .ok_or_else(|| "clock monitor is not configured on ServeCoreRuntime".to_string())?;
+        mon.step(event);
+        let outcome = mon.outcome();
+        let written = self.persist_clock_monitor()?;
+        Ok((outcome, written))
     }
 
     fn save_outbox_wal(&self) -> Result<(), String> {
@@ -1533,6 +1639,66 @@ impl ServeCoreRuntime {
             }
         };
         let (args, seed) = parse_args_and_seed(ev)?;
+        if self.clock_monitor.is_some() {
+            let sample = match ev.get("clock") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(ClockSample::from_json(v)?),
+            };
+            let corr_id = match ev.get("correlation_id") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .ok_or("event field 'correlation_id' must be a u64")?,
+                ),
+            };
+            let deadline_ticks = match ev.get("deadline_ticks") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .ok_or("event field 'deadline_ticks' must be a u64")?,
+                ),
+            };
+            let action = match ev.get("clock_action") {
+                None | Some(JsonValue::Null) => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or("event field 'clock_action' must be a string")?,
+                ),
+            };
+            match action {
+                Some("trigger") => {
+                    let cid = corr_id
+                        .ok_or("clock_action='trigger' requires numeric 'correlation_id'")?;
+                    let _ = self.step_clock_monitor(ClockMonitorEvent::Trigger {
+                        correlation_id: cid,
+                        deadline_ticks,
+                        obligation_tag: h_by_name.clone().unwrap_or_else(|| format!("cmd_{cmd}")),
+                        sample,
+                    })?;
+                }
+                Some("response") => {
+                    let cid = corr_id
+                        .ok_or("clock_action='response' requires numeric 'correlation_id'")?;
+                    let _ = self.step_clock_monitor(ClockMonitorEvent::Response {
+                        correlation_id: cid,
+                        sample,
+                    })?;
+                }
+                Some("tick") | None => {
+                    if let Some(s) = sample {
+                        let _ = self.step_clock_monitor(ClockMonitorEvent::ClockTick {
+                            sample: s,
+                            env_ok: true,
+                        })?;
+                    }
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "unknown event clock_action '{other}' (expected tick|trigger|response)"
+                    ));
+                }
+            }
+        }
         self.process_command_inner(cmd, args, h_by_name.as_deref(), seed)
     }
     pub fn process_command(&mut self, cmd: u64, args: [u64; 3]) -> Result<EventOutcome, String> {

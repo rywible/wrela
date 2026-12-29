@@ -37,11 +37,18 @@
 #       `seats_bitset` & `seats_sorted_set` under identical BehaviorId), 2 live
 #       negative rejections with 0 CAS leaks, post-IR-edit prooflib immutability,
 #       and measured direct-vs-IR 6-kernel admission timing comparison.
+#   - time           (time-monitors):
+#       Tier 0B WrelaTargets.Domains.ClockMonitor + WrelaCI.ClockMonitorTests
+#       build & dynamic Lean.collectAxioms audit; Tier 1 clock/epoch policy,
+#       restart-persistent bounded temporal monitor, checkpoint migration &
+#       zero secret-leakage tests; live dual-target (`rv64im` + `wasm_int`)
+#       15-scenario clock-fault matrix, paired 1,000-tick replays, memory vs
+#       trace length bound check, and clock persistence overhead measurement.
 #
 # Mandatory on every --suite invocation: `python3 scripts/check_tcb_boundaries.py --strict`.
 #
 # Usage:
-#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|all>]
+#   ./verify.sh [--suite <roundtrip|core-distilled|core|runtime|targets|wasm|ir|time|all>]
 #               [--pillar <ID|ID,ID>] [--jobs <auto|N>] [--keep-cas]
 #   ./verify.sh --fast [devloop options...]
 #   ./verify.sh --changed [devloop options...]
@@ -109,7 +116,7 @@ Usage: ./verify.sh [OPTIONS]
 Options:
   --fast | --changed   Run fast inner edit-compile-test devloop (delegates to scripts/devloop.sh)
   --suite <SUITE>      Select verification suite (default: all):
-                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir)
+                         all            Run all suites (roundtrip, core-distilled, runtime, targets, wasm, ir, time)
                          roundtrip      roundtrip-parity, canonical-admit, certified-elab
                          core-distilled lean-core-oracle, workspace-ci, canonical-stdlib, corpus-distilled
                          core           Alias for core-distilled
@@ -117,12 +124,13 @@ Options:
                          targets        baremetal-qemu, sechw-uc-nvme, exotic-targets
                          wasm           wasm-diff-oracle, wasm-target-smoke
                          ir             ir-rv64-pipeline (shared IR + RV64 lowering + live 6-kernel admissions)
+                         time           time-monitors (ClockMonitor axioms + Tier 1 + dual-target 1,000-tick replays)
   --pillar <ID|ID,ID>  Run specific comma-separated pillar IDs:
                          roundtrip-parity, canonical-admit, certified-elab,
                          lean-core-oracle, workspace-ci, canonical-stdlib,
                          corpus-distilled, runtime-core, baremetal-qemu,
                          sechw-uc-nvme, exotic-targets, wasm-diff-oracle,
-                         wasm-target-smoke, ir-rv64-pipeline
+                         wasm-target-smoke, ir-rv64-pipeline, time-monitors
   --jobs <auto|N>      Bounded parallel concurrency for independent jobs (default: auto)
   --keep-cas           Preserve temporary workspace and CAS after exit
   -h, --help           Show this help
@@ -184,9 +192,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$SUITE" in
-  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir) ;;
+  all|roundtrip|core-distilled|core|runtime|targets|wasm|ir|time) ;;
   *)
-    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, or all)" >&2
+    echo "Invalid --suite '$SUITE' (expected roundtrip, core-distilled, core, runtime, targets, wasm, ir, time, or all)" >&2
     exit 2
     ;;
 esac
@@ -220,6 +228,7 @@ ALL_PILLAR_ORDER=(
   wasm-diff-oracle
   wasm-target-smoke
   ir-rv64-pipeline
+  time-monitors
 )
 
 is_valid_pillar_id() {
@@ -266,6 +275,9 @@ else
       ;;
     ir)
       RUN_PILLAR["ir-rv64-pipeline"]=1
+      ;;
+    time)
+      RUN_PILLAR["time-monitors"]=1
       ;;
   esac
 fi
@@ -594,7 +606,7 @@ echo "  TCB boundary check (--strict) passed (${TCB_SECS}s)"
 T_BUILD=$(date +%s)
 
 declare -a BUILD_LAKE_TARGETS=()
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke ir-rv64-pipeline; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab lean-core-oracle workspace-ci canonical-stdlib corpus-distilled baremetal-qemu sechw-uc-nvme exotic-targets wasm-target-smoke ir-rv64-pipeline time-monitors; then
   BUILD_LAKE_TARGETS+=("WrelaCore")
 fi
 if any_pillar_selected lean-core-oracle baremetal-qemu sechw-uc-nvme exotic-targets; then
@@ -603,6 +615,9 @@ elif any_pillar_selected wasm-target-smoke; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm" "WrelaTargets.Isa.WasmTarget" "WrelaCI.WasmTargetTests")
 elif any_pillar_selected wasm-diff-oracle; then
   BUILD_LAKE_TARGETS+=("WrelaTargets.Isa.Wasm")
+fi
+if any_pillar_selected time-monitors; then
+  BUILD_LAKE_TARGETS+=("WrelaTargets.Domains.ClockMonitor" "WrelaCI.ClockMonitorTests")
 fi
 if any_pillar_selected roundtrip-parity lean-core-oracle; then
   BUILD_LAKE_TARGETS+=("WrelaCI")
@@ -615,12 +630,12 @@ if any_pillar_selected wasm-diff-oracle; then
 fi
 
 NEED_RELEASE_BINS=0
-if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke ir-rv64-pipeline; then
+if any_pillar_selected roundtrip-parity canonical-admit certified-elab workspace-ci canonical-stdlib corpus-distilled runtime-core wasm-target-smoke ir-rv64-pipeline time-monitors; then
   NEED_RELEASE_BINS=1
 fi
 
 NEED_TEST_PREP=0
-if any_pillar_selected roundtrip-parity workspace-ci runtime-core; then
+if any_pillar_selected roundtrip-parity workspace-ci runtime-core time-monitors; then
   NEED_TEST_PREP=1
 fi
 
@@ -651,6 +666,10 @@ run_upfront_rust_prep() {
       fi
       if should_run_pillar "runtime-core"; then
         run_cargo_test_env cargo build --bin wrela --bin wrela-admit --bin wrela-serve-core --bin wrela-telemetryd --bin wrela-shadowd --bin wrela-adapterd
+      fi
+      if should_run_pillar "time-monitors"; then
+        run_cargo_test_env cargo test -p wrela-serve-core --test clock_monitor_tests --no-run
+        run_cargo_test_env cargo test -p wrela-dst --test clock_replay_tests --no-run
       fi
     fi
   fi
@@ -1276,6 +1295,66 @@ run_ir_rv64_pipeline_job() {
   echo "  Pillar ir-rv64-pipeline complete (${secs}s)"
 }
 
+run_time_monitors_job() {
+  local t0
+  t0=$(date +%s)
+  banner "PILLAR time-monitors: ClockMonitor Axiom Audit + Tier 1 & Dual-Target 1,000-Tick Replays"
+
+  local time_axiom_file="$STAGE/time_monitor_dynamic_axioms.lean"
+  cat > "$time_axiom_file" <<'LEAN'
+import Lean
+import WrelaTargets.Domains.ClockMonitor
+import WrelaCI.ClockMonitorTests
+
+open Lean in
+#eval show CoreM Unit from do
+  let env ← getEnv
+  let allowed : List Name := [`propext, `Quot.sound, `Classical.choice]
+  for modName in [`WrelaTargets.Domains.ClockMonitor, `WrelaCI.ClockMonitorTests] do
+    let some idx := env.getModuleIdx? modName
+      | throwError "module not found: {modName}"
+    let constNames := env.header.moduleData[idx.toNat]!.constNames
+    let mut total := 0
+    let mut thmCount := 0
+    let mut bad : List (Name × List Name) := []
+    for c in constNames do
+      total := total + 1
+      if let some (.thmInfo _) := env.find? c then
+        thmCount := thmCount + 1
+      let axioms ← Lean.collectAxioms c
+      let extra := axioms.toList.filter (fun a => !(allowed.contains a))
+      if !extra.isEmpty then
+        bad := (c, extra) :: bad
+    if !bad.isEmpty then
+      throwError "FORBIDDEN AXIOMS in {modName}: {bad}"
+    IO.println s!"DYNAMIC_AXIOM_AUDIT_OK module={modName} constants={total} theorems={thmCount} forbidden=0"
+LEAN
+
+  local time_ax_out
+  time_ax_out=$(bash "$GUARD" lake env lean "$time_axiom_file" 2>&1)
+  printf '%s\n' "$time_ax_out"
+  python3 - "$time_ax_out" <<'PY'
+import re, sys
+out = sys.argv[1]
+if re.search(r"(?m)^warning:", out):
+    raise SystemExit(f"FAIL [time-monitors]: Lean emitted warning during dynamic axiom audit:\n{out}")
+for mod in ("WrelaTargets.Domains.ClockMonitor", "WrelaCI.ClockMonitorTests"):
+    if f"DYNAMIC_AXIOM_AUDIT_OK module={mod} " not in out or "forbidden=0" not in out:
+        raise SystemExit(f"FAIL [time-monitors]: missing clean dynamic axiom audit for {mod}:\n{out}")
+print("  OK  WrelaTargets.Domains.ClockMonitor + WrelaCI.ClockMonitorTests dynamic collectAxioms clean (0 forbidden)")
+PY
+
+  # Live Tier 1 clock/epoch policy, checkpoint rollback & zero secret-leakage tests
+  run_cargo_test_env cargo test -p wrela-serve-core --test clock_monitor_tests -- --nocapture
+
+  # Live dual-target (`rv64im` + `wasm_int`) 15-scenario clock-fault matrix + paired 1,000-tick replays
+  run_cargo_test_env cargo test -p wrela-dst --test clock_replay_tests -- --nocapture
+
+  local secs=$(( $(date +%s) - t0 ))
+  record_pillar "time-monitors" "time" "ClockMonitor axioms + dual-target 1,000-tick replay" "PASS" "$secs"
+  echo "  Pillar time-monitors complete (${secs}s)"
+}
+
 # ===========================================================================
 # BOUNDED PARALLEL WORKER POOL (LPT scheduling <= JOBS slots)
 # ===========================================================================
@@ -1371,6 +1450,9 @@ if (( _POOL_COUNT > 0 )); then
   if should_run_pillar "ir-rv64-pipeline"; then
     launch_job_slots "$HEAVY_SLOTS" "ir_rv64_pipeline" run_ir_rv64_pipeline_job
   fi
+  if should_run_pillar "time-monitors"; then
+    launch_job_slots "$MED_SLOTS" "time_monitors" run_time_monitors_job
+  fi
   if should_run_pillar "baremetal-qemu"; then
     launch_job_slots "$BAREMETAL_SLOTS" "baremetal_qemu" run_baremetal_qemu_job
   fi
@@ -1420,7 +1502,7 @@ for _id in "${ALL_PILLAR_ORDER[@]}"; do
 done
 echo "  ------------------------------------------------------------------------------"
 echo "  Per-suite work totals:"
-for _sname in roundtrip core-distilled runtime targets wasm ir; do
+for _sname in roundtrip core-distilled runtime targets wasm ir time; do
   if [[ -n "${SUITE_WORK_SECS[$_sname]:-}" ]]; then
     printf "    %-15s : %ss\n" "$_sname" "${SUITE_WORK_SECS[$_sname]}"
   fi
