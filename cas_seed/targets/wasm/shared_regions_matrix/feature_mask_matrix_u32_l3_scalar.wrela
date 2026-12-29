@@ -1,0 +1,14 @@
+canonical pure feature_mask_matrix_u32(avail: Seq<BitVec<32> >[0..8], req: Seq<BitVec<32> >[0..8]) -> Seq<U8>[0..64] {
+  dom (forall(h in 0..len(avail): (avail[h] < 4294967296)) && forall(j in 0..len(req): (req[j] < 4294967296)));
+  accept iff true;
+  ensure ((len(result) == (len(avail) * len(req))) && forall(h in 0..len(avail): forall(j in 0..len(req): (result[((h * len(req)) + j)] == if(((req[j] & avail[h]) == req[j])) then(1) else(0)))));
+  tie unique;
+}
+deploy {
+  checker_version 1;
+  target wasm_shared_regions;
+  budget steps <= 1200 / 1 * n + 0 * log2(n) + 600 * n ^ 2 + 1200;
+  max_effects <= 0;
+  max_mem_bytes <= 67108864;
+  memory_mode shared_regions;
+}

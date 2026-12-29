@@ -829,6 +829,15 @@ impl WasmRunner {
                     target.isa_profile
                 )));
             }
+            Ok(
+                RegisteredTargetKind::WasmSharedRegionsScalar
+                | RegisteredTargetKind::WasmSharedRegionsSimd,
+            ) => {
+                return Err(WasmRunnerError::UnsupportedFeature(format!(
+                    "target '{}' uses shared_regions ABI and must execute via SharedRegionsRunner (private WasmRunner rejects shared imports fail-closed)",
+                    target.isa_profile
+                )));
+            }
             Err(msg) => {
                 return Err(WasmRunnerError::UnsupportedFeature(format!(
                     "cannot launch WasmRunner for unregistered or restricted target '{}': {msg}",

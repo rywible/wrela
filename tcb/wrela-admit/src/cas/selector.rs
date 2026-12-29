@@ -472,6 +472,35 @@ impl HostCapabilities {
         caps
     }
 
+    pub fn wasm_shared_regions_default() -> Self {
+        let mut caps = Self::wasm_private_default();
+        caps.supported_abis.insert("wasm_shared_regions".into());
+        caps.supported_features.insert("shared_regions".into());
+        caps.supported_memory_modes.insert("shared_regions".into());
+        caps.supported_obs_models
+            .insert("wasm_shared_regions_obs".into());
+        caps
+    }
+
+    pub fn wasm_shared_regions_simd_default() -> Self {
+        let mut caps = Self::wasm_simd_default();
+        caps.supported_abis.insert("wasm_shared_regions".into());
+        caps.supported_features.insert("shared_regions".into());
+        caps.supported_memory_modes.insert("shared_regions".into());
+        caps.supported_obs_models
+            .insert("wasm_shared_regions_obs".into());
+        caps
+    }
+
+    pub fn enable_shared_regions(&mut self) {
+        self.supported_arches.insert("wasm32".into());
+        self.supported_abis.insert("wasm_shared_regions".into());
+        self.supported_features.insert("shared_regions".into());
+        self.supported_memory_modes.insert("shared_regions".into());
+        self.supported_obs_models
+            .insert("wasm_shared_regions_obs".into());
+    }
+
     pub fn rv64_and_wasm_default() -> Self {
         let mut caps = Self::rv64_default();
         let wasm = Self::wasm_simd_default();
@@ -533,7 +562,11 @@ impl HostCapabilityProbe for HostCapabilities {
             ));
         }
         if let Some(limit) = self.max_mem_bytes {
-            let min_required_mem = target.max_mem_bytes.saturating_mul(plan.worker_min as u64);
+            let min_required_mem = if target.memory_mode == MemoryMode::SharedRegions {
+                target.max_mem_bytes
+            } else {
+                target.max_mem_bytes.saturating_mul(plan.worker_min as u64)
+            };
             if min_required_mem > limit {
                 return Err(format!(
                     "candidate aggregate min memory ({min_required_mem} bytes for {} worker(s)) exceeds host cap ({limit})",
@@ -784,6 +817,8 @@ impl SelectedCandidate {
 pub struct SelectionResult {
     pub behavior_id: BehaviorId,
     pub selected: SelectedCandidate,
+    pub requested_memory_mode: String,
+    pub memory_mode_reason: String,
     pub evaluated_count: usize,
     pub compatible_count: usize,
     pub rejected: Vec<RejectedCandidate>,
@@ -795,6 +830,18 @@ impl SelectionResult {
         JsonValue::object(vec![
             ("behavior_id", JsonValue::Str(self.behavior_id.to_hex())),
             ("selected", self.selected.to_json()),
+            (
+                "requested_memory_mode",
+                JsonValue::from(self.requested_memory_mode.as_str()),
+            ),
+            (
+                "selected_memory_mode",
+                JsonValue::from(self.selected.memory_mode.as_str()),
+            ),
+            (
+                "memory_mode_reason",
+                JsonValue::from(self.memory_mode_reason.as_str()),
+            ),
             ("evaluated_count", JsonValue::from(self.evaluated_count)),
             ("compatible_count", JsonValue::from(self.compatible_count)),
             (
@@ -968,7 +1015,9 @@ pub fn filter_index_entry(
             actual: entry.core_kernel_id,
         });
     }
-    if let Some(ref req_mode) = constraints.memory_mode {
+    if let Some(ref req_mode) = constraints.memory_mode
+        && req_mode.trim() != "auto"
+    {
         match MemoryMode::parse(req_mode) {
             Err(msg) => return Err(RejectionReason::UnsupportedMemoryMode(msg)),
             Ok(parsed) if entry.memory_mode != parsed => {

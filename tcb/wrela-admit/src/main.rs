@@ -19,8 +19,8 @@ use crate::comparator::{
     export_references_any_const_from_roots, resolve_trusted_lean_env, run_try_proof,
     sync_trusted_oleans, validate_admit_challenge_source, validate_authored_admit_challenge_source,
     validate_refute_challenge_source, validate_wasm_admit_challenge_source,
-    validate_wasm_simd_admit_challenge_source, verify_challenge_and_solution_impl,
-    verify_stdlib_module,
+    validate_wasm_shared_regions_admit_challenge_source, validate_wasm_simd_admit_challenge_source,
+    verify_challenge_and_solution_impl, verify_stdlib_module,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,14 +28,16 @@ use std::process::ExitCode;
 use std::time::Instant;
 use std::{env, fs};
 use wrela_admit::cas::{
-    AdmissionReceipt, AuthoredProvenance, CasStore, CompositionStyle, ControlStyle, CostBound,
-    ExecutionPlanId, IsaProfile, MemoryMode, NicheKey, OfficialPublisherPolicy,
-    PROOFLIB_MANIFEST_SCHEMA_KIND, ReceiptBody, ReceiptKind, ReceiptTelemetry, ReuseBucket,
-    SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SelectionConstraints, SizeBucket, SpecStdlibDepPin,
-    TargetDescriptor, TargetId, classify_rv64_niche, classify_wasm_adapter_niche,
-    classify_wasm_niche, classify_wasm_simd_niche, compute_spec_package_semantic_digest,
-    reject_path_overlapping_cas, validate_spec_package_name, validate_spec_version,
-    validate_stdlib_module_name,
+    AdmissionReceipt, AuthoredProvenance, CasStore, ComponentBinding, ComponentRole,
+    CompositionStyle, ControlStyle, CostBound, ExecutionPlanDescriptor, ExecutionPlanId,
+    ExecutionPlanMode, IsaProfile, MemoryMode, NicheKey, OfficialPublisherPolicy,
+    PROOFLIB_MANIFEST_SCHEMA_KIND, ParallelBudgetBounds, ReceiptBody, ReceiptKind,
+    ReceiptTelemetry, ReuseBucket, SPEC_STDLIB_MANIFEST_SCHEMA_KIND, SelectionConstraints,
+    SharedRegionsContract, SizeBucket, SpecStdlibDepPin, TargetDescriptor, TargetId,
+    WASM_SHARED_REGIONS_DEFAULT_PAGES, classify_rv64_niche, classify_wasm_adapter_niche,
+    classify_wasm_niche, classify_wasm_shared_regions_niche, classify_wasm_simd_niche,
+    compute_spec_package_semantic_digest, reject_path_overlapping_cas, validate_spec_package_name,
+    validate_spec_version, validate_stdlib_module_name,
 };
 use wrela_admit::elf::{
     max_program_words_for_target, read_program_file, read_program_file_for_limit,
@@ -982,6 +984,12 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
             "--min-n",
             "--rep-n",
             "--composition-style",
+            "--plan-kind",
+            "--worker-min",
+            "--worker-max",
+            "--component-receipt",
+            "--component-role",
+            "--shared-pages",
             "--prooflib-olean",
             "--prooflib-source",
             "--prooflib-digest",
@@ -1351,7 +1359,102 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
     let lib_target_mods = merged_flags(&f, "--prooflib-target-module", "--stdlib-target-module");
     let ch = f.read_str("--challenge-lean")?;
 
-    let (bin_bytes, bin_d, thm_names, art, wall_ms, niche) = if target_desc.is_wasm_simd() {
+    let (bin_bytes, bin_d, thm_names, art, wall_ms, niche) = if target_desc.is_wasm_shared_regions()
+    {
+        if authored_inputs.is_some() {
+            return Err(
+                    "authored elaboration witness admission for wasm_shared_regions is not yet enabled; submit normalized canonical source"
+                        .into(),
+                );
+        }
+        let _ = target_desc.validate_requested_plan_kind(f.get("--plan-kind"))?;
+        let wmin = f
+            .get("--worker-min")
+            .map(|s| {
+                s.parse::<u32>()
+                    .map_err(|e| format!("invalid --worker-min: {e}"))
+            })
+            .transpose()?
+            .unwrap_or(1);
+        let wmax = f
+            .get("--worker-max")
+            .map(|s| {
+                s.parse::<u32>()
+                    .map_err(|e| format!("invalid --worker-max: {e}"))
+            })
+            .transpose()?
+            .unwrap_or(4);
+        let shared_pages = f
+            .get("--shared-pages")
+            .map(|s| {
+                s.parse::<u32>()
+                    .map_err(|e| format!("invalid --shared-pages: {e}"))
+            })
+            .transpose()?
+            .unwrap_or(WASM_SHARED_REGIONS_DEFAULT_PAGES);
+        let bin_bytes = f.read_bytes("--bin")?;
+        let _ = target_desc.validate_raw_artifact(&bin_bytes)?;
+        wrela_admit::cas::validate_shared_regions_wasm_binary_pages(&bin_bytes, shared_pages)?;
+        let bin_d = sha256(&bin_bytes);
+        validate_wasm_shared_regions_admit_challenge_source(&ch, &cost)
+            .map_err(|e| e.to_string())?;
+        let t0 = Instant::now();
+        let art = verify_challenge_and_solution_impl(
+            &root,
+            &ch,
+            sol.as_deref(),
+            exp.as_deref(),
+            &mounts,
+            WASM_CHALLENGE_DEF_NAMES,
+            WASM_CHALLENGE_THEOREM_NAMES,
+            true,
+            Some(&["WrelaTargets.Isa.WasmSharedRegionsTarget.TotalCorrectWasmSharedRegionsCanon"]),
+            ChallengeCheck::WasmSharedRegionsApp {
+                beh: &verified.behavior,
+                dep,
+                raw_bytes: &bin_bytes,
+                artifact_sha256: bin_d.as_bytes(),
+                cost: &cost,
+                min_n,
+                max_n: rep_n,
+                expected_pages: shared_pages,
+                expected_min_workers: wmin,
+                expected_max_workers: wmax,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let wall_ms = t0.elapsed().as_millis() as u64;
+        if art.target_cone_id.is_empty()
+            || !wrela_admit::cas::has_required_wasm_shared_regions_target_modules(
+                &art.target_modules,
+            )
+        {
+            return Err(
+                    "wasm_shared_regions admission must bind non-empty target_cone_id covering WrelaTargets.Isa.Wasm, WasmTarget, WasmSeqTarget, WasmSimd, WasmSimdTarget, WasmSharedRegions, and WasmSharedRegionsTarget"
+                        .into(),
+                );
+        }
+        let uses_std = !lib_const_names.is_empty()
+            && export_references_any_const_from_roots(
+                &art.solution_export,
+                WASM_CHALLENGE_THEOREM_NAMES,
+                &lib_const_names,
+            );
+        let niche = classify_wasm_shared_regions_niche(
+            &bin_bytes,
+            target_desc.is_wasm_shared_regions_simd(),
+            uses_std,
+            style,
+        );
+        (
+            bin_bytes,
+            bin_d,
+            WASM_CHALLENGE_THEOREM_NAMES,
+            art,
+            wall_ms,
+            niche,
+        )
+    } else if target_desc.is_wasm_simd() {
         if authored_inputs.is_some() {
             return Err(
                 "authored elaboration witness admission for wasm_simd128 is not yet enabled; submit normalized canonical source"
@@ -1538,43 +1641,176 @@ fn cmd_admit(args: &[String]) -> Result<(), String> {
         None => (verified.source_authority, false, None),
     };
     let prooflib_deps: Vec<Digest> = std_d.into_iter().collect();
-    let receipt = AdmissionReceipt::new(
-        ReceiptBody::executable(
-            ReceiptKind::AppAdmission,
-            Some(bid),
-            Some(did),
-            target_desc,
+    let custom_plan = if target_desc.is_wasm_shared_regions() {
+        let _ = target_desc.validate_requested_plan_kind(f.get("--plan-kind"))?;
+        let wmin = f
+            .get("--worker-min")
+            .map(|s| {
+                s.parse::<u32>()
+                    .map_err(|e| format!("invalid --worker-min: {e}"))
+            })
+            .transpose()?
+            .unwrap_or(1);
+        let wmax = f
+            .get("--worker-max")
+            .map(|s| {
+                s.parse::<u32>()
+                    .map_err(|e| format!("invalid --worker-max: {e}"))
+            })
+            .transpose()?
+            .unwrap_or(4);
+        let shared_pages = f
+            .get("--shared-pages")
+            .map(|s| {
+                s.parse::<u32>()
+                    .map_err(|e| format!("invalid --shared-pages: {e}"))
+            })
+            .transpose()?
+            .unwrap_or(WASM_SHARED_REGIONS_DEFAULT_PAGES);
+        let contract = SharedRegionsContract::canonical(shared_pages);
+        contract.validate()?;
+        let max_total_work = cost.eval(rep_n).total().max(1);
+        let budget = ParallelBudgetBounds {
+            max_total_work,
+            max_span: max_total_work,
+            max_aggregate_memory_bytes: contract.shared_mem_bytes(),
+            max_total_messages: (wmax as u64).saturating_mul(2).max(1),
+            max_cross_partition_effects: 0,
+        };
+        let plan = ExecutionPlanDescriptor::shared_regions_for_target(
+            &target_desc,
             bin_d,
-            bin_bytes.len() as u64,
+            Vec::new(),
+            wmin,
+            wmax,
+            0,
             dep.max_effects,
-            kid,
-            cone_id,
-            tmods.clone(),
-            "root".into(),
-            art.verdict.sandboxed,
-            Some(verified.spec_sha256),
-            Some(sha256(&art.challenge_export)),
-            Some(sha256(&art.solution_export)),
-            sol.as_ref().map(|s| sha256(s.as_bytes())),
-            prooflib_deps,
-            cost,
-            min_n,
-            rep_n,
-            style,
-            niche,
-            art.verdict.kernels_ok as u64,
-            art.verdict.kernels_total as u64,
-            art.verdict
-                .kernel_details
-                .iter()
-                .map(|k| k.name.clone())
-                .collect(),
-            Some(source_authority.into()),
-            Some(wrela_admit::canon_roundtrip::CANON_CHECKER_VERSION),
-            authored_provenance.clone(),
-        ),
-        ReceiptTelemetry::now(wall_ms),
+            budget,
+            contract,
+        );
+        plan.validate_checked(target_desc.target_id(), bin_d, &target_desc)?;
+        Some(plan)
+    } else if let Some(pk) = f.get("--plan-kind") {
+        let mode = ExecutionPlanMode::parse(pk)?;
+        match mode {
+            ExecutionPlanMode::Serial => None,
+            ExecutionPlanMode::SplitJoin => {
+                let wmin = f
+                    .get("--worker-min")
+                    .map(|s| {
+                        s.parse::<u32>()
+                            .map_err(|e| format!("invalid --worker-min: {e}"))
+                    })
+                    .transpose()?
+                    .unwrap_or(1);
+                let wmax = f
+                    .get("--worker-max")
+                    .map(|s| {
+                        s.parse::<u32>()
+                            .map_err(|e| format!("invalid --worker-max: {e}"))
+                    })
+                    .transpose()?
+                    .unwrap_or(4);
+                let comp_rids = f.all("--component-receipt");
+                let comp_roles = f.all("--component-role");
+                if comp_rids.is_empty() {
+                    return Err(
+                        "--plan-kind split_join requires at least one --component-receipt <digest>"
+                            .into(),
+                    );
+                }
+                let mut components = Vec::with_capacity(comp_rids.len());
+                for (idx, rid_hex) in comp_rids.iter().enumerate() {
+                    let rid = Digest::from_hex(rid_hex)
+                        .map_err(|e| format!("invalid --component-receipt '{rid_hex}': {e}"))?;
+                    let role = match comp_roles.get(idx) {
+                        Some(r) => ComponentRole::parse(r)?,
+                        None => ComponentRole::Worker,
+                    };
+                    components.push(ComponentBinding {
+                        receipt_id: rid,
+                        role,
+                    });
+                }
+                let max_total_work = cost.eval(rep_n).total().saturating_mul(wmax as u64).max(1);
+                let budget = ParallelBudgetBounds {
+                    max_total_work,
+                    max_span: cost.eval(rep_n).total().max(1),
+                    max_aggregate_memory_bytes: target_desc
+                        .max_mem_bytes
+                        .saturating_mul(wmax as u64),
+                    max_total_messages: (wmax as u64).saturating_mul(4).max(1),
+                    max_cross_partition_effects: 0,
+                };
+                let plan = ExecutionPlanDescriptor::split_join_for_target(
+                    &target_desc,
+                    bin_d,
+                    components,
+                    wmin,
+                    wmax,
+                    0,
+                    dep.max_effects,
+                    budget,
+                );
+                plan.validate_checked(target_desc.target_id(), bin_d, &target_desc)?;
+                match cas
+                    .verify_execution_plan_dag(&plan, None, kid, None, Some(wmax), Some(&root))
+                    .map_err(|e| e.to_string())?
+                {
+                    Ok(_) => Some(plan),
+                    Err(reason) => {
+                        return Err(format!("split_join execution plan DAG rejected: {reason}"));
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "--plan-kind '{}' is not supported directly via cmd_admit (use serial, split_join, or target wasm_shared_regions*)",
+                    other.as_str()
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let mut receipt_body = ReceiptBody::executable(
+        ReceiptKind::AppAdmission,
+        Some(bid),
+        Some(did),
+        target_desc,
+        bin_d,
+        bin_bytes.len() as u64,
+        dep.max_effects,
+        kid,
+        cone_id,
+        tmods.clone(),
+        "root".into(),
+        art.verdict.sandboxed,
+        Some(verified.spec_sha256),
+        Some(sha256(&art.challenge_export)),
+        Some(sha256(&art.solution_export)),
+        sol.as_ref().map(|s| sha256(s.as_bytes())),
+        prooflib_deps,
+        cost,
+        min_n,
+        rep_n,
+        style,
+        niche,
+        art.verdict.kernels_ok as u64,
+        art.verdict.kernels_total as u64,
+        art.verdict
+            .kernel_details
+            .iter()
+            .map(|k| k.name.clone())
+            .collect(),
+        Some(source_authority.into()),
+        Some(wrela_admit::canon_roundtrip::CANON_CHECKER_VERSION),
+        authored_provenance.clone(),
     );
+    if let Some(plan) = custom_plan {
+        receipt_body = receipt_body.with_execution_plan(plan);
+    }
+    let receipt = AdmissionReceipt::new(receipt_body, ReceiptTelemetry::now(wall_ms));
     let mut blobs: Vec<&[u8]> = vec![
         &spec_bytes,
         &bin_bytes,
@@ -2945,7 +3181,8 @@ mod tests {
             assert!(
                 err.contains("fail-closed")
                     || err.contains("unsupported")
-                    || err.contains("unrecognized"),
+                    || err.contains("unrecognized")
+                    || err.contains("memory_mode 'private' != deploy memory_mode 'shared_regions'"),
                 "unexpected cmd_admit error for '{tag}': {err}"
             );
             assert!(

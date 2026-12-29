@@ -21,6 +21,7 @@ import WrelaCI.WasmTargetTests
 import WrelaCI.ResidentDeltaTests
 import WrelaCI.ClockMonitorTests
 import WrelaCI.ParallelPlanTests
+import WrelaCI.SharedRegionsTests
 import WrelaCore.Core.DataAndStreams
 import WrelaCore.Core.RelationsAndOwnership
 import WrelaCore.Core.HyperProbReflect
@@ -43,6 +44,8 @@ import WrelaTargets.Isa.Wasm
 import WrelaTargets.Isa.WasmSeqTarget
 import WrelaTargets.Isa.WasmSimd
 import WrelaTargets.Isa.WasmSimdTarget
+import WrelaTargets.Isa.WasmSharedRegions
+import WrelaTargets.Isa.WasmSharedRegionsTarget
 import WrelaTargets.Devices.Uart16550
 import WrelaTargets.Devices.VirtioBlk
 import WrelaTargets.Devices.Nvme
@@ -335,7 +338,20 @@ theorem wrela_all_sanity_check :
             WrelaTargets.Isa.WasmSimd.liftExecOutcome (WrelaTargets.Isa.Wasm.execModule m sc.entryName args mem fuel))) ∧
      (∀ v, v < 65536 → ∀ rest,
         WrelaTargets.Isa.WasmSeqTarget.decodeU16LE (WrelaTargets.Isa.WasmSeqTarget.encodeU16LE v ++ rest) =
-          .ok (v, rest))) :=
+          .ok (v, rest))) ∧
+    -- 20. Level 3 `shared_regions` Loader, Region Safety, Noninterference & TargetMachine
+    (WrelaCI.SharedRegionsTests.SharedRegionsSanityProp ∧
+     (∀ c : WrelaTargets.Isa.WasmSharedRegionsTarget.WasmSharedRegionsAppContract,
+        let tm := WrelaTargets.Isa.WasmSharedRegionsTarget.standardWasmSharedRegionsTargetMachine c
+        (∀ s, tm.sem.runFuel 1 s = tm.sem.step s) ∧
+        (∀ f, tm.abi.validLogicalIn f → (tm.abi.encodeIn f).isSome = true) ∧
+        (∀ r, tm.abi.validLogicalOut r → (tm.abi.encodeOut r).isSome = true) ∧
+        (∀ s, tm.abi.validLogicalState s → (tm.abi.encodeCheckpoint s).isSome = true) ∧
+        (∀ k prog inp, tm.obs.eraseObs (tm.obs.execFuelObs k prog inp) = tm.sem.execFuel k prog inp)) ∧
+     (∀ (bs : List UInt8) (m : WrelaTargets.Isa.WasmSharedRegions.SharedRegionModule),
+        WrelaTargets.Isa.WasmSharedRegions.decodeSharedRegionModule bs = .ok m →
+        (WrelaTargets.Isa.Wasm.decodeModule bs).isOk = false ∧
+        (WrelaTargets.Isa.WasmSimd.decodeSimdModule bs).isOk = false)) :=
   ⟨ WrelaCore.Isa.Rv64.decode_encode
   , WrelaCore.Semantics.evalPredBool_eq_true_iff
   , WrelaCore.Constitution.wrelaDefaults_core_enforced
@@ -393,6 +409,9 @@ theorem wrela_all_sanity_check :
     , WrelaTargets.Isa.WasmSimdTarget.standardWasmSimdTargetMachine_laws
     , WrelaTargets.Isa.WasmSimdTarget.wasmSimd_conservative_over_scalar
     , WrelaTargets.Isa.WasmSeqTarget.decodeU16LE_encodeU16LE ⟩
+  , ⟨ WrelaCI.SharedRegionsTests.shared_regions_sanity_check
+    , WrelaTargets.Isa.WasmSharedRegionsTarget.standardWasmSharedRegionsTargetMachine_laws
+    , WrelaTargets.Isa.WasmSharedRegionsTarget.private_profiles_refuse_shared_regions_binary ⟩
   ⟩
 
 /-- Dedicated `wasm_int` sanity theorem bundling Tier 0B Wasm laws for `#print axioms`. -/
@@ -614,6 +633,28 @@ theorem wasm_simd_sanity_check :
   , WrelaTargets.Isa.WasmSimd.simd_cost_monotone
   , WrelaTargets.Isa.WasmSimd.simd_cost_add_assoc
   , WrelaTargets.Isa.WasmSimd.simd_cost_zero_left
+  ⟩
+
+/-- Dedicated Level 3 `shared_regions` sanity theorem bundling Tier 0B loader/validator,
+    private-profile preservation, byte-level access safety, noninterference, fine-grained +
+    coarse-grained schedule independence, private-copy & matrix join equivalence, lifecycle
+    fencing/scrub, and `TargetMachine` laws for `#print axioms`. -/
+theorem wasm_shared_regions_sanity_check :
+    WrelaCI.SharedRegionsTests.SharedRegionsSanityProp ∧
+    (∀ c : WrelaTargets.Isa.WasmSharedRegionsTarget.WasmSharedRegionsAppContract,
+      let tm := WrelaTargets.Isa.WasmSharedRegionsTarget.standardWasmSharedRegionsTargetMachine c
+      (∀ s, tm.sem.runFuel 1 s = tm.sem.step s) ∧
+      (∀ f, tm.abi.validLogicalIn f → (tm.abi.encodeIn f).isSome = true) ∧
+      (∀ r, tm.abi.validLogicalOut r → (tm.abi.encodeOut r).isSome = true) ∧
+      (∀ s, tm.abi.validLogicalState s → (tm.abi.encodeCheckpoint s).isSome = true) ∧
+      (∀ k prog inp, tm.obs.eraseObs (tm.obs.execFuelObs k prog inp) = tm.sem.execFuel k prog inp)) ∧
+    (∀ (bs : List UInt8) (m : WrelaTargets.Isa.WasmSharedRegions.SharedRegionModule),
+      WrelaTargets.Isa.WasmSharedRegions.decodeSharedRegionModule bs = .ok m →
+      (WrelaTargets.Isa.Wasm.decodeModule bs).isOk = false ∧
+      (WrelaTargets.Isa.WasmSimd.decodeSimdModule bs).isOk = false) :=
+  ⟨ WrelaCI.SharedRegionsTests.shared_regions_sanity_check
+  , WrelaTargets.Isa.WasmSharedRegionsTarget.standardWasmSharedRegionsTargetMachine_laws
+  , WrelaTargets.Isa.WasmSharedRegionsTarget.private_profiles_refuse_shared_regions_binary
   ⟩
 
 end WrelaCI.All

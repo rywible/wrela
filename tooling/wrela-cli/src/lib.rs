@@ -1229,6 +1229,12 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
             "--solution-lean",
             "--solution-export",
             "--composition-style",
+            "--plan-kind",
+            "--worker-min",
+            "--worker-max",
+            "--component-receipt",
+            "--component-role",
+            "--shared-pages",
             "--prooflib",
             "--stdlib",
             "--cas",
@@ -1663,6 +1669,30 @@ pub fn admit_internal(args: &[String], quiet: bool) -> Result<AdmitResult, Strin
         admit_args.push("--target".to_string());
         admit_args.push(t.to_string());
     }
+    if let Some(pk) = f.flag_str("--plan-kind") {
+        admit_args.push("--plan-kind".to_string());
+        admit_args.push(pk.to_string());
+    }
+    if let Some(wm) = f.flag_str("--worker-min") {
+        admit_args.push("--worker-min".to_string());
+        admit_args.push(wm.to_string());
+    }
+    if let Some(wx) = f.flag_str("--worker-max") {
+        admit_args.push("--worker-max".to_string());
+        admit_args.push(wx.to_string());
+    }
+    if let Some(sp) = f.flag_str("--shared-pages") {
+        admit_args.push("--shared-pages".to_string());
+        admit_args.push(sp.to_string());
+    }
+    for cr in f.flag_strs("--component-receipt") {
+        admit_args.push("--component-receipt".to_string());
+        admit_args.push(cr.clone());
+    }
+    for role in f.flag_strs("--component-role") {
+        admit_args.push("--component-role".to_string());
+        admit_args.push(role.clone());
+    }
     if allow_zkr {
         admit_args.push("--allow-zkr".to_string());
     }
@@ -1945,7 +1975,7 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
             "--cas",
             "--root",
         ],
-        &["--json"],
+        &["--no-shared-regions", "--no-simd128", "--json"],
     )?;
     f.ensure_no_positionals("select")?;
     let root = resolve_repo_root(f.flag_str("--root"));
@@ -2017,19 +2047,41 @@ fn cmd_select(args: &[String]) -> Result<(), String> {
         );
     }
 
+    let host_caps = if f.flag_bool("--no-shared-regions") || f.flag_bool("--no-simd128") {
+        let mut caps = wrela_admit::cas::HostCapabilities::rv64_and_wasm_default();
+        if !f.flag_bool("--no-shared-regions") {
+            caps.enable_shared_regions();
+        }
+        if f.flag_bool("--no-simd128") {
+            caps.supported_features.remove("simd128");
+            caps.supported_obs_models.remove("wasm_simd_step_obs");
+        }
+        Some(caps)
+    } else {
+        None
+    };
     let sel = cas
-        .select_candidate(behavior_id, &constraints, None, kernel_id, Some(&root))
+        .select_candidate(
+            behavior_id,
+            &constraints,
+            host_caps
+                .as_ref()
+                .map(|c| c as &dyn wrela_admit::cas::HostCapabilityProbe),
+            kernel_id,
+            Some(&root),
+        )
         .map_err(|e| e.to_string())?;
     if f.flag_bool("--json") {
         println!("{}", sel.to_json().to_pretty_string());
     } else {
         println!(
-            "Selected receipt {} for behavior {} (target={}/{}, mode={}, plan={}, evaluated={}, compatible={}, rejected={}, {}us)",
+            "Selected receipt {} for behavior {} (target={}/{}, mode={} [requested={}], plan={}, evaluated={}, compatible={}, rejected={}, {}us)",
             sel.selected.receipt_id,
             sel.behavior_id,
             sel.selected.isa_profile,
             sel.selected.mem_profile,
             sel.selected.memory_mode,
+            sel.requested_memory_mode,
             sel.selected.execution_plan_id,
             sel.evaluated_count,
             sel.compatible_count,

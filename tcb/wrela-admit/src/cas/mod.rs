@@ -2063,6 +2063,19 @@ impl CasStore {
                     .into(),
             });
         }
+        if matches!(
+            target_kind,
+            RegisteredTargetKind::WasmSharedRegionsScalar
+                | RegisteredTargetKind::WasmSharedRegionsSimd
+        ) && (r.body.target_cone_id.is_empty()
+            || !has_required_wasm_shared_regions_target_modules(&r.body.target_modules))
+        {
+            return Err(CasError::CorruptReceipt {
+                path: self.receipt_path(rid),
+                reason: "wasm_shared_regions receipt missing required WrelaTargets.Isa.WasmSharedRegions / WasmSharedRegionsTarget target_cone_id"
+                    .into(),
+            });
+        }
 
         if let Err(reason) = filter_index_entry(&actual_entry, constraints, kid) {
             return Ok(Err(reason));
@@ -2096,7 +2109,10 @@ impl CasStore {
                     })?;
                 VerifiedPayload::Rv64 { profile, words }
             }
-            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
+            RegisteredTargetKind::WasmPrivate
+            | RegisteredTargetKind::WasmSimdPrivate
+            | RegisteredTargetKind::WasmSharedRegionsScalar
+            | RegisteredTargetKind::WasmSharedRegionsSimd => {
                 let _ = td
                     .validate_raw_artifact(&artifact_bytes)
                     .map_err(|reason| CasError::CorruptReceipt {
@@ -2182,9 +2198,13 @@ impl CasStore {
         // with explicit structured rejection reasons.
         let global_rejection: Option<RejectionReason> =
             if let Some(ref mm) = constraints.memory_mode {
-                MemoryMode::parse(mm)
-                    .err()
-                    .map(RejectionReason::UnsupportedMemoryMode)
+                if mm.trim() == "auto" {
+                    None
+                } else {
+                    MemoryMode::parse(mm)
+                        .err()
+                        .map(RejectionReason::UnsupportedMemoryMode)
+                }
             } else if let Some(ref pk) = constraints.execution_plan_kind
                 && ExecutionPlanMode::parse(pk).is_err()
             {
@@ -2293,9 +2313,40 @@ impl CasStore {
                         record_digest,
                         lineage_len,
                     };
+                    let requested_memory_mode = constraints
+                        .memory_mode
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("auto")
+                        .to_string();
+                    let memory_mode_reason = if requested_memory_mode == "auto" {
+                        let shared_rejected = rejected.iter().any(|r| {
+                            matches!(
+                                r.reason,
+                                RejectionReason::HostCapabilityRejected(ref m)
+                                    if m.contains("shared_regions")
+                            )
+                        });
+                        if selected.memory_mode == MemoryMode::Private && shared_rejected {
+                            "selected verified private candidate (shared_regions unsupported by host)".into()
+                        } else {
+                            format!(
+                                "selected verified '{}' candidate under auto policy",
+                                selected.memory_mode.as_str()
+                            )
+                        }
+                    } else {
+                        format!(
+                            "matched explicit memory_mode '{}'",
+                            selected.memory_mode.as_str()
+                        )
+                    };
                     let sel_res = SelectionResult {
                         behavior_id: bid,
                         selected,
+                        requested_memory_mode,
+                        memory_mode_reason,
                         evaluated_count,
                         compatible_count: total_filter_passed.saturating_sub(extra_rejected),
                         rejected,
@@ -2445,7 +2496,12 @@ impl CasStore {
             Ok(v) => v,
             Err(msg) => return Ok(Err(RejectionReason::UnsupportedExecutionPlan(msg))),
         };
-        if let Err(msg) = budget.validate(plan.resource_limits.max_mem_bytes, plan.worker_min) {
+        let min_mem_workers = if mode == ExecutionPlanMode::SharedRegions {
+            1
+        } else {
+            plan.worker_min
+        };
+        if let Err(msg) = budget.validate(plan.resource_limits.max_mem_bytes, min_mem_workers) {
             return Ok(Err(RejectionReason::ParallelBudgetExceeded(msg)));
         }
 
@@ -2465,7 +2521,15 @@ impl CasStore {
         }
 
         let mut components = Vec::with_capacity(plan.component_roles.len());
-        let mut max_comp_mem: u64 = 0;
+        let mut max_comp_mem: u64 = if mode == ExecutionPlanMode::SharedRegions {
+            plan.shared_regions
+                .as_ref()
+                .map_or(plan.resource_limits.max_mem_bytes, |sr| {
+                    sr.shared_mem_bytes()
+                })
+        } else {
+            0
+        };
 
         for binding in &plan.component_roles {
             let comp = match self.verify_component_receipt_recursive(
@@ -2485,18 +2549,27 @@ impl CasStore {
         }
 
         // Enforce aggregate memory bound across the active worker pool (not just per-worker!).
+        // Level 3 shared_regions allocates ONE shared backing (1x), not Wx private replicas.
         let effective_workers = match host_workers {
             Some(avail) => avail.clamp(plan.worker_min, plan.worker_max),
             None => plan.worker_min,
         };
-        let min_agg_mem = max_comp_mem.saturating_mul(plan.worker_min as u64);
+        let min_agg_mem = if mode == ExecutionPlanMode::SharedRegions {
+            max_comp_mem
+        } else {
+            max_comp_mem.saturating_mul(plan.worker_min as u64)
+        };
         if min_agg_mem > budget.max_aggregate_memory_bytes {
             return Ok(Err(RejectionReason::ParallelBudgetExceeded(format!(
                 "minimum aggregate worker memory ({min_agg_mem} bytes for {} workers) exceeds plan max_aggregate_memory_bytes ({})",
                 plan.worker_min, budget.max_aggregate_memory_bytes
             ))));
         }
-        let eff_agg_mem = max_comp_mem.saturating_mul(effective_workers as u64);
+        let eff_agg_mem = if mode == ExecutionPlanMode::SharedRegions {
+            max_comp_mem
+        } else {
+            max_comp_mem.saturating_mul(effective_workers as u64)
+        };
         if eff_agg_mem > budget.max_aggregate_memory_bytes {
             return Ok(Err(RejectionReason::ParallelBudgetExceeded(format!(
                 "aggregate worker memory ({eff_agg_mem} bytes for {effective_workers} workers) exceeds plan max_aggregate_memory_bytes ({})",
@@ -2559,12 +2632,6 @@ impl CasStore {
                 expected: kid,
                 actual: receipt.body.core_kernel_id,
             }));
-        }
-        if receipt.body.memory_mode != MemoryMode::Private {
-            return Ok(Err(RejectionReason::UnsupportedMemoryMode(format!(
-                "component receipt {comp_rid} uses unsupported memory_mode '{}'",
-                receipt.body.memory_mode
-            ))));
         }
 
         self.verify_receipt_canonical_copy(&receipt)?;
@@ -2662,6 +2729,20 @@ impl CasStore {
                         .into(),
             }));
         }
+        if matches!(
+            target_kind,
+            RegisteredTargetKind::WasmSharedRegionsScalar
+                | RegisteredTargetKind::WasmSharedRegionsSimd
+        ) && (receipt.body.target_cone_id.is_empty()
+            || !has_required_wasm_shared_regions_target_modules(&receipt.body.target_modules))
+        {
+            return Ok(Err(RejectionReason::IncompatibleComponentReceipt {
+                receipt_id: comp_rid,
+                reason:
+                    "wasm_shared_regions component receipt missing required WasmSharedRegionsTarget target_cone_id"
+                        .into(),
+            }));
+        }
 
         if let Some(probe) = host_probe
             && let Err(msg) = probe.check_candidate(&td, &ep, &receipt.body)
@@ -2713,7 +2794,10 @@ impl CasStore {
                     })?;
                 VerifiedPayload::Rv64 { profile, words }
             }
-            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
+            RegisteredTargetKind::WasmPrivate
+            | RegisteredTargetKind::WasmSimdPrivate
+            | RegisteredTargetKind::WasmSharedRegionsScalar
+            | RegisteredTargetKind::WasmSharedRegionsSimd => {
                 let _ = td
                     .validate_raw_artifact(&artifact_bytes)
                     .map_err(|reason| CasError::CorruptReceipt {

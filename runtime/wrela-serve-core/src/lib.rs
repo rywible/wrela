@@ -10,6 +10,7 @@ pub mod parallel;
 pub mod resident;
 pub mod resident_runner;
 pub mod secret;
+pub mod shared_regions;
 pub mod sidecar;
 pub mod wasm_runner;
 
@@ -77,6 +78,15 @@ pub use parallel::{
 pub use secret::{
     OpaqueSecretBlob, PUBLIC_OUT_BASE, PublicOutSlice, REDACTED_SECRET_MARKER, SECRET_STATE_BASE,
     SecretMask, ServeRunRegions, parse_secret_fields_csv, secret_state_path,
+};
+pub use shared_regions::{
+    CheckedByteRegion, CheckedMatrixSharedLayout, CheckedWorkerSlice,
+    EXPECTED_NODE_VERSION_DEFAULT, ForcedCancelReport, MemoryModePolicy, PINNED_L3_DRIVER_JS,
+    PINNED_L3_WORKER_JS, SHARED_REGIONS_DEFAULT_TIMEOUT, SHARED_REGIONS_PAGE_SIZE,
+    SHARED_REGIONS_SANDBOX_POLICY_LABEL, SharedRegionsError, SharedRegionsLaunchConfig,
+    SharedRegionsRunReport, SharedRegionsRunner, build_node_shared_regions_seccomp_bpf,
+    compute_checked_matrix_layout, local_shared_regions_engine_available, pinned_driver_sha256,
+    pinned_worker_sha256,
 };
 pub use sidecar::{
     ChannelSidecarSink, MAX_SIDECAR_FRAME_BYTES, NonBlockingStreamSink, NonBlockingTcpSink,

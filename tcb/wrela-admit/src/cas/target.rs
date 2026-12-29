@@ -31,21 +31,28 @@ pub const WASM_OBS_MODEL: &str = "wasm_step_obs";
 pub const WASM_COST_MODEL: &str = "wasm_5axis_cost";
 pub const WASM_SIMD_OBS_MODEL: &str = "wasm_simd_step_obs";
 pub const WASM_SIMD_COST_MODEL: &str = "wasm_simd_6axis_cost";
+pub const WASM_SHARED_REGIONS_OBS_MODEL: &str = "wasm_shared_regions_obs";
+pub const WASM_SHARED_REGIONS_COST_MODEL: &str = "wasm_shared_regions_6axis_cost";
 pub const WASM_ADAPTER_OBS_MODEL: &str = "wasm_adapter_transport";
 pub const WASM_ADAPTER_COST_MODEL: &str = "wasm_adapter_fixed";
 pub const WASM_STANDARD_MAX_CODE_BYTES: u64 = 1_048_576;
 pub const WASM_STANDARD_MEM_BYTES: u64 = 36 * 65_536;
+pub const WASM_SHARED_REGIONS_DEFAULT_PAGES: u32 = 1024;
+pub const WASM_SHARED_REGIONS_MAX_PAGES: u32 = 1200;
+pub const WASM_SHARED_REGIONS_MEM_BYTES: u64 = (WASM_SHARED_REGIONS_DEFAULT_PAGES as u64) * 65_536;
 pub const WASM_ADAPTER_MAX_CODE_BYTES: u64 = 65_536;
 pub const WASM_BINARY_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 pub const EXEC_PLAN_KIND_SERIAL: &str = "serial";
 pub const EXEC_PLAN_KIND_INDEPENDENT: &str = "independent";
 pub const EXEC_PLAN_KIND_PARTITIONED: &str = "partitioned";
 pub const EXEC_PLAN_KIND_SPLIT_JOIN: &str = "split_join";
+pub const EXEC_PLAN_KIND_SHARED_REGIONS: &str = "shared_regions";
 pub const SUPPORTED_EXEC_PLAN_KINDS: &[&str] = &[
     EXEC_PLAN_KIND_SERIAL,
     EXEC_PLAN_KIND_INDEPENDENT,
     EXEC_PLAN_KIND_PARTITIONED,
     EXEC_PLAN_KIND_SPLIT_JOIN,
+    EXEC_PLAN_KIND_SHARED_REGIONS,
 ];
 
 pub const REGISTERED_TARGET_NAMES: &[&str] = &[
@@ -57,6 +64,8 @@ pub const REGISTERED_TARGET_NAMES: &[&str] = &[
     "rv64im_bulk_64m",
     "wasm_int",
     "wasm_simd128",
+    "wasm_shared_regions",
+    "wasm_shared_regions_simd128",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +73,8 @@ pub enum RegisteredTargetKind {
     Rv64(Rv64ElfProfile),
     WasmPrivate,
     WasmSimdPrivate,
+    WasmSharedRegionsScalar,
+    WasmSharedRegionsSimd,
 }
 
 macro_rules! impl_cas_id {
@@ -106,29 +117,29 @@ macro_rules! impl_cas_id {
 impl_cas_id!(TargetId);
 impl_cas_id!(ExecutionPlanId);
 
-/// Permitted runtime memory contract. Only `Private` (`"private"`) is supported;
-/// any other value (including `"shared_regions"`) is rejected fail-closed.
+/// Permitted runtime memory contract (`"private"` or checked Level 3 `"shared_regions"`).
+/// Any unrecognized mode is rejected fail-closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum MemoryMode {
     #[default]
     Private,
+    SharedRegions,
 }
 
 impl MemoryMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Private => "private",
+            Self::SharedRegions => "shared_regions",
         }
     }
 
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim() {
             "private" => Ok(Self::Private),
-            "shared_regions" => Err(
-                "memory_mode 'shared_regions' is unsupported and rejected fail-closed (only 'private' is permitted)".into(),
-            ),
+            "shared_regions" => Ok(Self::SharedRegions),
             other => Err(format!(
-                "unsupported memory_mode '{other}' (only 'private' is permitted)"
+                "unsupported memory_mode '{other}' (expected 'private' or 'shared_regions')"
             )),
         }
     }
@@ -136,9 +147,7 @@ impl MemoryMode {
     pub fn from_canon(mode: CanonMemoryMode) -> Result<Self, String> {
         match mode {
             CanonMemoryMode::Private => Ok(Self::Private),
-            CanonMemoryMode::SharedRegions => Err(
-                "memory_mode 'shared_regions' is unsupported and rejected fail-closed (only 'private' is permitted)".into(),
-            ),
+            CanonMemoryMode::SharedRegions => Ok(Self::SharedRegions),
         }
     }
 }
@@ -282,6 +291,32 @@ impl TargetDescriptor {
                 obs_model: WASM_SIMD_OBS_MODEL.into(),
                 cost_model: WASM_SIMD_COST_MODEL.into(),
             },
+            "wasm_shared_regions" => Self {
+                target_arch: "wasm32".into(),
+                isa_profile: "wasm_shared_regions".into(),
+                mem_profile: "wasm_shared_64m".into(),
+                artifact_format: ARTIFACT_FORMAT_WASM_MODULE_BYTES.into(),
+                guest_abi: "wasm_shared_regions".into(),
+                memory_mode: MemoryMode::SharedRegions,
+                max_code_bytes: WASM_STANDARD_MAX_CODE_BYTES,
+                max_mem_bytes: WASM_SHARED_REGIONS_MEM_BYTES,
+                required_engine_features: vec!["shared_regions".into()],
+                obs_model: WASM_SHARED_REGIONS_OBS_MODEL.into(),
+                cost_model: WASM_SHARED_REGIONS_COST_MODEL.into(),
+            },
+            "wasm_shared_regions_simd128" => Self {
+                target_arch: "wasm32".into(),
+                isa_profile: "wasm_shared_regions_simd128".into(),
+                mem_profile: "wasm_shared_64m".into(),
+                artifact_format: ARTIFACT_FORMAT_WASM_MODULE_BYTES.into(),
+                guest_abi: "wasm_shared_regions".into(),
+                memory_mode: MemoryMode::SharedRegions,
+                max_code_bytes: WASM_STANDARD_MAX_CODE_BYTES,
+                max_mem_bytes: WASM_SHARED_REGIONS_MEM_BYTES,
+                required_engine_features: vec!["shared_regions".into(), "simd128".into()],
+                obs_model: WASM_SHARED_REGIONS_OBS_MODEL.into(),
+                cost_model: WASM_SHARED_REGIONS_COST_MODEL.into(),
+            },
             "wasm_frame_adapter" => {
                 return Err(
                     "target 'wasm_frame_adapter' is a restricted host adapter profile and cannot be requested by applications (fail-closed)".into(),
@@ -311,6 +346,14 @@ impl TargetDescriptor {
         Self::for_registered_target("wasm_simd128").unwrap()
     }
 
+    pub fn wasm_shared_regions_default() -> Self {
+        Self::for_registered_target("wasm_shared_regions").unwrap()
+    }
+
+    pub fn wasm_shared_regions_simd128_default() -> Self {
+        Self::for_registered_target("wasm_shared_regions_simd128").unwrap()
+    }
+
     /// Restricted fixed host frame-adapter profile (`wasm_frame_adapter`).
     /// Strictly separated from application targets: NEVER accepted by
     /// `for_registered_target`, `validate_registered_target`, or `AppAdmission`.
@@ -336,6 +379,41 @@ impl TargetDescriptor {
 
     pub fn is_wasm_simd(&self) -> bool {
         self.is_wasm() && self.isa_profile == "wasm_simd128"
+    }
+
+    pub fn is_wasm_shared_regions(&self) -> bool {
+        self.is_wasm()
+            && self.memory_mode == MemoryMode::SharedRegions
+            && (self.isa_profile == "wasm_shared_regions"
+                || self.isa_profile == "wasm_shared_regions_simd128")
+    }
+
+    pub fn is_wasm_shared_regions_simd(&self) -> bool {
+        self.is_wasm()
+            && self.memory_mode == MemoryMode::SharedRegions
+            && self.isa_profile == "wasm_shared_regions_simd128"
+    }
+
+    /// Validates an optional CLI `--plan-kind` argument against this target descriptor.
+    /// Level 3 `shared_regions` targets MUST use `shared_regions` (rejecting any explicit
+    /// conflicting `--plan-kind` such as `serial`, `split_join`, `independent`, or `partitioned`
+    /// fail-closed).
+    pub fn validate_requested_plan_kind(
+        &self,
+        plan_kind: Option<&str>,
+    ) -> Result<Option<ExecutionPlanMode>, String> {
+        let Some(raw) = plan_kind else {
+            return Ok(None);
+        };
+        let mode = ExecutionPlanMode::parse(raw)?;
+        if self.is_wasm_shared_regions() && mode != ExecutionPlanMode::SharedRegions {
+            return Err(format!(
+                "target '{}' requires execution plan kind 'shared_regions'; explicit --plan-kind '{}' is forbidden (fail-closed)",
+                self.isa_profile,
+                mode.as_str()
+            ));
+        }
+        Ok(Some(mode))
     }
 
     pub fn is_wasm_adapter(&self) -> bool {
@@ -385,6 +463,12 @@ impl TargetDescriptor {
                 if name == "wasm_simd128" {
                     return Ok(RegisteredTargetKind::WasmSimdPrivate);
                 }
+                if name == "wasm_shared_regions" {
+                    return Ok(RegisteredTargetKind::WasmSharedRegionsScalar);
+                }
+                if name == "wasm_shared_regions_simd128" {
+                    return Ok(RegisteredTargetKind::WasmSharedRegionsSimd);
+                }
                 return Rv64ElfProfile::from_target(name)
                     .map(RegisteredTargetKind::Rv64)
                     .map_err(|e| e.to_string());
@@ -405,12 +489,13 @@ impl TargetDescriptor {
     pub fn validate_registered(&self) -> Result<Rv64ElfProfile, String> {
         match self.validate_registered_target()? {
             RegisteredTargetKind::Rv64(profile) => Ok(profile),
-            RegisteredTargetKind::WasmPrivate | RegisteredTargetKind::WasmSimdPrivate => {
-                Err(format!(
-                    "target descriptor '{}' is wasm32, not an RV64 ELF profile",
-                    self.isa_profile
-                ))
-            }
+            RegisteredTargetKind::WasmPrivate
+            | RegisteredTargetKind::WasmSimdPrivate
+            | RegisteredTargetKind::WasmSharedRegionsScalar
+            | RegisteredTargetKind::WasmSharedRegionsSimd => Err(format!(
+                "target descriptor '{}' is wasm32, not an RV64 ELF profile",
+                self.isa_profile
+            )),
         }
     }
 
@@ -511,6 +596,36 @@ impl TargetDescriptor {
                             .into(),
                     );
                 }
+                validate_private_wasm_binary_sections(raw_bytes)?;
+                Ok((None, Vec::new()))
+            }
+            RegisteredTargetKind::WasmSharedRegionsScalar
+            | RegisteredTargetKind::WasmSharedRegionsSimd => {
+                if self.artifact_format != ARTIFACT_FORMAT_WASM_MODULE_BYTES {
+                    return Err(format!(
+                        "unsupported artifact_format '{}' for Wasm shared_regions target",
+                        self.artifact_format
+                    ));
+                }
+                if raw_bytes.is_empty() || (raw_bytes.len() as u64) > self.max_code_bytes {
+                    return Err(format!(
+                        "Wasm shared_regions artifact length ({} bytes) outside 1..={}",
+                        raw_bytes.len(),
+                        self.max_code_bytes
+                    ));
+                }
+                if raw_bytes.len() < WASM_BINARY_HEADER.len()
+                    || raw_bytes[..WASM_BINARY_HEADER.len()] != WASM_BINARY_HEADER
+                {
+                    return Err(
+                        "invalid Wasm shared_regions artifact: missing canonical \\0asm version-1 binary header"
+                            .into(),
+                    );
+                }
+                let allow_simd = self.is_wasm_shared_regions_simd();
+                let _ = validate_shared_regions_wasm_binary_sections_for_profile(
+                    raw_bytes, allow_simd,
+                )?;
                 Ok((None, Vec::new()))
             }
         }
@@ -628,6 +743,7 @@ pub enum ExecutionPlanMode {
     Independent,
     Partitioned,
     SplitJoin,
+    SharedRegions,
 }
 
 impl ExecutionPlanMode {
@@ -637,6 +753,7 @@ impl ExecutionPlanMode {
             Self::Independent => EXEC_PLAN_KIND_INDEPENDENT,
             Self::Partitioned => EXEC_PLAN_KIND_PARTITIONED,
             Self::SplitJoin => EXEC_PLAN_KIND_SPLIT_JOIN,
+            Self::SharedRegions => EXEC_PLAN_KIND_SHARED_REGIONS,
         }
     }
 
@@ -646,6 +763,7 @@ impl ExecutionPlanMode {
             EXEC_PLAN_KIND_INDEPENDENT => Ok(Self::Independent),
             EXEC_PLAN_KIND_PARTITIONED => Ok(Self::Partitioned),
             EXEC_PLAN_KIND_SPLIT_JOIN => Ok(Self::SplitJoin),
+            EXEC_PLAN_KIND_SHARED_REGIONS => Ok(Self::SharedRegions),
             other => Err(format!(
                 "unsupported execution plan kind '{other}' (supported kinds: {})",
                 SUPPORTED_EXEC_PLAN_KINDS.join(", ")
@@ -902,13 +1020,152 @@ impl PartitionedContract {
     }
 }
 
+/// Checked Level 3 `shared_regions` execution contract bound into `ExecutionPlanId`.
+///
+/// Enforces:
+/// - Strictly ONE designated shared memory import (`"env"."memory"`, `min == max == shared_pages`),
+/// - Fixed host-supplied scalar worker entry (`"run_slice"` with exact 7-`i32` arity),
+/// - Checked region layout function (`"matrix_balanced_host_partition"`),
+/// - Ordered gather, one frozen input backing, disjoint per-worker output/scratch regions,
+///   full zero-scrub on retire, and zero guest atomic instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SharedRegionsContract {
+    pub shared_import_module: String,
+    pub shared_import_field: String,
+    pub shared_pages: u32,
+    pub entry_name: String,
+    pub entry_arity: u32,
+    pub layout_fn: String,
+    pub ordered_gather: bool,
+    pub one_frozen_input_backing: bool,
+    pub disjoint_output_scratch: bool,
+    pub scrub_on_retire: bool,
+    pub forbid_guest_atomics: bool,
+}
+
+impl SharedRegionsContract {
+    pub fn canonical(shared_pages: u32) -> Self {
+        Self {
+            shared_import_module: "env".into(),
+            shared_import_field: "memory".into(),
+            shared_pages,
+            entry_name: "run_slice".into(),
+            entry_arity: 7,
+            layout_fn: "matrix_balanced_host_partition".into(),
+            ordered_gather: true,
+            one_frozen_input_backing: true,
+            disjoint_output_scratch: true,
+            scrub_on_retire: true,
+            forbid_guest_atomics: true,
+        }
+    }
+
+    pub fn shared_mem_bytes(&self) -> u64 {
+        (self.shared_pages as u64).saturating_mul(65_536)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.shared_import_module != "env" || self.shared_import_field != "memory" {
+            return Err(format!(
+                "shared_regions contract allows only 'env.memory' shared import, got '{}.{}'",
+                self.shared_import_module, self.shared_import_field
+            ));
+        }
+        if self.shared_pages < 1 || self.shared_pages > WASM_SHARED_REGIONS_MAX_PAGES {
+            return Err(format!(
+                "shared_regions contract shared_pages ({}) outside 1..={WASM_SHARED_REGIONS_MAX_PAGES}",
+                self.shared_pages
+            ));
+        }
+        if self.entry_name != "run_slice" || self.entry_arity != 7 {
+            return Err(format!(
+                "shared_regions contract requires entry 'run_slice' with arity 7, got '{}'/{}",
+                self.entry_name, self.entry_arity
+            ));
+        }
+        if self.layout_fn != "matrix_balanced_host_partition" {
+            return Err(format!(
+                "shared_regions contract unsupported layout_fn '{}' (expected 'matrix_balanced_host_partition')",
+                self.layout_fn
+            ));
+        }
+        if !self.ordered_gather {
+            return Err("shared_regions contract requires ordered_gather == true".into());
+        }
+        if !self.one_frozen_input_backing {
+            return Err("shared_regions contract requires one_frozen_input_backing == true".into());
+        }
+        if !self.disjoint_output_scratch {
+            return Err("shared_regions contract requires disjoint_output_scratch == true".into());
+        }
+        if !self.scrub_on_retire {
+            return Err("shared_regions contract requires scrub_on_retire == true".into());
+        }
+        if !self.forbid_guest_atomics {
+            return Err("shared_regions contract requires forbid_guest_atomics == true".into());
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object(vec![
+            (
+                "shared_import_module",
+                JsonValue::from(self.shared_import_module.as_str()),
+            ),
+            (
+                "shared_import_field",
+                JsonValue::from(self.shared_import_field.as_str()),
+            ),
+            ("shared_pages", JsonValue::Uint(self.shared_pages as u64)),
+            ("entry_name", JsonValue::from(self.entry_name.as_str())),
+            ("entry_arity", JsonValue::Uint(self.entry_arity as u64)),
+            ("layout_fn", JsonValue::from(self.layout_fn.as_str())),
+            ("ordered_gather", JsonValue::Bool(self.ordered_gather)),
+            (
+                "one_frozen_input_backing",
+                JsonValue::Bool(self.one_frozen_input_backing),
+            ),
+            (
+                "disjoint_output_scratch",
+                JsonValue::Bool(self.disjoint_output_scratch),
+            ),
+            ("scrub_on_retire", JsonValue::Bool(self.scrub_on_retire)),
+            (
+                "forbid_guest_atomics",
+                JsonValue::Bool(self.forbid_guest_atomics),
+            ),
+        ])
+    }
+
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        let shared_pages = u32::try_from(v.req_u64("shared_pages")?)
+            .map_err(|_| "shared_pages overflow".to_string())?;
+        let entry_arity = u32::try_from(v.req_u64("entry_arity")?)
+            .map_err(|_| "entry_arity overflow".to_string())?;
+        Ok(Self {
+            shared_import_module: v.req_str("shared_import_module")?.into(),
+            shared_import_field: v.req_str("shared_import_field")?.into(),
+            shared_pages,
+            entry_name: v.req_str("entry_name")?.into(),
+            entry_arity,
+            layout_fn: v.req_str("layout_fn")?.into(),
+            ordered_gather: v.req_bool("ordered_gather")?,
+            one_frozen_input_backing: v.req_bool("one_frozen_input_backing")?,
+            disjoint_output_scratch: v.req_bool("disjoint_output_scratch")?,
+            scrub_on_retire: v.req_bool("scrub_on_retire")?,
+            forbid_guest_atomics: v.req_bool("forbid_guest_atomics")?,
+        })
+    }
+}
+
 /// Canonical execution plan contract bound into every executable receipt via `ExecutionPlanId`.
 ///
 /// Supports the strict `"serial"` base case (default, `worker_range == (1, 1)`,
-/// `component_receipts == []`, zero self-reference) as well as checked composite parallel
-/// DAG plans (`"independent"`, `"partitioned"`, `"split_join"`). Unknown plan kinds,
-/// missing or unverified component receipts, cycles, violated aggregate bounds, or
-/// substituted plans are rejected fail-closed.
+/// `component_receipts == []`, zero self-reference), checked composite parallel
+/// DAG plans (`"independent"`, `"partitioned"`, `"split_join"`), and checked Level 3
+/// `"shared_regions"` plans. Unknown plan kinds, missing or unverified component
+/// receipts, cycles, violated aggregate bounds, or substituted plans are rejected fail-closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionPlanDescriptor {
     pub kind: String,
@@ -924,6 +1181,7 @@ pub struct ExecutionPlanDescriptor {
     pub parallel_budget: Option<ParallelBudgetBounds>,
     pub split_join: Option<SplitJoinContract>,
     pub partitioned: Option<PartitionedContract>,
+    pub shared_regions: Option<SharedRegionsContract>,
 }
 
 impl ExecutionPlanDescriptor {
@@ -950,6 +1208,7 @@ impl ExecutionPlanDescriptor {
             parallel_budget: None,
             split_join: None,
             partitioned: None,
+            shared_regions: None,
         }
     }
 
@@ -983,6 +1242,7 @@ impl ExecutionPlanDescriptor {
             parallel_budget: Some(budget),
             split_join: None,
             partitioned: None,
+            shared_regions: None,
         }
     }
 
@@ -1016,6 +1276,7 @@ impl ExecutionPlanDescriptor {
             parallel_budget: Some(budget),
             split_join: None,
             partitioned: Some(PartitionedContract::canonical()),
+            shared_regions: None,
         }
     }
 
@@ -1049,6 +1310,42 @@ impl ExecutionPlanDescriptor {
             parallel_budget: Some(budget),
             split_join: Some(SplitJoinContract::canonical()),
             partitioned: None,
+            shared_regions: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn shared_regions_for_target(
+        target: &TargetDescriptor,
+        artifact_digest: Digest,
+        components: Vec<ComponentBinding>,
+        worker_min: u32,
+        worker_max: u32,
+        retry_limit: u32,
+        max_effects: u64,
+        budget: ParallelBudgetBounds,
+        contract: SharedRegionsContract,
+    ) -> Self {
+        let component_receipts = components.iter().map(|c| c.receipt_id).collect();
+        Self {
+            kind: EXEC_PLAN_KIND_SHARED_REGIONS.into(),
+            target_id: target.target_id(),
+            artifact_digest,
+            worker_min,
+            worker_max,
+            retry_limit,
+            resource_limits: ResourceLimits {
+                max_mem_bytes: contract.shared_mem_bytes().min(target.max_mem_bytes),
+                max_code_bytes: target.max_code_bytes,
+                max_effects,
+            },
+            obs_policy: target.obs_model.clone(),
+            component_receipts,
+            component_roles: components,
+            parallel_budget: Some(budget),
+            split_join: None,
+            partitioned: None,
+            shared_regions: Some(contract),
         }
     }
 
@@ -1065,6 +1362,7 @@ impl ExecutionPlanDescriptor {
             || self.parallel_budget.is_some()
             || self.split_join.is_some()
             || self.partitioned.is_some()
+            || self.shared_regions.is_some()
     }
 
     /// Canonical domain-separated `ExecutionPlanId = sha256("wrela.exec_plan", canonical_fields)`.
@@ -1124,6 +1422,22 @@ impl ExecutionPlanDescriptor {
                 ]);
             } else {
                 h.update(&[0u8]);
+            }
+            if let Some(ref sr) = self.shared_regions {
+                h.update_domain("wrela.exec_plan.shared_regions");
+                h.update_len_prefixed(sr.shared_import_module.as_bytes());
+                h.update_len_prefixed(sr.shared_import_field.as_bytes());
+                h.update(&sr.shared_pages.to_le_bytes());
+                h.update_len_prefixed(sr.entry_name.as_bytes());
+                h.update(&sr.entry_arity.to_le_bytes());
+                h.update_len_prefixed(sr.layout_fn.as_bytes());
+                h.update(&[
+                    u8::from(sr.ordered_gather),
+                    u8::from(sr.one_frozen_input_backing),
+                    u8::from(sr.disjoint_output_scratch),
+                    u8::from(sr.scrub_on_retire),
+                    u8::from(sr.forbid_guest_atomics),
+                ]);
             }
         }
         ExecutionPlanId::new(h.finalize())
@@ -1234,7 +1548,9 @@ impl ExecutionPlanDescriptor {
                 self.worker_min, self.worker_max
             ));
         }
-        if self.component_receipts.is_empty() || self.component_roles.is_empty() {
+        if mode != ExecutionPlanMode::SharedRegions
+            && (self.component_receipts.is_empty() || self.component_roles.is_empty())
+        {
             return Err(format!(
                 "composite parallel plan '{}' must bind at least one verified component receipt",
                 mode.as_str()
@@ -1286,9 +1602,12 @@ impl ExecutionPlanDescriptor {
 
         match mode {
             ExecutionPlanMode::Independent => {
-                if self.split_join.is_some() || self.partitioned.is_some() {
+                if self.split_join.is_some()
+                    || self.partitioned.is_some()
+                    || self.shared_regions.is_some()
+                {
                     return Err(
-                        "independent plan must not attach split_join or partitioned contracts"
+                        "independent plan must not attach split_join, partitioned, or shared_regions contracts"
                             .into(),
                     );
                 }
@@ -1311,8 +1630,11 @@ impl ExecutionPlanDescriptor {
                 }
             }
             ExecutionPlanMode::Partitioned => {
-                if self.split_join.is_some() {
-                    return Err("partitioned plan must not attach split_join contract".into());
+                if self.split_join.is_some() || self.shared_regions.is_some() {
+                    return Err(
+                        "partitioned plan must not attach split_join or shared_regions contracts"
+                            .into(),
+                    );
                 }
                 let pt = self.partitioned.ok_or_else(|| {
                     "partitioned plan missing required partitioned contract".to_string()
@@ -1338,8 +1660,11 @@ impl ExecutionPlanDescriptor {
                 }
             }
             ExecutionPlanMode::SplitJoin => {
-                if self.partitioned.is_some() {
-                    return Err("split_join plan must not attach partitioned contract".into());
+                if self.partitioned.is_some() || self.shared_regions.is_some() {
+                    return Err(
+                        "split_join plan must not attach partitioned or shared_regions contracts"
+                            .into(),
+                    );
                 }
                 let sj = self.split_join.ok_or_else(|| {
                     "split_join plan missing required split_join contract".to_string()
@@ -1370,14 +1695,34 @@ impl ExecutionPlanDescriptor {
                     );
                 }
             }
+            ExecutionPlanMode::SharedRegions => {
+                if self.split_join.is_some() || self.partitioned.is_some() {
+                    return Err(
+                        "shared_regions plan must not attach split_join or partitioned contracts"
+                            .into(),
+                    );
+                }
+                let sr = self.shared_regions.as_ref().ok_or_else(|| {
+                    "shared_regions plan missing required shared_regions contract".to_string()
+                })?;
+                sr.validate()?;
+                for c in &self.component_roles {
+                    if !matches!(c.role, ComponentRole::Worker | ComponentRole::Joiner) {
+                        return Err(format!(
+                            "shared_regions plan forbids component role '{}' (allowed: worker, joiner)",
+                            c.role.as_str()
+                        ));
+                    }
+                }
+            }
             ExecutionPlanMode::Serial => unreachable!(),
         }
 
         Ok((mode, budget))
     }
 
-    /// Strict fail-closed validation for both serial base plans and checked composite
-    /// parallel plans (`independent`, `partitioned`, `split_join`).
+    /// Strict fail-closed validation for serial base plans, checked composite parallel plans
+    /// (`independent`, `partitioned`, `split_join`), and Level 3 `shared_regions` plans.
     pub fn validate_checked(
         &self,
         expected_target_id: TargetId,
@@ -1394,12 +1739,25 @@ impl ExecutionPlanDescriptor {
         }
         match mode {
             ExecutionPlanMode::Serial => {
+                if target.memory_mode != MemoryMode::Private {
+                    return Err(format!(
+                        "serial plan requires memory_mode 'private', got '{}'",
+                        target.memory_mode
+                    ));
+                }
                 self.validate_serial(expected_target_id, expected_artifact_digest, target)?;
                 Ok(mode)
             }
             ExecutionPlanMode::Independent
             | ExecutionPlanMode::Partitioned
             | ExecutionPlanMode::SplitJoin => {
+                if target.memory_mode != MemoryMode::Private {
+                    return Err(format!(
+                        "plan kind '{}' requires memory_mode 'private', got '{}'",
+                        mode.as_str(),
+                        target.memory_mode
+                    ));
+                }
                 self.validate_common_target_bindings(
                     expected_target_id,
                     expected_artifact_digest,
@@ -1407,6 +1765,34 @@ impl ExecutionPlanDescriptor {
                 )?;
                 let (validated_mode, budget) = self.validate_parallel_structure()?;
                 budget.validate(target.max_mem_bytes, self.worker_min)?;
+                Ok(validated_mode)
+            }
+            ExecutionPlanMode::SharedRegions => {
+                if target.memory_mode != MemoryMode::SharedRegions {
+                    return Err(format!(
+                        "shared_regions plan requires target memory_mode 'shared_regions', got '{}'",
+                        target.memory_mode
+                    ));
+                }
+                self.validate_common_target_bindings(
+                    expected_target_id,
+                    expected_artifact_digest,
+                    target,
+                )?;
+                let (validated_mode, budget) = self.validate_parallel_structure()?;
+                let sr = self
+                    .shared_regions
+                    .as_ref()
+                    .ok_or("shared_regions plan missing contract")?;
+                let shared_bytes = sr.shared_mem_bytes();
+                if shared_bytes > target.max_mem_bytes {
+                    return Err(format!(
+                        "shared_regions shared_mem_bytes ({shared_bytes}) exceeds target max_mem_bytes ({})",
+                        target.max_mem_bytes
+                    ));
+                }
+                // Level 3 allocates ONE shared linear memory backing (1x), not Wx private copies.
+                budget.validate(shared_bytes, 1)?;
                 Ok(validated_mode)
             }
         }
@@ -1465,6 +1851,9 @@ impl ExecutionPlanDescriptor {
         if let Some(pt) = self.partitioned {
             fields.push(("partitioned", pt.to_json()));
         }
+        if let Some(ref sr) = self.shared_regions {
+            fields.push(("shared_regions", sr.to_json()));
+        }
         JsonValue::object(fields)
     }
 
@@ -1515,6 +1904,10 @@ impl ExecutionPlanDescriptor {
             None | Some(JsonValue::Null) => None,
             Some(obj) => Some(PartitionedContract::from_json(obj)?),
         };
+        let shared_regions = match v.get("shared_regions") {
+            None | Some(JsonValue::Null) => None,
+            Some(obj) => Some(SharedRegionsContract::from_json(obj)?),
+        };
         let plan = Self {
             kind: v.req_str("kind")?.into(),
             target_id: TargetId::new(req_dig(v, "target_id")?),
@@ -1529,6 +1922,7 @@ impl ExecutionPlanDescriptor {
             parallel_budget,
             split_join,
             partitioned,
+            shared_regions,
         };
         let claimed = ExecutionPlanId::new(req_dig(v, "execution_plan_id")?);
         let actual = plan.execution_plan_id();
@@ -1539,4 +1933,480 @@ impl ExecutionPlanDescriptor {
         }
         Ok(plan)
     }
+}
+
+fn read_wasm_u32_leb(bytes: &[u8], pos: &mut usize) -> Result<u32, String> {
+    let mut result: u32 = 0;
+    let mut shift: u32 = 0;
+    for _ in 0..5 {
+        let b = *bytes
+            .get(*pos)
+            .ok_or_else(|| "truncated Wasm LEB128".to_string())?;
+        *pos += 1;
+        let low = (b & 0x7f) as u32;
+        if shift == 28 && low >= 16 {
+            return Err("Wasm u32 LEB128 overflow".into());
+        }
+        result |= low << shift;
+        if (b & 0x80) == 0 {
+            return Ok(result);
+        }
+        shift += 7;
+    }
+    Err("overlong Wasm u32 LEB128".into())
+}
+
+fn read_wasm_str<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<&'a str, String> {
+    let len = read_wasm_u32_leb(bytes, pos)? as usize;
+    let end = pos
+        .checked_add(len)
+        .ok_or_else(|| "Wasm string length overflow".to_string())?;
+    let slice = bytes
+        .get(*pos..end)
+        .ok_or_else(|| "truncated Wasm string".to_string())?;
+    *pos = end;
+    std::str::from_utf8(slice).map_err(|_| "invalid UTF-8 in Wasm string".to_string())
+}
+
+/// Defense-in-depth binary section check for private Wasm profiles (`wasm_int`, `wasm_simd128`):
+/// strictly forbids import sections (including shared memory imports) and shared memory flags.
+pub fn validate_private_wasm_binary_sections(raw_bytes: &[u8]) -> Result<(), String> {
+    let mut pos = WASM_BINARY_HEADER.len();
+    while pos < raw_bytes.len() {
+        let sec_id = raw_bytes[pos];
+        pos += 1;
+        let sec_len = read_wasm_u32_leb(raw_bytes, &mut pos)? as usize;
+        let end = pos
+            .checked_add(sec_len)
+            .ok_or_else(|| "Wasm section length overflow".to_string())?;
+        let payload = raw_bytes
+            .get(pos..end)
+            .ok_or_else(|| "truncated Wasm section payload".to_string())?;
+        pos = end;
+        match sec_id {
+            2 => {
+                return Err(
+                    "private Wasm profile forbids import section (shared memory imports are rejected fail-closed)"
+                        .into(),
+                );
+            }
+            5 => {
+                let mut p = 0usize;
+                let count = read_wasm_u32_leb(payload, &mut p)?;
+                if count != 1 {
+                    return Err(format!(
+                        "private Wasm profile requires exactly 1 internal memory, got {count}"
+                    ));
+                }
+                let flags = *payload
+                    .get(p)
+                    .ok_or_else(|| "truncated Wasm memory limits".to_string())?;
+                if (flags & 0x02) != 0 {
+                    return Err(
+                        "private Wasm profile forbids shared memory limits (flags & 0x02 != 0)"
+                            .into(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn skip_wasm_sleb(bytes: &[u8], pos: &mut usize, max_bytes: usize) -> Result<(), String> {
+    for _ in 0..max_bytes {
+        let b = *bytes
+            .get(*pos)
+            .ok_or_else(|| "truncated Wasm signed LEB128".to_string())?;
+        *pos += 1;
+        if (b & 0x80) == 0 {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "overlong Wasm signed LEB128 (exceeded {max_bytes} bytes)"
+    ))
+}
+
+fn validate_shared_regions_valtype(b: u8, allow_simd: bool, ctx: &str) -> Result<(), String> {
+    match b {
+        0x7f | 0x7e => Ok(()),
+        0x7b => {
+            if allow_simd {
+                Ok(())
+            } else {
+                Err(format!(
+                    "shared_regions scalar profile forbids SIMD v128 {ctx} type (0x7b)"
+                ))
+            }
+        }
+        0x7d | 0x7c => Err(format!(
+            "shared_regions module forbids floating-point {ctx} type (0x{b:02x})"
+        )),
+        other => Err(format!(
+            "shared_regions module invalid {ctx} value type (0x{other:02x})"
+        )),
+    }
+}
+
+fn validate_shared_regions_blocktype(b: u8, allow_simd: bool) -> Result<(), String> {
+    if b == 0x40 {
+        return Ok(());
+    }
+    validate_shared_regions_valtype(b, allow_simd, "block")
+}
+
+fn is_wasm_float_opcode(op: u8) -> bool {
+    op == 0x43
+        || op == 0x44
+        || (0x5b..=0x66).contains(&op)
+        || (0x8b..=0xa6).contains(&op)
+        || (0xa8..=0xab).contains(&op)
+        || (0xae..=0xbf).contains(&op)
+        || op == 0x2a
+        || op == 0x2b
+        || op == 0x38
+        || op == 0x39
+}
+
+fn is_wasm_float_simd_subop(sub_op: u32) -> bool {
+    sub_op == 0x13
+        || sub_op == 0x14
+        || (0x1f..=0x22).contains(&sub_op)
+        || (0x41..=0x4c).contains(&sub_op)
+        || sub_op == 0x5e
+        || sub_op == 0x5f
+        || (0x67..=0x6a).contains(&sub_op)
+        || sub_op == 0x74
+        || sub_op == 0x75
+        || sub_op == 0x7a
+        || sub_op == 0x94
+        || (0xe0..=0xff).contains(&sub_op)
+}
+
+fn validate_shared_regions_wasm_type_section(
+    payload: &[u8],
+    allow_simd: bool,
+) -> Result<(), String> {
+    let mut p = 0usize;
+    let count = read_wasm_u32_leb(payload, &mut p)?;
+    for _ in 0..count {
+        let tag = *payload
+            .get(p)
+            .ok_or_else(|| "truncated shared_regions type section".to_string())?;
+        p += 1;
+        if tag != 0x60 {
+            return Err(format!(
+                "shared_regions type section invalid func type tag 0x{tag:02x}"
+            ));
+        }
+        let param_cnt = read_wasm_u32_leb(payload, &mut p)?;
+        for _ in 0..param_cnt {
+            let b = *payload
+                .get(p)
+                .ok_or_else(|| "truncated shared_regions param type".to_string())?;
+            p += 1;
+            validate_shared_regions_valtype(b, allow_simd, "param")?;
+        }
+        let res_cnt = read_wasm_u32_leb(payload, &mut p)?;
+        for _ in 0..res_cnt {
+            let b = *payload
+                .get(p)
+                .ok_or_else(|| "truncated shared_regions result type".to_string())?;
+            p += 1;
+            validate_shared_regions_valtype(b, allow_simd, "result")?;
+        }
+    }
+    if p != payload.len() {
+        return Err("trailing bytes in shared_regions type section".into());
+    }
+    Ok(())
+}
+
+/// Structurally parses Wasm code-section function bodies (locals + opcode immediates) so literal
+/// immediate payloads (e.g. `i32.const 0xFE` or `v128.const` bytes) never false-positive, while
+/// strictly rejecting guest atomics (`0xFE`), relaxed-SIMD (`0xFD` sub-opcode `>= 0x100`),
+/// SIMD opcodes (`0xFD`) in scalar `wasm_shared_regions`, float ops, `memory.grow`, and
+/// `call_indirect`.
+fn validate_shared_regions_wasm_code_section(
+    payload: &[u8],
+    allow_simd: bool,
+) -> Result<(), String> {
+    let mut p = 0usize;
+    let func_count = read_wasm_u32_leb(payload, &mut p)?;
+    for _ in 0..func_count {
+        let body_size = read_wasm_u32_leb(payload, &mut p)? as usize;
+        let body_end = p
+            .checked_add(body_size)
+            .ok_or_else(|| "shared_regions code body size overflow".to_string())?;
+        let body = payload
+            .get(p..body_end)
+            .ok_or_else(|| "truncated shared_regions function body".to_string())?;
+        p = body_end;
+
+        let mut bp = 0usize;
+        let local_decls = read_wasm_u32_leb(body, &mut bp)?;
+        for _ in 0..local_decls {
+            let _cnt = read_wasm_u32_leb(body, &mut bp)?;
+            let ty = *body
+                .get(bp)
+                .ok_or_else(|| "truncated shared_regions local decl".to_string())?;
+            bp += 1;
+            validate_shared_regions_valtype(ty, allow_simd, "local")?;
+        }
+
+        let mut depth: usize = 1;
+        while depth > 0 {
+            let op = *body
+                .get(bp)
+                .ok_or_else(|| "unterminated shared_regions function body".to_string())?;
+            bp += 1;
+            match op {
+                0x02..=0x04 => {
+                    let bt = *body
+                        .get(bp)
+                        .ok_or_else(|| "truncated shared_regions block type".to_string())?;
+                    bp += 1;
+                    validate_shared_regions_blocktype(bt, allow_simd)?;
+                    depth = depth
+                        .checked_add(1)
+                        .ok_or_else(|| "shared_regions block depth overflow".to_string())?;
+                }
+                0x05 => {
+                    if depth <= 1 {
+                        return Err("unexpected else (0x05) at top level of function body".into());
+                    }
+                }
+                0x0b => {
+                    depth -= 1;
+                }
+                0x00 | 0x01 | 0x0f | 0x1a | 0x1b => {}
+                0x0c | 0x0d | 0x10 | 0x20..=0x22 => {
+                    let _ = read_wasm_u32_leb(body, &mut bp)?;
+                }
+                0x11 => {
+                    return Err("shared_regions module forbids call_indirect (0x11)".into());
+                }
+                0x28 | 0x29 | 0x2c..=0x37 | 0x3a..=0x3e => {
+                    let _align = read_wasm_u32_leb(body, &mut bp)?;
+                    let _offset = read_wasm_u32_leb(body, &mut bp)?;
+                }
+                0x3f => {
+                    let mem_idx = *body
+                        .get(bp)
+                        .ok_or_else(|| "truncated memory.size immediate".to_string())?;
+                    bp += 1;
+                    if mem_idx != 0x00 {
+                        return Err(format!(
+                            "shared_regions memory.size requires memory index 0x00, got 0x{mem_idx:02x}"
+                        ));
+                    }
+                }
+                0x40 => {
+                    return Err("shared_regions module forbids memory.grow (0x40)".into());
+                }
+                0x41 => skip_wasm_sleb(body, &mut bp, 5)?,
+                0x42 => skip_wasm_sleb(body, &mut bp, 10)?,
+                0x45..=0x5a | 0x67..=0x8a | 0xa7 | 0xac | 0xad | 0xc0..=0xc4 => {}
+                0xfe => {
+                    return Err(
+                        "shared_regions module forbids guest atomic opcode prefix 0xfe".into(),
+                    );
+                }
+                0xfd => {
+                    let sub_op = read_wasm_u32_leb(body, &mut bp)?;
+                    if sub_op >= 0x100 {
+                        return Err(format!(
+                            "shared_regions module forbids relaxed-SIMD opcode 0xfd 0x{sub_op:x}"
+                        ));
+                    }
+                    if !allow_simd {
+                        return Err(format!(
+                            "shared_regions scalar profile forbids SIMD opcode 0xfd 0x{sub_op:x}"
+                        ));
+                    }
+                    match sub_op {
+                        0 | 11 => {
+                            let _align = read_wasm_u32_leb(body, &mut bp)?;
+                            let _offset = read_wasm_u32_leb(body, &mut bp)?;
+                        }
+                        12 => {
+                            let end = bp
+                                .checked_add(16)
+                                .ok_or_else(|| "v128.const offset overflow".to_string())?;
+                            if end > body.len() {
+                                return Err("truncated v128.const 16-byte immediate".into());
+                            }
+                            bp = end;
+                        }
+                        27 | 29 | 30 => {
+                            let lane = *body
+                                .get(bp)
+                                .ok_or_else(|| "truncated SIMD lane immediate".to_string())?;
+                            bp += 1;
+                            let max_lanes = if sub_op == 27 { 4 } else { 2 };
+                            if lane >= max_lanes {
+                                return Err(format!(
+                                    "SIMD lane index {lane} out of range 0..{max_lanes}"
+                                ));
+                            }
+                        }
+                        18 | 55 | 77..=81 | 203 | 205 | 206 | 209 | 213 => {}
+                        other => {
+                            if is_wasm_float_simd_subop(other) {
+                                return Err(format!(
+                                    "shared_regions module forbids floating-point SIMD opcode 0xfd 0x{other:x}"
+                                ));
+                            }
+                            return Err(format!(
+                                "shared_regions module forbids unsupported SIMD opcode 0xfd 0x{other:x}"
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    if is_wasm_float_opcode(other) {
+                        return Err(format!(
+                            "shared_regions module forbids floating-point opcode 0x{other:02x}"
+                        ));
+                    }
+                    return Err(format!(
+                        "shared_regions module forbids unsupported opcode 0x{other:02x}"
+                    ));
+                }
+            }
+        }
+        if bp != body.len() {
+            return Err("trailing bytes in shared_regions function body".into());
+        }
+    }
+    if p != payload.len() {
+        return Err("trailing bytes in shared_regions code section".into());
+    }
+    Ok(())
+}
+
+/// Defense-in-depth binary section and opcode check for Level 3 `shared_regions` Wasm profiles
+/// (`wasm_shared_regions` with `allow_simd = false`, `wasm_shared_regions_simd128` with
+/// `allow_simd = true`):
+/// - Strictly ONE import: `"env"."memory"` shared linear memory (`flags == 0x03`, `min == max`, `1..=1200`),
+/// - Strictly forbids internal memory (section 5), table (4), global (6), start (8), elem (9),
+///   data (11), and data-count (12) sections,
+/// - Structurally screens type and code sections to forbid guest atomics (`0xFE`), relaxed-SIMD
+///   (`0xFD` sub-opcode `>= 0x100`), SIMD (`0xFD`/`v128`) in scalar `wasm_shared_regions`, floats,
+///   `memory.grow`, and `call_indirect`.
+pub fn validate_shared_regions_wasm_binary_sections_for_profile(
+    raw_bytes: &[u8],
+    allow_simd: bool,
+) -> Result<u32, String> {
+    let mut pos = WASM_BINARY_HEADER.len();
+    let mut saw_shared_import: Option<u32> = None;
+    while pos < raw_bytes.len() {
+        let sec_id = raw_bytes[pos];
+        pos += 1;
+        let sec_len = read_wasm_u32_leb(raw_bytes, &mut pos)? as usize;
+        let end = pos
+            .checked_add(sec_len)
+            .ok_or_else(|| "Wasm shared_regions section length overflow".to_string())?;
+        let payload = raw_bytes
+            .get(pos..end)
+            .ok_or_else(|| "truncated Wasm shared_regions section payload".to_string())?;
+        pos = end;
+        match sec_id {
+            1 => validate_shared_regions_wasm_type_section(payload, allow_simd)?,
+            3 | 7 => {}
+            10 => validate_shared_regions_wasm_code_section(payload, allow_simd)?,
+            2 => {
+                if saw_shared_import.is_some() {
+                    return Err("duplicate Wasm import section in shared_regions module".into());
+                }
+                let mut p = 0usize;
+                let count = read_wasm_u32_leb(payload, &mut p)?;
+                if count != 1 {
+                    return Err(format!(
+                        "shared_regions module must declare exactly 1 import ('env.memory'), got {count}"
+                    ));
+                }
+                let mod_name = read_wasm_str(payload, &mut p)?;
+                let field_name = read_wasm_str(payload, &mut p)?;
+                if mod_name != "env" || field_name != "memory" {
+                    return Err(format!(
+                        "shared_regions module forbids import '{mod_name}.{field_name}' (only 'env.memory' allowed)"
+                    ));
+                }
+                let kind = *payload
+                    .get(p)
+                    .ok_or_else(|| "truncated shared_regions import descriptor".to_string())?;
+                p += 1;
+                if kind != 0x02 {
+                    return Err(format!(
+                        "shared_regions import 'env.memory' must be memory kind 0x02, got 0x{kind:02x}"
+                    ));
+                }
+                let flags = *payload
+                    .get(p)
+                    .ok_or_else(|| "truncated shared_regions memory flags".to_string())?;
+                p += 1;
+                if flags != 0x03 {
+                    return Err(format!(
+                        "shared_regions import 'env.memory' must declare bounded shared limits (flags 0x03), got 0x{flags:02x}"
+                    ));
+                }
+                let min_p = read_wasm_u32_leb(payload, &mut p)?;
+                let max_p = read_wasm_u32_leb(payload, &mut p)?;
+                if min_p != max_p || min_p < 1 || max_p > WASM_SHARED_REGIONS_MAX_PAGES {
+                    return Err(format!(
+                        "shared_regions import 'env.memory' requires 1 <= min == max <= {WASM_SHARED_REGIONS_MAX_PAGES}, got ({min_p}, {max_p})"
+                    ));
+                }
+                if p != payload.len() {
+                    return Err("trailing bytes in shared_regions import section".into());
+                }
+                saw_shared_import = Some(min_p);
+            }
+            5 => {
+                return Err(
+                    "shared_regions module forbids internal memory section (section 5); must import shared 'env.memory'"
+                        .into(),
+                );
+            }
+            4 | 6 | 8 | 9 | 11 | 12 => {
+                return Err(format!(
+                    "shared_regions module forbids Wasm section {sec_id}"
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "shared_regions module forbids unknown/custom Wasm section {other}"
+                ));
+            }
+        }
+    }
+    match saw_shared_import {
+        Some(pages) => Ok(pages),
+        None => Err("shared_regions module missing required 'env.memory' shared import".into()),
+    }
+}
+
+/// Defense-in-depth binary section check for Level 3 `shared_regions` Wasm modules
+/// (permits integer SIMD128 opcodes; use `validate_shared_regions_wasm_binary_sections_for_profile`
+/// to enforce scalar-only screening).
+pub fn validate_shared_regions_wasm_binary_sections(raw_bytes: &[u8]) -> Result<u32, String> {
+    validate_shared_regions_wasm_binary_sections_for_profile(raw_bytes, true)
+}
+
+/// Validates a `shared_regions` Wasm module binary AND enforces exact equality between the
+/// module's imported shared `env.memory` page count and the requested execution-plan page count.
+pub fn validate_shared_regions_wasm_binary_pages(
+    raw_bytes: &[u8],
+    expected_pages: u32,
+) -> Result<(), String> {
+    let imported_pages = validate_shared_regions_wasm_binary_sections(raw_bytes)?;
+    if imported_pages != expected_pages {
+        return Err(format!(
+            "shared_regions Wasm binary imports {imported_pages} shared pages, but execution plan requested {expected_pages} shared pages"
+        ));
+    }
+    Ok(())
 }
