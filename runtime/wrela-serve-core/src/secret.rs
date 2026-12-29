@@ -121,11 +121,15 @@ impl OpaqueSecretBlob {
     pub(crate) fn raw_bytes(&self) -> &[u8] {
         &self.bytes
     }
+    pub fn sha256(&self) -> wrela_admit::sha256::Digest {
+        wrela_admit::sha256::sha256(&self.bytes)
+    }
     pub fn save_private_0600(&self, path: &Path) -> Result<(), String> {
         crate::outbox::atomic_write_private(path, &self.bytes)
             .map_err(|e| format!("SECRET_STATE_BASE persist failed: {e}"))
     }
-    pub fn load_private_0600(path: &Path, expected_words: usize) -> Result<Self, String> {
+    pub fn load_private_0600_any_len(path: &Path) -> Result<Self, String> {
+        let _ = crate::outbox::reject_symlink_or_non_regular(path, "SECRET_STATE_BASE")?;
         let mut opts = fs::OpenOptions::new();
         opts.read(true);
         #[cfg(unix)]
@@ -149,10 +153,19 @@ impl OpaqueSecretBlob {
                 path.display()
             ));
         }
-        let mut bytes = Vec::with_capacity(expected_words.saturating_mul(8));
-        file.read_to_end(&mut bytes)
+        let mut blob = Self { bytes: Vec::new() };
+        file.read_to_end(&mut blob.bytes)
             .map_err(|e| format!("failed to read SECRET_STATE_BASE {}: {e}", path.display()))?;
-        let blob = Self { bytes };
+        Ok(blob)
+    }
+    pub fn load_private_0600_if_exists(path: &Path) -> Result<Option<Self>, String> {
+        if !crate::outbox::reject_symlink_or_non_regular(path, "SECRET_STATE_BASE")? {
+            return Ok(None);
+        }
+        Self::load_private_0600_any_len(path).map(Some)
+    }
+    pub fn load_private_0600(path: &Path, expected_words: usize) -> Result<Self, String> {
+        let blob = Self::load_private_0600_any_len(path)?;
         if blob.bytes.len() != expected_words * 8 {
             Err(format!(
                 "SECRET_STATE_BASE {} length {} != expected {}",

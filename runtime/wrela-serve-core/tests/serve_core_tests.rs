@@ -238,6 +238,7 @@ fn secret_vault_meta(bid: BehaviorId, did: DeployId) -> MachineRuntimeMeta {
         }],
         max_effects: 4,
         allow_zkr: false,
+        schema_fields: None,
     }
 }
 
@@ -1079,6 +1080,7 @@ fn serve_core_selects_and_runs_16m_profile_and_rejects_unsupported_target_or_mem
         effects: Vec::new(),
         max_effects: 0,
         allow_zkr: false,
+        schema_fields: None,
     };
     let manifest =
         CapabilityManifest::from_json(&parse_json(r#"{"allowed_effects":[]}"#).unwrap()).unwrap();

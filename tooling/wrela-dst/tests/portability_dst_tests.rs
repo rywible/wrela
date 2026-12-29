@@ -23,18 +23,21 @@ use wrela_admit::cas::{
     HeadSlot, InstallRecord, ReceiptBody, ReceiptKind, ReceiptTelemetry, TargetDescriptor,
     atomic_write, classify_rv64_niche, classify_wasm_adapter_niche, classify_wasm_niche,
 };
-use wrela_admit::elf::encode_program_bytes;
+use wrela_admit::elf::{Rv64ElfProfile, encode_program_bytes};
 use wrela_admit::kernel_id::{
     CoreKernelId, TargetConeId, core_kernel_identity_digest, target_cone_identity_digest,
 };
 use wrela_admit::sha256::sha256 as admit_sha256;
 use wrela_dst::{
-    ClusterDstConfig, ClusterTargetMode, ConsistencyModel, VerifiedClusterBackendOptions,
+    ClusterDstConfig, ClusterNodeBackend, ClusterTargetMode, ClusterTxProfile, ConsistencyModel,
+    Rv64TargetCandidate, VerifiedClusterBackendOptions, WasmTargetCandidate,
     build_verified_cluster_backend_with_options, cmd_dst, run_cluster_dst,
     verify_negative_candidate_fixture,
 };
 use wrela_policy::bridge::{to_admit_behavior_id, to_admit_deploy_id};
-use wrela_serve_core::DEFAULT_PINNED_ADAPTER_SHA256;
+use wrela_serve_core::{
+    BuiltinReprCodec, DEFAULT_PINNED_ADAPTER_SHA256, RepresentationCodec, WasmLaunchConfig,
+};
 use wrela_spec::check_bytes;
 
 const DEFAULTS: &[u8] = include_bytes!("../../../wrela/defaults.wrela");
@@ -706,6 +709,325 @@ fn thousand_tick_verified_rv64_wasm_and_mixed_cluster_dst_equivalence_and_determ
         .is_err(),
         "passing an actually verified binary as --negative-fixture must error"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const WASM_SORTED_SEATS_BYTES: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+    0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x04, 0x01, 0x01, 0x24, 0x24, 0x07, 0x19, 0x02, 0x06, 0x6d,
+    0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0c, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x5f, 0x66,
+    0x72, 0x61, 0x6d, 0x65, 0x00, 0x00, 0x0a, 0xf4, 0x01, 0x01, 0xf1, 0x01, 0x03, 0x02, 0x7e, 0x03,
+    0x7f, 0x01, 0x7e, 0x20, 0x00, 0x41, 0x01, 0x47, 0x04, 0x40, 0x41, 0x7f, 0x0f, 0x0b, 0x20, 0x01,
+    0x41, 0x20, 0x47, 0x04, 0x40, 0x41, 0x7e, 0x0f, 0x0b, 0x41, 0x80, 0xc0, 0x00, 0x29, 0x03, 0x00,
+    0x21, 0x02, 0x41, 0x88, 0xc0, 0x00, 0x29, 0x03, 0x00, 0x21, 0x03, 0x20, 0x02, 0x42, 0x00, 0x52,
+    0x04, 0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x20, 0x03, 0x42, 0xc0, 0x00, 0x5a, 0x04, 0x40, 0x41, 0x7d,
+    0x0f, 0x0b, 0x41, 0x80, 0x20, 0x29, 0x03, 0x00, 0xa7, 0x21, 0x04, 0x20, 0x04, 0x41, 0xc0, 0x00,
+    0x4f, 0x04, 0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x41, 0x00, 0x21, 0x05, 0x02, 0x40, 0x03, 0x40, 0x20,
+    0x05, 0x20, 0x04, 0x4f, 0x0d, 0x01, 0x41, 0x88, 0x20, 0x20, 0x05, 0x41, 0x03, 0x74, 0x6a, 0x29,
+    0x03, 0x00, 0x21, 0x07, 0x20, 0x07, 0x20, 0x03, 0x51, 0x04, 0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x20,
+    0x07, 0x20, 0x03, 0x56, 0x0d, 0x01, 0x20, 0x05, 0x41, 0x01, 0x6a, 0x21, 0x05, 0x0c, 0x00, 0x0b,
+    0x0b, 0x20, 0x04, 0x21, 0x06, 0x02, 0x40, 0x03, 0x40, 0x20, 0x06, 0x20, 0x05, 0x4d, 0x0d, 0x01,
+    0x41, 0x88, 0x20, 0x20, 0x06, 0x41, 0x03, 0x74, 0x6a, 0x41, 0x88, 0x20, 0x20, 0x06, 0x41, 0x01,
+    0x6b, 0x41, 0x03, 0x74, 0x6a, 0x29, 0x03, 0x00, 0x37, 0x03, 0x00, 0x20, 0x06, 0x41, 0x01, 0x6b,
+    0x21, 0x06, 0x0c, 0x00, 0x0b, 0x0b, 0x41, 0x88, 0x20, 0x20, 0x05, 0x41, 0x03, 0x74, 0x6a, 0x20,
+    0x03, 0x37, 0x03, 0x00, 0x41, 0x80, 0x20, 0x20, 0x04, 0x41, 0x01, 0x6a, 0xad, 0x37, 0x03, 0x00,
+    0x41, 0x80, 0x80, 0xc1, 0x00, 0x20, 0x03, 0x37, 0x03, 0x00, 0x41, 0x08, 0x0b,
+];
+
+const WASM_EPHEMERAL_LEDGER_BYTES: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+    0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x04, 0x01, 0x01, 0x24, 0x24, 0x07, 0x19, 0x02, 0x06, 0x6d,
+    0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0c, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x5f, 0x66,
+    0x72, 0x61, 0x6d, 0x65, 0x00, 0x00, 0x0a, 0x95, 0x02, 0x01, 0x92, 0x02, 0x03, 0x04, 0x7e, 0x02,
+    0x7f, 0x03, 0x7e, 0x20, 0x00, 0x41, 0x01, 0x47, 0x04, 0x40, 0x41, 0x7f, 0x0f, 0x0b, 0x20, 0x01,
+    0x41, 0x20, 0x47, 0x04, 0x40, 0x41, 0x7e, 0x0f, 0x0b, 0x41, 0x80, 0xc0, 0x00, 0x29, 0x03, 0x00,
+    0x21, 0x02, 0x41, 0x88, 0xc0, 0x00, 0x29, 0x03, 0x00, 0x21, 0x03, 0x41, 0x90, 0xc0, 0x00, 0x29,
+    0x03, 0x00, 0x21, 0x04, 0x41, 0x98, 0xc0, 0x00, 0x29, 0x03, 0x00, 0x21, 0x05, 0x20, 0x02, 0x42,
+    0x00, 0x52, 0x04, 0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x20, 0x03, 0x42, 0x04, 0x5a, 0x04, 0x40, 0x41,
+    0x7d, 0x0f, 0x0b, 0x20, 0x04, 0x42, 0x04, 0x5a, 0x04, 0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x20, 0x03,
+    0x20, 0x04, 0x51, 0x04, 0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x20, 0x05, 0x50, 0x04, 0x40, 0x41, 0x7d,
+    0x0f, 0x0b, 0x41, 0x80, 0x20, 0x20, 0x03, 0xa7, 0x41, 0x03, 0x74, 0x6a, 0x21, 0x06, 0x41, 0x80,
+    0x20, 0x20, 0x04, 0xa7, 0x41, 0x03, 0x74, 0x6a, 0x21, 0x07, 0x20, 0x06, 0x29, 0x03, 0x00, 0x21,
+    0x08, 0x20, 0x08, 0x20, 0x05, 0x54, 0x04, 0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x20, 0x07, 0x29, 0x03,
+    0x00, 0x21, 0x09, 0x20, 0x09, 0x20, 0x05, 0x7c, 0x21, 0x0a, 0x20, 0x0a, 0x20, 0x09, 0x54, 0x04,
+    0x40, 0x41, 0x7d, 0x0f, 0x0b, 0x20, 0x06, 0x20, 0x08, 0x20, 0x05, 0x7d, 0x37, 0x03, 0x00, 0x20,
+    0x07, 0x20, 0x0a, 0x37, 0x03, 0x00, 0x41, 0xa0, 0x20, 0x41, 0xa0, 0x20, 0x29, 0x03, 0x00, 0x42,
+    0x01, 0x7c, 0x37, 0x03, 0x00, 0x41, 0x80, 0x80, 0xc1, 0x00, 0x20, 0x0a, 0x37, 0x03, 0x00, 0x41,
+    0x80, 0xc0, 0x81, 0x01, 0x42, 0x00, 0x37, 0x03, 0x00, 0x41, 0x88, 0xc0, 0x81, 0x01, 0x20, 0x04,
+    0x37, 0x03, 0x00, 0x41, 0x90, 0xc0, 0x81, 0x01, 0x20, 0x0a, 0x37, 0x03, 0x00, 0x41, 0x98, 0xc0,
+    0x81, 0x01, 0x20, 0x05, 0x37, 0x03, 0x00, 0x41, 0x88, 0x80, 0x80, 0x80, 0x02, 0x0b,
+];
+
+fn enc_sll(rd: u32, rs1: u32, rs2: u32) -> u32 {
+    ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (0x1 << 12) | ((rd & 0x1f) << 7) | 0x33
+}
+fn enc_or(rd: u32, rs1: u32, rs2: u32) -> u32 {
+    ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (0x6 << 12) | ((rd & 0x1f) << 7) | 0x33
+}
+fn enc_and(rd: u32, rs1: u32, rs2: u32) -> u32 {
+    ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (0x7 << 12) | ((rd & 0x1f) << 7) | 0x33
+}
+
+/// 3-word RV64IM Bitset64 seat claim machine (`[mask, count, cap=64]`), exact semantic twin of
+/// `WASM_SORTED_SEATS_BYTES` (65-word `SortedSet64`).
+fn build_bitset_seats_rv64_words() -> Vec<u32> {
+    let mut a = MiniAsm::new();
+    for i in 0..3 {
+        a.emit(enc_ld(5 + i as u32, 10, i * 8));
+        a.emit(enc_sd(16, 5 + i as u32, i * 8));
+    }
+    a.branch(0x1, 12, 0, "reject");
+    a.emit(enc_addi(28, 0, 64));
+    a.branch(0x7, 13, 28, "reject");
+    a.emit(enc_addi(29, 0, 1));
+    a.emit(enc_sll(29, 29, 13));
+    a.emit(enc_and(30, 5, 29));
+    a.branch(0x1, 30, 0, "reject");
+    a.emit(enc_or(5, 5, 29));
+    a.emit(enc_addi(6, 6, 1));
+    a.emit(enc_sd(16, 5, 0));
+    a.emit(enc_sd(16, 6, 8));
+    a.emit(enc_addi(10, 0, 0));
+    a.emit(enc_addi(11, 13, 0));
+    a.emit(enc_addi(12, 0, 0));
+    a.emit(RET);
+
+    a.label("reject");
+    a.emit(enc_addi(10, 0, 1));
+    a.emit(enc_addi(11, 0, 0));
+    a.emit(enc_addi(12, 0, 0));
+    a.emit(RET);
+    a.assemble()
+}
+
+/// 5-word RV64IM ledger with 4 durable accounts + 1 ephemeral counter word (`state[4]`),
+/// exact semantic twin of `WASM_EPHEMERAL_LEDGER_BYTES`.
+fn build_ephemeral_ledger_rv64_words() -> Vec<u32> {
+    let mut a = MiniAsm::new();
+    for i in 0..5 {
+        a.emit(enc_ld(5, 10, i * 8));
+        a.emit(enc_sd(16, 5, i * 8));
+    }
+    a.branch(0x1, 12, 0, "reject");
+    a.emit(enc_addi(28, 0, 4));
+    a.branch(0x7, 13, 28, "reject");
+    a.branch(0x7, 14, 28, "reject");
+    a.branch(0x0, 13, 14, "reject");
+    a.branch(0x0, 15, 0, "reject");
+    a.emit(enc_slli(5, 13, 3));
+    a.emit(enc_add(6, 16, 5));
+    a.emit(enc_ld(7, 6, 0));
+    a.branch(0x6, 7, 15, "reject");
+    a.emit(enc_slli(29, 14, 3));
+    a.emit(enc_add(30, 16, 29));
+    a.emit(enc_ld(31, 30, 0));
+    a.emit(enc_add(27, 31, 15));
+    a.branch(0x6, 27, 31, "reject");
+    a.emit(enc_sub(7, 7, 15));
+    a.emit(enc_sd(6, 7, 0));
+    a.emit(enc_sd(30, 27, 0));
+    // Increment ephemeral word state[4] at offset 32
+    a.emit(enc_ld(5, 16, 32));
+    a.emit(enc_addi(5, 5, 1));
+    a.emit(enc_sd(16, 5, 32));
+    a.emit(enc_sd(17, 0, 0));
+    a.emit(enc_sd(17, 14, 8));
+    a.emit(enc_sd(17, 27, 16));
+    a.emit(enc_sd(17, 15, 24));
+    a.emit(enc_addi(10, 0, 0));
+    a.emit(enc_addi(11, 27, 0));
+    a.emit(enc_addi(12, 0, 1));
+    a.emit(RET);
+
+    a.label("reject");
+    a.emit(enc_addi(10, 0, 1));
+    a.emit(enc_addi(11, 0, 0));
+    a.emit(enc_addi(12, 0, 0));
+    a.emit(RET);
+    a.assemble()
+}
+
+#[test]
+fn causal_mixed_target_cross_repr_bitset_sorted_set_rematerialization_and_attribution() {
+    let root = repo_root();
+    let dir = fresh_temp_dir("causal_cross_repr");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    install_verified_adapter(&cas, &root, kid, &real_adapter_bytes());
+
+    let bid = wrela_admit::sha256::BehaviorId::new(admit_sha256(b"causal_cross_repr_seats_bid"));
+    let rv64_words = build_bitset_seats_rv64_words();
+    let backend = ClusterNodeBackend::MixedVerifiedBackends {
+        label: "seats_bitset_vs_sorted_set".into(),
+        behavior_id: bid,
+        rv64: Rv64TargetCandidate {
+            receipt_id: admit_sha256(b"rv64_seats_rcpt"),
+            target_id: TargetDescriptor::rv64im_default().target_id(),
+            repr_codec: BuiltinReprCodec::Bitset64,
+            profile: Rv64ElfProfile::Standard64k,
+            words: rv64_words,
+            allow_zkr: false,
+            state_words: 3,
+        },
+        wasm: WasmTargetCandidate {
+            receipt_id: admit_sha256(b"wasm_seats_rcpt"),
+            target_id: TargetDescriptor::wasm_int_default().target_id(),
+            repr_codec: BuiltinReprCodec::SortedSet64,
+            wasm_bytes: WASM_SORTED_SEATS_BYTES.to_vec(),
+            cas_root: cas.root().to_path_buf(),
+            kernel_id: kid,
+            repo_root: Some(root.clone()),
+            wasm_policy: WasmLaunchConfig::default(),
+            state_words: 65,
+        },
+        swap_interval_commits: 2,
+        inject_interrupted_swap_rate: 50,
+        init_state: vec![0, 0, 64],
+        max_effects: 0,
+        durable_mask: vec![true, true, true],
+        checked: None,
+        tx_profile: Some(ClusterTxProfile {
+            handlers: vec![(0, vec!["seat".into()])],
+            valid_effect_tags: std::collections::BTreeSet::new(),
+            effect_names: Vec::new(),
+        }),
+        conserved_slice: None,
+    };
+
+    let cfg = ClusterDstConfig {
+        nodes: 4,
+        faulty: 1,
+        ticks: 180,
+        seed: 0x2026_C405,
+        partition_rate: 25,
+        drop_rate: 10,
+        dup_rate: 10,
+        reorder_rate: 25,
+        crash_rate: 5,
+        clock_skew_ms: 30,
+        byzantine_rate: 30,
+        consistency: ConsistencyModel::Causal,
+        backend,
+    };
+    let report = run_cluster_dst(&cfg).expect("Causal cross-repr Bitset64<->SortedSet64 DST");
+    assert_eq!(report.safety_violations, 0);
+    assert!(
+        report.causal_converged,
+        "causal cross-repr replicas must converge"
+    );
+    assert!(
+        report.rv64_executions > 0 && report.wasm_executions > 0,
+        "both RV64 (Bitset64) and Wasm (SortedSet64) must execute (rv64={}, wasm={})",
+        report.rv64_executions,
+        report.wasm_executions
+    );
+    assert!(report.target_swaps > 0, "must perform cross-repr swaps");
+    assert!(
+        report.rejected_swaps > 0,
+        "must verify fail-closed rejected swaps"
+    );
+
+    // Confirm every honest node holds a valid state in its representation AND projects to the
+    // exact same canonical Set<Seat>!
+    let mut expected_proj = None;
+    for ns in report.node_summaries.iter().filter(|n| !n.is_byzantine) {
+        let proj = match ns.final_state.len() {
+            3 => BuiltinReprCodec::Bitset64
+                .export_public(&ns.final_state)
+                .unwrap(),
+            65 => BuiltinReprCodec::SortedSet64
+                .export_public(&ns.final_state)
+                .unwrap(),
+            other => panic!("unexpected state length {other} for node {}", ns.node_id),
+        };
+        if let Some(ref exp) = expected_proj {
+            assert_eq!(
+                &proj, exp,
+                "canonical projection mismatch on node {}",
+                ns.node_id
+            );
+        } else {
+            expected_proj = Some(proj);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mixed_target_linearizable_with_ephemeral_words_shadow_replay_parity() {
+    let root = repo_root();
+    let dir = fresh_temp_dir("mixed_ephemeral_parity");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    install_verified_adapter(&cas, &root, kid, &real_adapter_bytes());
+
+    let bid = wrela_admit::sha256::BehaviorId::new(admit_sha256(b"mixed_ephemeral_ledger_bid"));
+    let mut valid_effect_tags = std::collections::BTreeSet::new();
+    valid_effect_tags.insert(0u64);
+    let backend = ClusterNodeBackend::MixedVerifiedBackends {
+        label: "ephemeral_dual_ledger".into(),
+        behavior_id: bid,
+        rv64: Rv64TargetCandidate {
+            receipt_id: admit_sha256(b"rv64_eph_rcpt"),
+            target_id: TargetDescriptor::rv64im_default().target_id(),
+            repr_codec: BuiltinReprCodec::Direct,
+            profile: Rv64ElfProfile::Standard64k,
+            words: build_ephemeral_ledger_rv64_words(),
+            allow_zkr: false,
+            state_words: 5,
+        },
+        wasm: WasmTargetCandidate {
+            receipt_id: admit_sha256(b"wasm_eph_rcpt"),
+            target_id: TargetDescriptor::wasm_int_default().target_id(),
+            repr_codec: BuiltinReprCodec::Direct,
+            wasm_bytes: WASM_EPHEMERAL_LEDGER_BYTES.to_vec(),
+            cas_root: cas.root().to_path_buf(),
+            kernel_id: kid,
+            repo_root: Some(root.clone()),
+            wasm_policy: WasmLaunchConfig::default(),
+            state_words: 5,
+        },
+        swap_interval_commits: 2,
+        inject_interrupted_swap_rate: 50,
+        init_state: vec![100, 100, 100, 100, 0],
+        max_effects: 4,
+        durable_mask: vec![true, true, true, true, false],
+        checked: None,
+        tx_profile: Some(ClusterTxProfile {
+            handlers: vec![(0, vec!["src".into(), "dst".into(), "amt".into()])],
+            valid_effect_tags,
+            effect_names: vec!["audit".into()],
+        }),
+        conserved_slice: Some((0, 4)),
+    };
+
+    let cfg = ClusterDstConfig {
+        nodes: 4,
+        faulty: 1,
+        ticks: 240,
+        seed: 0x2026_E94E,
+        partition_rate: 15,
+        drop_rate: 10,
+        dup_rate: 5,
+        reorder_rate: 15,
+        crash_rate: 10,
+        clock_skew_ms: 25,
+        byzantine_rate: 30,
+        consistency: ConsistencyModel::Linearizable,
+        backend,
+    };
+    let report = run_cluster_dst(&cfg).expect(
+        "Mixed linearizable DST with ephemeral words must match shadow replay across swaps",
+    );
+    assert_eq!(report.safety_violations, 0);
+    assert!(
+        report.target_swaps > 0,
+        "must perform swaps resetting ephemeral words"
+    );
+    assert!(report.rv64_executions > 0 && report.wasm_executions > 0);
+    assert!(report.rejected_swaps > 0);
 
     let _ = fs::remove_dir_all(&dir);
 }

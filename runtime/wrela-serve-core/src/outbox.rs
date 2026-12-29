@@ -152,7 +152,7 @@ fn finish_private_rename(tmp: &Path, path: &Path) -> Result<(), String> {
     })
 }
 
-fn sync_parent_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_parent_dir(dir: &Path) -> Result<(), String> {
     let d = File::open(dir).map_err(|e| {
         format!(
             "failed to open parent directory {} for fsync: {e}",

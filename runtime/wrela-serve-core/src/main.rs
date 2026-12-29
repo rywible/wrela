@@ -12,10 +12,10 @@ use wrela_admit::cas::{CasStore, ExecutionPlanId, TargetId, reject_path_overlapp
 use wrela_admit::kernel_id::{CoreKernelId, core_kernel_identity_digest};
 use wrela_admit::sha256::Digest;
 use wrela_serve_core::{
-    BuiltinReprCodec, CanonicalCheckpoint, CapabilityManifest, CheckpointFieldSchema,
-    CheckpointImportRequest, MachineRuntimeMeta, NonBlockingTcpSink, ReplacementMeta,
-    ServeCoreConfig, ServeCoreRuntime, SwapCrashPoint, WasmLaunchConfig, import_checkpoint_atomic,
-    parse_secret_fields_csv, secret_handoff_path, swap_meta_path,
+    BuiltinReprCodec, CanonicalCheckpoint, CapabilityManifest, CheckpointImportRequest,
+    MachineRuntimeMeta, NonBlockingTcpSink, ReplacementMeta, ServeCoreConfig, ServeCoreRuntime,
+    SwapCrashPoint, WasmLaunchConfig, import_checkpoint_atomic, parse_secret_fields_csv,
+    secret_handoff_path, swap_meta_path,
 };
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
@@ -194,7 +194,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some(r) => BuiltinReprCodec::parse(r)?,
         None => BuiltinReprCodec::Direct,
     };
-    let schema_fields = CheckpointFieldSchema::default_from_meta(&meta);
+    let schema_fields = meta.checkpoint_schema_fields();
     if let Some(ref cp_path) = import_checkpoint {
         let sf = state_file
             .as_ref()

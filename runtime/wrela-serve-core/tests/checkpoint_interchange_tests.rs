@@ -188,6 +188,7 @@ fn vault_meta(bid: BehaviorId, did: DeployId) -> MachineRuntimeMeta {
         }],
         max_effects: 4,
         allow_zkr: false,
+        schema_fields: None,
     }
 }
 
@@ -1219,6 +1220,628 @@ fn serve_core_binary_cli_export_and_import_checkpoint_across_targets() {
     let fs_arr = summary_j.req_array("final_state").unwrap();
     assert_eq!(fs_arr[0].as_str(), Some(REDACTED_SECRET_MARKER));
     assert_eq!(fs_arr[1].as_u64(), Some(20));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rollback_idempotency_journal_before_backups_and_fresh_store_abort() {
+    let root = repo_root();
+    let dir = temp_dir("rollback_idempotent");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"rollback_idempotent_bid"));
+    let did = DeployId::new(sha256(b"rollback_idempotent_did"));
+
+    install_verified_adapter(&cas, &root, kid, &real_adapter_bytes());
+    let rv64_rid = install_rv64_candidate(&cas, bid, did, kid, &rv64_vault_words());
+    let wasm_rid = install_wasm_candidate(&cas, &root, bid, did, kid, WASM_VAULT_MACHINE_BYTES);
+
+    let meta = vault_meta(bid, did);
+    let schema = CheckpointFieldSchema::default_from_meta(&meta);
+    let canary: u64 = 0x1122_3344_5566_7788;
+    let handoff = dir.join("handoff.secret");
+    let sec_blob = OpaqueSecretBlob::from_secret_words(&[canary]);
+    sec_blob.save_private_0600(&handoff).unwrap();
+    let cp_v1 = CanonicalCheckpoint::build(
+        bid,
+        rv64_rid,
+        "rv64im".into(),
+        "direct".into(),
+        schema.clone(),
+        vec![CanonicalStateField {
+            name: "durable_words".into(),
+            value: CanonicalValue::Words(vec![42]),
+        }],
+        0,
+        2,
+        vec![OutboxEntry {
+            seq: 2,
+            effects: Vec::new(),
+            out_log_acked: false,
+            adapter_acked_count: 0,
+            adapters_required: false,
+        }],
+        SecretHandoffMeta {
+            has_secret_fields: true,
+            secret_word_count: 1,
+            secret_blob_sha256: Some(sec_blob.sha256()),
+        },
+    )
+    .unwrap();
+
+    // 1. Fresh store (`had_prior == false`) interrupted at AfterStateBeforeOutbox leaves ZERO
+    //    half-migrated state after rollback!
+    let fresh_state = dir.join("fresh_state.json");
+    let fresh_req = CheckpointImportRequest {
+        state_file: &fresh_state,
+        target_meta: &meta,
+        expected_schema: &schema,
+        target_codec: &BuiltinReprCodec::Direct,
+        cas: &cas,
+        kernel_id: kid,
+        repo_root: Some(&root),
+        target_name: Some("wasm_int"),
+        target_id: None,
+        pinned_receipt_id: Some(wasm_rid),
+        memory_mode: None,
+        execution_plan_id: None,
+        host_capabilities: None,
+        allow_budget_mismatch: false,
+        secret_handoff_file: Some(&handoff),
+        crash_point: SwapCrashPoint::AfterStateBeforeOutbox,
+    };
+    let err = import_checkpoint_atomic(&cp_v1, &fresh_req, |_| Ok(())).unwrap_err();
+    assert!(err.contains("AfterStateBeforeOutbox"));
+    assert!(fresh_state.exists());
+    assert!(swap_journal_path(&fresh_state).exists());
+
+    let rec_fresh = recover_interrupted_replacement(&fresh_state, cas.root()).unwrap();
+    assert!(matches!(
+        rec_fresh,
+        SwapRecoveryOutcome::RolledBackInterruptedSwap {
+            from_epoch: 0,
+            aborted_epoch: 1,
+            restored_seq: 0,
+            ..
+        }
+    ));
+    assert!(
+        !fresh_state.exists(),
+        "fresh state_file must be removed on rollback"
+    );
+    assert!(!outbox_wal_path(&fresh_state).exists());
+    assert!(!secret_state_path(&fresh_state).exists());
+    assert!(!swap_meta_path(&fresh_state).exists());
+    assert!(!swap_journal_path(&fresh_state).exists());
+
+    // 2. Verify `.swap.journal` is unlinked STRICTLY BEFORE `.swap.bak.*`:
+    //    Interrupt fresh store again at AfterStateBeforeOutbox (`had_prior_state == false`),
+    //    place a directory at `<fresh_state>.swap.bak.state` so backup removal fails on the
+    //    very first backup unlink, and verify `.swap.journal` is ALREADY gone!
+    let _ = import_checkpoint_atomic(&cp_v1, &fresh_req, |_| Ok(())).unwrap_err();
+    let bak_state_dir = PathBuf::from(format!("{}.swap.bak.state", fresh_state.display()));
+    fs::create_dir(&bak_state_dir).unwrap();
+    let order_err = recover_interrupted_replacement(&fresh_state, cas.root()).unwrap_err();
+    assert!(
+        order_err.contains("swap.bak.state"),
+        "expected failure on backup unlink, got: {order_err}"
+    );
+    assert!(
+        !swap_journal_path(&fresh_state).exists(),
+        ".swap.journal MUST be unlinked BEFORE any .swap.bak.* unlink!"
+    );
+    assert!(
+        !fresh_state.exists(),
+        "live state_file MUST be rolled back before journal unlink!"
+    );
+    fs::remove_dir(&bak_state_dir).unwrap();
+
+    // 3. Rollback idempotency on a populated store (state + outbox + secret + meta):
+    //    Commit v1 cleanly, then interrupt v2 at AfterStateBeforeOutbox, snapshot journal + backups,
+    //    roll back once, re-stage the exact journal + backups (simulating a crash right before
+    //    journal unlink), and verify a second rollback produces identical restored files!
+    let mut commit_v1_req = fresh_req.clone();
+    commit_v1_req.crash_point = SwapCrashPoint::None;
+    import_checkpoint_atomic(&cp_v1, &commit_v1_req, |_| Ok(())).unwrap();
+    let prior_state_bytes = fs::read(&fresh_state).unwrap();
+    let prior_outbox_bytes = fs::read(outbox_wal_path(&fresh_state)).unwrap();
+    let prior_secret_bytes = fs::read(secret_state_path(&fresh_state)).unwrap();
+    let prior_meta_bytes = fs::read(swap_meta_path(&fresh_state)).unwrap();
+
+    let cp_v2 = CanonicalCheckpoint::build(
+        bid,
+        wasm_rid,
+        "wasm_int".into(),
+        "direct".into(),
+        schema.clone(),
+        vec![CanonicalStateField {
+            name: "durable_words".into(),
+            value: CanonicalValue::Words(vec![999]),
+        }],
+        1,
+        5,
+        Vec::new(),
+        SecretHandoffMeta {
+            has_secret_fields: true,
+            secret_word_count: 1,
+            secret_blob_sha256: Some(sec_blob.sha256()),
+        },
+    )
+    .unwrap();
+    let _ = import_checkpoint_atomic(&cp_v2, &fresh_req, |_| Ok(())).unwrap_err();
+    let saved_journal = fs::read(swap_journal_path(&fresh_state)).unwrap();
+    let bak_paths: Vec<(PathBuf, Vec<u8>)> = ["state", "outbox", "secret", "meta"]
+        .into_iter()
+        .map(|s| {
+            let p = PathBuf::from(format!("{}.swap.bak.{s}", fresh_state.display()));
+            let b = fs::read(&p).unwrap();
+            (p, b)
+        })
+        .collect();
+
+    // First rollback
+    let rec1 = recover_interrupted_replacement(&fresh_state, cas.root()).unwrap();
+    assert!(matches!(
+        rec1,
+        SwapRecoveryOutcome::RolledBackInterruptedSwap {
+            from_epoch: 1,
+            aborted_epoch: 2,
+            restored_seq: 2,
+            ..
+        }
+    ));
+    assert_eq!(fs::read(&fresh_state).unwrap(), prior_state_bytes);
+    assert_eq!(
+        fs::read(outbox_wal_path(&fresh_state)).unwrap(),
+        prior_outbox_bytes
+    );
+    assert_eq!(
+        fs::read(secret_state_path(&fresh_state)).unwrap(),
+        prior_secret_bytes
+    );
+    assert_eq!(
+        fs::read(swap_meta_path(&fresh_state)).unwrap(),
+        prior_meta_bytes
+    );
+
+    // Re-stage journal + backups (simulating crash during rollback right before journal unlink)
+    for (p, b) in &bak_paths {
+        atomic_write_private(p, b).unwrap();
+    }
+    atomic_write_private(&swap_journal_path(&fresh_state), &saved_journal).unwrap();
+
+    // Second rollback (idempotent!)
+    let rec2 = recover_interrupted_replacement(&fresh_state, cas.root()).unwrap();
+    assert_eq!(rec1, rec2);
+    assert_eq!(fs::read(&fresh_state).unwrap(), prior_state_bytes);
+    assert_eq!(
+        fs::read(outbox_wal_path(&fresh_state)).unwrap(),
+        prior_outbox_bytes
+    );
+    assert_eq!(
+        fs::read(secret_state_path(&fresh_state)).unwrap(),
+        prior_secret_bytes
+    );
+    assert_eq!(
+        fs::read(swap_meta_path(&fresh_state)).unwrap(),
+        prior_meta_bytes
+    );
+
+    // Third recovery is Clean.
+    assert_eq!(
+        recover_interrupted_replacement(&fresh_state, cas.root()).unwrap(),
+        SwapRecoveryOutcome::Clean
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_secret_cleanup_and_fail_closed_secret_permissions_and_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = repo_root();
+    let dir = temp_dir("secret_hardening");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"secret_hardening_bid"));
+    let did = DeployId::new(sha256(b"secret_hardening_did"));
+
+    let rv64_rid = install_rv64_candidate(&cas, bid, did, kid, &rv64_vault_words());
+
+    // Public (no-secret) meta for the same BehaviorId to test importing a no-secret checkpoint
+    // over a store that has a stale `.secret_state` file.
+    let public_meta = MachineRuntimeMeta {
+        spec_name: "public_vault".into(),
+        behavior_id: bid,
+        deploy_id: did,
+        state_word_count: 2,
+        durable_word_indices: vec![0, 1],
+        default_init_words: vec![0, 10],
+        abi_secret_indices: Vec::new(),
+        secret_mask: SecretMask::new(),
+        handlers: vec![HandlerDesc {
+            cmd_id: 0,
+            name: "update".into(),
+            arg_count: 2,
+        }],
+        effects: Vec::new(),
+        max_effects: 4,
+        allow_zkr: false,
+        schema_fields: None,
+    };
+    let public_schema = CheckpointFieldSchema::default_from_meta(&public_meta);
+    let cp_public = CanonicalCheckpoint::build(
+        bid,
+        rv64_rid,
+        "rv64im".into(),
+        "direct".into(),
+        public_schema.clone(),
+        vec![CanonicalStateField {
+            name: "durable_words".into(),
+            value: CanonicalValue::Words(vec![0, 77]),
+        }],
+        0,
+        3,
+        Vec::new(),
+        SecretHandoffMeta::default(),
+    )
+    .unwrap();
+
+    let state_file = dir.join("state.json");
+    let sec_path = secret_state_path(&state_file);
+    let stale_blob = OpaqueSecretBlob::from_secret_words(&[0xDEAD_C0DE_u64]);
+    stale_blob.save_private_0600(&sec_path).unwrap();
+    assert!(sec_path.exists());
+
+    // 1. Non-0600 existing `.secret_state` MUST fail closed on backup during import!
+    fs::set_permissions(&sec_path, fs::Permissions::from_mode(0o644)).unwrap();
+    let req_pub = CheckpointImportRequest {
+        state_file: &state_file,
+        target_meta: &public_meta,
+        expected_schema: &public_schema,
+        target_codec: &BuiltinReprCodec::Direct,
+        cas: &cas,
+        kernel_id: kid,
+        repo_root: Some(&root),
+        target_name: Some("rv64im"),
+        target_id: None,
+        pinned_receipt_id: Some(rv64_rid),
+        memory_mode: None,
+        execution_plan_id: None,
+        host_capabilities: None,
+        allow_budget_mismatch: false,
+        secret_handoff_file: None,
+        crash_point: SwapCrashPoint::None,
+    };
+    let perm_err = import_checkpoint_atomic(&cp_public, &req_pub, |_| Ok(())).unwrap_err();
+    assert!(
+        perm_err.contains("0600"),
+        "non-0600 .secret_state must be rejected on backup: {perm_err}"
+    );
+
+    // 2. Symlink `.secret_state` MUST fail closed on backup during import!
+    let decoy = dir.join("decoy.secret");
+    stale_blob.save_private_0600(&decoy).unwrap();
+    fs::remove_file(&sec_path).unwrap();
+    symlink(&decoy, &sec_path).unwrap();
+    let sym_err = import_checkpoint_atomic(&cp_public, &req_pub, |_| Ok(())).unwrap_err();
+    assert!(
+        sym_err.contains("symlink"),
+        "symlink .secret_state must be rejected: {sym_err}"
+    );
+    fs::remove_file(&sec_path).unwrap();
+
+    // 3. Restore valid 0600 stale `.secret_state`; interrupt at AfterStateBeforeOutbox to test
+    //    fail-closed permission/symlink checks on `.swap.bak.secret` during restore!
+    stale_blob.save_private_0600(&sec_path).unwrap();
+    let mut crash_req = req_pub.clone();
+    crash_req.crash_point = SwapCrashPoint::AfterStateBeforeOutbox;
+    let _ = import_checkpoint_atomic(&cp_public, &crash_req, |_| Ok(())).unwrap_err();
+
+    let bak_secret = PathBuf::from(format!("{}.swap.bak.secret", state_file.display()));
+    assert!(bak_secret.exists());
+    // Tamper backup permissions to 0644 -> restore MUST fail closed!
+    fs::set_permissions(&bak_secret, fs::Permissions::from_mode(0o644)).unwrap();
+    let bak_perm_err = recover_interrupted_replacement(&state_file, cas.root()).unwrap_err();
+    assert!(
+        bak_perm_err.contains("0600"),
+        "non-0600 .swap.bak.secret must be rejected on restore: {bak_perm_err}"
+    );
+    // Replace backup with symlink -> restore MUST fail closed!
+    fs::remove_file(&bak_secret).unwrap();
+    symlink(&decoy, &bak_secret).unwrap();
+    let bak_sym_err = recover_interrupted_replacement(&state_file, cas.root()).unwrap_err();
+    assert!(
+        bak_sym_err.contains("symlink"),
+        "symlink .swap.bak.secret must be rejected on restore: {bak_sym_err}"
+    );
+    // Restore valid 0600 backup -> rollback succeeds and restores stale_blob!
+    fs::remove_file(&bak_secret).unwrap();
+    stale_blob.save_private_0600(&bak_secret).unwrap();
+    let _ = recover_interrupted_replacement(&state_file, cas.root()).unwrap();
+    assert!(sec_path.exists());
+
+    // 4. Now complete the no-secret import cleanly -> stale `.secret_state` MUST be deleted!
+    import_checkpoint_atomic(&cp_public, &req_pub, |_| Ok(())).unwrap();
+    assert!(
+        !sec_path.exists(),
+        "stale .secret_state MUST be removed when importing a no-secret checkpoint!"
+    );
+
+    // 5. Verify secret handoff file rejects 0644 and symlink fail-closed!
+    let sec_meta = vault_meta(bid, did);
+    let sec_schema = CheckpointFieldSchema::default_from_meta(&sec_meta);
+    let handoff = dir.join("cp.secret_handoff");
+    stale_blob.save_private_0600(&handoff).unwrap();
+    let cp_sec = CanonicalCheckpoint::build(
+        bid,
+        rv64_rid,
+        "rv64im".into(),
+        "direct".into(),
+        sec_schema.clone(),
+        vec![CanonicalStateField {
+            name: "durable_words".into(),
+            value: CanonicalValue::Words(vec![88]),
+        }],
+        1,
+        4,
+        Vec::new(),
+        SecretHandoffMeta {
+            has_secret_fields: true,
+            secret_word_count: 1,
+            secret_blob_sha256: Some(stale_blob.sha256()),
+        },
+    )
+    .unwrap();
+    fs::set_permissions(&handoff, fs::Permissions::from_mode(0o644)).unwrap();
+    let sec_req = CheckpointImportRequest {
+        state_file: &state_file,
+        target_meta: &sec_meta,
+        expected_schema: &sec_schema,
+        target_codec: &BuiltinReprCodec::Direct,
+        cas: &cas,
+        kernel_id: kid,
+        repo_root: Some(&root),
+        target_name: Some("rv64im"),
+        target_id: None,
+        pinned_receipt_id: Some(rv64_rid),
+        memory_mode: None,
+        execution_plan_id: None,
+        host_capabilities: None,
+        allow_budget_mismatch: false,
+        secret_handoff_file: Some(&handoff),
+        crash_point: SwapCrashPoint::None,
+    };
+    let ho_perm_err = import_checkpoint_atomic(&cp_sec, &sec_req, |_| Ok(())).unwrap_err();
+    assert!(ho_perm_err.contains("0600"), "unexpected: {ho_perm_err}");
+    fs::remove_file(&handoff).unwrap();
+    symlink(&decoy, &handoff).unwrap();
+    let ho_sym_err = import_checkpoint_atomic(&cp_sec, &sec_req, |_| Ok(())).unwrap_err();
+    assert!(ho_sym_err.contains("symlink"), "unexpected: {ho_sym_err}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pending_outbox_strictly_ascending_nonzero_seq_and_bitset_aux_and_integrity_checks() {
+    let root = repo_root();
+    let dir = temp_dir("outbox_seq_and_bitset_aux");
+    let cas = CasStore::new(dir.join(".cas"));
+    let kid = core_kernel_identity_digest(&root).unwrap();
+    let bid = BehaviorId::new(sha256(b"outbox_seq_bid"));
+    let did = DeployId::new(sha256(b"outbox_seq_did"));
+    let rv64_rid = install_rv64_candidate(&cas, bid, did, kid, &rv64_vault_words());
+
+    let meta = MachineRuntimeMeta {
+        spec_name: "public_vault".into(),
+        behavior_id: bid,
+        deploy_id: did,
+        state_word_count: 2,
+        durable_word_indices: vec![0, 1],
+        default_init_words: vec![0, 10],
+        abi_secret_indices: Vec::new(),
+        secret_mask: SecretMask::new(),
+        handlers: vec![HandlerDesc {
+            cmd_id: 0,
+            name: "update".into(),
+            arg_count: 2,
+        }],
+        effects: Vec::new(),
+        max_effects: 4,
+        allow_zkr: false,
+        schema_fields: None,
+    };
+    let schema = CheckpointFieldSchema::default_from_meta(&meta);
+    let state_file = dir.join("state.json");
+    let make_req = || CheckpointImportRequest {
+        state_file: &state_file,
+        target_meta: &meta,
+        expected_schema: &schema,
+        target_codec: &BuiltinReprCodec::Direct,
+        cas: &cas,
+        kernel_id: kid,
+        repo_root: Some(&root),
+        target_name: Some("rv64im"),
+        target_id: None,
+        pinned_receipt_id: Some(rv64_rid),
+        memory_mode: None,
+        execution_plan_id: None,
+        host_capabilities: None,
+        allow_budget_mismatch: false,
+        secret_handoff_file: None,
+        crash_point: SwapCrashPoint::None,
+    };
+
+    let mk_entry = |seq: u64| OutboxEntry {
+        seq,
+        effects: Vec::new(),
+        out_log_acked: false,
+        adapter_acked_count: 0,
+        adapters_required: false,
+    };
+    let craft_valid_digest_cp = |pending_outbox: Vec<OutboxEntry>| {
+        let mut cp = CanonicalCheckpoint {
+            format: CANONICAL_CHECKPOINT_FORMAT.into(),
+            behavior_id: bid,
+            source_receipt_id: rv64_rid,
+            source_target: "rv64im".into(),
+            source_repr: "direct".into(),
+            schema_fields: schema.clone(),
+            canonical_state: vec![CanonicalStateField {
+                name: "durable_words".into(),
+                value: CanonicalValue::Words(vec![0, 15]),
+            }],
+            epoch: 0,
+            sequence_num: 5,
+            pending_outbox,
+            secret_handoff: SecretHandoffMeta::default(),
+            checkpoint_sha256: Digest::from_bytes([0u8; 32]),
+        };
+        cp.checkpoint_sha256 = cp.compute_digest();
+        cp
+    };
+
+    // 1. Duplicate seq in pending_outbox (with valid digest!) MUST be rejected!
+    let dup_cp = craft_valid_digest_cp(vec![mk_entry(2), mk_entry(2)]);
+    assert!(
+        dup_cp
+            .verify_integrity()
+            .unwrap_err()
+            .contains("strictly ascending")
+    );
+    assert!(
+        import_checkpoint_atomic(&dup_cp, &make_req(), |_| Ok(()))
+            .unwrap_err()
+            .contains("strictly ascending")
+    );
+
+    // 2. Zero seq in pending_outbox MUST be rejected!
+    let zero_cp = craft_valid_digest_cp(vec![mk_entry(0)]);
+    assert!(
+        zero_cp
+            .verify_integrity()
+            .unwrap_err()
+            .contains("non-zero seq")
+    );
+    assert!(
+        import_checkpoint_atomic(&zero_cp, &make_req(), |_| Ok(()))
+            .unwrap_err()
+            .contains("non-zero seq")
+    );
+
+    // 3. Out-of-order seq in pending_outbox MUST be rejected!
+    let ooo_cp = craft_valid_digest_cp(vec![mk_entry(3), mk_entry(1)]);
+    assert!(
+        ooo_cp
+            .verify_integrity()
+            .unwrap_err()
+            .contains("strictly ascending")
+    );
+    assert!(
+        import_checkpoint_atomic(&ooo_cp, &make_req(), |_| Ok(()))
+            .unwrap_err()
+            .contains("strictly ascending")
+    );
+
+    // 4. Duplicate schema_fields / canonical_state / empty source_target or source_repr rejected!
+    let mut dup_schema = craft_valid_digest_cp(Vec::new());
+    dup_schema.schema_fields.push(schema[0].clone());
+    dup_schema.checkpoint_sha256 = dup_schema.compute_digest();
+    assert!(
+        dup_schema
+            .verify_integrity()
+            .unwrap_err()
+            .contains("duplicate checkpoint schema field")
+    );
+
+    let mut dup_state = craft_valid_digest_cp(Vec::new());
+    dup_state
+        .canonical_state
+        .push(dup_state.canonical_state[0].clone());
+    dup_state.checkpoint_sha256 = dup_state.compute_digest();
+    assert!(
+        dup_state
+            .verify_integrity()
+            .unwrap_err()
+            .contains("duplicate canonical_state field")
+    );
+
+    let mut empty_src = craft_valid_digest_cp(Vec::new());
+    empty_src.source_target = "  ".into();
+    empty_src.checkpoint_sha256 = empty_src.compute_digest();
+    assert!(
+        empty_src
+            .verify_integrity()
+            .unwrap_err()
+            .contains("source_target")
+    );
+
+    // 5. Bitset64::import_public rejects malformed / wrong-kind / wrong-length `aux_words`!
+    let taken_field = CanonicalStateField {
+        name: "taken".into(),
+        value: CanonicalValue::SetU64(vec![0, 2]),
+    };
+    let wrong_kind = vec![
+        taken_field.clone(),
+        CanonicalStateField {
+            name: "aux_words".into(),
+            value: CanonicalValue::Scalar(64),
+        },
+    ];
+    assert!(
+        BuiltinReprCodec::Bitset64
+            .import_public(&wrong_kind, 3)
+            .unwrap_err()
+            .contains("kind 'words'")
+    );
+    let wrong_len_hi = vec![
+        taken_field.clone(),
+        CanonicalStateField {
+            name: "aux_words".into(),
+            value: CanonicalValue::Words(vec![64, 99]),
+        },
+    ];
+    assert!(
+        BuiltinReprCodec::Bitset64
+            .import_public(&wrong_len_hi, 3)
+            .unwrap_err()
+            .contains("length")
+    );
+    let wrong_len_empty = vec![
+        taken_field.clone(),
+        CanonicalStateField {
+            name: "aux_words".into(),
+            value: CanonicalValue::Words(Vec::new()),
+        },
+    ];
+    assert!(
+        BuiltinReprCodec::Bitset64
+            .import_public(&wrong_len_empty, 3)
+            .unwrap_err()
+            .contains("length")
+    );
+    let extra_for_1w = vec![
+        taken_field.clone(),
+        CanonicalStateField {
+            name: "aux_words".into(),
+            value: CanonicalValue::Words(vec![64]),
+        },
+    ];
+    assert!(
+        BuiltinReprCodec::Bitset64
+            .import_public(&extra_for_1w, 1)
+            .unwrap_err()
+            .contains("length")
+    );
+    assert!(
+        BuiltinReprCodec::Bitset64
+            .import_public(&[taken_field], 4)
+            .unwrap_err()
+            .contains("missing 'aux_words'")
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -28,11 +28,12 @@ use wrela_admit::cas::{
 };
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::kernel_id::CoreKernelId;
-use wrela_admit::sha256::{BehaviorId, Digest, Hasher, sha256};
+use wrela_admit::sha256::{BehaviorId, Digest, Hasher};
 
 use crate::outbox::{
     DispatchedEffect, DurableStateFile, ExclusiveFileLock, OutboxEntry, OutboxWal,
     atomic_write_private, load_json_verified, outbox_wal_path, reject_symlink_or_non_regular,
+    sync_parent_dir,
 };
 use crate::secret::{OpaqueSecretBlob, secret_state_path};
 use crate::{MachineRuntimeMeta, ServeCoreRuntime};
@@ -482,7 +483,7 @@ impl RepresentationCodec for BuiltinReprCodec {
                     name: "taken".into(),
                     value: CanonicalValue::SetU64(elems),
                 }];
-                if public_durable_words.len() > 2 {
+                if public_durable_words.len() > 2 && public_durable_words[2..] != [64] {
                     fields.push(CanonicalStateField {
                         name: "aux_words".into(),
                         value: CanonicalValue::Words(public_durable_words[2..].to_vec()),
@@ -560,16 +561,26 @@ impl RepresentationCodec for BuiltinReprCodec {
                 if expected_public_words >= 2 {
                     out[1] = elems.len() as u64;
                 }
-                if expected_public_words >= 3 {
-                    if let Some(aux) = fields.iter().find(|f| f.name == "aux_words")
-                        && let CanonicalValue::Words(aw) = &aux.value
-                    {
-                        for (dst, &val) in out[2..].iter_mut().zip(aw.iter()) {
-                            *dst = val;
-                        }
-                    } else {
-                        out[2] = 64;
+                if let Some(aux) = fields.iter().find(|f| f.name == "aux_words") {
+                    let CanonicalValue::Words(aw) = &aux.value else {
+                        return Err("'aux_words' must have kind 'words'".into());
+                    };
+                    let expected_aux = expected_public_words.saturating_sub(2);
+                    if aw.len() != expected_aux {
+                        return Err(format!(
+                            "'aux_words' length ({}) does not match expected trailing words ({expected_aux})",
+                            aw.len()
+                        ));
                     }
+                    if expected_aux > 0 {
+                        out[2..].copy_from_slice(aw);
+                    }
+                } else if expected_public_words == 3 {
+                    out[2] = 64;
+                } else if expected_public_words > 3 {
+                    return Err(format!(
+                        "missing 'aux_words' in canonical_state for {expected_public_words}-word bitset representation"
+                    ));
                 }
                 Ok(out)
             }
@@ -708,6 +719,7 @@ impl CanonicalCheckpoint {
             checkpoint_sha256: Digest::from_bytes([0u8; 32]),
         };
         cp.checkpoint_sha256 = cp.compute_digest();
+        cp.verify_integrity()?;
         Ok(cp)
     }
 
@@ -718,11 +730,58 @@ impl CanonicalCheckpoint {
                 self.format
             ));
         }
+        if self.source_target.trim().is_empty() || self.source_repr.trim().is_empty() {
+            return Err("checkpoint source_target and source_repr must be non-empty".into());
+        }
+        validate_unique_schema_field_names(&self.schema_fields)?;
+        let mut seen_state_names = BTreeSet::new();
+        for f in &self.canonical_state {
+            if f.name.trim().is_empty() {
+                return Err("canonical_state field name must be non-empty".into());
+            }
+            if !seen_state_names.insert(f.name.as_str()) {
+                return Err(format!("duplicate canonical_state field '{}'", f.name));
+            }
+        }
+        validate_pending_outbox_seqs(&self.pending_outbox, None)?;
         let expected = self.compute_digest();
         if self.checkpoint_sha256 != expected {
             return Err(format!(
                 "checkpoint integrity mismatch: stored digest {} != computed digest {expected}",
                 self.checkpoint_sha256
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validates a checkpoint against a destination behavior, logical schema, and active
+    /// monotonic `(epoch, sequence_num)` watermark (fail-closed, zero mutation).
+    pub fn validate_monotonic_swap(
+        &self,
+        expected_behavior_id: BehaviorId,
+        expected_schema: &[CheckpointFieldSchema],
+        active_epoch: u64,
+        active_seq: u64,
+    ) -> Result<(), String> {
+        self.verify_integrity()?;
+        if self.behavior_id != expected_behavior_id {
+            return Err(format!(
+                "checkpoint behavior_id ({}) does not match target behavior_id ({expected_behavior_id})",
+                self.behavior_id
+            ));
+        }
+        validate_schema_compatibility(&self.schema_fields, expected_schema)?;
+        validate_pending_outbox_seqs(&self.pending_outbox, Some(self.sequence_num))?;
+        if self.epoch < active_epoch {
+            return Err(format!(
+                "stale checkpoint rejected: checkpoint epoch ({}) < active durable epoch ({active_epoch})",
+                self.epoch
+            ));
+        }
+        if self.sequence_num < active_seq {
+            return Err(format!(
+                "stale checkpoint rejected: checkpoint sequence_num ({}) < active durable seq ({active_seq})",
+                self.sequence_num
             ));
         }
         Ok(())
@@ -1103,6 +1162,42 @@ impl SwapRecoveryOutcome {
     }
 }
 
+fn state_parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn validate_pending_outbox_seqs(
+    entries: &[OutboxEntry],
+    max_seq: Option<u64>,
+) -> Result<(), String> {
+    let mut prev_seq: Option<u64> = None;
+    for entry in entries {
+        if entry.seq == 0 {
+            return Err("checkpoint pending_outbox entry must have non-zero seq".into());
+        }
+        if let Some(prev) = prev_seq
+            && entry.seq <= prev
+        {
+            return Err(format!(
+                "checkpoint pending_outbox entries must have strictly ascending unique seq ({prev} followed by {})",
+                entry.seq
+            ));
+        }
+        if let Some(limit) = max_seq
+            && entry.seq > limit
+        {
+            return Err(format!(
+                "checkpoint pending_outbox entry seq ({}) exceeds checkpoint sequence_num ({limit})",
+                entry.seq
+            ));
+        }
+        prev_seq = Some(entry.seq);
+    }
+    Ok(())
+}
+
 fn remove_file_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -1118,6 +1213,14 @@ fn copy_private_if_exists(src: &Path, dst: &Path, label: &str) -> Result<bool, S
     let bytes =
         fs::read(src).map_err(|e| format!("failed to read {label} {}: {e}", src.display()))?;
     atomic_write_private(dst, &bytes)?;
+    Ok(true)
+}
+
+fn copy_private_secret_if_exists(src: &Path, dst: &Path) -> Result<bool, String> {
+    let Some(blob) = OpaqueSecretBlob::load_private_0600_if_exists(src)? else {
+        return Ok(false);
+    };
+    blob.save_private_0600(dst)?;
     Ok(true)
 }
 
@@ -1143,11 +1246,32 @@ fn restore_or_remove_from_backup(
     Ok(())
 }
 
-fn cleanup_swap_artifacts(state_file: &Path) -> Result<(), String> {
+fn restore_or_remove_secret_from_backup(
+    had_prior: bool,
+    backup: &Path,
+    live: &Path,
+) -> Result<(), String> {
+    if had_prior {
+        let Some(blob) = OpaqueSecretBlob::load_private_0600_if_exists(backup)? else {
+            return Err(format!(
+                "interrupted swap recovery failed: missing backup {} for secret state",
+                backup.display()
+            ));
+        };
+        blob.save_private_0600(live)?;
+    } else {
+        remove_file_if_exists(live)?;
+    }
+    Ok(())
+}
+
+fn cleanup_committed_swap_artifacts(state_file: &Path) -> Result<(), String> {
+    let parent = state_parent_dir(state_file);
     for suffix in ["state", "outbox", "secret", "meta"] {
         remove_file_if_exists(&swap_backup_path(state_file, suffix))?;
     }
     remove_file_if_exists(&swap_journal_path(state_file))?;
+    sync_parent_dir(parent)?;
     Ok(())
 }
 
@@ -1166,6 +1290,7 @@ pub(crate) fn recover_interrupted_replacement_locked(
         &journal_path,
         "replacement swap journal",
     )?)?;
+    let parent = state_parent_dir(state_file);
     match journal.phase {
         ReplacementPhase::Prepared => {
             let outbox_path = outbox_wal_path(state_file);
@@ -1183,11 +1308,10 @@ pub(crate) fn recover_interrupted_replacement_locked(
                 &outbox_path,
                 "outbox WAL",
             )?;
-            restore_or_remove_from_backup(
+            restore_or_remove_secret_from_backup(
                 journal.had_prior_secret,
                 &swap_backup_path(state_file, "secret"),
                 &secret_path,
-                "secret state",
             )?;
             restore_or_remove_from_backup(
                 journal.had_prior_meta,
@@ -1195,7 +1319,16 @@ pub(crate) fn recover_interrupted_replacement_locked(
                 &meta_path,
                 "replacement metadata",
             )?;
-            cleanup_swap_artifacts(state_file)?;
+            sync_parent_dir(parent)?;
+            // Finalize rollback durably by unlinking `.swap.journal` FIRST while backups remain
+            // intact for idempotent retry on crash before journal unlink.
+            remove_file_if_exists(&journal_path)?;
+            sync_parent_dir(parent)?;
+            // ONLY THEN unlink backup files and sync the parent directory.
+            for suffix in ["state", "outbox", "secret", "meta"] {
+                remove_file_if_exists(&swap_backup_path(state_file, suffix))?;
+            }
+            sync_parent_dir(parent)?;
             Ok(SwapRecoveryOutcome::RolledBackInterruptedSwap {
                 from_epoch: journal.from_epoch,
                 aborted_epoch: journal.to_epoch,
@@ -1204,7 +1337,7 @@ pub(crate) fn recover_interrupted_replacement_locked(
             })
         }
         ReplacementPhase::Committed => {
-            cleanup_swap_artifacts(state_file)?;
+            cleanup_committed_swap_artifacts(state_file)?;
             Ok(SwapRecoveryOutcome::FinalizedCommittedSwap {
                 epoch: journal.to_epoch,
                 seq: journal.to_seq,
@@ -1465,7 +1598,7 @@ pub fn export_checkpoint_from_disk(
     } else {
         let sp = secret_state_path(state_file);
         let blob = OpaqueSecretBlob::load_private_0600(&sp, secret_indices.len())?;
-        let digest = sha256(blob.raw_bytes());
+        let digest = blob.sha256();
         let handoff_dst = secret_handoff_out.ok_or_else(|| {
             "checkpoint export for secret-bearing state requires an isolated 0600 secret_handoff_out path"
                 .to_string()
@@ -1570,15 +1703,9 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
         ));
     }
 
-    // 3. Validate pending outbox monotonicity (no entry with seq > checkpoint.sequence_num).
-    for entry in &checkpoint.pending_outbox {
-        if entry.seq > checkpoint.sequence_num {
-            return Err(format!(
-                "checkpoint pending_outbox entry seq ({}) exceeds checkpoint sequence_num ({})",
-                entry.seq, checkpoint.sequence_num
-            ));
-        }
-    }
+    // 3. Validate pending outbox monotonicity: strictly ascending unique non-zero seq,
+    //    and no entry with seq > checkpoint.sequence_num.
+    validate_pending_outbox_seqs(&checkpoint.pending_outbox, Some(checkpoint.sequence_num))?;
 
     // 4. Verify secret handoff (fail closed if secret fields exist without valid 0600 handoff).
     let target_secret_indices = req.target_meta.secret_mask.secret_word_indices();
@@ -1608,7 +1735,7 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
         })?;
         let _ = reject_path_overlapping_cas(handoff_path, "secret handoff", cas_root, false)?;
         let blob = OpaqueSecretBlob::load_private_0600(handoff_path, target_secret_indices.len())?;
-        let actual_sha = sha256(blob.raw_bytes());
+        let actual_sha = blob.sha256();
         if actual_sha != expected_sha {
             return Err(format!(
                 "secret handoff digest mismatch: file {} != checkpoint {}",
@@ -1694,11 +1821,8 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
         &swap_backup_path(req.state_file, "outbox"),
         "outbox WAL",
     )?;
-    let had_prior_secret = copy_private_if_exists(
-        &secret_path,
-        &swap_backup_path(req.state_file, "secret"),
-        "secret state",
-    )?;
+    let had_prior_secret =
+        copy_private_secret_if_exists(&secret_path, &swap_backup_path(req.state_file, "secret"))?;
     let had_prior_meta = copy_private_if_exists(
         &meta_path,
         &swap_backup_path(req.state_file, "meta"),
@@ -1749,6 +1873,9 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
 
     if let Some(ref blob) = secret_blob_opt {
         blob.save_private_0600(&secret_path)?;
+    } else {
+        remove_file_if_exists(&secret_path)?;
+        sync_parent_dir(state_parent_dir(req.state_file))?;
     }
 
     let new_wal = OutboxWal {
@@ -1774,7 +1901,7 @@ pub fn import_checkpoint_atomic<V: FnOnce(&[u64]) -> Result<(), String>>(
         &journal_path,
         journal.to_json().to_pretty_string().as_bytes(),
     )?;
-    cleanup_swap_artifacts(req.state_file)?;
+    cleanup_committed_swap_artifacts(req.state_file)?;
 
     Ok(CheckpointImportReport {
         behavior_id: req.target_meta.behavior_id,
@@ -2008,7 +2135,7 @@ impl ServeCoreRuntime {
             let _ =
                 reject_path_overlapping_cas(handoff_dst, "secret handoff", self.cas_root(), false)?;
             self.regions().secret_state.save_private_0600(handoff_dst)?;
-            let digest = sha256(self.regions().secret_state.raw_bytes());
+            let digest = self.regions().secret_state.sha256();
             SecretHandoffMeta {
                 has_secret_fields: true,
                 secret_word_count: secret_indices.len(),

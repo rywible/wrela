@@ -20,10 +20,11 @@ use wrela_admit::sha256::{
     BehaviorId as AdmitBehaviorId, DeployId as AdmitDeployId, Digest as AdmitDigest,
 };
 use wrela_serve_core::{
-    DispatchedEffect, EffectDesc, HandlerDesc, MAX_SIDECAR_FRAME_BYTES, MachineRuntimeMeta,
-    REDACTED_SECRET_MARKER, SIDECAR_FRAME_SCHEMA_VERSION, SecretMask, SidecarEventFrame,
-    SidecarFrame, SidecarRunMeta, atomic_write_private, parse_loopback_addr,
-    parse_secret_fields_csv, reject_symlink_or_non_regular,
+    CheckpointFieldDurability, CheckpointFieldSchema, DispatchedEffect, EffectDesc, HandlerDesc,
+    MAX_SIDECAR_FRAME_BYTES, MachineRuntimeMeta, REDACTED_SECRET_MARKER,
+    SIDECAR_FRAME_SCHEMA_VERSION, SecretMask, SidecarEventFrame, SidecarFrame, SidecarRunMeta,
+    atomic_write_private, parse_loopback_addr, parse_secret_fields_csv,
+    reject_symlink_or_non_regular,
 };
 use wrela_spec::{
     ArithOp, BehaviorId, CheckedSpec, CmpOp, Digest, Durability, LoweredMachineSpec, LoweredSpec,
@@ -497,12 +498,29 @@ pub fn machine_meta_from_checked(
 ) -> MachineRuntimeMeta {
     let fields = checked.state_fields();
     let mut durable_word_indices = Vec::new();
+    let mut schema_fields = Vec::with_capacity(fields.len());
     for f in fields {
+        let is_secret = checked.v3_meta.secret_fields.iter().any(|s| s == &f.name)
+            || (f.offset..f.offset + f.word_count)
+                .any(|idx| scrubber.as_mask().is_secret_word(idx));
+        let durability = if is_secret {
+            CheckpointFieldDurability::Secret
+        } else if f.durability == Durability::Durable {
+            CheckpointFieldDurability::Durable
+        } else {
+            CheckpointFieldDurability::Ephemeral
+        };
         if f.durability == Durability::Durable {
             for off in 0..f.word_count {
                 durable_word_indices.push(f.offset + off);
             }
         }
+        schema_fields.push(CheckpointFieldSchema {
+            name: f.name.clone(),
+            ty: format!("{:?}", f.ty),
+            word_count: f.word_count,
+            durability,
+        });
     }
     let allow_zkr = checked.v3_meta.has_v3_plus_behavior
         && checked
@@ -539,12 +557,13 @@ pub fn machine_meta_from_checked(
             .collect(),
         max_effects: checked.max_effects() as usize,
         allow_zkr,
+        schema_fields: Some(schema_fields),
     }
 }
 
 /// Serializes `MachineRuntimeMeta` to JSON for passing `--meta <file>` to standalone `wrela-serve-core`.
 pub fn machine_meta_to_json(m: &MachineRuntimeMeta) -> JsonValue {
-    JsonValue::object(vec![
+    let mut entries = vec![
         ("schema_version", JsonValue::Uint(1)),
         ("spec_name", JsonValue::from(m.spec_name.as_str())),
         ("behavior_id", JsonValue::Str(m.behavior_id.to_hex())),
@@ -613,7 +632,14 @@ pub fn machine_meta_to_json(m: &MachineRuntimeMeta) -> JsonValue {
         ),
         ("max_effects", JsonValue::from(m.max_effects)),
         ("allow_zkr", JsonValue::Bool(m.allow_zkr)),
-    ])
+    ];
+    if let Some(ref sf) = m.schema_fields {
+        entries.push((
+            "schema_fields",
+            JsonValue::Array(sf.iter().map(CheckpointFieldSchema::to_json).collect()),
+        ));
+    }
+    JsonValue::object(entries)
 }
 
 // ---------------------------------------------------------------------------

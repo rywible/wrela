@@ -233,8 +233,27 @@ pub struct MachineRuntimeMeta {
     pub effects: Vec<EffectDesc>,
     pub max_effects: usize,
     pub allow_zkr: bool,
+    pub schema_fields: Option<Vec<CheckpointFieldSchema>>,
 }
 impl MachineRuntimeMeta {
+    pub fn checkpoint_schema_fields(&self) -> Vec<CheckpointFieldSchema> {
+        match &self.schema_fields {
+            Some(fields) => {
+                let mut out = fields.clone();
+                let mut offset = 0usize;
+                for f in &mut out {
+                    if (offset..offset + f.word_count)
+                        .any(|idx| self.secret_mask.is_secret_word(idx))
+                    {
+                        f.durability = CheckpointFieldDurability::Secret;
+                    }
+                    offset = offset.saturating_add(f.word_count);
+                }
+                out
+            }
+            None => CheckpointFieldSchema::default_from_meta(self),
+        }
+    }
     pub fn extract_durable_words(&self, state: &[u64]) -> Vec<u64> {
         self.durable_word_indices
             .iter()
@@ -315,6 +334,19 @@ impl MachineRuntimeMeta {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let schema_fields = match v.get("schema_fields") {
+            None | Some(JsonValue::Null) => None,
+            Some(arr) => {
+                let parsed = arr
+                    .as_array()
+                    .ok_or("MachineRuntimeMeta 'schema_fields' must be an array or null")?
+                    .iter()
+                    .map(CheckpointFieldSchema::from_json)
+                    .collect::<Result<Vec<_>, _>>()?;
+                validate_unique_schema_field_names(&parsed)?;
+                Some(parsed)
+            }
+        };
         Ok(Self {
             spec_name: v.req_str("spec_name")?.into(),
             behavior_id: BehaviorId::from_hex(v.req_str("behavior_id")?)
@@ -337,6 +369,7 @@ impl MachineRuntimeMeta {
                 .get("allow_zkr")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false),
+            schema_fields,
         })
     }
     pub fn from_file(path: &Path) -> Result<Self, String> {
@@ -2465,6 +2498,7 @@ mod tests {
                 effects: Vec::new(),
                 max_effects: 0,
                 allow_zkr: true, // Untrusted meta attempts to widen Zkr!
+                schema_fields: None,
             };
             let mut rt = ServeCoreRuntime::load(
                 meta,

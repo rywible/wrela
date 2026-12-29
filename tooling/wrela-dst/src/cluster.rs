@@ -1643,6 +1643,7 @@ impl CanonicalLinearReplay {
 enum NodeReplayEvent {
     CommitLinear(usize),
     Crash,
+    SwapReset,
 }
 
 #[derive(Debug, Clone)]
@@ -2385,6 +2386,7 @@ pub fn run_cluster_dst_with_probe(
                     } else {
                         // POST-fsync power cut: WAL commits atomically FIRST, then power dies and
                         // ephemeral RAM resets!
+                        let swaps_before = node.target_swaps;
                         let committed_msg = apply_pending_wal_fsync(
                             node,
                             pending,
@@ -2401,6 +2403,11 @@ pub fn run_cluster_dst_with_probe(
                                 node_shadow_replays[node_id]
                                     .events
                                     .push(NodeReplayEvent::CommitLinear(seq));
+                                if node.target_swaps > swaps_before {
+                                    node_shadow_replays[node_id]
+                                        .events
+                                        .push(NodeReplayEvent::SwapReset);
+                                }
                             }
                         }
                         if let Some(gossip) = committed_msg {
@@ -2419,6 +2426,7 @@ pub fn run_cluster_dst_with_probe(
                         continue;
                     }
                 } else {
+                    let swaps_before = node.target_swaps;
                     let committed_msg = apply_pending_wal_fsync(
                         node,
                         pending,
@@ -2435,6 +2443,11 @@ pub fn run_cluster_dst_with_probe(
                             node_shadow_replays[node_id]
                                 .events
                                 .push(NodeReplayEvent::CommitLinear(seq));
+                            if node.target_swaps > swaps_before {
+                                node_shadow_replays[node_id]
+                                    .events
+                                    .push(NodeReplayEvent::SwapReset);
+                            }
                         }
                     }
                     trace.update(&[0x20u8]);
@@ -4773,6 +4786,22 @@ fn exec_step_on_target(
     }
 }
 
+/// Selects the concrete target actually executed by `replay_tx_canonical`.
+fn canonical_replay_target(backend: &ClusterNodeBackend) -> ActiveClusterTarget {
+    match backend {
+        ClusterNodeBackend::VerifiedRv64Binary { .. } | ClusterNodeBackend::BftPaymentLedger => {
+            ActiveClusterTarget::Rv64
+        }
+        ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
+            if rv64.repr_codec != wasm.repr_codec =>
+        {
+            ActiveClusterTarget::Rv64
+        }
+        ClusterNodeBackend::VerifiedWasmBinary { .. }
+        | ClusterNodeBackend::MixedVerifiedBackends { .. } => ActiveClusterTarget::Wasm,
+    }
+}
+
 /// Deterministic canonical replay of `tx` against `prev_live` — PRESERVES ephemeral state across
 /// non-crash ticks (ephemeral words are reset ONLY on explicit node crash events!).
 fn replay_tx_canonical(
@@ -4824,16 +4853,9 @@ fn replay_tx_canonical(
         ClusterNodeBackend::VerifiedWasmBinary { .. }
         | ClusterNodeBackend::MixedVerifiedBackends { .. } => {
             let ctx = format!("canonical replay at tick {tick}");
-            // In Mixed mode, replay on the warm isolated Wasm runner (and compare canonical
-            // projections against every RV64 & Wasm node!) — fast and cross-checks both ISAs!
-            let replay_target = match backend {
-                ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
-                    if rv64.repr_codec != wasm.repr_codec =>
-                {
-                    ActiveClusterTarget::Rv64
-                }
-                _ => ActiveClusterTarget::Wasm,
-            };
+            // In Mixed mode, replay on the warm isolated Wasm runner when codecs match, or on RV64
+            // when repr codecs differ (since `init_state` is in RV64's representation).
+            let replay_target = canonical_replay_target(backend);
             let (status, _reply, post, effects) =
                 exec_step_on_target(replay_target, prev_live, tx, backend, exec_ctx, &ctx)?;
             validate_cluster_binary_effects(backend, status, &effects, &ctx)?;
@@ -4929,6 +4951,7 @@ fn rematerialize_causal_durable_state(
 ) -> Result<(), String> {
     let order = canonical_causal_topological_order(&node.durable_causal_log);
     let mut cur_live = init_state.to_vec();
+    let replay_target = canonical_replay_target(backend);
     for idx in order {
         let tx = &node.durable_causal_log[idx].tx;
         cur_live = replay_tx_canonical(&cur_live, tx, backend, tick, exec_ctx)?;
@@ -4944,21 +4967,32 @@ fn rematerialize_causal_durable_state(
             }
             ClusterNodeBackend::MixedVerifiedBackends { .. } => {
                 node.binary_executions += 1;
-                match node.active_target {
+                match replay_target {
                     ActiveClusterTarget::Rv64 => node.rv64_executions += 1,
                     ActiveClusterTarget::Wasm => node.wasm_executions += 1,
                 }
             }
         }
     }
-    let next_durable = backend.reset_ephemeral_words(&cur_live);
+    let mut next_durable = backend.reset_ephemeral_words(&cur_live);
+    if let ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. } = backend
+        && rv64.repr_codec != wasm.repr_codec
+        && node.active_target == ActiveClusterTarget::Wasm
+    {
+        let canonical = rv64.repr_codec.export_public(&next_durable)?;
+        let converted = wasm
+            .repr_codec
+            .import_public(&canonical, wasm.state_words)?;
+        next_durable = backend.reset_ephemeral_words(&converted);
+    }
     // Preserve live ephemeral slots while syncing durable slots to canonical convergent state.
     let mut next_live = node.live_state.clone();
-    if next_live.len() != next_durable.len() {
-        next_live = next_durable.clone();
-    } else if let Some(durable_mask) = backend.durable_mask_slice() {
+    if let Some(durable_mask) = backend.durable_mask_slice()
+        && next_live.len() == next_durable.len()
+        && durable_mask.len() == next_durable.len()
+    {
         for (i, &is_dur) in durable_mask.iter().enumerate() {
-            if is_dur && i < next_live.len() {
+            if is_dur {
                 next_live[i] = next_durable[i];
             }
         }
@@ -5159,29 +5193,49 @@ fn maybe_perform_mixed_target_swap(
         src_receipt,
         src_target_name.into(),
         src_codec.repr_name().into(),
-        schema_fields,
+        schema_fields.clone(),
         canonical_state,
         node.active_epoch,
         committed_seq,
         node.pending_outbox.clone(),
         SecretHandoffMeta::default(),
     )?;
-    cp.verify_integrity().map_err(|e| {
+    cp.validate_monotonic_swap(
+        *behavior_id,
+        &schema_fields,
+        node.active_epoch,
+        committed_seq,
+    )
+    .map_err(|e| {
         format!(
             "CLUSTER CHECKPOINT VIOLATION at node {} tick {tick}: exported checkpoint invalid: {e}",
             node.id
         )
     })?;
 
-    // Exercise fail-closed interrupted/tampered swap checks deterministically without mutating state.
+    // Exercise fail-closed tampered / stale-epoch / wrong-behavior rejection checks through
+    // the real checkpoint rejection gate and confirm zero state mutation before committing.
     if node.target_swaps == 0
         || exec_ctx
             .swap_rng
             .chance_percent(*inject_interrupted_swap_rate)
     {
+        let pre_durable = node.durable_state.clone();
+        let pre_live = node.live_state.clone();
+        let pre_target = node.active_target;
+        let pre_epoch = node.active_epoch;
+
         let mut tampered = cp.clone();
         tampered.checkpoint_sha256 = wrela_admit::sha256::Digest::from_bytes([0u8; 32]);
-        if tampered.verify_integrity().is_ok() {
+        if tampered
+            .validate_monotonic_swap(
+                *behavior_id,
+                &schema_fields,
+                node.active_epoch,
+                committed_seq,
+            )
+            .is_ok()
+        {
             return Err(format!(
                 "CLUSTER CHECKPOINT VIOLATION at node {} tick {tick}: tampered checkpoint digest was not rejected",
                 node.id
@@ -5190,10 +5244,75 @@ fn maybe_perform_mixed_target_swap(
         node.rejected_swaps += 1;
 
         if node.active_epoch > 0 {
-            let stale_epoch = node.active_epoch - 1;
-            if stale_epoch < node.active_epoch {
-                node.rejected_swaps += 1;
+            let stale_cp = CanonicalCheckpoint::build(
+                *behavior_id,
+                src_receipt,
+                src_target_name.into(),
+                src_codec.repr_name().into(),
+                schema_fields.clone(),
+                cp.canonical_state.clone(),
+                node.active_epoch - 1,
+                committed_seq,
+                node.pending_outbox.clone(),
+                SecretHandoffMeta::default(),
+            )?;
+            if stale_cp
+                .validate_monotonic_swap(
+                    *behavior_id,
+                    &schema_fields,
+                    node.active_epoch,
+                    committed_seq,
+                )
+                .is_ok()
+            {
+                return Err(format!(
+                    "CLUSTER CHECKPOINT VIOLATION at node {} tick {tick}: stale-epoch checkpoint was not rejected",
+                    node.id
+                ));
             }
+            node.rejected_swaps += 1;
+        } else {
+            let wrong_bid = wrela_admit::sha256::BehaviorId::new(wrela_admit::sha256::sha256(
+                b"wrela.cluster.wrong_behavior_probe",
+            ));
+            let wrong_bid_cp = CanonicalCheckpoint::build(
+                wrong_bid,
+                src_receipt,
+                src_target_name.into(),
+                src_codec.repr_name().into(),
+                schema_fields.clone(),
+                cp.canonical_state.clone(),
+                node.active_epoch,
+                committed_seq,
+                node.pending_outbox.clone(),
+                SecretHandoffMeta::default(),
+            )?;
+            if wrong_bid_cp
+                .validate_monotonic_swap(
+                    *behavior_id,
+                    &schema_fields,
+                    node.active_epoch,
+                    committed_seq,
+                )
+                .is_ok()
+            {
+                return Err(format!(
+                    "CLUSTER CHECKPOINT VIOLATION at node {} tick {tick}: wrong-behavior checkpoint was not rejected",
+                    node.id
+                ));
+            }
+            node.rejected_swaps += 1;
+        }
+
+        if node.durable_state != pre_durable
+            || node.live_state != pre_live
+            || node.active_target != pre_target
+            || node.active_epoch != pre_epoch
+        {
+            return Err(format!(
+                "CLUSTER CHECKPOINT VIOLATION at node {} tick {tick}: rejected checkpoint probe mutated node state",
+                node.id
+            ));
         }
     }
 
@@ -5530,7 +5649,7 @@ fn verify_cluster_tick_invariants(
                                     shadow.commits_before_crash = seq + 1;
                                 }
                             }
-                            NodeReplayEvent::Crash => {
+                            NodeReplayEvent::Crash | NodeReplayEvent::SwapReset => {
                                 let base_live = match shadow.live_state.take() {
                                     Some(cur) => cur,
                                     None => {
@@ -5559,16 +5678,7 @@ fn verify_cluster_tick_invariants(
 
                 let node_proj =
                     backend.project_canonical_state(&node.durable_state, node.active_target)?;
-                let canon_target = match backend {
-                    ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
-                        if rv64.repr_codec != wasm.repr_codec =>
-                    {
-                        ActiveClusterTarget::Rv64
-                    }
-                    ClusterNodeBackend::VerifiedWasmBinary { .. }
-                    | ClusterNodeBackend::MixedVerifiedBackends { .. } => ActiveClusterTarget::Wasm,
-                    _ => ActiveClusterTarget::Rv64,
-                };
+                let canon_target = canonical_replay_target(backend);
                 let canon_proj = backend
                     .project_canonical_state(&canonical_linear.durable_states[len], canon_target)?;
                 if node_proj != canon_proj {
@@ -5806,16 +5916,7 @@ fn verify_cluster_final_audit(
                 let len = node.durable_linear_log.len();
                 let node_proj =
                     backend.project_canonical_state(&node.durable_state, node.active_target)?;
-                let canon_target = match backend {
-                    ClusterNodeBackend::MixedVerifiedBackends { rv64, wasm, .. }
-                        if rv64.repr_codec != wasm.repr_codec =>
-                    {
-                        ActiveClusterTarget::Rv64
-                    }
-                    ClusterNodeBackend::VerifiedWasmBinary { .. }
-                    | ClusterNodeBackend::MixedVerifiedBackends { .. } => ActiveClusterTarget::Wasm,
-                    _ => ActiveClusterTarget::Rv64,
-                };
+                let canon_target = canonical_replay_target(backend);
                 let canon_proj = backend
                     .project_canonical_state(&canonical_linear.durable_states[len], canon_target)?;
                 if node_proj != canon_proj {
@@ -5979,4 +6080,212 @@ fn verify_cluster_final_audit(
     }
 
     Ok(causal_edges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enc_addi(rd: u32, rs1: u32, imm: i32) -> u32 {
+        (((imm as u32) & 0x0fff) << 20) | ((rs1 & 0x1f) << 15) | ((rd & 0x1f) << 7) | 0x13
+    }
+    fn enc_ld(rd: u32, rs1: u32, imm: i32) -> u32 {
+        (((imm as u32) & 0x0fff) << 20)
+            | ((rs1 & 0x1f) << 15)
+            | (0x3 << 12)
+            | ((rd & 0x1f) << 7)
+            | 0x03
+    }
+    fn enc_sd(rs1: u32, rs2: u32, imm: i32) -> u32 {
+        let u = (imm as u32) & 0x0fff;
+        let hi = (u >> 5) & 0x7f;
+        let lo = u & 0x1f;
+        (hi << 25) | ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (0x3 << 12) | (lo << 7) | 0x23
+    }
+    fn enc_sll(rd: u32, rs1: u32, rs2: u32) -> u32 {
+        ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (0x1 << 12) | ((rd & 0x1f) << 7) | 0x33
+    }
+    fn enc_or(rd: u32, rs1: u32, rs2: u32) -> u32 {
+        ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (0x6 << 12) | ((rd & 0x1f) << 7) | 0x33
+    }
+    fn enc_and(rd: u32, rs1: u32, rs2: u32) -> u32 {
+        ((rs2 & 0x1f) << 20) | ((rs1 & 0x1f) << 15) | (0x7 << 12) | ((rd & 0x1f) << 7) | 0x33
+    }
+    fn enc_b(funct3: u32, rs1: u32, rs2: u32, off: i32) -> u32 {
+        let u = off as u32;
+        let b12 = (u >> 12) & 1;
+        let b11 = (u >> 11) & 1;
+        let b10_5 = (u >> 5) & 0x3f;
+        let b4_1 = (u >> 1) & 0xf;
+        (b12 << 31)
+            | (b10_5 << 25)
+            | ((rs2 & 0x1f) << 20)
+            | ((rs1 & 0x1f) << 15)
+            | ((funct3 & 0x7) << 12)
+            | (b4_1 << 8)
+            | (b11 << 7)
+            | 0x63
+    }
+
+    /// 3-word RV64IM Bitset64 seat claim machine (`[mask, count, cap=64]`):
+    /// cmd == 0, a0 = seat (< 64), claims seat if free, replies ok(seat).
+    fn rv64_bitset_seats_words() -> Vec<u32> {
+        let ret = 0x0000_8067u32;
+        // Copy pre_state[0..3] -> out[0..3]
+        let mut w = vec![
+            enc_ld(5, 10, 0), // t0 = mask
+            enc_sd(16, 5, 0),
+            enc_ld(6, 10, 8), // t1 = count
+            enc_sd(16, 6, 8),
+            enc_ld(7, 10, 16), // t2 = cap
+            enc_sd(16, 7, 16),
+        ];
+        let b_cmd = w.len();
+        w.push(0); // bne a2, zero, reject
+        w.push(enc_addi(28, 0, 64)); // t3 = 64
+        let b_oob = w.len();
+        w.push(0); // bgeu a3, t3, reject
+        w.push(enc_addi(29, 0, 1)); // t4 = 1
+        w.push(enc_sll(29, 29, 13)); // t4 = 1 << seat
+        w.push(enc_and(30, 5, 29)); // t5 = mask & bit
+        let b_taken = w.len();
+        w.push(0); // bne t5, zero, reject
+        w.push(enc_or(5, 5, 29));
+        w.push(enc_addi(6, 6, 1));
+        w.push(enc_sd(16, 5, 0));
+        w.push(enc_sd(16, 6, 8));
+        w.push(enc_addi(10, 0, 0)); // status = 0
+        w.push(enc_addi(11, 13, 0)); // reply = seat
+        w.push(enc_addi(12, 0, 0)); // effects = 0
+        w.push(ret);
+        let reject_idx = w.len();
+        w.push(enc_addi(10, 0, 1));
+        w.push(enc_addi(11, 0, 0));
+        w.push(enc_addi(12, 0, 0));
+        w.push(ret);
+
+        let off = |from: usize| ((reject_idx as i32) - (from as i32)) * 4;
+        w[b_cmd] = enc_b(0x1, 12, 0, off(b_cmd));
+        w[b_oob] = enc_b(0x7, 13, 28, off(b_oob));
+        w[b_taken] = enc_b(0x1, 30, 0, off(b_taken));
+        w
+    }
+
+    #[test]
+    fn causal_rematerialize_mixed_cross_repr_attributes_rv64_and_converts_to_sorted_set() {
+        let bid = wrela_admit::sha256::BehaviorId::new(wrela_admit::sha256::sha256(
+            b"unit_causal_cross_repr_bid",
+        ));
+        let rv64_words = rv64_bitset_seats_words();
+        let init_state = vec![0u64, 0u64, 64u64];
+        let backend = ClusterNodeBackend::MixedVerifiedBackends {
+            label: "unit_seats_cross_repr".into(),
+            behavior_id: bid,
+            rv64: Rv64TargetCandidate {
+                receipt_id: wrela_admit::sha256::Digest::from_bytes([1u8; 32]),
+                target_id: TargetId::new(wrela_admit::sha256::Digest::from_bytes([2u8; 32])),
+                repr_codec: BuiltinReprCodec::Bitset64,
+                profile: Rv64ElfProfile::Standard64k,
+                words: rv64_words,
+                allow_zkr: false,
+                state_words: 3,
+            },
+            wasm: WasmTargetCandidate {
+                receipt_id: wrela_admit::sha256::Digest::from_bytes([3u8; 32]),
+                target_id: TargetId::new(wrela_admit::sha256::Digest::from_bytes([4u8; 32])),
+                repr_codec: BuiltinReprCodec::SortedSet64,
+                wasm_bytes: Vec::new(),
+                cas_root: PathBuf::from("."),
+                kernel_id: CoreKernelId::new(wrela_admit::sha256::Digest::from_bytes([5u8; 32])),
+                repo_root: None,
+                wasm_policy: WasmLaunchConfig::default(),
+                state_words: 65,
+            },
+            swap_interval_commits: 2,
+            inject_interrupted_swap_rate: 100,
+            init_state: init_state.clone(),
+            max_effects: 0,
+            durable_mask: vec![true, true, true],
+            checked: None,
+            tx_profile: Some(ClusterTxProfile {
+                handlers: vec![(0, vec!["seat".into()])],
+                valid_effect_tags: BTreeSet::new(),
+                effect_names: Vec::new(),
+            }),
+            conserved_slice: None,
+        };
+
+        // Node 1 starts on Wasm (`SortedSet64`, 65 words) while RV64 uses `Bitset64` (3 words).
+        let mut node = ClusterNode::new(1, false, 4, init_state.clone(), &backend, 0);
+        assert_eq!(node.active_target, ActiveClusterTarget::Wasm);
+        assert_eq!(node.durable_state.len(), 65);
+        assert_eq!(node.live_state.len(), 65);
+
+        // Stage two concurrent causal ops (origin 2 seat=11, origin 0 seat=3).
+        let op_a = CausalOp {
+            op_id: 1,
+            origin: 2,
+            origin_seq: 1,
+            tx: ClusterTx {
+                tx_id: 1,
+                cmd: 0,
+                args: [11, 0, 0],
+            },
+            deps: Vec::new(),
+            sender_vc: vec![0, 0, 1, 0],
+            digest: 101,
+        };
+        let op_b = CausalOp {
+            op_id: 2,
+            origin: 0,
+            origin_seq: 1,
+            tx: ClusterTx {
+                tx_id: 2,
+                cmd: 0,
+                args: [3, 0, 0],
+            },
+            deps: Vec::new(),
+            sender_vc: vec![1, 0, 0, 0],
+            digest: 102,
+        };
+        node.durable_causal_log.push(op_a);
+        node.durable_causal_log.push(op_b);
+
+        // Causal rematerialization runs `replay_tx_canonical` on RV64 (since repr codecs differ):
+        // - MUST attribute both executions to `rv64_executions` (NOT `wasm_executions`!),
+        // - MUST convert the resulting Bitset64 state into Wasm's 65-word SortedSet64 `[2, 3, 11, 0...]`.
+        let mut exec_ctx = ClusterExecContext {
+            wasm_runner: None,
+            swap_rng: SplitMix64::new(42),
+        };
+        rematerialize_causal_durable_state(&mut node, &backend, &init_state, 10, &mut exec_ctx)
+            .expect("cross-repr causal rematerialization must succeed");
+
+        assert_eq!(node.binary_executions, 2);
+        assert_eq!(
+            node.rv64_executions, 2,
+            "executions must be attributed to RV64 (the target replay_tx_canonical actually ran)"
+        );
+        assert_eq!(
+            node.wasm_executions, 0,
+            "Wasm counter must not be incremented when replay ran on RV64"
+        );
+        assert_eq!(node.durable_state.len(), 65);
+        assert_eq!(node.live_state, node.durable_state);
+        assert_eq!(node.durable_state[0], 2);
+        assert_eq!(node.durable_state[1], 3);
+        assert_eq!(node.durable_state[2], 11);
+        assert!(node.durable_state[3..].iter().all(|&w| w == 0));
+
+        let proj = backend
+            .project_canonical_state(&node.durable_state, ActiveClusterTarget::Wasm)
+            .unwrap();
+        assert_eq!(
+            proj,
+            vec![CanonicalStateField {
+                name: "taken".into(),
+                value: wrela_serve_core::checkpoint::CanonicalValue::SetU64(vec![3, 11]),
+            }]
+        );
+    }
 }

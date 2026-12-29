@@ -51,9 +51,9 @@ use wrela_policy::challenge::{
 use wrela_policy::policy::evaluate_critic_eval_json;
 use wrela_policy::scratch::TempDirGuard;
 use wrela_serve_core::{
-    CapabilityManifest, EffectDesc, HandlerDesc, MachineRuntimeMeta, NonBlockingTcpSink,
-    SecretMask, ServeCoreConfig, ServeCoreRuntime, WasmLaunchConfig, WasmRunner,
-    probe_qemu_version,
+    CapabilityManifest, CheckpointFieldDurability, CheckpointFieldSchema, EffectDesc, HandlerDesc,
+    MachineRuntimeMeta, NonBlockingTcpSink, SecretMask, ServeCoreConfig, ServeCoreRuntime,
+    WasmLaunchConfig, WasmRunner, probe_qemu_version,
 };
 #[cfg(unix)]
 use wrela_serve_core::{NonBlockingPipeSink, NonBlockingUnixSink};
@@ -3309,6 +3309,7 @@ pub(crate) fn canonical_transition_to_machine_meta(
     let mut abi_secret_indices = Vec::new();
     let mut secret_mask = SecretMask::new();
     let mut secret_state_names: BTreeSet<&str> = BTreeSet::new();
+    let mut schema_fields = Vec::with_capacity(tr.states.len());
     for (idx, field) in tr.states.iter().enumerate() {
         let init_val = match &field.init {
             wrela_spec::canonical::CanonExpr::U64Lit(v) => *v,
@@ -3330,6 +3331,25 @@ pub(crate) fn canonical_transition_to_machine_meta(
             secret_mask.word_indices.insert(idx);
             secret_state_names.insert(field.name.as_str());
         }
+        let durability = if is_secret {
+            CheckpointFieldDurability::Secret
+        } else {
+            match field.durability {
+                wrela_spec::canonical::CanonDurability::Durable => {
+                    CheckpointFieldDurability::Durable
+                }
+                wrela_spec::canonical::CanonDurability::Ephemeral => {
+                    CheckpointFieldDurability::Ephemeral
+                }
+                wrela_spec::canonical::CanonDurability::Secret => CheckpointFieldDurability::Secret,
+            }
+        };
+        schema_fields.push(CheckpointFieldSchema {
+            name: field.name.clone(),
+            ty: wrela_spec::authoring::format_canon_type(&field.ty),
+            word_count: 1,
+            durability,
+        });
     }
     let mut handlers = Vec::with_capacity(tr.handlers.len());
     let mut effects: Vec<EffectDesc> = Vec::new();
@@ -3394,6 +3414,7 @@ pub(crate) fn canonical_transition_to_machine_meta(
         effects,
         max_effects: max_eff,
         allow_zkr: false,
+        schema_fields: Some(schema_fields),
     })
 }
 

@@ -60,30 +60,8 @@ fn load_spec_for_checkpoint(
         for &idx in extra_secret_fields {
             meta.secret_mask.word_indices.insert(idx);
         }
-        let mut schema = Vec::with_capacity(tr.states.len());
-        for (idx, field) in tr.states.iter().enumerate() {
-            let durability = if meta.secret_mask.is_secret_word(idx) {
-                CheckpointFieldDurability::Secret
-            } else {
-                match field.durability {
-                    wrela_spec::canonical::CanonDurability::Durable => {
-                        CheckpointFieldDurability::Durable
-                    }
-                    wrela_spec::canonical::CanonDurability::Ephemeral => {
-                        CheckpointFieldDurability::Ephemeral
-                    }
-                    wrela_spec::canonical::CanonDurability::Secret => {
-                        CheckpointFieldDurability::Secret
-                    }
-                }
-            };
-            schema.push(CheckpointFieldSchema {
-                name: field.name.clone(),
-                ty: wrela_spec::authoring::format_canon_type(&field.ty),
-                word_count: 1,
-                durability,
-            });
-        }
+        let schema = meta.checkpoint_schema_fields();
+        meta.schema_fields = Some(schema.clone());
         return Ok(LoadedCheckpointSpec {
             meta,
             schema,
@@ -174,6 +152,7 @@ fn load_spec_for_checkpoint(
         effects,
         max_effects: checked.max_effects() as usize,
         allow_zkr: false,
+        schema_fields: Some(schema.clone()),
     };
     Ok(LoadedCheckpointSpec {
         meta,
@@ -453,9 +432,7 @@ fn cmd_checkpoint_verify(args: &[String]) -> Result<(), String> {
             .secret_handoff
             .secret_blob_sha256
             .ok_or("checkpoint missing secret_blob_sha256")?;
-        let actual = wrela_admit::sha256::sha256(
-            &fs::read(hp).map_err(|e| format!("failed reading {}: {e}", hp.display()))?,
-        );
+        let actual = blob.sha256();
         drop(blob);
         if actual != expected {
             return Err(format!(
@@ -750,6 +727,163 @@ mod tests {
             "--json",
         ]))
         .expect("wrela checkpoint recover");
+
+        // Cross-tool `schema_fields` parity: serialize `MachineRuntimeMeta` via
+        // `machine_meta_to_json` (the exact JSON written for `wrela-serve-core --meta`),
+        // reload via `MachineRuntimeMeta::from_file`, and verify BOTH:
+        // 1. `wrela checkpoint export` -> `wrela-serve-core` import succeeds with matching schema!
+        // 2. `wrela-serve-core` export -> `wrela checkpoint verify` + `wrela checkpoint import` succeeds!
+        let meta_json_path = dir.join("serve_core_meta.json");
+        fs::write(
+            &meta_json_path,
+            wrela_sidecars::machine_meta_to_json(&loaded.meta).to_pretty_string(),
+        )
+        .unwrap();
+        let serve_core_meta = MachineRuntimeMeta::from_file(&meta_json_path).unwrap();
+        let serve_core_schema = serve_core_meta.checkpoint_schema_fields();
+        assert_eq!(serve_core_schema, loaded.schema);
+
+        // Direction 1: `wrela checkpoint export` -> `wrela-serve-core` import path
+        let state_core = dir.join("state_serve_core.json");
+        let cp_from_cli = CanonicalCheckpoint::load_and_verify(&cp_path).unwrap();
+        let core_req = CheckpointImportRequest {
+            state_file: &state_core,
+            target_meta: &serve_core_meta,
+            expected_schema: &serve_core_schema,
+            target_codec: &BuiltinReprCodec::Bitset64,
+            cas: &cas,
+            kernel_id: kid,
+            repo_root: Some(&root),
+            target_name: Some("rv64im"),
+            target_id: None,
+            pinned_receipt_id: None,
+            memory_mode: None,
+            execution_plan_id: None,
+            host_capabilities: None,
+            allow_budget_mismatch: false,
+            secret_handoff_file: None,
+            crash_point: SwapCrashPoint::None,
+        };
+        import_checkpoint_atomic(&cp_from_cli, &core_req, |_| Ok(()))
+            .expect("wrela-serve-core must cleanly import checkpoint exported by wrela checkpoint");
+
+        // Direction 2: `wrela-serve-core` export path -> `wrela checkpoint verify` + `import`
+        let cp_from_core_path = dir.join("from_serve_core.checkpoint.json");
+        let cp_from_core = export_checkpoint_from_disk(
+            &state_core,
+            &serve_core_meta,
+            serve_core_schema,
+            &BuiltinReprCodec::Bitset64,
+            &cas,
+            kid,
+            Some(&root),
+            None,
+            Some("rv64im"),
+            None,
+            None,
+        )
+        .unwrap();
+        cp_from_core
+            .save_atomic(&cp_from_core_path, cas.root())
+            .unwrap();
+
+        cmd_checkpoint(&s(&[
+            "verify",
+            "--checkpoint",
+            cp_from_core_path.to_str().unwrap(),
+            "--spec",
+            spec_path.to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ]))
+        .expect("wrela checkpoint verify must accept checkpoint exported by wrela-serve-core");
+
+        let state_roundtrip = dir.join("state_roundtrip.json");
+        cmd_checkpoint(&s(&[
+            "import",
+            "--spec",
+            spec_path.to_str().unwrap(),
+            "--checkpoint",
+            cp_from_core_path.to_str().unwrap(),
+            "--state-file",
+            state_roundtrip.to_str().unwrap(),
+            "--target",
+            "rv64im",
+            "--repr",
+            "bitset",
+            "--cas",
+            cas.root().to_str().unwrap(),
+            "--root",
+            root.to_str().unwrap(),
+            "--json",
+        ]))
+        .expect("wrela checkpoint import must accept checkpoint exported by wrela-serve-core");
+
+        let rt_loaded =
+            DurableStateFile::load_and_verify(&state_roundtrip, loaded.meta.behavior_id).unwrap();
+        assert_eq!(rt_loaded.seq, 3);
+        assert_eq!(rt_loaded.durable_words, vec![0b1011, 3, 64]);
+
+        // Verify `wrela checkpoint verify` validates secret handoff via `OpaqueSecretBlob::sha256()`
+        // and rejects non-0600 or symlink handoff files fail-closed!
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let sec_cp_path = dir.join("sec_verify.checkpoint.json");
+            let sec_ho_path = secret_handoff_path(&sec_cp_path);
+            let blob = OpaqueSecretBlob::from_secret_words(&[0xCAFE_BABE_u64]);
+            blob.save_private_0600(&sec_ho_path).unwrap();
+            let mut sec_schema = loaded.schema.clone();
+            sec_schema[0].durability = CheckpointFieldDurability::Secret;
+            let sec_cp = CanonicalCheckpoint::build(
+                loaded.meta.behavior_id,
+                rcpt.receipt_id,
+                "rv64im".into(),
+                "bitset".into(),
+                sec_schema,
+                cp_from_cli.canonical_state.clone(),
+                0,
+                3,
+                Vec::new(),
+                wrela_serve_core::SecretHandoffMeta {
+                    has_secret_fields: true,
+                    secret_word_count: 1,
+                    secret_blob_sha256: Some(blob.sha256()),
+                },
+            )
+            .unwrap();
+            sec_cp.save_atomic(&sec_cp_path, cas.root()).unwrap();
+
+            cmd_checkpoint(&s(&[
+                "verify",
+                "--checkpoint",
+                sec_cp_path.to_str().unwrap(),
+                "--json",
+            ]))
+            .expect("valid 0600 secret handoff must verify cleanly");
+
+            fs::set_permissions(&sec_ho_path, fs::Permissions::from_mode(0o644)).unwrap();
+            let err = cmd_checkpoint(&s(&[
+                "verify",
+                "--checkpoint",
+                sec_cp_path.to_str().unwrap(),
+            ]))
+            .unwrap_err();
+            assert!(err.contains("0600"), "unexpected err: {err}");
+
+            let decoy = dir.join("decoy_ho.secret");
+            blob.save_private_0600(&decoy).unwrap();
+            fs::remove_file(&sec_ho_path).unwrap();
+            symlink(&decoy, &sec_ho_path).unwrap();
+            let sym_err = cmd_checkpoint(&s(&[
+                "verify",
+                "--checkpoint",
+                sec_cp_path.to_str().unwrap(),
+            ]))
+            .unwrap_err();
+            assert!(sym_err.contains("symlink"), "unexpected err: {sym_err}");
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
