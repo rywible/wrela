@@ -1353,6 +1353,7 @@ fn payback_allocator_hot_vs_cold_and_workload_shift_reallocation() {
     let dec1 = scheduler
         .schedule_round(
             "round_regime_1",
+            "booking_owner",
             1_000_000,
             500_000,
             100_000,
@@ -1404,6 +1405,7 @@ fn payback_allocator_hot_vs_cold_and_workload_shift_reallocation() {
     let dec2 = scheduler
         .schedule_round(
             "round_regime_2",
+            "booking_owner",
             1_000_000,
             500_000,
             100_000,
@@ -1438,6 +1440,7 @@ fn payback_allocator_hot_vs_cold_and_workload_shift_reallocation() {
     let dec3 = scheduler
         .schedule_round(
             "round_idle_return",
+            "booking_owner",
             1_000_000,
             500_000,
             100_000,
@@ -1517,19 +1520,27 @@ fn payback_diminishing_returns_unaffordable_no_double_credit_and_signed_limits()
     )
     .unwrap();
 
-    // 1. Forged / tampered / expired signed spending limits fail closed!
+    // 1. Forged / tampered / cross-owner / premature / expired signed spending limits fail closed!
     let mut tampered_limit = limit.clone();
     tampered_limit.max_total_cpu_us = 999_999_999;
     assert!(matches!(
-        tampered_limit.verify(operator_key, 1, 1_100),
+        tampered_limit.verify("owner_a", operator_key, 1, 1_100),
         Err(MiningError::AuthorityViolation(_))
     ));
     assert!(matches!(
-        limit.verify(b"wrong-miner-key", 1, 1_100),
+        limit.verify("owner_a", b"wrong-miner-key", 1, 1_100),
         Err(MiningError::AuthorityViolation(_))
     ));
     assert!(matches!(
-        limit.verify(operator_key, 1, 100_000),
+        limit.verify("owner_b", operator_key, 1, 1_100),
+        Err(MiningError::AuthorityViolation(_))
+    ));
+    assert!(matches!(
+        limit.verify("owner_a", operator_key, 1, 999),
+        Err(MiningError::AuthorityViolation(_))
+    ));
+    assert!(matches!(
+        limit.verify("owner_a", operator_key, 1, 100_000),
         Err(MiningError::AuthorityViolation(_))
     ));
 
@@ -1650,6 +1661,7 @@ fn payback_diminishing_returns_unaffordable_no_double_credit_and_signed_limits()
     let dec = scheduler
         .schedule_round(
             "round_backoff_test",
+            "owner_a",
             500_000,
             100_000,
             50_000,
@@ -2055,6 +2067,7 @@ fn independent_health_controller_isolation_stale_pause_memory_shed_hysteresis_an
     let shed_round = shed_sched
         .schedule_round(
             "round_mem_shed",
+            "shed_owner",
             1_000_000,
             500_000,
             100_000,
@@ -2354,4 +2367,1045 @@ fn live_linux_idle_only_procgroup_fallback_enforces_budget_and_signals() {
     assert_eq!(outcome.state, SupervisedJobState::KilledBudget);
     assert!(outcome.termination.final_cpu_us >= 120_000);
     assert!(sup.ledger().owner_charges.cpu_us >= 120_000);
+}
+
+// ===========================================================================
+// Test 11: LIVE Linux Root-Exit Process-Tree Containment (Double-Fork + SIGTERM Trap)
+// & Non-Zero Exit Failed-Work Classification
+// ===========================================================================
+
+#[test]
+fn live_linux_root_exit_double_fork_and_sigterm_trap_containment() {
+    let caps = probe_host_capabilities();
+    assert!(caps.supports_cgroup_v2_systemd());
+
+    let (_guard, ledger_dir, cas_dir) = fresh_temp_pair("root_exit_contain");
+    let host = healthy_host_context_for_live_linux();
+    let policy = live_reserved_policy("contain_owner", 500, 100, 128 * 1024 * 1024, 5_000_000);
+
+    let mut sup = MiningSupervisor::open(
+        policy,
+        host,
+        caps,
+        &ledger_dir,
+        &cas_dir,
+        None,
+        1_700_000_000_000,
+    )
+    .expect("open supervisor");
+
+    // 1. Root spawns a double-forked descendant AND a SIGTERM-trapping child, waits until both
+    //    record their PIDs and burn measurable CPU, then root exits immediately with status 0!
+    let df_pid_file = ledger_dir.join("double_fork.pid");
+    let trap_pid_file = ledger_dir.join("sigterm_trap.pid");
+    let escape_script = format!(
+        concat!(
+            "import os, signal, sys, time\n",
+            "def burn(ms):\n",
+            "    end = time.monotonic() + ms/1000.0\n",
+            "    x = 0\n",
+            "    while time.monotonic() < end: x = (x + 1) & 0xffffffff\n",
+            "# Child A: double-forked daemonized descendant\n",
+            "if os.fork() == 0:\n",
+            "    os.setsid()\n",
+            "    if os.fork() == 0:\n",
+            "        with open({df:?}, 'w') as f: f.write(str(os.getpid()))\n",
+            "        while True: burn(50)\n",
+            "    os._exit(0)\n",
+            "# Child B: SIGTERM-trapping descendant\n",
+            "if os.fork() == 0:\n",
+            "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n",
+            "    with open({trap:?}, 'w') as f: f.write(str(os.getpid()))\n",
+            "    while True: burn(50)\n",
+            "# Wait until both descendants materialized and burned CPU, then root exits 0!\n",
+            "deadline = time.monotonic() + 2.0\n",
+            "while time.monotonic() < deadline:\n",
+            "    if os.path.exists({df:?}) and os.path.exists({trap:?}):\n",
+            "        burn(40)\n",
+            "        break\n",
+            "    time.sleep(0.01)\n",
+            "sys.exit(0)\n"
+        ),
+        df = df_pid_file.to_string_lossy(),
+        trap = trap_pid_file.to_string_lossy(),
+    );
+
+    let req = JobSliceRequest {
+        job_id: "escape_root_exits_first".into(),
+        key: sample_job_key("escape_root_exits_first", 201),
+        category: ChargeCategory::SearchWorker,
+        required_cpu_us: 2_000_000,
+        required_memory_bytes: 64 * 1024 * 1024,
+        required_storage_bytes: 32 * 1024 * 1024,
+        required_io_read_bytes: 4 * 1024 * 1024,
+        required_io_write_bytes: 4 * 1024 * 1024,
+        required_network_bytes: 0,
+        required_pids: 16,
+        required_accelerator_ms: 0,
+        required_external_spend_microcents: 0,
+        max_wall_ms: 5_000,
+        checker_quorum: REQUIRED_CHECKER_QUORUM,
+        sandboxed: true,
+    };
+    let cmd = HostCommandSpec::new("python3", vec!["-c".into(), escape_script]);
+    let outcome = sup
+        .run_supervised_job_to_completion(&req, &cmd, 1_700_000_000_100)
+        .expect("supervise escaping descendant job");
+
+    let df_pid: u32 = fs::read_to_string(&df_pid_file)
+        .expect("double-fork pid file written")
+        .trim()
+        .parse()
+        .expect("valid double-fork pid");
+    let trap_pid: u32 = fs::read_to_string(&trap_pid_file)
+        .expect("sigterm-trap pid file written")
+        .trim()
+        .parse()
+        .expect("valid sigterm-trap pid");
+
+    assert_eq!(
+        outcome.state,
+        SupervisedJobState::Failed,
+        "job leaving live descendants on root exit must NOT be classified Completed: {outcome:?}"
+    );
+    assert!(outcome.termination.escalated_to_kill);
+    assert!(!outcome.termination.graceful);
+    assert!(
+        outcome.termination.final_cpu_us > 0,
+        "CPU burned by root + escaping descendants MUST be accounted (got 0)"
+    );
+    assert!(sup.ledger().owner_charges.cpu_us > 0);
+    assert!(
+        sup.ledger()
+            .category_charges
+            .contains_key(&ChargeCategory::RetryAndFailedWork)
+    );
+
+    // Assert ZERO surviving descendants!
+    assert!(
+        !PathBuf::from(format!("/proc/{df_pid}")).exists(),
+        "double-forked descendant PID {df_pid} survived supervisor teardown!"
+    );
+    assert!(
+        !PathBuf::from(format!("/proc/{trap_pid}")).exists(),
+        "SIGTERM-trapping descendant PID {trap_pid} survived supervisor teardown!"
+    );
+
+    // 2. Test terminate_graceful() when root dies immediately on SIGTERM while child traps SIGTERM!
+    let trap2_pid_file = ledger_dir.join("sigterm_trap_graceful.pid");
+    let graceful_trap_script = format!(
+        concat!(
+            "import os, signal, time\n",
+            "if os.fork() == 0:\n",
+            "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n",
+            "    with open({p:?}, 'w') as f: f.write(str(os.getpid()))\n",
+            "    while True: time.sleep(0.05)\n",
+            "while True: time.sleep(0.05)\n"
+        ),
+        p = trap2_pid_file.to_string_lossy(),
+    );
+    let req2 = JobSliceRequest {
+        job_id: "graceful_trap_child".into(),
+        key: sample_job_key("graceful_trap_child", 202),
+        category: ChargeCategory::SearchWorker,
+        required_cpu_us: 1_000_000,
+        required_memory_bytes: 64 * 1024 * 1024,
+        required_storage_bytes: 32 * 1024 * 1024,
+        required_io_read_bytes: 4 * 1024 * 1024,
+        required_io_write_bytes: 4 * 1024 * 1024,
+        required_network_bytes: 0,
+        required_pids: 16,
+        required_accelerator_ms: 0,
+        required_external_spend_microcents: 0,
+        max_wall_ms: 5_000,
+        checker_quorum: REQUIRED_CHECKER_QUORUM,
+        sandboxed: true,
+    };
+    let tok2 = sup
+        .allocate_root_job_slice(&req2, 1_700_000_001_000)
+        .expect("allocate graceful trap job");
+    let mut handle2 = sup
+        .spawn_supervised_process(
+            &tok2,
+            &HostCommandSpec::new("python3", vec!["-c".into(), graceful_trap_script]),
+        )
+        .expect("spawn graceful trap job");
+    let wait_t = Instant::now();
+    while !trap2_pid_file.exists() && wait_t.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let trap2_pid: u32 = fs::read_to_string(&trap2_pid_file)
+        .expect("graceful trap child pid written")
+        .trim()
+        .parse()
+        .expect("valid pid");
+    let rep2 = handle2
+        .terminate_graceful(150)
+        .expect("terminate graceful must escalate when child traps SIGTERM");
+    assert!(
+        rep2.escalated_to_kill,
+        "terminate_graceful MUST escalate to hard kill when child traps SIGTERM after root dies"
+    );
+    assert!(
+        !PathBuf::from(format!("/proc/{trap2_pid}")).exists(),
+        "SIGTERM-trapping child PID {trap2_pid} survived terminate_graceful!"
+    );
+    sup.settle_job_slice(
+        &tok2.job_id,
+        SupervisedJobState::KilledBudget,
+        ResourceChargeTotals {
+            cpu_us: rep2.final_cpu_us,
+            ..ResourceChargeTotals::default()
+        },
+        1_700_000_001_500,
+    )
+    .expect("settle job 2");
+
+    // 3. Non-zero exit (non-OOM) is classified as Failed and charged to RetryAndFailedWork!
+    let req3 = JobSliceRequest {
+        job_id: "nonzero_exit_job".into(),
+        key: sample_job_key("nonzero_exit_job", 203),
+        category: ChargeCategory::ProofConstruction,
+        required_cpu_us: 500_000,
+        required_memory_bytes: 32 * 1024 * 1024,
+        required_storage_bytes: 16 * 1024 * 1024,
+        required_io_read_bytes: 1024,
+        required_io_write_bytes: 1024,
+        required_network_bytes: 0,
+        required_pids: 8,
+        required_accelerator_ms: 0,
+        required_external_spend_microcents: 0,
+        max_wall_ms: 2_000,
+        checker_quorum: REQUIRED_CHECKER_QUORUM,
+        sandboxed: true,
+    };
+    let fail_cmd = HostCommandSpec::new(
+        "python3",
+        vec![
+            "-c".into(),
+            "import sys\nx=0\nfor i in range(50000): x=(x+i)&0xffffffff\nsys.exit(42)".into(),
+        ],
+    );
+    let fail_outcome = sup
+        .run_supervised_job_to_completion(&req3, &fail_cmd, 1_700_000_002_000)
+        .expect("run non-zero exit job");
+    assert_eq!(fail_outcome.state, SupervisedJobState::Failed);
+    assert_eq!(fail_outcome.termination.exit_code, Some(42));
+    assert!(!fail_outcome.termination.oom_killed);
+
+    // 4. Verify ZERO leaked .scope units for this test process's jobs!
+    let unit_prefix = format!("wrelajob_*_{}_*", std::process::id());
+    let list_out = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "list-units",
+            &unit_prefix,
+            "--all",
+            "--no-pager",
+            "--no-legend",
+        ])
+        .output()
+        .expect("systemctl list-units");
+    let listed = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        listed.trim().is_empty(),
+        "expected ZERO leaked .scope units after teardown, found: {listed}"
+    );
+}
+
+// ===========================================================================
+// Test 12: Hierarchical Depth-2 Grandchild CPU Conservation (`R -> C -> G`)
+// & Live Parent Remaining CPU Budget Enforcement
+// ===========================================================================
+
+#[test]
+fn hierarchical_grandchild_budget_conservation_and_live_parent_cpu_enforcement() {
+    let caps = probe_host_capabilities();
+    assert!(caps.supports_cgroup_v2_systemd());
+    let host = healthy_host_context_for_live_linux();
+
+    let (_guard, ledger_dir, cas_dir) = fresh_temp_pair("grandchild_conserve");
+    let policy = live_reserved_policy("hier_owner", 500, 100, 128 * 1024 * 1024, 1_000_000);
+    let mut sup = MiningSupervisor::open(
+        policy,
+        host,
+        caps,
+        &ledger_dir,
+        &cas_dir,
+        None,
+        1_700_000_000_000,
+    )
+    .expect("open supervisor");
+
+    let mk_req = |id: &str, cpu_us: u64, mem: u64, storage: u64, pids: u32| JobSliceRequest {
+        job_id: id.into(),
+        key: sample_job_key(id, cpu_us),
+        category: ChargeCategory::MetaSearch,
+        required_cpu_us: cpu_us,
+        required_memory_bytes: mem,
+        required_storage_bytes: storage,
+        required_io_read_bytes: 1024 * 1024,
+        required_io_write_bytes: 1024 * 1024,
+        required_network_bytes: 0,
+        required_pids: pids,
+        required_accelerator_ms: 0,
+        required_external_spend_microcents: 0,
+        max_wall_ms: 5_000,
+        checker_quorum: REQUIRED_CHECKER_QUORUM,
+        sandboxed: true,
+    };
+
+    // Root R allocates 500_000 us -> window remaining = 500_000 us.
+    let _r_tok = sup
+        .allocate_root_job_slice(
+            &mk_req("R", 500_000, 96 * 1024 * 1024, 128 * 1024 * 1024, 24),
+            1_000,
+        )
+        .expect("allocate R");
+    assert_eq!(sup.remaining_window_cpu_us(), 500_000);
+
+    // Child C carves 300_000 us from R (R.remaining = 200_000 us).
+    let _c_tok = sup
+        .allocate_child_slice(
+            "R",
+            &mk_req("C", 300_000, 64 * 1024 * 1024, 64 * 1024 * 1024, 16),
+            1_010,
+        )
+        .expect("allocate C");
+    assert_eq!(sup.remaining_window_cpu_us(), 500_000);
+    assert!(sup.ledger().active_allocations["R"].is_cpu_conserved());
+
+    // Grandchild G carves 250_000 us from C (C.remaining = 50_000 us).
+    let _g_tok = sup
+        .allocate_child_slice(
+            "C",
+            &mk_req("G", 250_000, 32 * 1024 * 1024, 32 * 1024 * 1024, 8),
+            1_020,
+        )
+        .expect("allocate G");
+    assert_eq!(sup.remaining_window_cpu_us(), 500_000);
+    assert!(sup.ledger().active_allocations["C"].is_cpu_conserved());
+
+    // G settles spending 200_000 us (50_000 us returned to C -> C.remaining = 100_000, C.settled = 200_000).
+    // Window remaining MUST STILL be 500_000 (ZERO temporary double-deduction!).
+    sup.settle_job_slice(
+        "G",
+        SupervisedJobState::Completed,
+        ResourceChargeTotals {
+            cpu_us: 200_000,
+            jobs_completed: 1,
+            ..ResourceChargeTotals::default()
+        },
+        1_030,
+    )
+    .expect("settle G");
+    assert_eq!(sup.ledger().owner_charges.cpu_us, 200_000);
+    assert_eq!(
+        sup.ledger().active_allocations["C"].remaining_cpu_us,
+        100_000
+    );
+    assert_eq!(
+        sup.ledger().active_allocations["C"].settled_children_cpu_us,
+        200_000
+    );
+    assert!(sup.ledger().active_allocations["C"].is_cpu_conserved());
+    assert_eq!(
+        sup.remaining_window_cpu_us(),
+        500_000,
+        "settling grandchild G must NOT temporarily double-deduct window CPU!"
+    );
+
+    // C settles spending 0 of its own CPU (total subtree spend = 0 + 200_000 = 200_000!).
+    // ONLY 100_000 us may refund to R (R.remaining = 200_000 + 100_000 = 300_000, R.settled = 200_000)!
+    sup.settle_job_slice(
+        "C",
+        SupervisedJobState::Completed,
+        ResourceChargeTotals {
+            cpu_us: 0,
+            jobs_completed: 1,
+            ..ResourceChargeTotals::default()
+        },
+        1_040,
+    )
+    .expect("settle C");
+    assert_eq!(sup.ledger().owner_charges.cpu_us, 200_000);
+    assert_eq!(
+        sup.ledger().active_allocations["R"].remaining_cpu_us,
+        300_000
+    );
+    assert_eq!(
+        sup.ledger().active_allocations["R"].settled_children_cpu_us,
+        200_000
+    );
+    assert!(sup.ledger().active_allocations["R"].is_cpu_conserved());
+    assert_eq!(sup.remaining_window_cpu_us(), 500_000);
+
+    // Attempting to carve a fresh 350_000 us child from R MUST fail closed (proving R cannot mint CPU!).
+    assert!(matches!(
+        sup.allocate_child_slice(
+            "R",
+            &mk_req(
+                "C2_mint_attempt",
+                350_000,
+                32 * 1024 * 1024,
+                32 * 1024 * 1024,
+                8
+            ),
+            1_050,
+        ),
+        Err(MiningError::InvalidSliceAllocation(_))
+    ));
+
+    // Carve C3 (300_000) -> G3 (300_000), spend all 300_000 in G3, settle G3 and C3 -> R has 0 remaining!
+    let _c3 = sup
+        .allocate_child_slice(
+            "R",
+            &mk_req("C3", 300_000, 32 * 1024 * 1024, 32 * 1024 * 1024, 8),
+            1_060,
+        )
+        .expect("allocate C3");
+    let _g3 = sup
+        .allocate_child_slice(
+            "C3",
+            &mk_req("G3", 300_000, 16 * 1024 * 1024, 16 * 1024 * 1024, 4),
+            1_070,
+        )
+        .expect("allocate G3");
+    sup.settle_job_slice(
+        "G3",
+        SupervisedJobState::Completed,
+        ResourceChargeTotals {
+            cpu_us: 300_000,
+            jobs_completed: 1,
+            ..ResourceChargeTotals::default()
+        },
+        1_080,
+    )
+    .expect("settle G3");
+    sup.settle_job_slice(
+        "C3",
+        SupervisedJobState::Completed,
+        ResourceChargeTotals::default(),
+        1_090,
+    )
+    .expect("settle C3");
+    assert_eq!(sup.ledger().active_allocations["R"].remaining_cpu_us, 0);
+    assert_eq!(
+        sup.ledger().active_allocations["R"].settled_children_cpu_us,
+        500_000
+    );
+    assert!(matches!(
+        sup.allocate_child_slice("R", &mk_req("C4_zero_left", 1, 1024, 1024, 1), 1_100,),
+        Err(MiningError::InvalidSliceAllocation(_))
+    ));
+    sup.settle_job_slice(
+        "R",
+        SupervisedJobState::Completed,
+        ResourceChargeTotals::default(),
+        1_110,
+    )
+    .expect("settle R");
+    assert_eq!(sup.ledger().owner_charges.cpu_us, 500_000);
+    assert_eq!(sup.remaining_window_cpu_us(), 500_000);
+
+    // Live supervision check: parent R_live gets 400_000 us token, carves 320_000 us to child
+    // (leaving LIVE remaining_cpu_us = 80_000 us). Supervising R_live MUST kill it near 80_000 us,
+    // NOT allow it to burn stale token.cpu_budget_us = 400_000 us!
+    let r_live_tok = sup
+        .allocate_root_job_slice(
+            &mk_req("R_live", 400_000, 96 * 1024 * 1024, 64 * 1024 * 1024, 16),
+            1_200,
+        )
+        .expect("allocate R_live");
+    let _c_live_tok = sup
+        .allocate_child_slice(
+            "R_live",
+            &mk_req("C_live", 320_000, 32 * 1024 * 1024, 32 * 1024 * 1024, 4),
+            1_210,
+        )
+        .expect("allocate C_live");
+    // Settle C_live spending all 320_000 us -> R_live has remaining_cpu_us = 80_000 us while
+    // r_live_tok.cpu_budget_us is still stale at 400_000 us!
+    sup.settle_job_slice(
+        "C_live",
+        SupervisedJobState::Completed,
+        ResourceChargeTotals {
+            cpu_us: 320_000,
+            jobs_completed: 1,
+            ..ResourceChargeTotals::default()
+        },
+        1_220,
+    )
+    .expect("settle C_live");
+    assert_eq!(
+        sup.ledger().active_allocations["R_live"].remaining_cpu_us,
+        80_000
+    );
+    let burn_cmd = HostCommandSpec::new(
+        "python3",
+        vec!["-c".into(), "x=0\nwhile True: x=(x+1)&0xffffffff".into()],
+    );
+    let handle = sup
+        .spawn_supervised_process(&r_live_tok, &burn_cmd)
+        .expect("spawn R_live");
+    let outcome = sup
+        .supervise_handle_to_completion(r_live_tok, handle, 1_230)
+        .expect("supervise R_live");
+    assert_eq!(outcome.state, SupervisedJobState::KilledBudget);
+    assert!(
+        outcome.termination.final_cpu_us < 350_000,
+        "R_live MUST be killed at live remaining_cpu_us=80,000us (not stale token 400,000us), observed {}us",
+        outcome.termination.final_cpu_us
+    );
+}
+
+// ===========================================================================
+// Test 13: Offload Pool Cumulative Budget Cap, u64 Overflow, Transport Owner Cap & Restart
+// ===========================================================================
+
+#[test]
+fn offload_pool_cumulative_budget_overflow_transport_cap_and_restart_persistence() {
+    let caps = probe_host_capabilities();
+    assert!(caps.supports_cgroup_v2_systemd());
+    let host = healthy_host_context_for_live_linux();
+
+    let (_guard, ledger_dir, cas_dir) = fresh_temp_pair("offload_pool_cap");
+    let mut policy = live_reserved_policy("offload_owner", 500, 100, 128 * 1024 * 1024, 500_000);
+    policy.oversized_job_policy = OversizedJobPolicy::OffloadToAuthorizedPool {
+        pool_id: "verify_pool_beta".into(),
+        separate_budget_cpu_us: 1_000_000,
+        separate_budget_memory_bytes: 2 * 1024 * 1024 * 1024,
+        transport_overhead_cpu_us: 25_000,
+    };
+
+    let mk_oversized = |id: &str, cpu_us: u64| JobSliceRequest {
+        job_id: id.into(),
+        key: sample_job_key(id, 1),
+        category: ChargeCategory::ProofChecking,
+        required_cpu_us: cpu_us,
+        required_memory_bytes: 512 * 1024 * 1024, // > 128 MiB local limit -> oversized
+        required_storage_bytes: 32 * 1024 * 1024,
+        required_io_read_bytes: 1024,
+        required_io_write_bytes: 1024,
+        required_network_bytes: 0,
+        required_pids: 8,
+        required_accelerator_ms: 0,
+        required_external_spend_microcents: 0,
+        max_wall_ms: 5_000,
+        checker_quorum: REQUIRED_CHECKER_QUORUM,
+        sandboxed: true,
+    };
+
+    let t0 = 1_700_000_000_000u64;
+    {
+        let mut sup =
+            MiningSupervisor::open(policy.clone(), host, caps, &ledger_dir, &cas_dir, None, t0)
+                .expect("open offload supervisor 1");
+
+        // Job 1: 400_000 + 25_000 = 425_000 <= 1_000_000 -> offloaded!
+        let err1 = sup
+            .allocate_root_job_slice(&mk_oversized("over_1", 400_000), t0 + 10)
+            .expect_err("job 1 offloaded");
+        assert!(matches!(
+            err1,
+            MiningError::JobExceedsLocalAllocation {
+                disposition: OversizedJobDisposition::OffloadedToPool(ref p),
+                ..
+            } if p == "verify_pool_beta"
+        ));
+        assert_eq!(sup.ledger().offloaded_pool_cpu_us, 425_000);
+        // Local owner window charged ONLY 25_000 transport overhead!
+        assert_eq!(sup.remaining_window_cpu_us(), 475_000);
+    }
+
+    // Restart supervisor mid-window: cumulative `offloaded_pool_cpu_us` MUST persist!
+    let mut sup2 =
+        MiningSupervisor::open(policy, host, caps, &ledger_dir, &cas_dir, None, t0 + 5_000)
+            .expect("reopen offload supervisor mid-window");
+    assert_eq!(sup2.ledger().offloaded_pool_cpu_us, 425_000);
+    assert_eq!(sup2.remaining_window_cpu_us(), 475_000);
+
+    // Job 2: 400_000 + 25_000 = 425_000 -> cumulative 850_000 <= 1_000_000 -> offloaded!
+    let err2 = sup2
+        .allocate_root_job_slice(&mk_oversized("over_2", 400_000), t0 + 5_100)
+        .expect_err("job 2 offloaded");
+    assert!(matches!(
+        err2,
+        MiningError::JobExceedsLocalAllocation {
+            disposition: OversizedJobDisposition::OffloadedToPool(_),
+            ..
+        }
+    ));
+    assert_eq!(sup2.ledger().offloaded_pool_cpu_us, 850_000);
+
+    // Job 3: 400_000 + 25_000 -> cumulative 1_275_000 > 1_000_000 -> MUST fail closed Refused!
+    let err3 = sup2
+        .allocate_root_job_slice(&mk_oversized("over_3_exceeds", 400_000), t0 + 5_200)
+        .expect_err("job 3 refused");
+    assert!(matches!(
+        err3,
+        MiningError::JobExceedsLocalAllocation {
+            disposition: OversizedJobDisposition::Refused,
+            ..
+        }
+    ));
+    assert_eq!(sup2.ledger().offloaded_pool_cpu_us, 850_000);
+
+    // u64::MAX overflow attempt MUST fail closed Refused (no saturating_add bypass)!
+    let err_ovf = sup2
+        .allocate_root_job_slice(&mk_oversized("over_u64_max", u64::MAX), t0 + 5_300)
+        .expect_err("u64::MAX refused");
+    assert!(matches!(
+        err_ovf,
+        MiningError::JobExceedsLocalAllocation {
+            disposition: OversizedJobDisposition::Refused,
+            ..
+        }
+    ));
+
+    // Local transport overhead checked against remaining owner window budget!
+    let (_guard_tr, ledger_tr, cas_tr) = fresh_temp_pair("offload_transport_cap");
+    let mut tr_policy = live_reserved_policy("tr_owner", 500, 100, 128 * 1024 * 1024, 40_000);
+    tr_policy.oversized_job_policy = OversizedJobPolicy::OffloadToAuthorizedPool {
+        pool_id: "verify_pool_gamma".into(),
+        separate_budget_cpu_us: 10_000_000,
+        separate_budget_memory_bytes: 2 * 1024 * 1024 * 1024,
+        transport_overhead_cpu_us: 25_000,
+    };
+    let mut sup_tr = MiningSupervisor::open(tr_policy, host, caps, &ledger_tr, &cas_tr, None, t0)
+        .expect("open transport cap supervisor");
+    let tr1 = sup_tr
+        .allocate_root_job_slice(&mk_oversized("tr_1", 100_000), t0 + 10)
+        .expect_err("tr_1 offloaded");
+    assert!(matches!(
+        tr1,
+        MiningError::JobExceedsLocalAllocation {
+            disposition: OversizedJobDisposition::OffloadedToPool(_),
+            ..
+        }
+    ));
+    assert_eq!(sup_tr.remaining_window_cpu_us(), 15_000);
+    // Second offload needs 25_000 transport > 15_000 remaining local window -> Refused!
+    let tr2 = sup_tr
+        .allocate_root_job_slice(
+            &mk_oversized("tr_2_exhausts_local_transport", 100_000),
+            t0 + 20,
+        )
+        .expect_err("tr_2 refused due to transport cap");
+    assert!(matches!(
+        tr2,
+        MiningError::JobExceedsLocalAllocation {
+            disposition: OversizedJobDisposition::Refused,
+            ..
+        }
+    ));
+}
+
+// ===========================================================================
+// Test 14: Policy Headroom Exact u128 / Overflow, DSL Duplicates & Mismatched Percentiles,
+// SignedSpendingLimit Owner/Not-Before, and Allocator/Health/Concurrent-Axis Polish
+// ===========================================================================
+
+#[test]
+fn audit_regressions_policy_headroom_dsl_allocator_and_health_polish() {
+    // --- Issue 6: Reserved CPU headroom floor-truncation & u64::MAX overflow bypass ---
+    let caps = HostControlCapabilities {
+        os_is_linux: true,
+        cgroup_v2_available: true,
+        cgroup_cpu_controller: true,
+        cgroup_memory_controller: true,
+        cgroup_pids_controller: true,
+        cgroup_freeze_supported: true,
+        cgroup_kill_supported: true,
+        systemd_user_scope_available: true,
+        prlimit_available: true,
+        procfs_available: true,
+        signal_control_available: true,
+    };
+    let tiny_share_policy =
+        live_reserved_policy("tight_owner", 1, 1_000, 16 * 1024 * 1024, 100_000);
+    let zero_spare_host = HostAllocationContext {
+        host_advertised_vcpus: 8,
+        host_allocatable_millicores: 8_000,
+        allocated_service_millicores: 8_000,
+        foreground_guaranteed_millicores: 8_000,
+        host_allocatable_memory_bytes: 32 * 1024 * 1024 * 1024,
+        foreground_guaranteed_memory_bytes: 8 * 1024 * 1024 * 1024,
+        host_allocatable_storage_bytes: 100 * 1024 * 1024 * 1024,
+        foreground_guaranteed_storage_bytes: 20 * 1024 * 1024 * 1024,
+        has_accelerator: false,
+    };
+    let env_tight = resolve_mining_envelope(&tiny_share_policy, &zero_spare_host, &caps).unwrap();
+    assert!(!env_tight.mining_enabled);
+    assert_eq!(env_tight.requested_limits.cpu_millicores_equivalent, 1);
+    assert!(
+        env_tight
+            .unavailable_reasons
+            .iter()
+            .any(|r| r == "insufficient_host_cpu_headroom_for_reserved_mining"),
+        "8_000/8_000/8_000 with cpu_share_bps=1 MUST fail closed: {:?}",
+        env_tight.unavailable_reasons
+    );
+
+    let overflow_host = HostAllocationContext {
+        host_advertised_vcpus: 32,
+        host_allocatable_millicores: 32_000,
+        allocated_service_millicores: 8_000,
+        foreground_guaranteed_millicores: 8_000,
+        host_allocatable_memory_bytes: u64::MAX,
+        foreground_guaranteed_memory_bytes: u64::MAX,
+        host_allocatable_storage_bytes: u64::MAX,
+        foreground_guaranteed_storage_bytes: u64::MAX,
+        has_accelerator: false,
+    };
+    let env_ovf = resolve_mining_envelope(&tiny_share_policy, &overflow_host, &caps).unwrap();
+    assert!(!env_ovf.mining_enabled);
+    assert!(
+        env_ovf
+            .unavailable_reasons
+            .iter()
+            .any(|r| r == "insufficient_host_memory_headroom")
+    );
+    assert!(
+        env_ovf
+            .unavailable_reasons
+            .iter()
+            .any(|r| r == "insufficient_host_storage_headroom")
+    );
+
+    // --- Issue 7: Duplicate DSL keys & mismatched pause_if/resume_if percentiles ---
+    assert!(matches!(
+        MiningPolicy::parse_dsl(
+            "dup_svc",
+            "mining {\n mode = reserved\n cpu = 5% per 1 s\n mode = idle_only\n}"
+        ),
+        Err(MiningError::InvalidPolicy(_))
+    ));
+    assert!(matches!(
+        MiningPolicy::parse_dsl(
+            "mismatch_svc_1",
+            "mining {\n mode = reserved\n cpu = 5% per 1 s\n pause_if = p99_latency > 4 ms\n resume_if = p50_latency < 2 ms\n}"
+        ),
+        Err(MiningError::InvalidPolicy(_))
+    ));
+    assert!(matches!(
+        MiningPolicy::parse_dsl(
+            "mismatch_svc_2",
+            "mining {\n mode = reserved\n cpu = 5% per 1 s\n resume_if = p50_latency < 2 ms\n pause_if = p99_latency > 4 ms\n}"
+        ),
+        Err(MiningError::InvalidPolicy(_))
+    ));
+
+    // --- Issue 5 + Allocator polish ---
+    let op_key = b"polish-operator-key";
+    let auth = OperatorAuthority::new("ops_admin", op_key.to_vec());
+    // Reject NUL byte in operator_id / controller_id!
+    assert!(
+        HealthController::new(
+            "ctrl\0inject",
+            HealthThresholdPolicy::default(),
+            &auth,
+            1_000
+        )
+        .is_err()
+    );
+    let bad_op = OperatorAuthority::new("ops\0inject", op_key.to_vec());
+    assert!(
+        HealthController::new("ctrl_ok", HealthThresholdPolicy::default(), &bad_op, 1_000).is_err()
+    );
+
+    // HealthController evicts out-of-order stale samples via retain!
+    let hc = HealthController::new(
+        "ctrl_ooo",
+        HealthThresholdPolicy {
+            window_ms: 1_000,
+            min_samples: 2,
+            sample_freshness_deadline_ms: 500,
+            accounting_freshness_deadline_ms: 500,
+            cooldown_ms: 100,
+            ..HealthThresholdPolicy::default()
+        },
+        &auth,
+        1_000,
+    )
+    .unwrap();
+    hc.record_accounting_heartbeat(2_500);
+    // Insert newer sample BEFORE an older out-of-order expired sample!
+    hc.ingest_foreground_sample(ForegroundHealthSample {
+        timestamp_ms: 2_400,
+        latency_us: 500,
+        memory_pressure_bps: 2_000,
+        foreground_cpu_utilization_bps: 1_000,
+    });
+    hc.ingest_foreground_sample(ForegroundHealthSample {
+        timestamp_ms: 1_000, // expired at now=2_500 (window_start=1_500), out-of-order behind 2_400!
+        latency_us: 99_000,
+        memory_pressure_bps: 9_900,
+        foreground_cpu_utilization_bps: 9_000,
+    });
+    hc.ingest_foreground_sample(ForegroundHealthSample {
+        timestamp_ms: 2_450,
+        latency_us: 600,
+        memory_pressure_bps: 2_000,
+        foreground_cpu_utilization_bps: 1_000,
+    });
+    let d_ooo = hc.evaluate(2_500);
+    assert_eq!(d_ooo.observed_sample_count, 2);
+    assert_eq!(d_ooo.observed_peak_memory_pressure_bps, 2_000);
+    assert!(d_ooo.mining_permitted);
+
+    // BackoffConfig rejects max_backoff_ms < base_backoff_ms.
+    assert!(
+        BackoffConfig {
+            prob_decay_factor_bps: 5_000,
+            max_unproductive_streak: 2,
+            base_backoff_ms: 10_000,
+            max_backoff_ms: 5_000,
+        }
+        .validate()
+        .is_err()
+    );
+
+    // ExpectedPaybackEstimate::compute near u128::MAX avoids saturation overflow!
+    let huge_est = ExpectedPaybackEstimate::compute(
+        PaybackUnit::CpuMicros,
+        1_000,
+        1_000,
+        5_000,
+        5_000,
+        u64::MAX,
+        0,
+        u64::MAX,
+        1_000,
+        0,
+        0,
+        0,
+        0,
+    )
+    .unwrap();
+    let expected_half = huge_est.gross_future_savings / 2;
+    assert_eq!(huge_est.expected_gross_savings, expected_half);
+
+    let mut sched = PaybackScheduler::new(AllocatorConfig::default()).unwrap();
+    let owner_a_limit = SignedSpendingLimit::issue(
+        "owner_a", 1, 500_000, 100_000, 50_000, 500_000, 1_500, 1_000, 2_000, 10_000, op_key,
+    )
+    .unwrap();
+    let hv = hc.miner_view();
+    let bid = BehaviorId::new(sha256(b"op:polish"));
+    let mut demand = WorkloadDemandMap {
+        profile_revision: 1,
+        eligible_ops_by_behavior: BTreeMap::new(),
+    };
+    demand.eligible_ops_by_behavior.insert(bid, 100_000);
+    let prop_zero_cost = CandidateJobProposal {
+        job_id: "zero_cost_bypass".into(),
+        behavior_id: bid,
+        investment_class: InvestmentClass::ApplicationExecution,
+        search_family: "fam".into(),
+        useful_lifetime_secs: 86_400,
+        prob_qualifying_bps: 8_000,
+        incumbent_cost_per_op_us: 200,
+        expected_candidate_cost_per_op_us: 100,
+        cross_behavior_ops_override: None,
+        search_cost_us: 0,
+        measurement_cost_us: 0,
+        proof_cost_us: 0,
+        rollout_cost_us: 0,
+        interference_cost_us: 0,
+        required_energy_millijoules: 0,
+        required_money_microcents: 0,
+        checker_quorum: REQUIRED_CHECKER_QUORUM,
+        sandboxed: true,
+    };
+
+    // Cross-owner replay rejected in schedule_round!
+    assert!(matches!(
+        sched.schedule_round(
+            "r_cross",
+            "owner_b",
+            500_000,
+            100_000,
+            50_000,
+            &owner_a_limit,
+            op_key,
+            1,
+            &hv,
+            &demand,
+            std::slice::from_ref(&prop_zero_cost),
+            2_500,
+        ),
+        Err(MiningError::AuthorityViolation(_))
+    ));
+    // Premature timestamp (now < issued_unix_ms=2_000) rejected in schedule_round!
+    assert!(matches!(
+        sched.schedule_round(
+            "r_premature",
+            "owner_a",
+            500_000,
+            100_000,
+            50_000,
+            &owner_a_limit,
+            op_key,
+            1,
+            &hv,
+            &demand,
+            std::slice::from_ref(&prop_zero_cost),
+            1_999,
+        ),
+        Err(MiningError::AuthorityViolation(_))
+    ));
+    // Zero-cost proposal cannot bypass effective_budget_cpu_us == 0!
+    let dec_zero = sched
+        .schedule_round(
+            "r_zero_budget",
+            "owner_a",
+            0,
+            100_000,
+            50_000,
+            &owner_a_limit,
+            op_key,
+            1,
+            &hv,
+            &demand,
+            std::slice::from_ref(&prop_zero_cost),
+            2_500,
+        )
+        .unwrap();
+    assert!(dec_zero.granted.is_empty());
+
+    // Duplicate job_id in proposals rejected BEFORE mutating payback_ledger!
+    let mut dup_a = prop_zero_cost.clone();
+    dup_a.job_id = "dup_job_id".into();
+    dup_a.search_cost_us = 10_000;
+    let dup_b = dup_a.clone();
+    assert!(matches!(
+        sched.schedule_round(
+            "r_dup",
+            "owner_a",
+            500_000,
+            100_000,
+            50_000,
+            &owner_a_limit,
+            op_key,
+            1,
+            &hv,
+            &demand,
+            &[dup_a.clone(), dup_b],
+            2_500,
+        ),
+        Err(MiningError::InvalidSliceAllocation(_))
+    ));
+    assert!(sched.payback_ledger().records().is_empty());
+
+    // PaybackLedger::record_realized rejects savings > 0 when !qualified_and_admitted and duplicate overwrite!
+    sched
+        .schedule_round(
+            "r_valid",
+            "owner_a",
+            500_000,
+            100_000,
+            50_000,
+            &owner_a_limit,
+            op_key,
+            1,
+            &hv,
+            &demand,
+            &[dup_a],
+            2_500,
+        )
+        .unwrap();
+    let axes = MultiAxisCostReport::build(10_000, 0, 0, None);
+    assert!(matches!(
+        sched
+            .payback_ledger_mut()
+            .record_realized("dup_job_id", false, 50_000, 10_000, axes),
+        Err(MiningError::AccountingError(_))
+    ));
+    sched
+        .payback_ledger_mut()
+        .record_realized("dup_job_id", true, 50_000, 10_000, axes)
+        .unwrap();
+    assert!(matches!(
+        sched
+            .payback_ledger_mut()
+            .record_realized("dup_job_id", true, 999_999, 10_000, axes),
+        Err(MiningError::AccountingError(_))
+    ));
+
+    // Concurrent root jobs sum storage/io/network/accelerator limits in allocate_root_job_slice!
+    let (_guard_c, ledger_c, cas_c) = fresh_temp_pair("concurrent_axes");
+    let mut host_c = healthy_host_context_for_live_linux();
+    host_c.has_accelerator = true;
+    let mut pol_c = live_reserved_policy("axes_owner", 500, 100, 128 * 1024 * 1024, 2_000_000);
+    pol_c.bounds.storage_limit_bytes = 100 * 1024 * 1024;
+    pol_c.bounds.io_read_bytes_per_period = 10 * 1024 * 1024;
+    pol_c.bounds.io_write_bytes_per_period = 10 * 1024 * 1024;
+    pol_c.bounds.network_bytes_per_period = 1_000_000;
+    pol_c.bounds.accelerator_ms_per_period = 100;
+    let live_caps = probe_host_capabilities();
+    let mut sup_c =
+        MiningSupervisor::open(pol_c, host_c, live_caps, &ledger_c, &cas_c, None, 1_000).unwrap();
+    let r1 = JobSliceRequest {
+        job_id: "axis_j1".into(),
+        key: sample_job_key("axis_j1", 1),
+        category: ChargeCategory::ModelTraining,
+        required_cpu_us: 100_000,
+        required_memory_bytes: 32 * 1024 * 1024,
+        required_storage_bytes: 60 * 1024 * 1024,
+        required_io_read_bytes: 6 * 1024 * 1024,
+        required_io_write_bytes: 6 * 1024 * 1024,
+        required_network_bytes: 600_000,
+        required_pids: 4,
+        required_accelerator_ms: 60,
+        required_external_spend_microcents: 0,
+        max_wall_ms: 2_000,
+        checker_quorum: REQUIRED_CHECKER_QUORUM,
+        sandboxed: true,
+    };
+    let _ = sup_c.allocate_root_job_slice(&r1, 1_010).unwrap();
+
+    let mut r_storage = r1.clone();
+    r_storage.job_id = "axis_over_storage".into();
+    r_storage.required_io_read_bytes = 1;
+    r_storage.required_io_write_bytes = 1;
+    r_storage.required_network_bytes = 0;
+    r_storage.required_accelerator_ms = 0;
+    assert!(matches!(
+        sup_c.allocate_root_job_slice(&r_storage, 1_020),
+        Err(MiningError::BudgetExhausted { ref axis, .. }) if axis == "storage_limit_bytes"
+    ));
+
+    let mut r_ior = r1.clone();
+    r_ior.job_id = "axis_over_ior".into();
+    r_ior.required_storage_bytes = 1;
+    r_ior.required_io_write_bytes = 1;
+    r_ior.required_network_bytes = 0;
+    r_ior.required_accelerator_ms = 0;
+    assert!(matches!(
+        sup_c.allocate_root_job_slice(&r_ior, 1_020),
+        Err(MiningError::BudgetExhausted { ref axis, .. }) if axis == "io_read_bytes_per_period"
+    ));
+
+    let mut r_net = r1.clone();
+    r_net.job_id = "axis_over_net".into();
+    r_net.required_storage_bytes = 1;
+    r_net.required_io_read_bytes = 1;
+    r_net.required_io_write_bytes = 1;
+    r_net.required_accelerator_ms = 0;
+    assert!(matches!(
+        sup_c.allocate_root_job_slice(&r_net, 1_020),
+        Err(MiningError::BudgetExhausted { ref axis, .. }) if axis == "network_bytes_per_period"
+    ));
+
+    let mut r_acc = r1.clone();
+    r_acc.job_id = "axis_over_acc".into();
+    r_acc.required_storage_bytes = 1;
+    r_acc.required_io_read_bytes = 1;
+    r_acc.required_io_write_bytes = 1;
+    r_acc.required_network_bytes = 0;
+    assert!(matches!(
+        sup_c.allocate_root_job_slice(&r_acc, 1_020),
+        Err(MiningError::BudgetExhausted { ref axis, .. }) if axis == "accelerator_ms_per_period"
+    ));
 }

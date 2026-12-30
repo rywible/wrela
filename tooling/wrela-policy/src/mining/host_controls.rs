@@ -332,14 +332,13 @@ pub fn probe_host_capabilities() -> HostControlCapabilities {
 }
 
 /// Formats `(quota_us, period_us)` as a systemd `CPUQuota=<whole>.<hundredths>%` string
-/// using exact integer arithmetic (`u128`), guaranteeing >= 0.01% when `quota_us > 0`.
+/// using exact integer floor division (`u128`), never rounding up above the requested ceiling
+/// (with a `0.01%` floor when `quota_us > 0` as required by systemd).
 pub(crate) fn format_systemd_cpu_quota_pct(quota_us: u64, period_us: u64) -> String {
     if quota_us == 0 || period_us == 0 {
         return "0.01%".to_string();
     }
-    let hundredths = (u128::from(quota_us) * 10_000)
-        .div_ceil(u128::from(period_us))
-        .max(1);
+    let hundredths = ((u128::from(quota_us) * 10_000) / u128::from(period_us)).max(1);
     let whole = hundredths / 100;
     let frac = hundredths % 100;
     format!("{whole}.{frac:02}%")
@@ -521,18 +520,26 @@ pub struct HostJobHandle {
     pub job_id: String,
     pub backend: EnforcementBackend,
     child: Child,
+    reaped_status: Option<ExitStatus>,
     root_pid: u32,
     unit_name: Option<String>,
     cgroup_dir: Option<PathBuf>,
+    parent_cgroup_dir: Option<PathBuf>,
+    parent_oom_baseline: (u64, u64),
     clk_tck_hz: u64,
     memory_limit_bytes: u64,
     frozen: bool,
+    unit_cleaned: bool,
     last_cgroup: CgroupCounters,
     peak_proc_cpu_us: u64,
-    peak_memory_bytes: u64,
+    peak_proc_rss_bytes: u64,
     peak_pids: u64,
     peak_io_read_bytes: u64,
     peak_io_write_bytes: u64,
+    tracked_pgrps: BTreeSet<u32>,
+    tracked_sids: BTreeSet<u32>,
+    systemd_oom_killed: bool,
+    parent_oom_delta: bool,
     latencies: EnforcementLatencyRecord,
 }
 
@@ -579,16 +586,25 @@ impl HostJobHandle {
                 };
                 let fsize_limit = limits.storage_limit_bytes.max(1024 * 1024);
 
+                let parent_cgroup_dir = slice.cgroup_dir().to_path_buf();
+                let parent_oom_baseline = read_cgroup_counters(&parent_cgroup_dir)
+                    .map(|c| (c.memory_oom_events, c.memory_oom_kill_events))
+                    .unwrap_or((0, 0));
+
+                // Omit `--collect` and set `OOMPolicy=kill` so kernel OOM kills arm
+                // `memory.oom.group=1` pre-exec and systemd retains `Result=oom-kill` +
+                // `CPUUsageNSec` until our explicit `cleanup_unit()` tears down the unit.
                 let mut cmd = Command::new("systemd-run");
                 cmd.args([
                     "--user",
                     "--scope",
                     "--quiet",
-                    "--collect",
                     &format!("--slice={}", slice.slice_name()),
                     &format!("--unit={unit_name}"),
                     "-p",
                     "Delegate=yes",
+                    "-p",
+                    "OOMPolicy=kill",
                     "-p",
                     &format!("CPUQuota={quota_pct}"),
                     "-p",
@@ -611,18 +627,24 @@ impl HostJobHandle {
                 cmd.args(&cmd_spec.args);
                 configure_child_env(&mut cmd, cmd_spec);
 
-                let child = cmd.spawn().map_err(|e| {
+                let mut child = cmd.spawn().map_err(|e| {
                     MiningError::ProcessControlFailed(format!(
                         "failed to spawn systemd-run scope for job '{job_id}': {e}"
                     ))
                 })?;
                 let root_pid = child.id();
-                let cgroup_dir = slice.cgroup_dir().join(&unit_name);
+                let cgroup_dir = parent_cgroup_dir.join(&unit_name);
 
-                // Wait briefly for the delegated scope directory to materialize so we can arm
-                // `memory.oom.group=1` (atomic OOM kill of entire job tree) and optional burst cap.
+                // Wait briefly for the delegated scope directory to materialize (stopping
+                // immediately if the child already exited or was OOM-killed fast) so we can
+                // confirm `memory.oom.group=1` and optional burst cap.
+                let mut reaped_status = None;
                 let wait_start = Instant::now();
                 while !cgroup_dir.exists() && wait_start.elapsed() < Duration::from_millis(400) {
+                    if let Ok(Some(st)) = child.try_wait() {
+                        reaped_status = Some(st);
+                        break;
+                    }
                     thread::sleep(Duration::from_millis(2));
                 }
                 if cgroup_dir.exists() {
@@ -640,18 +662,26 @@ impl HostJobHandle {
                     job_id,
                     backend,
                     child,
+                    reaped_status,
                     root_pid,
                     unit_name: Some(unit_name),
                     cgroup_dir: Some(cgroup_dir),
+                    parent_cgroup_dir: Some(parent_cgroup_dir),
+                    parent_oom_baseline,
                     clk_tck_hz,
                     memory_limit_bytes: limits.memory_limit_bytes,
                     frozen: false,
+                    unit_cleaned: false,
                     last_cgroup: CgroupCounters::default(),
                     peak_proc_cpu_us: 0,
-                    peak_memory_bytes: 0,
+                    peak_proc_rss_bytes: 0,
                     peak_pids: 1,
                     peak_io_read_bytes: 0,
                     peak_io_write_bytes: 0,
+                    tracked_pgrps: BTreeSet::new(),
+                    tracked_sids: BTreeSet::new(),
+                    systemd_oom_killed: false,
+                    parent_oom_delta: false,
                     latencies: EnforcementLatencyRecord::default(),
                 };
                 let _ = handle.sample_metrics();
@@ -693,18 +723,26 @@ impl HostJobHandle {
                     job_id,
                     backend,
                     child,
+                    reaped_status: None,
                     root_pid,
                     unit_name: None,
                     cgroup_dir: None,
+                    parent_cgroup_dir: None,
+                    parent_oom_baseline: (0, 0),
                     clk_tck_hz,
                     memory_limit_bytes: limits.memory_limit_bytes,
                     frozen: false,
+                    unit_cleaned: true,
                     last_cgroup: CgroupCounters::default(),
                     peak_proc_cpu_us: 0,
-                    peak_memory_bytes: 0,
+                    peak_proc_rss_bytes: 0,
                     peak_pids: 1,
                     peak_io_read_bytes: 0,
                     peak_io_write_bytes: 0,
+                    tracked_pgrps: BTreeSet::new(),
+                    tracked_sids: BTreeSet::new(),
+                    systemd_oom_killed: false,
+                    parent_oom_delta: false,
                     latencies: EnforcementLatencyRecord::default(),
                 };
                 let _ = handle.sample_metrics();
@@ -785,9 +823,6 @@ impl HostJobHandle {
                 self.last_cgroup.frozen = c.frozen;
                 self.last_cgroup.populated = c.populated;
 
-                self.peak_memory_bytes = self
-                    .peak_memory_bytes
-                    .max(self.last_cgroup.memory_peak_bytes);
                 self.peak_pids = self.peak_pids.max(self.last_cgroup.pids_peak);
                 Some(c)
             } else {
@@ -797,9 +832,17 @@ impl HostJobHandle {
             None
         };
 
-        let proc_tree = sample_descendant_tree_proc(self.root_pid, &extra_pids, self.clk_tck_hz);
+        let (proc_tree, discovered_pgrps, discovered_sids) = sample_descendant_tree_proc_internal(
+            self.root_pid,
+            &extra_pids,
+            &self.tracked_pgrps,
+            &self.tracked_sids,
+            self.clk_tck_hz,
+        );
+        self.tracked_pgrps.extend(discovered_pgrps);
+        self.tracked_sids.extend(discovered_sids);
         self.peak_proc_cpu_us = self.peak_proc_cpu_us.max(proc_tree.cpu_time_us);
-        self.peak_memory_bytes = self.peak_memory_bytes.max(proc_tree.rss_bytes);
+        self.peak_proc_rss_bytes = self.peak_proc_rss_bytes.max(proc_tree.rss_bytes);
         self.peak_pids = self.peak_pids.max(proc_tree.process_count as u64);
         self.peak_io_read_bytes = self.peak_io_read_bytes.max(proc_tree.io_read_bytes);
         self.peak_io_write_bytes = self.peak_io_write_bytes.max(proc_tree.io_write_bytes);
@@ -811,18 +854,51 @@ impl HostJobHandle {
         self.last_cgroup.cpu_usage_us.max(self.peak_proc_cpu_us)
     }
 
+    /// Memory bytes compared against `token.memory_limit_bytes` for defense-in-depth OOM kills.
+    ///
+    /// Under `CgroupV2Systemd`, compares strictly kernel cgroup `memory.current`/`memory.peak`
+    /// (NOT `/proc` `VmRSS`, which overcounts shared binary/library pages).
+    pub fn observed_enforced_memory_bytes(&self) -> u64 {
+        match self.backend {
+            EnforcementBackend::CgroupV2Systemd => self
+                .last_cgroup
+                .memory_peak_bytes
+                .max(self.last_cgroup.memory_current_bytes),
+            EnforcementBackend::ProcessGroupMetered => self.peak_proc_rss_bytes,
+        }
+    }
+
+    /// Best-available peak memory bytes reported for telemetry & accounting.
     pub fn observed_peak_memory_bytes(&self) -> u64 {
-        self.peak_memory_bytes
+        match self.backend {
+            EnforcementBackend::CgroupV2Systemd => {
+                if self.last_cgroup.memory_peak_bytes > 0 {
+                    self.last_cgroup.memory_peak_bytes
+                } else {
+                    self.peak_proc_rss_bytes
+                }
+            }
+            EnforcementBackend::ProcessGroupMetered => self.peak_proc_rss_bytes,
+        }
     }
 
     /// Nonblocking status check.
     pub fn try_status(&mut self) -> Result<HostJobStatus, MiningError> {
         let _ = self.sample_metrics();
-        match self.child.try_wait() {
-            Ok(Some(status)) => Ok(HostJobStatus::Exited {
+        if let Some(status) = self.reaped_status {
+            return Ok(HostJobStatus::Exited {
                 exit_code: status.code(),
                 signal: exit_signal(status),
-            }),
+            });
+        }
+        match self.child.try_wait() {
+            Ok(Some(status)) => {
+                self.reaped_status = Some(status);
+                Ok(HostJobStatus::Exited {
+                    exit_code: status.code(),
+                    signal: exit_signal(status),
+                })
+            }
             Ok(None) => Ok(if self.frozen {
                 HostJobStatus::Frozen
             } else {
@@ -833,6 +909,58 @@ impl HostJobHandle {
                 self.job_id
             ))),
         }
+    }
+
+    fn wait_child_once(&mut self) -> Result<ExitStatus, MiningError> {
+        if let Some(st) = self.reaped_status {
+            return Ok(st);
+        }
+        let st = self.child.wait().map_err(|e| {
+            MiningError::ProcessControlFailed(format!("wait failed for job '{}': {e}", self.job_id))
+        })?;
+        self.reaped_status = Some(st);
+        Ok(st)
+    }
+
+    fn read_cgroup_procs(&self) -> Vec<u32> {
+        self.cgroup_dir
+            .as_ref()
+            .and_then(|d| fs::read_to_string(d.join("cgroup.procs")).ok())
+            .map(|raw| {
+                raw.lines()
+                    .filter_map(|l| l.trim().parse::<u32>().ok())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns `true` if the job's cgroup is still `populated` / has live `cgroup.procs` OR
+    /// any live non-zombie process remains in its descendant tree / tracked process groups.
+    pub fn has_live_descendants_or_populated(&self) -> bool {
+        let mut extra_pids = Vec::new();
+        if let Some(dir) = &self.cgroup_dir
+            && dir.exists()
+        {
+            extra_pids = self.read_cgroup_procs();
+            if !extra_pids.is_empty() {
+                return true;
+            }
+            if let Ok(c) = read_cgroup_counters(dir)
+                && (c.populated || c.pids_current > 0)
+            {
+                return true;
+            }
+        }
+        let (protected, _, _) = self_and_ancestor_pids();
+        let (live_pids, _, _) = live_descendant_pids_internal(
+            self.root_pid,
+            &extra_pids,
+            &self.tracked_pgrps,
+            &self.tracked_sids,
+        );
+        live_pids
+            .into_iter()
+            .any(|p| p > 1 && !protected.contains(&p))
     }
 
     /// Freezes/stops EVERY descendant process in the job tree and measures intervention latency.
@@ -859,6 +987,7 @@ impl HostJobHandle {
             signal_pids(
                 &tree.pids,
                 self.root_pid,
+                &self.tracked_pgrps,
                 "STOP",
                 self.backend == EnforcementBackend::ProcessGroupMetered,
             );
@@ -893,6 +1022,7 @@ impl HostJobHandle {
             signal_pids(
                 &tree.pids,
                 self.root_pid,
+                &self.tracked_pgrps,
                 "CONT",
                 self.backend == EnforcementBackend::ProcessGroupMetered,
             );
@@ -904,28 +1034,36 @@ impl HostJobHandle {
     }
 
     /// Immediately force-kills the ENTIRE descendant tree (`cgroup.kill=1` + `SIGKILL`),
-    /// reaps the child, and returns a complete [`TerminationReport`].
+    /// waits until `populated == 0`, re-samples final counters, cleans up the `.scope` unit,
+    /// and returns a complete [`TerminationReport`].
     pub fn force_kill(&mut self) -> Result<TerminationReport, MiningError> {
+        self.force_kill_inner(false)
+    }
+
+    /// Immediately force-kills the ENTIRE descendant tree due to supervisor-enforced memory
+    /// limit exhaustion, consistently marking `TerminationReport::oom_killed = true`.
+    pub fn force_kill_oom(&mut self) -> Result<TerminationReport, MiningError> {
+        self.force_kill_inner(true)
+    }
+
+    fn force_kill_inner(&mut self, forced_oom: bool) -> Result<TerminationReport, MiningError> {
         let start = Instant::now();
         let _ = self.sample_metrics();
         if self.frozen {
             let _ = self.resume();
         }
         self.deliver_hard_kill();
-        let status = self.child.wait().map_err(|e| {
-            MiningError::ProcessControlFailed(format!(
-                "wait after force_kill failed for job '{}': {e}",
-                self.job_id
-            ))
-        })?;
+        let status = self.wait_child_once()?;
+        let _ = self.ensure_tree_dead_and_finalize(false);
         let elapsed_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.latencies.kill_latency_us = Some(elapsed_us);
         self.latencies.drain_latency_us = Some(elapsed_us);
-        Ok(self.build_termination_report(status, false, true, elapsed_us))
+        Ok(self.build_termination_report(status, false, true, forced_oom, elapsed_us))
     }
 
-    /// Sends `SIGTERM` to the entire process tree, waits up to `max_drain_ms`, and escalates
-    /// to atomic `cgroup.kill=1` / `SIGKILL` if any descendant remains alive.
+    /// Sends `SIGTERM` to the entire process tree, waits up to `max_drain_ms` for BOTH the root
+    /// process AND every descendant / cgroup member to exit, and escalates to atomic
+    /// `cgroup.kill=1` / `SIGKILL` if any descendant remains alive.
     pub fn terminate_graceful(
         &mut self,
         max_drain_ms: u64,
@@ -939,6 +1077,7 @@ impl HostJobHandle {
         signal_pids(
             &tree.pids,
             self.root_pid,
+            &self.tracked_pgrps,
             "TERM",
             self.backend == EnforcementBackend::ProcessGroupMetered,
         );
@@ -947,46 +1086,172 @@ impl HostJobHandle {
         let mut escalated = false;
         let status = loop {
             let _ = self.sample_metrics();
-            match self.child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let kill_start = Instant::now();
-                        self.deliver_hard_kill();
-                        escalated = true;
-                        let st = self.child.wait().map_err(|e| {
-                            MiningError::ProcessControlFailed(format!(
-                                "wait after escalation failed for job '{}': {e}",
-                                self.job_id
-                            ))
-                        })?;
-                        let kill_us =
-                            u64::try_from(kill_start.elapsed().as_micros()).unwrap_or(u64::MAX);
-                        self.latencies.kill_latency_us = Some(kill_us);
-                        break st;
+            if self.reaped_status.is_none() {
+                match self.child.try_wait() {
+                    Ok(Some(st)) => self.reaped_status = Some(st),
+                    Ok(None) => {}
+                    Err(e) => {
+                        return Err(MiningError::ProcessControlFailed(format!(
+                            "try_wait during graceful drain failed for job '{}': {e}",
+                            self.job_id
+                        )));
                     }
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(e) => {
-                    return Err(MiningError::ProcessControlFailed(format!(
-                        "try_wait during graceful drain failed for job '{}': {e}",
-                        self.job_id
-                    )));
                 }
             }
+            if let Some(st) = self.reaped_status
+                && !self.has_live_descendants_or_populated()
+            {
+                break st;
+            }
+            if Instant::now() >= deadline {
+                let kill_start = Instant::now();
+                self.deliver_hard_kill();
+                escalated = true;
+                let st = self.wait_child_once()?;
+                let _ = self.ensure_tree_dead_and_finalize(false);
+                let kill_us = u64::try_from(kill_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+                self.latencies.kill_latency_us = Some(kill_us);
+                break st;
+            }
+            thread::sleep(Duration::from_millis(5));
         };
+        if !escalated {
+            let had_lingering = self.ensure_tree_dead_and_finalize(true);
+            if had_lingering {
+                escalated = true;
+            }
+        }
         let elapsed_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.latencies.drain_latency_us = Some(elapsed_us);
-        Ok(self.build_termination_report(status, !escalated, escalated, elapsed_us))
+        Ok(self.build_termination_report(status, !escalated, escalated, false, elapsed_us))
     }
 
-    /// Reaps an already-exited child and constructs its [`TerminationReport`].
+    /// Reaps an exited root child, unconditionally hard-killing any surviving descendants or
+    /// still-populated cgroup before re-sampling final counters and cleaning up the `.scope` unit.
     pub fn finish_reaped(&mut self) -> Result<TerminationReport, MiningError> {
         let _ = self.sample_metrics();
-        let status = self.child.wait().map_err(|e| {
-            MiningError::ProcessControlFailed(format!("wait failed for job '{}': {e}", self.job_id))
-        })?;
-        Ok(self.build_termination_report(status, true, false, 0))
+        let status = self.wait_child_once()?;
+        let kill_start = Instant::now();
+        let had_lingering = self.ensure_tree_dead_and_finalize(true);
+        let drain_us = if had_lingering {
+            let us = u64::try_from(kill_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+            self.latencies.kill_latency_us = Some(us);
+            self.latencies.drain_latency_us = Some(us);
+            us
+        } else {
+            0
+        };
+        Ok(self.build_termination_report(status, !had_lingering, had_lingering, false, drain_us))
+    }
+
+    /// Guarantees ZERO surviving descendants and `populated == 0`, reads final cgroup / systemd /
+    /// parent-slice telemetry before teardown, and explicitly cleans up the `.scope` unit.
+    ///
+    /// Returns `true` if surviving descendants or a populated cgroup required hard-kill cleanup.
+    fn ensure_tree_dead_and_finalize(&mut self, brief_settle_check: bool) -> bool {
+        let mut had_lingering = false;
+        if self.has_live_descendants_or_populated() {
+            if brief_settle_check {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if self.has_live_descendants_or_populated() {
+                had_lingering = true;
+                if self.frozen {
+                    let _ = self.resume();
+                }
+                let _ = self.sample_metrics();
+                let kill_deadline = Instant::now() + Duration::from_secs(2);
+                while self.has_live_descendants_or_populated() && Instant::now() < kill_deadline {
+                    self.deliver_hard_kill();
+                    let step_deadline = Instant::now() + Duration::from_millis(40);
+                    while self.has_live_descendants_or_populated() && Instant::now() < step_deadline
+                    {
+                        thread::sleep(Duration::from_millis(3));
+                    }
+                }
+            }
+        }
+        // Re-sample final counters & systemd/parent OOM telemetry BEFORE cleaning up the unit!
+        let _ = self.sample_metrics();
+        self.collect_final_systemd_and_parent_telemetry();
+        self.cleanup_unit();
+        had_lingering
+    }
+
+    fn collect_final_systemd_and_parent_telemetry(&mut self) {
+        if let Some(unit) = &self.unit_name
+            && let Ok(out) = Command::new("systemctl")
+                .args([
+                    "--user",
+                    "show",
+                    unit,
+                    "-p",
+                    "Result",
+                    "-p",
+                    "CPUUsageNSec",
+                    "-p",
+                    "MemoryPeak",
+                ])
+                .output()
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if let Some(val) = line.strip_prefix("Result=") {
+                    if val.trim() == "oom-kill" {
+                        self.systemd_oom_killed = true;
+                    }
+                } else if let Some(val) = line.strip_prefix("CPUUsageNSec=") {
+                    if let Ok(ns) = val.trim().parse::<u64>()
+                        && ns < u64::MAX
+                    {
+                        self.last_cgroup.cpu_usage_us =
+                            self.last_cgroup.cpu_usage_us.max(ns / 1_000);
+                    }
+                } else if let Some(val) = line.strip_prefix("MemoryPeak=")
+                    && let Ok(bytes) = val.trim().parse::<u64>()
+                    && bytes < u64::MAX
+                {
+                    self.last_cgroup.memory_peak_bytes =
+                        self.last_cgroup.memory_peak_bytes.max(bytes);
+                }
+            }
+        }
+
+        if let Some(pdir) = &self.parent_cgroup_dir
+            && let Ok(pc) = read_cgroup_counters(pdir)
+        {
+            if pc.memory_oom_events > self.parent_oom_baseline.0
+                || pc.memory_oom_kill_events > self.parent_oom_baseline.1
+            {
+                self.parent_oom_delta = true;
+            }
+            if (self.systemd_oom_killed || self.parent_oom_delta) && pc.memory_peak_bytes > 0 {
+                self.last_cgroup.memory_peak_bytes = self
+                    .last_cgroup
+                    .memory_peak_bytes
+                    .max(pc.memory_peak_bytes.min(self.memory_limit_bytes));
+            }
+        }
+    }
+
+    fn cleanup_unit(&mut self) {
+        if self.unit_cleaned {
+            return;
+        }
+        self.unit_cleaned = true;
+        if let Some(unit) = &self.unit_name {
+            let _ = Command::new("systemctl")
+                .args(["--user", "stop", unit])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = Command::new("systemctl")
+                .args(["--user", "reset-failed", unit])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 
     fn deliver_hard_kill(&self) {
@@ -995,23 +1260,15 @@ impl HostJobHandle {
         {
             let _ = fs::write(dir.join("cgroup.kill"), b"1\n");
         }
-        let extra = self
-            .cgroup_dir
-            .as_ref()
-            .and_then(|d| fs::read_to_string(d.join("cgroup.procs")).ok())
-            .map(|raw| {
-                raw.lines()
-                    .filter_map(|l| l.trim().parse::<u32>().ok())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let tree = sample_descendant_tree_proc(self.root_pid, &extra, self.clk_tck_hz);
-        signal_pids(
-            &tree.pids,
+        let extra = self.read_cgroup_procs();
+        let (tree, _, _) = sample_descendant_tree_proc_internal(
             self.root_pid,
-            "KILL",
-            self.backend == EnforcementBackend::ProcessGroupMetered,
+            &extra,
+            &self.tracked_pgrps,
+            &self.tracked_sids,
+            self.clk_tck_hz,
         );
+        signal_pids(&tree.pids, self.root_pid, &self.tracked_pgrps, "KILL", true);
         if let Some(unit) = &self.unit_name {
             let _ = Command::new("systemctl")
                 .args(["--user", "kill", "--signal=SIGKILL", unit])
@@ -1026,17 +1283,22 @@ impl HostJobHandle {
         status: ExitStatus,
         graceful: bool,
         escalated_to_kill: bool,
+        forced_oom: bool,
         drain_elapsed_us: u64,
     ) -> TerminationReport {
         let exit_code = status.code();
         let signal = exit_signal(status);
         let killed_by_sigkill = signal == Some(9) || exit_code == Some(137);
+        let peak_mem = self.observed_peak_memory_bytes();
         let near_mem_limit = self.memory_limit_bytes > 0
-            && self.peak_memory_bytes.saturating_mul(100)
-                >= self.memory_limit_bytes.saturating_mul(75);
-        let oom_killed = self.last_cgroup.memory_oom_kill_events > 0
+            && peak_mem.saturating_mul(100) >= self.memory_limit_bytes.saturating_mul(75);
+        let oom_killed = forced_oom
+            || self.systemd_oom_killed
+            || self.last_cgroup.memory_oom_kill_events > 0
             || self.last_cgroup.memory_oom_events > 0
-            || (!escalated_to_kill && killed_by_sigkill && near_mem_limit);
+            || (!escalated_to_kill
+                && killed_by_sigkill
+                && (self.parent_oom_delta || near_mem_limit));
 
         TerminationReport {
             graceful,
@@ -1047,7 +1309,7 @@ impl HostJobHandle {
             drain_elapsed_us,
             final_cpu_us: self.observed_cpu_us(),
             proc_tree_peak_cpu_us: self.peak_proc_cpu_us,
-            peak_memory_bytes: self.peak_memory_bytes,
+            peak_memory_bytes: peak_mem,
             peak_pids: self.peak_pids,
             io_read_bytes: self.peak_io_read_bytes,
             io_write_bytes: self.peak_io_write_bytes,
@@ -1062,12 +1324,24 @@ impl HostJobHandle {
 
 impl Drop for HostJobHandle {
     fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
+        if self.reaped_status.is_none()
+            && let Ok(Some(st)) = self.child.try_wait()
+        {
+            self.reaped_status = Some(st);
+        }
+        if self.reaped_status.is_none() || self.has_live_descendants_or_populated() {
             if self.frozen {
                 let _ = self.resume();
             }
             self.deliver_hard_kill();
-            let _ = self.child.wait();
+            if self.reaped_status.is_none()
+                && let Ok(st) = self.child.wait()
+            {
+                self.reaped_status = Some(st);
+            }
+            let _ = self.ensure_tree_dead_and_finalize(false);
+        } else {
+            self.cleanup_unit();
         }
     }
 }
@@ -1112,11 +1386,12 @@ fn exit_signal(_status: ExitStatus) -> Option<i32> {
     None
 }
 
-fn self_and_ancestor_pids() -> (BTreeSet<u32>, Option<u32>) {
+fn self_and_ancestor_pids() -> (BTreeSet<u32>, Option<u32>, Option<u32>) {
     let mut protected = BTreeSet::new();
     let self_pid = std::process::id();
     let mut cur = self_pid;
     let mut self_pgrp = None;
+    let mut self_sid = None;
     for _ in 0..64 {
         if cur <= 1 || !protected.insert(cur) {
             break;
@@ -1129,14 +1404,21 @@ fn self_and_ancestor_pids() -> (BTreeSet<u32>, Option<u32>) {
         };
         if cur == self_pid {
             self_pgrp = Some(row.pgrp);
+            self_sid = Some(row.sid);
         }
         cur = row.ppid;
     }
-    (protected, self_pgrp)
+    (protected, self_pgrp, self_sid)
 }
 
-fn signal_pids(pids: &[u32], root_pid: u32, signal_name: &str, allow_pgrp_signal: bool) {
-    let (protected, self_pgrp) = self_and_ancestor_pids();
+fn signal_pids(
+    pids: &[u32],
+    root_pid: u32,
+    tracked_pgrps: &BTreeSet<u32>,
+    signal_name: &str,
+    allow_pgrp_signal: bool,
+) {
+    let (protected, self_pgrp, _) = self_and_ancestor_pids();
     let mut targets: BTreeSet<u32> = pids
         .iter()
         .copied()
@@ -1146,22 +1428,30 @@ fn signal_pids(pids: &[u32], root_pid: u32, signal_name: &str, allow_pgrp_signal
         targets.insert(root_pid);
     }
 
-    // Only deliver a process-group signal when `root_pid` is strictly verified to be its own
-    // isolated process-group leader distinct from the supervisor's process group, and ALWAYS
-    // pass `--` before negative PGIDs so `kill` never misparses them as options.
-    if allow_pgrp_signal
-        && root_pid > 1
-        && !protected.contains(&root_pid)
-        && let Ok(raw) = fs::read_to_string(format!("/proc/{root_pid}/stat"))
-        && let Some(row) = parse_proc_stat(&raw)
-        && row.pgrp == root_pid
-        && self_pgrp != Some(root_pid)
-    {
-        let _ = Command::new("kill")
-            .args(["-s", signal_name, "--", &format!("-{root_pid}")])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    // Deliver process-group signals ONLY to strictly isolated process groups distinct from
+    // the supervisor's own process group / ancestors, ALWAYS using `--` before negative PGIDs.
+    if allow_pgrp_signal {
+        let mut pgrps_to_signal: BTreeSet<u32> = tracked_pgrps
+            .iter()
+            .copied()
+            .filter(|&pg| pg > 1 && Some(pg) != self_pgrp && !protected.contains(&pg))
+            .collect();
+        if root_pid > 1
+            && !protected.contains(&root_pid)
+            && let Ok(raw) = fs::read_to_string(format!("/proc/{root_pid}/stat"))
+            && let Some(row) = parse_proc_stat(&raw)
+            && row.pgrp == root_pid
+            && self_pgrp != Some(root_pid)
+        {
+            pgrps_to_signal.insert(root_pid);
+        }
+        for pg in pgrps_to_signal {
+            let _ = Command::new("kill")
+                .args(["-s", signal_name, "--", &format!("-{pg}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 
     if !targets.is_empty() {
@@ -1278,8 +1568,10 @@ pub fn read_cgroup_counters(cgroup_dir: &Path) -> Result<CgroupCounters, MiningE
 
 #[derive(Debug, Clone, Copy)]
 struct ProcStatRow {
+    state: char,
     ppid: u32,
     pgrp: u32,
+    sid: u32,
     utime_ticks: u64,
     stime_ticks: u64,
     cutime_ticks: u64,
@@ -1291,14 +1583,17 @@ fn parse_proc_stat(raw: &str) -> Option<ProcStatRow> {
     let after = raw.get(rparen + 2..)?;
     let fields: Vec<&str> = after.split_whitespace().collect();
     // After ") ", field[0] is state (field 3), field[1] is ppid (field 4),
-    // field[2] is pgrp (field 5), field[11] is utime (field 14), field[12] is stime (field 15),
+    // field[2] is pgrp (field 5), field[3] is session/sid (field 6),
+    // field[11] is utime (field 14), field[12] is stime (field 15),
     // field[13] is cutime (field 16), field[14] is cstime (field 17).
     if fields.len() < 15 {
         return None;
     }
     Some(ProcStatRow {
+        state: fields[0].chars().next().unwrap_or('?'),
         ppid: fields[1].parse().ok()?,
         pgrp: fields[2].parse().ok()?,
+        sid: fields[3].parse().ok()?,
         utime_ticks: fields[11].parse().ok()?,
         stime_ticks: fields[12].parse().ok()?,
         cutime_ticks: fields[13].parse().ok()?,
@@ -1306,14 +1601,7 @@ fn parse_proc_stat(raw: &str) -> Option<ProcStatRow> {
     })
 }
 
-/// Samples `/proc/<pid>/stat`, `/proc/<pid>/task/*/stat`, `/proc/<pid>/status` (`VmRSS`),
-/// and `/proc/<pid>/io` across the entire process tree rooted at `root_pid` (plus `extra_pids`).
-pub fn sample_descendant_tree_proc(
-    root_pid: u32,
-    extra_pids: &[u32],
-    clk_tck_hz: u64,
-) -> ProcTreeMetrics {
-    let clk_tck = clk_tck_hz.max(1);
+fn scan_proc_table() -> (BTreeMap<u32, ProcStatRow>, BTreeMap<u32, Vec<u32>>) {
     let mut rows: BTreeMap<u32, ProcStatRow> = BTreeMap::new();
     let mut children_by_ppid: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
@@ -1335,7 +1623,18 @@ pub fn sample_descendant_tree_proc(
             }
         }
     }
+    (rows, children_by_ppid)
+}
 
+fn collect_tree_pids(
+    rows: &BTreeMap<u32, ProcStatRow>,
+    children_by_ppid: &BTreeMap<u32, Vec<u32>>,
+    root_pid: u32,
+    extra_pids: &[u32],
+    tracked_pgrps: &BTreeSet<u32>,
+    tracked_sids: &BTreeSet<u32>,
+) -> (BTreeSet<u32>, BTreeSet<u32>, BTreeSet<u32>) {
+    let (protected, self_pgrp, self_sid) = self_and_ancestor_pids();
     let mut visited: BTreeSet<u32> = BTreeSet::new();
     let mut stack: Vec<u32> = Vec::new();
     if rows.contains_key(&root_pid) {
@@ -1346,12 +1645,23 @@ pub fn sample_descendant_tree_proc(
             stack.push(p);
         }
     }
-    // Include any peers sharing root_pid's process group when root_pid is its own pgrp leader.
+    // Include any peers sharing root_pid's process group when root_pid is its own pgrp leader,
+    // or any PIDs matching isolated tracked pgrps/sids from previously spawned children.
     if let Some(root_row) = rows.get(&root_pid)
         && root_row.pgrp == root_pid
+        && Some(root_pid) != self_pgrp
     {
-        for (&pid, row) in &rows {
+        for (&pid, row) in rows {
             if row.pgrp == root_pid {
+                stack.push(pid);
+            }
+        }
+    }
+    if !tracked_pgrps.is_empty() || !tracked_sids.is_empty() {
+        for (&pid, row) in rows {
+            if (tracked_pgrps.contains(&row.pgrp) || tracked_sids.contains(&row.sid))
+                && !protected.contains(&pid)
+            {
                 stack.push(pid);
             }
         }
@@ -1366,6 +1676,75 @@ pub fn sample_descendant_tree_proc(
             }
         }
     }
+
+    let mut discovered_pgrps = BTreeSet::new();
+    let mut discovered_sids = BTreeSet::new();
+    for &pid in &visited {
+        if let Some(row) = rows.get(&pid) {
+            if row.pgrp > 1 && Some(row.pgrp) != self_pgrp && !protected.contains(&row.pgrp) {
+                discovered_pgrps.insert(row.pgrp);
+            }
+            if row.sid > 1 && Some(row.sid) != self_sid && !protected.contains(&row.sid) {
+                discovered_sids.insert(row.sid);
+            }
+        }
+    }
+    (visited, discovered_pgrps, discovered_sids)
+}
+
+fn live_descendant_pids_internal(
+    root_pid: u32,
+    extra_pids: &[u32],
+    tracked_pgrps: &BTreeSet<u32>,
+    tracked_sids: &BTreeSet<u32>,
+) -> (Vec<u32>, BTreeSet<u32>, BTreeSet<u32>) {
+    let (rows, children_by_ppid) = scan_proc_table();
+    let (visited, pgrps, sids) = collect_tree_pids(
+        &rows,
+        &children_by_ppid,
+        root_pid,
+        extra_pids,
+        tracked_pgrps,
+        tracked_sids,
+    );
+    let live = visited
+        .into_iter()
+        .filter(|pid| {
+            rows.get(pid)
+                .is_some_and(|r| !matches!(r.state, 'Z' | 'X' | 'x'))
+        })
+        .collect();
+    (live, pgrps, sids)
+}
+
+/// Samples `/proc/<pid>/stat`, `/proc/<pid>/task/*/stat`, `/proc/<pid>/status` (`VmRSS`),
+/// and `/proc/<pid>/io` across the entire process tree rooted at `root_pid` (plus `extra_pids`).
+pub fn sample_descendant_tree_proc(
+    root_pid: u32,
+    extra_pids: &[u32],
+    clk_tck_hz: u64,
+) -> ProcTreeMetrics {
+    let empty = BTreeSet::new();
+    sample_descendant_tree_proc_internal(root_pid, extra_pids, &empty, &empty, clk_tck_hz).0
+}
+
+fn sample_descendant_tree_proc_internal(
+    root_pid: u32,
+    extra_pids: &[u32],
+    tracked_pgrps: &BTreeSet<u32>,
+    tracked_sids: &BTreeSet<u32>,
+    clk_tck_hz: u64,
+) -> (ProcTreeMetrics, BTreeSet<u32>, BTreeSet<u32>) {
+    let clk_tck = clk_tck_hz.max(1);
+    let (rows, children_by_ppid) = scan_proc_table();
+    let (visited, discovered_pgrps, discovered_sids) = collect_tree_pids(
+        &rows,
+        &children_by_ppid,
+        root_pid,
+        extra_pids,
+        tracked_pgrps,
+        tracked_sids,
+    );
 
     let mut total_ticks: u128 = 0;
     let mut thread_count: usize = 0;
@@ -1434,13 +1813,31 @@ pub fn sample_descendant_tree_proc(
     let cpu_time_us = u64::try_from((total_ticks.saturating_mul(1_000_000)) / u128::from(clk_tck))
         .unwrap_or(u64::MAX);
 
-    ProcTreeMetrics {
-        process_count: visited.len(),
-        pids: visited.into_iter().collect(),
-        thread_count,
-        cpu_time_us,
-        rss_bytes,
-        io_read_bytes,
-        io_write_bytes,
+    (
+        ProcTreeMetrics {
+            process_count: visited.len(),
+            pids: visited.into_iter().collect(),
+            thread_count,
+            cpu_time_us,
+            rss_bytes,
+            io_read_bytes,
+            io_write_bytes,
+        },
+        discovered_pgrps,
+        discovered_sids,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_systemd_cpu_quota_pct;
+
+    #[test]
+    fn systemd_cpu_quota_pct_floor_rounds_never_above_ceiling() {
+        assert_eq!(format_systemd_cpu_quota_pct(40_000, 100_000), "40.00%");
+        assert_eq!(format_systemd_cpu_quota_pct(3_333, 100_000), "3.33%");
+        assert_eq!(format_systemd_cpu_quota_pct(3_339, 100_000), "3.33%");
+        assert_eq!(format_systemd_cpu_quota_pct(1, 10_000_000), "0.01%");
+        assert_eq!(format_systemd_cpu_quota_pct(0, 100_000), "0.01%");
     }
 }

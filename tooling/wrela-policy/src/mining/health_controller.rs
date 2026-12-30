@@ -21,8 +21,8 @@ use std::sync::{Arc, RwLock};
 use wrela_admit::json::JsonValue;
 use wrela_admit::sha256::{Digest, ct_eq_digest, hmac_sha256};
 
-use crate::mining::MiningError;
 use crate::mining::policy::{BPS_SCALE, HealthThresholdPolicy};
+use crate::mining::{MiningError, validate_bounded_mining_id};
 
 pub const OPERATOR_AUTHORITY_DOMAIN: &str = "wrela.mining.operator_authority.v1";
 
@@ -61,6 +61,13 @@ impl OperatorAuthority {
     }
 
     fn verify_against(&self, expected_mac: Digest, controller_id: &str) -> Result<(), MiningError> {
+        if validate_bounded_mining_id(&self.operator_id, "operator_id").is_err()
+            || validate_bounded_mining_id(controller_id, "controller_id").is_err()
+        {
+            return Err(MiningError::AuthorityViolation(format!(
+                "invalid operator or controller identifier for health controller '{controller_id}'"
+            )));
+        }
         let computed = compute_authority_mac(&self.key_material, &self.operator_id, controller_id);
         if !ct_eq_digest(computed, expected_mac) {
             return Err(MiningError::AuthorityViolation(format!(
@@ -365,11 +372,8 @@ impl HealthController {
     ) -> Result<Self, MiningError> {
         policy.validate()?;
         let controller_id = controller_id.into();
-        if controller_id.is_empty() || controller_id.len() > 128 {
-            return Err(MiningError::InvalidConfig(
-                "controller_id length must be in 1..=128".into(),
-            ));
-        }
+        validate_bounded_mining_id(&controller_id, "controller_id")?;
+        validate_bounded_mining_id(&authority.operator_id, "operator_id")?;
         let authority_mac = compute_authority_mac(
             &authority.key_material,
             &authority.operator_id,
@@ -546,13 +550,7 @@ impl HealthController {
 fn evaluate_locked(st: &mut SharedHealthState, now_ms: u64) -> ControllerDecision {
     let policy = st.policy;
     let window_start = now_ms.saturating_sub(policy.window_ms);
-    while let Some(front) = st.samples.front() {
-        if front.timestamp_ms < window_start {
-            st.samples.pop_front();
-        } else {
-            break;
-        }
-    }
+    st.samples.retain(|s| s.timestamp_ms >= window_start);
 
     let sample_count = st.samples.len();
     let newest_sample_ms = st.samples.iter().map(|s| s.timestamp_ms).max();

@@ -19,7 +19,7 @@
 //! - Conserves allocations across nested sub-jobs (`parent_unallocated + sum(children) == total`).
 //! - Never counts a forecast as proof or realized payback (`forecasts_counted_as_realized == false`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wrela_admit::json::JsonValue;
 use wrela_admit::sha256::{BehaviorId, Digest, ct_eq_digest, hmac_sha256};
@@ -220,9 +220,11 @@ impl SignedSpendingLimit {
         hmac_sha256(key, &msg)
     }
 
-    /// Verifies authenticity, epoch freshness, and expiry fail-closed using constant-time MAC.
+    /// Verifies authenticity, owner binding, epoch freshness, not-before, and expiry
+    /// fail-closed using constant-time MAC.
     pub fn verify(
         &self,
+        expected_owner_id: &str,
         operator_signing_key: &[u8],
         expected_policy_epoch: u64,
         now_unix_ms: u64,
@@ -234,10 +236,22 @@ impl SignedSpendingLimit {
                 "signed spending limit HMAC verification failed (forged or tampered limit)".into(),
             ));
         }
+        if self.owner_id != expected_owner_id {
+            return Err(MiningError::AuthorityViolation(format!(
+                "signed spending limit owner_id '{}' does not match expected owner '{expected_owner_id}'",
+                self.owner_id
+            )));
+        }
         if self.policy_epoch != expected_policy_epoch {
             return Err(MiningError::AuthorityViolation(format!(
                 "signed spending limit epoch {} does not match active policy epoch {expected_policy_epoch}",
                 self.policy_epoch
+            )));
+        }
+        if now_unix_ms < self.issued_unix_ms {
+            return Err(MiningError::AuthorityViolation(format!(
+                "signed spending limit not valid before {}ms (now={}ms)",
+                self.issued_unix_ms, now_unix_ms
             )));
         }
         if now_unix_ms >= self.expires_unix_ms {
@@ -315,9 +329,11 @@ impl ExpectedPaybackEstimate {
             / u128::from(horizon_secs);
         let per_op_saving = incumbent_cost_per_op.saturating_sub(expected_candidate_cost_per_op);
         let gross_future_savings = u128::from(per_op_saving).saturating_mul(effective_ops);
-        let expected_gross_savings = (u128::from(effective_prob_qualifying_bps)
-            .saturating_mul(gross_future_savings))
-            / u128::from(BPS_SCALE);
+        let bps_scale = u128::from(BPS_SCALE);
+        let prob = u128::from(effective_prob_qualifying_bps);
+        let expected_gross_savings = (gross_future_savings / bps_scale)
+            .saturating_mul(prob)
+            .saturating_add(((gross_future_savings % bps_scale) * prob) / bps_scale);
         let total_investment_cost = u128::from(search_cost)
             .saturating_add(u128::from(measurement_cost))
             .saturating_add(u128::from(proof_cost))
@@ -472,6 +488,12 @@ impl BackoffConfig {
                 "max_unproductive_streak and base_backoff_ms must be >= 1".into(),
             ));
         }
+        if self.max_backoff_ms < self.base_backoff_ms {
+            return Err(MiningError::InvalidConfig(format!(
+                "max_backoff_ms ({}) must be >= base_backoff_ms ({})",
+                self.max_backoff_ms, self.base_backoff_ms
+            )));
+        }
         Ok(())
     }
 }
@@ -599,9 +621,12 @@ impl SavingsAttributionLedger {
         let mut allocated_sum: u128 = 0;
         let mut entries = Vec::with_capacity(shares.len());
         let mut out = Vec::with_capacity(shares.len());
+        let bps_scale = u128::from(BPS_SCALE);
         for s in shares {
-            let credited = (total_realized_saving.saturating_mul(u128::from(s.share_bps)))
-                / u128::from(BPS_SCALE);
+            let share = u128::from(s.share_bps);
+            let credited = (total_realized_saving / bps_scale)
+                .saturating_mul(share)
+                .saturating_add(((total_realized_saving % bps_scale) * share) / bps_scale);
             allocated_sum = allocated_sum.saturating_add(credited);
             entries.push(SavingAttributionEntry {
                 _beneficiary: s.beneficiary,
@@ -832,6 +857,9 @@ impl PaybackLedger {
     }
 
     /// Records observed realized savings and actual multi-axis costs (including failed attempts!).
+    ///
+    /// Rejects non-zero `realized_savings` for unqualified/unadmitted jobs and rejects
+    /// duplicate overwrites of an already-settled `job_id`.
     pub fn record_realized(
         &mut self,
         job_id: &str,
@@ -840,9 +868,19 @@ impl PaybackLedger {
         realized_cost_in_unit: u128,
         cost_axes: MultiAxisCostReport,
     ) -> Result<(), MiningError> {
+        if !qualified_and_admitted && realized_savings > 0 {
+            return Err(MiningError::AccountingError(format!(
+                "unqualified/unadmitted job '{job_id}' cannot record non-zero realized_savings ({realized_savings})"
+            )));
+        }
         let rec = self.records.get_mut(job_id).ok_or_else(|| {
             MiningError::AccountingError(format!("unknown job_id '{job_id}' in payback ledger"))
         })?;
+        if rec.realized_savings.is_some() || rec.realized_cost.is_some() {
+            return Err(MiningError::AccountingError(format!(
+                "duplicate realized payback record for job '{job_id}' (overwrite rejected)"
+            )));
+        }
         let sav_i128 = i128::try_from(realized_savings).unwrap_or(i128::MAX);
         let cost_i128 = i128::try_from(realized_cost_in_unit).unwrap_or(i128::MAX);
         rec.qualified_and_admitted = qualified_and_admitted;
@@ -1126,6 +1164,7 @@ impl PaybackScheduler {
     pub fn schedule_round(
         &mut self,
         round_id: &str,
+        expected_owner_id: &str,
         available_cpu_us: u64,
         available_energy_mj: u64,
         available_money_mc: u64,
@@ -1137,7 +1176,24 @@ impl PaybackScheduler {
         proposals: &[CandidateJobProposal],
         now_unix_ms: u64,
     ) -> Result<ScheduleDecision, MiningError> {
-        spending_limit.verify(operator_signing_key, active_policy_epoch, now_unix_ms)?;
+        spending_limit.verify(
+            expected_owner_id,
+            operator_signing_key,
+            active_policy_epoch,
+            now_unix_ms,
+        )?;
+
+        // Pre-validate unique bounded job_ids BEFORE any scheduling or ledger mutation!
+        let mut seen_job_ids: BTreeSet<&str> = BTreeSet::new();
+        for prop in proposals {
+            validate_bounded_mining_id(&prop.job_id, "proposal.job_id")?;
+            if !seen_job_ids.insert(prop.job_id.as_str()) {
+                return Err(MiningError::InvalidSliceAllocation(format!(
+                    "duplicate proposal job_id '{}' in schedule_round '{round_id}'",
+                    prop.job_id
+                )));
+            }
+        }
 
         let capped_cpu = available_cpu_us.min(spending_limit.max_total_cpu_us);
         let capped_energy = available_energy_mj.min(spending_limit.max_energy_millijoules);
@@ -1177,6 +1233,36 @@ impl PaybackScheduler {
             u64::try_from((u128::from(capped_cpu) * retain_bps) / u128::from(BPS_SCALE))
                 .unwrap_or(0);
         let shed_budget_cpu_us = capped_cpu.saturating_sub(effective_budget_cpu_us);
+
+        // Fail closed when effective budget is zero (prevents zero-cost proposal bypass).
+        if effective_budget_cpu_us == 0 {
+            let skipped = proposals
+                .iter()
+                .map(|p| {
+                    let reason = if p.checker_quorum != REQUIRED_CHECKER_QUORUM || !p.sandboxed {
+                        SkippedJobReason::QuorumWeakeningForbidden
+                    } else if shed_budget_cpu_us > 0 {
+                        SkippedJobReason::ShedByMemoryPressure
+                    } else {
+                        SkippedJobReason::UnaffordableForRemainingBudget {
+                            cost_us: p.total_cpu_cost_us(),
+                            remaining_us: 0,
+                        }
+                    };
+                    (p.job_id.clone(), reason)
+                })
+                .collect();
+            return Ok(ScheduleDecision {
+                effective_budget_cpu_us: 0,
+                shed_budget_cpu_us,
+                exploration_reserve_cpu_us: 0,
+                granted: Vec::new(),
+                skipped,
+                total_granted_cpu_us: 0,
+                returned_to_idle_cpu_us: capped_cpu,
+                budget_pool: HierarchicalBudgetPool::new(round_id, 0),
+            });
+        }
 
         let reserve_bps = self
             .config
@@ -1330,7 +1416,7 @@ impl PaybackScheduler {
                 ));
                 continue;
             }
-            if cost_us <= rem_reserve_cpu {
+            if rem_reserve_cpu > 0 && cost_us <= rem_reserve_cpu {
                 pool.carve_child(&prop.job_id, cost_us)?;
                 rem_reserve_cpu -= cost_us;
                 if prop.investment_class == InvestmentClass::MetaSearch {
@@ -1338,13 +1424,6 @@ impl PaybackScheduler {
                 }
                 rem_energy -= prop.required_energy_millijoules;
                 rem_money -= prop.required_money_microcents;
-                let _ = self.payback_ledger.record_forecast(
-                    &prop.job_id,
-                    prop.behavior_id,
-                    prop.investment_class,
-                    &prop.search_family,
-                    est,
-                );
                 granted.push(ScheduledJobGrant {
                     job_id: prop.job_id.clone(),
                     behavior_id: prop.behavior_id,
@@ -1388,7 +1467,7 @@ impl PaybackScheduler {
                     rem_primary_cpu.saturating_add(rem_reserve_cpu)
                 }
             };
-            if cost_us > eligible_pool_rem {
+            if eligible_pool_rem == 0 || cost_us > eligible_pool_rem {
                 let reason = if shed_budget_cpu_us > 0 && cost_us <= capped_cpu {
                     SkippedJobReason::ShedByMemoryPressure
                 } else {
@@ -1418,13 +1497,6 @@ impl PaybackScheduler {
             }
             rem_energy -= prop.required_energy_millijoules;
             rem_money -= prop.required_money_microcents;
-            let _ = self.payback_ledger.record_forecast(
-                &prop.job_id,
-                prop.behavior_id,
-                prop.investment_class,
-                &prop.search_family,
-                est,
-            );
             granted.push(ScheduledJobGrant {
                 job_id: prop.job_id.clone(),
                 behavior_id: prop.behavior_id,
@@ -1434,6 +1506,26 @@ impl PaybackScheduler {
                 granted_cpu_us: cost_us,
                 estimate: est,
             });
+        }
+
+        // Pre-validate all granted job_ids do not collide with existing payback_ledger entries
+        // BEFORE mutating self.payback_ledger (all-or-nothing atomic commit).
+        for g in &granted {
+            if self.payback_ledger.records().contains_key(&g.job_id) {
+                return Err(MiningError::AccountingError(format!(
+                    "duplicate payback forecast for already-recorded job '{}'",
+                    g.job_id
+                )));
+            }
+        }
+        for g in &granted {
+            self.payback_ledger.record_forecast(
+                &g.job_id,
+                g.behavior_id,
+                g.investment_class,
+                &g.search_family,
+                g.estimate,
+            )?;
         }
 
         debug_assert!(pool.verify_conserved());

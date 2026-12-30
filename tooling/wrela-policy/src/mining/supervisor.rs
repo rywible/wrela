@@ -413,6 +413,16 @@ pub struct JobBudgetAllocation {
     pub remaining_memory_bytes: u64,
     pub initial_storage_bytes: u64,
     pub remaining_storage_bytes: u64,
+    pub initial_io_read_bytes: u64,
+    pub remaining_io_read_bytes: u64,
+    pub initial_io_write_bytes: u64,
+    pub remaining_io_write_bytes: u64,
+    pub initial_network_bytes: u64,
+    pub remaining_network_bytes: u64,
+    pub initial_accelerator_ms: u64,
+    pub remaining_accelerator_ms: u64,
+    pub initial_external_spend_microcents: u64,
+    pub remaining_external_spend_microcents: u64,
     pub initial_pids: u32,
     pub remaining_pids: u32,
     pub allocated_to_children_cpu_us: u64,
@@ -459,6 +469,46 @@ impl JobBudgetAllocation {
             (
                 "remaining_storage_bytes",
                 JsonValue::Uint(self.remaining_storage_bytes),
+            ),
+            (
+                "initial_io_read_bytes",
+                JsonValue::Uint(self.initial_io_read_bytes),
+            ),
+            (
+                "remaining_io_read_bytes",
+                JsonValue::Uint(self.remaining_io_read_bytes),
+            ),
+            (
+                "initial_io_write_bytes",
+                JsonValue::Uint(self.initial_io_write_bytes),
+            ),
+            (
+                "remaining_io_write_bytes",
+                JsonValue::Uint(self.remaining_io_write_bytes),
+            ),
+            (
+                "initial_network_bytes",
+                JsonValue::Uint(self.initial_network_bytes),
+            ),
+            (
+                "remaining_network_bytes",
+                JsonValue::Uint(self.remaining_network_bytes),
+            ),
+            (
+                "initial_accelerator_ms",
+                JsonValue::Uint(self.initial_accelerator_ms),
+            ),
+            (
+                "remaining_accelerator_ms",
+                JsonValue::Uint(self.remaining_accelerator_ms),
+            ),
+            (
+                "initial_external_spend_microcents",
+                JsonValue::Uint(self.initial_external_spend_microcents),
+            ),
+            (
+                "remaining_external_spend_microcents",
+                JsonValue::Uint(self.remaining_external_spend_microcents),
             ),
             (
                 "initial_pids",
@@ -527,6 +577,46 @@ impl JobBudgetAllocation {
             remaining_storage_bytes: val
                 .req_u64("remaining_storage_bytes")
                 .map_err(MiningError::CorruptLedgerState)?,
+            initial_io_read_bytes: val
+                .get("initial_io_read_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            remaining_io_read_bytes: val
+                .get("remaining_io_read_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            initial_io_write_bytes: val
+                .get("initial_io_write_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            remaining_io_write_bytes: val
+                .get("remaining_io_write_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            initial_network_bytes: val
+                .get("initial_network_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            remaining_network_bytes: val
+                .get("remaining_network_bytes")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            initial_accelerator_ms: val
+                .get("initial_accelerator_ms")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            remaining_accelerator_ms: val
+                .get("remaining_accelerator_ms")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            initial_external_spend_microcents: val
+                .get("initial_external_spend_microcents")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+            remaining_external_spend_microcents: val
+                .get("remaining_external_spend_microcents")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
             initial_pids: u32::try_from(
                 val.req_u64("initial_pids")
                     .map_err(MiningError::CorruptLedgerState)?,
@@ -581,6 +671,7 @@ pub enum SupervisedJobState {
     Queued,
     Offloaded,
     Completed,
+    Failed,
     KilledOom,
     KilledBudget,
     KilledHealth,
@@ -595,6 +686,7 @@ impl SupervisedJobState {
             Self::Queued => "queued",
             Self::Offloaded => "offloaded",
             Self::Completed => "completed",
+            Self::Failed => "failed",
             Self::KilledOom => "killed_oom",
             Self::KilledBudget => "killed_budget",
             Self::KilledHealth => "killed_health",
@@ -609,6 +701,7 @@ impl SupervisedJobState {
             "queued" => Ok(Self::Queued),
             "offloaded" => Ok(Self::Offloaded),
             "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
             "killed_oom" => Ok(Self::KilledOom),
             "killed_budget" => Ok(Self::KilledBudget),
             "killed_health" => Ok(Self::KilledHealth),
@@ -713,6 +806,12 @@ pub struct PersistedMiningLedger {
     pub window_started_unix_ms: u64,
     pub window_duration_ms: u64,
     pub owner_charges: ResourceChargeTotals,
+    /// Cumulative CPU (remote + transport) charged to the separate authorized offload pool
+    /// in the current accounting window (persisted across restarts).
+    pub offloaded_pool_cpu_us: u64,
+    /// Cumulative remote-only CPU executed on the separate offload pool in the current window
+    /// (transport overhead stays charged against the local owner window cap).
+    pub offloaded_remote_cpu_us: u64,
     pub category_charges: BTreeMap<ChargeCategory, ResourceChargeTotals>,
     pub active_allocations: BTreeMap<String, JobBudgetAllocation>,
     pub pending_queue: Vec<String>,
@@ -740,6 +839,8 @@ impl PersistedMiningLedger {
             window_started_unix_ms,
             window_duration_ms,
             owner_charges: ResourceChargeTotals::default(),
+            offloaded_pool_cpu_us: 0,
+            offloaded_remote_cpu_us: 0,
             category_charges: BTreeMap::new(),
             active_allocations: BTreeMap::new(),
             pending_queue: Vec::new(),
@@ -785,6 +886,14 @@ impl PersistedMiningLedger {
                 JsonValue::Uint(self.window_duration_ms),
             ),
             ("owner_charges", self.owner_charges.to_json()),
+            (
+                "offloaded_pool_cpu_us",
+                JsonValue::Uint(self.offloaded_pool_cpu_us),
+            ),
+            (
+                "offloaded_remote_cpu_us",
+                JsonValue::Uint(self.offloaded_remote_cpu_us),
+            ),
             ("category_charges", JsonValue::Object(cat_entries)),
             ("active_allocations", JsonValue::Object(alloc_entries)),
             (
@@ -857,6 +966,22 @@ impl PersistedMiningLedger {
             val.req_object("owner_charges")
                 .map_err(MiningError::CorruptLedgerState)?,
         )?;
+        let offloaded_pool_cpu_us = val
+            .get("offloaded_pool_cpu_us")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0);
+        let offloaded_remote_cpu_us = val
+            .get("offloaded_remote_cpu_us")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0);
+        if offloaded_remote_cpu_us > offloaded_pool_cpu_us
+            || offloaded_pool_cpu_us > owner_charges.cpu_us
+        {
+            return Err(MiningError::CorruptLedgerState(format!(
+                "inconsistent offloaded pool totals: remote={offloaded_remote_cpu_us}, pool={offloaded_pool_cpu_us}, owner={}",
+                owner_charges.cpu_us
+            )));
+        }
 
         let mut category_charges = BTreeMap::new();
         for (k, v) in val
@@ -938,6 +1063,8 @@ impl PersistedMiningLedger {
             window_started_unix_ms,
             window_duration_ms,
             owner_charges,
+            offloaded_pool_cpu_us,
+            offloaded_remote_cpu_us,
             category_charges,
             active_allocations,
             pending_queue,
@@ -1131,39 +1258,34 @@ impl MiningSupervisor {
                     )));
                 }
                 // Reconcile any active allocations left over from an abrupt crash by charging
-                // their unreturned root reservation conservatively so crashes never refill quota.
+                // every dangling allocation's unspent remaining slice (`remaining_cpu_us`)
+                // conservatively so depth-N trees conserve exact budget across crashes.
                 let dangling: Vec<JobBudgetAllocation> =
                     existing.active_allocations.values().cloned().collect();
                 existing.active_allocations.clear();
                 for alloc in dangling {
+                    let unsettled_cpu = alloc.remaining_cpu_us;
+                    let charge = ResourceChargeTotals {
+                        cpu_us: unsettled_cpu,
+                        peak_memory_bytes: alloc.remaining_memory_bytes,
+                        storage_bytes: alloc.remaining_storage_bytes,
+                        failed_work_cpu_us: unsettled_cpu,
+                        retries_charged: u64::from(alloc.parent_job_id.is_none()),
+                        ..ResourceChargeTotals::default()
+                    };
+                    existing.owner_charges.add_assign(&charge);
+                    existing
+                        .category_charges
+                        .entry(ChargeCategory::RetryAndFailedWork)
+                        .or_default()
+                        .add_assign(&charge);
                     if alloc.parent_job_id.is_none() {
-                        let unsettled_cpu = alloc
-                            .initial_cpu_us
-                            .saturating_sub(alloc.settled_children_cpu_us);
-                        let charge = ResourceChargeTotals {
-                            cpu_us: unsettled_cpu,
-                            peak_memory_bytes: alloc.initial_memory_bytes,
-                            storage_bytes: alloc.initial_storage_bytes,
-                            failed_work_cpu_us: unsettled_cpu,
-                            retries_charged: 1,
-                            ..ResourceChargeTotals::default()
-                        };
-                        existing.owner_charges.add_assign(&charge);
-                        existing
-                            .category_charges
-                            .entry(ChargeCategory::RetryAndFailedWork)
-                            .or_default()
-                            .add_assign(&charge);
                         existing.crash_reconciliations =
                             existing.crash_reconciliations.saturating_add(1);
                     }
                     if let Some(rec) = existing.job_records.get_mut(&alloc.job_id) {
                         rec.state = SupervisedJobState::CrashReconciled;
-                        rec.charged_cpu_us = rec.charged_cpu_us.max(
-                            alloc
-                                .initial_cpu_us
-                                .saturating_sub(alloc.settled_children_cpu_us),
-                        );
+                        rec.charged_cpu_us = rec.charged_cpu_us.max(unsettled_cpu);
                         rec.updated_unix_ms = now_unix_ms;
                     }
                 }
@@ -1241,29 +1363,43 @@ impl MiningSupervisor {
         self.parent_slice.as_ref()
     }
 
-    /// Remaining owner CPU microseconds in the current persistent accounting window,
-    /// subtracting both completed charges and currently active root reservations.
+    /// Remaining local owner CPU microseconds in the current persistent accounting window,
+    /// subtracting local completed charges (including offload transport overhead) and all
+    /// currently unspent active slice reservations across arbitrary tree depths without
+    /// temporary double-deduction (`sum(a.remaining_cpu_us)` telescopes exactly!).
     pub fn remaining_window_cpu_us(&self) -> u64 {
-        let active_root_reserved: u64 = self
+        let active_unspent_reserved: u64 = self
             .ledger
             .active_allocations
             .values()
-            .filter(|a| a.parent_job_id.is_none())
-            .map(|a| a.initial_cpu_us.saturating_sub(a.settled_children_cpu_us))
+            .map(|a| a.remaining_cpu_us)
             .fold(0u64, u64::saturating_add);
+        let local_charged_cpu_us = self
+            .ledger
+            .owner_charges
+            .cpu_us
+            .saturating_sub(self.ledger.offloaded_remote_cpu_us);
         self.envelope
             .effective_limits
             .max_window_cpu_us
-            .saturating_sub(self.ledger.owner_charges.cpu_us)
-            .saturating_sub(active_root_reserved)
+            .saturating_sub(local_charged_cpu_us)
+            .saturating_sub(active_unspent_reserved)
     }
 
     /// Remaining owner external spend microcents in the current persistent accounting window.
     pub fn remaining_window_external_spend_microcents(&self) -> u64 {
+        let active_reserved_spend: u64 = self
+            .ledger
+            .active_allocations
+            .values()
+            .filter(|a| a.parent_job_id.is_none())
+            .map(|a| a.initial_external_spend_microcents)
+            .fold(0u64, u64::saturating_add);
         self.envelope
             .effective_limits
             .external_spend_microcents_per_window
             .saturating_sub(self.ledger.owner_charges.external_spend_microcents)
+            .saturating_sub(active_reserved_spend)
     }
 
     /// Records a direct charge (e.g. profiling, model inference, failed proof check, or retry)
@@ -1401,15 +1537,33 @@ impl MiningSupervisor {
             });
         }
 
-        // Check aggregate concurrent memory and PID reservations across active roots.
-        let active_root_mem: u64 = self
+        // Check aggregate concurrent reservations across ALL active root jobs on every axis
+        // in exact u128 so simultaneous jobs can never oversubscribe any host limit.
+        let mut active_root_mem: u128 = 0;
+        let mut active_root_storage: u128 = 0;
+        let mut active_root_io_read: u128 = 0;
+        let mut active_root_io_write: u128 = 0;
+        let mut active_root_network: u128 = 0;
+        let mut active_root_accel: u128 = 0;
+        let mut active_root_pids: u128 = 0;
+        for a in self
             .ledger
             .active_allocations
             .values()
             .filter(|a| a.parent_job_id.is_none())
-            .map(|a| a.initial_memory_bytes)
-            .fold(0u64, u64::saturating_add);
-        if active_root_mem.saturating_add(req.required_memory_bytes) > eff.memory_limit_bytes {
+        {
+            active_root_mem += u128::from(a.initial_memory_bytes);
+            active_root_storage += u128::from(a.initial_storage_bytes);
+            active_root_io_read += u128::from(a.initial_io_read_bytes);
+            active_root_io_write += u128::from(a.initial_io_write_bytes);
+            active_root_network += u128::from(a.initial_network_bytes);
+            active_root_accel += u128::from(a.initial_accelerator_ms);
+            active_root_pids += u128::from(a.initial_pids);
+        }
+
+        if active_root_mem + u128::from(req.required_memory_bytes)
+            > u128::from(eff.memory_limit_bytes)
+        {
             return Err(MiningError::BudgetExhausted {
                 owner_id: self.policy.owner_id.clone(),
                 axis: "memory_limit_bytes".into(),
@@ -1419,14 +1573,69 @@ impl MiningSupervisor {
                 ),
             });
         }
-        let active_root_pids: u32 = self
-            .ledger
-            .active_allocations
-            .values()
-            .filter(|a| a.parent_job_id.is_none())
-            .map(|a| a.initial_pids)
-            .fold(0u32, u32::saturating_add);
-        if active_root_pids.saturating_add(req.required_pids) > eff.max_pids {
+        if active_root_storage + u128::from(req.required_storage_bytes)
+            > u128::from(eff.storage_limit_bytes)
+        {
+            return Err(MiningError::BudgetExhausted {
+                owner_id: self.policy.owner_id.clone(),
+                axis: "storage_limit_bytes".into(),
+                detail: format!(
+                    "concurrent storage reservations ({} + {}) exceed limit {}",
+                    active_root_storage, req.required_storage_bytes, eff.storage_limit_bytes
+                ),
+            });
+        }
+        if active_root_io_read + u128::from(req.required_io_read_bytes)
+            > u128::from(eff.io_read_bytes_per_period)
+        {
+            return Err(MiningError::BudgetExhausted {
+                owner_id: self.policy.owner_id.clone(),
+                axis: "io_read_bytes_per_period".into(),
+                detail: format!(
+                    "concurrent io_read reservations ({} + {}) exceed limit {}",
+                    active_root_io_read, req.required_io_read_bytes, eff.io_read_bytes_per_period
+                ),
+            });
+        }
+        if active_root_io_write + u128::from(req.required_io_write_bytes)
+            > u128::from(eff.io_write_bytes_per_period)
+        {
+            return Err(MiningError::BudgetExhausted {
+                owner_id: self.policy.owner_id.clone(),
+                axis: "io_write_bytes_per_period".into(),
+                detail: format!(
+                    "concurrent io_write reservations ({} + {}) exceed limit {}",
+                    active_root_io_write,
+                    req.required_io_write_bytes,
+                    eff.io_write_bytes_per_period
+                ),
+            });
+        }
+        if active_root_network + u128::from(req.required_network_bytes)
+            > u128::from(eff.network_bytes_per_period)
+        {
+            return Err(MiningError::BudgetExhausted {
+                owner_id: self.policy.owner_id.clone(),
+                axis: "network_bytes_per_period".into(),
+                detail: format!(
+                    "concurrent network reservations ({} + {}) exceed limit {}",
+                    active_root_network, req.required_network_bytes, eff.network_bytes_per_period
+                ),
+            });
+        }
+        if active_root_accel + u128::from(req.required_accelerator_ms)
+            > u128::from(eff.accelerator_ms_per_period)
+        {
+            return Err(MiningError::BudgetExhausted {
+                owner_id: self.policy.owner_id.clone(),
+                axis: "accelerator_ms_per_period".into(),
+                detail: format!(
+                    "concurrent accelerator reservations ({} + {}) exceed limit {}",
+                    active_root_accel, req.required_accelerator_ms, eff.accelerator_ms_per_period
+                ),
+            });
+        }
+        if active_root_pids + u128::from(req.required_pids) > u128::from(eff.max_pids) {
             return Err(MiningError::BudgetExhausted {
                 owner_id: self.policy.owner_id.clone(),
                 axis: "max_pids".into(),
@@ -1447,6 +1656,16 @@ impl MiningSupervisor {
             remaining_memory_bytes: req.required_memory_bytes,
             initial_storage_bytes: req.required_storage_bytes,
             remaining_storage_bytes: req.required_storage_bytes,
+            initial_io_read_bytes: req.required_io_read_bytes,
+            remaining_io_read_bytes: req.required_io_read_bytes,
+            initial_io_write_bytes: req.required_io_write_bytes,
+            remaining_io_write_bytes: req.required_io_write_bytes,
+            initial_network_bytes: req.required_network_bytes,
+            remaining_network_bytes: req.required_network_bytes,
+            initial_accelerator_ms: req.required_accelerator_ms,
+            remaining_accelerator_ms: req.required_accelerator_ms,
+            initial_external_spend_microcents: req.required_external_spend_microcents,
+            remaining_external_spend_microcents: req.required_external_spend_microcents,
             initial_pids: req.required_pids,
             remaining_pids: req.required_pids,
             allocated_to_children_cpu_us: 0,
@@ -1553,6 +1772,52 @@ impl MiningSupervisor {
                 parent.remaining_storage_bytes
             )));
         }
+        if child_req.required_io_read_bytes > parent.remaining_io_read_bytes {
+            return Err(MiningError::InvalidSliceAllocation(format!(
+                "child '{}' requests {}B io_read exceeding parent '{}' remaining {}B",
+                child_req.job_id,
+                child_req.required_io_read_bytes,
+                parent_job_id,
+                parent.remaining_io_read_bytes
+            )));
+        }
+        if child_req.required_io_write_bytes > parent.remaining_io_write_bytes {
+            return Err(MiningError::InvalidSliceAllocation(format!(
+                "child '{}' requests {}B io_write exceeding parent '{}' remaining {}B",
+                child_req.job_id,
+                child_req.required_io_write_bytes,
+                parent_job_id,
+                parent.remaining_io_write_bytes
+            )));
+        }
+        if child_req.required_network_bytes > parent.remaining_network_bytes {
+            return Err(MiningError::InvalidSliceAllocation(format!(
+                "child '{}' requests {}B network exceeding parent '{}' remaining {}B",
+                child_req.job_id,
+                child_req.required_network_bytes,
+                parent_job_id,
+                parent.remaining_network_bytes
+            )));
+        }
+        if child_req.required_accelerator_ms > parent.remaining_accelerator_ms {
+            return Err(MiningError::InvalidSliceAllocation(format!(
+                "child '{}' requests {}ms accelerator exceeding parent '{}' remaining {}ms",
+                child_req.job_id,
+                child_req.required_accelerator_ms,
+                parent_job_id,
+                parent.remaining_accelerator_ms
+            )));
+        }
+        if child_req.required_external_spend_microcents > parent.remaining_external_spend_microcents
+        {
+            return Err(MiningError::InvalidSliceAllocation(format!(
+                "child '{}' requests {} external_spend exceeding parent '{}' remaining {}",
+                child_req.job_id,
+                child_req.required_external_spend_microcents,
+                parent_job_id,
+                parent.remaining_external_spend_microcents
+            )));
+        }
         if child_req.required_pids > parent.remaining_pids {
             return Err(MiningError::InvalidSliceAllocation(format!(
                 "child '{}' requests {} PIDs exceeding parent '{}' remaining {}",
@@ -1564,6 +1829,11 @@ impl MiningSupervisor {
         parent.remaining_cpu_us -= child_req.required_cpu_us;
         parent.remaining_memory_bytes -= child_req.required_memory_bytes;
         parent.remaining_storage_bytes -= child_req.required_storage_bytes;
+        parent.remaining_io_read_bytes -= child_req.required_io_read_bytes;
+        parent.remaining_io_write_bytes -= child_req.required_io_write_bytes;
+        parent.remaining_network_bytes -= child_req.required_network_bytes;
+        parent.remaining_accelerator_ms -= child_req.required_accelerator_ms;
+        parent.remaining_external_spend_microcents -= child_req.required_external_spend_microcents;
         parent.remaining_pids -= child_req.required_pids;
         parent.allocated_to_children_cpu_us = parent
             .allocated_to_children_cpu_us
@@ -1587,6 +1857,16 @@ impl MiningSupervisor {
             remaining_memory_bytes: child_req.required_memory_bytes,
             initial_storage_bytes: child_req.required_storage_bytes,
             remaining_storage_bytes: child_req.required_storage_bytes,
+            initial_io_read_bytes: child_req.required_io_read_bytes,
+            remaining_io_read_bytes: child_req.required_io_read_bytes,
+            initial_io_write_bytes: child_req.required_io_write_bytes,
+            remaining_io_write_bytes: child_req.required_io_write_bytes,
+            initial_network_bytes: child_req.required_network_bytes,
+            remaining_network_bytes: child_req.required_network_bytes,
+            initial_accelerator_ms: child_req.required_accelerator_ms,
+            remaining_accelerator_ms: child_req.required_accelerator_ms,
+            initial_external_spend_microcents: child_req.required_external_spend_microcents,
+            remaining_external_spend_microcents: child_req.required_external_spend_microcents,
             initial_pids: child_req.required_pids,
             remaining_pids: child_req.required_pids,
             allocated_to_children_cpu_us: 0,
@@ -1660,9 +1940,13 @@ impl MiningSupervisor {
         if let Some(parent_id) = &alloc.parent_job_id
             && let Some(parent) = self.ledger.active_allocations.get_mut(parent_id)
         {
-            // Return only unused CPU portion to parent; spent CPU stays permanently consumed
-            // and is tracked in `settled_children_cpu_us` for exact conservation.
-            let spent_within_slice = actual_charge.cpu_us.min(alloc.initial_cpu_us);
+            // Return ONLY unused subtree CPU to parent: include both this child's own spend AND
+            // all settled descendant spend (`alloc.settled_children_cpu_us`) so depth >= 2 trees
+            // (`R -> C -> G`) can NEVER refund grandchild spend back to `R`!
+            let total_subtree_spent = actual_charge
+                .cpu_us
+                .saturating_add(alloc.settled_children_cpu_us);
+            let spent_within_slice = total_subtree_spent.min(alloc.initial_cpu_us);
             let unused_cpu = alloc.initial_cpu_us.saturating_sub(spent_within_slice);
             parent.remaining_cpu_us = parent.remaining_cpu_us.saturating_add(unused_cpu);
             parent.settled_children_cpu_us = parent
@@ -1674,6 +1958,21 @@ impl MiningSupervisor {
             parent.remaining_storage_bytes = parent
                 .remaining_storage_bytes
                 .saturating_add(alloc.initial_storage_bytes);
+            parent.remaining_io_read_bytes = parent
+                .remaining_io_read_bytes
+                .saturating_add(alloc.initial_io_read_bytes);
+            parent.remaining_io_write_bytes = parent
+                .remaining_io_write_bytes
+                .saturating_add(alloc.initial_io_write_bytes);
+            parent.remaining_network_bytes = parent
+                .remaining_network_bytes
+                .saturating_add(alloc.initial_network_bytes);
+            parent.remaining_accelerator_ms = parent
+                .remaining_accelerator_ms
+                .saturating_add(alloc.initial_accelerator_ms);
+            parent.remaining_external_spend_microcents = parent
+                .remaining_external_spend_microcents
+                .saturating_add(alloc.initial_external_spend_microcents);
             parent.remaining_pids = parent.remaining_pids.saturating_add(alloc.initial_pids);
             parent.allocated_to_children_cpu_us = parent
                 .allocated_to_children_cpu_us
@@ -1694,7 +1993,8 @@ impl MiningSupervisor {
             .add_assign(&actual_charge);
         if matches!(
             state,
-            SupervisedJobState::KilledOom
+            SupervisedJobState::Failed
+                | SupervisedJobState::KilledOom
                 | SupervisedJobState::KilledBudget
                 | SupervisedJobState::KilledHealth
                 | SupervisedJobState::CrashReconciled
@@ -1748,12 +2048,16 @@ impl MiningSupervisor {
         if let Some(hv) = &self.health_view {
             hv.require_mining_permitted()?;
         }
-        if !self.ledger.active_allocations.contains_key(&token.job_id) {
-            return Err(MiningError::InvalidSliceAllocation(format!(
-                "job '{}' has no active supervisor slice allocation",
-                token.job_id
-            )));
-        }
+        let alloc = self
+            .ledger
+            .active_allocations
+            .get(&token.job_id)
+            .ok_or_else(|| {
+                MiningError::InvalidSliceAllocation(format!(
+                    "job '{}' has no active supervisor slice allocation",
+                    token.job_id
+                ))
+            })?;
         let backend =
             self.envelope
                 .enforcement_backend
@@ -1765,9 +2069,19 @@ impl MiningSupervisor {
             cpu_quota_us: eff.cpu_ceiling_us_per_period,
             cpu_period_us: eff.quota_period_us,
             burst_cap_us: eff.burst_cap_us,
-            memory_limit_bytes: token.memory_limit_bytes.min(eff.memory_limit_bytes),
-            storage_limit_bytes: token.storage_limit_bytes.min(eff.storage_limit_bytes),
-            max_pids: token.max_pids.min(eff.max_pids).max(2),
+            memory_limit_bytes: alloc
+                .remaining_memory_bytes
+                .min(token.memory_limit_bytes)
+                .min(eff.memory_limit_bytes),
+            storage_limit_bytes: alloc
+                .remaining_storage_bytes
+                .min(token.storage_limit_bytes)
+                .min(eff.storage_limit_bytes),
+            max_pids: alloc
+                .remaining_pids
+                .min(token.max_pids)
+                .min(eff.max_pids)
+                .max(2),
             allocation_kind: self.envelope.allocation_kind,
         };
         HostJobHandle::spawn(
@@ -1825,6 +2139,11 @@ impl MiningSupervisor {
                     let rep = handle.finish_reaped()?;
                     if rep.oom_killed {
                         final_state = SupervisedJobState::KilledOom;
+                    } else if rep.exit_code != Some(0)
+                        || rep.signal.is_some()
+                        || rep.escalated_to_kill
+                    {
+                        final_state = SupervisedJobState::Failed;
                     }
                     break rep;
                 }
@@ -1846,12 +2165,21 @@ impl MiningSupervisor {
                             paused_since = Some(Instant::now());
                         }
                         if dec.must_drain_inflight
-                            && paused_since.is_some_and(|t| {
-                                t.elapsed() >= Duration::from_millis(dec.max_inflight_drain_ms)
-                            })
+                            && let Some(since) = paused_since
                         {
-                            final_state = SupervisedJobState::KilledHealth;
-                            break handle.terminate_graceful(dec.max_inflight_drain_ms)?;
+                            // Bound TOTAL pause + drain elapsed time strictly to `max_inflight_drain_ms`.
+                            let elapsed_ms =
+                                u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            let pause_grace_ms = dec.max_inflight_drain_ms / 2;
+                            if elapsed_ms >= dec.max_inflight_drain_ms {
+                                final_state = SupervisedJobState::KilledHealth;
+                                break handle.force_kill()?;
+                            } else if elapsed_ms >= pause_grace_ms {
+                                let rem_drain_ms =
+                                    dec.max_inflight_drain_ms.saturating_sub(elapsed_ms).max(1);
+                                final_state = SupervisedJobState::KilledHealth;
+                                break handle.terminate_graceful(rem_drain_ms)?;
+                            }
                         }
                     }
                     ControllerState::Active | ControllerState::Shedding { .. } => {
@@ -1863,18 +2191,34 @@ impl MiningSupervisor {
                 }
             }
 
-            // 2. Enforce hard job CPU slice budget!
+            // 2. Enforce LIVE remaining job CPU slice budget (never stale `token.cpu_budget_us`
+            //    when a parent carved slices for children!).
+            let live_cpu_budget_us = self
+                .ledger
+                .active_allocations
+                .get(&token.job_id)
+                .map(|a| a.remaining_cpu_us)
+                .unwrap_or(0);
             let cpu_us = handle.observed_cpu_us();
-            if cpu_us > token.cpu_budget_us {
+            if cpu_us > live_cpu_budget_us {
                 final_state = SupervisedJobState::KilledBudget;
                 break handle.terminate_graceful(max_drain_ms.min(250))?;
             }
 
-            // 3. Enforce hard job memory limit (defense in depth alongside kernel memory.max)!
-            let mem_bytes = handle.observed_peak_memory_bytes();
-            if mem_bytes > token.memory_limit_bytes {
+            // 3. Enforce hard job memory limit (defense in depth alongside kernel memory.max):
+            //    under CgroupV2Systemd compares kernel cgroup memory (NOT /proc VmRSS) and
+            //    invokes `force_kill_oom()` so `oom_killed == true` consistently.
+            let live_mem_limit_bytes = self
+                .ledger
+                .active_allocations
+                .get(&token.job_id)
+                .map(|a| a.remaining_memory_bytes)
+                .unwrap_or(0)
+                .min(token.memory_limit_bytes);
+            let mem_bytes = handle.observed_enforced_memory_bytes();
+            if mem_bytes > live_mem_limit_bytes {
                 final_state = SupervisedJobState::KilledOom;
-                break handle.force_kill()?;
+                break handle.force_kill_oom()?;
             }
 
             // 4. Enforce hard wall-time bound!
@@ -1987,26 +2331,83 @@ impl MiningSupervisor {
                 let separate_budget_memory_bytes = *separate_budget_memory_bytes;
                 let transport_overhead_cpu_us = *transport_overhead_cpu_us;
 
-                let total_pool_cpu = req
-                    .required_cpu_us
-                    .saturating_add(transport_overhead_cpu_us);
-                if total_pool_cpu > separate_budget_cpu_us
-                    || req.required_memory_bytes > separate_budget_memory_bytes
-                {
+                let total_pool_cpu_opt = req.required_cpu_us.checked_add(transport_overhead_cpu_us);
+                let pool_exceeded = match total_pool_cpu_opt {
+                    None => true,
+                    Some(total_pool_cpu) => {
+                        u128::from(self.ledger.offloaded_pool_cpu_us) + u128::from(total_pool_cpu)
+                            > u128::from(separate_budget_cpu_us)
+                    }
+                };
+                if pool_exceeded || req.required_memory_bytes > separate_budget_memory_bytes {
                     self.ledger.owner_charges.jobs_refused =
                         self.ledger.owner_charges.jobs_refused.saturating_add(1);
+                    self.insert_job_record(
+                        SupervisedJobRecord {
+                            job_id: req.job_id.clone(),
+                            parent_job_id: None,
+                            key: req.key.clone(),
+                            category: req.category,
+                            state: SupervisedJobState::Refused,
+                            charged_cpu_us: 0,
+                            peak_memory_bytes: 0,
+                            wall_ms: 0,
+                            updated_unix_ms: now_unix_ms,
+                        },
+                        now_unix_ms,
+                    );
                     self.store.save_ledger(&self.ledger)?;
                     return Err(MiningError::JobExceedsLocalAllocation {
                         job_id: req.job_id.clone(),
                         disposition: OversizedJobDisposition::Refused,
                         detail: format!(
-                            "job '{}' exceeds even authorized offload pool '{pool_id}' separate budget",
-                            req.job_id
+                            "job '{}' exceeds authorized offload pool '{pool_id}' cumulative separate budget ({}us used / {}us cap)",
+                            req.job_id, self.ledger.offloaded_pool_cpu_us, separate_budget_cpu_us
                         ),
                     });
                 }
 
-                // Contract G: price the independent verification pool + transport into owner's total!
+                // Check local transport overhead against remaining owner window CPU budget!
+                let rem_owner_window = self.remaining_window_cpu_us();
+                if transport_overhead_cpu_us > rem_owner_window {
+                    self.ledger.owner_charges.jobs_refused =
+                        self.ledger.owner_charges.jobs_refused.saturating_add(1);
+                    self.insert_job_record(
+                        SupervisedJobRecord {
+                            job_id: req.job_id.clone(),
+                            parent_job_id: None,
+                            key: req.key.clone(),
+                            category: req.category,
+                            state: SupervisedJobState::Refused,
+                            charged_cpu_us: 0,
+                            peak_memory_bytes: 0,
+                            wall_ms: 0,
+                            updated_unix_ms: now_unix_ms,
+                        },
+                        now_unix_ms,
+                    );
+                    self.store.save_ledger(&self.ledger)?;
+                    return Err(MiningError::JobExceedsLocalAllocation {
+                        job_id: req.job_id.clone(),
+                        disposition: OversizedJobDisposition::Refused,
+                        detail: format!(
+                            "job '{}' offload transport overhead {}us exceeds remaining local owner window {}us",
+                            req.job_id, transport_overhead_cpu_us, rem_owner_window
+                        ),
+                    });
+                }
+
+                let total_pool_cpu = total_pool_cpu_opt.expect("checked_add succeeded above");
+                // Contract G: persist cumulative separate pool usage AND price the independent
+                // verification pool + transport into owner's total!
+                self.ledger.offloaded_pool_cpu_us = self
+                    .ledger
+                    .offloaded_pool_cpu_us
+                    .saturating_add(total_pool_cpu);
+                self.ledger.offloaded_remote_cpu_us = self
+                    .ledger
+                    .offloaded_remote_cpu_us
+                    .saturating_add(req.required_cpu_us);
                 let offload_charge = ResourceChargeTotals {
                     cpu_us: total_pool_cpu,
                     jobs_offloaded: 1,
@@ -2037,8 +2438,12 @@ impl MiningSupervisor {
                     job_id: req.job_id.clone(),
                     disposition: OversizedJobDisposition::OffloadedToPool(pool_id.clone()),
                     detail: format!(
-                        "job '{}' routed to separately budgeted authorized pool '{pool_id}' (charged {}us incl. {}us transport; 6-kernel quorum preserved)",
-                        req.job_id, total_pool_cpu, transport_overhead_cpu_us
+                        "job '{}' routed to separately budgeted authorized pool '{pool_id}' (charged {}us incl. {}us transport; pool total {}us/{}us; 6-kernel quorum preserved)",
+                        req.job_id,
+                        total_pool_cpu,
+                        transport_overhead_cpu_us,
+                        self.ledger.offloaded_pool_cpu_us,
+                        separate_budget_cpu_us
                     ),
                 })
             }

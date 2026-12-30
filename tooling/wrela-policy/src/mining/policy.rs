@@ -18,6 +18,8 @@
 //!   When unsupported, keeps serving running with mining OFF (`mining_enabled == false`).
 //! - Refuses any policy attempting to weaken the 6-kernel sandboxed admission quorum.
 
+use std::collections::BTreeSet;
+
 use wrela_admit::json::{JsonValue, parse_json};
 use wrela_admit::sha256::{Digest, Hasher};
 
@@ -1195,7 +1197,9 @@ impl MiningPolicy {
             })?;
 
         let mut policy = Self::disabled(owner_id);
-        let mut saw_resume_latency = false;
+        let mut seen_keys: BTreeSet<&str> = BTreeSet::new();
+        let mut pause_pct_bps: Option<u32> = None;
+        let mut resume_pct_bps: Option<u32> = None;
         for (line_idx, raw_line) in body.lines().enumerate() {
             let line = raw_line.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
@@ -1209,6 +1213,12 @@ impl MiningPolicy {
             })?;
             let key = raw_key.trim();
             let val = raw_val.trim();
+            if !seen_keys.insert(key) {
+                return Err(MiningError::InvalidPolicy(format!(
+                    "duplicate key '{key}' in mining DSL (line {})",
+                    line_idx + 1
+                )));
+            }
             match key {
                 "owner" => policy.owner_id = val.to_string(),
                 "policy_epoch" => {
@@ -1275,17 +1285,32 @@ impl MiningPolicy {
                 }
                 "pause_if" => {
                     let (pct_bps, lat_us) = parse_latency_condition(val, '>', "pause_if")?;
+                    if let Some(res_pct) = resume_pct_bps
+                        && res_pct != pct_bps
+                    {
+                        return Err(MiningError::InvalidPolicy(format!(
+                            "mismatched latency percentiles between pause_if ({pct_bps} bps) and resume_if ({res_pct} bps)"
+                        )));
+                    }
+                    pause_pct_bps = Some(pct_bps);
                     policy.health_thresholds.percentile_bps = pct_bps;
                     policy.health_thresholds.pause_latency_us = lat_us;
-                    if !saw_resume_latency {
+                    if resume_pct_bps.is_none() {
                         policy.health_thresholds.resume_latency_us = (lat_us / 2).max(1);
                     }
                 }
                 "resume_if" => {
                     let (pct_bps, lat_us) = parse_latency_condition(val, '<', "resume_if")?;
+                    if let Some(p_pct) = pause_pct_bps
+                        && p_pct != pct_bps
+                    {
+                        return Err(MiningError::InvalidPolicy(format!(
+                            "mismatched latency percentiles between pause_if ({p_pct} bps) and resume_if ({pct_bps} bps)"
+                        )));
+                    }
+                    resume_pct_bps = Some(pct_bps);
                     policy.health_thresholds.percentile_bps = pct_bps;
                     policy.health_thresholds.resume_latency_us = lat_us;
-                    saw_resume_latency = true;
                 }
                 "cooldown" => {
                     policy.health_thresholds.cooldown_ms = parse_duration_ms(val, "cooldown")?;
@@ -1792,7 +1817,7 @@ pub fn resolve_mining_envelope(
         / u128::from(BPS_SCALE);
     let computed_millicores_u128 = (u128::from(host.allocated_service_millicores)
         * u128::from(policy.cpu_share_bps))
-        / u128::from(BPS_SCALE);
+    .div_ceil(u128::from(BPS_SCALE));
     let computed_burst_us_u128 =
         (computed_quota_us_u128 * u128::from(policy.burst_cap_bps)) / u128::from(BPS_SCALE);
 
@@ -1843,25 +1868,25 @@ pub fn resolve_mining_envelope(
         unavailable_reasons.push("computed_cpu_quota_underflow_to_zero".to_string());
     }
 
-    // Headroom checks: NEVER silently take guaranteed foreground capacity.
+    // Headroom checks in exact u128 (zero floor-truncation or u64 overflow bypass):
+    // NEVER silently take guaranteed foreground capacity.
     if policy.mode == MiningMode::Reserved {
-        let required_total_cpu = host
-            .foreground_guaranteed_millicores
-            .saturating_add(cpu_millicores);
-        if required_total_cpu > host.host_allocatable_millicores {
+        let bps = u128::from(BPS_SCALE);
+        let required_total_cpu_scaled = u128::from(host.foreground_guaranteed_millicores) * bps
+            + u128::from(host.allocated_service_millicores) * u128::from(policy.cpu_share_bps);
+        let host_allocatable_scaled = u128::from(host.host_allocatable_millicores) * bps;
+        if required_total_cpu_scaled > host_allocatable_scaled {
             unavailable_reasons.push("insufficient_host_cpu_headroom_for_reserved_mining".into());
         }
     }
-    let required_total_mem = host
-        .foreground_guaranteed_memory_bytes
-        .saturating_add(policy.bounds.memory_limit_bytes);
-    if required_total_mem > host.host_allocatable_memory_bytes {
+    let required_total_mem = u128::from(host.foreground_guaranteed_memory_bytes)
+        + u128::from(policy.bounds.memory_limit_bytes);
+    if required_total_mem > u128::from(host.host_allocatable_memory_bytes) {
         unavailable_reasons.push("insufficient_host_memory_headroom".into());
     }
-    let required_total_storage = host
-        .foreground_guaranteed_storage_bytes
-        .saturating_add(policy.bounds.storage_limit_bytes);
-    if required_total_storage > host.host_allocatable_storage_bytes {
+    let required_total_storage = u128::from(host.foreground_guaranteed_storage_bytes)
+        + u128::from(policy.bounds.storage_limit_bytes);
+    if required_total_storage > u128::from(host.host_allocatable_storage_bytes) {
         unavailable_reasons.push("insufficient_host_storage_headroom".into());
     }
     if policy.bounds.accelerator_ms_per_period > 0 && !host.has_accelerator {
