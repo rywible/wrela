@@ -1,0 +1,361 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-I1",
+  "gate": null,
+  "track": "I",
+  "owner": "interactions_laws_owner",
+  "status": "passed",
+  "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "37d91e9ab8bc589b8e605e343e6396765f78937f538cf357b56541d970e74f5b",
+  "branch": "t3/au-i1-closed-interaction-profile-laws",
+  "timestamp_utc": "2026-12-30T02:47:30Z",
+  "depends_on": [
+    "AU-00"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "lean/targets/WrelaTargets/Domains/Interactions.lean",
+    "lean/ci/WrelaCI/AuInteractionsTests.lean",
+    "runtime/wrela-serve-core/src/lib.rs",
+    "runtime/wrela-serve-core/src/profiles/mod.rs",
+    "runtime/wrela-serve-core/src/profiles/registry.rs",
+    "runtime/wrela-serve-core/tests/interaction_profiles_tests.rs",
+    "cas_seed/interactions/i1_vectors.json",
+    ".audit/architectural-unification/au-i1.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "lean_interactions_domain",
+      "path": "lean/targets/WrelaTargets/Domains/Interactions.lean",
+      "sha256": "1000c9eb7416250b6c01acdac74af2c82a4bd7e53771f39efd68fd8cafae3e34"
+    },
+    {
+      "name": "tier1_profile_registry_mod",
+      "path": "runtime/wrela-serve-core/src/profiles/mod.rs",
+      "sha256": "44c3b4f3964cc56914b45c1b65ac821920bef2869f83e394f106327a9603fd51"
+    },
+    {
+      "name": "tier1_profile_registry",
+      "path": "runtime/wrela-serve-core/src/profiles/registry.rs",
+      "sha256": "0a56ced53bf36a3d4ee4a2c00b290f4bb7d7b9583183c5e4d1cb05f9026149ae"
+    },
+    {
+      "name": "i1_vectors",
+      "path": "cas_seed/interactions/i1_vectors.json",
+      "sha256": "0c605934eddd0483664a98e1a2577837016ea838c9ff77372e8b56f5f4542f48"
+    }
+  ],
+  "vector_digests": {
+    "i1_vectors_json": "0c605934eddd0483664a98e1a2577837016ea838c9ff77372e8b56f5f4542f48",
+    "profile_law_durable": "046a28ce0c076da5f4dd8019e608bcd123fb9bfb8bef6af07e1921eeab0a604c",
+    "profile_law_supersedable": "aa280df3986abc51a194132137569ce4d78e77faf7309dceb345c066ac892962",
+    "profile_law_best_effort": "bf824b65a964f1383ad3573060b947b6ab1e66f2c9c992fd5e26342faefcdc1b",
+    "profile_law_expiring": "af6245452a4e686a73d854ec95b64c3fdc0714bd399c7eeea468b21ff1f6f82c"
+  },
+  "positive_fixtures": [
+    {
+      "id": "rust_fmt_check",
+      "command": "cargo fmt --all -- --check",
+      "expected": "exit_code=0, zero formatting diffs",
+      "observed": "exit_code=0 (wall=1.984s, rss=90.34MiB)",
+      "passed": true
+    },
+    {
+      "id": "lean_build_interactions_and_ci_tests",
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Interactions WrelaCI.AuInteractionsTests",
+      "expected": "exit_code=0, zero warnings, zero errors",
+      "observed": "Build completed successfully (22 jobs; wall=0.183s, rss=116.72MiB)",
+      "passed": true
+    },
+    {
+      "id": "lean_dynamic_collect_axioms_and_zero_rv64_imports",
+      "command": "bash scripts/run_guarded.sh lake env lean --stdin (dynamic Lean.collectAxioms + transitive module graph scan on WrelaTargets.Domains.Interactions)",
+      "expected": "0 transitive RV64 imports and every declaration axiom strictly subset of {propext, Quot.sound, Classical.choice}",
+      "observed": "TRANSITIVE_MODULES_COUNT=2489 WRELA_MODULES=[WrelaCore.Semantics, WrelaCore.Core.DataAndStreams, WrelaCore.Core.RelationsAndOwnership, WrelaCore.Core.RelationalContract, WrelaTargets.Domains.Interactions] RV64_IMPORTS=0; COLLECT_AXIOMS_PASS decls=903 theorems=293 axioms_used=[propext, Classical.choice, Quot.sound]",
+      "passed": true
+    },
+    {
+      "id": "lean_axioms_and_g4_durable_bridge",
+      "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionsTests.lean",
+      "expected": "All 27 printed theorem axiom sets strictly subset of {propext, Quot.sound, Classical.choice}",
+      "observed": "27/27 theorems depend exclusively on subsets of {propext, Classical.choice, Quot.sound} (wall=0.25s, rss=355.45MiB)",
+      "passed": true
+    },
+    {
+      "id": "rust_clippy_workspace_deny_warnings",
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "expected": "exit_code=0, zero warnings",
+      "observed": "exit_code=0 (wall=0.115s, rss=37.45MiB)",
+      "passed": true
+    },
+    {
+      "id": "rust_interaction_profiles_tests",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test interaction_profiles_tests",
+      "expected": "7/7 tests pass including mixed receipt+sample, deployment vs semantic digest separation, negative rejections, post-commit expiry, i1_vectors.json parity, u64::MAX overflow, narrower expected_law payload bound, and cex1/cex2 parity",
+      "observed": "7 tests run: 7 passed, 0 skipped (wall=0.15s, rss=33.68MiB)",
+      "passed": true
+    },
+    {
+      "id": "rust_serve_core_nextest_ci",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
+      "expected": "all wrela-serve-core tests pass with 0 failures",
+      "observed": "80 tests run: 80 passed, 0 skipped (wall=30.103s, rss=502.04MiB)",
+      "passed": true
+    },
+    {
+      "id": "tcb_boundaries_and_self_test",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict && python3 scripts/check_tcb_boundaries.py --self-test",
+      "expected": "violations=0 and all self-tests pass",
+      "observed": "PASS violations=0 (wall=2.439s, rss=90.32MiB), self-test PASS (wall=1.889s, rss=38.28MiB)",
+      "passed": true
+    },
+    {
+      "id": "complexity_ledger_au_i1",
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-I1 --allow-identity-change --json",
+      "expected": "ok=true, Tier 0A=0, Tier 0B defs<=65/thms<=90, Tier 1 LOC<=350, recovery edges<=2",
+      "observed": "ok=true, t0a=0, t0b_defs=+45, t0b_thms=+30, t1_loc=+347, t1_rec_edges=0, violations=[] (wall=1.748s, rss=31.34MiB)",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_contradictory_deadline_and_recovery_rejected",
+      "expected_first_rejection_boundary": "interaction_profile_law",
+      "observed_first_rejection_boundary": "interaction_profile_law",
+      "rejected": true,
+      "diagnostic": "Lean `neg_contradictory_deadline_and_recovery_rejected` proved `lawConsistent = false`; Rust returns `Err(ProfileLawError::ContradictoryDeadlineRecovery)`"
+    },
+    {
+      "id": "neg_lossy_substitute_for_required_durable_rejected",
+      "expected_first_rejection_boundary": "interaction_profile_compatibility",
+      "observed_first_rejection_boundary": "interaction_profile_compatibility",
+      "rejected": true,
+      "diagnostic": "Lean `neg_lossy_substitute_for_required_durable_rejected` proved `portSlotCompatible = false`; Rust returns `Err(ProfileLawError::LossySubstituteForRequired)` and `MixedDecisionOutcome::AtomicRejected`"
+    },
+    {
+      "id": "neg_optional_sample_cannot_abort_committed_transition",
+      "expected_first_rejection_boundary": "mixed_decision_optional_isolation",
+      "observed_first_rejection_boundary": "mixed_decision_optional_isolation",
+      "rejected": true,
+      "diagnostic": "Lean `mixed_optional_never_aborts_or_authorizes` & `neg_optional_sample_cannot_abort_committed_transition`; Rust commits durable receipt with `DroppedOptionalEffect` accounting on saturated or invalid optional sample and atomically rejects business-rejected transition with optional sample"
+    },
+    {
+      "id": "neg_capability_free_adapter_write_rejected",
+      "expected_first_rejection_boundary": "interaction_capability_gate",
+      "observed_first_rejection_boundary": "interaction_capability_gate",
+      "rejected": true,
+      "diagnostic": "Lean `neg_capability_free_adapter_write_rejected`; Rust returns `Err(ProfileLawError::CapabilityRequired)` on law and `MixedDecisionOutcome::AtomicRejected` (`not in allowed_effects`) with preserved pre-state and zero effects"
+    },
+    {
+      "id": "neg_secret_widening_partial_frame_and_stale_expiring_rejected",
+      "expected_first_rejection_boundary": "interaction_boundary_validation",
+      "observed_first_rejection_boundary": "interaction_boundary_validation",
+      "rejected": true,
+      "diagnostic": "Lean `neg_secret_widening_and_stale_expiring_rejected` & `ci_partial_supersedable_frame_rejected`; Rust returns `SecretDisclosureWidening` / `AtomicRejected` / `PostCommitExpiryAction::ExpiredRejectedStale`"
+    },
+    {
+      "id": "neg_cex1_optional_partial_supersedable_frame_dropped",
+      "expected_first_rejection_boundary": "interaction_optional_initialization_gate",
+      "observed_first_rejection_boundary": "interaction_optional_initialization_gate",
+      "rejected": true,
+      "diagnostic": "Lean `neg_optional_partial_supersedable_frame_dropped` & `ci_cex1_optional_partial_frame_dropped` prove `validOptionalEffect = false`, `emittedEffects = []`, `droppedOptionalCount = 1`; Rust drops with `uninitialized partial payload` accounting"
+    },
+    {
+      "id": "neg_cex2_mislabeled_durable_and_expiring_atomically_rejected",
+      "expected_first_rejection_boundary": "interaction_required_effect_gate",
+      "observed_first_rejection_boundary": "interaction_required_effect_gate",
+      "rejected": true,
+      "diagnostic": "Lean `neg_mislabeled_durable_and_expiring_atomically_rejected` & `ci_cex2_mislabeled_durable_atomically_rejected` prove `committed = false`, `emittedEffects = []`, and `¬ durC.accept`; Rust returns `MixedDecisionOutcome::AtomicRejected` with preserved pre-state"
+    },
+    {
+      "id": "neg_cex3_port_slot_compatible_pressure_ambiguity_queue_depth_drift",
+      "expected_first_rejection_boundary": "interaction_profile_compatibility",
+      "observed_first_rejection_boundary": "interaction_profile_compatibility",
+      "rejected": true,
+      "diagnostic": "Lean `ci_cex3_port_slot_compatible_enforces_pressure_ambiguity_and_queue_depth` proves `portSlotCompatible = false` for `blocksPrimaryOnPressure`, `preservesDuplicateAmbiguity`, and narrower/wider `payload.boundedQueueDepth` drift"
+    },
+    {
+      "id": "neg_commit_seq_overflow_and_narrower_expected_payload_fail_closed",
+      "expected_first_rejection_boundary": "interaction_boundary_validation",
+      "observed_first_rejection_boundary": "interaction_boundary_validation",
+      "rejected": true,
+      "diagnostic": "Rust `commit_seq_overflow_narrower_expected_payload_and_cex_parity_fail_closed` verifies `prev_seq == u64::MAX` returns `AtomicRejected` (`commit sequence overflow`) and payloads exceeding a narrower `expected_law.max_payload_bytes` fail closed"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0,
+      "wall_seconds": 1.984,
+      "peak_rss_mib": 90.34
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Interactions WrelaCI.AuInteractionsTests",
+      "exit_code": 0,
+      "wall_seconds": 0.183,
+      "peak_rss_mib": 116.72
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean --stdin (dynamic Lean.collectAxioms + zero-RV64 transitive import check on WrelaTargets.Domains.Interactions)",
+      "exit_code": 0,
+      "wall_seconds": 0.671,
+      "peak_rss_mib": 1433.18
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean lean/ci/WrelaCI/AuInteractionsTests.lean",
+      "exit_code": 0,
+      "wall_seconds": 0.25,
+      "peak_rss_mib": 355.45
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 0.115,
+      "peak_rss_mib": 37.45
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core --test interaction_profiles_tests",
+      "exit_code": 0,
+      "wall_seconds": 0.15,
+      "peak_rss_mib": 33.68
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
+      "exit_code": 0,
+      "wall_seconds": 30.103,
+      "peak_rss_mib": 502.04
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.439,
+      "peak_rss_mib": 90.32
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 1.889,
+      "peak_rss_mib": 38.28
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-I1 --allow-identity-change --json",
+      "exit_code": 0,
+      "wall_seconds": 1.748,
+      "peak_rss_mib": 31.34
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+    "core_kernel_id_unchanged": true,
+    "runtime_id": "5410c51801d6b459f08d73429b009a0893d96decda71c883c5458786b6e4ce8f",
+    "runtime_id_unchanged": false,
+    "interactions_target_cone_id": "392764949b843a7181dccad16234791384f04a4a8810b834509a1bcf81d9478f",
+    "interactions_direct_imports": [
+      "WrelaCore.Core.RelationalContract"
+    ],
+    "interactions_transitive_wrela_modules": [
+      "WrelaCore.Semantics",
+      "WrelaCore.Core.DataAndStreams",
+      "WrelaCore.Core.RelationsAndOwnership",
+      "WrelaCore.Core.RelationalContract",
+      "WrelaTargets.Domains.Interactions"
+    ],
+    "interactions_transitive_rv64_paths": [],
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "dynamic_collect_axioms_summary": "decls=903 theorems=293 axioms_used=[propext, Classical.choice, Quot.sound] transitive_modules=2489 rv64_imports=0",
+    "axioms_verified_theorems": [
+      "WrelaTargets.Domains.Interactions.canonicalLaw_consistent",
+      "WrelaTargets.Domains.Interactions.deployment_edit_preserves_semantics",
+      "WrelaTargets.Domains.Interactions.mixed_all_required_validated_before_commit",
+      "WrelaTargets.Domains.Interactions.mixed_commit_before_interact",
+      "WrelaTargets.Domains.Interactions.mixed_atomic_rejection_preserves_state_and_zero_effects",
+      "WrelaTargets.Domains.Interactions.mixed_optional_never_aborts_or_authorizes",
+      "WrelaTargets.Domains.Interactions.mixed_preserves_cross_port_order",
+      "WrelaTargets.Domains.Interactions.post_commit_expiry_never_deletes_durable",
+      "WrelaTargets.Domains.Interactions.post_commit_expiry_enforces_expiring_rule",
+      "WrelaTargets.Domains.Interactions.durableProfileContract_invPreserved",
+      "WrelaTargets.Domains.Interactions.durableProfileContract_rejectPreserves",
+      "WrelaTargets.Domains.Interactions.durableProfileContract_acceptIff",
+      "WrelaTargets.Domains.Interactions.durableProfileContract_totalOnDomain",
+      "WrelaTargets.Domains.Interactions.durableProfileSystemSpec_recovery_laws",
+      "WrelaTargets.Domains.Interactions.pos_mixed_booking_receipt_and_optional_sample",
+      "WrelaTargets.Domains.Interactions.neg_contradictory_deadline_and_recovery_rejected",
+      "WrelaTargets.Domains.Interactions.neg_lossy_substitute_for_required_durable_rejected",
+      "WrelaTargets.Domains.Interactions.neg_optional_sample_cannot_abort_committed_transition",
+      "WrelaTargets.Domains.Interactions.neg_capability_free_adapter_write_rejected",
+      "WrelaTargets.Domains.Interactions.neg_secret_widening_and_stale_expiring_rejected",
+      "WrelaTargets.Domains.Interactions.neg_optional_partial_supersedable_frame_dropped",
+      "WrelaTargets.Domains.Interactions.neg_mislabeled_durable_and_expiring_atomically_rejected",
+      "WrelaCI.AuInteractionsTests.durable_profile_projects_to_g4_crashRecoveryRefines",
+      "WrelaCI.AuInteractionsTests.durable_profile_contract_wellFormed_concrete",
+      "WrelaCI.AuInteractionsTests.ci_cex1_optional_partial_frame_dropped",
+      "WrelaCI.AuInteractionsTests.ci_cex2_mislabeled_durable_atomically_rejected",
+      "WrelaCI.AuInteractionsTests.ci_cex3_port_slot_compatible_enforces_pressure_ambiguity_and_queue_depth"
+    ],
+    "notes": "WrelaTargets.Domains.Interactions imports strictly WrelaCore.Core.RelationalContract (0 direct and 0 transitive imports of WrelaCore.Isa.Rv64; verified across all 2489 transitive modules and 903 declarations / 293 theorems via Lean.collectAxioms) and defines field-for-field isomorphic DurableSystemSpec; WrelaCI.AuInteractionsTests proves the exact lossless bridge to WrelaCore.Core.Refinement.DurableSystem and CrashRecoveryRefines Eq without pulling WrelaCore.Core.HyperProbReflect -> WrelaCore.Isa.Rv64 into Tier 0B."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 45,
+    "tier_0b_lean_theorems_delta": 30,
+    "tier_1_rust_non_test_delta": 347,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "wall_seconds": 1.984,
+      "peak_rss_mib": 90.34
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.Interactions WrelaCI.AuInteractionsTests",
+      "wall_seconds": 0.183,
+      "peak_rss_mib": 116.72
+    },
+    {
+      "command": "bash scripts/run_guarded.sh lake env lean --stdin (dynamic Lean.collectAxioms + zero-RV64 transitive import check on WrelaTargets.Domains.Interactions)",
+      "wall_seconds": 0.671,
+      "peak_rss_mib": 1433.18
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-serve-core",
+      "wall_seconds": 30.103,
+      "peak_rss_mib": 502.04
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.439,
+      "peak_rss_mib": 90.32
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 1.889,
+      "peak_rss_mib": 38.28
+    },
+    {
+      "command": "python3 scripts/au_complexity_ledger.py --check --package AU-I1 --allow-identity-change --json",
+      "wall_seconds": 1.748,
+      "peak_rss_mib": 31.34
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-I1 delivers the closed profile laws, registry, and Observe->Transition->Commit->Interact mixed-decision validator; live durable outbox/WAL wiring (AU-I2), supersedable/best-effort streaming sinks (AU-I3), expiring loopback receiver (AU-I4), and shared runner dispatch cutover (AU-X3) remain scoped to downstream packages.",
+    "WrelaCore.Core.Refinement still transitively imports WrelaCore.Isa.Rv64 via WrelaCore.Core.HyperProbReflect on main 52c7a7f (tracked for AU-T1/AU-X1); WrelaTargets.Domains.Interactions avoids that edge completely while WrelaCI.AuInteractionsTests certifies the exact field-for-field bridge to WrelaCore.Core.Refinement.DurableSystem."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_remote_workspace_au_i1_impl",
+    "remote_workspace": "au-i1-impl"
+  }
+}

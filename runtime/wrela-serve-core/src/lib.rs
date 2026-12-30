@@ -7,6 +7,7 @@ pub mod checkpoint;
 pub mod clock;
 pub mod outbox;
 pub mod parallel;
+pub mod profiles;
 pub mod resident;
 pub mod resident_runner;
 pub mod secret;
