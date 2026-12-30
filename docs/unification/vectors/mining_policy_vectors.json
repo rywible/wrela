@@ -1,0 +1,553 @@
+{
+  "schema_version": "wrela.au.mining_policy_vectors.v1",
+  "package_ids": ["AU-M1", "AU-M3"],
+  "policy_schema_kind": "wrela.mining.policy",
+  "policy_schema_version": 1,
+  "policy_digest_domain": "wrela.mining.policy.v1",
+  "positive_policy_vectors": [
+    {
+      "id": "vec_mining_disabled_default",
+      "description": "Default disabled mining policy yields zero effective limits and empty unavailable_reasons.",
+      "host_context": {
+        "host_advertised_vcpus": 32,
+        "host_allocatable_millicores": 32000,
+        "allocated_service_millicores": 8000,
+        "foreground_guaranteed_millicores": 8000,
+        "host_allocatable_memory_bytes": 68719476736,
+        "foreground_guaranteed_memory_bytes": 17179869184,
+        "host_allocatable_storage_bytes": 107374182400,
+        "foreground_guaranteed_storage_bytes": 21474836480,
+        "has_accelerator": false
+      },
+      "host_capabilities": {
+        "cgroup_v2_systemd": true,
+        "proc_group_metered": true
+      },
+      "expected_resolution": {
+        "mining_enabled": false,
+        "effective_mode": "disabled",
+        "allocation_kind": "disabled",
+        "requested_cpu_ceiling_us_per_period": 0,
+        "effective_cpu_reservation_us_per_period": 0,
+        "effective_cpu_ceiling_us_per_period": 0,
+        "unavailable_reasons": []
+      },
+      "policy": {
+        "schema_kind": "wrela.mining.policy",
+        "schema_version": 1,
+        "owner_id": "booking_svc_prod",
+        "policy_epoch": 1,
+        "mode": "disabled",
+        "cpu_share_bps": 0,
+        "quota_period_ms": 1000,
+        "burst_cap_bps": 0,
+        "bounds": {
+          "memory_limit_bytes": 2147483648,
+          "storage_limit_bytes": 4294967296,
+          "io_read_bytes_per_period": 67108864,
+          "io_write_bytes_per_period": 67108864,
+          "network_bytes_per_period": 0,
+          "max_pending_jobs": 8,
+          "max_pids": 64,
+          "accelerator_ms_per_period": 0,
+          "external_spend_microcents_per_window": 0,
+          "max_window_cpu_us": 3600000000,
+          "accounting_window_secs": 3600
+        },
+        "profile_scope": "disabled",
+        "objective": {
+          "metric": "total_cpu_seconds",
+          "horizon_secs": 604800,
+          "minimum_gain_bps": 200
+        },
+        "health_thresholds": {
+          "percentile_bps": 9900,
+          "window_ms": 10000,
+          "min_samples": 20,
+          "sample_freshness_deadline_ms": 5000,
+          "accounting_freshness_deadline_ms": 5000,
+          "pause_latency_us": 4000,
+          "resume_latency_us": 2000,
+          "pause_memory_pressure_bps": 8500,
+          "resume_memory_pressure_bps": 6500,
+          "cooldown_ms": 30000,
+          "max_inflight_drain_ms": 2000,
+          "emergency_stop": false
+        },
+        "promotion": "manual_only",
+        "oversized_job_policy": {
+          "action": "refuse"
+        },
+        "required_checker_quorum": 6,
+        "require_sandboxed_admission": true,
+        "allow_ceiling_only_fallback": false,
+        "unit_conversion": null
+      }
+    },
+    {
+      "id": "vec_mining_reserved_8vcpu_5pct_on_32vcpu_host",
+      "description": "Contract G canonical example: 5% of 8 allocated vCPUs on a 32-vCPU host resolves strictly to 400,000 us/s (400ms/1s aggregate), NOT 1,600,000 us/s.",
+      "host_context": {
+        "host_advertised_vcpus": 32,
+        "host_allocatable_millicores": 32000,
+        "allocated_service_millicores": 8000,
+        "foreground_guaranteed_millicores": 8000,
+        "host_allocatable_memory_bytes": 68719476736,
+        "foreground_guaranteed_memory_bytes": 17179869184,
+        "host_allocatable_storage_bytes": 107374182400,
+        "foreground_guaranteed_storage_bytes": 21474836480,
+        "has_accelerator": false
+      },
+      "host_capabilities": {
+        "cgroup_v2_systemd": true,
+        "proc_group_metered": true
+      },
+      "expected_resolution": {
+        "mining_enabled": true,
+        "effective_mode": "reserved",
+        "allocation_kind": "dedicated_reservation",
+        "requested_cpu_ceiling_us_per_period": 400000,
+        "effective_cpu_reservation_us_per_period": 400000,
+        "effective_cpu_ceiling_us_per_period": 400000,
+        "unavailable_reasons": []
+      },
+      "policy": {
+        "schema_kind": "wrela.mining.policy",
+        "schema_version": 1,
+        "owner_id": "booking_svc_prod",
+        "policy_epoch": 1,
+        "mode": "reserved",
+        "cpu_share_bps": 500,
+        "quota_period_ms": 1000,
+        "burst_cap_bps": 2500,
+        "bounds": {
+          "memory_limit_bytes": 2147483648,
+          "storage_limit_bytes": 4294967296,
+          "io_read_bytes_per_period": 67108864,
+          "io_write_bytes_per_period": 67108864,
+          "network_bytes_per_period": 0,
+          "max_pending_jobs": 8,
+          "max_pids": 64,
+          "accelerator_ms_per_period": 0,
+          "external_spend_microcents_per_window": 0,
+          "max_window_cpu_us": 1440000000,
+          "accounting_window_secs": 3600
+        },
+        "profile_scope": "local_public_aggregates",
+        "objective": {
+          "metric": "total_cpu_seconds",
+          "horizon_secs": 604800,
+          "minimum_gain_bps": 200
+        },
+        "health_thresholds": {
+          "percentile_bps": 9900,
+          "window_ms": 10000,
+          "min_samples": 20,
+          "sample_freshness_deadline_ms": 5000,
+          "accounting_freshness_deadline_ms": 5000,
+          "pause_latency_us": 4000,
+          "resume_latency_us": 2000,
+          "pause_memory_pressure_bps": 8500,
+          "resume_memory_pressure_bps": 6500,
+          "cooldown_ms": 30000,
+          "max_inflight_drain_ms": 2000,
+          "emergency_stop": false
+        },
+        "promotion": "automatic_within_signed_policy",
+        "oversized_job_policy": {
+          "action": "offload_to_authorized_pool",
+          "pool_id": "verify_pool_alpha",
+          "separate_budget_cpu_us": 60000000,
+          "separate_budget_memory_bytes": 8589934592,
+          "transport_overhead_cpu_us": 25000
+        },
+        "required_checker_quorum": 6,
+        "require_sandboxed_admission": true,
+        "allow_ceiling_only_fallback": false,
+        "unit_conversion": null
+      }
+    },
+    {
+      "id": "vec_mining_idle_only_opportunistic_ceiling",
+      "description": "Idle-only mode resolves to opportunistic_ceiling with 0 CPU reservation and 400,000 us/s ceiling.",
+      "host_context": {
+        "host_advertised_vcpus": 8,
+        "host_allocatable_millicores": 8000,
+        "allocated_service_millicores": 8000,
+        "foreground_guaranteed_millicores": 8000,
+        "host_allocatable_memory_bytes": 34359738368,
+        "foreground_guaranteed_memory_bytes": 17179869184,
+        "host_allocatable_storage_bytes": 107374182400,
+        "foreground_guaranteed_storage_bytes": 21474836480,
+        "has_accelerator": false
+      },
+      "host_capabilities": {
+        "cgroup_v2_systemd": true,
+        "proc_group_metered": true
+      },
+      "expected_resolution": {
+        "mining_enabled": true,
+        "effective_mode": "idle_only",
+        "allocation_kind": "opportunistic_ceiling",
+        "requested_cpu_ceiling_us_per_period": 400000,
+        "effective_cpu_reservation_us_per_period": 0,
+        "effective_cpu_ceiling_us_per_period": 400000,
+        "unavailable_reasons": []
+      },
+      "policy": {
+        "schema_kind": "wrela.mining.policy",
+        "schema_version": 1,
+        "owner_id": "booking_svc_idle",
+        "policy_epoch": 1,
+        "mode": "idle_only",
+        "cpu_share_bps": 500,
+        "quota_period_ms": 1000,
+        "burst_cap_bps": 1000,
+        "bounds": {
+          "memory_limit_bytes": 1073741824,
+          "storage_limit_bytes": 2147483648,
+          "io_read_bytes_per_period": 33554432,
+          "io_write_bytes_per_period": 33554432,
+          "network_bytes_per_period": 0,
+          "max_pending_jobs": 4,
+          "max_pids": 32,
+          "accelerator_ms_per_period": 0,
+          "external_spend_microcents_per_window": 0,
+          "max_window_cpu_us": 720000000,
+          "accounting_window_secs": 3600
+        },
+        "profile_scope": "local_public_aggregates",
+        "objective": {
+          "metric": "total_cpu_seconds",
+          "horizon_secs": 604800,
+          "minimum_gain_bps": 200
+        },
+        "health_thresholds": {
+          "percentile_bps": 9900,
+          "window_ms": 10000,
+          "min_samples": 20,
+          "sample_freshness_deadline_ms": 5000,
+          "accounting_freshness_deadline_ms": 5000,
+          "pause_latency_us": 4000,
+          "resume_latency_us": 2000,
+          "pause_memory_pressure_bps": 8500,
+          "resume_memory_pressure_bps": 6500,
+          "cooldown_ms": 30000,
+          "max_inflight_drain_ms": 2000,
+          "emergency_stop": false
+        },
+        "promotion": "manual_only",
+        "oversized_job_policy": {
+          "action": "queue"
+        },
+        "required_checker_quorum": 6,
+        "require_sandboxed_admission": true,
+        "allow_ceiling_only_fallback": false,
+        "unit_conversion": null
+      }
+    }
+  ],
+  "negative_policy_vectors": [
+    {
+      "id": "neg_mining_wrong_schema_version",
+      "expected_first_rejection_boundary": "policy_parse",
+      "expected_error_substring": "unsupported mining policy schema_version",
+      "policy": {
+        "schema_kind": "wrela.mining.policy",
+        "schema_version": 2,
+        "owner_id": "svc",
+        "policy_epoch": 1,
+        "mode": "disabled",
+        "cpu_share_bps": 0,
+        "quota_period_ms": 1000,
+        "burst_cap_bps": 0,
+        "bounds": {
+          "memory_limit_bytes": 2147483648,
+          "storage_limit_bytes": 4294967296,
+          "io_read_bytes_per_period": 67108864,
+          "io_write_bytes_per_period": 67108864,
+          "network_bytes_per_period": 0,
+          "max_pending_jobs": 8,
+          "max_pids": 64,
+          "accelerator_ms_per_period": 0,
+          "external_spend_microcents_per_window": 0,
+          "max_window_cpu_us": 3600000000,
+          "accounting_window_secs": 3600
+        },
+        "profile_scope": "disabled",
+        "objective": {
+          "metric": "total_cpu_seconds",
+          "horizon_secs": 604800,
+          "minimum_gain_bps": 200
+        },
+        "health_thresholds": {
+          "percentile_bps": 9900,
+          "window_ms": 10000,
+          "min_samples": 20,
+          "sample_freshness_deadline_ms": 5000,
+          "accounting_freshness_deadline_ms": 5000,
+          "pause_latency_us": 4000,
+          "resume_latency_us": 2000,
+          "pause_memory_pressure_bps": 8500,
+          "resume_memory_pressure_bps": 6500,
+          "cooldown_ms": 30000,
+          "max_inflight_drain_ms": 2000,
+          "emergency_stop": false
+        },
+        "promotion": "manual_only",
+        "oversized_job_policy": { "action": "refuse" },
+        "required_checker_quorum": 6,
+        "require_sandboxed_admission": true,
+        "allow_ceiling_only_fallback": false,
+        "unit_conversion": null
+      }
+    },
+    {
+      "id": "neg_mining_unknown_extra_field",
+      "expected_first_rejection_boundary": "policy_parse",
+      "expected_error_substring": "unknown field 'bypass_health_controller'",
+      "policy": {
+        "schema_kind": "wrela.mining.policy",
+        "schema_version": 1,
+        "bypass_health_controller": true,
+        "owner_id": "svc",
+        "policy_epoch": 1,
+        "mode": "disabled",
+        "cpu_share_bps": 0,
+        "quota_period_ms": 1000,
+        "burst_cap_bps": 0,
+        "bounds": {
+          "memory_limit_bytes": 2147483648,
+          "storage_limit_bytes": 4294967296,
+          "io_read_bytes_per_period": 67108864,
+          "io_write_bytes_per_period": 67108864,
+          "network_bytes_per_period": 0,
+          "max_pending_jobs": 8,
+          "max_pids": 64,
+          "accelerator_ms_per_period": 0,
+          "external_spend_microcents_per_window": 0,
+          "max_window_cpu_us": 3600000000,
+          "accounting_window_secs": 3600
+        },
+        "profile_scope": "disabled",
+        "objective": {
+          "metric": "total_cpu_seconds",
+          "horizon_secs": 604800,
+          "minimum_gain_bps": 200
+        },
+        "health_thresholds": {
+          "percentile_bps": 9900,
+          "window_ms": 10000,
+          "min_samples": 20,
+          "sample_freshness_deadline_ms": 5000,
+          "accounting_freshness_deadline_ms": 5000,
+          "pause_latency_us": 4000,
+          "resume_latency_us": 2000,
+          "pause_memory_pressure_bps": 8500,
+          "resume_memory_pressure_bps": 6500,
+          "cooldown_ms": 30000,
+          "max_inflight_drain_ms": 2000,
+          "emergency_stop": false
+        },
+        "promotion": "manual_only",
+        "oversized_job_policy": { "action": "refuse" },
+        "required_checker_quorum": 6,
+        "require_sandboxed_admission": true,
+        "allow_ceiling_only_fallback": false,
+        "unit_conversion": null
+      }
+    },
+    {
+      "id": "neg_mining_quorum_weakening",
+      "expected_first_rejection_boundary": "quorum_policy",
+      "expected_error_substring": "required_checker_quorum=3 rejected",
+      "policy": {
+        "schema_kind": "wrela.mining.policy",
+        "schema_version": 1,
+        "owner_id": "svc",
+        "policy_epoch": 1,
+        "mode": "reserved",
+        "cpu_share_bps": 500,
+        "quota_period_ms": 1000,
+        "burst_cap_bps": 0,
+        "bounds": {
+          "memory_limit_bytes": 2147483648,
+          "storage_limit_bytes": 4294967296,
+          "io_read_bytes_per_period": 67108864,
+          "io_write_bytes_per_period": 67108864,
+          "network_bytes_per_period": 0,
+          "max_pending_jobs": 8,
+          "max_pids": 64,
+          "accelerator_ms_per_period": 0,
+          "external_spend_microcents_per_window": 0,
+          "max_window_cpu_us": 3600000000,
+          "accounting_window_secs": 3600
+        },
+        "profile_scope": "disabled",
+        "objective": {
+          "metric": "total_cpu_seconds",
+          "horizon_secs": 604800,
+          "minimum_gain_bps": 200
+        },
+        "health_thresholds": {
+          "percentile_bps": 9900,
+          "window_ms": 10000,
+          "min_samples": 20,
+          "sample_freshness_deadline_ms": 5000,
+          "accounting_freshness_deadline_ms": 5000,
+          "pause_latency_us": 4000,
+          "resume_latency_us": 2000,
+          "pause_memory_pressure_bps": 8500,
+          "resume_memory_pressure_bps": 6500,
+          "cooldown_ms": 30000,
+          "max_inflight_drain_ms": 2000,
+          "emergency_stop": false
+        },
+        "promotion": "manual_only",
+        "oversized_job_policy": { "action": "refuse" },
+        "required_checker_quorum": 3,
+        "require_sandboxed_admission": true,
+        "allow_ceiling_only_fallback": false,
+        "unit_conversion": null
+      }
+    },
+    {
+      "id": "neg_mining_non_hysteretic_latency_thresholds",
+      "expected_first_rejection_boundary": "health_threshold_validation",
+      "expected_error_substring": "must be strictly less than pause_latency_us",
+      "policy": {
+        "schema_kind": "wrela.mining.policy",
+        "schema_version": 1,
+        "owner_id": "svc",
+        "policy_epoch": 1,
+        "mode": "reserved",
+        "cpu_share_bps": 500,
+        "quota_period_ms": 1000,
+        "burst_cap_bps": 0,
+        "bounds": {
+          "memory_limit_bytes": 2147483648,
+          "storage_limit_bytes": 4294967296,
+          "io_read_bytes_per_period": 67108864,
+          "io_write_bytes_per_period": 67108864,
+          "network_bytes_per_period": 0,
+          "max_pending_jobs": 8,
+          "max_pids": 64,
+          "accelerator_ms_per_period": 0,
+          "external_spend_microcents_per_window": 0,
+          "max_window_cpu_us": 3600000000,
+          "accounting_window_secs": 3600
+        },
+        "profile_scope": "disabled",
+        "objective": {
+          "metric": "total_cpu_seconds",
+          "horizon_secs": 604800,
+          "minimum_gain_bps": 200
+        },
+        "health_thresholds": {
+          "percentile_bps": 9900,
+          "window_ms": 10000,
+          "min_samples": 20,
+          "sample_freshness_deadline_ms": 5000,
+          "accounting_freshness_deadline_ms": 5000,
+          "pause_latency_us": 4000,
+          "resume_latency_us": 4000,
+          "pause_memory_pressure_bps": 8500,
+          "resume_memory_pressure_bps": 6500,
+          "cooldown_ms": 30000,
+          "max_inflight_drain_ms": 2000,
+          "emergency_stop": false
+        },
+        "promotion": "manual_only",
+        "oversized_job_policy": { "action": "refuse" },
+        "required_checker_quorum": 6,
+        "require_sandboxed_admission": true,
+        "allow_ceiling_only_fallback": false,
+        "unit_conversion": null
+      }
+    }
+  ],
+  "negative_resolution_vectors": [
+    {
+      "id": "neg_mining_reserved_steals_foreground_headroom",
+      "description": "Host has 8 allocatable vCPUs and foreground guarantees all 8 vCPUs: Reserved 5% MUST fail closed rather than stealing foreground capacity.",
+      "expected_first_rejection_boundary": "envelope_resolution",
+      "expected_unavailable_reason": "insufficient_host_cpu_headroom_for_reserved_mining",
+      "host_context": {
+        "host_advertised_vcpus": 8,
+        "host_allocatable_millicores": 8000,
+        "allocated_service_millicores": 8000,
+        "foreground_guaranteed_millicores": 8000,
+        "host_allocatable_memory_bytes": 34359738368,
+        "foreground_guaranteed_memory_bytes": 17179869184,
+        "host_allocatable_storage_bytes": 107374182400,
+        "foreground_guaranteed_storage_bytes": 21474836480,
+        "has_accelerator": false
+      },
+      "host_capabilities": {
+        "cgroup_v2_systemd": true,
+        "proc_group_metered": true
+      }
+    },
+    {
+      "id": "neg_mining_reserved_missing_cgroup_controls",
+      "description": "Host without cgroup v2/systemd user scope controls MUST fail closed with mining OFF and explicit unavailable_reasons.",
+      "expected_first_rejection_boundary": "host_capabilities",
+      "expected_unavailable_reason": "cgroup_v2_unavailable",
+      "host_context": {
+        "host_advertised_vcpus": 32,
+        "host_allocatable_millicores": 32000,
+        "allocated_service_millicores": 8000,
+        "foreground_guaranteed_millicores": 8000,
+        "host_allocatable_memory_bytes": 68719476736,
+        "foreground_guaranteed_memory_bytes": 17179869184,
+        "host_allocatable_storage_bytes": 107374182400,
+        "foreground_guaranteed_storage_bytes": 21474836480,
+        "has_accelerator": false
+      },
+      "host_capabilities": {
+        "cgroup_v2_systemd": false,
+        "proc_group_metered": false
+      }
+    }
+  ],
+  "payback_vectors": [
+    {
+      "id": "vec_payback_positive_ev_hot_app",
+      "unit": "cpu_micros",
+      "horizon_secs": 604800,
+      "useful_lifetime_secs": 604800,
+      "prob_qualifying_bps": 4000,
+      "incumbent_cost_per_op": 500,
+      "expected_candidate_cost_per_op": 300,
+      "eligible_future_ops": 100000,
+      "search_cost": 1000000,
+      "measurement_cost": 200000,
+      "proof_cost": 500000,
+      "rollout_cost": 100000,
+      "interference_cost": 50000,
+      "expected_gross_future_savings": "20000000",
+      "expected_prob_weighted_savings": "8000000",
+      "expected_total_investment_cost": "1850000",
+      "expected_net_value": "6150000"
+    },
+    {
+      "id": "vec_payback_negative_ev_cold_app",
+      "unit": "cpu_micros",
+      "horizon_secs": 604800,
+      "useful_lifetime_secs": 604800,
+      "prob_qualifying_bps": 4000,
+      "incumbent_cost_per_op": 500,
+      "expected_candidate_cost_per_op": 300,
+      "eligible_future_ops": 500,
+      "search_cost": 1000000,
+      "measurement_cost": 200000,
+      "proof_cost": 500000,
+      "rollout_cost": 100000,
+      "interference_cost": 50000,
+      "expected_gross_future_savings": "100000",
+      "expected_prob_weighted_savings": "40000",
+      "expected_total_investment_cost": "1850000",
+      "expected_net_value": "-1810000"
+    }
+  ]
+}

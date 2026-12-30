@@ -10,6 +10,7 @@ pub mod challenge;
 pub mod fleet;
 pub mod intent;
 pub mod lineage;
+pub mod mining;
 pub mod policy;
 pub mod procgen;
 pub mod scratch;

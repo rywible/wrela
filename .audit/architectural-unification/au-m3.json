@@ -1,0 +1,254 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-M3",
+  "gate": null,
+  "track": "M",
+  "owner": "mining_allocator_owner",
+  "status": "passed",
+  "base_sha": "90b5779c13b868622528e6f0667eafa52e37806272531147da1af3b2f0f353d9",
+  "candidate_sha": "70aa9eb9878a37be481c3e858e8f7bb9e330af6487c150a2a656854b6f30de72",
+  "branch": "t3/au-m1-au-m3-host-compute-supervisor",
+  "timestamp_utc": "2026-12-30T03:27:00Z",
+  "depends_on": [
+    "AU-O1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "tooling/wrela-policy/src/lib.rs",
+    "tooling/wrela-policy/src/mining/mod.rs",
+    "tooling/wrela-policy/src/mining/allocator.rs",
+    "tooling/wrela-policy/src/mining/health_controller.rs",
+    "tooling/wrela-policy/tests/mining_supervisor_tests.rs",
+    "docs/unification/vectors/mining_policy_vectors.json",
+    ".audit/architectural-unification/au-m3.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "wrela_policy::mining",
+      "path": "tooling/wrela-policy/src/mining/mod.rs",
+      "sha256": "7fe3d7b6bb3391eebc5e82182d888436c20f00d7b45a732bbfbdb56742c61c6f"
+    },
+    {
+      "name": "wrela_policy::mining::allocator",
+      "path": "tooling/wrela-policy/src/mining/allocator.rs",
+      "sha256": "5489412ae0701287eb0e20cbc4179e9bd077e077c46e1f1bd4b2c76f8aeae859"
+    },
+    {
+      "name": "wrela_policy::mining::health_controller",
+      "path": "tooling/wrela-policy/src/mining/health_controller.rs",
+      "sha256": "6b0d92192abab400a6706df4eb0d823c46a9cb182457c26c098c3b6fa99184e4"
+    },
+    {
+      "name": "mining_policy_vectors",
+      "path": "docs/unification/vectors/mining_policy_vectors.json",
+      "sha256": "fca78ef6143f1a28f9924fc6218f193284a32c04f11b0e6dc7185cf3a07b5434"
+    }
+  ],
+  "vector_digests": {
+    "mining_policy_vectors_file_sha256": "fca78ef6143f1a28f9924fc6218f193284a32c04f11b0e6dc7185cf3a07b5434"
+  },
+  "payback_and_protection_measurements": {
+    "payback_comparison": {
+      "unit": "cpu_micros",
+      "total_predicted_net_for_realized_jobs": 1705000,
+      "total_realized_net": 695000,
+      "total_realized_savings": 900000,
+      "total_realized_cost": 205000,
+      "prediction_error_signed": -1010000,
+      "realized_jobs_count": 2,
+      "failed_jobs_included_in_realized_cost": 1,
+      "forecasts_counted_as_realized": false
+    },
+    "live_health_controller_drain": {
+      "trigger": "foreground p99 latency 5,500 us > pause threshold 4,000 us",
+      "paused_by_health_count": 1,
+      "pause_intervention_latency_us": 131,
+      "drain_elapsed_us": 52899,
+      "max_inflight_drain_budget_us": 250000,
+      "total_pause_plus_drain_bounded_to_budget": true,
+      "final_job_state": "killed_health",
+      "oscillation_transitions_across_8_noisy_crossings": 1
+    },
+    "foreground_tail_latency_under_saturated_mining": {
+      "samples": 313,
+      "p50_us": 118,
+      "p99_us": 137
+    }
+  },
+  "positive_fixtures": [
+    {
+      "id": "m3_payback_hot_vs_cold_and_workload_shift_reallocation",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests payback_allocator_hot_vs_cold_and_workload_shift_reallocation",
+      "expected": "Hot operation wins ApplicationExecution budget over cold while ReusableKnowledge and MetaSearch are funded via protected exploration reserve; workload shift reallocates budget immediately to newly hot operation; zero positive-EV work returns 100% capacity to idle",
+      "observed": "PASS (0.005s): all 3 investment classes scheduled, workload shift reallocated cleanly, and 1,000,000us returned to idle when no positive-EV work remained",
+      "passed": true
+    },
+    {
+      "id": "m3_diminishing_returns_unaffordable_no_double_credit_and_signed_limits",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests payback_diminishing_returns_unaffordable_no_double_credit_and_signed_limits",
+      "expected": "Exponential integer backoff decays unproductive family into cooldown so fresh family wins; unaffordable job skipped without weakening quorum; valid 100% saving attribution succeeds while >100% / duplicate double-crediting fails closed; compute/energy/money reported separately unless explicit conversion supplied; predicted vs realized payback tracked separately; SignedSpendingLimit verifies expected_owner_id and issued_unix_ms not-before",
+      "observed": "PASS (0.005s): predicted_net=1705000 vs realized_net=695000 (incl. failed attempt 85,000us), forecasts_counted_as_realized=false, all attribution/conservation/owner-bound HMAC checks passed",
+      "passed": true
+    },
+    {
+      "id": "m3_independent_health_controller_isolation_shedding_hysteresis_and_live_drain",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests independent_health_controller_isolation_stale_pause_memory_shed_hysteresis_and_live_drain",
+      "expected": "Insufficient samples, stale health, stale accounting, and clock regression auto-pause fail-closed; memory warning band sheds lower-priority jobs in PaybackScheduler before hard pause; 8 noisy threshold crossings produce exactly 1 Active->Paused transition (zero flapping); emergency stop ignores forged authority and never auto-clears; live OS child pauses in bounded pause+drain budget <= max_inflight_drain_ms on foreground p99 breach",
+      "observed": "PASS (0.496s): pause_latency_us=131, drain_elapsed_us=52899, wall_ms=384, oscillation_transitions=1, memory shedding skipped lower-priority job with ShedByMemoryPressure, forged authority rejected",
+      "passed": true
+    },
+    {
+      "id": "m3_audit_regressions_owner_binding_not_before_exact_u128_and_health_polish",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests audit_regressions_policy_headroom_dsl_allocator_and_health_polish",
+      "expected": "Cross-owner replay and premature issued_unix_ms rejected in verify & schedule_round; zero-cost bypass blocked when effective_budget_cpu_us==0; duplicate job_ids rejected before ledger mutation; record_realized rejects unqualified savings>0 and duplicate overwrites; ExpectedPaybackEstimate near u128::MAX avoids overflow; BackoffConfig enforces max>=base; HealthController evicts out-of-order samples via retain and rejects NUL in IDs",
+      "observed": "PASS (0.084s): all AU-M3 audit regressions and polish invariants verified",
+      "passed": true
+    },
+    {
+      "id": "m3_payback_exact_integer_vectors",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy --test mining_supervisor_tests mining_policy_vectors_and_contract_g_dsl_roundtrip",
+      "expected": "Exact integer u128/i128 expected job value vectors match expected gross savings, prob-weighted savings, investment costs, and net value with zero IEEE floats and is_forecast_only=true",
+      "observed": "PASS (0.006s): positive EV (+6,150,000) and negative EV (-1,810,000) vectors verified exactly",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_m3_forged_cross_owner_premature_or_expired_signed_spending_limit",
+      "expected_first_rejection_boundary": "spending_limit_hmac",
+      "observed_first_rejection_boundary": "spending_limit_hmac",
+      "rejected": true,
+      "diagnostic": "Tampered max_total_cpu_us, wrong signing key, cross-owner replay (owner_a limit presented to owner_b), premature timestamp (now < issued_unix_ms), and expired SignedSpendingLimit rejected fail-closed with AuthorityViolation"
+    },
+    {
+      "id": "neg_m3_rogue_miner_cannot_clear_emergency_stop_or_weaken_thresholds",
+      "expected_first_rejection_boundary": "health_controller_authority",
+      "observed_first_rejection_boundary": "health_controller_authority",
+      "rejected": true,
+      "diagnostic": "Forged OperatorAuthority and NUL-injected operator_id/controller_id rejected fail-closed; MinerHealthView exposes read-only decision surface only"
+    },
+    {
+      "id": "neg_m3_double_crediting_and_unqualified_realized_savings_rejected",
+      "expected_first_rejection_boundary": "savings_attribution",
+      "observed_first_rejection_boundary": "savings_attribution",
+      "rejected": true,
+      "diagnostic": "Re-crediting existing saving_event_id, >10,000 bps credit splits, recording realized_savings>0 when !qualified_and_admitted, and duplicate record_realized overwrite rejected fail-closed with AccountingError"
+    },
+    {
+      "id": "neg_m3_non_hysteretic_health_thresholds_and_invalid_backoff",
+      "expected_first_rejection_boundary": "health_threshold_validation",
+      "observed_first_rejection_boundary": "health_threshold_validation",
+      "rejected": true,
+      "diagnostic": "HealthThresholdPolicy with resume_latency_us >= pause_latency_us and BackoffConfig with max_backoff_ms < base_backoff_ms rejected fail-closed"
+    },
+    {
+      "id": "neg_m3_stale_health_and_stale_accounting_auto_pause",
+      "expected_first_rejection_boundary": "health_freshness",
+      "observed_first_rejection_boundary": "health_freshness",
+      "rejected": true,
+      "diagnostic": "Stale foreground samples (>500ms) and stale accounting heartbeat (>500ms) transitioned controller fail-closed to Paused(StaleHealthSamples/StaleAccounting); out-of-order stale samples evicted cleanly via retain"
+    },
+    {
+      "id": "neg_m3_unaffordable_duplicate_zero_budget_and_weak_quorum_rejected",
+      "expected_first_rejection_boundary": "payback_scheduler",
+      "observed_first_rejection_boundary": "payback_scheduler",
+      "rejected": true,
+      "diagnostic": "Unaffordable job skipped with ExceedsSingleJobSignedCap, checker_quorum=2 skipped with QuorumWeakeningForbidden, zero-cost bypass blocked when effective_budget_cpu_us==0, and duplicate job_ids rejected before ledger mutation"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo fmt --check",
+      "exit_code": 0,
+      "wall_seconds": 2.27,
+      "peak_rss_mib": 93.11
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 4.89,
+      "peak_rss_mib": 306.05
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "exit_code": 0,
+      "wall_seconds": 20.0,
+      "peak_rss_mib": 322.38
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 4.46,
+      "peak_rss_mib": 92.98
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 2.21,
+      "peak_rss_mib": 38.36
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "452899dff4fe04b1eac0931c7181c22272109677d0e5f7624fa904a423e75c60",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-M3 modifies strictly Tier 2A wrela-policy payback allocator, independent health controller, tests, vectors, and audit evidence (zero Tier 0A, Tier 0B, or Tier 1 edits; zero diff on lean/, tcb/, runtime/, wrela/, .cargo/, Cargo.toml relative to base 90b5779)."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "cargo fmt --check",
+      "wall_seconds": 2.27,
+      "peak_rss_mib": 93.11
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 4.89,
+      "peak_rss_mib": 306.05
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "wall_seconds": 20.0,
+      "peak_rss_mib": 322.38
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 4.46,
+      "peak_rss_mib": 92.98
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 2.21,
+      "peak_rss_mib": 38.36
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-M3 delivers expected marginal-return scheduling, protected exploration reserve, owner-bound HMAC-authenticated spending limits, diminishing-return backoff, non-double-crediting attribution, predicted-vs-realized payback accounting, and the independent foreground health & stop controller; live workload profiling feeds (AU-M2), two-stage conventional mining funnel (AU-M5), and 24-hour production soak qualification (AU-M6/AU-Y2) belong to sibling and downstream Track M packages."
+  ],
+  "host_context": {
+    "vm_class": "wrela-aws-heavy (ip-172-31-3-39, m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_base_with_sccache_and_mold",
+    "remote_workspace": "au-m1m3-impl",
+    "cargo_jobs": 4,
+    "lean_threads": 2
+  }
+}
