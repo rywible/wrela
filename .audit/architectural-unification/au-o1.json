@@ -6,8 +6,9 @@
   "owner": "search_protocol_owner",
   "status": "passed",
   "base_sha": "52c7a7f50f649f5c0d14885a38a7007f2fadaba1985f557731df63930f36ae03",
+  "candidate_sha": "d8a5782e25c390eb8bb9c644db677d6ba03ea2d748e8fb13843ce5b7592e7977",
   "branch": "t3/au-o1-bounded-search-protocol-offline",
-  "timestamp_utc": "2026-12-30T02:22:00Z",
+  "timestamp_utc": "2026-12-30T02:39:51Z",
   "depends_on": [
     "AU-00"
   ],
@@ -27,27 +28,27 @@
     {
       "name": "wrela_policy::search",
       "path": "tooling/wrela-policy/src/search/mod.rs",
-      "sha256": "214ad5ffb244e3148d5e02fa83005a6e41b8f2a6fc6c02d646d81d482e74afe2"
+      "sha256": "27e603aad6fc0d6a7f57c0ba0a6e33ff718da9743ad6d9b52154958ef3f9b0c3"
     },
     {
       "name": "wrela_policy::search::proposal",
       "path": "tooling/wrela-policy/src/search/proposal.rs",
-      "sha256": "eebdeabf02a77c91398b758b1cf26fdba4474a4f0dac6697995c6924091da20f"
+      "sha256": "146587d7c79b0af35a9b2e971ecf627de8f2687ec9f1c7c1e19631e7ef6bbc9d"
     },
     {
       "name": "wrela_policy::search::storage",
       "path": "tooling/wrela-policy/src/search/storage.rs",
-      "sha256": "d251dc5663a78ecd66e2a80f23b2f73e932e38cd56bd4957013b180d8f7005de"
+      "sha256": "dcaf23d7c3eb2c0178fd3010dbc4439fae20895ccc51b31573ae58910bd21ff5"
     },
     {
       "name": "wrela_policy::search::coordinator",
       "path": "tooling/wrela-policy/src/search/coordinator.rs",
-      "sha256": "44e70f0b959039454651e46ad4fa41b86a0746c6ff52a7242184bc45c91797f1"
+      "sha256": "5fff2930ea1571bf427358c372e4675446dc7247cd3fd3bcc4858d325558fc4f"
     },
     {
       "name": "wrela_policy::search::ranking_api",
       "path": "tooling/wrela-policy/src/search/ranking_api.rs",
-      "sha256": "8dd36a6a2967c60ae0639ba76de59e316ea54990a64e4d32c3b35583cc00b0ca"
+      "sha256": "f4e791e5d43983429bde4e95aafcc0ef77e76e7810a33b98f17aff91526125fa"
     },
     {
       "name": "proposal_format_vectors",
@@ -166,51 +167,86 @@
   "positive_fixtures": [
     {
       "id": "proposal_format_vectors_json_roundtrip_and_negative_rejection",
-      "command": "cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "expected": "all 4 positive vectors match live G4 fixtures + content_digest invariance; all 7 negative vectors fail closed",
-      "observed": "PASS (0.008s)",
+      "observed": "PASS (0.013s)",
       "passed": true
     },
     {
       "id": "direct_offline_proposal_submission_requires_zero_coordinator_or_queue_state",
-      "command": "cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "expected": "direct offline submission works with 0 coordinator/queue/experimental storage; PureAdmissionRequest byte-identical regardless of attribution; activated=false; 0 .cas/heads/ writes",
-      "observed": "PASS (0.106s)",
+      "observed": "PASS (0.133s)",
       "passed": true
     },
     {
       "id": "two_bounded_producers_concurrent_and_sequential_cancel_restart_resume_dedup_and_backpressure",
-      "command": "cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "expected": "2 concurrent/sequential bounded producers on min_u64 + seats_bitset; mid-flight cancel; crash-safe restart/resume; dedup with 0 re-admissions; saturation backpressure preserving committed jobs; 0 impact on .cas/heads/ or select_candidate",
-      "observed": "PASS (0.693s)",
+      "observed": "PASS (0.852s)",
       "passed": true
     },
     {
       "id": "hard_quotas_persist_across_restart_and_resource_limits_fail_closed",
-      "command": "cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "expected": "submission quotas persist across restarts; over-budget peak_rss rejected without admission; bounded retry succeeds within max_attempts",
-      "observed": "PASS (0.336s)",
+      "observed": "PASS (0.398s)",
       "passed": true
     },
     {
       "id": "strict_experimental_vs_verified_storage_separation_and_type_safety",
-      "command": "cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "expected": ".cas/ overlap, child, enclosing dir, and symlink rejected fail-closed; UnverifiedScreenRecord and 5/6 unsandboxed receipts cannot construct AdmittedCandidateRef; purging experimental store loses 0 verified CAS artifacts",
-      "observed": "PASS (0.193s)",
+      "observed": "PASS (0.242s)",
       "passed": true
     },
     {
       "id": "ranking_feed_and_population_view_filters_and_isolates_experimental_hints",
-      "command": "cargo nextest run --profile ci -p wrela-policy",
-      "expected": "SearchRankingFeed / CasPopulationView filter eligible AdmittedCandidateRefs and keep UnverifiedScreenRecords strictly separate",
-      "observed": "PASS (0.204s)",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "SearchRankingFeed / CasPopulationView filter eligible AdmittedCandidateRefs, match experimental screens strictly per candidate/proposal (no target-wide tampered rejection attachment), and fail closed on corrupt .cas/ archive reads",
+      "observed": "PASS (0.302s)",
       "passed": true
     },
     {
       "id": "rejected_proposal_dedup_contract_mismatch_and_restart_edge_recoveries",
-      "command": "cargo nextest run --profile ci -p wrela-policy",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "expected": "rejected tampered proposal dedups without re-admission and writes 0 .cas/ receipts; wrong behavior_id fails ContractMismatch; restart recovers cancel_requested->Cancelled and exhausted->Failed; pre-validation leaves jobs Queued",
-      "observed": "PASS (0.230s)",
+      "observed": "PASS (0.290s)",
+      "passed": true
+    },
+    {
+      "id": "malicious_screening_notes_digest_behavior_flood_and_cancel_resource_ordering",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "write_screen_record rejects forged screen_id; finish_job_attempt checks cancel/resource limits before untrusted notes, enforces behavior pinning and per-job note cap, and handles validation/capacity errors gracefully without stranding Running jobs",
+      "observed": "PASS (0.769s)",
+      "passed": true
+    },
+    {
+      "id": "panicking_concurrent_worker_reconciles_cleanly_and_validates_producer_id",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "panicking Tier 3 worker in run_concurrent_batch reconciles through finish_job_attempt to terminal Failed releasing tokens/queue/quota slots; mismatched producer.producer_id() rejected fail-closed",
+      "observed": "PASS (0.283s)",
+      "passed": true
+    },
+    {
+      "id": "admitted_candidate_ref_enforces_checker_trust_admission_rules_and_strict_json",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "AdmittedCandidateRef enforces verify_receipt_checker_trust and validate_for_admission (forged checker_mode, unrooted k1, Wasm missing cone, adapter target all rejected) and reverify_from_json rejects extra/tampered/missing fields",
+      "observed": "PASS (0.273s)",
+      "passed": true
+    },
+    {
+      "id": "terminal_job_submissions_blocked_and_gateway_errors_fail_job",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "terminal and cancel_requested jobs reject evaluate_proposal_for_job; AdmissionGatewayFailed/VerificationFailed/StorageIo fail the job/propagate properly; InvalidProposal/ContractMismatch record MalformedProposal and increment proposals_rejected",
+      "observed": "PASS (0.516s)",
+      "passed": true
+    },
+    {
+      "id": "polish_quotas_cumulative_retries_proposal_canonicalization_and_subdir_symlinks",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
+      "expected": "storage::open rejects symlinked screens/ and proposals/ before create_dir_all; untrimmed target_name rejected; PureAdmissionRequest canonicalizes dependencies; begin_job_attempt re-checks persistent ProducerQuota; cumulative job.usage enforced across retries",
+      "observed": "PASS (0.345s)",
       "passed": true
     }
   ],
@@ -265,11 +301,25 @@
       "diagnostic": "candidate_artifact_len 8192 outside valid range 1..=4080 for target 'rv64im'"
     },
     {
+      "id": "neg_prop_untrimmed_target_name",
+      "expected_first_rejection_boundary": "proposal_format",
+      "observed_first_rejection_boundary": "proposal_format",
+      "rejected": true,
+      "diagnostic": "target_name ' rv64im ' must not contain leading or trailing whitespace"
+    },
+    {
       "id": "neg_experimental_store_cas_overlap_and_symlink",
       "expected_first_rejection_boundary": "storage_isolation",
       "observed_first_rejection_boundary": "storage_isolation",
       "rejected": true,
-      "diagnostic": "experimental storage overlaps verified .cas/ (direct, child, parent, symlink)"
+      "diagnostic": "experimental storage overlaps verified .cas/ (direct, child, parent, root symlink, screens/ and proposals/ symlinks)"
+    },
+    {
+      "id": "neg_forged_screen_record_digest_and_cross_behavior_poisoning",
+      "expected_first_rejection_boundary": "experimental_integrity",
+      "observed_first_rejection_boundary": "experimental_integrity",
+      "rejected": true,
+      "diagnostic": "unverified screen record digest mismatch / cross-behavior screening note rejected without stranding Running job"
     },
     {
       "id": "neg_unverified_screen_as_admitted_ref",
@@ -286,6 +336,41 @@
       "diagnostic": "quorum/sandbox failure (5/6, sandboxed=false)"
     },
     {
+      "id": "neg_forged_checker_mode_and_wasm_missing_cone_receipt",
+      "expected_first_rejection_boundary": "cas_verification",
+      "observed_first_rejection_boundary": "cas_verification",
+      "rejected": true,
+      "diagnostic": "unrecognized checker_mode / unrooted k1 / Wasm missing mandatory target cone / adapter AppAdmission rejected fail-closed"
+    },
+    {
+      "id": "neg_admitted_ref_json_extra_or_tampered_fields",
+      "expected_first_rejection_boundary": "cas_verification",
+      "observed_first_rejection_boundary": "cas_verification",
+      "rejected": true,
+      "diagnostic": "unknown extra key / tampered non-key field / missing field rejected fail-closed by AdmittedCandidateRef::reverify_from_json"
+    },
+    {
+      "id": "neg_corrupt_cas_archive_in_population_view",
+      "expected_first_rejection_boundary": "cas_verification",
+      "observed_first_rejection_boundary": "cas_verification",
+      "rejected": true,
+      "diagnostic": "corrupt archive for behavior propagated as VerificationFailed fail-closed"
+    },
+    {
+      "id": "neg_terminal_and_cancelled_job_submission_and_gateway_failure",
+      "expected_first_rejection_boundary": "coordinator_lifecycle",
+      "observed_first_rejection_boundary": "coordinator_lifecycle",
+      "rejected": true,
+      "diagnostic": "terminal/cancel_requested jobs reject evaluate_proposal_for_job; gateway/verification/IO errors fail job and never silently mark Completed"
+    },
+    {
+      "id": "neg_panicking_concurrent_worker_and_impostor_producer",
+      "expected_first_rejection_boundary": "coordinator_lifecycle",
+      "observed_first_rejection_boundary": "coordinator_lifecycle",
+      "rejected": true,
+      "diagnostic": "panicking worker thread reconciled cleanly to terminal Failed freeing queue/quota slots; mismatched producer_id rejected fail-closed"
+    },
+    {
       "id": "neg_queue_saturation_backpressure",
       "expected_first_rejection_boundary": "queue_backpressure",
       "observed_first_rejection_boundary": "queue_backpressure",
@@ -293,43 +378,43 @@
       "diagnostic": "behavior queue saturated (3/3 active jobs); backpressure rejected enqueue"
     },
     {
-      "id": "neg_quota_not_refilled_after_restart",
+      "id": "neg_quota_not_refilled_after_restart_and_cumulative_retry_limit",
       "expected_first_rejection_boundary": "quota",
       "observed_first_rejection_boundary": "quota",
       "rejected": true,
-      "diagnostic": "producer 'tight_producer' quota exceeded: max_total_submissions (2/2)"
+      "diagnostic": "producer quota persists across restarts and re-checked in begin_job_attempt; cumulative cpu_ms across retries fails closed"
     }
   ],
   "commands": [
     {
       "command": "cargo fmt --check",
       "exit_code": 0,
-      "wall_seconds": 2.09,
-      "peak_rss_mib": 90.48
+      "wall_seconds": 1.8,
+      "peak_rss_mib": 90.18
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
       "exit_code": 0,
-      "wall_seconds": 3.46,
-      "peak_rss_mib": 231.54
+      "wall_seconds": 1.59,
+      "peak_rss_mib": 217.21
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
       "exit_code": 0,
-      "wall_seconds": 5.04,
-      "peak_rss_mib": 239.67
+      "wall_seconds": 5.77,
+      "peak_rss_mib": 241.8
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.45,
+      "wall_seconds": 2.41,
       "peak_rss_mib": 90.38
     },
     {
       "command": "python3 scripts/au_complexity_ledger.py --check --package AU-O1 --json",
       "exit_code": 0,
-      "wall_seconds": 1.67,
-      "peak_rss_mib": 31.58
+      "wall_seconds": 1.61,
+      "peak_rss_mib": 31.56
     }
   ],
   "proof_scope": {
@@ -337,6 +422,11 @@
     "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
     "core_kernel_id_unchanged": true,
     "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
     "notes": "AU-O1 modifies strictly Tier 2A wrela-policy search interfaces, tests, vectors, and audit evidence. Zero Tier 0A, Tier 0B, or Tier 1 files touched."
   },
   "complexity_delta": {
@@ -352,28 +442,28 @@
   "resource_samples": [
     {
       "command": "cargo fmt --check",
-      "wall_seconds": 2.09,
-      "peak_rss_mib": 90.48
+      "wall_seconds": 1.8,
+      "peak_rss_mib": 90.18
     },
     {
       "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
-      "wall_seconds": 3.46,
-      "peak_rss_mib": 231.54
+      "wall_seconds": 1.59,
+      "peak_rss_mib": 217.21
     },
     {
       "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-policy",
-      "wall_seconds": 5.04,
-      "peak_rss_mib": 239.67
+      "wall_seconds": 5.77,
+      "peak_rss_mib": 241.8
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
-      "wall_seconds": 2.45,
+      "wall_seconds": 2.41,
       "peak_rss_mib": 90.38
     },
     {
       "command": "python3 scripts/au_complexity_ledger.py --check --package AU-O1 --json",
-      "wall_seconds": 1.67,
-      "peak_rss_mib": 31.58
+      "wall_seconds": 1.61,
+      "peak_rss_mib": 31.56
     }
   ],
   "unresolved_assumptions": [
@@ -382,7 +472,10 @@
   "host_context": {
     "vm_class": "wrela-aws-heavy (ip-172-31-3-39, m7i.8xlarge)",
     "vcpus": 32,
-    "ram_gib": 123.0,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_base_with_isolated_temp_cas",
     "remote_workspace": "au-o1-impl",
     "cargo_jobs": 4,
     "lean_threads": 2
