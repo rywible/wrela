@@ -1,0 +1,449 @@
+{
+  "schema_version": "wrela.au.dashboard_fragment.v1",
+  "fragment_id": "frag_au_p3_self_search_g4_diagnostic",
+  "generation_id": "gen0_p3_g4_diagnostic",
+  "fragment_kind": "successor_paired_observations",
+  "immutable": true,
+  "authorizes_installation": false,
+  "activation_authority": false,
+  "composite_score_forbidden": true,
+  "blocks_f5": false,
+  "captured_utc": "2026-12-30T04:03:32Z",
+  "source_provenance": [
+    {
+      "path": "scripts/au_experiments/p3_self_search/protocol_p3.json",
+      "sha256": "59177d6dfcba4569f59f855d83f9b3948092573f8487c5633e35ece1daadf557",
+      "role": "preregistered_protocol"
+    },
+    {
+      "path": "scripts/au_experiments/p3_self_search/search_program_lib.py",
+      "sha256": "0b3fda4c2981678d95f6ceb074259b740152e4ad79e71fe9e535c529387c66ed",
+      "role": "au_l1_search_program_library"
+    },
+    {
+      "path": "scripts/au_experiments/p3_self_search/self_search_engine.py",
+      "sha256": "d35c33917c237bc267e0e9922147b36dacaada53ce83fcb890fb5ab9e8e814e3",
+      "role": "self_search_and_continuation_evaluator"
+    },
+    {
+      "path": "scripts/au_experiments/p3_self_search/run_p3.py",
+      "sha256": "ff521d2ab932783120db1b2a1b0b24177a2bc96725794596171ddd86bfe2ce32",
+      "role": "experiment_runner_and_self_test"
+    }
+  ],
+  "environment_pin": {
+    "producer_id": "au_p3_self_search_lab",
+    "producer_version": "1.0.0-g4-diagnostic",
+    "producer_digest": "d35c33917c237bc267e0e9922147b36dacaada53ce83fcb890fb5ab9e8e814e3",
+    "tool_digests": {
+      "core_kernel_id": "b2a485f887539a191dfe739a8f58e0c9b97cf667fc56e08744750fdf20fb0a0a",
+      "runtime_id": "5039c26360205aa1da94b3effee69203fc0a3b4013a56bc597075ab5098cba5f",
+      "wrela_bin_sha256": "4f1c31b635f53a6dd3a5279a81245a0c638c25ae671cdf4d8e231155f7f61a01",
+      "wrela_admit_bin_sha256": "e5b4b3b386f345c613a9d2bd8fc52f0377e457508c52976552a0779af8e30e3d",
+      "lean_toolchain": "leanprover/lean4:v4.37.1"
+    },
+    "library_digests": {
+      "stdlib_manifest_sha256": "ad835b22acb657a691f2342ec15be081cb1b12861339b1ed2d526a739c92a3a5",
+      "prooflib_digests": {
+        "WrelaIR": "9ef72b15405469029657acbebbbc05d7300f847185e20be44bb48802820eb239"
+      }
+    },
+    "benchmark_generator": {
+      "name": "au_p3_public_disjoint_panels",
+      "version": "1.0",
+      "digest": "59177d6dfcba4569f59f855d83f9b3948092573f8487c5633e35ece1daadf557"
+    },
+    "task_manifest": null,
+    "evaluation_epoch": "au-p3-g4-diagnostic-epoch-1",
+    "resource_units": {
+      "compute_unit": "search_compute_units",
+      "time_unit": "wall_seconds",
+      "memory_unit": "mib",
+      "storage_unit": "bytes",
+      "spend_unit": "usd",
+      "gpu_unit": null,
+      "implicit_cpu_gpu_conversion": false
+    },
+    "host_class": {
+      "vm_name": "ip-172-31-3-39",
+      "instance_type": "m7i.8xlarge",
+      "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+      "vcpus": 32,
+      "ram_gib": 123.8,
+      "arch": "x86_64",
+      "os": "Linux 7.0.0-1021-aws (x86_64)"
+    },
+    "cache_state": "warm_olean_clean_temp_cas",
+    "comparator": {
+      "name": "wrela-admit-6-kernel-comparator",
+      "quorum": "6/6",
+      "sandboxed": true,
+      "isolation_policy": "bwrap+seccomp-bpf"
+    },
+    "historical_reproduction": false,
+    "authorizes_installation": false
+  },
+  "payload": {
+    "experiment_id": "AU-P3",
+    "protocol_sha256": "59177d6dfcba4569f59f855d83f9b3948092573f8487c5633e35ece1daadf557",
+    "preregistered_seed": 20260303,
+    "early_g4_diagnostic_cannot_qualify_m0_for_au_l5": true,
+    "requires_au_s2_for_m0_qualification": true,
+    "sealed_au_s1_splits_accessed": false,
+    "panel_counts": {
+      "calibration_dev": 8,
+      "baseline_qualification": 8,
+      "held_out_dev": 12,
+      "total_disjoint_public_tasks": 28
+    },
+    "controls_verification": {
+      "m0_qualified_vs_strongest_g4": true,
+      "weak_seed_rejected_by_baseline_gate": true,
+      "noop_rename_rejected": true,
+      "constant_tweak_rejected": true
+    },
+    "incumbent_M0_held_out": {
+      "program_id": "b1fa22ab361ef83c891982a95bd7c0051d65a0f659b4f6491f244d3666a9172a",
+      "coverage": 1.0,
+      "total_compute_units": 2713,
+      "mean_compute_units_per_task": 226.083333,
+      "total_proof_attempts": 36,
+      "total_failed_proof_attempts": 24
+    },
+    "strongest_g4_held_out": {
+      "program_id": "6d6091ff81d8c050f7b92e96d3af4e34a854ca442fd897d3f98c6a34f7736512",
+      "coverage": 1.0,
+      "total_compute_units": 2713
+    },
+    "arm_outcomes": {
+      "M0_mech": {
+        "improvement_dimension": "dimension_1_mechanical",
+        "state_mode": "inherited_state",
+        "inherited_state_digest": null,
+        "same_decision_trace_as_incumbent": true,
+        "coverage_successor": 1.0,
+        "mean_units_per_task": 218.083333,
+        "per_task_savings_units": 8.0,
+        "cumulative_discovery_and_qual_units": 140,
+        "cumulative_failed_attempts_charged": 0,
+        "net_savings_after_discovery_measured": -44,
+        "breakeven_tasks": 18,
+        "losing_range_tasks": [
+          1,
+          17
+        ],
+        "three_outcomes": {
+          "mechanical_succession": true,
+          "productive_improvement": true,
+          "net_compounding_within_measured_horizon": false,
+          "algorithmic_change_verified": false,
+          "structural_change_verified": false
+        }
+      },
+      "M1_inherited": {
+        "improvement_dimension": "dimension_2_algorithmic",
+        "state_mode": "inherited_state",
+        "inherited_state_digest": "746ecb779cae4b681b80c0f8159f4c7313f0ca28e6c6cf16ae8d15d2c8fa6d13",
+        "same_decision_trace_as_incumbent": false,
+        "coverage_successor": 1.0,
+        "mean_units_per_task": 103.25,
+        "per_task_savings_units": 122.833333,
+        "cumulative_discovery_and_qual_units": 9905,
+        "cumulative_failed_attempts_charged": 5,
+        "net_savings_after_discovery_measured": -8431,
+        "breakeven_tasks": 81,
+        "losing_range_tasks": [
+          1,
+          80
+        ],
+        "three_outcomes": {
+          "mechanical_succession": true,
+          "productive_improvement": true,
+          "net_compounding_within_measured_horizon": false,
+          "algorithmic_change_verified": true,
+          "structural_change_verified": true
+        }
+      },
+      "M1_cold": {
+        "improvement_dimension": "dimension_2_algorithmic",
+        "state_mode": "cold_start",
+        "inherited_state_digest": "a31dd06e7f54168b6f16034ebb1151c470fc05f3d7a22ef6a8cfb7d8da1e921c",
+        "same_decision_trace_as_incumbent": false,
+        "coverage_successor": 0.916667,
+        "mean_units_per_task": 161.0,
+        "per_task_savings_units": 65.083333,
+        "cumulative_discovery_and_qual_units": 9905,
+        "cumulative_failed_attempts_charged": 5,
+        "net_savings_after_discovery_measured": -9124,
+        "breakeven_tasks": null,
+        "losing_range_tasks": [
+          1,
+          "infinity"
+        ],
+        "three_outcomes": {
+          "mechanical_succession": false,
+          "productive_improvement": false,
+          "net_compounding_within_measured_horizon": false,
+          "algorithmic_change_verified": true,
+          "structural_change_verified": true
+        }
+      },
+      "M2_inherited": {
+        "improvement_dimension": "dimension_2_algorithmic",
+        "state_mode": "inherited_state",
+        "inherited_state_digest": "c96fc685894b9a23c525de9a56cb40d522eaf1f1b303605d5fca94b4877d4e9f",
+        "same_decision_trace_as_incumbent": false,
+        "coverage_successor": 1.0,
+        "mean_units_per_task": 83.75,
+        "per_task_savings_units": 142.333333,
+        "cumulative_discovery_and_qual_units": 13835,
+        "cumulative_failed_attempts_charged": 9,
+        "net_savings_after_discovery_measured": -12127,
+        "breakeven_tasks": 98,
+        "losing_range_tasks": [
+          1,
+          97
+        ],
+        "three_outcomes": {
+          "mechanical_succession": true,
+          "productive_improvement": true,
+          "net_compounding_within_measured_horizon": false,
+          "algorithmic_change_verified": true,
+          "structural_change_verified": true
+        }
+      },
+      "M2_cold": {
+        "improvement_dimension": "dimension_2_algorithmic",
+        "state_mode": "cold_start",
+        "inherited_state_digest": "a31dd06e7f54168b6f16034ebb1151c470fc05f3d7a22ef6a8cfb7d8da1e921c",
+        "same_decision_trace_as_incumbent": false,
+        "coverage_successor": 1.0,
+        "mean_units_per_task": 88.25,
+        "per_task_savings_units": 137.833333,
+        "cumulative_discovery_and_qual_units": 13835,
+        "cumulative_failed_attempts_charged": 9,
+        "net_savings_after_discovery_measured": -12181,
+        "breakeven_tasks": 101,
+        "losing_range_tasks": [
+          1,
+          100
+        ],
+        "three_outcomes": {
+          "mechanical_succession": true,
+          "productive_improvement": true,
+          "net_compounding_within_measured_horizon": false,
+          "algorithmic_change_verified": true,
+          "structural_change_verified": true
+        }
+      }
+    },
+    "live_six_kernel_admissions": {
+      "count": 5,
+      "all_6_of_6_sandboxed": true,
+      "targets_covered": [
+        "rv64im",
+        "wasm_int"
+      ],
+      "receipt_ids": {
+        "ho_01_min_u64_rv64": "748b5edee05588759c28e8fa62c1fde2a8e4d7adf5ee692887dbc9176ed6626b",
+        "ho_02_smoke_add_u64_wasm": "96a8463d81a2025640babb8017eac7b497ef61f0f50c70c300ef1036e9fa8bd3",
+        "ho_03_search_argmin_rv64": "5f3433a1ff8a947d1fbb033882f3b394bc2e7f7bbc6b1eb1d9f04de72cb4443b",
+        "ho_04_funded_ledger_rv64": "b56b4ce75618cd42a44f2298753576bd8a1990d0faad39c9f74339ea31b7e06d",
+        "ho_05_finite_dist_rv64": "544dc47e9edbc91f6332ce4c0b4a6c497d501d29c68ff73f969ededee8e27af3"
+      }
+    },
+    "evaluations": [
+      {
+        "generation_transition": "M0->M1",
+        "parent_program_id": "b1fa22ab361ef83c891982a95bd7c0051d65a0f659b4f6491f244d3666a9172a",
+        "successor_program_id": "0ae5af57b0972e37a529756ad901e8598ba8be7704549142fc22a9829276d629",
+        "discovery_cost": 9905,
+        "failed_attempts_charged": 5,
+        "mechanical_succession_verified": true,
+        "algorithmic_change_verified": true,
+        "paired_tasks": [
+          {
+            "task_id": "ho_01_min_u64_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 171,
+            "successor_metric": 127,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_02_smoke_add_u64_wasm",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 171,
+            "successor_metric": 127,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_03_search_argmin_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 255,
+            "successor_metric": 106,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_04_funded_ledger_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 251,
+            "successor_metric": 104,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_05_finite_dist_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 171,
+            "successor_metric": 127,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_06_keyed_running_sum_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 255,
+            "successor_metric": 106,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_07_bytes_filter_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 255,
+            "successor_metric": 106,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_08_bounded_tree_fold_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 255,
+            "successor_metric": 106,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_09_map_256_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 263,
+            "successor_metric": 110,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_10_seats_bitset_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 251,
+            "successor_metric": 104,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_11_dot_product_wasm",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 255,
+            "successor_metric": 106,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_12_neg_forbidden_float",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 160,
+            "successor_metric": 10,
+            "lower_is_better": true
+          }
+        ]
+      },
+      {
+        "generation_transition": "M1->M2",
+        "parent_program_id": "0ae5af57b0972e37a529756ad901e8598ba8be7704549142fc22a9829276d629",
+        "successor_program_id": "1f29efc8fe0417d9a108c5aec606c38b8fe7c4ba17c4fe8a6a5cc9be17c53c0c",
+        "discovery_cost": 3930,
+        "failed_attempts_charged": 4,
+        "mechanical_succession_verified": true,
+        "algorithmic_change_verified": true,
+        "paired_tasks": [
+          {
+            "task_id": "ho_01_min_u64_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 127,
+            "successor_metric": 99,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_02_smoke_add_u64_wasm",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 127,
+            "successor_metric": 99,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_03_search_argmin_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 106,
+            "successor_metric": 87,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_04_funded_ledger_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 104,
+            "successor_metric": 87,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_05_finite_dist_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 127,
+            "successor_metric": 99,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_06_keyed_running_sum_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 106,
+            "successor_metric": 87,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_07_bytes_filter_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 106,
+            "successor_metric": 87,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_08_bounded_tree_fold_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 106,
+            "successor_metric": 87,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_09_map_256_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 110,
+            "successor_metric": 89,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_10_seats_bitset_rv64",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 104,
+            "successor_metric": 87,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_11_dot_product_wasm",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 106,
+            "successor_metric": 87,
+            "lower_is_better": true
+          },
+          {
+            "task_id": "ho_12_neg_forbidden_float",
+            "metric_unit": "search_compute_units",
+            "incumbent_metric": 10,
+            "successor_metric": 10,
+            "lower_is_better": true
+          }
+        ]
+      }
+    ]
+  },
+  "payload_sha256": "61e2e56f0bd301c5d282088a2136c34c68ce8d3d1325acbb1066da566ab6521e"
+}
