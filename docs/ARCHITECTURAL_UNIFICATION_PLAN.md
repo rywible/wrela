@@ -758,9 +758,9 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-L1, AU-R1. **Owners:** scoped finite decision theory, utility proofs and independent enumeration oracle.
 
-- [ ] First prove local dominance for an equivalent compiler pass or checker with a strictly lower cost bound. Separately prove payback with a specified transition cost and workload. Neither is a general switch theorem. No release depends on this package; a proof-only policy stays unavailable until its particular judgment qualifies.
-- [ ] Implement contract H's comparison for a bounded search language with nontrivial successor opportunities and exact costs. Bind reward, task law, observation budget, current state and remaining horizon. Prove both branches using the incumbent chain and connect the result to an executable precondition check. Keep domain-specific utility outside the foundation.
-- [ ] **Live:** check the entire frozen small state space against an independent enumerator. Require wins, losses, ties retaining the incumbent, a counterexample to greedy switching and a switch refused after its horizon expires. Reject omitted verification cost, altered reward and a baseline forced to stop searching. Report decision cost and scope.
+- [x] First prove local dominance for an equivalent compiler pass or checker with a strictly lower cost bound. Separately prove payback with a specified transition cost and workload. Neither is a general switch theorem. No release depends on this package; a proof-only policy stays unavailable until its particular judgment qualifies.
+- [x] Implement contract H's comparison for a bounded search language with nontrivial successor opportunities and exact costs. Bind reward, task law, observation budget, current state and remaining horizon. Prove both branches using the incumbent chain and connect the result to an executable precondition check. Keep domain-specific utility outside the foundation.
+- [x] **Live:** check the entire frozen small state space against an independent enumerator. Require wins, losses, ties retaining the incumbent, a counterexample to greedy switching and a switch refused after its horizon expires. Reject omitted verification cost, altered reward and a baseline forced to stop searching. Report decision cost and scope.
 
 ### AU-L3 · Search over the search procedure
 
