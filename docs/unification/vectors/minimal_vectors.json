@@ -73,10 +73,10 @@
     {
       "id": "vec_direct_submit_tampered_binary_rejected",
       "status": "g4_live_covered",
-      "description": "Altering 1 byte of prog.bin while submitting the original Solution.lean MUST fail closed with zero .cas/ writes.",
+      "description": "Altering byte 3 of prog.bin (preserving valid 32-bit RV64IM encoding: addi a0, a1, 0 -> addi a0, a1, 16) while submitting the original Solution.lean MUST pass elf.rs decoding and fail closed at the 6-kernel comparator with zero .cas/ writes.",
       "inputs": {
         "spec": "cas_seed/canonical/min_u64/spec.wrela",
-        "binary_mutation": "flip_bit_0_of_cas_seed/canonical/min_u64/prog.bin",
+        "binary_mutation": "xor_byte_3_with_0x01_preserving_rv64im_encoding_of_cas_seed/canonical/min_u64/prog.bin",
         "solution_lean": "cas_seed/canonical/min_u64/Solution.lean"
       },
       "expected": {
@@ -91,7 +91,7 @@
       "id": "vec_secret_auction_projection",
       "status": "g4_live_covered",
       "spec_path": "specs/machines/secret_auction.wrela",
-      "behavior_id": "4cda75fc264f0e41c46cc0730749318a66f40385eb17bc635ef2b3f781b12da9",
+      "behavior_id": "46c8873a0137dbb4c275f67c1f3727b63744def2053ae79b2d2d14e192cffecd",
       "public_durable_fields": ["status", "winner_id", "clearing_price", "bid_count"],
       "private_secret_fields": ["bid0", "bid1", "bid2", "bid3"],
       "authorized_releases": [
@@ -99,7 +99,7 @@
         { "name": "price_on_close", "handler": "close", "condition": "old(status) == 1", "revealed": "next(clearing_price)" }
       ],
       "isolation_invariants": [
-        "Secret state words live strictly in 0600 isolated <state_file>.secret (SECRET_STATE_BASE).",
+        "Secret state words live strictly in 0600 isolated <state_file>.secret_state (SECRET_STATE_BASE).",
         "Public checkpoint JSON, TCP replies, --out-log, telemetry, and sidecar frames MUST contain 0 secret canary bytes.",
         "Losing bids (e.g. bid0=100 when bid1=250 wins) remain hidden even after close()."
       ],
@@ -200,9 +200,10 @@
       "status": "g4_live_covered",
       "category": "admission_binary_proof_mismatch",
       "expected_first_rejection_boundary": "admission",
-      "fixture": "cas_seed/canonical/min_u64/prog.bin (1-byte flip)",
+      "fixture": "cas_seed/canonical/min_u64/prog.bin (byte 3 XOR 0x01 preserving valid 32-bit RV64IM instruction encoding)",
       "command_kind": "wrela admit",
-      "expected_diagnostic_tokens": ["reject", "fail", "mismatch", "error", "kernel"]
+      "expected_diagnostic_tokens": ["comparator rejected", "candidate_words_exact", "compare_statements", "do not match"],
+      "forbidden_diagnostic_tokens": ["16-bit RVC", "invalid RV64IM binary"]
     },
     {
       "id": "fail_admission_refuted_spec",
@@ -236,18 +237,19 @@
       "status": "g4_live_covered",
       "category": "activation_host_feature_missing",
       "expected_first_rejection_boundary": "activation",
-      "fixture": "wrela select --target wasm_simd128 --no-simd128",
+      "fixture": "admitted cas_seed/targets/wasm/simd_workloads/dot_product_u16_simd.wasm (specs/targets/wasm/dot_product_u16_simd.wrela): positive select with simd128 succeeds first, then wrela select --target wasm_simd128 --no-simd128 (and --supported-features '') fails closed on missing simd128 feature",
       "command_kind": "wrela select",
-      "expected_diagnostic_tokens": ["simd128", "incompatible", "reject", "no compatible", "not found"]
+      "expected_diagnostic_tokens": ["missing required engine feature", "not in host supported_features", "MissingIsaFeature"],
+      "forbidden_diagnostic_tokens": ["TargetMismatch", "target mismatch"]
     },
     {
       "id": "fail_interaction_capability_denied",
       "status": "g4_live_covered",
       "category": "interaction_capability_violation",
       "expected_first_rejection_boundary": "interaction",
-      "fixture": "runtime/wrela-serve-core/tests/serve_core_tests.rs::serve_core_standalone_binary_tcp_and_capability_denial_work_end_to_end",
-      "command_kind": "wrela-serve-core",
-      "expected_diagnostic_tokens": ["CapabilityDenied", "allowed_effects"]
+      "fixture": "live wrela serve on admitted specs/machines/funded_ledger.wrela with empty allowed_effects: [] capability manifest (plus runtime/wrela-serve-core/tests/serve_core_tests.rs::serve_core_standalone_binary_tcp_and_capability_denial_work_end_to_end)",
+      "command_kind": "wrela serve / wrela-serve-core",
+      "expected_diagnostic_tokens": ["capability_denied", "CapabilityDenied", "allowed_effects"]
     },
     {
       "id": "fail_recovery_missing_head_orphan_receipt",

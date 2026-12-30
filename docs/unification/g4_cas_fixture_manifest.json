@@ -2,10 +2,24 @@
   "schema_version": "wrela.au.g4_cas_fixture_manifest.v1",
   "release_gate": "G4",
   "builder_script": "scripts/au_build_g4_cas_fixture.py",
+  "fixture_purpose": "Reproducible clean-store admission, selection, GC, and crash/corruption recovery fixture (clean-break steering f24b24e; no legacy G4-to-F2/F5 store migration required).",
+  "receipt_kind_coverage": {
+    "populated_in_fixture": [
+      "adapter_admission",
+      "app_admission",
+      "prooflib_admission",
+      "refutation_admission",
+      "spec_stdlib_admission"
+    ],
+    "tracked_separately": {
+      "checker_admission": "Tracked separately under AU-T3 (Stage-2 bootstrap checker K1.bin provenance chain).",
+      "compiler_admission": "Tracked separately under AU-T3 (Stage-2 bootstrap self-hosted compiler C.bin provenance chain)."
+    }
+  },
   "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
   "records": {
     "spec_stdlib": {
-      "receipt_id": "d3ba7d884be69bbf4f44e331381503996cbed217d9b5499c770e9a40822c4e7a",
+      "receipt_id": "2cf218382fee04ffaedb571484250ba4108f46bf48c1072383a1ed5453002b3a",
       "package_count": 6,
       "resolved_closure_count": 3,
       "closure_semantic_digest": "0b36d82f1a38efce00e8c6b964ff1a0dee4a10d8f5e8c37dd265a87606b5dfcb"
@@ -112,6 +126,20 @@
         "kernels_total": 6
       },
       {
+        "receipt_id": "68f69e642feb0828bdb61a5bb94e85353ffce4fbe74aa330532e905ad8b1adcd",
+        "kind": "app_admission",
+        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
+        "deploy_id": "d45019e251a631b9c2d5e2d3f4ecf50210d961a9429d1dc515d48cb8e4446ecc",
+        "isa_profile": "rv64im",
+        "memory_mode": "private",
+        "artifact_sha256": "39dd378fd04dabb9deac4afdf3d661d7e83d76f728b4ffbf90590e2c2848225b",
+        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
+        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
+        "sandboxed": true,
+        "kernels_ok": 6,
+        "kernels_total": 6
+      },
+      {
         "receipt_id": "11ff3347247e2353ba0f6917f54982685639f5921680696232b979037c92512d",
         "kind": "app_admission",
         "behavior_id": "1298714788631e04c981198f5a8ba5b5256a3118077ff6196712350c5d1d12de",
@@ -133,20 +161,6 @@
         "isa_profile": "rv64im",
         "memory_mode": "private",
         "artifact_sha256": "62ad8689b4f5c8777e962f0a4eb3f35ad35d71b2f25d9be52bd052c30e1ab549",
-        "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
-        "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
-        "sandboxed": true,
-        "kernels_ok": 6,
-        "kernels_total": 6
-      },
-      {
-        "receipt_id": "68f69e642feb0828bdb61a5bb94e85353ffce4fbe74aa330532e905ad8b1adcd",
-        "kind": "app_admission",
-        "behavior_id": "0e60593575629b9332c97ef29154957c3f9064505ebc05348020244a68201df0",
-        "deploy_id": "d45019e251a631b9c2d5e2d3f4ecf50210d961a9429d1dc515d48cb8e4446ecc",
-        "isa_profile": "rv64im",
-        "memory_mode": "private",
-        "artifact_sha256": "39dd378fd04dabb9deac4afdf3d661d7e83d76f728b4ffbf90590e2c2848225b",
         "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
         "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
         "sandboxed": true,
@@ -196,13 +210,13 @@
         "kernels_total": 6
       },
       {
-        "receipt_id": "d3ba7d884be69bbf4f44e331381503996cbed217d9b5499c770e9a40822c4e7a",
+        "receipt_id": "2cf218382fee04ffaedb571484250ba4108f46bf48c1072383a1ed5453002b3a",
         "kind": "spec_stdlib_admission",
         "behavior_id": null,
         "deploy_id": null,
         "isa_profile": "",
         "memory_mode": "private",
-        "artifact_sha256": "4a0179a3192ba735944f97a231d7720d26a66acb93a7cbedc13f2b5acbb3a60c",
+        "artifact_sha256": "ea6dac34a3c307672fb01e671e01a2165b34bd220fadc65a48a4616b66bc686a",
         "core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
         "target_cone_id": "2875d2905c6e05f35df6490bac3da1cb450d6d09546a9b6a254fb7c30c460370",
         "sandboxed": false,
@@ -212,13 +226,13 @@
     ]
   },
   "timings_seconds": {
-    "stdlib_install_s": 0.097,
-    "prooflib_wrelair_s": 4.377,
-    "admit_rv64_min_u64_s": 16.401,
-    "admit_rv64_seats_s": 22.522,
-    "admit_wasm_add_u64_s": 20.169,
-    "admit_rv64_add_u64_s": 16.09,
-    "admit_wasm_adapter_s": 9.488,
-    "refute_rle_impossible_s": 11.495
+    "stdlib_install_s": 0.098,
+    "prooflib_wrelair_s": 4.425,
+    "admit_rv64_min_u64_s": 16.061,
+    "admit_rv64_seats_s": 22.73,
+    "admit_wasm_add_u64_s": 19.564,
+    "admit_rv64_add_u64_s": 16.967,
+    "admit_wasm_adapter_s": 10.418,
+    "refute_rle_impossible_s": 12.784
   }
 }

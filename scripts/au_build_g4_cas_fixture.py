@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Reproducible Populated G4 `.cas/` Fixture Builder & Interrupted-Restore Test (AU-00).
+"""Reproducible Clean-Store G4 `.cas/` Fixture Builder & Crash/Corruption Recovery Test (AU-00).
 
-Materializes a genuine, diverse, populated G4 `.cas/` store on demand using real
-G4 `wrela` and `wrela-admit` binaries (for `AU-E4` and `AU-X6` G4->F2/F5 upgrade tests)
-WITHOUT ever committing `.cas/` to Git.
+Materializes a genuine, diverse, populated clean-store G4 `.cas/` fixture on demand
+using real G4 `wrela` and `wrela-admit` binaries to exercise clean-store admission,
+multi-target selection, GC, and crash/corruption recovery WITHOUT ever committing `.cas/`
+to Git (under clean-break steering `f24b24e`, `AU-E4` was dropped and no legacy G4-to-F2/F5
+store migration shims are required).
 
-Populated G4 records included:
+Populated G4 `ReceiptKind` records included (5 of 7):
   1. `spec_stdlib_admission`  — Curated 6-package `stdlib/` (`wrela stdlib install` + `resolve`)
   2. `prooflib_admission`     — 6/6 sandboxed `WrelaIR` module (`wrela-admit install-prooflib`)
   3. `app_admission` (RV64)   — `min_u64` (`cas_seed/canonical/min_u64/`, promoted)
@@ -14,17 +16,21 @@ Populated G4 records included:
   6. `adapter_admission`      — `frame_adapter.wasm` (`wasm_frame_adapter`)
   7. `refutation_admission`   — `rle_impossible_1024_512` (`wrela-admit refute` + live binary admit rejection)
 
+Stage-2 bootstrap `ReceiptKind` records (`checker_admission`, `compiler_admission`) are
+tracked separately under `AU-T3` (Stage-2 bootstrap provenance chain).
+
 Modes:
-  --out-cas <dir>             Materialize the populated G4 `.cas/` fixture into `<dir>`.
+  --out-cas <dir>             Materialize the populated clean-store `.cas/` fixture into `<dir>`.
   --write-manifest            Write deterministic manifest to `docs/unification/g4_cas_fixture_manifest.json`.
   --verify                    Materialize into an isolated temp directory, check all records,
                               `wrela ls`/`select`/`gc`, pure-verified layout, and compare deterministic
                               digests against `docs/unification/g4_cas_fixture_manifest.json`.
-  --test-interrupted-restore  Simulate crash/interruption during restore/copy of the G4 store:
-                              (1) corrupted/truncated object -> fail-closed `CorruptObject` + clean recovery
-                              (2) truncated/corrupted `ChecksummedHead` -> fail-closed `CorruptHead` + clean recovery
+  --test-interrupted-restore  Simulate crash/interruption faults on the clean `.cas/` store:
+                              (1) corrupted/truncated object -> fail-closed `CorruptObject` + clean atomic recovery
+                              (2) truncated/corrupted `ChecksummedHead` -> fail-closed `CorruptHead` + clean atomic recovery
                               (3) missing head (orphan verified receipt) -> fail-closed `RecoveryRequired` + `wrela recover`
-                              (4) partial external staging left outside `.cas/` -> zero corrupted roots in `.cas/`
+                              (4) interrupted write leaving truncated `.cas/receipts/<id>.json` AND stray `.tmp`
+                                  files inside `.cas/` -> fail-closed `wrela gc`/`wrela select`/layout audit + clean atomic recovery
 """
 
 from __future__ import annotations
@@ -549,6 +555,20 @@ def build_populated_g4_cas(
         "schema_version": "wrela.au.g4_cas_fixture_manifest.v1",
         "release_gate": "G4",
         "builder_script": "scripts/au_build_g4_cas_fixture.py",
+        "fixture_purpose": "Reproducible clean-store admission, selection, GC, and crash/corruption recovery fixture (clean-break steering f24b24e; no legacy G4-to-F2/F5 store migration required).",
+        "receipt_kind_coverage": {
+            "populated_in_fixture": [
+                "adapter_admission",
+                "app_admission",
+                "prooflib_admission",
+                "refutation_admission",
+                "spec_stdlib_admission",
+            ],
+            "tracked_separately": {
+                "checker_admission": "Tracked separately under AU-T3 (Stage-2 bootstrap checker K1.bin provenance chain).",
+                "compiler_admission": "Tracked separately under AU-T3 (Stage-2 bootstrap self-hosted compiler C.bin provenance chain).",
+            },
+        },
         "core_kernel_id": min_j["core_kernel_id"],
         "records": records,
         "layout": layout,
@@ -673,25 +693,80 @@ def run_interrupted_restore_tests(repo_root: Path, golden_cas: Path, manifest: D
             }
         )
 
-        # Case 4: Interrupted external temp staging outside `.cas/` leaves zero stray entries or corrupted roots in `.cas/`
-        ext_stage = td_p / "external_restore_staging_partial"
-        ext_stage.mkdir()
-        (ext_stage / "partial_object.tmp").write_bytes(b"incomplete-restore-stream")
-        cas4 = td_p / "cas_clean_isolated"
+        # Case 4: Real interrupted-write corruption boundary inside `.cas/`:
+        #         Inject a truncated `.cas/receipts/<id>.json` AND stray `.tmp` files inside `.cas/`,
+        #         verify `wrela gc`, `wrela select`, and pure-verified layout audit fail closed
+        #         (detecting corrupt receipt & stray `.tmp` artifact; refusing selection),
+        #         then verify clean atomic restore recovers the verified store with zero partial roots!
+        cas4 = td_p / "cas_interrupted_write_receipt_and_tmp"
         shutil.copytree(golden_cas, cas4)
-        # Verify external staging crash did not touch `.cas/` and cleanup removes staging cleanly
+        rec_p = cas4 / "receipts" / f"{min_rid}.json"
+        orig_rec = rec_p.read_bytes()
+        rec_p.write_bytes(orig_rec[:24])  # truncated mid-JSON receipt write
+        stray_top_tmp = cas4 / "interrupted_write.tmp"
+        stray_top_tmp.write_bytes(b"incomplete-interrupted-cas-write")
+        stray_rec_tmp = cas4 / "receipts" / f"{min_rid}.json.9999.tmp"
+        stray_rec_tmp.write_bytes(orig_rec[:32])
+
+        diag_rec_gc = _run_expect_fail(
+            [str(wrela), "gc", "--cas", str(cas4), "--root", str(repo_root)],
+            repo_root,
+            "interrupted_write_corrupt_receipt_gc",
+            ["corrupt", "receipt", "json", "unterminated", "malformed", "parse", "mismatch"],
+        )
+        diag_rec_sel = _run_expect_fail(
+            [str(wrela), "select", "--behavior", min_bid, "--target", "rv64im", "--cas", str(cas4), "--root", str(repo_root)],
+            repo_root,
+            "interrupted_write_corrupt_receipt_select",
+            ["corrupt", "receipt", "json", "unterminated", "malformed", "parse", "mismatch"],
+        )
+        stray_layout_diag = None
+        try:
+            audit_pure_verified_cas_layout(cas4)
+        except AssertionError as exc:
+            stray_layout_diag = str(exc)
+        if stray_layout_diag is None or "interrupted_write.tmp" not in stray_layout_diag:
+            raise AssertionError(
+                f"pure-verified CAS layout audit failed to reject stray .tmp file: {stray_layout_diag}"
+            )
+
+        # Clean atomic restore from intact verified receipt + remove stray interrupted `.tmp` artifacts
+        tmp_rec_stage = td_p / "stage_receipt_restore.tmp"
+        tmp_rec_stage.write_bytes(orig_rec)
+        os.replace(tmp_rec_stage, rec_p)
+        stray_top_tmp.unlink()
+        stray_rec_tmp.unlink()
+
+        sel_rec = _run_json(
+            [str(wrela), "select", "--behavior", min_bid, "--target", "rv64im", "--cas", str(cas4), "--root", str(repo_root), "--json"],
+            repo_root,
+            "cas4 select after recovery",
+        )[0]
+        if sel_rec["selected"]["receipt_id"] != min_rid:
+            raise AssertionError(f"cas4 select after recovery returned wrong receipt: {sel_rec}")
+        _run_json([str(wrela), "ls", "--cas", str(cas4), "--root", str(repo_root), "--json"], repo_root, "cas4 ls after recovery")
+        _run_json([str(wrela), "gc", "--cas", str(cas4), "--root", str(repo_root), "--json"], repo_root, "cas4 gc after recovery")
         layout4 = audit_pure_verified_cas_layout(cas4)
-        shutil.rmtree(ext_stage)
-        if ext_stage.exists():
-            raise AssertionError("failed to clean up external staging dir")
-        _run_json([str(wrela), "gc", "--cas", str(cas4), "--root", str(repo_root), "--json"], repo_root, "cas4 gc")
+        stray_tmps_left = [p.name for p in cas4.rglob("*.tmp")]
+        if stray_tmps_left:
+            raise AssertionError(f"stray .tmp files remained after recovery: {stray_tmps_left}")
         cases.append(
             {
-                "case": "interrupted_external_staging_zero_cas_pollution",
-                "cas_top_level": layout4["top_level_entries"],
+                "case": "truncated_receipt_and_stray_tmp_during_interrupted_write",
+                "fail_closed_gc": diag_rec_gc.replace(str(td_p), "<tmp>"),
+                "fail_closed_select": diag_rec_sel.replace(str(td_p), "<tmp>"),
+                "stray_tmp_detected": stray_layout_diag,
+                "cas_top_level_after_recovery": layout4["top_level_entries"],
+                "zero_partial_roots_verified": True,
                 "clean_recovery_verified": True,
             }
         )
+
+    # Normalize temp paths in all case diagnostics so callers never leak /tmp/... random suffixes
+    for c in cases:
+        for k in ("fail_closed_gc", "fail_closed_inspect", "fail_closed_ls", "fail_closed_select"):
+            if k in c and isinstance(c[k], str):
+                c[k] = c[k].replace(str(td_p), "<tmp>")
 
     return {
         "ok": True,

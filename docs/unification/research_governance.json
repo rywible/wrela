@@ -6,7 +6,7 @@
     "f5_gate_package": "AU-X6",
     "f5_research_dependency_count": 0,
     "verified_by": "scripts/au_dag_check.py (f5_zero_research_dependency) and scripts/au_verify_f0.py (--research-disabled)",
-    "statement": "Foundation gates F0 through F5 (29 packages) qualify completely with mining, automatic synthesis, proof distillation, RSI, and Hub absent/disabled. A negative research experiment NEVER blocks F5 or production serving."
+    "statement": "Foundation gates F0 through F5 (28 packages) qualify completely with mining, automatic synthesis, proof distillation, RSI, and Hub absent/disabled. A negative research experiment NEVER blocks F5 or production serving."
   },
   "protected_capacity_split": {
     "unit": "engineering_capacity_percent",

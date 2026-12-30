@@ -184,7 +184,7 @@
         "tcb/wrela-admit/src/evidence/**",
         "tooling/wrela-policy/src/evidence_index/**"
       ],
-      "handed_interface": "Canonical graph records, structural realization IDs, bounded closure validator, decomposed admission obligations, and journaled G4 store upgrade."
+      "handed_interface": "Canonical graph records, structural realization IDs, bounded closure validator, decomposed admission obligations, and clean crash-safe F2 store commits."
     },
     "A": {
       "name": "Suppliers and Residual Trust",
@@ -460,14 +460,6 @@
       "suite": "au-evidence",
       "write_surface": ["tcb/wrela-admit/src/evidence/obligations.rs", "cas_seed/evidence/e3/**"],
       "sibling_lock": "E3 owns obligation builders & dual-derivation proofs; disjoint from E2."
-    },
-    "AU-E4": {
-      "track": "E",
-      "owner": "evidence_migration_owner",
-      "gate": null,
-      "suite": "au-evidence",
-      "write_surface": ["tooling/wrela-cli/src/migrate_store.rs", "tcb/wrela-admit/src/evidence/commit.rs", "cas_seed/evidence/e4/**"],
-      "sibling_lock": "Owns Tier 2A upgrade journal and Tier 0A verified commit."
     },
     "AU-A1": {
       "track": "A",
@@ -803,7 +795,7 @@
       "gate": "F2",
       "suite": "au-integration",
       "write_surface": ["tcb/wrela-admit/src/main.rs", "tooling/wrela-cli/src/main.rs", "verify.sh", ".audit/architectural-unification/au-x2.json"],
-      "sibling_lock": "F2 shared cutover with E; owns offline export and direct proposal interface independently of O1."
+      "sibling_lock": "F2 shared cutover with E1-E3 (AU-E4 dropped under clean-break steering); owns clean F2 store switch, crash-safe root commits, offline export, and direct proposal interface independently of O1."
     },
     "AU-X3": {
       "track": "X",

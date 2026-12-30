@@ -37,7 +37,7 @@
     "tier_1_durable_formats_count": 7,
     "tier_1_runner_states_count": 22,
     "tier_1_normal_edges_count": 14,
-    "tier_1_recovery_edges_count": 21,
+    "tier_1_recovery_edges_count": 22,
     "tier_1_discovered_test_count": 73
   },
   "tier_0a": {
@@ -3550,7 +3550,9 @@
             "wrela_admit::json::JsonValue",
             "wrela_admit::sha256::Digest"
           ],
-          "recovery_fns": []
+          "recovery_fns": [
+            "restart_and_recover"
+          ]
         },
         {
           "rel_path": "runtime/wrela-serve-core/src/secret.rs",
@@ -3737,13 +3739,14 @@
       "runtime/wrela-serve-core/src/checkpoint.rs::recover_interrupted_replacement_locked",
       "runtime/wrela-serve-core/src/lib.rs::rollback_staged_wal",
       "runtime/wrela-serve-core/src/resident.rs::recover_compaction_locked",
-      "runtime/wrela-serve-core/src/resident.rs::recover_resident_store"
+      "runtime/wrela-serve-core/src/resident.rs::recover_resident_store",
+      "runtime/wrela-serve-core/src/resident_runner.rs::restart_and_recover"
     ],
     "runner_state_transition_table": {
       "runner_state_count": 22,
       "normal_edge_count": 14,
-      "recovery_edge_count": 21,
-      "total_edge_count": 35,
+      "recovery_edge_count": 22,
+      "total_edge_count": 36,
       "tracked_enums": [
         "runtime/wrela-serve-core/src/checkpoint.rs::ReplacementPhase",
         "runtime/wrela-serve-core/src/checkpoint.rs::SwapCrashPoint",
@@ -4217,6 +4220,22 @@
           ]
         },
         {
+          "edge_id": "T_RESIDENT_RESTART_AND_RECOVER",
+          "subsystem": "resident",
+          "kind": "recovery",
+          "from_state": "S_COMPACT_CLEAN",
+          "trigger": "abrupt guest crash or process restart invokes explicit restart_and_recover() to reopen store, replay WAL, and rehydrate guest",
+          "to_state": "S_COMPACT_CLEAN",
+          "enum_binding": null,
+          "fn_binding": "runtime/wrela-serve-core/src/resident_runner.rs::restart_and_recover",
+          "invariant": "Kills crashed guest, recovers snapshot + delta WAL + pending outbox idempotently, re-establishes canonical state and 0600 secret canary; refuses silent unhydrated respawn.",
+          "covering_tests": [
+            "live_restart_before_after_durable_cuts_and_outbox_idempotency_both_targets",
+            "regression_no_silent_unhydrated_respawn_and_kill_on_append_failure",
+            "live_full_copy_vs_resident_incremental_parity_and_metrics_both_targets"
+          ]
+        },
+        {
           "edge_id": "T_CLOCK_STALLED",
           "subsystem": "clock",
           "kind": "normal",
@@ -4557,7 +4576,7 @@
       },
       {
         "id": "d1_secret_state",
-        "path_pattern": "<state_file>.secret",
+        "path_pattern": "<state_file>.secret_state",
         "mode": "0600 isolated file",
         "format": "OpaqueSecretBlob (never emitted in TCP/logs/telemetry/checkpoints)"
       },
@@ -4656,7 +4675,7 @@
             "tcb/wrela-admit/src/cas/records.rs",
             "tcb/wrela-admit/src/comparator/inspect.rs"
           ],
-          "action": "Move reverse indexing, MAP-Elites archive management, candidate selection ranking, and migration scheduling strictly to Tier 2A (wrela-policy / wrela-cli); unify duplicated per-target Lean export inspection across RV64/Wasm/SIMD/SharedRegions.",
+          "action": "Move reverse indexing, MAP-Elites archive management, and candidate selection ranking strictly to Tier 2A (wrela-policy / wrela-cli); remove legacy G4 monolithic receipt shims under clean-break F2; unify duplicated per-target Lean export inspection across RV64/Wasm/SIMD/SharedRegions.",
           "estimated_loc_reduction": 4500
         },
         {
@@ -4719,13 +4738,15 @@
       "rule": "Default ceiling equals exact G4 baseline (0 unbudgeted growth). Any package modifying Tier 0A/0B/1 must pass --package <AU-ID> and stay within its approved allocation or obtain an explicit budget decision."
     },
     "program_f5_containment_ceilings": {
-      "tier_0a_rust_non_test_loc_max": 29819,
-      "tier_0a_rust_net_allocated_delta": 1630,
+      "tier_0a_rust_non_test_loc_max": 29469,
+      "tier_0a_rust_net_allocated_delta": 1280,
       "tier_0a_lean_non_thm_defs_max": 1816,
       "tier_0a_lean_net_allocated_defs_delta": 265,
       "tier_0a_lean_theorems_max": 2142,
       "tier_0b_lean_non_thm_defs_max": 2922,
       "tier_0b_lean_net_allocated_defs_delta": 725,
+      "tier_0b_lean_theorems_max": 3236,
+      "tier_0b_lean_net_allocated_theorems_delta": 1070,
       "tier_1_rust_non_test_loc_max": 22572,
       "tier_1_rust_net_allocated_delta": 2000,
       "note": "Hard upper containment ceilings across all Foundation + optional L2 packages before post-F5 reduction phases."
@@ -4737,6 +4758,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "F0 baseline gate is strictly read-only on Tier 0A, Tier 0B, and Tier 1."
@@ -4749,6 +4771,7 @@
         "tier_0a_lean_non_thm_defs_delta": 45,
         "tier_0a_lean_theorems_delta": 90,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Factor contract-derived refinement judgment and observation-map composition in WrelaCore/Refinement/."
@@ -4762,6 +4785,7 @@
         "tier_0a_lean_non_thm_defs_delta": 40,
         "tier_0a_lean_theorems_delta": 80,
         "tier_0b_lean_non_thm_defs_delta": 80,
+        "tier_0b_lean_theorems_delta": 120,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Generic histories/progress in core; bounded register linearizability scoped in Tier 0B WrelaTargets/Domains/Linearizability.lean."
@@ -4774,6 +4798,7 @@
         "tier_0a_lean_non_thm_defs_delta": 45,
         "tier_0a_lean_theorems_delta": 95,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Paired-run release composition and conditional finite-measure pushforward/coupling laws."
@@ -4787,6 +4812,7 @@
         "tier_0a_lean_non_thm_defs_delta": -30,
         "tier_0a_lean_theorems_delta": 40,
         "tier_0b_lean_non_thm_defs_delta": 60,
+        "tier_0b_lean_theorems_delta": 90,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Net reduction in Tier 0A Lean defs by moving domain-specific trusted rules into scoped Tier 0B theories or checked derivations."
@@ -4800,6 +4826,7 @@
         "tier_0a_lean_non_thm_defs_delta": 35,
         "tier_0a_lean_theorems_delta": 60,
         "tier_0b_lean_non_thm_defs_delta": 55,
+        "tier_0b_lean_theorems_delta": 80,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Cut RV64 imports from neutral core definitions and add non-register combinational stream witness in Tier 0B."
@@ -4813,6 +4840,7 @@
         "tier_0a_lean_non_thm_defs_delta": 25,
         "tier_0a_lean_theorems_delta": 80,
         "tier_0b_lean_non_thm_defs_delta": 40,
+        "tier_0b_lean_theorems_delta": 80,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Wire RV64 and Wasm instance correspondence proofs reusing the single RV64 decoder."
@@ -4825,6 +4853,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Bind Stage-2 bootstrap checker receipt provenance to consuming source evidence in Tier 0A."
@@ -4837,9 +4866,10 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
-        "rationale": "Versioned canonical Contract/Realization/Claim/Evidence/Root records and strict bounded codecs."
+        "rationale": "One clean canonical encoding for Contract/Realization/Claim/Evidence/AdmissionRoot/Activation records and strict bounded codecs (no legacy G4 dual-version shims)."
       },
       "AU-E2": {
         "tiers_touched": [
@@ -4849,6 +4879,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Bounded read-only forward dependency closure validator in Tier 0A; reverse index strictly in Tier 2A."
@@ -4862,21 +4893,10 @@
         "tier_0a_lean_non_thm_defs_delta": 30,
         "tier_0a_lean_theorems_delta": 60,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Decomposed admission obligations (source/program/refinement/cost/deploy/plan) sharing identical realization bytes."
-      },
-      "AU-E4": {
-        "tiers_touched": [
-          "tier_0a_rust"
-        ],
-        "tier_0a_rust_non_test_loc_delta": 350,
-        "tier_0a_lean_non_thm_defs_delta": 0,
-        "tier_0a_lean_theorems_delta": 0,
-        "tier_0b_lean_non_thm_defs_delta": 0,
-        "tier_1_rust_non_test_loc_delta": 0,
-        "new_tier_1_recovery_edges": 0,
-        "rationale": "Minimal Tier 0A verified atomic root commit operation; upgrade journal and scheduling live in Tier 2A."
       },
       "AU-A1": {
         "tiers_touched": [
@@ -4886,6 +4906,7 @@
         "tier_0a_lean_non_thm_defs_delta": 35,
         "tier_0a_lean_theorems_delta": 45,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Canonical port obligation descriptors and observation projections."
@@ -4898,9 +4919,21 @@
         "tier_0a_lean_non_thm_defs_delta": 30,
         "tier_0a_lean_theorems_delta": 75,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Assume-guarantee supplier discharge, non-circularity, and deterministic residual set laws."
+      },
+      "AU-A3": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A only (`wrela explain` and residual policy inputs in wrela-cli / wrela-policy)."
       },
       "AU-I1": {
         "tiers_touched": [
@@ -4911,6 +4944,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 65,
+        "tier_0b_lean_theorems_delta": 90,
         "tier_1_rust_non_test_loc_delta": 350,
         "new_tier_1_recovery_edges": 2,
         "rationale": "Closed interaction profile registry (4 profiles) and Observe->Transition->Commit->Interact mixed-decision check."
@@ -4923,6 +4957,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 250,
         "new_tier_1_recovery_edges": 2,
         "rationale": "Route existing G4 durable outbox and resident delta commit through durable interaction profile."
@@ -4936,6 +4971,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 40,
+        "tier_0b_lean_theorems_delta": 60,
         "tier_1_rust_non_test_loc_delta": 450,
         "new_tier_1_recovery_edges": 2,
         "rationale": "Supersedable public frame generation and nonblocking best-effort sample sink with explicit drop counters."
@@ -4949,6 +4985,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 45,
+        "tier_0b_lean_theorems_delta": 60,
         "tier_1_rust_non_test_loc_delta": 350,
         "new_tier_1_recovery_edges": 2,
         "rationale": "Expiring leased command profile with authoritative epoch/deadline validation; receiver lives in Tier 2A sidecars."
@@ -4962,6 +4999,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 75,
+        "tier_0b_lean_theorems_delta": 100,
         "tier_1_rust_non_test_loc_delta": 300,
         "new_tier_1_recovery_edges": 1,
         "rationale": "Directional Replaceable(A,B,boundary) judgment and secret-free cut descriptor."
@@ -4974,6 +5012,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 90,
+        "tier_0b_lean_theorems_delta": 140,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Linear N+N export/import class composition theorem and code-only/direct transfer proofs in Tier 0B."
@@ -4986,6 +5025,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 85,
+        "tier_0b_lean_theorems_delta": 130,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Mixed-history temporal, paired-run secrecy, and conditional probability handoff theorems in Tier 0B."
@@ -4999,6 +5039,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 400,
         "new_tier_1_recovery_edges": 2,
         "rationale": "Flat size-bounded activation record check in Tier 1 (no graph traversal) and handoff challenge binding in Tier 0A."
@@ -5011,9 +5052,153 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 650,
         "new_tier_1_recovery_edges": 6,
         "rationale": "Fenced single-owner activation state machine, code-only swap, and bounded incremental catch-up recovery."
+      },
+      "AU-O1": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A/3 research only (producer job protocol in wrela-policy)."
+      },
+      "AU-O2": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A/3 research only (compatibility-aware Pareto/MAP-Elites ranking in wrela-policy)."
+      },
+      "AU-O3": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A/3 research only (O3 proof DAG wake/sleep distillation in wrela-policy / cas_seed)."
+      },
+      "AU-M1": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A research only (host compute supervisor & policy in wrela-sidecars / wrela-policy)."
+      },
+      "AU-M2": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A research only (privacy-scoped public profile sidecar in wrela-sidecars)."
+      },
+      "AU-M3": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A research only (payback allocator & stop controller in wrela-policy / wrela-sidecars)."
+      },
+      "AU-M4": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A research only (private fleet coordinator & leases in wrela-sidecars / wrela-policy)."
+      },
+      "AU-M5": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A/3 research only (two-stage mining funnel in wrela-policy / cas_seed)."
+      },
+      "AU-M6": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (integrated workload mining harness in scripts/au_mining_soak)."
+      },
+      "AU-S1": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (blinded synthesis benchmark generator in scripts/au_synthesis_eval)."
+      },
+      "AU-S2": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 3 research only (untrusted synthesis producer in cas_seed/synthesis)."
+      },
+      "AU-S3": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (blinded synthesis scorecard evaluator in scripts/au_synthesis_eval)."
+      },
+      "AU-L1": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A research only (replaceable toolchain contract map in wrela-policy / docs/unification)."
       },
       "AU-L2": {
         "tiers_touched": [
@@ -5023,9 +5208,164 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 90,
+        "tier_0b_lean_theorems_delta": 120,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Optional research finite switch-utility theory strictly isolated in Tier 0B WrelaTargets/Domains/SwitchUtility.lean (0 foundation impact)."
+      },
+      "AU-L3": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 3 research only (untrusted meta-search producer in cas_seed/recursion)."
+      },
+      "AU-L4": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 3 research only (tool mining subjects in cas_seed/recursion)."
+      },
+      "AU-L5": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A/3 research only (generation manager in wrela-policy / cas_seed/recursion)."
+      },
+      "AU-L6": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A/2B research only (transfer panel evaluator in wrela-policy / scripts/au_recursion_eval)."
+      },
+      "AU-P0": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (longitudinal computational economics dashboard)."
+      },
+      "AU-P1": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 1 synthesis scaling panel)."
+      },
+      "AU-P2": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 2 knowledge compounding panel)."
+      },
+      "AU-P3": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 3 self-search comparison panel)."
+      },
+      "AU-P4": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 4 proof economics panel)."
+      },
+      "AU-P5": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 5 replacement cost & interruption panel)."
+      },
+      "AU-P6": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 6 mining economics panel)."
+      },
+      "AU-P7": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 7 foundation scale & invalidation panel)."
+      },
+      "AU-P8": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 8 representation panel)."
+      },
+      "AU-P9": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B research only (Experiment 9 self-hosting seed generator panel)."
       },
       "AU-X1": {
         "tiers_touched": [
@@ -5036,6 +5376,7 @@
         "tier_0a_lean_non_thm_defs_delta": 10,
         "tier_0a_lean_theorems_delta": 30,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
         "rationale": "Deduplicate target challenge dispatch and enforce neutral Lean boundary at F1."
@@ -5048,9 +5389,10 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": 0,
         "new_tier_1_recovery_edges": 0,
-        "rationale": "Retire monolithic legacy selector/archive/index duplication from Tier 0A after switching consumers to validated evidence graph (F2)."
+        "rationale": "Switch cleanly to F2 evidence-graph store with crash-safe atomic root commits and remove legacy G4 monolithic receipt readers/selector/archive duplication from Tier 0A (F2; AU-E4 dropped)."
       },
       "AU-X3": {
         "tiers_touched": [
@@ -5060,6 +5402,7 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": -300,
         "new_tier_1_recovery_edges": 1,
         "rationale": "Remove obsolete single-profile dispatch and wire unified multi-profile + residual check at F3."
@@ -5072,9 +5415,65 @@
         "tier_0a_lean_non_thm_defs_delta": 0,
         "tier_0a_lean_theorems_delta": 0,
         "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
         "tier_1_rust_non_test_loc_delta": -450,
         "new_tier_1_recovery_edges": 2,
         "rationale": "Retire legacy direct head-flip and offline trace comparator helpers from Tier 1 when wiring F3+H5 fenced replacement at F4."
+      },
+      "AU-X5": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B qualification gate only (R3 offline RSI continuation evaluation)."
+      },
+      "AU-X6": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2A/2B handoff gate only (F5 Foundation handoff manifest, clean bootstrap & fresh-store verification)."
+      },
+      "AU-Y1": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B qualification gate only (R1 synthesis & knowledge qualification)."
+      },
+      "AU-Y2": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B qualification gate only (R2 24h live mining soak qualification)."
+      },
+      "AU-Y4": {
+        "tiers_touched": [],
+        "tier_0a_rust_non_test_loc_delta": 0,
+        "tier_0a_lean_non_thm_defs_delta": 0,
+        "tier_0a_lean_theorems_delta": 0,
+        "tier_0b_lean_non_thm_defs_delta": 0,
+        "tier_0b_lean_theorems_delta": 0,
+        "tier_1_rust_non_test_loc_delta": 0,
+        "new_tier_1_recovery_edges": 0,
+        "rationale": "Tier 2B qualification gate only (R4 combined causal improvement handoff)."
       }
     }
   }

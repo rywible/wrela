@@ -6,17 +6,18 @@ declarations directly from `docs/ARCHITECTURAL_UNIFICATION_PLAN.md` plus package
 ownership assignments from `docs/unification/ownership_locks.json`.
 
 Enforces:
-  1. Unique package IDs (61 packages in the AU delivery plan).
+  1. Unique package IDs (60 packages in the clean-break AU delivery plan; AU-E4 dropped).
   2. Known parent IDs (`G4` or valid `AU-*` ID).
-  3. Strict acyclicity + exact topological level computation.
-  4. Transitive gate ancestry (`F0`..`F5`, `R1`..`R4`).
-  5. Reachability of every package from `AU-X6` (F5), `AU-Y4` (R4), or optional `AU-L2`.
-  6. Zero research (`O*`, `S*`, `M*`, `L*`, `P*`, `Y*`, `X5`) dependency in transitive closure of `F5` (`AU-X6`).
-  7. Zero release (`F0`..`F5`, `R1`..`R4`) dependency on optional `AU-L2`.
-  8. Zero prerequisite path (in either direction) between `R1` (`AU-Y1`), `R2` (`AU-Y2`), and `R3` (`AU-X5`).
-  9. `R4` (`AU-Y4`) transitively includes `F5` (`AU-X6`) and all of `R1`–`R3` (`AU-Y1`, `AU-Y2`, `AU-X5`).
- 10. Every package has an assigned owner in `docs/unification/ownership_locks.json` (and no orphan owner entries).
- 11. Explicit prerequisite blocker status reporting (`--check-ready <AU-ID> --completed <...>`).
+  3. Strict acyclicity + exact topological level computation (11 levels, Level 4 count = 6).
+  4. `AU-00` (`F0`) is the SOLE direct dependent of `G4` and EVERY other package transitively depends on `AU-00` (zero F0 bypass).
+  5. Transitive gate ancestry (`F0`..`F5`, `R1`..`R4`, plus `R1 >= F2`, `R2 >= F4`, `R3 >= F2`).
+  6. Reachability of every package from `AU-X6` (F5=28), `AU-Y4` (R4=59), or optional `AU-L2`.
+  7. Zero research (`O*`, `S*`, `M*`, `L*`, `P*`, `Y*`, `X5`) dependency in transitive closure of `F5` (`AU-X6`).
+  8. Zero release (`F0`..`F5`, `R1`..`R4`) dependency on optional `AU-L2`.
+  9. Zero prerequisite path (in either direction) between `R1` (`AU-Y1`), `R2` (`AU-Y2`), and `R3` (`AU-X5`).
+ 10. `R4` (`AU-Y4`) transitively includes `F5` (`AU-X6`) and all of `R1`–`R3` (`AU-Y1`, `AU-Y2`, `AU-X5`).
+ 11. Every package has an assigned owner in `docs/unification/ownership_locks.json` (and no orphan owner entries).
+ 12. Explicit prerequisite blocker status reporting (`--check-ready <AU-ID> --completed <...>`).
 """
 
 from __future__ import annotations
@@ -55,7 +56,17 @@ GATES: Dict[str, str] = {
 FOUNDATION_GATES = ("F0", "F1", "F2", "F3", "F4", "F5")
 RESEARCH_GATES = ("R1", "R2", "R3", "R4")
 INDEPENDENT_R_GATES = ("R1", "R2", "R3")
+RESEARCH_FOUNDATION_PREREQS: Tuple[Tuple[str, str], ...] = (
+    ("R1", "F2"),
+    ("R2", "F4"),
+    ("R3", "F2"),
+)
 RELEASE_ENDPOINTS = ("AU-X6", "AU-Y4")
+DROPPED_PACKAGES = frozenset({"AU-E4"})
+EXPECTED_PACKAGE_COUNT = 60
+EXPECTED_F5_COUNT = 28
+EXPECTED_R4_COUNT = 59
+EXPECTED_LEVEL4_COUNT = 6
 
 _HEADING_RE = re.compile(r"^###\s+(AU-[A-Z0-9]+)\s+·\s+(.+?)\s*$")
 _DEPENDS_RE = re.compile(r"^\*\*Depends on:\*\*\s*([^.\n]+)\.")
@@ -166,7 +177,8 @@ def validate_dag(
     packages: Sequence[Dict[str, Any]],
     package_owners: Optional[Dict[str, Any]] = None,
     *,
-    expected_count: Optional[int] = 61,
+    expected_count: Optional[int] = EXPECTED_PACKAGE_COUNT,
+    enforce_clean_break_shape: bool = True,
 ) -> Dict[str, Any]:
     """Validate all structural, gate-isolation, reachability, and ownership invariants."""
     errors: List[Dict[str, Any]] = []
@@ -281,6 +293,48 @@ def validate_dag(
             gate_closures[gate_name] = closure
             gate_ancestry[gate_name] = sorted(closure)
 
+        # 4b. F0 sole root / zero F0 bypass invariant:
+        #     AU-00 must be the SOLE direct dependent of G4, and EVERY other package must transitively depend on AU-00.
+        if "AU-00" not in all_ids:
+            errors.append(
+                {
+                    "rule": "missing_gate_package",
+                    "gate": "F0",
+                    "package": "AU-00",
+                    "message": "gate F0 package 'AU-00' not found in DAG",
+                }
+            )
+        else:
+            if parents_map.get("AU-00") != ["G4"]:
+                errors.append(
+                    {
+                        "rule": "f0_root_declaration",
+                        "package": "AU-00",
+                        "depends_on": parents_map.get("AU-00"),
+                        "message": f"AU-00 (F0) must depend strictly on ['G4'], got {parents_map.get('AU-00')}",
+                    }
+                )
+            for pid in sorted(all_ids):
+                if pid == "AU-00":
+                    continue
+                if any(d in EXTERNAL_ROOTS for d in parents_map.get(pid, [])):
+                    errors.append(
+                        {
+                            "rule": "f0_bypass_direct_g4",
+                            "package": pid,
+                            "depends_on": parents_map.get(pid, []),
+                            "message": f"F0 bypass: package '{pid}' directly depends on external root G4 (only AU-00 may depend directly on G4)",
+                        }
+                    )
+                if "AU-00" not in _ancestors(pid, parents_map):
+                    errors.append(
+                        {
+                            "rule": "f0_bypass_missing_ancestor",
+                            "package": pid,
+                            "message": f"F0 bypass: package '{pid}' does not transitively depend on AU-00 (F0)",
+                        }
+                    )
+
         # Gate progression: F0 < F1 < F2 < F3 < F4 < F5
         for prev_g, next_g in zip(FOUNDATION_GATES, FOUNDATION_GATES[1:]):
             prev_pkg = GATES[prev_g]
@@ -291,6 +345,74 @@ def validate_dag(
                         "gate": next_g,
                         "missing_ancestor_gate": prev_g,
                         "message": f"gate {next_g} ({GATES[next_g]}) must transitively include {prev_g} ({prev_pkg})",
+                    }
+                )
+
+        # Research-to-foundation gate ancestry: R1 >= F2, R2 >= F4, R3 >= F2
+        for res_g, fnd_g in RESEARCH_FOUNDATION_PREREQS:
+            fnd_pkg = GATES[fnd_g]
+            if res_g in gate_closures and fnd_pkg not in gate_closures[res_g]:
+                errors.append(
+                    {
+                        "rule": "research_foundation_gate_ancestry",
+                        "research_gate": res_g,
+                        "research_package": GATES[res_g],
+                        "required_foundation_gate": fnd_g,
+                        "required_foundation_package": fnd_pkg,
+                        "message": f"gate {res_g} ({GATES[res_g]}) must transitively depend on {fnd_g} ({fnd_pkg})",
+                    }
+                )
+
+        # Clean-break 60-package plan invariants (AU-E4 dropped; F5=28, R4=59, L4=6)
+        present_dropped = sorted(DROPPED_PACKAGES & all_ids)
+        if present_dropped:
+            errors.append(
+                {
+                    "rule": "dropped_package_present",
+                    "packages": present_dropped,
+                    "message": f"dropped clean-break packages unexpectedly present in DAG: {present_dropped}",
+                }
+            )
+        if enforce_clean_break_shape:
+            f5_cnt = len(gate_closures.get("F5", set()))
+            if f5_cnt != EXPECTED_F5_COUNT:
+                errors.append(
+                    {
+                        "rule": "expected_f5_count",
+                        "expected": EXPECTED_F5_COUNT,
+                        "actual": f5_cnt,
+                        "message": f"expected F5 closure size {EXPECTED_F5_COUNT}, found {f5_cnt}",
+                    }
+                )
+            r4_cnt = len(gate_closures.get("R4", set()))
+            if r4_cnt != EXPECTED_R4_COUNT:
+                errors.append(
+                    {
+                        "rule": "expected_r4_count",
+                        "expected": EXPECTED_R4_COUNT,
+                        "actual": r4_cnt,
+                        "message": f"expected R4 closure size {EXPECTED_R4_COUNT}, found {r4_cnt}",
+                    }
+                )
+            opt_eps = sorted(OPTIONAL_ENDPOINTS & all_ids)
+            if opt_eps != ["AU-L2"]:
+                errors.append(
+                    {
+                        "rule": "expected_optional_endpoints",
+                        "expected": ["AU-L2"],
+                        "actual": opt_eps,
+                        "message": f"expected optional endpoints ['AU-L2'], found {opt_eps}",
+                    }
+                )
+            lvl4_cnt = len(level_buckets.get(4, []))
+            if lvl4_cnt != EXPECTED_LEVEL4_COUNT:
+                errors.append(
+                    {
+                        "rule": "expected_level4_count",
+                        "expected": EXPECTED_LEVEL4_COUNT,
+                        "actual": lvl4_cnt,
+                        "level4_packages": level_buckets.get(4, []),
+                        "message": f"expected Level 4 count {EXPECTED_LEVEL4_COUNT}, found {lvl4_cnt} ({level_buckets.get(4, [])})",
                     }
                 )
 
@@ -472,8 +594,16 @@ def run_self_test(plan_path: Path, locks_path: Path) -> Dict[str, Any]:
 
     cases: List[Dict[str, Any]] = []
 
-    def expect_failure(name: str, expected_rule: str, pkgs: List[Dict[str, Any]], owners: Dict[str, Any], *, exp_cnt: Optional[int] = None) -> None:
-        res = validate_dag(pkgs, owners, expected_count=exp_cnt)
+    def expect_failure(
+        name: str,
+        expected_rule: str,
+        pkgs: List[Dict[str, Any]],
+        owners: Dict[str, Any],
+        *,
+        exp_cnt: Optional[int] = EXPECTED_PACKAGE_COUNT,
+        strict_shape: bool = False,
+    ) -> None:
+        res = validate_dag(pkgs, owners, expected_count=exp_cnt, enforce_clean_break_shape=strict_shape)
         rules = [e["rule"] for e in res["errors"]]
         passed = (not res["ok"]) and (expected_rule in rules)
         cases.append(
@@ -490,7 +620,7 @@ def run_self_test(plan_path: Path, locks_path: Path) -> Dict[str, Any]:
     # 1. Missing owner
     owners_missing = copy.deepcopy(base_owners)
     del owners_missing["AU-R1"]
-    expect_failure("missing_owner", "missing_owner", copy.deepcopy(base_pkgs), owners_missing, exp_cnt=61)
+    expect_failure("missing_owner", "missing_owner", copy.deepcopy(base_pkgs), owners_missing)
 
     # 2. Duplicate ID
     pkgs_dup = copy.deepcopy(base_pkgs)
@@ -502,62 +632,94 @@ def run_self_test(plan_path: Path, locks_path: Path) -> Dict[str, Any]:
     for p in pkgs_unk:
         if p["id"] == "AU-R1":
             p["depends_on"].append("AU-Z99")
-    expect_failure("unknown_parent", "unknown_parent", pkgs_unk, base_owners, exp_cnt=61)
+    expect_failure("unknown_parent", "unknown_parent", pkgs_unk, base_owners)
 
     # 4. Cycle (AU-R1 -> AU-R2 -> AU-R1)
     pkgs_cyc = copy.deepcopy(base_pkgs)
     for p in pkgs_cyc:
         if p["id"] == "AU-R1":
             p["depends_on"].append("AU-R2")
-    expect_failure("cycle_r1_r2", "cycle", pkgs_cyc, base_owners, exp_cnt=61)
+    expect_failure("cycle_r1_r2", "cycle", pkgs_cyc, base_owners)
 
     # 5. Orphan / unreachable package
     pkgs_orph = copy.deepcopy(base_pkgs)
     pkgs_orph.append({"id": "AU-ORPH1", "title": "orphan", "line": 9998, "depends_on": ["AU-00"]})
     owners_orph = copy.deepcopy(base_owners)
     owners_orph["AU-ORPH1"] = {"track": "R", "owner": "orphan_owner"}
-    expect_failure("orphan_unreachable", "orphan_unreachable", pkgs_orph, owners_orph, exp_cnt=62)
+    expect_failure("orphan_unreachable", "orphan_unreachable", pkgs_orph, owners_orph, exp_cnt=EXPECTED_PACKAGE_COUNT + 1)
 
-    # 6. Illegal edge: research -> F5 (AU-X6 depends on AU-P1)
+    # 6. F0 bypass: direct G4 edge and missing AU-00 ancestor
+    pkgs_f0_direct = copy.deepcopy(base_pkgs)
+    for p in pkgs_f0_direct:
+        if p["id"] == "AU-P0":
+            p["depends_on"] = ["G4", "AU-00"]
+    expect_failure("f0_bypass_direct_g4", "f0_bypass_direct_g4", pkgs_f0_direct, base_owners)
+
+    pkgs_f0_missing = copy.deepcopy(base_pkgs)
+    for p in pkgs_f0_missing:
+        if p["id"] == "AU-P0":
+            p["depends_on"] = ["G4"]
+    expect_failure("f0_bypass_missing_ancestor", "f0_bypass_missing_ancestor", pkgs_f0_missing, base_owners)
+
+    # 7. Research-to-foundation gate ancestry: R1 >= F2, R2 >= F4, R3 >= F2
+    pkgs_r1_no_f2 = copy.deepcopy(base_pkgs)
+    for p in pkgs_r1_no_f2:
+        if p["id"] == "AU-S3":
+            p["depends_on"] = [d for d in p["depends_on"] if d != "AU-X2"]
+    expect_failure("r1_missing_f2_ancestry", "research_foundation_gate_ancestry", pkgs_r1_no_f2, base_owners)
+
+    pkgs_r2_no_f4 = copy.deepcopy(base_pkgs)
+    for p in pkgs_r2_no_f4:
+        if p["id"] == "AU-M6":
+            p["depends_on"] = [d for d in p["depends_on"] if d != "AU-X4"]
+    expect_failure("r2_missing_f4_ancestry", "research_foundation_gate_ancestry", pkgs_r2_no_f4, base_owners)
+
+    pkgs_r3_no_f2 = copy.deepcopy(base_pkgs)
+    for p in pkgs_r3_no_f2:
+        if p["id"] == "AU-L5":
+            p["depends_on"] = [d for d in p["depends_on"] if d != "AU-X2"]
+    expect_failure("r3_missing_f2_ancestry", "research_foundation_gate_ancestry", pkgs_r3_no_f2, base_owners)
+
+    # 8. Illegal edge: research -> F5 (AU-X6 depends on AU-P1)
     pkgs_res_f5 = copy.deepcopy(base_pkgs)
     for p in pkgs_res_f5:
         if p["id"] == "AU-X6":
             p["depends_on"].append("AU-P1")
-    expect_failure("illegal_edge_research_to_f5", "f5_zero_research_dependency", pkgs_res_f5, base_owners, exp_cnt=61)
+    expect_failure("illegal_edge_research_to_f5", "f5_zero_research_dependency", pkgs_res_f5, base_owners)
 
-    # 7. Illegal edge: optional AU-L2 -> release (AU-Y4 and AU-X6 depend on AU-L2)
+    # 9. Illegal edge: optional AU-L2 -> release (AU-Y4 and AU-X6 depend on AU-L2)
     pkgs_l2_rel = copy.deepcopy(base_pkgs)
     for p in pkgs_l2_rel:
         if p["id"] == "AU-Y4":
             p["depends_on"].append("AU-L2")
-    expect_failure("illegal_edge_l2_to_r4", "release_zero_l2_dependency", pkgs_l2_rel, base_owners, exp_cnt=61)
+    expect_failure("illegal_edge_l2_to_r4", "release_zero_l2_dependency", pkgs_l2_rel, base_owners)
 
     pkgs_l2_f5 = copy.deepcopy(base_pkgs)
     for p in pkgs_l2_f5:
         if p["id"] == "AU-X6":
             p["depends_on"].append("AU-L2")
-    expect_failure("illegal_edge_l2_to_f5", "release_zero_l2_dependency", pkgs_l2_f5, base_owners, exp_cnt=61)
+    expect_failure("illegal_edge_l2_to_f5", "release_zero_l2_dependency", pkgs_l2_f5, base_owners)
 
-    # 8. Illegal edges between independent R1, R2, R3
+    # 10. Illegal edges between independent R1, R2, R3
     pkgs_r1_r2 = copy.deepcopy(base_pkgs)
     for p in pkgs_r1_r2:
         if p["id"] == "AU-Y2":
             p["depends_on"].append("AU-Y1")
-    expect_failure("illegal_edge_r1_to_r2", "independent_r_gates", pkgs_r1_r2, base_owners, exp_cnt=61)
+    expect_failure("illegal_edge_r1_to_r2", "independent_r_gates", pkgs_r1_r2, base_owners)
 
     pkgs_r2_r3 = copy.deepcopy(base_pkgs)
     for p in pkgs_r2_r3:
         if p["id"] == "AU-X5":
             p["depends_on"].append("AU-Y2")
-    expect_failure("illegal_edge_r2_to_r3", "independent_r_gates", pkgs_r2_r3, base_owners, exp_cnt=61)
+    expect_failure("illegal_edge_r2_to_r3", "independent_r_gates", pkgs_r2_r3, base_owners)
 
     pkgs_r1_r3 = copy.deepcopy(base_pkgs)
     for p in pkgs_r1_r3:
         if p["id"] == "AU-X5":
             p["depends_on"].append("AU-Y1")
-    expect_failure("illegal_edge_r1_to_r3", "independent_r_gates", pkgs_r1_r3, base_owners, exp_cnt=61)
+    expect_failure("illegal_edge_r1_to_r3", "independent_r_gates", pkgs_r1_r3, base_owners)
 
-    # 10. R4 missing F5, R1, R2, or R3
+    # 11. R4 missing F5, R1, R2, or R3
     for label, drop_id in (
         ("r4_missing_f5", "AU-X6"),
         ("r4_missing_r1", "AU-Y1"),
@@ -568,7 +730,7 @@ def run_self_test(plan_path: Path, locks_path: Path) -> Dict[str, Any]:
         for p in pkgs_drop:
             if p["id"] == "AU-Y4":
                 p["depends_on"] = [d for d in p["depends_on"] if d != drop_id]
-        expect_failure(label, "r4_required_ancestors", pkgs_drop, base_owners, exp_cnt=61)
+        expect_failure(label, "r4_required_ancestors", pkgs_drop, base_owners)
 
     # 12. Unavailable prerequisite explicitly recorded as BLOCKED (and READY when satisfied)
     blocked = check_package_ready(base_pkgs, "AU-X1", {"AU-00", "AU-R1", "AU-T1"})

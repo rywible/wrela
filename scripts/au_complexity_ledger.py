@@ -27,9 +27,12 @@ Modes:
                    (a) over-budget Tier 0A Rust LOC fails with exact diagnostic
                    (b) over-budget Tier 1 Rust LOC fails with exact diagnostic
                    (c) over-budget Tier 0A Lean defs fails with exact diagnostic
-                   (d) unregistered Tier 1 recovery enum variant fails with exact diagnostic
-                   (e) unregistered Tier 1 recovery function fails with exact diagnostic
-                   (f) nonexistent covering test name fails with exact diagnostic
+                   (d) over-budget Tier 0B Lean theorems fails with exact diagnostic
+                   (e) unregistered Tier 1 recovery enum variant fails with exact diagnostic
+                   (f) unregistered Tier 1 recovery function (including restart_and_recover) fails
+                   (g) over-budget Tier 1 recovery edge count fails with exact diagnostic
+                   (h) nonexistent covering test name fails with exact diagnostic
+                   (i) all 60 AU packages have valid allocations and dropped AU-E4 is rejected
 """
 
 from __future__ import annotations
@@ -90,7 +93,7 @@ _RUST_PUB_ITEM_RE = re.compile(
 )
 _RUST_BRANCH_RE = re.compile(r"\b(?:if|while|for)\b|=>|&&|\|\||\?")
 _RUST_TEST_FN_RE = re.compile(r"#\[test\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?fn\s+([A-Za-z0-9_]+)")
-_RECOVERY_FN_RE = re.compile(r"^(?:recover|rollback)_")
+_RECOVERY_FN_RE = re.compile(r"^(?:recover|rollback|restart_and_recover)(?:_|$)")
 
 
 def _line_offsets(raw: str) -> List[int]:
@@ -288,7 +291,7 @@ def extract_tracked_tier1_enums(repo_root: Path) -> Dict[str, List[str]]:
 
 
 def extract_tier1_recovery_fns(repo_root: Path) -> List[str]:
-    """Return sorted `rel_path::fn_name` for every non-test `recover_*`/`rollback_*` fn in Tier 1."""
+    """Return sorted `rel_path::fn_name` for every non-test `recover_*`/`rollback_*`/`restart_and_recover*` fn in Tier 1."""
     found: List[str] = []
     for p in sorted((repo_root / "runtime" / "wrela-serve-core" / "src").rglob("*.rs")):
         info = analyze_rust_file(p, repo_root)
@@ -374,7 +377,7 @@ def build_parsers_and_formats_inventory() -> Dict[str, Any]:
         "tier_1_durable_formats": [
             {"id": "d1_state_file", "path_pattern": "<state_file>", "mode": "0600 atomic write + fsync + dir fsync", "format": "DurableStateFile JSON"},
             {"id": "d1_outbox_wal", "path_pattern": "<state_file>.outbox.wal", "mode": "0600 atomic write + fsync + dir fsync", "format": "OutboxWal JSON (persisted BEFORE outbound dispatch)"},
-            {"id": "d1_secret_state", "path_pattern": "<state_file>.secret", "mode": "0600 isolated file", "format": "OpaqueSecretBlob (never emitted in TCP/logs/telemetry/checkpoints)"},
+            {"id": "d1_secret_state", "path_pattern": "<state_file>.secret_state", "mode": "0600 isolated file", "format": "OpaqueSecretBlob (never emitted in TCP/logs/telemetry/checkpoints)"},
             {"id": "d1_swap_journal", "path_pattern": "<state_file>.swap.{journal,meta,bak.*}", "mode": "0600 two-phase atomic journal", "format": "wrela.runtime.replacement.{journal,meta}"},
             {"id": "d1_resident_delta_wal", "path_pattern": "<state_file>.{delta.wal,compact.journal}", "mode": "0600 framed binary WAL + JSON compaction journal", "format": "RESIDENT_DELTA_WAL_MAGIC + wrela.resident.compaction.journal"},
             {"id": "d1_clock_monitor", "path_pattern": "<state_file>.clock.monitor.json", "mode": "0600 atomic write + fsync", "format": "wrela.clock.monitor.snapshot"},
@@ -762,6 +765,22 @@ def build_runner_state_transition_table() -> Dict[str, Any]:
                 "interrupted_compaction_crash_recovery_every_boundary_idempotent",
             ],
         },
+        {
+            "edge_id": "T_RESIDENT_RESTART_AND_RECOVER",
+            "subsystem": "resident",
+            "kind": "recovery",
+            "from_state": "S_COMPACT_CLEAN",
+            "trigger": "abrupt guest crash or process restart invokes explicit restart_and_recover() to reopen store, replay WAL, and rehydrate guest",
+            "to_state": "S_COMPACT_CLEAN",
+            "enum_binding": None,
+            "fn_binding": "runtime/wrela-serve-core/src/resident_runner.rs::restart_and_recover",
+            "invariant": "Kills crashed guest, recovers snapshot + delta WAL + pending outbox idempotently, re-establishes canonical state and 0600 secret canary; refuses silent unhydrated respawn.",
+            "covering_tests": [
+                "live_restart_before_after_durable_cuts_and_outbox_idempotency_both_targets",
+                "regression_no_silent_unhydrated_respawn_and_kill_on_append_failure",
+                "live_full_copy_vs_resident_incremental_parity_and_metrics_both_targets",
+            ],
+        },
         # --- Clock & TemporalMonitor normal & fault/recovery edges ---
         {
             "edge_id": "T_CLOCK_STALLED",
@@ -946,26 +965,35 @@ def build_ceilings_and_allocations(
     t0b_lean_thms: int,
     t1_rust_nt: int,
 ) -> Dict[str, Any]:
-    """Publish explicit F0 zero-growth ceilings, F5 containment ceilings, reduction plan, and per-package allocations."""
-    # Per-package allocations across all Tier 0A / 0B / 1-touching AU packages.
+    """Publish explicit F0 zero-growth ceilings, F5 containment ceilings, reduction plan, and per-package allocations.
+
+    Covers ALL 60 clean-break AU packages (`AU-E4` dropped per `f24b24e`), including explicit 0-delta
+    allocations for all Tier 2A/2B/3-only packages so `--package <ANY_VALID_AU_ID>` works cleanly.
+    """
+    # Per-package allocations across ALL 60 AU packages.
     # Negative numbers represent planned deletions/extractions to Tier 2A.
-    allocations: Dict[str, Dict[str, Any]] = {
-        "AU-00": {
+    def _zero_alloc(rationale: str) -> Dict[str, Any]:
+        return {
             "tiers_touched": [],
             "tier_0a_rust_non_test_loc_delta": 0,
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
-            "rationale": "F0 baseline gate is strictly read-only on Tier 0A, Tier 0B, and Tier 1.",
-        },
+            "rationale": rationale,
+        }
+
+    allocations: Dict[str, Dict[str, Any]] = {
+        "AU-00": _zero_alloc("F0 baseline gate is strictly read-only on Tier 0A, Tier 0B, and Tier 1."),
         "AU-R1": {
             "tiers_touched": ["tier_0a_lean"],
             "tier_0a_rust_non_test_loc_delta": 0,
             "tier_0a_lean_non_thm_defs_delta": 45,
             "tier_0a_lean_theorems_delta": 90,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Factor contract-derived refinement judgment and observation-map composition in WrelaCore/Refinement/.",
@@ -976,6 +1004,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 40,
             "tier_0a_lean_theorems_delta": 80,
             "tier_0b_lean_non_thm_defs_delta": 80,
+            "tier_0b_lean_theorems_delta": 120,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Generic histories/progress in core; bounded register linearizability scoped in Tier 0B WrelaTargets/Domains/Linearizability.lean.",
@@ -986,6 +1015,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 45,
             "tier_0a_lean_theorems_delta": 95,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Paired-run release composition and conditional finite-measure pushforward/coupling laws.",
@@ -996,6 +1026,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": -30,
             "tier_0a_lean_theorems_delta": 40,
             "tier_0b_lean_non_thm_defs_delta": 60,
+            "tier_0b_lean_theorems_delta": 90,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Net reduction in Tier 0A Lean defs by moving domain-specific trusted rules into scoped Tier 0B theories or checked derivations.",
@@ -1006,6 +1037,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 35,
             "tier_0a_lean_theorems_delta": 60,
             "tier_0b_lean_non_thm_defs_delta": 55,
+            "tier_0b_lean_theorems_delta": 80,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Cut RV64 imports from neutral core definitions and add non-register combinational stream witness in Tier 0B.",
@@ -1016,6 +1048,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 25,
             "tier_0a_lean_theorems_delta": 80,
             "tier_0b_lean_non_thm_defs_delta": 40,
+            "tier_0b_lean_theorems_delta": 80,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Wire RV64 and Wasm instance correspondence proofs reusing the single RV64 decoder.",
@@ -1026,6 +1059,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Bind Stage-2 bootstrap checker receipt provenance to consuming source evidence in Tier 0A.",
@@ -1036,9 +1070,10 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
-            "rationale": "Versioned canonical Contract/Realization/Claim/Evidence/Root records and strict bounded codecs.",
+            "rationale": "One clean canonical encoding for Contract/Realization/Claim/Evidence/AdmissionRoot/Activation records and strict bounded codecs (no legacy G4 dual-version shims).",
         },
         "AU-E2": {
             "tiers_touched": ["tier_0a_rust"],
@@ -1046,6 +1081,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Bounded read-only forward dependency closure validator in Tier 0A; reverse index strictly in Tier 2A.",
@@ -1056,19 +1092,10 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 30,
             "tier_0a_lean_theorems_delta": 60,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Decomposed admission obligations (source/program/refinement/cost/deploy/plan) sharing identical realization bytes.",
-        },
-        "AU-E4": {
-            "tiers_touched": ["tier_0a_rust"],
-            "tier_0a_rust_non_test_loc_delta": 350,
-            "tier_0a_lean_non_thm_defs_delta": 0,
-            "tier_0a_lean_theorems_delta": 0,
-            "tier_0b_lean_non_thm_defs_delta": 0,
-            "tier_1_rust_non_test_loc_delta": 0,
-            "new_tier_1_recovery_edges": 0,
-            "rationale": "Minimal Tier 0A verified atomic root commit operation; upgrade journal and scheduling live in Tier 2A.",
         },
         "AU-A1": {
             "tiers_touched": ["tier_0a_lean"],
@@ -1076,6 +1103,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 35,
             "tier_0a_lean_theorems_delta": 45,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Canonical port obligation descriptors and observation projections.",
@@ -1086,16 +1114,19 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 30,
             "tier_0a_lean_theorems_delta": 75,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Assume-guarantee supplier discharge, non-circularity, and deterministic residual set laws.",
         },
+        "AU-A3": _zero_alloc("Tier 2A only (`wrela explain` and residual policy inputs in wrela-cli / wrela-policy)."),
         "AU-I1": {
             "tiers_touched": ["tier_0b_lean", "tier_1_rust"],
             "tier_0a_rust_non_test_loc_delta": 0,
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 65,
+            "tier_0b_lean_theorems_delta": 90,
             "tier_1_rust_non_test_loc_delta": 350,
             "new_tier_1_recovery_edges": 2,
             "rationale": "Closed interaction profile registry (4 profiles) and Observe->Transition->Commit->Interact mixed-decision check.",
@@ -1106,6 +1137,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 250,
             "new_tier_1_recovery_edges": 2,
             "rationale": "Route existing G4 durable outbox and resident delta commit through durable interaction profile.",
@@ -1116,6 +1148,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 40,
+            "tier_0b_lean_theorems_delta": 60,
             "tier_1_rust_non_test_loc_delta": 450,
             "new_tier_1_recovery_edges": 2,
             "rationale": "Supersedable public frame generation and nonblocking best-effort sample sink with explicit drop counters.",
@@ -1126,6 +1159,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 45,
+            "tier_0b_lean_theorems_delta": 60,
             "tier_1_rust_non_test_loc_delta": 350,
             "new_tier_1_recovery_edges": 2,
             "rationale": "Expiring leased command profile with authoritative epoch/deadline validation; receiver lives in Tier 2A sidecars.",
@@ -1136,6 +1170,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 75,
+            "tier_0b_lean_theorems_delta": 100,
             "tier_1_rust_non_test_loc_delta": 300,
             "new_tier_1_recovery_edges": 1,
             "rationale": "Directional Replaceable(A,B,boundary) judgment and secret-free cut descriptor.",
@@ -1146,6 +1181,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 90,
+            "tier_0b_lean_theorems_delta": 140,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Linear N+N export/import class composition theorem and code-only/direct transfer proofs in Tier 0B.",
@@ -1156,6 +1192,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 85,
+            "tier_0b_lean_theorems_delta": 130,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Mixed-history temporal, paired-run secrecy, and conditional probability handoff theorems in Tier 0B.",
@@ -1166,6 +1203,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 400,
             "new_tier_1_recovery_edges": 2,
             "rationale": "Flat size-bounded activation record check in Tier 1 (no graph traversal) and handoff challenge binding in Tier 0A.",
@@ -1176,26 +1214,56 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 650,
             "new_tier_1_recovery_edges": 6,
             "rationale": "Fenced single-owner activation state machine, code-only swap, and bounded incremental catch-up recovery.",
         },
+        "AU-O1": _zero_alloc("Tier 2A/3 research only (producer job protocol in wrela-policy)."),
+        "AU-O2": _zero_alloc("Tier 2A/3 research only (compatibility-aware Pareto/MAP-Elites ranking in wrela-policy)."),
+        "AU-O3": _zero_alloc("Tier 2A/3 research only (O3 proof DAG wake/sleep distillation in wrela-policy / cas_seed)."),
+        "AU-M1": _zero_alloc("Tier 2A research only (host compute supervisor & policy in wrela-sidecars / wrela-policy)."),
+        "AU-M2": _zero_alloc("Tier 2A research only (privacy-scoped public profile sidecar in wrela-sidecars)."),
+        "AU-M3": _zero_alloc("Tier 2A research only (payback allocator & stop controller in wrela-policy / wrela-sidecars)."),
+        "AU-M4": _zero_alloc("Tier 2A research only (private fleet coordinator & leases in wrela-sidecars / wrela-policy)."),
+        "AU-M5": _zero_alloc("Tier 2A/3 research only (two-stage mining funnel in wrela-policy / cas_seed)."),
+        "AU-M6": _zero_alloc("Tier 2B research only (integrated workload mining harness in scripts/au_mining_soak)."),
+        "AU-S1": _zero_alloc("Tier 2B research only (blinded synthesis benchmark generator in scripts/au_synthesis_eval)."),
+        "AU-S2": _zero_alloc("Tier 3 research only (untrusted synthesis producer in cas_seed/synthesis)."),
+        "AU-S3": _zero_alloc("Tier 2B research only (blinded synthesis scorecard evaluator in scripts/au_synthesis_eval)."),
+        "AU-L1": _zero_alloc("Tier 2A research only (replaceable toolchain contract map in wrela-policy / docs/unification)."),
         "AU-L2": {
             "tiers_touched": ["tier_0b_lean"],
             "tier_0a_rust_non_test_loc_delta": 0,
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 90,
+            "tier_0b_lean_theorems_delta": 120,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Optional research finite switch-utility theory strictly isolated in Tier 0B WrelaTargets/Domains/SwitchUtility.lean (0 foundation impact).",
         },
+        "AU-L3": _zero_alloc("Tier 3 research only (untrusted meta-search producer in cas_seed/recursion)."),
+        "AU-L4": _zero_alloc("Tier 3 research only (tool mining subjects in cas_seed/recursion)."),
+        "AU-L5": _zero_alloc("Tier 2A/3 research only (generation manager in wrela-policy / cas_seed/recursion)."),
+        "AU-L6": _zero_alloc("Tier 2A/2B research only (transfer panel evaluator in wrela-policy / scripts/au_recursion_eval)."),
+        "AU-P0": _zero_alloc("Tier 2B research only (longitudinal computational economics dashboard)."),
+        "AU-P1": _zero_alloc("Tier 2B research only (Experiment 1 synthesis scaling panel)."),
+        "AU-P2": _zero_alloc("Tier 2B research only (Experiment 2 knowledge compounding panel)."),
+        "AU-P3": _zero_alloc("Tier 2B research only (Experiment 3 self-search comparison panel)."),
+        "AU-P4": _zero_alloc("Tier 2B research only (Experiment 4 proof economics panel)."),
+        "AU-P5": _zero_alloc("Tier 2B research only (Experiment 5 replacement cost & interruption panel)."),
+        "AU-P6": _zero_alloc("Tier 2B research only (Experiment 6 mining economics panel)."),
+        "AU-P7": _zero_alloc("Tier 2B research only (Experiment 7 foundation scale & invalidation panel)."),
+        "AU-P8": _zero_alloc("Tier 2B research only (Experiment 8 representation panel)."),
+        "AU-P9": _zero_alloc("Tier 2B research only (Experiment 9 self-hosting seed generator panel)."),
         "AU-X1": {
             "tiers_touched": ["tier_0a_rust", "tier_0a_lean"],
             "tier_0a_rust_non_test_loc_delta": -200,
             "tier_0a_lean_non_thm_defs_delta": 10,
             "tier_0a_lean_theorems_delta": 30,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
             "rationale": "Deduplicate target challenge dispatch and enforce neutral Lean boundary at F1.",
@@ -1206,9 +1274,10 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
             "new_tier_1_recovery_edges": 0,
-            "rationale": "Retire monolithic legacy selector/archive/index duplication from Tier 0A after switching consumers to validated evidence graph (F2).",
+            "rationale": "Switch cleanly to F2 evidence-graph store with crash-safe atomic root commits and remove legacy G4 monolithic receipt readers/selector/archive duplication from Tier 0A (F2; AU-E4 dropped).",
         },
         "AU-X3": {
             "tiers_touched": ["tier_1_rust"],
@@ -1216,6 +1285,7 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": -300,
             "new_tier_1_recovery_edges": 1,
             "rationale": "Remove obsolete single-profile dispatch and wire unified multi-profile + residual check at F3.",
@@ -1226,16 +1296,23 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": -450,
             "new_tier_1_recovery_edges": 2,
             "rationale": "Retire legacy direct head-flip and offline trace comparator helpers from Tier 1 when wiring F3+H5 fenced replacement at F4.",
         },
+        "AU-X5": _zero_alloc("Tier 2B qualification gate only (R3 offline RSI continuation evaluation)."),
+        "AU-X6": _zero_alloc("Tier 2A/2B handoff gate only (F5 Foundation handoff manifest, clean bootstrap & fresh-store verification)."),
+        "AU-Y1": _zero_alloc("Tier 2B qualification gate only (R1 synthesis & knowledge qualification)."),
+        "AU-Y2": _zero_alloc("Tier 2B qualification gate only (R2 24h live mining soak qualification)."),
+        "AU-Y4": _zero_alloc("Tier 2B qualification gate only (R4 combined causal improvement handoff)."),
     }
 
     net_t0a_rust = sum(a["tier_0a_rust_non_test_loc_delta"] for a in allocations.values())
     net_t0a_lean_defs = sum(a["tier_0a_lean_non_thm_defs_delta"] for a in allocations.values())
     net_t0a_lean_thms = sum(a["tier_0a_lean_theorems_delta"] for a in allocations.values())
     net_t0b_lean_defs = sum(a["tier_0b_lean_non_thm_defs_delta"] for a in allocations.values())
+    net_t0b_lean_thms = sum(a["tier_0b_lean_theorems_delta"] for a in allocations.values())
     net_t1_rust = sum(a["tier_1_rust_non_test_loc_delta"] for a in allocations.values())
 
     gap_t0a_low = t0a_rust_nt - DESIGN_TARGETS["tier_0a_admission_rust_non_test_loc_range"][1]
@@ -1262,7 +1339,7 @@ def build_ceilings_and_allocations(
                 {
                     "phase": "F1-F2 (AU-X1, AU-E2, AU-X2)",
                     "target_modules": ["tcb/wrela-admit/src/cas/selector.rs", "tcb/wrela-admit/src/cas/records.rs", "tcb/wrela-admit/src/comparator/inspect.rs"],
-                    "action": "Move reverse indexing, MAP-Elites archive management, candidate selection ranking, and migration scheduling strictly to Tier 2A (wrela-policy / wrela-cli); unify duplicated per-target Lean export inspection across RV64/Wasm/SIMD/SharedRegions.",
+                    "action": "Move reverse indexing, MAP-Elites archive management, and candidate selection ranking strictly to Tier 2A (wrela-policy / wrela-cli); remove legacy G4 monolithic receipt shims under clean-break F2; unify duplicated per-target Lean export inspection across RV64/Wasm/SIMD/SharedRegions.",
                     "estimated_loc_reduction": 4500,
                 },
                 {
@@ -1316,6 +1393,8 @@ def build_ceilings_and_allocations(
             "tier_0a_lean_theorems_max": t0a_lean_thms + net_t0a_lean_thms,
             "tier_0b_lean_non_thm_defs_max": t0b_lean_defs + net_t0b_lean_defs,
             "tier_0b_lean_net_allocated_defs_delta": net_t0b_lean_defs,
+            "tier_0b_lean_theorems_max": t0b_lean_thms + net_t0b_lean_thms,
+            "tier_0b_lean_net_allocated_theorems_delta": net_t0b_lean_thms,
             "tier_1_rust_non_test_loc_max": t1_rust_nt + net_t1_rust,
             "tier_1_rust_net_allocated_delta": net_t1_rust,
             "note": "Hard upper containment ceilings across all Foundation + optional L2 packages before post-F5 reduction phases.",
@@ -1527,7 +1606,9 @@ def check_against_ledger(
                 "tier_0a_lean_non_thm_defs_delta": 0,
                 "tier_0a_lean_theorems_delta": 0,
                 "tier_0b_lean_non_thm_defs_delta": 0,
+                "tier_0b_lean_theorems_delta": 0,
                 "tier_1_rust_non_test_loc_delta": 0,
+                "new_tier_1_recovery_edges": 0,
             }
         else:
             alloc = allocs[package_id]
@@ -1537,7 +1618,9 @@ def check_against_ledger(
             "tier_0a_lean_non_thm_defs_delta": 0,
             "tier_0a_lean_theorems_delta": 0,
             "tier_0b_lean_non_thm_defs_delta": 0,
+            "tier_0b_lean_theorems_delta": 0,
             "tier_1_rust_non_test_loc_delta": 0,
+            "new_tier_1_recovery_edges": 0,
         }
 
     # Live measurements on repo_root
@@ -1629,10 +1712,25 @@ def check_against_ledger(
         base_summary["tier_0b_lean_non_theorem_defs"],
         alloc["tier_0b_lean_non_thm_defs_delta"],
     )
+    check_cap(
+        "over_budget_tier_0b_lean_theorems",
+        "tier_0b_lean_theorems",
+        t0b_lean["theorems"],
+        base_summary["tier_0b_lean_theorems"],
+        alloc.get("tier_0b_lean_theorems_delta", 0),
+    )
 
     # 3. Registered Tier 1 runner state & recovery transitions check
     table = ledger["tier_1"]["runner_state_transition_table"]
     transitions = table["transitions"]
+    table_recovery_edges = sum(1 for t in transitions if t.get("kind") == "recovery")
+    check_cap(
+        "over_budget_tier_1_recovery_edges",
+        "tier_1_recovery_edges",
+        table_recovery_edges,
+        base_summary["tier_1_recovery_edges_count"],
+        alloc.get("new_tier_1_recovery_edges", 0),
+    )
     registered_enum_bindings = {
         t["enum_binding"] for t in transitions if t.get("enum_binding")
     }
@@ -1690,8 +1788,11 @@ def check_against_ledger(
     deltas = {
         "tier_0a_rust_non_test_delta": t0a_rust["non_test_loc"] - base_summary["tier_0a_rust_non_test_loc"],
         "tier_0a_lean_defs_delta": t0a_lean["non_theorem_defs"] - base_summary["tier_0a_lean_non_theorem_defs"],
+        "tier_0a_lean_theorems_delta": t0a_lean["theorems"] - base_summary["tier_0a_lean_theorems"],
         "tier_0b_lean_defs_delta": t0b_lean["non_theorem_defs"] - base_summary["tier_0b_lean_non_theorem_defs"],
+        "tier_0b_lean_theorems_delta": t0b_lean["theorems"] - base_summary["tier_0b_lean_theorems"],
         "tier_1_rust_non_test_delta": t1_rust["non_test_loc"] - base_summary["tier_1_rust_non_test_loc"],
+        "tier_1_recovery_edges_delta": table_recovery_edges - base_summary["tier_1_recovery_edges_count"],
     }
     return {
         "ok": len(violations) == 0,
@@ -1811,6 +1912,25 @@ def run_self_test(repo_root: Path, ledger_path: Path) -> Dict[str, Any]:
         )
         grammar_lean.write_text(orig_grammar, encoding="utf-8")
 
+        # 3b. Deliberately over-budget Tier 0B Lean theorem addition -> MUST FAIL with over_budget_tier_0b_lean_theorems
+        wasm_lean = sim / "lean/targets/WrelaTargets/Isa/Wasm.lean"
+        orig_wasm = wasm_lean.read_text(encoding="utf-8")
+        wasm_lean.write_text(orig_wasm + "\ntheorem _unbudgetedTargetTheorem : True := trivial\n", encoding="utf-8")
+        res3b = check_against_ledger(sim, ledger, allow_identity_change=True)
+        rules3b = [v["rule"] for v in res3b["violations"]]
+        if res3b["ok"] or "over_budget_tier_0b_lean_theorems" not in rules3b:
+            raise AssertionError(f"expected over_budget_tier_0b_lean_theorems failure, got: {res3b}")
+        cases.append(
+            {
+                "case": "over_budget_tier_0b_lean_theorems",
+                "expected_rule": "over_budget_tier_0b_lean_theorems",
+                "observed_rules": rules3b,
+                "diagnostic": next(v["message"] for v in res3b["violations"] if v["rule"] == "over_budget_tier_0b_lean_theorems"),
+                "passed": True,
+            }
+        )
+        wasm_lean.write_text(orig_wasm, encoding="utf-8")
+
         # 4. New unregistered Tier 1 recovery enum variant -> MUST FAIL with unregistered_tier1_recovery_variant
         ckpt_rs = sim / "runtime/wrela-serve-core/src/checkpoint.rs"
         orig_ckpt = ckpt_rs.read_text(encoding="utf-8")
@@ -1859,6 +1979,28 @@ def run_self_test(repo_root: Path, ledger_path: Path) -> Dict[str, Any]:
         )
         res_rs.write_text(orig_res, encoding="utf-8")
 
+        # 5b. Unregistered restart_and_recover-family function -> MUST FAIL with unregistered_tier1_recovery_fn
+        rr_rs = sim / "runtime/wrela-serve-core/src/resident_runner.rs"
+        orig_rr = rr_rs.read_text(encoding="utf-8")
+        rr_rs.write_text(
+            orig_rr + "\npub fn restart_and_recover_unregistered_probe() {}\n",
+            encoding="utf-8",
+        )
+        res5b = check_against_ledger(sim, ledger, package_id="AU-H5", allow_identity_change=True)
+        rules5b = [v["rule"] for v in res5b["violations"]]
+        if res5b["ok"] or "unregistered_tier1_recovery_fn" not in rules5b:
+            raise AssertionError(f"expected unregistered_tier1_recovery_fn for restart_and_recover probe, got: {res5b}")
+        cases.append(
+            {
+                "case": "unregistered_tier1_restart_recovery_fn",
+                "expected_rule": "unregistered_tier1_recovery_fn",
+                "observed_rules": rules5b,
+                "diagnostic": next(v["message"] for v in res5b["violations"] if v["rule"] == "unregistered_tier1_recovery_fn"),
+                "passed": True,
+            }
+        )
+        rr_rs.write_text(orig_rr, encoding="utf-8")
+
         # 6. Nonexistent covering test name -> MUST FAIL with missing_transition_covering_test
         bad_ledger = copy.deepcopy(ledger)
         bad_ledger["tier_1"]["runner_state_transition_table"]["transitions"][0]["covering_tests"].append(
@@ -1874,6 +2016,61 @@ def run_self_test(repo_root: Path, ledger_path: Path) -> Dict[str, Any]:
                 "expected_rule": "missing_transition_covering_test",
                 "observed_rules": rules6,
                 "diagnostic": next(v["message"] for v in res6["violations"] if v["rule"] == "missing_transition_covering_test"),
+                "passed": True,
+            }
+        )
+
+        # 7. Over-budget new Tier 1 recovery edge -> MUST FAIL under AU-00 (0 allowed) and PASS under AU-H5 (6 allowed)
+        edge_ledger = copy.deepcopy(ledger)
+        edge_ledger["tier_1"]["runner_state_transition_table"]["transitions"].append(
+            {
+                "edge_id": "T_SIMULATED_EXTRA_RECOVERY_EDGE",
+                "subsystem": "resident",
+                "kind": "recovery",
+                "from_state": "S_COMPACT_CLEAN",
+                "trigger": "simulated extra recovery edge",
+                "to_state": "S_COMPACT_CLEAN",
+                "enum_binding": None,
+                "fn_binding": None,
+                "invariant": "simulated",
+                "covering_tests": ["interrupted_compaction_crash_recovery_every_boundary_idempotent"],
+            }
+        )
+        res7_fail = check_against_ledger(sim, edge_ledger, package_id="AU-00")
+        rules7 = [v["rule"] for v in res7_fail["violations"]]
+        if res7_fail["ok"] or "over_budget_tier_1_recovery_edges" not in rules7:
+            raise AssertionError(f"expected over_budget_tier_1_recovery_edges under AU-00, got: {res7_fail}")
+        res7_ok = check_against_ledger(sim, edge_ledger, package_id="AU-H5")
+        if not res7_ok["ok"]:
+            raise AssertionError(f"expected AU-H5 (6 recovery edges allocated) to allow +1 edge, got: {res7_ok}")
+        cases.append(
+            {
+                "case": "over_budget_tier_1_recovery_edges",
+                "expected_rule": "over_budget_tier_1_recovery_edges",
+                "observed_rules": rules7,
+                "diagnostic": next(v["message"] for v in res7_fail["violations"] if v["rule"] == "over_budget_tier_1_recovery_edges"),
+                "passed": True,
+            }
+        )
+
+        # 8. All 60 clean-break AU packages have valid allocations (and dropped AU-E4 is rejected)
+        alloc_keys = set(ledger["budgets_and_allocations"]["per_package_allocations"].keys())
+        if len(alloc_keys) != 60 or "AU-E4" in alloc_keys:
+            raise AssertionError(f"expected exactly 60 clean-break allocations without AU-E4, got {len(alloc_keys)}")
+        for sample_pkg in ("AU-00", "AU-A3", "AU-X6", "AU-P0", "AU-P9", "AU-Y4"):
+            res_pkg = check_against_ledger(sim, ledger, package_id=sample_pkg)
+            if not res_pkg["ok"]:
+                raise AssertionError(f"expected valid allocation for {sample_pkg}, got: {res_pkg}")
+        res_e4 = check_against_ledger(sim, ledger, package_id="AU-E4")
+        rules_e4 = [v["rule"] for v in res_e4["violations"]]
+        if res_e4["ok"] or "unknown_package_allocation" not in rules_e4:
+            raise AssertionError(f"expected dropped AU-E4 to fail with unknown_package_allocation, got: {res_e4}")
+        cases.append(
+            {
+                "case": "all_60_packages_allocated_and_dropped_e4_rejected",
+                "expected_rule": "unknown_package_allocation",
+                "observed_rules": rules_e4,
+                "allocated_package_count": len(alloc_keys),
                 "passed": True,
             }
         )

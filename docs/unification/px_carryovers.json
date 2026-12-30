@@ -2,7 +2,7 @@
   "schema_version": "wrela.au.px_carryovers.v1",
   "baseline_gate": "G4",
   "pinned_g4_commit": "762bef7",
-  "audited_head_commit": "0ef7fb1",
+  "audited_head_commit": "f24b24e",
   "note": "Reconciles all six Expansion Carryovers listed in docs/ARCHITECTURAL_UNIFICATION_PLAN.md against actual shipped G4 code paths. These are not retroactive G4 prerequisites; each named AU owner closes the remaining seam.",
   "carryovers": [
     {
@@ -61,9 +61,9 @@
           "WrelaCore.TargetMachine.MachineSemantics",
           "WrelaCore.TargetMachine.ProgramEncoding",
           "WrelaCore.TargetMachine.MemoryLayout",
-          "WrelaCore.TargetMachine.AbiProjection",
+          "WrelaCore.TargetMachine.ExternalABI",
           "WrelaCore.TargetMachine.ObservationModel",
-          "WrelaCore.TargetMachine.CostModel",
+          "WrelaCore.TargetMachine.ResourceModel",
           "WrelaTargets.Isa.WasmTarget.WasmAppContract"
         ],
         "what_is_live": "G4 factored six parametric TargetMachine interfaces and kept WrelaTargets.Isa.Wasm.lean completely RV64-import-free. However, WrelaCore.TargetMachine.lean, WrelaCore.Grammar.lean (for 64-bit Word alias), WrelaCore.Core.Canonical.lean, WrelaCore.Core.HyperProbReflect.lean, and WrelaCore.Constitution.Bridge.lean still directly import WrelaCore.Isa.Rv64, so WrelaTargets.Isa.WasmTarget transitively pulls WrelaCore.Isa.Rv64."
@@ -78,7 +78,7 @@
     {
       "seam_id": "PX-21",
       "title": "Structural realization identity and independently addressable evidence",
-      "follow_on_owners": ["AU-E1", "AU-E2", "AU-E3", "AU-E4", "AU-X2"],
+      "follow_on_owners": ["AU-E1", "AU-E2", "AU-E3", "AU-X2"],
       "shipped_in_g4": {
         "status": "monolithic_receipt_with_compatibility_ids",
         "files": [
@@ -102,10 +102,10 @@
         "what_is_live": "G4 shipped domain-separated BehaviorId, DeployId, TargetId, TargetConeId, ExecutionPlanId, MemoryMode, compatibility-aware CandidateIndex selection, hash-linked InstallRecord heads, and split SpecStdlib vs Prooflib manifests. However, ReceiptBody is still a monolithic record bundling behavior, deploy, binary bytes, cost bound, single proof export, and kernel verdict into one receipt hash; ExecutionPlanDescriptor embeds component receipt IDs (coupling plan identity to proof derivations)."
       },
       "remaining_gaps_for_au": [
-        "AU-E1: Introduce versioned Contract, Realization (structural bytes + target + entry + schemas + structural plan projection without proof choice), Claim, Evidence, and AdmissionRoot canonical records with strict byte/node/fanout/depth bounds.",
+        "AU-E1: Introduce one clean, domain-separated canonical encoding for Contract, Realization (structural bytes + target + entry + schemas + structural plan projection without proof choice), Claim, Evidence, AdmissionRoot, and Activation records with strict byte/node/fanout/depth bounds (no legacy G4 dual-version shims).",
         "AU-E2: Implement bounded read-only forward dependency closure validation in Tier 0A and move reverse indexing strictly to Tier 2A.",
         "AU-E3: Decompose source correspondence, exact program, refinement, cost, deployment comparison, and plan obligations so two derivations bind to identical realization bytes and budget-only edits reuse functional refinement evidence.",
-        "AU-E4 & AU-X2: Implement restartable Tier 2A journaled G4->F2 store migration with Tier 0A verified atomic commit and switch all consumers to validated graph roots."
+        "AU-X2: Switch all consumers cleanly to the validated F2 evidence-graph .cas/ format with crash-safe atomic root/head commits and fresh-store re-admission (AU-E4 dropped under clean-break steering f24b24e)."
       ]
     },
     {

@@ -33,12 +33,14 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import audit_tcb_defs  # noqa: E402
+import check_tcb_boundaries as ctb  # noqa: E402
 import generate_hub_handoff as ghh  # noqa: E402
 
 DEFAULT_OUT_PATH = REPO_ROOT / "docs" / "unification" / "baseline_g4.json"
 DEFAULT_HANDOFF_PATH = REPO_ROOT / "docs" / "expansion" / "hub_handoff.json"
 DEFAULT_CORPUS_PATH = REPO_ROOT / "docs" / "expansion" / "corpus_inventory.json"
 DEFAULT_OBL_PATH = REPO_ROOT / "docs" / "expansion" / "obligation_matrix.json"
+DEFAULT_FIXTURE_MANIFEST_PATH = REPO_ROOT / "docs" / "unification" / "g4_cas_fixture_manifest.json"
 
 _LEAN_IMPORT_RE = re.compile(
     r"^\s*import\s+(?:(?:all|public|private|meta)\s+)*([A-Za-z][A-Za-z0-9_.]*)\s*$",
@@ -118,8 +120,14 @@ def trace_wasm_receipt_rv64_dependencies(repo_root: Path) -> Dict[str, Any]:
         mod for mod, imps in graph.items() if mod.startswith("WrelaCore") and "WrelaCore.Isa.Rv64" in imps
     )
 
-    # Inspect exact reasons why core modules import WrelaCore.Isa.Rv64
+    # Inspect exact reasons why EVERY core module importing WrelaCore.Isa.Rv64 does so
     core_edge_reasons = [
+        {
+            "module": "WrelaCore",
+            "imports_rv64": "WrelaCore.Isa.Rv64" in graph.get("WrelaCore", []),
+            "reason": "Umbrella library root re-exporting core modules including RV64; split/coordinated through AU-X1.",
+            "target_owner": "AU-X1",
+        },
         {
             "module": "WrelaCore.Grammar",
             "imports_rv64": "WrelaCore.Isa.Rv64" in graph.get("WrelaCore.Grammar", []),
@@ -131,6 +139,12 @@ def trace_wasm_receipt_rv64_dependencies(repo_root: Path) -> Dict[str, Any]:
             "imports_rv64": "WrelaCore.Isa.Rv64" in graph.get("WrelaCore.Core.HyperProbReflect", []),
             "reason": "Couples generic FinDist/Noninterference definitions with RV64 machine state/Word types in one file.",
             "target_owner": "AU-T1 / AU-R3",
+        },
+        {
+            "module": "WrelaCore.Constitution.Defaults",
+            "imports_rv64": "WrelaCore.Isa.Rv64" in graph.get("WrelaCore.Constitution.Defaults", []),
+            "reason": "Couples ambient constitutional defaults with RV64M div/mod-by-zero parity theorems (`WrelaCore.Isa.Rv64`); neutral defaults vs RV64 parity split belongs to AU-T1.",
+            "target_owner": "AU-T1",
         },
         {
             "module": "WrelaCore.Constitution.Bridge",
@@ -152,21 +166,27 @@ def trace_wasm_receipt_rv64_dependencies(repo_root: Path) -> Dict[str, Any]:
         },
     ]
 
-    # Column 2: Shared `core_kernel_id` Rust & Lean files
+    # Check actual Rust references to `elf::` inside tcb/wrela-admit/src/
+    rust_elf_importers = []
+    for p in sorted((repo_root / "tcb/wrela-admit/src").rglob("*.rs")):
+        txt = p.read_text(encoding="utf-8")
+        if re.search(r"\b(?:crate|wrela_admit)::elf\b", txt):
+            rust_elf_importers.append(p.relative_to(repo_root).as_posix())
+    rust_elf_importer_set = set(rust_elf_importers)
+
+    # Column 2: Shared `core_kernel_id` Rust & Lean files (including ALL 6 elf.rs importers)
     core_kid, core_files = ghh.compute_core_kernel_identity(repo_root)
     rv64_specific_in_core_hash = []
     for f in core_files:
         rel = f["rel_path"]
-        if any(
+        if rel in rust_elf_importer_set or any(
             tok in rel
             for tok in (
                 "Isa/Rv64.lean",
                 "Constitution/Bridge.lean",
                 "Constitution/Defaults.lean",
                 "elf.rs",
-                "challenge.rs",
                 "comparator/",
-                "cas/records.rs",
             )
         ):
             rv64_specific_in_core_hash.append(
@@ -177,17 +197,14 @@ def trace_wasm_receipt_rv64_dependencies(repo_root: Path) -> Dict[str, Any]:
                     "coupling_kind": (
                         "rv64_isa_and_abi"
                         if rel.endswith(("Rv64.lean", "Bridge.lean", "Defaults.lean", "elf.rs"))
-                        else "shared_multi_target_admission_code_referencing_rv64"
+                        else (
+                            "rust_elf_importer_in_admission_tcb"
+                            if rel in rust_elf_importer_set
+                            else "shared_multi_target_admission_code_referencing_rv64"
+                        )
                     ),
                 }
             )
-
-    # Check actual Rust references to `elf::` inside tcb/wrela-admit/src/
-    rust_elf_importers = []
-    for p in sorted((repo_root / "tcb/wrela-admit/src").rglob("*.rs")):
-        txt = p.read_text(encoding="utf-8")
-        if re.search(r"\b(?:crate|wrela_admit)::elf\b", txt):
-            rust_elf_importers.append(p.relative_to(repo_root).as_posix())
 
     # Column 3: Bootstrap, checker tools, and build inputs
     stage2_files = sorted(
@@ -315,7 +332,7 @@ def extract_activation_and_wal_schemas(repo_root: Path) -> Dict[str, Any]:
             {"file_pattern": ".cas/heads/<slot>", "schema": "ChecksummedHead -> wrela.install_record (v1)", "tier": "tier_0a"},
             {"file_pattern": "<state_file>", "schema": "DurableStateFile JSON (0600 fsync)", "tier": "tier_1"},
             {"file_pattern": "<state_file>.outbox.wal", "schema": "OutboxWal JSON (0600 fsync before dispatch)", "tier": "tier_1"},
-            {"file_pattern": "<state_file>.secret", "schema": "OpaqueSecretBlob (0600 isolated)", "tier": "tier_1"},
+            {"file_pattern": "<state_file>.secret_state", "schema": "OpaqueSecretBlob (0600 isolated)", "tier": "tier_1"},
             {"file_pattern": "<state_file>.swap.{journal,meta}", "schema": "wrela.runtime.replacement.{journal,meta}", "tier": "tier_1"},
             {"file_pattern": "<state_file>.delta.wal", "schema": "RESIDENT_DELTA_WAL_MAGIC framed binary WAL", "tier": "tier_1"},
             {"file_pattern": "<state_file>.compact.journal", "schema": "wrela.resident.compaction.journal", "tier": "tier_1"},
@@ -324,35 +341,216 @@ def extract_activation_and_wal_schemas(repo_root: Path) -> Dict[str, Any]:
     }
 
 
+def _extract_fn_bodies_from_rust(path: Path) -> Dict[str, str]:
+    """Extract top-level & impl Rust function bodies mapped by function name (comments stripped)."""
+    raw = path.read_text(encoding="utf-8")
+    code = ctb.strip_rust_comments(raw, strip_strings=False)
+    bodies: Dict[str, str] = {}
+    for m in re.finditer(r"(?:pub(?:\([^)]*\))?\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(", code):
+        fn_name = m.group(1)
+        # Find opening '{' after parameter list / return type / where clause
+        paren_end = ctb._find_matching_delim(code, m.end() - 1, "(", ")", len(code))
+        brace_pos = code.find("{", paren_end)
+        semi_pos = code.find(";", paren_end)
+        if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
+            continue
+        brace_end = ctb._find_matching_delim(code, brace_pos, "{", "}", len(code))
+        bodies[fn_name] = code[brace_pos:brace_end]
+    return bodies
+
+
+def _extract_parser_flags(fn_body: str) -> List[str]:
+    """Extract exact CLI flags registered in `ParsedFlags::parse` / `DstFlags::parse` / `ObsFlags::parse`."""
+    flags: Set[str] = set()
+    for pm in re.finditer(r"(?:ParsedFlags|DstFlags|ObsFlags)::parse\s*\(", fn_body):
+        end = ctb._find_matching_delim(fn_body, pm.end() - 1, "(", ")", len(fn_body))
+        call_src = fn_body[pm.start() : end]
+        flags.update(re.findall(r'"(--[a-z][a-z0-9-]*)"', call_src))
+    return sorted(flags)
+
+
 def extract_public_cli_surface(repo_root: Path) -> Dict[str, Any]:
+    """Extract the complete authoritative public `wrela` CLI surface directly from `run_cli` in
+    `tooling/wrela-cli/src/lib.rs` and the real flag parsers across `wrela-cli`, `wrela-dst`,
+    `wrela-obs`, and `wrela-sidecars`, cross-checked against `tooling/wrela-cli/src/cli.rs` help text.
+    """
+    lib_path = repo_root / "tooling/wrela-cli/src/lib.rs"
+    lib_bodies = _extract_fn_bodies_from_rust(lib_path)
+    run_cli_body = lib_bodies.get("run_cli", "")
+    if not run_cli_body:
+        raise RuntimeError("failed to locate `pub fn run_cli` in tooling/wrela-cli/src/lib.rs")
+
+    # 1. Extract all dispatched subcommands from `match first { "<name>" => <handler>(rest), ... }`
+    dispatched: List[Tuple[str, str]] = re.findall(
+        r'"([a-z][a-z0-9-]*)"\s*=>\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*rest\s*\)',
+        run_cli_body,
+    )
+    if not dispatched:
+        raise RuntimeError("failed to parse subcommand dispatch table from run_cli in lib.rs")
+
+    # 2. Index function bodies across wrela-cli, wrela-dst, wrela-obs, and ServeCliExtFlags
+    fn_sources: Dict[str, Tuple[str, str]] = {}
+    scan_dirs = [
+        repo_root / "tooling/wrela-cli/src",
+        repo_root / "tooling/wrela-dst/src",
+        repo_root / "tooling/wrela-obs/src",
+    ]
+    for d in scan_dirs:
+        for p in sorted(d.glob("*.rs")):
+            rel = p.relative_to(repo_root).as_posix()
+            for fn_name, body in _extract_fn_bodies_from_rust(p).items():
+                # Avoid colliding crate-local cmd_diff_shadow (lib.rs vs wrela-obs/src/diff.rs)
+                key = f"{rel}::{fn_name}"
+                fn_sources[key] = (rel, body)
+                if fn_name not in fn_sources:
+                    fn_sources[fn_name] = (rel, body)
+
+    # Extract ServeCliExtFlags::parse match arms from tooling/wrela-sidecars/src/runtime.rs
+    sidecar_rt = (repo_root / "tooling/wrela-sidecars/src/runtime.rs").read_text(encoding="utf-8")
+    m_ext = re.search(r"impl\s+ServeCliExtFlags\s*\{", sidecar_rt)
+    serve_ext_flags: Set[str] = set()
+    if m_ext:
+        ext_end = ctb._find_matching_delim(sidecar_rt, m_ext.end() - 1, "{", "}", len(sidecar_rt))
+        ext_block = sidecar_rt[m_ext.start() : ext_end]
+        serve_ext_flags.update(re.findall(r'"(--[a-z][a-z0-9-]*)"\s*=>', ext_block))
+
+    # Map each subcommand handler to the exact set of real flag-parsing functions it delegates to
+    handler_delegates: Dict[str, List[str]] = {
+        "cmd_admit": ["tooling/wrela-cli/src/lib.rs::admit_internal"],
+        "cmd_probe": ["tooling/wrela-cli/src/cmd_intent.rs::parse_intent_common"],
+        "cmd_imply": ["tooling/wrela-cli/src/cmd_intent.rs::parse_intent_common"],
+        "cmd_lint_spec": ["tooling/wrela-cli/src/cmd_intent.rs::parse_intent_common"],
+        "cmd_checkpoint": [
+            "tooling/wrela-cli/src/cmd_checkpoint.rs::cmd_checkpoint_export",
+            "tooling/wrela-cli/src/cmd_checkpoint.rs::cmd_checkpoint_import",
+            "tooling/wrela-cli/src/cmd_checkpoint.rs::cmd_checkpoint_verify",
+            "tooling/wrela-cli/src/cmd_checkpoint.rs::cmd_checkpoint_recover",
+        ],
+        "cmd_stdlib": [
+            "tooling/wrela-cli/src/cmd_distill.rs::cmd_stdlib_show",
+            "tooling/wrela-cli/src/cmd_distill.rs::cmd_stdlib_install",
+            "tooling/wrela-cli/src/cmd_distill.rs::cmd_stdlib_resolve",
+        ],
+        "cmd_compare_specs": ["tooling/wrela-dst/src/compare.rs::cmd_compare_specs"],
+        "dst_cmd_entry": [
+            "tooling/wrela-dst/src/lib.rs::cmd_dst_single_node",
+            "tooling/wrela-dst/src/lib.rs::cmd_dst_cluster",
+            "tooling/wrela-dst/src/lib.rs::cmd_dst_extern_sim",
+            "tooling/wrela-dst/src/multicore_dst.rs::cmd_dst_multicore",
+            "tooling/wrela-dst/src/clock_dst.rs::cmd_dst_clock_replay",
+        ],
+        "cmd_diff_shadow": ["tooling/wrela-obs/src/diff.rs::cmd_diff_shadow"],
+        "cmd_obs": [
+            "tooling/wrela-obs/src/lib.rs::cmd_obs_top",
+            "tooling/wrela-obs/src/lib.rs::cmd_obs_diffs",
+            "tooling/wrela-obs/src/lib.rs::cmd_obs_replay",
+            "tooling/wrela-obs/src/lib.rs::cmd_obs_feed",
+            "tooling/wrela-obs/src/lib.rs::cmd_obs_prune",
+            "tooling/wrela-obs/src/diff.rs::cmd_diff_shadow",
+        ],
+    }
+
+    # 3. Also parse cli.rs help text to record help-text documentation coverage
     cli_src = (repo_root / "tooling/wrela-cli/src/cli.rs").read_text(encoding="utf-8")
-    m = re.search(r"SUBCOMMANDS:\n(.*?)\"\s*\);", cli_src, re.S)
-    subcommands: List[Dict[str, Any]] = []
-    if m:
-        block = m.group(1)
+    m_help = re.search(r"SUBCOMMANDS:\n(.*?)\"\s*\);", cli_src, re.S)
+    help_flags_by_cmd: Dict[str, List[str]] = {}
+    if m_help:
         cur_cmd: Optional[str] = None
         cur_lines: List[str] = []
-        for raw_ln in block.splitlines():
+        for raw_ln in m_help.group(1).splitlines():
             if re.match(r"^  [a-z][a-z0-9-]+\b", raw_ln):
                 if cur_cmd is not None:
-                    text = " ".join(cur_lines)
-                    flags = sorted(set(re.findall(r"--[a-z0-9-]+", text)))
-                    subcommands.append({"subcommand": cur_cmd, "flags": flags})
+                    help_flags_by_cmd[cur_cmd] = sorted(set(re.findall(r"--[a-z][a-z0-9-]*", " ".join(cur_lines))))
                 cur_cmd = raw_ln.strip().split()[0]
                 cur_lines = [raw_ln.strip()]
             elif cur_cmd is not None:
                 cur_lines.append(raw_ln.strip())
         if cur_cmd is not None:
-            text = " ".join(cur_lines)
-            flags = sorted(set(re.findall(r"--[a-z0-9-]+", text)))
-            subcommands.append({"subcommand": cur_cmd, "flags": flags})
+            help_flags_by_cmd[cur_cmd] = sorted(set(re.findall(r"--[a-z][a-z0-9-]*", " ".join(cur_lines))))
+
+    subcommands: List[Dict[str, Any]] = []
+    for subcmd, handler in dispatched:
+        targets = handler_delegates.get(handler, [handler])
+        impl_flags: Set[str] = set()
+        impl_files: Set[str] = set()
+        for t in targets:
+            if t not in fn_sources:
+                raise RuntimeError(f"CLI handler target '{t}' for subcommand '{subcmd}' not found in Rust sources")
+            rel, body = fn_sources[t]
+            impl_files.add(rel)
+            impl_flags.update(_extract_parser_flags(body))
+        if handler == "cmd_serve":
+            impl_flags.update(serve_ext_flags)
+            impl_files.add("tooling/wrela-sidecars/src/runtime.rs")
+        if handler == "dst_cmd_entry":
+            # Also check top-level cmd_dst mode flags
+            if "tooling/wrela-dst/src/lib.rs::cmd_dst" in fn_sources:
+                _, dst_body = fn_sources["tooling/wrela-dst/src/lib.rs::cmd_dst"]
+                impl_flags.update(re.findall(r'"(--[a-z][a-z0-9-]*)"', dst_body))
+        help_fl = help_flags_by_cmd.get(subcmd, [])
+        subcommands.append(
+            {
+                "subcommand": subcmd,
+                "handler": handler,
+                "source_files": sorted(impl_files),
+                "documented_in_help": subcmd in help_flags_by_cmd,
+                "flags": sorted(impl_flags),
+                "undocumented_in_help_flags": sorted(impl_flags - set(help_fl)),
+            }
+        )
 
     all_flags = sorted({fl for sc in subcommands for fl in sc["flags"]})
     return {
-        "source_file": "tooling/wrela-cli/src/cli.rs",
+        "dispatcher_source_file": "tooling/wrela-cli/src/lib.rs",
+        "help_source_file": "tooling/wrela-cli/src/cli.rs",
         "subcommand_count": len(subcommands),
         "unique_flag_count": len(all_flags),
         "subcommands": subcommands,
+    }
+
+
+def _detect_host_instance_type() -> Tuple[str, str]:
+    vm_name = os.environ.get("WRELA_VM_NAME") or platform.node() or "unknown-host"
+    instance_type = os.environ.get("WRELA_INSTANCE_TYPE")
+    if not instance_type:
+        dmi_product = Path("/sys/devices/virtual/dmi/id/product_name")
+        if dmi_product.is_file():
+            try:
+                val = dmi_product.read_text(encoding="utf-8").strip()
+                if val:
+                    instance_type = val
+            except Exception:
+                pass
+    return vm_name, (instance_type or platform.machine())
+
+
+def _compute_live_spec_ids(repo_root: Path, spec_rel: str) -> Dict[str, str]:
+    wrela = repo_root / "target/release/wrela"
+    if not wrela.is_file():
+        dbg = repo_root / "target/debug/wrela"
+        if dbg.is_file():
+            wrela = dbg
+        else:
+            raise RuntimeError(
+                f"wrela binary not found at {wrela} (or target/debug/wrela); build wrela before running au_baseline_inventory.py"
+            )
+    p = subprocess.run(
+        [str(wrela), "check-spec", spec_rel, "--root", str(repo_root), "--json"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=60.0,
+        check=False,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(
+            f"live wrela check-spec failed for {spec_rel} (rc={p.returncode}):\n{p.stderr[-1000:]}"
+        )
+    j = json.loads(p.stdout)
+    return {
+        "behavior_id": j["behavior_id"],
+        "deploy_id": j["deploy_id"],
+        "source_sha256": ghh.hash_rel_file(repo_root, spec_rel)["sha256"],
     }
 
 
@@ -591,11 +789,12 @@ def run_live_calibration(repo_root: Path) -> Dict[str, Any]:
         },
     }
 
+    vm_name, instance_type = _detect_host_instance_type()
     return {
         "calibrated_live": True,
         "host_class": {
-            "vm_name": "wrela-aws-heavy",
-            "instance_type": "m7i.8xlarge",
+            "vm_name": vm_name,
+            "instance_type": instance_type,
             "vcpus": vcpus,
             "ram_gib": mem_gib,
             "cpu_model": cpu_model,
@@ -656,15 +855,17 @@ def build_baseline_inventory(
             for t in handoff["registered_targets"]
         ],
         "corpus_14_target_bounds": [
-            {
+            (lambda live: {
                 "name": e["name"],
                 "status": e["status"],
                 "spec_path": e["spec_path"],
-                "behavior_id": e["behavior_id"],
-                "deploy_id": e["deploy_id"],
+                "source_sha256": live["source_sha256"],
+                "behavior_id": live["behavior_id"],
+                "deploy_id": live["deploy_id"],
+                "digest_source": "live_wrela_check_spec",
                 "actual_bounds": e["actual_bounds"],
                 "evidence_scope": e["evidence_scope"],
-            }
+            })(_compute_live_spec_ids(repo_root, e["spec_path"]))
             for e in corpus["entries"]
         ],
     }
@@ -680,16 +881,17 @@ def build_baseline_inventory(
         ],
     }
 
-    legacy_store_versions = {
+    store_format_contract = {
         "g4_naming_policy": handoff["naming_policy"],
         "current_cas_schema_version": 1,
         "canonical_tlv_version": 1,
         "canonical_checker_version": 1,
         "g4_greenfield_waivers": handoff["support_and_evidence_matrix"]["operator_greenfield_waivers"],
-        "au_migration_contract": (
-            "Pre-greenfield legacy store migration was explicitly waived at G4. Starting at F0, "
-            "the G4 .cas/ format (schema_version=1, wrela.receipt/wrela.install_record) IS the pinned "
-            "legacy baseline that AU-E4 and AU-X6 MUST migrate cleanly and interruption-safely to F2."
+        "clean_break_plan_steering": (
+            "Per clean-break steering (f24b24e), AU-E4 is dropped. F2 (AU-X2) bumps .cas/ cleanly to the "
+            "evidence-graph format with zero legacy G4 store reader or dual-version migration shims, "
+            "re-admitting cleanly into fresh stores while retaining crash-safe atomic root commits and "
+            "Track H live service hot-swap."
         ),
     }
 
@@ -699,7 +901,7 @@ def build_baseline_inventory(
         "au_future_obligations_not_yet_supported_at_f0": [
             {"owner": "AU-R1/R2/R3", "capability": "Contract-derived unified refinement judgment, concurrent linearizability histories, and conditional multi-draw handoff coupling"},
             {"owner": "AU-T1/X1", "capability": "RV64-import-free WasmTarget Lean proof closure and non-register combinational stream TargetMachine"},
-            {"owner": "AU-E1/E2/E3/E4", "capability": "Content-addressed Evidence DAG decoupling realization identity from proof derivations and budget-only recheck reuse"},
+            {"owner": "AU-E1/E2/E3/X2", "capability": "Content-addressed Evidence DAG decoupling realization identity from proof derivations, budget-only recheck reuse, and clean F2 crash-safe store commits"},
             {"owner": "AU-A1/A2/A3", "capability": "Canonical port obligation descriptors, checked assume-guarantee supplier discharge, and wrela explain --receipt"},
             {"owner": "AU-I1/I3/I4", "capability": "Closed 4-profile interaction registry (durable, supersedable frames, best-effort samples, expiring commands with loopback receiver)"},
             {"owner": "AU-H1..H5", "capability": "Directional Replaceable(A,B,boundary) judgment, linear N+N cut-class proofs, code-only swap, and fenced activation protocol"},
@@ -718,6 +920,7 @@ def build_baseline_inventory(
             "wrela/GRAMMAR.md",
             "tcb/wrela-admit/src/kernel_id.rs",
             "tcb/wrela-admit/src/cas/records.rs",
+            "tooling/wrela-cli/src/lib.rs",
             "tooling/wrela-cli/src/cli.rs",
         ],
         "artifact_digests": {
@@ -739,7 +942,7 @@ def build_baseline_inventory(
         "receipt_and_head_kinds": receipts_and_heads,
         "activation_and_wal_schemas": schemas,
         "public_cli_surface": cli_surface,
-        "legacy_store_versions": legacy_store_versions,
+        "store_format_contract": store_format_contract,
         "obligation_categories_g4": obl["obligation_categories_required"],
         "unsupported_rows": unsupported_rows,
         "wasm_receipt_rv64_dependency_trace": wasm_trace,
@@ -759,18 +962,48 @@ def verify_baseline(repo_root: Path, baseline_path: Path) -> Dict[str, Any]:
         errors.append("core_kernel_id mismatch")
     if recorded["artifact_digests"]["runtime_id"] != fresh["artifact_digests"]["runtime_id"]:
         errors.append("runtime_id mismatch")
+    if recorded.get("actual_proof_bounds") != fresh["actual_proof_bounds"]:
+        errors.append("actual_proof_bounds drifted")
+    if recorded.get("trusted_imports") != fresh["trusted_imports"]:
+        errors.append("trusted_imports drifted")
+    if recorded.get("activation_and_wal_schemas") != fresh["activation_and_wal_schemas"]:
+        errors.append("activation_and_wal_schemas drifted")
     if recorded["receipt_and_head_kinds"] != fresh["receipt_and_head_kinds"]:
         errors.append("receipt_and_head_kinds drifted")
     if recorded["public_cli_surface"] != fresh["public_cli_surface"]:
         errors.append("public_cli_surface drifted")
+    if recorded.get("store_format_contract") != fresh["store_format_contract"]:
+        errors.append("store_format_contract drifted")
     if recorded["wasm_receipt_rv64_dependency_trace"] != fresh["wasm_receipt_rv64_dependency_trace"]:
         errors.append("wasm_receipt_rv64_dependency_trace drifted")
     if not recorded.get("throughput_calibration", {}).get("calibrated_live", False):
         errors.append("throughput_calibration missing live AWS VM measurements")
+
+    # Cross-check shared specs against docs/unification/g4_cas_fixture_manifest.json if present
+    fixture_manifest_path = repo_root / "docs/unification/g4_cas_fixture_manifest.json"
+    if fixture_manifest_path.is_file():
+        fm = json.loads(fixture_manifest_path.read_text(encoding="utf-8"))
+        corpus_by_spec = {e["spec_path"]: e for e in fresh["actual_proof_bounds"]["corpus_14_target_bounds"]}
+        shared_checks = [
+            ("specs/machines/seats_bitset.wrela", fm["records"]["rv64_seats_bitset"]["behavior_id"], fm["records"]["rv64_seats_bitset"].get("deploy_id")),
+            ("specs/algorithms/rle_impossible_1024_512.wrela", fm["records"]["refutation_rle_impossible_1024_512"]["behavior_id"], None),
+        ]
+        for spec_p, fm_bid, fm_did in shared_checks:
+            c_ent = corpus_by_spec.get(spec_p)
+            if c_ent is None:
+                errors.append(f"shared spec missing from corpus_14_target_bounds: {spec_p}")
+            else:
+                if c_ent["behavior_id"] != fm_bid:
+                    errors.append(f"behavior_id mismatch between baseline_g4 and g4_cas_fixture_manifest for {spec_p}: {c_ent['behavior_id']} != {fm_bid}")
+                if fm_did is not None and c_ent["deploy_id"] != fm_did:
+                    errors.append(f"deploy_id mismatch between baseline_g4 and g4_cas_fixture_manifest for {spec_p}: {c_ent['deploy_id']} != {fm_did}")
+
     return {
         "ok": len(errors) == 0,
         "core_kernel_id": fresh["artifact_digests"]["core_kernel_id"],
         "runtime_id": fresh["artifact_digests"]["runtime_id"],
+        "cli_subcommand_count": fresh["public_cli_surface"]["subcommand_count"],
+        "corpus_live_digests_verified": len(fresh["actual_proof_bounds"]["corpus_14_target_bounds"]),
         "wasm_target_rv64_paths": fresh["wasm_receipt_rv64_dependency_trace"]["column_1_behavior_and_wasm_execution_semantics"]["wasm_target_transitive_paths_to_rv64_count"],
         "calibrated_live": bool(recorded.get("throughput_calibration", {}).get("calibrated_live", False)),
         "errors": errors,
