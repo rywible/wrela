@@ -2,7 +2,7 @@
 
 **Decision:** Start from [Production Expansion](PRODUCTION_EXPANSION_PLAN.md) **G4** (`PX-42`) on `main`. Turn the machinery on itself. An application, a compiler, a proof searcher, and the miner that proposes their replacements are all subjects of the same refinement and evidence system. Spend a bounded share of compute finding better implementations **and better ways to find them**. Feed verified discoveries back into existing applications without changing their contracts.
 
-**Status:** Proposed follow-on work, not verified results. All checkboxes are open. This implements the **foundation** of [Wrela's target architecture](TARGET_ARCHITECTURE.md), not every product or physical platform it enables. It supersedes no G4 gate. RV64 stays the reference machine and bootstrap route. Separate mathematical independence from physical extraction and a second bootstrap, which are not release prerequisites.
+**Status:** In progress. Checked items record package work; only the corresponding integration gate establishes a release capability. Open items and research hypotheses are not verified results. This implements the **foundation** of [Wrela's target architecture](TARGET_ARCHITECTURE.md), not every product or physical platform it enables. It supersedes no G4 gate. RV64 stays the reference machine and bootstrap route. Separate mathematical independence from physical extraction and a second bootstrap, which are not release prerequisites.
 
 **How to use this document:** Read the [release gates](#release-gates) and contracts A–H first. For mining and recursive self-improvement (RSI), start with [contract G](#design-contract-g--production-mining) and [contract H](#design-contract-h--a-toolchain-that-searches-itself). The [delivery graph](#delivery-plan-and-dependency-graph) assigns **60 work packages** across **11 topological levels** (9 levels / 28 packages to F5 / Hub) to ten implementation tracks, a parallel [research program](#track-p--permanent-research-experiments), one lean baseline gate (`AU-00`), and integration owners. Gate names (`R1`) and package IDs (`AU-R1`) are distinct. Dispatch by dependency, not section order. Each package names its write surface, deliverable, and live acceptance test. Names of new types, files, suites, and commands are proposed interfaces. Resolve actual paths against the pinned G4 checkout (`762bef7`) at F0. Clean breaking changes to G4 store layouts, receipt formats, digest encodings, and CLI/JSON schemas are explicitly approved to keep Tier 0A and Tier 1 minimal while retaining all verified G4 capabilities, regression suites, and Track H live hot-swap.
 
@@ -16,6 +16,14 @@ Fix the behavior, proof obligations and operational limits. Leave the method of 
 
 An authorized contributor must be able to work from a scoped, read-only export of verified knowledge and submit a proposal through the installed toolchain **with the built-in miner, RSI and Hub absent**. External intelligence, accumulated knowledge and recursive improvement can each contribute independently. The foundation must remain useful even if autonomous search never pays for itself.
 
+## Architectural invariant: discovery independence
+
+> **Wrela must let computation expand its own vocabulary, representations, search procedures and learning mechanisms without expanding the trusted foundation.**
+
+Producer independence leaves **who** discovers a solution open. Discovery independence leaves **how the space of solutions is defined and explored** open. A miner can invent an operation, change how it assigns credit for partial progress, or replace its entire search language. It must still answer the original question through an existing checked route. A new physical assumption or trusted judgment needs separate review; calling it a primitive does not make it true.
+
+Prefer mechanisms that can use more computation to discover structure over permanently hardcoding the structure we expect. Treat this as a hypothesis to test, not a reason to discard a winning hand-written method. [Contract F](#discovery-problems-and-feedback) defines the interface, [contract H](#the-bitter-lesson-as-a-testable-design-rule) describes what can change, and [Track P](#discovery-experiments-within-track-p) tests whether those changes help.
+
 ## Which risks should we test first?
 
 Start three comparisons on G4 as soon as their harnesses work. Use the [simplifier experiment](#au-p9--exp-9-close-the-first-self-hosting-loop) as the first concrete self-hosting target. Do the next hundred contracts get cheaper after learning from the first hundred? Does a miner improve its own search enough to repay the cost? Does the result help an unrelated family? All three can fail even when every generated artifact is correct.
@@ -25,6 +33,8 @@ Start three comparisons on G4 as soon as their harnesses work. Use the [simplifi
 | Synthesis does not scale | P1: verified solves per compute by difficulty | Keep bounded producers. Locate the limiting stage before buying more compute. |
 | Abstractions do not transfer | P2: retained vs reset knowledge; O3 and L6: unseen consumers | Keep verified sharing. Do not promote the new library on compression alone. |
 | Search is trapped in the original encoding | P8: cross original and learned representations with both search procedures | Retain the best verified path; measure translation overhead and lost coverage. |
+| Failed attempts give too little useful feedback | EXP-10: compare feedback at equal total cost | Retain the simplest competitive signal. Never turn partial progress into partial admission. |
+| An invented operation helps only its training examples | EXP-11: remove it and repeat on unseen families | Keep the original vocabulary; publish the limits of reuse. |
 | A tool improves applications but never its own producer | P9: rebuild the generator with the pass it synthesized | Identify the first missing causal edge. Do not count a standalone speedup as self-hosting. |
 | Search improves only a weak seed | P3: matched forks; L5/X5: champion and continuation controls | Keep the strongest qualified miner. Report mechanical wins separately. |
 | Checking consumes the gains | P4: first and marginal proof costs | Reuse profitable mechanisms; keep direct admission everywhere else. |
@@ -275,10 +285,28 @@ Only an authorized activation may change who runs. Capture-only shadows receive 
 
 **Synthesis is a permanent engineering track, not a promise of completeness.** Measure time to the first admitted implementation, proof reuse, manual intervention, response to a semantic edit and time to an admitted improvement. Require an automated bounded family, blind evaluation, a positive gain and honest unresolved rows. Do not require general automatic synthesis of arbitrary contracts as a condition of either release.
 
+### Discovery problems and feedback
+
+Use one question across O, S and L: **what may vary, what information may guide the search, and who decides whether the result counts?** Describe a discovery job using existing records and adapters, not a new public wire format or mandatory DSL.
+
+| Fixed by the owner or independent evaluator | Chosen by the producer |
+|---|---|
+| Pinned objective, original obligations, permitted targets and observation boundary | Candidate space, representation, decomposition and search or learning procedure |
+| Authorized knowledge snapshot, feedback policy and aggregate compute budget | Which allowed facts to retrieve, how to assign credit and what to remember within retention limits |
+| Acceptance route, independent scorer, protected axes and activation authority | Proposed program, proof, operation, compiler or successor searcher, with evidence appropriate to its role |
+
+Map a fresh synthesis problem, a missing lemma, an optimization and a successor search onto this description. O1's `ProducerAdapter` and `OfflineProposal` remain usable unchanged. A Tier 3 searcher may propose another searcher for isolated evaluation; only material submitted for an admitted role needs the corresponding admission judgment. No discovery trace is required for direct submission.
+
+For example, a candidate can establish a representation invariant but fail on a duplicate key. Preserve the permitted counterexample and the exact invariant goal so another attempt can reuse the work. Neither a promising trace nor a local tactic success establishes a theorem. Reuse a verified subclaim only through its own independently checked evidence, bound to its premises, domain and version. A timeout is not a refutation.
+
+Where available, join feedback outside the gate by proposal digest **and** attempt ID. Record parent transformations, obligation IDs and outcomes, permitted counterexamples, resource costs and any checked evidence references. Distinguish missing, withheld, unresolved, refuted and established. A producer's attribution of a win to one rewrite is a hypothesis until tested by removing that rewrite. Dropping the entire feedback store must not change a verdict.
+
 ### Two bodies of knowledge
 
 - **Verified:** immutable admitted realizations, proved transformations, reusable lemmas, bounds and transfer procedures in `.cas/`. A new objective starts a new policy epoch: retain valid evidence and archive diversity, recheck eligibility and re-rank. Never inherit a promotion decision. Re-measure missing cost axes. A changed trust basis instead follows contract B.
 - **Experimental:** bounded search traces, hypotheses, models, failed proofs, profiles, empirical costs and negative results in separate owner-scoped operational storage. Apply provenance, retention, deletion, visibility and export rules to derived data too. No sealed task or answer enters training. An approximate similarity or impact index guides search; it never fills a proof slot. Promote a discovery only by constructing a new independently checked artifact.
+
+Experimental retention is itself a search choice. Compare retaining, compressing and forgetting failed attempts under equal storage and retrieval budgets. Scope negative examples to the precise goal and assumptions; never prune a whole family on the strength of one failed candidate. Enforce expiry and deletion independently of the learner. Keep private payloads, sealed solutions and evaluator-only signals out of producer feedback.
 
 ## Design contract G — production mining
 
@@ -396,6 +424,10 @@ Distinguish four places a discovery can help. Attribute a change by what it does
 
 **Freeze meaning, not the search language.** WrelaIR and O3's typed DAG are first working representations, not mandatory intermediates. A producer may invent a different vocabulary, encoding or decomposition. Translate back to the original independently fixed obligation and check the exact result. Prove the translation itself if relied upon instead of rechecking every instance. No new trusted syntax, relaxed goal, hidden evaluator or self-granted authority.
 
+**A discovered operation is a library candidate, not a language amendment.** Extract a repeated computation, state its typed meaning and side conditions, check an implementation or expansion, then make it available to future search. Measure adoption and cost on unrelated contracts. An operation may become widely used without becoming a trusted builtin. [EXP-11](#exp-11--does-an-invented-operation-transfer) distinguishes a useful primitive from shorter notation.
+
+Let a producer search jointly over algorithm, representation, substrate and mapping. Require the chosen target's actual observation and cost laws, not a fictional instruction stream. Use T1's non-register dataflow witness to check that the discovery description works without a PC or registers. This does not promise a new backend or waive physical assumptions.
+
 Every accepted tool generation emits a typed impact record: which operations and contract families it can improve, on which targets and under which constraints. Index **opportunities**, not just historical imports: a new algorithm may help a behavior that never used the old tool. Revisit eligible pinned behaviors locally, including a bounded exploratory sweep for missed opportunities. Do not invalidate prior proofs or change behavior IDs just because a tool improved. A pin may allow background evaluation while forbidding automatic rollout. Report improved, no gain, incompatible, pinned, or deferred for every enrolled consumer. This is how a common discovery reaches everyone's code without pretending it benefits every workload.
 
 ## Delivery plan and dependency graph
@@ -462,6 +494,18 @@ Earliest topological levels, not mandatory batches or duration estimates. Start 
 - **Small serial cutovers, broad parallel proof work.** Each lane works in a distinct worktree and remote workspace from the exact prerequisite commits. Independently test against frozen positive and negative vectors. A vector is not a mock runtime. New modules need real consumers or a runnable proof/test path in the same package. Land cross-tier replacements atomically with caller updates and removal of the old authority. Never merge a second selectable, weaker admission path.
 - **Contract change protocol.** The producing owner publishes a versioned interface, canonical examples and compatibility rule. Dependents pin the version. If it changes, list affected packages, invalidate their stale results, and rerun them before joining. Avoid speculative shared abstractions. When a package splits into PRs, retain its ID, publish subdependencies and keep its gate closed until all acceptance criteria pass.
 - **Capacity is not parallelism.** Separate independent authorship from scarce guarded Lean, six-kernel, and measurement slots. Serialize measurements on a quiet pinned host. Use per-package append-only evidence fragments under `.audit/architectural-unification/`; the integration owner records their digests in the gate ledger. Failed attempts remain visible. Do not multiply simultaneous builds merely because the DAG permits independent work.
+
+### Resuming work without changing assignments
+
+Continue the existing dispatch sheet. **Do not reopen completed work, change an in-flight acceptance criterion or wait for a discovery experiment.** The following are reuse opportunities for the owning tracks, not new prerequisites. Use published outputs and development fixtures; if an adapter needs a schema change, record the gap and schedule a separate tooling change. No instrumentation in Tier 0 or Tier 1 for these experiments.
+
+| Existing work | Reuse when available |
+|---|---|
+| E3, S2, P1 | Named obligations, permitted outcomes and stage costs for the same candidate. Keep proposal generation separable from scoring. |
+| P2, O3 | Intermediate abstractions, failed generalizations and checked lemma references, with provenance and deletion rules. |
+| L3, P3 | Separate a better search rule from a better encoding and from better feedback. Keep the evaluator independent. |
+| T2, P8, L4 | Preserve the route from an invented operation or mapping to its original target obligation. |
+| P9, L5, L6 | Track which generated tool executed, what it changed in the next producer and which downstream consumers benefited. |
 
 ### Protect research capacity
 
@@ -796,6 +840,26 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **What closes an experiment package:** publish a versioned executable protocol, hypothesis, controls, seeds, stopping and refutation rules, resource ledger, raw permitted observations, uncertainty and decision, including null and negative findings. An independent evaluator owns splits and scoring. Reproduce results on fresh tasks for a release claim. A negative result can complete an investigation; it cannot satisfy the associated positive R gate. On failure keep the simpler qualified path, diagnose the limiting stage and register a new experiment rather than changing a failed test. No P package blocks F5.
 
+### Discovery experiments within Track P
+
+P1–P9 remain the nine scheduled experiment packages. **EXP-10 and EXP-11 are optional follow-up protocols within the existing labs**, not package IDs, new release gates or additions to their parents' checklists. Run them under the existing research allocation after the relevant inputs are published. The lab owner records the protocol, inputs, costs and outcome separately from the original package verdict. Missing evidence means unavailable, never a pass or an invitation to fabricate feedback. Neither experiment blocks F5, Hub or R1–R4.
+
+#### EXP-10 · Which feedback earns its cost?
+
+**Owner:** P3 comparison lab with P1 timing data and an independent S1 evaluator. Use the [discovery feedback contract](#discovery-problems-and-feedback) on S2 development tasks and E3 obligation outcomes. Start with the signals already available. No new admission API.
+
+1. Freeze task families, candidate operators, initial knowledge, paired seeds, stopping rule and total resources. Compare binary verdicts, then add one channel at a time: permitted counterexamples, obligation outcomes, transformation history and independently checked reusable subclaims. Finally compare learned credit assignment against a fixed rule with **identical** signals. Record any unavailable arm.
+2. Charge collection, verification, learning, storage and retrieval. Evaluate on fresh tasks with no access to sealed answers or future attempts. Compare verified solves per compute-hour, coverage, time to first admission and transfer. Repeat with the winning channel withheld; reject credit from stale evidence, leaked answers or an uncharged cache.
+3. Claim an improvement only if the preregistered gain survives the matched comparison and protected-axis checks. Otherwise keep the simpler policy. In every arm, partial success on an invalid candidate must still end in refusal.
+
+#### EXP-11 · Does an invented operation transfer?
+
+**Owner:** P8 representation lab with O3 and L4 artifacts; independent transfer evaluation using L6's method on a separate panel. P8 asks whether an encoding helps search. Here the question is whether a **specific new operation** earns its place in other producers' vocabularies.
+
+1. Mine a repeated structure from authorized development traces without supplying the finished operation. Bind its typed semantics, constraints and implementation digest. Check correspondence under the original foundation. Reject a dropped premise, a renamed existing operator and a lookup table of evaluation answers.
+2. Freeze the producer and library. Run matched arms with the operation unavailable, available as an expansion into existing operations, and available with its specialized implementation. Separate search savings from execution savings. Verify every winning artifact against its original goal and trace actual uses of the operation.
+3. Require a net gain on previously unseen behaviors in at least two held-out families after charging discovery, translation, proof and evaluation. Remove the operation and repeat to test attribution. Publish losses and break-even reuse count. Shorter syntax alone is not a win; no new hardware, trusted primitive or default rollout is implied.
+
 ### AU-P0 · Maintain a longitudinal computational economics dashboard
 
 **Depends on:** AU-00. **Owners:** independent measurement team, Tier 2B report generator and schema; each track supplies immutable input records.
@@ -974,6 +1038,12 @@ Treat these as proposed release criteria. Pin accounting and ceilings at F0. Fre
 | Trusted complexity | Per-tier ledger deltas, ceilings and overruns at the same revision, never offset by performance wins. |
 
 Pin producer, tool and library digests, benchmark generator/version, task manifest, evaluation epoch, resource units, host class, cache state and comparator. Preserve historical benchmark versions and reproducible tool builds. Compare each major generation to its parent. At least quarterly rerun a historical baseline and the current version on the **same fresh** panel and allocation, including a six-month-old baseline once available. Run old code only under current isolation; old receipts do not authorize installation. Check comparable outputs against the same obligations and gate. Separate historical reproduction from new qualification. Label incompatible semantics, unavailable builds and undefined rates; never splice incomparable series. Use retired public panels for regression, not fresh blind evidence.
+
+### Long-running discovery comparison
+
+Use P0's existing measures to connect P1–P3, P8–P9 and any available EXP-10/11 results. This is a scheduled experiment, not an R4 prerequisite. Before starting, fix a horizon, resource ceilings, independent evaluation windows and a no-human-strategy-edit interval. Compare a frozen producer, continued search with retained knowledge, and a lineage permitted to change its search, vocabulary, feedback and retention policy. Track actual use of each change. A human strategy edit starts a new series; safety stops remain available throughout.
+
+Report performance against **total compute**, **elapsed time** and **worker count** separately. Vary workers at fixed aggregate spend to isolate parallel efficiency. At matched checkpoints, reset knowledge or remove a learned mechanism to measure its contribution. Include flat periods, regressions, interventions and failed generations. An improvement at one budget is not evidence of indefinite scaling. Feed successful proposals back through the ordinary independent checks, not directly into deployment.
 
 ### Capacity and evaluation cadence
 
