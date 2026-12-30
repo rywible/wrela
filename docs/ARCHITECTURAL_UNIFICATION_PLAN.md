@@ -505,8 +505,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-R1. **Owners:** coupled-run and finite-measure proof modules, auction and lottery primitives.
 
-- [ ] Prove paired-run composition under explicit release and observation maps. Prove finite measure preservation by pushforward or coupling with named entropy and independence assumptions. Preserve universal safety separately. Supply lemmas for changes of representation and conditional continuation laws.
-- [ ] **Live:** verify an auction with authorized winner release and an exact finite two-draw example. Reject a same-winner trace with a different protected branch cost, early release, and a distribution with correct support but wrong weights. Measure reused proof terms across both targets.
+- [x] Prove paired-run composition under explicit release and observation maps. Prove finite measure preservation by pushforward or coupling with named entropy and independence assumptions. Preserve universal safety separately. Supply lemmas for changes of representation and conditional continuation laws.
+- [x] **Live:** verify an auction with authorized winner release and an exact finite two-draw example. Reject a same-winner trace with a different protected branch cost, early release, and a distribution with correct support but wrong weights. Measure reused proof terms across both targets.
 
 ### AU-R4 · Separate domain vocabulary from trusted primitives
 
