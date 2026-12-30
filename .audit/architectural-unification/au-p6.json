@@ -1,0 +1,305 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-P6",
+  "gate": null,
+  "track": "P",
+  "owner": "exp6_mining_economics_lab",
+  "status": "passed",
+  "base_sha": "aaee37f8c90e864af9908de7ece5b20fcd2509d8a378100f1fd184e21125ace8",
+  "candidate_sha": "b2fd1dd3c341cc3a6dad39c6fa5f227acba5f45e8bb994e2e806868fd6003b2d",
+  "branch": "t3/au-p6-exp-6-production-mining-economics",
+  "timestamp_utc": "2026-12-30T03:56:00Z",
+  "depends_on": [
+    "AU-O1",
+    "AU-S1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "scripts/au_experiments/p6_mining_economics/p6_driver/.gitignore",
+    "scripts/au_experiments/p6_mining_economics/p6_driver/Cargo.toml",
+    "scripts/au_experiments/p6_mining_economics/p6_driver/src/main.rs",
+    "scripts/au_experiments/p6_mining_economics/protocol_p6.json",
+    "scripts/au_experiments/p6_mining_economics/run_p6.py",
+    "scripts/au_experiments/p6_mining_economics/results_p6.json",
+    "scripts/au_experiments/p6_mining_economics/dashboard_summary_p6.json",
+    "scripts/au_experiments/p6_mining_economics/y2_soak_controls_p6.json",
+    "scripts/au_experiments/p6_mining_economics/REPORT.md",
+    ".audit/architectural-unification/au-p6.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "p6_protocol",
+      "path": "scripts/au_experiments/p6_mining_economics/protocol_p6.json",
+      "sha256": "6036b6ce5df476313ea49e37e5fca721910eb2438c5164ff971e62c633100f91"
+    },
+    {
+      "name": "p6_runner",
+      "path": "scripts/au_experiments/p6_mining_economics/run_p6.py",
+      "sha256": "d3a6108e2280477c466960fe9f06fd789ca66ee2e4ac94de4544d5c3c70871f7"
+    },
+    {
+      "name": "p6_driver_gitignore",
+      "path": "scripts/au_experiments/p6_mining_economics/p6_driver/.gitignore",
+      "sha256": "aea7ee9b968d1bcb76f04a6a089eceb631b3af6c3d72c001e3ee5fae8052d8d6"
+    },
+    {
+      "name": "p6_driver_cargo",
+      "path": "scripts/au_experiments/p6_mining_economics/p6_driver/Cargo.toml",
+      "sha256": "8ed9e6dd24b859fdad8720b7f685f9464a0d584bd08d5528814ed499d09c8d00"
+    },
+    {
+      "name": "p6_driver_src",
+      "path": "scripts/au_experiments/p6_mining_economics/p6_driver/src/main.rs",
+      "sha256": "5c4f8141dabcdb6692f785a7eebf97f847ad8cbbcb193193d5819e9005f373d9"
+    },
+    {
+      "name": "p6_results",
+      "path": "scripts/au_experiments/p6_mining_economics/results_p6.json",
+      "sha256": "3ec91647da2cfa1cee7c61657672f305736150e34b0555aa8e1c9ec4c5a3e68b"
+    },
+    {
+      "name": "p6_dashboard_summary",
+      "path": "scripts/au_experiments/p6_mining_economics/dashboard_summary_p6.json",
+      "sha256": "b85faafc8e4e8a4cf337a85f719684ff4c4f6cf37d363e319d70586d8ceadd0d"
+    },
+    {
+      "name": "p6_y2_soak_controls",
+      "path": "scripts/au_experiments/p6_mining_economics/y2_soak_controls_p6.json",
+      "sha256": "506ab22b870382b01d2a24a38ac2c070dfb1199dc067971a71a3819b702f50a3"
+    },
+    {
+      "name": "p6_report_md",
+      "path": "scripts/au_experiments/p6_mining_economics/REPORT.md",
+      "sha256": "c3b8feac09d5d9af65c01e82383b0399b4bca4dc095a418fc5c9404ba9fc3efc"
+    }
+  ],
+  "vector_digests": {
+    "p6_protocol": "6036b6ce5df476313ea49e37e5fca721910eb2438c5164ff971e62c633100f91",
+    "p6_runner": "d3a6108e2280477c466960fe9f06fd789ca66ee2e4ac94de4544d5c3c70871f7",
+    "p6_driver_gitignore": "aea7ee9b968d1bcb76f04a6a089eceb631b3af6c3d72c001e3ee5fae8052d8d6",
+    "p6_driver_cargo": "8ed9e6dd24b859fdad8720b7f685f9464a0d584bd08d5528814ed499d09c8d00",
+    "p6_driver_src": "5c4f8141dabcdb6692f785a7eebf97f847ad8cbbcb193193d5819e9005f373d9",
+    "p6_results": "3ec91647da2cfa1cee7c61657672f305736150e34b0555aa8e1c9ec4c5a3e68b",
+    "p6_dashboard_summary": "b85faafc8e4e8a4cf337a85f719684ff4c4f6cf37d363e319d70586d8ceadd0d",
+    "p6_y2_soak_controls": "506ab22b870382b01d2a24a38ac2c070dfb1199dc067971a71a3819b702f50a3",
+    "p6_report_md": "c3b8feac09d5d9af65c01e82383b0399b4bca4dc095a418fc5c9404ba9fc3efc",
+    "p6_dashboard_payload_sha256": "a53b5a66bc60b36778e677ff2750349c85f2214252b73dc66312bb9eee8ec5c1",
+    "p6_y2_controls_sha256": "dd835ceebcef955cfcc6cd1ad0e236d683c184bf880136e975addb577f54ddd9"
+  },
+  "positive_fixtures": [
+    {
+      "id": "p6_live_rv64_wasm_anchor_and_profile_observer",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p6_mining_economics/run_p6.py --run --self-test --json",
+      "expected": "Live bwrap+seccomp RV64IM & Wasm guest/durable execution + canonical transition measurement + real ProfileObserver summaries across all 3 regimes with handoff window splits, 0 canary leaks, and regime-reversal drift invalidation (TV >= 200,000 ppm, invalidates_proofs=false)",
+      "observed": "rv64_guest_mean=81us, wasm_guest_mean=43us, rv64_to_wasm_transition=40782us, fg_contended_p99=55us<=4000us, drift_tv(recurring=33333, reversal=700000, short_lived=916666), canary_leaks=0, handoff_split=true",
+      "passed": true
+    },
+    {
+      "id": "p6_4_portfolios_x_3_regimes_x_2_profile_sources_equal_spend",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p6_mining_economics/run_p6.py --run --self-test --json",
+      "expected": "All 24 cells (120 matched runs across 5 seeds) enforce equal aggregate spend ceiling (12,000,000 cpu_micros), exact budget conservation, forecasts_counted_as_realized=false, all 6 cost categories charged, non-double-crediting attribution, and protected 15% exploration reserve",
+      "observed": "24/24 cells verified (120 runs): authorized recurring adaptive_portfolio=+98,371,902us vs fixed_execution_only=+80,466,318us vs knowledge_only=-1,116,000us vs meta_search=-1,159,500us; authorized regime_reversal adaptive_portfolio=+54,501,073us vs fixed_execution_only=+39,510,625us",
+      "passed": true
+    },
+    {
+      "id": "p6_short_lived_net_negative_and_explicit_stop_investing",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p6_mining_economics/run_p6.py --run --self-test --json",
+      "expected": "short_lived_workload shows net-negative realized payback on attempted short burst and emits explicit stop_investing decisions returning 100% of remaining round budget to idle",
+      "observed": "authorized short_lived adaptive_portfolio=-903,400us, fixed_execution_only=-958,000us; 220 explicit stop_investing decisions recorded returning 100% of idle budget",
+      "passed": true
+    },
+    {
+      "id": "p6_superficially_faster_net_negative_switch_rejected",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p6_mining_economics/run_p6.py --run --self-test --json",
+      "expected": "Dedicated 20%-faster candidate whose verification+transition+contention exceeds remaining horizon AND all 40 post-reversal stale op-A candidates are explicitly rejected (switch_accepted=false)",
+      "observed": "dedicated switch (50->40us/op, gross=400,000us vs overhead=570,000us, net=-170,000us) rejected + 40/40 post-reversal stale op-A switches rejected",
+      "passed": true
+    },
+    {
+      "id": "p6_y2_soak_controls_and_au_dashboard_reconciliation",
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p6_mining_economics/run_p6.py --run --self-test --json",
+      "expected": "Exported y2_soak_controls_p6.json carries frozen Y2 controls + keep-offline-mining fallback; dashboard_summary_p6.json passes scripts/au_dashboard.py validate_raw_fragment and _compute_mining_return with exact payload_sha256 match",
+      "observed": "y2_controls_sha256=dd835ceebcef955c..., dashboard_payload_sha256=a53b5a66bc60b367..., au_dashboard.validate_raw_fragment=PASS, 15/15 self-tests passed",
+      "passed": true
+    },
+    {
+      "id": "p6_driver_clippy_and_tcb_boundaries",
+      "command": "cargo clippy --manifest-path scripts/au_experiments/p6_mining_economics/p6_driver/Cargo.toml --all-targets -- -D warnings",
+      "expected": "Standalone #![forbid(unsafe_code)], zero-external-dep p6_driver builds with 0 clippy warnings; check_tcb_boundaries --strict and --self-test pass with 0 violations",
+      "observed": "clippy exit_code=0 (0.24s), check_tcb_boundaries --strict violations=0 (2.75s), --self-test ALL PASSED (1.76s)",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_p6_forecast_as_realized_injection_blocked",
+      "expected_first_rejection_boundary": "p6_qualification_gate:FORECAST_COUNTED_AS_REALIZED",
+      "observed_first_rejection_boundary": "p6_qualification_gate:FORECAST_COUNTED_AS_REALIZED",
+      "rejected": true,
+      "diagnostic": "Setting forecasts_counted_as_realized=true OR inflating total_realized_savings_cpu_us with pending forecast savings tripped BLOCKED with code=FORECAST_COUNTED_AS_REALIZED"
+    },
+    {
+      "id": "neg_p6_hidden_failed_job_verification_transition_contention_costs_blocked",
+      "expected_first_rejection_boundary": "p6_qualification_gate:COST_ACCOUNTING_VIOLATION",
+      "observed_first_rejection_boundary": "p6_qualification_gate:COST_ACCOUNTING_VIOLATION",
+      "rejected": true,
+      "diagnostic": "Zeroing or omitting failed_jobs_cost_us, transition_blackout_cost_us, verification_cost_us, or foreground_contention_cost_us tripped BLOCKED with code=COST_ACCOUNTING_VIOLATION"
+    },
+    {
+      "id": "neg_p6_net_negative_switch_acceptance_injection_blocked",
+      "expected_first_rejection_boundary": "p6_qualification_gate:NET_NEGATIVE_SWITCH_ACCEPTED",
+      "observed_first_rejection_boundary": "p6_qualification_gate:NET_NEGATIVE_SWITCH_ACCEPTED",
+      "rejected": true,
+      "diagnostic": "Forcing switch_accepted=true on either the dedicated 20%-faster net-negative candidate or a post-reversal stale op-A candidate tripped BLOCKED with code=NET_NEGATIVE_SWITCH_ACCEPTED"
+    },
+    {
+      "id": "neg_p6_equal_aggregate_spend_violation_blocked",
+      "expected_first_rejection_boundary": "p6_qualification_gate:EQUAL_SPEND_VIOLATION",
+      "observed_first_rejection_boundary": "p6_qualification_gate:EQUAL_SPEND_VIOLATION",
+      "rejected": true,
+      "diagnostic": "Increasing one portfolio arm's aggregate_spend_ceiling_cpu_us OR exceeding ceiling (max_actual_spent_cpu_us > ceiling) tripped BLOCKED with code=EQUAL_SPEND_VIOLATION"
+    },
+    {
+      "id": "neg_p6_missing_stop_investing_and_reserve_starvation_blocked",
+      "expected_first_rejection_boundary": "p6_qualification_gate:MISSING_STOP_INVESTING_DECISION",
+      "observed_first_rejection_boundary": "p6_qualification_gate:MISSING_STOP_INVESTING_DECISION",
+      "rejected": true,
+      "diagnostic": "Removing explicit stop_investing decisions tripped MISSING_STOP_INVESTING_DECISION; starving adaptive_portfolio's protected exploration reserve tripped EXPLORATION_RESERVE_STARVED"
+    },
+    {
+      "id": "neg_p6_double_crediting_and_compiled_rust_antigaming_rejected",
+      "expected_first_rejection_boundary": "wrela_policy::mining::allocator",
+      "observed_first_rejection_boundary": "wrela_policy::mining::allocator",
+      "rejected": true,
+      "diagnostic": "Duplicate saving attribution, >100% credit split, tampered SignedSpendingLimit HMAC, weakened checker_quorum=2, unqualified realized_savings>0, forged HealthController authority, .cas/ profile path overlap, secret-correlated feature, and injected secret canary all rejected fail-closed by compiled Rust crates"
+    },
+    {
+      "id": "neg_p6_isolation_breach_falls_back_to_keep_offline_mining",
+      "expected_first_rejection_boundary": "p6_isolation_gate:keep_offline_mining",
+      "observed_first_rejection_boundary": "p6_isolation_gate:keep_offline_mining",
+      "rejected": true,
+      "diagnostic": "Injecting foreground_contended_p99_us=4500 > 4000us pause bound flipped live_mining_recommended=false, fallback_mode=keep_offline_mining, and exported mining_policy.mode=disabled"
+    },
+    {
+      "id": "neg_p6_tampered_results_p6_diverges_from_dashboard_sha256",
+      "expected_first_rejection_boundary": "p6_artifact_rederivation_check:SHA256_MISMATCH",
+      "observed_first_rejection_boundary": "p6_artifact_rederivation_check:SHA256_MISMATCH",
+      "rejected": true,
+      "diagnostic": "Mutating mean_realized_net_cpu_us in results_p6.json caused re-derived dashboard_summary_p6.json payload_sha256 (d6da531029dd349e...) to diverge from committed payload_sha256 (a53b5a66bc60b367...)"
+    }
+  ],
+  "commands": [
+    {
+      "command": "cargo clippy --manifest-path scripts/au_experiments/p6_mining_economics/p6_driver/Cargo.toml --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 0.24,
+      "peak_rss_mib": 150.67
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p6_mining_economics/run_p6.py --run --self-test --json",
+      "exit_code": 0,
+      "wall_seconds": 2.65,
+      "peak_rss_mib": 247.67
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.75,
+      "peak_rss_mib": 95.34
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 1.76,
+      "peak_rss_mib": 38.33
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "b2a485f887539a191dfe739a8f58e0c9b97cf667fc56e08744750fdf20fb0a0a",
+    "core_kernel_id_unchanged": true,
+    "runtime_id": "6577473ce10a57882b80fb3dba1214c04f83d9fa1c1ebeb3f3308feac96285a5",
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-P6 is strictly Tier 2B research measurement tooling (0 files modified in Tier 0A, Tier 0B, Tier 1, or Tier 2A). Both core_kernel_id and runtime_id are bit-for-bit identical to base main commit aaee37f. All payback allocation, signed spending limits, diminishing-return backoff, non-double-crediting attribution, independent foreground health control, privacy-scoped profiling, and sandboxed RV64IM/Wasm measurements executed live through the real compiled workspace crates on wrela-aws-heavy."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "experiment_metrics": {
+    "matrix_cells_verified": 24,
+    "total_matrix_runs": 120,
+    "matched_seeds_per_cell": 5,
+    "equal_aggregate_spend_ceiling_cpu_us": 12000000,
+    "protected_exploration_reserve_bps": 1500,
+    "forecasts_counted_as_realized": false,
+    "gate_verdict": "QUALIFIED_LIVE_SOAK_CONTROLS_READY",
+    "live_mining_recommended": true,
+    "fallback_mode": "live_reserved_mining_eligible_for_y2_soak",
+    "self_tests_passed": 15,
+    "short_lived_stop_investing_decisions": 220,
+    "regime_reversal_stale_switches_rejected": 40,
+    "superficially_faster_net_negative_switch_rejected": true,
+    "live_rv64_guest_op_mean_us": 81,
+    "live_wasm_guest_op_mean_us": 43,
+    "live_rv64_to_wasm_transition_us": 40782,
+    "live_wasm_to_rv64_transition_us": 35318,
+    "live_foreground_contended_p99_us": 55,
+    "profile_observer_reversal_tv_drift_ppm": 700000,
+    "authorized_recurring_adaptive_mean_net_cpu_us": 98371902,
+    "authorized_recurring_fixed_exec_mean_net_cpu_us": 80466318,
+    "authorized_recurring_knowledge_only_mean_net_cpu_us": -1116000,
+    "authorized_recurring_meta_search_mean_net_cpu_us": -1159500,
+    "authorized_reversal_adaptive_mean_net_cpu_us": 54501073,
+    "authorized_reversal_fixed_exec_mean_net_cpu_us": 39510625,
+    "authorized_short_lived_adaptive_mean_net_cpu_us": -903400,
+    "authorized_short_lived_fixed_exec_mean_net_cpu_us": -958000,
+    "dashboard_payload_sha256": "a53b5a66bc60b36778e677ff2750349c85f2214252b73dc66312bb9eee8ec5c1",
+    "y2_controls_sha256": "dd835ceebcef955cfcc6cd1ad0e236d683c184bf880136e975addb577f54ddd9"
+  },
+  "resource_samples": [
+    {
+      "command": "cargo clippy --manifest-path scripts/au_experiments/p6_mining_economics/p6_driver/Cargo.toml --all-targets -- -D warnings",
+      "wall_seconds": 0.24,
+      "peak_rss_mib": 150.67
+    },
+    {
+      "command": "bash scripts/run_guarded.sh python3 scripts/au_experiments/p6_mining_economics/run_p6.py --run --self-test --json",
+      "wall_seconds": 2.65,
+      "peak_rss_mib": 247.67
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.75,
+      "peak_rss_mib": 95.34
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 1.76,
+      "peak_rss_mib": 38.33
+    }
+  ],
+  "unresolved_assumptions": [
+    "AU-P6 runs offline synthetic replay and authorized local ProfileObserver summaries grounded in live sandboxed RV64IM/Wasm execution and transition costs on wrela-aws-heavy; the full indivisible 24-hour continuous live serving soak with F4 fenced handoffs runs in AU-Y2 consuming y2_soak_controls_p6.json.",
+    "Knowledge-only and meta-search standalone arms honestly report net-negative standalone returns because neither directly installs application execution optimizations; under Contract G non-double-crediting rules their value is realized only when paired with execution deployment inside adaptive_portfolio.",
+    "If live host isolation (cgroup v2 + dedicated headroom + foreground p99 <= 4000 us) or recurring payback fails in AU-Y2, y2_soak_controls_p6.json mandates falling back to keep_offline_mining with live mining disabled."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_wrela_aws_heavy_au_p6_impl"
+  }
+}
