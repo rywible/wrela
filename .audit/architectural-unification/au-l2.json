@@ -1,0 +1,355 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-L2",
+  "gate": null,
+  "track": "L",
+  "owner": "recursion_utility_theory_owner",
+  "status": "passed",
+  "base_sha": "eb1c825d057d009bc69780f9bc57463c7663bd6858d8946806b3151790d5cf98",
+  "candidate_sha": "c6b1a7594366bfb02751298360b20f78cb2492c35079b7cf88b21cbb5d9249c6",
+  "branch": "t3/au-l2-optional-proved-switch-utility",
+  "timestamp_utc": "2026-12-30T03:19:57Z",
+  "depends_on": [
+    "AU-L1",
+    "AU-R1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "lean/targets/WrelaTargets/Domains/SwitchUtility.lean",
+    "lean/ci/WrelaCI/AuSwitchUtilityTests.lean",
+    "cas_seed/recursion/l2_switch/LeanDumpOracle.lean",
+    "cas_seed/recursion/l2_switch/enumerate_oracle.py",
+    ".audit/architectural-unification/au-l2.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "WrelaTargets.Domains.SwitchUtility",
+      "path": "lean/targets/WrelaTargets/Domains/SwitchUtility.lean",
+      "sha256": "1ad391e48196d041996944144536e803d181b286fe439de1a2f7220984522333"
+    },
+    {
+      "name": "WrelaCI.AuSwitchUtilityTests",
+      "path": "lean/ci/WrelaCI/AuSwitchUtilityTests.lean",
+      "sha256": "ff64c90d3020815b2bca723a6208e4a2e79a8c9303e3e663f358f50ddcb3523a"
+    },
+    {
+      "name": "au_l2_enumerate_oracle",
+      "path": "cas_seed/recursion/l2_switch/enumerate_oracle.py",
+      "sha256": "3cde6123ef044006f2bc66f549c344542ef452caaed7aba613590143e904b1f1"
+    }
+  ],
+  "vector_digests": {
+    "switch_utility_lean": "1ad391e48196d041996944144536e803d181b286fe439de1a2f7220984522333",
+    "au_switch_utility_tests_lean": "ff64c90d3020815b2bca723a6208e4a2e79a8c9303e3e663f358f50ddcb3523a",
+    "lean_dump_oracle_lean": "cc31beecd7bbe2fd0f480152d8d6eea4c1f2b6b968a41790b4fee31566efc691",
+    "enumerate_oracle_py": "3cde6123ef044006f2bc66f549c344542ef452caaed7aba613590143e904b1f1"
+  },
+  "positive_fixtures": [
+    {
+      "id": "au_l2_lake_build_targets_and_ci",
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.SwitchUtility WrelaCI.AuSwitchUtilityTests",
+      "expected": "0 errors, 0 warnings",
+      "observed": "rc=0, wall=0.1835s, peak_rss_mib=114.77",
+      "passed": true
+    },
+    {
+      "id": "au_l2_part_a_local_dominance_and_payback",
+      "command": "WrelaTargets.Domains.SwitchUtility.{local_dominance_compiler_pass, local_dominance_from_refinement, peephole_local_dominance_witness, payback_with_transition_cost, payback_breakEven_iff} + WrelaCI.AuSwitchUtilityTests.{pos_part_a_peephole_local_dominance, pos_part_a_au_r1_refinement_local_dominance, pos_part_a_static_payback_cases}",
+      "expected": "Local dominance & static payback proved separately and explicitly labeled isGeneralSwitchTheorem=false",
+      "observed": "All Part A theorems + live AU-R1 RefinementJudgment bridge kernel-checked cleanly",
+      "passed": true
+    },
+    {
+      "id": "au_l2_proved_switch_theorem_and_witnesses",
+      "command": "WrelaTargets.Domains.SwitchUtility.{modelWellFormedB_iff, ProvedSwitchTheorem, ProvedSwitchTheorem_exactRat, optValueTable_correct, verifySwitchCertificate_sound, verifySwitchCertificate_issue_iff, witness_switch_wins, witness_late_switch_loses, witness_tie_retains_incumbent, witness_greedy_switch_counterexample, witness_expired_horizon_refused}",
+      "expected": "Model well-formedness gated finite-horizon continuation proof (future discoveries & switches) + full certificate soundness + all 5 positive/boundary witnesses kernel-checked",
+      "observed": "modelWellFormedB_iff + strengthened ProvedSwitchTheorem & verifySwitchCertificate_sound + switch win (268>248 at h=3), late loss (52<80 at h=1), tie retains incumbent (160=160 at h=2), greedy counterexamples (438<446.4 at h=5 & 528<552.48 at h=6), expired h=0 refusal (-56<0)",
+      "passed": true
+    },
+    {
+      "id": "au_l2_exhaustive_1344_state_space_parity",
+      "command": "python3 cas_seed/recursion/l2_switch/enumerate_oracle.py --verify",
+      "expected": "0 disagreements across 100% of 1,344 (state, horizon, cand) triples x 4 model variants (5,376 checks) + 6 malformed-model rejections",
+      "observed": "1344/1344 triples (5376/5376 model checks) matched with 0 disagreements + 6/6 malformed-model checks rejected; partition={'win': 142, 'loss': 550, 'tie': 28, 'expired': 192, 'same_tool': 288, 'unavailable': 144}; lean_decision_us_per_triple=1683.089",
+      "passed": true
+    },
+    {
+      "id": "au_l2_dynamic_axioms_and_zero_rv64_isolation",
+      "command": "Lean.collectAxioms + env.header.moduleNames + foundation isolation sweep + au_dag_check --json",
+      "expected": "axioms subset of {propext, Quot.sound, Classical.choice}, 0 RV64 transitive imports, 0 WrelaCore/release dependencies on AU-L2",
+      "observed": "axioms=['Classical.choice', 'Quot.sound', 'propext'], SwitchUtility(mods=684, rv64=False), AuSwitchUtilityTests(mods=685, rv64=False), optional_endpoints=['AU-L2'], foundation_files_scanned=75",
+      "passed": true
+    },
+    {
+      "id": "au_l2_tcb_boundaries_and_incremental_delta",
+      "command": "python3 scripts/check_tcb_boundaries.py --strict && incremental audit_tcb_defs vs eb1c825",
+      "expected": "0 boundary violations, tier_0a=0, tier_1=0, tier_0b_defs<=90, tier_0b_theorems<=120",
+      "observed": "tier_0a=(0,0), tier_1=0, tier_0b_defs=75<=90, tier_0b_theorems=53<=120, core_kernel_id_unchanged=True",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_l2_omitted_verification_cost",
+      "expected_first_rejection_boundary": "lean_switch_utility_frozen_model_and_certificate_verifier",
+      "observed_first_rejection_boundary": "lean_switch_utility_frozen_model_and_certificate_verifier",
+      "rejected": true,
+      "diagnostic": "omittedVerifyModel falsely accepts 83 triples (including M0->M2 at obs=0, ready, h=1: 92>80 vs true 52<80); true canonicalSwitchModel and verifySwitchCertificate reject 100% of them (including spoofed-scope forgeries)."
+    },
+    {
+      "id": "neg_l2_altered_reward_function",
+      "expected_first_rejection_boundary": "lean_switch_utility_frozen_model_and_certificate_verifier",
+      "observed_first_rejection_boundary": "lean_switch_utility_frozen_model_and_certificate_verifier",
+      "rejected": true,
+      "diagnostic": "alteredRewardModel falsely accepts 66 triples (including M0->M3 at obs=0, cold, h=2: 152>142 vs true 148<160); true canonicalSwitchModel and verifySwitchCertificate reject 100% of them (including spoofed-scope forgeries)."
+    },
+    {
+      "id": "neg_l2_dishonest_idle_baseline_forced_stop_searching",
+      "expected_first_rejection_boundary": "lean_switch_utility_full_continuation_check",
+      "observed_first_rejection_boundary": "lean_switch_utility_full_continuation_check",
+      "rejected": true,
+      "diagnostic": "checkIdleBaselineSwitch falsely accepts 118 greedy-switch counterexample triples (including M0->M1 at obs=1, clue, h=5: 438>400 vs true cont 446.4, and obs=2, clue, h=6: 528>480 vs true cont 552.48); true checkSwitchPrecondition and verifySwitchCertificate reject all 118 (including all 6 clueObserved M0->M1 counterexamples)."
+    },
+    {
+      "id": "neg_l2_malformed_stochastic_models_rejected",
+      "expected_first_rejection_boundary": "lean_switch_utility_model_well_formed_gate",
+      "observed_first_rejection_boundary": "lean_switch_utility_model_well_formed_gate",
+      "rejected": true,
+      "diagnostic": "Sub-stochastic malformedEmptyDistModel (distWeightSum=0!=10 on M0->M1 at obs=1, clueObserved, h=5) and super-stochastic malformedSuperStochasticModel (distWeightSum=20!=10 on M0->M2 at obs=0, championReady, h=3 and M0->M1 at obs=1, clueObserved, h=5) both fail closed (false) in checkSwitchPrecondition and verifySwitchCertificate via modelWellFormedB (proved equivalent to modelWellFormed by modelWellFormedB_iff)."
+    },
+    {
+      "id": "neg_l2_expired_horizon_and_horizon_reset_cheat",
+      "expected_first_rejection_boundary": "lean_switch_utility_horizon_guard",
+      "observed_first_rejection_boundary": "lean_switch_utility_horizon_guard",
+      "rejected": true,
+      "diagnostic": "All 192 expired-horizon (h=0) triples universally refused by checkSwitchPrecondition_zero_horizon_false; neg_horizon_reset_rejected demonstrates horizon reset falsely claims positive utility at h=0 while true switch loses (-56<0)."
+    },
+    {
+      "id": "neg_l2_tie_and_out_of_bounds_activation_refused",
+      "expected_first_rejection_boundary": "lean_switch_utility_strict_inequality_and_bounds",
+      "observed_first_rejection_boundary": "lean_switch_utility_strict_inequality_and_bounds",
+      "rejected": true,
+      "diagnostic": "All 28 exact-tie triples (including M0->M2 at obs=0, ready, h=2: 160=160) retain incumbent via checkSwitchPrecondition_tie_retains_incumbent; out-of-bounds obsBudget=4 or h=7 fail closed via stateInBounds."
+    }
+  ],
+  "commands": [
+    {
+      "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.SwitchUtility WrelaCI.AuSwitchUtilityTests",
+      "exit_code": 0,
+      "wall_seconds": 0.1835,
+      "peak_rss_mib": 114.77
+    },
+    {
+      "command": "lake env lean --run cas_seed/recursion/l2_switch/LeanDumpOracle.lean",
+      "exit_code": 0,
+      "wall_seconds": 35.8667,
+      "peak_rss_mib": 342.73
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 3.6136,
+      "peak_rss_mib": 92.24
+    },
+    {
+      "command": "python3 scripts/au_dag_check.py --json",
+      "exit_code": 0,
+      "wall_seconds": 0.0434,
+      "peak_rss_mib": 15.67
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "3c2f1cb7884ef75103a1154879ea8914ac6800812657db6dedc9be24615504ee",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "axioms_observed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "model_scope": {
+      "model_id": "wrela.au.l2.finite_search_mdp.v1",
+      "claim_kind": "provedFiniteHorizonSwitch",
+      "cost_unit": "exact_utility_units",
+      "max_horizon": 6,
+      "is_general_switch_theorem": true,
+      "scope_note": "Frozen 4-tool, 2-class, 3-stage MDP (stateInBounds: obs<=3, h<=6, no reset); pairwise switch-vs-continuation dominance (not argmax); model-scoped."
+    },
+    "part_a_local_dominance_scope": {
+      "model_id": "wrela.au.l2.local_dominance.v1",
+      "claim_kind": "localDominance",
+      "cost_unit": "pass_ops",
+      "max_horizon": 0,
+      "is_general_switch_theorem": false,
+      "scope_note": "Local per-invocation dominance only; omits transition cost and continuation search (NOT a general switch theorem)."
+    },
+    "part_a_static_payback_scope": {
+      "model_id": "wrela.au.l2.static_payback.v1",
+      "claim_kind": "staticPayback",
+      "cost_unit": "exact_utility_units",
+      "max_horizon": 5,
+      "is_general_switch_theorem": false,
+      "scope_note": "Static payback against a frozen non-searching incumbent; omits future discoveries and switches (NOT a general switch theorem)."
+    },
+    "zero_rv64_modules": [
+      "WrelaTargets.Domains.SwitchUtility",
+      "WrelaCI.AuSwitchUtilityTests"
+    ],
+    "notes": "Optional research package AU-L2 strictly isolated in Tier 0B WrelaTargets.Domains.SwitchUtility with zero Foundation/release imports, zero RV64 transitive imports, and unchanged core_kernel_id and runtime_id relative to base eb1c825. Every proved switch claim is explicitly scoped to wrela.au.l2.finite_search_mdp.v1 (48 states x 7 horizons x 4 candidates = 1,344 triples); Part A local dominance and static payback are explicitly tagged isGeneralSwitchTheorem=false."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 75,
+    "tier_0b_lean_theorems_delta": 53,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "allocated_ceilings": {
+      "tier_0a_rust_non_test_loc_delta": 0,
+      "tier_0a_lean_non_thm_defs_delta": 0,
+      "tier_0a_lean_theorems_delta": 0,
+      "tier_0b_lean_non_thm_defs_delta": 90,
+      "tier_0b_lean_theorems_delta": 120,
+      "tier_1_rust_non_test_loc_delta": 0
+    },
+    "within_budget": true
+  },
+  "exhaustive_oracle_summary": {
+    "model_scope": {
+      "model_id": "wrela.au.l2.finite_search_mdp.v1",
+      "claim_kind": "provedFiniteHorizonSwitch",
+      "cost_unit": "exact_utility_units",
+      "max_horizon": 6,
+      "is_general_switch_theorem": true,
+      "scope_note": "Frozen 4-tool, 2-class, 3-stage MDP (stateInBounds: obs<=3, h<=6, no reset); pairwise switch-vs-continuation dominance (not argmax); model-scoped."
+    },
+    "local_dominance_scope": {
+      "model_id": "wrela.au.l2.local_dominance.v1",
+      "claim_kind": "localDominance",
+      "cost_unit": "pass_ops",
+      "max_horizon": 0,
+      "is_general_switch_theorem": false,
+      "scope_note": "Local per-invocation dominance only; omits transition cost and continuation search (NOT a general switch theorem)."
+    },
+    "static_payback_scope": {
+      "model_id": "wrela.au.l2.static_payback.v1",
+      "claim_kind": "staticPayback",
+      "cost_unit": "exact_utility_units",
+      "max_horizon": 5,
+      "is_general_switch_theorem": false,
+      "scope_note": "Static payback against a frozen non-searching incumbent; omits future discoveries and switches (NOT a general switch theorem)."
+    },
+    "state_space": {
+      "tools": 4,
+      "obs_budgets": 4,
+      "discovery_stages": 3,
+      "states": 48,
+      "horizons": 7,
+      "candidates": 4,
+      "total_triples": 1344,
+      "total_cross_checked_evaluations": 5376,
+      "disagreements": 0
+    },
+    "partition_counts": {
+      "win": 142,
+      "loss": 550,
+      "tie": 28,
+      "expired": 192,
+      "same_tool": 288,
+      "unavailable": 144
+    },
+    "dishonest_divergence_counts": {
+      "greedy_idle_baseline_false_accepts": 118,
+      "clue_m0_to_m1_greedy_counterexamples": 6,
+      "omitted_verify_cost_false_accepts": 83,
+      "altered_reward_false_accepts": 66,
+      "dishonest_certificates_rejected_by_frozen_verifier": 2688,
+      "malformed_stochastic_model_checks_rejected": 6
+    },
+    "malformed_model_checks": {
+      "empty_dist_h5_m1_precondition": false,
+      "empty_dist_h5_m1_cert_verified": false,
+      "super_stochastic_h3_m2_precondition": false,
+      "super_stochastic_h3_m2_cert_verified": false,
+      "super_stochastic_h5_m1_precondition": false,
+      "super_stochastic_h5_m1_cert_verified": false
+    },
+    "decision_cost": {
+      "lean_dump_wall_seconds": 35.8667,
+      "lean_dump_peak_rss_mib": 342.73,
+      "lean_decision_only_total_ms": 2262.072,
+      "lean_decision_us_per_triple": 1683.089,
+      "python_dp_total_ms": 14.228,
+      "python_dp_us_per_triple": 10.587
+    }
+  },
+  "module_audits": {
+    "WrelaTargets.Domains.SwitchUtility": {
+      "module": "WrelaTargets.Domains.SwitchUtility",
+      "decl_count": 469,
+      "theorem_count": 167,
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "transitive_module_count": 684,
+      "has_rv64_import_path": false,
+      "forbidden_neutral_imports": [],
+      "inspect_wall_seconds": 2.0595,
+      "inspect_peak_rss_mib": 1859.42
+    },
+    "WrelaCI.AuSwitchUtilityTests": {
+      "module": "WrelaCI.AuSwitchUtilityTests",
+      "decl_count": 21,
+      "theorem_count": 16,
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "transitive_module_count": 685,
+      "has_rv64_import_path": false,
+      "forbidden_neutral_imports": [],
+      "inspect_wall_seconds": 1.376,
+      "inspect_peak_rss_mib": 1863.45
+    }
+  },
+  "foundation_isolation": {
+    "files_scanned": 75,
+    "offenders": [],
+    "isolated": true
+  },
+  "resource_samples": [
+    {
+      "label": "lake_build_au_l2_targets_and_ci",
+      "wall_seconds": 0.1835,
+      "peak_rss_mib": 114.77
+    },
+    {
+      "label": "lean_dump_1344_triples_4_models",
+      "wall_seconds": 35.8667,
+      "peak_rss_mib": 342.73,
+      "lean_decision_us_per_triple": 1683.089
+    }
+  ],
+  "unresolved_assumptions": [
+    "ProvedSwitchTheorem applies strictly within the explicitly labeled frozen finite model wrela.au.l2.finite_search_mdp.v1 (4 tools, 2 task classes, 3 discovery stages, obsBudget <= 3, horizon <= 6); open-ended non-stationary production workloads continue to require empirical switch qualification under Design Contract H.",
+    "AU-L2 is an optional research endpoint with zero release dependencies; shared CI umbrella WrelaCI/All.lean and verify.sh remain untouched per ownership lock."
+  ],
+  "host_context": {
+    "vm_class": "ip-172-31-3-39",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_lake_targets_and_ci"
+  }
+}
