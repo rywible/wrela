@@ -835,8 +835,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-H1. **Owners:** independent interruption lab, workload generator and pause measurements.
 
-- [ ] Start with a stateless transformation, a stateful collection and a durable payment or lease owner. Cross the supported levels in H1 with contract E's transfer modes. Run G4-supported cuts first; at Y2 add the actual F4 modes. Track certificate count, transferred bytes, dirty rate, blackout, p99, progress and rollback eligibility as state and realization counts grow.
-- [ ] **Live:** sweep at least 1,000 seeded transitions per witness plus deterministic interruption boundaries. Compare mixed histories against the contract, include stale and unsupported cuts and measure correct refusal separately from successful transfers. A missed obligation blocks the affected capability; a missed pause bound disqualifies the mode for that workload. Retain safe lower levels.
+- [x] Start with a stateless transformation, a stateful collection and a durable payment or lease owner. Cross the supported levels in H1 with contract E's transfer modes. Run G4-supported cuts first; at Y2 add the actual F4 modes. Track certificate count, transferred bytes, dirty rate, blackout, p99, progress and rollback eligibility as state and realization counts grow.
+- [x] **Live:** sweep at least 1,000 seeded transitions per witness plus deterministic interruption boundaries. Compare mixed histories against the contract, include stale and unsupported cuts and measure correct refusal separately from successful transfers. A missed obligation blocks the affected capability; a missed pause bound disqualifies the mode for that workload. Retain safe lower levels.
 
 ### AU-P6 · EXP-6: when does production mining pay?
 
