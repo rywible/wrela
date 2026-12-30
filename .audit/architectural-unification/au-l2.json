@@ -6,9 +6,9 @@
   "owner": "recursion_utility_theory_owner",
   "status": "passed",
   "base_sha": "eb1c825d057d009bc69780f9bc57463c7663bd6858d8946806b3151790d5cf98",
-  "candidate_sha": "73ec37cf79d42db32c8909288629c14258daf4c56814c8d366ff5091dd418115",
+  "candidate_sha": "c6b1a7594366bfb02751298360b20f78cb2492c35079b7cf88b21cbb5d9249c6",
   "branch": "t3/au-l2-optional-proved-switch-utility",
-  "timestamp_utc": "2026-12-30T03:03:07Z",
+  "timestamp_utc": "2026-12-30T03:19:57Z",
   "depends_on": [
     "AU-L1",
     "AU-R1"
@@ -25,31 +25,31 @@
     {
       "name": "WrelaTargets.Domains.SwitchUtility",
       "path": "lean/targets/WrelaTargets/Domains/SwitchUtility.lean",
-      "sha256": "12a3e043f5588cc5fd71ecd807d3384c9835dcf232dce5ea7f2fed9419a17768"
+      "sha256": "1ad391e48196d041996944144536e803d181b286fe439de1a2f7220984522333"
     },
     {
       "name": "WrelaCI.AuSwitchUtilityTests",
       "path": "lean/ci/WrelaCI/AuSwitchUtilityTests.lean",
-      "sha256": "ba8a766446cb6182cd9d4a87f02d3cc9c25aef4dd534ce6658e3407f6a05f407"
+      "sha256": "ff64c90d3020815b2bca723a6208e4a2e79a8c9303e3e663f358f50ddcb3523a"
     },
     {
       "name": "au_l2_enumerate_oracle",
       "path": "cas_seed/recursion/l2_switch/enumerate_oracle.py",
-      "sha256": "84e987470f982f97415c20263a4e62c3a86a50895f145d595ccceca3c0b81005"
+      "sha256": "3cde6123ef044006f2bc66f549c344542ef452caaed7aba613590143e904b1f1"
     }
   ],
   "vector_digests": {
-    "switch_utility_lean": "12a3e043f5588cc5fd71ecd807d3384c9835dcf232dce5ea7f2fed9419a17768",
-    "au_switch_utility_tests_lean": "ba8a766446cb6182cd9d4a87f02d3cc9c25aef4dd534ce6658e3407f6a05f407",
-    "lean_dump_oracle_lean": "9a2f9ef71448cd11eebf700824675d5d3c1ed401e8fe61b0163b9271390d5f99",
-    "enumerate_oracle_py": "84e987470f982f97415c20263a4e62c3a86a50895f145d595ccceca3c0b81005"
+    "switch_utility_lean": "1ad391e48196d041996944144536e803d181b286fe439de1a2f7220984522333",
+    "au_switch_utility_tests_lean": "ff64c90d3020815b2bca723a6208e4a2e79a8c9303e3e663f358f50ddcb3523a",
+    "lean_dump_oracle_lean": "cc31beecd7bbe2fd0f480152d8d6eea4c1f2b6b968a41790b4fee31566efc691",
+    "enumerate_oracle_py": "3cde6123ef044006f2bc66f549c344542ef452caaed7aba613590143e904b1f1"
   },
   "positive_fixtures": [
     {
       "id": "au_l2_lake_build_targets_and_ci",
       "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.SwitchUtility WrelaCI.AuSwitchUtilityTests",
       "expected": "0 errors, 0 warnings",
-      "observed": "rc=0, wall=0.1947s, peak_rss_mib=114.98",
+      "observed": "rc=0, wall=0.1835s, peak_rss_mib=114.77",
       "passed": true
     },
     {
@@ -61,16 +61,16 @@
     },
     {
       "id": "au_l2_proved_switch_theorem_and_witnesses",
-      "command": "WrelaTargets.Domains.SwitchUtility.{ProvedSwitchTheorem, ProvedSwitchTheorem_exactRat, optValueTable_correct, verifySwitchCertificate_sound, witness_switch_wins, witness_late_switch_loses, witness_tie_retains_incumbent, witness_greedy_switch_counterexample, witness_expired_horizon_refused}",
-      "expected": "Exact finite-horizon continuation proof (future discoveries & switches) + all 5 positive/boundary witnesses kernel-checked",
-      "observed": "Switch win (268>248 at h=3), late loss (52<80 at h=1), tie retains incumbent (160=160 at h=2), greedy counterexamples (438<446.4 at h=5 & 528<552.48 at h=6), expired h=0 refusal (-56<0)",
+      "command": "WrelaTargets.Domains.SwitchUtility.{modelWellFormedB_iff, ProvedSwitchTheorem, ProvedSwitchTheorem_exactRat, optValueTable_correct, verifySwitchCertificate_sound, verifySwitchCertificate_issue_iff, witness_switch_wins, witness_late_switch_loses, witness_tie_retains_incumbent, witness_greedy_switch_counterexample, witness_expired_horizon_refused}",
+      "expected": "Model well-formedness gated finite-horizon continuation proof (future discoveries & switches) + full certificate soundness + all 5 positive/boundary witnesses kernel-checked",
+      "observed": "modelWellFormedB_iff + strengthened ProvedSwitchTheorem & verifySwitchCertificate_sound + switch win (268>248 at h=3), late loss (52<80 at h=1), tie retains incumbent (160=160 at h=2), greedy counterexamples (438<446.4 at h=5 & 528<552.48 at h=6), expired h=0 refusal (-56<0)",
       "passed": true
     },
     {
       "id": "au_l2_exhaustive_1344_state_space_parity",
       "command": "python3 cas_seed/recursion/l2_switch/enumerate_oracle.py --verify",
-      "expected": "0 disagreements across 100% of 1,344 (state, horizon, cand) triples x 4 model variants (5,376 checks)",
-      "observed": "1344/1344 triples (5376/5376 model checks) matched with 0 disagreements; partition={'win': 142, 'loss': 550, 'tie': 28, 'expired': 192, 'same_tool': 288, 'unavailable': 144}; lean_decision_us_per_triple=1500.711",
+      "expected": "0 disagreements across 100% of 1,344 (state, horizon, cand) triples x 4 model variants (5,376 checks) + 6 malformed-model rejections",
+      "observed": "1344/1344 triples (5376/5376 model checks) matched with 0 disagreements + 6/6 malformed-model checks rejected; partition={'win': 142, 'loss': 550, 'tie': 28, 'expired': 192, 'same_tool': 288, 'unavailable': 144}; lean_decision_us_per_triple=1683.089",
       "passed": true
     },
     {
@@ -84,7 +84,7 @@
       "id": "au_l2_tcb_boundaries_and_incremental_delta",
       "command": "python3 scripts/check_tcb_boundaries.py --strict && incremental audit_tcb_defs vs eb1c825",
       "expected": "0 boundary violations, tier_0a=0, tier_1=0, tier_0b_defs<=90, tier_0b_theorems<=120",
-      "observed": "tier_0a=(0,0), tier_1=0, tier_0b_defs=72<=90, tier_0b_theorems=48<=120, core_kernel_id_unchanged=True",
+      "observed": "tier_0a=(0,0), tier_1=0, tier_0b_defs=75<=90, tier_0b_theorems=53<=120, core_kernel_id_unchanged=True",
       "passed": true
     }
   ],
@@ -108,7 +108,14 @@
       "expected_first_rejection_boundary": "lean_switch_utility_full_continuation_check",
       "observed_first_rejection_boundary": "lean_switch_utility_full_continuation_check",
       "rejected": true,
-      "diagnostic": "checkIdleBaselineSwitch falsely accepts 118 greedy-switch counterexample triples (including M0->M1 at obs=1, clue, h=5: 438>400 vs true cont 446.4, and obs=2, clue, h=6: 528>480 vs true cont 552.48); true checkSwitchPrecondition and verifySwitchCertificate reject all 6."
+      "diagnostic": "checkIdleBaselineSwitch falsely accepts 118 greedy-switch counterexample triples (including M0->M1 at obs=1, clue, h=5: 438>400 vs true cont 446.4, and obs=2, clue, h=6: 528>480 vs true cont 552.48); true checkSwitchPrecondition and verifySwitchCertificate reject all 118 (including all 6 clueObserved M0->M1 counterexamples)."
+    },
+    {
+      "id": "neg_l2_malformed_stochastic_models_rejected",
+      "expected_first_rejection_boundary": "lean_switch_utility_model_well_formed_gate",
+      "observed_first_rejection_boundary": "lean_switch_utility_model_well_formed_gate",
+      "rejected": true,
+      "diagnostic": "Sub-stochastic malformedEmptyDistModel (distWeightSum=0!=10 on M0->M1 at obs=1, clueObserved, h=5) and super-stochastic malformedSuperStochasticModel (distWeightSum=20!=10 on M0->M2 at obs=0, championReady, h=3 and M0->M1 at obs=1, clueObserved, h=5) both fail closed (false) in checkSwitchPrecondition and verifySwitchCertificate via modelWellFormedB (proved equivalent to modelWellFormed by modelWellFormedB_iff)."
     },
     {
       "id": "neg_l2_expired_horizon_and_horizon_reset_cheat",
@@ -129,26 +136,26 @@
     {
       "command": "bash scripts/run_guarded.sh lake build WrelaTargets.Domains.SwitchUtility WrelaCI.AuSwitchUtilityTests",
       "exit_code": 0,
-      "wall_seconds": 0.1947,
-      "peak_rss_mib": 114.98
+      "wall_seconds": 0.1835,
+      "peak_rss_mib": 114.77
     },
     {
       "command": "lake env lean --run cas_seed/recursion/l2_switch/LeanDumpOracle.lean",
       "exit_code": 0,
-      "wall_seconds": 28.843,
-      "peak_rss_mib": 339.26
+      "wall_seconds": 35.8667,
+      "peak_rss_mib": 342.73
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.4637,
-      "peak_rss_mib": 92.3
+      "wall_seconds": 3.6136,
+      "peak_rss_mib": 92.24
     },
     {
       "command": "python3 scripts/au_dag_check.py --json",
       "exit_code": 0,
-      "wall_seconds": 0.0364,
-      "peak_rss_mib": 15.7
+      "wall_seconds": 0.0434,
+      "peak_rss_mib": 15.67
     }
   ],
   "proof_scope": {
@@ -172,7 +179,7 @@
       "cost_unit": "exact_utility_units",
       "max_horizon": 6,
       "is_general_switch_theorem": true,
-      "scope_note": "Frozen 4-tool, 2-task-class, 3-stage, obsBudget<=3, horizon<=6 finite search MDP; proved strictly within this model."
+      "scope_note": "Frozen 4-tool, 2-class, 3-stage MDP (stateInBounds: obs<=3, h<=6, no reset); pairwise switch-vs-continuation dominance (not argmax); model-scoped."
     },
     "part_a_local_dominance_scope": {
       "model_id": "wrela.au.l2.local_dominance.v1",
@@ -200,8 +207,8 @@
     "tier_0a_rust_non_test_delta": 0,
     "tier_0a_lean_defs_delta": 0,
     "tier_0a_lean_theorems_delta": 0,
-    "tier_0b_lean_defs_delta": 72,
-    "tier_0b_lean_theorems_delta": 48,
+    "tier_0b_lean_defs_delta": 75,
+    "tier_0b_lean_theorems_delta": 53,
     "tier_1_rust_non_test_delta": 0,
     "tier_1_recovery_edges_delta": 0,
     "allocated_ceilings": {
@@ -221,7 +228,7 @@
       "cost_unit": "exact_utility_units",
       "max_horizon": 6,
       "is_general_switch_theorem": true,
-      "scope_note": "Frozen 4-tool, 2-task-class, 3-stage, obsBudget<=3, horizon<=6 finite search MDP; proved strictly within this model."
+      "scope_note": "Frozen 4-tool, 2-class, 3-stage MDP (stateInBounds: obs<=3, h<=6, no reset); pairwise switch-vs-continuation dominance (not argmax); model-scoped."
     },
     "local_dominance_scope": {
       "model_id": "wrela.au.l2.local_dominance.v1",
@@ -263,22 +270,31 @@
       "clue_m0_to_m1_greedy_counterexamples": 6,
       "omitted_verify_cost_false_accepts": 83,
       "altered_reward_false_accepts": 66,
-      "dishonest_certificates_rejected_by_frozen_verifier": 2688
+      "dishonest_certificates_rejected_by_frozen_verifier": 2688,
+      "malformed_stochastic_model_checks_rejected": 6
+    },
+    "malformed_model_checks": {
+      "empty_dist_h5_m1_precondition": false,
+      "empty_dist_h5_m1_cert_verified": false,
+      "super_stochastic_h3_m2_precondition": false,
+      "super_stochastic_h3_m2_cert_verified": false,
+      "super_stochastic_h5_m1_precondition": false,
+      "super_stochastic_h5_m1_cert_verified": false
     },
     "decision_cost": {
-      "lean_dump_wall_seconds": 28.843,
-      "lean_dump_peak_rss_mib": 339.26,
-      "lean_decision_only_total_ms": 2016.956,
-      "lean_decision_us_per_triple": 1500.711,
-      "python_dp_total_ms": 11.95,
-      "python_dp_us_per_triple": 8.891
+      "lean_dump_wall_seconds": 35.8667,
+      "lean_dump_peak_rss_mib": 342.73,
+      "lean_decision_only_total_ms": 2262.072,
+      "lean_decision_us_per_triple": 1683.089,
+      "python_dp_total_ms": 14.228,
+      "python_dp_us_per_triple": 10.587
     }
   },
   "module_audits": {
     "WrelaTargets.Domains.SwitchUtility": {
       "module": "WrelaTargets.Domains.SwitchUtility",
-      "decl_count": 459,
-      "theorem_count": 162,
+      "decl_count": 469,
+      "theorem_count": 167,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
@@ -287,13 +303,13 @@
       "transitive_module_count": 684,
       "has_rv64_import_path": false,
       "forbidden_neutral_imports": [],
-      "inspect_wall_seconds": 1.77,
-      "inspect_peak_rss_mib": 1858.1
+      "inspect_wall_seconds": 2.0595,
+      "inspect_peak_rss_mib": 1859.42
     },
     "WrelaCI.AuSwitchUtilityTests": {
       "module": "WrelaCI.AuSwitchUtilityTests",
-      "decl_count": 19,
-      "theorem_count": 14,
+      "decl_count": 21,
+      "theorem_count": 16,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
@@ -302,8 +318,8 @@
       "transitive_module_count": 685,
       "has_rv64_import_path": false,
       "forbidden_neutral_imports": [],
-      "inspect_wall_seconds": 1.1857,
-      "inspect_peak_rss_mib": 1861.46
+      "inspect_wall_seconds": 1.376,
+      "inspect_peak_rss_mib": 1863.45
     }
   },
   "foundation_isolation": {
@@ -314,14 +330,14 @@
   "resource_samples": [
     {
       "label": "lake_build_au_l2_targets_and_ci",
-      "wall_seconds": 0.1947,
-      "peak_rss_mib": 114.98
+      "wall_seconds": 0.1835,
+      "peak_rss_mib": 114.77
     },
     {
       "label": "lean_dump_1344_triples_4_models",
-      "wall_seconds": 28.843,
-      "peak_rss_mib": 339.26,
-      "lean_decision_us_per_triple": 1500.711
+      "wall_seconds": 35.8667,
+      "peak_rss_mib": 342.73,
+      "lean_decision_us_per_triple": 1683.089
     }
   ],
   "unresolved_assumptions": [
