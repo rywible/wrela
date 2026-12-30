@@ -1,0 +1,693 @@
+{
+  "schema_version": "wrela.au.profile_privacy_vectors.v1",
+  "package_id": "AU-M2",
+  "profile_schema_kind": "wrela.mining.production_profile",
+  "profile_schema_version": 1,
+  "profile_snapshot_domain": "wrela.search.profile_snapshot.v1",
+  "pinned_seats_behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+  "pinned_rv64_target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+  "canonical_policy_vector": {
+    "id": "vec_policy_seats_opt_in_k5",
+    "description": "Opt-in privacy-scoped policy covering all 6 public aggregate feature families with explicit FeatureReleaseRules and k=5 anonymity floor.",
+    "expected_policy_digest": "3ae9750efec6389735793821c369b72e1253ae488e2adb7bba40948ce773856d",
+    "policy": {
+      "enabled": true,
+      "service_id": "seats-booking-svc",
+      "owner_id": "platform-team",
+      "purpose": "local_search_guidance",
+      "allowed_features": [
+        "public_size_buckets",
+        "handler_frequencies",
+        "occupancy_buckets",
+        "delta_buckets",
+        "allowed_op_sequences",
+        "aggregate_cost_latency"
+      ],
+      "release_rules": {
+        "public_size_buckets": {
+          "release_rule_id": "rule_public_size_buckets",
+          "min_cohort_size": 5,
+          "granularity": "coarse_fixed",
+          "allow_wall_latency": false,
+          "timing_channel_cleared": false
+        },
+        "handler_frequencies": {
+          "release_rule_id": "rule_handler_frequencies",
+          "min_cohort_size": 5,
+          "granularity": "coarse_fixed",
+          "allow_wall_latency": false,
+          "timing_channel_cleared": false
+        },
+        "occupancy_buckets": {
+          "release_rule_id": "rule_occupancy_buckets",
+          "min_cohort_size": 5,
+          "granularity": "coarse_fixed",
+          "allow_wall_latency": false,
+          "timing_channel_cleared": false
+        },
+        "delta_buckets": {
+          "release_rule_id": "rule_delta_buckets",
+          "min_cohort_size": 5,
+          "granularity": "coarse_fixed",
+          "allow_wall_latency": false,
+          "timing_channel_cleared": false
+        },
+        "allowed_op_sequences": {
+          "release_rule_id": "rule_allowed_op_sequences",
+          "min_cohort_size": 5,
+          "granularity": "coarse_fixed",
+          "allow_wall_latency": false,
+          "timing_channel_cleared": false
+        },
+        "aggregate_cost_latency": {
+          "release_rule_id": "rule_aggregate_cost_latency",
+          "min_cohort_size": 5,
+          "granularity": "constant_cost_model_only",
+          "allow_wall_latency": false,
+          "timing_channel_cleared": false
+        }
+      },
+      "min_cohort_size": 5,
+      "retention_secs": 3600,
+      "max_staleness_secs": 600,
+      "destination": "local_worker_feed",
+      "ring_capacity": 256,
+      "drift_threshold_ppm": 200000,
+      "min_samples_for_drift": 10,
+      "public_occupancy_spec": {
+        "count_word_index": 1,
+        "capacity_kind": "word_index",
+        "capacity_value": 2
+      },
+      "public_size_spec": {
+        "kind": "public_state_word_index",
+        "word_index": 1
+      },
+      "allowed_handlers": [
+        "release",
+        "reserve"
+      ],
+      "clear_private_derivatives": false
+    }
+  },
+  "positive_window_vectors": [
+    {
+      "id": "vec_window_seats_regime1_small_balanced",
+      "description": "Regime 1 small-request balanced seats_bitset window with exact AU-O1 ProfileSnapshot digest parity.",
+      "expected_window_digest": "ce19754f77dce9ee62e73f2b0644269b4ad675477f19ef26c61748cfde93a585",
+      "window": {
+        "schema_kind": "wrela.mining.production_profile",
+        "schema_version": 1,
+        "profile_id": "seats-booking-svc:cd40097a2c7c:r1",
+        "profile_revision": 1,
+        "window_seq": 1,
+        "pin": {
+          "service_id": "seats-booking-svc",
+          "activation_id": "act-seats-v1",
+          "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+          "realization_id": "16933c4e290aa4b0993393328007e136e111be535071ffc6c1117c640b238e11",
+          "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+          "plan_id": "f18cf601173fefa6f8f97de2123f1d5409546baccdbb642a1cd7c0843c332ae9",
+          "host_class": "x86_64-linux-rv64"
+        },
+        "policy_digest": "3ae9750efec6389735793821c369b72e1253ae488e2adb7bba40948ce773856d",
+        "window_start_unix_secs": 1700000000,
+        "window_end_unix_secs": 1700000020,
+        "close_reason": {
+          "kind": "scheduled_rollover"
+        },
+        "total_observed_samples": 20,
+        "accepted_samples": 20,
+        "dropped_samples": 0,
+        "stale_samples_rejected": 0,
+        "mismatched_pin_samples_rejected": 0,
+        "suppressed_cohort_buckets": 0,
+        "public_buckets": {
+          "cost_alu:65_256": 20,
+          "decision:ok": 20,
+          "delta:2_4": 20,
+          "handler:release": 10,
+          "handler:reserve": 10,
+          "occ:0pct": 10,
+          "occ:1_25pct": 10,
+          "opseq:release:reserve": 9,
+          "opseq:reserve:release": 10,
+          "size:0": 10,
+          "size:1_4": 10
+        },
+        "window_digest": "ce19754f77dce9ee62e73f2b0644269b4ad675477f19ef26c61748cfde93a585"
+      },
+      "expected_worker_snapshot_digest": "3a29fb483edb0d68f5e2c3bf52ab8851d67312f7561ae98d43f1b83bc97c9c4a",
+      "expected_worker_snapshot": {
+        "profile_id": "seats-booking-svc:cd40097a2c7c:r1",
+        "revision": 1,
+        "visibility_scope": "public_aggregates_only",
+        "host_class": "x86_64-linux-rv64",
+        "feature_buckets": {
+          "cost_alu:65_256": 20,
+          "decision:ok": 20,
+          "delta:2_4": 20,
+          "handler:release": 10,
+          "handler:reserve": 10,
+          "occ:0pct": 10,
+          "occ:1_25pct": 10,
+          "opseq:release:reserve": 9,
+          "opseq:reserve:release": 10,
+          "size:0": 10,
+          "size:1_4": 10
+        },
+        "captured_unix_secs": 1700000020
+      }
+    },
+    {
+      "id": "vec_window_seats_regime2_high_occupancy_burst",
+      "description": "Regime 2 high-occupancy burst seats_bitset window with monotonic profile_revision=2, complementary suppression on size (size:1_4 primary + size:5_16 complementary -> suppressed_cohort_buckets=2, residual=16>=5), and AU-O1 ProfileSnapshot parity.",
+      "expected_window_digest": "10e55d0083d2b8a279f463f930663300d494ee1b052a7f66a38c8d3738c14ea2",
+      "window": {
+        "schema_kind": "wrela.mining.production_profile",
+        "schema_version": 1,
+        "profile_id": "seats-booking-svc:cd40097a2c7c:r2",
+        "profile_revision": 2,
+        "window_seq": 2,
+        "pin": {
+          "service_id": "seats-booking-svc",
+          "activation_id": "act-seats-v1",
+          "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+          "realization_id": "16933c4e290aa4b0993393328007e136e111be535071ffc6c1117c640b238e11",
+          "target_id": "0775587868e494799d39cef25c675338ce4455444e14d4cbe31893c77e4be55b",
+          "plan_id": "f18cf601173fefa6f8f97de2123f1d5409546baccdbb642a1cd7c0843c332ae9",
+          "host_class": "x86_64-linux-rv64"
+        },
+        "policy_digest": "3ae9750efec6389735793821c369b72e1253ae488e2adb7bba40948ce773856d",
+        "window_start_unix_secs": 1700000050,
+        "window_end_unix_secs": 1700000060,
+        "close_reason": {
+          "kind": "scheduled_rollover"
+        },
+        "total_observed_samples": 42,
+        "accepted_samples": 42,
+        "dropped_samples": 0,
+        "stale_samples_rejected": 0,
+        "mismatched_pin_samples_rejected": 0,
+        "suppressed_cohort_buckets": 2,
+        "public_buckets": {
+          "cost_alu:65_256": 42,
+          "decision:ok": 42,
+          "delta:2_4": 42,
+          "handler:reserve": 42,
+          "occ:1_25pct": 16,
+          "occ:26_50pct": 16,
+          "occ:51_75pct": 10,
+          "opseq:reserve:reserve": 41,
+          "size:17_64": 26
+        },
+        "window_digest": "10e55d0083d2b8a279f463f930663300d494ee1b052a7f66a38c8d3738c14ea2"
+      },
+      "expected_worker_snapshot_digest": "fa4ce703f88b96430a9322de9b65e9a546f890b4b33710a685a4a71a1857c97d",
+      "expected_worker_snapshot": {
+        "profile_id": "seats-booking-svc:cd40097a2c7c:r2",
+        "revision": 2,
+        "visibility_scope": "public_aggregates_only",
+        "host_class": "x86_64-linux-rv64",
+        "feature_buckets": {
+          "cost_alu:65_256": 42,
+          "decision:ok": 42,
+          "delta:2_4": 42,
+          "handler:reserve": 42,
+          "occ:1_25pct": 16,
+          "occ:26_50pct": 16,
+          "occ:51_75pct": 10,
+          "opseq:reserve:reserve": 41,
+          "size:17_64": 26
+        },
+        "captured_unix_secs": 1700000060
+      }
+    }
+  ],
+  "drift_vector": {
+    "id": "vec_drift_seats_regime1_to_regime2",
+    "description": "Float-free exact integer L1/TV drift between Regime 1 and Regime 2: invalidates ranking, NEVER proofs or BehaviorId.",
+    "drift_threshold_ppm": 200000,
+    "min_samples_for_drift": 10,
+    "expected_max_l1_distance_ppm": 2000000,
+    "expected_max_tv_distance_ppm": 1000000,
+    "expected_drift_detected": true,
+    "expected_invalidates_ranking": true,
+    "expected_invalidates_proofs": false,
+    "expected_changes_behavior_id": false,
+    "expected_report_digest": "468cebc7cfce42e18c35bf19e1ec6a6a0a42a22e5cf6049ae9adc15ea202edfc"
+  },
+  "negative_vectors": [
+    {
+      "id": "neg_policy_cohort_size_below_k2",
+      "kind": "policy",
+      "expected_boundary": "k_anonymity_suppression",
+      "expected_error_substring": "min_cohort_size 1 is below required k-anonymity minimum 2",
+      "payload": {
+        "enabled": true,
+        "service_id": "seats-booking-svc",
+        "owner_id": "platform-team",
+        "purpose": "local_search_guidance",
+        "allowed_features": [
+          "public_size_buckets",
+          "handler_frequencies",
+          "occupancy_buckets",
+          "delta_buckets",
+          "allowed_op_sequences",
+          "aggregate_cost_latency"
+        ],
+        "release_rules": {
+          "public_size_buckets": {
+            "release_rule_id": "rule_public_size_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "handler_frequencies": {
+            "release_rule_id": "rule_handler_frequencies",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "occupancy_buckets": {
+            "release_rule_id": "rule_occupancy_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "delta_buckets": {
+            "release_rule_id": "rule_delta_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "allowed_op_sequences": {
+            "release_rule_id": "rule_allowed_op_sequences",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "aggregate_cost_latency": {
+            "release_rule_id": "rule_aggregate_cost_latency",
+            "min_cohort_size": 5,
+            "granularity": "constant_cost_model_only",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          }
+        },
+        "min_cohort_size": 1,
+        "retention_secs": 3600,
+        "max_staleness_secs": 600,
+        "destination": "local_worker_feed",
+        "ring_capacity": 256,
+        "drift_threshold_ppm": 200000,
+        "min_samples_for_drift": 1,
+        "public_occupancy_spec": {
+          "count_word_index": 1,
+          "capacity_kind": "word_index",
+          "capacity_value": 2
+        },
+        "public_size_spec": {
+          "kind": "public_state_word_index",
+          "word_index": 1
+        },
+        "allowed_handlers": [
+          "release",
+          "reserve"
+        ],
+        "clear_private_derivatives": false
+      }
+    },
+    {
+      "id": "neg_policy_missing_release_rule",
+      "kind": "policy",
+      "expected_boundary": "feature_authorization",
+      "expected_error_substring": "lacks a required explicit FeatureReleaseRule",
+      "payload": {
+        "enabled": true,
+        "service_id": "seats-booking-svc",
+        "owner_id": "platform-team",
+        "purpose": "local_search_guidance",
+        "allowed_features": [
+          "public_size_buckets",
+          "handler_frequencies",
+          "occupancy_buckets",
+          "delta_buckets",
+          "allowed_op_sequences",
+          "aggregate_cost_latency"
+        ],
+        "release_rules": {
+          "public_size_buckets": {
+            "release_rule_id": "rule_public_size_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "occupancy_buckets": {
+            "release_rule_id": "rule_occupancy_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "delta_buckets": {
+            "release_rule_id": "rule_delta_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "allowed_op_sequences": {
+            "release_rule_id": "rule_allowed_op_sequences",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "aggregate_cost_latency": {
+            "release_rule_id": "rule_aggregate_cost_latency",
+            "min_cohort_size": 5,
+            "granularity": "constant_cost_model_only",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          }
+        },
+        "min_cohort_size": 5,
+        "retention_secs": 3600,
+        "max_staleness_secs": 600,
+        "destination": "local_worker_feed",
+        "ring_capacity": 256,
+        "drift_threshold_ppm": 200000,
+        "min_samples_for_drift": 10,
+        "public_occupancy_spec": {
+          "count_word_index": 1,
+          "capacity_kind": "word_index",
+          "capacity_value": 2
+        },
+        "public_size_spec": {
+          "kind": "public_state_word_index",
+          "word_index": 1
+        },
+        "allowed_handlers": [
+          "release",
+          "reserve"
+        ],
+        "clear_private_derivatives": false
+      }
+    },
+    {
+      "id": "neg_policy_destination_overlaps_cas",
+      "kind": "policy",
+      "expected_boundary": "storage_isolation",
+      "expected_error_substring": "overlapping pure-verified CAS",
+      "payload": {
+        "enabled": true,
+        "service_id": "seats-booking-svc",
+        "owner_id": "platform-team",
+        "purpose": "local_search_guidance",
+        "allowed_features": [
+          "public_size_buckets",
+          "handler_frequencies",
+          "occupancy_buckets",
+          "delta_buckets",
+          "allowed_op_sequences",
+          "aggregate_cost_latency"
+        ],
+        "release_rules": {
+          "public_size_buckets": {
+            "release_rule_id": "rule_public_size_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "handler_frequencies": {
+            "release_rule_id": "rule_handler_frequencies",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "occupancy_buckets": {
+            "release_rule_id": "rule_occupancy_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "delta_buckets": {
+            "release_rule_id": "rule_delta_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "allowed_op_sequences": {
+            "release_rule_id": "rule_allowed_op_sequences",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "aggregate_cost_latency": {
+            "release_rule_id": "rule_aggregate_cost_latency",
+            "min_cohort_size": 5,
+            "granularity": "constant_cost_model_only",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          }
+        },
+        "min_cohort_size": 5,
+        "retention_secs": 3600,
+        "max_staleness_secs": 600,
+        "destination": "local_dir:/tmp/fake_cas/.cas/profiles",
+        "ring_capacity": 256,
+        "drift_threshold_ppm": 200000,
+        "min_samples_for_drift": 10,
+        "public_occupancy_spec": {
+          "count_word_index": 1,
+          "capacity_kind": "word_index",
+          "capacity_value": 2
+        },
+        "public_size_spec": {
+          "kind": "public_state_word_index",
+          "word_index": 1
+        },
+        "allowed_handlers": [
+          "release",
+          "reserve"
+        ],
+        "clear_private_derivatives": false
+      }
+    },
+    {
+      "id": "neg_policy_uncleared_secret_timing_channel",
+      "kind": "policy",
+      "expected_boundary": "feature_authorization",
+      "expected_error_substring": "secret timing channel not cleared",
+      "payload": {
+        "enabled": true,
+        "service_id": "seats-booking-svc",
+        "owner_id": "platform-team",
+        "purpose": "local_search_guidance",
+        "allowed_features": [
+          "public_size_buckets",
+          "handler_frequencies",
+          "occupancy_buckets",
+          "delta_buckets",
+          "allowed_op_sequences",
+          "aggregate_cost_latency"
+        ],
+        "release_rules": {
+          "public_size_buckets": {
+            "release_rule_id": "rule_public_size_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "handler_frequencies": {
+            "release_rule_id": "rule_handler_frequencies",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "occupancy_buckets": {
+            "release_rule_id": "rule_occupancy_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "delta_buckets": {
+            "release_rule_id": "rule_delta_buckets",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "allowed_op_sequences": {
+            "release_rule_id": "rule_allowed_op_sequences",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": false,
+            "timing_channel_cleared": false
+          },
+          "aggregate_cost_latency": {
+            "release_rule_id": "rule_unsafe_timing",
+            "min_cohort_size": 5,
+            "granularity": "coarse_fixed",
+            "allow_wall_latency": true,
+            "timing_channel_cleared": false
+          }
+        },
+        "min_cohort_size": 5,
+        "retention_secs": 3600,
+        "max_staleness_secs": 600,
+        "destination": "local_worker_feed",
+        "ring_capacity": 256,
+        "drift_threshold_ppm": 200000,
+        "min_samples_for_drift": 10,
+        "public_occupancy_spec": {
+          "count_word_index": 1,
+          "capacity_kind": "word_index",
+          "capacity_value": 2
+        },
+        "public_size_spec": {
+          "kind": "public_state_word_index",
+          "word_index": 1
+        },
+        "allowed_handlers": [
+          "release",
+          "reserve"
+        ],
+        "clear_private_derivatives": false
+      }
+    },
+    {
+      "id": "neg_feature_unauthorized_raw_requests",
+      "kind": "feature_request",
+      "surface": "stored_file",
+      "expected_boundary": "feature_authorization",
+      "expected_error_substring": "unauthorized derived feature kind 'raw_requests'",
+      "payload": {
+        "feature_id": "capture_raw_reqs",
+        "feature_kind": "raw_requests",
+        "source_fields": [
+          "request_body"
+        ],
+        "source_word_indices": [],
+        "source_handler_args": [],
+        "release_rule_id": "rule_handler_frequencies",
+        "cohort_key": null,
+        "is_private_derivative": false
+      }
+    },
+    {
+      "id": "neg_feature_per_bidder_identifying_cohort",
+      "kind": "feature_request",
+      "surface": "fleet_export",
+      "expected_boundary": "feature_authorization",
+      "expected_error_substring": "unauthorized identifying cohort key 'per_bidder'",
+      "payload": {
+        "feature_id": "per_bidder_hist",
+        "feature_kind": "handler_frequencies",
+        "source_fields": [
+          "handler_name"
+        ],
+        "source_word_indices": [],
+        "source_handler_args": [],
+        "release_rule_id": "rule_handler_frequencies",
+        "cohort_key": "per_bidder",
+        "is_private_derivative": false
+      }
+    },
+    {
+      "id": "neg_feature_secret_word_correlated_bucket",
+      "kind": "feature_request",
+      "surface": "worker_input",
+      "expected_boundary": "feature_authorization",
+      "expected_error_substring": "secret-classified in SecretMask",
+      "payload": {
+        "feature_id": "coarse_bid_bucket",
+        "feature_kind": "public_size_buckets",
+        "source_fields": [
+          "word_bucket"
+        ],
+        "source_word_indices": [
+          4
+        ],
+        "source_handler_args": [],
+        "release_rule_id": "rule_public_size_buckets",
+        "cohort_key": null,
+        "is_private_derivative": false
+      }
+    },
+    {
+      "id": "neg_feature_unapproved_learned_weights_derivative",
+      "kind": "feature_request",
+      "surface": "fleet_export",
+      "expected_boundary": "feature_authorization",
+      "expected_error_substring": "unapproved private derivative",
+      "payload": {
+        "feature_id": "ranker_model_weights",
+        "feature_kind": "handler_frequencies",
+        "source_fields": [
+          "handler_name"
+        ],
+        "source_word_indices": [],
+        "source_handler_args": [],
+        "release_rule_id": "rule_handler_frequencies",
+        "cohort_key": null,
+        "is_private_derivative": true
+      }
+    },
+    {
+      "id": "neg_worker_snapshot_no_profile_with_buckets",
+      "kind": "worker_snapshot",
+      "expected_boundary": "profile_schema",
+      "expected_error_substring": "visibility 'no_profile' must have empty feature_buckets",
+      "payload": {
+        "profile_id": "none",
+        "revision": 0,
+        "visibility_scope": "no_profile",
+        "host_class": "x86_64-linux-rv64",
+        "feature_buckets": {
+          "handler:reserve": 10
+        },
+        "captured_unix_secs": 0
+      }
+    },
+    {
+      "id": "neg_worker_snapshot_unknown_extra_field",
+      "kind": "worker_snapshot",
+      "expected_boundary": "profile_schema",
+      "expected_error_substring": "unknown field 'raw_secret_dump'",
+      "payload": {
+        "profile_id": "seats:r1",
+        "revision": 1,
+        "visibility_scope": "public_aggregates_only",
+        "host_class": "x86_64-linux-rv64",
+        "feature_buckets": {
+          "handler:reserve": 10
+        },
+        "captured_unix_secs": 1700000020,
+        "raw_secret_dump": "0xdeadbeefcafebabe"
+      }
+    },
+    {
+      "id": "neg_stale_window_exceeds_max_staleness",
+      "kind": "staleness",
+      "expected_boundary": "staleness_gate",
+      "expected_error_substring": "stale",
+      "evaluate_at_unix_secs": 1700001000
+    }
+  ]
+}

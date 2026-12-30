@@ -1,0 +1,497 @@
+{
+  "schema_version": "wrela.au.evidence_fragment.v1",
+  "package_id": "AU-M2",
+  "gate": null,
+  "track": "M",
+  "owner": "mining_profiles_owner",
+  "status": "passed",
+  "base_sha": "90b5779c13b868622528e6f0667eafa52e37806272531147da1af3b2f0f353d9",
+  "candidate_sha": "51f83b95c0fa13086b9548d53d936932a291534e64078ccc627022abeef2ca8d",
+  "branch": "t3/au-m2-privacy-scoped-production-profile",
+  "timestamp_utc": "2026-12-30T03:25:00Z",
+  "depends_on": [
+    "AU-O1"
+  ],
+  "blocked_by": [],
+  "changed_files": [
+    "tooling/wrela-sidecars/src/lib.rs",
+    "tooling/wrela-sidecars/src/mining/mod.rs",
+    "tooling/wrela-sidecars/src/mining/profile_observer.rs",
+    "tooling/wrela-sidecars/tests/mining_profiles_tests.rs",
+    "docs/unification/vectors/profile_privacy_vectors.json",
+    ".audit/architectural-unification/au-m2.json"
+  ],
+  "public_interfaces": [
+    {
+      "name": "wrela_sidecars::mining",
+      "path": "tooling/wrela-sidecars/src/mining/mod.rs",
+      "sha256": "3ba3d9a9bb1a8d8b32d8356919aff5b60e1343e7dd61a4874837f50aa7586dbd"
+    },
+    {
+      "name": "wrela_sidecars::mining::profile_observer",
+      "path": "tooling/wrela-sidecars/src/mining/profile_observer.rs",
+      "sha256": "2ed57933354db46f5ae633caeaed1b1f550d2ecf9b3e6ca8e575bdf1338ffa14"
+    },
+    {
+      "name": "profile_privacy_vectors",
+      "path": "docs/unification/vectors/profile_privacy_vectors.json",
+      "sha256": "9c094a603a2909f8a087572d07ea058af3995440b8d3810ca16a95110bcd7657"
+    }
+  ],
+  "vector_digests": {
+    "profile_privacy_vectors_file_sha256": "9c094a603a2909f8a087572d07ea058af3995440b8d3810ca16a95110bcd7657",
+    "vec_policy_seats_opt_in_k5": "3ae9750efec6389735793821c369b72e1253ae488e2adb7bba40948ce773856d",
+    "vec_window_seats_regime1_small_balanced": "ce19754f77dce9ee62e73f2b0644269b4ad675477f19ef26c61748cfde93a585",
+    "vec_worker_snapshot_regime1_au_o1_parity": "3a29fb483edb0d68f5e2c3bf52ab8851d67312f7561ae98d43f1b83bc97c9c4a",
+    "vec_window_seats_regime2_high_occupancy_burst": "10e55d0083d2b8a279f463f930663300d494ee1b052a7f66a38c8d3738c14ea2",
+    "vec_worker_snapshot_regime2_au_o1_parity": "fa4ce703f88b96430a9322de9b65e9a546f890b4b33710a685a4a71a1857c97d",
+    "vec_drift_seats_regime1_to_regime2": "468cebc7cfce42e18c35bf19e1ec6a6a0a42a22e5cf6049ae9adc15ea202edfc"
+  },
+  "profile_observer_metrics": {
+    "live_service_fixture": {
+      "spec": "specs/machines/seats_bitset.wrela",
+      "binary": "cas_seed/corpus_core/bins/seats.bin",
+      "behavior_id": "cd40097a2c7c90cb39940def93e0a2936b4bf1eb3fa35e15945b57265ceb3979",
+      "behavior_id_unchanged_after_profiling_handoff_and_drift": true,
+      "min_cohort_size": 5,
+      "drift_threshold_ppm": 200000,
+      "regime1_small_balanced": {
+        "profile_revision": 1,
+        "accepted_samples": 20,
+        "dropped_samples": 0,
+        "suppressed_cohort_buckets": 0,
+        "public_buckets": {
+          "cost_alu:65_256": 20,
+          "decision:ok": 20,
+          "delta:2_4": 20,
+          "handler:release": 10,
+          "handler:reserve": 10,
+          "lat_us:10001_100000": 20,
+          "occ:0pct": 10,
+          "occ:1_25pct": 10,
+          "opseq:release:reserve": 9,
+          "opseq:reserve:release": 10,
+          "size:0": 10,
+          "size:1_4": 10
+        }
+      },
+      "regime2_high_occupancy_burst": {
+        "profile_revision": 2,
+        "accepted_samples": 42,
+        "dropped_samples": 0,
+        "suppressed_cohort_buckets": 2,
+        "public_buckets": {
+          "cost_alu:65_256": 42,
+          "decision:ok": 42,
+          "delta:2_4": 42,
+          "handler:reserve": 42,
+          "lat_us:10001_100000": 42,
+          "occ:1_25pct": 16,
+          "occ:26_50pct": 16,
+          "occ:51_75pct": 10,
+          "opseq:reserve:reserve": 41,
+          "size:17_64": 26
+        }
+      },
+      "regime3_shifted_handler_mix_and_rejects": {
+        "profile_revision": 3,
+        "accepted_samples": 24,
+        "dropped_samples": 0,
+        "suppressed_cohort_buckets": 0,
+        "public_buckets": {
+          "cost_alu:65_256": 24,
+          "decision:ok": 18,
+          "decision:reject": 6,
+          "delta:0": 6,
+          "delta:2_4": 18,
+          "handler:release": 24,
+          "lat_us:10001_100000": 24,
+          "occ:26_50pct": 15,
+          "occ:51_75pct": 9,
+          "opseq:release:release": 23,
+          "size:17_64": 24
+        }
+      },
+      "drift_reports": {
+        "regime1_to_regime2": {
+          "drift_detected": true,
+          "invalidates_ranking": true,
+          "invalidates_proofs": false,
+          "changes_behavior_id": false,
+          "max_l1_distance_ppm": 2000000,
+          "max_tv_distance_ppm": 1000000,
+          "handler_tv_ppm": 500000,
+          "occ_tv_ppm": 619047,
+          "opseq_tv_ppm": 1000000,
+          "size_tv_ppm": 1000000,
+          "report_digest": "74e70d59aebb15d930200bdf89702db84c17a963b2cd5320f89518f9cf8b14dc"
+        },
+        "regime2_to_regime3": {
+          "drift_detected": true,
+          "invalidates_ranking": true,
+          "invalidates_proofs": false,
+          "changes_behavior_id": false,
+          "max_l1_distance_ppm": 2000000,
+          "max_tv_distance_ppm": 1000000,
+          "handler_tv_ppm": 1000000,
+          "decision_tv_ppm": 250000,
+          "delta_tv_ppm": 250000,
+          "occ_tv_ppm": 380952,
+          "opseq_tv_ppm": 1000000,
+          "size_tv_ppm": 0,
+          "report_digest": "42ade85383d4307cc7562a4f46580391617f324ab3dfd3ae03151bc6e213e5c3"
+        }
+      },
+      "handoff_window_split": {
+        "incumbent_profile_revision": 4,
+        "incoming_profile_revision": 5,
+        "incumbent_samples_credited_to_incoming": 0,
+        "cross_handoff_opseq_bigrams": 0,
+        "stale_pin_samples_rejected": 1
+      }
+    },
+    "canary_and_paired_secrecy_audit": {
+      "paired_real_secret_auction_bytes_identical": true,
+      "paired_vault_deadbeef_bytes_identical": true,
+      "real_secret_auction_audit": {
+        "clean": true,
+        "canaries_checked": 4,
+        "violations": 0,
+        "bytes_scanned_by_surface": {
+          "stored_file": 1122,
+          "worker_input": 243,
+          "fleet_export": 658,
+          "public_summary": 462
+        }
+      },
+      "vault_0xdeadbeefcafebabe_audit": {
+        "clean": true,
+        "canaries_checked": 7,
+        "violations": 0,
+        "bytes_scanned_by_surface": {
+          "stored_file": 1198,
+          "worker_input": 326,
+          "fleet_export": 744,
+          "public_summary": 548
+        }
+      }
+    }
+  },
+  "positive_fixtures": [
+    {
+      "id": "live_three_regime_seats_bitset_service_exact_reference_drift_and_handoff_split",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "real admitted seats_bitset RV64IM service executes 3 regimes + handoff boundary split; every public bucket matches independent exact reference with complementary suppression (Regime 2 suppresses size:1_4 and size:5_16 -> residual=16>=5); drift triggers ranking invalidation with invalidates_proofs=false and unchanged BehaviorId cd40097a...",
+      "observed": "PASS (2.700s): all 3 regimes exact-matched independent reference, Regime 2 suppressed_cohort_buckets=2, drift TV=1_000_000 ppm (rev1->2 & rev2->3), rev4/rev5 handoff isolated 0 incumbent leakage, BehaviorId unchanged",
+      "passed": true
+    },
+    {
+      "id": "profiling_off_by_default_emits_zero_files_samples_and_exports",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "ProfileOptInPolicy::default() is disabled; live ServeCoreRuntime emits 0 files, 0 buffered samples, 0 sealed windows, and export_* fails closed with ProfilingDisabled",
+      "observed": "PASS (0.275s)",
+      "passed": true
+    },
+    {
+      "id": "saturation_nonblocking_drop_accounting_never_blocks_primary",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "24 live seats_bitset RV64IM events into 4-slot NonBlockingProfileRing keep primary 100% unblocked (final count=24) with exact saturating accepted_samples=4 and dropped_samples=20",
+      "observed": "PASS (0.495s)",
+      "passed": true
+    },
+    {
+      "id": "stale_samples_rejected_stale_windows_ineligible_and_retention_pruned",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "stale/future samples rejected at ingest (4 rejected, 6 accepted); aged window flagged stale=true and ineligible for ranking; prune_expired_storage deletes expired persisted file",
+      "observed": "PASS (0.026s)",
+      "passed": true
+    },
+    {
+      "id": "paired_secret_auction_runs_byte_identical_exports_and_zero_canary_leaks",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "paired live executions of secret_auction.bin and 0xDEAD_BEEF_CAFE_BABE SECRET_STATE_BASE vault produce byte-for-byte identical stored/worker/fleet/public outputs with 0 canary violations and positive leak detection self-test",
+      "observed": "PASS (1.781s): 0/4 and 0/7 canary violations across all 4 surfaces; all 5 injected canary representations caught fail-closed",
+      "passed": true
+    },
+    {
+      "id": "small_cohort_suppression_fail_closed_across_all_surfaces",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "buckets with count < min_cohort_size and leaking residuals < eff_min are suppressed fail-closed across stored/worker/fleet/public; k=1 rejected at policy validation; k=3 rejected on fleet/public surfaces (requires >= 5)",
+      "observed": "PASS (0.062s)",
+      "passed": true
+    },
+    {
+      "id": "adversarial_complementary_suppression_and_opseq_handler_coupling_all_surfaces",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "9 reserve/Ok + 1 singleton release/Reject, exact-singleton window, None-occupancy remainder, export-time stricter k=10 re-suppression, and handler min=10 vs opseq min=5 attacks produce 0 families with 0 < family_total - sum(kept) < eff_min and 0 opseq leaks across all 4 export surfaces",
+      "observed": "PASS (0.084s)",
+      "passed": true
+    },
+    {
+      "id": "unauthorized_derived_features_and_policy_bypass_rejected_fail_closed",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "FeatureAuthGate & ProfileOptInPolicy::validate reject raw features, per-bidder cohorts, secret word/arg/field correlations, un-opted-in features, missing release rules, uncleared secret wall-latency, unapproved learned weights, and .cas/ overlaps",
+      "observed": "PASS (0.006s)",
+      "passed": true
+    },
+    {
+      "id": "adversarial_feature_auth_gate_closed_allowlists_reject_all_bypasses",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "closed allowlists reject all Some(cohort_key) values, non-allowlisted/empty/uncleared timing source_fields, normalized obfuscated private derivatives, case-mismatched and raw source_handler_args, uncleared lat_us:*, arbitrary bucket suffixes, and unlisted handlers/opseqs",
+      "observed": "PASS (0.006s)",
+      "passed": true
+    },
+    {
+      "id": "drift_detector_exact_integer_l1_tv_math_and_invariants",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "exact float-free integer L1/TV distances satisfy identity, symmetry, exact 80/20->20/80 (1_200_000 / 600_000 ppm), disjoint (2_000_000 / 1_000_000 ppm), below-threshold non-trigger, and cross-behavior refusal",
+      "observed": "PASS (0.005s)",
+      "passed": true
+    },
+    {
+      "id": "adversarial_drift_overflow_free_u64_max_and_zero_min_samples_guard",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "U320 exact arithmetic handles u64::MAX, multi-bucket 2*u64::MAX, and 20_000_000_000_000_000 disjoint/identical histograms without overflow or panic; min_samples_for_drift == 0 rejected fail-closed; zero-sample family marked comparable=false",
+      "observed": "PASS (0.006s)",
+      "passed": true
+    },
+    {
+      "id": "adversarial_staleness_retention_clock_laundering_prevented",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "samples ingested at t=1700000000 and sealed at t=1700000500 keep window_end=1700000000; at t=1700000510 stale=true, expired=true, eligible_for_ranking=false, export_worker_snapshot(require_fresh=true) fails closed, and prune_expired_storage deletes file",
+      "observed": "PASS (0.026s)",
+      "passed": true
+    },
+    {
+      "id": "regression_host_class_handoff_and_polish_invariants",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "host_class handoff (x86_64-linux-rv64 -> aarch64-linux-rv64) splits buffered samples cleanly and rejects late stale-host_class/wrong-service_id samples; unconditional .cas component check, frame-redacted wall_latency_us suppression, and export_* verify_integrity checks all hold",
+      "observed": "PASS (0.046s)",
+      "passed": true
+    },
+    {
+      "id": "profile_privacy_vectors_json_roundtrip_and_negative_rejection",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "all positive policy/window/AU-O1 ProfileSnapshot/drift vectors match live ProfileObserver output and pinned digests; all 11 negative vectors fail closed at exact expected boundaries",
+      "observed": "PASS (0.009s)",
+      "passed": true
+    },
+    {
+      "id": "wrela_sidecars_full_regression_suite",
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "expected": "all 47 tests across 8 wrela-sidecars test binaries pass without regression",
+      "observed": "PASS (15.471s): 47 passed, 0 failed, 0 skipped",
+      "passed": true
+    }
+  ],
+  "negative_fixtures": [
+    {
+      "id": "neg_profiling_disabled_default_export",
+      "expected_first_rejection_boundary": "opt_in_gate",
+      "observed_first_rejection_boundary": "opt_in_gate",
+      "rejected": true,
+      "diagnostic": "production profiling is disabled (default no-export mode)"
+    },
+    {
+      "id": "neg_policy_cohort_size_below_k2",
+      "expected_first_rejection_boundary": "k_anonymity_suppression",
+      "observed_first_rejection_boundary": "k_anonymity_suppression",
+      "rejected": true,
+      "diagnostic": "min_cohort_size 1 is below required k-anonymity minimum 2 for stored_file"
+    },
+    {
+      "id": "neg_fleet_public_cohort_size_below_k5",
+      "expected_first_rejection_boundary": "k_anonymity_suppression",
+      "observed_first_rejection_boundary": "k_anonymity_suppression",
+      "rejected": true,
+      "diagnostic": "min_cohort_size 3 is below required k-anonymity minimum 5 for fleet_export/public_summary"
+    },
+    {
+      "id": "neg_complementary_suppression_singleton_and_opseq_coupling",
+      "expected_first_rejection_boundary": "k_anonymity_suppression",
+      "observed_first_rejection_boundary": "k_anonymity_suppression",
+      "rejected": true,
+      "diagnostic": "9 reserve/Ok + 1 release/Reject complementarily suppresses handler/decision/size/delta/occ/opseq so 0 < family_total - sum(kept) < eff_min never occurs; handler min=10 vs opseq min=5 suppresses all opseq mentioning suppressed handlers across all 4 surfaces"
+    },
+    {
+      "id": "neg_policy_missing_release_rule",
+      "expected_first_rejection_boundary": "feature_authorization",
+      "observed_first_rejection_boundary": "feature_authorization",
+      "rejected": true,
+      "diagnostic": "feature 'handler_frequencies' lacks a required explicit FeatureReleaseRule"
+    },
+    {
+      "id": "neg_policy_destination_overlaps_cas",
+      "expected_first_rejection_boundary": "storage_isolation",
+      "observed_first_rejection_boundary": "storage_isolation",
+      "rejected": true,
+      "diagnostic": "refusing profile destination directory overlapping pure-verified CAS or containing .cas path component unconditionally"
+    },
+    {
+      "id": "neg_policy_uncleared_secret_timing_channel",
+      "expected_first_rejection_boundary": "feature_authorization",
+      "observed_first_rejection_boundary": "feature_authorization",
+      "rejected": true,
+      "diagnostic": "secret timing channel not cleared on secret-bearing service (policy, source_fields, lat_us:* bucket keys, and frame-redacted wall_latency_us)"
+    },
+    {
+      "id": "neg_feature_unauthorized_raw_requests",
+      "expected_first_rejection_boundary": "feature_authorization",
+      "observed_first_rejection_boundary": "feature_authorization",
+      "rejected": true,
+      "diagnostic": "unauthorized derived feature kind 'raw_requests': not in closed public allowlist"
+    },
+    {
+      "id": "neg_feature_identifying_cohort_closed_rejection",
+      "expected_first_rejection_boundary": "feature_authorization",
+      "observed_first_rejection_boundary": "feature_authorization",
+      "rejected": true,
+      "diagnostic": "unauthorized identifying cohort keys (per_bidder, per-user, customer_id, tenant_id, per_buyer, wallet_addr, uid, arbitrary Some(_)) all rejected fail-closed"
+    },
+    {
+      "id": "neg_feature_secret_word_and_arg_correlated_bucket",
+      "expected_first_rejection_boundary": "feature_authorization",
+      "observed_first_rejection_boundary": "feature_authorization",
+      "rejected": true,
+      "diagnostic": "source_word_index 4 / case-insensitive handler arg ('SUBMIT_BID', 1) and all raw source_handler_args rejected fail-closed"
+    },
+    {
+      "id": "neg_feature_unapproved_learned_weights_derivative",
+      "expected_first_rejection_boundary": "feature_authorization",
+      "observed_first_rejection_boundary": "feature_authorization",
+      "rejected": true,
+      "diagnostic": "unapproved private derivatives (explicit flag or normalized learnedWeights/modelWeights/proposed-constants/tuned_constants/rankerWeights) rejected fail-closed"
+    },
+    {
+      "id": "neg_bucket_key_closed_vocabulary_and_handler_allowlist",
+      "expected_first_rejection_boundary": "feature_authorization",
+      "observed_first_rejection_boundary": "feature_authorization",
+      "rejected": true,
+      "diagnostic": "arbitrary bucket suffixes (size:bid_12345, occ:99pct, delta:999), uncleared lat_us:0_100, and unlisted handler:unlisted_admin / opseq:foo:bar rejected fail-closed"
+    },
+    {
+      "id": "neg_drift_min_samples_zero_rejected",
+      "expected_first_rejection_boundary": "policy_validation",
+      "observed_first_rejection_boundary": "policy_validation",
+      "rejected": true,
+      "diagnostic": "invalid profile opt-in policy: min_samples_for_drift must be >= 1"
+    },
+    {
+      "id": "neg_worker_snapshot_no_profile_with_buckets_or_extra_field",
+      "expected_first_rejection_boundary": "profile_schema",
+      "observed_first_rejection_boundary": "profile_schema",
+      "rejected": true,
+      "diagnostic": "visibility 'no_profile' must have empty feature_buckets / unknown field 'raw_secret_dump' / tampered window digest or inverted bounds rejected fail-closed"
+    },
+    {
+      "id": "neg_stale_window_and_clock_laundering_rejected",
+      "expected_first_rejection_boundary": "staleness_gate",
+      "observed_first_rejection_boundary": "staleness_gate",
+      "rejected": true,
+      "diagnostic": "stale window and delayed-seal clock-laundered window (ingested t=1700000000, sealed t=1700000500) flagged stale=true, expired=true, rejected from ranking export"
+    },
+    {
+      "id": "neg_injected_deadbeef_canary_detected_all_encodings",
+      "expected_first_rejection_boundary": "canary_audit",
+      "observed_first_rejection_boundary": "canary_audit",
+      "rejected": true,
+      "diagnostic": "SecretCanaryScanner caught decimal, hex, grouped-hex, raw LE, and raw BE encodings of 0xDEAD_BEEF_CAFE_BABE"
+    }
+  ],
+  "commands": [
+    {
+      "command": "bash scripts/run_guarded.sh cargo fmt --check",
+      "exit_code": 0,
+      "wall_seconds": 2.15,
+      "peak_rss_mib": 93.03
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "exit_code": 0,
+      "wall_seconds": 3.6,
+      "peak_rss_mib": 231.91
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "exit_code": 0,
+      "wall_seconds": 21.98,
+      "peak_rss_mib": 251.22
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "exit_code": 0,
+      "wall_seconds": 2.76,
+      "peak_rss_mib": 93.0
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "exit_code": 0,
+      "wall_seconds": 1.95,
+      "peak_rss_mib": 38.33
+    }
+  ],
+  "proof_scope": {
+    "core_kernel_id": "452899dff4fe04b1eac0931c7181c22272109677d0e5f7624fa904a423e75c60",
+    "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
+    "core_kernel_id_unchanged": true,
+    "runtime_id_unchanged": true,
+    "axioms_allowed": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "notes": "AU-M2 modifies strictly Tier 2A wrela-sidecars mining profile observer, tests, vectors, and audit evidence (0 Tier 0A, Tier 0B, or Tier 1 files touched relative to base_sha 90b5779)."
+  },
+  "complexity_delta": {
+    "tier_0a_rust_non_test_delta": 0,
+    "tier_0a_lean_defs_delta": 0,
+    "tier_0a_lean_theorems_delta": 0,
+    "tier_0b_lean_defs_delta": 0,
+    "tier_0b_lean_theorems_delta": 0,
+    "tier_1_rust_non_test_delta": 0,
+    "tier_1_recovery_edges_delta": 0,
+    "within_budget": true
+  },
+  "resource_samples": [
+    {
+      "command": "bash scripts/run_guarded.sh cargo fmt --check",
+      "wall_seconds": 2.15,
+      "peak_rss_mib": 93.03
+    },
+    {
+      "command": "bash scripts/run_guarded.sh cargo clippy --locked --workspace --all-targets -- -D warnings",
+      "wall_seconds": 3.6,
+      "peak_rss_mib": 231.91
+    },
+    {
+      "command": "CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/run_guarded.sh cargo nextest run --profile ci -p wrela-sidecars",
+      "wall_seconds": 21.98,
+      "peak_rss_mib": 251.22
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --strict",
+      "wall_seconds": 2.76,
+      "peak_rss_mib": 93.0
+    },
+    {
+      "command": "python3 scripts/check_tcb_boundaries.py --self-test",
+      "wall_seconds": 1.95,
+      "peak_rss_mib": 38.33
+    }
+  ],
+  "unresolved_assumptions": [
+    "Integration of ProfileObserver sidecar feed into the two-stage mining funnel (AU-M5) and live 24-hour soak/orchestration (AU-M6/AU-Y2) is scoped to downstream Track M packages per docs/ARCHITECTURAL_UNIFICATION_PLAN.md.",
+    "Pre-existing base 90b5779 carries merged AU-A1+AU-T1 Lean deltas (+46 Tier 0A defs, +50 Tier 0A theorems, +44 Tier 0B defs, +24 Tier 0B theorems) against the frozen G4 complexity ledger; AU-M2 contributes strictly 0 Tier 0A/0B/1 delta."
+  ],
+  "host_context": {
+    "vm_class": "wrela-aws-heavy (ip-172-31-3-39, m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1",
+    "cache_state": "warm_base_with_isolated_temp_cas",
+    "remote_workspace": "au-m2-impl",
+    "cargo_jobs": 4,
+    "lean_threads": 2
+  }
+}
