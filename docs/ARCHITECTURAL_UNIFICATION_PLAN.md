@@ -689,8 +689,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-O1. **Owners:** observation adapter and profile schema, distinct from the policy engine and sealed evaluator.
 
-- [ ] Implement opt-in sampling, feature authorization, independent revisions, retention, sample-loss and drift reports. Attribute summaries to realization and host class. Keep raw replays and unapproved features out of jobs, network traffic, and portable artifacts.
-- [ ] **Live:** drive an admitted service through three workload regimes. Compare allowed buckets to a reference, test profiling off, saturation, stale samples and paired inputs differing only in protected data. Reject an unauthorized derived feature. Check stored, worker, fleet and public outputs for secret canaries. Confirm unchanged behavior identity.
+- [x] Implement opt-in sampling, feature authorization, independent revisions, retention, sample-loss and drift reports. Attribute summaries to realization and host class. Keep raw replays and unapproved features out of jobs, network traffic, and portable artifacts.
+- [x] **Live:** drive an admitted service through three workload regimes. Compare allowed buckets to a reference, test profiling off, saturation, stale samples and paired inputs differing only in protected data. Reject an unauthorized derived feature. Check stored, worker, fleet and public outputs for secret canaries. Confirm unchanged behavior identity.
 
 ### AU-M3 · Schedule search by payback and protect the primary
 
