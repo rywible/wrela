@@ -10,6 +10,13 @@
   ],
   "f4_extension_consumer": "AU-Y2",
   "preregistered_seed": 20260707,
+  "pinned_tcb_baseline": {
+    "base_commit": "7b20263b03fdbbbbf64f760c8c8cf2b2b3fb446b285abeed3837f333b583d6d2",
+    "core_kernel_id": "1578f8c9891bdf60afcd5e1b0275acf3a9e4c338c73d715078cac2a58e5fbe1b",
+    "runtime_id": "6577473ce10a57882b80fb3dba1214c04f83d9fa1c1ebeb3f3308feac96285a5",
+    "tier_0a_rust_non_test_loc": 29327,
+    "tier_0a_evidence_rust_non_test_loc": 1137
+  },
   "percentile_method": "nearest_rank_ceiling",
   "percentile_formula": "idx = max(0, ceil(p * N) - 1) on sorted ascending samples",
   "hypotheses": [

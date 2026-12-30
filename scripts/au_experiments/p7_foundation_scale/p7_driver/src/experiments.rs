@@ -909,7 +909,79 @@ fn run_oversized_closure_rejections(basis: &TrustedBasis) -> JVal {
         ]));
     }
 
-    // 5. max_total_decoded_bytes (+1) at default cap (33,554,432 B = 32 MiB) using 1,100 valid ~32 KiB nodes
+    // 4b. Cross-list fanout (+1): premises (128 <= 256) + prooflib_deps (129 <= 256) = 257 > 256.
+    // Every individual vector passes single-vector decode, exercising combined cross-list fanout
+    // enforcement alongside single-vector codec fanout rejection.
+    {
+        let mut store = SlabEvidenceStore::default();
+        let sub = subj("contract", SubjectKind::Contract, d("xlist_fanout:sub"));
+        let cl = ClaimRecord {
+            proposition_version: 1,
+            kind: ClaimKind::Refinement,
+            subjects: vec![sub.clone()],
+            quantified_domain_digest: d("dom:xlist_fanout"),
+            observation_model_digest: d("obs:xlist_fanout"),
+            assumption_digests: vec![],
+            conclusion_digest: d("conc:xlist_fanout"),
+        };
+        let cid = ClaimId(store.put_object(&EvidenceObject::Claim(cl), &HARD_LIMITS));
+        let half = def_lim.max_fanout / 2;
+        let rest = def_lim.max_fanout + 1 - half;
+        let premises: Vec<PremiseSlot> = (0..half)
+            .map(|k| PremiseSlot {
+                slot_name: format!("p_{k:04}"),
+                edge_kind: EdgeKind::Refinement,
+                evidence_id: EvidenceId(d_u64("xlist_fanout:prem", k as u64)),
+                expected_claim_kind: ClaimKind::Refinement,
+                expected_subject: sub.clone(),
+                expected_claim_id: Some(cid),
+            })
+            .collect();
+        let prooflib_deps: Vec<ProoflibDepRef> = (0..rest)
+            .map(|k| ProoflibDepRef {
+                module_name: format!("Pl.Mod{k:04}"),
+                module_digest: d_u64("xlist_fanout:plmod", k as u64),
+                evidence_id: EvidenceId(d_u64("xlist_fanout:plev", k as u64)),
+            })
+            .collect();
+        let ev = EvidenceRecord {
+            claim_id: cid,
+            rule_version: 1,
+            lean_export_digest: d("xlist_fanout:lean"),
+            proof_dependency_digests: vec![],
+            premises,
+            prooflib_deps,
+            tool_evidence: vec![],
+            attestation: full_quorum(d("xlist_fanout:tx")),
+            core_kernel_id: ck,
+            target_cone_modules: vec![],
+            target_cone_id: TargetConeId::empty(),
+        };
+        let eid = EvidenceId(store.put_object(&EvidenceObject::Evidence(ev), &HARD_LIMITS));
+        let counting = CountingStore::new(&store);
+        let t0 = Instant::now();
+        let res = validate_evidence_node(&counting, eid, &def_lim, basis);
+        let dt_us = t0.elapsed().as_micros() as u64;
+        let expected_err = matches!(
+            res,
+            Err(EvidenceError::LimitExceeded(LimitKind::Fanout, c, a, _))
+                if c == def_lim.max_fanout && a == def_lim.max_fanout + 1
+        );
+        cases.push(JVal::obj(vec![
+            ("id", JVal::s("max_fanout_cross_list_default")),
+            ("limit_kind", JVal::s("Fanout")),
+            ("configured_cap", JVal::u(def_lim.max_fanout)),
+            ("attempted_value", JVal::u(def_lim.max_fanout + 1)),
+            ("graph_total_nodes", JVal::u(def_lim.max_fanout + 2)),
+            ("store_load_calls", JVal::u(counting.load_calls())),
+            ("bounded_work_max_loads", JVal::u(1)),
+            ("bounded_work_ok", JVal::Bool(counting.load_calls() <= 1)),
+            ("rejected_with_exact_limit_error", JVal::Bool(expected_err)),
+            ("wall_us", JVal::U64(dt_us)),
+        ]));
+    }
+
+    // 5a. max_total_decoded_bytes (+1) at default cap (33,554,432 B = 32 MiB) using 1,100 valid ~32 KiB nodes
     {
         let mut store = SlabEvidenceStore::with_capacity(40 * 1024 * 1024, 2400);
         let pad = "x".repeat(3800);
@@ -985,6 +1057,98 @@ fn run_oversized_closure_rejections(basis: &TrustedBasis) -> JVal {
             ("id", JVal::s("max_total_decoded_bytes_default")),
             ("limit_kind", JVal::s("TotalDecodedBytes")),
             ("configured_cap", JVal::u(def_lim.max_total_decoded_bytes)),
+            ("attempted_value", JVal::u(attempted_bytes)),
+            ("graph_total_nodes", JVal::u(chain_len)),
+            ("store_load_calls", JVal::u(counting.load_calls())),
+            ("store_bytes_read", JVal::u(bytes_read)),
+            ("bounded_work_max_loads", JVal::u(chain_len * 2 - 1)),
+            ("bounded_work_ok", JVal::Bool(bounded_ok)),
+            ("rejected_with_exact_limit_error", JVal::Bool(expected_err)),
+            ("wall_us", JVal::U64(dt_us)),
+        ]));
+    }
+
+    // 5b. max_total_decoded_bytes (+1) at HARD_LIMITS cap (134,217,728 B = 128 MiB) using a
+    //     160-node chain of valid ~968 KiB ClaimRecords under HARD_LIMITS (~155 MiB total),
+    //     halting early around ~135 MiB with LimitKind::TotalDecodedBytes and bounded loads.
+    {
+        let chain_len = 160usize;
+        let mut store = SlabEvidenceStore::with_capacity(165 * 1024 * 1024, chain_len * 2 + 8);
+        let pad = "x".repeat(3990);
+        let mut prev: Option<(EvidenceId, ClaimId, wrela_admit::evidence::SubjectRef)> = None;
+        for i in 0..chain_len {
+            let mut subs = Vec::with_capacity(240);
+            for j in 0..240usize {
+                subs.push(subj(
+                    &format!("s{j:03}_{pad}"),
+                    SubjectKind::Contract,
+                    d_u64("lim_bytes_hard.sub", (i * 240 + j) as u64),
+                ));
+            }
+            let primary_sub = subs[0].clone();
+            let cl = ClaimRecord {
+                proposition_version: 1,
+                kind: ClaimKind::Refinement,
+                subjects: subs,
+                quantified_domain_digest: d("dom:lim_bytes_hard"),
+                observation_model_digest: d("obs:lim_bytes_hard"),
+                assumption_digests: vec![],
+                conclusion_digest: d_u64("lim_bytes_hard.conc", i as u64),
+            };
+            let cid = ClaimId(store.put_object(&EvidenceObject::Claim(cl), &HARD_LIMITS));
+            let prems = prev
+                .as_ref()
+                .map(|(peid, pcid, psub)| {
+                    vec![PremiseSlot {
+                        slot_name: "p0".into(),
+                        edge_kind: EdgeKind::Refinement,
+                        evidence_id: *peid,
+                        expected_claim_kind: ClaimKind::Refinement,
+                        expected_subject: psub.clone(),
+                        expected_claim_id: Some(*pcid),
+                    }]
+                })
+                .unwrap_or_default();
+            let ev = EvidenceRecord {
+                claim_id: cid,
+                rule_version: 1,
+                lean_export_digest: d_u64("lim_bytes_hard.lean", i as u64),
+                proof_dependency_digests: vec![],
+                premises: prems,
+                prooflib_deps: vec![],
+                tool_evidence: vec![],
+                attestation: full_quorum(d_u64("lim_bytes_hard.tx", i as u64)),
+                core_kernel_id: ck,
+                target_cone_modules: vec![],
+                target_cone_id: TargetConeId::empty(),
+            };
+            let eid = EvidenceId(store.put_object(&EvidenceObject::Evidence(ev), &HARD_LIMITS));
+            prev = Some((eid, cid, primary_sub));
+        }
+        let top_eid = prev.unwrap().0;
+        let counting = CountingStore::new(&store);
+        let t0 = Instant::now();
+        let res = validate_evidence_node(&counting, top_eid, &HARD_LIMITS, basis);
+        let dt_us = t0.elapsed().as_micros() as u64;
+        let (expected_err, attempted_bytes) = match res {
+            Err(EvidenceError::LimitExceeded(LimitKind::TotalDecodedBytes, c, a, _))
+                if c == HARD_LIMITS.max_total_decoded_bytes && a > c =>
+            {
+                (true, a)
+            }
+            _ => (false, 0),
+        };
+        let bytes_read = counting.total_bytes_read();
+        let bounded_ok = bytes_read
+            <= HARD_LIMITS.max_total_decoded_bytes + HARD_LIMITS.max_record_bytes
+            && counting.load_calls() < chain_len * 2;
+        cases.push(JVal::obj(vec![
+            ("id", JVal::s("max_total_decoded_bytes_hard")),
+            ("limit_kind", JVal::s("TotalDecodedBytes")),
+            (
+                "configured_cap",
+                JVal::u(HARD_LIMITS.max_total_decoded_bytes),
+            ),
             ("attempted_value", JVal::u(attempted_bytes)),
             ("graph_total_nodes", JVal::u(chain_len)),
             ("store_load_calls", JVal::u(counting.load_calls())),

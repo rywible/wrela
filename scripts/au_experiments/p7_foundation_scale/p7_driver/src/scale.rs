@@ -577,11 +577,13 @@ pub fn run_scale_sharded(
                 let is_very_last = fi == Family::ALL.len() - 1
                     && remaining_roots == take
                     && shard_roots.len() + 1 == take;
+                let shard_room = max_shard_nodes.saturating_sub(shard_ev);
                 let want = if is_very_last && total_ev + shard_ev < target_nodes {
                     let rem = target_nodes - (total_ev + shard_ev);
-                    rem.clamp(5, ev_per_root + 16)
+                    let hi = (ev_per_root + 16).min(shard_room);
+                    rem.clamp(5, hi.max(5))
                 } else {
-                    ev_per_root
+                    ev_per_root.min(shard_room).max(5)
                 };
                 let (rid, created) = add_family_root(
                     &mut shard_store,
@@ -619,6 +621,45 @@ pub fn run_scale_sharded(
             // Drop shard_store immediately so RSS stays strictly O(max_shard_nodes)!
         }
     }
+    // If clamping the final full shard to `max_shard_nodes` left a small remainder < target_nodes,
+    // spill it into a fresh trailing shard so no shard ever exceeds `max_shard_nodes`.
+    if total_ev < target_nodes {
+        let fam = Family::ClockSupplier;
+        let fam_mods: BTreeSet<String> = fam.cone_modules().into_iter().collect();
+        while total_ev < target_nodes {
+            let rem = target_nodes - total_ev;
+            let want = rem.clamp(5, max_shard_nodes);
+            let mut shard_store = SlabEvidenceStore::with_capacity(want * 540, want * 2);
+            let (rid, created) = add_family_root(
+                &mut shard_store,
+                &mut basis,
+                &shared,
+                &limits,
+                next_root_idx,
+                fam,
+                want,
+            );
+            next_root_idx += 1;
+            let slab_path = scratch_dir.join(format!("shard_{next_shard_id:04}.slab"));
+            shard_store.write_to_file(&slab_path)?;
+            let obj_cnt = shard_store.object_count();
+            let stor_b = shard_store.storage_bytes();
+            total_ev += created;
+            total_roots += 1;
+            total_objects += obj_cnt;
+            total_storage_bytes += stor_b;
+            shards.push(ShardMeta {
+                shard_id: next_shard_id,
+                family: fam,
+                slab_path,
+                roots: vec![rid],
+                evidence_nodes: created,
+                storage_bytes: stor_b,
+                cone_modules_union: fam_mods.clone(),
+            });
+            next_shard_id += 1;
+        }
+    }
     let gen_ms = gen_t0.elapsed().as_secs_f64() * 1000.0;
 
     // 1. Measure single-shard cold rebuild (one shard at a time!) & all-shards streaming rebuild
@@ -645,7 +686,7 @@ pub fn run_scale_sharded(
     let shard_build_stats = summarize_latencies_us(&mut per_shard_build_us);
 
     // 2. Measure incremental validation latency (1,000 samples across first shard)
-    let (inc_lat, _) = {
+    let (inc_lat, inc_visits) = {
         let s0 = SlabEvidenceStore::load_from_file(&shards[0].slab_path)?;
         let layered = LayeredSlabStore {
             primary: &s0,
@@ -657,6 +698,9 @@ pub fn run_scale_sharded(
     // 3. Scoped & global invalidation using cone-filtered sharded reverse index vs
     //    100% EXHAUSTIVE Tier 0A forward recomputation across ALL shards!
     let mut inv_checks = Vec::new();
+    let mut max_cl_nodes = 0usize;
+    let mut max_cl_decoded = 0usize;
+    let mut max_cl_ws = 0usize;
     let scoped_specs: [(&str, Option<&str>, InvalidationTrigger, TrustedBasis); 4] = [
         (
             "scoped_wasm_simd",
@@ -731,13 +775,16 @@ pub fn run_scale_sharded(
                 primary: &shard_store,
                 shared: &shared_store,
             };
-            let (inv_s, _, _, _, _, _) = exhaustive_oracle_parallel(
+            let (inv_s, _, mn, md, mw, _) = exhaustive_oracle_parallel(
                 &layered,
                 &sh.roots,
                 &limits,
                 &mutated_basis,
                 oracle_threads,
             );
+            max_cl_nodes = max_cl_nodes.max(mn);
+            max_cl_decoded = max_cl_decoded.max(md);
+            max_cl_ws = max_cl_ws.max(mw);
             oracle_inv.extend(inv_s);
         }
         let oracle_ms = ot0.elapsed().as_secs_f64() * 1000.0;
@@ -807,6 +854,13 @@ pub fn run_scale_sharded(
         ("max_shard_evidence_nodes_cap", JVal::u(max_shard_nodes)),
         ("max_shard_evidence_nodes_actual", JVal::u(max_shard_ev)),
         ("max_shard_storage_bytes", JVal::u(max_shard_storage)),
+        ("max_single_closure_nodes", JVal::u(max_cl_nodes)),
+        ("max_single_closure_decoded_bytes", JVal::u(max_cl_decoded)),
+        ("max_single_closure_working_set_bytes", JVal::u(max_cl_ws)),
+        (
+            "closure_within_default_limits",
+            JVal::Bool(max_cl_nodes > 0 && max_cl_nodes <= limits.max_nodes),
+        ),
         (
             "single_shard_rebuild_median_ms",
             JVal::f(shard_build_stats.median_us as f64 / 1000.0),
@@ -823,6 +877,7 @@ pub fn run_scale_sharded(
             "incremental_validation",
             JVal::obj(vec![
                 ("samples", JVal::u(inc_lat.count)),
+                ("total_nodes_visited", JVal::u(inc_visits)),
                 ("min_us", JVal::U64(inc_lat.min_us)),
                 ("median_us", JVal::U64(inc_lat.median_us)),
                 ("p95_us", JVal::U64(inc_lat.p95_us)),

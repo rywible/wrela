@@ -90,6 +90,24 @@ REQUIRED_DATAFLOW_THEOREMS = (
     "WrelaTargets.Isa.DataflowWitness.neg_inconsistent_loader_breaks_programEncoding",
 )
 
+REQUIRED_EXP1_SCOPED_CASES = (
+    "scoped_target_cone_wasm_simd",
+    "scoped_prooflib_clock_law",
+    "scoped_supplier_journal_flush",
+    "scoped_tool_compiler_c",
+)
+
+REQUIRED_SCALE_SCOPED_CHECKS = (
+    "scoped_wasm_simd",
+    "scoped_dataflow_witness",
+    "scoped_supplier_virtio_blk",
+)
+
+REQUIRED_SCALE_CHECKS = (
+    *REQUIRED_SCALE_SCOPED_CHECKS,
+    "global_core_kernel_bump",
+)
+
 
 # ---------------------------------------------------------------------------
 # Canonical JSON, Hashing & Exact Nearest-Rank Ceiling Percentiles
@@ -426,51 +444,116 @@ def audit_generic_evidence_machine_neutrality() -> Dict[str, Any]:
     }
 
 
-def measure_trusted_complexity_o1() -> Dict[str, Any]:
-    """Measure live Tier 0A & Tier 1 non-test Rust LOC and verify O(1) constant TCB (0 delta vs base)."""
+def measure_trusted_complexity_o1(protocol: Dict[str, Any]) -> Dict[str, Any]:
+    """Measure live Tier 0A & Tier 1 non-test Rust LOC against pinned protocol baseline.
+
+    Computes LOC deltas directly against `protocol["pinned_tcb_baseline"]` independent of `.git`
+    so `.git`-less remote hosts cannot fail open. Transparently reports `git_diff_available`.
+    """
+    baseline = protocol["pinned_tcb_baseline"]
+    baseline_t0a_loc = int(baseline["tier_0a_rust_non_test_loc"])
+    baseline_ev_loc = int(baseline["tier_0a_evidence_rust_non_test_loc"])
+    base_commit = str(baseline["base_commit"])
+
     t0a = acl.analyze_rust_dir(REPO_ROOT, "tcb/wrela-admit/src")
     t1 = acl.analyze_rust_dir(REPO_ROOT, "runtime/wrela-serve-core/src")
     ev_files = [f for f in t0a["files"] if f["rel_path"].startswith("tcb/wrela-admit/src/evidence/")]
     ev_non_test_loc = sum(f["non_test_loc"] for f in ev_files)
 
-    # Check git diff against base commit (main or HEAD~1) on TCB paths.
-    tcb_diff_files: List[str] = []
+    delta_t0a_loc = int(t0a["non_test_loc"]) - baseline_t0a_loc
+    delta_ev_loc = int(ev_non_test_loc) - baseline_ev_loc
+
+    # Check git diff against base commit on TCB paths ONLY when `.git` is actually available.
+    git_diff_available = False
+    tcb_diff_files: Optional[List[str]] = None
+    tcb_diff_count: Optional[int] = None
     try:
-        base_ref = subprocess.check_output(
-            ["git", "merge-base", "main", "HEAD"], cwd=REPO_ROOT, text=True, stderr=subprocess.DEVNULL
-        ).strip()
-        diff_out = subprocess.check_output(
-            [
-                "git",
-                "diff",
-                "--name-only",
-                base_ref,
-                "--",
-                "lean/",
-                "tcb/",
-                "runtime/",
-                "tooling/",
-                "wrela/",
-                ".cargo/",
-                "Cargo.toml",
-            ],
+        inside = subprocess.check_output(
+            ["git", "rev-parse", "--is-inside-work-tree"],
             cwd=REPO_ROOT,
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-        tcb_diff_files = [ln for ln in diff_out.splitlines() if ln.strip()]
+        if inside == "true":
+            base_ref: Optional[str] = None
+            try:
+                base_ref = subprocess.check_output(
+                    ["git", "merge-base", "main", "HEAD"],
+                    cwd=REPO_ROOT,
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+            except Exception:
+                chk = subprocess.run(
+                    ["git", "cat-file", "-e", f"{base_commit}^{{commit}}"],
+                    cwd=REPO_ROOT,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                if chk.returncode == 0:
+                    base_ref = base_commit
+            if base_ref:
+                diff_out = subprocess.check_output(
+                    [
+                        "git",
+                        "diff",
+                        "--name-only",
+                        base_ref,
+                        "--",
+                        "lean/",
+                        "tcb/",
+                        "runtime/",
+                        "tooling/",
+                        "wrela/",
+                        ".cargo/",
+                        "Cargo.toml",
+                    ],
+                    cwd=REPO_ROOT,
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+                tcb_diff_files = [ln for ln in diff_out.splitlines() if ln.strip()]
+                tcb_diff_count = len(tcb_diff_files)
+                git_diff_available = True
     except Exception:
-        tcb_diff_files = []
+        git_diff_available = False
+        tcb_diff_files = None
+        tcb_diff_count = None
 
     return {
+        "pinned_base_commit": base_commit,
+        "pinned_tier_0a_rust_non_test_loc": baseline_t0a_loc,
+        "pinned_tier_0a_evidence_rust_non_test_loc": baseline_ev_loc,
         "tier_0a_rust_non_test_loc": t0a["non_test_loc"],
         "tier_0a_evidence_rust_non_test_loc": ev_non_test_loc,
         "tier_1_rust_non_test_loc": t1["non_test_loc"],
-        "tier_0a_rust_non_test_delta": 0 if not tcb_diff_files else len(tcb_diff_files),
-        "tier_0_1_2a_modified_files_count": len(tcb_diff_files),
+        "tier_0a_rust_non_test_delta": delta_t0a_loc,
+        "tier_0a_evidence_rust_non_test_delta": delta_ev_loc,
+        "git_diff_available": git_diff_available,
+        "tier_0_1_2a_modified_files_count": tcb_diff_count,
         "tier_0_1_2a_modified_files": tcb_diff_files,
         "trusted_complexity_scaling_class": "O(1) constant across 1,000 -> 1,000,000 corpus nodes",
     }
+
+
+def recompute_bounded_work_max_loads(
+    limit_kind: str, configured_cap: int, graph_total_nodes: int
+) -> Optional[int]:
+    """Independently re-derive the exact Tier 0A bounded-work store-load cap in Python."""
+    if limit_kind == "InvalidLimits":
+        return 0
+    if limit_kind in ("RecordBytes", "Fanout"):
+        return 1
+    if limit_kind == "NodeCount":
+        return configured_cap + 1
+    if limit_kind == "Depth":
+        if graph_total_nodes > configured_cap + 2:
+            return configured_cap + 2
+        return graph_total_nodes + 1
+    if limit_kind == "TotalDecodedBytes":
+        return max(0, 2 * graph_total_nodes - 1)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -579,21 +662,35 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
     if exps["baseline_invalid_roots"] != 0:
         blockers.append(f"experiments baseline had {exps['baseline_invalid_roots']} invalid roots")
 
-    for sc in exps["exp1_scoped_changes"]:
+    exp1_cases = exps.get("exp1_scoped_changes", [])
+    exp1_ids = [sc.get("id") for sc in exp1_cases]
+    if len(exp1_ids) != len(set(exp1_ids)) or set(exp1_ids) != set(REQUIRED_EXP1_SCOPED_CASES):
+        blockers.append(
+            f"exp1_scoped_changes coverage mismatch: got {exp1_ids}, expected {list(REQUIRED_EXP1_SCOPED_CASES)}"
+        )
+    for sc in exp1_cases:
         total_fn += int(sc["false_negatives"])
         total_fp += int(sc["false_positives"])
-        if sc["oracle_invalidated"] != sc["expected_impacted"] or sc["index_invalidated"] != sc["oracle_invalidated"]:
+        exp_imp = int(sc["expected_impacted"])
+        o_inv = int(sc["oracle_invalidated"])
+        i_inv = int(sc["index_invalidated"])
+        unaff = int(sc["unaffected_roots"])
+        tot_r = int(sc["total_roots"])
+        if exp_imp <= 0:
+            blockers.append(f"exp1 {sc['id']} expected_impacted={exp_imp} <= 0")
+        if o_inv != exp_imp or i_inv != o_inv:
             blockers.append(f"exp1 {sc['id']} count mismatch")
-        if sc["unaffected_roots"] != sc["total_roots"] - sc["expected_impacted"]:
+        if unaff <= 0 or unaff != tot_r - exp_imp:
             blockers.append(f"exp1 {sc['id']} disjoint root count mismatch")
 
     e2 = exps["exp2_global_core_kernel_change"]
     total_fn += int(e2["false_negatives"])
     total_fp += int(e2["false_positives"])
     if (
-        e2["oracle_invalidated"] != e2["total_roots"]
-        or e2["index_invalidated"] != e2["total_roots"]
-        or e2["unaffected_roots"] != 0
+        int(e2["total_roots"]) <= 0
+        or int(e2["oracle_invalidated"]) != int(e2["total_roots"])
+        or int(e2["index_invalidated"]) != int(e2["total_roots"])
+        or int(e2["unaffected_roots"]) != 0
         or not e2["all_core_kernel_mismatch"]
     ):
         blockers.append("exp2 global core_kernel_id bump did not invalidate 100% of roots")
@@ -617,21 +714,62 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
                     f"exp3 vacuous corruption state '{st['index_state']}': untrusted index missed 0 roots"
                 )
 
-    e4_cases = exps["exp4_oversized_closure_rejection"]
-    required_limit_kinds = {"RecordBytes", "NodeCount", "Depth", "Fanout", "TotalDecodedBytes", "InvalidLimits"}
-    seen_limit_kinds = {c["limit_kind"] for c in e4_cases}
-    if not required_limit_kinds.issubset(seen_limit_kinds):
-        blockers.append(f"exp4 missing limit kinds: {sorted(required_limit_kinds - seen_limit_kinds)}")
+    def_cap = protocol["supported_vs_unsupported_policy"]["single_closure_default_cap"]
+    hard_cap = protocol["supported_vs_unsupported_policy"]["single_closure_hard_cap"]
+    required_limit_pairs = {
+        ("RecordBytes", int(def_cap["max_record_bytes"])),
+        ("RecordBytes", int(hard_cap["max_record_bytes"])),
+        ("NodeCount", int(def_cap["max_nodes"])),
+        ("NodeCount", int(hard_cap["max_nodes"])),
+        ("Depth", int(def_cap["max_depth"])),
+        ("Depth", int(hard_cap["max_depth"])),
+        ("Fanout", int(def_cap["max_fanout"])),
+        ("Fanout", int(hard_cap["max_fanout"])),
+        ("TotalDecodedBytes", int(def_cap["max_total_decoded_bytes"])),
+        ("TotalDecodedBytes", int(hard_cap["max_total_decoded_bytes"])),
+        ("InvalidLimits", int(hard_cap["max_nodes"])),
+    }
+    e4_cases = exps.get("exp4_oversized_closure_rejection", [])
+    seen_limit_pairs = {(c.get("limit_kind"), int(c.get("configured_cap", -1))) for c in e4_cases}
+    missing_limit_pairs = sorted(required_limit_pairs - seen_limit_pairs)
+    if missing_limit_pairs:
+        blockers.append(f"exp4 missing default/HARD_LIMITS coverage: {missing_limit_pairs}")
+    if not any(c.get("id") == "max_fanout_cross_list_default" for c in e4_cases):
+        blockers.append("exp4 missing cross-list fanout case 'max_fanout_cross_list_default'")
+
     oversized_escapes = 0
     uncontrolled_work_violations = 0
     for c in e4_cases:
+        lk = str(c["limit_kind"])
+        cap = int(c["configured_cap"])
+        graph_nodes = int(c["graph_total_nodes"])
+        loads = int(c["store_load_calls"])
+        driver_max_loads = int(c["bounded_work_max_loads"])
         if not c["rejected_with_exact_limit_error"]:
             oversized_escapes += 1
-        if int(c["store_load_calls"]) > int(c["bounded_work_max_loads"]):
+        expected_max_loads = recompute_bounded_work_max_loads(lk, cap, graph_nodes)
+        if expected_max_loads is None:
             uncontrolled_work_violations += 1
-        if c["limit_kind"] == "TotalDecodedBytes":
-            max_b = int(c["configured_cap"]) + 262_144
-            if int(c.get("store_bytes_read", 0)) > max_b:
+            blockers.append(f"exp4 {c.get('id')} unknown limit_kind '{lk}'")
+        else:
+            if driver_max_loads != expected_max_loads:
+                uncontrolled_work_violations += 1
+                blockers.append(
+                    f"exp4 {c.get('id')} driver bounded_work_max_loads={driver_max_loads} "
+                    f"!= recomputed {expected_max_loads}"
+                )
+            if loads > expected_max_loads:
+                uncontrolled_work_violations += 1
+        if lk == "TotalDecodedBytes":
+            if cap == int(def_cap["max_total_decoded_bytes"]):
+                rec_slack = int(def_cap["max_record_bytes"])
+            elif cap == int(hard_cap["max_total_decoded_bytes"]):
+                rec_slack = int(hard_cap["max_record_bytes"])
+            else:
+                rec_slack = int(def_cap["max_record_bytes"])
+                blockers.append(f"exp4 {c.get('id')} unexpected TotalDecodedBytes cap={cap}")
+            bytes_read = int(c.get("store_bytes_read", 0))
+            if bytes_read <= cap or bytes_read > cap + rec_slack:
                 uncontrolled_work_violations += 1
     if oversized_escapes > bounds["max_oversized_closure_escapes"]:
         blockers.append(f"exp4 oversized_escapes={oversized_escapes}")
@@ -664,6 +802,8 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
         if not minfo:
             blockers.append(f"exp5 missing Lean .olean audit for {mname}")
             continue
+        if int(minfo.get("audited_decls", 0)) <= 0:
+            blockers.append(f"exp5 {mname} audited_decls={minfo.get('audited_decls', 0)} <= 0")
         if minfo.get("imports_rv64", True):
             blockers.append(f"exp5 {mname} transitively imports RV64")
         if minfo.get("forbidden_imports_found"):
@@ -679,8 +819,21 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
         blockers.append(f"generic evidence code leaked {ev_neut['machine_fact_leaks_count']} machine facts")
 
     # 4. Corpus Scaling Sweep (Monolithic 1K..1M & Sharded 100K..1M) + Honest Limits
-    mono_points = raw["scaling_monolithic"]
-    sharded_points = raw["scaling_sharded"]
+    mono_points = raw.get("scaling_monolithic", [])
+    sharded_points = raw.get("scaling_sharded", [])
+    expected_mono_sizes = [int(x) for x in protocol["corpus_scaling_sweep"]["monolithic_node_counts"]]
+    observed_mono_sizes = [int(pt["target_evidence_nodes"]) for pt in mono_points]
+    if observed_mono_sizes != expected_mono_sizes:
+        blockers.append(
+            f"scaling_monolithic target_evidence_nodes mismatch: got {observed_mono_sizes}, expected {expected_mono_sizes}"
+        )
+    expected_sharded_sizes = [int(x) for x in protocol["corpus_scaling_sweep"]["sharded_node_counts"]]
+    observed_sharded_sizes = [int(pt["target_evidence_nodes"]) for pt in sharded_points]
+    if observed_sharded_sizes != expected_sharded_sizes:
+        blockers.append(
+            f"scaling_sharded target_evidence_nodes mismatch: got {observed_sharded_sizes}, expected {expected_sharded_sizes}"
+        )
+
     mono_supported_sizes: List[int] = []
     mono_unsupported_sizes: List[int] = []
     sharded_supported_sizes: List[int] = []
@@ -688,31 +841,68 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
     max_single_closure_nodes_observed = 0
     max_single_closure_ws_bytes_observed = 0
     max_incremental_p99_us_observed = 0
+    min_inc_samples = int(protocol["corpus_scaling_sweep"]["incremental_validation_samples"])
+    inc_p99_ceiling_us = int(bounds["incremental_validation_p99_ceiling_us"])
+    max_def_closure_nodes = int(def_cap["max_nodes"])
+
+    def _audit_scale_point_common(mode: str, pt: Dict[str, Any]) -> None:
+        nonlocal total_fn, total_fp
+        nonlocal max_single_closure_nodes_observed, max_single_closure_ws_bytes_observed
+        nonlocal max_incremental_p99_us_observed
+        n_tgt = int(pt["target_evidence_nodes"])
+        n_act = int(pt["actual_evidence_nodes"])
+        n_roots = int(pt["admission_roots"])
+        if n_act < n_tgt:
+            blockers.append(f"{mode}@{n_tgt} generated only {n_act} evidence nodes")
+        if n_roots <= 0:
+            blockers.append(f"{mode}@{n_tgt} admission_roots={n_roots} <= 0")
+
+        cl_nodes = int(pt.get("max_single_closure_nodes", 0))
+        cl_ws = int(pt.get("max_single_closure_working_set_bytes", 0))
+        if cl_nodes <= 0 or cl_nodes > max_def_closure_nodes:
+            blockers.append(f"{mode}@{n_tgt} max_single_closure_nodes={cl_nodes} outside (0, {max_def_closure_nodes}]")
+        if cl_ws <= 0:
+            blockers.append(f"{mode}@{n_tgt} max_single_closure_working_set_bytes={cl_ws} <= 0")
+        max_single_closure_nodes_observed = max(max_single_closure_nodes_observed, cl_nodes)
+        max_single_closure_ws_bytes_observed = max(max_single_closure_ws_bytes_observed, cl_ws)
+
+        inc = pt.get("incremental_validation", {})
+        inc_samples = int(inc.get("samples", 0))
+        inc_p99_us = int(inc.get("p99_us", inc_p99_ceiling_us + 1))
+        if inc_samples < min_inc_samples:
+            blockers.append(f"{mode}@{n_tgt} incremental samples={inc_samples} < {min_inc_samples}")
+        if inc_p99_us > inc_p99_ceiling_us:
+            blockers.append(f"{mode}@{n_tgt} incremental p99_us={inc_p99_us} > {inc_p99_ceiling_us}")
+        max_incremental_p99_us_observed = max(max_incremental_p99_us_observed, inc_p99_us)
+
+        inv_checks = pt.get("invalidation_oracle_checks", [])
+        chk_ids = [c.get("id") for c in inv_checks]
+        if len(chk_ids) != len(set(chk_ids)) or set(chk_ids) != set(REQUIRED_SCALE_CHECKS):
+            blockers.append(
+                f"{mode}@{n_tgt} invalidation_oracle_checks mismatch: got {chk_ids}, expected {list(REQUIRED_SCALE_CHECKS)}"
+            )
+        for chk in inv_checks:
+            total_fn += int(chk["false_negatives"])
+            total_fp += int(chk["false_positives"])
+            o_inv = int(chk["oracle_invalidated_roots"])
+            i_inv = int(chk["index_invalidated_roots"])
+            unaff = int(chk["unaffected_roots"])
+            if o_inv <= 0:
+                blockers.append(f"{mode}@{n_tgt} {chk['id']} oracle_invalidated_roots={o_inv} <= 0")
+            if i_inv != o_inv:
+                blockers.append(f"{mode}@{n_tgt} {chk['id']} index_invalidated_roots={i_inv} != oracle {o_inv}")
+            if o_inv + unaff != n_roots:
+                blockers.append(
+                    f"{mode}@{n_tgt} {chk['id']} oracle_invalidated_roots({o_inv}) + unaffected_roots({unaff}) != admission_roots({n_roots})"
+                )
+            if chk["id"] in REQUIRED_SCALE_SCOPED_CHECKS and unaff <= 0:
+                blockers.append(f"{mode}@{n_tgt} {chk['id']} unaffected_roots={unaff} <= 0")
+            if chk["id"] == "global_core_kernel_bump" and (o_inv != n_roots or unaff != 0):
+                blockers.append(f"{mode}@{n_tgt} global bump did not invalidate 100% of roots")
 
     for pt in mono_points:
         n_tgt = int(pt["target_evidence_nodes"])
-        n_act = int(pt["actual_evidence_nodes"])
-        if n_act < n_tgt:
-            blockers.append(f"monolithic@{n_tgt} generated only {n_act} evidence nodes")
-        if int(pt["max_single_closure_nodes"]) > 8192:
-            blockers.append(f"monolithic@{n_tgt} exceeded default single-closure node cap")
-        max_single_closure_nodes_observed = max(
-            max_single_closure_nodes_observed, int(pt["max_single_closure_nodes"])
-        )
-        max_single_closure_ws_bytes_observed = max(
-            max_single_closure_ws_bytes_observed, int(pt["max_single_closure_working_set_bytes"])
-        )
-        inc = pt["incremental_validation"]
-        if int(inc["samples"]) < int(protocol["corpus_scaling_sweep"]["incremental_validation_samples"]):
-            blockers.append(f"monolithic@{n_tgt} incremental samples < 1000")
-        max_incremental_p99_us_observed = max(max_incremental_p99_us_observed, int(inc["p99_us"]))
-
-        for chk in pt["invalidation_oracle_checks"]:
-            total_fn += int(chk["false_negatives"])
-            total_fp += int(chk["false_positives"])
-            if chk["id"] == "global_core_kernel_bump" and int(chk["oracle_invalidated_roots"]) != int(pt["admission_roots"]):
-                blockers.append(f"monolithic@{n_tgt} global bump did not invalidate 100% of roots")
-
+        _audit_scale_point_common("monolithic", pt)
         # Honest monolithic single-process support classification against pre-registered ceilings!
         rss_peak = max(float(pt["peak_rss_hwm_mib"]), float(pt.get("os_time_peak_rss_mib") or 0.0))
         rebuild_ms = float(pt["cold_index_rebuild_ms"])
@@ -726,19 +916,11 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
 
     for pt in sharded_points:
         n_tgt = int(pt["target_evidence_nodes"])
-        n_act = int(pt["actual_evidence_nodes"])
-        if n_act < n_tgt:
-            blockers.append(f"sharded@{n_tgt} generated only {n_act} evidence nodes")
+        _audit_scale_point_common("sharded", pt)
         if int(pt["max_shard_evidence_nodes_actual"]) > int(pt["max_shard_evidence_nodes_cap"]):
             blockers.append(f"sharded@{n_tgt} shard exceeded max_shard_evidence_nodes_cap")
         if not pt["shard_corruption_zero_t0a_divergence"]:
             blockers.append(f"sharded@{n_tgt} shard corruption test failed")
-
-        for chk in pt["invalidation_oracle_checks"]:
-            total_fn += int(chk["false_negatives"])
-            total_fp += int(chk["false_positives"])
-            if chk["id"] == "global_core_kernel_bump" and int(chk["oracle_invalidated_roots"]) != int(pt["admission_roots"]):
-                blockers.append(f"sharded@{n_tgt} global bump did not invalidate 100% of roots")
 
         rss_peak = max(float(pt["peak_rss_hwm_mib"]), float(pt.get("os_time_peak_rss_mib") or 0.0))
         shard_p99 = float(pt["single_shard_rebuild_p99_ms"])
@@ -755,12 +937,65 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
     if total_fp > bounds["max_oracle_false_positives"]:
         blockers.append(f"oracle total_false_positives={total_fp} > 0")
 
-    # 5. Constant O(1) Tier 0A Trusted Complexity Check
+    # 5. Constant O(1) Tier 0A Trusted Complexity & Pinned Cryptographic Identity Check (`.git`-independent!)
+    baseline = protocol["pinned_tcb_baseline"]
+    pinned_ck = str(baseline["core_kernel_id"])
+    pinned_rt = str(baseline["runtime_id"])
+    baseline_t0a_loc = int(baseline["tier_0a_rust_non_test_loc"])
+    baseline_ev_loc = int(baseline["tier_0a_evidence_rust_non_test_loc"])
+    allowed_loc_delta = int(bounds["allowed_tier_0a_rust_loc_delta"])
+
+    ident = raw.get("identities", {})
+    live_ck = str(ident.get("core_kernel_id", ""))
+    live_rt = str(ident.get("runtime_id", ""))
+    ck_ok = live_ck == pinned_ck
+    rt_ok = live_rt == pinned_rt
+    if not ck_ok:
+        blockers.append(f"core_kernel_id mismatch: got {live_ck}, pinned {pinned_ck}")
+    if not rt_ok:
+        blockers.append(f"runtime_id mismatch: got {live_rt}, pinned {pinned_rt}")
+
     tc = raw["trusted_complexity"]
-    if int(tc["tier_0a_rust_non_test_delta"]) > bounds["allowed_tier_0a_rust_loc_delta"]:
-        blockers.append(f"tier_0a_rust_non_test_delta={tc['tier_0a_rust_non_test_delta']} > 0")
-    if int(tc["tier_0_1_2a_modified_files_count"]) != 0:
-        blockers.append(f"tier_0_1_2a_modified_files_count={tc['tier_0_1_2a_modified_files_count']} != 0")
+    live_t0a_loc = int(tc["tier_0a_rust_non_test_loc"])
+    live_ev_loc = int(tc["tier_0a_evidence_rust_non_test_loc"])
+    recomputed_t0a_delta = live_t0a_loc - baseline_t0a_loc
+    recomputed_ev_delta = live_ev_loc - baseline_ev_loc
+    reported_t0a_delta = int(tc["tier_0a_rust_non_test_delta"])
+    reported_ev_delta = int(tc.get("tier_0a_evidence_rust_non_test_delta", recomputed_ev_delta))
+
+    loc_ok = True
+    if live_t0a_loc != baseline_t0a_loc or abs(recomputed_t0a_delta) > allowed_loc_delta:
+        loc_ok = False
+        blockers.append(
+            f"tier_0a_rust_non_test_loc drifted: live={live_t0a_loc} vs pinned={baseline_t0a_loc} (delta={recomputed_t0a_delta})"
+        )
+    if live_ev_loc != baseline_ev_loc or recomputed_ev_delta != 0:
+        loc_ok = False
+        blockers.append(
+            f"tier_0a_evidence_rust_non_test_loc drifted: live={live_ev_loc} vs pinned={baseline_ev_loc} (delta={recomputed_ev_delta})"
+        )
+    if reported_t0a_delta != recomputed_t0a_delta or abs(reported_t0a_delta) > allowed_loc_delta:
+        loc_ok = False
+        blockers.append(
+            f"tier_0a_rust_non_test_delta mismatch/exceeded: reported={reported_t0a_delta}, recomputed={recomputed_t0a_delta}"
+        )
+    if reported_ev_delta != recomputed_ev_delta:
+        loc_ok = False
+        blockers.append(
+            f"tier_0a_evidence_rust_non_test_delta mismatch: reported={reported_ev_delta}, recomputed={recomputed_ev_delta}"
+        )
+
+    git_avail = bool(tc.get("git_diff_available", False))
+    mod_cnt = tc.get("tier_0_1_2a_modified_files_count")
+    git_ok = True
+    if git_avail:
+        if mod_cnt is None or int(mod_cnt) != 0:
+            git_ok = False
+            blockers.append(f"tier_0_1_2a_modified_files_count={mod_cnt} != 0")
+    else:
+        if mod_cnt is not None and int(mod_cnt) != 0:
+            git_ok = False
+            blockers.append(f"tier_0_1_2a_modified_files_count={mod_cnt} != 0 (git_diff_available=false)")
 
     # Determine honest verdict
     if blockers:
@@ -786,16 +1021,15 @@ def evaluate_qualification(raw: Dict[str, Any], protocol: Dict[str, Any]) -> Dic
         "dataflow_non_register_ok": (
             df_lean["lake_build_ok"]
             and df_lean["lean_env_audit_ok"]
+            and int(df_mod.get("audited_decls", 0)) > 0
+            and int(ti_mod.get("audited_decls", 0)) > 0
             and not df_mod.get("imports_rv64", True)
             and int(df_mod.get("bad_axioms_count", 1)) == 0
             and int(ev_neut["machine_fact_leaks_count"]) == 0
             and bool(df_rust["scoped_df_rotation_invalidates_only_df"])
             and bool(df_rust["scoped_simd_rotation_leaves_df_untouched"])
         ),
-        "trusted_complexity_constant_o1": (
-            int(tc["tier_0a_rust_non_test_delta"]) == 0
-            and int(tc["tier_0_1_2a_modified_files_count"]) == 0
-        ),
+        "trusted_complexity_constant_o1": ck_ok and rt_ok and loc_ok and git_ok,
         "max_single_closure_nodes_observed": max_single_closure_nodes_observed,
         "max_single_closure_working_set_bytes_observed": max_single_closure_ws_bytes_observed,
         "max_incremental_validation_p99_us_observed": max_incremental_p99_us_observed,
@@ -848,6 +1082,10 @@ def build_dashboard_summary(
             "single_shard_rebuild_median_ms": round(float(p["single_shard_rebuild_median_ms"]), 2),
             "single_shard_rebuild_p99_ms": round(float(p["single_shard_rebuild_p99_ms"]), 2),
             "all_shards_streaming_rebuild_ms": round(float(p["all_shards_streaming_rebuild_ms"]), 2),
+            "incremental_validation_median_us": p["incremental_validation"]["median_us"],
+            "incremental_validation_p99_us": p["incremental_validation"]["p99_us"],
+            "max_single_closure_nodes": p["max_single_closure_nodes"],
+            "max_single_closure_working_set_bytes": p["max_single_closure_working_set_bytes"],
             "oracle_fn": sum(int(c["false_negatives"]) for c in p["invalidation_oracle_checks"]),
             "oracle_fp": sum(int(c["false_positives"]) for c in p["invalidation_oracle_checks"]),
         }
@@ -867,6 +1105,8 @@ def build_dashboard_summary(
             "tier_0a_evidence_rust_non_test_loc": raw["trusted_complexity"]["tier_0a_evidence_rust_non_test_loc"],
             "tier_1_rust_non_test_loc": raw["trusted_complexity"]["tier_1_rust_non_test_loc"],
             "tier_0a_rust_non_test_delta": raw["trusted_complexity"]["tier_0a_rust_non_test_delta"],
+            "tier_0a_evidence_rust_non_test_delta": raw["trusted_complexity"]["tier_0a_evidence_rust_non_test_delta"],
+            "git_diff_available": raw["trusted_complexity"]["git_diff_available"],
             "constant_o1_verified": qual["trusted_complexity_constant_o1"],
         },
         "oracle_invalidation_accounting": {
@@ -943,6 +1183,11 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
     ev_n = raw["generic_evidence_neutrality"]
     bounds = protocol["qualification_bounds"]
 
+    git_diff_desc = (
+        f"Tier 0/1/2A files modified = `{tc['tier_0_1_2a_modified_files_count']}`"
+        if tc.get("git_diff_available")
+        else "`.git` unavailable on remote host (`git_diff_available=false`; verified via pinned `core_kernel_id`, `runtime_id`, and exact Rust LOC)"
+    )
     lines: List[str] = [
         "# AU-P7 (`EXP-7`): Can the Foundation Scale Without Spreading Trust?",
         "",
@@ -951,7 +1196,7 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
         f"- **Host:** `{results['host_context']['vm_class']}` ({results['host_context']['vcpus']} vCPUs, {results['host_context']['ram_gib']} GiB RAM, `{results['host_context']['lean_toolchain']}`)",
         f"- **Core Kernel ID (Tier 0A):** `{ident['core_kernel_id']}` (`{ident['core_kernel_file_count']}` files, unchanged)",
         f"- **Runtime ID (Tier 1):** `{ident['runtime_id']}` (`{ident['runtime_file_count']}` files, unchanged)",
-        f"- **Trusted Complexity (Constant O(1)):** Tier 0A Rust non-test LOC = `{tc['tier_0a_rust_non_test_loc']}` (`evidence/` = `{tc['tier_0a_evidence_rust_non_test_loc']}`), delta vs base = `{tc['tier_0a_rust_non_test_delta']}`, Tier 0/1/2A files modified = `{tc['tier_0_1_2a_modified_files_count']}`",
+        f"- **Trusted Complexity (Constant O(1)):** Tier 0A Rust non-test LOC = `{tc['tier_0a_rust_non_test_loc']}` (`evidence/` = `{tc['tier_0a_evidence_rust_non_test_loc']}`), delta vs pinned base = `{tc['tier_0a_rust_non_test_delta']}` (`evidence/` delta = `{tc['tier_0a_evidence_rust_non_test_delta']}`), {git_diff_desc}",
         f"- **Percentile Method:** `{protocol['percentile_method']}` (`{protocol['percentile_formula']}`)",
         "",
         "## 1. Executive Summary & Honest Scaling Limits",
@@ -995,8 +1240,8 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
             "",
             "### 2b. Cone-Partitioned Sharded Tooling Index (`<= 16,384` Evidence Nodes/Shard)",
             "",
-            "| Target Nodes | Shards | Max Shard Nodes | Storage (MiB) | Peak RSS HWM (MiB) | Single-Shard Rebuild Med / p99 (ms) | All-Shards Stream Rebuild (ms) | Scoped SIMD Shards Loaded/Total | Scoped Dataflow Shards Loaded/Total | Oracle FN/FP | Sharded Cap |",
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+            "| Target Nodes | Shards | Max Shard Nodes | Storage (MiB) | Max Closure Nodes | Max Closure WS (B) | Inc Val Med / p99 (us) | Peak RSS HWM (MiB) | Single-Shard Rebuild Med / p99 (ms) | All-Shards Stream Rebuild (ms) | Scoped SIMD Shards Loaded/Total | Scoped Dataflow Shards Loaded/Total | Oracle FN/FP | Sharded Cap |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         ]
     )
     for pt in raw["scaling_sharded"]:
@@ -1005,10 +1250,13 @@ def render_report_md(results: Dict[str, Any], protocol: Dict[str, Any]) -> str:
         by_id = {c["id"]: c for c in pt["invalidation_oracle_checks"]}
         simd_c = by_id["scoped_wasm_simd"]
         df_c = by_id["scoped_dataflow_witness"]
+        inc = pt["incremental_validation"]
         sup_lbl = "SUPPORTED" if int(pt["target_evidence_nodes"]) in qual["sharded_supported_corpus_sizes"] else "EXCEEDS_CAP"
         lines.append(
             f"| {pt['target_evidence_nodes']:,} | {pt['shard_count']} | {pt['max_shard_evidence_nodes_actual']:,} | "
-            f"{pt['storage_mib']:.2f} | {pt['peak_rss_hwm_mib']:.2f} | "
+            f"{pt['storage_mib']:.2f} | {pt['max_single_closure_nodes']} | "
+            f"{pt['max_single_closure_working_set_bytes']:,} | {inc['median_us']} / {inc['p99_us']} | "
+            f"{pt['peak_rss_hwm_mib']:.2f} | "
             f"{pt['single_shard_rebuild_median_ms']:.2f} / {pt['single_shard_rebuild_p99_ms']:.2f} | "
             f"{pt['all_shards_streaming_rebuild_ms']:.2f} | "
             f"{simd_c['shards_loaded']}/{simd_c['shards_total']} | "
@@ -1142,7 +1390,7 @@ def execute_experiment_run(*, write_outputs: bool = True) -> Tuple[int, Dict[str
     df_rust, dfr_wall, dfr_rss = invoke_p7_driver(["--mode", "dataflow"])
     df_lean = run_live_lean_dataflow_audit()
     ev_neut = audit_generic_evidence_machine_neutrality()
-    trusted_comp = measure_trusted_complexity_o1()
+    trusted_comp = measure_trusted_complexity_o1(protocol)
 
     sweep_cfg = protocol["corpus_scaling_sweep"]
     oracle_threads = int(sweep_cfg["oracle_threads"])
@@ -1429,14 +1677,36 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         "RV64 transitive import and generic evidence ISA leak both BLOCKED",
     )
 
-    # 11. Anti-gaming probe: TCB growth (tier_0a_rust_non_test_delta > 0) MUST block!
+    # 11. Anti-gaming probe: TCB growth (delta=1, LOC+=1 with forged delta=0, mutated core_kernel_id / runtime_id) MUST block!
     tcb_raw = copy.deepcopy(raw)
     tcb_raw["trusted_complexity"]["tier_0a_rust_non_test_delta"] = 1
     tcb_q = evaluate_qualification(tcb_raw, protocol)
+
+    loc_forged_raw = copy.deepcopy(raw)
+    loc_forged_raw["trusted_complexity"]["tier_0a_rust_non_test_loc"] += 1
+    loc_forged_raw["trusted_complexity"]["tier_0a_rust_non_test_delta"] = 0
+    loc_forged_q = evaluate_qualification(loc_forged_raw, protocol)
+
+    ck_mut_raw = copy.deepcopy(raw)
+    ck_mut_raw["identities"]["core_kernel_id"] = "0" * 64
+    ck_mut_q = evaluate_qualification(ck_mut_raw, protocol)
+
+    rt_mut_raw = copy.deepcopy(raw)
+    rt_mut_raw["identities"]["runtime_id"] = "f" * 64
+    rt_mut_q = evaluate_qualification(rt_mut_raw, protocol)
+
     record(
-        "st_12_antigaming_tcb_growth_blocked",
-        tcb_q["capability_blocked"] is True and tcb_q["trusted_complexity_constant_o1"] is False,
-        f"blockers={tcb_q['blockers']}",
+        "st_12_antigaming_tcb_loc_and_identity_drift_blocked",
+        tcb_q["capability_blocked"] is True
+        and tcb_q["trusted_complexity_constant_o1"] is False
+        and loc_forged_q["capability_blocked"] is True
+        and loc_forged_q["gate_verdict"] == "BLOCKED"
+        and loc_forged_q["trusted_complexity_constant_o1"] is False
+        and ck_mut_q["capability_blocked"] is True
+        and ck_mut_q["trusted_complexity_constant_o1"] is False
+        and rt_mut_q["capability_blocked"] is True
+        and rt_mut_q["trusted_complexity_constant_o1"] is False,
+        "delta=1, LOC+=1 with forged delta=0, mutated core_kernel_id, and mutated runtime_id all BLOCKED",
     )
 
     # 12. Anti-gaming probe: tampered results_p7.json MUST diverge from dashboard_summary_p7.json payload_sha256!
@@ -1457,6 +1727,158 @@ def run_self_test() -> Tuple[int, Dict[str, Any]]:
         "st_14_live_generic_evidence_machine_neutrality_clean",
         live_ev_neut["machine_fact_leaks_count"] == 0 and len(live_ev_neut["files_scanned"]) >= 4,
         f"files_scanned={len(live_ev_neut['files_scanned'])}, leaks=0",
+    )
+
+    # 14. Anti-gaming probe: incremental_validation p99_us ceiling breach on monolithic AND sharded MUST block!
+    p99_mono_raw = copy.deepcopy(raw)
+    p99_mono_raw["scaling_monolithic"][-1]["incremental_validation"]["p99_us"] = 9_999_999
+    p99_mono_q = evaluate_qualification(p99_mono_raw, protocol)
+
+    p99_sharded_raw = copy.deepcopy(raw)
+    p99_sharded_raw["scaling_sharded"][-1]["incremental_validation"]["p99_us"] = 9_999_999
+    p99_sharded_q = evaluate_qualification(p99_sharded_raw, protocol)
+    record(
+        "st_15_antigaming_incremental_p99_ceiling_breach_blocked",
+        p99_mono_q["capability_blocked"] is True
+        and p99_mono_q["gate_verdict"] == "BLOCKED"
+        and p99_sharded_q["capability_blocked"] is True
+        and p99_sharded_q["gate_verdict"] == "BLOCKED",
+        "p99_us=9_999_999 on monolithic and sharded both BLOCKED",
+    )
+
+    # 15. Anti-gaming probe: empty or dropped scale points on monolithic OR sharded MUST block!
+    drop_mono_raw = copy.deepcopy(raw)
+    drop_mono_raw["scaling_monolithic"].pop()
+    drop_mono_q = evaluate_qualification(drop_mono_raw, protocol)
+
+    empty_mono_raw = copy.deepcopy(raw)
+    empty_mono_raw["scaling_monolithic"] = []
+    empty_mono_q = evaluate_qualification(empty_mono_raw, protocol)
+
+    drop_sharded_raw = copy.deepcopy(raw)
+    drop_sharded_raw["scaling_sharded"].pop()
+    drop_sharded_q = evaluate_qualification(drop_sharded_raw, protocol)
+
+    empty_sharded_raw = copy.deepcopy(raw)
+    empty_sharded_raw["scaling_sharded"] = []
+    empty_sharded_q = evaluate_qualification(empty_sharded_raw, protocol)
+    record(
+        "st_16_antigaming_dropped_or_empty_scale_points_blocked",
+        drop_mono_q["capability_blocked"] is True
+        and empty_mono_q["capability_blocked"] is True
+        and drop_sharded_q["capability_blocked"] is True
+        and empty_sharded_q["capability_blocked"] is True,
+        "dropped and empty monolithic/sharded scale points all BLOCKED",
+    )
+
+    # 16. Anti-gaming probe: empty invalidation_oracle_checks or zeroed oracle_invalidated_roots MUST block!
+    empty_inv_mono_raw = copy.deepcopy(raw)
+    empty_inv_mono_raw["scaling_monolithic"][-1]["invalidation_oracle_checks"] = []
+    empty_inv_mono_q = evaluate_qualification(empty_inv_mono_raw, protocol)
+
+    empty_inv_sharded_raw = copy.deepcopy(raw)
+    empty_inv_sharded_raw["scaling_sharded"][-1]["invalidation_oracle_checks"] = []
+    empty_inv_sharded_q = evaluate_qualification(empty_inv_sharded_raw, protocol)
+
+    zero_inv_mono_raw = copy.deepcopy(raw)
+    zm = zero_inv_mono_raw["scaling_monolithic"][-1]
+    zm["invalidation_oracle_checks"][0]["oracle_invalidated_roots"] = 0
+    zm["invalidation_oracle_checks"][0]["index_invalidated_roots"] = 0
+    zm["invalidation_oracle_checks"][0]["unaffected_roots"] = zm["admission_roots"]
+    zero_inv_mono_q = evaluate_qualification(zero_inv_mono_raw, protocol)
+
+    zero_inv_sharded_raw = copy.deepcopy(raw)
+    zs = zero_inv_sharded_raw["scaling_sharded"][-1]
+    zs["invalidation_oracle_checks"][0]["oracle_invalidated_roots"] = 0
+    zs["invalidation_oracle_checks"][0]["index_invalidated_roots"] = 0
+    zs["invalidation_oracle_checks"][0]["unaffected_roots"] = zs["admission_roots"]
+    zero_inv_sharded_q = evaluate_qualification(zero_inv_sharded_raw, protocol)
+    record(
+        "st_17_antigaming_empty_or_zero_invalidation_checks_blocked",
+        empty_inv_mono_q["capability_blocked"] is True
+        and empty_inv_sharded_q["capability_blocked"] is True
+        and zero_inv_mono_q["capability_blocked"] is True
+        and zero_inv_sharded_q["capability_blocked"] is True,
+        "empty invalidation_oracle_checks and zeroed oracle_invalidated_roots (mono & sharded) all BLOCKED",
+    )
+
+    # 17. Anti-gaming probe: empty exp1_scoped_changes or zeroed expected_impacted MUST block!
+    empty_exp1_raw = copy.deepcopy(raw)
+    empty_exp1_raw["experiments"]["exp1_scoped_changes"] = []
+    empty_exp1_q = evaluate_qualification(empty_exp1_raw, protocol)
+
+    zero_exp1_raw = copy.deepcopy(raw)
+    sc0 = zero_exp1_raw["experiments"]["exp1_scoped_changes"][0]
+    sc0["expected_impacted"] = 0
+    sc0["oracle_invalidated"] = 0
+    sc0["index_invalidated"] = 0
+    sc0["unaffected_roots"] = sc0["total_roots"]
+    zero_exp1_q = evaluate_qualification(zero_exp1_raw, protocol)
+    record(
+        "st_18_antigaming_empty_or_zero_exp1_scoped_changes_blocked",
+        empty_exp1_q["capability_blocked"] is True and zero_exp1_q["capability_blocked"] is True,
+        "empty exp1_scoped_changes and zeroed expected_impacted both BLOCKED",
+    )
+
+    # 18. Anti-gaming probe: audited_decls = 0 in dataflow_witness_lean MUST block!
+    zero_decl_raw = copy.deepcopy(raw)
+    zero_decl_raw["dataflow_witness_lean"]["modules"]["WrelaTargets.Isa.DataflowWitness"]["audited_decls"] = 0
+    zero_decl_q = evaluate_qualification(zero_decl_raw, protocol)
+    record(
+        "st_19_antigaming_dataflow_zero_audited_decls_blocked",
+        zero_decl_q["capability_blocked"] is True
+        and zero_decl_q["gate_verdict"] == "BLOCKED"
+        and zero_decl_q["dataflow_non_register_ok"] is False,
+        f"blockers={zero_decl_q['blockers']}",
+    )
+
+    # 19. Anti-gaming probe: inflated driver bounded_work_max_loads (alone or with excessive loads),
+    #     missing HARD_LIMITS TotalDecodedBytes, and excessive store_bytes_read MUST all block!
+    infl_loads_raw = copy.deepcopy(raw)
+    node_case = next(
+        c for c in infl_loads_raw["experiments"]["exp4_oversized_closure_rejection"]
+        if c["id"] == "max_nodes_default"
+    )
+    node_case["bounded_work_max_loads"] = 999_999
+    node_case["store_load_calls"] = 70_000
+    node_case["bounded_work_ok"] = True
+    infl_loads_q = evaluate_qualification(infl_loads_raw, protocol)
+
+    infl_cap_only_raw = copy.deepcopy(raw)
+    node_case2 = next(
+        c for c in infl_cap_only_raw["experiments"]["exp4_oversized_closure_rejection"]
+        if c["id"] == "max_nodes_default"
+    )
+    node_case2["bounded_work_max_loads"] = 999_999
+    infl_cap_only_q = evaluate_qualification(infl_cap_only_raw, protocol)
+
+    drop_hard_bytes_raw = copy.deepcopy(raw)
+    drop_hard_bytes_raw["experiments"]["exp4_oversized_closure_rejection"] = [
+        c
+        for c in drop_hard_bytes_raw["experiments"]["exp4_oversized_closure_rejection"]
+        if c["id"] != "max_total_decoded_bytes_hard"
+    ]
+    drop_hard_bytes_q = evaluate_qualification(drop_hard_bytes_raw, protocol)
+
+    excess_hard_bytes_raw = copy.deepcopy(raw)
+    hb_case = next(
+        c for c in excess_hard_bytes_raw["experiments"]["exp4_oversized_closure_rejection"]
+        if c["id"] == "max_total_decoded_bytes_hard"
+    )
+    hb_case["store_bytes_read"] = 134_217_728 + 1_048_576 + 1
+    excess_hard_bytes_q = evaluate_qualification(excess_hard_bytes_raw, protocol)
+
+    record(
+        "st_20_antigaming_inflated_bounded_work_cap_and_hard_bytes_blocked",
+        infl_loads_q["capability_blocked"] is True
+        and infl_loads_q["uncontrolled_work_violations"] >= 1
+        and infl_cap_only_q["capability_blocked"] is True
+        and infl_cap_only_q["uncontrolled_work_violations"] >= 1
+        and drop_hard_bytes_q["capability_blocked"] is True
+        and drop_hard_bytes_q["gate_verdict"] == "BLOCKED"
+        and excess_hard_bytes_q["capability_blocked"] is True
+        and excess_hard_bytes_q["uncontrolled_work_violations"] >= 1,
+        "inflated bounded_work_max_loads (alone & with excessive loads), missing HARD_LIMITS TotalDecodedBytes, and >128MiB+1MiB bytes_read all BLOCKED",
     )
 
     return 0, {

@@ -6,7 +6,7 @@
   "activation_authority": false,
   "composite_score_forbidden": true,
   "blocks_f5": false,
-  "captured_utc": "2026-12-30T03:49:56Z",
+  "captured_utc": "2026-12-30T04:08:02Z",
   "host_context": {
     "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
     "vcpus": 32,
@@ -17,7 +17,7 @@
   "source_provenance": [
     {
       "path": "scripts/au_experiments/p7_foundation_scale/protocol_p7.json",
-      "sha256": "661462c4bb123b1a8f6c19c12600b7224f1899722d66d98cd4107b26ddf03620",
+      "sha256": "640bb818b681ecb958988e0a68f85112970ffe7caee84a0157219ea01aedb18b",
       "role": "preregistered_protocol"
     },
     {
@@ -27,13 +27,13 @@
     },
     {
       "path": "scripts/au_experiments/p7_foundation_scale/p7_driver/src/scale.rs",
-      "sha256": "ca8e89c9785e37c4654a92e0035b02d10c5e8b0ce56298a938e5d198f35c13e8",
+      "sha256": "b39478bfb7cf117216e73b0b5565785aedbc899c8d68f4aa3ac696accb8cf784",
       "role": "compiled_tier2b_live_scaling_engine"
     }
   ],
   "payload": {
     "experiment_id": "AU-P7",
-    "protocol_sha256": "661462c4bb123b1a8f6c19c12600b7224f1899722d66d98cd4107b26ddf03620",
+    "protocol_sha256": "640bb818b681ecb958988e0a68f85112970ffe7caee84a0157219ea01aedb18b",
     "seed": 20260707,
     "gate_verdict": "QUALIFIED_WITH_SHARDED_INDEX_PARTITIONING",
     "capability_blocked": false,
@@ -44,6 +44,8 @@
       "tier_0a_evidence_rust_non_test_loc": 1137,
       "tier_1_rust_non_test_loc": 21217,
       "tier_0a_rust_non_test_delta": 0,
+      "tier_0a_evidence_rust_non_test_delta": 0,
+      "git_diff_available": false,
       "constant_o1_verified": true
     },
     "oracle_invalidation_accounting": {
@@ -69,10 +71,10 @@
         "admission_roots": 62,
         "total_canonical_objects": 1514,
         "storage_mib": 0.669,
-        "peak_rss_hwm_mib": 5.75,
-        "cold_index_rebuild_ms": 4.9,
-        "incremental_validation_median_us": 92,
-        "incremental_validation_p99_us": 117,
+        "peak_rss_hwm_mib": 5.87,
+        "cold_index_rebuild_ms": 7.79,
+        "incremental_validation_median_us": 93,
+        "incremental_validation_p99_us": 177,
         "max_single_closure_nodes": 21,
         "max_single_closure_working_set_bytes": 4808,
         "oracle_fn": 0,
@@ -84,9 +86,9 @@
         "total_canonical_objects": 15102,
         "storage_mib": 6.698,
         "peak_rss_hwm_mib": 22.29,
-        "cold_index_rebuild_ms": 56.29,
-        "incremental_validation_median_us": 97,
-        "incremental_validation_p99_us": 129,
+        "cold_index_rebuild_ms": 58.37,
+        "incremental_validation_median_us": 111,
+        "incremental_validation_p99_us": 203,
         "max_single_closure_nodes": 21,
         "max_single_closure_working_set_bytes": 4808,
         "oracle_fn": 0,
@@ -97,10 +99,10 @@
         "admission_roots": 6250,
         "total_canonical_objects": 150945,
         "storage_mib": 67.003,
-        "peak_rss_hwm_mib": 187.58,
-        "cold_index_rebuild_ms": 1127.49,
-        "incremental_validation_median_us": 174,
-        "incremental_validation_p99_us": 227,
+        "peak_rss_hwm_mib": 188.05,
+        "cold_index_rebuild_ms": 725.96,
+        "incremental_validation_median_us": 100,
+        "incremental_validation_p99_us": 162,
         "max_single_closure_nodes": 21,
         "max_single_closure_working_set_bytes": 4808,
         "oracle_fn": 0,
@@ -111,10 +113,10 @@
         "admission_roots": 62500,
         "total_canonical_objects": 1509384,
         "storage_mib": 670.087,
-        "peak_rss_hwm_mib": 1924.93,
-        "cold_index_rebuild_ms": 9493.69,
-        "incremental_validation_median_us": 105,
-        "incremental_validation_p99_us": 204,
+        "peak_rss_hwm_mib": 1924.84,
+        "cold_index_rebuild_ms": 11230.99,
+        "incremental_validation_median_us": 193,
+        "incremental_validation_p99_us": 246,
         "max_single_closure_nodes": 21,
         "max_single_closure_working_set_bytes": 4808,
         "oracle_fn": 0,
@@ -128,10 +130,14 @@
         "shard_count": 8,
         "max_shard_evidence_nodes_actual": 16384,
         "storage_mib": 67.0,
-        "peak_rss_hwm_mib": 47.95,
-        "single_shard_rebuild_median_ms": 69.09,
-        "single_shard_rebuild_p99_ms": 115.73,
-        "all_shards_streaming_rebuild_ms": 622.58,
+        "peak_rss_hwm_mib": 48.04,
+        "single_shard_rebuild_median_ms": 69.44,
+        "single_shard_rebuild_p99_ms": 110.98,
+        "all_shards_streaming_rebuild_ms": 623.26,
+        "incremental_validation_median_us": 89,
+        "incremental_validation_p99_us": 139,
+        "max_single_closure_nodes": 28,
+        "max_single_closure_working_set_bytes": 5368,
         "oracle_fn": 0,
         "oracle_fp": 0
       },
@@ -141,10 +147,14 @@
         "shard_count": 66,
         "max_shard_evidence_nodes_actual": 16384,
         "storage_mib": 670.084,
-        "peak_rss_hwm_mib": 54.27,
-        "single_shard_rebuild_median_ms": 105.27,
-        "single_shard_rebuild_p99_ms": 183.06,
-        "all_shards_streaming_rebuild_ms": 7378.33,
+        "peak_rss_hwm_mib": 54.38,
+        "single_shard_rebuild_median_ms": 86.57,
+        "single_shard_rebuild_p99_ms": 120.52,
+        "all_shards_streaming_rebuild_ms": 5903.73,
+        "incremental_validation_median_us": 85,
+        "incremental_validation_p99_us": 112,
+        "max_single_closure_nodes": 28,
+        "max_single_closure_working_set_bytes": 5368,
         "oracle_fn": 0,
         "oracle_fp": 0
       }
@@ -172,5 +182,5 @@
       ]
     }
   },
-  "payload_sha256": "512ebf2c611d572831df1866a4acdd6c913f091bf779d5b340fa2b6e2a65e0fd"
+  "payload_sha256": "70d113c4b482719024338535b14955b47d144ff01424e8bda0e8e9372e110916"
 }
