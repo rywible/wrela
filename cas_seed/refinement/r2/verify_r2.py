@@ -47,6 +47,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -249,8 +250,18 @@ def host_context_info() -> Dict[str, Any]:
                     break
     except OSError:
         ram_gib = 0.0
+    host = platform.node() or "unknown"
+    vm_class = host
+    dmi = Path("/sys/devices/virtual/dmi/id/product_name")
+    if dmi.is_file():
+        try:
+            product = dmi.read_text(encoding="utf-8").strip()
+            if product:
+                vm_class = f"{host} ({product})"
+        except OSError:
+            pass
     return {
-        "vm_class": platform.node() or "unknown",
+        "vm_class": vm_class,
         "vcpus": vcpus,
         "ram_gib": ram_gib,
         "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
@@ -319,6 +330,8 @@ def main : IO Unit := do
             usedAxioms := usedAxioms.insert ax
         | .axiomInfo _ =>
           throw (IO.userError s!"custom axiom declared in module: {{n}}")
+        | .opaqueInfo _ =>
+          throw (IO.userError s!"opaque/partial declaration in module: {{n}}")
         | _ => pure ()
   let reqs : List Name := [{req_list}]
   let mut missing : Array String := #[]
@@ -422,6 +435,7 @@ def inspect_module(
         "axioms": axioms,
         "transitive_module_count": len(transitive_mods),
         "has_rv64_import_path": any("Isa.Rv64" in m for m in transitive_mods),
+        "has_hyper_prob_reflect_import_path": any("HyperProbReflect" in m for m in transitive_mods),
         "forbidden_imports_found": forbidden_hits,
         "flagship_theorems": flagship_sizes,
         "inspect_wall_seconds": wall_s,
@@ -879,6 +893,62 @@ def compute_incremental_complexity_delta() -> Dict[str, Any]:
     }
 
 
+def _check_json_schema(val: Any, schema: Dict[str, Any], path: str = "$") -> None:
+    if "const" in schema and val != schema["const"]:
+        raise AssertionError(f"{path}: expected const {schema['const']!r}, got {val!r}")
+    if "enum" in schema and val not in schema["enum"]:
+        raise AssertionError(f"{path}: value {val!r} not in enum {schema['enum']!r}")
+    if "type" in schema:
+        allowed = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        ok = False
+        for t in allowed:
+            if t == "null" and val is None:
+                ok = True
+            elif t == "boolean" and isinstance(val, bool):
+                ok = True
+            elif t == "integer" and isinstance(val, int) and not isinstance(val, bool):
+                ok = True
+            elif t == "number" and isinstance(val, (int, float)) and not isinstance(val, bool):
+                ok = True
+            elif t == "string" and isinstance(val, str):
+                ok = True
+            elif t == "array" and isinstance(val, list):
+                ok = True
+            elif t == "object" and isinstance(val, dict):
+                ok = True
+        if not ok:
+            raise AssertionError(f"{path}: expected type {allowed}, got {type(val).__name__}")
+    if "pattern" in schema and isinstance(val, str):
+        if not re.match(schema["pattern"], val):
+            raise AssertionError(f"{path}: {val!r} does not match pattern {schema['pattern']!r}")
+    if isinstance(val, dict):
+        for req in schema.get("required", []):
+            if req not in val:
+                raise AssertionError(f"{path}: missing required key {req!r}")
+        props = schema.get("properties", {})
+        for k, sub_schema in props.items():
+            if k in val:
+                _check_json_schema(val[k], sub_schema, f"{path}.{k}")
+        add_props = schema.get("additionalProperties")
+        if isinstance(add_props, dict):
+            for k, v in val.items():
+                if k not in props:
+                    _check_json_schema(v, add_props, f"{path}.{k}")
+    if isinstance(val, list) and "items" in schema:
+        for i, item in enumerate(val):
+            _check_json_schema(item, schema["items"], f"{path}[{i}]")
+
+
+def validate_evidence_fragment_nested(fragment: Dict[str, Any], locks_path: Path) -> None:
+    locks = json.loads(locks_path.read_text(encoding="utf-8"))
+    schema = locks["evidence_fragment_schema"]
+    _check_json_schema(fragment, schema, "$")
+    for i, entry in enumerate(fragment["commands"]):
+        cmd = entry["command"]
+        if "/usr/bin/" in cmd or "/home/" in cmd:
+            raise AssertionError(f"commands[{i}] contains non-relative host path: {cmd!r}")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="AU-R2 Verification & Evidence Fragment Harness")
     ap.add_argument("--write-audit", action="store_true", help="Write .audit/architectural-unification/au-r2.json")
@@ -919,7 +989,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         tmp_dir = Path(td)
         for mod_name, rel_path, forbidden, reqs, flagships in MODULES_TO_AUDIT:
             lean_file = REPO_ROOT / rel_path
-            cold_olean = tmp_dir / f"cold_{mod_name.replace('.', '_')}.olean"
+            safe_mod = mod_name.replace(".", "_")
+            cold_olean = tmp_dir / f"cold_{safe_mod}.olean"
             cmd = ["lake", "env", "lean", "-o", str(cold_olean), str(lean_file)]
             proc, wall_s, rss_mib = run_timed(cmd, cwd=REPO_ROOT, check=True)
             if "warning:" in proc.stdout or "warning:" in proc.stderr:
@@ -934,8 +1005,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "source_bytes": lean_file.stat().st_size,
                 "source_loc": len(lean_file.read_text(encoding="utf-8").splitlines()),
             }
+            commands_log.append(
+                {
+                    "command": f"lake env lean -o <tmp>/cold_{safe_mod}.olean {rel_path}",
+                    "exit_code": proc.returncode,
+                    "wall_seconds": wall_s,
+                    "peak_rss_mib": rss_mib,
+                }
+            )
             audits[mod_name] = inspect_module(
                 mod_name, forbidden, reqs, flagships, tmp_dir=tmp_dir
+            )
+            commands_log.append(
+                {
+                    "command": f"lake env lean --run <tmp>/inspect_{safe_mod}.lean",
+                    "exit_code": 0,
+                    "wall_seconds": audits[mod_name]["inspect_wall_seconds"],
+                    "peak_rss_mib": audits[mod_name]["inspect_peak_rss_mib"],
+                }
             )
             resource_samples.append(
                 {
@@ -944,6 +1031,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "peak_rss_mib": rss_mib,
                     "olean_bytes": olean_bytes,
                     "total_proof_dag_nodes": audits[mod_name]["total_proof_dag_nodes"],
+                }
+            )
+            resource_samples.append(
+                {
+                    "label": f"inspect_axioms_and_imports_{mod_name}",
+                    "wall_seconds": audits[mod_name]["inspect_wall_seconds"],
+                    "peak_rss_mib": audits[mod_name]["inspect_peak_rss_mib"],
                 }
             )
 
@@ -973,6 +1067,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "peak_rss_mib": rss_spec,
         }
     )
+    resource_samples.append(
+        {"label": "wrela_check_spec_bounded_register", "wall_seconds": wall_spec, "peak_rss_mib": rss_spec}
+    )
 
     # 4. Run finite concrete schedule samples (distinct from universal Lean theorem!)
     schedule_report = run_schedule_samples()
@@ -983,22 +1080,55 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     commands_log.append(
         {"command": " ".join(tcb_strict_cmd), "exit_code": proc_tcb.returncode, "wall_seconds": wall_tcb, "peak_rss_mib": rss_tcb}
     )
+    resource_samples.append(
+        {"label": "check_tcb_boundaries_strict", "wall_seconds": wall_tcb, "peak_rss_mib": rss_tcb}
+    )
 
     tcb_self_cmd = ["python3", "scripts/check_tcb_boundaries.py", "--self-test"]
     proc_self, wall_self, rss_self = run_timed(tcb_self_cmd, cwd=REPO_ROOT, check=True)
     commands_log.append(
         {"command": " ".join(tcb_self_cmd), "exit_code": proc_self.returncode, "wall_seconds": wall_self, "peak_rss_mib": rss_self}
     )
+    resource_samples.append(
+        {"label": "check_tcb_boundaries_self_test", "wall_seconds": wall_self, "peak_rss_mib": rss_self}
+    )
 
     # 6. Incremental Lean def/theorem delta check relative to eb1c825
     complexity_delta = compute_incremental_complexity_delta()
 
-    # Compute live cryptographic identities
+    # Compute live cryptographic identities (and cross-check live wrela-admit if built)
     baseline_ledger = json.loads(
         (REPO_ROOT / "docs" / "unification" / "complexity_ledger_g4.json").read_text(encoding="utf-8")
     )
     live_core_kid, _ = ghh.compute_core_kernel_identity(REPO_ROOT)
     live_runtime_id, _ = ghh.compute_runtime_identity(REPO_ROOT)
+    live_target_cone_id, live_target_cone_mods, _ = ghh.compute_target_cone_identity(
+        REPO_ROOT, ["WrelaTargets.Domains.Linearizability"]
+    )
+    for admit_cand in (
+        REPO_ROOT / "target" / "release" / "wrela-admit",
+        REPO_ROOT / "target" / "debug" / "wrela-admit",
+    ):
+        if admit_cand.is_file():
+            proc_kid, wall_kid, rss_kid = run_timed(
+                [str(admit_cand), "kernel-id", "--root", ".", "--json"],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+            admit_kid = json.loads(proc_kid.stdout)["core_kernel_id"]
+            if admit_kid != live_core_kid:
+                raise RuntimeError(
+                    f"core_kernel_id mismatch between wrela-admit ({admit_kid}) and generate_hub_handoff ({live_core_kid})"
+                )
+            commands_log.append(
+                {
+                    "command": "wrela-admit kernel-id --root . --json",
+                    "exit_code": proc_kid.returncode,
+                    "wall_seconds": wall_kid,
+                    "peak_rss_mib": rss_kid,
+                }
+            )
+            break
     g4_core_kid = baseline_ledger["identities"]["core_kernel_id"]
     g4_runtime_id = baseline_ledger["identities"]["runtime_id"]
 
@@ -1152,20 +1282,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "proof_scope": {
             "core_kernel_id": live_core_kid,
             "baseline_g4_core_kernel_id": g4_core_kid,
+            "target_cone_id": live_target_cone_id,
+            "target_cone_modules": live_target_cone_mods,
             "runtime_id": live_runtime_id,
             "core_kernel_id_unchanged": live_core_kid == g4_core_kid,
             "runtime_id_unchanged": live_runtime_id == g4_runtime_id,
             "axioms_allowed": sorted(PERMITTED_AXIOMS),
             "axioms_observed": all_axioms,
             "target_neutral_modules_verified_zero_rv64": [m for m, _, _, _, _ in MODULES_TO_AUDIT],
+            "target_neutral_modules_verified_zero_hyper_prob_reflect": [m for m, _, _, _, _ in MODULES_TO_AUDIT],
+            "incremental_lean_deltas": {
+                "measurement_base": complexity_delta["measurement_base"],
+                "tier_0a_lean_defs_delta": complexity_delta["tier_0a_lean_defs_delta"],
+                "tier_0a_lean_theorems_delta": complexity_delta["tier_0a_lean_theorems_delta"],
+                "tier_0b_lean_defs_delta": complexity_delta["tier_0b_lean_defs_delta"],
+                "tier_0b_lean_theorems_delta": complexity_delta["tier_0b_lean_theorems_delta"],
+            },
             "notes": (
                 "AU-R2 adds Tier 0A WrelaCore.Refinement.Histories and Tier 0B "
                 "WrelaTargets.Domains.Linearizability (plus Tier 2B WrelaCI.AuHistoriesTests), "
-                "all verified with ZERO transitive imports of WrelaCore.Isa.Rv64 and strictly "
-                "{propext, Quot.sound, Classical.choice}. Universal concurrent register "
-                "linearizability (`concReg_stepTraceToHistory`) and `TotalRefinementJudgment` "
-                "(`concReg_refines_absReg`) are strictly separated from finite `ScheduleSample` "
-                "runs (`scheduleSample_not_implies_linearizable`)."
+                "all verified with ZERO transitive imports of WrelaCore.Isa.Rv64 or "
+                "WrelaCore.Core.HyperProbReflect and strictly {propext, Quot.sound, Classical.choice}. "
+                "Universal concurrent register linearizability (`concReg_stepTraceToHistory`) and "
+                "`TotalRefinementJudgment` (`concReg_refines_absReg`) are strictly separated from "
+                "finite `ScheduleSample` runs (`scheduleSample_not_implies_linearizable`)."
             ),
         },
         "complexity_delta": complexity_delta,
@@ -1182,9 +1322,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     }
 
     # Validate fragment strictly via scripts/au_verify_f0.py::validate_evidence_fragment_schema
-    au_verify_f0.validate_evidence_fragment_schema(
-        evidence_fragment, REPO_ROOT / "docs" / "unification" / "ownership_locks.json"
-    )
+    # AND full nested schema validation against docs/unification/ownership_locks.json
+    locks_path = REPO_ROOT / "docs" / "unification" / "ownership_locks.json"
+    au_verify_f0.validate_evidence_fragment_schema(evidence_fragment, locks_path)
+    validate_evidence_fragment_nested(evidence_fragment, locks_path)
 
     if args.write_audit:
         args.audit_out.parent.mkdir(parents=True, exist_ok=True)
