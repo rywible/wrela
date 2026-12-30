@@ -4,8 +4,9 @@
 Enumerates Wrela's initial trusted basis and acyclic Stage-2 checker build sequence,
 rebuilds and 6-kernel-admits the real RV64IM `K1.bin` checker TWICE from two completely
 independent empty temporary `.cas/` stores (zero unverified fallback), binds the admitted
-checker receipt to a live consuming Wasm application (`smoke_add_u64.wasm`), reports the
-full Wasm-via-RV64 trusted cone honestly, and executes all 5 mandatory negative rejections.
+checker `AdmissionReceipt` to a live consuming Wasm application (`smoke_add_u64.wasm`)
+`AdmissionReceipt`, reports the full Wasm-via-RV64 trusted cone honestly, and executes
+all 5 mandatory negative rejections plus adversarial hardening checks.
 
 Usage:
   python3 cas_seed/stage2/bootstrap_provenance.py --run-twice --write-chain [--json]
@@ -46,6 +47,8 @@ OLEAN_HMAC_DOMAIN = b"wrela.tcb.olean_manifest.hmac"
 
 CANON_TLV_VERSION = 1
 CANON_CHECKER_VERSION = 1
+MIN_PARANOID_KERNELS = 6
+U64_MAX = (1 << 64) - 1
 ZERO_HEX = "0" * 64
 
 STEP_KIND_CODE = {
@@ -143,9 +146,54 @@ def compute_grammar_epoch_digest(
     )
 
 
-def compute_deploy_tokens_digest(deploy_fields: Dict[str, Any]) -> str:
-    canonical = json.dumps(deploy_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return domain_digest(DEPLOY_TOKENS_DOMAIN, [canonical])
+def compute_deploy_tokens_digest(
+    *,
+    checker_version: int,
+    target: str,
+    source_sha256: str,
+    behavior_id: str,
+    deploy_id: str,
+) -> str:
+    """Unified binary domain-separated deploy token digest mirrored byte-for-byte in Rust tests."""
+    return domain_digest(
+        DEPLOY_TOKENS_DOMAIN,
+        [
+            struct.pack("<Q", checker_version),
+            target.encode("utf-8"),
+            bytes.fromhex(source_sha256),
+            bytes.fromhex(behavior_id),
+            bytes.fromhex(deploy_id),
+        ],
+    )
+
+
+def validate_target_module_name_py(mod_name: str) -> bool:
+    """Exact mirror of `tcb/wrela-admit/src/kernel_id.rs::validate_target_module_name`."""
+    if (
+        not isinstance(mod_name, str)
+        or not mod_name.startswith("WrelaTargets.")
+        or len(mod_name) == len("WrelaTargets.")
+    ):
+        return False
+    for seg in mod_name.split("."):
+        if not seg or not (seg[0].isascii() and seg[0].isalpha()):
+            return False
+        if not all(c.isascii() and (c.isalnum() or c == "_") for c in seg):
+            return False
+    return True
+
+
+def _receipt_body_digest_py(body: Dict[str, Any]) -> str:
+    """Canonical SHA-256 digest matching `tcb/wrela-admit/src/cas/records.rs::ReceiptBody::receipt_id`."""
+    norm = copy.deepcopy(body)
+    if isinstance(norm.get("kernel_names"), list):
+        norm["kernel_names"] = sorted(norm["kernel_names"])
+    if isinstance(norm.get("target_modules"), list):
+        norm["target_modules"] = sorted(set(norm["target_modules"]))
+    if isinstance(norm.get("prooflib_deps"), list):
+        norm["prooflib_deps"] = sorted(set(norm["prooflib_deps"]))
+    raw = json.dumps(norm, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return _sha256_bytes(raw)
 
 
 def _run_timed(
@@ -297,7 +345,6 @@ def verify_live_olean_manifest(
     if not hmac.compare_digest(expected_mac, doc.get("hmac_sha256", "")):
         raise BootstrapValidationError("UnauthenticatedTargetCache", "HMAC-SHA256 verification failed")
 
-    # Deterministic content digest of authenticated lean + olean hashes (independent of repo_root path)
     content_payload = json.dumps(
         {
             "core_kernel_id": doc["core_kernel_id"],
@@ -329,10 +376,74 @@ def _cost_bound_valid(csv: str) -> bool:
         vals = [int(x) for x in parts]
     except ValueError:
         return False
-    if any(v < 0 for v in vals):
+    if any(v < 0 or v > U64_MAX for v in vals):
         return False
-    # Every axis denominator (indices 1, 6, 11, 16) must be >= 1
     return all(vals[i] >= 1 for i in (1, 6, 11, 16))
+
+
+def _check_cone_py(
+    who: str,
+    tc: str,
+    mods: Any,
+    mf: str,
+    ctx: Dict[str, Any],
+    empty_cone: str,
+) -> List[str]:
+    if not isinstance(mods, list) or len(set(mods)) != len(mods):
+        raise BootstrapValidationError("InvalidBootstrap", f"{who}:duplicate_modules")
+    ms = sorted(mods)
+    if (tc == empty_cone) != (len(ms) == 0) or not all(validate_target_module_name_py(m) for m in ms):
+        raise BootstrapValidationError("InvalidBootstrap", f"{who}:invalid_target_modules")
+    auth_manifests: Dict[str, str] = ctx["authenticated_olean_manifests"]
+    auth_cones: Dict[str, Sequence[str]] = ctx.get("authenticated_target_cones", {})
+    if not mf or mf == ZERO_HEX or auth_manifests.get(tc) != mf:
+        raise BootstrapValidationError("UnauthenticatedTargetCache", f"{who}:{tc}")
+    if tc != empty_cone:
+        auth_mods = auth_cones.get(tc)
+        if auth_mods is None or len(auth_mods) != len(ms) or sorted(set(auth_mods)) != ms:
+            raise BootstrapValidationError("UnauthenticatedTargetCache", f"{who}:{tc}")
+    return ms
+
+
+def _verify_receipt_py(
+    expected_digest: str,
+    ctx: Dict[str, Any],
+    k0: str,
+    cs: str,
+    empty_cone: str,
+) -> Dict[str, Any]:
+    receipts: Dict[str, Dict[str, Any]] = ctx.get("authenticated_receipts", {})
+    r = receipts.get(expected_digest)
+    if not isinstance(r, dict) or not expected_digest or expected_digest == ZERO_HEX:
+        raise BootstrapValidationError("InvalidBootstrap", f"{cs}:missing_receipt")
+    body = r.get("canonical_body")
+    if not isinstance(body, dict) or body.get("record_type") != "wrela.receipt":
+        raise BootstrapValidationError("InvalidBootstrap", f"{cs}:malformed_receipt")
+    if r.get("receipt_id") != expected_digest or _receipt_body_digest_py(body) != expected_digest:
+        raise BootstrapValidationError("InvalidBootstrap", f"{cs}:receipt_digest_mismatch")
+    tmods = body.get("target_modules", [])
+    if (
+        not isinstance(tmods, list)
+        or not all(validate_target_module_name_py(m) for m in tmods)
+        or (body.get("target_cone_id") == empty_cone) != (len(tmods) == 0)
+    ):
+        raise BootstrapValidationError("InvalidBootstrap", f"{cs}:receipt_target_cone_invalid")
+    kernels_ok = int(body.get("kernels_ok", 0))
+    kernels_total = int(body.get("kernels_total", -1))
+    knames = body.get("kernel_names", [])
+    if (
+        body.get("sandboxed") is not True
+        or kernels_ok < MIN_PARANOID_KERNELS
+        or kernels_ok != kernels_total
+        or not isinstance(knames, list)
+        or len(set(knames)) != kernels_ok
+        or not _cost_bound_valid(str(body.get("cost_bound_csv", "")))
+        or int(body.get("artifact_len", 0)) <= 0
+    ):
+        raise BootstrapValidationError("InvalidBootstrap", f"{cs}:receipt_quorum_or_sandbox_invalid")
+    if body.get("core_kernel_id") != k0:
+        raise BootstrapValidationError("CoreKernelIdMismatch", cs)
+    return body
 
 
 def validate_bootstrap_chain_py(
@@ -341,11 +452,11 @@ def validate_bootstrap_chain_py(
 ) -> Dict[str, Any]:
     """Fail-closed Python mirror of `tcb/wrela-admit/src/bootstrap.rs::validate_bootstrap_chain`."""
     nodes = chain.get("nodes", [])
-    if not nodes:
-        raise BootstrapValidationError("InvalidBootstrap", "empty chain")
     k0 = ctx["core_kernel_id"]
     g0 = ctx["grammar_epoch_digest"]
-    auth_manifests: Dict[str, str] = ctx["authenticated_olean_manifests"]
+    empty_cone = empty_target_cone_id()
+    if not k0 or k0 == ZERO_HEX or not g0 or g0 == ZERO_HEX or not nodes:
+        raise BootstrapValidationError("InvalidBootstrap", "empty")
 
     by_id: Dict[str, Dict[str, Any]] = {}
     for n in nodes:
@@ -353,7 +464,9 @@ def validate_bootstrap_chain_py(
         kind = n.get("kind", "")
         parents = n.get("parent_step_ids", [])
         art = n.get("artifact_sha256", "")
+        cert = n.get("certified_by_receipt")
         tc = n.get("target_cone_id", "")
+        tmods = n.get("target_modules", [])
         cb = n.get("cost_bound_csv", "")
         ex_w = int(n.get("executable_words", 0))
         ex_b = int(n.get("executable_bytes", 0))
@@ -362,25 +475,32 @@ def validate_bootstrap_chain_py(
             or kind not in STEP_KIND_CODE
             or not art
             or art == ZERO_HEX
+            or (cert is not None and (not isinstance(cert, str) or len(cert) != 64 or cert == ZERO_HEX))
             or not _cost_bound_valid(cb)
+            or not isinstance(parents, list)
+            or len(set(parents)) != len(parents)
             or (kind == "InitialTrustedBasis") != (len(parents) == 0)
-            or (kind == "CheckerBinary" and (ex_b <= 0 or ex_b < ex_w * 4))
+            or ex_w < 0
+            or ex_w > U64_MAX
+            or ex_b < 0
+            or ex_b > U64_MAX
+            or (kind == "CheckerBinary" and (ex_w <= 0 or ex_w * 4 > U64_MAX or ex_b < ex_w * 4))
         ):
             raise BootstrapValidationError("InvalidBootstrap", f"invalid node {sid}")
         if n.get("core_kernel_id") != k0:
             raise BootstrapValidationError("CoreKernelIdMismatch", sid)
         if n.get("grammar_epoch_digest") != g0:
             raise BootstrapValidationError("GrammarEpochMismatch", sid)
-        om = n.get("olean_manifest_digest", "")
-        if not om or om == ZERO_HEX or auth_manifests.get(tc) != om:
-            raise BootstrapValidationError("UnauthenticatedTargetCache", f"{sid}:{tc}")
         if sid in by_id:
             raise BootstrapValidationError("InvalidBootstrap", f"duplicate step {sid}")
         by_id[sid] = n
+        _check_cone_py(sid, tc, tmods, n.get("olean_manifest_digest", ""), ctx, empty_cone)
 
     root = chain.get("root_step_id", "")
     if root not in by_id:
         raise BootstrapValidationError("MissingIntermediate", f"<root>->{root}")
+    if by_id[root]["kind"] not in ("CheckerBinary", "SourceEvidenceConsumer"):
+        raise BootstrapValidationError("InvalidBootstrap", root)
 
     done: set[str] = set()
     stk: List[str] = []
@@ -396,31 +516,39 @@ def validate_bootstrap_chain_py(
                 raise BootstrapValidationError("CheckerSelfDependency", nid)
             raise BootstrapValidationError("CycleDetected", nid)
         stk.append(nid)
-        for p in by_id[nid]["parent_step_ids"]:
+        for p in sorted(by_id[nid]["parent_step_ids"]):
             if p not in by_id:
                 raise BootstrapValidationError("MissingIntermediate", f"{nid}->{p}")
             visit(p)
+            if STEP_KIND_CODE[by_id[p]["kind"]] >= STEP_KIND_CODE[by_id[nid]["kind"]]:
+                if by_id[nid]["kind"] == "CheckerBinary" and by_id[p]["kind"] == "SourceEvidenceConsumer":
+                    raise BootstrapValidationError("CheckerSelfDependency", f"{nid}->{p}")
+                raise BootstrapValidationError("InvalidBootstrap", f"{nid}->{p}")
         stk.pop()
         done.add(nid)
         order.append(nid)
 
-    for nid in sorted(by_id.keys()):
-        visit(nid)
+    visit(root)
+    if len(done) != len(by_id):
+        raise BootstrapValidationError("InvalidBootstrap", "unreachable")
 
     ancs: Dict[str, set[str]] = {}
     cones: set[str] = set()
     mods: set[str] = set()
     rv64_boot = False
-    empty_cone = empty_target_cone_id()
 
     h = WrelaHasher()
     h.update_domain(BOOTSTRAP_CHAIN_DOMAIN)
     h.update_len_prefixed(root.encode("utf-8"))
+    h.update(b"\x02")
+    h.update(struct.pack("<Q", len(order)))
 
     for nid in order:
         n = by_id[nid]
-        a: set[str] = set(n["parent_step_ids"])
-        for p in n["parent_step_ids"]:
+        ps = sorted(n["parent_step_ids"])
+        ms = sorted(n.get("target_modules", []))
+        a: set[str] = set(ps)
+        for p in ps:
             a.update(ancs[p])
         if n["kind"] == "CheckerBinary":
             for req_kind in REQUIRED_CHECKER_ANCESTOR_KINDS:
@@ -438,7 +566,7 @@ def validate_bootstrap_chain_py(
         if n["kind"] in ("VmAndSemantics", "CheckerBinary") and n["target_cone_id"] == empty_cone:
             rv64_boot = True
         cones.add(n["target_cone_id"])
-        mods.update(n.get("target_modules", []))
+        mods.update(ms)
 
         cert = n.get("certified_by_receipt")
         h.update(bytes([STEP_KIND_CODE[n["kind"]], 1 if cert else 0]))
@@ -451,13 +579,18 @@ def validate_bootstrap_chain_py(
         h.update(struct.pack("<Q", int(n["executable_bytes"])))
         h.update_len_prefixed(n["step_id"].encode("utf-8"))
         h.update_len_prefixed(n["cost_bound_csv"].encode("utf-8"))
-        for xs in (n["parent_step_ids"], n.get("target_modules", [])):
+        for xs in (ps, ms):
             h.update(struct.pack("<Q", len(xs)))
             for s in xs:
                 h.update_len_prefixed(s.encode("utf-8"))
         if cert:
             h.update(bytes.fromhex(cert))
         ancs[nid] = a
+
+    if by_id[root]["kind"] == "SourceEvidenceConsumer" and not any(
+        by_id[s]["kind"] == "CheckerBinary" for s in ancs[root]
+    ):
+        raise BootstrapValidationError("MissingIntermediate", root)
 
     return {
         "chain_root_digest": h.hexdigest(),
@@ -482,46 +615,77 @@ def validate_checker_source_binding_py(
     by_id = cl["_by_id"]
     ancs = cl["_ancs"]
     root = chain["root_step_id"]
+    empty_cone = empty_target_cone_id()
+    k0 = ctx["core_kernel_id"]
     cs = binding["checker_step_id"]
     ct = binding["consumer_target_cone_id"]
     r = binding["checker_receipt_digest"]
     cr = binding["consumer_receipt_digest"]
 
-    if (
-        binding["chain_root_digest"] != cl["chain_root_digest"]
-        or cs not in by_id
-        or by_id[cs]["kind"] != "CheckerBinary"
-        or (cs != root and cs not in ancs[root])
-        or not r
-        or r == ZERO_HEX
-        or not cr
-        or cr == ZERO_HEX
-    ):
+    cmods = _check_cone_py(
+        "consumer",
+        ct,
+        binding.get("consumer_modules", []),
+        binding.get("consumer_olean_manifest_digest", ""),
+        ctx,
+        empty_cone,
+    )
+    if cs not in by_id:
         raise BootstrapValidationError("InvalidBootstrap", cs)
-    if binding["core_kernel_id"] != ctx["core_kernel_id"]:
+    if binding["core_kernel_id"] != k0:
         raise BootstrapValidationError("CoreKernelIdMismatch", cs)
     if binding["grammar_epoch_digest"] != ctx["grammar_epoch_digest"]:
         raise BootstrapValidationError("GrammarEpochMismatch", cs)
+
+    src_keys = ("source_sha256", "behavior_id", "deploy_id", "deploy_tokens_digest")
+    if any(not binding.get(k) or binding[k] == ZERO_HEX for k in src_keys) or any(
+        binding[k] != expected_source[k] for k in src_keys
+    ):
+        raise BootstrapValidationError("DeployTokenMismatch", cs)
+
+    if not r or r == ZERO_HEX or not cr or cr == ZERO_HEX:
+        raise BootstrapValidationError("InvalidBootstrap", cs)
     if r == cr or any(
-        by_id[i].get("certified_by_receipt") == r or by_id[i]["artifact_sha256"] == r
+        by_id[i].get("certified_by_receipt") in (r, cr)
+        or by_id[i]["artifact_sha256"] in (r, cr)
         for i in ({cs} | ancs[cs])
     ):
         raise BootstrapValidationError("CheckerSelfDependency", cs)
 
-    src_keys = ("source_sha256", "behavior_id", "deploy_id", "deploy_tokens_digest")
+    cn = by_id[cs]
+    rc_b = _verify_receipt_py(r, ctx, k0, cs, empty_cone)
+    ra_b = _verify_receipt_py(cr, ctx, k0, cs, empty_cone)
+    cn_mods = sorted(cn.get("target_modules", []))
+    rc_mods = rc_b.get("target_modules", [])
+    ra_mods = ra_b.get("target_modules", [])
+
     if (
-        binding["source_sha256"] == ZERO_HEX
-        or binding["deploy_tokens_digest"] == ZERO_HEX
-        or any(binding[k] != expected_source[k] for k in src_keys)
+        binding["chain_root_digest"] != cl["chain_root_digest"]
+        or cn["kind"] != "CheckerBinary"
+        or (cs != root and cs not in ancs[root])
+        or rc_b.get("kind") != "checker_admission"
+        or rc_b.get("artifact_sha256") != cn["artifact_sha256"]
+        or int(rc_b.get("artifact_len", -1)) != int(cn["executable_bytes"])
+        or rc_b.get("target_cone_id") != cn["target_cone_id"]
+        or len(rc_mods) != len(cn_mods)
+        or sorted(set(rc_mods)) != cn_mods
+        or rc_b.get("cost_bound_csv") != cn["cost_bound_csv"]
+        or ra_b.get("kind") != "app_admission"
+        or ra_b.get("target_cone_id") != ct
+        or len(ra_mods) != len(cmods)
+        or sorted(set(ra_mods)) != cmods
+    ):
+        raise BootstrapValidationError("InvalidBootstrap", cs)
+
+    if (
+        ra_b.get("behavior_id") != binding["behavior_id"]
+        or ra_b.get("deploy_id") != binding["deploy_id"]
+        or ra_b.get("spec_digest") not in (None, binding["source_sha256"])
     ):
         raise BootstrapValidationError("DeployTokenMismatch", cs)
 
-    com = binding["consumer_olean_manifest_digest"]
-    if not com or com == ZERO_HEX or ctx["authenticated_olean_manifests"].get(ct) != com:
-        raise BootstrapValidationError("UnauthenticatedTargetCache", f"consumer:{ct}")
-
     cones = sorted(set(cl["target_cones"]) | {ct})
-    mods = sorted(set(cl["target_modules"]) | set(binding.get("consumer_modules", [])))
+    mods = sorted(set(cl["target_modules"]) | set(cmods))
     return {
         "chain_root_digest": cl["chain_root_digest"],
         "core_kernel_id": cl["core_kernel_id"],
@@ -536,7 +700,7 @@ def run_single_clean_k1_bootstrap(
     repo_root: Path,
     admit_bin: Path,
     run_label: str,
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Rebuild K1.bin from scratch and 6-kernel-admit it into a brand-new empty temp `.cas/` store."""
     with tempfile.TemporaryDirectory(prefix=f"au_t3_clean_{run_label}_") as td:
         td_p = Path(td).resolve()
@@ -588,13 +752,21 @@ def run_single_clean_k1_bootstrap(
         )
         assert adm_j["checker_bin_digest"] == _sha256_bytes(bin_bytes)
 
+        receipt_path = cas_dir / "receipts" / f"{adm_j['receipt_id']}.json"
+        assert receipt_path.is_file(), f"{run_label}: missing checker receipt file {receipt_path}"
+        receipt_obj = json.loads(receipt_path.read_text(encoding="utf-8"))
+        assert receipt_obj["receipt_id"] == adm_j["receipt_id"]
+        assert _receipt_body_digest_py(receipt_obj["canonical_body"]) == adm_j["receipt_id"], (
+            f"{run_label}: Python canonical receipt_id mismatch vs Rust wrela-admit"
+        )
+
         # Verify clean `.cas/` store contains only verified subdirectories (no drafts/logs)
         cas_top = sorted(os.listdir(cas_dir))
         extra = set(cas_top) - {"heads", "lock", "objects", "receipts"}
         assert not extra, f"{run_label}: unexpected top-level entries in clean .cas/: {extra}"
 
         peak_rss = max((x for x in (gen_rss, adm_rss) if x is not None), default=None)
-        return {
+        summary = {
             "run_label": run_label,
             "empty_cas_store_verified": True,
             "gen_wall_seconds": gen_wall,
@@ -616,32 +788,33 @@ def run_single_clean_k1_bootstrap(
             "sandboxed": verdict["sandboxed"],
             "self_test_summary": p_gen.stdout.strip().splitlines()[-1] if p_gen.stdout.strip() else "",
         }
+        return summary, receipt_obj
 
 
 def run_live_wasm_consumer_admission(
     repo_root: Path,
     wrela_bin: Path,
-) -> Dict[str, Any]:
-    """Admit real `smoke_add_u64.wasm` into a clean temp `.cas/` store and capture exact digests."""
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Admit real `smoke_add_u64.wasm` into a clean temp `.cas/` store and capture exact receipt & digests."""
     spec_rel = "cas_seed/targets/wasm/smoke/smoke_add_u64.wrela"
     bin_rel = "cas_seed/targets/wasm/smoke/smoke_add_u64.wasm"
     ch_rel = "cas_seed/targets/wasm/smoke/smoke_add_u64_challenge.lean"
     sol_rel = "cas_seed/targets/wasm/smoke/smoke_add_u64_solution.lean"
     cost_csv = "0,11,0,3,0,2,0,0"
 
-    p_chk, chk_wall, chk_rss = _run_timed(
+    p_chk, chk_wall, _ = _run_timed(
         [str(wrela_bin), "check-spec", spec_rel, "--root", str(repo_root), "--json"],
         repo_root,
     )
     chk_j = json.loads(p_chk.stdout)
-    deploy_fields = {
-        "checker_version": CANON_CHECKER_VERSION,
-        "target": "wasm_int",
-        "deploy_id": chk_j["deploy_id"],
-        "behavior_id": chk_j["behavior_id"],
-        "source_sha256": _sha256_file(repo_root / spec_rel),
-    }
-    deploy_tokens_digest = compute_deploy_tokens_digest(deploy_fields)
+    source_sha = _sha256_file(repo_root / spec_rel)
+    deploy_tokens_digest = compute_deploy_tokens_digest(
+        checker_version=CANON_CHECKER_VERSION,
+        target="wasm_int",
+        source_sha256=source_sha,
+        behavior_id=chk_j["behavior_id"],
+        deploy_id=chk_j["deploy_id"],
+    )
 
     with tempfile.TemporaryDirectory(prefix="au_t3_wasm_consumer_") as td:
         cas_dir = Path(td).resolve() / "wasm_cas"
@@ -674,15 +847,22 @@ def run_live_wasm_consumer_admission(
         assert verdict["kernels_ok"] == 6 and verdict["sandboxed"] is True, (
             f"expected 6/6 sandboxed Wasm admission, got {verdict}"
         )
+        receipt_path = cas_dir / "receipts" / f"{adm_j['receipt_id']}.json"
+        assert receipt_path.is_file(), f"missing consumer Wasm receipt file {receipt_path}"
+        receipt_obj = json.loads(receipt_path.read_text(encoding="utf-8"))
+        assert receipt_obj["receipt_id"] == adm_j["receipt_id"]
+        assert _receipt_body_digest_py(receipt_obj["canonical_body"]) == adm_j["receipt_id"], (
+            "Python canonical Wasm receipt_id mismatch vs Rust wrela-admit"
+        )
         wasm_bytes = (repo_root / bin_rel).read_bytes()
-        return {
+        summary = {
             "spec_path": spec_rel,
             "bin_path": bin_rel,
             "challenge_lean_path": ch_rel,
             "solution_lean_path": sol_rel,
             "target": "wasm_int",
             "cost_csv": cost_csv,
-            "source_sha256": _sha256_file(repo_root / spec_rel),
+            "source_sha256": source_sha,
             "behavior_id": adm_j["behavior_id"],
             "deploy_id": adm_j["deploy_id"],
             "deploy_tokens_digest": deploy_tokens_digest,
@@ -691,13 +871,16 @@ def run_live_wasm_consumer_admission(
             "receipt_id": adm_j["receipt_id"],
             "core_kernel_id": adm_j["core_kernel_id"],
             "target_cone_id": adm_j["target_cone_id"],
-            "target_modules": adm_j.get("target_modules", ["WrelaTargets.Isa.Wasm", "WrelaTargets.Isa.WasmTarget"]),
+            "target_modules": sorted(
+                adm_j.get("target_modules", ["WrelaTargets.Isa.Wasm", "WrelaTargets.Isa.WasmTarget"])
+            ),
             "kernels_ok": verdict["kernels_ok"],
             "sandboxed": verdict["sandboxed"],
             "check_spec_wall_seconds": chk_wall,
             "admit_wall_seconds": adm_wall,
             "admit_peak_rss_mib": adm_rss,
         }
+        return summary, receipt_obj
 
 
 def run_five_negative_rejections(
@@ -709,7 +892,7 @@ def run_five_negative_rejections(
     ctx: Dict[str, Any],
     expected_source: Dict[str, str],
 ) -> List[Dict[str, Any]]:
-    """Execute all 5 mandatory AU-T3 negative rejections (fail-closed) and return audit records."""
+    """Execute all 5 mandatory AU-T3 negative rejections plus adversarial hardening probes."""
     results: List[Dict[str, Any]] = []
 
     def expect_err(label: str, expected_code: str, fn) -> str:
@@ -768,13 +951,11 @@ def run_five_negative_rejections(
         bad_bind = copy.deepcopy(binding)
         bad_bind["deploy_id"] = alt_j["deploy_id"]
         bad_bind["deploy_tokens_digest"] = compute_deploy_tokens_digest(
-            {
-                "checker_version": CANON_CHECKER_VERSION,
-                "target": "wasm_int",
-                "deploy_id": alt_j["deploy_id"],
-                "behavior_id": alt_j["behavior_id"],
-                "source_sha256": _sha256_file(alt_p),
-            }
+            checker_version=CANON_CHECKER_VERSION,
+            target="wasm_int",
+            source_sha256=_sha256_file(alt_p),
+            behavior_id=alt_j["behavior_id"],
+            deploy_id=alt_j["deploy_id"],
         )
         d2 = expect_err(
             "neg2_deploy_tokens",
@@ -791,7 +972,7 @@ def run_five_negative_rejections(
         }
     )
 
-    # 3. Checker self-dependency (direct cycle + self-receipt certification + consumer==checker)
+    # 3. Checker self-dependency (direct cycle + self-receipt + consumer==checker + reverse consumer cert)
     self_loop = copy.deepcopy(chain)
     for n in self_loop["nodes"]:
         if n["step_id"] == "t4_k1_checker_binary":
@@ -820,13 +1001,25 @@ def run_five_negative_rejections(
         "CheckerSelfDependency",
         lambda: validate_checker_source_binding_py(chain, eq_bind, ctx, expected_source),
     )
+    rev_cert = copy.deepcopy(chain)
+    for n in rev_cert["nodes"]:
+        if n["step_id"] == "t4_k1_checker_binary":
+            n["certified_by_receipt"] = binding["consumer_receipt_digest"]
+    rc_root = validate_bootstrap_chain_py(rev_cert, ctx)["chain_root_digest"]
+    rc_bind = copy.deepcopy(binding)
+    rc_bind["chain_root_digest"] = rc_root
+    d3d = expect_err(
+        "neg3d_reverse_consumer_cert",
+        "CheckerSelfDependency",
+        lambda: validate_checker_source_binding_py(rev_cert, rc_bind, ctx, expected_source),
+    )
     results.append(
         {
             "id": "au_t3_neg3_checker_self_dependency",
             "expected_first_rejection_boundary": "bootstrap_acyclic_self_dep_check",
             "observed_first_rejection_boundary": "bootstrap_acyclic_self_dep_check",
             "rejected": True,
-            "diagnostic": f"loop=({d3a}); ancestor_cert=({d3b}); self_consumer=({d3c})",
+            "diagnostic": f"loop=({d3a}); ancestor_cert=({d3b}); self_consumer=({d3c}); reverse_consumer_cert=({d3d})",
         }
     )
 
@@ -852,7 +1045,11 @@ def run_five_negative_rejections(
         )
         assert p_v2.returncode != 0, "live wrela check-spec MUST reject checker_version 2!"
         raw_diag = ((p_v2.stderr or p_v2.stdout).strip().splitlines() or ["rejected"])[0]
-        cli_diag = raw_diag.replace(str(Path(td).resolve()), "<tmp>").replace(td, "<tmp>").replace(str(repo_root), "<repo>")
+        cli_diag = (
+            raw_diag.replace(str(Path(td).resolve()), "<tmp>")
+            .replace(td, "<tmp>")
+            .replace(str(repo_root), "<repo>")
+        )
     results.append(
         {
             "id": "au_t3_neg4_wrong_grammar_epoch",
@@ -880,7 +1077,6 @@ def run_five_negative_rejections(
         "UnauthenticatedTargetCache",
         lambda: validate_checker_source_binding_py(chain, tampered_bind, ctx, expected_source),
     )
-    # Live Tier 0A `wrela-admit sync-oleans` refusing `.olean` cache inside `.lake/`
     evil_env = dict(os.environ)
     evil_env["WRELA_TCB_OLEAN_CACHE_DIR"] = str(repo_root / ".lake" / "unauthenticated_au_t3_cache")
     p_evil, _, _ = _run_timed(
@@ -901,6 +1097,37 @@ def run_five_negative_rejections(
             "rejected": True,
             "diagnostic": f"missing=({d5a}); tampered=({d5b}); live_admit=({live_cache_diag})",
         }
+    )
+
+    # Hardening self-checks in Python mirror (receipt attestation, stage order, unreachable nodes, spoofed cone)
+    fake_bind = copy.deepcopy(binding)
+    fake_bind["checker_receipt_digest"] = "aa" * 32
+    expect_err(
+        "harden_opaque_receipt",
+        "InvalidBootstrap",
+        lambda: validate_checker_source_binding_py(chain, fake_bind, ctx, expected_source),
+    )
+    spoof_chain = copy.deepcopy(chain)
+    for n in spoof_chain["nodes"]:
+        if n["step_id"] in ("t3_rv64_vm_semantics", "t4_k1_checker_binary"):
+            n["target_cone_id"] = binding["consumer_target_cone_id"]
+            n["target_modules"] = list(binding["consumer_modules"])
+            n["olean_manifest_digest"] = binding["consumer_olean_manifest_digest"]
+    spoof_root = validate_bootstrap_chain_py(spoof_chain, ctx)["chain_root_digest"]
+    spoof_bind = copy.deepcopy(binding)
+    spoof_bind["chain_root_digest"] = spoof_root
+    expect_err(
+        "harden_wasm_spoofs_t3_t4_cone",
+        "InvalidBootstrap",
+        lambda: validate_checker_source_binding_py(spoof_chain, spoof_bind, ctx, expected_source),
+    )
+    perm_chain = copy.deepcopy(chain)
+    for n in perm_chain["nodes"]:
+        if n["step_id"] == "t3_rv64_vm_semantics":
+            n["parent_step_ids"] = list(reversed(n["parent_step_ids"]))
+    perm_cl = validate_bootstrap_chain_py(perm_chain, ctx)
+    assert perm_cl["chain_root_digest"] == binding["chain_root_digest"], (
+        "Python mirror violated parent_step_ids permutation invariance"
     )
 
     return results
@@ -930,24 +1157,33 @@ def build_bootstrap_document(
     admit_bin: Path,
     wrela_bin: Path,
     run1: Dict[str, Any],
-    run2: Dict[str, Any],
+    checker_receipt_1: Dict[str, Any],
+    run2: Optional[Dict[str, Any]],
+    checker_receipt_2: Optional[Dict[str, Any]],
     wasm_consumer: Dict[str, Any],
+    consumer_receipt: Dict[str, Any],
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Assemble the complete acyclic provenance chain, binding, full Wasm-via-RV64 cone, and run negatives."""
-    # Verify exact dual clean-store reproducibility
-    for field in (
-        "checker_bin_digest",
-        "solution_lean_sha256",
-        "executable_words",
-        "executable_bytes",
-        "cost_bound_csv",
-        "core_kernel_id",
-        "target_cone_id",
-        "receipt_id",
-    ):
-        assert run1[field] == run2[field], (
-            f"CLEAN BOOTSTRAP REPRODUCIBILITY FAILURE on '{field}': run1={run1[field]} != run2={run2[field]}"
+    runs_identical = False
+    if run2 is not None and checker_receipt_2 is not None:
+        for field in (
+            "checker_bin_digest",
+            "solution_lean_sha256",
+            "executable_words",
+            "executable_bytes",
+            "cost_bound_csv",
+            "core_kernel_id",
+            "target_cone_id",
+            "receipt_id",
+        ):
+            assert run1[field] == run2[field], (
+                f"CLEAN BOOTSTRAP REPRODUCIBILITY FAILURE on '{field}': run1={run1[field]} != run2={run2[field]}"
+            )
+        assert checker_receipt_1["receipt_id"] == checker_receipt_2["receipt_id"]
+        assert checker_receipt_1["canonical_body"] == checker_receipt_2["canonical_body"], (
+            "CLEAN BOOTSTRAP REPRODUCIBILITY FAILURE: canonical_body diverged across run1 vs run2"
         )
+        runs_identical = True
 
     p_kid, _, _ = _run_timed([str(admit_bin), "kernel-id", "--root", str(repo_root), "--json"], repo_root)
     kid_j = json.loads(p_kid.stdout)
@@ -1114,6 +1350,13 @@ def build_bootstrap_document(
             empty_cone: core_manifest["manifest_content_digest"],
             wasm_consumer["target_cone_id"]: wasm_manifest["manifest_content_digest"],
         },
+        "authenticated_target_cones": {
+            wasm_consumer["target_cone_id"]: sorted(wasm_consumer["target_modules"]),
+        },
+        "authenticated_receipts": {
+            checker_receipt_1["receipt_id"]: checker_receipt_1,
+            consumer_receipt["receipt_id"]: consumer_receipt,
+        },
     }
     chain_closure = validate_bootstrap_chain_py(chain, ctx)
 
@@ -1135,7 +1378,7 @@ def build_bootstrap_document(
         "core_kernel_id": core_kid,
         "grammar_epoch_digest": grammar_epoch,
         "consumer_target_cone_id": wasm_consumer["target_cone_id"],
-        "consumer_modules": wasm_consumer["target_modules"],
+        "consumer_modules": sorted(wasm_consumer["target_modules"]),
         "consumer_olean_manifest_digest": wasm_manifest["manifest_content_digest"],
     }
     bound_closure = validate_checker_source_binding_py(chain, binding, ctx, expected_source)
@@ -1144,13 +1387,12 @@ def build_bootstrap_document(
         repo_root, admit_bin, wrela_bin, chain, binding, ctx, expected_source
     )
 
-    # Full honest trusted cone of Wasm application certified through RV64
     wasm_via_rv64_cone = {
         "application": "smoke_add_u64.wasm",
         "wasm_execution_semantics_cone": {
             "target": wasm_consumer["target"],
             "target_cone_id": wasm_consumer["target_cone_id"],
-            "target_modules": wasm_consumer["target_modules"],
+            "target_modules": sorted(wasm_consumer["target_modules"]),
             "authenticated_olean_manifest": wasm_manifest,
             "honest_transitive_note": (
                 "Wasm execution semantics live in WrelaTargets.Isa.{Wasm,WasmTarget}; "
@@ -1210,8 +1452,12 @@ def build_bootstrap_document(
         },
         "bootstrap_chain": chain,
         "checker_source_binding": binding,
+        "authenticated_receipts": {
+            "checker_receipt": checker_receipt_1,
+            "consumer_receipt": consumer_receipt,
+        },
         "reproducibility_dual_clean_bootstrap": {
-            "runs_identical": True,
+            "runs_identical": runs_identical,
             "compared_fields": [
                 "checker_bin_digest",
                 "solution_lean_sha256",
@@ -1221,6 +1467,7 @@ def build_bootstrap_document(
                 "core_kernel_id",
                 "target_cone_id",
                 "receipt_id",
+                "canonical_body",
             ],
             "run_1": run1,
             "run_2": run2,
@@ -1247,6 +1494,7 @@ def verify_against_committed_chain(live_doc: Dict[str, Any], committed_path: Pat
         "grammar_epoch_digest",
         "canon_tlv_version",
         "canon_checker_version",
+        "chain_root_digest",
     ):
         assert live_doc["identities"][k] == committed["identities"][k], (
             f"identity mismatch on '{k}': live={live_doc['identities'][k]} != committed={committed['identities'][k]}"
@@ -1272,10 +1520,20 @@ def verify_against_committed_chain(live_doc: Dict[str, Any], committed_path: Pat
         "deploy_id",
         "deploy_tokens_digest",
         "artifact_sha256",
+        "receipt_id",
         "target_cone_id",
         "target_modules",
     ):
         assert lw[k] == cw[k], f"consuming Wasm drift on '{k}': live={lw[k]} != committed={cw[k]}"
+    for rkey in ("checker_receipt", "consumer_receipt"):
+        lr = live_doc["authenticated_receipts"][rkey]
+        cr = committed["authenticated_receipts"][rkey]
+        assert lr["receipt_id"] == cr["receipt_id"], (
+            f"authenticated_receipts.{rkey}.receipt_id drift: live={lr['receipt_id']} != committed={cr['receipt_id']}"
+        )
+        assert lr["canonical_body"] == cr["canonical_body"], (
+            f"authenticated_receipts.{rkey}.canonical_body drifted from committed manifest"
+        )
     assert live_doc["wasm_via_rv64_full_trusted_cone"]["topological_step_order"] == (
         committed["wasm_via_rv64_full_trusted_cone"]["topological_step_order"]
     )
@@ -1290,7 +1548,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--bin-dir", type=Path, default=None, help="Directory holding wrela-admit and wrela binaries.")
     ap.add_argument("--chain-out", type=Path, default=DEFAULT_CHAIN_PATH)
     ap.add_argument("--run-twice", action="store_true", help="Run full clean-store K1.bin bootstrap twice from empty .cas/ stores.")
-    ap.add_argument("--write-chain", action="store_true", help="Write verified bootstrap_chain.json.")
+    ap.add_argument("--write-chain", action="store_true", help="Write verified bootstrap_chain.json (requires --run-twice).")
     ap.add_argument("--verify", action="store_true", help="Verify live bootstrap & 5 negative rejections against committed bootstrap_chain.json.")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
@@ -1300,12 +1558,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if not args.run_twice and not args.verify and not args.write_chain:
         ap.error("specify --run-twice and/or --write-chain and/or --verify")
+    if args.write_chain and not args.run_twice:
+        ap.error("--write-chain requires --run-twice (refusing to copy run1 into run2)")
 
-    run1 = run_single_clean_k1_bootstrap(repo_root, admit_bin, "run1")
-    run2 = run_single_clean_k1_bootstrap(repo_root, admit_bin, "run2") if args.run_twice else copy.deepcopy(run1)
-    wasm_consumer = run_live_wasm_consumer_admission(repo_root, wrela_bin)
+    run1, checker_receipt_1 = run_single_clean_k1_bootstrap(repo_root, admit_bin, "run1")
+    run2: Optional[Dict[str, Any]] = None
+    checker_receipt_2: Optional[Dict[str, Any]] = None
+    if args.run_twice:
+        run2, checker_receipt_2 = run_single_clean_k1_bootstrap(repo_root, admit_bin, "run2")
+    wasm_consumer, consumer_receipt = run_live_wasm_consumer_admission(repo_root, wrela_bin)
 
-    doc, negatives = build_bootstrap_document(repo_root, admit_bin, wrela_bin, run1, run2, wasm_consumer)
+    doc, negatives = build_bootstrap_document(
+        repo_root,
+        admit_bin,
+        wrela_bin,
+        run1,
+        checker_receipt_1,
+        run2,
+        checker_receipt_2,
+        wasm_consumer,
+        consumer_receipt,
+    )
 
     if args.write_chain:
         args.chain_out.parent.mkdir(parents=True, exist_ok=True)
@@ -1329,8 +1602,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "checker_receipt_id": run1["receipt_id"],
         "run1_cold_wall_s": run1["total_cold_wall_seconds"],
         "run1_peak_rss_mib": run1["peak_rss_mib"],
-        "run2_cold_wall_s": run2["total_cold_wall_seconds"],
-        "run2_peak_rss_mib": run2["peak_rss_mib"],
+        "run2_cold_wall_s": run2["total_cold_wall_seconds"] if run2 else None,
+        "run2_peak_rss_mib": run2["peak_rss_mib"] if run2 else None,
         "wasm_receipt_id": wasm_consumer["receipt_id"],
         "wasm_target_cone_id": wasm_consumer["target_cone_id"],
         "wasm_target_modules": wasm_consumer["target_modules"],
@@ -1340,10 +1613,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.as_json:
         print(json.dumps(summary, indent=2))
     else:
+        r2_str = (
+            f"{run2['total_cold_wall_seconds']}s/{run2['peak_rss_mib']}MiB"
+            if run2 is not None
+            else "skipped"
+        )
         print(
             f"bootstrap_provenance [PASS] | K1={run1['checker_bin_digest'][:12]} ({run1['executable_words']} words) | "
             f"run1={run1['total_cold_wall_seconds']}s/{run1['peak_rss_mib']}MiB | "
-            f"run2={run2['total_cold_wall_seconds']}s/{run2['peak_rss_mib']}MiB | "
+            f"run2={r2_str} | "
             f"wasm_cone={wasm_consumer['target_cone_id'][:12]} | negatives=5/5"
         )
     return 0
