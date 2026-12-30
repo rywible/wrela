@@ -567,8 +567,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** port declarations, typed obligation descriptors, controlled-English and wire examples.
 
-- [ ] Bind direction, predicate, scope, quantification, trigger, failure model, temporal basis and observation projection. Derive requirement IDs from meaning, not human labels or deployed provider names. Keep a source map and explicit external versus required-supplier distinction.
-- [ ] **Live:** represent buyer authentication, storage flush, receiver deduplication and tick advancement. Mutate scope, correlation key and deadline inclusivity independently; verify different obligations. Reject a claim that assumes its own success, unreachable input domain or non-vacuity. Preserve unrelated identities.
+- [x] Bind direction, predicate, scope, quantification, trigger, failure model, temporal basis and observation projection. Derive requirement IDs from meaning, not human labels or deployed provider names. Keep a source map and explicit external versus required-supplier distinction.
+- [x] **Live:** represent buyer authentication, storage flush, receiver deduplication and tick advancement. Mutate scope, correlation key and deadline inclusivity independently; verify different obligations. Reject a claim that assumes its own success, unreachable input domain or non-vacuity. Preserve unrelated identities.
 
 ### AU-A2 · Prove supplier discharge and compute residuals
 
