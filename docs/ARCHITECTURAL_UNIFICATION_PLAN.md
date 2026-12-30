@@ -611,8 +611,8 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-I1. **Owners:** command profile, isolated loopback receiver, time and failure scenarios.
 
-- [ ] Bind command validity to the authoritative receiver's epoch, request, sequence and capability. Define deadline inclusivity, permissible skew, stale suppression and safe response. Require fresh evidence after clock discontinuity. If a device cannot enforce a required check, report the open assumption or refuse that binding.
-- [ ] **Live:** send admitted commands through the actual adapter to the receiver at the deadline, just after it, with stalled or regressing clocks, lost ACK, restart and delayed duplicate. Verify expiry at receipt, not only at enqueue. Record receiver calls, decisions and time overhead; do not claim physical device timing.
+- [x] Bind command validity to the authoritative receiver's epoch, request, sequence and capability. Define deadline inclusivity, permissible skew, stale suppression and safe response. Require fresh evidence after clock discontinuity. If a device cannot enforce a required check, report the open assumption or refuse that binding.
+- [x] **Live:** send admitted commands through the actual adapter to the receiver at the deadline, just after it, with stalled or regressing clocks, lost ACK, restart and delayed duplicate. Verify expiry at receipt, not only at enqueue. Record receiver calls, decisions and time overhead; do not claim physical device timing.
 
 ## Track H — lifetime refinement and replacement
 
