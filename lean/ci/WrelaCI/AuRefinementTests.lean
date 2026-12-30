@@ -110,6 +110,7 @@ theorem g4_refines_iff_refinementJudgment
         env_discipline  := fun _ _ _ _ => True.intro
         frame_law       := fun h => by cases h
         stutter_law     := fun h => by cases h
+        stutter_discipline := fun _ _ _ _ h => h
         cost_law        := fun h => by cases h
         recovery_law    := fun h => by cases h }
     rw [ObsMap.id_mapOutcome, ObsMap.id_projectEffs]
@@ -153,6 +154,7 @@ theorem g4_stutterRefines_to_refinementJudgment
   stutter_law     := fun _ =>
     WFStutter.ofRankFn lt rank hs.wf
       (fun sc sa sc' hr hcInv hsInv hsil => Or.inl (hs.silent_sim sc sa sc' hr hcInv hsInv hsil))
+  stutter_discipline := fun h => by cases h
   cost_law        := fun h => by cases h
   recovery_law    := fun h => by cases h
 
@@ -245,6 +247,7 @@ theorem g4_crashRecoveryRefines_iff_refinementJudgment
         env_discipline  := fun _ _ _ _ => True.intro
         frame_law       := fun h => by cases h
         stutter_law     := fun h => by cases h
+        stutter_discipline := fun _ _ _ _ h => h
         cost_law        := fun h => by cases h
         recovery_law    := fun _ =>
           { durable_agree          := hcr.durable_agree
@@ -624,6 +627,7 @@ theorem pos_seats_step1_rep_to_alg :
       frame_law := ?_
       stutter_law := fun _ => WFStutter.ofRankFn (· < ·) (fun s => s.dirtyScrub) Nat.lt_wfRel.wf
         (fun sc sm sc' hr _ _ ⟨hpos, hs'⟩ => by subst hs'; exact Or.inl ⟨hr, by dsimp only; omega⟩)
+      stutter_discipline := fun h => by cases h
       cost_law := fun _ _ _ _ _ _ _ _ _ _ _ => by show 64 ≤ 16 + 48; omega
       recovery_law := fun _ =>
         { durable_agree := fun _ _ ⟨he, _⟩ _ _ => ⟨he, rfl⟩
@@ -668,6 +672,7 @@ theorem pos_seats_step2_alg_to_spec :
       env_discipline := fun _ _ _ _ => trivial
       frame_law := ?_
       stutter_law := fun _ => WFStutter.ofNoSilent (fun _ _ h => h)
+      stutter_discipline := fun h => by cases h
       cost_law := fun _ _ _ _ _ _ _ _ _ _ _ => by show 16 ≤ 0 + 16; omega
       recovery_law := fun _ =>
         { durable_agree := fun _ _ ⟨he, _⟩ _ _ => ⟨he, rfl⟩
@@ -964,6 +969,7 @@ theorem pos_runningSum_step1_rep_to_alg :
       frame_law := ?_
       stutter_law := fun _ => WFStutter.ofRankFn (· < ·) (fun s => s.pendingFlush) Nat.lt_wfRel.wf
         (fun sc sm sc' hr _ _ ⟨hpos, hs'⟩ => by subst hs'; exact Or.inl ⟨hr, by dsimp only; omega⟩)
+      stutter_discipline := fun h => by cases h
       cost_law := fun _ _ _ _ _ _ _ _ _ _ _ => by show 10 ≤ 2 + 8; omega
       recovery_law := fun _ =>
         { durable_agree := fun sc sm hr _ hmInv => ⟨by dsimp only [runningSumRepLayer, runningSumAlgLayer]; rw [hmInv]; exact sumFin8_congr hr, rfl⟩
@@ -1020,6 +1026,7 @@ theorem pos_runningSum_step2_alg_to_spec :
       env_discipline := fun h => by cases h
       frame_law := ?_
       stutter_law := fun _ => WFStutter.ofNoSilent (fun _ _ h => h)
+      stutter_discipline := fun h => by cases h
       cost_law := fun _ _ _ _ _ _ _ _ _ _ _ => by show 2 ≤ 0 + 2; omega
       recovery_law := fun _ =>
         { durable_agree := fun sm sa hr hmInv _ => ⟨by dsimp only [runningSumAlgLayer, runningSumSpecLayer]; rw [hmInv]; exact sumFin8_congr hr, rfl⟩
@@ -1109,6 +1116,7 @@ theorem pos_partial_discharge_residual_preserved :
            fun env hist sc sm req sc' out effs _ hR hcInv hmInv hmDom hstep =>
              (hj.frame_law hfr).2 env hist sc sm req sc' out effs hmDom hR hcInv hmInv hmDom hstep⟩
         stutter_law     := hj.stutter_law
+        stutter_discipline := hj.stutter_discipline
         cost_law        := fun hco env hist sc sm req _ hR hcInv hmInv hmDom =>
           hj.cost_law hco env hist sc sm req hmDom hR hcInv hmInv hmDom
         recovery_law    := hj.recovery_law }
@@ -1116,6 +1124,157 @@ theorem pos_partial_discharge_residual_preserved :
     fun _ _ _ hlo hhi => ⟨hlo, hhi⟩
   exact TotalRefinementJudgment.comp false (fun h => by cases h) hadm
     hdisch hstep1Lower pos_runningSum_step2_alg_to_spec
+
+/-- Positive test where `EnvDischarges` genuinely depends on projected history
+    `piSum1.projectEffs hist` (both history length bound and projected `.accUpdated`
+    value invariants derived from concrete `.slotWrite` history plus projected residual). -/
+def sumEnvHistRep : EnvAssumption Unit SumRepEvent SumReq where
+  name       := "rep_hist_len_and_nonneg_writes"
+  pred       := fun _ hist req =>
+    (-1000 : Int) ≤ req.delta ∧
+    hist.length ≤ 10 ∧
+    ∀ idx v, SumRepEvent.slotWrite idx v ∈ hist → 0 ≤ v
+  admissible := ⟨(), ⟨0, 1⟩, by decide, by decide, fun _ _ h => by cases h⟩
+
+def sumEnvHistRem : EnvAssumption Unit SumAlgEvent SumReq where
+  name       := "alg_hist_upper_bound_residual"
+  pred       := fun _ histM req =>
+    req.delta ≤ 1000 ∧
+    ∀ k v, SumAlgEvent.accUpdated k v ∈ histM → v ≤ 10000
+  admissible := ⟨(), ⟨0, 1⟩, by decide, fun _ _ h => by cases h⟩
+
+def sumEnvHistAlg : EnvAssumption Unit SumAlgEvent SumReq where
+  name       := "alg_projected_hist_contract"
+  pred       := fun _ histM req =>
+    boundedDeltaPred req ∧
+    histM.length ≤ 10 ∧
+    ∀ k v, SumAlgEvent.accUpdated k v ∈ histM → 0 ≤ v ∧ v ≤ 10000
+  admissible := ⟨(), ⟨0, 1⟩, ⟨by decide, by decide⟩, by decide, fun _ _ h => by cases h⟩
+
+private theorem piSum1_proj_len_le (hist : List SumRepEvent) :
+    (piSum1.effProj.projectTrace hist).length ≤ hist.length := by
+  induction hist with
+  | nil => exact Nat.le_refl 0
+  | cons e rest ih =>
+    dsimp only [EventProj.projectTrace, List.filterMap_cons]
+    cases piSum1.effProj.project e with
+    | none => exact Nat.le_trans ih (Nat.le_succ _)
+    | some _ => exact Nat.succ_le_succ ih
+
+private theorem piSum1_proj_accUpdated_mem {hist : List SumRepEvent} {k : Fin 8} {v : Int}
+    (hmem : SumAlgEvent.accUpdated k v ∈ piSum1.effProj.projectTrace hist) :
+    SumRepEvent.slotWrite k.val v ∈ hist := by
+  induction hist with
+  | nil => cases hmem
+  | cons e rest ih =>
+    dsimp only [EventProj.projectTrace, List.filterMap_cons] at hmem
+    cases e with
+    | slotRead _ => exact List.mem_cons_of_mem _ (ih hmem)
+    | repAudit =>
+      rcases List.mem_cons.mp hmem with h | h
+      · cases h
+      · exact List.mem_cons_of_mem _ (ih h)
+    | slotWrite idx val =>
+      by_cases hlt : idx < 8
+      · simp only [piSum1, hlt, ↓reduceDIte, List.mem_cons] at hmem
+        rcases hmem with h | h
+        · cases h; exact List.mem_cons_self ..
+        · exact List.mem_cons_of_mem _ (ih h)
+      · simp only [piSum1, hlt, ↓reduceDIte] at hmem
+        exact List.mem_cons_of_mem _ (ih hmem)
+
+theorem pos_history_dependent_env_discharge :
+    let hadm : ∃ env req, sumEnvHistRep.pred env [] req ∧ sumEnvHistRem.pred env [] req :=
+      ⟨(), ⟨0, 1⟩, ⟨by decide, by decide, fun _ _ h => by cases h⟩, ⟨by decide, fun _ _ h => by cases h⟩⟩
+    EnvDischarges sumEnvHistRep piSum1.effProj sumEnvHistRem sumEnvHistAlg ∧
+    TotalRefinementJudgment
+      (ContractProfile.compose runningSumProfile runningSumProfile false)
+      (WrelaCore.Refinement.relCompInv runningSumAlgLayer.contract.inv sumRel12 sumRel23)
+      (piSum1.comp piSum2)
+      (EnvAssumption.compose sumEnvHistRep piSum1.effProj sumEnvHistRem hadm)
+      runningSumRepLayer runningSumSpecLayer
+      (sumBridge12.comp sumBridge23) := by
+  intro hadm
+  have hdisch : EnvDischarges sumEnvHistRep piSum1.effProj sumEnvHistRem sumEnvHistAlg := by
+    intro _ hist req ⟨hlo, hlen, hnonneg⟩ ⟨hhi, hupper⟩
+    refine ⟨⟨hlo, hhi⟩, Nat.le_trans (piSum1_proj_len_le hist) hlen, ?_⟩
+    intro k v hmem
+    exact ⟨hnonneg k.val v (piSum1_proj_accUpdated_mem hmem), hupper k v hmem⟩
+  have hstep1 : TotalRefinementJudgment runningSumProfile sumRel12 piSum1 sumEnvHistRep
+      runningSumRepLayer runningSumAlgLayer sumBridge12 := by
+    refine ⟨sumRep_wf, ?_⟩
+    have hj := pos_runningSum_step1_rep_to_alg.2
+    exact
+      { init_sim           := hj.init_sim
+        dom_preserve       := fun _ _ _ _ _ _ _ _ _ _ hd => hd
+        accept_preserve    := fun _ _ _ _ _ _ _ _ _ _ _ => Iff.rfl
+        step_sim           := fun h1 h2 env hist sc sm req sc' out effs _ hR hcInv hmInv hmDom hstep =>
+          hj.step_sim h1 h2 env hist sc sm req sc' out effs hmDom hR hcInv hmInv hmDom hstep
+        env_discipline     := fun h => by cases h
+        frame_law          := fun hfr =>
+          ⟨(hj.frame_law hfr).1,
+           fun env hist sc sm req sc' out effs _ hR hcInv hmInv hmDom hstep =>
+             (hj.frame_law hfr).2 env hist sc sm req sc' out effs hmDom hR hcInv hmInv hmDom hstep⟩
+        stutter_law        := hj.stutter_law
+        stutter_discipline := hj.stutter_discipline
+        cost_law           := fun hco env hist sc sm req _ hR hcInv hmInv hmDom =>
+          hj.cost_law hco env hist sc sm req hmDom hR hcInv hmInv hmDom
+        recovery_law       := hj.recovery_law }
+  have hstep2 : TotalRefinementJudgment runningSumProfile sumRel23 piSum2 sumEnvHistAlg
+      runningSumAlgLayer runningSumSpecLayer sumBridge23 := by
+    refine ⟨sumAlg_wf, ?_⟩
+    have hj := pos_runningSum_step2_alg_to_spec.2
+    exact
+      { init_sim           := hj.init_sim
+        dom_preserve       := fun _ _ _ _ _ _ _ _ _ _ hd => hd
+        accept_preserve    := fun _ _ _ _ _ _ _ _ _ _ _ => Iff.rfl
+        step_sim           := fun h1 h2 env hist sm sa req sm' out effs hA hR hmInv hsInv hsDom hstep =>
+          hj.step_sim h1 h2 env hist sm sa req sm' out effs hA.1 hR hmInv hsInv hsDom hstep
+        env_discipline     := fun h => by cases h
+        frame_law          := fun hfr =>
+          ⟨(hj.frame_law hfr).1,
+           fun env hist sm sa req sm' out effs hA hR hmInv hsInv hsDom hstep =>
+             (hj.frame_law hfr).2 env hist sm sa req sm' out effs hA.1 hR hmInv hsInv hsDom hstep⟩
+        stutter_law        := hj.stutter_law
+        stutter_discipline := hj.stutter_discipline
+        cost_law           := fun hco env hist sm sa req hA hR hmInv hsInv hsDom =>
+          hj.cost_law hco env hist sm sa req hA.1 hR hmInv hsInv hsDom
+        recovery_law       := hj.recovery_law }
+  exact ⟨hdisch, TotalRefinementJudgment.comp false (fun h => by cases h) hadm hdisch hstep1 hstep2⟩
+
+/-- Mixed hidden-work profile composition (`p1.hasHiddenWork = true`, `p2.hasHiddenWork = false`):
+    verifies `ContractProfile.compose` preserves `hasHiddenWork = true` and uses
+    `h2.stutter_discipline` to compose `WFStutter` across the 3-step Seats chain! -/
+theorem pos_mixed_hidden_work_composition :
+    let p2NoHidden : ContractProfile := { seatsProfile with hasHiddenWork := false }
+    ContractProfile.compose seatsProfile p2NoHidden true = seatsProfile ∧
+    TotalRefinementJudgment seatsProfile
+      (WrelaCore.Refinement.relCompInv seatsAlgLayer.contract.inv seatsRel12 seatsRel23)
+      (piSeats1.comp piSeats2)
+      (EnvAssumption.trivial () ())
+      seatsRepLayer seatsSpecLayer
+      (seatsBridge12.comp seatsBridge23) := by
+  intro p2NoHidden
+  have hprof : ContractProfile.compose seatsProfile p2NoHidden true = seatsProfile := rfl
+  have hstep2NoHidden : TotalRefinementJudgment p2NoHidden seatsRel23 piSeats2
+      (EnvAssumption.trivial () ()) seatsAlgLayer seatsSpecLayer seatsBridge23 := by
+    refine ⟨seatsAlg_wf, ?_⟩
+    have hj := pos_seats_step2_alg_to_spec.2
+    exact
+      { init_sim           := hj.init_sim
+        dom_preserve       := hj.dom_preserve
+        accept_preserve    := hj.accept_preserve
+        step_sim           := hj.step_sim
+        env_discipline     := hj.env_discipline
+        frame_law          := hj.frame_law
+        stutter_law        := fun h => by cases h
+        stutter_discipline := fun _ _ _ _ h => h
+        cost_law           := hj.cost_law
+        recovery_law       := hj.recovery_law }
+  refine ⟨hprof, ?_⟩
+  rw [← hprof]
+  exact TotalRefinementJudgment.compDischarged (fun _ _ _ _ => trivial)
+    pos_seats_step1_rep_to_alg hstep2NoHidden
 
 /-! ============================================================================
     SECTION 4: Concrete Machine-Checked Negative Counterexamples (`¬ RefinementJudgment ...`)
@@ -1125,35 +1284,42 @@ def narrowedDomainSumLayer :
     LayerSystem sumCostUnit Nat SumRepState SumReq Int SumErr SumRepEvent (Fin 8 → Int) (List Int) Int Unit :=
   { runningSumRepLayer with contract := { runningSumRepLayer.contract with dom := fun _ req => 0 ≤ req.delta ∧ req.delta ≤ 100 } }
 
-/-- Negative #1: narrowed domain (`delta = 500` excluded) strictly refutes `RefinementJudgment`. -/
-theorem neg_narrowed_domain :
-    ¬ RefinementJudgment runningSumProfile sumRelDirect (piSum1.comp piSum2) sumEnvRep
-        narrowedDomainSumLayer runningSumSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat sumCostUnit) 10) := by
+/-- Negative #1: narrowed domain (`delta = 500` excluded) strictly refutes `RefinementJudgment` for EVERY `R`, `b`. -/
+theorem neg_narrowed_domain
+    (R : SumRepState → SumSpecState → Prop)
+    (b : CostBridge narrowedDomainSumLayer.costAlg runningSumSpecLayer.costAlg) :
+    ¬ RefinementJudgment runningSumProfile R (piSum1.comp piSum2) sumEnvRep
+        narrowedDomainSumLayer runningSumSpecLayer b := by
+  intro hj
   let sc0 : SumRepState := { slots := initSlots8, pendingFlush := 0 }
-  let sa0 : SumSpecState := { totals := fun _ => 0 }
+  obtain ⟨sa0, _, hR⟩ := hj.init_sim rfl sc0 ⟨rfl, rfl⟩
   let req : SumReq := ⟨0, 500⟩
-  exact RefinementJudgment.refute_narrowed_domain
-    (env := ()) (hist := []) (sc := sc0) (sa := sa0) (i := req)
-    ⟨by decide, by decide⟩ (fun k => initSlots8_getD k) rfl trivial ⟨by decide, by decide⟩
-    (fun ⟨_, hle⟩ => by dsimp only [req] at hle; omega)
+  have hA : sumEnvRep.pred () [] req := ⟨by decide, by decide⟩
+  have hcInv : narrowedDomainSumLayer.contract.inv sc0 := rfl
+  have hsDom : runningSumSpecLayer.contract.dom sa0 req := ⟨by decide, by decide⟩
+  have hnotDom : ¬ narrowedDomainSumLayer.contract.dom sc0 req :=
+    fun ⟨_, hle⟩ => by dsimp only [req] at hle; omega
+  exact RefinementJudgment.refute_narrowed_domain hA hR hcInv trivial hsDom hnotDom hj
 
 def inventedRejectSeatsLayer :
     LayerSystem seatCostUnit Nat SeatRepState Unit (Fin 64) SeatErr SeatRepEvent Nat (BitVec 64 × Nat) Nat Unit :=
   { seatsRepLayer with
     contract := { seatsRepLayer.contract with accept := fun _ _ => False, step := fun s _ s' out effs => s' = s ∧ out = .reject .full ∧ effs = [] } }
 
-/-- Negative #2: invented rejection (violating two-sided acceptance) strictly refutes `RefinementJudgment`. -/
-theorem neg_invented_rejection :
-    ¬ RefinementJudgment seatsProfile seatsRelDirect (piSeats1.comp piSeats2)
+/-- Negative #2: invented rejection (violating two-sided acceptance) strictly refutes `RefinementJudgment` for EVERY `R`, `b`. -/
+theorem neg_invented_rejection
+    (R : SeatRepState → SeatSpecState → Prop)
+    (b : CostBridge inventedRejectSeatsLayer.costAlg seatsSpecLayer.costAlg) :
+    ¬ RefinementJudgment seatsProfile R (piSeats1.comp piSeats2)
         (EnvAssumption.trivial () ())
-        inventedRejectSeatsLayer seatsSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat seatCostUnit) 64) := by
+        inventedRejectSeatsLayer seatsSpecLayer b := by
+  intro hj
   let sc0 : SeatRepState := { mask := 0#64, epoch := 0, dirtyScrub := 0, scanHint := 0 }
-  let sa0 : SeatSpecState := { taken := fun _ => false, epoch := 0 }
+  obtain ⟨sa0, hinitA, hR⟩ := hj.init_sim rfl sc0 ⟨rfl, rfl, rfl, rfl⟩
+  have hsAcc : seatsSpecLayer.contract.accept sa0 () := ⟨⟨0, by decide⟩, hinitA.1 ⟨0, by decide⟩⟩
+  have hnotAcc : ¬ inventedRejectSeatsLayer.contract.accept sc0 () := fun h => h
   exact RefinementJudgment.refute_invented_rejection
-    (env := ()) (hist := []) (sc := sc0) (sa := sa0) (i := ())
-    True.intro ⟨rfl, fun k => by simp [sc0, sa0]⟩ trivial trivial trivial ⟨⟨0, by decide⟩, rfl⟩ (fun h => h)
+    (env := ()) (hist := []) True.intro hR trivial trivial trivial hsAcc hnotAcc hj
 
 def lostEventSeatsLayer :
     LayerSystem seatCostUnit Nat SeatRepState Unit (Fin 64) SeatErr SeatRepEvent Nat (BitVec 64 × Nat) Nat Unit :=
@@ -1165,18 +1331,24 @@ def lostEventSeatsLayer :
           | some k => s' = { mask := setSeatBit s.mask k, epoch := s.epoch, dirtyScrub := 0, scanHint := k.val } ∧ out = .ok k ∧ effs = [.scanStep]
           | none   => s' = s ∧ out = .reject .full ∧ effs = [] } }
 
-/-- Negative #3: lost visible event (dropping `.bitSet k` / `.reserved k`) strictly refutes `RefinementJudgment`. -/
-theorem neg_lost_visible_event :
-    ¬ RefinementJudgment seatsProfile seatsRelDirect (piSeats1.comp piSeats2)
+/-- Negative #3: lost visible event (dropping `.bitSet k` / `.reserved k`) strictly refutes `RefinementJudgment` for EVERY `R`, `b`. -/
+theorem neg_lost_visible_event
+    (R : SeatRepState → SeatSpecState → Prop)
+    (b : CostBridge lostEventSeatsLayer.costAlg seatsSpecLayer.costAlg) :
+    ¬ RefinementJudgment seatsProfile R (piSeats1.comp piSeats2)
         (EnvAssumption.trivial () ())
-        lostEventSeatsLayer seatsSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat seatCostUnit) 64) := by
+        lostEventSeatsLayer seatsSpecLayer b := by
+  intro hj
   let sc0 : SeatRepState := { mask := 0#64, epoch := 0, dirtyScrub := 0, scanHint := 0 }
-  let sa0 : SeatSpecState := { taken := fun _ => false, epoch := 0 }
+  obtain ⟨sa0, hinitA, hR⟩ := hj.init_sim rfl sc0 ⟨rfl, rfl, rfl, rfl⟩
   let k0 : Fin 64 := ⟨0, by decide⟩
   let sc1 : SeatRepState := { mask := setSeatBit 0#64 k0, epoch := 0, dirtyScrub := 0, scanHint := 0 }
   have hlfC : leastFree (seatRepLookup sc0) = some k0 := by decide
-  have hlfA : leastFree (seatSpecLookup sa0) = some k0 := rfl
+  have hlfA : leastFree (seatSpecLookup sa0) = some k0 := by
+    have hcongr : leastFree (seatSpecLookup sa0) = leastFree (fun _ => false) :=
+      leastFree_congr (fun k hk => by simp only [seatSpecLookup, hk, ↓reduceDIte]; exact hinitA.1 ⟨k, hk⟩)
+    rw [hcongr]
+    rfl
   have hstep : lostEventSeatsLayer.contract.step sc0 () sc1 (.ok k0) [.scanStep] := by
     dsimp only [lostEventSeatsLayer, seatsRepLayer]; rw [hlfC]; exact ⟨rfl, rfl, rfl⟩
   have hnoMatch : ∀ sa', ¬ seatsSpecLayer.contract.step sa0 () sa'
@@ -1188,28 +1360,59 @@ theorem neg_lost_visible_event :
     simp [ObsMap.projectEffs, ObsMap.comp, EventProj.projectTrace, EventProj.comp, piSeats1, piSeats2] at heff
   exact RefinementJudgment.refute_lost_visible_event
     (env := ()) (hist := [])
-    True.intro ⟨rfl, fun k => by simp [sc0, sa0]⟩ trivial trivial trivial hstep hnoMatch
+    True.intro hR trivial trivial trivial hstep hnoMatch hj
 
 def nonTerminatingStutterSeatsLayer :
     LayerSystem seatCostUnit Nat SeatRepState Unit (Fin 64) SeatErr SeatRepEvent Nat (BitVec 64 × Nat) Nat Unit :=
   { seatsRepLayer with silent := fun sc sc' => sc' = sc, silent_inv := fun _ _ _ _ => trivial }
 
-/-- Negative #4: hidden nontermination / infinite internal stutter strictly refutes `RefinementJudgment`. -/
-theorem neg_hidden_nontermination :
-    ¬ RefinementJudgment seatsProfile seatsRelDirect (piSeats1.comp piSeats2)
-        (EnvAssumption.trivial () ())
-        nonTerminatingStutterSeatsLayer seatsSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat seatCostUnit) 64) := by
+/-- Negative #4: hidden nontermination / infinite internal stutter strictly refutes `RefinementJudgment`
+    for EVERY `ContractProfile` (`hasHiddenWork = true` AND `false`), `R`, `π`, `A`, and `b`. -/
+theorem neg_hidden_nontermination
+    (profile : ContractProfile)
+    (R : SeatRepState → SeatSpecState → Prop)
+    (π : ObsMap (Fin 64) SeatErr SeatRepEvent (Fin 64) SeatErr SeatVisEvent)
+    (A : EnvAssumption Unit SeatRepEvent Unit)
+    (b : CostBridge nonTerminatingStutterSeatsLayer.costAlg seatsSpecLayer.costAlg) :
+    ¬ RefinementJudgment profile R π A nonTerminatingStutterSeatsLayer seatsSpecLayer b := by
+  intro hj
   let sc0 : SeatRepState := { mask := 0#64, epoch := 0, dirtyScrub := 0, scanHint := 0 }
-  let sa0 : SeatSpecState := { taken := fun _ => false, epoch := 0 }
-  have hR : seatsRelDirect sc0 sa0 := ⟨rfl, fun k => by simp [sc0, sa0]⟩
+  obtain ⟨sa0, _, hR⟩ := hj.init_sim rfl sc0 ⟨rfl, rfl, rfl, rfl⟩
   exact RefinementJudgment.refute_hidden_nontermination
-    rfl (fun _ _ h => h) trivial (fun _ => sc0) hR trivial (fun _ => rfl)
+    (fun _ _ h => h) trivial (fun _ => sc0) hR trivial (fun _ => rfl) hj
 
 /-- Negative #5: raw cross-ISA cost bridging (`rv64_4axis` vs `wasm_5axis`) is uninhabited. -/
 theorem neg_cross_isa_cost_unit :
     ¬ Nonempty (CostBridge (CostAlgebra.nat ⟨"rv64_4axis"⟩) (CostAlgebra.nat ⟨"wasm_5axis"⟩)) := by
   rintro ⟨b⟩; exact CostBridge.cross_unit_impossible (by decide) b
+
+/-- Negative #5b: zero-collapse cheat (`translate := fun _ => 0`) cannot instantiate `CostBridge`. -/
+theorem neg_cost_bridge_zero_collapse (u : CostUnit) :
+    ¬ ∃ b : CostBridge (CostAlgebra.nat u) (CostAlgebra.nat u), b.translate = fun _ => 0 := by
+  rintro ⟨b, htr⟩
+  have hle : (CostAlgebra.nat u).le (b.translate 1) (b.translate 0) := by rw [htr]; exact Nat.le_refl 0
+  have hbad : (1 : Nat) ≤ 0 := b.trans_reflect 1 0 hle
+  omega
+
+def costAlg2Axis (u : CostUnit) : CostAlgebra u (Nat × Nat) where
+  zero         := (0, 0)
+  add          := fun a b => (a.1 + b.1, a.2 + b.2)
+  le           := fun a b => a.1 ≤ b.1 ∧ a.2 ≤ b.2
+  le_refl      := fun a => ⟨Nat.le_refl a.1, Nat.le_refl a.2⟩
+  le_trans     := fun _ _ _ h1 h2 => ⟨Nat.le_trans h1.1 h2.1, Nat.le_trans h1.2 h2.2⟩
+  zero_add     := fun ⟨_, _⟩ => by simp
+  add_zero     := fun ⟨_, _⟩ => by simp
+  add_assoc    := fun ⟨_, _⟩ ⟨_, _⟩ ⟨_, _⟩ => by simp [Nat.add_assoc]
+  add_mono     := fun _ _ _ _ h1 h2 => ⟨Nat.add_le_add h1.1 h2.1, Nat.add_le_add h1.2 h2.2⟩
+  le_add_right := fun a b => ⟨Nat.le_add_right a.1 b.1, Nat.le_add_right a.2 b.2⟩
+
+/-- Negative #5c: multi-axis dropping (`translate := Prod.fst` on `Nat × Nat`) cannot instantiate `CostBridge`. -/
+theorem neg_cost_bridge_axis_drop (u : CostUnit) :
+    ¬ ∃ b : CostBridge (costAlg2Axis u) (CostAlgebra.nat u), b.translate = Prod.fst := by
+  rintro ⟨b, htr⟩
+  have hle : (CostAlgebra.nat u).le (b.translate (0, 1)) (b.translate (0, 0)) := by rw [htr]; exact Nat.le_refl 0
+  have hbad : (1 : Nat) ≤ 0 := (b.trans_reflect (0, 1) (0, 0) hle).2
+  omega
 
 /-- Negative #6: contract-derived `deriveLawSet` cannot be weakened by dropping core or
     profile-mandated laws, nor can an unauthorized environment assumption be smuggled. -/
@@ -1296,23 +1499,39 @@ theorem au_r1_sanity_check :
        (EnvAssumption.compose sumEnvLower piSum1.effProj sumEnvUpperRem hadm)
        runningSumRepLayer runningSumSpecLayer
        (sumBridge12.comp sumBridge23)) ∧
-    -- 5. All 4 mandatory + 3 bonus negative counterexamples
-    (¬ RefinementJudgment runningSumProfile sumRelDirect (piSum1.comp piSum2) sumEnvRep
-        narrowedDomainSumLayer runningSumSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat sumCostUnit) 10)) ∧
-    (¬ RefinementJudgment seatsProfile seatsRelDirect (piSeats1.comp piSeats2)
+    -- 4b. History-dependent `EnvDischarges` & mixed `hasHiddenWork` composition
+    (let hadm : ∃ env req, sumEnvHistRep.pred env [] req ∧ sumEnvHistRem.pred env [] req :=
+       ⟨(), ⟨0, 1⟩, ⟨by decide, by decide, fun _ _ h => by cases h⟩, ⟨by decide, fun _ _ h => by cases h⟩⟩
+     EnvDischarges sumEnvHistRep piSum1.effProj sumEnvHistRem sumEnvHistAlg ∧
+     TotalRefinementJudgment
+       (ContractProfile.compose runningSumProfile runningSumProfile false)
+       (WrelaCore.Refinement.relCompInv runningSumAlgLayer.contract.inv sumRel12 sumRel23)
+       (piSum1.comp piSum2)
+       (EnvAssumption.compose sumEnvHistRep piSum1.effProj sumEnvHistRem hadm)
+       runningSumRepLayer runningSumSpecLayer
+       (sumBridge12.comp sumBridge23)) ∧
+    (let p2NoHidden : ContractProfile := { seatsProfile with hasHiddenWork := false }
+     ContractProfile.compose seatsProfile p2NoHidden true = seatsProfile ∧
+     TotalRefinementJudgment seatsProfile
+       (WrelaCore.Refinement.relCompInv seatsAlgLayer.contract.inv seatsRel12 seatsRel23)
+       (piSeats1.comp piSeats2)
+       (EnvAssumption.trivial () ())
+       seatsRepLayer seatsSpecLayer
+       (seatsBridge12.comp seatsBridge23)) ∧
+    -- 5. All 4 mandatory (quantified `∀ R` / `∀ profile`) + cost-bridge & lawset counterexamples
+    (∀ R b, ¬ RefinementJudgment runningSumProfile R (piSum1.comp piSum2) sumEnvRep
+        narrowedDomainSumLayer runningSumSpecLayer b) ∧
+    (∀ R b, ¬ RefinementJudgment seatsProfile R (piSeats1.comp piSeats2)
         (EnvAssumption.trivial () ())
-        inventedRejectSeatsLayer seatsSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat seatCostUnit) 64)) ∧
-    (¬ RefinementJudgment seatsProfile seatsRelDirect (piSeats1.comp piSeats2)
+        inventedRejectSeatsLayer seatsSpecLayer b) ∧
+    (∀ R b, ¬ RefinementJudgment seatsProfile R (piSeats1.comp piSeats2)
         (EnvAssumption.trivial () ())
-        lostEventSeatsLayer seatsSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat seatCostUnit) 64)) ∧
-    (¬ RefinementJudgment seatsProfile seatsRelDirect (piSeats1.comp piSeats2)
-        (EnvAssumption.trivial () ())
-        nonTerminatingStutterSeatsLayer seatsSpecLayer
-        (CostBridge.ofSameAlg (CostAlgebra.nat seatCostUnit) 64)) ∧
+        lostEventSeatsLayer seatsSpecLayer b) ∧
+    (∀ profile R π (A : EnvAssumption Unit SeatRepEvent Unit) b, ¬ RefinementJudgment profile R π A
+        nonTerminatingStutterSeatsLayer seatsSpecLayer b) ∧
     (¬ Nonempty (CostBridge (CostAlgebra.nat ⟨"rv64_4axis"⟩) (CostAlgebra.nat ⟨"wasm_5axis"⟩))) ∧
+    (¬ ∃ b : CostBridge (CostAlgebra.nat seatCostUnit) (CostAlgebra.nat seatCostUnit), b.translate = fun _ => 0) ∧
+    (¬ ∃ b : CostBridge (costAlg2Axis seatCostUnit) (CostAlgebra.nat seatCostUnit), b.translate = Prod.fst) ∧
     ((¬ LawSet.le (deriveLawSet seatsProfile) { deriveLawSet seatsProfile with requireTwoSidedAcc := false }) ∧
      (¬ LawSet.le (deriveLawSet seatsProfile) { deriveLawSet seatsProfile with requireFraming := false }) ∧
      (¬ LawSet.le (deriveLawSet seatsProfile) { deriveLawSet seatsProfile with requireWFStutter := false }) ∧
@@ -1334,11 +1553,15 @@ theorem au_r1_sanity_check :
   , pos_seats_three_step_composed
   , pos_runningSum_three_step_composed
   , pos_partial_discharge_residual_preserved
+  , pos_history_dependent_env_discharge
+  , pos_mixed_hidden_work_composition
   , neg_narrowed_domain
   , neg_invented_rejection
   , neg_lost_visible_event
   , neg_hidden_nontermination
   , neg_cross_isa_cost_unit
+  , neg_cost_bridge_zero_collapse seatCostUnit
+  , neg_cost_bridge_axis_drop seatCostUnit
   , neg_producer_cannot_weaken_lawset
   , neg_smuggled_env_assumption
   ⟩

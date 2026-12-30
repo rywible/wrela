@@ -66,11 +66,16 @@ def ContractProfile.le (p1 p2 : ContractProfile) : Prop :=
 
 /-- Profile induced by composing `C → B` (under `p1`) with `B → S` (under `p2`),
     parameterized by whether the remaining external premise after discharge is
-    unconditionally satisfied (`remUnconditional`). -/
+    unconditionally satisfied (`remUnconditional`).
+    Hidden work (`hasHiddenWork := p1.hasHiddenWork`) tracks `C` directly: when
+    `p1.hasHiddenWork = false`, `h1.stutter_discipline` forbids silent steps on `C`'s
+    invariant states; when `p1.hasHiddenWork = true` and `p2.hasHiddenWork = false`,
+    `h2.stutter_discipline` gives `WFStutter` on `B`'s invariant states so `WFStutter.comp`
+    composes unconditionally. -/
 def ContractProfile.compose (p1 p2 : ContractProfile) (remUnconditional : Bool) :
     ContractProfile where
   hasFraming       := p1.hasFraming && p2.hasFraming
-  hasHiddenWork    := p1.hasHiddenWork && p2.hasHiddenWork
+  hasHiddenWork    := p1.hasHiddenWork
   hasCostBound     := p1.hasCostBound && p2.hasCostBound
   hasEnvAssumption := p1.hasEnvAssumption || !remUnconditional
   hasDurability    := p1.hasDurability && p2.hasDurability
@@ -388,38 +393,42 @@ def nat (u : CostUnit) : CostAlgebra u Nat where
 
 end CostAlgebra
 
-/-- Unit-compatible additive cost bridge with bounded overhead from `algC` to `algA`.
-    The mandatory witness `unitEq : uC = uA` structurally forbids comparing or adding
-    raw costs across incompatible ISA units! -/
+/-- Unit-compatible additive order-reflecting cost bridge with bounded overhead from
+    `algC` to `algA`. The mandatory witness `unitEq : uC = uA` structurally forbids
+    comparing or adding raw costs across incompatible ISA units, and `trans_reflect`
+    structurally blocks vacuous zero-collapse or axis-dropping translations. -/
 structure CostBridge {uC uA : CostUnit} {CostC CostA : Type}
     (algC : CostAlgebra uC CostC) (algA : CostAlgebra uA CostA) where
-  unitEq     : uC = uA
-  translate  : CostC → CostA
-  trans_zero : translate algC.zero = algA.zero
-  trans_add  : ∀ x y, translate (algC.add x y) = algA.add (translate x) (translate y)
-  trans_mono : ∀ x y, algC.le x y → algA.le (translate x) (translate y)
-  overhead   : CostA
+  unitEq        : uC = uA
+  translate     : CostC → CostA
+  trans_zero    : translate algC.zero = algA.zero
+  trans_add     : ∀ x y, translate (algC.add x y) = algA.add (translate x) (translate y)
+  trans_mono    : ∀ x y, algC.le x y → algA.le (translate x) (translate y)
+  trans_reflect : ∀ x y, algA.le (translate x) (translate y) → algC.le x y
+  overhead      : CostA
 
 namespace CostBridge
 
 /-- Zero-overhead identity cost bridge. -/
 def id {u : CostUnit} {Cost : Type} (alg : CostAlgebra u Cost) : CostBridge alg alg where
-  unitEq     := rfl
-  translate  := fun c => c
-  trans_zero := rfl
-  trans_add  := fun _ _ => rfl
-  trans_mono := fun _ _ h => h
-  overhead   := alg.zero
+  unitEq        := rfl
+  translate     := fun c => c
+  trans_zero    := rfl
+  trans_add     := fun _ _ => rfl
+  trans_mono    := fun _ _ h => h
+  trans_reflect := fun _ _ h => h
+  overhead      := alg.zero
 
 /-- Same-algebra cost bridge with explicit additive overhead `ov`. -/
 def ofSameAlg {u : CostUnit} {Cost : Type} (alg : CostAlgebra u Cost) (ov : Cost) :
     CostBridge alg alg where
-  unitEq     := rfl
-  translate  := fun c => c
-  trans_zero := rfl
-  trans_add  := fun _ _ => rfl
-  trans_mono := fun _ _ h => h
-  overhead   := ov
+  unitEq        := rfl
+  translate     := fun c => c
+  trans_zero    := rfl
+  trans_add     := fun _ _ => rfl
+  trans_mono    := fun _ _ h => h
+  trans_reflect := fun _ _ h => h
+  overhead      := ov
 
 /-- Compose two compatible-unit cost bridges, summing overheads in `algA`. -/
 def comp {uC uM uA : CostUnit} {CostC CostM CostA : Type}
@@ -429,12 +438,13 @@ def comp {uC uM uA : CostUnit} {CostC CostM CostA : Type}
     (b1 : CostBridge algC algM)
     (b2 : CostBridge algM algA) :
     CostBridge algC algA where
-  unitEq     := b1.unitEq.trans b2.unitEq
-  translate  := fun c => b2.translate (b1.translate c)
-  trans_zero := by rw [b1.trans_zero, b2.trans_zero]
-  trans_add  := fun x y => by rw [b1.trans_add, b2.trans_add]
-  trans_mono := fun x y h => b2.trans_mono _ _ (b1.trans_mono x y h)
-  overhead   := algA.add b2.overhead (b2.translate b1.overhead)
+  unitEq        := b1.unitEq.trans b2.unitEq
+  translate     := fun c => b2.translate (b1.translate c)
+  trans_zero    := by rw [b1.trans_zero, b2.trans_zero]
+  trans_add     := fun x y => by rw [b1.trans_add, b2.trans_add]
+  trans_mono    := fun x y h => b2.trans_mono _ _ (b1.trans_mono x y h)
+  trans_reflect := fun x y h => b1.trans_reflect x y (b2.trans_reflect _ _ h)
+  overhead      := algA.add b2.overhead (b2.translate b1.overhead)
 
 /-- Raw cross-ISA / cross-unit cost bridging is mathematically impossible whenever `uC ≠ uA`. -/
 theorem cross_unit_impossible {uC uA : CostUnit} {CostC CostA : Type}
@@ -743,6 +753,9 @@ structure RefinementJudgment
   stutter_law :
     (deriveLawSet profile).requireWFStutter = true →
     WFStutter R impl spec
+  stutter_discipline :
+    (deriveLawSet profile).requireWFStutter = false →
+    ∀ sc sc', impl.contract.inv sc → ¬ impl.silent sc sc'
   cost_law :
     (deriveLawSet profile).requireCostBound = true →
     CostBoundLaw R A impl.contract spec.contract impl.costOf spec.costOf costBridge
@@ -826,8 +839,12 @@ theorem refute_lost_visible_event
   obtain ⟨sa', hstepA, _⟩ := hj.step_sim rfl rfl env hist sc sa i sc' outC effsC hA hR hcInv hsInv hsDom hstep
   exact hnoMatch sa' hstepA
 
-/-- Any infinite hidden stutter sequence (when `profile.hasHiddenWork = true` and `spec`
-    has no silent steps) strictly refutes `RefinementJudgment`. -/
+/-- Any infinite hidden stutter sequence (whenever `spec` has no silent steps) strictly
+    refutes `RefinementJudgment` for EVERY `ContractProfile`:
+    - when `profile.hasHiddenWork = true`, `stutter_law` (`WFStutter`) forbids infinite
+      silent chains;
+    - when `profile.hasHiddenWork = false`, `stutter_discipline` forbids any silent step
+      on invariant concrete states. -/
 theorem refute_hidden_nontermination
     {uC uA : CostUnit} {CostC CostA Sc Sa I OC EC EffC OA EA EffA F DC DA Ack Out Env : Type}
     {profile : ContractProfile} {R : Sc → Sa → Prop} {π : ObsMap OC EC EffC OA EA EffA}
@@ -835,14 +852,17 @@ theorem refute_hidden_nontermination
     {impl : LayerSystem uC CostC Sc I OC EC EffC F DC Ack Out}
     {spec : LayerSystem uA CostA Sa I OA EA EffA F DA Ack Out}
     {costBridge : CostBridge impl.costAlg spec.costAlg}
-    (hprof : profile.hasHiddenWork = true)
     (hnoSpec : ∀ sa sa', ¬ spec.silent sa sa')
     {sa : Sa} (hsInv : spec.contract.inv sa)
     (f : Nat → Sc) (h0R : R (f 0) sa) (h0Inv : impl.contract.inv (f 0))
     (hsteps : ∀ k, impl.silent (f k) (f (k + 1))) :
     ¬ RefinementJudgment profile R π A impl spec costBridge := by
   intro hj
-  exact (hj.stutter_law hprof).no_infinite_silent hnoSpec sa hsInv f h0R h0Inv hsteps
+  cases hp : profile.hasHiddenWork with
+  | true =>
+    exact (hj.stutter_law hp).no_infinite_silent hnoSpec sa hsInv f h0R h0Inv hsteps
+  | false =>
+    exact hj.stutter_discipline hp (f 0) (f 1) h0Inv (hsteps 0)
 
 /-- When `profile.hasEnvAssumption = false`, a producer cannot smuggle an unapproved
     environment restriction `A`: any point `(env, hist, i)` rejected by `A` refutes

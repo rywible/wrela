@@ -247,6 +247,7 @@ theorem refl
     (sys : LayerSystem u Cost S I O E Eff F D Ack Out)
     (henv : profile.hasEnvAssumption = false → ∀ env hist i, A.pred env hist i)
     (hframe : profile.hasFraming = true → InputFrameClosed sys.contract sys.frameOf)
+    (hstutter : profile.hasHiddenWork = false → ∀ s s', sys.contract.inv s → ¬ sys.silent s s')
     (hdur : profile.hasDurability = true →
       (∀ s, sys.contract.inv s → sys.durable.crashCut s (sys.durable.durableOf s)) ∧
       (∀ s d, sys.contract.inv s → sys.durable.crashCut s d → sys.contract.inv (sys.durable.recover d)) ∧
@@ -264,6 +265,7 @@ theorem refl
   env_discipline := fun hfalse => henv hfalse
   frame_law := fun hfr => FrameLaw.refl A sys.contract sys.frameOf (hframe hfr)
   stutter_law := fun _ => WFStutter.refl sys
+  stutter_discipline := fun hfalse => hstutter hfalse
   cost_law := fun _ => CostBoundLaw.refl A sys.contract sys.costAlg sys.costOf
   recovery_law := fun hdu =>
     let ⟨hc, hi, hp⟩ := hdur hdu
@@ -279,6 +281,7 @@ theorem refl_functional
   refl {} (EnvAssumption.trivial env0 i0) (LayerSystem.ofContract c)
     (fun _ _ _ _ => trivial)
     (fun h => by cases h)
+    (fun _ _ _ _ h => h)
     (fun h => by cases h)
 
 /-- Flagship general composition theorem (`C → B → S`):
@@ -363,12 +366,19 @@ theorem comp
     exact FrameLaw.comp hdisch (h2.dom_preserve rfl) (h1.frame_law hp1) (h2.frame_law hp2)
   stutter_law := by
     intro hst
-    change (p1.hasHiddenWork && p2.hasHiddenWork) = true at hst
-    have hp1 : p1.hasHiddenWork = true := by
-      cases h : p1.hasHiddenWork <;> simp [h] at hst ⊢
-    have hp2 : p2.hasHiddenWork = true := by
-      cases h : p2.hasHiddenWork <;> simp [hp1, h] at hst ⊢
-    exact WFStutter.comp (h1.stutter_law hp1) (h2.stutter_law hp2)
+    change p1.hasHiddenWork = true at hst
+    have hwf1 : WFStutter R1 impl mid := h1.stutter_law hst
+    have hwf2 : WFStutter R2 mid spec := by
+      cases hp2 : p2.hasHiddenWork with
+      | true => exact h2.stutter_law hp2
+      | false =>
+        exact WFStutter.ofRankFn (· < ·) (fun _ => (0 : Nat)) Nat.lt_wfRel.wf
+          (fun sm _ sm' _ hmInv _ hsil => False.elim (h2.stutter_discipline hp2 sm sm' hmInv hsil))
+    exact WFStutter.comp hwf1 hwf2
+  stutter_discipline := by
+    intro hfalse
+    change p1.hasHiddenWork = false at hfalse
+    exact h1.stutter_discipline hfalse
   cost_law := by
     intro hco
     change (p1.hasCostBound && p2.hasCostBound) = true at hco
@@ -434,6 +444,7 @@ theorem compDischarged
         ⟨fl.1, fun env hist sc sa i sc' outC effsC hA1 =>
           fl.2 env hist sc sa i sc' outC effsC ⟨hA1, trivial⟩⟩
       stutter_law := hcomp.stutter_law
+      stutter_discipline := hcomp.stutter_discipline
       cost_law := fun hco env hist sc sa i hA1 =>
         hcomp.cost_law hco env hist sc sa i ⟨hA1, trivial⟩
       recovery_law := hcomp.recovery_law }
@@ -644,6 +655,7 @@ theorem withFraming
      fun _ _ _ _ _ _ _ _ hA hR hcInv hsInv hsDom hstep =>
        hj.preserves_compatible_frame hspecFrame hcompat hA hR hcInv hsInv hsDom hstep⟩
   stutter_law := hj.stutter_law
+  stutter_discipline := hj.stutter_discipline
   cost_law := hj.cost_law
   recovery_law := hj.recovery_law
 
@@ -701,6 +713,7 @@ theorem refl
     (hwf : WellFormedContract sys.contract)
     (henv : profile.hasEnvAssumption = false → ∀ env hist i, A.pred env hist i)
     (hframe : profile.hasFraming = true → InputFrameClosed sys.contract sys.frameOf)
+    (hstutter : profile.hasHiddenWork = false → ∀ s s', sys.contract.inv s → ¬ sys.silent s s')
     (hdur : profile.hasDurability = true →
       (∀ s, sys.contract.inv s → sys.durable.crashCut s (sys.durable.durableOf s)) ∧
       (∀ s d, sys.contract.inv s → sys.durable.crashCut s d → sys.contract.inv (sys.durable.recover d)) ∧
@@ -708,7 +721,7 @@ theorem refl
         sys.durable.ackOf (sys.durable.recover d) = sys.durable.ackOf s ∧
         sys.durable.outboxOf (sys.durable.recover d) = sys.durable.outboxOf s)) :
     TotalRefinementJudgment profile Eq (ObsMap.id O E Eff) A sys sys (CostBridge.id sys.costAlg) :=
-  ⟨hwf, RefinementJudgment.refl profile A sys henv hframe hdur⟩
+  ⟨hwf, RefinementJudgment.refl profile A sys henv hframe hstutter hdur⟩
 
 /-- General composition of `TotalRefinementJudgment` (automatically extracting
     `InvPreserved mid.contract` from `h2.1.1`). -/

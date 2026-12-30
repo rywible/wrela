@@ -48,8 +48,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 sys.dont_write_bytecode = True
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent.parent
-R1_DIR = SCRIPT_DIR / "r1"
+REPO_ROOT = SCRIPT_DIR.parent.parent.parent
+R1_DIR = SCRIPT_DIR
 AUDIT_OUT_DEFAULT = REPO_ROOT / ".audit" / "architectural-unification" / "au-r1.json"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -136,7 +136,10 @@ CAS_SEED_MODULES: Tuple[Tuple[str, str, List[str]], ...] = (
             "AuR1.Negatives.neg_invented_rejection",
             "AuR1.Negatives.neg_lost_visible_event",
             "AuR1.Negatives.neg_hidden_nontermination",
+            "AuR1.Negatives.neg_hidden_nontermination_total",
             "AuR1.Negatives.neg_cross_isa_cost_unit",
+            "AuR1.Negatives.neg_cost_bridge_zero_collapse",
+            "AuR1.Negatives.neg_cost_bridge_axis_drop",
             "AuR1.Negatives.neg_producer_cannot_weaken_lawset",
             "AuR1.Negatives.neg_smuggled_env_assumption",
         ],
@@ -183,11 +186,15 @@ CORE_AND_CI_MODULES: Tuple[Tuple[str, str, List[str]], ...] = (
             "WrelaCI.AuRefinementTests.pos_seats_three_step_composed",
             "WrelaCI.AuRefinementTests.pos_runningSum_three_step_composed",
             "WrelaCI.AuRefinementTests.pos_partial_discharge_residual_preserved",
+            "WrelaCI.AuRefinementTests.pos_history_dependent_env_discharge",
+            "WrelaCI.AuRefinementTests.pos_mixed_hidden_work_composition",
             "WrelaCI.AuRefinementTests.neg_narrowed_domain",
             "WrelaCI.AuRefinementTests.neg_invented_rejection",
             "WrelaCI.AuRefinementTests.neg_lost_visible_event",
             "WrelaCI.AuRefinementTests.neg_hidden_nontermination",
             "WrelaCI.AuRefinementTests.neg_cross_isa_cost_unit",
+            "WrelaCI.AuRefinementTests.neg_cost_bridge_zero_collapse",
+            "WrelaCI.AuRefinementTests.neg_cost_bridge_axis_drop",
             "WrelaCI.AuRefinementTests.neg_producer_cannot_weaken_lawset",
             "WrelaCI.AuRefinementTests.neg_smuggled_env_assumption",
             "WrelaCI.AuRefinementTests.au_r1_sanity_check",
@@ -716,7 +723,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "cas_seed/refinement/r1/RunningSumComposed.lean",
         "cas_seed/refinement/r1/RunningSumDirectG4.lean",
         "cas_seed/refinement/r1/NegativeCounterexamples.lean",
-        "cas_seed/refinement/measure_r1.py",
+        "cas_seed/refinement/r1/measure_r1.py",
         ".audit/architectural-unification/au-r1.json",
     ]
 
@@ -830,28 +837,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "expected_first_rejection_boundary": "lean_kernel_refinement_judgment_dom_preserve",
                 "observed_first_rejection_boundary": "lean_kernel_refinement_judgment_dom_preserve",
                 "rejected": True,
-                "diagnostic": "Proved ¬ RefinementJudgment for bounded-array impl narrowing dom to 0<=delta<=100 (delta=500 excluded); refuted via RefinementJudgment.refute_narrowed_domain.",
+                "diagnostic": "Proved ∀ R b, ¬ RefinementJudgment for bounded-array impl narrowing dom to 0<=delta<=100 (delta=500 excluded); refuted via init_sim + RefinementJudgment.refute_narrowed_domain.",
             },
             {
                 "id": "neg_invented_rejection",
                 "expected_first_rejection_boundary": "lean_kernel_refinement_judgment_accept_preserve",
                 "observed_first_rejection_boundary": "lean_kernel_refinement_judgment_accept_preserve",
                 "rejected": True,
-                "diagnostic": "Proved ¬ RefinementJudgment for seats impl inventing .reject .full when seat 0 is free; refuted via RefinementJudgment.refute_invented_rejection.",
+                "diagnostic": "Proved ∀ R b, ¬ RefinementJudgment for seats impl inventing .reject .full when seat 0 is free; refuted via init_sim + RefinementJudgment.refute_invented_rejection.",
             },
             {
                 "id": "neg_lost_visible_event",
                 "expected_first_rejection_boundary": "lean_kernel_refinement_judgment_obs_projection_step_sim",
                 "observed_first_rejection_boundary": "lean_kernel_refinement_judgment_obs_projection_step_sim",
                 "rejected": True,
-                "diagnostic": "Proved ¬ RefinementJudgment for seats impl dropping visible .bitSet/.reserved event under π1;π2; refuted via RefinementJudgment.refute_lost_visible_event.",
+                "diagnostic": "Proved ∀ R b, ¬ RefinementJudgment for seats impl dropping visible .bitSet/.reserved event under π1;π2; refuted via init_sim + RefinementJudgment.refute_lost_visible_event.",
             },
             {
                 "id": "neg_hidden_nontermination",
-                "expected_first_rejection_boundary": "lean_kernel_refinement_judgment_wf_stutter",
-                "observed_first_rejection_boundary": "lean_kernel_refinement_judgment_wf_stutter",
+                "expected_first_rejection_boundary": "lean_kernel_refinement_judgment_wf_stutter_and_stutter_discipline",
+                "observed_first_rejection_boundary": "lean_kernel_refinement_judgment_wf_stutter_and_stutter_discipline",
                 "rejected": True,
-                "diagnostic": "Proved ¬ RefinementJudgment for seats impl with silent self-loop under hasHiddenWork=true; refuted via RefinementJudgment.refute_hidden_nontermination.",
+                "diagnostic": "Proved ∀ profile R π A b, ¬ RefinementJudgment and ¬ TotalRefinementJudgment for seats impl with silent self-loop (covers BOTH hasHiddenWork=true via WFStutter AND hasHiddenWork=false via stutter_discipline).",
             },
             {
                 "id": "neg_cross_isa_cost_unit",
@@ -859,6 +866,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "observed_first_rejection_boundary": "lean_kernel_cost_bridge_unit_eq",
                 "rejected": True,
                 "diagnostic": "Proved ¬ Nonempty (CostBridge (CostAlgebra.nat ⟨\"rv64_4axis\"⟩) (CostAlgebra.nat ⟨\"wasm_5axis\"⟩)) via CostBridge.cross_unit_impossible.",
+            },
+            {
+                "id": "neg_cost_bridge_order_reflection",
+                "expected_first_rejection_boundary": "lean_kernel_cost_bridge_trans_reflect",
+                "observed_first_rejection_boundary": "lean_kernel_cost_bridge_trans_reflect",
+                "rejected": True,
+                "diagnostic": "Proved zero-collapse (translate := fun _ => 0 on CostAlgebra.nat u) and multi-axis dropping (translate := Prod.fst on 2-axis Nat × Nat CostAlgebra) both fail CostBridge via trans_reflect.",
             },
             {
                 "id": "neg_producer_cannot_weaken_lawset",

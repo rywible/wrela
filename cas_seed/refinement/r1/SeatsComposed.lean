@@ -42,6 +42,7 @@ theorem seats_step1_rep_to_alg :
       env_discipline := fun _ _ _ _ => trivial
       frame_law := ?_
       stutter_law := ?_
+      stutter_discipline := fun h => by cases h
       cost_law := ?_
       recovery_law := ?_ }
   · intro _ sc ⟨hmask, hepoch, _, _⟩
@@ -124,6 +125,7 @@ theorem seats_step2_alg_to_spec :
       env_discipline := fun _ _ _ _ => trivial
       frame_law := ?_
       stutter_law := ?_
+      stutter_discipline := fun h => by cases h
       cost_law := ?_
       recovery_law := ?_ }
   · intro _ sm ⟨hl, hepoch⟩
