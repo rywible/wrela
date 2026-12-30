@@ -1,0 +1,79 @@
+# AU-R2 Canonical Bounded Two-Key Versioned Register Specification.
+# Two disjoint key owners (`k0`: val0/ver0, `k1`: val1/ver1) with explicit
+# `changes only` disjoint framing, versioned read/write/CAS transitions,
+# value upper bound (`max_val = 1000000`), and conserved `max_val`.
+#
+# Concurrent multi-client linearizability (overlapping clients, contended same-key
+# serialization, disjoint-owner locality, and crash-cut pending obligation
+# preservation) is machine-checked in Tier 0A `WrelaCore.Refinement.Histories`
+# and Tier 0B `WrelaTargets.Domains.Linearizability`.
+
+canonical
+transition bounded_register {
+  state durable val0 : U64 = 0;
+  state durable ver0 : U64 = 0;
+  state durable val1 : U64 = 0;
+  state durable ver1 : U64 = 0;
+  state durable max_val : U64 = 1000000;
+
+  on read_k0() -> Result<U64, U64> {
+    dom true;
+    accept iff true;
+    changes only ;
+    emit reg_read_k0(old(val0), old(ver0));
+    ensure (result == old(val0));
+  }
+
+  on write_k0(new_val : U64) -> Result<U64, U64> {
+    dom (new_val <= max_val);
+    accept iff (ver0 < 1000000);
+    changes only val0, ver0;
+    emit reg_write_k0(next(val0), next(ver0));
+    ensure ((result == next(ver0)) && ((next(val0) == new_val) && (next(ver0) == (old(ver0) + 1))));
+  }
+
+  on cas_k0(expected_ver : U64, new_val : U64) -> Result<U64, U64> {
+    dom (new_val <= max_val);
+    accept iff ((ver0 == expected_ver) && (ver0 < 1000000));
+    changes only val0, ver0;
+    emit reg_cas_k0(next(val0), next(ver0));
+    ensure ((result == next(ver0)) && ((next(val0) == new_val) && (next(ver0) == (old(ver0) + 1))));
+  }
+
+  on read_k1() -> Result<U64, U64> {
+    dom true;
+    accept iff true;
+    changes only ;
+    emit reg_read_k1(old(val1), old(ver1));
+    ensure (result == old(val1));
+  }
+
+  on write_k1(new_val : U64) -> Result<U64, U64> {
+    dom (new_val <= max_val);
+    accept iff (ver1 < 1000000);
+    changes only val1, ver1;
+    emit reg_write_k1(next(val1), next(ver1));
+    ensure ((result == next(ver1)) && ((next(val1) == new_val) && (next(ver1) == (old(ver1) + 1))));
+  }
+
+  on cas_k1(expected_ver : U64, new_val : U64) -> Result<U64, U64> {
+    dom (new_val <= max_val);
+    accept iff ((ver1 == expected_ver) && (ver1 < 1000000));
+    changes only val1, ver1;
+    emit reg_cas_k1(next(val1), next(ver1));
+    ensure ((result == next(ver1)) && ((next(val1) == new_val) && (next(ver1) == (old(ver1) + 1))));
+  }
+
+  invariant ((val0 <= max_val) && ((val1 <= max_val) && ((ver0 <= 1000000) && ((ver1 <= 1000000) && (max_val == 1000000)))));
+  conserve max_val;
+}
+deploy {
+  checker_version 1;
+  target rv64im;
+  budget steps <= 8/1*n + 0*log2(n) + 0*n^2 + 128;
+  max_effects <= 1;
+  max_mem_bytes <= 4096;
+  memory_mode private;
+  constraint audit_tier = "canonical";
+  constraint concurrency_witness = "WrelaTargets.Domains.Linearizability";
+}
