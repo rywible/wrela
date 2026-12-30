@@ -6,9 +6,9 @@
   "owner": "refinement_coupling_owner",
   "status": "passed",
   "base_sha": "eb1c825d057d009bc69780f9bc57463c7663bd6858d8946806b3151790d5cf98",
-  "candidate_sha": "f82d59ea99621d56da88d6293952c3c8e9db52af49139b6df444cdb67c14a20f",
+  "candidate_sha": "e5257c59e7b2a7044648cf0c39fa249af2764f9fd815b6b3e287c13389e2a497",
   "branch": "t3/au-r3-paired-run-ni-finite-measure",
-  "timestamp_utc": "2026-12-30T03:06:24Z",
+  "timestamp_utc": "2026-12-30T03:30:46Z",
   "depends_on": [
     "AU-R1"
   ],
@@ -30,30 +30,30 @@
     {
       "name": "WrelaCore.Refinement.CoupledProb",
       "path": "lean/core/WrelaCore/Refinement/CoupledProb.lean",
-      "sha256": "264c5118abf80476e4e679ee248cfac9227e2c06b6e499d78b101edadc3f8a9a"
+      "sha256": "17eec0dce95ca97df292e55f3fbc0c7b42cb72850f4d25050a588087aa223c23"
     },
     {
       "name": "WrelaCI.AuCoupledProbTests",
       "path": "lean/ci/WrelaCI/AuCoupledProbTests.lean",
-      "sha256": "8aa94750c454134a6242d80431dc5e2bf2f60c4c5b91e61f0570610cd2a62945"
+      "sha256": "7f4e3ab98a59e345bad4c6ad9e8fea5834c3277aa8fb0e37ad48805dcff5f256"
     }
   ],
   "vector_digests": {
-    "auction_shared": "8a3a7277d740df88fd8ac739d76a020d31726da80eaf2db9b2f3768ce780c10a",
+    "auction_shared": "2a513facfd355ad5f34475727df5fdf9aa1c6a712b3fe54ffed1df17792924cb",
     "auction_rv64": "f7f5ebd815ab420a4cb18dd45284bd4a837562a8ccb8ad5dcfe05f807e20143e",
     "auction_wasm": "86d7c16b167a16211eee5972924c1bfeeb57b7c0989b597ce7ffc574dfe0e8db",
     "lottery_shared": "708c3b0c65669c9399ff8102119505a508b012622c72f1a70b16428555485eb0",
     "lottery_rv64": "7e473dc70c5c25138a0796f95180458e47e922fe10e1b8fc9fabd5f53fdcf238",
     "lottery_wasm": "b6da1174a97fbcba2994abfe31342567aa75fb8746a2bc7acc0ce248776a6aa6",
-    "negative_counterexamples": "59902370ed8c764c077c433f6aa43147f2a5bfa67f31b20811b881b37cc6579e",
-    "au_coupled_prob_tests": "8aa94750c454134a6242d80431dc5e2bf2f60c4c5b91e61f0570610cd2a62945"
+    "negative_counterexamples": "f273d357bf385121bc582c4d49c414cae6220b060b3a93aec27470d995b0ae6e",
+    "au_coupled_prob_tests": "7f4e3ab98a59e345bad4c6ad9e8fea5834c3277aa8fb0e37ad48805dcff5f256"
   },
   "positive_fixtures": [
     {
       "id": "au_r3_core_and_ci_lake_build",
       "command": "bash scripts/run_guarded.sh lake build WrelaCore.Refinement.CoupledProb WrelaCI.AuCoupledProbTests",
       "expected": "0 errors, 0 warnings",
-      "observed": "rc=0, wall=0.187s, 0 warnings",
+      "observed": "rc=0, wall=0.1941s, 0 warnings",
       "passed": true
     },
     {
@@ -67,7 +67,7 @@
       "id": "au_r3_dynamic_collect_axioms",
       "command": "Lean.collectAxioms sweep across all 9 AU-R3 modules",
       "expected": "axioms subset of {propext, Quot.sound, Classical.choice}, 0 custom axioms, 0 sorry",
-      "observed": "modules=9, total_theorems=397, axioms=['Classical.choice', 'Quot.sound', 'propext']",
+      "observed": "modules=9, total_theorems=429, axioms=['Classical.choice', 'Quot.sound', 'propext']",
       "passed": true
     },
     {
@@ -81,7 +81,7 @@
       "id": "au_r3_sealed_bid_auction_cross_target_reuse",
       "command": "AuR3.Auction.{Rv64.auction_rv64_bundle, Wasm.auction_wasm_bundle}",
       "expected": "3-step PairedRunRefines.comp + PairedRunNI across RV64 and Wasm reusing shared CoupledProb & AuctionShared proof terms",
-      "observed": "common_shared_constants=148, shared_dag_frac=0.9075, shared_olean_frac=0.709",
+      "observed": "common_shared_constants=151, shared_dag_frac=0.9076, shared_olean_frac=0.7091",
       "passed": true
     },
     {
@@ -95,7 +95,7 @@
       "id": "au_r3_tcb_boundaries_and_incremental_budget",
       "command": "check_tcb_boundaries.py --strict && --self-test && incremental audit_tcb_defs delta vs eb1c825",
       "expected": "0 boundary violations, <=45 Tier 0A defs, <=95 Tier 0A thms, 0 Rust/0B/1",
-      "observed": "tier_0a_lean_defs_delta=28, tier_0a_lean_theorems_delta=72, tier_0a_rust=0, tier_0b_defs=0, tier_1_rust=0, within_budget=True",
+      "observed": "tier_0a_lean_defs_delta=29, tier_0a_lean_theorems_delta=77, tier_0a_rust=0, tier_0b_defs=0, tier_1_rust=0, within_budget=True",
       "passed": true
     }
   ],
@@ -105,101 +105,115 @@
       "expected_first_rejection_boundary": "lean_kernel_paired_run_ni_timing_channel",
       "observed_first_rejection_boundary": "lean_kernel_paired_run_ni_timing_channel",
       "rejected": true,
-      "diagnostic": "Proved leakyBranchAuction satisfies functional RefinementJudgment and emits identical winner false on (bid0=100,bid1=10) vs (bid0=100,bid1=90), yet timing 5 != 9 refutes PairedRunNI via refute_timing_leak and refutes \u2200 R mapRel, PairedRunRefines."
+      "diagnostic": "Proved leakyBranchAuction satisfies functional RefinementJudgment and emits identical winner false on (bid0=100,bid1=10) vs (bid0=100,bid1=90), yet timing 5 != 9 refutes PairedRunNI via refute_timing_leak and refutes \u2200 R \u03c0 mapRel, PairedRunRefines."
     },
     {
       "id": "neg_early_release",
       "expected_first_rejection_boundary": "lean_kernel_paired_run_ni_unauthorized_release",
       "observed_first_rejection_boundary": "lean_kernel_paired_run_ni_unauthorized_release",
       "rejected": true,
-      "diagnostic": "Proved earlyReleaseAuction emitting winner during .bidding on .queryStatus (where pol.authorized is False) refutes PairedRunNI via refute_early_release and refutes \u2200 R mapRel, PairedRunRefines."
+      "diagnostic": "Proved earlyReleaseAuction emitting winner during .bidding on .queryStatus (where pol.authorized is False) refutes PairedRunNI via refute_early_release and refutes \u2200 R \u03c0 mapRel, PairedRunRefines."
+    },
+    {
+      "id": "neg_exploitCloseLeak_refines",
+      "expected_first_rejection_boundary": "lean_kernel_paired_run_refines_mapRel_inj",
+      "observed_first_rejection_boundary": "lean_kernel_paired_run_refines_mapRel_inj",
+      "rejected": true,
+      "diagnostic": "Proved exploitCloseLeak (widening RelC := Bool \u00d7 Bool to leak decide (50 \u2264 st.bid1) and collapsing via Prod.fst) satisfies local PairedRunNI and release_comm yet is strictly refuted for \u2200 R \u03c0 mapRel, \u00ac PairedRunRefines by PairedRunRefines.mapRel_inj."
+    },
+    {
+      "id": "neg_exploitWidePubIn_refines",
+      "expected_first_rejection_boundary": "lean_kernel_paired_run_refines_pub_in_back",
+      "observed_first_rejection_boundary": "lean_kernel_paired_run_refines_pub_in_back",
+      "rejected": true,
+      "diagnostic": "Proved exploitWidePubIn (setting pubIn := id to leak secretAmount via timing/varLen on .submitBid) satisfies local PairedRunNI and pub_in_fwd yet is strictly refuted for \u2200 R \u03c0 mapRel, \u00ac PairedRunRefines by PairedRunRefines.pub_in_back."
     },
     {
       "id": "neg_same_support_wrong_weights",
       "expected_first_rejection_boundary": "lean_kernel_dist_pushforward_and_coupling_exact_weights",
       "observed_first_rejection_boundary": "lean_kernel_dist_pushforward_and_coupling_exact_weights",
       "rejected": true,
-      "diagnostic": "Proved biasedSupportLottery has identical 6-element support to specJoint (\u2200 p, inSupport \u2194), yet weights [2,1,1,1,2,1]/8 refute both DistPushforwardRefines id and CouplingRefines Eq."
+      "diagnostic": "Proved biasedSupportLottery has identical 6-element support to specJoint (\u2200 p, inSupport \u2194), yet weights [2,1,1,1,2,1]/8 refute \u2200 proj, DistPushforwardRefines proj and \u2200 proj, CouplingRefines (fun a b => proj a = b) via 6*k != 8."
     },
     {
       "id": "neg_independent_resampling_wrong_joint",
       "expected_first_rejection_boundary": "lean_kernel_dist_pushforward_and_cond_continuation",
       "observed_first_rejection_boundary": "lean_kernel_dist_pushforward_and_cond_continuation",
       "rejected": true,
-      "diagnostic": "Proved indepResampleLottery preserves both 1/3 marginals exactly, yet fails DistPushforwardRefines id to specJoint and fails conditional remainder after draw 1 = tk0 (1/3 != 0 on repeated ticket)."
+      "diagnostic": "Proved indepResampleLottery preserves both 1/3 marginals exactly, yet refutes \u2200 proj, DistPushforwardRefines proj and \u2200 proj, CouplingRefines (fun a b => proj a = b) via 6*k != 9, and fails conditional remainder after draw 1 = tk0 (1/3 != 0 on repeated ticket)."
     },
     {
       "id": "neg_dist_without_universal_safety",
       "expected_first_rejection_boundary": "lean_kernel_safe_dist_refines_universal_safety",
       "observed_first_rejection_boundary": "lean_kernel_safe_dist_refines_universal_safety",
       "rejected": true,
-      "diagnostic": "Proved zeroMassAdvEntropy + unsafeOffSupportExec preserves DistPushforwardRefines to specJoint (0 weight on bad seed none), yet fails SafeDistRefines universal no-replacement safety."
+      "diagnostic": "Proved zeroMassAdvEntropy + unsafeOffSupportExec preserves DistPushforwardRefines to specJoint (0 weight on bad seed none), yet refutes \u2200 safeC, SafeDistRefines safeC universal no-replacement safety."
     }
   ],
   "commands": [
     {
       "command": "bash scripts/run_guarded.sh lake build WrelaCore.Refinement.CoupledProb WrelaCI.AuCoupledProbTests",
       "exit_code": 0,
-      "wall_seconds": 0.187,
-      "peak_rss_mib": 124.99
+      "wall_seconds": 0.1941,
+      "peak_rss_mib": 117.03
     },
     {
       "command": "lake env lean -o <tmp>/AuctionShared.olean cas_seed/refinement/r3/AuctionShared.lean",
       "exit_code": 0,
-      "wall_seconds": 1.4871,
-      "peak_rss_mib": 412.25
+      "wall_seconds": 1.7186,
+      "peak_rss_mib": 418.34
     },
     {
       "command": "lake env lean -o <tmp>/AuctionRv64.olean cas_seed/refinement/r3/AuctionRv64.lean",
       "exit_code": 0,
-      "wall_seconds": 0.3321,
-      "peak_rss_mib": 361.54
+      "wall_seconds": 0.3491,
+      "peak_rss_mib": 359.02
     },
     {
       "command": "lake env lean -o <tmp>/AuctionWasm.olean cas_seed/refinement/r3/AuctionWasm.lean",
       "exit_code": 0,
-      "wall_seconds": 0.3607,
-      "peak_rss_mib": 363.15
+      "wall_seconds": 0.3035,
+      "peak_rss_mib": 361.95
     },
     {
       "command": "lake env lean -o <tmp>/LotteryShared.olean cas_seed/refinement/r3/LotteryShared.lean",
       "exit_code": 0,
-      "wall_seconds": 0.9095,
-      "peak_rss_mib": 386.2
+      "wall_seconds": 0.7997,
+      "peak_rss_mib": 388.38
     },
     {
       "command": "lake env lean -o <tmp>/LotteryRv64.olean cas_seed/refinement/r3/LotteryRv64.lean",
       "exit_code": 0,
-      "wall_seconds": 0.4503,
-      "peak_rss_mib": 364.69
+      "wall_seconds": 0.4072,
+      "peak_rss_mib": 364.1
     },
     {
       "command": "lake env lean -o <tmp>/LotteryWasm.olean cas_seed/refinement/r3/LotteryWasm.lean",
       "exit_code": 0,
-      "wall_seconds": 0.3574,
-      "peak_rss_mib": 358.34
+      "wall_seconds": 0.3102,
+      "peak_rss_mib": 355.13
     },
     {
       "command": "lake env lean -o <tmp>/NegativeCounterexamples.olean cas_seed/refinement/r3/NegativeCounterexamples.lean",
       "exit_code": 0,
-      "wall_seconds": 0.3851,
-      "peak_rss_mib": 368.67
+      "wall_seconds": 1.3736,
+      "peak_rss_mib": 404.4
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --strict",
       "exit_code": 0,
-      "wall_seconds": 2.9528,
-      "peak_rss_mib": 92.23
+      "wall_seconds": 3.2454,
+      "peak_rss_mib": 92.4
     },
     {
       "command": "python3 scripts/check_tcb_boundaries.py --self-test",
       "exit_code": 0,
-      "wall_seconds": 2.3087,
-      "peak_rss_mib": 38.41
+      "wall_seconds": 2.7505,
+      "peak_rss_mib": 38.27
     }
   ],
   "proof_scope": {
-    "core_kernel_id": "8aca79c1857e1c9c037805e84ce25f12b6e5d3b4d62e7461f67d64549681e929",
+    "core_kernel_id": "c978cef35c5115181aee5ddea3a17ad987ef7cd0538bb2f1578a4455d30e7eb7",
     "baseline_g4_core_kernel_id": "106e6b765a0feb0e85dc6aee8363ee94f0f91edcaf1d2647a0f33814bcc35043",
     "runtime_id": "841d6e101b14c07ec53c2d78ed1cfedf7e508d95717f786f650dfb6152bbca09",
     "core_kernel_id_unchanged": false,
@@ -229,8 +243,8 @@
   "complexity_delta": {
     "measurement_basis": "coupledprob_isolated_file_delta:eb1c825d057d009bc69780f9bc57463c7663bd6858d8946806b3151790d5cf98",
     "tier_0a_rust_non_test_delta": 0,
-    "tier_0a_lean_defs_delta": 28,
-    "tier_0a_lean_theorems_delta": 72,
+    "tier_0a_lean_defs_delta": 29,
+    "tier_0a_lean_theorems_delta": 77,
     "tier_0b_lean_defs_delta": 0,
     "tier_0b_lean_theorems_delta": 0,
     "tier_1_rust_non_test_delta": 0,
@@ -250,17 +264,17 @@
     "sealed_bid_auction": {
       "workload": "sealed_bid_auction_authorized_winner_release",
       "shared_module": "AuctionShared",
-      "shared_proof_dag_nodes": 33509,
-      "shared_olean_bytes": 2234176,
-      "coupled_prob_core_dag_nodes": 208126,
+      "shared_proof_dag_nodes": 33525,
+      "shared_olean_bytes": 2235360,
+      "coupled_prob_core_dag_nodes": 215385,
       "rv64_target": {
         "module": "AuctionRv64",
         "flagship_theorem": "AuR3.Auction.Rv64.auction_rv64_bundle",
         "target_glue_proof_dag_nodes": 1676,
         "flagship_proof_dag_nodes": 142,
         "olean_bytes": 447000,
-        "elaboration_ms": 332.1,
-        "shared_constants_referenced": 148,
+        "elaboration_ms": 349.1,
+        "shared_constants_referenced": 151,
         "has_rv64_isa_import": false
       },
       "wasm_target": {
@@ -269,13 +283,13 @@
         "target_glue_proof_dag_nodes": 1739,
         "flagship_proof_dag_nodes": 142,
         "olean_bytes": 470064,
-        "elaboration_ms": 360.7,
-        "shared_constants_referenced": 148,
+        "elaboration_ms": 303.5,
+        "shared_constants_referenced": 151,
         "has_rv64_isa_import": false
       },
       "reused_across_both_targets": {
-        "common_shared_proof_constants_count": 148,
-        "common_core_coupledprob_constants_count": 54,
+        "common_shared_proof_constants_count": 151,
+        "common_core_coupledprob_constants_count": 57,
         "common_workload_shared_constants_count": 94,
         "sample_reused_constants": [
           "AuR3.Auction.Shared.AlgAuctionState",
@@ -306,8 +320,8 @@
         ],
         "shared_vs_rv64_dag_ratio": 0.9524,
         "shared_vs_wasm_dag_ratio": 0.9507,
-        "two_target_shared_dag_fraction": 0.9075,
-        "two_target_shared_olean_fraction": 0.709
+        "two_target_shared_dag_fraction": 0.9076,
+        "two_target_shared_olean_fraction": 0.7091
       }
     },
     "two_draw_finite_lottery": {
@@ -315,14 +329,14 @@
       "shared_module": "LotteryShared",
       "shared_proof_dag_nodes": 9709,
       "shared_olean_bytes": 724224,
-      "coupled_prob_core_dag_nodes": 208126,
+      "coupled_prob_core_dag_nodes": 215385,
       "rv64_target": {
         "module": "LotteryRv64",
         "flagship_theorem": "AuR3.Lottery.Rv64.lottery_rv64_bundle",
         "target_glue_proof_dag_nodes": 1326,
         "flagship_proof_dag_nodes": 23,
         "olean_bytes": 465672,
-        "elaboration_ms": 450.3,
+        "elaboration_ms": 407.2,
         "shared_constants_referenced": 124,
         "has_rv64_isa_import": false
       },
@@ -332,7 +346,7 @@
         "target_glue_proof_dag_nodes": 1266,
         "flagship_proof_dag_nodes": 23,
         "olean_bytes": 317920,
-        "elaboration_ms": 357.4,
+        "elaboration_ms": 310.2,
         "shared_constants_referenced": 124,
         "has_rv64_isa_import": false
       },
@@ -377,9 +391,9 @@
   "module_audits": {
     "WrelaCore.Refinement.CoupledProb": {
       "module": "WrelaCore.Refinement.CoupledProb",
-      "decl_count": 206,
-      "theorem_count": 112,
-      "total_proof_dag_nodes": 208126,
+      "decl_count": 215,
+      "theorem_count": 120,
+      "total_proof_dag_nodes": 215385,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
@@ -390,14 +404,14 @@
       "has_hyperprobreflect_import_path": false,
       "forbidden_neutral_imports": [],
       "flagship_theorems": {},
-      "inspect_wall_seconds": 1.9769,
-      "inspect_peak_rss_mib": 1879.74
+      "inspect_wall_seconds": 2.2703,
+      "inspect_peak_rss_mib": 1878.57
     },
     "WrelaCI.AuCoupledProbTests": {
       "module": "WrelaCI.AuCoupledProbTests",
-      "decl_count": 242,
-      "theorem_count": 83,
-      "total_proof_dag_nodes": 45502,
+      "decl_count": 247,
+      "theorem_count": 88,
+      "total_proof_dag_nodes": 49459,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
@@ -413,14 +427,14 @@
         "WrelaCore.Isa.Rv64"
       ],
       "flagship_theorems": {},
-      "inspect_wall_seconds": 2.2175,
-      "inspect_peak_rss_mib": 1927.25
+      "inspect_wall_seconds": 1.8815,
+      "inspect_peak_rss_mib": 1928.07
     },
     "AuctionShared": {
       "module": "AuctionShared",
       "decl_count": 273,
       "theorem_count": 96,
-      "total_proof_dag_nodes": 33509,
+      "total_proof_dag_nodes": 33525,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
@@ -431,8 +445,8 @@
       "has_hyperprobreflect_import_path": false,
       "forbidden_neutral_imports": [],
       "flagship_theorems": {},
-      "inspect_wall_seconds": 1.5863,
-      "inspect_peak_rss_mib": 1874.65
+      "inspect_wall_seconds": 1.5443,
+      "inspect_peak_rss_mib": 1874.2
     },
     "AuctionRv64": {
       "module": "AuctionRv64",
@@ -575,12 +589,15 @@
             "WrelaCore.Refinement.PairedRunRefines.comp.match_1_1",
             "WrelaCore.Refinement.PairedRunRefines.dom_preserve",
             "WrelaCore.Refinement.PairedRunRefines.dom_reflect",
+            "WrelaCore.Refinement.PairedRunRefines.effectiveEq_fwd",
             "WrelaCore.Refinement.PairedRunRefines.init_sim",
             "WrelaCore.Refinement.PairedRunRefines.inv_cover",
+            "WrelaCore.Refinement.PairedRunRefines.mapRel_inj",
             "WrelaCore.Refinement.PairedRunRefines.mk",
             "WrelaCore.Refinement.PairedRunRefines.paired_obs_sim",
             "WrelaCore.Refinement.PairedRunRefines.preserves_ni",
             "WrelaCore.Refinement.PairedRunRefines.pub_effs_back",
+            "WrelaCore.Refinement.PairedRunRefines.pub_in_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_in_fwd",
             "WrelaCore.Refinement.PairedRunRefines.pub_out_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_state_back",
@@ -602,7 +619,7 @@
             "WrelaCore.Refinement.PairedRunSystem.run_sound",
             "WrelaCore.Refinement.relCompInv"
           ],
-          "shared_proof_constant_count": 148
+          "shared_proof_constant_count": 151
         },
         "AuR3.Auction.Rv64.auction_rv64_ni": {
           "proof_dag_nodes": 135,
@@ -730,12 +747,15 @@
             "WrelaCore.Refinement.PairedRunRefines.comp.match_1_1",
             "WrelaCore.Refinement.PairedRunRefines.dom_preserve",
             "WrelaCore.Refinement.PairedRunRefines.dom_reflect",
+            "WrelaCore.Refinement.PairedRunRefines.effectiveEq_fwd",
             "WrelaCore.Refinement.PairedRunRefines.init_sim",
             "WrelaCore.Refinement.PairedRunRefines.inv_cover",
+            "WrelaCore.Refinement.PairedRunRefines.mapRel_inj",
             "WrelaCore.Refinement.PairedRunRefines.mk",
             "WrelaCore.Refinement.PairedRunRefines.paired_obs_sim",
             "WrelaCore.Refinement.PairedRunRefines.preserves_ni",
             "WrelaCore.Refinement.PairedRunRefines.pub_effs_back",
+            "WrelaCore.Refinement.PairedRunRefines.pub_in_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_in_fwd",
             "WrelaCore.Refinement.PairedRunRefines.pub_out_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_state_back",
@@ -757,11 +777,11 @@
             "WrelaCore.Refinement.PairedRunSystem.run_sound",
             "WrelaCore.Refinement.relCompInv"
           ],
-          "shared_proof_constant_count": 148
+          "shared_proof_constant_count": 151
         }
       },
-      "inspect_wall_seconds": 1.4497,
-      "inspect_peak_rss_mib": 1875.95
+      "inspect_wall_seconds": 1.3338,
+      "inspect_peak_rss_mib": 1876.48
     },
     "AuctionWasm": {
       "module": "AuctionWasm",
@@ -904,12 +924,15 @@
             "WrelaCore.Refinement.PairedRunRefines.comp.match_1_1",
             "WrelaCore.Refinement.PairedRunRefines.dom_preserve",
             "WrelaCore.Refinement.PairedRunRefines.dom_reflect",
+            "WrelaCore.Refinement.PairedRunRefines.effectiveEq_fwd",
             "WrelaCore.Refinement.PairedRunRefines.init_sim",
             "WrelaCore.Refinement.PairedRunRefines.inv_cover",
+            "WrelaCore.Refinement.PairedRunRefines.mapRel_inj",
             "WrelaCore.Refinement.PairedRunRefines.mk",
             "WrelaCore.Refinement.PairedRunRefines.paired_obs_sim",
             "WrelaCore.Refinement.PairedRunRefines.preserves_ni",
             "WrelaCore.Refinement.PairedRunRefines.pub_effs_back",
+            "WrelaCore.Refinement.PairedRunRefines.pub_in_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_in_fwd",
             "WrelaCore.Refinement.PairedRunRefines.pub_out_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_state_back",
@@ -931,7 +954,7 @@
             "WrelaCore.Refinement.PairedRunSystem.run_sound",
             "WrelaCore.Refinement.relCompInv"
           ],
-          "shared_proof_constant_count": 148
+          "shared_proof_constant_count": 151
         },
         "AuR3.Auction.Wasm.auction_wasm_ni": {
           "proof_dag_nodes": 135,
@@ -1059,12 +1082,15 @@
             "WrelaCore.Refinement.PairedRunRefines.comp.match_1_1",
             "WrelaCore.Refinement.PairedRunRefines.dom_preserve",
             "WrelaCore.Refinement.PairedRunRefines.dom_reflect",
+            "WrelaCore.Refinement.PairedRunRefines.effectiveEq_fwd",
             "WrelaCore.Refinement.PairedRunRefines.init_sim",
             "WrelaCore.Refinement.PairedRunRefines.inv_cover",
+            "WrelaCore.Refinement.PairedRunRefines.mapRel_inj",
             "WrelaCore.Refinement.PairedRunRefines.mk",
             "WrelaCore.Refinement.PairedRunRefines.paired_obs_sim",
             "WrelaCore.Refinement.PairedRunRefines.preserves_ni",
             "WrelaCore.Refinement.PairedRunRefines.pub_effs_back",
+            "WrelaCore.Refinement.PairedRunRefines.pub_in_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_in_fwd",
             "WrelaCore.Refinement.PairedRunRefines.pub_out_back",
             "WrelaCore.Refinement.PairedRunRefines.pub_state_back",
@@ -1086,11 +1112,11 @@
             "WrelaCore.Refinement.PairedRunSystem.run_sound",
             "WrelaCore.Refinement.relCompInv"
           ],
-          "shared_proof_constant_count": 148
+          "shared_proof_constant_count": 151
         }
       },
-      "inspect_wall_seconds": 1.6373,
-      "inspect_peak_rss_mib": 1876.7
+      "inspect_wall_seconds": 1.3382,
+      "inspect_peak_rss_mib": 1875.74
     },
     "LotteryShared": {
       "module": "LotteryShared",
@@ -1107,8 +1133,8 @@
       "has_hyperprobreflect_import_path": false,
       "forbidden_neutral_imports": [],
       "flagship_theorems": {},
-      "inspect_wall_seconds": 2.0951,
-      "inspect_peak_rss_mib": 1881.52
+      "inspect_wall_seconds": 1.8792,
+      "inspect_peak_rss_mib": 1882.21
     },
     "LotteryRv64": {
       "module": "LotteryRv64",
@@ -1392,8 +1418,8 @@
           "shared_proof_constant_count": 128
         }
       },
-      "inspect_wall_seconds": 2.0593,
-      "inspect_peak_rss_mib": 1879.76
+      "inspect_wall_seconds": 1.8771,
+      "inspect_peak_rss_mib": 1880.45
     },
     "LotteryWasm": {
       "module": "LotteryWasm",
@@ -1677,14 +1703,14 @@
           "shared_proof_constant_count": 128
         }
       },
-      "inspect_wall_seconds": 2.521,
-      "inspect_peak_rss_mib": 1880.23
+      "inspect_wall_seconds": 1.7976,
+      "inspect_peak_rss_mib": 1880.78
     },
     "NegativeCounterexamples": {
       "module": "NegativeCounterexamples",
-      "decl_count": 34,
-      "theorem_count": 20,
-      "total_proof_dag_nodes": 5294,
+      "decl_count": 61,
+      "theorem_count": 39,
+      "total_proof_dag_nodes": 28187,
       "axioms": [
         "Classical.choice",
         "Quot.sound",
@@ -1695,163 +1721,163 @@
       "has_hyperprobreflect_import_path": false,
       "forbidden_neutral_imports": [],
       "flagship_theorems": {},
-      "inspect_wall_seconds": 1.5758,
-      "inspect_peak_rss_mib": 1874.39
+      "inspect_wall_seconds": 1.5651,
+      "inspect_peak_rss_mib": 1878.44
     }
   },
   "module_timings": {
     "WrelaCore.Refinement.CoupledProb": {
       "path": "lean/core/WrelaCore/Refinement/CoupledProb.lean",
-      "elaboration_ms": 2732.5,
-      "wall_seconds": 2.7325,
-      "peak_rss_mib": 555.98,
-      "olean_bytes": 8157256,
-      "lake_olean_bytes": 8152304,
-      "source_bytes": 118204,
-      "source_loc": 2228
+      "elaboration_ms": 3082.9,
+      "wall_seconds": 3.0829,
+      "peak_rss_mib": 590.73,
+      "olean_bytes": 8309472,
+      "lake_olean_bytes": 8304520,
+      "source_bytes": 128107,
+      "source_loc": 2391
     },
     "WrelaCI.AuCoupledProbTests": {
       "path": "lean/ci/WrelaCI/AuCoupledProbTests.lean",
-      "elaboration_ms": 1645.0,
-      "wall_seconds": 1.645,
-      "peak_rss_mib": 453.85,
-      "olean_bytes": 2487800,
-      "lake_olean_bytes": 2482272,
-      "source_bytes": 49129,
-      "source_loc": 930
+      "elaboration_ms": 1600.0,
+      "wall_seconds": 1.6,
+      "peak_rss_mib": 459.94,
+      "olean_bytes": 2623152,
+      "lake_olean_bytes": 2617624,
+      "source_bytes": 52344,
+      "source_loc": 990
     },
     "AuctionShared": {
       "path": "cas_seed/refinement/r3/AuctionShared.lean",
-      "elaboration_ms": 1487.1,
-      "wall_seconds": 1.4871,
-      "peak_rss_mib": 412.25,
-      "olean_bytes": 2234176,
-      "source_bytes": 28648,
-      "source_loc": 611
+      "elaboration_ms": 1718.6,
+      "wall_seconds": 1.7186,
+      "peak_rss_mib": 418.34,
+      "olean_bytes": 2235360,
+      "source_bytes": 28708,
+      "source_loc": 613
     },
     "AuctionRv64": {
       "path": "cas_seed/refinement/r3/AuctionRv64.lean",
-      "elaboration_ms": 332.1,
-      "wall_seconds": 0.3321,
-      "peak_rss_mib": 361.54,
+      "elaboration_ms": 349.1,
+      "wall_seconds": 0.3491,
+      "peak_rss_mib": 359.02,
       "olean_bytes": 447000,
       "source_bytes": 5082,
       "source_loc": 121
     },
     "AuctionWasm": {
       "path": "cas_seed/refinement/r3/AuctionWasm.lean",
-      "elaboration_ms": 360.7,
-      "wall_seconds": 0.3607,
-      "peak_rss_mib": 363.15,
+      "elaboration_ms": 303.5,
+      "wall_seconds": 0.3035,
+      "peak_rss_mib": 361.95,
       "olean_bytes": 470064,
       "source_bytes": 5361,
       "source_loc": 125
     },
     "LotteryShared": {
       "path": "cas_seed/refinement/r3/LotteryShared.lean",
-      "elaboration_ms": 909.5,
-      "wall_seconds": 0.9095,
-      "peak_rss_mib": 386.2,
+      "elaboration_ms": 799.7,
+      "wall_seconds": 0.7997,
+      "peak_rss_mib": 388.38,
       "olean_bytes": 724224,
       "source_bytes": 23553,
       "source_loc": 463
     },
     "LotteryRv64": {
       "path": "cas_seed/refinement/r3/LotteryRv64.lean",
-      "elaboration_ms": 450.3,
-      "wall_seconds": 0.4503,
-      "peak_rss_mib": 364.69,
+      "elaboration_ms": 407.2,
+      "wall_seconds": 0.4072,
+      "peak_rss_mib": 364.1,
       "olean_bytes": 465672,
       "source_bytes": 7380,
       "source_loc": 176
     },
     "LotteryWasm": {
       "path": "cas_seed/refinement/r3/LotteryWasm.lean",
-      "elaboration_ms": 357.4,
-      "wall_seconds": 0.3574,
-      "peak_rss_mib": 358.34,
+      "elaboration_ms": 310.2,
+      "wall_seconds": 0.3102,
+      "peak_rss_mib": 355.13,
       "olean_bytes": 317920,
       "source_bytes": 6471,
       "source_loc": 156
     },
     "NegativeCounterexamples": {
       "path": "cas_seed/refinement/r3/NegativeCounterexamples.lean",
-      "elaboration_ms": 385.1,
-      "wall_seconds": 0.3851,
-      "peak_rss_mib": 368.67,
-      "olean_bytes": 435088,
-      "source_bytes": 17036,
-      "source_loc": 326
+      "elaboration_ms": 1373.6,
+      "wall_seconds": 1.3736,
+      "peak_rss_mib": 404.4,
+      "olean_bytes": 1340720,
+      "source_bytes": 38384,
+      "source_loc": 705
     }
   },
   "resource_samples": [
     {
       "label": "lake_build_au_r3_core_and_ci",
-      "wall_seconds": 0.187,
-      "peak_rss_mib": 124.99
+      "wall_seconds": 0.1941,
+      "peak_rss_mib": 117.03
     },
     {
       "label": "cold_elaborate_WrelaCore.Refinement.CoupledProb",
-      "wall_seconds": 2.7325,
-      "peak_rss_mib": 555.98,
-      "olean_bytes": 8157256,
-      "total_proof_dag_nodes": 208126
+      "wall_seconds": 3.0829,
+      "peak_rss_mib": 590.73,
+      "olean_bytes": 8309472,
+      "total_proof_dag_nodes": 215385
     },
     {
       "label": "cold_elaborate_WrelaCI.AuCoupledProbTests",
-      "wall_seconds": 1.645,
-      "peak_rss_mib": 453.85,
-      "olean_bytes": 2487800,
-      "total_proof_dag_nodes": 45502
+      "wall_seconds": 1.6,
+      "peak_rss_mib": 459.94,
+      "olean_bytes": 2623152,
+      "total_proof_dag_nodes": 49459
     },
     {
       "label": "cold_elaborate_AuctionShared",
-      "wall_seconds": 1.4871,
-      "peak_rss_mib": 412.25,
-      "olean_bytes": 2234176,
-      "total_proof_dag_nodes": 33509
+      "wall_seconds": 1.7186,
+      "peak_rss_mib": 418.34,
+      "olean_bytes": 2235360,
+      "total_proof_dag_nodes": 33525
     },
     {
       "label": "cold_elaborate_AuctionRv64",
-      "wall_seconds": 0.3321,
-      "peak_rss_mib": 361.54,
+      "wall_seconds": 0.3491,
+      "peak_rss_mib": 359.02,
       "olean_bytes": 447000,
       "total_proof_dag_nodes": 1676
     },
     {
       "label": "cold_elaborate_AuctionWasm",
-      "wall_seconds": 0.3607,
-      "peak_rss_mib": 363.15,
+      "wall_seconds": 0.3035,
+      "peak_rss_mib": 361.95,
       "olean_bytes": 470064,
       "total_proof_dag_nodes": 1739
     },
     {
       "label": "cold_elaborate_LotteryShared",
-      "wall_seconds": 0.9095,
-      "peak_rss_mib": 386.2,
+      "wall_seconds": 0.7997,
+      "peak_rss_mib": 388.38,
       "olean_bytes": 724224,
       "total_proof_dag_nodes": 9709
     },
     {
       "label": "cold_elaborate_LotteryRv64",
-      "wall_seconds": 0.4503,
-      "peak_rss_mib": 364.69,
+      "wall_seconds": 0.4072,
+      "peak_rss_mib": 364.1,
       "olean_bytes": 465672,
       "total_proof_dag_nodes": 1326
     },
     {
       "label": "cold_elaborate_LotteryWasm",
-      "wall_seconds": 0.3574,
-      "peak_rss_mib": 358.34,
+      "wall_seconds": 0.3102,
+      "peak_rss_mib": 355.13,
       "olean_bytes": 317920,
       "total_proof_dag_nodes": 1266
     },
     {
       "label": "cold_elaborate_NegativeCounterexamples",
-      "wall_seconds": 0.3851,
-      "peak_rss_mib": 368.67,
-      "olean_bytes": 435088,
-      "total_proof_dag_nodes": 5294
+      "wall_seconds": 1.3736,
+      "peak_rss_mib": 404.4,
+      "olean_bytes": 1340720,
+      "total_proof_dag_nodes": 28187
     }
   ],
   "unresolved_assumptions": [
