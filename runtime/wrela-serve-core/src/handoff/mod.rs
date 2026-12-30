@@ -8,6 +8,7 @@ pub const HANDOFF_DECISION_FORMAT: &str = "wrela.handoff.decision.v1";
 pub const HANDOFF_CUT_DOMAIN: &str = "wrela.handoff.cut.digest.v1";
 pub const HANDOFF_DECISION_DOMAIN: &str = "wrela.handoff.decision.digest.v1";
 pub const MAX_OBLIGATION_KINDS: usize = 16;
+pub const MAX_REASON_BYTES: usize = 256;
 const ZERO: Digest = Digest([0u8; 32]);
 const SECRET_KEYS: &str = "secret_payload secret_words raw_secret private_state secret_bytes";
 const DEC_KEYS: &str =
@@ -33,7 +34,8 @@ jval_impl!(
         |v, k| u32::try_from(v.req_u64(k)?).map_err(|_| format!("u32 overflow '{k}'"));
     bool => |s| JsonValue::Bool(*s), |v, k| v.req_bool(k);
     Vec<String> => |s| { let mut c = s.clone(); c.sort(); JsonValue::Array(c.into_iter().map(JsonValue::Str).collect()) },
-        |v, k| v.req_array(k)?.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("'{k}' str"))).collect();
+        |v, k| { let a = v.req_array(k)?; deny(a.len() > MAX_OBLIGATION_KINDS, "too many obligation kinds")?;
+            a.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| format!("'{k}' str"))).collect() };
 );
 impl<T: JVal> JVal for Option<T> {
     fn to_j(&self) -> JsonValue {
@@ -41,12 +43,12 @@ impl<T: JVal> JVal for Option<T> {
     }
     fn from_j(v: &JsonValue, k: &str) -> Result<Self, String> {
         match v.get(k) {
-            None | Some(JsonValue::Null) => Ok(None),
+            None => Err(format!("missing field '{k}'")),
+            Some(JsonValue::Null) => Ok(None),
             Some(_) => T::from_j(v, k).map(Some),
         }
     }
 }
-
 macro_rules! str_enum {
     ($n:ident { $($v:ident => $s:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,11 +84,14 @@ impl CutClass {
         }
     }
 }
-
+macro_rules! pub_structs {
+    ($($n:ident { $($f:ident : $t:ty),+ $(,)? });+ $(;)?) => {
+        $(#[derive(Debug, Clone, PartialEq, Eq)] pub struct $n { $(pub $f: $t,)+ })+
+    };
+}
 macro_rules! json_cut_struct {
     ($name:ident, $fmt:expr, $dom:expr, { $($f:ident : $t:ty),+ $(,)? }) => {
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        pub struct $name { $(pub $f: $t,)+ }
+        pub_structs!($name { $($f: $t,)+ });
         impl $name {
             pub fn to_json(&self) -> JsonValue {
                 JsonValue::object(vec![("format", $fmt.into()), $((stringify!($f), self.$f.to_j()),)+])
@@ -108,33 +113,22 @@ json_cut_struct!(CutDescriptor, HANDOFF_CUT_FORMAT, HANDOFF_CUT_DOMAIN, {
     obligation_kinds: Vec<String>, remaining_deadline_ticks: Option<u64>,
     clock_entropy_policy_digest: Digest, secret_blob_hash: Option<Digest>,
 });
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CutValidationPolicy {
-    pub known_schema_digests: Vec<Digest>,
-    pub required_obligation_kinds: Vec<String>,
-    pub min_owner_epoch: u64,
-    pub allow_pending_drain: bool,
-    pub max_drain_steps: u32,
-    pub min_remaining_deadline_ticks: u64,
-    pub secret_canaries: Vec<u64>,
-}
-
+pub_structs!(
+    CutValidationPolicy {
+        known_schema_digests: Vec<Digest>, required_obligation_kinds: Vec<String>,
+        min_owner_epoch: u64, allow_pending_drain: bool, max_drain_steps: u32,
+        min_remaining_deadline_ticks: u64, secret_canaries: Vec<u64>,
+    };
+    HandoffDecisionRecord {
+        cut_digest: Digest, cut_class: CutClass, owner_epoch: u64, owner_seq: u64,
+        decision: HandoffDecision, record_digest: Digest,
+    };
+);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandoffDecision {
     Eligible,
     DrainRequired { max_steps: u32 },
     Refused { reason: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandoffDecisionRecord {
-    pub cut_digest: Digest,
-    pub cut_class: CutClass,
-    pub owner_epoch: u64,
-    pub owner_seq: u64,
-    pub decision: HandoffDecision,
-    pub record_digest: Digest,
 }
 impl HandoffDecisionRecord {
     fn body(&self, dig: Option<Digest>) -> JsonValue {
@@ -152,8 +146,10 @@ impl HandoffDecisionRecord {
             ("owner_seq", self.owner_seq.to_j()),
             ("status", st.into()),
         ];
-        f.extend(k2);
-        f.extend(dig.map(|d| ("record_digest", d.to_j())));
+        f.extend(
+            k2.into_iter()
+                .chain(dig.map(|d| ("record_digest", d.to_j()))),
+        );
         JsonValue::object(f)
     }
     pub fn compute_digest(&self) -> Digest {
@@ -173,12 +169,16 @@ impl HandoffDecisionRecord {
         let (hm, hr) = (v.get("max_steps").is_some(), v.get("reason").is_some());
         let decision = match v.req_str("status")? {
             "eligible" if !hm && !hr => Eligible,
-            "drain_required" if !hr => DrainRequired {
-                max_steps: u32::from_j(v, "max_steps")?,
-            },
-            "refused" if !hm => Refused {
-                reason: v.req_str("reason")?.into(),
-            },
+            "drain_required" if !hr => {
+                let m = u32::from_j(v, "max_steps")?;
+                deny(m == 0, "zero max_steps")?;
+                DrainRequired { max_steps: m }
+            }
+            "refused" if !hm => {
+                let s = v.req_str("reason")?;
+                deny(s.is_empty() || s.len() > MAX_REASON_BYTES, "invalid reason")?;
+                Refused { reason: s.into() }
+            }
             s => return Err(format!("invalid status/fields '{s}'")),
         };
         let r = Self {
@@ -189,6 +189,7 @@ impl HandoffDecisionRecord {
             decision,
             record_digest: Digest::from_j(v, "record_digest")?,
         };
+        deny(r.cut_digest == ZERO, "zero cut_digest")?;
         deny(r.record_digest != r.compute_digest(), "digest mismatch")?;
         Ok(r)
     }
@@ -217,17 +218,15 @@ pub fn validate_cut_descriptor(
     r
 }
 fn eval_cut(d: &CutDescriptor, p: &CutValidationPolicy) -> Result<HandoffDecision, String> {
-    use HandoffDecision::*;
-    let raw = d.to_canonical_bytes();
-    let sc = assert_secret_canary_free(&raw, &p.secret_canaries);
-    sc.map_err(|e| format!("secret_payload_forbidden: {e}"))?;
-    let mut seen = BTreeSet::new();
-    let ks = &d.obligation_kinds;
-    deny(ks.len() > MAX_OBLIGATION_KINDS, "invalid_obligation_kinds")?;
+    use {CutClass::*, HandoffDecision::*};
+    let sc = assert_secret_canary_free(&d.to_canonical_bytes(), &p.secret_canaries);
+    sc.map_err(|_| "confidential_data_forbidden".to_string())?;
+    let (mut seen, ks) = (BTreeSet::new(), &d.obligation_kinds);
+    let mut bad_k = ks.len() > MAX_OBLIGATION_KINDS;
     for k in ks {
-        let bad = k.is_empty() || k.len() > 64 || !k.is_ascii() || !seen.insert(k.as_str());
-        deny(bad, "invalid_obligation_kinds")?;
+        bad_k |= k.is_empty() || k.len() > 64 || !k.is_ascii() || !seen.insert(k.as_str());
     }
+    deny(bad_k, "invalid_obligation_kinds")?;
     let z = |x| x == ZERO;
     let z1 = z(d.old_realization) || z(d.new_realization) || z(d.old_root) || z(d.new_root);
     let z2 = z(d.schema_digest) || z(d.public_snapshot_digest) || z(d.clock_entropy_policy_digest);
@@ -246,17 +245,22 @@ fn eval_cut(d: &CutDescriptor, p: &CutValidationPolicy) -> Result<HandoffDecisio
             return Err(format!("missing_required_obligation: {req}"));
         }
     }
-    let (c, rem) = (d.cut_class, d.remaining_deadline_ticks);
-    let pend = d.pending_calls.saturating_add(d.pending_outbox);
-    let no_dig = pend > 0 && z(d.obligations_digest);
-    let no_out = c == CutClass::OutstandingEffect && !seen.contains("pending_outbox");
-    let no_sec = c == CutClass::ProbabilisticSecret && d.secret_blob_hash.is_none_or(z);
-    let no_ddl = c == CutClass::LeaseConcurrent && rem.is_none();
+    let (c, m) = (d.cut_class, d.transfer_mode);
+    let (rem, sec) = (d.remaining_deadline_ticks, d.secret_blob_hash);
+    let psum = d.pending_calls.checked_add(d.pending_outbox);
+    let pend = psum.ok_or("pending_count_overflow")?;
+    let need_out = c == OutstandingEffect || pend > 0;
+    let need_l = c == LeaseConcurrent || seen.contains("lease_deadline") || rem.is_some();
+    let need_s = c == ProbabilisticSecret || seen.contains("secret_blob_hash") || sec.is_some();
+    let bad_m = m == TransferMode::CodeOnly && (need_out || need_l || need_s);
+    let no_dig = (need_out || need_l || need_s || !ks.is_empty()) && z(d.obligations_digest);
+    let no_out = need_out && !seen.contains("pending_outbox");
     let low_t = rem.is_some_and(|r| r == 0 || r < p.min_remaining_deadline_ticks);
+    deny(bad_m, "unsupported_cut_class: explicit transfer required")?;
     deny(no_dig, "missing_obligations_digest")?;
     deny(no_out, "missing_required_obligation: pending_outbox")?;
-    deny(no_sec, "missing_secret_commitment")?;
-    deny(no_ddl, "missing_lease_deadline")?;
+    deny(need_s && sec.is_none_or(z), "missing_secret_commitment")?;
+    deny(need_l && rem.is_none(), "missing_lease_deadline")?;
     deny(low_t, "deadline_exhausted_or_below_minimum")?;
     match pend {
         0 => Ok(Eligible),
@@ -267,21 +271,18 @@ fn eval_cut(d: &CutDescriptor, p: &CutValidationPolicy) -> Result<HandoffDecisio
 
 pub fn assert_secret_canary_free(bytes: &[u8], canaries: &[u64]) -> Result<(), String> {
     let txt = std::str::from_utf8(bytes).map_err(|_| "non-UTF8 handoff record")?;
-    let fk = SECRET_KEYS.split_whitespace().find(|k| txt.contains(k));
-    if let Some(k) = fk {
-        return Err(format!("forbidden secret field '{k}'"));
-    }
+    let lo = txt.to_ascii_lowercase();
+    let bad = SECRET_KEYS.split_whitespace().any(|k| lo.contains(k));
+    deny(bad, "forbidden secret field")?;
     let hit = |&c| crate::checkpoint::contains_forbidden_u64_canary(txt, c);
     deny(canaries.iter().any(hit), "raw secret canary detected")
 }
 fn check_obj(v: &JsonValue, allowed: &[&str], fmt: &str) -> Result<(), String> {
     for (k, _) in v.as_object().ok_or("expected JSON object")? {
-        if SECRET_KEYS.split_whitespace().any(|s| s == k) {
-            return Err(format!("secret payload forbidden: '{k}'"));
-        }
-        if !allowed.contains(&k.as_str()) {
-            return Err(format!("unknown key '{k}'"));
-        }
+        let kl = k.to_ascii_lowercase();
+        let sec = SECRET_KEYS.split_whitespace().any(|s| s == kl);
+        deny(sec, "forbidden secret key")?;
+        deny(!allowed.contains(&k.as_str()), "unknown key")?;
     }
     deny(v.req_str("format")? != fmt, "unsupported format")
 }

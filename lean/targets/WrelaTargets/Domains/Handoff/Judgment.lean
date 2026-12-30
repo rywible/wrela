@@ -302,6 +302,8 @@ theorem ownerMonotone_trans {o1 o2 o3 : OwnerBinding}
 structure HandoffBoundary (PubA PrivA PubB PrivB In Obs : Type) where
   cutClass            : CutClass
   transferMode        : TransferMode
+  requireNoSecretBias : Bool := false
+  requireCondDistLaw  : Bool := false
   eligible            : LiveCut PubA PrivA → Prop
   transfer            : LiveCut PubA PrivA → LiveCut PubB PrivB → Prop
   preCommitCrash      : LiveCut PubA PrivA → LiveCut PubA PrivA → Obs → Prop
@@ -313,9 +315,14 @@ structure HandoffBoundary (PubA PrivA PubB PrivB In Obs : Type) where
     Captures Design Contract E:
     - Rejects unsupported `(cutClass, transferMode)` combinations (e.g. `distributed`).
     - Rejects empty/unknown schemas (fail-closed).
+    - Enforces `ObligationsPreserved` and `OwnerMonotone` directly (preventing vacuous
+      boundary predicates), requires `preCommitCrash` to cover `A.crash`, requires
+      observation-faithful `obsProject`, and enforces secret/conditional-distribution
+      policy requirements on `probabilisticSecret` cuts.
     - Requires a non-vacuous reachable eligible cut.
     - For every covered history prefix `h` ending at reachable eligible cut `kA` of `A`:
-      1. `transfer(kA)` produces a valid `kB` of `B` preserving obligations and fenced ownership.
+      1. `transfer(kA)` produces a valid `kB` of `B` preserving obligations and fenced ownership,
+         and every transferred `kB` preserves obligations and monotonic ownership.
       2. Every continuation of `B` from `kB` (including post-handoff crashes) projects to a
          legal continuation of `h` under `contract`.
       3. Every crash during handoff prior to ownership commit recovers legally under `contract`. -/
@@ -328,6 +335,24 @@ structure Replaceable {PubA PrivA PubB PrivB In Obs : Type}
     (cutClassSupport boundary.cutClass boundary.transferMode).isSupported = true
   schemaNonEmpty :
     A.binding.schemaDigest ≠ "" ∧ B.binding.schemaDigest ≠ ""
+  obligationPreservedSound :
+    ∀ kA kB, boundary.obligationPreserved kA kB →
+      ObligationsPreserved kA.obligations kB.obligations
+  ownerMonotoneSound :
+    ∀ oA oB, boundary.ownerMonotone oA oB → OwnerMonotone oA oB
+  preCommitCrashCovers :
+    ∀ k1 k2 obs, A.crash k1 k2 obs → boundary.preCommitCrash k1 k2 obs
+  obsProjectFaithful :
+    ∀ e, boundary.obsProject e = e
+  probabilisticPolicyEnforced :
+    boundary.cutClass = .probabilisticSecret →
+      boundary.requireNoSecretBias = true ∧ boundary.requireCondDistLaw = true
+  noSecretBiasSound :
+    boundary.requireNoSecretBias = true →
+      ∀ h1 h2 (k1 k2 : LiveCut PubA PrivA),
+        CoveredHistory A h1 k1 → CoveredHistory A h2 k2 →
+        k1.publicView = k2.publicView →
+        (boundary.eligible k1 ↔ boundary.eligible k2)
   nonVacuousCut :
     ∃ h kA, CoveredHistory A h kA ∧ boundary.eligible kA
   transferSound :
@@ -335,7 +360,15 @@ structure Replaceable {PubA PrivA PubB PrivB In Obs : Type}
       ∃ kB, boundary.transfer kA kB ∧
             B.inv kB ∧
             boundary.obligationPreserved kA kB ∧
-            boundary.ownerMonotone kA.owner kB.owner
+            ObligationsPreserved kA.obligations kB.obligations ∧
+            boundary.ownerMonotone kA.owner kB.owner ∧
+            OwnerMonotone kA.owner kB.owner
+  transferPreserves :
+    ∀ h kA kB, CoveredHistory A h kA → boundary.eligible kA → boundary.transfer kA kB →
+      boundary.obligationPreserved kA kB ∧
+      ObligationsPreserved kA.obligations kB.obligations ∧
+      boundary.ownerMonotone kA.owner kB.owner ∧
+      OwnerMonotone kA.owner kB.owner
   continuationSound :
     ∀ h kA kB tr kB',
       CoveredHistory A h kA →
@@ -395,12 +428,10 @@ structure ExportSound {PubA PrivA Summary In Obs : Type}
     (C : LogicalCutClass Summary In Obs)
     (exportRel : LiveCut PubA PrivA → Summary → Prop) : Prop where
   schemaValid : A.binding.schemaDigest ≠ ""
+  invReachable : ∀ h kA, CoveredHistory A h kA → A.inv kA
   exportTotal : ∀ h kA, CoveredHistory A h kA → A.inv kA →
     kA.cutClass = C.cutClass →
-    ∃ sym, exportRel kA sym ∧ C.summaryValid sym kA.obligations
-  exportSufficient : ∀ h kA sym,
-    CoveredHistory A h kA → exportRel kA sym →
-    C.summaryValid sym kA.obligations
+    ∃ sym, exportRel kA sym
 
 /-- Per-destination realization witness (`ImportSound C B`): at most `N` proofs for `N`
     realizations in class `C`, independent of source realization `A`. -/
@@ -442,7 +473,9 @@ structure Compatible {PubA PrivA PubB PrivB Summary In Obs : Type}
       policy.requireNoSecretBias = true ∧ policy.requireCondDistLaw = true)
 
 /-- Live-cut coverage check (`Covered k C`): verifies that live cut `k` belongs to class `C`,
-    carries a non-empty schema, exports to a valid summary, and passes the public switch guard. -/
+    carries a non-empty schema, and every exported summary of `k` passes the public switch guard.
+    Export existence and summary validity are discharged by `ExportSound.exportTotal` and
+    `Compatible.exportInImportDomain` during factorization composition. -/
 def Covered {PubA PrivA Summary In Obs : Type}
     (k : LiveCut PubA PrivA)
     (C : LogicalCutClass Summary In Obs)
@@ -450,9 +483,7 @@ def Covered {PubA PrivA Summary In Obs : Type}
     (policy : SwitchPolicy Summary In Obs) : Prop :=
   k.cutClass = C.cutClass ∧
   k.schemaDigest ≠ "" ∧
-  ∃ sym, exportRel k sym ∧
-    C.summaryValid sym k.obligations ∧
-    policy.publicSwitchGuard sym k.obligations = true
+  (∀ sym, exportRel k sym → policy.publicSwitchGuard sym k.obligations = true)
 
 /-- Mixed-history laws interface (`MixedHistoryLaws contract A C B policy`) discharged by
     AU-H3 for temporal, paired-run secrecy, and conditional-distribution handoffs. -/
@@ -465,6 +496,8 @@ structure MixedHistoryLaws {PubA PrivA PubB PrivB Summary In Obs : Type}
     (exportRel : LiveCut PubA PrivA → Summary → Prop)
     (preCommitCrash : LiveCut PubA PrivA → LiveCut PubA PrivA → Obs → Prop)
     (obsProject : TraceEvent In Obs → TraceEvent In Obs) : Prop where
+  preCommitCrashCovers : ∀ k1 k2 obs, A.crash k1 k2 obs → preCommitCrash k1 k2 obs
+  obsProjectFaithful : ∀ e, obsProject e = e
   continuationLegal : ∀ h kA sym tr,
     CoveredHistory A h kA →
     exportRel kA sym →
@@ -477,21 +510,19 @@ structure MixedHistoryLaws {PubA PrivA PubB PrivB Summary In Obs : Type}
     preCommitCrash kA kRec obs →
     RunFrom A kRec tr kA' →
     contract.legalHistory (h ++ (.crash obs :: tr).map obsProject)
-  publicSwitchInvariance : ∀ (k1 k2 : LiveCut PubA PrivA) sym,
-    exportRel k1 sym → exportRel k2 sym →
-    k1.obligations = k2.obligations →
-    policy.publicSwitchGuard sym k1.obligations = policy.publicSwitchGuard sym k2.obligations
+  publicSwitchInvariance : ∀ (k1 k2 : LiveCut PubA PrivA) sym1 sym2,
+    k1.publicView = k2.publicView →
+    exportRel k1 sym1 → exportRel k2 sym2 →
+    policy.publicSwitchGuard sym1 k1.obligations = policy.publicSwitchGuard sym2 k2.obligations
 
 /-- Composed cut-class transfer relation factoring `A → B` through logical cut class `C`. -/
 def factoredTransfer {PubA PrivA PubB PrivB Summary In Obs : Type}
-    (C : LogicalCutClass Summary In Obs)
     (policy : SwitchPolicy Summary In Obs)
     (exportRel : LiveCut PubA PrivA → Summary → Prop)
     (importRel : Summary → ObligationState → OwnerBinding → LiveCut PubB PrivB → Prop)
     (kA : LiveCut PubA PrivA) (kB : LiveCut PubB PrivB) : Prop :=
   ∃ sym owner',
     exportRel kA sym ∧
-    C.summaryValid sym kA.obligations ∧
     policy.publicSwitchGuard sym kA.obligations = true ∧
     owner'.fenced = true ∧
     OwnerMonotone kA.owner owner' ∧
@@ -510,8 +541,10 @@ def factoredBoundary {PubA PrivA PubB PrivB Summary In Obs : Type}
     HandoffBoundary PubA PrivA PubB PrivB In Obs where
   cutClass            := C.cutClass
   transferMode        := policy.transferMode
+  requireNoSecretBias := policy.requireNoSecretBias
+  requireCondDistLaw  := policy.requireCondDistLaw
   eligible            := fun kA => Covered kA C exportRel policy
-  transfer            := factoredTransfer C policy exportRel importRel
+  transfer            := factoredTransfer policy exportRel importRel
   preCommitCrash      := preCommitCrash
   obsProject          := obsProject
   obligationPreserved := fun kA kB => ObligationsPreserved kA.obligations kB.obligations
@@ -542,20 +575,52 @@ theorem factorization_implies_replaceable {PubA PrivA PubB PrivB Summary In Obs 
   refine
     { modeSupported := hComp.modeSupported
       schemaNonEmpty := ⟨hExp.schemaValid, hImp.schemaValid⟩
+      obligationPreservedSound := fun _ _ h => h
+      ownerMonotoneSound := fun _ _ h => h
+      preCommitCrashCovers := hMixed.preCommitCrashCovers
+      obsProjectFaithful := hMixed.obsProjectFaithful
+      probabilisticPolicyEnforced := hComp.policyMatchesClass
+      noSecretBiasSound := ?_
       nonVacuousCut := hNonVac
       transferSound := ?_
+      transferPreserves := ?_
       continuationSound := ?_
       handoffCrashSound := ?_ }
-  · intro h kA _ hCov
-    obtain ⟨_, _, sym, hER, hValid, hGuard⟩ := hCov
+  · intro _ h1 h2 k1 k2 hHist1 hHist2 hPub
+    have hClsEq : k1.cutClass = k2.cutClass := congrArg PublicCutView.cutClass hPub
+    have hSchEq : k1.schemaDigest = k2.schemaDigest := congrArg PublicCutView.schemaDigest hPub
+    constructor
+    · intro ⟨hCls1, hSch1, hGuard1⟩
+      refine ⟨hClsEq.symm.trans hCls1, hSchEq ▸ hSch1, fun sym2 hER2 => ?_⟩
+      obtain ⟨sym1, hER1⟩ := hExp.exportTotal h1 k1 hHist1 (hExp.invReachable h1 k1 hHist1) hCls1
+      rw [← hMixed.publicSwitchInvariance k1 k2 sym1 sym2 hPub hER1 hER2]
+      exact hGuard1 sym1 hER1
+    · intro ⟨hCls2, hSch2, hGuard2⟩
+      refine ⟨hClsEq.trans hCls2, hSchEq.symm ▸ hSch2, fun sym1 hER1 => ?_⟩
+      obtain ⟨sym2, hER2⟩ := hExp.exportTotal h2 k2 hHist2 (hExp.invReachable h2 k2 hHist2) hCls2
+      rw [hMixed.publicSwitchInvariance k1 k2 sym1 sym2 hPub hER1 hER2]
+      exact hGuard2 sym2 hER2
+  · intro h kA hHist ⟨hCls, _, hGuardAll⟩
+    obtain ⟨sym, hER⟩ := hExp.exportTotal h kA hHist (hExp.invReachable h kA hHist) hCls
+    have hValid : C.summaryValid sym kA.obligations := hComp.exportInImportDomain kA sym hER
+    have hGuard : policy.publicSwitchGuard sym kA.obligations = true := hGuardAll sym hER
     obtain ⟨owner', hfenced', hMono1⟩ := hComp.ownerBumpValid kA.owner
     obtain ⟨kB, hIR, hInvB, hOblEq, hMono2⟩ :=
       hImp.importTotal sym kA.obligations owner' hValid hfenced'
-    refine ⟨kB, ⟨sym, owner', hER, hValid, hGuard, hfenced', hMono1, hIR, hOblEq, hMono2⟩,
-            hInvB, ?_, ownerMonotone_trans hMono1 hMono2⟩
-    simpa [factoredBoundary, hOblEq] using obligationsPreserved_refl kA.obligations
+    have hOblPres : ObligationsPreserved kA.obligations kB.obligations := by
+      simpa [hOblEq] using obligationsPreserved_refl kA.obligations
+    have hMono : OwnerMonotone kA.owner kB.owner := ownerMonotone_trans hMono1 hMono2
+    refine ⟨kB, ⟨sym, owner', hER, hGuard, hfenced', hMono1, hIR, hOblEq, hMono2⟩,
+            hInvB, hOblPres, hOblPres, hMono, hMono⟩
+  · intro _ kA kB _ _ hTrans
+    obtain ⟨_, owner', _, _, _, hMono1, _, hOblEq, hMono2⟩ := hTrans
+    have hOblPres : ObligationsPreserved kA.obligations kB.obligations := by
+      simpa [hOblEq] using obligationsPreserved_refl kA.obligations
+    have hMono : OwnerMonotone kA.owner kB.owner := ownerMonotone_trans hMono1 hMono2
+    exact ⟨hOblPres, hOblPres, hMono, hMono⟩
   · intro h kA kB tr kB' hHist _ hTrans hRun
-    obtain ⟨sym, owner', hER, hValid, hGuard, hfenced', _, hIR, _, _⟩ := hTrans
+    obtain ⟨sym, owner', hER, hGuard, hfenced', _, hIR, _, _⟩ := hTrans
+    have hValid : C.summaryValid sym kA.obligations := hComp.exportInImportDomain kA sym hER
     have hLog := hImp.importPreservesCont h sym kA.obligations owner' kB tr kB' hValid hfenced' hIR hRun
     exact hMixed.continuationLegal h kA sym tr hHist hER hGuard hLog
   · intro h kA kRec obs tr kA' hHist hCov hCrash hRun
@@ -572,6 +637,8 @@ def trivialBoundary {Pub Priv In Obs : Type}
     HandoffBoundary Pub Priv Pub Priv In Obs where
   cutClass            := cls
   transferMode        := mode
+  requireNoSecretBias := cls == .probabilisticSecret
+  requireCondDistLaw  := cls == .probabilisticSecret
   eligible            := fun k => k.owner.fenced = true
   transfer            := fun k1 k2 => k2 = k1
   preCommitCrash      := A.crash
@@ -595,13 +662,31 @@ theorem replaceable_refl {Pub Priv In Obs : Type}
   refine
     { modeSupported := hSup
       schemaNonEmpty := ⟨hSchema, hSchema⟩
+      obligationPreservedSound := fun _ _ h => h
+      ownerMonotoneSound := fun _ _ h => h
+      preCommitCrashCovers := fun _ _ _ h => h
+      obsProjectFaithful := fun _ => rfl
+      probabilisticPolicyEnforced := fun h => by
+        dsimp [trivialBoundary] at h ⊢
+        rw [h]
+        exact ⟨rfl, rfl⟩
+      noSecretBiasSound := fun _ _ _ k1 k2 _ _ hPub => by
+        have hOwn : k1.owner = k2.owner := congrArg PublicCutView.owner hPub
+        simp [trivialBoundary, hOwn]
       nonVacuousCut := hInhab
       transferSound := ?_
+      transferPreserves := ?_
       continuationSound := ?_
       handoffCrashSound := ?_ }
   · intro h kA hCov hfenced
     exact ⟨kA, rfl, hInv h kA hCov, obligationsPreserved_refl kA.obligations,
+           obligationsPreserved_refl kA.obligations, ownerMonotone_refl kA.owner hfenced,
            ownerMonotone_refl kA.owner hfenced⟩
+  · intro _ kA kB _ hfenced hEq
+    dsimp [trivialBoundary] at hEq ⊢
+    rw [hEq]
+    exact ⟨obligationsPreserved_refl kA.obligations, obligationsPreserved_refl kA.obligations,
+           ownerMonotone_refl kA.owner hfenced, ownerMonotone_refl kA.owner hfenced⟩
   · intro h kA kB tr kB' hCov _ hEq hRun
     subst hEq
     obtain ⟨k0, hInit, hRun0⟩ := hCov
@@ -745,13 +830,26 @@ theorem narrow_to_wide_replaceable :
   refine
     { modeSupported := rfl
       schemaNonEmpty := ⟨by decide, by decide⟩
+      obligationPreservedSound := fun _ _ h => h
+      ownerMonotoneSound := fun _ _ h => h
+      preCommitCrashCovers := fun _ _ _ h => h
+      obsProjectFaithful := fun _ => rfl
+      probabilisticPolicyEnforced := fun h => by cases h
+      noSecretBiasSound := fun h => by cases h
       nonVacuousCut := ⟨[], modeCut 0, ⟨modeCut 0, ⟨rfl, rfl⟩, RunFrom.nil _⟩, ⟨rfl, rfl⟩⟩
       transferSound := ?_
+      transferPreserves := ?_
       continuationSound := ?_
       handoffCrashSound := ?_ }
   · intro _ kA _ ⟨h0, hf⟩
     exact ⟨kA, rfl, ⟨by omega, hf⟩, obligationsPreserved_refl kA.obligations,
+           obligationsPreserved_refl kA.obligations, ownerMonotone_refl kA.owner hf,
            ownerMonotone_refl kA.owner hf⟩
+  · intro _ kA kB _ ⟨_, hf⟩ hEq
+    dsimp [narrowToWideBoundary] at hEq ⊢
+    rw [hEq]
+    exact ⟨obligationsPreserved_refl kA.obligations, obligationsPreserved_refl kA.obligations,
+           ownerMonotone_refl kA.owner hf, ownerMonotone_refl kA.owner hf⟩
   · intro h kA kB tr kB' ⟨k0, ⟨h0, _⟩, hRunA⟩ _ hEq hRunB
     subst hEq
     have ⟨hkA0, hAllA⟩ := narrow_run_all_zero h0 hRunA
@@ -784,28 +882,28 @@ theorem narrow_to_wide_replaceable :
       rw [he0, he']
 
 /-- Theorem (b): Directional Non-Symmetry — `Replaceable(A, B)` holds for `narrow → wide`,
-    yet NO reverse boundary `bBA` covering `B`'s reachable mode-1 cut with identity observation
-    projection can satisfy `Replaceable(B, A, bBA)`. -/
+    yet NO reverse boundary `bBA` covering `B`'s reachable mode-1 cut can satisfy
+    `Replaceable(B, A, bBA)` (observation faithfulness is enforced directly by `Replaceable`). -/
 theorem replaceable_not_symmetric :
     Replaceable modeConsistentContract narrowModeRealization wideModeRealization
       narrowToWideBoundary ∧
     (∀ bBA : HandoffBoundary Nat Unit Nat Unit Unit Nat,
       bBA.eligible (modeCut 1) →
-      bBA.obsProject = id →
       ¬ Replaceable modeConsistentContract wideModeRealization narrowModeRealization bBA) := by
   refine ⟨narrow_to_wide_replaceable, ?_⟩
-  intro bBA hElig hProj hRep
+  intro bBA hElig hRep
   have hStep1 : wideModeRealization.step (modeCut 1) () (modeCut 1) 1 :=
     ⟨by decide, rfl, rfl⟩
   have hCov1 : CoveredHistory wideModeRealization [.step () 1] (modeCut 1) :=
     ⟨modeCut 1, ⟨by decide, rfl⟩, RunFrom.step hStep1 (RunFrom.nil _)⟩
-  obtain ⟨kA, hTrans, hInvA, _, _⟩ := hRep.transferSound [.step () 1] (modeCut 1) hCov1 hElig
+  obtain ⟨kA, hTrans, hInvA, _, _, _, _⟩ := hRep.transferSound [.step () 1] (modeCut 1) hCov1 hElig
   have hStepA : narrowModeRealization.step kA () kA 0 := ⟨hInvA.1, rfl, rfl⟩
   have hRunA : RunFrom narrowModeRealization kA [.step () 0] kA :=
     RunFrom.step hStepA (RunFrom.nil _)
   have hLeg := hRep.continuationSound [.step () 1] (modeCut 1) kA [.step () 0] kA
     hCov1 hElig hTrans hRunA
-  rw [hProj] at hLeg
+  have hProj0 : bBA.obsProject (.step () 0) = .step () 0 := hRep.obsProjectFaithful (.step () 0)
+  simp only [List.map, hProj0] at hLeg
   have hEq : obsOfEvent (.step () 0) = obsOfEvent (.step () 1) :=
     hLeg (.step () 0) (List.Mem.head [])
   cases hEq
@@ -874,22 +972,37 @@ def decideCutEligibility {Pub : Type}
       match findMissingObligation policy.requiredObligations view.obligations.declaredObligationKinds with
       | some missing => .refused (.missingRequiredObligation missing)
       | none =>
-        if view.cutClass == .probabilisticSecret && view.secretBlobDigest.isNone then
+        let pendingTotal :=
+          view.obligations.pendingCalls.length +
+          countUnackedOutbox view.obligations.outboxPending
+        let declared := view.obligations.declaredObligationKinds
+        let needOutbox := view.cutClass == .outstandingEffect || pendingTotal > 0
+        let needLease :=
+          view.cutClass == .leaseConcurrent ||
+          declared.contains "lease_deadline" ||
+          policy.requiredObligations.contains "lease_deadline" ||
+          !view.obligations.leases.isEmpty
+        let needSecret :=
+          view.cutClass == .probabilisticSecret ||
+          declared.contains "secret_blob_hash" ||
+          policy.requiredObligations.contains "secret_blob_hash" ||
+          view.secretBlobDigest.isSome
+        if mode == .codeOnly && (needOutbox || needLease || needSecret) then
+          .refused (.unsupportedCutClass "obligations require explicit transfer proof")
+        else if needOutbox && !(declared.contains "pending_outbox") then
+          .refused (.missingRequiredObligation "pending_outbox")
+        else if needSecret && (match view.secretBlobDigest with | some s => s == "" | none => true) then
           .refused .missingSecretCommitment
-        else if view.cutClass == .leaseConcurrent && view.obligations.leases.isEmpty then
+        else if needLease && view.obligations.leases.isEmpty then
           .refused .missingLeaseDeadline
         else if hasExpiredOrLowLease view.obligations.leases policy.minRemainingLeaseTicks then
           .refused .expiredLeaseOrDeadline
+        else if pendingTotal == 0 then
+          .eligible
+        else if policy.allowPendingDrain && pendingTotal ≤ policy.maxDrainSteps then
+          .drainRequired pendingTotal
         else
-          let pendingTotal :=
-            view.obligations.pendingCalls.length +
-            countUnackedOutbox view.obligations.outboxPending
-          if pendingTotal == 0 then
-            .eligible
-          else if policy.allowPendingDrain && pendingTotal ≤ policy.maxDrainSteps then
-            .drainRequired pendingTotal
-          else
-            .refused .pendingObligationsExceedDrain
+          .refused .pendingObligationsExceedDrain
 
 theorem distributed_cut_decision_refused {Pub : Type}
     (view : PublicCutView Pub) (mode : TransferMode) (policy : CutPolicyBounds)

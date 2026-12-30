@@ -219,8 +219,8 @@ theorem booking_factorization_instance :
   apply factorization_implies_replaceable
   · exact
       { schemaValid := by decide
-        exportTotal := fun _ kA _ hInv _ => ⟨kA.publicSnapshot, ⟨rfl, hInv.1⟩, hInv.1⟩
-        exportSufficient := fun _ _ _ _ hER => hER.1.trans hER.2 }
+        invReachable := fun _ _ ⟨_, hInit, hRun⟩ => (booking_run_preserves_supply hInit hRun).1
+        exportTotal := fun _ kA _ hInv _ => ⟨kA.publicSnapshot, ⟨rfl, hInv.1⟩⟩ }
   · exact
       { schemaValid := by decide
         importTotal := fun sym obls owner hValid hf =>
@@ -244,9 +244,11 @@ theorem booking_factorization_instance :
         policyMatchesClass := fun h => by cases h }
   · exact ⟨[], bookingInitCut,
       ⟨bookingInitCut, ⟨rfl, rfl, rfl, rfl⟩, RunFrom.nil _⟩,
-      ⟨rfl, by decide, bookingSnapshot, ⟨rfl, rfl⟩, rfl, rfl⟩⟩
+      ⟨rfl, by decide, fun _ _ => rfl⟩⟩
   · exact
-      { continuationLegal := fun h _ _ tr ⟨k0, hInit, hRunA⟩ _ _ hLog e hm => by
+      { preCommitCrashCovers := fun _ _ _ h => h
+        obsProjectFaithful := fun _ => rfl
+        continuationLegal := fun h _ _ tr ⟨k0, hInit, hRunA⟩ _ _ hLog e hm => by
           rw [List.map_id] at hm
           rcases List.mem_append.mp hm with hmA | hmB
           · exact (booking_run_preserves_supply hInit hRunA).2 e hmA
@@ -255,7 +257,9 @@ theorem booking_factorization_instance :
           rw [List.map_id] at hm
           have hFull := runFrom_append hRunA (RunFrom.crash hCrash hRunRec)
           exact (booking_run_preserves_supply hInit hFull).2 e hm
-        publicSwitchInvariance := fun _ _ _ _ _ hObl => by rw [hObl] }
+        publicSwitchInvariance := fun k1 k2 _ _ hPub _ _ => by
+          have hObl : k1.obligations = k2.obligations := congrArg PublicCutView.obligations hPub
+          simp [bookingSwitchPolicy, hObl] }
 
 /-! ============================================================================
     3. Eight Cut Classifications & Fail-Closed Adversarial Rejections
@@ -335,6 +339,144 @@ theorem neg_reject_unfenced_and_missing_secret :
   ⟨rfl, rfl⟩
 
 /-! ============================================================================
+    3b. Regression Proofs Closing Audit Exploits (R2, R3, R4, L1, L2)
+    ============================================================================ -/
+
+/-- R2 regression (Lean): spoofing `cutClass := .quiescent` on a lease cut cannot bypass
+    missing lease deadlines OR `codeOnly` refusal. -/
+def negR2LeaseSpoofEmpty : PublicCutView (List Nat) :=
+  { leaseCutTick4 with
+    cutClass := .quiescent
+    obligations := { leaseCutTick4.obligations with leases := [] } }
+
+def negR2LeaseSpoofCodeOnly : PublicCutView (List Nat) :=
+  { leaseCutTick4 with cutClass := .quiescent }
+
+theorem neg_r2_lease_5tick_spoof_rejected :
+    decideCutEligibility negR2LeaseSpoofEmpty .canonical leasePolicy =
+      .refused .missingLeaseDeadline ∧
+    decideCutEligibility negR2LeaseSpoofCodeOnly .codeOnly leasePolicy =
+      .refused (.unsupportedCutClass "obligations require explicit transfer proof") :=
+  ⟨rfl, rfl⟩
+
+/-- R3 regression (Lean): spoofing `cutClass := .quiescent` on `secret_auction`, passing
+    `secretBlobDigest := some ""`, or using `codeOnly` MUST all fail closed. -/
+def negR3SecretSpoofNone : PublicCutView (List Nat) :=
+  { (auctionLiveCut 100 250).publicView with cutClass := .quiescent, secretBlobDigest := none }
+
+def negR3SecretEmptyString : PublicCutView (List Nat) :=
+  { (auctionLiveCut 100 250).publicView with secretBlobDigest := some "" }
+
+def negR3SecretSpoofEmptyString : PublicCutView (List Nat) :=
+  { (auctionLiveCut 100 250).publicView with cutClass := .quiescent, secretBlobDigest := some "" }
+
+def negR3SecretSpoofCodeOnly : PublicCutView (List Nat) :=
+  { (auctionLiveCut 100 250).publicView with cutClass := .quiescent }
+
+theorem neg_r3_secret_auction_spoof_and_empty_digest_rejected :
+    decideCutEligibility negR3SecretSpoofNone .canonical auctionPolicy =
+      .refused .missingSecretCommitment ∧
+    decideCutEligibility negR3SecretEmptyString .canonical auctionPolicy =
+      .refused .missingSecretCommitment ∧
+    decideCutEligibility negR3SecretSpoofEmptyString .canonical auctionPolicy =
+      .refused .missingSecretCommitment ∧
+    decideCutEligibility negR3SecretSpoofCodeOnly .codeOnly auctionPolicy =
+      .refused (.unsupportedCutClass "obligations require explicit transfer proof") :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- R4 regression (Lean): pending outbox + `codeOnly` spoof or omitted `pending_outbox` tag
+    MUST fail closed even when `cutClass` is spoofed to `.quiescent` and policy `requiredObligations` is empty. -/
+def negR4OutboxSpoofCodeOnly : PublicCutView (List Nat) :=
+  { bookingCutPendingReceipt with cutClass := .quiescent }
+
+def negR4OutboxSpoofMissingTag : PublicCutView (List Nat) :=
+  { bookingCutPendingReceipt with
+    cutClass := .quiescent
+    obligations := { bookingCutPendingReceipt.obligations with declaredObligationKinds := [] } }
+
+theorem neg_r4_outbox_code_only_and_missing_tag_spoof_rejected :
+    decideCutEligibility negR4OutboxSpoofCodeOnly .codeOnly bookingPolicy =
+      .refused (.unsupportedCutClass "obligations require explicit transfer proof") ∧
+    decideCutEligibility negR4OutboxSpoofMissingTag .canonical
+      { bookingPolicy with requiredObligations := [] } =
+      .refused (.missingRequiredObligation "pending_outbox") :=
+  ⟨rfl, rfl⟩
+
+/-- L1 regression: `Replaceable` rejects vacuous/forged boundaries (fake `obligationPreserved`,
+    empty `preCommitCrash`, and forging `obsProject`). -/
+theorem neg_exploit_L1_fake_boundary_rejected :
+    (¬ Replaceable bookingSupplyContract bookingRealization bookingRealization
+      { trivialBoundary bookingRealization .quiescent .canonical with
+        obligationPreserved := fun _ _ => True }) ∧
+    (¬ Replaceable bookingSupplyContract bookingRealization bookingRealization
+      { trivialBoundary bookingRealization .quiescent .canonical with
+        preCommitCrash := fun _ _ _ => False }) ∧
+    (¬ Replaceable bookingSupplyContract bookingRealization bookingRealization
+      { trivialBoundary bookingRealization .quiescent .canonical with
+        obsProject := fun _ => .step () 4000 }) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hRep
+    have hBad : ObligationsPreserved bookingInitCut.obligations
+        { bookingInitCut.obligations with outboxCursor := 999 } :=
+      hRep.obligationPreservedSound bookingInitCut
+        { bookingInitCut with
+          obligations := { bookingInitCut.obligations with outboxCursor := 999 } } trivial
+    have hEq := hBad.2.1
+    cases hEq
+  · intro hRep
+    have hCrash : bookingRealization.crash bookingInitCut bookingInitCut 4000 := ⟨rfl, rfl, rfl⟩
+    exact hRep.preCommitCrashCovers bookingInitCut bookingInitCut 4000 hCrash
+  · intro hRep
+    have hProj := hRep.obsProjectFaithful (.step () 0)
+    cases hProj
+
+/-- L2 regression: a secret-biased switch policy (switching iff private bid > 500) CANNOT
+    satisfy `MixedHistoryLaws.publicSwitchInvariance`. -/
+def auctionRealization : Realization (List Nat) (Nat × Nat) Unit Nat where
+  binding :=
+    { realizationDigest := "real_secret_auction_v1"
+      admissionRootDigest := "root_secret_auction_v1"
+      schemaDigest := "schema_secret_auction_v1"
+      theoremId := "thm_secret_auction_v1" }
+  init := fun k => k.publicSnapshot = [1, 0, 0, 2] ∧ k.owner.fenced = true
+  step := fun k1 _ k2 o => k1.publicSnapshot = [1, 0, 0, 2] ∧ k2 = k1 ∧ o = 1
+  crash := fun k1 k2 o => k1.publicSnapshot = [1, 0, 0, 2] ∧ k2 = k1 ∧ o = 1
+  inv := fun k => k.publicSnapshot = [1, 0, 0, 2] ∧ k.owner.fenced = true
+
+def secretBiasedCutClass : LogicalCutClass (List Nat × Nat) Unit Nat where
+  classId         := "class_secret_biased_exploit_v1"
+  cutClass        := .probabilisticSecret
+  behavioralEpoch := 1
+  summaryValid    := fun sym _ => sym.1 = [1, 0, 0, 2]
+  logicalCont     := fun _ _ _ _ => True
+
+def secretBiasedPolicy : SwitchPolicy (List Nat × Nat) Unit Nat where
+  policyId            := "pol_secret_biased_exploit_v1"
+  transferMode        := .canonical
+  publicSwitchGuard   := fun sym _ => decide (sym.2 > 500)
+  requireNoSecretBias := true
+  requireCondDistLaw  := true
+  maxDrainSteps       := 0
+
+def secretBiasedExportRel (k : LiveCut (List Nat) (Nat × Nat)) (sym : List Nat × Nat) : Prop :=
+  sym = (k.publicSnapshot, k.privateHandle.privateState.1)
+
+theorem neg_exploit_L2_secret_biased_policy_fails_publicSwitchInvariance
+    (contract : HistoryContract Unit Nat)
+    (preCommitCrash : LiveCut (List Nat) (Nat × Nat) → LiveCut (List Nat) (Nat × Nat) → Nat → Prop)
+    (obsProject : TraceEvent Unit Nat → TraceEvent Unit Nat) :
+    ¬ MixedHistoryLaws contract auctionRealization secretBiasedCutClass auctionRealization
+        secretBiasedPolicy secretBiasedExportRel preCommitCrash obsProject := by
+  intro hMixed
+  have hPub : (auctionLiveCut 100 250).publicView = (auctionLiveCut 999 1).publicView :=
+    auction_public_view_hides_private_bids
+  have hInv := hMixed.publicSwitchInvariance
+    (auctionLiveCut 100 250) (auctionLiveCut 999 1)
+    ([1, 0, 0, 2], 100) ([1, 0, 0, 2], 999)
+    hPub rfl rfl
+  simp [secretBiasedPolicy] at hInv
+
+/-! ============================================================================
     4. Axiom Audit (Strictly within `{propext, Quot.sound, Classical.choice}`)
     ============================================================================ -/
 
@@ -352,5 +494,10 @@ theorem neg_reject_unfenced_and_missing_secret :
 #print axioms neg_reject_missing_required_obligation
 #print axioms neg_reject_unknown_and_empty_schema
 #print axioms neg_reject_distributed_cut
+#print axioms neg_r2_lease_5tick_spoof_rejected
+#print axioms neg_r3_secret_auction_spoof_and_empty_digest_rejected
+#print axioms neg_r4_outbox_code_only_and_missing_tag_spoof_rejected
+#print axioms neg_exploit_L1_fake_boundary_rejected
+#print axioms neg_exploit_L2_secret_biased_policy_fails_publicSwitchInvariance
 
 end WrelaCI.AuHandoffTests

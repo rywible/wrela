@@ -413,13 +413,21 @@ fn adversarial_fail_closed_secret_payload_and_canary_in_decision_record() {
     assert!(err_tamper.contains("mismatch"));
 
     // 4d. Reject cut descriptor smuggling raw secret canary in obligation_kinds
+    //     AND verify the emitted secret-refusal record round-trips cleanly through parse_verified!
     let mut smuggled = desc.clone();
     smuggled.obligation_kinds.push(format!("tag_{CANARY_A:x}"));
     let r_smug = validate_cut_descriptor(&smuggled, &pol);
-    assert!(matches!(
-        &r_smug.decision,
-        HandoffDecision::Refused { reason } if reason.contains("secret_payload_forbidden")
-    ));
+    assert_eq!(
+        r_smug.decision,
+        HandoffDecision::Refused {
+            reason: "confidential_data_forbidden".into(),
+        }
+    );
+    let r_smug_str = String::from_utf8(r_smug.to_canonical_bytes()).unwrap();
+    assert_eq!(
+        HandoffDecisionRecord::parse_verified(&r_smug_str, &[CANARY_A, CANARY_B]).unwrap(),
+        r_smug
+    );
 
     // 4e. Reject extra status fields smuggled into Eligible decision JSON
     let smuggled_status = rec_json.replacen(
@@ -429,5 +437,350 @@ fn adversarial_fail_closed_secret_payload_and_canary_in_decision_record() {
     );
     assert!(
         HandoffDecisionRecord::parse_verified(&smuggled_status, &[CANARY_A, CANARY_B]).is_err()
+    );
+}
+
+#[test]
+fn regression_r1_secret_refusals_are_sanitized_and_replayable() {
+    let schema = sha256(b"schema:r1:v1");
+    let base = CutDescriptor {
+        old_realization: sha256(b"real:r1:old"),
+        new_realization: sha256(b"real:r1:new"),
+        old_root: sha256(b"root:r1:old"),
+        new_root: sha256(b"root:r1:new"),
+        cut_class: CutClass::ProbabilisticSecret,
+        transfer_mode: TransferMode::Canonical,
+        schema_digest: schema,
+        public_snapshot_digest: sha256(b"snap:r1"),
+        owner_epoch: 1,
+        owner_seq: 1,
+        owner_fenced: true,
+        pending_calls: 0,
+        pending_outbox: 0,
+        obligations_digest: sha256(b"obl:r1"),
+        obligation_kinds: vec!["secret_blob_hash".into()],
+        remaining_deadline_ticks: None,
+        clock_entropy_policy_digest: sha256(b"clk:r1"),
+        secret_blob_hash: Some(sha256(b"opaque:r1")),
+    };
+    let pol = CutValidationPolicy {
+        known_schema_digests: vec![schema],
+        required_obligation_kinds: vec!["secret_blob_hash".into()],
+        min_owner_epoch: 1,
+        allow_pending_drain: false,
+        max_drain_steps: 0,
+        min_remaining_deadline_ticks: 1,
+        secret_canaries: vec![CANARY_A, CANARY_B],
+    };
+
+    let forbidden_tokens = [
+        "secret_payload".to_string(),
+        "secret_words".to_string(),
+        "raw_secret".to_string(),
+        "private_state".to_string(),
+        "secret_bytes".to_string(),
+        "Secret_Payload".to_string(),
+        format!("hex_{CANARY_A:x}"),
+        format!("dec_{CANARY_B}"),
+    ];
+    for tok in &forbidden_tokens {
+        let mut d = base.clone();
+        d.obligation_kinds.push(tok.clone());
+        let rec = validate_cut_descriptor(&d, &pol);
+        assert_eq!(
+            rec.decision,
+            HandoffDecision::Refused {
+                reason: "confidential_data_forbidden".into(),
+            },
+            "token '{tok}' must yield clean sanitized refusal reason"
+        );
+        let rec_str = String::from_utf8(rec.to_canonical_bytes()).unwrap();
+        let parsed = HandoffDecisionRecord::parse_verified(&rec_str, &[CANARY_A, CANARY_B])
+            .unwrap_or_else(|e| {
+                panic!("secret refusal record for '{tok}' MUST round-trip parse_verified: {e}")
+            });
+        assert_eq!(parsed, rec);
+    }
+}
+
+#[test]
+fn regression_r2_r3_r4_cut_class_spoofing_and_missing_keys_fail_closed() {
+    let lease_schema = sha256(b"schema:lease:r2");
+    let lease_pol = CutValidationPolicy {
+        known_schema_digests: vec![lease_schema],
+        required_obligation_kinds: vec!["lease_deadline".into()],
+        min_owner_epoch: 1,
+        allow_pending_drain: false,
+        max_drain_steps: 0,
+        min_remaining_deadline_ticks: 1,
+        secret_canaries: vec![CANARY_A, CANARY_B],
+    };
+    let lease_base = CutDescriptor {
+        old_realization: sha256(b"real:l:old"),
+        new_realization: sha256(b"real:l:new"),
+        old_root: sha256(b"root:l:old"),
+        new_root: sha256(b"root:l:new"),
+        cut_class: CutClass::LeaseConcurrent,
+        transfer_mode: TransferMode::Canonical,
+        schema_digest: lease_schema,
+        public_snapshot_digest: sha256(b"snap:lease"),
+        owner_epoch: 1,
+        owner_seq: 4,
+        owner_fenced: true,
+        pending_calls: 0,
+        pending_outbox: 0,
+        obligations_digest: sha256(b"obl:lease"),
+        obligation_kinds: vec!["lease_deadline".into()],
+        remaining_deadline_ticks: Some(1),
+        clock_entropy_policy_digest: sha256(b"clk:lease"),
+        secret_blob_hash: None,
+    };
+    assert_eq!(
+        validate_cut_descriptor(&lease_base, &lease_pol).decision,
+        HandoffDecision::Eligible
+    );
+
+    // R2a: lease_5tick spoof cut_class=quiescent + remaining_deadline_ticks=None -> refused
+    let mut lease_spoof = lease_base.clone();
+    lease_spoof.cut_class = CutClass::Quiescent;
+    lease_spoof.remaining_deadline_ticks = None;
+    assert!(matches!(
+        &validate_cut_descriptor(&lease_spoof, &lease_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("missing_lease_deadline")
+    ));
+
+    // R2b: lease_5tick spoof cut_class=quiescent + transfer_mode=code_only -> refused
+    let mut lease_code_only = lease_base.clone();
+    lease_code_only.cut_class = CutClass::Quiescent;
+    lease_code_only.transfer_mode = TransferMode::CodeOnly;
+    assert!(matches!(
+        &validate_cut_descriptor(&lease_code_only, &lease_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("unsupported_cut_class")
+    ));
+
+    // R2c: omitting optional JSON key "remaining_deadline_ticks" fails closed at parse time
+    let raw_lease = String::from_utf8(lease_base.to_canonical_bytes()).unwrap();
+    let missing_lease_key = raw_lease.replace(",\"remaining_deadline_ticks\":1", "");
+    assert!(
+        CutDescriptor::from_json(&parse_json(&missing_lease_key).unwrap()).is_err(),
+        "missing remaining_deadline_ticks JSON key MUST fail closed"
+    );
+
+    // R3: secret_auction spoof cut_class=quiescent with None / ZERO / code_only
+    let sec_schema = sha256(b"schema:sec:r3");
+    let sec_pol = CutValidationPolicy {
+        known_schema_digests: vec![sec_schema],
+        required_obligation_kinds: vec!["secret_blob_hash".into()],
+        min_owner_epoch: 1,
+        allow_pending_drain: false,
+        max_drain_steps: 0,
+        min_remaining_deadline_ticks: 1,
+        secret_canaries: vec![CANARY_A, CANARY_B],
+    };
+    let mut sec_base = lease_base.clone();
+    sec_base.cut_class = CutClass::ProbabilisticSecret;
+    sec_base.schema_digest = sec_schema;
+    sec_base.obligation_kinds = vec!["secret_blob_hash".into()];
+    sec_base.remaining_deadline_ticks = None;
+    sec_base.secret_blob_hash = Some(sha256(b"opaque:sec:r3"));
+    assert_eq!(
+        validate_cut_descriptor(&sec_base, &sec_pol).decision,
+        HandoffDecision::Eligible
+    );
+
+    let mut sec_spoof_none = sec_base.clone();
+    sec_spoof_none.cut_class = CutClass::Quiescent;
+    sec_spoof_none.secret_blob_hash = None;
+    assert!(matches!(
+        &validate_cut_descriptor(&sec_spoof_none, &sec_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("missing_secret_commitment")
+    ));
+
+    let mut sec_spoof_zero = sec_base.clone();
+    sec_spoof_zero.cut_class = CutClass::Quiescent;
+    sec_spoof_zero.secret_blob_hash = Some(Digest([0u8; 32]));
+    assert!(matches!(
+        &validate_cut_descriptor(&sec_spoof_zero, &sec_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("missing_secret_commitment")
+    ));
+
+    let mut sec_spoof_code_only = sec_base.clone();
+    sec_spoof_code_only.cut_class = CutClass::Quiescent;
+    sec_spoof_code_only.transfer_mode = TransferMode::CodeOnly;
+    assert!(matches!(
+        &validate_cut_descriptor(&sec_spoof_code_only, &sec_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("unsupported_cut_class")
+    ));
+
+    // Omitting optional JSON key "secret_blob_hash" fails closed at parse time
+    let raw_sec = String::from_utf8(sec_base.to_canonical_bytes()).unwrap();
+    let missing_sec_key = raw_sec.replace(
+        &format!(
+            ",\"secret_blob_hash\":\"{}\"",
+            sha256(b"opaque:sec:r3").to_hex()
+        ),
+        "",
+    );
+    assert!(
+        CutDescriptor::from_json(&parse_json(&missing_sec_key).unwrap()).is_err(),
+        "missing secret_blob_hash JSON key MUST fail closed"
+    );
+
+    // R4: outbox / pending_calls + code_only spoof & omitted pending_outbox tag
+    let out_schema = sha256(b"schema:out:r4");
+    let out_pol = CutValidationPolicy {
+        known_schema_digests: vec![out_schema],
+        required_obligation_kinds: vec![],
+        min_owner_epoch: 1,
+        allow_pending_drain: true,
+        max_drain_steps: 4,
+        min_remaining_deadline_ticks: 1,
+        secret_canaries: vec![CANARY_A, CANARY_B],
+    };
+    let mut out_spoof_code = lease_base.clone();
+    out_spoof_code.schema_digest = out_schema;
+    out_spoof_code.cut_class = CutClass::Quiescent;
+    out_spoof_code.transfer_mode = TransferMode::CodeOnly;
+    out_spoof_code.pending_outbox = 1;
+    out_spoof_code.obligation_kinds = vec!["pending_outbox".into()];
+    out_spoof_code.remaining_deadline_ticks = None;
+    assert!(matches!(
+        &validate_cut_descriptor(&out_spoof_code, &out_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("unsupported_cut_class")
+    ));
+
+    let mut out_spoof_tag = out_spoof_code.clone();
+    out_spoof_tag.transfer_mode = TransferMode::Canonical;
+    out_spoof_tag.obligation_kinds.clear();
+    assert!(matches!(
+        &validate_cut_descriptor(&out_spoof_tag, &out_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("missing_required_obligation: pending_outbox")
+    ));
+}
+
+#[test]
+fn regression_r5_zero_digests_bounds_and_overflow_hardening() {
+    let lease_schema = sha256(b"schema:lease:r5");
+    let lease_pol = CutValidationPolicy {
+        known_schema_digests: vec![lease_schema],
+        required_obligation_kinds: vec!["lease_deadline".into()],
+        min_owner_epoch: 1,
+        allow_pending_drain: true,
+        max_drain_steps: u32::MAX,
+        min_remaining_deadline_ticks: 1,
+        secret_canaries: vec![CANARY_A, CANARY_B],
+    };
+    let base = CutDescriptor {
+        old_realization: sha256(b"real:r5:old"),
+        new_realization: sha256(b"real:r5:new"),
+        old_root: sha256(b"root:r5:old"),
+        new_root: sha256(b"root:r5:new"),
+        cut_class: CutClass::LeaseConcurrent,
+        transfer_mode: TransferMode::Canonical,
+        schema_digest: lease_schema,
+        public_snapshot_digest: sha256(b"snap:r5"),
+        owner_epoch: 1,
+        owner_seq: 1,
+        owner_fenced: true,
+        pending_calls: 0,
+        pending_outbox: 0,
+        obligations_digest: Digest([0u8; 32]),
+        obligation_kinds: vec!["lease_deadline".into()],
+        remaining_deadline_ticks: Some(2),
+        clock_entropy_policy_digest: sha256(b"clk:r5"),
+        secret_blob_hash: None,
+    };
+
+    // R5a: ZERO obligations_digest on lease (even with pending==0) MUST fail closed
+    assert!(matches!(
+        &validate_cut_descriptor(&base, &lease_pol).decision,
+        HandoffDecision::Refused { reason } if reason.contains("missing_obligations_digest")
+    ));
+
+    // Parse-time MAX_OBLIGATION_KINDS enforcement in CutDescriptor::from_json
+    let mut too_many = base.clone();
+    too_many.obligations_digest = sha256(b"obl:r5");
+    too_many.obligation_kinds = (0..17).map(|i| format!("k{i}")).collect();
+    let too_many_json = String::from_utf8(too_many.to_canonical_bytes()).unwrap();
+    assert!(
+        CutDescriptor::from_json(&parse_json(&too_many_json).unwrap()).is_err(),
+        "CutDescriptor::from_json MUST reject > MAX_OBLIGATION_KINDS at parse time"
+    );
+
+    // R5b: HandoffDecisionRecord::from_json rejects ZERO cut_digest, DrainRequired{0}, empty/oversize reason
+    let check_forged_rejected = |mut rec: HandoffDecisionRecord, label: &str| {
+        rec.record_digest = rec.compute_digest();
+        let raw = String::from_utf8(rec.to_canonical_bytes()).unwrap();
+        assert!(
+            HandoffDecisionRecord::parse_verified(&raw, &[CANARY_A, CANARY_B]).is_err(),
+            "forged record ({label}) MUST be rejected"
+        );
+    };
+    let good_digest = base.canonical_digest();
+    check_forged_rejected(
+        HandoffDecisionRecord {
+            cut_digest: Digest([0u8; 32]),
+            cut_class: CutClass::Quiescent,
+            owner_epoch: 1,
+            owner_seq: 1,
+            decision: HandoffDecision::Eligible,
+            record_digest: Digest([0u8; 32]),
+        },
+        "zero cut_digest",
+    );
+    check_forged_rejected(
+        HandoffDecisionRecord {
+            cut_digest: good_digest,
+            cut_class: CutClass::OutstandingEffect,
+            owner_epoch: 1,
+            owner_seq: 1,
+            decision: HandoffDecision::DrainRequired { max_steps: 0 },
+            record_digest: Digest([0u8; 32]),
+        },
+        "DrainRequired max_steps=0",
+    );
+    check_forged_rejected(
+        HandoffDecisionRecord {
+            cut_digest: good_digest,
+            cut_class: CutClass::Quiescent,
+            owner_epoch: 1,
+            owner_seq: 1,
+            decision: HandoffDecision::Refused {
+                reason: String::new(),
+            },
+            record_digest: Digest([0u8; 32]),
+        },
+        "empty refusal reason",
+    );
+    check_forged_rejected(
+        HandoffDecisionRecord {
+            cut_digest: good_digest,
+            cut_class: CutClass::Quiescent,
+            owner_epoch: 1,
+            owner_seq: 1,
+            decision: HandoffDecision::Refused {
+                reason: "x".repeat(257),
+            },
+            record_digest: Digest([0u8; 32]),
+        },
+        "oversize refusal reason",
+    );
+
+    // R5c: pending_calls + pending_outbox u32 overflow MUST fail closed (NOT saturate!)
+    let mut overflow = base.clone();
+    overflow.obligations_digest = sha256(b"obl:r5:ovf");
+    overflow.cut_class = CutClass::OutstandingEffect;
+    overflow.obligation_kinds = vec!["lease_deadline".into(), "pending_outbox".into()];
+    overflow.pending_calls = u32::MAX;
+    overflow.pending_outbox = 1;
+    let rec_ovf = validate_cut_descriptor(&overflow, &lease_pol);
+    assert!(matches!(
+        &rec_ovf.decision,
+        HandoffDecision::Refused { reason } if reason.contains("pending_count_overflow")
+    ));
+    let rec_ovf_str = String::from_utf8(rec_ovf.to_canonical_bytes()).unwrap();
+    assert_eq!(
+        HandoffDecisionRecord::parse_verified(&rec_ovf_str, &[CANARY_A, CANARY_B]).unwrap(),
+        rec_ovf
     );
 }
