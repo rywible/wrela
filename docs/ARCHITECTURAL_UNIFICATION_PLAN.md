@@ -750,9 +750,9 @@ Proposed suite names are `au-refinement`, `au-targets`, `au-evidence`, `au-assum
 
 **Depends on:** AU-00. **Owners:** tool contract inventory, generation schema and dependency explorer.
 
-- [ ] Inventory the complete installed toolchain, including its own mining, learning and evaluation paths. For every component name the contract, observable effects, invariants, state transfer, current realization, verification mode, replacement authority and trusted inputs. Classify each as admitted replaceable implementation, isolated proposer or protected basis. No implicit privileged plugin class.
-- [ ] Define versioned proposal, generation, switch-evidence and impact records. Expose an editable search program or learning pipeline as data to successor search. The host budget bounds execution, not the choice of algorithm. Include parameter, structural, algorithmic, learned-weight and proof-library edits. Preserve a reproducible seed generation and independent recovery path.
-- [ ] **Live:** reconstruct tool lineage for one RV64 and one Wasm admission. Reject a cycle, missing parent, stale objective, unbound model digest and self-certified seed. Demonstrate the miner can propose work about its own search program through the ordinary interface.
+- [x] Inventory the complete installed toolchain, including its own mining, learning and evaluation paths. For every component name the contract, observable effects, invariants, state transfer, current realization, verification mode, replacement authority and trusted inputs. Classify each as admitted replaceable implementation, isolated proposer or protected basis. No implicit privileged plugin class.
+- [x] Define versioned proposal, generation, switch-evidence and impact records. Expose an editable search program or learning pipeline as data to successor search. The host budget bounds execution, not the choice of algorithm. Include parameter, structural, algorithmic, learned-weight and proof-library edits. Preserve a reproducible seed generation and independent recovery path.
+- [x] **Live:** reconstruct tool lineage for one RV64 and one Wasm admission. Reject a cycle, missing parent, stale objective, unbound model digest and self-certified seed. Demonstrate the miner can propose work about its own search program through the ordinary interface.
 
 ### AU-L2 · Optional research: prove when to switch rather than keep searching
 
