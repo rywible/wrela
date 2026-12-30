@@ -1,0 +1,152 @@
+{
+  "schema_version": "wrela.au.p5_protocol.v1",
+  "experiment_id": "AU-P5",
+  "experiment_name": "EXP-5: which replacements are practical?",
+  "track": "P",
+  "owner": "exp5_interruption_lab",
+  "depends_on": [
+    "AU-H1"
+  ],
+  "f4_extension_consumer": "AU-Y2",
+  "preregistered_seed": 20260505,
+  "min_seeded_transitions_per_witness": 1000,
+  "configured_transitions_per_witness": 1200,
+  "total_seeded_transitions": 3600,
+  "secret_canaries_u64": [
+    16045690984503098046,
+    6840335469083344623
+  ],
+  "witnesses": [
+    {
+      "id": "stateless_transform",
+      "kind": "stateless_transformation",
+      "description": "Pure bounded numeric/array transformation across RV64IM, Wasm (wasm_int), and Wasm SIMD (wasm_simd128) realizations.",
+      "primary_cut_classes": [
+        "stateless",
+        "quiescent"
+      ],
+      "contract_invariant": "Mixed pre-cut prefix and post-cut continuation evaluate identical pure function f(x, k) across all target switches."
+    },
+    {
+      "id": "stateful_collection",
+      "kind": "stateful_collection",
+      "description": "Bounded 64-seat collection across Bitset64, SortedSet64, and Direct representations plus scaling resident KV store (64..65536 keys) and live sandboxed RV64IM<->Wasm warm resident handoff.",
+      "primary_cut_classes": [
+        "quiescent",
+        "checkpoint",
+        "repr_changing"
+      ],
+      "contract_invariant": "Abstract Set<Seat> membership, popcount, lowest-free-seat allocation order, and resident KV map entries preserved identically across cross-representation and cross-target transfers."
+    },
+    {
+      "id": "durable_payment_lease",
+      "kind": "durable_payment_and_lease_owner",
+      "description": "Funded booking ledger (sum=4000) with transactional outbox.wal pending receipts, G4 5-tick lease owner with exact remaining tick preservation (TemporalMonitor), 0600 secret-bearing OpaqueSecretBlob isolation, and named one-way migration rollback refusal.",
+      "primary_cut_classes": [
+        "quiescent",
+        "outstanding_effect",
+        "lease_concurrent",
+        "probabilistic_secret"
+      ],
+      "contract_invariant": "Account sum conservation, exact-once logical receipt dispatch (0 drops, 0 duplicates), exact remaining lease ticks across handoff (never reset), zero secret canary leakage, and fail-closed one-way rollback refusal."
+    }
+  ],
+  "cut_classes": [
+    "stateless",
+    "quiescent",
+    "checkpoint",
+    "repr_changing",
+    "outstanding_effect",
+    "lease_concurrent",
+    "probabilistic_secret",
+    "distributed"
+  ],
+  "transfer_modes": [
+    "code_only",
+    "direct",
+    "canonical",
+    "incremental"
+  ],
+  "interruption_boundaries": [
+    "pre_preflight",
+    "pre_fence",
+    "mid_capture",
+    "mid_stage",
+    "pre_commit",
+    "post_commit_pre_enable",
+    "mid_drain",
+    "mid_rollback"
+  ],
+  "scaling_axes": {
+    "realization_counts_n": [
+      2,
+      4,
+      8,
+      16
+    ],
+    "projection_check_n": [
+      32
+    ],
+    "state_size_keys": [
+      64,
+      512,
+      4096,
+      16384,
+      65536
+    ],
+    "dirty_rates_mutations_per_tick": [
+      1,
+      8,
+      64,
+      512,
+      4096
+    ]
+  },
+  "qualification_bounds": {
+    "interactive_pause_bound_ms": 35.0,
+    "interactive_pause_bound_us": 35000,
+    "interactive_p99_bound_ms": 40.0,
+    "interactive_p99_bound_us": 40000,
+    "progress_max_service_gap_ms": 50.0,
+    "progress_max_service_gap_us": 50000,
+    "max_catchup_rounds": 4,
+    "catchup_drain_budget_bytes_per_tick": 16384,
+    "max_missed_obligations": 0,
+    "max_false_accepts": 0,
+    "max_secret_leaks": 0,
+    "min_correct_refusal_rate": 1.0
+  },
+  "qualification_rules": {
+    "missed_obligation_policy": "block_affected_capability_fail_closed",
+    "missed_pause_bound_policy": "disqualify_mode_for_workload_retain_safe_lower_levels",
+    "refusal_accounting_policy": "measure_correct_refusal_separately_from_transfers_never_drop_from_denominator",
+    "certificate_scaling_formulas": {
+      "code_only": "N + 1 (linear, same-representation / same-ABI cuts only)",
+      "canonical": "2*N + 1 (linear reusable: N ExportSound + N ImportSound + 1 class theorem)",
+      "incremental": "2*N + 1 (linear reusable: N snapshot/delta export + N replay import + 1 convergence theorem)",
+      "direct": "N * (N - 1) (quadratic pairwise directed certificates)"
+    },
+    "composite_score_forbidden": true,
+    "authorizes_installation": false,
+    "blocks_f5": false
+  },
+  "arms": {
+    "g4": {
+      "status": "active",
+      "description": "Live G4-supported cuts executed against compiled Tier 1 wrela-serve-core validator, checkpoint/delta/outbox/clock/secret modules, and sandboxed RV64IM/Wasm warm resident runners.",
+      "validator_source": "runtime/wrela-serve-core/src/handoff/mod.rs"
+    },
+    "f4": {
+      "status": "extension_hook_ready_for_au_y2",
+      "cli_flag": "--arm f4 [--f4-adapter <executable_or_module>]",
+      "description": "Pre-registered F4 arm slot for AU-Y2. Plugs live AU-H2..H5 / AU-X4 fenced single-owner activation and mixed-history transfer modes into the exact same witnesses, bounds, refusal rules, and metric schemas without altering pre-registered criteria.",
+      "required_upstream_packages": [
+        "AU-H2",
+        "AU-H3",
+        "AU-H4",
+        "AU-H5",
+        "AU-X4"
+      ]
+    }
+  }
+}

@@ -1,0 +1,127 @@
+{
+  "schema_version": "wrela.au.p5_dashboard_summary.v1",
+  "experiment_id": "AU-P5",
+  "immutable": true,
+  "authorizes_installation": false,
+  "activation_authority": false,
+  "composite_score_forbidden": true,
+  "blocks_f5": false,
+  "captured_utc": "2026-12-30T03:12:07Z",
+  "host_context": {
+    "vm_class": "ip-172-31-3-39 (m7i.8xlarge)",
+    "vcpus": 32,
+    "ram_gib": 123.8,
+    "os": "Linux 7.0.0-1021-aws (x86_64)",
+    "lean_toolchain": "leanprover/lean4:v4.37.1"
+  },
+  "source_provenance": [
+    {
+      "path": "scripts/au_experiments/p5_replacement_cost/protocol_p5.json",
+      "sha256": "71602a93f2bc55ed52c2fe2361dd486d086adf36852878fd7232eab83e880b7b",
+      "role": "preregistered_protocol"
+    },
+    {
+      "path": "scripts/au_experiments/p5_replacement_cost/p5_driver/src/main.rs",
+      "sha256": "b8afd8383cc68ff7b0f891c61ba02c54c36389b91b887405ed8aeb1cf8232950",
+      "role": "compiled_tier2b_live_driver"
+    }
+  ],
+  "payload": {
+    "experiment_id": "AU-P5",
+    "arm": "g4",
+    "protocol_sha256": "71602a93f2bc55ed52c2fe2361dd486d086adf36852878fd7232eab83e880b7b",
+    "seed": 20260505,
+    "total_seeded_transitions": 3600,
+    "h1_parity_ok": true,
+    "cut_mode_cells_total": 32,
+    "cut_mode_cells_supported": 24,
+    "cut_mode_cells_refused": 8,
+    "witness_accounting": {
+      "durable_payment_lease": {
+        "total_attempted": 1200,
+        "eligible_attempted": 705,
+        "successful_transfers_total": 705,
+        "direct_eligible_transfers": 555,
+        "drain_then_transfer_success": 150,
+        "transfer_success_rate": 1.0,
+        "refusal_expected_attempted": 495,
+        "correct_refusals": 495,
+        "false_accepts": 0,
+        "unexpected_refusals": 0,
+        "correct_refusal_rate": 1.0,
+        "obligation_violations": 0,
+        "contract_mismatches": 0,
+        "secret_leaks": 0,
+        "rollback_eligible_count": 705,
+        "rollback_refused_oneway_count": 75
+      },
+      "stateful_collection": {
+        "total_attempted": 1200,
+        "eligible_attempted": 935,
+        "successful_transfers_total": 935,
+        "direct_eligible_transfers": 935,
+        "drain_then_transfer_success": 0,
+        "transfer_success_rate": 1.0,
+        "refusal_expected_attempted": 265,
+        "correct_refusals": 265,
+        "false_accepts": 0,
+        "unexpected_refusals": 0,
+        "correct_refusal_rate": 1.0,
+        "obligation_violations": 0,
+        "contract_mismatches": 0,
+        "secret_leaks": 0,
+        "rollback_eligible_count": 935,
+        "rollback_refused_oneway_count": 22
+      },
+      "stateless_transform": {
+        "total_attempted": 1200,
+        "eligible_attempted": 960,
+        "successful_transfers_total": 960,
+        "direct_eligible_transfers": 960,
+        "drain_then_transfer_success": 0,
+        "transfer_success_rate": 1.0,
+        "refusal_expected_attempted": 240,
+        "correct_refusals": 240,
+        "false_accepts": 0,
+        "unexpected_refusals": 0,
+        "correct_refusal_rate": 1.0,
+        "obligation_violations": 0,
+        "contract_mismatches": 0,
+        "secret_leaks": 0,
+        "rollback_eligible_count": 960,
+        "rollback_refused_oneway_count": 0
+      }
+    },
+    "interruption_boundaries": {
+      "total": 24,
+      "passed": 24,
+      "failed": 0
+    },
+    "certificate_scaling_summary": {
+      "crossover_n": 4,
+      "n_16_canonical_certs": 33,
+      "n_16_direct_certs": 240
+    },
+    "qualification_summary": {
+      "gate_verdict": "QUALIFIED_WITH_MODE_BOUNDS",
+      "capability_blocked": false,
+      "disqualified_modes_count": 10,
+      "disqualified_workloads": [
+        "stateful_collection@K=16384",
+        "stateful_collection@K=4096",
+        "stateful_collection@K=4096,dirty=4096/tick",
+        "stateful_collection@K=4096,dirty=512/tick",
+        "stateful_collection@K=4096,dirty=64/tick",
+        "stateful_collection@K=65536"
+      ]
+    },
+    "live_sandboxed_cross_target_ms": {
+      "rv64_to_wasm_blackout_ms": 43.153,
+      "wasm_to_rv64_blackout_ms": 39.516,
+      "rv64_op_p99_ms": 4.659,
+      "wasm_op_p99_ms": 4.587
+    },
+    "f4_extension_hook_ready": true
+  },
+  "payload_sha256": "d3ed5ace93e899aa9f1394e298cf93294f76b63dd989f670ddc4c54e5a0739cc"
+}
