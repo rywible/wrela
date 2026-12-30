@@ -8,22 +8,23 @@
      - `finiteDistToFinDist` + `g4_distRefines_iff_distPushforwardRefines`
      - `safeDistRefines_to_g4_safeAndDistRealized`
      - `g4_declassifyingNI_iff_pairedRunNI`
-     - `g4_hyperRefines_iff_pairedRunRefines`
-     - `g4_rv64_declassifyingNI_to_pairedRunNI` (connects G4 `HyperProbReflect.DeclassifyingNI`
-       on RV64 `RunOutcome` traces directly into `CoupledProb.PairedRunNI` over `ObsChannels`!)
-  2. Paired-run composition (`PairedRunRefines.{refl, comp, change_repr, preserves_ni}`)
+     - `g4_hyperRefines_to_pairedRunRefines` and `pairedRunRefines_to_g4_hyperRefines`
+     - `g4_rv64_declassifyingNI_to_pairedRunNI` & `g4_rv64_constantTimeNI_to_pairedRunNI`
+       (connects G4 `HyperProbReflect.DeclassifyingNI` / `ConstantTimeNI` on RV64
+       `RunOutcome` traces directly into `CoupledProb.PairedRunNI` over `ObsChannels`!)
+  2. Paired-run composition (`PairedRunRefines.{refl, comp, change_repr, preserves_ni}`
+     and anti-vacuity companion `TotalPairedRunRefines.{refl, comp, change_repr, preserves_ni}`)
      and sealed-bid auction witness instantiated across BOTH RV64 and Wasm observation
      models reusing the exact same shared target-neutral proof terms.
   3. Exact finite two-draw lottery witness (3-ticket urn without replacement: exact `1/6`
      on all 6 ordered pairs, exact `1/2` conditional remainder, representation-change
      handoff cut `Bitmask → SortedList`, Gluing Lemma relational coupling `CouplingRefines.comp`,
      and separate universal no-replacement safety `SafeDistRefines`).
-  4. All 3 mandatory concrete negative counterexamples (`¬ ...` theorems):
+  4. All mandatory concrete negative counterexamples (`¬ ...` theorems):
      (1) Same-winner trace with different protected branch cost (`neg_same_winner_diff_branch_cost`)
      (2) Early release before authorized commit/release boundary (`neg_early_release`)
-     (3) Distribution with correct support but wrong weights (`neg_same_support_wrong_weights`)
-         AND independent resampling preserving marginals only (`neg_independent_resampling_wrong_joint`)
-     plus distributional-refinement without universal safety (`neg_dist_without_universal_safety`).
+     (3) Distribution with correct support but wrong weights AND independent resampling
+         preserving marginals only (`neg_same_support_wrong_weights_and_indep_resample`).
 
   Soundness discipline:
   - Strictly `{propext, Quot.sound, Classical.choice}`; zero `sorry`, custom axioms,
@@ -249,7 +250,8 @@ theorem g4_declassifyingNI_iff_pairedRunNI {S I O E Eff Obs PS PI PO PEff Rel : 
   Iff.rfl
 
 /-- **G4 Bridge #4 (`g4_hyperRefines_to_pairedRunRefines`):**
-    Every G4 `HyperRefines` (where `polC.release` commutes along `id`) lifts cleanly into
+    Every G4 `HyperRefines` (where `polC.release` commutes along `id` and `viewC.pubIn`
+    does not widen `viewA.pubIn`, witnessed by `hpubInBack`) lifts cleanly into
     `CoupledProb.PairedRunRefines` without weakening a single obligation! -/
 theorem g4_hyperRefines_to_pairedRunRefines
     {Sc Sa I O E Eff ObsC ObsA PS_C PS_A PI_C PI_A PO_C PO_A PEff_C PEff_A R_rel : Type}
@@ -261,6 +263,7 @@ theorem g4_hyperRefines_to_pairedRunRefines
     {viewA : PublicView Sa I O E Eff PS_A PI_A PO_A PEff_A}
     {polC : ReleasePolicy Sc I O E R_rel} {polA : ReleasePolicy Sa I O E R_rel}
     (hhr : HyperRefines R impl spec runC runA viewC viewA polC polA)
+    (hpubInBack : ∀ i1 i2, viewA.pubIn i1 = viewA.pubIn i2 → viewC.pubIn i1 = viewC.pubIn i2)
     (hrelComm : ∀ sc sa i o, R sc sa → polC.authorized sc i o → polC.release sc i o = polA.release sa i o) :
     PairedRunRefines R (ObsMap.id O E Eff) id
       (pairedSystemOfG4 impl runC hsC viewC polC)
@@ -275,6 +278,7 @@ theorem g4_hyperRefines_to_pairedRunRefines
     exact hhr.refines.step_sim sc sa i sc' out effs hr hci hsi hsd hs
   pub_state_fwd   := hhr.pub_state_fwd
   pub_in_fwd      := hhr.pub_in_fwd
+  pub_in_back     := hpubInBack
   pub_state_back  := hhr.pub_state_back
   pub_out_back    := fun o1 o2 h => by rw [ObsMap.id_mapOutcome, ObsMap.id_mapOutcome] at h; exact hhr.pub_out_back o1 o2 h
   pub_effs_back   := by
@@ -293,6 +297,7 @@ theorem g4_hyperRefines_to_pairedRunRefines
     dsimp only [pairedSystemOfG4] at ha ⊢
     rw [ObsMap.id_mapOutcome, ← hrelComm sc sa i o hr ha]
     cases polC.release sc i o <;> rfl
+  mapRel_inj      := fun _ _ h => h
   run_sim         := fun sc sa i hr hci hsi hsd => by
     obtain ⟨hterm, hstep⟩ := hhr.run_sim sc sa i hr hci hsi hsd
     refine ⟨hterm, fun sc' o eff obs hrC => ?_⟩
@@ -306,8 +311,8 @@ theorem g4_hyperRefines_to_pairedRunRefines
 
 /-- **G4 Bridge #4b (`pairedRunRefines_to_g4_hyperRefines`):**
     Backward correspondence: every `CoupledProb.PairedRunRefines` with identity `ObsMap`
-    and `mapRel = id` on `pairedSystemOfG4` recovers a full G4 `HyperRefines` (when
-    `pubEff` reflects elementwise)! -/
+    and `mapRel = id` on `pairedSystemOfG4` recovers a full G4 `HyperRefines`, discharging
+    `release_fwd` directly via `PairedRunRefines.effectiveEq_fwd`! -/
 theorem pairedRunRefines_to_g4_hyperRefines
     {Sc Sa I O E Eff ObsC ObsA PS_C PS_A PI_C PI_A PO_C PO_A PEff_C PEff_A R_rel : Type}
     {R : Sc → Sa → Prop}
@@ -320,9 +325,6 @@ theorem pairedRunRefines_to_g4_hyperRefines
     (hpr : PairedRunRefines R (ObsMap.id O E Eff) id
       (pairedSystemOfG4 impl runC hsC viewC polC)
       (pairedSystemOfG4 spec runA hsA viewA polA))
-    (hrelFwd : ∀ sc1 sa1 i1 o1 sc2 sa2 i2 o2,
-      R sc1 sa1 → R sc2 sa2 →
-      polC.EffectiveEq sc1 i1 o1 sc2 i2 o2 → polA.EffectiveEq sa1 i1 o1 sa2 i2 o2)
     (hauthEqObs : ∀ sc1 sc2 i1 i2 o1 o2,
       polC.EffectiveEq sc1 i1 o1 sc2 i2 o2 →
       (polC.authorized sc1 i1 o1 ↔ polC.authorized sc2 i2 o2)) :
@@ -346,7 +348,9 @@ theorem pairedRunRefines_to_g4_hyperRefines
     simp only [pairedSystemOfG4, List.map_cons, List.map_nil, List.cons.injEq, and_true] at hl
     exact hl
   auth_iff       := fun sc sa i o hr => by simpa [pairedSystemOfG4, ObsMap.id_mapOutcome] using hpr.auth_iff sc sa i o hr
-  release_fwd    := hrelFwd
+  release_fwd    := fun sc1 sa1 i1 o1 sc2 sa2 i2 o2 hr1 hr2 heff => by
+    have h := hpr.effectiveEq_fwd hr1 hr2 heff
+    simpa [pairedSystemOfG4, ObsMap.id_mapOutcome] using h
   run_sim        := fun sc sa i hr hci hsi hsd => by
     obtain ⟨hterm, hstep⟩ := hpr.run_sim sc sa i hr hci hsi hsd
     refine ⟨hterm, fun sc' o eff obs hrC => ?_⟩
@@ -694,12 +698,13 @@ theorem ciTargetAuction_refines_and_ni {Tim Len Sel Rec : Type}
     refine PairedRunRefines.change_repr id (ObsMap.id CiAuctionOut CiAuctionErr CiAuctionEff) id
       sys ciAuctionSpec (fun _ h => h) (fun _ h => h) (fun _ _ _ => Iff.rfl) (fun _ _ _ _ => Iff.rfl)
       (fun _ _ _ _ _ _ _ hs => by simpa [sys, mkCiTargetAuction, ciAuctionSpec, ObsMap.id_mapOutcome, ObsMap.id_projectEffs] using hs)
-      (fun _ _ => Iff.rfl) (fun _ _ h => h)
+      (fun _ _ => Iff.rfl) (fun _ _ => Iff.rfl)
       (fun _ _ h => by simpa [sys, mkCiTargetAuction, ciAuctionSpec, ObsMap.id_mapOutcome] using h)
       (fun _ _ h => by simpa [sys, mkCiTargetAuction, ciAuctionSpec, ObsMap.id_projectEffs] using h)
       (fun _ _ _ => by simp [sys, mkCiTargetAuction, ciAuctionSpec, ObsMap.id_mapOutcome])
       (fun st cmd o _ => by
         simp [sys, mkCiTargetAuction, ciAuctionSpec, ObsMap.id_mapOutcome])
+      (fun _ _ h => h)
       (fun st cmd _ _ => ⟨Iff.rfl, fun st' o e obs hr => by
         simp only [sys, mkCiTargetAuction, Option.some.injEq, Prod.mk.injEq] at hr
         obtain ⟨rfl, rfl, rfl, _⟩ := hr
@@ -725,6 +730,61 @@ theorem pos_auction_rv64_and_wasm_reuse :
     PairedRunNI (mkCiTargetAuction (fun _ _ => (14 : Nat)) (fun _ _ => (20 : Nat))
       (fun _ _ => "wasm_select") (fun _ _ => "wasm_snap")) :=
   ⟨(ciTargetAuction_refines_and_ni _ _ _ _).2, (ciTargetAuction_refines_and_ni _ _ _ _).2⟩
+
+/-- Positive anti-vacuity witness exercising `TotalPairedRunRefines.{refl, comp, preserves_ni}`
+    on `ciAuctionSpec` and `mkCiTargetAuction`. -/
+theorem pos_total_paired_run_refines_anti_vacuity :
+    let sys := mkCiTargetAuction (fun _ _ => (7 : Nat)) (fun _ _ => (8 : Nat))
+      (fun _ _ => "rv64_zkt") (fun _ _ => "rv64_wal")
+    WellFormedContract ciAuctionContract ∧
+    TotalPairedRunRefines
+      (WrelaCore.Refinement.relCompInv ciAuctionSpec.contract.inv (fun a b => a = b) Eq)
+      ((ObsMap.id CiAuctionOut CiAuctionErr CiAuctionEff).comp
+        (ObsMap.id CiAuctionOut CiAuctionErr CiAuctionEff))
+      (id ∘ id) sys ciAuctionSpec ∧
+    PairedRunNI sys := by
+  intro sys
+  have hInv : InvPreserved ciAuctionContract := ⟨fun _ _ => trivial, fun _ _ _ _ _ _ _ _ => trivial⟩
+  have hTot : TotalOnDomain ciAuctionContract := fun st cmd _ _ =>
+    ⟨(ciAuctionStep st cmd).1, (ciAuctionStep st cmd).2.1, (ciAuctionStep st cmd).2.2, rfl⟩
+  have hAcc : AcceptIffLaw ciAuctionContract := by
+    intro st cmd st' out effs _ _ hstep
+    cases hp : st.phase <;> cases cmd with
+    | submit b a =>
+      cases b <;> simp [ciAuctionContract, ciAuctionStep, hp] at hstep ⊢ <;>
+        obtain ⟨_, rfl, _⟩ := hstep <;> simp
+    | close =>
+      simp [ciAuctionContract, ciAuctionStep, hp] at hstep ⊢
+      obtain ⟨_, rfl, _⟩ := hstep; simp
+    | query =>
+      simp [ciAuctionContract, ciAuctionStep, hp] at hstep ⊢
+      obtain ⟨_, rfl, _⟩ := hstep; simp
+  have hRej : RejectPreservesLaw ciAuctionContract := by
+    intro st cmd st' err effs _ _ hstep
+    cases hp : st.phase <;> cases cmd with
+    | submit b a =>
+      cases b <;> simp [ciAuctionContract, ciAuctionStep, hp] at hstep <;>
+        obtain ⟨rfl, _, rfl⟩ := hstep <;> exact ⟨rfl, rfl⟩
+    | close =>
+      simp [ciAuctionContract, ciAuctionStep, hp] at hstep <;>
+        obtain ⟨rfl, _, rfl⟩ := hstep <;> exact ⟨rfl, rfl⟩
+    | query =>
+      simp [ciAuctionContract, ciAuctionStep, hp] at hstep
+  have hNV : NonVacuousContract ciAuctionContract :=
+    nonVacuous_of_laws hInv hTot hAcc
+      ⟨{ phase := .bidding, bid0 := 0, bid1 := 0 }, rfl, rfl, rfl⟩
+      ⟨{ phase := .bidding, bid0 := 0, bid1 := 0 }, .query,
+        ⟨{ phase := .bidding, bid0 := 0, bid1 := 0 }, ⟨rfl, rfl, rfl⟩, ReachableFrom.refl _⟩,
+        trivial, trivial⟩
+  have hWF : WellFormedContract ciAuctionContract := ⟨hInv, hAcc, hTot, hRej, hNV⟩
+  have h1 : TotalPairedRunRefines (fun a b => a = b)
+      (ObsMap.id CiAuctionOut CiAuctionErr CiAuctionEff) id sys ciAuctionSpec :=
+    ⟨hWF, (ciTargetAuction_refines_and_ni _ _ _ _).1⟩
+  have h2 : TotalPairedRunRefines Eq (ObsMap.id CiAuctionOut CiAuctionErr CiAuctionEff) id
+      ciAuctionSpec ciAuctionSpec :=
+    TotalPairedRunRefines.refl ciAuctionSpec hWF
+  have hcomp := TotalPairedRunRefines.comp h1 h2
+  exact ⟨hWF, hcomp, hcomp.preserves_ni ciAuctionSpec_ni⟩
 
 /-! ============================================================================
     SECTION 3: Exact Finite Two-Draw Lottery Witness + Gluing Lemma + Handoff
@@ -830,7 +890,7 @@ theorem neg_same_winner_diff_branch_cost :
         pubObs    := id
         pol       := ciAuctionPol }
     ¬ PairedRunNI leaky ∧
-    ∀ R mapRel, ¬ PairedRunRefines R (ObsMap.id CiAuctionOut CiAuctionErr CiAuctionEff) mapRel leaky ciAuctionSpec := by
+    ∀ R π mapRel, ¬ PairedRunRefines R π mapRel leaky ciAuctionSpec := by
   intro leaky
   let s1 : CiAuctionState := { phase := .bidding, bid0 := 100, bid1 := 10 }
   let s2 : CiAuctionState := { phase := .bidding, bid0 := 100, bid1 := 90 }
@@ -840,7 +900,7 @@ theorem neg_same_winner_diff_branch_cost :
   have hnotNI : ¬ PairedRunNI leaky :=
     PairedRunNI.refute_timing_leak (sys := leaky) (s1 := s1) (s2 := s2) (i1 := .close) (i2 := .close)
       rfl trivial trivial trivial trivial rfl rfl rfl rfl hrel (by decide)
-  exact ⟨hnotNI, fun _ _ href => hnotNI (href.preserves_ni ciAuctionSpec_ni)⟩
+  exact ⟨hnotNI, fun _ _ _ href => hnotNI (href.preserves_ni ciAuctionSpec_ni)⟩
 
 /-- **Mandatory Negative #2:** Early release of winner during `.bidding` (before authorized
     `.closed` release boundary) fails `PairedRunNI` and `PairedRunRefines`! -/
@@ -869,7 +929,7 @@ theorem neg_early_release :
         pubObs    := id
         pol       := ciAuctionPol }
     ¬ PairedRunNI early ∧
-    ∀ R mapRel, ¬ PairedRunRefines R (ObsMap.id CiAuctionOut CiAuctionErr CiAuctionEff) mapRel early ciAuctionSpec := by
+    ∀ R π mapRel, ¬ PairedRunRefines R π mapRel early ciAuctionSpec := by
   intro earlyStep early
   let s1 : CiAuctionState := { phase := .bidding, bid0 := 100, bid1 := 10 }
   let s2 : CiAuctionState := { phase := .bidding, bid0 := 10, bid1 := 100 }
@@ -878,7 +938,7 @@ theorem neg_early_release :
       trivial trivial trivial trivial rfl rfl rfl rfl
       (by simp [early, ciAuctionPol, s1]) (by simp [early, ciAuctionPol, s2])
       (Or.inl (by decide))
-  exact ⟨hnotNI, fun _ _ href => hnotNI (href.preserves_ni ciAuctionSpec_ni)⟩
+  exact ⟨hnotNI, fun _ _ _ href => hnotNI (href.preserves_ni ciAuctionSpec_ni)⟩
 
 /-- **Mandatory Negative #3:** Same support with wrong weights AND independent resampling
     preserving marginals only BOTH fail `DistPushforwardRefines` and `CouplingRefines`! -/

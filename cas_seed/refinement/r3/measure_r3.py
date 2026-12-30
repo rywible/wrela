@@ -98,11 +98,17 @@ CORE_AND_CI_MODULES: Tuple[Tuple[str, str, List[str]], ...] = (
         "WrelaCore.Refinement.CoupledProb",
         "lean/core/WrelaCore/Refinement/CoupledProb.lean",
         [
+            "WrelaCore.Refinement.PairedRunRefines.effectiveEq_fwd",
+            "WrelaCore.Refinement.PairedRunRefines.effectiveEq_bwd",
             "WrelaCore.Refinement.PairedRunRefines.refl",
             "WrelaCore.Refinement.PairedRunRefines.comp",
             "WrelaCore.Refinement.PairedRunRefines.change_repr",
             "WrelaCore.Refinement.PairedRunRefines.preserves_ni",
             "WrelaCore.Refinement.PairedRunRefines.toRefinementJudgment",
+            "WrelaCore.Refinement.TotalPairedRunRefines.refl",
+            "WrelaCore.Refinement.TotalPairedRunRefines.comp",
+            "WrelaCore.Refinement.TotalPairedRunRefines.change_repr",
+            "WrelaCore.Refinement.TotalPairedRunRefines.preserves_ni",
             "WrelaCore.Refinement.PairedRunNI.refute_timing_leak",
             "WrelaCore.Refinement.PairedRunNI.refute_early_release",
             "WrelaCore.Refinement.functional_refinement_not_pairedRunNI",
@@ -135,6 +141,7 @@ CORE_AND_CI_MODULES: Tuple[Tuple[str, str, List[str]], ...] = (
             "WrelaCI.AuCoupledProbTests.g4_rv64_declassifyingNI_to_pairedRunNI",
             "WrelaCI.AuCoupledProbTests.g4_rv64_constantTimeNI_to_pairedRunNI",
             "WrelaCI.AuCoupledProbTests.pos_auction_rv64_and_wasm_reuse",
+            "WrelaCI.AuCoupledProbTests.pos_total_paired_run_refines_anti_vacuity",
             "WrelaCI.AuCoupledProbTests.pos_two_draw_lottery_exact_joint_and_cond",
             "WrelaCI.AuCoupledProbTests.pos_lottery_handoff_and_gluing",
             "WrelaCI.AuCoupledProbTests.neg_same_winner_diff_branch_cost",
@@ -222,6 +229,10 @@ CAS_SEED_MODULES: Tuple[Tuple[str, str, List[str]], ...] = (
             "AuR3.Negatives.neg_same_winner_diff_branch_cost_refines",
             "AuR3.Negatives.neg_early_release",
             "AuR3.Negatives.neg_early_release_refines",
+            "AuR3.Negatives.pos_exploitCloseLeak_ni_and_leak",
+            "AuR3.Negatives.neg_exploitCloseLeak_refines",
+            "AuR3.Negatives.pos_exploitWidePubIn_ni_and_leak",
+            "AuR3.Negatives.neg_exploitWidePubIn_refines",
             "AuR3.Negatives.biasedSupportLottery_same_support",
             "AuR3.Negatives.neg_same_support_wrong_weights",
             "AuR3.Negatives.neg_independent_resampling_wrong_joint",
@@ -1049,35 +1060,49 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "expected_first_rejection_boundary": "lean_kernel_paired_run_ni_timing_channel",
                 "observed_first_rejection_boundary": "lean_kernel_paired_run_ni_timing_channel",
                 "rejected": True,
-                "diagnostic": "Proved leakyBranchAuction satisfies functional RefinementJudgment and emits identical winner false on (bid0=100,bid1=10) vs (bid0=100,bid1=90), yet timing 5 != 9 refutes PairedRunNI via refute_timing_leak and refutes ∀ R mapRel, PairedRunRefines."
+                "diagnostic": "Proved leakyBranchAuction satisfies functional RefinementJudgment and emits identical winner false on (bid0=100,bid1=10) vs (bid0=100,bid1=90), yet timing 5 != 9 refutes PairedRunNI via refute_timing_leak and refutes ∀ R π mapRel, PairedRunRefines."
             },
             {
                 "id": "neg_early_release",
                 "expected_first_rejection_boundary": "lean_kernel_paired_run_ni_unauthorized_release",
                 "observed_first_rejection_boundary": "lean_kernel_paired_run_ni_unauthorized_release",
                 "rejected": True,
-                "diagnostic": "Proved earlyReleaseAuction emitting winner during .bidding on .queryStatus (where pol.authorized is False) refutes PairedRunNI via refute_early_release and refutes ∀ R mapRel, PairedRunRefines."
+                "diagnostic": "Proved earlyReleaseAuction emitting winner during .bidding on .queryStatus (where pol.authorized is False) refutes PairedRunNI via refute_early_release and refutes ∀ R π mapRel, PairedRunRefines."
+            },
+            {
+                "id": "neg_exploitCloseLeak_refines",
+                "expected_first_rejection_boundary": "lean_kernel_paired_run_refines_mapRel_inj",
+                "observed_first_rejection_boundary": "lean_kernel_paired_run_refines_mapRel_inj",
+                "rejected": True,
+                "diagnostic": "Proved exploitCloseLeak (widening RelC := Bool × Bool to leak decide (50 ≤ st.bid1) and collapsing via Prod.fst) satisfies local PairedRunNI and release_comm yet is strictly refuted for ∀ R π mapRel, ¬ PairedRunRefines by PairedRunRefines.mapRel_inj."
+            },
+            {
+                "id": "neg_exploitWidePubIn_refines",
+                "expected_first_rejection_boundary": "lean_kernel_paired_run_refines_pub_in_back",
+                "observed_first_rejection_boundary": "lean_kernel_paired_run_refines_pub_in_back",
+                "rejected": True,
+                "diagnostic": "Proved exploitWidePubIn (setting pubIn := id to leak secretAmount via timing/varLen on .submitBid) satisfies local PairedRunNI and pub_in_fwd yet is strictly refuted for ∀ R π mapRel, ¬ PairedRunRefines by PairedRunRefines.pub_in_back."
             },
             {
                 "id": "neg_same_support_wrong_weights",
                 "expected_first_rejection_boundary": "lean_kernel_dist_pushforward_and_coupling_exact_weights",
                 "observed_first_rejection_boundary": "lean_kernel_dist_pushforward_and_coupling_exact_weights",
                 "rejected": True,
-                "diagnostic": "Proved biasedSupportLottery has identical 6-element support to specJoint (∀ p, inSupport ↔), yet weights [2,1,1,1,2,1]/8 refute both DistPushforwardRefines id and CouplingRefines Eq."
+                "diagnostic": "Proved biasedSupportLottery has identical 6-element support to specJoint (∀ p, inSupport ↔), yet weights [2,1,1,1,2,1]/8 refute ∀ proj, DistPushforwardRefines proj and ∀ proj, CouplingRefines (fun a b => proj a = b) via 6*k != 8."
             },
             {
                 "id": "neg_independent_resampling_wrong_joint",
                 "expected_first_rejection_boundary": "lean_kernel_dist_pushforward_and_cond_continuation",
                 "observed_first_rejection_boundary": "lean_kernel_dist_pushforward_and_cond_continuation",
                 "rejected": True,
-                "diagnostic": "Proved indepResampleLottery preserves both 1/3 marginals exactly, yet fails DistPushforwardRefines id to specJoint and fails conditional remainder after draw 1 = tk0 (1/3 != 0 on repeated ticket)."
+                "diagnostic": "Proved indepResampleLottery preserves both 1/3 marginals exactly, yet refutes ∀ proj, DistPushforwardRefines proj and ∀ proj, CouplingRefines (fun a b => proj a = b) via 6*k != 9, and fails conditional remainder after draw 1 = tk0 (1/3 != 0 on repeated ticket)."
             },
             {
                 "id": "neg_dist_without_universal_safety",
                 "expected_first_rejection_boundary": "lean_kernel_safe_dist_refines_universal_safety",
                 "observed_first_rejection_boundary": "lean_kernel_safe_dist_refines_universal_safety",
                 "rejected": True,
-                "diagnostic": "Proved zeroMassAdvEntropy + unsafeOffSupportExec preserves DistPushforwardRefines to specJoint (0 weight on bad seed none), yet fails SafeDistRefines universal no-replacement safety."
+                "diagnostic": "Proved zeroMassAdvEntropy + unsafeOffSupportExec preserves DistPushforwardRefines to specJoint (0 weight on bad seed none), yet refutes ∀ safeC, SafeDistRefines safeC universal no-replacement safety."
             },
         ],
         "commands": commands_log,

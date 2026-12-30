@@ -409,7 +409,7 @@ theorem auctionAlg_refines_spec :
     PairedRunRefines (fun sc sa => algToSpec sc = sa)
       (ObsMap.id AuctionOut AuctionErr AuctionEff) id auctionAlg auctionSpec := by
   refine PairedRunRefines.change_repr algToSpec (ObsMap.id AuctionOut AuctionErr AuctionEff) id
-    auctionAlg auctionSpec ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    auctionAlg auctionSpec ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
   · intro sc ⟨hf, hb⟩
     simp [auctionSpec, auctionSpecContract, algToSpec, hf, hb]
   · intro _ _; trivial
@@ -427,11 +427,12 @@ theorem auctionAlg_refines_spec :
     have h3 : effs = (algStepFn sc cmd).2.2 := by rw [hstep]
     rw [h1, h2, h3, hc.1, hc.2.1, hc.2.2]
   · intro _ _; exact Iff.rfl
-  · intro _ _ h; exact h
+  · intro _ _; exact Iff.rfl
   · intro _ _ h; simpa [auctionAlg, auctionSpec, ObsMap.id_mapOutcome] using h
   · intro _ _ h; simpa [auctionAlg, auctionSpec, ObsMap.id_projectEffs] using h
   · intro sc cmd o; simp [auctionAlg, auctionSpec, algReleasePolicy, ObsMap.id_mapOutcome]
   · intro sc cmd o _; simp [auctionAlg, auctionSpec, algReleasePolicy, ObsMap.id_mapOutcome]
+  · intro _ _ h; exact h
   · intro sc cmd _ _
     refine ⟨Iff.rfl, ?_⟩
     intro sc' o eff obs hr
@@ -562,12 +563,13 @@ theorem auction_target_pairedRun_reuse {TargetState Tim Len Sel Rec : Type}
       (ObsMap.id AuctionOut AuctionErr AuctionEff) id targetSys auctionAlg := by
     refine PairedRunRefines.change_repr decode (ObsMap.id AuctionOut AuctionErr AuctionEff) id
       targetSys auctionAlg hinit hinv (fun _ _ _ => Iff.rfl) (fun _ _ _ _ => Iff.rfl)
-      ?_ (fun _ _ => Iff.rfl) (fun _ _ h => h)
+      ?_ (fun _ _ => Iff.rfl) (fun _ _ => Iff.rfl)
       (fun _ _ h => by simpa [targetSys, mkTargetAuctionSystem, auctionAlg, ObsMap.id_mapOutcome] using h)
       (fun _ _ h => by simpa [targetSys, mkTargetAuctionSystem, auctionAlg, ObsMap.id_projectEffs] using h)
       (fun _ _ _ => by simp [targetSys, mkTargetAuctionSystem, auctionAlg, ObsMap.id_mapOutcome])
       (fun st cmd o _ => by
         simp [targetSys, mkTargetAuctionSystem, auctionAlg, ObsMap.id_mapOutcome])
+      (fun _ _ h => h)
       ?_ ?_
     · intro st cmd st' out effs _ _ hstep
       have hc := hcomm st cmd

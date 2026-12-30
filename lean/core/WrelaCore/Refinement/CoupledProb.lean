@@ -5,7 +5,12 @@
   Provides:
   1. Structured multi-channel observations (`ObsChannels`: public payload, timing /
      branch-cost, variable length, branch/mode selection, and recovery channels)
-     together with `PairedRunSystem`, `PairedRunNI`, and `PairedRunRefines`:
+     together with `PairedRunSystem`, `PairedRunNI`, `PairedRunRefines`, and
+     anti-vacuity companion `TotalPairedRunRefines`:
+     - Enforces non-widening public-input classification (`pub_in_back`) and
+       injective release translation (`mapRel_inj`), preventing implementations from
+       reclassifying secrets as public inputs or smuggling extra secret bits into
+       widened concrete release channels.
      - Reflexivity (`refl`), vertical composition (`comp` over `C → B → S` composing
        state relations, observation maps `π1.comp π2`, and release maps `mapRel2 ∘ mapRel1`),
        representation-change lemma (`change_repr`), `PairedRunNI` preservation
@@ -125,6 +130,7 @@ structure PairedRunRefines
   pub_state_fwd  : ∀ sc1 sc2 sa1 sa2, R sc1 sa1 → R sc2 sa2 →
     impl.pubState sc1 = impl.pubState sc2 → spec.pubState sa1 = spec.pubState sa2
   pub_in_fwd     : ∀ i1 i2, impl.pubIn i1 = impl.pubIn i2 → spec.pubIn i1 = spec.pubIn i2
+  pub_in_back    : ∀ i1 i2, spec.pubIn i1 = spec.pubIn i2 → impl.pubIn i1 = impl.pubIn i2
   pub_state_back : ∀ sc1 sc2 sa1 sa2, R sc1 sa1 → R sc2 sa2 →
     spec.pubState sa1 = spec.pubState sa2 → impl.pubState sc1 = impl.pubState sc2
   pub_out_back   : ∀ o1 o2,
@@ -137,6 +143,7 @@ structure PairedRunRefines
     (impl.pol.authorized sc i oC ↔ spec.pol.authorized sa i (π.mapOutcome oC))
   release_comm   : ∀ sc sa i oC, R sc sa → impl.pol.authorized sc i oC →
     Option.map mapRel (impl.pol.release sc i oC) = spec.pol.release sa i (π.mapOutcome oC)
+  mapRel_inj     : ∀ r1 r2, mapRel r1 = mapRel r2 → r1 = r2
   run_sim        : ∀ sc sa i, R sc sa → impl.contract.inv sc → spec.contract.inv sa →
     spec.contract.dom sa i →
     ((impl.run sc i).isSome ↔ (spec.run sa i).isSome) ∧
@@ -161,7 +168,9 @@ structure PairedRunRefines
 
 namespace PairedRunRefines
 
-private theorem effectiveEq_fwd
+/-- Concrete permitted-release equivalence implies abstract permitted-release equivalence
+    across any `PairedRunRefines` step. -/
+theorem effectiveEq_fwd
     {Sc Sa I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC
      OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA : Type}
     {R : Sc → Sa → Prop} {π : ObsMap OC EC EffC OA EA EffA} {mapRel : RelC → RelA}
@@ -170,32 +179,74 @@ private theorem effectiveEq_fwd
     (h : PairedRunRefines R π mapRel impl spec)
     {sc1 sa1 sc2 sa2 : _} {i1 i2 : I} {oC1 oC2 : Outcome OC EC}
     (hr1 : R sc1 sa1) (hr2 : R sc2 sa2)
-    (hauthEq : impl.pol.authorized sc1 i1 oC1 ↔ impl.pol.authorized sc2 i2 oC2)
     (heff : impl.pol.EffectiveEq sc1 i1 oC1 sc2 i2 oC2) :
     spec.pol.EffectiveEq sa1 i1 (π.mapOutcome oC1) sa2 i2 (π.mapOutcome oC2) := by
-  by_cases ha1 : impl.pol.authorized sc1 i1 oC1
-  · have ha2 : impl.pol.authorized sc2 i2 oC2 := hauthEq.mp ha1
-    obtain ⟨rC, hp1, hp2⟩ := heff
-    have hr1Eq : rC = impl.pol.release sc1 i1 oC1 := by
-      rcases hp1 with ⟨_, hEq⟩ | ⟨hna, _⟩
-      · exact hEq
-      · exact False.elim (hna ha1)
-    have hr2Eq : rC = impl.pol.release sc2 i2 oC2 := by
-      rcases hp2 with ⟨_, hEq⟩ | ⟨hna, _⟩
-      · exact hEq
-      · exact False.elim (hna ha2)
-    have hrelEq : impl.pol.release sc1 i1 oC1 = impl.pol.release sc2 i2 oC2 :=
-      hr1Eq.symm.trans hr2Eq
-    have hcomm1 := h.release_comm sc1 sa1 i1 oC1 hr1 ha1
-    have hcomm2 := h.release_comm sc2 sa2 i2 oC2 hr2 ha2
-    exact ReleasePolicy.effectiveEq_of_auth spec.pol
-      ((h.auth_iff sc1 sa1 i1 oC1 hr1).mp ha1)
-      ((h.auth_iff sc2 sa2 i2 oC2 hr2).mp ha2)
-      (by rw [← hcomm1, ← hcomm2, hrelEq])
-  · have ha2 : ¬ impl.pol.authorized sc2 i2 oC2 := fun h2 => ha1 (hauthEq.mpr h2)
-    exact ReleasePolicy.effectiveEq_of_unauth spec.pol
-      (fun hA => ha1 ((h.auth_iff sc1 sa1 i1 oC1 hr1).mpr hA))
-      (fun hA => ha2 ((h.auth_iff sc2 sa2 i2 oC2 hr2).mpr hA))
+  obtain ⟨rC, hp1, hp2⟩ := heff
+  refine ⟨Option.map mapRel rC, ?_, ?_⟩
+  · rcases hp1 with ⟨ha1, rfl⟩ | ⟨hna1, rfl⟩
+    · exact Or.inl ⟨(h.auth_iff sc1 sa1 i1 oC1 hr1).mp ha1, h.release_comm sc1 sa1 i1 oC1 hr1 ha1⟩
+    · exact Or.inr ⟨fun hA => hna1 ((h.auth_iff sc1 sa1 i1 oC1 hr1).mpr hA), rfl⟩
+  · rcases hp2 with ⟨ha2, rfl⟩ | ⟨hna2, rfl⟩
+    · exact Or.inl ⟨(h.auth_iff sc2 sa2 i2 oC2 hr2).mp ha2, h.release_comm sc2 sa2 i2 oC2 hr2 ha2⟩
+    · exact Or.inr ⟨fun hA => hna2 ((h.auth_iff sc2 sa2 i2 oC2 hr2).mpr hA), rfl⟩
+
+/-- Non-widening release reflection: because `mapRel_inj` forbids collapsing distinct
+    concrete releases into a single abstract release, abstract permitted-release
+    equivalence reflects back to concrete permitted-release equivalence. -/
+theorem effectiveEq_bwd
+    {Sc Sa I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC
+     OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA : Type}
+    {R : Sc → Sa → Prop} {π : ObsMap OC EC EffC OA EA EffA} {mapRel : RelC → RelA}
+    {impl : PairedRunSystem Sc I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC}
+    {spec : PairedRunSystem Sa I OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA}
+    (h : PairedRunRefines R π mapRel impl spec)
+    {sc1 sa1 sc2 sa2 : _} {i1 i2 : I} {oC1 oC2 : Outcome OC EC}
+    (hr1 : R sc1 sa1) (hr2 : R sc2 sa2)
+    (heff : spec.pol.EffectiveEq sa1 i1 (π.mapOutcome oC1) sa2 i2 (π.mapOutcome oC2)) :
+    impl.pol.EffectiveEq sc1 i1 oC1 sc2 i2 oC2 := by
+  obtain ⟨rA, hp1, hp2⟩ := heff
+  rcases hp1 with ⟨haA1, hrA1⟩ | ⟨hnaA1, hrA1⟩
+  · have haC1 := (h.auth_iff sc1 sa1 i1 oC1 hr1).mpr haA1
+    have hcomm1 := h.release_comm sc1 sa1 i1 oC1 hr1 haC1
+    rcases hp2 with ⟨haA2, hrA2⟩ | ⟨hnaA2, hrA2⟩
+    · have haC2 := (h.auth_iff sc2 sa2 i2 oC2 hr2).mpr haA2
+      have hcomm2 := h.release_comm sc2 sa2 i2 oC2 hr2 haC2
+      have hmapEq : Option.map mapRel (impl.pol.release sc1 i1 oC1) =
+          Option.map mapRel (impl.pol.release sc2 i2 oC2) := by
+        rw [hcomm1, hcomm2, ← hrA1, ← hrA2]
+      have hrelEq : impl.pol.release sc1 i1 oC1 = impl.pol.release sc2 i2 oC2 := by
+        cases h1 : impl.pol.release sc1 i1 oC1 <;> cases h2 : impl.pol.release sc2 i2 oC2
+        · rfl
+        · rw [h1, h2] at hmapEq; cases hmapEq
+        · rw [h1, h2] at hmapEq; cases hmapEq
+        · rw [h1, h2] at hmapEq
+          simp only [Option.map_some, Option.some.injEq] at hmapEq
+          exact congrArg some (h.mapRel_inj _ _ hmapEq)
+      exact ReleasePolicy.effectiveEq_of_auth impl.pol haC1 haC2 hrelEq
+    · have hnaC2 : ¬ impl.pol.authorized sc2 i2 oC2 :=
+        fun hc => hnaA2 ((h.auth_iff sc2 sa2 i2 oC2 hr2).mp hc)
+      have hnone : impl.pol.release sc1 i1 oC1 = none := by
+        have hm : Option.map mapRel (impl.pol.release sc1 i1 oC1) = none := by
+          rw [hcomm1, ← hrA1, hrA2]
+        cases h1 : impl.pol.release sc1 i1 oC1
+        · rfl
+        · rw [h1] at hm; cases hm
+      exact ⟨none, Or.inl ⟨haC1, hnone.symm⟩, Or.inr ⟨hnaC2, rfl⟩⟩
+  · have hnaC1 : ¬ impl.pol.authorized sc1 i1 oC1 :=
+      fun hc => hnaA1 ((h.auth_iff sc1 sa1 i1 oC1 hr1).mp hc)
+    rcases hp2 with ⟨haA2, hrA2⟩ | ⟨hnaA2, _⟩
+    · have haC2 := (h.auth_iff sc2 sa2 i2 oC2 hr2).mpr haA2
+      have hcomm2 := h.release_comm sc2 sa2 i2 oC2 hr2 haC2
+      have hnone : impl.pol.release sc2 i2 oC2 = none := by
+        have hm : Option.map mapRel (impl.pol.release sc2 i2 oC2) = none := by
+          rw [hcomm2, ← hrA2, hrA1]
+        cases h2 : impl.pol.release sc2 i2 oC2
+        · rfl
+        · rw [h2] at hm; cases hm
+      exact ⟨none, Or.inr ⟨hnaC1, rfl⟩, Or.inl ⟨haC2, hnone.symm⟩⟩
+    · have hnaC2 : ¬ impl.pol.authorized sc2 i2 oC2 :=
+        fun hc => hnaA2 ((h.auth_iff sc2 sa2 i2 oC2 hr2).mp hc)
+      exact ReleasePolicy.effectiveEq_of_unauth impl.pol hnaC1 hnaC2
 
 /-- Every `PairedRunRefines` implies a valid functional `RefinementJudgment {}`
     preserving observation projection `π`. -/
@@ -258,7 +309,7 @@ theorem preserves_ni
         (hauthA.trans (h.auth_iff sc2 sa2 i2 oC2 hr2).symm)
     refine ⟨hokC, hauthC, ?_⟩
     intro heffC
-    have heffA := h.effectiveEq_fwd hr1 hr2 hauthC heffC
+    have heffA := h.effectiveEq_fwd hr1 hr2 heffC
     obtain ⟨hpubS', hpubO', hpubE', hpubObsA⟩ := hrelImp heffA
     refine ⟨h.pub_state_back sc1' sc2' sa1' sa2' hr1' hr2' hpubS',
             h.pub_out_back oC1 oC2 hpubO',
@@ -280,12 +331,14 @@ theorem refl {S I O E Eff Obs PS PI PO PEff PObs Rel : Type}
     subst heq; rw [ObsMap.id_mapOutcome, ObsMap.id_projectEffs]; exact ⟨s', hs, rfl⟩
   pub_state_fwd   := fun _ _ _ _ h1 h2 hp => by subst h1; subst h2; exact hp
   pub_in_fwd      := fun _ _ hp => hp
+  pub_in_back     := fun _ _ hp => hp
   pub_state_back  := fun _ _ _ _ h1 h2 hp => by subst h1; subst h2; exact hp
   pub_out_back    := fun _ _ hp => by simpa [ObsMap.id_mapOutcome] using hp
   pub_effs_back   := fun _ _ hp => by simpa [ObsMap.id_projectEffs] using hp
   auth_iff        := fun _ _ _ _ heq => by subst heq; simp [ObsMap.id_mapOutcome]
   release_comm    := fun _ _ _ o heq _ => by
     subst heq; simp only [ObsMap.id_mapOutcome]; cases sys.pol.release _ _ o <;> rfl
+  mapRel_inj      := fun _ _ h => h
   run_sim         := fun _ _ _ heq _ _ _ => by
     subst heq
     refine ⟨Iff.rfl, fun s' out effs obs hr => ?_⟩
@@ -352,6 +405,7 @@ theorem comp
     intro sc1 sc2 sa1 sa2 ⟨sm1, _, hr11, hr21⟩ ⟨sm2, _, hr12, hr22⟩ hp
     exact h2.pub_state_fwd sm1 sm2 sa1 sa2 hr21 hr22 (h1.pub_state_fwd sc1 sc2 sm1 sm2 hr11 hr12 hp)
   pub_in_fwd := fun i1 i2 hp => h2.pub_in_fwd i1 i2 (h1.pub_in_fwd i1 i2 hp)
+  pub_in_back := fun i1 i2 hp => h1.pub_in_back i1 i2 (h2.pub_in_back i1 i2 hp)
   pub_state_back := by
     intro sc1 sc2 sa1 sa2 ⟨sm1, _, hr11, hr21⟩ ⟨sm2, _, hr12, hr22⟩ hp
     exact h1.pub_state_back sc1 sc2 sm1 sm2 hr11 hr12 (h2.pub_state_back sm1 sm2 sa1 sa2 hr21 hr22 hp)
@@ -374,6 +428,7 @@ theorem comp
     have h2c := h2.release_comm sm sa i (π1.mapOutcome oC) hr2 hauthM
     rw [ObsMap.comp_mapOutcome, ← h2c, ← h1c]
     cases impl.pol.release sc i oC <;> rfl
+  mapRel_inj := fun _ _ h => h1.mapRel_inj _ _ (h2.mapRel_inj _ _ h)
   run_sim := by
     intro sc sa i ⟨sm, hmInv, hr1, hr2⟩ hcInv haInv haDom
     have hmDom := h2.dom_preserve sm sa i hr2 hmInv haInv haDom
@@ -400,7 +455,7 @@ theorem comp
         mid.pol.authorized sm2 i2 (π1.mapOutcome oC2) :=
       (h1.auth_iff sc1 sm1 i1 oC1 hr11).symm.trans
         (hauthC.trans (h1.auth_iff sc2 sm2 i2 oC2 hr12))
-    have heffM := h1.effectiveEq_fwd hr11 hr12 hauthC heffC
+    have heffM := h1.effectiveEq_fwd hr11 hr12 heffC
     obtain ⟨sm1', obsM1, hrunM1, _⟩ :=
       (h1.run_sim sc1 sm1 i1 hr11 hcInv1 hmInv1 hmDom1).2 sc1' oC1 effC1 obsC1 hrunC1
     obtain ⟨sm2', obsM2, hrunM2, _⟩ :=
@@ -438,7 +493,7 @@ theorem change_repr
       spec.contract.step (repr sc) i (repr sc') (π.mapOutcome outC) (π.projectEffs effsC))
     (hpubS : ∀ sc1 sc2, impl.pubState sc1 = impl.pubState sc2 ↔
       spec.pubState (repr sc1) = spec.pubState (repr sc2))
-    (hpubI : ∀ i1 i2, impl.pubIn i1 = impl.pubIn i2 → spec.pubIn i1 = spec.pubIn i2)
+    (hpubI : ∀ i1 i2, impl.pubIn i1 = impl.pubIn i2 ↔ spec.pubIn i1 = spec.pubIn i2)
     (hpubO : ∀ o1 o2, spec.pubOut (π.mapOutcome o1) = spec.pubOut (π.mapOutcome o2) →
       impl.pubOut o1 = impl.pubOut o2)
     (hpubE : ∀ e1 e2, spec.pubEffs (π.projectEffs e1) = spec.pubEffs (π.projectEffs e2) →
@@ -446,6 +501,7 @@ theorem change_repr
     (hauth : ∀ sc i oC, impl.pol.authorized sc i oC ↔ spec.pol.authorized (repr sc) i (π.mapOutcome oC))
     (hrel  : ∀ sc i oC, impl.pol.authorized sc i oC →
       Option.map mapRel (impl.pol.release sc i oC) = spec.pol.release (repr sc) i (π.mapOutcome oC))
+    (hmapRelInj : ∀ r1 r2, mapRel r1 = mapRel r2 → r1 = r2)
     (hrun  : ∀ sc i, impl.contract.inv sc → spec.contract.dom (repr sc) i →
       ((impl.run sc i).isSome ↔ (spec.run (repr sc) i).isSome) ∧
       (∀ sc' oC effC obsC, impl.run sc i = some (sc', oC, effC, obsC) →
@@ -472,12 +528,14 @@ theorem change_repr
   step_sim        := fun sc _ i sc' outC effsC hr hcInv _ hd hs => by
     subst hr; exact ⟨repr sc', hstep sc i sc' outC effsC hcInv hd hs, rfl⟩
   pub_state_fwd   := fun sc1 sc2 _ _ hr1 hr2 hp => by subst hr1; subst hr2; exact (hpubS sc1 sc2).mp hp
-  pub_in_fwd      := hpubI
+  pub_in_fwd      := fun i1 i2 hp => (hpubI i1 i2).mp hp
+  pub_in_back     := fun i1 i2 hp => (hpubI i1 i2).mpr hp
   pub_state_back  := fun sc1 sc2 _ _ hr1 hr2 hp => by subst hr1; subst hr2; exact (hpubS sc1 sc2).mpr hp
   pub_out_back    := hpubO
   pub_effs_back   := hpubE
   auth_iff        := fun sc _ i oC hr => by subst hr; exact hauth sc i oC
   release_comm    := fun sc _ i oC hr ha => by subst hr; exact hrel sc i oC ha
+  mapRel_inj      := hmapRelInj
   run_sim         := fun sc _ i hr hcInv _ hd => by
     subst hr
     obtain ⟨hterm, hres⟩ := hrun sc i hcInv hd
@@ -496,6 +554,111 @@ theorem change_repr
       hcInv1 hcInv2 hd1 hd2 hps hpi hauthEq heff hrc1 hrc2 hra1' hra2' hobsEq
 
 end PairedRunRefines
+
+/-- Anti-vacuity companion to `PairedRunRefines`: bundles full `WellFormedContract`
+    (invariant preservation, two-sided `accept iff`, totality on domain, rejection
+    state/effect preservation, and reachable accepted/rejected non-vacuity) for
+    `impl.contract` together with `PairedRunRefines R π mapRel impl spec`. -/
+def TotalPairedRunRefines
+    {Sc Sa I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC
+     OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA : Type}
+    (R : Sc → Sa → Prop)
+    (π : ObsMap OC EC EffC OA EA EffA)
+    (mapRel : RelC → RelA)
+    (impl : PairedRunSystem Sc I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC)
+    (spec : PairedRunSystem Sa I OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA) : Prop :=
+  WellFormedContract impl.contract ∧ PairedRunRefines R π mapRel impl spec
+
+namespace TotalPairedRunRefines
+
+/-- Reflexivity of `TotalPairedRunRefines` for any well-formed system. -/
+theorem refl {S I O E Eff Obs PS PI PO PEff PObs Rel : Type}
+    (sys : PairedRunSystem S I O E Eff Obs PS PI PO PEff PObs Rel)
+    (hwf : WellFormedContract sys.contract) :
+    TotalPairedRunRefines Eq (ObsMap.id O E Eff) id sys sys :=
+  ⟨hwf, PairedRunRefines.refl sys⟩
+
+/-- Vertical composition (`comp`: `C → B → S`) of `TotalPairedRunRefines`.
+    Automatically discharges `InvPreserved mid.contract` from `h2.1.1`. -/
+theorem comp
+    {Sc Sm Sa I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC
+     OM EM EffM ObsM PSM PIM POM PEffM PObsM RelM
+     OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA : Type}
+    {R1 : Sc → Sm → Prop} {R2 : Sm → Sa → Prop}
+    {π1 : ObsMap OC EC EffC OM EM EffM} {π2 : ObsMap OM EM EffM OA EA EffA}
+    {mapRel1 : RelC → RelM} {mapRel2 : RelM → RelA}
+    {impl : PairedRunSystem Sc I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC}
+    {mid  : PairedRunSystem Sm I OM EM EffM ObsM PSM PIM POM PEffM PObsM RelM}
+    {spec : PairedRunSystem Sa I OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA}
+    (h1 : TotalPairedRunRefines R1 π1 mapRel1 impl mid)
+    (h2 : TotalPairedRunRefines R2 π2 mapRel2 mid spec) :
+    TotalPairedRunRefines (relCompInv mid.contract.inv R1 R2) (π1.comp π2) (mapRel2 ∘ mapRel1)
+      impl spec :=
+  ⟨h1.1, PairedRunRefines.comp h2.1.1 h1.2 h2.2⟩
+
+/-- Representation-change constructor for `TotalPairedRunRefines`. -/
+theorem change_repr
+    {Sc Sa I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC
+     OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA : Type}
+    (repr : Sc → Sa)
+    (π : ObsMap OC EC EffC OA EA EffA)
+    (mapRel : RelC → RelA)
+    (impl : PairedRunSystem Sc I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC)
+    (spec : PairedRunSystem Sa I OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA)
+    (hwf : WellFormedContract impl.contract)
+    (hinit : ∀ sc, impl.contract.init sc → spec.contract.init (repr sc))
+    (hinv  : ∀ sc, impl.contract.inv sc → spec.contract.inv (repr sc))
+    (hdom  : ∀ sc i, impl.contract.inv sc → (impl.contract.dom sc i ↔ spec.contract.dom (repr sc) i))
+    (hacc  : ∀ sc i, impl.contract.inv sc → spec.contract.dom (repr sc) i →
+      (impl.contract.accept sc i ↔ spec.contract.accept (repr sc) i))
+    (hstep : ∀ sc i sc' outC effsC, impl.contract.inv sc → spec.contract.dom (repr sc) i →
+      impl.contract.step sc i sc' outC effsC →
+      spec.contract.step (repr sc) i (repr sc') (π.mapOutcome outC) (π.projectEffs effsC))
+    (hpubS : ∀ sc1 sc2, impl.pubState sc1 = impl.pubState sc2 ↔
+      spec.pubState (repr sc1) = spec.pubState (repr sc2))
+    (hpubI : ∀ i1 i2, impl.pubIn i1 = impl.pubIn i2 ↔ spec.pubIn i1 = spec.pubIn i2)
+    (hpubO : ∀ o1 o2, spec.pubOut (π.mapOutcome o1) = spec.pubOut (π.mapOutcome o2) →
+      impl.pubOut o1 = impl.pubOut o2)
+    (hpubE : ∀ e1 e2, spec.pubEffs (π.projectEffs e1) = spec.pubEffs (π.projectEffs e2) →
+      impl.pubEffs e1 = impl.pubEffs e2)
+    (hauth : ∀ sc i oC, impl.pol.authorized sc i oC ↔ spec.pol.authorized (repr sc) i (π.mapOutcome oC))
+    (hrel  : ∀ sc i oC, impl.pol.authorized sc i oC →
+      Option.map mapRel (impl.pol.release sc i oC) = spec.pol.release (repr sc) i (π.mapOutcome oC))
+    (hmapRelInj : ∀ r1 r2, mapRel r1 = mapRel r2 → r1 = r2)
+    (hrun  : ∀ sc i, impl.contract.inv sc → spec.contract.dom (repr sc) i →
+      ((impl.run sc i).isSome ↔ (spec.run (repr sc) i).isSome) ∧
+      (∀ sc' oC effC obsC, impl.run sc i = some (sc', oC, effC, obsC) →
+        ∃ obsA, spec.run (repr sc) i = some (repr sc', π.mapOutcome oC, π.projectEffs effC, obsA)))
+    (hobs  : ∀ sc1 sc2 i1 i2 sc1' sc2' oC1 oC2 effC1 effC2 obsC1 obsC2 obsA1 obsA2,
+      impl.contract.inv sc1 → impl.contract.inv sc2 →
+      spec.contract.dom (repr sc1) i1 → spec.contract.dom (repr sc2) i2 →
+      impl.pubState sc1 = impl.pubState sc2 →
+      impl.pubIn i1 = impl.pubIn i2 →
+      (impl.pol.authorized sc1 i1 oC1 ↔ impl.pol.authorized sc2 i2 oC2) →
+      impl.pol.EffectiveEq sc1 i1 oC1 sc2 i2 oC2 →
+      impl.run sc1 i1 = some (sc1', oC1, effC1, obsC1) →
+      impl.run sc2 i2 = some (sc2', oC2, effC2, obsC2) →
+      spec.run (repr sc1) i1 = some (repr sc1', π.mapOutcome oC1, π.projectEffs effC1, obsA1) →
+      spec.run (repr sc2) i2 = some (repr sc2', π.mapOutcome oC2, π.projectEffs effC2, obsA2) →
+      spec.pubObs obsA1 = spec.pubObs obsA2 →
+      impl.pubObs obsC1 = impl.pubObs obsC2) :
+    TotalPairedRunRefines (fun sc sa => repr sc = sa) π mapRel impl spec :=
+  ⟨hwf, PairedRunRefines.change_repr repr π mapRel impl spec
+    hinit hinv hdom hacc hstep hpubS hpubI hpubO hpubE hauth hrel hmapRelInj hrun hobs⟩
+
+/-- `TotalPairedRunRefines` preserves `PairedRunNI`. -/
+theorem preserves_ni
+    {Sc Sa I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC
+     OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA : Type}
+    {R : Sc → Sa → Prop} {π : ObsMap OC EC EffC OA EA EffA} {mapRel : RelC → RelA}
+    {impl : PairedRunSystem Sc I OC EC EffC ObsC PSC PIC POC PEffC PObsC RelC}
+    {spec : PairedRunSystem Sa I OA EA EffA ObsA PSA PIA POA PEffA PObsA RelA}
+    (h : TotalPairedRunRefines R π mapRel impl spec)
+    (hni : PairedRunNI spec) :
+    PairedRunNI impl :=
+  h.2.preserves_ni hni
+
+end TotalPairedRunRefines
 
 /-! ### Direct Paired-Run Refutation Principles & Separation from Functional Simulation -/
 
